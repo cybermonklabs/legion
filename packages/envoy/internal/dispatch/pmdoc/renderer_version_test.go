@@ -119,3 +119,35 @@ func TestRendererVersionGoldenHoldsTheCorpus(t *testing.T) {
 			tokens, path, golden.TokensSHA256, RendererVersion, RendererVersion)
 	}
 }
+
+// This release reserves MathRendererVersion for its math-grammar renderings, including those of
+// existing formulas on the read-only build. A build that makes both math nodes creatable must
+// use a newer RendererVersion, so it renders this release's 100-stamped versions again. The guard
+// uses the embedded manifest, not staged test hooks: an actual creating build stands above 100,
+// and a read-only build below it.
+func TestRendererVersionPassesMathRendererVersionExactlyWhereTheBuildCreatesMath(t *testing.T) {
+	t.Parallel()
+	built := BuiltSchemaVersion()
+	stamped := RendererVersion >= MathRendererVersion
+	creates := true
+	for _, name := range []string{"math_inline", "math_block"} {
+		versions, declared := embedded.versions[Element{Kind: NodeElement, Name: name}]
+		if !declared {
+			t.Fatalf("the embedded manifest declares no %s", name)
+		}
+		if built >= versions.CreatableSince {
+			continue
+		}
+		creates = false
+		if stamped {
+			t.Errorf("RendererVersion is %d, at or above MathRendererVersion %d, on a build whose block schema version %d is below %s's creatable_since %d: "+
+				"a build of this release reads this build's text dollars as formulas; keep RendererVersion below %d until the build creates both math nodes",
+				RendererVersion, MathRendererVersion, built, name, versions.CreatableSince, MathRendererVersion)
+		}
+	}
+	if creates && RendererVersion <= MathRendererVersion {
+		t.Errorf("RendererVersion is %d, at or below MathRendererVersion %d, on a build whose block schema version %d reaches both math nodes' creatable_since: "+
+			"raise RendererVersion above %d in the change that makes them creatable, so this release's math-grammar stamp is not served as this build's own",
+			RendererVersion, MathRendererVersion, built, MathRendererVersion)
+	}
+}

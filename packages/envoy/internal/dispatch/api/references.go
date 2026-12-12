@@ -218,14 +218,16 @@ func (s *server) readReferences(
 		edges = read
 	}
 	// The node's own text and the text its pin recorded go through the request's reader; each
-	// edge's excerpt is a cut, read where it stands (graphEdgeReads). The node's text and its
-	// pin's are read with the prefix of the block's containers taken off (readGraphPrefixes), and
-	// each text of a document's block with the footnotes it calls that its document defines
-	// outside it (readGraphFootnotes). The prefixes are read first, from the block index and the
-	// graph store's parent tuples, and that read reads no document. The read of the footnotes then
-	// reads each document the request reads, within the request's bound of documents, and sets the
-	// prefix of an ambiguous or an unplaced text from the parse of its document, which it reads for
-	// the text's notes too.
+	// edge's excerpt is a cut, read where it stands (graphEdgeReads). Each text of a document's
+	// block is read in the grammar of the version its bytes were cut from, which the statement
+	// that read the text read beside it (graphTextSource). The node's text and its pin's are read
+	// with the prefix of the block's containers taken off (readGraphPrefixes), and each text of a
+	// document's block with the footnotes it calls that its document defines outside it
+	// (readGraphFootnotes). The prefixes are read first, from the block index and the graph
+	// store's parent tuples, and that read reads no document. The read of the footnotes then reads
+	// each document the request reads, within the request's bound of documents, and sets the
+	// prefix of an ambiguous or an unplaced text from the parse of its document, which it reads
+	// for the text's notes too.
 	trees := wantsDisplayTrees(r)
 	prefixes, err := s.readGraphPrefixes(r.Context(), node, trees)
 	if err != nil {
@@ -244,14 +246,16 @@ func (s *server) readReferences(
 // call that reads it with each edge's excerpt under the edge's index, which is never negative.
 const graphNodeText = -1
 
-// graphFootnotes is, for a read of the reference graph, the source of the tree of each text of a
-// document's block the read draws (blockTreeSource), the footnotes the text calls that its
-// document defines outside the block. node is the queried node's own text and excerpts each
-// edge's excerpt, by the edge's index, both read with the definitions of the document as it
-// stands; pin is the text the node's pin recorded, read with the definitions of the version it
-// pins. A text with no source, and every text of a node that is no document's block, is drawn
-// from its text alone, and so is a text whose tree with the stand-ins cannot have them taken out,
-// an excerpt cut inside a fenced code block among them (registerBlockTree).
+// graphFootnotes is, for a read of the reference graph, the footnotes each text of a document's
+// block the read draws calls that its document defines outside the block (blockTreeSource's
+// labels). node is the queried node's own text and excerpts each edge's excerpt, by the edge's
+// index, both read with the definitions of the document as it stands; pin is the text the node's
+// pin recorded, read with the definitions of the version it pins. The read a text is drawn with is
+// not this read's: the draw puts back the grammar of the version the text was cut from on every
+// text of a document's block, one with no source here too (graphTextSource). A text with no
+// source, and every text of a node that is no document's block, is drawn from its text alone, and
+// so is a text whose tree with the stand-ins cannot have them taken out, an excerpt cut inside a
+// fenced code block among them (registerBlockTree).
 type graphFootnotes struct {
 	node, pin blockTreeSource
 	excerpts  map[int]blockTreeSource
@@ -788,15 +792,17 @@ func (s *server) sinceHorizon(ctx context.Context) (int64, error) {
 }
 
 // blockReferenceNode is the block node ref names (query addresses it), with its whole current
-// text. A block no current version of its document holds is the block its moved_to tuples reach
-// (movedBlockNode), and answers 404 where they reach none, unless ref is pinned to a version N
-// that held it: the node then carries what N recorded (model.BlockPin), "unchanged"
-// or "changed" by comparing the current text with N's, or "removed" with the version that deleted
-// it, as a node with no text or changed version whose facts are a removed block's
-// (refs.RemovedBlockNode); a pin to a current block carries the current block's facts. A pin to
-// a version the document lacks, to one whose blocks are not on record (an older build wrote it and
-// none indexed it) or to one that did not hold the block answers 404, each saying which. A block
-// who may not see answers, pinned or not, what an address nobody holds answers (refs/visibility.go).
+// text and the grammar that text is written in (model.GraphNode.TextMath), the renderer stamp of
+// the version its bytes were cut from, read with it (blockWithText). A block no current version of
+// its document holds is the block its moved_to tuples reach (movedBlockNode), and answers 404 where
+// they reach none, unless ref is pinned to a version N that held it: the node then carries what N
+// recorded (model.BlockPin), "unchanged" or "changed" by comparing the current text with N's, or
+// "removed" with the version that deleted it, as a node with no text or changed version whose
+// facts are a removed block's (refs.RemovedBlockNode); a pin to a current block carries the
+// current block's facts. A pin to a version the document lacks, to one whose blocks are not on
+// record (an older build wrote it and none indexed it) or to one that did not hold the block
+// answers 404, each saying which. A block who may not see answers, pinned or not, what an address
+// nobody holds answers (refs/visibility.go).
 //
 // An unpinned block of a document whose block index is owed is documentBlockNode's (blockWithText):
 // the node of a decision or a reading the store holds and the owed version holds, with its whole
@@ -832,14 +838,15 @@ func (s *server) blockReferenceNode(ctx context.Context, who model.Actor, query 
 }
 
 // blockWithText is the block of a document whose node id is address, read for who as every route
-// reads one (documentBlockNode), with its whole text, and found false where who may see no such
-// block. Where the document's block index stands that text is the index's (refs.CurrentBlockText);
-// where it is owed it is the owed version's (owedBlockText), and the block takes the last change
-// the index records for it when it indexes that version (refs.KeepUnchangedVersion). A block whose
-// node the store holds but which the owed version does not hold - a decision or a reading an
-// earlier version's typed-node pass left standing, where the owed version's write ran none (refs'
-// writeStatedBlock) - is 409 BLOCK_INDEX_OWED (blockIndexOwed), as any other block of that version
-// the store holds no node of is, where its node alone would answer it with no text.
+// reads one (documentBlockNode), with its whole text and the grammar that text is written in
+// (model.GraphNode.TextMath), and found false where who may see no such block. Where the
+// document's block index stands that text is the index's (refs.CurrentBlockText); where it is owed
+// it is the owed version's (owedBlockText), and the block takes the last change the index records
+// for it when it indexes that version (refs.KeepUnchangedVersion). A block whose node the store
+// holds but which the owed version does not hold - a decision or a reading an earlier version's
+// typed-node pass left standing, where the owed version's write ran none (refs'
+// writeStatedBlock) - is 409 BLOCK_INDEX_OWED (blockIndexOwed), as any other block of that
+// version the store holds no node of is, where its node alone would answer it with no text.
 func (s *server) blockWithText(ctx context.Context, who model.Actor, address string) (model.GraphNode, bool, error) {
 	pool := s.deps.Store.Pool
 	node, found, owed, err := documentBlockNode(ctx, pool, who, "", address)
@@ -847,27 +854,29 @@ func (s *server) blockWithText(ctx context.Context, who model.Actor, address str
 		return model.GraphNode{}, false, err
 	}
 	if !owed {
-		node.Text, err = refs.CurrentBlockText(ctx, pool, node.Parent.ID, node.BlockID)
+		node.Text, node.TextMath, err = refs.CurrentBlockText(ctx, pool, node.Parent.ID, node.BlockID)
 		return node, true, err
 	}
-	text, held, err := s.owedBlockText(ctx, node.Parent.ID, node.ChangedVersion, node.BlockID)
+	text, math, held, err := s.owedBlockText(ctx, node.Parent.ID, node.ChangedVersion, node.BlockID)
 	if err != nil {
 		return model.GraphNode{}, false, err
 	}
 	if !held {
 		return model.GraphNode{}, false, blockIndexOwed(node.Document, node.Ref, node.ChangedVersion)
 	}
-	node.Text = text
+	node.Text, node.TextMath = text, math
 	err = refs.KeepUnchangedVersion(ctx, pool, &node)
 	return node, true, err
 }
 
 // owedBlockText is the whole text of block blockID of the document artifactID at version, the
-// version its block index owes, and held false where that version does not hold the block: the
-// block's text in the version's stored markdown (artifact_versions.markdown), cut as the block
-// index cuts a version's stored markdown. The server parses each version once for its process and
-// holds the versions it read last (refs.VersionTexts), so the first read of each owed version
-// pays the parse and a later one reads nothing.
+// version its block index owes, math whether that text is written in the math grammar, and held
+// false where that version does not hold the block: the block's text in the version's stored
+// markdown (artifact_versions.markdown), read by the version's renderer stamp and cut as the block
+// index cuts a version's stored markdown, in the grammar its renderer stamp reads
+// (refs.VersionTexts). The server parses each version once for its process and holds the versions
+// it read last, so the first read of each owed version pays the parse and a later one reads
+// nothing.
 //
 // The block-index reconciliation (docs' indexOwedDocument) indexes that version from the document
 // the server serves (docs.Service.TextWithBlocks): it skips the document while a settlement is
@@ -877,17 +886,22 @@ func (s *server) blockWithText(ctx context.Context, who model.Actor, address str
 // document holds that no version holds yet answer nothing here, and where the served document
 // differs from the version with no settlement pending, the reconciliation records the served
 // document's text and this read the version's until it runs.
-func (s *server) owedBlockText(ctx context.Context, artifactID string, version int, blockID string) (string, bool, error) {
+func (s *server) owedBlockText(ctx context.Context, artifactID string, version int, blockID string) (text string, math, held bool, err error) {
 	return s.owedVersionTexts.BlockText(ctx, s.deps.Store.Pool, artifactID, version, blockID)
 }
 
 // pinnedBlockNode is block nodeID of document read at the version ref pins (ref.Pin is not 0), as
 // a reference pinned to it reads it (blockReferenceNode), where node and current are what refs.Node
-// answered for nodeID: the block with what that version recorded of it (model.BlockPin). A
-// block no current version holds is the node RemovedBlockNode builds, and a pin to a version the
-// document lacks, to one whose blocks are not on record or to one that did not hold the block
-// answers 404, each saying which. The lens read reads a pinned address the same way
-// (lensReadNode).
+// answered for nodeID: the block with what that version recorded of it (model.BlockPin), the
+// pin's text with the grammar of the version its row was cut from (refs.BlockTextAt), and the
+// node's current text with its own (refs.CurrentBlockText). The two are one text, and the pin
+// "unchanged", only where their bytes are equal and do not read apart in those two grammars
+// (pmdoc.ReadsApart): the same bytes holding a `$` that one version wrote in the math grammar and
+// the other in the base grammar are a formula in one and text in the other. A block no current
+// version holds is the node RemovedBlockNode builds, its pin carrying the pinned text's grammar
+// too, and a pin to a version the document lacks, to one whose blocks are not on record or to one
+// that did not hold the block answers 404, each saying which. The lens read reads a pinned address
+// the same way (lensReadNode).
 func pinnedBlockNode(ctx context.Context, q store.Queryer, who model.Actor, document, node model.GraphNode, current bool, nodeID string, ref text.Ref) (model.GraphNode, error) {
 	at, err := refs.BlockTextAt(ctx, q, document.ID, ref.Block, ref.Pin)
 	if err != nil {
@@ -917,7 +931,7 @@ func pinnedBlockNode(ctx context.Context, q store.Queryer, who model.Actor, docu
 		return model.GraphNode{}, errorf(apicode.NotFound, "no block %q in %s at version %d", ref.Block, document.Ref, ref.Pin)
 	}
 	blockRef := refs.BlockRef(document.Ref, ref.Block)
-	pin := &model.BlockPin{Version: ref.Pin, Ref: blockRef + "@v" + strconv.Itoa(ref.Pin), Text: *at.Text}
+	pin := &model.BlockPin{Version: ref.Pin, Ref: blockRef + "@v" + strconv.Itoa(ref.Pin), Text: *at.Text, TextMath: at.TextMath}
 	if !current {
 		pin.State, pin.RemovedVersion = "removed", at.RemovedVersion
 		removed, err := refs.RemovedBlockNode(ctx, q, document, nodeID, ref.Block, at.RemovedVersion)
@@ -927,11 +941,11 @@ func pinnedBlockNode(ctx context.Context, q store.Queryer, who model.Actor, docu
 		removed.Pin = pin
 		return removed, nil
 	}
-	if node.Text, err = refs.CurrentBlockText(ctx, q, document.ID, ref.Block); err != nil {
+	if node.Text, node.TextMath, err = refs.CurrentBlockText(ctx, q, document.ID, ref.Block); err != nil {
 		return model.GraphNode{}, err
 	}
 	pin.State = "unchanged"
-	if node.Text != pin.Text {
+	if node.Text != pin.Text || pmdoc.ReadsApart(pin.Text, node.TextMath, pin.TextMath) {
 		pin.State = "changed"
 	}
 	node.Pin = pin
@@ -939,8 +953,8 @@ func pinnedBlockNode(ctx context.Context, q store.Queryer, who model.Actor, docu
 }
 
 // movedBlockNode is the block an address no current version holds moved to: the block the
-// address's moved_to tuples reach (graphstore.MovedTo), named by its own
-// address and carrying its whole current text, so a citation written before the block moved reads
+// address's moved_to tuples reach (graphstore.MovedTo), named by its own address and carrying its
+// whole current text with that text's grammar, so a citation written before the block moved reads
 // the block where it stands now. A chain that ends at an ask - the heading of a decisions
 // document's section that cites an answered ask a person removed from its spec - answers that
 // ask's own node, as a reference of the ask's address reads it, which holds its question and the

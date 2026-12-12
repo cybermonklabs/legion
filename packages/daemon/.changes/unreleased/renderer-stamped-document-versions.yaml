@@ -1,0 +1,4 @@
+kind: Fixed
+body: |-
+  Read stored document requirements and checks in the grammar of the renderer_version Dispatch answers beside their markdown, so directive and fence lines in display formulas create no phantom requirements and hide no later blocks.
+  Dispatch versions that omit the stamp remain unstamped and use the base grammar.

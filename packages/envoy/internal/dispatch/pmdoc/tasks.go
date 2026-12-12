@@ -14,8 +14,9 @@ type TaskProgress struct {
 	Total int
 }
 
-// CountTasksMarkdown is CountTasks of a stored rendering read as markdown alone: the task items
-// goldmark's tree holds, counted before the Proof schema's refusals (refuseBlocks, Validate) and
+// CountTasksMarkdown is CountTasks of a stored rendering read by its renderer_version stamp
+// (nil for base grammar) as markdown alone: the task items goldmark's tree holds,
+// counted before the Proof schema's refusals (refuseBlocks, Validate) and
 // without converting the tree. A document the schema refuses still has its checkboxes read as
 // Parse reads them, since the task-list extension sets each item's checkbox on the goldmark tree
 // and conversion only copies it (taskCheckbox, which parseListItem reads too). Front matter is
@@ -23,11 +24,11 @@ type TaskProgress struct {
 // can read; a task item emptied of its text is skipped as CountTasks skips it. What is still an
 // error is what the reader itself refuses: markdown nested past its bounds (parseSource). A
 // read-back's budget counts no elements and this read checks no table padding, so neither refuses.
-func CountTasksMarkdown(markdown string) (progress TaskProgress, err error) {
+func CountTasksMarkdown(markdown string, stamp *int) (progress TaskProgress, err error) {
 	defer recoverPanic(&progress, &err, "counting task items")
 	source := []byte(LineFeeds(markdown))
 	_, rest, unclosed := parseFrontmatterBlock(source)
-	root, _, _, err := blockReader.read(source[rest:], unclosed, readBackBudget(), 0)
+	root, _, _, err := blockReader.withMath(StampReadsMath(stamp), true).read(source[rest:], unclosed, readBackBudget(), 0)
 	if err != nil {
 		return TaskProgress{}, err
 	}

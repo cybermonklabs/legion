@@ -2,6 +2,9 @@ package api
 
 import (
 	"context"
+	"crypto/sha256"
+	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -11,8 +14,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/decisionread"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -130,9 +135,9 @@ func TestAKeepIsTwoAppendsOnTheDecisionNodeThatDecisionKeepsProjects(t *testing.
 
 	// The decision's words are its own: the reading g1 it closes with is none of them.
 	before := read("d1")
-	if want := ":::decision{#d1 replaced=\"false\"}\n" + keptWords + "\n:::\n"; before.Text != want || before.TextSHA256 != decisionread.TextSum(want) {
+	if want := ":::decision{#d1 replaced=\"false\"}\n" + keptWords + "\n:::\n"; before.Text != want || before.TextSHA256 != decisionread.TextSum(want, before.TextMath) {
 		t.Fatalf("d1 reads the words %q summed %s, want its own words %q and their sum %s, without the reading",
-			before.Text, before.TextSHA256, want, decisionread.TextSum(want))
+			before.Text, before.TextSHA256, want, decisionread.TextSum(want, before.TextMath))
 	}
 	if !before.WaitingReview || before.Kept != nil || before.Replaced {
 		t.Fatalf("the agent's d1 before any Keep = %+v, want it waiting for review, kept by nobody", before)
@@ -398,5 +403,120 @@ func TestAKeepThatWaitsBehindAWriteOfItsDecisionReadsItAgain(t *testing.T) {
 			t.Fatalf("after the Keep that waited behind %s choices.md holds %d decision_keeps rows and %d decision.kept events (%v), want none",
 				race.what, rows, events, err)
 		}
+	}
+}
+
+// Equal dollar-bearing words in the two render grammars are not the same decision. Both the
+// route's first comparison and the comparison under the owner lock must refuse the earlier sum,
+// even where the Keep's pre-lock read succeeded. Dollar-free words keep their earlier sum.
+func TestAKeepDoesNotKeepEqualDollarWordsInAnotherGrammar(t *testing.T) {
+	// Not parallel: CreateStagedForTest changes the process-wide creation policy.
+	for _, onNode := range []bool{false, true} {
+		name := map[bool]string{false: "heading", true: "decision node"}[onNode]
+		t.Run(name, func(t *testing.T) {
+			handler, database, deps, served := newRegisteredTestServer(t, testServerOptions{settle: time.Hour})
+			ctx := t.Context()
+			createReferenceAPIProject(t, handler, "CORE")
+			issue := createSpecIssue(t, handler, "CORE", "A spec.\n")
+			filename := "choices.md"
+			markdown := ":::decision{#d1}\nPay $x$ now.\n:::\n\n:::decision{#d2}\nPlain words.\n:::\n"
+			var artifactID string
+			block, control := "d1", "d2"
+			if onNode {
+				agentUploadAs(t, handler, issue.Key, filename, markdown, nil)
+				artifactID = readDecisionDocument(t, database, issue.Key, "choices-md").id
+			} else {
+				filename = "decisions.md"
+				markdown = "# Decisions\n\n## Price\n\nPay $x$ now.\n\n## Plain words\n\nSee the memo.[^1]\n\n[^1]: The memo prices the rollout.\n"
+				artifactID = seedDecisionsDocument(t, database, deps.Docs.(*docs.Service), issue.Key, markdown)
+				ids := blockIDsByText(t, handler, artifactID)
+				block, control = ids["## Price"], ids["## Plain words"]
+				if block == "" || control == "" {
+					t.Fatalf("the decisions document holds no two section headings: %v", ids)
+				}
+			}
+			document, err := served.loadArtifact(ctx, database.Pool, artifactID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			alice := model.Actor{Kind: "user", ID: "alice"}
+			read := func(id string) displaymodel.Decision {
+				t.Helper()
+				decision, node, err := served.keptDecision(ctx, alice, document, id)
+				if err != nil || node != onNode {
+					t.Fatalf("read %s %s: node=%t, error=%v", name, id, node, err)
+				}
+				return decision
+			}
+			before, plain := read(block), read(control)
+			if raw := fmt.Sprintf("%x", sha256.Sum256([]byte(before.Text))); before.TextSHA256 != raw {
+				t.Fatalf("the base-grammar words %q sum as %s, want raw sha256 %s", before.Text, before.TextSHA256, raw)
+			}
+			keepBlock(t, handler, artifactID, block, before.TextSHA256)
+			keepBlock(t, handler, artifactID, control, plain.TextSHA256)
+			if onNode && read(block).WaitingReview {
+				t.Fatal("the base-grammar decision still waits for review after its Keep")
+			}
+			// This is also the decision the route read before taking the owner lock. The actual
+			// writer below changes it before writeDecisionKeep re-reads it under that lock.
+			func() {
+				defer pmdoc.CreateStagedForTest()()
+				agentUploadAs(t, handler, issue.Key, filename, markdown, nil)
+			}()
+			after := read(block)
+			if after.Text != before.Text {
+				t.Fatalf("the formula reads %q, kept text %q; this regression needs equal bytes", after.Text, before.Text)
+			}
+			if after.TextSHA256 == before.TextSHA256 || len(after.TextSHA256) != sha256.Size*2 {
+				t.Errorf("the formula sums %s, kept text sums %s; want distinct 64-hex checksums", after.TextSHA256, before.TextSHA256)
+			}
+			if onNode && (!after.WaitingReview || after.Kept == nil || after.Kept.TextSHA256 != before.TextSHA256) {
+				t.Errorf("the formula's decision reads %+v, want the earlier Keep and waiting for review", after)
+			}
+			if now := read(control); now.Text != plain.Text || now.TextSHA256 != plain.TextSHA256 || onNode && now.WaitingReview {
+				t.Fatalf("the dollar-free control changed its text, sum or review state: before=%+v, after=%+v", plain, now)
+			}
+			// Include xmin so even an overwrite of an otherwise identical Keep is a write.
+			stored := func() string {
+				t.Helper()
+				var state string
+				if err := database.Pool.QueryRow(ctx, `
+					select jsonb_build_array(
+						(select jsonb_agg(to_jsonb(k) || jsonb_build_object('xmin', k.xmin::text) order by k.block_id)
+						 from decision_keeps k where artifact_id = $1::uuid),
+						(select count(*) from events where type = 'decision.kept' and payload->>'artifact_id' = $1::text),
+						(select count(*) from graph_tuples where from_kind = $2 and from_id = any($3::text[])
+						 and kind = any($4::text[])))::text
+				`, artifactID, refs.BlockNodeKind, []string{refs.BlockAddress(document.RefKey, block), refs.BlockAddress(document.RefKey, control)},
+					[]string{refs.TupleKeptBy, refs.ValueKeptTextSum}).Scan(&state); err != nil {
+					t.Fatal(err)
+				}
+				return state
+			}
+			held := stored()
+			_, err = served.writeDecisionKeep(ctx, alice, document, before, onNode)
+			var refused *apiError
+			if !errors.As(err, &refused) || refused.code != apicode.DecisionChanged {
+				t.Errorf("the under-lock comparison of the old sum returned %v, want DECISION_CHANGED", err)
+			}
+			for _, route := range []struct{ method, path string }{
+				{http.MethodPost, "/api/v1/artifacts/" + artifactID + "/blocks/" + block + "/keep"},
+				{http.MethodPut, "/api/v2/issues/" + issue.Key + "/decisions/" + block + "/state"},
+			} {
+				body := map[string]any{"text_sha256": before.TextSHA256}
+				if route.method == http.MethodPut {
+					body["state"] = "kept"
+				}
+				response := dispatchRequest(t, handler, route.method, route.path, body, "alice")
+				expectRefusal(t, route.path, response, http.StatusConflict, "DECISION_CHANGED")
+			}
+			if now := stored(); now != held {
+				t.Fatalf("a refused Keep wrote: before %s, after %s", held, now)
+			}
+			keepBlock(t, handler, artifactID, block, after.TextSHA256)
+			if onNode && read(block).WaitingReview {
+				t.Fatal("the formula still waits after a Keep of the sum its read served")
+			}
+		})
 	}
 }

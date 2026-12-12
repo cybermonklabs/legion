@@ -66,6 +66,40 @@ func TestTheSectionReaderCutsADecisionsDocumentIntoItsSections(t *testing.T) {
 	}
 }
 
+// A heading inside dollar fences is an unconverted section only when the stored version's
+// grammar reads those fences as text, whatever grammar this build creates.
+func TestTheDecisionsCensusReadsSectionsByTheStoredRendererStamp(t *testing.T) {
+	// Not parallel: CreateStagedForTest changes the process-wide creation policy.
+	ctx := context.Background()
+	for _, row := range []struct {
+		name     string
+		stamp    *int
+		creating bool
+		sections int64
+	}{
+		{"base stamp on a creating build", new(pmdoc.RendererVersion), true, 1},
+		{"no stamp on a creating build", nil, true, 1},
+		{"math stamp on a reading build", new(100), false, 0},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			issue := newRestoreIssue(t, "# Spec\n")
+			document := issue.document("decisions-md", "decisions.md", false, "decisions", "# Decisions\n")
+			if _, err := issue.database.Pool.Exec(ctx, `
+				update artifact_versions set markdown = $2, renderer_version = $3 where artifact_id = $1
+			`, document, "# Decisions\n\n$$\n\n## A heading between dollars\n\n$$\n", row.stamp); err != nil {
+				t.Fatal(err)
+			}
+			if row.creating {
+				defer pmdoc.CreateStagedForTest()()
+			}
+			census, err := ReadDecisionsCensus(ctx, issue.database.Pool)
+			if err != nil || census.Documents != 1 || census.UnconvertedSections != row.sections {
+				t.Fatalf("census = %+v, %v, want one document and %d unconverted sections", census, err, row.sections)
+			}
+		})
+	}
+}
+
 // restoreIssue is an issue of a test database, DOC-1 unless another names it, its spec and the
 // documents the decisions step writes, each written through the document service and settled as
 // the release before left it.
@@ -799,13 +833,13 @@ func TestTheConversionCarriesAKeepOfASectionAnotherRendererVersionSpelled(t *tes
 				t.Fatalf("store version %d in another spelling of its loose list: %v", number, err)
 			}
 			kept := strings.Replace(section.Text, list, respelledList, 1)
-			if decisionread.TextSum(kept) == section.TextSHA256 {
+			if decisionread.TextSum(kept, baseGrammar) == section.TextSHA256 {
 				t.Fatalf("the kept text %q sums as the section does now: the Keep must hold another sum", kept)
 			}
 			if _, err := issue.database.Pool.Exec(ctx, `
 				insert into decision_keeps (artifact_id, block_id, text_sha256, changed_version, kept_by)
 				values ($1::uuid, $2, $3, $4, 'alice')
-			`, decisions, heading, decisionread.TextSum(kept), number); err != nil {
+			`, decisions, heading, decisionread.TextSum(kept, baseGrammar), number); err != nil {
 				t.Fatalf("write alice's Keep of %s: %v", heading, err)
 			}
 

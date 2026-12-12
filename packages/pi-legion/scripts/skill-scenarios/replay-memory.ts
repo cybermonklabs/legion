@@ -53,7 +53,7 @@ export type AnsweredWorld = {
   readonly spareKeys?: readonly string[];
 };
 
-/** A version of a document the run holds. */
+/** A version of a document the run holds, with its write's renderer stamp where it had one. */
 type HeldVersion = {
   readonly number: number;
   /** The version as a read of its document lists it (model.Version): for a captured version the
@@ -63,6 +63,9 @@ type HeldVersion = {
   readonly listed: Json;
   /** The text of a version the run wrote as a text, which a read of the version answers. */
   readonly markdown?: string;
+  /** A text's own stamp from the served build, null where that build stamps no versions.
+   *  Captured versions and versions stored as bytes carry none here. */
+  readonly rendererVersion?: number | null;
   /** The bytes and the type of a version the run wrote as a file's. */
   readonly bytes?: Uint8Array;
   readonly mime?: string;
@@ -619,7 +622,8 @@ export class RunMemory {
    *  (model.FileVersionToken) only where the served `model.Version` declares one
    *  (`this.#parser.build.declares.fileVersionTokens`). A document's version carries no token, as
    *  Dispatch gives none (model.StateFileTokens): a document's token is its live text's, which
-   *  `doc.token` holds. */
+   *  `doc.token` holds. A text also keeps the stamp the parser's build gives its rendering, null
+   *  where that build stamps no version; a file has no renderer stamp and is read as bytes. */
   writeVersion(
     doc: HeldDocument,
     actor: Json,
@@ -654,6 +658,7 @@ export class RunMemory {
             number,
             listed: { ...listed, size: Buffer.byteLength(content.markdown, "utf8") },
             markdown: content.markdown,
+            rendererVersion: content.rendererVersion,
           };
     doc.versions.push(version);
     doc.token = token;
@@ -891,12 +896,13 @@ export class RunMemory {
   /** One version of a document as GET /api/v1/artifacts/{id}/versions/{number} answers it with
    *  `query`, of which that route reads `download` and `blocks`, each only as `true`
    *  (api/artifacts.go getArtifactVersion, serveArtifactVersion): a file's bytes, or a text's
-   *  markdown with that markdown's sha256; for `blocks=true`, the version's own rendering, with its
-   *  sha256 and its size, and its typed blocks, as the case's parser's build of that route reads
-   *  them (dispatch-blocks.ts versionBlocks), or that read's refusal, and the text as without it
-   *  where the build's route reads no `blocks`. Undefined for a version whose text or bytes the
-   *  run's memory does not hold (a captured one), for `download=true`, whose answer carries headers
-   *  a ServedRead does not, and for a query naming any other key. */
+   *  markdown with that markdown's sha256 and its own renderer stamp, null where it has none; for
+   *  `blocks=true`, the version's own rendering, with its sha256, size, typed blocks and that
+   *  rendering's stamp, as the parser's build reads them (dispatch-blocks.ts versionBlocks), or
+   *  that read's refusal, and the text as without it where the build's route reads no `blocks`.
+   *  Undefined for a version whose text or bytes the run's memory does not hold (a captured one),
+   *  for `download=true`, whose answer carries headers a ServedRead does not, and for a query
+   *  naming any other key. */
   #version(version: HeldVersion, query: URLSearchParams): ServedRead | undefined {
     if ([...query.keys()].some((key) => key !== "blocks" && key !== "download")) return undefined;
     if (query.get("download") === "true") return undefined;
@@ -909,12 +915,16 @@ export class RunMemory {
     }
     if (version.markdown === undefined) return undefined;
     const read =
-      query.get("blocks") === "true" ? this.#parser.versionBlocks(version.markdown) : undefined;
+      query.get("blocks") === "true"
+        ? this.#parser.versionBlocks(version.markdown, version.rendererVersion ?? null)
+        : undefined;
     if (read !== undefined && isRefusal(read)) return jsonRead(read.body, read.status);
     const markdown = read?.markdown ?? version.markdown;
     return jsonRead({
       ...version.listed,
       markdown,
+      renderer_version:
+        read === undefined ? (version.rendererVersion ?? null) : read.rendererVersion,
       sha256: hex(markdown),
       ...(read === undefined
         ? {}

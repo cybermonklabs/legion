@@ -206,9 +206,10 @@ const (
 // TestATypeMigrationAfterTheBackfillIsAdmittedAndLeavesTheFilesSchema runs them with every type
 // migration after the backfill over a store that holds none of them. The runner applies them
 // and every later migration in version order, and the store must build the file's schema and keep
-// what the backfill wrote, as in that test. The control is 20261201193844 with one block type, check
-// say, left at version 14 in its row and in its tuple: run over the store of the release before, it
-// leaves check at 14, below the file's 15, and this test fails naming check
+// what the backfill wrote, as in that test. The control is 20261211211817_graph_supertags_math,
+// the last type migration, with one block type, check say, left at version 16 in its row and in
+// its tuple: run over the store of the release before after the three, it leaves check at 16,
+// below the file's 17, and this test fails naming check
 // (requireEveryBlockTypeCarriesTheFilesVersion).
 func TestThePlanRoleTypeMigrationOverTheReleaseBeforeLeavesTheFilesSchema(t *testing.T) {
 	t.Parallel()

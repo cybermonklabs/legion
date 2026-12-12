@@ -122,6 +122,13 @@
         "default": true
       }
     },
+    "math_block": {
+      "blockId": {
+        "hasDefault": true,
+        "default": null
+      }
+    },
+    "math_inline": {},
     "ordered_list": {
       "blockId": {
         "hasDefault": true,

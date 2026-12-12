@@ -59,7 +59,7 @@ func TestStoredTextReadCountsTheRendersOfAReadOfAVersionedDocument(t *testing.T)
 	stored := latestVersionMarkdown(t, service, artifactID)
 
 	renders := countRenders(t)
-	markdown, token, err := service.TextWithToken(context.Background(), artifactID)
+	markdown, token, _, err := service.TextWithToken(context.Background(), artifactID)
 	counted := len(renders())
 	if err != nil {
 		t.Fatalf("read the document's text: %v", err)
@@ -163,7 +163,7 @@ func TestStoredTextReadReadsARoomHoldingAnUnstoredUpdate(t *testing.T) {
 	defer release()
 
 	renders := countRenders(t)
-	markdown, token, err := service.TextWithToken(context.Background(), artifactID)
+	markdown, token, _, err := service.TextWithToken(context.Background(), artifactID)
 	counted := len(renders())
 	if err != nil {
 		t.Fatalf("read the document's text: %v", err)
@@ -197,7 +197,7 @@ func TestStoredTextReadReadsTheRoomAfterAnAnchorWriteMovedTheStamp(t *testing.T)
 	}
 
 	renders := countRenders(t)
-	markdown, token, err := service.TextWithToken(context.Background(), artifactID)
+	markdown, token, _, err := service.TextWithToken(context.Background(), artifactID)
 	counted := len(renders())
 	if err != nil {
 		t.Fatalf("read the document's text: %v", err)
@@ -240,14 +240,14 @@ func TestStoredTextReadReadsTheRoomForAVersionOfAnotherRendererVersion(t *testin
 			service.settle = time.Hour
 			seedSettledDocument(t, service, artifactID, looseList)
 			respellLatestVersion(t, service.store, artifactID, respelledLooseList, pmdoc.RendererVersion)
-			if markdown, _, err := service.TextWithToken(context.Background(), artifactID); err != nil || markdown != respelledLooseList {
+			if markdown, _, _, err := service.TextWithToken(context.Background(), artifactID); err != nil || markdown != respelledLooseList {
 				t.Fatalf("with this build's renderer version the read answered %q (%v), want the stored %q",
 					markdown, err, respelledLooseList)
 			}
 			respellLatestVersion(t, service.store, artifactID, respelledLooseList, version.renderer)
 
 			renders := countRenders(t)
-			markdown, token, err := service.TextWithToken(context.Background(), artifactID)
+			markdown, token, _, err := service.TextWithToken(context.Background(), artifactID)
 			counted := len(renders())
 			if err != nil {
 				t.Fatalf("read the document's text: %v", err)
@@ -288,7 +288,7 @@ func TestStoredTextReadReadsTheRoomForAVersionWhoseRendererWroteADirectiveLikeLi
 	}
 
 	renders := countRenders(t)
-	markdown, token, err := service.TextWithToken(context.Background(), artifactID)
+	markdown, token, _, err := service.TextWithToken(context.Background(), artifactID)
 	counted := len(renders())
 	if err != nil {
 		t.Fatalf("read the document's text: %v", err)
@@ -350,7 +350,7 @@ func TestStoredTextReadReadsARoomWhoseCommitNoDrainHasClassified(t *testing.T) {
 			service.settle = time.Hour
 			seedSettledDocument(t, service, artifactID, "The quick brown fox.\n")
 			ctx := context.Background()
-			_, versioned, err := service.TextWithToken(ctx, artifactID)
+			_, versioned, _, err := service.TextWithToken(ctx, artifactID)
 			if err != nil {
 				t.Fatalf("read the settled document's token: %v", err)
 			}
@@ -401,7 +401,10 @@ func TestStoredTextReadReadsARoomWhoseCommitNoDrainHasClassified(t *testing.T) {
 				name string
 				read func() (markdown, token string, err error)
 			}{
-				{"TextWithToken", func() (string, string, error) { return service.TextWithToken(ctx, artifactID) }},
+				{"TextWithToken", func() (string, string, error) {
+					markdown, token, _, err := service.TextWithToken(ctx, artifactID)
+					return markdown, token, err
+				}},
 				{"TextWithAsks", func() (string, string, error) {
 					text, err := service.TextWithAsks(ctx, artifactID, false)
 					return text.Markdown, text.Token, err
@@ -436,7 +439,8 @@ func TestStoredTextReadChecksUnstoredCountsAfterClassification(t *testing.T) {
 		read func(context.Context, *Service, string) (markdown, token string, err error)
 	}{
 		{"TextWithToken", func(ctx context.Context, service *Service, artifactID string) (string, string, error) {
-			return service.TextWithToken(ctx, artifactID)
+			markdown, token, _, err := service.TextWithToken(ctx, artifactID)
+			return markdown, token, err
 		}},
 		{"TextWithAsks", func(ctx context.Context, service *Service, artifactID string) (string, string, error) {
 			text, err := service.TextWithAsks(ctx, artifactID, false)
@@ -461,7 +465,7 @@ func TestStoredTextReadChecksUnstoredCountsAfterClassification(t *testing.T) {
 			}
 			seedSettledDocument(t, service, artifactID, "The quick brown fox.\n")
 			ctx := context.Background()
-			_, versioned, err := service.TextWithToken(ctx, artifactID)
+			_, versioned, _, err := service.TextWithToken(ctx, artifactID)
 			if err != nil {
 				t.Fatalf("read the settled document's token: %v", err)
 			}

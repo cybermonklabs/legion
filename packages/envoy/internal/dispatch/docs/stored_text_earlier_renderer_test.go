@@ -23,7 +23,7 @@ func TestATextReadOfAVersionAnEarlierRendererWroteUnderTheSameStampAnswersOneTex
 		t.Fatalf("store the earlier renderer's bytes under renderer version 4: %v", err)
 	}
 
-	text, token, err := service.TextWithToken(context.Background(), artifactID)
+	text, token, _, err := service.TextWithToken(context.Background(), artifactID)
 	if err != nil {
 		t.Fatalf("read the document's text: %v", err)
 	}

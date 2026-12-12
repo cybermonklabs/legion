@@ -159,7 +159,7 @@ func BenchmarkABlockPlacedInAMebibyteContainerWhoseLinesRepeatItsText(b *testing
 	shape := &mebibyteList
 	shape.Do(func() {
 		shape.list, shape.block = listWhoseLinesRepeatItsBlock(5_000, 63)
-		shape.size = pmdoc.MeasureDocument(shape.list)
+		shape.size = pmdoc.MeasureDocument(shape.list, false)
 		b.Logf("the list is %d bytes and %d elements (counted %t)", shape.size.Bytes, shape.size.Elements, shape.size.Counted)
 	})
 	if shape.size.TooLong() || shape.size.TooHeavy() {
@@ -332,7 +332,7 @@ func BenchmarkARequestPlacing256BlocksOfAMebibyteList(b *testing.B) {
 	shape := &paragraphList
 	shape.Do(func() {
 		shape.list, shape.texts = mebibyteListOfParagraphs()
-		shape.size = pmdoc.MeasureDocument(shape.list)
+		shape.size = pmdoc.MeasureDocument(shape.list, false)
 		b.Logf("the list is %d bytes and %d elements (counted %t)", shape.size.Bytes, shape.size.Elements, shape.size.Counted)
 	})
 	if shape.size.TooLong() || shape.size.TooHeavy() {
@@ -485,7 +485,7 @@ func placeRequestAsDocument(markdown, outer string, texts []string) []string {
 			continue
 		}
 		if !parsed {
-			nested, parsed = footnoteParseOf(markdown, "document", true).Nested, true
+			nested, parsed = footnoteParseOf(markdown, "document", pmdoc.RenderingRead{}, true).Nested, true
 		}
 		if prefix, found := rangedPrefix(markdown, nested, texts[index]); found {
 			prefixes[index] = prefix
@@ -519,13 +519,13 @@ func TestARequestPlacesBlocksWithManyCopiesAsTheirDocumentDoes(t *testing.T) {
 		t.Run(shape.name, func(t *testing.T) {
 			list, texts := shape.build()
 			markdown := list + "\n"
-			size := pmdoc.MeasureDocument(markdown)
+			size := pmdoc.MeasureDocument(markdown, false)
 			t.Logf("the document is %d bytes and %d elements (counted %t)", size.Bytes, size.Elements, size.Counted)
 			if size.TooLong() || size.TooHeavy() {
 				t.Fatalf("the document is %d bytes and %d elements (counted %t), past the %d bytes and %d elements one upload may send",
 					size.Bytes, size.Elements, size.Counted, pmdoc.MaxDocumentBytes, pmdoc.MaxDocumentElements)
 			}
-			nested := footnoteParseOf(markdown, "document", true).Nested
+			nested := footnoteParseOf(markdown, "document", pmdoc.RenderingRead{}, true).Nested
 			parsed := make([]string, len(texts))
 			for index, text := range texts {
 				prefix, found := rangedPrefix(markdown, nested, text)
@@ -555,9 +555,9 @@ func BenchmarkARequestPlacingBlocksWithManyCopiesInOneContainer(b *testing.B) {
 			shape.once.Do(func() {
 				shape.list, shape.texts = shape.build()
 				shape.document = shape.list + "\n"
-				shape.size = pmdoc.MeasureDocument(shape.document)
+				shape.size = pmdoc.MeasureDocument(shape.document, false)
 				b.Logf("the document is %d bytes and %d elements (counted %t)", shape.size.Bytes, shape.size.Elements, shape.size.Counted)
-				nested := footnoteParseOf(shape.document, "document", true).Nested
+				nested := footnoteParseOf(shape.document, "document", pmdoc.RenderingRead{}, true).Nested
 				shape.parsed = make([]string, len(shape.texts))
 				for index, text := range shape.texts {
 					prefix, found := rangedPrefix(shape.document, nested, text)
@@ -574,7 +574,7 @@ func BenchmarkARequestPlacingBlocksWithManyCopiesInOneContainer(b *testing.B) {
 			if shape.unranged > 0 {
 				b.Fatalf("the parse of the document gives %d of its %d paragraphs no range", shape.unranged, len(shape.texts))
 			}
-			footnoteParseOf(shape.document, "document", true)
+			footnoteParseOf(shape.document, "document", pmdoc.RenderingRead{}, true)
 			b.ReportAllocs()
 			b.ResetTimer()
 			for range b.N {
@@ -613,7 +613,7 @@ func TestTheReferenceTargetsReadDrawsAnUnplacedBlockAsItsDocumentsParseDoes(t *t
 	t.Parallel()
 	list, texts := listWithDistinctQuotedCopies()
 	document := list + "\n"
-	size := pmdoc.MeasureDocument(document)
+	size := pmdoc.MeasureDocument(document, false)
 	t.Logf("the document is %d bytes and %d elements (counted %t)", size.Bytes, size.Elements, size.Counted)
 	if size.TooLong() || size.TooHeavy() {
 		t.Fatalf("the document is %d bytes and %d elements (counted %t), past the %d bytes and %d elements one upload may send",
@@ -685,7 +685,7 @@ func TestTheReferenceTargetsReadDrawsAnUnplacedBlockAsItsDocumentsParseDoes(t *t
 		}
 	}
 
-	nested := footnoteParseOf(document, uploaded.ID, true).Nested
+	nested := footnoteParseOf(document, uploaded.ID, pmdoc.RenderingRead{}, true).Nested
 	for index, text := range texts {
 		what := "placed"
 		if unplaced[index] {

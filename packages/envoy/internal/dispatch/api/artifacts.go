@@ -1039,6 +1039,9 @@ func (s *server) storeArtifact(
 		documentSummary = &input.summary
 	}
 	var documentMarkdown string
+	// documentRenderer is the renderer version the document's version row is stamped with
+	// (docs.WrittenText.Renderer), which names the grammar documentMarkdown is read in.
+	var documentRenderer *int
 	// documentReadBack is the rendering this write stored, read back by its own parse (docs'
 	// Ledger.ReadBackOf), which the task count and the advice's blocks read in place of parsing
 	// the same markdown again (docs.RecordWrittenTaskProgress, documentBlocksFor).
@@ -1075,7 +1078,7 @@ func (s *server) storeArtifact(
 			s.writeUploadDocumentError(w, r, tx, err, input.name, artifact.ID)
 			return
 		}
-		documentMarkdown, version, documentReadBack, documentChanges, indexedBlocks = written.Markdown, written.Version, written.ReadBack, written.Changes, written.Blocks
+		documentMarkdown, documentRenderer, version, documentReadBack, documentChanges, indexedBlocks = written.Markdown, written.Renderer, written.Version, written.ReadBack, written.Changes, written.Blocks
 	} else {
 		// An upload over a file or an image that already exists names the token of the version
 		// it is replacing, as a document's does, checked here under the owner's lock against the
@@ -1110,7 +1113,7 @@ func (s *server) storeArtifact(
 		// stores (docs.MoveApprovalAsk). The move's writes and its event are queued after the
 		// version's; Commit publishes the event before this route publishes its own.
 		if err := docs.MoveApprovalAsk(
-			documentCtx, tx, s.deps.Events, artifact.ID, version, documentMarkdown, actor, false, s.deps.Origins,
+			documentCtx, tx, s.deps.Events, artifact.ID, version, documentMarkdown, documentRenderer, actor, false, s.deps.Origins,
 		); err != nil {
 			s.writeHandlerError(w, r, err)
 			return
@@ -1124,7 +1127,7 @@ func (s *server) storeArtifact(
 		// are as this transaction's own queued writes leave them, its own writes join the queue,
 		// and its events reach the ledger beside the move's.
 		if err := docs.CarryUploadedApproval(
-			documentCtx, tx, s.deps.Events, s.deps.SpecForm.carryBreaksForm, artifact.ID, version.Number, documentMarkdown, documentReadBack, s.deps.Origins,
+			documentCtx, tx, s.deps.Events, s.deps.SpecForm.carryBreaksForm, artifact.ID, version.Number, documentMarkdown, documentRenderer, documentReadBack, s.deps.Origins,
 		); err != nil {
 			s.writeHandlerError(w, r, err)
 			return
@@ -1240,7 +1243,7 @@ func (s *server) storeArtifact(
 	s.publish(r.Context(), appendedEvents(published...)...)
 	var blocks *documentBlocks
 	if kind == "doc" {
-		blocks = documentBlocksFor(documentReadBack, documentMarkdown)
+		blocks = documentBlocksFor(documentReadBack, documentMarkdown, pmdoc.StampReadsMath(documentRenderer))
 	}
 	if advice != nil {
 		advice.documentBlocks = blocks
@@ -1325,6 +1328,7 @@ type artifactText struct {
 	Unsettled bool                   `json:"unsettled"`
 	Version   *int                   `json:"version"`
 	Blocks    *[]model.ArtifactBlock `json:"blocks,omitempty"`
+	math      bool
 }
 
 func (s *server) getArtifactText(w http.ResponseWriter, r *http.Request) {
@@ -1358,7 +1362,7 @@ func (s *server) getArtifactText(w http.ResponseWriter, r *http.Request) {
 	// unsettled text is no version's stored markdown, so no commit stored its tree.
 	if wantsDisplayTrees(r) {
 		reader := s.readDisplayTrees(r.Context(), true)
-		reader.text(&answer.MarkdownTree, answer.Markdown)
+		reader.rendering(&answer.MarkdownTree, answer.Markdown, answer.math)
 		reader.resolve()
 	}
 	WriteJSON(w, http.StatusOK, answer)
@@ -1431,12 +1435,12 @@ func (s *server) documentText(ctx context.Context, artifactID string, withBlocks
 		}
 	}
 	// kept for one release: stored-ask-state
-	version, unsettled, err := versionOfText(ctx, s.deps.Store.Pool, artifactID, text.Kept)
+	version, unsettled, err := versionOfText(ctx, s.deps.Store.Pool, artifactID, text.Kept, text.KeptMath)
 	if err != nil {
 		return artifactText{}, err
 	}
 	return artifactText{
-		Asks: text.Asks, Markdown: text.Markdown, Token: text.Token, Unsettled: unsettled, Version: version, Blocks: blocks,
+		Asks: text.Asks, Markdown: text.Markdown, math: text.Math, Token: text.Token, Unsettled: unsettled, Version: version, Blocks: blocks,
 	}, nil
 }
 
@@ -1581,14 +1585,20 @@ func (s *server) blockReferences(ctx context.Context, artifactID string) (map[st
 // answers without `download=true`, on all three artifact patterns. Blocks is absent unless the
 // request asked for it with ?blocks=true: then it lists the version's typed blocks
 // (docs.VersionBlocks), and Markdown, with the version's sha256 and size, is the rendering their
-// byte ranges index.
+// byte ranges index. RendererVersion is the stamp of the markdown this answer carries, the
+// grammar a reader reads Markdown in (pmdoc.StampReadsMath): the version row's renderer_version
+// where the answer serves the stored bytes, nil where no renderer stamped them, and with blocks
+// the stamp this build gives its own rendering (docs.RendererVersionFor), RendererVersion or
+// MathRendererVersion where the render wrote math. A Dispatch that predates the field answers
+// none, which a reader takes as an unstamped version.
 type artifactVersionText struct {
 	Markdown string `json:"markdown"`
 	// MarkdownTree is the ProseMirror tree Markdown is shown as, present only for a caller that
 	// sent `Dispatch-Trees: 1`.
 	MarkdownTree displaymodel.DisplayTree `json:"markdown_tree,omitempty"`
 	model.Version
-	Blocks *[]model.ArtifactBlock `json:"blocks,omitempty"`
+	RendererVersion *int                   `json:"renderer_version" description:"The stamp of the markdown this answer carries, which names the grammar a reader reads it in: at or above 100 the math grammar, where a formula between dollars is math, and below 100 or null the base grammar, where every dollar is text. It is the version's own renderer_version where the answer serves the stored markdown, null where no renderer stamped it, and with blocks the stamp this build gives its own rendering of the version. A Dispatch older than this field sends none, which reads as null."`
+	Blocks          *[]model.ArtifactBlock `json:"blocks,omitempty"`
 }
 
 // maxIntegerColumn is the largest number a Postgres integer column holds. A number the caller
@@ -1665,7 +1675,10 @@ func (s *server) getArtifactVersion(w http.ResponseWriter, r *http.Request) {
 // /api/v2/artifacts/{id}/versions/{number} (getArtifactVersionV2). download answers a document's
 // Markdown, and every kind's bytes, as a download. withBlocks adds to a document version's JSON
 // that version's typed blocks (docs.VersionBlocks), /api/v1's `blocks=true` and /api/v2's
-// `include=blocks`. What the version stores decides how it is served, not the artifact's kind: a
+// `include=blocks`. A document version's JSON names the stamp of the markdown it carries
+// (artifactVersionText.RendererVersion): the row's renderer_version for the stored bytes, and
+// with blocks the stamp this build gives its own rendering. What the version stores decides how
+// it is served, not the artifact's kind: a
 // document holds a version that stores bytes and no Markdown when an upload made a file or an image
 // that document (storeArtifact), and that version is served as the file it was. The version of the
 // route that called it (requestAPIVersion) decides the validator of a download and of a file's
@@ -1682,9 +1695,10 @@ func (s *server) serveArtifactVersion(w http.ResponseWriter, r *http.Request, ar
 	// file's bytes instead; a version of a file or an image stores bytes.
 	var version model.Version
 	var stored *string
+	var stamp *int
 	if artifact.Kind == "doc" {
 		var err error
-		if version, stored, err = s.loadVersion(r.Context(), s.deps.Store.Pool, artifact.ID, number); err != nil {
+		if version, stored, stamp, err = s.loadVersion(r.Context(), s.deps.Store.Pool, artifact.ID, number); err != nil {
 			s.writeHandlerError(w, r, err)
 			return
 		}
@@ -1694,6 +1708,7 @@ func (s *server) serveArtifactVersion(w http.ResponseWriter, r *http.Request, ar
 	filename := versionFilename(artifact.Name, stored != nil, number, latest)
 	if stored != nil {
 		markdown := *stored
+		math := pmdoc.StampReadsMath(stamp)
 		if download {
 			// The download is the Markdown file itself, not the JSON that wraps it: the text the
 			// JSON's `markdown` field holds, with no display tree read. /api/v2 tags it with the
@@ -1721,8 +1736,11 @@ func (s *server) serveArtifactVersion(w http.ResponseWriter, r *http.Request, ar
 			// The version's own blocks, never the live tree's, and none of what describeBlocks adds
 			// from the live document's rows: a comment count or an embedding state is the live
 			// document's, not this version's. A block's range indexes the rendering it was read
-			// from, so the answer carries that text, its digest and its size.
-			rendered, listed, err := docs.VersionBlocks(markdown)
+			// from, so the answer carries that text, its digest, its size and its stamp, which is
+			// this build's for its own rendering and can differ from the stored version's: a newer
+			// build's stamp on a text this build renders again in the base grammar would have a
+			// reader take a bare text dollar for a formula.
+			rendered, listed, renderedMath, err := docs.VersionBlocks(markdown, stamp)
 			if err != nil {
 				s.writeHandlerError(w, r, err)
 				return
@@ -1731,6 +1749,7 @@ func (s *server) serveArtifactVersion(w http.ResponseWriter, r *http.Request, ar
 				listed = []model.ArtifactBlock{}
 			}
 			markdown, blocks = rendered, &listed
+			math, stamp = renderedMath, new(docs.RendererVersionFor(renderedMath))
 			size := len(markdown)
 			version.Size = &size
 		}
@@ -1747,8 +1766,8 @@ func (s *server) serveArtifactVersion(w http.ResponseWriter, r *http.Request, ar
 		// read again far more often than it is written, which is what makes the first read's
 		// store worth its one statement.
 		reader := s.readVersionDisplayTrees(r.Context(), wantsDisplayTrees(r))
-		answer := artifactVersionText{Markdown: markdown, Version: version, Blocks: blocks}
-		reader.text(&answer.MarkdownTree, markdown)
+		answer := artifactVersionText{Markdown: markdown, Version: version, RendererVersion: stamp, Blocks: blocks}
+		reader.rendering(&answer.MarkdownTree, markdown, math)
 		reader.resolve()
 		WriteJSON(w, http.StatusOK, answer)
 		return
@@ -1772,6 +1791,7 @@ func (s *server) serveArtifactVersion(w http.ResponseWriter, r *http.Request, ar
 // version that stores neither has no type its row records.
 type storedVersion struct {
 	markdown *string
+	stamp    *int
 	file     bool
 }
 
@@ -1782,7 +1802,7 @@ type storedVersion struct {
 // (documentMarkdownAt).
 func (s *server) versionsMarkdown(ctx context.Context, artifactID string, numbers []int) (map[int]storedVersion, error) {
 	rows, err := s.deps.Store.Pool.Query(ctx, `
-		select number, markdown, content is not null or sha256 is not null from artifact_versions
+		select number, markdown, renderer_version, content is not null or sha256 is not null from artifact_versions
 		where artifact_id = $1::uuid and number = any($2::int[])
 	`, artifactID, numbers)
 	if err != nil {
@@ -1793,7 +1813,7 @@ func (s *server) versionsMarkdown(ctx context.Context, artifactID string, number
 	for rows.Next() {
 		var number int
 		var version storedVersion
-		if err := rows.Scan(&number, &version.markdown, &version.file); err != nil {
+		if err := rows.Scan(&number, &version.markdown, &version.stamp, &version.file); err != nil {
 			return nil, err
 		}
 		stored[number] = version
@@ -2890,28 +2910,29 @@ func (s *server) loadVersions(ctx context.Context, q queryer, artifactID string)
 // so its size is that markdown's length rather than a second read of the column. The markdown is
 // nil for a version that stores a file's bytes instead, one a document holds from before an upload
 // made it a document (storeArtifact), and the version is then read for no more than that.
-func (s *server) loadVersion(ctx context.Context, q queryer, artifactID string, number int) (model.Version, *string, error) {
+func (s *server) loadVersion(ctx context.Context, q queryer, artifactID string, number int) (model.Version, *string, *int, error) {
 	var version model.Version
 	var authors []byte
 	var markdown *string
+	var stamp *int
 	if err := q.QueryRow(ctx, `
-		select v.number, v.named, v.summary, v.authors, v.created_at, v.mime, v.sha256, v.markdown
+		select v.number, v.named, v.summary, v.authors, v.created_at, v.mime, v.sha256, v.markdown, v.renderer_version
 		from artifact_versions v where v.artifact_id = $1 and v.number = $2
 	`, artifactID, number).Scan(
 		&version.Number, &version.Named, &version.Summary, &authors, &version.CreatedAt,
-		&version.MIME, &version.SHA256, &markdown,
+		&version.MIME, &version.SHA256, &markdown, &stamp,
 	); err != nil {
-		return model.Version{}, nil, err
+		return model.Version{}, nil, nil, err
 	}
 	if markdown == nil {
-		return version, nil, nil
+		return version, nil, stamp, nil
 	}
 	if err := json.Unmarshal(authors, &version.Authors); err != nil {
-		return model.Version{}, nil, fmt.Errorf("decode version authors: %w", err)
+		return model.Version{}, nil, nil, fmt.Errorf("decode version authors: %w", err)
 	}
 	size := len(*markdown)
 	version.Size = &size
-	return version, markdown, nil
+	return version, markdown, stamp, nil
 }
 
 // artifactKind is what an upload is stored as - doc, image or file - and the type a file or an

@@ -9,7 +9,20 @@ import { schemaCreatable } from "./schema-creatable";
  * can be of the other build; the page reads no schema from it. The proof-editor checks the shape
  * when it builds an editor or the headless engine from it.
  */
-export const compiledBlockSchema = manifest as unknown as BlockSchema;
+declare const __DISPATCH_TEST_CREATE_STAGED__: boolean;
+
+const compiled = manifest as unknown as BlockSchema;
+export const compiledBlockSchema: BlockSchema =
+  typeof __DISPATCH_TEST_CREATE_STAGED__ !== "undefined" && __DISPATCH_TEST_CREATE_STAGED__
+    ? {
+        ...compiled,
+        nodes: compiled.nodes?.map((node) =>
+          node.name === "math_inline" || node.name === "math_block"
+            ? { ...node, creatable_since: compiled.version }
+            : node
+        ),
+      }
+    : compiled;
 
 /** R for the manifest this page was built with, which its document connections present. */
 export const compiledSchemaCreatable = schemaCreatable(compiledBlockSchema);

@@ -1281,7 +1281,13 @@ func (s *server) answerMessageDelivery(w http.ResponseWriter, r *http.Request, i
 		return
 	}
 	if input.Body != nil {
-		body := pmdoc.LineFeeds(*input.Body)
+		// A message's body: line feeds alone but in the body of a display formula, whose bytes
+		// are the formula's (pmdoc.DisplayGrammar.LineFeeds), as the message route stores one.
+		body, err := pmdoc.DisplayGrammarNow().LineFeeds(*input.Body)
+		if err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
 		input.Body = &body
 		if strings.TrimSpace(*input.Body) == "" {
 			writeError(w, r, apicode.MessageInput, "message body is required")

@@ -2,7 +2,8 @@ import { afterEach, expect, mock, spyOn, test } from "bun:test";
 import type { EditorView } from "@milkdown/kit/prose/view";
 import { EDIT_REDRAW_DELAY_MS } from "../src/mermaid-code-block-view";
 import { type MermaidDrawer, type MermaidDrawing, mermaidSvgElement } from "../src/mermaid-svg";
-import { withMarksEditor } from "./marks-editor";
+import { mathBlockSchema } from "./block-schema-fixture";
+import { formulasDrawn, withMarksEditor } from "./marks-editor";
 
 // The view's redraw timer is the happy-dom window's own `setTimeout`, which Bun's fake timers do
 // not drive, so the cases that edit hold the redraw themselves (`withHeldRedraws`): a case finds
@@ -458,5 +459,88 @@ test("an edit answered unavailable (no renderer can draw it) clears the earlier 
         expect(block.code.textContent).toBe(`${FIRST}\n  B --> C`);
       }),
     { drawMermaid }
+  );
+});
+
+/** The id of each block of `types` in `view`'s document, in document order. */
+function blockIdsOf(view: EditorView, types: readonly string[]): string[] {
+  const ids: string[] = [];
+  view.state.doc.descendants((node) => {
+    if (types.includes(node.type.name)) ids.push(String(node.attrs.blockId));
+  });
+  return ids;
+}
+
+/** Gives each block of `types` in `view`'s document the id `<prefix>-<its position>`, in one
+ *  transaction that changes nothing else, as a collaborator's edit or an undo can. */
+function renameBlocks(view: EditorView, types: readonly string[], prefix: string): void {
+  const tr = view.state.tr;
+  view.state.doc.descendants((node, pos) => {
+    if (types.includes(node.type.name)) tr.setNodeAttribute(pos, "blockId", `${prefix}-${pos}`);
+  });
+  view.dispatch(tr);
+}
+
+// `focusBlock` and a block link find a block by the id its view shows. An update that changes a
+// code block's id alone keeps the block's view, so the view shows the new id itself.
+test("a code block's view shows its block's new id after an update that changes nothing else, and keeps its drawing", async () => {
+  const { drawMermaid, requests } = fakeDrawer();
+  await withMarksEditor(
+    `\`\`\`js\nconst x = 1;\n\`\`\`\n\n${ONE_DIAGRAM}`,
+    ({ handle, view }) => {
+      const [plain, mermaid] = blocks(view);
+      if (!plain || !mermaid) throw new Error("the document draws two code blocks");
+      requests[0]?.answer(diagram(view.dom.ownerDocument, "drawn"));
+      const frames = [plain.frame, mermaid.frame];
+      const before = blockIdsOf(view, ["code_block"]);
+      expect(frames.map((frame) => frame.getAttribute("data-block-id"))).toEqual(before);
+
+      renameBlocks(view, ["code_block"], "renamed");
+
+      const after = blockIdsOf(view, ["code_block"]);
+      const [keptPlain, keptMermaid] = blocks(view);
+      expect(keptPlain?.frame).toBe(plain.frame);
+      expect(keptMermaid?.frame).toBe(mermaid.frame);
+      expect(frames.map((frame) => frame.getAttribute("data-block-id"))).toEqual(after);
+      // The diagram keeps its drawing and asks for none.
+      expect(shownDiagram(mermaid)).toBe("drawn");
+      expect(requests).toHaveLength(1);
+      for (const id of after) expect(handle.focusBlock(id)).toBe(true);
+      for (const id of before) expect(handle.focusBlock(id)).toBe(false);
+    },
+    { drawMermaid }
+  );
+});
+
+test("a formula's view shows its block's new id after an update that changes nothing else, a math fence's as a display formula's", async () => {
+  await withMarksEditor(
+    "$$\nx^2\n$$\n",
+    async ({ handle, view }) => {
+      // A stored `math` fence, which the code-block view hands to the formula view.
+      const { schema } = view.state;
+      view.dispatch(
+        view.state.tr.insert(
+          view.state.doc.content.size,
+          schema.nodes.code_block.create({ language: "math" }, schema.text("y^2"))
+        )
+      );
+      await formulasDrawn();
+      const types = ["math_block", "code_block"];
+      const drawn = [...view.dom.querySelectorAll<HTMLElement>('[data-math="block"]')];
+      const before = blockIdsOf(view, types);
+      expect(drawn).toHaveLength(2);
+      expect(drawn.map((formula) => formula.getAttribute("data-block-id"))).toEqual(before);
+
+      renameBlocks(view, types, "formula");
+
+      const after = blockIdsOf(view, types);
+      const kept = [...view.dom.querySelectorAll<HTMLElement>('[data-math="block"]')];
+      expect(kept).toHaveLength(2);
+      for (const [index, formula] of kept.entries()) expect(formula).toBe(drawn[index]);
+      expect(kept.map((formula) => formula.getAttribute("data-block-id"))).toEqual(after);
+      for (const id of after) expect(handle.focusBlock(id)).toBe(true);
+      for (const id of before) expect(handle.focusBlock(id)).toBe(false);
+    },
+    { blockSchema: mathBlockSchema }
   );
 });

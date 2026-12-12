@@ -22,10 +22,11 @@ func (s storedReading) misread() misread {
 	return misread{kind: "doc", reason: s.difference}
 }
 
-// storedMisread compares the exact stored text with the tree it was written from.
+// storedMisread compares the exact stored text with the tree it was written from, reading markdown
+// in the grammar its writer wrote it in: the math grammar where math says so (readStored).
 // Uploads and edits use this same comparison, including text, marks and attributes.
-func storedMisread(doc *Node, markdown string) (reading storedReading, refused error, err error) {
-	read, err := readStored(doc, markdown)
+func storedMisread(doc *Node, markdown string, math bool) (reading storedReading, refused error, err error) {
+	read, err := readStored(doc, markdown, math)
 	if err != nil {
 		if errors.Is(err, ErrSchema) {
 			return storedReading{}, err, nil
@@ -63,17 +64,24 @@ type StoredVerdict struct {
 // (refusedStoredVerdict). before's block ids are those after holds the same blocks under, so a
 // caller that stamped ids on the blocks it found without one passes the tree it stamped. A nil
 // before excuses nothing, and non-schema errors remain errors.
-func RefuseMisreadStored(before *Node, previous string, after *Node, markdown string) (StoredVerdict, error) {
-	reading, refused, err := storedMisread(after, markdown)
+//
+// Each text is read in the grammar its writer wrote it in, which only the caller knows: markdown
+// in the math grammar where math says so, the grammar of the render that wrote it (WritesMath,
+// Layout.WritesMath), and previous where previousMath says so, by where the caller got it (a
+// rendering by its render's grammar, a stored version by its stamp, StampReadsMath). Neither is
+// read in this build's input grammar, which on a build that creates no math reads a formula the
+// writer wrote as text.
+func RefuseMisreadStored(before *Node, previous string, previousMath bool, after *Node, markdown string, math bool) (StoredVerdict, error) {
+	reading, refused, err := storedMisread(after, markdown, math)
 	switch {
 	case err != nil:
 		return StoredVerdict{}, err
 	case refused != nil:
-		return refusedStoredVerdict(before, previous, after, refused)
+		return refusedStoredVerdict(before, previous, previousMath, after, refused)
 	case reading.difference == "":
 		return StoredVerdict{}, nil
 	}
-	known, err := storedMisreadsOf(before, previous)
+	known, err := storedMisreadsOf(before, previous, previousMath)
 	if err != nil {
 		return StoredVerdict{}, err
 	}
@@ -98,13 +106,14 @@ func RefuseMisreadStored(before *Node, previous string, after *Node, markdown st
 // parser refuses alone was refused alone under the same id and class before (setAside,
 // refusedBefore), and one of those parts explains the whole refusal. The parser then reads
 // nothing of the text, so the rest is judged as a stored text of its own: after with those parts
-// set aside, rendered, against before and previous, whose refused parts storedMisreadsOf sets
-// aside the same way.
-func refusedStoredVerdict(before *Node, previous string, after *Node, refused error) (StoredVerdict, error) {
+// set aside, rendered, in the grammar that render writes (RenderWritingMath), against before and
+// previous, read where previousMath says so, whose refused parts storedMisreadsOf sets aside the
+// same way.
+func refusedStoredVerdict(before *Node, previous string, previousMath bool, after *Node, refused error) (StoredVerdict, error) {
 	if before == nil {
 		return StoredVerdict{Refusal: refuseMisread(misread{}, refused, nil)}, nil
 	}
-	_, previousRefused, err := storedMisread(before, previous)
+	_, previousRefused, err := storedMisread(before, previous, previousMath)
 	if err != nil {
 		return StoredVerdict{}, err
 	}
@@ -122,11 +131,11 @@ func refusedStoredVerdict(before *Node, previous string, after *Node, refused er
 	if len(rest.Children) == 0 {
 		return StoredVerdict{Excused: parts}, nil
 	}
-	markdown, err := Render(rest)
+	markdown, math, err := RenderWritingMath(rest)
 	if err != nil {
 		return StoredVerdict{}, err
 	}
-	verdict, err := RefuseMisreadStored(before, previous, rest, markdown)
+	verdict, err := RefuseMisreadStored(before, previous, previousMath, rest, markdown, math)
 	if err != nil {
 		return StoredVerdict{}, err
 	}
@@ -312,15 +321,16 @@ type storedMisreads struct {
 
 // storedMisreadsOf is what before, stored as previous, already read back otherwise: each
 // difference by block id, and the lists and list items whose spread its markdown did not carry.
-// Where the parser refuses previous, they are read from before with every part the parser refuses
-// alone set aside (setAside), rendered; where that is refused as well, or before is nil, nothing
-// is known.
-func storedMisreadsOf(before *Node, previous string) (*storedMisreads, error) {
+// previous is read in the math grammar where previousMath says so. Where the parser refuses
+// previous, they are read from before with every part the parser refuses alone set aside
+// (setAside), rendered, and read in the grammar that render wrote (RenderWritingMath); where that
+// is refused as well, or before is nil, nothing is known.
+func storedMisreadsOf(before *Node, previous string, previousMath bool) (*storedMisreads, error) {
 	known := &storedMisreads{}
 	if before == nil {
 		return known, nil
 	}
-	reading, refused, err := storedMisread(before, previous)
+	reading, refused, err := storedMisread(before, previous, previousMath)
 	if err != nil {
 		return known, err
 	}
@@ -329,11 +339,11 @@ func storedMisreadsOf(before *Node, previous string) (*storedMisreads, error) {
 		if err != nil || len(rest.Children) == 0 {
 			return known, err
 		}
-		markdown, err := Render(rest)
+		markdown, math, err := RenderWritingMath(rest)
 		if err != nil {
 			return known, err
 		}
-		if reading, refused, err = storedMisread(rest, markdown); err != nil || refused != nil {
+		if reading, refused, err = storedMisread(rest, markdown, math); err != nil || refused != nil {
 			return known, err
 		}
 		before = rest

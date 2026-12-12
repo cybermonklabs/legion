@@ -41,7 +41,7 @@ type Pointer = { ref: string; document: string; checkedAtWrite: boolean };
  * pmdoc.BlockPointers, not from the text of a block. A value Dispatch refuses is an error, since
  * Dispatch refuses the document that holds it. */
 function* blockPointers(markdown: string, source: string): Iterable<Pointer> {
-  for (const { type, opener } of typedBlockOpeners(markdown)) {
+  for (const { type, opener } of typedBlockOpeners(markdown, false)) {
     const declared = pointerAttributes.get(type);
     if (declared === undefined || declared.size === 0) continue;
     const attributes = opener.slice(opener.indexOf("{") + 1, opener.lastIndexOf("}"));

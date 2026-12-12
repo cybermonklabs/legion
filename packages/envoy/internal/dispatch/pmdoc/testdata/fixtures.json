@@ -64284,6 +64284,4385 @@
     }
   },
   {
+    "name": "math-base-text",
+    "markdown": "![````\n \\$](dispatch://CORE-1)$x$",
+    "pm_json": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000001"
+          },
+          "content": [
+            {
+              "type": "image",
+              "attrs": {
+                "src": "dispatch://CORE-1",
+                "alt": "````\n$",
+                "title": null
+              }
+            },
+            {
+              "type": "text",
+              "text": "$x$"
+            }
+          ]
+        }
+      ]
+    },
+    "yjs_update_v1_b64": "AQcBAAcBC3Byb3NlbWlycm9yAwlwYXJhZ3JhcGgHAAEAAwVpbWFnZSgAAQEDc3JjAXcRZGlzcGF0Y2g6Ly9DT1JFLTEoAAEBA2FsdAF3BmBgYGAKJIcBAQYEAAEEAyR4JCgAAQAHYmxvY2tJZAF3CGItMDAwMDAxAA==",
+    "rendered_by_milkdown": "![\\`\\`\\`\\`\n$](dispatch://CORE-1)$x$\n",
+    "reading": {
+      "tables": [],
+      "paragraphs": [
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "$x$"
+        }
+      ]
+    }
+  },
+  {
+    "name": "math-canonical",
+    "markdown": "A dollar written as an escape or a reference before a formula: a\\$$y$ and &#36;$x$.\n\nIn a link [&#36;$x$](https://example.com/a), and in strong text **\\$$z$**.\n\n| Escaped | Reference |\n| --- | --- |\n| a\\$$y$ | &#36;$x$ |\n\nCanonical sources: $a\\$b$, $x\\\\$, $\\$$, $a\\\\\\$b$ and $\\$1$.\n\nAn escaped backslash before a dollar leaves it bare: a\\\\$$y$ stays text.\n\n| Pipes | In a formula |\n| --- | --- |\n| bare pipes | $\\|x\\|$ |\n| pipes after a backslash | $\\Vert x\\Vert$ and $a\\Vert b$ |\n| a pipe after two backslashes | $a\\\\\\|b$ |\n\nBefore $a\nb$ after.\n\n- Before $a\n  b$ after.\n",
+    "pm_json": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000001"
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "A dollar written as an escape or a reference before a formula: a$$y$ and $$x$."
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000002"
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "In a link "
+            },
+            {
+              "type": "text",
+              "marks": [
+                {
+                  "type": "link",
+                  "attrs": {
+                    "href": "https://example.com/a",
+                    "title": null
+                  }
+                }
+              ],
+              "text": "$$x$"
+            },
+            {
+              "type": "text",
+              "text": ", and in strong text "
+            },
+            {
+              "type": "text",
+              "marks": [
+                {
+                  "type": "strong",
+                  "attrs": {
+                    "marker": "*"
+                  }
+                }
+              ],
+              "text": "$$z$"
+            },
+            {
+              "type": "text",
+              "text": "."
+            }
+          ]
+        },
+        {
+          "type": "table",
+          "attrs": {
+            "blockId": "b-000003"
+          },
+          "content": [
+            {
+              "type": "table_header_row",
+              "attrs": {
+                "blockId": "b-000004"
+              },
+              "content": [
+                {
+                  "type": "table_header",
+                  "attrs": {
+                    "colspan": 1,
+                    "rowspan": 1,
+                    "colwidth": null,
+                    "alignment": null,
+                    "blockId": "b-000005"
+                  },
+                  "content": [
+                    {
+                      "type": "paragraph",
+                      "attrs": {
+                        "blockId": "b-000006"
+                      },
+                      "content": [
+                        {
+                          "type": "text",
+                          "text": "Escaped"
+                        }
+                      ]
+                    }
+                  ]
+                },
+                {
+                  "type": "table_header",
+                  "attrs": {
+                    "colspan": 1,
+                    "rowspan": 1,
+                    "colwidth": null,
+                    "alignment": null,
+                    "blockId": "b-000007"
+                  },
+                  "content": [
+                    {
+                      "type": "paragraph",
+                      "attrs": {
+                        "blockId": "b-000008"
+                      },
+                      "content": [
+                        {
+                          "type": "text",
+                          "text": "Reference"
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "type": "table_row",
+              "attrs": {
+                "blockId": "b-000009"
+              },
+              "content": [
+                {
+                  "type": "table_cell",
+                  "attrs": {
+                    "colspan": 1,
+                    "rowspan": 1,
+                    "colwidth": null,
+                    "alignment": null,
+                    "blockId": "b-000010"
+                  },
+                  "content": [
+                    {
+                      "type": "paragraph",
+                      "attrs": {
+                        "blockId": "b-000011"
+                      },
+                      "content": [
+                        {
+                          "type": "text",
+                          "text": "a$$y$"
+                        }
+                      ]
+                    }
+                  ]
+                },
+                {
+                  "type": "table_cell",
+                  "attrs": {
+                    "colspan": 1,
+                    "rowspan": 1,
+                    "colwidth": null,
+                    "alignment": null,
+                    "blockId": "b-000012"
+                  },
+                  "content": [
+                    {
+                      "type": "paragraph",
+                      "attrs": {
+                        "blockId": "b-000013"
+                      },
+                      "content": [
+                        {
+                          "type": "text",
+                          "text": "$$x$"
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000014"
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "Canonical sources: $a$b$, $x\\$, $$$, $a\\$b$ and $$1$."
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000015"
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "An escaped backslash before a dollar leaves it bare: a\\$$y$ stays text."
+            }
+          ]
+        },
+        {
+          "type": "table",
+          "attrs": {
+            "blockId": "b-000016"
+          },
+          "content": [
+            {
+              "type": "table_header_row",
+              "attrs": {
+                "blockId": "b-000017"
+              },
+              "content": [
+                {
+                  "type": "table_header",
+                  "attrs": {
+                    "colspan": 1,
+                    "rowspan": 1,
+                    "colwidth": null,
+                    "alignment": null,
+                    "blockId": "b-000018"
+                  },
+                  "content": [
+                    {
+                      "type": "paragraph",
+                      "attrs": {
+                        "blockId": "b-000019"
+                      },
+                      "content": [
+                        {
+                          "type": "text",
+                          "text": "Pipes"
+                        }
+                      ]
+                    }
+                  ]
+                },
+                {
+                  "type": "table_header",
+                  "attrs": {
+                    "colspan": 1,
+                    "rowspan": 1,
+                    "colwidth": null,
+                    "alignment": null,
+                    "blockId": "b-000020"
+                  },
+                  "content": [
+                    {
+                      "type": "paragraph",
+                      "attrs": {
+                        "blockId": "b-000021"
+                      },
+                      "content": [
+                        {
+                          "type": "text",
+                          "text": "In a formula"
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "type": "table_row",
+              "attrs": {
+                "blockId": "b-000022"
+              },
+              "content": [
+                {
+                  "type": "table_cell",
+                  "attrs": {
+                    "colspan": 1,
+                    "rowspan": 1,
+                    "colwidth": null,
+                    "alignment": null,
+                    "blockId": "b-000023"
+                  },
+                  "content": [
+                    {
+                      "type": "paragraph",
+                      "attrs": {
+                        "blockId": "b-000024"
+                      },
+                      "content": [
+                        {
+                          "type": "text",
+                          "text": "bare pipes"
+                        }
+                      ]
+                    }
+                  ]
+                },
+                {
+                  "type": "table_cell",
+                  "attrs": {
+                    "colspan": 1,
+                    "rowspan": 1,
+                    "colwidth": null,
+                    "alignment": null,
+                    "blockId": "b-000025"
+                  },
+                  "content": [
+                    {
+                      "type": "paragraph",
+                      "attrs": {
+                        "blockId": "b-000026"
+                      },
+                      "content": [
+                        {
+                          "type": "text",
+                          "text": "$|x|$"
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "type": "table_row",
+              "attrs": {
+                "blockId": "b-000027"
+              },
+              "content": [
+                {
+                  "type": "table_cell",
+                  "attrs": {
+                    "colspan": 1,
+                    "rowspan": 1,
+                    "colwidth": null,
+                    "alignment": null,
+                    "blockId": "b-000028"
+                  },
+                  "content": [
+                    {
+                      "type": "paragraph",
+                      "attrs": {
+                        "blockId": "b-000029"
+                      },
+                      "content": [
+                        {
+                          "type": "text",
+                          "text": "pipes after a backslash"
+                        }
+                      ]
+                    }
+                  ]
+                },
+                {
+                  "type": "table_cell",
+                  "attrs": {
+                    "colspan": 1,
+                    "rowspan": 1,
+                    "colwidth": null,
+                    "alignment": null,
+                    "blockId": "b-000030"
+                  },
+                  "content": [
+                    {
+                      "type": "paragraph",
+                      "attrs": {
+                        "blockId": "b-000031"
+                      },
+                      "content": [
+                        {
+                          "type": "text",
+                          "text": "$\\Vert x\\Vert$ and $a\\Vert b$"
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "type": "table_row",
+              "attrs": {
+                "blockId": "b-000032"
+              },
+              "content": [
+                {
+                  "type": "table_cell",
+                  "attrs": {
+                    "colspan": 1,
+                    "rowspan": 1,
+                    "colwidth": null,
+                    "alignment": null,
+                    "blockId": "b-000033"
+                  },
+                  "content": [
+                    {
+                      "type": "paragraph",
+                      "attrs": {
+                        "blockId": "b-000034"
+                      },
+                      "content": [
+                        {
+                          "type": "text",
+                          "text": "a pipe after two backslashes"
+                        }
+                      ]
+                    }
+                  ]
+                },
+                {
+                  "type": "table_cell",
+                  "attrs": {
+                    "colspan": 1,
+                    "rowspan": 1,
+                    "colwidth": null,
+                    "alignment": null,
+                    "blockId": "b-000035"
+                  },
+                  "content": [
+                    {
+                      "type": "paragraph",
+                      "attrs": {
+                        "blockId": "b-000036"
+                      },
+                      "content": [
+                        {
+                          "type": "text",
+                          "text": "$a\\|b$"
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000037"
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "Before $a b$ after."
+            }
+          ]
+        },
+        {
+          "type": "bullet_list",
+          "attrs": {
+            "spread": false,
+            "blockId": "b-000038"
+          },
+          "content": [
+            {
+              "type": "list_item",
+              "attrs": {
+                "label": "•",
+                "listType": "bullet",
+                "spread": false,
+                "checked": null,
+                "blockId": "b-000039"
+              },
+              "content": [
+                {
+                  "type": "paragraph",
+                  "attrs": {
+                    "blockId": "b-000040"
+                  },
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "Before $a b$ after."
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    "yjs_update_v1_b64": "AZgBAQAHAQtwcm9zZW1pcnJvcgMJcGFyYWdyYXBoBwABAAYEAAEBTkEgZG9sbGFyIHdyaXR0ZW4gYXMgYW4gZXNjYXBlIG9yIGEgcmVmZXJlbmNlIGJlZm9yZSBhIGZvcm11bGE6IGEkJHkkIGFuZCAkJHgkLigAAQAHYmxvY2tJZAF3CGItMDAwMDAxhwEAAwlwYXJhZ3JhcGgHAAFRBgQAAVIKSW4gYSBsaW5rIIYBXARsaW5rLXsiaHJlZiI6Imh0dHBzOi8vZXhhbXBsZS5jb20vYSIsInRpdGxlIjpudWxsfYQBXQQkJHgkhgFhBGxpbmsEbnVsbIQBYhUsIGFuZCBpbiBzdHJvbmcgdGV4dCCGAXcGc3Ryb25nDnsibWFya2VyIjoiKiJ9hAF4BCQkeiSGAXwGc3Ryb25nBG51bGyEAX0BLigAAVEHYmxvY2tJZAF3CGItMDAwMDAyhwFRAwV0YWJsZQcAAYABAxB0YWJsZV9oZWFkZXJfcm93BwABgQEDDHRhYmxlX2hlYWRlcgcAAYIBAwlwYXJhZ3JhcGgHAAGDAQYEAAGEAQdFc2NhcGVkKAABgwEHYmxvY2tJZAF3CGItMDAwMDA2KAABggEHY29sc3BhbgF9ASgAAYIBB3Jvd3NwYW4BfQEoAAGCAQdibG9ja0lkAXcIYi0wMDAwMDWHAYIBAwx0YWJsZV9oZWFkZXIHAAGQAQMJcGFyYWdyYXBoBwABkQEGBAABkgEJUmVmZXJlbmNlKAABkQEHYmxvY2tJZAF3CGItMDAwMDA4KAABkAEHY29sc3BhbgF9ASgAAZABB3Jvd3NwYW4BfQEoAAGQAQdibG9ja0lkAXcIYi0wMDAwMDcoAAGBAQdibG9ja0lkAXcIYi0wMDAwMDSHAYEBAwl0YWJsZV9yb3cHAAGhAQMKdGFibGVfY2VsbAcAAaIBAwlwYXJhZ3JhcGgHAAGjAQYEAAGkAQVhJCR5JCgAAaMBB2Jsb2NrSWQBdwhiLTAwMDAxMSgAAaIBB2NvbHNwYW4BfQEoAAGiAQdyb3dzcGFuAX0BKAABogEHYmxvY2tJZAF3CGItMDAwMDEwhwGiAQMKdGFibGVfY2VsbAcAAa4BAwlwYXJhZ3JhcGgHAAGvAQYEAAGwAQQkJHgkKAABrwEHYmxvY2tJZAF3CGItMDAwMDEzKAABrgEHY29sc3BhbgF9ASgAAa4BB3Jvd3NwYW4BfQEoAAGuAQdibG9ja0lkAXcIYi0wMDAwMTIoAAGhAQdibG9ja0lkAXcIYi0wMDAwMDkoAAGAAQdibG9ja0lkAXcIYi0wMDAwMDOHAYABAwlwYXJhZ3JhcGgHAAG7AQYEAAG8ATVDYW5vbmljYWwgc291cmNlczogJGEkYiQsICR4XCQsICQkJCwgJGFcJGIkIGFuZCAkJDEkLigAAbsBB2Jsb2NrSWQBdwhiLTAwMDAxNIcBuwEDCXBhcmFncmFwaAcAAfMBBgQAAfQBR0FuIGVzY2FwZWQgYmFja3NsYXNoIGJlZm9yZSBhIGRvbGxhciBsZWF2ZXMgaXQgYmFyZTogYVwkJHkkIHN0YXlzIHRleHQuKAAB8wEHYmxvY2tJZAF3CGItMDAwMDE1hwHzAQMFdGFibGUHAAG9AgMQdGFibGVfaGVhZGVyX3JvdwcAAb4CAwx0YWJsZV9oZWFkZXIHAAG/AgMJcGFyYWdyYXBoBwABwAIGBAABwQIFUGlwZXMoAAHAAgdibG9ja0lkAXcIYi0wMDAwMTkoAAG/Agdjb2xzcGFuAX0BKAABvwIHcm93c3BhbgF9ASgAAb8CB2Jsb2NrSWQBdwhiLTAwMDAxOIcBvwIDDHRhYmxlX2hlYWRlcgcAAcsCAwlwYXJhZ3JhcGgHAAHMAgYEAAHNAgxJbiBhIGZvcm11bGEoAAHMAgdibG9ja0lkAXcIYi0wMDAwMjEoAAHLAgdjb2xzcGFuAX0BKAABywIHcm93c3BhbgF9ASgAAcsCB2Jsb2NrSWQBdwhiLTAwMDAyMCgAAb4CB2Jsb2NrSWQBdwhiLTAwMDAxN4cBvgIDCXRhYmxlX3JvdwcAAd8CAwp0YWJsZV9jZWxsBwAB4AIDCXBhcmFncmFwaAcAAeECBgQAAeICCmJhcmUgcGlwZXMoAAHhAgdibG9ja0lkAXcIYi0wMDAwMjQoAAHgAgdjb2xzcGFuAX0BKAAB4AIHcm93c3BhbgF9ASgAAeACB2Jsb2NrSWQBdwhiLTAwMDAyM4cB4AIDCnRhYmxlX2NlbGwHAAHxAgMJcGFyYWdyYXBoBwAB8gIGBAAB8wIFJHx4fCQoAAHyAgdibG9ja0lkAXcIYi0wMDAwMjYoAAHxAgdjb2xzcGFuAX0BKAAB8QIHcm93c3BhbgF9ASgAAfECB2Jsb2NrSWQBdwhiLTAwMDAyNSgAAd8CB2Jsb2NrSWQBdwhiLTAwMDAyMocB3wIDCXRhYmxlX3JvdwcAAf4CAwp0YWJsZV9jZWxsBwAB/wIDCXBhcmFncmFwaAcAAYADBgQAAYEDF3BpcGVzIGFmdGVyIGEgYmFja3NsYXNoKAABgAMHYmxvY2tJZAF3CGItMDAwMDI5KAAB/wIHY29sc3BhbgF9ASgAAf8CB3Jvd3NwYW4BfQEoAAH/AgdibG9ja0lkAXcIYi0wMDAwMjiHAf8CAwp0YWJsZV9jZWxsBwABnQMDCXBhcmFncmFwaAcAAZ4DBgQAAZ8DHSRcVmVydCB4XFZlcnQkIGFuZCAkYVxWZXJ0IGIkKAABngMHYmxvY2tJZAF3CGItMDAwMDMxKAABnQMHY29sc3BhbgF9ASgAAZ0DB3Jvd3NwYW4BfQEoAAGdAwdibG9ja0lkAXcIYi0wMDAwMzAoAAH+AgdibG9ja0lkAXcIYi0wMDAwMjeHAf4CAwl0YWJsZV9yb3cHAAHCAwMKdGFibGVfY2VsbAcAAcMDAwlwYXJhZ3JhcGgHAAHEAwYEAAHFAxxhIHBpcGUgYWZ0ZXIgdHdvIGJhY2tzbGFzaGVzKAABxAMHYmxvY2tJZAF3CGItMDAwMDM0KAABwwMHY29sc3BhbgF9ASgAAcMDB3Jvd3NwYW4BfQEoAAHDAwdibG9ja0lkAXcIYi0wMDAwMzOHAcMDAwp0YWJsZV9jZWxsBwAB5gMDCXBhcmFncmFwaAcAAecDBgQAAegDBiRhXHxiJCgAAecDB2Jsb2NrSWQBdwhiLTAwMDAzNigAAeYDB2NvbHNwYW4BfQEoAAHmAwdyb3dzcGFuAX0BKAAB5gMHYmxvY2tJZAF3CGItMDAwMDM1KAABwgMHYmxvY2tJZAF3CGItMDAwMDMyKAABvQIHYmxvY2tJZAF3CGItMDAwMDE2hwG9AgMJcGFyYWdyYXBoBwAB9QMGBAAB9gMTQmVmb3JlICRhIGIkIGFmdGVyLigAAfUDB2Jsb2NrSWQBdwhiLTAwMDAzN4cB9QMDC2J1bGxldF9saXN0BwABiwQDCWxpc3RfaXRlbQcAAYwEAwlwYXJhZ3JhcGgHAAGNBAYEAAGOBBNCZWZvcmUgJGEgYiQgYWZ0ZXIuKAABjQQHYmxvY2tJZAF3CGItMDAwMDQwKAABjAQFbGFiZWwBdwPigKIoAAGMBAhsaXN0VHlwZQF3BmJ1bGxldCgAAYwEBnNwcmVhZAF5KAABjAQHYmxvY2tJZAF3CGItMDAwMDM5KAABiwQGc3ByZWFkAXkoAAGLBAdibG9ja0lkAXcIYi0wMDAwMzgA",
+    "rendered_by_milkdown": "A dollar written as an escape or a reference before a formula: a$$y$ and $$x$.\n\nIn a link [$$x$](https://example.com/a), and in strong text **$$z$**.\n\n| Escaped | Reference |\n| ------- | --------- |\n| a$$y$   | $$x$      |\n\nCanonical sources: $a$b$, $x\\\\$, $$$, $a\\\\$b$ and $$1$.\n\nAn escaped backslash before a dollar leaves it bare: a\\\\$$y$ stays text.\n\n| Pipes                        | In a formula                  |\n| ---------------------------- | ----------------------------- |\n| bare pipes                   | $\\|x\\|$                       |\n| pipes after a backslash      | $\\Vert x\\Vert$ and $a\\Vert b$ |\n| a pipe after two backslashes | $a\\\\\\|b$                      |\n\nBefore $a b$ after.\n\n* Before $a b$ after.\n",
+    "reading": {
+      "tables": [
+        [
+          [
+            "Escaped",
+            "Reference"
+          ],
+          [
+            "a$$y$",
+            "$$x$"
+          ]
+        ],
+        [
+          [
+            "Pipes",
+            "In a formula"
+          ],
+          [
+            "bare pipes",
+            "$|x|$"
+          ],
+          [
+            "pipes after a backslash",
+            "$\\Vert x\\Vert$ and $a\\Vert b$"
+          ],
+          [
+            "a pipe after two backslashes",
+            "$a\\|b$"
+          ]
+        ]
+      ],
+      "paragraphs": [
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "A dollar written as an escape or a reference before a formula: a$$y$ and $$x$."
+        },
+        {
+          "emphasized": [],
+          "strong": [
+            "$$z$"
+          ],
+          "struck": [],
+          "text": "In a link $$x$, and in strong text $$z$."
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "Escaped"
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "Reference"
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "a$$y$"
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "$$x$"
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "Canonical sources: $a$b$, $x\\$, $$$, $a\\$b$ and $$1$."
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "An escaped backslash before a dollar leaves it bare: a\\$$y$ stays text."
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "Pipes"
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "In a formula"
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "bare pipes"
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "$|x|$"
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "pipes after a backslash"
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "$\\Vert x\\Vert$ and $a\\Vert b$"
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "a pipe after two backslashes"
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "$a\\|b$"
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "Before $a b$ after."
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "Before $a b$ after."
+        }
+      ]
+    }
+  },
+  {
+    "name": "math-containers",
+    "markdown": "# Heading $x_1$\n\n> Formula $a+b$.\n>\n> $$\n> x_{raw} * y\n> $$\n\n- Formula $c+d$.\n\n  ```math\n  \\frac{x}{y}\n  ```\n\n| Formula | Text |\n| --- | --- |\n| $a_b$ | kept |\n\n:::callout{kind=\"note\"}\n$$\nx^2\n$$\n:::\n",
+    "pm_json": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "heading",
+          "attrs": {
+            "id": "",
+            "level": 1,
+            "blockId": "b-000001"
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "Heading $x_1$"
+            }
+          ]
+        },
+        {
+          "type": "blockquote",
+          "attrs": {
+            "blockId": "b-000002"
+          },
+          "content": [
+            {
+              "type": "paragraph",
+              "attrs": {
+                "blockId": "b-000003"
+              },
+              "content": [
+                {
+                  "type": "text",
+                  "text": "Formula $a+b$."
+                }
+              ]
+            },
+            {
+              "type": "paragraph",
+              "attrs": {
+                "blockId": "b-000004"
+              },
+              "content": [
+                {
+                  "type": "text",
+                  "text": "$$ x_{raw} * y $$"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "type": "bullet_list",
+          "attrs": {
+            "spread": false,
+            "blockId": "b-000005"
+          },
+          "content": [
+            {
+              "type": "list_item",
+              "attrs": {
+                "label": "•",
+                "listType": "bullet",
+                "spread": true,
+                "checked": null,
+                "blockId": "b-000006"
+              },
+              "content": [
+                {
+                  "type": "paragraph",
+                  "attrs": {
+                    "blockId": "b-000007"
+                  },
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "Formula $c+d$."
+                    }
+                  ]
+                },
+                {
+                  "type": "code_block",
+                  "attrs": {
+                    "language": "math",
+                    "blockId": "b-000008"
+                  },
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "\\frac{x}{y}"
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "type": "table",
+          "attrs": {
+            "blockId": "b-000009"
+          },
+          "content": [
+            {
+              "type": "table_header_row",
+              "attrs": {
+                "blockId": "b-000010"
+              },
+              "content": [
+                {
+                  "type": "table_header",
+                  "attrs": {
+                    "colspan": 1,
+                    "rowspan": 1,
+                    "colwidth": null,
+                    "alignment": null,
+                    "blockId": "b-000011"
+                  },
+                  "content": [
+                    {
+                      "type": "paragraph",
+                      "attrs": {
+                        "blockId": "b-000012"
+                      },
+                      "content": [
+                        {
+                          "type": "text",
+                          "text": "Formula"
+                        }
+                      ]
+                    }
+                  ]
+                },
+                {
+                  "type": "table_header",
+                  "attrs": {
+                    "colspan": 1,
+                    "rowspan": 1,
+                    "colwidth": null,
+                    "alignment": null,
+                    "blockId": "b-000013"
+                  },
+                  "content": [
+                    {
+                      "type": "paragraph",
+                      "attrs": {
+                        "blockId": "b-000014"
+                      },
+                      "content": [
+                        {
+                          "type": "text",
+                          "text": "Text"
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "type": "table_row",
+              "attrs": {
+                "blockId": "b-000015"
+              },
+              "content": [
+                {
+                  "type": "table_cell",
+                  "attrs": {
+                    "colspan": 1,
+                    "rowspan": 1,
+                    "colwidth": null,
+                    "alignment": null,
+                    "blockId": "b-000016"
+                  },
+                  "content": [
+                    {
+                      "type": "paragraph",
+                      "attrs": {
+                        "blockId": "b-000017"
+                      },
+                      "content": [
+                        {
+                          "type": "text",
+                          "text": "$a_b$"
+                        }
+                      ]
+                    }
+                  ]
+                },
+                {
+                  "type": "table_cell",
+                  "attrs": {
+                    "colspan": 1,
+                    "rowspan": 1,
+                    "colwidth": null,
+                    "alignment": null,
+                    "blockId": "b-000018"
+                  },
+                  "content": [
+                    {
+                      "type": "paragraph",
+                      "attrs": {
+                        "blockId": "b-000019"
+                      },
+                      "content": [
+                        {
+                          "type": "text",
+                          "text": "kept"
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "type": "callout",
+          "attrs": {
+            "kind": "note",
+            "title": "",
+            "blockId": "b-000020"
+          },
+          "content": [
+            {
+              "type": "paragraph",
+              "attrs": {
+                "blockId": "b-000021"
+              },
+              "content": [
+                {
+                  "type": "text",
+                  "text": "$$ x^2 $$"
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    "yjs_update_v1_b64": "AU8BAAcBC3Byb3NlbWlycm9yAwdoZWFkaW5nBwABAAYEAAEBDUhlYWRpbmcgJHhfMSQoAAEAAmlkAXcAKAABAAVsZXZlbAF9ASgAAQAHYmxvY2tJZAF3CGItMDAwMDAxhwEAAwpibG9ja3F1b3RlBwABEgMJcGFyYWdyYXBoBwABEwYEAAEUDkZvcm11bGEgJGErYiQuKAABEwdibG9ja0lkAXcIYi0wMDAwMDOHARMDCXBhcmFncmFwaAcAASQGBAABJREkJCB4X3tyYXd9ICogeSAkJCgAASQHYmxvY2tJZAF3CGItMDAwMDA0KAABEgdibG9ja0lkAXcIYi0wMDAwMDKHARIDC2J1bGxldF9saXN0BwABOQMJbGlzdF9pdGVtBwABOgMJcGFyYWdyYXBoBwABOwYEAAE8DkZvcm11bGEgJGMrZCQuKAABOwdibG9ja0lkAXcIYi0wMDAwMDeHATsDCmNvZGVfYmxvY2sHAAFMBgQAAU0LXGZyYWN7eH17eX0oAAFMCGxhbmd1YWdlAXcEbWF0aCgAAUwHYmxvY2tJZAF3CGItMDAwMDA4KAABOgVsYWJlbAF3A+KAoigAAToIbGlzdFR5cGUBdwZidWxsZXQoAAE6BnNwcmVhZAF4KAABOgdibG9ja0lkAXcIYi0wMDAwMDYoAAE5BnNwcmVhZAF5KAABOQdibG9ja0lkAXcIYi0wMDAwMDWHATkDBXRhYmxlBwABYQMQdGFibGVfaGVhZGVyX3JvdwcAAWIDDHRhYmxlX2hlYWRlcgcAAWMDCXBhcmFncmFwaAcAAWQGBAABZQdGb3JtdWxhKAABZAdibG9ja0lkAXcIYi0wMDAwMTIoAAFjB2NvbHNwYW4BfQEoAAFjB3Jvd3NwYW4BfQEoAAFjB2Jsb2NrSWQBdwhiLTAwMDAxMYcBYwMMdGFibGVfaGVhZGVyBwABcQMJcGFyYWdyYXBoBwABcgYEAAFzBFRleHQoAAFyB2Jsb2NrSWQBdwhiLTAwMDAxNCgAAXEHY29sc3BhbgF9ASgAAXEHcm93c3BhbgF9ASgAAXEHYmxvY2tJZAF3CGItMDAwMDEzKAABYgdibG9ja0lkAXcIYi0wMDAwMTCHAWIDCXRhYmxlX3JvdwcAAX0DCnRhYmxlX2NlbGwHAAF+AwlwYXJhZ3JhcGgHAAF/BgQAAYABBSRhX2IkKAABfwdibG9ja0lkAXcIYi0wMDAwMTcoAAF+B2NvbHNwYW4BfQEoAAF+B3Jvd3NwYW4BfQEoAAF+B2Jsb2NrSWQBdwhiLTAwMDAxNocBfgMKdGFibGVfY2VsbAcAAYoBAwlwYXJhZ3JhcGgHAAGLAQYEAAGMAQRrZXB0KAABiwEHYmxvY2tJZAF3CGItMDAwMDE5KAABigEHY29sc3BhbgF9ASgAAYoBB3Jvd3NwYW4BfQEoAAGKAQdibG9ja0lkAXcIYi0wMDAwMTgoAAF9B2Jsb2NrSWQBdwhiLTAwMDAxNSgAAWEHYmxvY2tJZAF3CGItMDAwMDA5hwFhAwdjYWxsb3V0BwABlwEDCXBhcmFncmFwaAcAAZgBBgQAAZkBCSQkIHheMiAkJCgAAZgBB2Jsb2NrSWQBdwhiLTAwMDAyMSgAAZcBBGtpbmQBdwRub3RlKAABlwEFdGl0bGUBdwAoAAGXAQdibG9ja0lkAXcIYi0wMDAwMjAA",
+    "rendered_by_milkdown": "# Heading $x\\_1$\n\n> Formula $a+b$.\n>\n> $$ x\\_{raw} \\* y $$\n\n* Formula $c+d$.\n\n  ```math\n  \\frac{x}{y}\n  ```\n\n| Formula | Text |\n| ------- | ---- |\n| $a\\_b$  | kept |\n\n:::callout{#b-000020 kind=\"note\" title}\n$$ x^2 $$\n:::\n",
+    "reading": {
+      "tables": [
+        [
+          [
+            "Formula",
+            "Text"
+          ],
+          [
+            "$a_b$",
+            "kept"
+          ]
+        ]
+      ],
+      "paragraphs": [
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "Formula $a+b$."
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "$$ x_{raw} * y $$"
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "Formula $c+d$."
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "Formula"
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "Text"
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "$a_b$"
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "kept"
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "$$ x^2 $$"
+        }
+      ]
+    }
+  },
+  {
+    "name": "math-dollar-tries",
+    "markdown": "$a $b$\n\n$x$5 y$\n\n$\\text{if $x>0$}$\n\n$\\textbf{if $x>0$}$\n\n$\\text{a\\\\}$x$\n\n$\\text{a $b$} + 1$\n\n$\\text {if $x$}$\n\n$\\textrm{if $x$}$\n\n$a\\\\text{b$c$}$\n\n$\\text{\\}$x$}$\n\n$\\text{a{b}$c$}$\n\n$\\text{a$b}$\n\n$\\text{a $b$$\n\n$\\text{$x$}\n\n- $a $b$\n- $x$5 y$\n- $\\text{if $x>0$}$\n- $\\textbf{if $x>0$}$\n- $\\text{a\\\\}$x$\n- $\\text{a $b$} + 1$\n- $\\text {if $x$}$\n- $\\textrm{if $x$}$\n- $a\\\\text{b$c$}$\n- $\\text{\\}$x$}$\n- $\\text{a{b}$c$}$\n- $\\text{a$b}$\n- $\\text{a $b$$\n- $\\text{$x$}\n\n> $a $b$\n>\n> $x$5 y$\n>\n> $\\text{if $x>0$}$\n>\n> $\\textbf{if $x>0$}$\n>\n> $\\text{a\\\\}$x$\n>\n> $\\text{a $b$} + 1$\n>\n> $\\text {if $x$}$\n>\n> $\\textrm{if $x$}$\n>\n> $a\\\\text{b$c$}$\n>\n> $\\text{\\}$x$}$\n>\n> $\\text{a{b}$c$}$\n>\n> $\\text{a$b}$\n>\n> $\\text{a $b$$\n>\n> $\\text{$x$}\n\n| Dollar try |\n| --- |\n| $a $b$ |\n| $x$5 y$ |\n| $\\text{if $x>0$}$ |\n| $\\textbf{if $x>0$}$ |\n| $\\text{a\\\\}$x$ |\n| $\\text{a $b$} + 1$ |\n| $\\text {if $x$}$ |\n| $\\textrm{if $x$}$ |\n| $a\\\\text{b$c$}$ |\n| $\\text{\\}$x$}$ |\n| $\\text{a{b}$c$}$ |\n| $\\text{a$b}$ |\n| $\\text{a $b$$ |\n| $\\text{$x$} |\n",
+    "pm_json": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000001"
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "$a $b$"
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000002"
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "$x$5 y$"
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000003"
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "$\\text{if $x>0$}$"
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000004"
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "$\\textbf{if $x>0$}$"
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000005"
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "$\\text{a\\}$x$"
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000006"
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "$\\text{a $b$} + 1$"
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000007"
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "$\\text {if $x$}$"
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000008"
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "$\\textrm{if $x$}$"
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000009"
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "$a\\text{b$c$}$"
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000010"
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "$\\text{}$x$}$"
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000011"
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "$\\text{a{b}$c$}$"
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000012"
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "$\\text{a$b}$"
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000013"
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "$\\text{a $b$$"
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000014"
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "$\\text{$x$}"
+            }
+          ]
+        },
+        {
+          "type": "bullet_list",
+          "attrs": {
+            "spread": false,
+            "blockId": "b-000015"
+          },
+          "content": [
+            {
+              "type": "list_item",
+              "attrs": {
+                "label": "•",
+                "listType": "bullet",
+                "spread": false,
+                "checked": null,
+                "blockId": "b-000016"
+              },
+              "content": [
+                {
+                  "type": "paragraph",
+                  "attrs": {
+                    "blockId": "b-000017"
+                  },
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "$a $b$"
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "type": "list_item",
+              "attrs": {
+                "label": "•",
+                "listType": "bullet",
+                "spread": false,
+                "checked": null,
+                "blockId": "b-000018"
+              },
+              "content": [
+                {
+                  "type": "paragraph",
+                  "attrs": {
+                    "blockId": "b-000019"
+                  },
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "$x$5 y$"
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "type": "list_item",
+              "attrs": {
+                "label": "•",
+                "listType": "bullet",
+                "spread": false,
+                "checked": null,
+                "blockId": "b-000020"
+              },
+              "content": [
+                {
+                  "type": "paragraph",
+                  "attrs": {
+                    "blockId": "b-000021"
+                  },
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "$\\text{if $x>0$}$"
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "type": "list_item",
+              "attrs": {
+                "label": "•",
+                "listType": "bullet",
+                "spread": false,
+                "checked": null,
+                "blockId": "b-000022"
+              },
+              "content": [
+                {
+                  "type": "paragraph",
+                  "attrs": {
+                    "blockId": "b-000023"
+                  },
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "$\\textbf{if $x>0$}$"
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "type": "list_item",
+              "attrs": {
+                "label": "•",
+                "listType": "bullet",
+                "spread": false,
+                "checked": null,
+                "blockId": "b-000024"
+              },
+              "content": [
+                {
+                  "type": "paragraph",
+                  "attrs": {
+                    "blockId": "b-000025"
+                  },
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "$\\text{a\\}$x$"
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "type": "list_item",
+              "attrs": {
+                "label": "•",
+                "listType": "bullet",
+                "spread": false,
+                "checked": null,
+                "blockId": "b-000026"
+              },
+              "content": [
+                {
+                  "type": "paragraph",
+                  "attrs": {
+                    "blockId": "b-000027"
+                  },
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "$\\text{a $b$} + 1$"
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "type": "list_item",
+              "attrs": {
+                "label": "•",
+                "listType": "bullet",
+                "spread": false,
+                "checked": null,
+                "blockId": "b-000028"
+              },
+              "content": [
+                {
+                  "type": "paragraph",
+                  "attrs": {
+                    "blockId": "b-000029"
+                  },
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "$\\text {if $x$}$"
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "type": "list_item",
+              "attrs": {
+                "label": "•",
+                "listType": "bullet",
+                "spread": false,
+                "checked": null,
+                "blockId": "b-000030"
+              },
+              "content": [
+                {
+                  "type": "paragraph",
+                  "attrs": {
+                    "blockId": "b-000031"
+                  },
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "$\\textrm{if $x$}$"
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "type": "list_item",
+              "attrs": {
+                "label": "•",
+                "listType": "bullet",
+                "spread": false,
+                "checked": null,
+                "blockId": "b-000032"
+              },
+              "content": [
+                {
+                  "type": "paragraph",
+                  "attrs": {
+                    "blockId": "b-000033"
+                  },
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "$a\\text{b$c$}$"
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "type": "list_item",
+              "attrs": {
+                "label": "•",
+                "listType": "bullet",
+                "spread": false,
+                "checked": null,
+                "blockId": "b-000034"
+              },
+              "content": [
+                {
+                  "type": "paragraph",
+                  "attrs": {
+                    "blockId": "b-000035"
+                  },
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "$\\text{}$x$}$"
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "type": "list_item",
+              "attrs": {
+                "label": "•",
+                "listType": "bullet",
+                "spread": false,
+                "checked": null,
+                "blockId": "b-000036"
+              },
+              "content": [
+                {
+                  "type": "paragraph",
+                  "attrs": {
+                    "blockId": "b-000037"
+                  },
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "$\\text{a{b}$c$}$"
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "type": "list_item",
+              "attrs": {
+                "label": "•",
+                "listType": "bullet",
+                "spread": false,
+                "checked": null,
+                "blockId": "b-000038"
+              },
+              "content": [
+                {
+                  "type": "paragraph",
+                  "attrs": {
+                    "blockId": "b-000039"
+                  },
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "$\\text{a$b}$"
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "type": "list_item",
+              "attrs": {
+                "label": "•",
+                "listType": "bullet",
+                "spread": false,
+                "checked": null,
+                "blockId": "b-000040"
+              },
+              "content": [
+                {
+                  "type": "paragraph",
+                  "attrs": {
+                    "blockId": "b-000041"
+                  },
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "$\\text{a $b$$"
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "type": "list_item",
+              "attrs": {
+                "label": "•",
+                "listType": "bullet",
+                "spread": false,
+                "checked": null,
+                "blockId": "b-000042"
+              },
+              "content": [
+                {
+                  "type": "paragraph",
+                  "attrs": {
+                    "blockId": "b-000043"
+                  },
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "$\\text{$x$}"
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "type": "blockquote",
+          "attrs": {
+            "blockId": "b-000044"
+          },
+          "content": [
+            {
+              "type": "paragraph",
+              "attrs": {
+                "blockId": "b-000045"
+              },
+              "content": [
+                {
+                  "type": "text",
+                  "text": "$a $b$"
+                }
+              ]
+            },
+            {
+              "type": "paragraph",
+              "attrs": {
+                "blockId": "b-000046"
+              },
+              "content": [
+                {
+                  "type": "text",
+                  "text": "$x$5 y$"
+                }
+              ]
+            },
+            {
+              "type": "paragraph",
+              "attrs": {
+                "blockId": "b-000047"
+              },
+              "content": [
+                {
+                  "type": "text",
+                  "text": "$\\text{if $x>0$}$"
+                }
+              ]
+            },
+            {
+              "type": "paragraph",
+              "attrs": {
+                "blockId": "b-000048"
+              },
+              "content": [
+                {
+                  "type": "text",
+                  "text": "$\\textbf{if $x>0$}$"
+                }
+              ]
+            },
+            {
+              "type": "paragraph",
+              "attrs": {
+                "blockId": "b-000049"
+              },
+              "content": [
+                {
+                  "type": "text",
+                  "text": "$\\text{a\\}$x$"
+                }
+              ]
+            },
+            {
+              "type": "paragraph",
+              "attrs": {
+                "blockId": "b-000050"
+              },
+              "content": [
+                {
+                  "type": "text",
+                  "text": "$\\text{a $b$} + 1$"
+                }
+              ]
+            },
+            {
+              "type": "paragraph",
+              "attrs": {
+                "blockId": "b-000051"
+              },
+              "content": [
+                {
+                  "type": "text",
+                  "text": "$\\text {if $x$}$"
+                }
+              ]
+            },
+            {
+              "type": "paragraph",
+              "attrs": {
+                "blockId": "b-000052"
+              },
+              "content": [
+                {
+                  "type": "text",
+                  "text": "$\\textrm{if $x$}$"
+                }
+              ]
+            },
+            {
+              "type": "paragraph",
+              "attrs": {
+                "blockId": "b-000053"
+              },
+              "content": [
+                {
+                  "type": "text",
+                  "text": "$a\\text{b$c$}$"
+                }
+              ]
+            },
+            {
+              "type": "paragraph",
+              "attrs": {
+                "blockId": "b-000054"
+              },
+              "content": [
+                {
+                  "type": "text",
+                  "text": "$\\text{}$x$}$"
+                }
+              ]
+            },
+            {
+              "type": "paragraph",
+              "attrs": {
+                "blockId": "b-000055"
+              },
+              "content": [
+                {
+                  "type": "text",
+                  "text": "$\\text{a{b}$c$}$"
+                }
+              ]
+            },
+            {
+              "type": "paragraph",
+              "attrs": {
+                "blockId": "b-000056"
+              },
+              "content": [
+                {
+                  "type": "text",
+                  "text": "$\\text{a$b}$"
+                }
+              ]
+            },
+            {
+              "type": "paragraph",
+              "attrs": {
+                "blockId": "b-000057"
+              },
+              "content": [
+                {
+                  "type": "text",
+                  "text": "$\\text{a $b$$"
+                }
+              ]
+            },
+            {
+              "type": "paragraph",
+              "attrs": {
+                "blockId": "b-000058"
+              },
+              "content": [
+                {
+                  "type": "text",
+                  "text": "$\\text{$x$}"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "type": "table",
+          "attrs": {
+            "blockId": "b-000059"
+          },
+          "content": [
+            {
+              "type": "table_header_row",
+              "attrs": {
+                "blockId": "b-000060"
+              },
+              "content": [
+                {
+                  "type": "table_header",
+                  "attrs": {
+                    "colspan": 1,
+                    "rowspan": 1,
+                    "colwidth": null,
+                    "alignment": null,
+                    "blockId": "b-000061"
+                  },
+                  "content": [
+                    {
+                      "type": "paragraph",
+                      "attrs": {
+                        "blockId": "b-000062"
+                      },
+                      "content": [
+                        {
+                          "type": "text",
+                          "text": "Dollar try"
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "type": "table_row",
+              "attrs": {
+                "blockId": "b-000063"
+              },
+              "content": [
+                {
+                  "type": "table_cell",
+                  "attrs": {
+                    "colspan": 1,
+                    "rowspan": 1,
+                    "colwidth": null,
+                    "alignment": null,
+                    "blockId": "b-000064"
+                  },
+                  "content": [
+                    {
+                      "type": "paragraph",
+                      "attrs": {
+                        "blockId": "b-000065"
+                      },
+                      "content": [
+                        {
+                          "type": "text",
+                          "text": "$a $b$"
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "type": "table_row",
+              "attrs": {
+                "blockId": "b-000066"
+              },
+              "content": [
+                {
+                  "type": "table_cell",
+                  "attrs": {
+                    "colspan": 1,
+                    "rowspan": 1,
+                    "colwidth": null,
+                    "alignment": null,
+                    "blockId": "b-000067"
+                  },
+                  "content": [
+                    {
+                      "type": "paragraph",
+                      "attrs": {
+                        "blockId": "b-000068"
+                      },
+                      "content": [
+                        {
+                          "type": "text",
+                          "text": "$x$5 y$"
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "type": "table_row",
+              "attrs": {
+                "blockId": "b-000069"
+              },
+              "content": [
+                {
+                  "type": "table_cell",
+                  "attrs": {
+                    "colspan": 1,
+                    "rowspan": 1,
+                    "colwidth": null,
+                    "alignment": null,
+                    "blockId": "b-000070"
+                  },
+                  "content": [
+                    {
+                      "type": "paragraph",
+                      "attrs": {
+                        "blockId": "b-000071"
+                      },
+                      "content": [
+                        {
+                          "type": "text",
+                          "text": "$\\text{if $x>0$}$"
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "type": "table_row",
+              "attrs": {
+                "blockId": "b-000072"
+              },
+              "content": [
+                {
+                  "type": "table_cell",
+                  "attrs": {
+                    "colspan": 1,
+                    "rowspan": 1,
+                    "colwidth": null,
+                    "alignment": null,
+                    "blockId": "b-000073"
+                  },
+                  "content": [
+                    {
+                      "type": "paragraph",
+                      "attrs": {
+                        "blockId": "b-000074"
+                      },
+                      "content": [
+                        {
+                          "type": "text",
+                          "text": "$\\textbf{if $x>0$}$"
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "type": "table_row",
+              "attrs": {
+                "blockId": "b-000075"
+              },
+              "content": [
+                {
+                  "type": "table_cell",
+                  "attrs": {
+                    "colspan": 1,
+                    "rowspan": 1,
+                    "colwidth": null,
+                    "alignment": null,
+                    "blockId": "b-000076"
+                  },
+                  "content": [
+                    {
+                      "type": "paragraph",
+                      "attrs": {
+                        "blockId": "b-000077"
+                      },
+                      "content": [
+                        {
+                          "type": "text",
+                          "text": "$\\text{a\\}$x$"
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "type": "table_row",
+              "attrs": {
+                "blockId": "b-000078"
+              },
+              "content": [
+                {
+                  "type": "table_cell",
+                  "attrs": {
+                    "colspan": 1,
+                    "rowspan": 1,
+                    "colwidth": null,
+                    "alignment": null,
+                    "blockId": "b-000079"
+                  },
+                  "content": [
+                    {
+                      "type": "paragraph",
+                      "attrs": {
+                        "blockId": "b-000080"
+                      },
+                      "content": [
+                        {
+                          "type": "text",
+                          "text": "$\\text{a $b$} + 1$"
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "type": "table_row",
+              "attrs": {
+                "blockId": "b-000081"
+              },
+              "content": [
+                {
+                  "type": "table_cell",
+                  "attrs": {
+                    "colspan": 1,
+                    "rowspan": 1,
+                    "colwidth": null,
+                    "alignment": null,
+                    "blockId": "b-000082"
+                  },
+                  "content": [
+                    {
+                      "type": "paragraph",
+                      "attrs": {
+                        "blockId": "b-000083"
+                      },
+                      "content": [
+                        {
+                          "type": "text",
+                          "text": "$\\text {if $x$}$"
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "type": "table_row",
+              "attrs": {
+                "blockId": "b-000084"
+              },
+              "content": [
+                {
+                  "type": "table_cell",
+                  "attrs": {
+                    "colspan": 1,
+                    "rowspan": 1,
+                    "colwidth": null,
+                    "alignment": null,
+                    "blockId": "b-000085"
+                  },
+                  "content": [
+                    {
+                      "type": "paragraph",
+                      "attrs": {
+                        "blockId": "b-000086"
+                      },
+                      "content": [
+                        {
+                          "type": "text",
+                          "text": "$\\textrm{if $x$}$"
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "type": "table_row",
+              "attrs": {
+                "blockId": "b-000087"
+              },
+              "content": [
+                {
+                  "type": "table_cell",
+                  "attrs": {
+                    "colspan": 1,
+                    "rowspan": 1,
+                    "colwidth": null,
+                    "alignment": null,
+                    "blockId": "b-000088"
+                  },
+                  "content": [
+                    {
+                      "type": "paragraph",
+                      "attrs": {
+                        "blockId": "b-000089"
+                      },
+                      "content": [
+                        {
+                          "type": "text",
+                          "text": "$a\\text{b$c$}$"
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "type": "table_row",
+              "attrs": {
+                "blockId": "b-000090"
+              },
+              "content": [
+                {
+                  "type": "table_cell",
+                  "attrs": {
+                    "colspan": 1,
+                    "rowspan": 1,
+                    "colwidth": null,
+                    "alignment": null,
+                    "blockId": "b-000091"
+                  },
+                  "content": [
+                    {
+                      "type": "paragraph",
+                      "attrs": {
+                        "blockId": "b-000092"
+                      },
+                      "content": [
+                        {
+                          "type": "text",
+                          "text": "$\\text{}$x$}$"
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "type": "table_row",
+              "attrs": {
+                "blockId": "b-000093"
+              },
+              "content": [
+                {
+                  "type": "table_cell",
+                  "attrs": {
+                    "colspan": 1,
+                    "rowspan": 1,
+                    "colwidth": null,
+                    "alignment": null,
+                    "blockId": "b-000094"
+                  },
+                  "content": [
+                    {
+                      "type": "paragraph",
+                      "attrs": {
+                        "blockId": "b-000095"
+                      },
+                      "content": [
+                        {
+                          "type": "text",
+                          "text": "$\\text{a{b}$c$}$"
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "type": "table_row",
+              "attrs": {
+                "blockId": "b-000096"
+              },
+              "content": [
+                {
+                  "type": "table_cell",
+                  "attrs": {
+                    "colspan": 1,
+                    "rowspan": 1,
+                    "colwidth": null,
+                    "alignment": null,
+                    "blockId": "b-000097"
+                  },
+                  "content": [
+                    {
+                      "type": "paragraph",
+                      "attrs": {
+                        "blockId": "b-000098"
+                      },
+                      "content": [
+                        {
+                          "type": "text",
+                          "text": "$\\text{a$b}$"
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "type": "table_row",
+              "attrs": {
+                "blockId": "b-000099"
+              },
+              "content": [
+                {
+                  "type": "table_cell",
+                  "attrs": {
+                    "colspan": 1,
+                    "rowspan": 1,
+                    "colwidth": null,
+                    "alignment": null,
+                    "blockId": "b-000100"
+                  },
+                  "content": [
+                    {
+                      "type": "paragraph",
+                      "attrs": {
+                        "blockId": "b-000101"
+                      },
+                      "content": [
+                        {
+                          "type": "text",
+                          "text": "$\\text{a $b$$"
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "type": "table_row",
+              "attrs": {
+                "blockId": "b-000102"
+              },
+              "content": [
+                {
+                  "type": "table_cell",
+                  "attrs": {
+                    "colspan": 1,
+                    "rowspan": 1,
+                    "colwidth": null,
+                    "alignment": null,
+                    "blockId": "b-000103"
+                  },
+                  "content": [
+                    {
+                      "type": "paragraph",
+                      "attrs": {
+                        "blockId": "b-000104"
+                      },
+                      "content": [
+                        {
+                          "type": "text",
+                          "text": "$\\text{$x$}"
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    "yjs_update_v1_b64": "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CnRhYmxlX2NlbGwHAAGtBgMJcGFyYWdyYXBoBwABrgYGBAABrwYHJHgkNSB5JCgAAa4GB2Jsb2NrSWQBdwhiLTAwMDA2OCgAAa0GB2NvbHNwYW4BfQEoAAGtBgdyb3dzcGFuAX0BKAABrQYHYmxvY2tJZAF3CGItMDAwMDY3KAABrAYHYmxvY2tJZAF3CGItMDAwMDY2hwGsBgMJdGFibGVfcm93BwABvAYDCnRhYmxlX2NlbGwHAAG9BgMJcGFyYWdyYXBoBwABvgYGBAABvwYRJFx0ZXh0e2lmICR4PjAkfSQoAAG+BgdibG9ja0lkAXcIYi0wMDAwNzEoAAG9Bgdjb2xzcGFuAX0BKAABvQYHcm93c3BhbgF9ASgAAb0GB2Jsb2NrSWQBdwhiLTAwMDA3MCgAAbwGB2Jsb2NrSWQBdwhiLTAwMDA2OYcBvAYDCXRhYmxlX3JvdwcAAdYGAwp0YWJsZV9jZWxsBwAB1wYDCXBhcmFncmFwaAcAAdgGBgQAAdkGEyRcdGV4dGJme2lmICR4PjAkfSQoAAHYBgdibG9ja0lkAXcIYi0wMDAwNzQoAAHXBgdjb2xzcGFuAX0BKAAB1wYHcm93c3BhbgF9ASgAAdcGB2Jsb2NrSWQBdwhiLTAwMDA3MygAAdYGB2Jsb2NrSWQBdwhiLTAwMDA3MocB1gYDCXRhYmxlX3JvdwcAAfIGAwp0YWJsZV9jZWxsBwAB8wYDCXBhcmFncmFwaAcAAfQGBgQAAfUGDSRcdGV4dHthXH0keCQoAAH0BgdibG9ja0lkAXcIYi0wMDAwNzcoAAHzBgdjb2xzcGFuAX0BKAAB8wYHcm93c3BhbgF9ASgAAfMGB2Jsb2NrSWQBdwhiLTAwMDA3NigAAfIGB2Jsb2NrSWQBdwhiLTAwMDA3NYcB8gYDCXRhYmxlX3JvdwcAAYgHAwp0YWJsZV9jZWxsBwABiQcDCXBhcmFncmFwaAcAAYoHBgQAAYsHEiRcdGV4dHthICRiJH0gKyAxJCgAAYoHB2Jsb2NrSWQBdwhiLTAwMDA4MCgAAYkHB2NvbHNwYW4BfQEoAAGJBwdyb3dzcGFuAX0BKAABiQcHYmxvY2tJZAF3CGItMDAwMDc5KAABiAcHYmxvY2tJZAF3CGItMDAwMDc4hwGIBwMJdGFibGVfcm93BwABowcDCnRhYmxlX2NlbGwHAAGkBwMJcGFyYWdyYXBoBwABpQcGBAABpgcQJFx0ZXh0IHtpZiAkeCR9JCgAAaUHB2Jsb2NrSWQBdwhiLTAwMDA4MygAAaQHB2NvbHNwYW4BfQEoAAGkBwdyb3dzcGFuAX0BKAABpAcHYmxvY2tJZAF3CGItMDAwMDgyKAABowcHYmxvY2tJZAF3CGItMDAwMDgxhwGjBwMJdGFibGVfcm93BwABvAcDCnRhYmxlX2NlbGwHAAG9BwMJcGFyYWdyYXBoBwABvgcGBAABvwcRJFx0ZXh0cm17aWYgJHgkfSQoAAG+BwdibG9ja0lkAXcIYi0wMDAwODYoAAG9Bwdjb2xzcGFuAX0BKAABvQcHcm93c3BhbgF9ASgAAb0HB2Jsb2NrSWQBdwhiLTAwMDA4NSgAAbwHB2Jsb2NrSWQBdwhiLTAwMDA4NIcBvAcDCXRhYmxlX3JvdwcAAdYHAwp0YWJsZV9jZWxsBwAB1wcDCXBhcmFncmFwaAcAAdgHBgQAAdkHDiRhXHRleHR7YiRjJH0kKAAB2AcHYmxvY2tJZAF3CGItMDAwMDg5KAAB1wcHY29sc3BhbgF9ASgAAdcHB3Jvd3NwYW4BfQEoAAHXBwdibG9ja0lkAXcIYi0wMDAwODgoAAHWBwdibG9ja0lkAXcIYi0wMDAwODeHAdYHAwl0YWJsZV9yb3cHAAHtBwMKdGFibGVfY2VsbAcAAe4HAwlwYXJhZ3JhcGgHAAHvBwYEAAHwBw0kXHRleHR7fSR4JH0kKAAB7wcHYmxvY2tJZAF3CGItMDAwMDkyKAAB7gcHY29sc3BhbgF9ASgAAe4HB3Jvd3NwYW4BfQEoAAHuBwdibG9ja0lkAXcIYi0wMDAwOTEoAAHtBwdibG9ja0lkAXcIYi0wMDAwOTCHAe0HAwl0YWJsZV9yb3cHAAGDCAMKdGFibGVfY2VsbAcAAYQIAwlwYXJhZ3JhcGgHAAGFCAYEAAGGCBAkXHRleHR7YXtifSRjJH0kKAABhQgHYmxvY2tJZAF3CGItMDAwMDk1KAABhAgHY29sc3BhbgF9ASgAAYQIB3Jvd3NwYW4BfQEoAAGECAdibG9ja0lkAXcIYi0wMDAwOTQoAAGDCAdibG9ja0lkAXcIYi0wMDAwOTOHAYMIAwl0YWJsZV9yb3cHAAGcCAMKdGFibGVfY2VsbAcAAZ0IAwlwYXJhZ3JhcGgHAAGeCAYEAAGfCAwkXHRleHR7YSRifSQoAAGeCAdibG9ja0lkAXcIYi0wMDAwOTgoAAGdCAdjb2xzcGFuAX0BKAABnQgHcm93c3BhbgF9ASgAAZ0IB2Jsb2NrSWQBdwhiLTAwMDA5NygAAZwIB2Jsb2NrSWQBdwhiLTAwMDA5NocBnAgDCXRhYmxlX3JvdwcAAbEIAwp0YWJsZV9jZWxsBwABsggDCXBhcmFncmFwaAcAAbMIBgQAAbQIDSRcdGV4dHthICRiJCQoAAGzCAdibG9ja0lkAXcIYi0wMDAxMDEoAAGyCAdjb2xzcGFuAX0BKAABsggHcm93c3BhbgF9ASgAAbIIB2Jsb2NrSWQBdwhiLTAwMDEwMCgAAbEIB2Jsb2NrSWQBdwhiLTAwMDA5OYcBsQgDCXRhYmxlX3JvdwcAAccIAwp0YWJsZV9jZWxsBwAByAgDCXBhcmFncmFwaAcAAckIBgQAAcoICyRcdGV4dHskeCR9KAAByQgHYmxvY2tJZAF3CGItMDAwMTA0KAAByAgHY29sc3BhbgF9ASgAAcgIB3Jvd3NwYW4BfQEoAAHICAdibG9ja0lkAXcIYi0wMDAxMDMoAAHHCAdibG9ja0lkAXcIYi0wMDAxMDIoAAGJBgdibG9ja0lkAXcIYi0wMDAwNTkA",
+    "rendered_by_milkdown": "$a $b$\n\n$x$5 y$\n\n$\\text{if $x>0$}$\n\n$\\textbf{if $x>0$}$\n\n$\\text{a\\\\}$x$\n\n$\\text{a $b$} + 1$\n\n$\\text {if $x$}$\n\n$\\textrm{if $x$}$\n\n$a\\text{b$c$}$\n\n$\\text{}$x$}$\n\n$\\text{a{b}$c$}$\n\n$\\text{a$b}$\n\n$\\text{a $b$$\n\n$\\text{$x$}\n\n* $a $b$\n* $x$5 y$\n* $\\text{if $x>0$}$\n* $\\textbf{if $x>0$}$\n* $\\text{a\\\\}$x$\n* $\\text{a $b$} + 1$\n* $\\text {if $x$}$\n* $\\textrm{if $x$}$\n* $a\\text{b$c$}$\n* $\\text{}$x$}$\n* $\\text{a{b}$c$}$\n* $\\text{a$b}$\n* $\\text{a $b$$\n* $\\text{$x$}\n\n> $a $b$\n>\n> $x$5 y$\n>\n> $\\text{if $x>0$}$\n>\n> $\\textbf{if $x>0$}$\n>\n> $\\text{a\\\\}$x$\n>\n> $\\text{a $b$} + 1$\n>\n> $\\text {if $x$}$\n>\n> $\\textrm{if $x$}$\n>\n> $a\\text{b$c$}$\n>\n> $\\text{}$x$}$\n>\n> $\\text{a{b}$c$}$\n>\n> $\\text{a$b}$\n>\n> $\\text{a $b$$\n>\n> $\\text{$x$}\n\n| Dollar try          |\n| ------------------- |\n| $a $b$              |\n| $x$5 y$             |\n| $\\text{if $x>0$}$   |\n| $\\textbf{if $x>0$}$ |\n| $\\text{a\\\\}$x$      |\n| $\\text{a $b$} + 1$  |\n| $\\text {if $x$}$    |\n| $\\textrm{if $x$}$   |\n| $a\\text{b$c$}$      |\n| $\\text{}$x$}$       |\n| $\\text{a{b}$c$}$    |\n| $\\text{a$b}$        |\n| $\\text{a $b$$       |\n| $\\text{$x$}         |\n",
+    "reading": {
+      "tables": [
+        [
+          [
+            "Dollar try"
+          ],
+          [
+            "$a $b$"
+          ],
+          [
+            "$x$5 y$"
+          ],
+          [
+            "$\\text{if $x>0$}$"
+          ],
+          [
+            "$\\textbf{if $x>0$}$"
+          ],
+          [
+            "$\\text{a\\}$x$"
+          ],
+          [
+            "$\\text{a $b$} + 1$"
+          ],
+          [
+            "$\\text {if $x$}$"
+          ],
+          [
+            "$\\textrm{if $x$}$"
+          ],
+          [
+            "$a\\text{b$c$}$"
+          ],
+          [
+            "$\\text{}$x$}$"
+          ],
+          [
+            "$\\text{a{b}$c$}$"
+          ],
+          [
+            "$\\text{a$b}$"
+          ],
+          [
+            "$\\text{a $b$$"
+          ],
+          [
+            "$\\text{$x$}"
+          ]
+        ]
+      ],
+      "paragraphs": [
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "$a $b$"
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "$x$5 y$"
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "$\\text{if $x>0$}$"
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "$\\textbf{if $x>0$}$"
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "$\\text{a\\}$x$"
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "$\\text{a $b$} + 1$"
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "$\\text {if $x$}$"
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "$\\textrm{if $x$}$"
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "$a\\text{b$c$}$"
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "$\\text{}$x$}$"
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "$\\text{a{b}$c$}$"
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "$\\text{a$b}$"
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "$\\text{a $b$$"
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "$\\text{$x$}"
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "$a $b$"
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "$x$5 y$"
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "$\\text{if $x>0$}$"
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "$\\textbf{if $x>0$}$"
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "$\\text{a\\}$x$"
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "$\\text{a $b$} + 1$"
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "$\\text {if $x$}$"
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "$\\textrm{if $x$}$"
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "$a\\text{b$c$}$"
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "$\\text{}$x$}$"
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "$\\text{a{b}$c$}$"
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "$\\text{a$b}$"
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "$\\text{a $b$$"
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "$\\text{$x$}"
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "$a $b$"
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "$x$5 y$"
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "$\\text{if $x>0$}$"
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "$\\textbf{if $x>0$}$"
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "$\\text{a\\}$x$"
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "$\\text{a $b$} + 1$"
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "$\\text {if $x$}$"
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "$\\textrm{if $x$}$"
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "$a\\text{b$c$}$"
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "$\\text{}$x$}$"
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "$\\text{a{b}$c$}$"
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "$\\text{a$b}$"
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "$\\text{a $b$$"
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "$\\text{$x$}"
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "Dollar try"
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "$a $b$"
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "$x$5 y$"
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "$\\text{if $x>0$}$"
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "$\\textbf{if $x>0$}$"
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "$\\text{a\\}$x$"
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "$\\text{a $b$} + 1$"
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "$\\text {if $x$}$"
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "$\\textrm{if $x$}$"
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "$a\\text{b$c$}$"
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "$\\text{}$x$}$"
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "$\\text{a{b}$c$}$"
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "$\\text{a$b}$"
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "$\\text{a $b$$"
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "$\\text{$x$}"
+        }
+      ]
+    }
+  },
+  {
+    "name": "math-dollars",
+    "markdown": "It costs $110 a month and $20 more.\n\nNo opener $ x$ and no closer $x $.\n\nNo close before digit $x$2.\n\nEscaped \\$x$ and literal \\$20.\n\nTwo formulas $a_1$ then $b^{2}$.\n\nPunctuation ($x$), and $5$ dollars.\n\nBackslashes $\\alpha+\\{a_b*c\\}+\\$5$ stay raw.\n\nInline double dollars $$x$$ stay text.\n\nCode `$a_b$` and ``$a`b$`` stay code.\n\n```math\nx_1\n\nx_2\n```\n\n$$\n\\sum_{i=1}^{n} a_i\n$$$\n\nLong closer leaves this prose outside.\n\n> $$\n> x^{2}\n> $$$$\n>\n> Quoted prose after math.\n\nAn escaped backslash before $x$ and Unicode whitespace $ x$ stay distinct.\n",
+    "pm_json": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000001"
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "It costs $110 a month and $20 more."
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000002"
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "No opener $ x$ and no closer $x $."
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000003"
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "No close before digit $x$2."
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000004"
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "Escaped $x$ and literal $20."
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000005"
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "Two formulas $a_1$ then $b^{2}$."
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000006"
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "Punctuation ($x$), and $5$ dollars."
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000007"
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "Backslashes $\\alpha+{a_b*c}+$5$ stay raw."
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000008"
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "Inline double dollars $$x$$ stay text."
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000009"
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "Code "
+            },
+            {
+              "type": "text",
+              "marks": [
+                {
+                  "type": "inlineCode"
+                }
+              ],
+              "text": "$a_b$"
+            },
+            {
+              "type": "text",
+              "text": " and "
+            },
+            {
+              "type": "text",
+              "marks": [
+                {
+                  "type": "inlineCode"
+                }
+              ],
+              "text": "$a`b$"
+            },
+            {
+              "type": "text",
+              "text": " stay code."
+            }
+          ]
+        },
+        {
+          "type": "code_block",
+          "attrs": {
+            "language": "math",
+            "blockId": "b-000010"
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "x_1\n\nx_2"
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000011"
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "$$ \\sum_{i=1}^{n} a_i $$$"
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000012"
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "Long closer leaves this prose outside."
+            }
+          ]
+        },
+        {
+          "type": "blockquote",
+          "attrs": {
+            "blockId": "b-000013"
+          },
+          "content": [
+            {
+              "type": "paragraph",
+              "attrs": {
+                "blockId": "b-000014"
+              },
+              "content": [
+                {
+                  "type": "text",
+                  "text": "$$ x^{2} $$$$"
+                }
+              ]
+            },
+            {
+              "type": "paragraph",
+              "attrs": {
+                "blockId": "b-000015"
+              },
+              "content": [
+                {
+                  "type": "text",
+                  "text": "Quoted prose after math."
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000016"
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "An escaped backslash before $x$ and Unicode whitespace $ x$ stay distinct."
+            }
+          ]
+        }
+      ]
+    },
+    "yjs_update_v1_b64": "AUcBAAcBC3Byb3NlbWlycm9yAwlwYXJhZ3JhcGgHAAEABgQAAQEjSXQgY29zdHMgJDExMCBhIG1vbnRoIGFuZCAkMjAgbW9yZS4oAAEAB2Jsb2NrSWQBdwhiLTAwMDAwMYcBAAMJcGFyYWdyYXBoBwABJgYEAAEnIk5vIG9wZW5lciAkIHgkIGFuZCBubyBjbG9zZXIgJHggJC4oAAEmB2Jsb2NrSWQBdwhiLTAwMDAwMocBJgMJcGFyYWdyYXBoBwABSwYEAAFMG05vIGNsb3NlIGJlZm9yZSBkaWdpdCAkeCQyLigAAUsHYmxvY2tJZAF3CGItMDAwMDAzhwFLAwlwYXJhZ3JhcGgHAAFpBgQAAWocRXNjYXBlZCAkeCQgYW5kIGxpdGVyYWwgJDIwLigAAWkHYmxvY2tJZAF3CGItMDAwMDA0hwFpAwlwYXJhZ3JhcGgHAAGIAQYEAAGJASBUd28gZm9ybXVsYXMgJGFfMSQgdGhlbiAkYl57Mn0kLigAAYgBB2Jsb2NrSWQBdwhiLTAwMDAwNYcBiAEDCXBhcmFncmFwaAcAAasBBgQAAawBI1B1bmN0dWF0aW9uICgkeCQpLCBhbmQgJDUkIGRvbGxhcnMuKAABqwEHYmxvY2tJZAF3CGItMDAwMDA2hwGrAQMJcGFyYWdyYXBoBwAB0QEGBAAB0gEpQmFja3NsYXNoZXMgJFxhbHBoYSt7YV9iKmN9KyQ1JCBzdGF5IHJhdy4oAAHRAQdibG9ja0lkAXcIYi0wMDAwMDeHAdEBAwlwYXJhZ3JhcGgHAAH9AQYEAAH+ASZJbmxpbmUgZG91YmxlIGRvbGxhcnMgJCR4JCQgc3RheSB0ZXh0LigAAf0BB2Jsb2NrSWQBdwhiLTAwMDAwOIcB/QEDCXBhcmFncmFwaAcAAaYCBgQAAacCBUNvZGUghgGsAgppbmxpbmVDb2RlAnt9hAGtAgUkYV9iJIYBsgIKaW5saW5lQ29kZQRudWxshAGzAgUgYW5kIIYBuAIKaW5saW5lQ29kZQJ7fYQBuQIFJGFgYiSGAb4CCmlubGluZUNvZGUEbnVsbIQBvwILIHN0YXkgY29kZS4oAAGmAgdibG9ja0lkAXcIYi0wMDAwMDmHAaYCAwpjb2RlX2Jsb2NrBwABzAIGBAABzQIIeF8xCgp4XzIoAAHMAghsYW5ndWFnZQF3BG1hdGgoAAHMAgdibG9ja0lkAXcIYi0wMDAwMTCHAcwCAwlwYXJhZ3JhcGgHAAHYAgYEAAHZAhkkJCBcc3VtX3tpPTF9XntufSBhX2kgJCQkKAAB2AIHYmxvY2tJZAF3CGItMDAwMDExhwHYAgMJcGFyYWdyYXBoBwAB9AIGBAAB9QImTG9uZyBjbG9zZXIgbGVhdmVzIHRoaXMgcHJvc2Ugb3V0c2lkZS4oAAH0AgdibG9ja0lkAXcIYi0wMDAwMTKHAfQCAwpibG9ja3F1b3RlBwABnQMDCXBhcmFncmFwaAcAAZ4DBgQAAZ8DDSQkIHheezJ9ICQkJCQoAAGeAwdibG9ja0lkAXcIYi0wMDAwMTSHAZ4DAwlwYXJhZ3JhcGgHAAGuAwYEAAGvAxhRdW90ZWQgcHJvc2UgYWZ0ZXIgbWF0aC4oAAGuAwdibG9ja0lkAXcIYi0wMDAwMTUoAAGdAwdibG9ja0lkAXcIYi0wMDAwMTOHAZ0DAwlwYXJhZ3JhcGgHAAHKAwYEAAHLA0tBbiBlc2NhcGVkIGJhY2tzbGFzaCBiZWZvcmUgJHgkIGFuZCBVbmljb2RlIHdoaXRlc3BhY2UgJMKgeCQgc3RheSBkaXN0aW5jdC4oAAHKAwdibG9ja0lkAXcIYi0wMDAwMTYA",
+    "rendered_by_milkdown": "It costs $110 a month and $20 more.\n\nNo opener $ x$ and no closer $x $.\n\nNo close before digit $x$2.\n\nEscaped $x$ and literal $20.\n\nTwo formulas $a\\_1$ then $b^{2}$.\n\nPunctuation ($x$), and $5$ dollars.\n\nBackslashes $\\alpha+{a\\_b\\*c}+$5$ stay raw.\n\nInline double dollars $$x$$ stay text.\n\nCode `$a_b$` and ``$a`b$`` stay code.\n\n```math\nx_1\n\nx_2\n```\n\n$$ \\sum\\_{i=1}^{n} a\\_i $$$\n\nLong closer leaves this prose outside.\n\n> $$ x^{2} $$$$\n>\n> Quoted prose after math.\n\nAn escaped backslash before $x$ and Unicode whitespace $ x$ stay distinct.\n",
+    "reading": {
+      "tables": [],
+      "paragraphs": [
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "It costs $110 a month and $20 more."
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "No opener $ x$ and no closer $x $."
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "No close before digit $x$2."
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "Escaped $x$ and literal $20."
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "Two formulas $a_1$ then $b^{2}$."
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "Punctuation ($x$), and $5$ dollars."
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "Backslashes $\\alpha+{a_b*c}+$5$ stay raw."
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "Inline double dollars $$x$$ stay text."
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "Code $a_b$ and $a`b$ stay code."
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "$$ \\sum_{i=1}^{n} a_i $$$"
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "Long closer leaves this prose outside."
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "$$ x^{2} $$$$"
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "Quoted prose after math."
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "An escaped backslash before $x$ and Unicode whitespace $ x$ stay distinct."
+        }
+      ]
+    }
+  },
+  {
+    "name": "math-empty",
+    "markdown": "Empty display math.\n\n$$\n$$\n\n- $$\n  $$\n- Kept tight.\n\n1. $$\n   $$\n2. Kept tight.\n\n- Item\n  $$\n  $$\n\nEscaped parentheses \\(\\) are prose.\n",
+    "pm_json": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000001"
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "Empty display math."
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000002"
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "$$ $$"
+            }
+          ]
+        },
+        {
+          "type": "bullet_list",
+          "attrs": {
+            "spread": false,
+            "blockId": "b-000003"
+          },
+          "content": [
+            {
+              "type": "list_item",
+              "attrs": {
+                "label": "•",
+                "listType": "bullet",
+                "spread": false,
+                "checked": null,
+                "blockId": "b-000004"
+              },
+              "content": [
+                {
+                  "type": "paragraph",
+                  "attrs": {
+                    "blockId": "b-000005"
+                  },
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "$$ $$"
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "type": "list_item",
+              "attrs": {
+                "label": "•",
+                "listType": "bullet",
+                "spread": false,
+                "checked": null,
+                "blockId": "b-000006"
+              },
+              "content": [
+                {
+                  "type": "paragraph",
+                  "attrs": {
+                    "blockId": "b-000007"
+                  },
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "Kept tight."
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "type": "ordered_list",
+          "attrs": {
+            "order": 1,
+            "spread": false,
+            "blockId": "b-000008"
+          },
+          "content": [
+            {
+              "type": "list_item",
+              "attrs": {
+                "label": "•",
+                "listType": "bullet",
+                "spread": false,
+                "checked": null,
+                "blockId": "b-000009"
+              },
+              "content": [
+                {
+                  "type": "paragraph",
+                  "attrs": {
+                    "blockId": "b-000010"
+                  },
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "$$ $$"
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "type": "list_item",
+              "attrs": {
+                "label": "•",
+                "listType": "bullet",
+                "spread": false,
+                "checked": null,
+                "blockId": "b-000011"
+              },
+              "content": [
+                {
+                  "type": "paragraph",
+                  "attrs": {
+                    "blockId": "b-000012"
+                  },
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "Kept tight."
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "type": "bullet_list",
+          "attrs": {
+            "spread": false,
+            "blockId": "b-000013"
+          },
+          "content": [
+            {
+              "type": "list_item",
+              "attrs": {
+                "label": "•",
+                "listType": "bullet",
+                "spread": false,
+                "checked": null,
+                "blockId": "b-000014"
+              },
+              "content": [
+                {
+                  "type": "paragraph",
+                  "attrs": {
+                    "blockId": "b-000015"
+                  },
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "Item $$ $$"
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000016"
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "Escaped parentheses () are prose."
+            }
+          ]
+        }
+      ]
+    },
+    "yjs_update_v1_b64": "AUMBAAcBC3Byb3NlbWlycm9yAwlwYXJhZ3JhcGgHAAEABgQAAQETRW1wdHkgZGlzcGxheSBtYXRoLigAAQAHYmxvY2tJZAF3CGItMDAwMDAxhwEAAwlwYXJhZ3JhcGgHAAEWBgQAARcFJCQgJCQoAAEWB2Jsb2NrSWQBdwhiLTAwMDAwMocBFgMLYnVsbGV0X2xpc3QHAAEeAwlsaXN0X2l0ZW0HAAEfAwlwYXJhZ3JhcGgHAAEgBgQAASEFJCQgJCQoAAEgB2Jsb2NrSWQBdwhiLTAwMDAwNSgAAR8FbGFiZWwBdwPigKIoAAEfCGxpc3RUeXBlAXcGYnVsbGV0KAABHwZzcHJlYWQBeSgAAR8HYmxvY2tJZAF3CGItMDAwMDA0hwEfAwlsaXN0X2l0ZW0HAAEsAwlwYXJhZ3JhcGgHAAEtBgQAAS4LS2VwdCB0aWdodC4oAAEtB2Jsb2NrSWQBdwhiLTAwMDAwNygAASwFbGFiZWwBdwPigKIoAAEsCGxpc3RUeXBlAXcGYnVsbGV0KAABLAZzcHJlYWQBeSgAASwHYmxvY2tJZAF3CGItMDAwMDA2KAABHgZzcHJlYWQBeSgAAR4HYmxvY2tJZAF3CGItMDAwMDAzhwEeAwxvcmRlcmVkX2xpc3QHAAFBAwlsaXN0X2l0ZW0HAAFCAwlwYXJhZ3JhcGgHAAFDBgQAAUQFJCQgJCQoAAFDB2Jsb2NrSWQBdwhiLTAwMDAxMCgAAUIFbGFiZWwBdwPigKIoAAFCCGxpc3RUeXBlAXcGYnVsbGV0KAABQgZzcHJlYWQBeSgAAUIHYmxvY2tJZAF3CGItMDAwMDA5hwFCAwlsaXN0X2l0ZW0HAAFPAwlwYXJhZ3JhcGgHAAFQBgQAAVELS2VwdCB0aWdodC4oAAFQB2Jsb2NrSWQBdwhiLTAwMDAxMigAAU8FbGFiZWwBdwPigKIoAAFPCGxpc3RUeXBlAXcGYnVsbGV0KAABTwZzcHJlYWQBeSgAAU8HYmxvY2tJZAF3CGItMDAwMDExKAABQQVvcmRlcgF9ASgAAUEGc3ByZWFkAXkoAAFBB2Jsb2NrSWQBdwhiLTAwMDAwOIcBQQMLYnVsbGV0X2xpc3QHAAFlAwlsaXN0X2l0ZW0HAAFmAwlwYXJhZ3JhcGgHAAFnBgQAAWgKSXRlbSAkJCAkJCgAAWcHYmxvY2tJZAF3CGItMDAwMDE1KAABZgVsYWJlbAF3A+KAoigAAWYIbGlzdFR5cGUBdwZidWxsZXQoAAFmBnNwcmVhZAF5KAABZgdibG9ja0lkAXcIYi0wMDAwMTQoAAFlBnNwcmVhZAF5KAABZQdibG9ja0lkAXcIYi0wMDAwMTOHAWUDCXBhcmFncmFwaAcAAXoGBAABeyFFc2NhcGVkIHBhcmVudGhlc2VzICgpIGFyZSBwcm9zZS4oAAF6B2Jsb2NrSWQBdwhiLTAwMDAxNgA=",
+    "rendered_by_milkdown": "Empty display math.\n\n$$ $$\n\n* $$ $$\n* Kept tight.\n\n1. $$ $$\n2. Kept tight.\n\n* Item $$ $$\n\nEscaped parentheses () are prose.\n",
+    "reading": {
+      "tables": [],
+      "paragraphs": [
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "Empty display math."
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "$$ $$"
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "$$ $$"
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "Kept tight."
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "$$ $$"
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "Kept tight."
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "Item $$ $$"
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "Escaped parentheses () are prose."
+        }
+      ]
+    }
+  },
+  {
+    "name": "math-fences",
+    "markdown": "Native delimiter boundaries.\n\n$$$$$$\n\\text{cost \\$5}+a$$b\n$$$\n\\{x_y*z\\}\n$$$$\nend\n$$$$$$$\n\nAfter delimiter boundaries.\n",
+    "pm_json": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000001"
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "Native delimiter boundaries."
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000002"
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "$$$$$$ \\text{cost $5}+a$$b $$$ {x_y*z} $$$$ end $$$$$$$"
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000003"
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "After delimiter boundaries."
+            }
+          ]
+        }
+      ]
+    },
+    "yjs_update_v1_b64": "AQwBAAcBC3Byb3NlbWlycm9yAwlwYXJhZ3JhcGgHAAEABgQAAQEcTmF0aXZlIGRlbGltaXRlciBib3VuZGFyaWVzLigAAQAHYmxvY2tJZAF3CGItMDAwMDAxhwEAAwlwYXJhZ3JhcGgHAAEfBgQAASA3JCQkJCQkIFx0ZXh0e2Nvc3QgJDV9K2EkJGIgJCQkIHt4X3kqen0gJCQkJCBlbmQgJCQkJCQkJCgAAR8HYmxvY2tJZAF3CGItMDAwMDAyhwEfAwlwYXJhZ3JhcGgHAAFZBgQAAVobQWZ0ZXIgZGVsaW1pdGVyIGJvdW5kYXJpZXMuKAABWQdibG9ja0lkAXcIYi0wMDAwMDMA",
+    "rendered_by_milkdown": "Native delimiter boundaries.\n\n$$$$$$ \\text{cost $5}+a$$b $$$ {x\\_y\\*z} $$$$ end $$$$$$$\n\nAfter delimiter boundaries.\n",
+    "reading": {
+      "tables": [],
+      "paragraphs": [
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "Native delimiter boundaries."
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "$$$$$$ \\text{cost $5}+a$$b $$$ {x_y*z} $$$$ end $$$$$$$"
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "After delimiter boundaries."
+        }
+      ]
+    }
+  },
+  {
+    "name": "math-forms",
+    "markdown": "Math forms begin.\n\nInline $\\frac{a_1}{b^{2}}+\\text{a*b}$ remains between prose.\n\n$$\n\\sum_{i=1}^{n} i = \\frac{n(n+1)}{2}\n$$\n\n```math\n\\begin{aligned}\nx_1 &= a^{2} \\\\\nx_2 &= \\{b*c\\}\n\\end{aligned}\n```\n\nInvalid $\\frac{broken}{$ stays local.\n\nIt costs $110 a month and $20 more.\n\nEscaped \\$ is a dollar. Code `$x_y$` stays code.\n\n```text\n$ordinary$ and \\backslash_{raw} *stars*\n```\n\nMath forms end.\n",
+    "pm_json": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000001"
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "Math forms begin."
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000002"
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "Inline $\\frac{a_1}{b^{2}}+\\text{a*b}$ remains between prose."
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000003"
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "$$ \\sum_{i=1}^{n} i = \\frac{n(n+1)}{2} $$"
+            }
+          ]
+        },
+        {
+          "type": "code_block",
+          "attrs": {
+            "language": "math",
+            "blockId": "b-000004"
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "\\begin{aligned}\nx_1 &= a^{2} \\\\\nx_2 &= \\{b*c\\}\n\\end{aligned}"
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000005"
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "Invalid $\\frac{broken}{$ stays local."
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000006"
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "It costs $110 a month and $20 more."
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000007"
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "Escaped $ is a dollar. Code "
+            },
+            {
+              "type": "text",
+              "marks": [
+                {
+                  "type": "inlineCode"
+                }
+              ],
+              "text": "$x_y$"
+            },
+            {
+              "type": "text",
+              "text": " stays code."
+            }
+          ]
+        },
+        {
+          "type": "code_block",
+          "attrs": {
+            "language": "text",
+            "blockId": "b-000008"
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "$ordinary$ and \\backslash_{raw} *stars*"
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000009"
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "Math forms end."
+            }
+          ]
+        }
+      ]
+    },
+    "yjs_update_v1_b64": "ASoBAAcBC3Byb3NlbWlycm9yAwlwYXJhZ3JhcGgHAAEABgQAAQERTWF0aCBmb3JtcyBiZWdpbi4oAAEAB2Jsb2NrSWQBdwhiLTAwMDAwMYcBAAMJcGFyYWdyYXBoBwABFAYEAAEVPElubGluZSAkXGZyYWN7YV8xfXtiXnsyfX0rXHRleHR7YSpifSQgcmVtYWlucyBiZXR3ZWVuIHByb3NlLigAARQHYmxvY2tJZAF3CGItMDAwMDAyhwEUAwlwYXJhZ3JhcGgHAAFTBgQAAVQpJCQgXHN1bV97aT0xfV57bn0gaSA9IFxmcmFje24obisxKX17Mn0gJCQoAAFTB2Jsb2NrSWQBdwhiLTAwMDAwM4cBUwMKY29kZV9ibG9jawcAAX8GBAABgAE8XGJlZ2lue2FsaWduZWR9CnhfMSAmPSBhXnsyfSBcXAp4XzIgJj0gXHtiKmNcfQpcZW5ke2FsaWduZWR9KAABfwhsYW5ndWFnZQF3BG1hdGgoAAF/B2Jsb2NrSWQBdwhiLTAwMDAwNIcBfwMJcGFyYWdyYXBoBwABvwEGBAABwAElSW52YWxpZCAkXGZyYWN7YnJva2VufXskIHN0YXlzIGxvY2FsLigAAb8BB2Jsb2NrSWQBdwhiLTAwMDAwNYcBvwEDCXBhcmFncmFwaAcAAecBBgQAAegBI0l0IGNvc3RzICQxMTAgYSBtb250aCBhbmQgJDIwIG1vcmUuKAAB5wEHYmxvY2tJZAF3CGItMDAwMDA2hwHnAQMJcGFyYWdyYXBoBwABjQIGBAABjgIcRXNjYXBlZCAkIGlzIGEgZG9sbGFyLiBDb2RlIIYBqgIKaW5saW5lQ29kZQJ7fYQBqwIFJHhfeSSGAbACCmlubGluZUNvZGUEbnVsbIQBsQIMIHN0YXlzIGNvZGUuKAABjQIHYmxvY2tJZAF3CGItMDAwMDA3hwGNAgMKY29kZV9ibG9jawcAAb8CBgQAAcACJyRvcmRpbmFyeSQgYW5kIFxiYWNrc2xhc2hfe3Jhd30gKnN0YXJzKigAAb8CCGxhbmd1YWdlAXcEdGV4dCgAAb8CB2Jsb2NrSWQBdwhiLTAwMDAwOIcBvwIDCXBhcmFncmFwaAcAAeoCBgQAAesCD01hdGggZm9ybXMgZW5kLigAAeoCB2Jsb2NrSWQBdwhiLTAwMDAwOQA=",
+    "rendered_by_milkdown": "Math forms begin.\n\nInline $\\frac{a\\_1}{b^{2}}+\\text{a\\*b}$ remains between prose.\n\n$$ \\sum\\_{i=1}^{n} i = \\frac{n(n+1)}{2} $$\n\n```math\n\\begin{aligned}\nx_1 &= a^{2} \\\\\nx_2 &= \\{b*c\\}\n\\end{aligned}\n```\n\nInvalid $\\frac{broken}{$ stays local.\n\nIt costs $110 a month and $20 more.\n\nEscaped $ is a dollar. Code `$x_y$` stays code.\n\n```text\n$ordinary$ and \\backslash_{raw} *stars*\n```\n\nMath forms end.\n",
+    "reading": {
+      "tables": [],
+      "paragraphs": [
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "Math forms begin."
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "Inline $\\frac{a_1}{b^{2}}+\\text{a*b}$ remains between prose."
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "$$ \\sum_{i=1}^{n} i = \\frac{n(n+1)}{2} $$"
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "Invalid $\\frac{broken}{$ stays local."
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "It costs $110 a month and $20 more."
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "Escaped $ is a dollar. Code $x_y$ stays code."
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "Math forms end."
+        }
+      ]
+    }
+  },
+  {
+    "name": "math-lookahead",
+    "markdown": "Failed lookahead $a $a $a\nthen $x_2$ on the next line.\n\nFailed escaped lookahead $a \\\nthen $y_3$ on the next line.\n\n| Failed lookahead | Valid formula |\n| --- | --- |\n| $a $a | $z_4$ |\n",
+    "pm_json": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000001"
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "Failed lookahead $a $a $a then $x_2$ on the next line."
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000002"
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "Failed escaped lookahead $a "
+            },
+            {
+              "type": "hardbreak",
+              "attrs": {
+                "isInline": false
+              }
+            },
+            {
+              "type": "text",
+              "text": "then $y_3$ on the next line."
+            }
+          ]
+        },
+        {
+          "type": "table",
+          "attrs": {
+            "blockId": "b-000003"
+          },
+          "content": [
+            {
+              "type": "table_header_row",
+              "attrs": {
+                "blockId": "b-000004"
+              },
+              "content": [
+                {
+                  "type": "table_header",
+                  "attrs": {
+                    "colspan": 1,
+                    "rowspan": 1,
+                    "colwidth": null,
+                    "alignment": null,
+                    "blockId": "b-000005"
+                  },
+                  "content": [
+                    {
+                      "type": "paragraph",
+                      "attrs": {
+                        "blockId": "b-000006"
+                      },
+                      "content": [
+                        {
+                          "type": "text",
+                          "text": "Failed lookahead"
+                        }
+                      ]
+                    }
+                  ]
+                },
+                {
+                  "type": "table_header",
+                  "attrs": {
+                    "colspan": 1,
+                    "rowspan": 1,
+                    "colwidth": null,
+                    "alignment": null,
+                    "blockId": "b-000007"
+                  },
+                  "content": [
+                    {
+                      "type": "paragraph",
+                      "attrs": {
+                        "blockId": "b-000008"
+                      },
+                      "content": [
+                        {
+                          "type": "text",
+                          "text": "Valid formula"
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "type": "table_row",
+              "attrs": {
+                "blockId": "b-000009"
+              },
+              "content": [
+                {
+                  "type": "table_cell",
+                  "attrs": {
+                    "colspan": 1,
+                    "rowspan": 1,
+                    "colwidth": null,
+                    "alignment": null,
+                    "blockId": "b-000010"
+                  },
+                  "content": [
+                    {
+                      "type": "paragraph",
+                      "attrs": {
+                        "blockId": "b-000011"
+                      },
+                      "content": [
+                        {
+                          "type": "text",
+                          "text": "$a $a"
+                        }
+                      ]
+                    }
+                  ]
+                },
+                {
+                  "type": "table_cell",
+                  "attrs": {
+                    "colspan": 1,
+                    "rowspan": 1,
+                    "colwidth": null,
+                    "alignment": null,
+                    "blockId": "b-000012"
+                  },
+                  "content": [
+                    {
+                      "type": "paragraph",
+                      "attrs": {
+                        "blockId": "b-000013"
+                      },
+                      "content": [
+                        {
+                          "type": "text",
+                          "text": "$z_4$"
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    "yjs_update_v1_b64": "ATIBAAcBC3Byb3NlbWlycm9yAwlwYXJhZ3JhcGgHAAEABgQAAQE2RmFpbGVkIGxvb2thaGVhZCAkYSAkYSAkYSB0aGVuICR4XzIkIG9uIHRoZSBuZXh0IGxpbmUuKAABAAdibG9ja0lkAXcIYi0wMDAwMDGHAQADCXBhcmFncmFwaAcAATkGBAABOhxGYWlsZWQgZXNjYXBlZCBsb29rYWhlYWQgJGEghwE6AwloYXJkYnJlYWsoAAFXCGlzSW5saW5lAXmHAVcGBAABWRx0aGVuICR5XzMkIG9uIHRoZSBuZXh0IGxpbmUuKAABOQdibG9ja0lkAXcIYi0wMDAwMDKHATkDBXRhYmxlBwABdwMQdGFibGVfaGVhZGVyX3JvdwcAAXgDDHRhYmxlX2hlYWRlcgcAAXkDCXBhcmFncmFwaAcAAXoGBAABexBGYWlsZWQgbG9va2FoZWFkKAABegdibG9ja0lkAXcIYi0wMDAwMDYoAAF5B2NvbHNwYW4BfQEoAAF5B3Jvd3NwYW4BfQEoAAF5B2Jsb2NrSWQBdwhiLTAwMDAwNYcBeQMMdGFibGVfaGVhZGVyBwABkAEDCXBhcmFncmFwaAcAAZEBBgQAAZIBDVZhbGlkIGZvcm11bGEoAAGRAQdibG9ja0lkAXcIYi0wMDAwMDgoAAGQAQdjb2xzcGFuAX0BKAABkAEHcm93c3BhbgF9ASgAAZABB2Jsb2NrSWQBdwhiLTAwMDAwNygAAXgHYmxvY2tJZAF3CGItMDAwMDA0hwF4Awl0YWJsZV9yb3cHAAGlAQMKdGFibGVfY2VsbAcAAaYBAwlwYXJhZ3JhcGgHAAGnAQYEAAGoAQUkYSAkYSgAAacBB2Jsb2NrSWQBdwhiLTAwMDAxMSgAAaYBB2NvbHNwYW4BfQEoAAGmAQdyb3dzcGFuAX0BKAABpgEHYmxvY2tJZAF3CGItMDAwMDEwhwGmAQMKdGFibGVfY2VsbAcAAbIBAwlwYXJhZ3JhcGgHAAGzAQYEAAG0AQUkel80JCgAAbMBB2Jsb2NrSWQBdwhiLTAwMDAxMygAAbIBB2NvbHNwYW4BfQEoAAGyAQdyb3dzcGFuAX0BKAABsgEHYmxvY2tJZAF3CGItMDAwMDEyKAABpQEHYmxvY2tJZAF3CGItMDAwMDA5KAABdwdibG9ja0lkAXcIYi0wMDAwMDMA",
+    "rendered_by_milkdown": "Failed lookahead $a $a $a then $x\\_2$ on the next line.\n\nFailed escaped lookahead $a \\\nthen $y\\_3$ on the next line.\n\n| Failed lookahead | Valid formula |\n| ---------------- | ------------- |\n| $a $a            | $z\\_4$        |\n",
+    "reading": {
+      "tables": [
+        [
+          [
+            "Failed lookahead",
+            "Valid formula"
+          ],
+          [
+            "$a $a",
+            "$z_4$"
+          ]
+        ]
+      ],
+      "paragraphs": [
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "Failed lookahead $a $a $a then $x_2$ on the next line."
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "Failed escaped lookahead $a then $y_3$ on the next line."
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "Failed lookahead"
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "Valid formula"
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "$a $a"
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "$z_4$"
+        }
+      ]
+    }
+  },
+  {
+    "name": "math-marks",
+    "markdown": "Link [$x$](https://example.com/a) end.\n\nLink [see $x$ now](https://example.com/a) end.\n\n**strong $y$** and *emphasis $z$* and ~~strike $w$~~.\n\n[**strong $a_b$** and $c+d$](https://example.com/marked).\n\nInline code `$not_math$` stays code.\n",
+    "pm_json": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000001"
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "Link "
+            },
+            {
+              "type": "text",
+              "marks": [
+                {
+                  "type": "link",
+                  "attrs": {
+                    "href": "https://example.com/a",
+                    "title": null
+                  }
+                }
+              ],
+              "text": "$x$"
+            },
+            {
+              "type": "text",
+              "text": " end."
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000002"
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "Link "
+            },
+            {
+              "type": "text",
+              "marks": [
+                {
+                  "type": "link",
+                  "attrs": {
+                    "href": "https://example.com/a",
+                    "title": null
+                  }
+                }
+              ],
+              "text": "see $x$ now"
+            },
+            {
+              "type": "text",
+              "text": " end."
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000003"
+          },
+          "content": [
+            {
+              "type": "text",
+              "marks": [
+                {
+                  "type": "strong",
+                  "attrs": {
+                    "marker": "*"
+                  }
+                }
+              ],
+              "text": "strong $y$"
+            },
+            {
+              "type": "text",
+              "text": " and "
+            },
+            {
+              "type": "text",
+              "marks": [
+                {
+                  "type": "emphasis",
+                  "attrs": {
+                    "marker": "*"
+                  }
+                }
+              ],
+              "text": "emphasis $z$"
+            },
+            {
+              "type": "text",
+              "text": " and "
+            },
+            {
+              "type": "text",
+              "marks": [
+                {
+                  "type": "strike_through"
+                }
+              ],
+              "text": "strike $w$"
+            },
+            {
+              "type": "text",
+              "text": "."
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000004"
+          },
+          "content": [
+            {
+              "type": "text",
+              "marks": [
+                {
+                  "type": "link",
+                  "attrs": {
+                    "href": "https://example.com/marked",
+                    "title": null
+                  }
+                },
+                {
+                  "type": "strong",
+                  "attrs": {
+                    "marker": "*"
+                  }
+                }
+              ],
+              "text": "strong $a_b$"
+            },
+            {
+              "type": "text",
+              "marks": [
+                {
+                  "type": "link",
+                  "attrs": {
+                    "href": "https://example.com/marked",
+                    "title": null
+                  }
+                }
+              ],
+              "text": " and $c+d$"
+            },
+            {
+              "type": "text",
+              "text": "."
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000005"
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "Inline code "
+            },
+            {
+              "type": "text",
+              "marks": [
+                {
+                  "type": "inlineCode"
+                }
+              ],
+              "text": "$not_math$"
+            },
+            {
+              "type": "text",
+              "text": " stays code."
+            }
+          ]
+        }
+      ]
+    },
+    "yjs_update_v1_b64": "ATMBAAcBC3Byb3NlbWlycm9yAwlwYXJhZ3JhcGgHAAEABgQAAQEFTGluayCGAQYEbGluay17ImhyZWYiOiJodHRwczovL2V4YW1wbGUuY29tL2EiLCJ0aXRsZSI6bnVsbH2EAQcDJHgkhgEKBGxpbmsEbnVsbIQBCwUgZW5kLigAAQAHYmxvY2tJZAF3CGItMDAwMDAxhwEAAwlwYXJhZ3JhcGgHAAESBgQAARMFTGluayCGARgEbGluay17ImhyZWYiOiJodHRwczovL2V4YW1wbGUuY29tL2EiLCJ0aXRsZSI6bnVsbH2EARkLc2VlICR4JCBub3eGASQEbGluawRudWxshAElBSBlbmQuKAABEgdibG9ja0lkAXcIYi0wMDAwMDKHARIDCXBhcmFncmFwaAcAASwGBgABLQZzdHJvbmcOeyJtYXJrZXIiOiIqIn2EAS4Kc3Ryb25nICR5JIYBOAZzdHJvbmcEbnVsbIQBOQUgYW5kIIYBPghlbXBoYXNpcw57Im1hcmtlciI6IioifYQBPwxlbXBoYXNpcyAkeiSGAUsIZW1waGFzaXMEbnVsbIQBTAUgYW5kIIYBUQ5zdHJpa2VfdGhyb3VnaAJ7fYQBUgpzdHJpa2UgJHckhgFcDnN0cmlrZV90aHJvdWdoBG51bGyEAV0BLigAASwHYmxvY2tJZAF3CGItMDAwMDAzhwEsAwlwYXJhZ3JhcGgHAAFgBgYAAWEEbGluazJ7ImhyZWYiOiJodHRwczovL2V4YW1wbGUuY29tL21hcmtlZCIsInRpdGxlIjpudWxsfYYBYgZzdHJvbmcOeyJtYXJrZXIiOiIqIn2EAWMMc3Ryb25nICRhX2IkhgFvBGxpbmsEbnVsbIYBcAZzdHJvbmcEbnVsbIYBcQRsaW5rMnsiaHJlZiI6Imh0dHBzOi8vZXhhbXBsZS5jb20vbWFya2VkIiwidGl0bGUiOm51bGx9hAFyCiBhbmQgJGMrZCSGAXwEbGluawRudWxshAF9AS4oAAFgB2Jsb2NrSWQBdwhiLTAwMDAwNIcBYAMJcGFyYWdyYXBoBwABgAEGBAABgQEMSW5saW5lIGNvZGUghgGNAQppbmxpbmVDb2RlAnt9hAGOAQokbm90X21hdGgkhgGYAQppbmxpbmVDb2RlBG51bGyEAZkBDCBzdGF5cyBjb2RlLigAAYABB2Jsb2NrSWQBdwhiLTAwMDAwNQA=",
+    "rendered_by_milkdown": "Link [$x$](https://example.com/a) end.\n\nLink [see $x$ now](https://example.com/a) end.\n\n**strong $y$** and *emphasis $z$* and ~~strike $w$~~.\n\n[**strong $a\\_b$** and $c+d$](https://example.com/marked).\n\nInline code `$not_math$` stays code.\n",
+    "reading": {
+      "tables": [],
+      "paragraphs": [
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "Link $x$ end."
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "Link see $x$ now end."
+        },
+        {
+          "emphasized": [
+            "emphasis $z$"
+          ],
+          "strong": [
+            "strong $y$"
+          ],
+          "struck": [
+            "strike $w$"
+          ],
+          "text": "strong $y$ and emphasis $z$ and strike $w$."
+        },
+        {
+          "emphasized": [],
+          "strong": [
+            "strong $a_b$"
+          ],
+          "struck": [],
+          "text": "strong $a_b$ and $c+d$."
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "Inline code $not_math$ stays code."
+        }
+      ]
+    }
+  },
+  {
+    "name": "math-parity",
+    "markdown": "- Item\n  $$\n  a\n  $$\n- Next $b$\n\n1. Ordered\n   ```math\n   c\n   ```\n\n  $$\n  x + y\n  $$\n\n   $$\n z_1\n    w_2\n   $$\n\n  $$\n\tz_2\n  $$\n\nAlt ![$y$](https://example.com/i.png) and ![a $y$ b](https://example.com/j.png).\n",
+    "pm_json": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "bullet_list",
+          "attrs": {
+            "spread": false,
+            "blockId": "b-000001"
+          },
+          "content": [
+            {
+              "type": "list_item",
+              "attrs": {
+                "label": "•",
+                "listType": "bullet",
+                "spread": false,
+                "checked": null,
+                "blockId": "b-000002"
+              },
+              "content": [
+                {
+                  "type": "paragraph",
+                  "attrs": {
+                    "blockId": "b-000003"
+                  },
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "Item $$ a $$"
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "type": "list_item",
+              "attrs": {
+                "label": "•",
+                "listType": "bullet",
+                "spread": false,
+                "checked": null,
+                "blockId": "b-000004"
+              },
+              "content": [
+                {
+                  "type": "paragraph",
+                  "attrs": {
+                    "blockId": "b-000005"
+                  },
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "Next $b$"
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "type": "ordered_list",
+          "attrs": {
+            "order": 1,
+            "spread": false,
+            "blockId": "b-000006"
+          },
+          "content": [
+            {
+              "type": "list_item",
+              "attrs": {
+                "label": "•",
+                "listType": "bullet",
+                "spread": false,
+                "checked": null,
+                "blockId": "b-000007"
+              },
+              "content": [
+                {
+                  "type": "paragraph",
+                  "attrs": {
+                    "blockId": "b-000008"
+                  },
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "Ordered"
+                    }
+                  ]
+                },
+                {
+                  "type": "code_block",
+                  "attrs": {
+                    "language": "math",
+                    "blockId": "b-000009"
+                  },
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "c"
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000010"
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "$$ x + y $$"
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000011"
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "$$ z_1 w_2 $$"
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000012"
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "$$ z_2 $$"
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000013"
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "Alt "
+            },
+            {
+              "type": "image",
+              "attrs": {
+                "src": "https://example.com/i.png",
+                "alt": "$y$",
+                "title": null
+              }
+            },
+            {
+              "type": "text",
+              "text": " and "
+            },
+            {
+              "type": "image",
+              "attrs": {
+                "src": "https://example.com/j.png",
+                "alt": "a $y$ b",
+                "title": null
+              }
+            },
+            {
+              "type": "text",
+              "text": "."
+            }
+          ]
+        }
+      ]
+    },
+    "yjs_update_v1_b64": "AUEBAAcBC3Byb3NlbWlycm9yAwtidWxsZXRfbGlzdAcAAQADCWxpc3RfaXRlbQcAAQEDCXBhcmFncmFwaAcAAQIGBAABAwxJdGVtICQkIGEgJCQoAAECB2Jsb2NrSWQBdwhiLTAwMDAwMygAAQEFbGFiZWwBdwPigKIoAAEBCGxpc3RUeXBlAXcGYnVsbGV0KAABAQZzcHJlYWQBeSgAAQEHYmxvY2tJZAF3CGItMDAwMDAyhwEBAwlsaXN0X2l0ZW0HAAEVAwlwYXJhZ3JhcGgHAAEWBgQAARcITmV4dCAkYiQoAAEWB2Jsb2NrSWQBdwhiLTAwMDAwNSgAARUFbGFiZWwBdwPigKIoAAEVCGxpc3RUeXBlAXcGYnVsbGV0KAABFQZzcHJlYWQBeSgAARUHYmxvY2tJZAF3CGItMDAwMDA0KAABAAZzcHJlYWQBeSgAAQAHYmxvY2tJZAF3CGItMDAwMDAxhwEAAwxvcmRlcmVkX2xpc3QHAAEnAwlsaXN0X2l0ZW0HAAEoAwlwYXJhZ3JhcGgHAAEpBgQAASoHT3JkZXJlZCgAASkHYmxvY2tJZAF3CGItMDAwMDA4hwEpAwpjb2RlX2Jsb2NrBwABMwYEAAE0AWMoAAEzCGxhbmd1YWdlAXcEbWF0aCgAATMHYmxvY2tJZAF3CGItMDAwMDA5KAABKAVsYWJlbAF3A+KAoigAASgIbGlzdFR5cGUBdwZidWxsZXQoAAEoBnNwcmVhZAF5KAABKAdibG9ja0lkAXcIYi0wMDAwMDcoAAEnBW9yZGVyAX0BKAABJwZzcHJlYWQBeSgAAScHYmxvY2tJZAF3CGItMDAwMDA2hwEnAwlwYXJhZ3JhcGgHAAE/BgQAAUALJCQgeCArIHkgJCQoAAE/B2Jsb2NrSWQBdwhiLTAwMDAxMIcBPwMJcGFyYWdyYXBoBwABTQYEAAFODSQkIHpfMSB3XzIgJCQoAAFNB2Jsb2NrSWQBdwhiLTAwMDAxMYcBTQMJcGFyYWdyYXBoBwABXQYEAAFeCSQkIHpfMiAkJCgAAV0HYmxvY2tJZAF3CGItMDAwMDEyhwFdAwlwYXJhZ3JhcGgHAAFpBgQAAWoEQWx0IIcBagMFaW1hZ2UoAAFvA3NyYwF3GWh0dHBzOi8vZXhhbXBsZS5jb20vaS5wbmcoAAFvA2FsdAF3AyR5JIcBbwYEAAFyBSBhbmQghwFyAwVpbWFnZSgAAXgDc3JjAXcZaHR0cHM6Ly9leGFtcGxlLmNvbS9qLnBuZygAAXgDYWx0AXcHYSAkeSQgYocBeAYEAAF7AS4oAAFpB2Jsb2NrSWQBdwhiLTAwMDAxMwA=",
+    "rendered_by_milkdown": "* Item $$ a $$\n* Next $b$\n\n1. Ordered\n   ```math\n   c\n   ```\n\n$$ x + y $$\n\n$$ z\\_1 w\\_2 $$\n\n$$ z\\_2 $$\n\nAlt ![$y$](https://example.com/i.png) and ![a $y$ b](https://example.com/j.png).\n",
+    "reading": {
+      "tables": [],
+      "paragraphs": [
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "Item $$ a $$"
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "Next $b$"
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "Ordered"
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "$$ x + y $$"
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "$$ z_1 w_2 $$"
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "$$ z_2 $$"
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "Alt and ."
+        }
+      ]
+    }
+  },
+  {
+    "name": "math-reference-lines",
+    "markdown": "&#32;x\n$a$\n\nAT&amp;T\n$x$\n\n&#32;x\\\n$a$\n\n- AT&amp;T\n  $x$\n\n> &#32;x\n> $a$\n",
+    "pm_json": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000001"
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": " x $a$"
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000002"
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "AT&T $x$"
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000003"
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": " x"
+            },
+            {
+              "type": "hardbreak",
+              "attrs": {
+                "isInline": false
+              }
+            },
+            {
+              "type": "text",
+              "text": "$a$"
+            }
+          ]
+        },
+        {
+          "type": "bullet_list",
+          "attrs": {
+            "spread": false,
+            "blockId": "b-000004"
+          },
+          "content": [
+            {
+              "type": "list_item",
+              "attrs": {
+                "label": "•",
+                "listType": "bullet",
+                "spread": false,
+                "checked": null,
+                "blockId": "b-000005"
+              },
+              "content": [
+                {
+                  "type": "paragraph",
+                  "attrs": {
+                    "blockId": "b-000006"
+                  },
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "AT&T $x$"
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "type": "blockquote",
+          "attrs": {
+            "blockId": "b-000007"
+          },
+          "content": [
+            {
+              "type": "paragraph",
+              "attrs": {
+                "blockId": "b-000008"
+              },
+              "content": [
+                {
+                  "type": "text",
+                  "text": " x $a$"
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    "yjs_update_v1_b64": "ASIBAAcBC3Byb3NlbWlycm9yAwlwYXJhZ3JhcGgHAAEABgQAAQEGIHggJGEkKAABAAdibG9ja0lkAXcIYi0wMDAwMDGHAQADCXBhcmFncmFwaAcAAQkGBAABCghBVCZUICR4JCgAAQkHYmxvY2tJZAF3CGItMDAwMDAyhwEJAwlwYXJhZ3JhcGgHAAEUBgQAARUCIHiHARUDCWhhcmRicmVhaygAARgIaXNJbmxpbmUBeYcBGAYEAAEaAyRhJCgAARQHYmxvY2tJZAF3CGItMDAwMDAzhwEUAwtidWxsZXRfbGlzdAcAAR8DCWxpc3RfaXRlbQcAASADCXBhcmFncmFwaAcAASEGBAABIghBVCZUICR4JCgAASEHYmxvY2tJZAF3CGItMDAwMDA2KAABIAVsYWJlbAF3A+KAoigAASAIbGlzdFR5cGUBdwZidWxsZXQoAAEgBnNwcmVhZAF5KAABIAdibG9ja0lkAXcIYi0wMDAwMDUoAAEfBnNwcmVhZAF5KAABHwdibG9ja0lkAXcIYi0wMDAwMDSHAR8DCmJsb2NrcXVvdGUHAAEyAwlwYXJhZ3JhcGgHAAEzBgQAATQGIHggJGEkKAABMwdibG9ja0lkAXcIYi0wMDAwMDgoAAEyB2Jsb2NrSWQBdwhiLTAwMDAwNwA=",
+    "rendered_by_milkdown": "&#x20;x $a$\n\nAT\\&T $x$\n\n&#x20;x\\\n$a$\n\n* AT\\&T $x$\n\n> &#x20;x $a$\n",
+    "reading": {
+      "tables": [],
+      "paragraphs": [
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "x $a$"
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "AT&T $x$"
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "x$a$"
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "AT&T $x$"
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "x $a$"
+        }
+      ]
+    }
+  },
+  {
+    "name": "math-release",
+    "markdown": "Math forms begin.\n\nInline $e^{i\\pi} + 1 = 0$ remains between prose.\n\n$$\n\\sum_{i=1}^{n} a_i\n$$\n\n```math\n\\int_0^1 x^2 \\, dx\n```\n\nInvalid $\\frac{1}{2$ stays local.\n\nIt costs $110 a month and $20 more.\n\nEscaped \\$5 is a price. Code `$x_y$` stays code.\n\nMath forms end.\n",
+    "pm_json": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000001"
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "Math forms begin."
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000002"
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "Inline $e^{i\\pi} + 1 = 0$ remains between prose."
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000003"
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "$$ \\sum_{i=1}^{n} a_i $$"
+            }
+          ]
+        },
+        {
+          "type": "code_block",
+          "attrs": {
+            "language": "math",
+            "blockId": "b-000004"
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "\\int_0^1 x^2 \\, dx"
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000005"
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "Invalid $\\frac{1}{2$ stays local."
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000006"
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "It costs $110 a month and $20 more."
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000007"
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "Escaped $5 is a price. Code "
+            },
+            {
+              "type": "text",
+              "marks": [
+                {
+                  "type": "inlineCode"
+                }
+              ],
+              "text": "$x_y$"
+            },
+            {
+              "type": "text",
+              "text": " stays code."
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000008"
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "Math forms end."
+            }
+          ]
+        }
+      ]
+    },
+    "yjs_update_v1_b64": "ASUBAAcBC3Byb3NlbWlycm9yAwlwYXJhZ3JhcGgHAAEABgQAAQERTWF0aCBmb3JtcyBiZWdpbi4oAAEAB2Jsb2NrSWQBdwhiLTAwMDAwMYcBAAMJcGFyYWdyYXBoBwABFAYEAAEVMElubGluZSAkZV57aVxwaX0gKyAxID0gMCQgcmVtYWlucyBiZXR3ZWVuIHByb3NlLigAARQHYmxvY2tJZAF3CGItMDAwMDAyhwEUAwlwYXJhZ3JhcGgHAAFHBgQAAUgYJCQgXHN1bV97aT0xfV57bn0gYV9pICQkKAABRwdibG9ja0lkAXcIYi0wMDAwMDOHAUcDCmNvZGVfYmxvY2sHAAFiBgQAAWMSXGludF8wXjEgeF4yIFwsIGR4KAABYghsYW5ndWFnZQF3BG1hdGgoAAFiB2Jsb2NrSWQBdwhiLTAwMDAwNIcBYgMJcGFyYWdyYXBoBwABeAYEAAF5IUludmFsaWQgJFxmcmFjezF9ezIkIHN0YXlzIGxvY2FsLigAAXgHYmxvY2tJZAF3CGItMDAwMDA1hwF4AwlwYXJhZ3JhcGgHAAGcAQYEAAGdASNJdCBjb3N0cyAkMTEwIGEgbW9udGggYW5kICQyMCBtb3JlLigAAZwBB2Jsb2NrSWQBdwhiLTAwMDAwNocBnAEDCXBhcmFncmFwaAcAAcIBBgQAAcMBHEVzY2FwZWQgJDUgaXMgYSBwcmljZS4gQ29kZSCGAd8BCmlubGluZUNvZGUCe32EAeABBSR4X3kkhgHlAQppbmxpbmVDb2RlBG51bGyEAeYBDCBzdGF5cyBjb2RlLigAAcIBB2Jsb2NrSWQBdwhiLTAwMDAwN4cBwgEDCXBhcmFncmFwaAcAAfQBBgQAAfUBD01hdGggZm9ybXMgZW5kLigAAfQBB2Jsb2NrSWQBdwhiLTAwMDAwOAA=",
+    "rendered_by_milkdown": "Math forms begin.\n\nInline $e^{i\\pi} + 1 = 0$ remains between prose.\n\n$$ \\sum\\_{i=1}^{n} a\\_i $$\n\n```math\n\\int_0^1 x^2 \\, dx\n```\n\nInvalid $\\frac{1}{2$ stays local.\n\nIt costs $110 a month and $20 more.\n\nEscaped $5 is a price. Code `$x_y$` stays code.\n\nMath forms end.\n",
+    "reading": {
+      "tables": [],
+      "paragraphs": [
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "Math forms begin."
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "Inline $e^{i\\pi} + 1 = 0$ remains between prose."
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "$$ \\sum_{i=1}^{n} a_i $$"
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "Invalid $\\frac{1}{2$ stays local."
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "It costs $110 a month and $20 more."
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "Escaped $5 is a price. Code $x_y$ stays code."
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "Math forms end."
+        }
+      ]
+    }
+  },
+  {
     "name": "mention",
     "markdown": "See dispatch://LEGION-1/spec and [the design](dispatch://LEGION-1/artifact/design-md@v3).\n\nA block it names: dispatch://CORE-1/spec#b-r1.\n",
     "pm_json": {

@@ -19,15 +19,15 @@ import (
 
 // The tests of the exchange form (ExchangeFormat). Two kinds of document go through it: every
 // corpus document as the headless editor reads it (testdata/fixtures.json, the shared engine
-// fixtures of testdata/corpus), and the schema fixture (exchangeSchemaFixture), Markdown in the
-// shared grammar the parser reads, holding every block class, inline node and mark of the schema
-// the head installs and every typed attribute in every state, with the shapes only a tree holds
-// added to the tree the parser made of it. A tree read back is held to its document's canonical
-// inline projection (roundTripExchange), and
-// TestExchangeReadsInlineContentBackAsItsCanonicalProjection spells by hand what that projection
-// does not carry. Their subtests rt.codec-inventory, rt.codec-bytes, rt.ids-all-structural and
-// rt.metadata are supporting cases of c-round-trip: they prove the codec, not an import, which
-// writes through a store.
+// fixtures of testdata/corpus, and testdata/math-fixtures.json, the math documents of a build that
+// creates math), and the schema fixture (exchangeSchemaFixture), Markdown in the shared grammar
+// the parser reads, holding every block class, inline node and mark of the schema the head
+// installs and every typed attribute in every state, with the shapes only a tree holds added to the
+// tree the parser made of it. A tree read back is held to its document's canonical inline
+// projection (roundTripExchange), and TestExchangeReadsInlineContentBackAsItsCanonicalProjection
+// spells by hand what that projection does not carry. Their subtests rt.codec-inventory,
+// rt.codec-bytes, rt.ids-all-structural and rt.metadata are supporting cases of c-round-trip: they
+// prove the codec, not an import, which writes through a store.
 
 var exchangeTestHeader = ExchangeHeader{Base: "tx-41", Document: "CORE-1/spec"}
 
@@ -98,11 +98,11 @@ func refusedLine(refusal error) int {
 	return line
 }
 
-// engineTrees is every corpus document as the headless editor reads it, with the id it gave each
-// block.
+// engineTrees is every corpus document as the headless editor reads it, the math documents among
+// them (mathFixtures), with the id it gave each block.
 func engineTrees(t *testing.T) []namedTree {
 	t.Helper()
-	fixtures := loadFixtures(t)
+	fixtures := slices.Concat(loadFixtures(t), mathFixtures(t))
 	trees := make([]namedTree, 0, len(fixtures))
 	for _, fx := range fixtures {
 		tree, err := FromJSON(fx.PMJSON)
@@ -422,11 +422,12 @@ func exchangeSchemaFixture(t *testing.T) *Node {
 	return doc
 }
 
-// addExchangeOnlyShapes adds to doc what a tree holds and no markdown writes, which the exchange
-// carries: two empty paragraphs side by side, an empty quote, an empty list item, an empty code
-// block and code ending in two line feeds, an empty table row, a cell spanning two columns and two
-// rows with its widths, a third-level heading holding a line break, and the anchor marks no span
-// of markdown writes. Each block's id is outside ASCII.
+// addExchangeOnlyShapes adds to doc what a tree holds and the fixture's markdown does not make,
+// which the exchange carries: two empty paragraphs side by side, an empty quote, an empty list
+// item, an empty code block and code ending in two line feeds, an empty table row, a cell spanning
+// two columns and two rows with its widths, a third-level heading holding a line break, the anchor
+// marks no span of markdown writes, and an inline and a display formula, which ParseWithBlockIDs
+// reads from no markdown on a build that creates no math. Each block's id is outside ASCII.
 func addExchangeOnlyShapes(t *testing.T, doc *Node) {
 	t.Helper()
 	empty := func(id string) *Node { return &Node{Type: "paragraph", Attrs: Attrs{BlockID: Some(id)}} }
@@ -469,6 +470,10 @@ func addExchangeOnlyShapes(t *testing.T, doc *Node) {
 		&Node{Type: "heading", Attrs: Attrs{BlockID: Some("broken-heading-∅"), Core: HeadingAttrs{ID: Some(""), Level: Some(3.0)}}, Children: []*Node{
 			{Type: "text", Text: "a third level"}, {Type: "hardbreak", Attrs: Attrs{Core: HardbreakAttrs{IsInline: Some(false)}}}, {Type: "text", Text: "on two lines"},
 		}},
+		&Node{Type: "paragraph", Attrs: Attrs{BlockID: Some("inline-formula-∑")}, Children: []*Node{
+			{Type: "text", Text: "Euler ü: "}, {Type: "math_inline", Children: []*Node{{Type: "text", Text: `e^{i\pi}+1=0`}}}, {Type: "text", Text: "."},
+		}},
+		&Node{Type: "math_block", Attrs: Attrs{BlockID: Some("display-formula-∑")}, Children: []*Node{{Type: "text", Text: "\\begin{aligned}\nx &= \\$5 \\\\\ny &= \\text{ü}\n\\end{aligned}"}}},
 	)
 }
 
@@ -639,7 +644,8 @@ func TestExchangePreservesAllIdentifiedStructuralNodes(t *testing.T) {
 			})
 		}
 		// The corpus holds every built-in class, list items, rows, cells and empty containers among
-		// them (empty-containers.md), so each is written as an envelope and read back from one.
+		// them (empty-containers.md) and display formulas (math-fixtures.json), so each is written
+		// as an envelope and read back from one.
 		for _, name := range names.builtIn {
 			if !exchanged[name] {
 				t.Errorf("no corpus document's exchange holds a %q", name)
@@ -1199,11 +1205,11 @@ func TestExchangeSpendsTheWriteBudgetOnceForEachBlockAndInlineNode(t *testing.T)
 				t.Errorf("the exchange costs the write %d elements, want %d", fresh.elements.made, row.weight)
 			}
 			if row.canonical {
-				markdown, err := Render(doc)
+				markdown, math, err := RenderWritingMath(doc)
 				if err != nil {
 					t.Fatal(err)
 				}
-				if size := MeasureDocument(markdown); !size.Counted || size.Elements != row.weight {
+				if size := MeasureDocument(markdown, math); !size.Counted || size.Elements != row.weight {
 					t.Errorf("the canonical Markdown %q weighs %+v, want %d elements, what its exchange costs", markdown, size, row.weight)
 				}
 			}
@@ -1390,6 +1396,199 @@ func TestExchangeReadsInlineContentBackAsItsCanonicalProjection(t *testing.T) {
 				t.Errorf("the tree read back renders as %q (%v), want the stored tree's canonical Markdown %q", got, err, want)
 			}
 		})
+	}
+}
+
+// An exchange's header says whether its document holds math, and that is what makes a pair of
+// dollars in a body a formula. A document holding a formula, beside text whose dollars would pair
+// in its paragraph and in a paragraph of its own, reads back to the same tree on this build, which
+// creates no math: the formula is written bare and each text dollar that would pair escaped, in
+// both paragraphs. Read without its math key, the same exchange reads the formula as text. A
+// document holding no formula is written with no math key and its dollars bare, whatever its
+// caller's header says.
+func TestExchangeHeaderSaysWhetherItsDocumentHoldsMath(t *testing.T) {
+	t.Parallel()
+	text := func(value string) *Node { return &Node{Type: "text", Text: value} }
+	paragraph := func(id string, children ...*Node) *Node {
+		return &Node{Type: "paragraph", Attrs: Attrs{BlockID: Some(id)}, Children: children}
+	}
+	formula := &Node{Type: "math_inline", Children: []*Node{text("x^2")}}
+	holding := &Node{Type: "doc", Children: []*Node{
+		paragraph("f", text("Costs "), formula, text(" and $a$ as text.")),
+		paragraph("t", text("Text $b$ alone.")),
+	}}
+	exchange, read := roundTripExchange(t, "a document holding math", holding)
+	if want := (ExchangeHeader{Base: exchangeTestHeader.Base, Document: exchangeTestHeader.Document, Math: true}); read.Header != want {
+		t.Errorf("the header reads back as %+v, want %+v", read.Header, want)
+	}
+
+	withoutKey := strings.Replace(exchange, `,"math":true}`, "}", 1)
+	if withoutKey == exchange {
+		t.Fatalf("the exchange of a document holding math has no math key:\n%s", exchange)
+	}
+	asText := &Node{Type: "doc", Children: []*Node{
+		paragraph("f", text("Costs $x^2$ and $a$ as text.")),
+		paragraph("t", text("Text $b$ alone.")),
+	}}
+	if difference := exchangeDifference(asText, parseExchangeForTest(t, withoutKey).Doc); difference != "" {
+		t.Errorf("the exchange without its math key reads back otherwise than its formula as text: %s", difference)
+	}
+
+	none := &Node{Type: "doc", Children: []*Node{paragraph("t", text("Text $b$ alone."))}}
+	written, err := RenderExchange(none, ExchangeHeader{Base: exchangeTestHeader.Base, Document: exchangeTestHeader.Document, Math: true}, exchangeRevisionOf)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := joinExchangeLines([]string{
+		`dispatch-exchange-v1 {"base":"tx-41","document":"CORE-1/spec"}`,
+		`::::dispatch-node {"attrs":{},"id":"t","kind":"node","revision":"r:t","type":"paragraph"}`,
+		`Text $b$ alone.`,
+		`::::dispatch-children`,
+		`::::`,
+	})
+	if written != want {
+		t.Errorf("a document holding no math is written otherwise: %s", firstDifferentLine(want, written))
+	}
+}
+
+// An exchange reads back as the tree its writer wrote, whether or not the build that wrote it and
+// the build that reads it create math. The header's Math alone decides whether a body's dollars
+// read as formulas; the reader's build does not. A build that creates no math reads `Pay $b$
+// now.` as text and exports that text with bare dollars and no math key. A build that creates
+// math must read that exchange as the same text. Each document is a new document's write on the
+// writer's build (writeOnMathBuild). A build that creates no math writes no formula, so in its
+// rows the formula's dollars are text.
+func TestExchangeReadsBackTheTreeItsWriterWroteWhetherOrNotEitherBuildCreatesMath(t *testing.T) {
+	// Not parallel: a build that creates math is CreateStagedForTest's, which is process-wide.
+	for _, writer := range mathBuilds {
+		for _, reader := range mathBuilds {
+			t.Run("written on the "+writer.name+", read on the "+reader.name, func(t *testing.T) {
+				for _, document := range crossBuildDocuments {
+					t.Run(document.name, func(t *testing.T) {
+						tree, _ := writeOnMathBuild(t, writer.creating, document.markdown, document.formula)
+						var exchange string
+						onMathBuild(writer.creating, func() { exchange = renderExchangeForTest(t, tree) })
+						var read Exchange
+						onMathBuild(reader.creating, func() { read = parseExchangeForTest(t, exchange) })
+						if read.Header.Math != holdsMath(tree) {
+							t.Errorf("the header reads back with math %t for a document that holds math %t:\n%s", read.Header.Math, holdsMath(tree), exchange)
+						}
+						if difference := exchangeDifference(asWritten(tree), read.Doc); difference != "" {
+							t.Errorf("the exchange reads back otherwise than the tree written: %s\n%s", difference, exchange)
+						}
+					})
+				}
+			})
+		}
+	}
+}
+
+// An exchange holding a formula whose open `\text{a` stands before a code span whose `}` would
+// close its group on the written line, and display formulas whose sources hold a lone CR and a CR
+// LF, reads back as the tree its writer wrote (asWritten), whether or not either build creates
+// math. The inline body keeps the formula's bytes, `\text{a`, and writes the code span on the next
+// line, where the space before it reads back, and each display body holds its source byte for
+// byte, its CRs included: only the line feeds that frame a body are the exchange's. The tree read
+// back holds those sources and writes the same exchange again.
+func TestExchangeReadsBackAFormulaBoundaryAndDisplayCarriageReturnsAsItsWriterWroteThem(t *testing.T) {
+	// Not parallel: a build that creates math is CreateStagedForTest's, which is process-wide.
+	tree := &Node{Type: "doc", Children: []*Node{
+		{Type: "paragraph", Attrs: Attrs{BlockID: Some("held")}, Children: []*Node{
+			{Type: "math_inline", Children: mathText(`\text{a`)},
+			{Type: "text", Text: " "},
+			{Type: "text", Text: "}", Marks: []Mark{{Type: "inlineCode"}}},
+		}},
+		{Type: "math_block", Attrs: Attrs{BlockID: Some("cr")}, Children: mathText("a\rb")},
+		{Type: "math_block", Attrs: Attrs{BlockID: Some("crlf")}, Children: mathText("a\r\nb")},
+	}}
+	want := joinExchangeLines([]string{
+		`dispatch-exchange-v1 {"base":"tx-41","document":"CORE-1/spec","math":true}`,
+		`::::dispatch-node {"attrs":{},"id":"held","kind":"node","revision":"r:held","type":"paragraph"}`,
+		"$\\text{a$",
+		"`}`",
+		`::::dispatch-children`,
+		`::::`,
+		`::::dispatch-node {"attrs":{},"id":"cr","kind":"node","revision":"r:cr","type":"math_block"}`,
+		"a\rb",
+		`::::dispatch-children`,
+		`::::`,
+		`::::dispatch-node {"attrs":{},"id":"crlf","kind":"node","revision":"r:crlf","type":"math_block"}`,
+		"a\r",
+		"b",
+		`::::dispatch-children`,
+		`::::`,
+	})
+	for _, writer := range mathBuilds {
+		for _, reader := range mathBuilds {
+			t.Run("written on the "+writer.name+", read on the "+reader.name, func(t *testing.T) {
+				var exchange string
+				onMathBuild(writer.creating, func() { exchange = renderExchangeForTest(t, tree) })
+				if exchange != want {
+					t.Fatalf("the exchange is written otherwise: %s\n got: %q\nwant: %q", firstDifferentLine(want, exchange), exchange, want)
+				}
+				var read Exchange
+				onMathBuild(reader.creating, func() { read = parseExchangeForTest(t, exchange) })
+				if !read.Header.Math {
+					t.Errorf("the header reads back with no math for a document holding formulas:\n%s", exchange)
+				}
+				if difference := exchangeDifference(asWritten(tree), read.Doc); difference != "" {
+					t.Errorf("the exchange reads back otherwise than the tree written: %s", difference)
+				}
+				if got := formulaSources(read.Doc, "math_inline"); !slices.Equal(got, []string{`\text{a`}) {
+					t.Errorf("the exchange reads back the inline sources %q, want the written %q", got, `\text{a`)
+				}
+				if got := formulaSources(read.Doc, "math_block"); !slices.Equal(got, []string{"a\rb", "a\r\nb"}) {
+					t.Errorf("the exchange reads back the display sources %q, want %q", got, []string{"a\rb", "a\r\nb"})
+				}
+				var again string
+				onMathBuild(writer.creating, func() { again = renderExchangeForTest(t, read.Doc) })
+				if again != exchange {
+					t.Errorf("the tree read back is written again otherwise: %s", firstDifferentLine(exchange, again))
+				}
+			})
+		}
+	}
+}
+
+// An exchange writes each inline body from the tree its writer writes (asWritten), whose formulas
+// hold their canonical and contextual sources, and not from the tree as given: a source typed with
+// an edge space is written in its canonical form, and an open `\text{a` right before raw HTML whose
+// `}` no line slot can keep off the formula's line is written `\text {a`, as the document's own
+// rendering writes both. The inline writer writes each formula's source as the tree holds it, so
+// only asWritten gives these bodies; the exchange reads back those sources.
+func TestExchangeWritesEachInlineFormulaAsTheDocumentsRenderingDoes(t *testing.T) {
+	// Not parallel: a build that creates math is CreateStagedForTest's, which is process-wide.
+	tree := &Node{Type: "doc", Children: []*Node{
+		{Type: "paragraph", Attrs: Attrs{BlockID: Some("typed")}, Children: []*Node{
+			{Type: "text", Text: "Before "},
+			{Type: "math_inline", Children: mathText("a ")},
+			{Type: "text", Text: " after."},
+		}},
+		{Type: "paragraph", Attrs: Attrs{BlockID: Some("apart")}, Children: []*Node{
+			{Type: "math_inline", Children: mathText(`\text{a`)},
+			{Type: "html", Attrs: Attrs{Core: HTMLAttrs{Value: Some(`<i data-x="}">`)}}},
+		}},
+	}}
+	want := joinExchangeLines([]string{
+		`dispatch-exchange-v1 {"base":"tx-41","document":"CORE-1/spec","math":true}`,
+		`::::dispatch-node {"attrs":{},"id":"typed","kind":"node","revision":"r:typed","type":"paragraph"}`,
+		"Before $a$ after.",
+		`::::dispatch-children`,
+		`::::`,
+		`::::dispatch-node {"attrs":{},"id":"apart","kind":"node","revision":"r:apart","type":"paragraph"}`,
+		"$\\text {a$<i data-x=\"}\">",
+		`::::dispatch-children`,
+		`::::`,
+	})
+	var exchange string
+	onMathBuild(true, func() { exchange = renderExchangeForTest(t, tree) })
+	if exchange != want {
+		t.Fatalf("the exchange is written otherwise: %s\n got: %q\nwant: %q", firstDifferentLine(want, exchange), exchange, want)
+	}
+	var read Exchange
+	onMathBuild(true, func() { read = parseExchangeForTest(t, exchange) })
+	if got := formulaSources(read.Doc, "math_inline"); !slices.Equal(got, []string{"a", `\text {a`}) {
+		t.Errorf("the exchange reads back the inline sources %q, want %q", got, []string{"a", `\text {a`})
 	}
 }
 

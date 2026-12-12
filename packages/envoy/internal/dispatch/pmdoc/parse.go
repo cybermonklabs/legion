@@ -23,12 +23,29 @@ var anchorAttribute = regexp.MustCompile(`([a-zA-Z0-9_-]+)="([^"]*)"`)
 // ordinary markdown. Its list parser opens no empty item that would interrupt a paragraph
 // (emptyItemGuard). display marks the one reader whose parse is for display alone
 // (displayReader), which refuses nothing a reader must still be shown. stored marks the reader of
-// a stored version's own bytes (storedVersionReader, parseStoredDirectiveOpen).
+// a stored version's own bytes (storedVersionReader, parseStoredDirectiveOpen). math is whether it
+// reads a formula between dollars and a dollar fence as math (mathReading), and keepMathCode
+// reads a fence whose language is math as code where it reads math (withMath).
 type markdownReader struct {
-	md      goldmark.Markdown
-	display bool
-	stored  bool
+	md           goldmark.Markdown
+	display      bool
+	stored       bool
+	math         mathReading
+	keepMathCode bool
 }
+
+// mathReading is how a markdownReader reads a formula between dollars and a dollar fence. The zero
+// value, mathAsCreated, reads them as math only where this build creates both math nodes
+// (readsMath); only a reader built with no choice holds it. mathOn reads them as math and mathOff
+// as text, whatever this build creates. withMath builds a reader holding one of the two, so a read
+// whose document or data says its dollars are text reads them as text on every build.
+type mathReading uint8
+
+const (
+	mathAsCreated mathReading = iota
+	mathOn
+	mathOff
+)
 
 var blockReader = markdownReader{md: goldmark.New(
 	goldmark.WithParser(parser.NewParser(
@@ -78,7 +95,7 @@ func blockParsers() []util.PrioritizedValue {
 			parsers[index].Value = tabIndented{block, nil}
 		}
 	}
-	return parsers
+	return append(parsers, util.Prioritized(mathBlockParser{}, 650))
 }
 
 func Parse(markdown string) (*Node, error) {
@@ -107,13 +124,11 @@ func parseRenderingWithBlockIDs(markdown string, mint func() string) (*Node, err
 	return parseStampedAt(markdown, fromStart, readBackBudget(), mint)
 }
 
-// ParseRenderingWithBlockIDs is ParseRendering with mint, rather than the package-level generator
-// (SetBlockIDGenerator), minting the id of every block the rendering leaves without one, so a
-// reader whose ids come from the rendering itself (docs.VersionRenderingBlocks) stamps a read-back
-// from it without installing it for the whole process. mint must not be nil, and it must keep
-// returning ids that are new and not empty, as ParseWithBlockIDs' mint must.
-func ParseRenderingWithBlockIDs(markdown string, mint func() string) (*Node, error) {
-	return parseStampedAt(markdown, fromStart, readBackBudget(), mint)
+// ParseRenderingWithBlockIDs reads a stored rendering by its renderer stamp, with mint
+// supplying the id of every block the rendering leaves without one. mint has the same
+// contract as ParseWithBlockIDs.
+func ParseRenderingWithBlockIDs(markdown string, stamp *int, mint func() string) (*Node, error) {
+	return parseRendered(markdown, StampReadsMath(stamp), mint)
 }
 
 // ParseWithSourceStarts parses markdown as Parse does and also answers, for each of the tree's
@@ -174,15 +189,16 @@ type OutlineTypedBlock struct {
 }
 
 // RenderingOutline reads markdown the renderer wrote, a stored rendering, with the parse
-// ParseRendering makes of it, its tables' padding spending the read-back's budget, and answers
-// its Outline: its headings and typed blocks as the parser places them. A list item's fenced code
-// or typed block, whose closing line carries the item's indentation, so holds no heading after the
-// item and closes none of the document's typed blocks. A caller reads a heading's level and title
-// from its line, from its Start on. Markdown the parser refuses answers that refusal and no
-// outline.
-func RenderingOutline(markdown string) (Outline, error) {
+// ParseStoredRendering makes of it, in the math grammar where readMath says so (StampReadsMath of
+// its stamp) and with a math-language fence as code, its tables' padding spending the read-back's
+// budget, and answers its Outline: its headings and typed blocks as the parser places them. A list
+// item's fenced code or typed block, whose closing line carries the item's indentation, so holds no
+// heading after the item and closes none of the document's typed blocks. A caller reads a
+// heading's level and title from its line, from its Start on. Markdown the parser refuses answers
+// that refusal and no outline.
+func RenderingOutline(markdown string, readMath bool) (Outline, error) {
 	var outline Outline
-	_, err := parseMarkdown(blockReader, markdown, fromStart, true, "", readBackBudget(), func(_ *Node, root ast.Node, source []byte, rest int) {
+	_, err := parseMarkdown(blockReader.withMath(readMath, true), markdown, fromStart, true, "", readBackBudget(), func(_ *Node, root ast.Node, source []byte, rest int) {
 		outline = outlineOf(root, source, rest, markdown)
 	})
 	if err != nil {
@@ -249,7 +265,11 @@ func ParseWritten(markdown string, live *Node) (*Node, WrittenReadBack, error) {
 // onto a block the markdown leaves unchanged (carryBlockIDs), and a block naming none is minted
 // one, as a new document's is.
 func ParseWrittenAsReplacement(markdown string) (*Node, WrittenReadBack, error) {
-	doc, err := parseUnstamped(LineFeeds(markdown), fromStart, true, NewWriteBudget())
+	lineFed, err := blockReader.lineFeeds(markdown, true)
+	if err != nil {
+		return nil, WrittenReadBack{}, err
+	}
+	doc, err := parseUnstamped(lineFed, fromStart, true, NewWriteBudget())
 	if err != nil {
 		return nil, WrittenReadBack{}, err
 	}
@@ -287,6 +307,14 @@ func ParseFragmentHolding(markdown string, opensDocument bool, budget *WriteBudg
 	return parseForWriteHolding(markdown, nil, live, opensDocument, "", budget)
 }
 
+// ParseRenderedFragment reads a server-rendered fragment in the grammar its render used, keeping
+// math-language fences as code and formula source bytes unchanged. It shares the write's budget
+// and validation with ParseFragmentHolding, but never reads front matter. An element this build
+// cannot create must already occur in held; no block IDs are carried from held.
+func ParseRenderedFragment(markdown string, math bool, budget *WriteBudget, held *Node) (*Node, error) {
+	return parseForWriteWithReader(blockReader.withMath(math, true), markdown, nil, held, false, "", budget)
+}
+
 // ParseFragmentInto parses markdown a caller writes inside a block of type parent of live, after
 // that block's last child, as ParseFragmentHolding parses one written between blocks: its blocks
 // are read as that block's children rather than a document's, so a block of a type whose parents
@@ -313,9 +341,32 @@ func parseForWrite(markdown string, live *Node, readFrontmatter bool, within str
 // parseForWriteHolding is parseForWrite whose markdown may keep an element held holds that this
 // build cannot create (refuseUncreatable), live being the tree whose block ids it carries:
 // ParseFragmentHolding and ParseFragmentInto carry none, and hold the live document they write
-// into.
+// into. The markdown's line endings are read as its reader reads them (lineFeeds).
 func parseForWriteHolding(markdown string, live, held *Node, readFrontmatter bool, within string, budget *WriteBudget) (*Node, error) {
-	doc, err := parseMarkdown(blockReader, LineFeeds(markdown), fromStart, readFrontmatter, within, budget, nil)
+	reader := writeReader(live, held)
+	lineFed, err := reader.lineFeeds(markdown, readFrontmatter)
+	if err != nil {
+		return nil, err
+	}
+	return parseForWriteWithReader(reader, lineFed, live, held, readFrontmatter, within, budget)
+}
+
+// writeReader is the reader a write of caller markdown reads with (parseForWriteHolding), live and
+// held being its live document and the tree it holds: math where this build creates it
+// (blockReader), and where held holds math whatever this build creates, since a held document's
+// canonical math uses dollars, and its math-language fences are code where the write replaces live.
+func writeReader(live, held *Node) markdownReader {
+	if holdsMath(held) {
+		return blockReader.withMath(true, live != nil)
+	}
+	return blockReader
+}
+
+// parseForWriteWithReader shares the write's budget, validation and block IDs across request
+// input and rendered fragments. Its caller chooses the grammar and normalizes request line
+// endings; a rendering's bytes already belong to its tree and are kept verbatim.
+func parseForWriteWithReader(reader markdownReader, markdown string, live, held *Node, readFrontmatter bool, within string, budget *WriteBudget) (*Node, error) {
+	doc, err := parseMarkdown(reader, markdown, fromStart, readFrontmatter, within, budget, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -325,7 +376,6 @@ func parseForWriteHolding(markdown string, live, held *Node, readFrontmatter boo
 	if err := RepeatedBlockID(live, doc, doc); err != nil {
 		return nil, fmt.Errorf("%w: %w", ErrSchema, err)
 	}
-	// A write may keep an element live holds that this build cannot create, never add one.
 	if err := refuseUncreatable([]*Node{doc}, func() *Node { return held }); err != nil {
 		return nil, err
 	}
@@ -338,9 +388,12 @@ func parseForWriteHolding(markdown string, live, held *Node, readFrontmatter boo
 // end a line in CommonMark and in the browser editor, so text a caller writes into a document is
 // converted where it enters (ParseForWrite, ParseInline, and the server's other writes of caller
 // text), so the parser sees line feeds alone; a carriage return a character reference decodes
-// stays in the text, and the renderer writes it back as `&#13;` (needsInlineEscape). A reader of
-// stored text reads a lone carriage return as a line feed in place instead (loneCRsAsLineFeeds),
-// which keeps each offset into the text it was given.
+// stays in the text, and the renderer writes it back as `&#13;` (needsInlineEscape). A reader of a
+// text that can hold a display formula reads its line endings with lineFeeds instead, which keeps
+// each byte of a formula's body, and is this function where its grammar reads no formula. A
+// reader of stored text reads a lone carriage return as a line feed in place instead
+// (loneCRsAsLineFeeds), which keeps each offset into the text it was given, and leaves one in a
+// display formula's body as it is (markdownReader.loneCRsAsLineFeeds).
 func LineFeeds(text string) string {
 	if !strings.Contains(text, "\r") {
 		return text
@@ -354,7 +407,8 @@ var lineEndings = strings.NewReplacer("\r\n", "\n", "\r", "\n")
 // as a line feed, in place, and reports whether it wrote one. Both are one byte, so every offset
 // into source stands where it stood, and a CR LF stays the two bytes it is. It is where every
 // reader of stored text reads a lone carriage return as the line ending CommonMark, the browser
-// editor and the display read take it for: the document's parse (parseMarkdown), the first
+// editor and the display read take it for: the document's parse (parseMarkdown, through
+// markdownReader.loneCRsAsLineFeeds, which leaves a display formula's body as written), the first
 // decision card (findDecisionCard) and the writer's reading of a line's blocks (blockKinds).
 func loneCRsAsLineFeeds(source []byte) bool {
 	wrote := false
@@ -418,7 +472,8 @@ func parseUnstamped(markdown string, at origin, readFrontmatter bool, budget *Wr
 // of that source, 0 where it read none (a closed front-matter block is never empty).
 // ParseWithSourceStarts reads its starts there (sourceStarts), RenderingOutline its outline
 // (outlineOf) and VersionSource its listing (sourceBlocks). reader is the goldmark configuration
-// the parse reads with: blockReader, but for VersionSource's storedVersionReader.
+// the parse reads with: blockReader, but for VersionSource's storedVersionReader and a read whose
+// math its document or its data decides (withMath).
 //
 // Every U+0000 in markdown is read as U+FFFD (nulAsReplacement) before any parser sees a byte of
 // it, as CommonMark requires of a reader (§2.3 Insecure characters) and the browser editor's parser
@@ -442,14 +497,20 @@ func parseUnstamped(markdown string, at origin, readFrontmatter bool, budget *Wr
 // ended lines - such as `a`, a lone carriage return and `::x`, a leaf directive's line once the
 // return ends `a`'s - is read as it was then rather than refused. A text holding no lone carriage
 // return is read once, as it always was, and markdown both readings refuse answers the line-feed
-// reading's refusal, with what that reading spent of budget.
+// reading's refusal, with what that reading spent of budget. Where reader reads math, a lone
+// carriage return in the body of a display formula is a byte of that formula and stays as written
+// in the first reading too (markdownReader.loneCRsAsLineFeeds), as lineFeeds keeps it.
 func parseMarkdown(
 	reader markdownReader, markdown string, at origin, readFrontmatter bool, within string, budget *WriteBudget,
 	read func(doc *Node, root ast.Node, source []byte, rest int),
 ) (*Node, error) {
 	replaced := nulAsReplacement(markdown)
 	source := []byte(replaced)
-	if !loneCRsAsLineFeeds(source) {
+	wrote, err := reader.loneCRsAsLineFeeds(replaced, source, readFrontmatter)
+	if err != nil {
+		return nil, err
+	}
+	if !wrote {
 		return parseMarkdownSource(reader, source, at, readFrontmatter, within, budget, read)
 	}
 	before := *budget
@@ -511,6 +572,19 @@ func parseMarkdownSource(
 		read(doc, root, source, rest)
 	}
 	return doc, nil
+}
+
+// withMath is reader reading a formula between dollars and a dollar fence as math where readMath
+// says so and as text where it does not, whatever this build creates, and a math-language fence
+// as code where keepMathCode says so: a read whose grammar its document or its data decides
+// (parseForWriteHolding, ParseRendered, readExchangeInline) rather than this build.
+func (reader markdownReader) withMath(readMath, keepMathCode bool) markdownReader {
+	reader.math = mathOff
+	if readMath {
+		reader.math = mathOn
+	}
+	reader.keepMathCode = keepMathCode
+	return reader
 }
 
 // sourceStarts is where each of doc's top-level children starts in the markdown parsed: front
@@ -672,14 +746,15 @@ func sourceStart(block ast.Node) int {
 
 // inlineParserOptions is how inline markdown is read: a paragraph is the only block, so a leading
 // list marker, heading marker, fence, or directive is text, and the inline syntax is Parse's, its
-// delimiter runs read by rules, `~` runs among them (tildeParser).
-func inlineParserOptions(rules delimiterRules) []parser.Option {
+// delimiter runs read by rules, `~` runs among them (tildeParser), and judged by classes
+// (emphasisParser).
+func inlineParserOptions(rules delimiterRules, classes attentionClasses) []parser.Option {
 	return []parser.Option{
 		parser.WithBlockParsers(
 			util.Prioritized(elementBlockCounter{}, -1),
 			util.Prioritized(lineRecordingParagraph{parser.NewParagraphParser()}, 1000),
 		),
-		parser.WithInlineParsers(inlineParsers(rules)...),
+		parser.WithInlineParsers(classifiedInlineParsers(rules, classes)...),
 		parser.WithInlineParsers(
 			util.Prioritized(elementInlineCounter{}, -1),
 		),
@@ -694,10 +769,10 @@ type inlineReader struct {
 	run, withDefinitions parser.Parser
 }
 
-func newInlineReader(rules delimiterRules) inlineReader {
+func newInlineReader(rules delimiterRules, classes attentionClasses) inlineReader {
 	return inlineReader{
-		run:             parser.NewParser(inlineParserOptions(rules)...),
-		withDefinitions: parser.NewParser(append(inlineParserOptions(rules), footnoteParserOptions()...)...),
+		run:             parser.NewParser(inlineParserOptions(rules, classes)...),
+		withDefinitions: parser.NewParser(append(inlineParserOptions(rules, classes), footnoteParserOptions()...)...),
 	}
 }
 
@@ -705,7 +780,13 @@ func newInlineReader(rules delimiterRules) inlineReader {
 // flankingMarkdown read it with its delimiter runs read as Parse read them before (storedRules and
 // flankingRules), the rules most stored markdown was written under, which the renderer keeps
 // writing a run's bytes to read back under where it can (inlineWithEscapes, altReadsBack).
-var inlineMarkdown, storedMarkdown, flankingMarkdown = newInlineReader(editorRules), newInlineReader(storedRules), newInlineReader(flankingRules)
+var inlineMarkdown, storedMarkdown, flankingMarkdown = newInlineReader(editorRules, goldmarkClasses), newInlineReader(storedRules, goldmarkClasses), newInlineReader(flankingRules, goldmarkClasses)
+
+// browserAttentionMarkdown reads inline markdown as inlineMarkdown does but judges each `*` and
+// `_` run's flanking by micromark's character classes, as the browser editor's reader does. The
+// writer reads a run it writes with the alternate attention markers (mathMarkers) back under it
+// too (readsBackWithAttention), and no other reader uses it.
+var browserAttentionMarkdown = newInlineReader(editorRules, micromarkClasses)
 
 // parseInlineWithDefinitions reads one textblock's inline markdown with reader as ParseInline
 // does, after a definition for each of labels, the footnote labels it refers to. It is the
@@ -713,13 +794,14 @@ var inlineMarkdown, storedMarkdown, flankingMarkdown = newInlineReader(editorRul
 // definition. diverged is whether the parse, under editorRules or storedRules, read a `*` or `_`
 // run that could open or close otherwise under flankingRules (flankingDivergenceKey); where it did
 // not, flankingMarkdown reads the same source as storedMarkdown does, to the same nodes and error.
-func parseInlineWithDefinitions(markdown string, labels []string, reader inlineReader) (nodes []*Node, diverged bool, err error) {
+func parseInlineWithDefinitions(markdown string, labels []string, reader inlineReader, readMath bool) (nodes []*Node, diverged bool, err error) {
 	context := parser.NewContext()
+	context.Set(readMathKey, readMath)
 	if len(labels) == 0 {
 		nodes, err = readInline(markdown, reader.run, context, nil)
 		return nodes, context.Get(flankingDivergenceKey) != nil, err
 	}
-	source := []byte(WithStandInDefinitions(markdown, labels))
+	source := []byte(WithStandInDefinitions(markdown, labels, readMath))
 	root, err := parseSource(reader.withDefinitions, source, context)
 	diverged = context.Get(flankingDivergenceKey) != nil
 	if err != nil {
@@ -755,10 +837,20 @@ func referencedLabels(nodes []*Node) []string {
 // paragraph, or holds text after its paragraph's last line, is ErrSchema. Every U+0000 in it is
 // read as U+FFFD, as it is in a document's markdown (readInline, parseUnstamped).
 func ParseInline(markdown string, budget *WriteBudget) (nodes []*Node, err error) {
-	if nodes, err = readInline(markdown, inlineMarkdown.run, parser.NewContext(), budget); err != nil {
+	return ParseInlineHolding(markdown, budget, nil)
+}
+
+// ParseInlineHolding is ParseInline for a replacement in held. Existing math is
+// read with its source grammar even on a build that cannot create math yet.
+func ParseInlineHolding(markdown string, budget *WriteBudget, held *Node) (nodes []*Node, err error) {
+	pc := parser.NewContext()
+	if holdsMath(held) {
+		pc.Set(readMathKey, true)
+	}
+	if nodes, err = readInline(markdown, inlineMarkdown.run, pc, budget); err != nil {
 		return nil, err
 	}
-	if err := refuseUncreatable(nodes, nil); err != nil {
+	if err := refuseUncreatable(nodes, func() *Node { return held }); err != nil {
 		return nil, err
 	}
 	return nodes, nil
@@ -850,16 +942,16 @@ func ReadBackBlock(block *Node) BlockReadBack {
 }
 
 // readBlockAlone is block's markdown read back on its own: the document it is read in (readAlone),
-// written spanless, and what that markdown reads back as (ParseRendering). err is the renderer's
-// refusal, or the parser's, a refusal of blocks nested past the bound told by how many blocks
-// block nests (renderedNesting).
+// written spanless, and what that markdown reads back as in the grammar its render wrote it in
+// (ParseRendered with the render's math). err is the renderer's refusal, or the parser's, a
+// refusal of blocks nested past the bound told by how many blocks block nests (renderedNesting).
 func readBlockAlone(block *Node) (alone, back *Node, err error) {
 	alone = readAlone(block)
-	markdown, err := renderSpanless(alone)
+	r, err := renderSpanless(alone)
 	if err != nil {
 		return alone, nil, err
 	}
-	if back, err = ParseRendering(markdown); err != nil {
+	if back, err = ParseRendered(r.b.String(), r.math); err != nil {
 		return alone, nil, renderedNesting(block, err)
 	}
 	return alone, back, nil
@@ -1074,6 +1166,8 @@ func parseBlock(node ast.Node, source []byte, footnotes map[int]string, depth in
 		return nil, err
 	}
 	switch current := node.(type) {
+	case *mathBlock:
+		return &Node{Type: "math_block", Children: mathText(strings.TrimSuffix(segmentsText(current.Lines(), source), "\n"))}, nil
 	case *ast.Document:
 		children, err := parseBlocks(current, source, footnotes, depth)
 		if err != nil {
@@ -1110,6 +1204,9 @@ func parseBlock(node ast.Node, source []byte, footnotes map[int]string, depth in
 		return parseListItem(current, source, footnotes, depth)
 	case *ast.FencedCodeBlock:
 		language := string(current.Language(source))
+		if math, _ := current.Attribute(mathFenceAttr); math == true {
+			return &Node{Type: "math_block", Children: fencedMathText(current, source)}, nil
+		}
 		value := Null[string]()
 		if language != "" {
 			value = Some(language)
@@ -1156,6 +1253,8 @@ func parseBlock(node ast.Node, source []byte, footnotes map[int]string, depth in
 // never reads that name, since refuseBlocks refuses such a block before the conversion starts.
 func blockType(block ast.Node) string {
 	switch current := block.(type) {
+	case *mathBlock:
+		return "math_block"
 	case *ast.Document:
 		return "doc"
 	case *ast.Paragraph, *ast.TextBlock:
@@ -1383,6 +1482,8 @@ func parseImage(image *ast.Image, source []byte, footnotes map[int]string) (*Nod
 		switch child.Type {
 		case "text":
 			text.WriteString(child.Text)
+		case "math_inline":
+			text.WriteString(MathSource(child))
 		case "image":
 			text.WriteString(attrsOf[ImageAttrs](child.Attrs.Core).Alt.Value())
 		case "html":
@@ -1437,6 +1538,8 @@ func parseInlineMarks(parent ast.Node, source []byte, initial []Mark, footnotes 
 	}
 	for child := parent.FirstChild(); child != nil; child = child.NextSibling() {
 		switch current := child.(type) {
+		case *mathInline:
+			children = append(children, &Node{Type: "math_inline", Marks: slices.Clone(active), Children: mathText(current.value)})
 		case *ast.Text:
 			// Goldmark's text stops before its line's ending, so only what the break trims is taken
 			// off, and off the text as written: a reference to a line feed or a space before the

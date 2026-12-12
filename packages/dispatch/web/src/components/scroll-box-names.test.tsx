@@ -128,6 +128,58 @@ test("useNamedScrollers names overflowing scrollers without writing tabindex or 
   }
 });
 
+test("useNamedScrollers names a drawn display formula's preview by the formula word while it overflows, and gives the name back once it fits", async () => {
+  // The rule of `@legion/proof-editor`'s `math-katex.css` that lets the preview scroll sideways,
+  // which the unit test DOM does not load: the preview's own `style` sets no overflow. Its
+  // `overflow: auto hidden` is written as the longhands, since happy-dom computes no longhand
+  // from the shorthand.
+  const sheet = document.createElement("style");
+  sheet.textContent =
+    '[data-math="block"] > [data-math-preview]:not([hidden]) { overflow-x: auto; overflow-y: hidden; }';
+  document.head.append(sheet);
+  const sizes = installResizeObserver();
+  let restore = overflowing("[data-math-preview]");
+  function FormulaBox(): ReactNode {
+    const box = useRef<HTMLDivElement>(null);
+    useNamedScrollers(box);
+    // A display formula as `drawMath` leaves it once drawn: its source hidden, its preview shown.
+    return (
+      <div ref={box}>
+        <div data-math="block" data-math-state="ready">
+          <span data-math-source="" hidden>
+            {"\\sum_{i=1}^{n} a_i"}
+          </span>
+          <span data-math-preview="" />
+        </div>
+      </div>
+    );
+  }
+  const view = render(<FormulaBox />);
+  try {
+    await act(async () => {});
+    const preview = view.container.querySelector("[data-math-preview]");
+    expect(readScroller(preview)).toEqual({
+      kept: false,
+      label: SCROLLER_LABELS.formula,
+      role: "region",
+      tabIndex: null,
+    });
+
+    // The formula comes to fit when the box is resized: its name and role go back.
+    restore();
+    restore = () => {};
+    const box = view.container.firstElementChild;
+    if (box === null) throw new Error("box missing");
+    sizes.resize(box);
+    expect(readScroller(preview)).toEqual({ kept: false, label: null, role: null, tabIndex: null });
+  } finally {
+    view.unmount();
+    restore();
+    sizes.restore();
+    sheet.remove();
+  }
+});
+
 test("useNamedScrollers gives a selfOnly box the name it is handed, in place of the shared rule's", async () => {
   const restore = overflowing("[data-box]");
   function SelfBox(): ReactNode {

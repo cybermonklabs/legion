@@ -176,7 +176,7 @@ func newResidentReadService(t *testing.T, markdown string) (*Service, string) {
 }
 
 func residentTextBlocks(service *Service, ctx context.Context, id string) ([]model.ArtifactBlock, error) {
-	_, blocks, err := service.TextWithBlocks(ctx, id)
+	_, blocks, _, err := service.TextWithBlocks(ctx, id)
 	return blocks, err
 }
 
@@ -372,7 +372,7 @@ func (want residentReadExpected) check(t *testing.T, service *Service, id string
 	ctx := t.Context()
 	blocks, err := service.Blocks(ctx, id)
 	checkBlocks("Blocks", blocks, err)
-	text, blocks, err := service.TextWithBlocks(ctx, id)
+	text, blocks, _, err := service.TextWithBlocks(ctx, id)
 	checkBlocks("TextWithBlocks", blocks, err)
 	want.checkText(t, "TextWithBlocks", text, err)
 	text, token, blocks, err := service.TextWithTokenAndBlocks(ctx, id)

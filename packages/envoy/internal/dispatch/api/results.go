@@ -375,11 +375,14 @@ func (s *server) readResultRequest(w http.ResponseWriter, r *http.Request, input
 		return resultRequest{}, false
 	}
 	// The reading is markdown every reader of the result is shown as the tree the server reads it
-	// into, so it is stored with line feeds alone (pmdoc.LineFeeds), as a comment's body is, and the
-	// dry run's line reads the same text the record's does.
-	input.Observed = pmdoc.LineFeeds(input.Observed)
-	// The surface, the run and the negative control are stored with line feeds alone too, as every
-	// text a write stores is.
+	// into, so it is stored with line feeds alone but in the body of a display formula, whose bytes
+	// are the formula's (displayLineFeedsIn), as a comment's body is, and the dry run's line reads
+	// the same text the record's does.
+	if err := displayLineFeedsIn(&input.Observed); err != nil {
+		return refused(err)
+	}
+	// The surface, the run and the negative control are plain text that no reader is shown as a
+	// tree, so they are stored with line feeds alone (pmdoc.LineFeeds).
 	input.Surface = pmdoc.LineFeeds(input.Surface)
 	input.Run = pmdoc.LineFeeds(input.Run)
 	input.NegativeControl = pmdoc.LineFeeds(input.NegativeControl)
@@ -1081,11 +1084,15 @@ func refuseCheckProvedByCI(ctx context.Context, q queryer, check resolvedCheck) 
 // read the same block by), once the slice has stopped growing, since what is registered is a
 // pointer into the row.
 func (s *server) checkBlocksIn(ctx context.Context, artifactID string, trees *displayTreeReader) ([]displaymodel.CheckBlock, error) {
-	markdown, texts, err := s.typedBlockMarkdown(ctx, artifactID, "check", trees != nil)
+	markdown, texts, math, err := s.typedBlockMarkdown(ctx, artifactID, "check", trees != nil)
 	if err != nil {
 		return nil, err
 	}
-	return checkBlocksOfRendering(artifactID, markdown, texts, trees)
+	tree, err := pmdoc.ParseRendered(markdown, math)
+	if err != nil {
+		return nil, fmt.Errorf("read the check blocks of document %s: %w", artifactID, err)
+	}
+	return checkBlocksOfRendering(artifactID, tree, texts, trees), nil
 }
 
 // addressChecks fills in each of checks, the check blocks of artifact, its issue and its
@@ -1357,16 +1364,16 @@ func (w lineWords) keepThrough(text string, budget int) string {
 // rendering writes no id that the document does not hold. A block holding nothing has no
 // content and so no tree; one whose content cannot be rendered apart from its document is logged
 // and has none either, since the read's other fields do not depend on it.
-func blockContent(node *pmdoc.Node) string {
+func blockContent(node *pmdoc.Node) (string, bool) {
 	if len(node.Children) == 0 {
-		return ""
+		return "", false
 	}
-	markdown, err := pmdoc.Render(&pmdoc.Node{Type: "doc", Children: node.Children})
+	markdown, math, err := pmdoc.RenderWritingMath(&pmdoc.Node{Type: "doc", Children: node.Children})
 	if err != nil {
 		slog.Warn("dispatch: render a typed block's content for its tree", "type", node.Type, "block", node.ID(), "error", docs.LoggedError(err))
-		return ""
+		return "", false
 	}
-	return markdown
+	return markdown, math
 }
 
 // checkResultLine is the pull-request body line one recorded result implies. Dispatch writes it

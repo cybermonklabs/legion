@@ -960,7 +960,7 @@ func TestARevokedSlowPageEndsOnACodeItReconnectsOnAndSyncsWhole(t *testing.T) {
 	if historyCarries(history, spanningRevokeMarker) {
 		t.Fatalf("the stored history holds the edit the revoked page began before the revoke and finished during the closing handshake (%q): a page whose write access was revoked wrote the document", spanningRevokeMarker)
 	}
-	want, err := service.Text(context.Background(), artifactID)
+	want, _, err := service.Text(context.Background(), artifactID)
 	if err != nil {
 		t.Fatalf("read the server's document: %v", err)
 	}

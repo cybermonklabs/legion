@@ -282,7 +282,7 @@ func (e *Engine) taskStopped(ctx context.Context, tx pgx.Tx, fact intake.TaskSto
 		return intake.Result{Refusal: intake.TaskNotFound(issue.Key, fact.Task, tasks)}, nil
 	}
 	switch {
-	case !target.walk.Stored && beforeItsWork(*issue):
+	case !target.walk.Stored && record.BeforeItsWork(*issue):
 		waiting, err := e.ownersPlanForFirstStep(ctx, tx, *issue)
 		if err != nil {
 			return intake.Result{}, err

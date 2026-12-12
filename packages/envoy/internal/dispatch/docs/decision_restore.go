@@ -812,8 +812,13 @@ func (r *issueRestore) writeVersion(ctx context.Context, document issueDocument,
 // null version, or this build's mark (refs.OwedMarkListed); a row already current is left as it
 // is. It indexes that rendering with the block index's own write steps (indexStoredVersion), in
 // the restore's transaction under the issue's owner lock, where each write runs at once
-// (joinAtOnce), so the rows the pass reads next are that version's. Any publication event joins
-// the restore's ledger and is published only after its commit.
+// (joinAtOnce), so the rows the pass reads next are that version's. As in indexOwedDocument, a
+// dollar-bearing read held in another grammar than the version's stamp uses the stored version's
+// bytes and stamp-read tree (storedVersionBlocks). The one keyed read of that version
+// (readVersionText) leaves its text out only where the version is of this renderer version's
+// stamp in the rendering's grammar and of another size, where the two grammars are one, so the
+// rendering is indexed as it stands. Any publication event joins the restore's ledger and is
+// published only after its commit.
 //
 // kept for one release: decisions-step
 func (r *issueRestore) indexHeldVersion(ctx context.Context, document issueDocument, written VersionResult) error {
@@ -828,8 +833,20 @@ func (r *issueRestore) indexHeldVersion(ctx context.Context, document issueDocum
 		return nil
 	}
 	held := written.held
+	markdown, blocks, tree := held.markdown, offsetBlocks(held.offsets), held.tree
+	if !pmdoc.ReadsAlikeInEitherGrammar(markdown) {
+		math := pmdoc.WritesMath(tree)
+		stored, stamp, err := readVersionText(ctx, r.tx, document.id, written.Version.Number, &markdown, math)
+		if err != nil {
+			return err
+		}
+		if stored != nil && pmdoc.ReadsApart(markdown, math, pmdoc.StampReadsMath(stamp)) {
+			blocks, tree = r.service.storedVersionBlocks(document.id, *stored, stamp, markdown, math, blocks)
+			markdown = *stored
+		}
+	}
 	published, err := r.service.indexStoredVersion(ctx, r.tx, artifactOwner{IssueKey: &r.issue}, document.id,
-		written.Version.Number, written.Version.CreatedAt, held.markdown, offsetBlocks(held.offsets), held.tree)
+		written.Version.Number, written.Version.CreatedAt, markdown, blocks, tree)
 	if err != nil {
 		return fmt.Errorf("index version %d of %s: %w", written.Version.Number, document.address, err)
 	}
@@ -879,14 +896,16 @@ func (r *issueRestore) stepCasesFor(document string) decisionStepCases {
 // heading's address to the decision it became or the ask block it restates (R8), or, for a section
 // that cites an answered ask a person removed, to that ask's own node; and for each decision whose
 // section a person kept, the Keep on its node - a kept_by tuple, and a kept_text_sum value where
-// the Keep's sum is the section's as it stands (F3) - with the decision_keeps row that projects
-// it, as Keep writes one. A section a restore alone took out writes its moved_to too. For each
-// answered ask the restore declined (removalOf, nodeRemoval), it appends one removed_by from the
-// ask's node to the person who removed its block, with that person's node, under the event that
-// recorded the person's version and at its time, so the finder leaves a returning ask out from
-// then on; for a move it declined, that is the removal its node holds, which the append restates
-// under its own event and so leaves as it stands. It appends nothing for an ask of roomRemovals:
-// the version of the decisions document that the pass wrote states it (writeDecisionsDocument).
+// the Keep's sum is the section's as it stands (F3), the decision's own words summed in the
+// grammar their render wrote, as the Decisions read sums them - with the decision_keeps row that
+// projects it, as Keep writes one. A section a restore alone took out writes its moved_to too.
+// For each answered ask the restore declined (removalOf, nodeRemoval), it appends one removed_by
+// from the ask's node to the person who removed its block, with that person's node, under the
+// event that recorded the person's version and at its time, so the finder leaves a returning ask
+// out from then on; for a move it declined, that is the removal its node holds, which the append
+// restates under its own event and so leaves as it stands. It appends nothing for an ask of
+// roomRemovals: the version of the decisions document that the pass wrote states it
+// (writeDecisionsDocument).
 //
 // kept for one release: decisions-step
 func (r *issueRestore) writeFacts(ctx context.Context, cause int64) error {
@@ -947,7 +966,10 @@ func (r *issueRestore) writeFacts(ctx context.Context, cause int64) error {
 			if err != nil {
 				return err
 			}
-			sum := decisionread.TextSum(words)
+			// DecisionWords renders only TypedContent, excluding closing readings. Its grammar
+			// follows that content, not the converted document's renderer stamp.
+			content, _ := pmdoc.TypedContent(converted.decision)
+			sum := decisionread.WordsSum(words, content)
 			login := model.CanonicalLogin(converted.keep.keptBy)
 			keeper := converted.keep.keeper
 			person(login, r.at, cause)

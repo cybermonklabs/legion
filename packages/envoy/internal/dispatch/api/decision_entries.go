@@ -67,7 +67,8 @@ type decisionEntry struct {
 
 	Text string `json:"text"`
 	// TextTree is Text read as the tree a reader is shown, present only for a caller that sent
-	// `Dispatch-Trees: 1`.
+	// `Dispatch-Trees: 1`: a decision's in the grammar the render of its own words wrote, and an
+	// ask's question in the input grammar (graphTextSource).
 	TextTree   displaymodel.DisplayTree `json:"text_tree,omitempty"`
 	TextSHA256 string                   `json:"text_sha256"`
 
@@ -107,6 +108,9 @@ type decisionEntry struct {
 
 	// openedAt is the ask row's created_at, which orders the open asks among themselves.
 	openedAt time.Time
+	// textMath is the grammar Text is written in, decisionread's displaymodel.Decision.TextMath:
+	// the grammar the render of a decision's own words wrote, false for an ask's authored question.
+	textMath bool
 }
 
 // decisionEntryNode names a node of the store: its kind and its id as graph_nodes keys it.
@@ -286,7 +290,8 @@ func decisionEntriesRead() string {
 // whose stored value does not parse - an answer state or an uncertainty outside its type, a
 // selection or a resolution that is no JSON of its shape, a time that is none, or a value
 // decisionread refuses - is left out and logged, and the read goes on. reader is the answer's
-// own, and each entry registers its text with it once the slice has stopped growing.
+// own, and each entry registers its text with it once the slice has stopped growing, in the
+// grammar its origin gives (graphTextSource).
 //
 // It answers too the Decisions read's old `decisions` member: decisionread's displaymodel.Decision of
 // each entry that is a decision node or an answered ask, in the order of the entries, a `decision`
@@ -398,7 +403,7 @@ func (s *server) decisionEntries(ctx context.Context, who model.Actor, key strin
 		if !found {
 			continue
 		}
-		entry.Ref, entry.Text, entry.TextSHA256 = decision.Ref, decision.Text, decision.TextSHA256
+		entry.Ref, entry.Text, entry.TextSHA256, entry.textMath = decision.Ref, decision.Text, decision.TextSHA256, decision.TextMath
 		entry.Replaced, entry.Kept, entry.WaitingReview = decision.Replaced, decision.Kept, decision.WaitingReview
 		if decision.Kept != nil {
 			keptBy, keptSum := decision.Kept.KeptBy, decision.Kept.TextSHA256
@@ -426,25 +431,30 @@ func (s *server) decisionEntries(ctx context.Context, who model.Actor, key strin
 	}
 	called := s.entryFootnotes(ctx, entries, reader)
 	for index := range entries {
-		registerBlockTree(reader, pmdoc.DisplayLatest, &entries[index].TextTree, entries[index].Text, called[entries[index].Node])
+		node := entries[index].Node
+		registerBlockTree(reader, pmdoc.DisplayLatest, &entries[index].TextTree, entries[index].Text,
+			graphTextSource(called[node], node.Kind == refs.BlockNodeKind, entries[index].textMath))
 		reader.textOf(&entries[index].AnswerTree, entries[index].Answer)
 	}
 	// kept for one release: compat-objects
 	for index := range decisions {
-		registerBlockTree(reader, pmdoc.DisplayLatest, &decisions[index].TextTree, decisions[index].Text, called[compatNodes[index]])
+		node := compatNodes[index]
+		registerBlockTree(reader, pmdoc.DisplayLatest, &decisions[index].TextTree, decisions[index].Text,
+			graphTextSource(called[node], node.Kind == refs.BlockNodeKind, decisions[index].TextMath))
 	}
 	return entries, decisions, nil
 }
 
-// entryFootnotes is, by each entry's node, the source of the tree of its text (blockTreeSource):
-// the footnotes its text calls that its document defines outside its block, read from the parse
-// of the document as it stands, as the batched reference read reads a block's (calledFootnotes).
-// An entry's text is its block's content, cut out of its document, so it holds no definition the
-// document writes outside the block, and read alone it reads a call of such a label as text,
-// where the document reads, and the browser editor holds, a reference. Only an entry whose text
-// holds a call at all (`[^`) and that its document still holds is read, and nothing is read for a
-// caller that asked for no trees (reader nil). A document that cannot be read or parsed leaves
-// its entries the trees of their texts alone, and the failure is logged.
+// entryFootnotes is, by each entry's node, the footnotes its text calls that its document defines
+// outside its block (blockTreeSource's labels), read from the parse of the document as it stands,
+// as the batched reference read reads a block's (calledFootnotes); graphTextSource gives each
+// entry's text the read its origin gives. An entry's text is its block's content, cut out of its
+// document, so it holds no definition the document writes outside the block, and read alone it
+// reads a call of such a label as text, where the document reads, and the browser editor holds, a
+// reference. Only an entry whose text holds a call at all (`[^`) and that its document still holds
+// is read, and nothing is read for a caller that asked for no trees (reader nil). A document that
+// cannot be read or parsed leaves its entries the trees of their texts alone, and the failure is
+// logged.
 func (s *server) entryFootnotes(ctx context.Context, entries []decisionEntry, reader *displayTreeReader) map[decisionEntryNode]blockTreeSource {
 	if reader == nil {
 		return nil

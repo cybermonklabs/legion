@@ -206,8 +206,12 @@ func stringOf(value *string) string {
 // the seed of a document CreateDocument creates whose tree a settlement has nothing to write into
 // (seedOwesSettlement), which records nothing owed (SeedText).
 type WrittenText struct {
-	Markdown       string
-	Version        model.Version
+	Markdown string
+	Version  model.Version
+	// Renderer is the renderer version the version's row is stamped with (QueueVersion's
+	// RenderStampOf, nil where it stores none), which names the grammar Markdown is read in
+	// (pmdoc.StampReadsMath).
+	Renderer       *int
 	ReadBack       *pmdoc.Node
 	Changes        model.ReferenceChanges
 	Blocks         graphstore.Uncaused
@@ -259,7 +263,8 @@ func WriteDocumentText(ctx context.Context, documents API, artifactID, markdown 
 	// queues the row itself.
 	ledger.WroteVersion(artifactID, version, stored)
 	readBack := ledger.ReadBackOf(artifactID, stored)
-	if err := RecordWrittenTaskProgress(ctx, tx, artifactID, readBack, stored); err != nil {
+	renderer := ledger.latest[artifactID].rendererVersion
+	if err := RecordWrittenTaskProgress(ctx, tx, artifactID, readBack, stored, renderer); err != nil {
 		return WrittenText{}, err
 	}
 	changes, blocks, err := documents.IndexDocumentReferences(ctx, artifactID, version.Number, stored)
@@ -267,7 +272,7 @@ func WriteDocumentText(ctx context.Context, documents API, artifactID, markdown 
 		return WrittenText{}, err
 	}
 	owes := !created || ledger.seedOwes(artifactID)
-	return WrittenText{Markdown: stored, Version: version, ReadBack: readBack, Changes: changes, Blocks: blocks, OwesSettlement: owes}, nil
+	return WrittenText{Markdown: stored, Version: version, Renderer: renderer, ReadBack: readBack, Changes: changes, Blocks: blocks, OwesSettlement: owes}, nil
 }
 
 // CreateDocument creates a markdown document with no request behind it: it queues row's insert
@@ -346,12 +351,13 @@ func seedOwesSettlement(tree *pmdoc.Node) bool {
 // RecordWrittenTaskProgress records the task count of the document a write just stored, queued on
 // the ledger ctx carries after the write's own version. readBack is the rendering that write
 // stored, read back by its own parse (Ledger.ReadBackOf): the count reads that tree rather than
-// parsing the same markdown again, and parses markdown itself when the write left none.
-func RecordWrittenTaskProgress(ctx context.Context, tx pgx.Tx, artifactID string, readBack *pmdoc.Node, markdown string) error {
+// parsing the same markdown again. When the write left none, it reads markdown by stamp, the
+// renderer_version of the version row the write queued, so a later recount reads the same grammar.
+func RecordWrittenTaskProgress(ctx context.Context, tx pgx.Tx, artifactID string, readBack *pmdoc.Node, markdown string, stamp *int) error {
 	if readBack != nil {
 		return RecordTaskProgress(ctx, tx, artifactID, readBack)
 	}
-	return RecordTaskProgressMarkdown(ctx, tx, artifactID, markdown)
+	return RecordTaskProgressMarkdown(ctx, tx, artifactID, markdown, stamp)
 }
 
 // ArtifactCreatedEventPayload is the payload of an `artifact.created` event. A version event is

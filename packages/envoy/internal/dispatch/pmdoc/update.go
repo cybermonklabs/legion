@@ -69,7 +69,7 @@ func writeDocument(txn *crdt.Transaction, frag *crdt.YXmlFragment, want *Node, h
 	if err := refuseUncreatable(want.Children, held); err != nil {
 		return err
 	}
-	return updateChildren(txn, frag, want.Children)
+	return updateChildren(txn, frag, want.Children, false)
 }
 
 // heldInFragment is the document frag holds, read inside the write's transaction: what a write
@@ -91,6 +91,10 @@ func normalizePNodeContent(nodes []*Node) []normalizedChild {
 	out := make([]normalizedChild, 0, len(nodes))
 	for index := 0; index < len(nodes); {
 		node := nodes[index]
+		if emptyMathInline(node) {
+			index++
+			continue
+		}
 		if node.Type != "text" {
 			out = append(out, normalizedChild{element: node})
 			index++
@@ -98,10 +102,23 @@ func normalizePNodeContent(nodes []*Node) []normalizedChild {
 		}
 
 		start := index
-		for index < len(nodes) && nodes[index].Type == "text" {
+		var text []*Node
+		for index < len(nodes) {
+			if emptyMathInline(nodes[index]) {
+				if text == nil {
+					text = slices.Clone(nodes[start:index])
+				}
+			} else if nodes[index].Type != "text" {
+				break
+			} else if text != nil {
+				text = append(text, nodes[index])
+			}
 			index++
 		}
-		out = append(out, normalizedChild{text: nodes[start:index]})
+		if text == nil {
+			text = nodes[start:index]
+		}
+		out = append(out, normalizedChild{text: text})
 	}
 	return out
 }
@@ -110,7 +127,9 @@ func (child normalizedChild) isText() bool {
 	return len(child.text) > 0
 }
 
-func updateChildren(txn *crdt.Transaction, frag *crdt.YXmlFragment, want []*Node) error {
+// updateChildren writes want into frag; cell is whether frag stands in a table cell, whose inline
+// formulas' canonical source is a cell's (CanonicalInlineSource).
+func updateChildren(txn *crdt.Transaction, frag *crdt.YXmlFragment, want []*Node, cell bool) error {
 	pchildren := normalizePNodeContent(want)
 	ychildren := frag.Children()
 	updateWork.Add(uint64(len(ychildren)))
@@ -120,10 +139,10 @@ func updateChildren(txn *crdt.Transaction, frag *crdt.YXmlFragment, want []*Node
 		limit = len(pchildren)
 	}
 
-	for left < limit && equalYChildPChild(ychildren[left], pchildren[left]) {
+	for left < limit && equalYChildPChild(ychildren[left], pchildren[left], cell) {
 		left++
 	}
-	for right+left < limit && equalYChildPChild(ychildren[len(ychildren)-right-1], pchildren[len(pchildren)-right-1]) {
+	for right+left < limit && equalYChildPChild(ychildren[len(ychildren)-right-1], pchildren[len(pchildren)-right-1], cell) {
 		right++
 	}
 
@@ -147,8 +166,8 @@ func updateChildren(txn *crdt.Transaction, frag *crdt.YXmlFragment, want []*Node
 		rightMatches = rightMatches && sameKind(rightY, rightP)
 
 		if leftMatches && rightMatches {
-			leftFactor := computeChildEqualityFactor(leftElement, leftP.element)
-			rightFactor := computeChildEqualityFactor(rightElement, rightP.element)
+			leftFactor := computeChildEqualityFactor(leftElement, leftP.element, cell)
+			rightFactor := computeChildEqualityFactor(rightElement, rightP.element, cell)
 			if leftFactor < rightFactor {
 				leftMatches = false
 			} else {
@@ -158,12 +177,12 @@ func updateChildren(txn *crdt.Transaction, frag *crdt.YXmlFragment, want []*Node
 
 		switch {
 		case leftMatches:
-			if err := updateElement(txn, leftElement, leftP.element); err != nil {
+			if err := updateElement(txn, leftElement, leftP.element, cell); err != nil {
 				return err
 			}
 			left++
 		case rightMatches:
-			if err := updateElement(txn, rightElement, rightP.element); err != nil {
+			if err := updateElement(txn, rightElement, rightP.element, cell); err != nil {
 				return err
 			}
 			right++
@@ -184,7 +203,7 @@ func updateChildren(txn *crdt.Transaction, frag *crdt.YXmlFragment, want []*Node
 			}
 			frag.Delete(txn, left, run)
 			updateWork.Add(uint64(run))
-			if err := insertPChildren(txn, frag, left, pchildren[left:left+run]); err != nil {
+			if err := insertPChildren(txn, frag, left, pchildren[left:left+run], cell); err != nil {
 				return err
 			}
 			left += run
@@ -204,7 +223,7 @@ func updateChildren(txn *crdt.Transaction, frag *crdt.YXmlFragment, want []*Node
 		frag.Delete(txn, left, deleteCount)
 		updateWork.Add(uint64(deleteCount))
 	}
-	return insertPChildren(txn, frag, left, pchildren[left:len(pchildren)-right])
+	return insertPChildren(txn, frag, left, pchildren[left:len(pchildren)-right], cell)
 }
 
 // sameKind reports whether updateChildren can keep ychild for pchild: a text for a text, or an
@@ -220,12 +239,12 @@ func sameKind(ychild any, pchild normalizedChild) bool {
 	}
 }
 
-func updateElement(txn *crdt.Transaction, element *crdt.YXmlElement, want *Node) error {
+func updateElement(txn *crdt.Transaction, element *crdt.YXmlElement, want *Node, cell bool) error {
 	if element.NodeName != want.Type {
 		return fmt.Errorf("%w: Yjs element %q does not match %q", ErrSchema, element.NodeName, want.Type)
 	}
 	current := element.GetAttributeValues()
-	for _, attr := range want.Attrs.entries(want.Type, true) {
+	for _, attr := range elementEntries(want) {
 		value, exists := current[attr.name]
 		delete(current, attr.name)
 		if attr.value == nil {
@@ -239,7 +258,35 @@ func updateElement(txn *crdt.Transaction, element *crdt.YXmlElement, want *Node)
 	for _, key := range slices.Sorted(maps.Keys(current)) {
 		element.DeleteAttribute(txn, key)
 	}
-	return updateChildren(txn, &element.YXmlFragment, want.Children)
+	if want.Type == "math_inline" {
+		// A formula already holding want's source as Read reads it keeps its own, which may be
+		// a source a person is still typing; any other is written in its canonical form.
+		if sameFormulaSource(element, want, cell) {
+			return nil
+		}
+		children, _ := canonicalFormula(want, cell)
+		return updateChildren(txn, &element.YXmlFragment, children, cell)
+	}
+	return updateChildren(txn, &element.YXmlFragment, want.Children, cell || tableCellNode(want.Type))
+}
+
+// elementEntries is the attributes node's element holds in Yjs, in name order, as
+// createTypeFromElementNode and updateElement write them: node's own (Attrs.entries), and an
+// inline formula's marks under mathMarksAttr, each in the encoding a text run holds it in
+// (markAttributeKey, markAttributeValue). An unmarked formula holds no such attribute.
+func elementEntries(node *Node) []attrEntry {
+	entries := node.Attrs.entries(node.Type, true)
+	if node.Type != "math_inline" || len(node.Marks) == 0 {
+		return entries
+	}
+	encoded := make(map[string]any, len(node.Marks))
+	for _, mark := range node.Marks {
+		encoded[markAttributeKey(mark)] = map[string]any(markAttributeValue(mark))
+	}
+	entries = slices.DeleteFunc(entries, func(entry attrEntry) bool { return entry.name == mathMarksAttr })
+	entries = append(entries, attrEntry{name: mathMarksAttr, value: encoded})
+	slices.SortFunc(entries, compareAttrEntries)
+	return entries
 }
 
 func sameYjsAttribute(value, current any) bool {
@@ -274,7 +321,7 @@ var emptyChildren = crdt.NewYXmlElement("paragraph").Children()
 // (updateYFragment's tail insert, and createTypeFromElementNode's). The pinned fork's leftChildAt
 // finds index from the fragment's nearest search marker (crdt/yxml.go findXMLChildMarker), so a
 // call costs its distance from that marker as well as its children.
-func insertPChildren(txn *crdt.Transaction, frag *crdt.YXmlFragment, index int, children []normalizedChild) error {
+func insertPChildren(txn *crdt.Transaction, frag *crdt.YXmlFragment, index int, children []normalizedChild, cell bool) error {
 	if len(children) == 0 {
 		return nil
 	}
@@ -289,7 +336,7 @@ func insertPChildren(txn *crdt.Transaction, frag *crdt.YXmlFragment, index int, 
 			nodes = append(nodes, text)
 			continue
 		}
-		element, err := createTypeFromElementNode(txn, child.element)
+		element, err := createTypeFromElementNode(txn, child.element, cell)
 		if err != nil {
 			return err
 		}
@@ -316,28 +363,33 @@ func createTypeFromTextNodes(txn *crdt.Transaction, nodes []*Node) (*crdt.YXmlTe
 	return text, nil
 }
 
-func createTypeFromElementNode(txn *crdt.Transaction, node *Node) (*crdt.YXmlElement, error) {
+func createTypeFromElementNode(txn *crdt.Transaction, node *Node, cell bool) (*crdt.YXmlElement, error) {
 	if node.Type == "text" {
 		return nil, fmt.Errorf("%w: text is not an element", ErrSchema)
 	}
 	element := crdt.NewYXmlElement(node.Type)
-	for _, attr := range node.Attrs.entries(node.Type, true) {
+	for _, attr := range elementEntries(node) {
 		if attr.value != nil && attr.name != "ychange" {
 			element.SetAttributeValue(txn, attr.name, yjsAttributeValue(attr))
 		}
 	}
-	if err := insertPChildren(txn, &element.YXmlFragment, 0, normalizePNodeContent(node.Children)); err != nil {
+	children := node.Children
+	if node.Type == "math_inline" {
+		// A new formula is written with its canonical source, which reads back as itself.
+		children, _ = canonicalFormula(node, cell)
+	}
+	if err := insertPChildren(txn, &element.YXmlFragment, 0, normalizePNodeContent(children), cell || tableCellNode(node.Type)); err != nil {
 		return nil, err
 	}
 	return element, nil
 }
 
-func equalYChildPChild(ychild any, pchild normalizedChild) bool {
+func equalYChildPChild(ychild any, pchild normalizedChild, cell bool) bool {
 	switch y := ychild.(type) {
 	case *crdt.YXmlText:
 		return pchild.isText() && equalYTextPText(y, pchild.text)
 	case *crdt.YXmlElement:
-		return !pchild.isText() && equalYElementPNode(y, pchild.element)
+		return !pchild.isText() && equalYElementPNode(y, pchild.element, cell)
 	default:
 		return false
 	}
@@ -345,12 +397,32 @@ func equalYChildPChild(ychild any, pchild normalizedChild) bool {
 
 // equalYElementPNode reports whether element already holds what node says, attributes and whole
 // subtree. It is the predicate that decides what every write rewrites, so it runs over every block
-// a write leaves alone: it groups node's children into the runs normalizePNodeContent would make
-// as it walks them, rather than building that slice at each level of the tree. It compares
-// raw attributes without building a temporary tree's typed fields or carried maps.
-func equalYElementPNode(element *crdt.YXmlElement, node *Node) bool {
-	if element.NodeName != node.Type || !equalYElementAttrs(element.GetAttributeValues(), node) {
+// a write leaves alone: it groups node's children into runs of adjacent text as it walks them,
+// rather than building normalizePNodeContent's slice at each level of the tree, and it compares
+// raw attributes without building a temporary tree's typed fields or carried maps. It reads a
+// formula's source only for an inline formula whose source differs from node's in its characters
+// (sameFormulaSource). normalizePNodeContent also joins the text on each side of an empty inline
+// formula into one run, and this walk does not: an empty inline formula anywhere below makes the
+// answer false, since the write must remove it, so the walk never has to join runs across one.
+func equalYElementPNode(element *crdt.YXmlElement, node *Node, cell bool) bool {
+	// An erased inline formula must be removed even when the input still holds the same node.
+	if element.NodeName != node.Type || emptyMathInline(node) {
 		return false
+	}
+	attrs := element.GetAttributeValues()
+	if node.Type == "math_inline" {
+		held := attrs[mathMarksAttr]
+		delete(attrs, mathMarksAttr)
+		encoded, ok := rawMarkAttrs(held)
+		if !ok || !equalYMarks(encoded, node.Marks) {
+			return false
+		}
+	}
+	if !equalYElementAttrs(attrs, node) {
+		return false
+	}
+	if node.Type == "math_inline" {
+		return sameFormulaSource(element, node, cell)
 	}
 	ychildren := element.Children()
 	updateWork.Add(uint64(len(ychildren)))
@@ -361,7 +433,7 @@ func equalYElementPNode(element *crdt.YXmlElement, node *Node) bool {
 		}
 		if node.Children[index].Type != "text" {
 			inner, ok := ychildren[child].(*crdt.YXmlElement)
-			if !ok || !equalYElementPNode(inner, node.Children[index]) {
+			if !ok || !equalYElementPNode(inner, node.Children[index], cell || tableCellNode(node.Type)) {
 				return false
 			}
 			index++
@@ -378,6 +450,27 @@ func equalYElementPNode(element *crdt.YXmlElement, node *Node) bool {
 		index = run
 	}
 	return child == len(ychildren)
+}
+
+// sameFormulaSource reports whether an inline formula element holds node's source as Read reads
+// it: the same canonical source (CanonicalInlineSource), including the contextual spelling of
+// an unclosed text-group opener (comparableInlineSource). Both sides use the comparison spelling,
+// so adding or removing a later completing brace does not rewrite a source still being typed.
+// Complete held groups and all other source bytes must still agree.
+func sameFormulaSource(element *crdt.YXmlElement, node *Node, cell bool) bool {
+	ychildren := element.Children()
+	if len(ychildren) == 1 && len(node.Children) == 1 {
+		if text, ok := ychildren[0].(*crdt.YXmlText); ok && equalYTextPText(text, node.Children) {
+			return true
+		}
+	}
+	held, _, plain, err := yFormulaSource(element)
+	if err != nil || !plain || !plainFormula(node) {
+		return false
+	}
+	held = CanonicalInlineSource(held, cell)
+	wanted := CanonicalInlineSource(MathSource(node), cell)
+	return held == wanted || comparableInlineSource(held, cell) == comparableInlineSource(wanted, cell)
 }
 
 func equalYElementAttrs(raw map[string]any, node *Node) bool {
@@ -530,7 +623,7 @@ func equalYMarkAttrs(raw map[string]any, mark Mark) bool {
 	return sameAttrMap(carriedAttrs(raw), mark.Attrs.carried, nil, sameCarriedValue)
 }
 
-func computeChildEqualityFactor(element *crdt.YXmlElement, node *Node) int {
+func computeChildEqualityFactor(element *crdt.YXmlElement, node *Node, cell bool) int {
 	children := element.Children()
 	updateWork.Add(uint64(len(children)))
 	normalized := normalizePNodeContent(node.Children)
@@ -539,10 +632,10 @@ func computeChildEqualityFactor(element *crdt.YXmlElement, node *Node) int {
 		limit = len(normalized)
 	}
 	left, right := 0, 0
-	for left < limit && equalYChildPChild(children[left], normalized[left]) {
+	for left < limit && equalYChildPChild(children[left], normalized[left], cell || tableCellNode(node.Type)) {
 		left++
 	}
-	for left+right < limit && equalYChildPChild(children[len(children)-right-1], normalized[len(normalized)-right-1]) {
+	for left+right < limit && equalYChildPChild(children[len(children)-right-1], normalized[len(normalized)-right-1], cell || tableCellNode(node.Type)) {
 		right++
 	}
 	return left + right

@@ -12,8 +12,12 @@ import type { Node as ProseMirrorNode } from "@milkdown/kit/prose/model";
 import { Plugin, PluginKey } from "@milkdown/kit/prose/state";
 import type { EditorView, NodeView, ViewMutationRecord } from "@milkdown/kit/prose/view";
 import { $prose } from "@milkdown/kit/utils";
+import type { BlockSchema } from "./block-schema";
+import { BLOCK_ID_DOM_ATTR, blockIdOf } from "./editor/schema/block-ids";
+import { mathCreatable } from "./math";
+import { mathNodeView } from "./math-view";
 import { type MermaidDrawer, type MermaidDrawing, showMermaidSvg } from "./mermaid-svg";
-import { overflows, resizeObserverOf, type ScrollerLabels } from "./scroller-names";
+import { resizeObserverOf, type ScrollerLabels, syncScrollBoxName } from "./scroller-names";
 
 /** How long after the last edit of a mermaid block's source the view asks for a new drawing. */
 export const EDIT_REDRAW_DELAY_MS = 300;
@@ -116,9 +120,17 @@ class MermaidCodeBlockView implements NodeView {
    * layout at once and asks for its drawing; an edit of a mermaid block's source only restarts
    * the redraw timer, so typing a word asks once, after the pause, rather than stopping and
    * restarting the host's worker on each key. Whatever is shown stays until the answer replaces it.
+   * The block's id, which `focusBlock` and a block link find the block by, follows every update,
+   * one that changes nothing else among them.
    */
   update(node: ProseMirrorNode): boolean {
     if (node.type.name !== "code_block") return false;
+
+    const blockId = blockIdOf(node);
+    if (this.dom.getAttribute(BLOCK_ID_DOM_ATTR) !== blockId) {
+      if (blockId === null) this.dom.removeAttribute(BLOCK_ID_DOM_ATTR);
+      else this.dom.setAttribute(BLOCK_ID_DOM_ATTR, blockId);
+    }
 
     // Upstream's rule: the language trimmed and lower-cased, "" when unset.
     const language: unknown = node.attrs.language;
@@ -253,42 +265,35 @@ class MermaidCodeBlockView implements NodeView {
   /** Gives `this.preview` and `this.pre` `role="region"` and their host-supplied `aria-label`
    *  only while visible and overflowing, and removes both once their content fits. */
   private syncScrollerNames(): void {
-    this.syncScrollBoxName(this.preview, this.scrollerLabels?.diagram, !this.preview.hidden);
-    this.syncScrollBoxName(this.pre, this.scrollerLabels?.code, true);
-  }
-
-  private syncScrollBoxName(
-    element: HTMLElement,
-    label: string | undefined,
-    active: boolean
-  ): void {
-    if (label !== undefined && label !== "" && active && overflows(element)) {
-      if (element.getAttribute("aria-label") !== label) element.setAttribute("aria-label", label);
-      if (element.getAttribute("role") !== "region") element.setAttribute("role", "region");
-    } else {
-      element.removeAttribute("aria-label");
-      element.removeAttribute("role");
-    }
+    syncScrollBoxName(this.preview, this.scrollerLabels?.diagram, !this.preview.hidden);
+    syncScrollBoxName(this.pre, this.scrollerLabels?.code, true);
   }
 }
 
 /** The editor's code-block view, its mermaid blocks drawn by `drawMermaid`; without one they
  *  show their source. When `scrollerLabels` gives names, overflowing previews and code blocks
- *  carry `role="region"` and their label while they overflow. */
+ *  carry `role="region"` and their label while they overflow, as does the formula a `math`
+ *  fence draws (`mathNodeView`). */
 export function mermaidCodeBlockPlugin(
   drawMermaid: MermaidDrawer | undefined,
+  schema?: BlockSchema,
   scrollerLabels?: ScrollerLabels
 ) {
-  return $prose(
-    () =>
-      new Plugin({
-        key: mermaidCodeBlockKey,
-        props: {
-          nodeViews: {
-            code_block: (node, view) =>
-              new MermaidCodeBlockView(node, view, drawMermaid, scrollerLabels),
+  // A stored `math` fence stays code where this build may not create math.
+  const mathFences = mathCreatable(schema);
+  return $prose(() => {
+    return new Plugin({
+      key: mermaidCodeBlockKey,
+      props: {
+        nodeViews: {
+          code_block: (node, view, getPos) => {
+            if (!mathFences || node.attrs.language !== "math") {
+              return new MermaidCodeBlockView(node, view, drawMermaid, scrollerLabels);
+            }
+            return mathNodeView(node, view, getPos, scrollerLabels);
           },
         },
-      })
-  );
+      },
+    });
+  });
 }

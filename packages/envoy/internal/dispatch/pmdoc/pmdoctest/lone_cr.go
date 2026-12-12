@@ -20,7 +20,7 @@ var StoredTextReaders = []struct {
 	{"ParseRendering", pmdoc.ParseRendering},
 	{"ParseRenderingWithBlockIDs", func(markdown string) (*pmdoc.Node, error) {
 		minted := 0
-		return pmdoc.ParseRenderingWithBlockIDs(markdown, func() string {
+		return pmdoc.ParseRenderingWithBlockIDs(markdown, nil, func() string {
 			minted++
 			return "minted-" + strconv.Itoa(minted)
 		})

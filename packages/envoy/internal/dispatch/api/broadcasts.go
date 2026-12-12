@@ -185,7 +185,14 @@ func (s *server) createBroadcast(w http.ResponseWriter, r *http.Request) {
 // POST /api/v2/broadcasts. It answers 201 the broadcast once it is committed, each recipient's
 // delivery running behind the answer, with the sessions it left out; or the refusal.
 func (s *server) sendBroadcast(w http.ResponseWriter, r *http.Request, actor model.Actor, body, delivery string, sessionIDs []string) {
-	body = pmdoc.LineFeeds(body)
+	// Each recipient's message holds the body: line feeds alone but in the body of a display
+	// formula, whose bytes are the formula's (pmdoc.DisplayGrammar.LineFeeds), as the message route
+	// stores one.
+	body, err := pmdoc.DisplayGrammarNow().LineFeeds(body)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
 	warnOfALoneCR(r, "session_ids", sessionIDs...)
 	requested, err := validateBroadcastInput(body, delivery, sessionIDs)
 	if err != nil {

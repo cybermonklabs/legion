@@ -27,6 +27,9 @@ type escapeContext struct {
 	scan *forwardScan
 	// footnoteLabels is every footnote label the document defines (footnoteLabelSet).
 	footnoteLabels footnoteLabelSet
+	// math is whether this rendering's read-back reads math: a creatable build,
+	// or an existing document holding native math.
+	math bool
 	// textLineStart is where the character's line of text begins inside this node, or -1 when it
 	// began in an earlier one: the writer's long-standing list, heading, quote and ordered-list
 	// escapes are judged here, in headings, cells and inside marks as well, so that the markdown
@@ -55,6 +58,9 @@ type escapeContext struct {
 	// beforeLabel reports whether a `[` is written right after the text, a link's or a footnote
 	// reference's, which a `!` ending the text would open an image with.
 	beforeLabel bool
+	// afterFormula reports whether the node before the text is a formula, on a rendering that
+	// reads math: its closing `$`, written right before a digit, would not close it.
+	afterFormula bool
 	// delimiters is which of the text's delimiter characters are escaped beyond the rules, because
 	// the run they are in does not read back with them as written (inlineWithEscapes).
 	delimiters delimiterEscapes
@@ -96,6 +102,8 @@ func (c *escapeContext) spell(spelling runSpelling, hasLink, bareURL bool) {
 func needsInlineEscape(value string, offset int, char rune, context escapeContext) bool {
 	textLineStart := context.textLineStart
 	switch char {
+	case '$':
+		return context.math
 	case '\\':
 		// Before a character written as a reference (a carriage return always, a space or a tab
 		// where it needs one), a backslash would escape the reference's `&`; before a line feed it
@@ -775,14 +783,14 @@ const paragraphEscapedBracket = '\x00'
 func linkLabel(nodes []*Node, index int, link Mark) string {
 	var label strings.Builder
 	for _, node := range nodes[index:] {
-		if node.Type != "text" {
+		if node.Type != "text" && node.Type != "math_inline" {
 			break
 		}
 		marks := visibleMarks(node.Marks)
 		if len(marks) == 0 || !sameMark(marks[0], link) {
 			break
 		}
-		if HasMark(node, "inlineCode") {
+		if node.Type == "math_inline" || HasMark(node, "inlineCode") {
 			continue
 		}
 		scan := newForwardScan(node.Text)
@@ -867,14 +875,21 @@ func orderedListMarkerPunctuation(value string, offset int, lineStart int) bool 
 // carriage return written as `&#13;`. With no punctuation to escape and no line feed to rewrite,
 // both the written and fallback forms below produce that same string. Their read-back depths
 // are therefore equal, so the writer keeps the written form without reading either back.
+//
+// On a math rendering, a bare `$` in the label can pair with a later dollar, including a
+// formula's opener, consuming the image's `](` even when the label reads back alone.
+// Use the fully escaped form for labels holding dollars only when reading math; keep the base
+// spelling otherwise.
 func imageAlt(alt string, context inlineContext) string {
 	if plainAlt(alt) {
 		return strings.ReplaceAll(alt, "\r", "&#13;")
 	}
-	written := escapeTablePipes(strings.ReplaceAll(strings.ReplaceAll(alt, "]", "\\]"), "\r", "&#13;"), context.tableCell)
-	writtenDepth := altReadsBackFn(written, alt, context)
-	if writtenDepth == 2 {
-		return written
+	written := escapeTablePipes(strings.ReplaceAll(strings.ReplaceAll(alt, "]", "\\]"), "\r", "&#13;"), context.boundaries.cell)
+	writtenDepth := 0
+	if !context.math || !strings.Contains(alt, "$") {
+		if writtenDepth = altReadsBackFn(written, alt, context); writtenDepth == 2 {
+			return written
+		}
 	}
 	var out strings.Builder
 	for index := range len(alt) {
@@ -883,13 +898,13 @@ func imageAlt(alt string, context inlineContext) string {
 			out.WriteString("&#10;")
 		case alt[index] == '\r':
 			out.WriteString("&#13;")
-		case isASCIIPunctuation(alt[index]) && (alt[index] != '|' || !context.tableCell):
+		case isASCIIPunctuation(alt[index]) && (alt[index] != '|' || !context.boundaries.cell):
 			out.WriteString(escaped(rune(alt[index])))
 		default:
 			out.WriteByte(alt[index])
 		}
 	}
-	fallback := escapeTablePipes(out.String(), context.tableCell)
+	fallback := escapeTablePipes(out.String(), context.boundaries.cell)
 	if altReadsBackFn(fallback, alt, context) > writtenDepth {
 		return fallback
 	}
@@ -922,9 +937,9 @@ func altReadsBack(written, alt string, context inlineContext) int {
 	image := "![" + written + "](u)"
 	var markdown string
 	switch {
-	case context.tableCell:
+	case context.boundaries.cell:
 		markdown = "| h |\n| - |\n| " + image + " |\n"
-	case context.heading:
+	case context.boundaries.heading:
 		markdown = "# " + image + "\n"
 	default:
 		markdown = image + "\n"
@@ -934,7 +949,7 @@ func altReadsBack(written, alt string, context inlineContext) int {
 		return 0
 	}
 	block := doc.Children[0]
-	if context.tableCell {
+	if context.boundaries.cell {
 		if block.Type != "table" || len(block.Children) != 2 {
 			return 0
 		}

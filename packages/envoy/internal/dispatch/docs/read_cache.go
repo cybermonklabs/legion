@@ -99,6 +99,7 @@ type documentRead struct {
 	artifactID string
 	stamp      DocumentStamp
 	markdown   string
+	math       bool
 	token      string
 	blocks     []model.ArtifactBlock
 	paths      map[string]pmdoc.BlockPath
@@ -331,7 +332,7 @@ func assembleDocumentRead(tree pmdoc.ValidDocument, rendered *layoutRendering) (
 		return nil, content.tokenErr
 	}
 	holdsAsk := pmdoc.HoldsAskBlock(tree.Node())
-	return &documentRead{markdown: content.markdown, token: content.token, blocks: content.blocks, paths: paths, holdsAsk: holdsAsk}, nil
+	return &documentRead{markdown: content.markdown, math: content.math, token: content.token, blocks: content.blocks, paths: paths, holdsAsk: holdsAsk}, nil
 }
 
 // coldFold is a fold of a document's stored history: read, its rendering, which it stored; tree,

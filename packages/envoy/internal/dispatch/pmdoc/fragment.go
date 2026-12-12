@@ -110,22 +110,25 @@ var searchSnippetLink = regexp.MustCompile(`\[[^\[\]\n]*\]\(` + notSpaceOrParen 
 //
 // An answer draws code only where its source draws code, byte for byte. The answer is read as a
 // reader is shown it, its sentinels in, by the display read's own driver in mode, the mode the
-// hit's snippet is read in, which says where it draws code (readDisplayPlaces): the bytes the
-// text of a code span or a code block is written from, and no byte the read leaves out
-// of that text, as the backslash of a table cell's `\|` or the indentation a list item's lines
-// open with; and apart from them, each fenced block's opening line, which draws a code block but
-// none of whose text, its info string among it, the read draws as code. Each byte it draws as code
-// is mapped to the byte of the source it is (sourcePiece): the balancer reports the bytes it
-// keeps, the fence line put in front of a code block's lines is that block's opening line, and a
-// sentinel is no byte of the source and maps to none. The source is read as the whole hit would
-// be shown, with the headline and its sentinels set back in it, and what that read draws is mapped
-// to the source's own bytes the same way, so that a construct a sentinel breaks, as one before a
-// URL's scheme keeps it from being a link, reads alike in the answer and the source: every answer
-// that marks the match reads it so, and no fallback could draw it otherwise. Where a byte of code
-// text the answer draws maps to one the source's read draws no code text at, or a byte the answer
-// leaves out of the middle of a code text maps to one that read draws as code (skipsCode), as a
-// table cell's `\|` does where the source holds the table in a fenced block, or a fence line it
-// opens maps to one where that read draws neither code text nor a fence line
+// hit's snippet is read in, and in grammar, the grammar of the text it is cut from (a stored
+// version's DisplayRenderingGrammar of its stamp, DisplayGrammarNow for a text with no stamp),
+// which DisplaySnippetJSON draws the snippet in too. That read says where it draws code
+// (readDisplayPlaces): the bytes the text of a code span or a code block is written from, and no
+// byte the read leaves out of that text, as the backslash of a table cell's `\|` or the
+// indentation a list item's lines open with; and apart from them, each fenced block's opening
+// line, which draws a code block but none of whose text, its info string among it, the read draws
+// as code. Each byte it draws as code is mapped to the byte of the source it is (sourcePiece): the
+// balancer reports the bytes it keeps, the fence line put in front of a code block's lines is that
+// block's opening line, and a sentinel is no byte of the source and maps to none. The source is
+// read as the whole hit would be shown, with the headline and its sentinels set back in it, and
+// what that read draws is mapped to the source's own bytes the same way, so that a construct a
+// sentinel breaks, as one before a URL's scheme keeps it from being a link, reads alike in the
+// answer and the source: every answer that marks the match reads it so, and no fallback could
+// draw it otherwise. Where a byte of code text the answer draws maps to one the source's read
+// draws no code text at, or a byte the answer leaves out of the middle of a code text maps to one
+// that read draws as code (skipsCode), as a table cell's `\|` does where the source holds the
+// table in a fenced block, or a fence line it opens maps to one where that read draws neither code
+// text nor a fence line
 // (displayPlaces.drawsOutside), or the bytes of one code range map to the source with bytes
 // between them taken out, or two bytes of one code text on either side of bytes the answer's read
 // leaves out of it map to the source with bytes between them that the source's read does not
@@ -185,9 +188,9 @@ var searchSnippetLink = regexp.MustCompile(`\[[^\[\]\n]*\]\(` + notSpaceOrParen 
 // No headline holds a byte of a tag, so where the first place the source holds the headline's text
 // takes a byte of one, as it does where a comment holds a copy of the words after it, that is no
 // place ts_headline read it at, and the headline is found in the text ts_headline writes then too.
-func SearchSnippet(headline, source, start, stop string, mode DisplayMode) string {
+func SearchSnippet(headline, source, start, stop string, mode DisplayMode, grammar DisplayGrammar) string {
 	return searchSnippet(headline, source, start, stop, func(markdown string) displayPlaces {
-		return readDisplayPlaces(markdown, mode, start, stop)
+		return readDisplayPlaces(markdown, mode, grammar, start, stop)
 	})
 }
 

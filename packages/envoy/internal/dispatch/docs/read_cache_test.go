@@ -285,7 +285,7 @@ func TestAnUndecodableHistoryLoadsAsDocumentUnloadable(t *testing.T) {
 	service := newSchemaRepairService(database)
 	testcleanup.Add(t, func() { _ = service.Shutdown(context.Background()) })
 	letTheColdFoldFinish(t)
-	if _, err := service.Text(context.Background(), artifactID); !errors.Is(err, ErrDocumentUnloadable) || errors.Is(err, ErrServiceUnavailable) {
+	if _, _, err := service.Text(context.Background(), artifactID); !errors.Is(err, ErrDocumentUnloadable) || errors.Is(err, ErrServiceUnavailable) {
 		t.Fatalf("read an over-cap history: %v, want ErrDocumentUnloadable and not ErrServiceUnavailable", err)
 	}
 }
@@ -393,11 +393,11 @@ func readCold(t *testing.T, service *Service, artifactID string) coldReading {
 	if service.srv.GetDoc(artifactID) != nil {
 		t.Fatal("the document is resident, want a cold read")
 	}
-	markdown, err := service.Text(context.Background(), artifactID)
+	markdown, _, err := service.Text(context.Background(), artifactID)
 	if err != nil {
 		t.Fatalf("read text: %v", err)
 	}
-	tokenMarkdown, token, err := service.TextWithToken(context.Background(), artifactID)
+	tokenMarkdown, token, _, err := service.TextWithToken(context.Background(), artifactID)
 	if err != nil {
 		t.Fatalf("read text and token: %v", err)
 	}
@@ -510,7 +510,7 @@ func TestCancelledColdReaderLeavesTheFoldForOtherReaders(t *testing.T) {
 	testcleanup.Add(t, cancel)
 	leader := make(chan error, 1)
 	go func() {
-		_, err := service.Text(leaderCtx, artifactID)
+		_, _, err := service.Text(leaderCtx, artifactID)
 		leader <- err
 	}()
 	testwait.Receive(t, "the cold fold to reach LoadDocument", persistence.entered)
@@ -521,7 +521,7 @@ func TestCancelledColdReaderLeavesTheFoldForOtherReaders(t *testing.T) {
 		followers.Add(1)
 		go func() {
 			defer followers.Done()
-			text, err := service.Text(context.Background(), artifactID)
+			text, _, err := service.Text(context.Background(), artifactID)
 			if err == nil && text != "before\n" {
 				err = fmt.Errorf("follower read %q, want before", text)
 			}
@@ -559,7 +559,7 @@ func TestPanickingColdLoadFailsTheRoomAndRecovers(t *testing.T) {
 	seedServiceText(t, service, artifactID, "before\n")
 	persistence.panics.Store(true)
 
-	if _, err := service.Text(context.Background(), artifactID); !errors.Is(err, ErrServiceUnavailable) || !strings.Contains(err.Error(), "cold document read panicked") {
+	if _, _, err := service.Text(context.Background(), artifactID); !errors.Is(err, ErrServiceUnavailable) || !strings.Contains(err.Error(), "cold document read panicked") {
 		t.Fatalf("panicking cold load = %v, want ErrServiceUnavailable naming the panic", err)
 	}
 	persistence.panics.Store(false)
@@ -579,7 +579,7 @@ func TestColdLoadTimeoutIsServiceUnavailable(t *testing.T) {
 	testcleanup.Add(t, func() { coldReadTimeout = oldTimeout })
 
 	ctx := context.Background()
-	_, err := service.Text(ctx, artifactID)
+	_, _, err := service.Text(ctx, artifactID)
 	if !errors.Is(err, ErrServiceUnavailable) || errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("timed-out cold load = %v, want ErrServiceUnavailable and not context.DeadlineExceeded", err)
 	}
@@ -602,7 +602,7 @@ func TestColdReadSeesTheNewContentAfterPruneAndReappend(t *testing.T) {
 	one, two, three := writer.write("one\n"), writer.write("two\n"), writer.write("three\n")
 	appendUpdates(t, versioned, artifactID, one, two, three)
 	service := newReadCacheService(t, database, versioned)
-	if text, err := service.Text(context.Background(), artifactID); err != nil || text != "three\n" {
+	if text, _, err := service.Text(context.Background(), artifactID); err != nil || text != "three\n" {
 		t.Fatalf("read before prune = %q (%v), want three", text, err)
 	}
 	if err := versioned.PruneAfter(context.Background(), artifactID, 2, nil); err != nil {
@@ -610,7 +610,7 @@ func TestColdReadSeesTheNewContentAfterPruneAndReappend(t *testing.T) {
 	}
 	four := newProofHistory(t, 202, one, two).write("four\n")
 	appendUpdates(t, versioned, artifactID, four)
-	if text, err := service.Text(context.Background(), artifactID); err != nil || text != "four\n" {
+	if text, _, err := service.Text(context.Background(), artifactID); err != nil || text != "four\n" {
 		t.Fatalf("read after prune and re-append = %q (%v), want four", text, err)
 	}
 }
@@ -623,7 +623,7 @@ func TestColdReadSeesRebuildAndDeleteBetweenReads(t *testing.T) {
 	artifactID := createDocument(t, database, "before\n")
 	service := newReadCacheService(t, database, persistence)
 	seedServiceText(t, service, artifactID, "before\n")
-	if text, err := service.Text(context.Background(), artifactID); err != nil || text != "before\n" {
+	if text, _, err := service.Text(context.Background(), artifactID); err != nil || text != "before\n" {
 		t.Fatalf("read before rebuild = %q (%v), want before", text, err)
 	}
 	persistence.invalid = true
@@ -631,13 +631,13 @@ func TestColdReadSeesRebuildAndDeleteBetweenReads(t *testing.T) {
 	if _, _, err := rebuildDocument(t, service, artifactID, &replacement); err != nil {
 		t.Fatalf("rebuild document: %v", err)
 	}
-	if text, err := service.Text(context.Background(), artifactID); err != nil || text != "rebuilt\n" {
+	if text, _, err := service.Text(context.Background(), artifactID); err != nil || text != "rebuilt\n" {
 		t.Fatalf("read after rebuild = %q (%v), want rebuilt", text, err)
 	}
 	if err := versioned.Delete(context.Background(), artifactID); err != nil {
 		t.Fatalf("delete rebuilt document: %v", err)
 	}
-	if text, err := service.Text(context.Background(), artifactID); err != nil || text != "" {
+	if text, _, err := service.Text(context.Background(), artifactID); err != nil || text != "" {
 		t.Fatalf("read after delete = %q (%v), want no document", text, err)
 	}
 	if _, err := service.BlockPath(context.Background(), artifactID, "absent"); !errors.Is(err, pmdoc.ErrTargetNotFound) {
@@ -653,13 +653,13 @@ func TestColdReadOnOneServiceSeesAnotherServicesWrite(t *testing.T) {
 	writer := newReadCacheService(t, database, versioned)
 	reader := newReadCacheService(t, database, versioned)
 	seedServiceText(t, writer, artifactID, "# Heading\n\nbefore\n")
-	if text, err := reader.Text(context.Background(), artifactID); err != nil || text != "# Heading\n\nbefore\n" {
+	if text, _, err := reader.Text(context.Background(), artifactID); err != nil || text != "# Heading\n\nbefore\n" {
 		t.Fatalf("reader before write = %q (%v), want before", text, err)
 	}
 	if _, err := joinedReplaceText(writer, artifactID, "# Heading\n\nafter\n", model.Actor{Kind: "user", ID: "alice"}); err != nil {
 		t.Fatalf("writer replace: %v", err)
 	}
-	if text, err := reader.Text(context.Background(), artifactID); err != nil || text != "# Heading\n\nafter\n" {
+	if text, _, err := reader.Text(context.Background(), artifactID); err != nil || text != "# Heading\n\nafter\n" {
 		t.Fatalf("reader after another service's write = %q (%v), want after", text, err)
 	}
 }
@@ -725,7 +725,7 @@ func TestColdReadCacheEvictsTheLeastRecentlyReadDocument(t *testing.T) {
 	// budget the next one need not fit.
 	weights := make([]int64, len(artifactIDs))
 	for index, artifactID := range artifactIDs {
-		if _, err := service.Text(context.Background(), artifactID); err != nil {
+		if _, _, err := service.Text(context.Background(), artifactID); err != nil {
 			t.Fatalf("measure %s: %v", artifactID, err)
 		}
 		entry := cacheEntry(t, service, artifactID)
@@ -750,17 +750,17 @@ func TestColdReadCacheEvictsTheLeastRecentlyReadDocument(t *testing.T) {
 	service.reads = newDocumentReads(budget)
 	persistence.loads.Store(0)
 	for _, artifactID := range artifactIDs[:8] {
-		if _, err := service.Text(context.Background(), artifactID); err != nil {
+		if _, _, err := service.Text(context.Background(), artifactID); err != nil {
 			t.Fatalf("fill read %s: %v", artifactID, err)
 		}
 		if service.reads.bytes > service.reads.budget {
 			t.Fatalf("cache bytes = %d, budget = %d after %s", service.reads.bytes, service.reads.budget, artifactID)
 		}
 	}
-	if _, err := service.Text(context.Background(), artifactIDs[0]); err != nil {
+	if _, _, err := service.Text(context.Background(), artifactIDs[0]); err != nil {
 		t.Fatalf("refresh most-recent document: %v", err)
 	}
-	if _, err := service.Text(context.Background(), artifactIDs[8]); err != nil {
+	if _, _, err := service.Text(context.Background(), artifactIDs[8]); err != nil {
 		t.Fatalf("read ninth document: %v", err)
 	}
 	if service.reads.bytes > service.reads.budget {
@@ -770,20 +770,20 @@ func TestColdReadCacheEvictsTheLeastRecentlyReadDocument(t *testing.T) {
 		t.Fatalf("cache membership after LRU eviction has doc0=%t doc1=%t doc8=%t, want true false true", cacheHas(service, artifactIDs[0]), cacheHas(service, artifactIDs[1]), cacheHas(service, artifactIDs[8]))
 	}
 	loadsBefore := persistence.loads.Load()
-	if _, err := service.Text(context.Background(), artifactIDs[0]); err != nil {
+	if _, _, err := service.Text(context.Background(), artifactIDs[0]); err != nil {
 		t.Fatalf("read retained document: %v", err)
 	}
 	if got := persistence.loads.Load(); got != loadsBefore {
 		t.Fatalf("retained document reloaded: loads = %d, want %d", got, loadsBefore)
 	}
-	if _, err := service.Text(context.Background(), artifactIDs[1]); err != nil {
+	if _, _, err := service.Text(context.Background(), artifactIDs[1]); err != nil {
 		t.Fatalf("read evicted document: %v", err)
 	}
 	if got := persistence.loads.Load(); got != loadsBefore+1 {
 		t.Fatalf("evicted document did not reload: loads = %d, want %d", got, loadsBefore+1)
 	}
 	service.reads = newDocumentReads(weights[2] * 4)
-	if _, err := service.Text(context.Background(), artifactIDs[2]); err != nil {
+	if _, _, err := service.Text(context.Background(), artifactIDs[2]); err != nil {
 		t.Fatalf("read oversized-for-budget document: %v", err)
 	}
 	if cacheHas(service, artifactIDs[2]) {

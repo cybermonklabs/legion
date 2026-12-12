@@ -93,7 +93,7 @@ func TestTheTextAnAgentReadsHoldsNoServerOwnedAskAttributeWhileAnotherBuildServe
 	ctx := context.Background()
 	repaired := seedAnsweredAskBlock(t, service, artifactID)
 	service.settleRoom(artifactID, 0)
-	live, token, err := service.TextWithToken(ctx, artifactID)
+	live, token, _, err := service.TextWithToken(ctx, artifactID)
 	if err != nil || live != repaired {
 		t.Fatalf("the live document reads %q (%v), want the roll window's attributes on its ask block:\n%s", live, err, repaired)
 	}

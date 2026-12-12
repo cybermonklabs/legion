@@ -251,7 +251,7 @@ func storeVersionAs(t *testing.T, database *store.Store, artifactID string, numb
 // respelled and renders it again as written, and respelled is not written itself.
 func storeRespelled(t *testing.T, database *store.Store, artifactID string, number int, written, respelled string, stamp *int) {
 	t.Helper()
-	if again, _, err := pmdoc.RenderingOf(respelled); err != nil || again != written || respelled == written {
+	if again, _, _, err := pmdoc.RenderingOf(respelled, pmdoc.StampReadsMath(stamp)); err != nil || again != written || respelled == written {
 		t.Fatalf("the respelled version %d %q renders %q (%v), want another spelling of %q", number, respelled, again, err, written)
 	}
 	storeVersionAs(t, database, artifactID, number, respelled, stamp)

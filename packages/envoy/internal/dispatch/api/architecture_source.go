@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/architecture"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
 
@@ -313,7 +314,9 @@ func (s *server) deleteArchitectureSourceAs(w http.ResponseWriter, r *http.Reque
 // model or upstream failure is a 200 whose row carries last_error: the HTTP call itself succeeded
 // and the source's previous projection is still up. Only a credential- or configuration-shaped
 // failure — no App key, no installation, no Contents: read, no such branch — is a 409 the caller
-// must act on.
+// must act on. A panic of pmdoc's reader while the import reads the components' prose
+// (pmdoc.ErrPanic) is this build's fault, not the model's: the row records it as it records any
+// failure, and the call answers it as an internal error (writeHandlerError).
 func (s *server) syncArchitectureSource(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) {
 		return
@@ -335,6 +338,10 @@ func (s *server) syncArchitectureSource(w http.ResponseWriter, r *http.Request) 
 		// Sync could not even record the failure on the row: the database, not
 		// the model or GitHub, is what broke.
 		s.writeHandlerError(w, r, err)
+	case errors.Is(err, pmdoc.ErrPanic):
+		// The row records the failure, but pmdoc's reader, not the model or GitHub,
+		// is what broke: a bug of this build's, answered as an internal error.
+		s.writeHandlerError(w, r, err)
 	case architecture.IsAccessFailure(err):
 		writeError(w, r, apicode.SourceAccess, err.Error())
 	default:
@@ -346,7 +353,8 @@ func (s *server) syncArchitectureSource(w http.ResponseWriter, r *http.Request) 
 // whatever an earlier one did, and answers every row in the order the sources were added. Each
 // failure, an access failure included, is on its own row's last_error; the call answers 200
 // because the import was attempted and recorded. Only a failure that could not be recorded on its
-// row is a 500.
+// row, or a panic of pmdoc's (pmdoc.ErrPanic), this build's fault rather than the model's, which
+// its row records, is answered as an internal error (syncProjectSources).
 func (s *server) syncArchitectureSources(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) {
 		return
@@ -365,8 +373,9 @@ func (s *server) syncArchitectureSources(w http.ResponseWriter, r *http.Request)
 // source reaches them. A project with no source is a 404 SOURCE_NOT_FOUND, and a failure that
 // could not be recorded is a 500, as before. An access failure (no installation, no Contents:
 // read, no such branch) was a 409 SOURCE_ACCESS; it is now recorded on its row, so it answers
-// 200 with that row's last_error, which those clients print as "Sync failed for ...". It stays
-// until no such client is left.
+// 200 with that row's last_error, which those clients print as "Sync failed for ...". A panic
+// of pmdoc's that a row records is answered as an internal error, as syncArchitectureSources
+// answers it. It stays until no such client is left.
 func (s *server) syncSingularArchitectureSource(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) {
 		return
@@ -389,7 +398,8 @@ func (s *server) syncSingularArchitectureSource(w http.ResponseWriter, r *http.R
 // syncProjectSources imports every source of the request's project and answers the rows in id
 // order, at least one. When there is nothing to answer it writes the error itself and reports
 // false: 404 SOURCE_NOT_FOUND for a project with no source, and the handler error for a failure
-// that could not be recorded on its row.
+// that could not be recorded on its row or for a panic of pmdoc's (pmdoc.ErrPanic), a bug of this
+// build's that its row records.
 func (s *server) syncProjectSources(w http.ResponseWriter, r *http.Request) ([]model.ArchitectureSource, bool) {
 	key := r.PathValue("key")
 	results, err := s.deps.Architecture.SyncProject(r.Context(), key)
@@ -403,7 +413,7 @@ func (s *server) syncProjectSources(w http.ResponseWriter, r *http.Request) ([]m
 	}
 	sources := make([]model.ArchitectureSource, 0, len(results))
 	for _, result := range results {
-		if result.Err != nil && result.Source.Project == "" {
+		if result.Err != nil && (result.Source.Project == "" || errors.Is(result.Err, pmdoc.ErrPanic)) {
 			s.writeHandlerError(w, r, result.Err)
 			return nil, false
 		}

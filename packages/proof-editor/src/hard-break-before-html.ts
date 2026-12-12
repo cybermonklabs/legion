@@ -47,14 +47,18 @@
  * the same way. Where a line ending cannot stand (a table cell, an ATX heading), the default writes
  * a space for the break, and no two spaces replace it.
  * Writer only: a parse runs no handler.
- * `./lib` and `./lib-headless` spread `hardBreakHandlers`, which holds both and a `root` handler
- * that writes as the default does, in their markdown writer's `handlers`.
+ * `./lib` and `./lib-headless` spread `hardBreakHandlers`, which holds both and a `root` handler,
+ * in their markdown writer's `handlers`. That `root` first writes the tree's formula boundaries
+ * (`withMathBoundaries` from `./math`), since a writer's options replace the `root` handler math's
+ * writer extension would give, then reads which HTML stands on a hard break's line, from the tree
+ * as those boundaries left it, and writes as the default does.
  */
 
 import { defaultHandlers, type Handle, type Info, type State } from "mdast-util-to-markdown";
 import { htmlBlockNames, htmlRawNames } from "micromark-util-html-tag-name";
 import remarkParse from "remark-parse";
 import { unified } from "unified";
+import { isMathBoundarySoftBreak, withMathBoundaries } from "./math.js";
 import { TYPED_OPENING } from "./paragraph-lines.js";
 import { applyParseRemarkPlugins } from "./remark-plugins.js";
 
@@ -105,6 +109,11 @@ const META_COMPLETE_TAG = new RegExp(`^<meta(?=\\t)${GOLDMARK_ATTRIBUTE}+ *\\/?>
  *  `alone` is whether nothing follows its first line on that line, which only goldmark's type 7
  *  asks. */
 function opensGoldmarkOnlyBlock(html: string, alone: boolean): boolean {
+  // Goldmark matches its block patterns after at most three columns of spaces, as Go's
+  // htmlBlockStart does; four columns, or a tab, which reaches the fourth, open no block.
+  const indent = /^[ \t]*/.exec(html)?.[0] ?? "";
+  if (indent.length > 3 || indent.includes("\t")) return false;
+  html = html.slice(indent.length);
   return (
     SELF_CLOSING_RAW_TAG.test(html) ||
     META_BLOCK_START.test(html) ||
@@ -162,8 +171,9 @@ function breakBeforeHtmlHandler(
   state: State,
   info: Info
 ): string {
-  const written = defaultHandlers.break(node, parent, state, info);
-  const spelled = written.endsWith("\n") && info.before === "\\" ? "  \n" : written;
+  const soft = isMathBoundarySoftBreak(node);
+  const written = soft ? "\n" : defaultHandlers.break(node, parent, state, info);
+  const spelled = !soft && written.endsWith("\n") && info.before === "\\" ? "  \n" : written;
   if (parent === undefined) return spelled;
   const index = indexIn(parent, node, state);
   if (parent.children[index + 1]?.type !== "html") return spelled;
@@ -172,7 +182,14 @@ function breakBeforeHtmlHandler(
 // A peek reads the first character alone. The default's is the one this handler writes, except
 // after a backslash, where this handler writes a space: there the peek's backslash is what makes
 // the text before escape its own trailing backslash (`x\\`), which is the Go renderer's spelling.
-breakBeforeHtmlHandler.peek = defaultHandlers.break;
+// A boundary slot is a soft line ending, whose neighbours' whitespace needs the default text
+// writer's line-ending escapes. Its HTML sibling still writes the actual LF.
+breakBeforeHtmlHandler.peek = (
+  node: Break,
+  parent: Parent | undefined,
+  state: State,
+  info: Info
+) => (isMathBoundarySoftBreak(node) ? "\n" : defaultHandlers.break(node, parent, state, info));
 
 /** An mdast node, as `htmlOnBreakLines` reads it: a heading's `depth` is its level. */
 interface TreeNode {
@@ -304,8 +321,12 @@ function goReadsAsDirective(line: string): boolean {
 }
 
 /** The engine's own reader: the parse list's syntax extensions (`./remark-plugins`), whose
- *  transforms `parse` runs none of. */
-const engineReader = applyParseRemarkPlugins(unified().use(remarkParse), {
+ *  transforms `parse` runs none of. The list is registered on the processor itself, which keeps
+ *  its own type for `parse`. Its dollars read as text (`math: false`), as in a build that creates
+ *  no math: it is asked only how a paragraph's lines read around HTML. */
+const engineReader = unified().use(remarkParse);
+applyParseRemarkPlugins(engineReader, {
+  math: false,
   rawHtml: "refuse",
   softBreaks: "space",
   typedBlocks: { mode: "none" },
@@ -402,10 +423,12 @@ function htmlAfterBreakHandler(
 htmlAfterBreakHandler.peek = defaultHandlers.html.peek;
 
 /** The `break` and `html` handlers of a markdown writer, which work only together: before inline
- *  HTML the break leaves its line ending for the HTML to write. The `root` handler finds the HTML
- *  on the lines hard breaks open. */
+ *  HTML the break leaves its line ending for the HTML to write. The `root` handler writes the
+ *  formula boundaries (`withMathBoundaries`), then finds the HTML on the lines hard breaks open. */
 export const hardBreakHandlers = {
-  root: rootHandler,
+  // Code padding must continue a paragraph too: reuse the same reader-backed line-start
+  // judgement as HTML lines, rather than rejecting every possible Markdown opener character.
+  root: withMathBoundaries(rootHandler, (line) => !changesParagraph(line, "x`", true)),
   break: breakBeforeHtmlHandler,
   html: htmlAfterBreakHandler,
 };

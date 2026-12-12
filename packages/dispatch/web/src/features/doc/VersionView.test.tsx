@@ -75,6 +75,7 @@ function renderVersionView({
     markdown_tree: markdownTree === null ? undefined : (markdownTree ?? treeOf(markdown)),
     named: false,
     number: 1,
+    renderer_version: null,
     summary: null,
   });
   // Inside a router, as the document page renders it: a click on a reference in the version

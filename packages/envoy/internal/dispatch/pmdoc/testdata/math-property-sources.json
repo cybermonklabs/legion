@@ -1,0 +1,4977 @@
+[
+  {
+    "source": "x",
+    "canonical": "x",
+    "cell_canonical": "x"
+  },
+  {
+    "source": "x ",
+    "canonical": "x",
+    "cell_canonical": "x"
+  },
+  {
+    "source": " x",
+    "canonical": "x",
+    "cell_canonical": "x"
+  },
+  {
+    "source": " x ",
+    "canonical": "x",
+    "cell_canonical": "x"
+  },
+  {
+    "source": "x\\",
+    "canonical": "x",
+    "cell_canonical": "x"
+  },
+  {
+    "source": "x\\\\",
+    "canonical": "x\\\\",
+    "cell_canonical": "x\\\\"
+  },
+  {
+    "source": "a$b",
+    "canonical": "a\\$b",
+    "cell_canonical": "a\\$b"
+  },
+  {
+    "source": "$",
+    "canonical": "\\$",
+    "cell_canonical": "\\$"
+  },
+  {
+    "source": "$$",
+    "canonical": "\\(\\)",
+    "cell_canonical": "\\(\\)"
+  },
+  {
+    "source": "a\\$b",
+    "canonical": "a\\$b",
+    "cell_canonical": "a\\$b"
+  },
+  {
+    "source": "a\\\\$b",
+    "canonical": "a\\\\\\$b",
+    "cell_canonical": "a\\\\\\$b"
+  },
+  {
+    "source": "\\",
+    "canonical": "",
+    "cell_canonical": ""
+  },
+  {
+    "source": " ",
+    "canonical": "",
+    "cell_canonical": ""
+  },
+  {
+    "source": "\t",
+    "canonical": "",
+    "cell_canonical": ""
+  },
+  {
+    "source": "x\n",
+    "canonical": "x",
+    "cell_canonical": "x"
+  },
+  {
+    "source": "\nx",
+    "canonical": "x",
+    "cell_canonical": "x"
+  },
+  {
+    "source": "a\nb",
+    "canonical": "a b",
+    "cell_canonical": "a b"
+  },
+  {
+    "source": "$$\nx",
+    "canonical": "\\(\\) x",
+    "cell_canonical": "\\(\\) x"
+  },
+  {
+    "source": "x\n$$",
+    "canonical": "x \\(\\)",
+    "cell_canonical": "x \\(\\)"
+  },
+  {
+    "source": "a\n$$$\nb",
+    "canonical": "a \\(\\)\\$ b",
+    "cell_canonical": "a \\(\\)\\$ b"
+  },
+  {
+    "source": "a\n  $$  \nb",
+    "canonical": "a \\(\\) b",
+    "cell_canonical": "a \\(\\) b"
+  },
+  {
+    "source": "x$",
+    "canonical": "x\\$",
+    "cell_canonical": "x\\$"
+  },
+  {
+    "source": "$x",
+    "canonical": "\\$x",
+    "cell_canonical": "\\$x"
+  },
+  {
+    "source": "{",
+    "canonical": "{",
+    "cell_canonical": "{"
+  },
+  {
+    "source": "}",
+    "canonical": "}",
+    "cell_canonical": "}"
+  },
+  {
+    "source": "\\{",
+    "canonical": "\\{",
+    "cell_canonical": "\\{"
+  },
+  {
+    "source": "a b",
+    "canonical": "a b",
+    "cell_canonical": "a b"
+  },
+  {
+    "source": "😀",
+    "canonical": "😀",
+    "cell_canonical": "😀"
+  },
+  {
+    "source": " x ",
+    "canonical": "x",
+    "cell_canonical": "x"
+  },
+  {
+    "source": "a`b",
+    "canonical": "a`b",
+    "cell_canonical": "a`b"
+  },
+  {
+    "source": "a|b",
+    "canonical": "a|b",
+    "cell_canonical": "a|b"
+  },
+  {
+    "source": "<b>",
+    "canonical": "<b>",
+    "cell_canonical": "<b>"
+  },
+  {
+    "source": "&amp;",
+    "canonical": "&amp;",
+    "cell_canonical": "&amp;"
+  },
+  {
+    "source": "a\\\nb",
+    "canonical": "a\\ b",
+    "cell_canonical": "a\\ b"
+  },
+  {
+    "source": "x\\ ",
+    "canonical": "x\\space",
+    "cell_canonical": "x\\space"
+  },
+  {
+    "source": "$1",
+    "canonical": "\\$1",
+    "cell_canonical": "\\$1"
+  },
+  {
+    "source": "a $$ b",
+    "canonical": "a \\(\\) b",
+    "cell_canonical": "a \\(\\) b"
+  },
+  {
+    "source": "a $$$ b",
+    "canonical": "a \\(\\)\\$ b",
+    "cell_canonical": "a \\(\\)\\$ b"
+  },
+  {
+    "source": "$$ a",
+    "canonical": "\\(\\) a",
+    "cell_canonical": "\\(\\) a"
+  },
+  {
+    "source": "a $$",
+    "canonical": "a \\(\\)",
+    "cell_canonical": "a \\(\\)"
+  },
+  {
+    "source": "x\n a $$$$ b\ny",
+    "canonical": "x a \\(\\)\\(\\) b y",
+    "cell_canonical": "x a \\(\\)\\(\\) b y"
+  },
+  {
+    "source": "a\n$$$$\nb",
+    "canonical": "a \\(\\)\\(\\) b",
+    "cell_canonical": "a \\(\\)\\(\\) b"
+  },
+  {
+    "source": "\\$",
+    "canonical": "\\$",
+    "cell_canonical": "\\$"
+  },
+  {
+    "source": "\\\\",
+    "canonical": "\\\\",
+    "cell_canonical": "\\\\"
+  },
+  {
+    "source": "$$\n",
+    "canonical": "\\(\\)",
+    "cell_canonical": "\\(\\)"
+  },
+  {
+    "source": "\n$$$",
+    "canonical": "\\(\\)\\$",
+    "cell_canonical": "\\(\\)\\$"
+  },
+  {
+    "source": "x\n$$$$$\ny",
+    "canonical": "x \\(\\)\\(\\)\\$ y",
+    "cell_canonical": "x \\(\\)\\(\\)\\$ y"
+  },
+  {
+    "source": "a$$b\n$$$ c $$$$\nd",
+    "canonical": "a\\(\\)b \\(\\)\\( c \\)\\(\\)\\$ d",
+    "cell_canonical": "a\\(\\)b \\(\\)\\( c \\)\\(\\)\\$ d"
+  },
+  {
+    "source": "\n\n$$\n\n",
+    "canonical": "\\(\\)",
+    "cell_canonical": "\\(\\)"
+  },
+  {
+    "source": "a\r\nb",
+    "canonical": "a b",
+    "cell_canonical": "a b"
+  },
+  {
+    "source": "a\rb",
+    "canonical": "a b",
+    "cell_canonical": "a b"
+  },
+  {
+    "source": "a \n\t b",
+    "canonical": "a b",
+    "cell_canonical": "a b"
+  },
+  {
+    "source": "a\n\nb",
+    "canonical": "a b",
+    "cell_canonical": "a b"
+  },
+  {
+    "source": "a\r",
+    "canonical": "a",
+    "cell_canonical": "a"
+  },
+  {
+    "source": "\\verb\r$\\text{$x$}\r",
+    "canonical": "\\verb|\\$\\text{$x$}|",
+    "cell_canonical": "\\verb|\\$\\text{$x$}|"
+  },
+  {
+    "source": "|x|",
+    "canonical": "|x|",
+    "cell_canonical": "|x|"
+  },
+  {
+    "source": "\\|x\\|",
+    "canonical": "\\|x\\|",
+    "cell_canonical": "\\Vert x\\Vert"
+  },
+  {
+    "source": "a\\|b",
+    "canonical": "a\\|b",
+    "cell_canonical": "a\\Vert b"
+  },
+  {
+    "source": "a\\\\|b",
+    "canonical": "a\\\\|b",
+    "cell_canonical": "a\\\\|b"
+  },
+  {
+    "source": "a\\\\\\|b",
+    "canonical": "a\\\\\\|b",
+    "cell_canonical": "a\\\\\\Vert b"
+  },
+  {
+    "source": "a\\|",
+    "canonical": "a\\|",
+    "cell_canonical": "a\\Vert"
+  },
+  {
+    "source": "\\|b",
+    "canonical": "\\|b",
+    "cell_canonical": "\\Vert b"
+  },
+  {
+    "source": "\\|1",
+    "canonical": "\\|1",
+    "cell_canonical": "\\Vert1"
+  },
+  {
+    "source": "a % b",
+    "canonical": "a % b",
+    "cell_canonical": "a % b"
+  },
+  {
+    "source": "50% off",
+    "canonical": "50% off",
+    "cell_canonical": "50% off"
+  },
+  {
+    "source": "x%",
+    "canonical": "x%",
+    "cell_canonical": "x%"
+  },
+  {
+    "source": "a % note\nb",
+    "canonical": "a b",
+    "cell_canonical": "a b"
+  },
+  {
+    "source": "a%c\nb",
+    "canonical": "ab",
+    "cell_canonical": "ab"
+  },
+  {
+    "source": "x\n%c",
+    "canonical": "x %c",
+    "cell_canonical": "x %c"
+  },
+  {
+    "source": "%c\nx",
+    "canonical": "x",
+    "cell_canonical": "x"
+  },
+  {
+    "source": "x %c\n",
+    "canonical": "x",
+    "cell_canonical": "x"
+  },
+  {
+    "source": "%\n",
+    "canonical": "",
+    "cell_canonical": ""
+  },
+  {
+    "source": "a%c\r\nb",
+    "canonical": "ab",
+    "cell_canonical": "ab"
+  },
+  {
+    "source": "a%c\rb",
+    "canonical": "a%c b",
+    "cell_canonical": "a%c b"
+  },
+  {
+    "source": "a\\%\nb",
+    "canonical": "a\\% b",
+    "cell_canonical": "a\\% b"
+  },
+  {
+    "source": "a\\\\%c\nb",
+    "canonical": "a\\\\b",
+    "cell_canonical": "a\\\\b"
+  },
+  {
+    "source": "x %c\\\ny",
+    "canonical": "x y",
+    "cell_canonical": "x y"
+  },
+  {
+    "source": "%$\nx$",
+    "canonical": "x\\$",
+    "cell_canonical": "x\\$"
+  },
+  {
+    "source": "a\\|b % c\nd",
+    "canonical": "a\\|b d",
+    "cell_canonical": "a\\Vert b d"
+  },
+  {
+    "source": "\\text{a%c\nb}",
+    "canonical": "\\text{ab}",
+    "cell_canonical": "\\text{ab}"
+  },
+  {
+    "source": "\\alpha%c\nb",
+    "canonical": "\\alpha b",
+    "cell_canonical": "\\alpha b"
+  },
+  {
+    "source": "\\\\alpha%c\nb",
+    "canonical": "\\\\alphab",
+    "cell_canonical": "\\\\alphab"
+  },
+  {
+    "source": "\\alpha%c\r\n@b",
+    "canonical": "\\alpha @b",
+    "cell_canonical": "\\alpha @b"
+  },
+  {
+    "source": "\\text{if $x>0$}",
+    "canonical": "\\text{if $x>0$}",
+    "cell_canonical": "\\text{if $x>0$}"
+  },
+  {
+    "source": "\\text{$a$ and $b$}",
+    "canonical": "\\text{$a$ and $b$}",
+    "cell_canonical": "\\text{$a$ and $b$}"
+  },
+  {
+    "source": "\\text{$a\\$b$}",
+    "canonical": "\\text{$a\\$b$}",
+    "cell_canonical": "\\text{$a\\$b$}"
+  },
+  {
+    "source": "a$b$c",
+    "canonical": "a\\(b\\)c",
+    "cell_canonical": "a\\(b\\)c"
+  },
+  {
+    "source": "$a$ $b$ $",
+    "canonical": "\\(a\\) \\(b\\) \\$",
+    "cell_canonical": "\\(a\\) \\(b\\) \\$"
+  },
+  {
+    "source": "\\\t",
+    "canonical": "\\space",
+    "cell_canonical": "\\space"
+  },
+  {
+    "source": "x\\\\\\ ",
+    "canonical": "x\\\\\\space",
+    "cell_canonical": "x\\\\\\space"
+  },
+  {
+    "source": "x\\\\ ",
+    "canonical": "x\\\\",
+    "cell_canonical": "x\\\\"
+  },
+  {
+    "source": "x\\   ",
+    "canonical": "x\\space",
+    "cell_canonical": "x\\space"
+  },
+  {
+    "source": "x\\ %c\n",
+    "canonical": "x\\space",
+    "cell_canonical": "x\\space"
+  },
+  {
+    "source": "a\n\\\n",
+    "canonical": "a \\space",
+    "cell_canonical": "a \\space"
+  },
+  {
+    "source": "\\text{a\\\n\nb}",
+    "canonical": "\\text{a\\ b}",
+    "cell_canonical": "\\text{a\\ b}"
+  },
+  {
+    "source": "\\text{\\\n\n\\$%c\nb\\verb=/;}=}|a\\\\",
+    "canonical": "\\text{\\ \\$b\\verb=/;}=}|a\\\\",
+    "cell_canonical": "\\text{\\ \\$b\\verb=/;}=}|a\\\\"
+  },
+  {
+    "source": "\\text{\\text{b}\\verb\\}$b;b+=\\b}",
+    "canonical": "\\text{\\text{b}\\verb\\}$b;b+=\\b}",
+    "cell_canonical": "\\text{\\text{b}\\verb\\}$b;b+=\\b}"
+  },
+  {
+    "source": " \\text{\\text{b}\\verb\\}$b;b+=\\b}",
+    "canonical": "\\text{\\text{b}\\verb|}\\$b;b+=|b}",
+    "cell_canonical": "\\text{\\text{b}\\verb|}\\$b;b+=|b}"
+  },
+  {
+    "source": "\\char`\\|",
+    "canonical": "\\char`\\|",
+    "cell_canonical": "\\char`|"
+  },
+  {
+    "source": "\\char`|",
+    "canonical": "\\char`|",
+    "cell_canonical": "\\char`|"
+  },
+  {
+    "source": "\\char`\\|\\|b",
+    "canonical": "\\char`\\|\\|b",
+    "cell_canonical": "\\char`|\\Vert b"
+  },
+  {
+    "source": "\\char` ",
+    "canonical": "\\char32",
+    "cell_canonical": "\\char32"
+  },
+  {
+    "source": "\\char`\\ ",
+    "canonical": "\\char32",
+    "cell_canonical": "\\char32"
+  },
+  {
+    "source": "\\char`\t",
+    "canonical": "\\char32",
+    "cell_canonical": "\\char32"
+  },
+  {
+    "source": "\\char`\n",
+    "canonical": "\\char32",
+    "cell_canonical": "\\char32"
+  },
+  {
+    "source": "\\char` \\ ",
+    "canonical": "\\char` \\space",
+    "cell_canonical": "\\char` \\space"
+  },
+  {
+    "source": "\\char`\\alpha ",
+    "canonical": "\\char`\\alpha",
+    "cell_canonical": "\\char`\\alpha"
+  },
+  {
+    "source": "* ",
+    "canonical": "*",
+    "cell_canonical": "*"
+  },
+  {
+    "source": "$a\n`",
+    "canonical": "\\$a `",
+    "cell_canonical": "\\$a `"
+  },
+  {
+    "source": "*1}1",
+    "canonical": "*1}1",
+    "cell_canonical": "*1}1"
+  },
+  {
+    "source": "\\{\n",
+    "canonical": "\\{",
+    "cell_canonical": "\\{"
+  },
+  {
+    "source": "_^|",
+    "canonical": "_^|",
+    "cell_canonical": "_^|"
+  },
+  {
+    "source": "x",
+    "canonical": "x",
+    "cell_canonical": "x"
+  },
+  {
+    "source": "*\\",
+    "canonical": "*",
+    "cell_canonical": "*"
+  },
+  {
+    "source": "}&*|",
+    "canonical": "}&*|",
+    "cell_canonical": "}&*|"
+  },
+  {
+    "source": "^x|\t",
+    "canonical": "^x|",
+    "cell_canonical": "^x|"
+  },
+  {
+    "source": "\n ",
+    "canonical": "",
+    "cell_canonical": ""
+  },
+  {
+    "source": "&x$1}|",
+    "canonical": "&x\\$1}|",
+    "cell_canonical": "&x\\$1}|"
+  },
+  {
+    "source": "^a",
+    "canonical": "^a",
+    "cell_canonical": "^a"
+  },
+  {
+    "source": "$",
+    "canonical": "\\$",
+    "cell_canonical": "\\$"
+  },
+  {
+    "source": "1\\ }|",
+    "canonical": "1\\ }|",
+    "cell_canonical": "1\\ }|"
+  },
+  {
+    "source": "x|",
+    "canonical": "x|",
+    "cell_canonical": "x|"
+  },
+  {
+    "source": " 1|&}",
+    "canonical": "1|&}",
+    "cell_canonical": "1|&}"
+  },
+  {
+    "source": "\\a*&*",
+    "canonical": "\\a*&*",
+    "cell_canonical": "\\a*&*"
+  },
+  {
+    "source": "\\\n&\t",
+    "canonical": "\\ &",
+    "cell_canonical": "\\ &"
+  },
+  {
+    "source": "x&x",
+    "canonical": "x&x",
+    "cell_canonical": "x&x"
+  },
+  {
+    "source": "_``",
+    "canonical": "_``",
+    "cell_canonical": "_``"
+  },
+  {
+    "source": "\n_",
+    "canonical": "_",
+    "cell_canonical": "_"
+  },
+  {
+    "source": "x\t\n",
+    "canonical": "x",
+    "cell_canonical": "x"
+  },
+  {
+    "source": "^\n}^}a",
+    "canonical": "^ }^}a",
+    "cell_canonical": "^ }^}a"
+  },
+  {
+    "source": "a\n",
+    "canonical": "a",
+    "cell_canonical": "a"
+  },
+  {
+    "source": "\\",
+    "canonical": "",
+    "cell_canonical": ""
+  },
+  {
+    "source": "x\n^",
+    "canonical": "x ^",
+    "cell_canonical": "x ^"
+  },
+  {
+    "source": "_`\t}",
+    "canonical": "_`\t}",
+    "cell_canonical": "_`\t}"
+  },
+  {
+    "source": " |",
+    "canonical": "|",
+    "cell_canonical": "|"
+  },
+  {
+    "source": "\t}|",
+    "canonical": "}|",
+    "cell_canonical": "}|"
+  },
+  {
+    "source": "x1**a*",
+    "canonical": "x1**a*",
+    "cell_canonical": "x1**a*"
+  },
+  {
+    "source": "1",
+    "canonical": "1",
+    "cell_canonical": "1"
+  },
+  {
+    "source": "^\t_`",
+    "canonical": "^\t_`",
+    "cell_canonical": "^\t_`"
+  },
+  {
+    "source": "a\n&\\&$",
+    "canonical": "a &\\&\\$",
+    "cell_canonical": "a &\\&\\$"
+  },
+  {
+    "source": "_^",
+    "canonical": "_^",
+    "cell_canonical": "_^"
+  },
+  {
+    "source": "*",
+    "canonical": "*",
+    "cell_canonical": "*"
+  },
+  {
+    "source": "|$\t",
+    "canonical": "|\\$",
+    "cell_canonical": "|\\$"
+  },
+  {
+    "source": "\\",
+    "canonical": "",
+    "cell_canonical": ""
+  },
+  {
+    "source": " x",
+    "canonical": "x",
+    "cell_canonical": "x"
+  },
+  {
+    "source": "_`|",
+    "canonical": "_`|",
+    "cell_canonical": "_`|"
+  },
+  {
+    "source": "1{1aa",
+    "canonical": "1{1aa",
+    "cell_canonical": "1{1aa"
+  },
+  {
+    "source": "\n^\\a",
+    "canonical": "^\\a",
+    "cell_canonical": "^\\a"
+  },
+  {
+    "source": "{|",
+    "canonical": "{|",
+    "cell_canonical": "{|"
+  },
+  {
+    "source": "*",
+    "canonical": "*",
+    "cell_canonical": "*"
+  },
+  {
+    "source": "\n\n",
+    "canonical": "",
+    "cell_canonical": ""
+  },
+  {
+    "source": "1|{1\n",
+    "canonical": "1|{1",
+    "cell_canonical": "1|{1"
+  },
+  {
+    "source": "}\n\n",
+    "canonical": "}",
+    "cell_canonical": "}"
+  },
+  {
+    "source": "|&`",
+    "canonical": "|&`",
+    "cell_canonical": "|&`"
+  },
+  {
+    "source": "\t|",
+    "canonical": "|",
+    "cell_canonical": "|"
+  },
+  {
+    "source": "\n_\n&\t",
+    "canonical": "_ &",
+    "cell_canonical": "_ &"
+  },
+  {
+    "source": "$&",
+    "canonical": "\\$&",
+    "cell_canonical": "\\$&"
+  },
+  {
+    "source": "^ \\*",
+    "canonical": "^ \\*",
+    "cell_canonical": "^ \\*"
+  },
+  {
+    "source": "}|\n&\n",
+    "canonical": "}| &",
+    "cell_canonical": "}| &"
+  },
+  {
+    "source": "$}\\^",
+    "canonical": "\\$}\\^",
+    "cell_canonical": "\\$}\\^"
+  },
+  {
+    "source": "`\\{$",
+    "canonical": "`\\{\\$",
+    "cell_canonical": "`\\{\\$"
+  },
+  {
+    "source": "_{",
+    "canonical": "_{",
+    "cell_canonical": "_{"
+  },
+  {
+    "source": "_",
+    "canonical": "_",
+    "cell_canonical": "_"
+  },
+  {
+    "source": "\n",
+    "canonical": "",
+    "cell_canonical": ""
+  },
+  {
+    "source": "`\t",
+    "canonical": "`",
+    "cell_canonical": "`"
+  },
+  {
+    "source": "`x",
+    "canonical": "`x",
+    "cell_canonical": "`x"
+  },
+  {
+    "source": "$\t",
+    "canonical": "\\$",
+    "cell_canonical": "\\$"
+  },
+  {
+    "source": "x}*",
+    "canonical": "x}*",
+    "cell_canonical": "x}*"
+  },
+  {
+    "source": "x**",
+    "canonical": "x**",
+    "cell_canonical": "x**"
+  },
+  {
+    "source": " {$$",
+    "canonical": "{\\(\\)",
+    "cell_canonical": "{\\(\\)"
+  },
+  {
+    "source": "&a",
+    "canonical": "&a",
+    "cell_canonical": "&a"
+  },
+  {
+    "source": "}",
+    "canonical": "}",
+    "cell_canonical": "}"
+  },
+  {
+    "source": " `\t",
+    "canonical": "`",
+    "cell_canonical": "`"
+  },
+  {
+    "source": "x*\ta",
+    "canonical": "x*\ta",
+    "cell_canonical": "x*\ta"
+  },
+  {
+    "source": "_ ",
+    "canonical": "_",
+    "cell_canonical": "_"
+  },
+  {
+    "source": "_",
+    "canonical": "_",
+    "cell_canonical": "_"
+  },
+  {
+    "source": "\\__|$&\t\n",
+    "canonical": "\\__|\\$&",
+    "cell_canonical": "\\__|\\$&"
+  },
+  {
+    "source": "$x",
+    "canonical": "\\$x",
+    "cell_canonical": "\\$x"
+  },
+  {
+    "source": "{|a",
+    "canonical": "{|a",
+    "cell_canonical": "{|a"
+  },
+  {
+    "source": "*\\a1",
+    "canonical": "*\\a1",
+    "cell_canonical": "*\\a1"
+  },
+  {
+    "source": "x&&",
+    "canonical": "x&&",
+    "cell_canonical": "x&&"
+  },
+  {
+    "source": "{`_",
+    "canonical": "{`_",
+    "cell_canonical": "{`_"
+  },
+  {
+    "source": "\na",
+    "canonical": "a",
+    "cell_canonical": "a"
+  },
+  {
+    "source": "{x\n",
+    "canonical": "{x",
+    "cell_canonical": "{x"
+  },
+  {
+    "source": "&\\_x{",
+    "canonical": "&\\_x{",
+    "cell_canonical": "&\\_x{"
+  },
+  {
+    "source": "_",
+    "canonical": "_",
+    "cell_canonical": "_"
+  },
+  {
+    "source": "|x_1`x",
+    "canonical": "|x_1`x",
+    "cell_canonical": "|x_1`x"
+  },
+  {
+    "source": "*",
+    "canonical": "*",
+    "cell_canonical": "*"
+  },
+  {
+    "source": "\\\t",
+    "canonical": "\\space",
+    "cell_canonical": "\\space"
+  },
+  {
+    "source": "$x&{a_",
+    "canonical": "\\$x&{a_",
+    "cell_canonical": "\\$x&{a_"
+  },
+  {
+    "source": "*\\",
+    "canonical": "*",
+    "cell_canonical": "*"
+  },
+  {
+    "source": "^_x\n",
+    "canonical": "^_x",
+    "cell_canonical": "^_x"
+  },
+  {
+    "source": "^}_\t",
+    "canonical": "^}_",
+    "cell_canonical": "^}_"
+  },
+  {
+    "source": "x ",
+    "canonical": "x",
+    "cell_canonical": "x"
+  },
+  {
+    "source": "&*|x ",
+    "canonical": "&*|x",
+    "cell_canonical": "&*|x"
+  },
+  {
+    "source": "}|\n**\t*",
+    "canonical": "}| **\t*",
+    "cell_canonical": "}| **\t*"
+  },
+  {
+    "source": "{\t|",
+    "canonical": "{\t|",
+    "cell_canonical": "{\t|"
+  },
+  {
+    "source": "x{|`_",
+    "canonical": "x{|`_",
+    "cell_canonical": "x{|`_"
+  },
+  {
+    "source": "\\",
+    "canonical": "",
+    "cell_canonical": ""
+  },
+  {
+    "source": "^1",
+    "canonical": "^1",
+    "cell_canonical": "^1"
+  },
+  {
+    "source": "`a$}",
+    "canonical": "`a\\$}",
+    "cell_canonical": "`a\\$}"
+  },
+  {
+    "source": "`1\\",
+    "canonical": "`1",
+    "cell_canonical": "`1"
+  },
+  {
+    "source": "}1}|",
+    "canonical": "}1}|",
+    "cell_canonical": "}1}|"
+  },
+  {
+    "source": "\n_\t|^",
+    "canonical": "_\t|^",
+    "cell_canonical": "_\t|^"
+  },
+  {
+    "source": "{`",
+    "canonical": "{`",
+    "cell_canonical": "{`"
+  },
+  {
+    "source": "1",
+    "canonical": "1",
+    "cell_canonical": "1"
+  },
+  {
+    "source": "\t",
+    "canonical": "",
+    "cell_canonical": ""
+  },
+  {
+    "source": "|*_||",
+    "canonical": "|*_||",
+    "cell_canonical": "|*_||"
+  },
+  {
+    "source": "a",
+    "canonical": "a",
+    "cell_canonical": "a"
+  },
+  {
+    "source": "$",
+    "canonical": "\\$",
+    "cell_canonical": "\\$"
+  },
+  {
+    "source": "x\\",
+    "canonical": "x",
+    "cell_canonical": "x"
+  },
+  {
+    "source": "^^x",
+    "canonical": "^^x",
+    "cell_canonical": "^^x"
+  },
+  {
+    "source": "_^",
+    "canonical": "_^",
+    "cell_canonical": "_^"
+  },
+  {
+    "source": "*  x \ta",
+    "canonical": "*  x \ta",
+    "cell_canonical": "*  x \ta"
+  },
+  {
+    "source": "aa\n",
+    "canonical": "aa",
+    "cell_canonical": "aa"
+  },
+  {
+    "source": "*1a",
+    "canonical": "*1a",
+    "cell_canonical": "*1a"
+  },
+  {
+    "source": "*",
+    "canonical": "*",
+    "cell_canonical": "*"
+  },
+  {
+    "source": " x\n",
+    "canonical": "x",
+    "cell_canonical": "x"
+  },
+  {
+    "source": "\\",
+    "canonical": "",
+    "cell_canonical": ""
+  },
+  {
+    "source": "_1\\_1",
+    "canonical": "_1\\_1",
+    "cell_canonical": "_1\\_1"
+  },
+  {
+    "source": "x|x`",
+    "canonical": "x|x`",
+    "cell_canonical": "x|x`"
+  },
+  {
+    "source": "{\n$",
+    "canonical": "{ \\$",
+    "cell_canonical": "{ \\$"
+  },
+  {
+    "source": "x^{\t",
+    "canonical": "x^{",
+    "cell_canonical": "x^{"
+  },
+  {
+    "source": "^",
+    "canonical": "^",
+    "cell_canonical": "^"
+  },
+  {
+    "source": "a&xx",
+    "canonical": "a&xx",
+    "cell_canonical": "a&xx"
+  },
+  {
+    "source": "\n",
+    "canonical": "",
+    "cell_canonical": ""
+  },
+  {
+    "source": "{|a^a",
+    "canonical": "{|a^a",
+    "cell_canonical": "{|a^a"
+  },
+  {
+    "source": "\t\\\t",
+    "canonical": "\\space",
+    "cell_canonical": "\\space"
+  },
+  {
+    "source": "1\n",
+    "canonical": "1",
+    "cell_canonical": "1"
+  },
+  {
+    "source": "^**|",
+    "canonical": "^**|",
+    "cell_canonical": "^**|"
+  },
+  {
+    "source": "*\t",
+    "canonical": "*",
+    "cell_canonical": "*"
+  },
+  {
+    "source": "  *\\",
+    "canonical": "*",
+    "cell_canonical": "*"
+  },
+  {
+    "source": "*",
+    "canonical": "*",
+    "cell_canonical": "*"
+  },
+  {
+    "source": "*|",
+    "canonical": "*|",
+    "cell_canonical": "*|"
+  },
+  {
+    "source": "^\n",
+    "canonical": "^",
+    "cell_canonical": "^"
+  },
+  {
+    "source": "x|$\n|",
+    "canonical": "x|\\$ |",
+    "cell_canonical": "x|\\$ |"
+  },
+  {
+    "source": "}^",
+    "canonical": "}^",
+    "cell_canonical": "}^"
+  },
+  {
+    "source": "_\n$",
+    "canonical": "_ \\$",
+    "cell_canonical": "_ \\$"
+  },
+  {
+    "source": "_}",
+    "canonical": "_}",
+    "cell_canonical": "_}"
+  },
+  {
+    "source": "$\\\t",
+    "canonical": "\\$\\space",
+    "cell_canonical": "\\$\\space"
+  },
+  {
+    "source": "{a",
+    "canonical": "{a",
+    "cell_canonical": "{a"
+  },
+  {
+    "source": "{\t1^_",
+    "canonical": "{\t1^_",
+    "cell_canonical": "{\t1^_"
+  },
+  {
+    "source": "| ",
+    "canonical": "|",
+    "cell_canonical": "|"
+  },
+  {
+    "source": "a}",
+    "canonical": "a}",
+    "cell_canonical": "a}"
+  },
+  {
+    "source": "} *",
+    "canonical": "} *",
+    "cell_canonical": "} *"
+  },
+  {
+    "source": "}&\t",
+    "canonical": "}&",
+    "cell_canonical": "}&"
+  },
+  {
+    "source": "*a",
+    "canonical": "*a",
+    "cell_canonical": "*a"
+  },
+  {
+    "source": "\n_",
+    "canonical": "_",
+    "cell_canonical": "_"
+  },
+  {
+    "source": "_x{",
+    "canonical": "_x{",
+    "cell_canonical": "_x{"
+  },
+  {
+    "source": "ax1",
+    "canonical": "ax1",
+    "cell_canonical": "ax1"
+  },
+  {
+    "source": "1*\n",
+    "canonical": "1*",
+    "cell_canonical": "1*"
+  },
+  {
+    "source": "*\\$",
+    "canonical": "*\\$",
+    "cell_canonical": "*\\$"
+  },
+  {
+    "source": " `*",
+    "canonical": "`*",
+    "cell_canonical": "`*"
+  },
+  {
+    "source": "*_$x",
+    "canonical": "*_\\$x",
+    "cell_canonical": "*_\\$x"
+  },
+  {
+    "source": "`|\t| x$",
+    "canonical": "`|\t| x\\$",
+    "cell_canonical": "`|\t| x\\$"
+  },
+  {
+    "source": " ",
+    "canonical": "",
+    "cell_canonical": ""
+  },
+  {
+    "source": "$_&*",
+    "canonical": "\\$_&*",
+    "cell_canonical": "\\$_&*"
+  },
+  {
+    "source": " {a{",
+    "canonical": "{a{",
+    "cell_canonical": "{a{"
+  },
+  {
+    "source": " x} a",
+    "canonical": "x} a",
+    "cell_canonical": "x} a"
+  },
+  {
+    "source": "\t",
+    "canonical": "",
+    "cell_canonical": ""
+  },
+  {
+    "source": "a&*||&\n",
+    "canonical": "a&*||&",
+    "cell_canonical": "a&*||&"
+  },
+  {
+    "source": "{\n^|",
+    "canonical": "{ ^|",
+    "cell_canonical": "{ ^|"
+  },
+  {
+    "source": "\n\t^",
+    "canonical": "^",
+    "cell_canonical": "^"
+  },
+  {
+    "source": "\t\\^",
+    "canonical": "\\^",
+    "cell_canonical": "\\^"
+  },
+  {
+    "source": "_\\a}",
+    "canonical": "_\\a}",
+    "cell_canonical": "_\\a}"
+  },
+  {
+    "source": "$\\\t",
+    "canonical": "\\$\\space",
+    "cell_canonical": "\\$\\space"
+  },
+  {
+    "source": "}\n1",
+    "canonical": "} 1",
+    "cell_canonical": "} 1"
+  },
+  {
+    "source": "**1",
+    "canonical": "**1",
+    "cell_canonical": "**1"
+  },
+  {
+    "source": "&_^a_",
+    "canonical": "&_^a_",
+    "cell_canonical": "&_^a_"
+  },
+  {
+    "source": "\n\nx|",
+    "canonical": "x|",
+    "cell_canonical": "x|"
+  },
+  {
+    "source": "x^x",
+    "canonical": "x^x",
+    "cell_canonical": "x^x"
+  },
+  {
+    "source": "*}|a",
+    "canonical": "*}|a",
+    "cell_canonical": "*}|a"
+  },
+  {
+    "source": "x|",
+    "canonical": "x|",
+    "cell_canonical": "x|"
+  },
+  {
+    "source": "x",
+    "canonical": "x",
+    "cell_canonical": "x"
+  },
+  {
+    "source": "1",
+    "canonical": "1",
+    "cell_canonical": "1"
+  },
+  {
+    "source": "$|`\\`_",
+    "canonical": "\\$|`\\`_",
+    "cell_canonical": "\\$|`\\`_"
+  },
+  {
+    "source": "}",
+    "canonical": "}",
+    "cell_canonical": "}"
+  },
+  {
+    "source": "_&x",
+    "canonical": "_&x",
+    "cell_canonical": "_&x"
+  },
+  {
+    "source": " |\t",
+    "canonical": "|",
+    "cell_canonical": "|"
+  },
+  {
+    "source": "^",
+    "canonical": "^",
+    "cell_canonical": "^"
+  },
+  {
+    "source": "}\t",
+    "canonical": "}",
+    "cell_canonical": "}"
+  },
+  {
+    "source": " ^",
+    "canonical": "^",
+    "cell_canonical": "^"
+  },
+  {
+    "source": "\t{\\",
+    "canonical": "{",
+    "cell_canonical": "{"
+  },
+  {
+    "source": "x\\\\a`",
+    "canonical": "x\\\\a`",
+    "cell_canonical": "x\\\\a`"
+  },
+  {
+    "source": "^\\\\",
+    "canonical": "^\\\\",
+    "cell_canonical": "^\\\\"
+  },
+  {
+    "source": "\\x`",
+    "canonical": "\\x`",
+    "cell_canonical": "\\x`"
+  },
+  {
+    "source": "`}|",
+    "canonical": "`}|",
+    "cell_canonical": "`}|"
+  },
+  {
+    "source": "\n{",
+    "canonical": "{",
+    "cell_canonical": "{"
+  },
+  {
+    "source": "ax",
+    "canonical": "ax",
+    "cell_canonical": "ax"
+  },
+  {
+    "source": "}`",
+    "canonical": "}`",
+    "cell_canonical": "}`"
+  },
+  {
+    "source": "`\t&",
+    "canonical": "`\t&",
+    "cell_canonical": "`\t&"
+  },
+  {
+    "source": "*_}",
+    "canonical": "*_}",
+    "cell_canonical": "*_}"
+  },
+  {
+    "source": "\\&}",
+    "canonical": "\\&}",
+    "cell_canonical": "\\&}"
+  },
+  {
+    "source": "*$",
+    "canonical": "*\\$",
+    "cell_canonical": "*\\$"
+  },
+  {
+    "source": "&{}",
+    "canonical": "&{}",
+    "cell_canonical": "&{}"
+  },
+  {
+    "source": "\\1{",
+    "canonical": "\\1{",
+    "cell_canonical": "\\1{"
+  },
+  {
+    "source": "\na|&1|^",
+    "canonical": "a|&1|^",
+    "cell_canonical": "a|&1|^"
+  },
+  {
+    "source": "`^",
+    "canonical": "`^",
+    "cell_canonical": "`^"
+  },
+  {
+    "source": "1$`",
+    "canonical": "1\\$`",
+    "cell_canonical": "1\\$`"
+  },
+  {
+    "source": "1\\|",
+    "canonical": "1\\|",
+    "cell_canonical": "1\\Vert"
+  },
+  {
+    "source": "}{\\a",
+    "canonical": "}{\\a",
+    "cell_canonical": "}{\\a"
+  },
+  {
+    "source": "\\&`",
+    "canonical": "\\&`",
+    "cell_canonical": "\\&`"
+  },
+  {
+    "source": "1\n\\*",
+    "canonical": "1 \\*",
+    "cell_canonical": "1 \\*"
+  },
+  {
+    "source": " }$&",
+    "canonical": "}\\$&",
+    "cell_canonical": "}\\$&"
+  },
+  {
+    "source": "}_}|",
+    "canonical": "}_}|",
+    "cell_canonical": "}_}|"
+  },
+  {
+    "source": "|&",
+    "canonical": "|&",
+    "cell_canonical": "|&"
+  },
+  {
+    "source": "$\t_$^",
+    "canonical": "\\(\t_\\)^",
+    "cell_canonical": "\\(\t_\\)^"
+  },
+  {
+    "source": "\n^&",
+    "canonical": "^&",
+    "cell_canonical": "^&"
+  },
+  {
+    "source": "| \n*a",
+    "canonical": "| *a",
+    "cell_canonical": "| *a"
+  },
+  {
+    "source": "`\n}",
+    "canonical": "` }",
+    "cell_canonical": "` }"
+  },
+  {
+    "source": "\t1}x",
+    "canonical": "1}x",
+    "cell_canonical": "1}x"
+  },
+  {
+    "source": "a\\} |",
+    "canonical": "a\\} |",
+    "cell_canonical": "a\\} |"
+  },
+  {
+    "source": "&",
+    "canonical": "&",
+    "cell_canonical": "&"
+  },
+  {
+    "source": "^a",
+    "canonical": "^a",
+    "cell_canonical": "^a"
+  },
+  {
+    "source": "$^`",
+    "canonical": "\\$^`",
+    "cell_canonical": "\\$^`"
+  },
+  {
+    "source": "{a&a",
+    "canonical": "{a&a",
+    "cell_canonical": "{a&a"
+  },
+  {
+    "source": "\t }`",
+    "canonical": "}`",
+    "cell_canonical": "}`"
+  },
+  {
+    "source": "^ \n",
+    "canonical": "^",
+    "cell_canonical": "^"
+  },
+  {
+    "source": "1x\\&",
+    "canonical": "1x\\&",
+    "cell_canonical": "1x\\&"
+  },
+  {
+    "source": "\\*1",
+    "canonical": "\\*1",
+    "cell_canonical": "\\*1"
+  },
+  {
+    "source": "$",
+    "canonical": "\\$",
+    "cell_canonical": "\\$"
+  },
+  {
+    "source": "1*|",
+    "canonical": "1*|",
+    "cell_canonical": "1*|"
+  },
+  {
+    "source": "\n{\na",
+    "canonical": "{ a",
+    "cell_canonical": "{ a"
+  },
+  {
+    "source": "_1",
+    "canonical": "_1",
+    "cell_canonical": "_1"
+  },
+  {
+    "source": "\n_\n}\t",
+    "canonical": "_ }",
+    "cell_canonical": "_ }"
+  },
+  {
+    "source": "}|_x{ ",
+    "canonical": "}|_x{",
+    "cell_canonical": "}|_x{"
+  },
+  {
+    "source": "x",
+    "canonical": "x",
+    "cell_canonical": "x"
+  },
+  {
+    "source": "${&$",
+    "canonical": "\\${&\\$",
+    "cell_canonical": "\\${&\\$"
+  },
+  {
+    "source": "}a$${",
+    "canonical": "}a\\(\\){",
+    "cell_canonical": "}a\\(\\){"
+  },
+  {
+    "source": "\t}*|",
+    "canonical": "}*|",
+    "cell_canonical": "}*|"
+  },
+  {
+    "source": "1\n",
+    "canonical": "1",
+    "cell_canonical": "1"
+  },
+  {
+    "source": "^1{",
+    "canonical": "^1{",
+    "cell_canonical": "^1{"
+  },
+  {
+    "source": "\t",
+    "canonical": "",
+    "cell_canonical": ""
+  },
+  {
+    "source": "\t|a_",
+    "canonical": "|a_",
+    "cell_canonical": "|a_"
+  },
+  {
+    "source": "__",
+    "canonical": "__",
+    "cell_canonical": "__"
+  },
+  {
+    "source": "^",
+    "canonical": "^",
+    "cell_canonical": "^"
+  },
+  {
+    "source": "1a}",
+    "canonical": "1a}",
+    "cell_canonical": "1a}"
+  },
+  {
+    "source": "\\$_{__",
+    "canonical": "\\$_{__",
+    "cell_canonical": "\\$_{__"
+  },
+  {
+    "source": "x \n}",
+    "canonical": "x }",
+    "cell_canonical": "x }"
+  },
+  {
+    "source": "  {`",
+    "canonical": "{`",
+    "cell_canonical": "{`"
+  },
+  {
+    "source": "\n ",
+    "canonical": "",
+    "cell_canonical": ""
+  },
+  {
+    "source": "$_x$&",
+    "canonical": "\\(_x\\)&",
+    "cell_canonical": "\\(_x\\)&"
+  },
+  {
+    "source": "|{}",
+    "canonical": "|{}",
+    "cell_canonical": "|{}"
+  },
+  {
+    "source": "^1\t_",
+    "canonical": "^1\t_",
+    "cell_canonical": "^1\t_"
+  },
+  {
+    "source": "`&`",
+    "canonical": "`&`",
+    "cell_canonical": "`&`"
+  },
+  {
+    "source": "`1|_",
+    "canonical": "`1|_",
+    "cell_canonical": "`1|_"
+  },
+  {
+    "source": "}}}",
+    "canonical": "}}}",
+    "cell_canonical": "}}}"
+  },
+  {
+    "source": "&\t",
+    "canonical": "&",
+    "cell_canonical": "&"
+  },
+  {
+    "source": "` ",
+    "canonical": "`",
+    "cell_canonical": "`"
+  },
+  {
+    "source": " _}{_",
+    "canonical": "_}{_",
+    "cell_canonical": "_}{_"
+  },
+  {
+    "source": "\\\t$",
+    "canonical": "\\\t\\$",
+    "cell_canonical": "\\\t\\$"
+  },
+  {
+    "source": "`${",
+    "canonical": "`\\${",
+    "cell_canonical": "`\\${"
+  },
+  {
+    "source": "x}",
+    "canonical": "x}",
+    "cell_canonical": "x}"
+  },
+  {
+    "source": " \\ &{_",
+    "canonical": "\\ &{_",
+    "cell_canonical": "\\ &{_"
+  },
+  {
+    "source": "^\t",
+    "canonical": "^",
+    "cell_canonical": "^"
+  },
+  {
+    "source": "a1",
+    "canonical": "a1",
+    "cell_canonical": "a1"
+  },
+  {
+    "source": "$\\",
+    "canonical": "\\$",
+    "cell_canonical": "\\$"
+  },
+  {
+    "source": "}",
+    "canonical": "}",
+    "cell_canonical": "}"
+  },
+  {
+    "source": "_\n",
+    "canonical": "_",
+    "cell_canonical": "_"
+  },
+  {
+    "source": "{}",
+    "canonical": "{}",
+    "cell_canonical": "{}"
+  },
+  {
+    "source": "`}",
+    "canonical": "`}",
+    "cell_canonical": "`}"
+  },
+  {
+    "source": " `",
+    "canonical": "`",
+    "cell_canonical": "`"
+  },
+  {
+    "source": "1} &_&",
+    "canonical": "1} &_&",
+    "cell_canonical": "1} &_&"
+  },
+  {
+    "source": "`$",
+    "canonical": "`\\$",
+    "cell_canonical": "`\\$"
+  },
+  {
+    "source": "$\t",
+    "canonical": "\\$",
+    "cell_canonical": "\\$"
+  },
+  {
+    "source": "a} *1",
+    "canonical": "a} *1",
+    "cell_canonical": "a} *1"
+  },
+  {
+    "source": "^",
+    "canonical": "^",
+    "cell_canonical": "^"
+  },
+  {
+    "source": "*",
+    "canonical": "*",
+    "cell_canonical": "*"
+  },
+  {
+    "source": "&_$1\\",
+    "canonical": "&_\\$1",
+    "cell_canonical": "&_\\$1"
+  },
+  {
+    "source": "^",
+    "canonical": "^",
+    "cell_canonical": "^"
+  },
+  {
+    "source": "_ { \\_",
+    "canonical": "_ { \\_",
+    "cell_canonical": "_ { \\_"
+  },
+  {
+    "source": "1x",
+    "canonical": "1x",
+    "cell_canonical": "1x"
+  },
+  {
+    "source": "}_",
+    "canonical": "}_",
+    "cell_canonical": "}_"
+  },
+  {
+    "source": "&\t}",
+    "canonical": "&\t}",
+    "cell_canonical": "&\t}"
+  },
+  {
+    "source": "{1*$*&",
+    "canonical": "{1*\\$*&",
+    "cell_canonical": "{1*\\$*&"
+  },
+  {
+    "source": "&x`|",
+    "canonical": "&x`|",
+    "cell_canonical": "&x`|"
+  },
+  {
+    "source": "} _*",
+    "canonical": "} _*",
+    "cell_canonical": "} _*"
+  },
+  {
+    "source": "}_",
+    "canonical": "}_",
+    "cell_canonical": "}_"
+  },
+  {
+    "source": "` ax*^",
+    "canonical": "` ax*^",
+    "cell_canonical": "` ax*^"
+  },
+  {
+    "source": " \t^$",
+    "canonical": "^\\$",
+    "cell_canonical": "^\\$"
+  },
+  {
+    "source": "}$",
+    "canonical": "}\\$",
+    "cell_canonical": "}\\$"
+  },
+  {
+    "source": "&`^`",
+    "canonical": "&`^`",
+    "cell_canonical": "&`^`"
+  },
+  {
+    "source": "\\ }",
+    "canonical": "\\ }",
+    "cell_canonical": "\\ }"
+  },
+  {
+    "source": "&xa",
+    "canonical": "&xa",
+    "cell_canonical": "&xa"
+  },
+  {
+    "source": "1",
+    "canonical": "1",
+    "cell_canonical": "1"
+  },
+  {
+    "source": "a",
+    "canonical": "a",
+    "cell_canonical": "a"
+  },
+  {
+    "source": "&\\}*^",
+    "canonical": "&\\}*^",
+    "cell_canonical": "&\\}*^"
+  },
+  {
+    "source": "\\\n  \n|",
+    "canonical": "\\ |",
+    "cell_canonical": "\\ |"
+  },
+  {
+    "source": " \t`^`",
+    "canonical": "`^`",
+    "cell_canonical": "`^`"
+  },
+  {
+    "source": "`\n_*`",
+    "canonical": "` _*`",
+    "cell_canonical": "` _*`"
+  },
+  {
+    "source": "a\n{",
+    "canonical": "a {",
+    "cell_canonical": "a {"
+  },
+  {
+    "source": "$",
+    "canonical": "\\$",
+    "cell_canonical": "\\$"
+  },
+  {
+    "source": "a&",
+    "canonical": "a&",
+    "cell_canonical": "a&"
+  },
+  {
+    "source": "1 a_*",
+    "canonical": "1 a_*",
+    "cell_canonical": "1 a_*"
+  },
+  {
+    "source": "_`",
+    "canonical": "_`",
+    "cell_canonical": "_`"
+  },
+  {
+    "source": " _",
+    "canonical": "_",
+    "cell_canonical": "_"
+  },
+  {
+    "source": "\t}_",
+    "canonical": "}_",
+    "cell_canonical": "}_"
+  },
+  {
+    "source": "a&1",
+    "canonical": "a&1",
+    "cell_canonical": "a&1"
+  },
+  {
+    "source": "$^|*\\",
+    "canonical": "\\$^|*",
+    "cell_canonical": "\\$^|*"
+  },
+  {
+    "source": "$1 *",
+    "canonical": "\\$1 *",
+    "cell_canonical": "\\$1 *"
+  },
+  {
+    "source": "{a `\t}",
+    "canonical": "{a `\t}",
+    "cell_canonical": "{a `\t}"
+  },
+  {
+    "source": "$\t\n",
+    "canonical": "\\$",
+    "cell_canonical": "\\$"
+  },
+  {
+    "source": "*x}",
+    "canonical": "*x}",
+    "cell_canonical": "*x}"
+  },
+  {
+    "source": "*&\t ",
+    "canonical": "*&",
+    "cell_canonical": "*&"
+  },
+  {
+    "source": "\t ^_$",
+    "canonical": "^_\\$",
+    "cell_canonical": "^_\\$"
+  },
+  {
+    "source": "x _a|`|",
+    "canonical": "x _a|`|",
+    "cell_canonical": "x _a|`|"
+  },
+  {
+    "source": "*`",
+    "canonical": "*`",
+    "cell_canonical": "*`"
+  },
+  {
+    "source": " `",
+    "canonical": "`",
+    "cell_canonical": "`"
+  },
+  {
+    "source": "`\\",
+    "canonical": "`",
+    "cell_canonical": "`"
+  },
+  {
+    "source": "^^\t",
+    "canonical": "^^",
+    "cell_canonical": "^^"
+  },
+  {
+    "source": "`` ",
+    "canonical": "``",
+    "cell_canonical": "``"
+  },
+  {
+    "source": "\ta`| ",
+    "canonical": "a`|",
+    "cell_canonical": "a`|"
+  },
+  {
+    "source": "`*",
+    "canonical": "`*",
+    "cell_canonical": "`*"
+  },
+  {
+    "source": "$a^ ",
+    "canonical": "\\$a^",
+    "cell_canonical": "\\$a^"
+  },
+  {
+    "source": "`^&",
+    "canonical": "`^&",
+    "cell_canonical": "`^&"
+  },
+  {
+    "source": "a*\t&",
+    "canonical": "a*\t&",
+    "cell_canonical": "a*\t&"
+  },
+  {
+    "source": "&x",
+    "canonical": "&x",
+    "cell_canonical": "&x"
+  },
+  {
+    "source": "*x\n",
+    "canonical": "*x",
+    "cell_canonical": "*x"
+  },
+  {
+    "source": "$\n__",
+    "canonical": "\\$ __",
+    "cell_canonical": "\\$ __"
+  },
+  {
+    "source": "_1$1",
+    "canonical": "_1\\$1",
+    "cell_canonical": "_1\\$1"
+  },
+  {
+    "source": " $|\t\n",
+    "canonical": "\\$|",
+    "cell_canonical": "\\$|"
+  },
+  {
+    "source": " ",
+    "canonical": "",
+    "cell_canonical": ""
+  },
+  {
+    "source": "1&^_",
+    "canonical": "1&^_",
+    "cell_canonical": "1&^_"
+  },
+  {
+    "source": "}\t1",
+    "canonical": "}\t1",
+    "cell_canonical": "}\t1"
+  },
+  {
+    "source": "$",
+    "canonical": "\\$",
+    "cell_canonical": "\\$"
+  },
+  {
+    "source": "\n",
+    "canonical": "",
+    "cell_canonical": ""
+  },
+  {
+    "source": "{\t}\t||}",
+    "canonical": "{\t}\t||}",
+    "cell_canonical": "{\t}\t||}"
+  },
+  {
+    "source": "|x",
+    "canonical": "|x",
+    "cell_canonical": "|x"
+  },
+  {
+    "source": "*\t1}",
+    "canonical": "*\t1}",
+    "cell_canonical": "*\t1}"
+  },
+  {
+    "source": "`\\&",
+    "canonical": "`\\&",
+    "cell_canonical": "`\\&"
+  },
+  {
+    "source": "}",
+    "canonical": "}",
+    "cell_canonical": "}"
+  },
+  {
+    "source": "| {",
+    "canonical": "| {",
+    "cell_canonical": "| {"
+  },
+  {
+    "source": "*\\^",
+    "canonical": "*\\^",
+    "cell_canonical": "*\\^"
+  },
+  {
+    "source": "xx`$&",
+    "canonical": "xx`\\$&",
+    "cell_canonical": "xx`\\$&"
+  },
+  {
+    "source": "$^",
+    "canonical": "\\$^",
+    "cell_canonical": "\\$^"
+  },
+  {
+    "source": "\t&_`",
+    "canonical": "&_`",
+    "cell_canonical": "&_`"
+  },
+  {
+    "source": "1a}}\n",
+    "canonical": "1a}}",
+    "cell_canonical": "1a}}"
+  },
+  {
+    "source": "x\t|*",
+    "canonical": "x\t|*",
+    "cell_canonical": "x\t|*"
+  },
+  {
+    "source": "|x ",
+    "canonical": "|x",
+    "cell_canonical": "|x"
+  },
+  {
+    "source": "_}",
+    "canonical": "_}",
+    "cell_canonical": "_}"
+  },
+  {
+    "source": "x_{^",
+    "canonical": "x_{^",
+    "cell_canonical": "x_{^"
+  },
+  {
+    "source": "||",
+    "canonical": "||",
+    "cell_canonical": "||"
+  },
+  {
+    "source": "\n\tx}x1|",
+    "canonical": "x}x1|",
+    "cell_canonical": "x}x1|"
+  },
+  {
+    "source": "{a}_",
+    "canonical": "{a}_",
+    "cell_canonical": "{a}_"
+  },
+  {
+    "source": "{_",
+    "canonical": "{_",
+    "cell_canonical": "{_"
+  },
+  {
+    "source": "\t}^",
+    "canonical": "}^",
+    "cell_canonical": "}^"
+  },
+  {
+    "source": "a",
+    "canonical": "a",
+    "cell_canonical": "a"
+  },
+  {
+    "source": "$",
+    "canonical": "\\$",
+    "cell_canonical": "\\$"
+  },
+  {
+    "source": "a\n\\\n",
+    "canonical": "a \\space",
+    "cell_canonical": "a \\space"
+  },
+  {
+    "source": "\t\t",
+    "canonical": "",
+    "cell_canonical": ""
+  },
+  {
+    "source": "}x \n|",
+    "canonical": "}x |",
+    "cell_canonical": "}x |"
+  },
+  {
+    "source": "\\\t|",
+    "canonical": "\\\t|",
+    "cell_canonical": "\\\t|"
+  },
+  {
+    "source": "}$",
+    "canonical": "}\\$",
+    "cell_canonical": "}\\$"
+  },
+  {
+    "source": "^& ",
+    "canonical": "^&",
+    "cell_canonical": "^&"
+  },
+  {
+    "source": "\t\t\t`",
+    "canonical": "`",
+    "cell_canonical": "`"
+  },
+  {
+    "source": "^\n",
+    "canonical": "^",
+    "cell_canonical": "^"
+  },
+  {
+    "source": "$&`1*",
+    "canonical": "\\$&`1*",
+    "cell_canonical": "\\$&`1*"
+  },
+  {
+    "source": "x\t_*",
+    "canonical": "x\t_*",
+    "cell_canonical": "x\t_*"
+  },
+  {
+    "source": "*",
+    "canonical": "*",
+    "cell_canonical": "*"
+  },
+  {
+    "source": "*\n\\x^",
+    "canonical": "* \\x^",
+    "cell_canonical": "* \\x^"
+  },
+  {
+    "source": "&*xa ",
+    "canonical": "&*xa",
+    "cell_canonical": "&*xa"
+  },
+  {
+    "source": "}^\n",
+    "canonical": "}^",
+    "cell_canonical": "}^"
+  },
+  {
+    "source": " \t$_",
+    "canonical": "\\$_",
+    "cell_canonical": "\\$_"
+  },
+  {
+    "source": "x^\n",
+    "canonical": "x^",
+    "cell_canonical": "x^"
+  },
+  {
+    "source": "a\tx",
+    "canonical": "a\tx",
+    "cell_canonical": "a\tx"
+  },
+  {
+    "source": "\\{}",
+    "canonical": "\\{}",
+    "cell_canonical": "\\{}"
+  },
+  {
+    "source": "^\\`{",
+    "canonical": "^\\`{",
+    "cell_canonical": "^\\`{"
+  },
+  {
+    "source": "x&*a",
+    "canonical": "x&*a",
+    "cell_canonical": "x&*a"
+  },
+  {
+    "source": "_x*{",
+    "canonical": "_x*{",
+    "cell_canonical": "_x*{"
+  },
+  {
+    "source": "*&&^x",
+    "canonical": "*&&^x",
+    "cell_canonical": "*&&^x"
+  },
+  {
+    "source": "\t&",
+    "canonical": "&",
+    "cell_canonical": "&"
+  },
+  {
+    "source": " a*1 &",
+    "canonical": "a*1 &",
+    "cell_canonical": "a*1 &"
+  },
+  {
+    "source": "\t\n\n",
+    "canonical": "",
+    "cell_canonical": ""
+  },
+  {
+    "source": "&{x ",
+    "canonical": "&{x",
+    "cell_canonical": "&{x"
+  },
+  {
+    "source": "`} x}",
+    "canonical": "`} x}",
+    "cell_canonical": "`} x}"
+  },
+  {
+    "source": "\t _{\t",
+    "canonical": "_{",
+    "cell_canonical": "_{"
+  },
+  {
+    "source": "1",
+    "canonical": "1",
+    "cell_canonical": "1"
+  },
+  {
+    "source": "\na|1 ",
+    "canonical": "a|1",
+    "cell_canonical": "a|1"
+  },
+  {
+    "source": "_&\t",
+    "canonical": "_&",
+    "cell_canonical": "_&"
+  },
+  {
+    "source": "*$",
+    "canonical": "*\\$",
+    "cell_canonical": "*\\$"
+  },
+  {
+    "source": "^$",
+    "canonical": "^\\$",
+    "cell_canonical": "^\\$"
+  },
+  {
+    "source": "^_",
+    "canonical": "^_",
+    "cell_canonical": "^_"
+  },
+  {
+    "source": "1| ^$",
+    "canonical": "1| ^\\$",
+    "cell_canonical": "1| ^\\$"
+  },
+  {
+    "source": "x{^",
+    "canonical": "x{^",
+    "cell_canonical": "x{^"
+  },
+  {
+    "source": "a{\n",
+    "canonical": "a{",
+    "cell_canonical": "a{"
+  },
+  {
+    "source": "`&",
+    "canonical": "`&",
+    "cell_canonical": "`&"
+  },
+  {
+    "source": "`_\na",
+    "canonical": "`_ a",
+    "cell_canonical": "`_ a"
+  },
+  {
+    "source": "`a ",
+    "canonical": "`a",
+    "cell_canonical": "`a"
+  },
+  {
+    "source": "1{&a",
+    "canonical": "1{&a",
+    "cell_canonical": "1{&a"
+  },
+  {
+    "source": "aa",
+    "canonical": "aa",
+    "cell_canonical": "aa"
+  },
+  {
+    "source": "&",
+    "canonical": "&",
+    "cell_canonical": "&"
+  },
+  {
+    "source": "_{",
+    "canonical": "_{",
+    "cell_canonical": "_{"
+  },
+  {
+    "source": "`*",
+    "canonical": "`*",
+    "cell_canonical": "`*"
+  },
+  {
+    "source": "|\ta{`",
+    "canonical": "|\ta{`",
+    "cell_canonical": "|\ta{`"
+  },
+  {
+    "source": "{*\t`|\n`",
+    "canonical": "{*\t`| `",
+    "cell_canonical": "{*\t`| `"
+  },
+  {
+    "source": "|}$_",
+    "canonical": "|}\\$_",
+    "cell_canonical": "|}\\$_"
+  },
+  {
+    "source": " ",
+    "canonical": "",
+    "cell_canonical": ""
+  },
+  {
+    "source": "x}",
+    "canonical": "x}",
+    "cell_canonical": "x}"
+  },
+  {
+    "source": "&a`||",
+    "canonical": "&a`||",
+    "cell_canonical": "&a`||"
+  },
+  {
+    "source": "|`",
+    "canonical": "|`",
+    "cell_canonical": "|`"
+  },
+  {
+    "source": "{{}$",
+    "canonical": "{{}\\$",
+    "cell_canonical": "{{}\\$"
+  },
+  {
+    "source": "_\\_",
+    "canonical": "_\\_",
+    "cell_canonical": "_\\_"
+  },
+  {
+    "source": "1",
+    "canonical": "1",
+    "cell_canonical": "1"
+  },
+  {
+    "source": "\t ",
+    "canonical": "",
+    "cell_canonical": ""
+  },
+  {
+    "source": "&_",
+    "canonical": "&_",
+    "cell_canonical": "&_"
+  },
+  {
+    "source": "|111{",
+    "canonical": "|111{",
+    "cell_canonical": "|111{"
+  },
+  {
+    "source": "$1__",
+    "canonical": "\\$1__",
+    "cell_canonical": "\\$1__"
+  },
+  {
+    "source": "|$|\t",
+    "canonical": "|\\$|",
+    "cell_canonical": "|\\$|"
+  },
+  {
+    "source": "x$}",
+    "canonical": "x\\$}",
+    "cell_canonical": "x\\$}"
+  },
+  {
+    "source": "}`{",
+    "canonical": "}`{",
+    "cell_canonical": "}`{"
+  },
+  {
+    "source": "\ta\t&",
+    "canonical": "a\t&",
+    "cell_canonical": "a\t&"
+  },
+  {
+    "source": "&$",
+    "canonical": "&\\$",
+    "cell_canonical": "&\\$"
+  },
+  {
+    "source": "^",
+    "canonical": "^",
+    "cell_canonical": "^"
+  },
+  {
+    "source": "\n\\*",
+    "canonical": "\\*",
+    "cell_canonical": "\\*"
+  },
+  {
+    "source": "\t*\\`\\",
+    "canonical": "*\\`",
+    "cell_canonical": "*\\`"
+  },
+  {
+    "source": "{__\t`{",
+    "canonical": "{__\t`{",
+    "cell_canonical": "{__\t`{"
+  },
+  {
+    "source": "1^x$",
+    "canonical": "1^x\\$",
+    "cell_canonical": "1^x\\$"
+  },
+  {
+    "source": "*$`a",
+    "canonical": "*\\$`a",
+    "cell_canonical": "*\\$`a"
+  },
+  {
+    "source": "\nx_",
+    "canonical": "x_",
+    "cell_canonical": "x_"
+  },
+  {
+    "source": "ax}&a",
+    "canonical": "ax}&a",
+    "cell_canonical": "ax}&a"
+  },
+  {
+    "source": "\\^}\\\t_",
+    "canonical": "\\^}\\\t_",
+    "cell_canonical": "\\^}\\\t_"
+  },
+  {
+    "source": "_|",
+    "canonical": "_|",
+    "cell_canonical": "_|"
+  },
+  {
+    "source": "^ }|",
+    "canonical": "^ }|",
+    "cell_canonical": "^ }|"
+  },
+  {
+    "source": "\n|",
+    "canonical": "|",
+    "cell_canonical": "|"
+  },
+  {
+    "source": "|{",
+    "canonical": "|{",
+    "cell_canonical": "|{"
+  },
+  {
+    "source": "_`",
+    "canonical": "_`",
+    "cell_canonical": "_`"
+  },
+  {
+    "source": "\\|",
+    "canonical": "\\|",
+    "cell_canonical": "\\Vert"
+  },
+  {
+    "source": "\\*1\t}",
+    "canonical": "\\*1\t}",
+    "cell_canonical": "\\*1\t}"
+  },
+  {
+    "source": "`",
+    "canonical": "`",
+    "cell_canonical": "`"
+  },
+  {
+    "source": " *_",
+    "canonical": "*_",
+    "cell_canonical": "*_"
+  },
+  {
+    "source": "{",
+    "canonical": "{",
+    "cell_canonical": "{"
+  },
+  {
+    "source": "\n_{\t",
+    "canonical": "_{",
+    "cell_canonical": "_{"
+  },
+  {
+    "source": "x^",
+    "canonical": "x^",
+    "cell_canonical": "x^"
+  },
+  {
+    "source": "&{a$ ",
+    "canonical": "&{a\\$",
+    "cell_canonical": "&{a\\$"
+  },
+  {
+    "source": "{&x\\*",
+    "canonical": "{&x\\*",
+    "cell_canonical": "{&x\\*"
+  },
+  {
+    "source": "1`\t\t",
+    "canonical": "1`",
+    "cell_canonical": "1`"
+  },
+  {
+    "source": "_ ",
+    "canonical": "_",
+    "cell_canonical": "_"
+  },
+  {
+    "source": "`_\\",
+    "canonical": "`_",
+    "cell_canonical": "`_"
+  },
+  {
+    "source": "|$&",
+    "canonical": "|\\$&",
+    "cell_canonical": "|\\$&"
+  },
+  {
+    "source": " ",
+    "canonical": "",
+    "cell_canonical": ""
+  },
+  {
+    "source": "|*{{",
+    "canonical": "|*{{",
+    "cell_canonical": "|*{{"
+  },
+  {
+    "source": "\n",
+    "canonical": "",
+    "cell_canonical": ""
+  },
+  {
+    "source": "\n^\t*^x",
+    "canonical": "^\t*^x",
+    "cell_canonical": "^\t*^x"
+  },
+  {
+    "source": "&| `|",
+    "canonical": "&| `|",
+    "cell_canonical": "&| `|"
+  },
+  {
+    "source": "1{a",
+    "canonical": "1{a",
+    "cell_canonical": "1{a"
+  },
+  {
+    "source": "}_",
+    "canonical": "}_",
+    "cell_canonical": "}_"
+  },
+  {
+    "source": "**",
+    "canonical": "**",
+    "cell_canonical": "**"
+  },
+  {
+    "source": "\\",
+    "canonical": "",
+    "cell_canonical": ""
+  },
+  {
+    "source": "x*a\\1",
+    "canonical": "x*a\\1",
+    "cell_canonical": "x*a\\1"
+  },
+  {
+    "source": "`&|",
+    "canonical": "`&|",
+    "cell_canonical": "`&|"
+  },
+  {
+    "source": "^xx",
+    "canonical": "^xx",
+    "cell_canonical": "^xx"
+  },
+  {
+    "source": " \t_",
+    "canonical": "_",
+    "cell_canonical": "_"
+  },
+  {
+    "source": "\\*\t&",
+    "canonical": "\\*\t&",
+    "cell_canonical": "\\*\t&"
+  },
+  {
+    "source": "\t\t",
+    "canonical": "",
+    "cell_canonical": ""
+  },
+  {
+    "source": "\n\\\\*",
+    "canonical": "\\\\*",
+    "cell_canonical": "\\\\*"
+  },
+  {
+    "source": "x*\t\\",
+    "canonical": "x*",
+    "cell_canonical": "x*"
+  },
+  {
+    "source": "^a$a$`",
+    "canonical": "^a\\(a\\)`",
+    "cell_canonical": "^a\\(a\\)`"
+  },
+  {
+    "source": "a{| ^",
+    "canonical": "a{| ^",
+    "cell_canonical": "a{| ^"
+  },
+  {
+    "source": "1* ",
+    "canonical": "1*",
+    "cell_canonical": "1*"
+  },
+  {
+    "source": "{_",
+    "canonical": "{_",
+    "cell_canonical": "{_"
+  },
+  {
+    "source": "}\t\t_",
+    "canonical": "}\t\t_",
+    "cell_canonical": "}\t\t_"
+  },
+  {
+    "source": "`^}_",
+    "canonical": "`^}_",
+    "cell_canonical": "`^}_"
+  },
+  {
+    "source": "` ^^",
+    "canonical": "` ^^",
+    "cell_canonical": "` ^^"
+  },
+  {
+    "source": " &",
+    "canonical": "&",
+    "cell_canonical": "&"
+  },
+  {
+    "source": "\tx",
+    "canonical": "x",
+    "cell_canonical": "x"
+  },
+  {
+    "source": "$11",
+    "canonical": "\\$11",
+    "cell_canonical": "\\$11"
+  },
+  {
+    "source": " _",
+    "canonical": "_",
+    "cell_canonical": "_"
+  },
+  {
+    "source": "{^\\x",
+    "canonical": "{^\\x",
+    "cell_canonical": "{^\\x"
+  },
+  {
+    "source": "&^x",
+    "canonical": "&^x",
+    "cell_canonical": "&^x"
+  },
+  {
+    "source": "&&$",
+    "canonical": "&&\\$",
+    "cell_canonical": "&&\\$"
+  },
+  {
+    "source": "}* \t",
+    "canonical": "}*",
+    "cell_canonical": "}*"
+  },
+  {
+    "source": "{&",
+    "canonical": "{&",
+    "cell_canonical": "{&"
+  },
+  {
+    "source": "\n",
+    "canonical": "",
+    "cell_canonical": ""
+  },
+  {
+    "source": "`|}",
+    "canonical": "`|}",
+    "cell_canonical": "`|}"
+  },
+  {
+    "source": "\n{`",
+    "canonical": "{`",
+    "cell_canonical": "{`"
+  },
+  {
+    "source": "|a",
+    "canonical": "|a",
+    "cell_canonical": "|a"
+  },
+  {
+    "source": " ^{1{",
+    "canonical": "^{1{",
+    "cell_canonical": "^{1{"
+  },
+  {
+    "source": "_1x",
+    "canonical": "_1x",
+    "cell_canonical": "_1x"
+  },
+  {
+    "source": "1\\",
+    "canonical": "1",
+    "cell_canonical": "1"
+  },
+  {
+    "source": "* $",
+    "canonical": "* \\$",
+    "cell_canonical": "* \\$"
+  },
+  {
+    "source": "*1^",
+    "canonical": "*1^",
+    "cell_canonical": "*1^"
+  },
+  {
+    "source": "a\\1|",
+    "canonical": "a\\1|",
+    "cell_canonical": "a\\1|"
+  },
+  {
+    "source": "&",
+    "canonical": "&",
+    "cell_canonical": "&"
+  },
+  {
+    "source": "{^ {",
+    "canonical": "{^ {",
+    "cell_canonical": "{^ {"
+  },
+  {
+    "source": "\n*",
+    "canonical": "*",
+    "cell_canonical": "*"
+  },
+  {
+    "source": "a\\|\\",
+    "canonical": "a\\|",
+    "cell_canonical": "a\\Vert"
+  },
+  {
+    "source": "^",
+    "canonical": "^",
+    "cell_canonical": "^"
+  },
+  {
+    "source": "a\t{&",
+    "canonical": "a\t{&",
+    "cell_canonical": "a\t{&"
+  },
+  {
+    "source": "}x\\",
+    "canonical": "}x",
+    "cell_canonical": "}x"
+  },
+  {
+    "source": "x&x_",
+    "canonical": "x&x_",
+    "cell_canonical": "x&x_"
+  },
+  {
+    "source": "^\t_",
+    "canonical": "^\t_",
+    "cell_canonical": "^\t_"
+  },
+  {
+    "source": "_&x",
+    "canonical": "_&x",
+    "cell_canonical": "_&x"
+  },
+  {
+    "source": "*x",
+    "canonical": "*x",
+    "cell_canonical": "*x"
+  },
+  {
+    "source": "1*\t1\n",
+    "canonical": "1*\t1",
+    "cell_canonical": "1*\t1"
+  },
+  {
+    "source": "x^`",
+    "canonical": "x^`",
+    "cell_canonical": "x^`"
+  },
+  {
+    "source": "\t1",
+    "canonical": "1",
+    "cell_canonical": "1"
+  },
+  {
+    "source": "&$|}",
+    "canonical": "&\\$|}",
+    "cell_canonical": "&\\$|}"
+  },
+  {
+    "source": "\t{$",
+    "canonical": "{\\$",
+    "cell_canonical": "{\\$"
+  },
+  {
+    "source": "a\t}{x",
+    "canonical": "a\t}{x",
+    "cell_canonical": "a\t}{x"
+  },
+  {
+    "source": "x1",
+    "canonical": "x1",
+    "cell_canonical": "x1"
+  },
+  {
+    "source": "1\n$*",
+    "canonical": "1 \\$*",
+    "cell_canonical": "1 \\$*"
+  },
+  {
+    "source": "\n$",
+    "canonical": "\\$",
+    "cell_canonical": "\\$"
+  },
+  {
+    "source": "\t}$&x",
+    "canonical": "}\\$&x",
+    "cell_canonical": "}\\$&x"
+  },
+  {
+    "source": "&",
+    "canonical": "&",
+    "cell_canonical": "&"
+  },
+  {
+    "source": "{",
+    "canonical": "{",
+    "cell_canonical": "{"
+  },
+  {
+    "source": "x `*x",
+    "canonical": "x `*x",
+    "cell_canonical": "x `*x"
+  },
+  {
+    "source": "{|*",
+    "canonical": "{|*",
+    "cell_canonical": "{|*"
+  },
+  {
+    "source": "}|^$&",
+    "canonical": "}|^\\$&",
+    "cell_canonical": "}|^\\$&"
+  },
+  {
+    "source": "1a^{",
+    "canonical": "1a^{",
+    "cell_canonical": "1a^{"
+  },
+  {
+    "source": "x&",
+    "canonical": "x&",
+    "cell_canonical": "x&"
+  },
+  {
+    "source": "a$",
+    "canonical": "a\\$",
+    "cell_canonical": "a\\$"
+  },
+  {
+    "source": "\n",
+    "canonical": "",
+    "cell_canonical": ""
+  },
+  {
+    "source": "&}",
+    "canonical": "&}",
+    "cell_canonical": "&}"
+  },
+  {
+    "source": "$1\n\n",
+    "canonical": "\\$1",
+    "cell_canonical": "\\$1"
+  },
+  {
+    "source": "_",
+    "canonical": "_",
+    "cell_canonical": "_"
+  },
+  {
+    "source": "^^\\{",
+    "canonical": "^^\\{",
+    "cell_canonical": "^^\\{"
+  },
+  {
+    "source": "_ $",
+    "canonical": "_ \\$",
+    "cell_canonical": "_ \\$"
+  },
+  {
+    "source": "\t _",
+    "canonical": "_",
+    "cell_canonical": "_"
+  },
+  {
+    "source": "1",
+    "canonical": "1",
+    "cell_canonical": "1"
+  },
+  {
+    "source": " }|\\**",
+    "canonical": "}|\\**",
+    "cell_canonical": "}|\\**"
+  },
+  {
+    "source": "{&|\t",
+    "canonical": "{&|",
+    "cell_canonical": "{&|"
+  },
+  {
+    "source": "\\",
+    "canonical": "",
+    "cell_canonical": ""
+  },
+  {
+    "source": "1\t\t",
+    "canonical": "1",
+    "cell_canonical": "1"
+  },
+  {
+    "source": " ",
+    "canonical": "",
+    "cell_canonical": ""
+  },
+  {
+    "source": "\\}}",
+    "canonical": "\\}}",
+    "cell_canonical": "\\}}"
+  },
+  {
+    "source": "{*{ `",
+    "canonical": "{*{ `",
+    "cell_canonical": "{*{ `"
+  },
+  {
+    "source": "a**",
+    "canonical": "a**",
+    "cell_canonical": "a**"
+  },
+  {
+    "source": "xx",
+    "canonical": "xx",
+    "cell_canonical": "xx"
+  },
+  {
+    "source": "{}\t$*",
+    "canonical": "{}\t\\$*",
+    "cell_canonical": "{}\t\\$*"
+  },
+  {
+    "source": "$1`",
+    "canonical": "\\$1`",
+    "cell_canonical": "\\$1`"
+  },
+  {
+    "source": "\\\n&",
+    "canonical": "\\ &",
+    "cell_canonical": "\\ &"
+  },
+  {
+    "source": "1| a|",
+    "canonical": "1| a|",
+    "cell_canonical": "1| a|"
+  },
+  {
+    "source": "&}",
+    "canonical": "&}",
+    "cell_canonical": "&}"
+  },
+  {
+    "source": "&*}",
+    "canonical": "&*}",
+    "cell_canonical": "&*}"
+  },
+  {
+    "source": "xa",
+    "canonical": "xa",
+    "cell_canonical": "xa"
+  },
+  {
+    "source": "&*^ ",
+    "canonical": "&*^",
+    "cell_canonical": "&*^"
+  },
+  {
+    "source": "{&",
+    "canonical": "{&",
+    "cell_canonical": "{&"
+  },
+  {
+    "source": "$|",
+    "canonical": "\\$|",
+    "cell_canonical": "\\$|"
+  },
+  {
+    "source": "\na",
+    "canonical": "a",
+    "cell_canonical": "a"
+  },
+  {
+    "source": "\\$`",
+    "canonical": "\\$`",
+    "cell_canonical": "\\$`"
+  },
+  {
+    "source": "xx\\\n",
+    "canonical": "xx\\space",
+    "cell_canonical": "xx\\space"
+  },
+  {
+    "source": "{ ",
+    "canonical": "{",
+    "cell_canonical": "{"
+  },
+  {
+    "source": "\n",
+    "canonical": "",
+    "cell_canonical": ""
+  },
+  {
+    "source": "$\\1",
+    "canonical": "\\$\\1",
+    "cell_canonical": "\\$\\1"
+  },
+  {
+    "source": "`{^}",
+    "canonical": "`{^}",
+    "cell_canonical": "`{^}"
+  },
+  {
+    "source": "_\n\n*",
+    "canonical": "_ *",
+    "cell_canonical": "_ *"
+  },
+  {
+    "source": "`|^a",
+    "canonical": "`|^a",
+    "cell_canonical": "`|^a"
+  },
+  {
+    "source": "$|",
+    "canonical": "\\$|",
+    "cell_canonical": "\\$|"
+  },
+  {
+    "source": "$`",
+    "canonical": "\\$`",
+    "cell_canonical": "\\$`"
+  },
+  {
+    "source": "{*\\",
+    "canonical": "{*",
+    "cell_canonical": "{*"
+  },
+  {
+    "source": "\n",
+    "canonical": "",
+    "cell_canonical": ""
+  },
+  {
+    "source": "\\",
+    "canonical": "",
+    "cell_canonical": ""
+  },
+  {
+    "source": "\n\n",
+    "canonical": "",
+    "cell_canonical": ""
+  },
+  {
+    "source": "$}{\t*1",
+    "canonical": "\\$}{\t*1",
+    "cell_canonical": "\\$}{\t*1"
+  },
+  {
+    "source": "|_&",
+    "canonical": "|_&",
+    "cell_canonical": "|_&"
+  },
+  {
+    "source": "*`\n",
+    "canonical": "*`",
+    "cell_canonical": "*`"
+  },
+  {
+    "source": "|x",
+    "canonical": "|x",
+    "cell_canonical": "|x"
+  },
+  {
+    "source": "& \t",
+    "canonical": "&",
+    "cell_canonical": "&"
+  },
+  {
+    "source": "{x^&",
+    "canonical": "{x^&",
+    "cell_canonical": "{x^&"
+  },
+  {
+    "source": "$&|*$",
+    "canonical": "\\(&|*\\)",
+    "cell_canonical": "\\(&|*\\)"
+  },
+  {
+    "source": "&_",
+    "canonical": "&_",
+    "cell_canonical": "&_"
+  },
+  {
+    "source": "&\n1^",
+    "canonical": "& 1^",
+    "cell_canonical": "& 1^"
+  },
+  {
+    "source": "*{ ",
+    "canonical": "*{",
+    "cell_canonical": "*{"
+  },
+  {
+    "source": "}x",
+    "canonical": "}x",
+    "cell_canonical": "}x"
+  },
+  {
+    "source": "{ }",
+    "canonical": "{ }",
+    "cell_canonical": "{ }"
+  },
+  {
+    "source": "\t$  ",
+    "canonical": "\\$",
+    "cell_canonical": "\\$"
+  },
+  {
+    "source": "$&$",
+    "canonical": "\\(&\\)",
+    "cell_canonical": "\\(&\\)"
+  },
+  {
+    "source": "1\\^^$",
+    "canonical": "1\\^^\\$",
+    "cell_canonical": "1\\^^\\$"
+  },
+  {
+    "source": "$",
+    "canonical": "\\$",
+    "cell_canonical": "\\$"
+  },
+  {
+    "source": "^*^",
+    "canonical": "^*^",
+    "cell_canonical": "^*^"
+  },
+  {
+    "source": "||&",
+    "canonical": "||&",
+    "cell_canonical": "||&"
+  },
+  {
+    "source": "\\& ",
+    "canonical": "\\&",
+    "cell_canonical": "\\&"
+  },
+  {
+    "source": "*$\n$",
+    "canonical": "*\\( \\)",
+    "cell_canonical": "*\\( \\)"
+  },
+  {
+    "source": "`^",
+    "canonical": "`^",
+    "cell_canonical": "`^"
+  },
+  {
+    "source": "  ",
+    "canonical": "",
+    "cell_canonical": ""
+  },
+  {
+    "source": "&^a\t|",
+    "canonical": "&^a\t|",
+    "cell_canonical": "&^a\t|"
+  },
+  {
+    "source": "`\n",
+    "canonical": "`",
+    "cell_canonical": "`"
+  },
+  {
+    "source": "{^",
+    "canonical": "{^",
+    "cell_canonical": "{^"
+  },
+  {
+    "source": " 1",
+    "canonical": "1",
+    "cell_canonical": "1"
+  },
+  {
+    "source": "|\tx\t",
+    "canonical": "|\tx",
+    "cell_canonical": "|\tx"
+  },
+  {
+    "source": "|\n",
+    "canonical": "|",
+    "cell_canonical": "|"
+  },
+  {
+    "source": "\\_}\n",
+    "canonical": "\\_}",
+    "cell_canonical": "\\_}"
+  },
+  {
+    "source": "^1",
+    "canonical": "^1",
+    "cell_canonical": "^1"
+  },
+  {
+    "source": "{",
+    "canonical": "{",
+    "cell_canonical": "{"
+  },
+  {
+    "source": "&",
+    "canonical": "&",
+    "cell_canonical": "&"
+  },
+  {
+    "source": "}|`{*",
+    "canonical": "}|`{*",
+    "cell_canonical": "}|`{*"
+  },
+  {
+    "source": "\\^|}",
+    "canonical": "\\^|}",
+    "cell_canonical": "\\^|}"
+  },
+  {
+    "source": "_&{}x",
+    "canonical": "_&{}x",
+    "cell_canonical": "_&{}x"
+  },
+  {
+    "source": "x",
+    "canonical": "x",
+    "cell_canonical": "x"
+  },
+  {
+    "source": "_x",
+    "canonical": "_x",
+    "cell_canonical": "_x"
+  },
+  {
+    "source": " \n\n",
+    "canonical": "",
+    "cell_canonical": ""
+  },
+  {
+    "source": "^x &}",
+    "canonical": "^x &}",
+    "cell_canonical": "^x &}"
+  },
+  {
+    "source": "*{\n1",
+    "canonical": "*{ 1",
+    "cell_canonical": "*{ 1"
+  },
+  {
+    "source": "`\\",
+    "canonical": "`",
+    "cell_canonical": "`"
+  },
+  {
+    "source": "\t^| ",
+    "canonical": "^|",
+    "cell_canonical": "^|"
+  },
+  {
+    "source": "^",
+    "canonical": "^",
+    "cell_canonical": "^"
+  },
+  {
+    "source": "`",
+    "canonical": "`",
+    "cell_canonical": "`"
+  },
+  {
+    "source": "\\^",
+    "canonical": "\\^",
+    "cell_canonical": "\\^"
+  },
+  {
+    "source": "&{1",
+    "canonical": "&{1",
+    "cell_canonical": "&{1"
+  },
+  {
+    "source": "  1",
+    "canonical": "1",
+    "cell_canonical": "1"
+  },
+  {
+    "source": "_^^|",
+    "canonical": "_^^|",
+    "cell_canonical": "_^^|"
+  },
+  {
+    "source": "\t__",
+    "canonical": "__",
+    "cell_canonical": "__"
+  },
+  {
+    "source": "`$",
+    "canonical": "`\\$",
+    "cell_canonical": "`\\$"
+  },
+  {
+    "source": "a|",
+    "canonical": "a|",
+    "cell_canonical": "a|"
+  },
+  {
+    "source": "x\n1",
+    "canonical": "x 1",
+    "cell_canonical": "x 1"
+  },
+  {
+    "source": "$a1`&",
+    "canonical": "\\$a1`&",
+    "cell_canonical": "\\$a1`&"
+  },
+  {
+    "source": "}^_",
+    "canonical": "}^_",
+    "cell_canonical": "}^_"
+  },
+  {
+    "source": "\\text{$\\text{$b$}$}",
+    "canonical": "\\text{$\\text{$b$}$}",
+    "cell_canonical": "\\text{$\\text{$b$}$}"
+  },
+  {
+    "source": "\\text{$a$ and $\\text{$b$}$}",
+    "canonical": "\\text{$a$ and $\\text{$b$}$}",
+    "cell_canonical": "\\text{$a$ and $\\text{$b$}$}"
+  },
+  {
+    "source": "\\text{$\\text{$b$}$ and $c$}",
+    "canonical": "\\text{$\\text{$b$}$ and $c$}",
+    "cell_canonical": "\\text{$\\text{$b$}$ and $c$}"
+  },
+  {
+    "source": "\\text{a $b$} + \\text{$c$}",
+    "canonical": "\\text{a $b$} + \\text{$c$}",
+    "cell_canonical": "\\text{a $b$} + \\text{$c$}"
+  },
+  {
+    "source": "\\text{$\\{x$ and $y\\}$}",
+    "canonical": "\\text{$\\{x$ and $y\\}$}",
+    "cell_canonical": "\\text{$\\{x$ and $y\\}$}"
+  },
+  {
+    "source": "\\text{\\$ and $x$}",
+    "canonical": "\\text{\\$ and $x$}",
+    "cell_canonical": "\\text{\\$ and $x$}"
+  },
+  {
+    "source": "\\text{$a}$",
+    "canonical": "\\text{$a}\\$",
+    "cell_canonical": "\\text{$a}\\$"
+  },
+  {
+    "source": "\\text{$|x|$}",
+    "canonical": "\\text{$|x|$}",
+    "cell_canonical": "\\text{$|x|$}"
+  },
+  {
+    "source": "\\textbf{$\\textbf{$b$}$}",
+    "canonical": "\\textbf{\\(\\textbf{\\(b\\)}\\)}",
+    "cell_canonical": "\\textbf{\\(\\textbf{\\(b\\)}\\)}"
+  },
+  {
+    "source": "\\mbox{if $x>0$}",
+    "canonical": "\\mbox{if \\(x>0\\)}",
+    "cell_canonical": "\\mbox{if \\(x>0\\)}"
+  },
+  {
+    "source": "\\textrm{$a$ and $b$}",
+    "canonical": "\\textrm{\\(a\\) and \\(b\\)}",
+    "cell_canonical": "\\textrm{\\(a\\) and \\(b\\)}"
+  },
+  {
+    "source": "\\text {$x$}",
+    "canonical": "\\text {\\(x\\)}",
+    "cell_canonical": "\\text {\\(x\\)}"
+  },
+  {
+    "source": "{$x$}",
+    "canonical": "{\\(x\\)}",
+    "cell_canonical": "{\\(x\\)}"
+  },
+  {
+    "source": "\\text{a\\\\}$x$",
+    "canonical": "\\text{a\\\\}\\(x\\)",
+    "cell_canonical": "\\text{a\\\\}\\(x\\)"
+  },
+  {
+    "source": "$a\\text{$b$}c$",
+    "canonical": "\\(a\\text{$b$}c\\)",
+    "cell_canonical": "\\(a\\text{$b$}c\\)"
+  },
+  {
+    "source": "\\\\text{$x$}",
+    "canonical": "\\\\text{\\(x\\)}",
+    "cell_canonical": "\\\\text{\\(x\\)}"
+  },
+  {
+    "source": "\\\\\\text{$x$}",
+    "canonical": "\\\\\\text{$x$}",
+    "cell_canonical": "\\\\\\text{$x$}"
+  },
+  {
+    "source": "$a{b$}c$",
+    "canonical": "\\(a{b\\$}c\\)",
+    "cell_canonical": "\\(a{b\\$}c\\)"
+  },
+  {
+    "source": "{$a}{$b}",
+    "canonical": "{\\$a}{\\$b}",
+    "cell_canonical": "{\\$a}{\\$b}"
+  },
+  {
+    "source": "}$a$",
+    "canonical": "}\\(a\\)",
+    "cell_canonical": "}\\(a\\)"
+  },
+  {
+    "source": "\\verb|%|\nx",
+    "canonical": "\\verb|%| x",
+    "cell_canonical": "\\verb|%| x"
+  },
+  {
+    "source": "\\verb*|%|\nx",
+    "canonical": "\\verb*|%| x",
+    "cell_canonical": "\\verb*|%| x"
+  },
+  {
+    "source": "\\verb%a%\nx",
+    "canonical": "\\verb|a| x",
+    "cell_canonical": "\\verb|a| x"
+  },
+  {
+    "source": "a\\verb|x|%c\nb",
+    "canonical": "a\\verb|x|b",
+    "cell_canonical": "a\\verb|x|b"
+  },
+  {
+    "source": "\\\\verb|%|\nx",
+    "canonical": "\\\\verb|x",
+    "cell_canonical": "\\\\verb|x"
+  },
+  {
+    "source": "\\\\\\verb|%|\nx",
+    "canonical": "\\\\\\verb|%| x",
+    "cell_canonical": "\\\\\\verb|%| x"
+  },
+  {
+    "source": "\\verb|%|",
+    "canonical": "\\verb|%|",
+    "cell_canonical": "\\verb|%|"
+  },
+  {
+    "source": "\\text{\\verb|{| $a$}",
+    "canonical": "\\text{\\verb|{| \\(a\\)}",
+    "cell_canonical": "\\text{\\verb|{| \\(a\\)}"
+  },
+  {
+    "source": "\\verb*b\\ab%c\nd",
+    "canonical": "\\verb*|\\a|d",
+    "cell_canonical": "\\verb*|\\a|d"
+  },
+  {
+    "source": "\\verb*b\\ab%c\n@d",
+    "canonical": "\\verb*|\\a|@d",
+    "cell_canonical": "\\verb*|\\a|@d"
+  },
+  {
+    "source": "\\verb😀%😀\nx",
+    "canonical": "\\verb|%| x",
+    "cell_canonical": "\\verb|%| x"
+  },
+  {
+    "source": "\\verb*😀%😀\nx",
+    "canonical": "\\verb*|%| x",
+    "cell_canonical": "\\verb*|%| x"
+  },
+  {
+    "source": "\\verb|%\nx",
+    "canonical": "\\verb|x",
+    "cell_canonical": "\\verb|x"
+  },
+  {
+    "source": "\\verbx%c\nb",
+    "canonical": "\\verbx b",
+    "cell_canonical": "\\verbx b"
+  },
+  {
+    "source": "\\verb|a\u2028%|\nx",
+    "canonical": "\\verb|a\u2028x",
+    "cell_canonical": "\\verb|a\u2028x"
+  },
+  {
+    "source": "\\verb|a\u2029%|\nx",
+    "canonical": "\\verb|a\u2029x",
+    "cell_canonical": "\\verb|a\u2029x"
+  },
+  {
+    "source": "a%c\rb\nd",
+    "canonical": "ad",
+    "cell_canonical": "ad"
+  },
+  {
+    "source": "a%\r\\verb\nb",
+    "canonical": "ab",
+    "cell_canonical": "ab"
+  },
+  {
+    "source": "%=\\verb*\r\\verb\n",
+    "canonical": "",
+    "cell_canonical": ""
+  },
+  {
+    "source": "\\text{\\verb|$| $a$}",
+    "canonical": "\\text{\\verb|$| $a$}",
+    "cell_canonical": "\\text{\\verb|$| $a$}"
+  },
+  {
+    "source": "\\text{\\verb|}$a$|}",
+    "canonical": "\\text{\\verb|}\\$a\\$|}",
+    "cell_canonical": "\\text{\\verb|}\\$a\\$|}"
+  },
+  {
+    "source": "\\text{\\verb|}$a$|}",
+    "canonical": "\\text{\\verb|}\\$a\\$|}",
+    "cell_canonical": "\\text{\\verb|}\\$a\\$|}"
+  },
+  {
+    "source": "\\text{\\verb}+{$$x}}",
+    "canonical": "\\text{\\verb|+{\\$\\$x|}",
+    "cell_canonical": "\\text{\\verb|+{\\$\\$x|}"
+  },
+  {
+    "source": "\\text{\\verb}+{$$x}}",
+    "canonical": "\\text{\\verb|+{\\$\\$x|}",
+    "cell_canonical": "\\text{\\verb|+{\\$\\$x|}"
+  },
+  {
+    "source": "\\text{\\verb|}$|}",
+    "canonical": "\\text{\\verb|}\\$|}",
+    "cell_canonical": "\\text{\\verb|}\\$|}"
+  },
+  {
+    "source": "\\text{\\verb|}$|}",
+    "canonical": "\\text{\\verb|}\\$|}",
+    "cell_canonical": "\\text{\\verb|}\\$|}"
+  },
+  {
+    "source": "\\text{\\verb\r}\\text{$a$}$\r$y$}",
+    "canonical": "\\text{\\verb|}\\text{$a$}\\$|\\(y\\)}",
+    "cell_canonical": "\\text{\\verb|}\\text{$a$}\\$|\\(y\\)}"
+  },
+  {
+    "source": "\\verb|$\\text{\\text{$x$}a}|",
+    "canonical": "\\verb|\\$\\text{\\text{$x$}a}|",
+    "cell_canonical": "\\verb|\\$\\text{\\text{$x$}a}|"
+  },
+  {
+    "source": "\\text{\\verb*}$\\text{$x$}}",
+    "canonical": "\\text{\\verb*|\\$\\text{$x$|}",
+    "cell_canonical": "\\text{\\verb*|\\$\\text{$x$|}"
+  },
+  {
+    "source": "\\text {if $x$}",
+    "canonical": "\\text {if \\(x\\)}",
+    "cell_canonical": "\\text {if \\(x\\)}"
+  },
+  {
+    "source": "\\textrm{if $x$}",
+    "canonical": "\\textrm{if \\(x\\)}",
+    "cell_canonical": "\\textrm{if \\(x\\)}"
+  },
+  {
+    "source": "a\\\\text{b$c$}",
+    "canonical": "a\\\\text{b\\(c\\)}",
+    "cell_canonical": "a\\\\text{b\\(c\\)}"
+  },
+  {
+    "source": "\\text{\\}$x$}",
+    "canonical": "\\text{\\}$x$}",
+    "cell_canonical": "\\text{\\}$x$}"
+  },
+  {
+    "source": "\\text{a{b}$c$}",
+    "canonical": "\\text{a{b}$c$}",
+    "cell_canonical": "\\text{a{b}$c$}"
+  },
+  {
+    "source": "\\text{a$b}",
+    "canonical": "\\text{a$b}",
+    "cell_canonical": "\\text{a$b}"
+  },
+  {
+    "source": "\\text{a $b$",
+    "canonical": "\\text{a \\(b\\)",
+    "cell_canonical": "\\text{a \\(b\\)"
+  },
+  {
+    "source": "\\verb\\x\\%c\nb",
+    "canonical": "\\verb|x|b",
+    "cell_canonical": "\\verb|x|b"
+  },
+  {
+    "source": "\\verb*\\x\\%c\nb",
+    "canonical": "\\verb*|x|b",
+    "cell_canonical": "\\verb*|x|b"
+  },
+  {
+    "source": "\\verb\\x\\\\verb|%|c\nb",
+    "canonical": "\\verb|x|\\verb|%|c b",
+    "cell_canonical": "\\verb|x|\\verb|%|c b"
+  },
+  {
+    "source": "\\verb*\\x\\\\verb*|%|c\nb",
+    "canonical": "\\verb*|x|\\verb*|%|c b",
+    "cell_canonical": "\\verb*|x|\\verb*|%|c b"
+  },
+  {
+    "source": "\\verb\\a\\",
+    "canonical": "\\verb|a|",
+    "cell_canonical": "\\verb|a|"
+  },
+  {
+    "source": "\\verb*\\a\\",
+    "canonical": "\\verb*|a|",
+    "cell_canonical": "\\verb*|a|"
+  },
+  {
+    "source": "\\verb\\a\\ ",
+    "canonical": "\\verb|a|",
+    "cell_canonical": "\\verb|a|"
+  },
+  {
+    "source": "\\verb*\\a\\ ",
+    "canonical": "\\verb*|a|",
+    "cell_canonical": "\\verb*|a|"
+  },
+  {
+    "source": "\\verb a ",
+    "canonical": "\\verb|a|",
+    "cell_canonical": "\\verb|a|"
+  },
+  {
+    "source": "\\verb* a ",
+    "canonical": "\\verb*|a|",
+    "cell_canonical": "\\verb*|a|"
+  },
+  {
+    "source": "\\verb\ta\t",
+    "canonical": "\\verb|a|",
+    "cell_canonical": "\\verb|a|"
+  },
+  {
+    "source": "\\verb\\\\",
+    "canonical": "\\verb\\\\",
+    "cell_canonical": "\\verb\\\\"
+  },
+  {
+    "source": "\\verb\\a\\\\\\",
+    "canonical": "\\verb|a|\\\\",
+    "cell_canonical": "\\verb|a|\\\\"
+  },
+  {
+    "source": "\\verb\\a\\\\",
+    "canonical": "\\verb\\a\\\\",
+    "cell_canonical": "\\verb\\a\\\\"
+  },
+  {
+    "source": "\\verb\\a\\\\ ",
+    "canonical": "\\verb|a|\\space",
+    "cell_canonical": "\\verb|a|\\space"
+  },
+  {
+    "source": "\\verb\\a\\\\$",
+    "canonical": "\\verb|a|\\$",
+    "cell_canonical": "\\verb|a|\\$"
+  },
+  {
+    "source": "\\verb*\\a\\\\$",
+    "canonical": "\\verb*|a|\\$",
+    "cell_canonical": "\\verb*|a|\\$"
+  },
+  {
+    "source": "\\verb\\\\$",
+    "canonical": "\\verb||\\$",
+    "cell_canonical": "\\verb||\\$"
+  },
+  {
+    "source": "\\verb\\a\\|b",
+    "canonical": "\\verb\\a\\|b",
+    "cell_canonical": "\\verb|a||b"
+  },
+  {
+    "source": "\\verb*\\a\\|b",
+    "canonical": "\\verb*\\a\\|b",
+    "cell_canonical": "\\verb*|a||b"
+  },
+  {
+    "source": "\\verb\\a\\|b",
+    "canonical": "\\verb\\a\\|b",
+    "cell_canonical": "\\verb|a||b"
+  },
+  {
+    "source": "\\verb a \nb",
+    "canonical": "\\verb|a| b",
+    "cell_canonical": "\\verb|a| b"
+  },
+  {
+    "source": "\\verb  \nb",
+    "canonical": "\\verb|| b",
+    "cell_canonical": "\\verb|| b"
+  },
+  {
+    "source": "\\verb*\na\n",
+    "canonical": "\\verb*|a|",
+    "cell_canonical": "\\verb*|a|"
+  },
+  {
+    "source": "\\verb\na\nb",
+    "canonical": "\\verb|a|b",
+    "cell_canonical": "\\verb|a|b"
+  },
+  {
+    "source": "\\verb\u2028)\u2028",
+    "canonical": "\\verb|)|",
+    "cell_canonical": "\\verb|)|"
+  },
+  {
+    "source": "\\verb\u2028)\u2028x",
+    "canonical": "\\verb\u2028)\u2028x",
+    "cell_canonical": "\\verb\u2028)\u2028x"
+  },
+  {
+    "source": "\\verb\n{\\verb*\r\t\r\n)",
+    "canonical": "\\verb!{\\verb*|\t|!)",
+    "cell_canonical": "\\verb!{\\verb*|\t|!)"
+  },
+  {
+    "source": "\\verb|x\n\\verb\na\n",
+    "canonical": "\\verb|x \\verb!a!",
+    "cell_canonical": "\\verb|x \\verb!a!"
+  },
+  {
+    "source": "\\verb|x\n\\verb\na\n",
+    "canonical": "\\verb|x \\verb!a!",
+    "cell_canonical": "\\verb|x \\verb!a!"
+  },
+  {
+    "source": "\\verb|x\u2028\\verb\na\n",
+    "canonical": "\\verb|x\u2028\\verb|a|",
+    "cell_canonical": "\\verb|x\u2028\\verb|a|"
+  },
+  {
+    "source": "\\verb|x\u2028\n\\verb\na\n",
+    "canonical": "\\verb|x \\verb!a!",
+    "cell_canonical": "\\verb|x \\verb!a!"
+  },
+  {
+    "source": "\\verb|x\\verb\u2028b\u2028\n\\verb\na\n",
+    "canonical": "\\verb!x\\verb|b| \\verb|a|",
+    "cell_canonical": "\\verb!x\\verb|b| \\verb|a|"
+  },
+  {
+    "source": "\\verb\\a$b\\",
+    "canonical": "\\verb|a\\$b|",
+    "cell_canonical": "\\verb|a\\$b|"
+  },
+  {
+    "source": "\\verb*\\a$b\\",
+    "canonical": "\\verb*|a\\$b|",
+    "cell_canonical": "\\verb*|a\\$b|"
+  },
+  {
+    "source": "\\verb$a$",
+    "canonical": "\\verb|a|",
+    "cell_canonical": "\\verb|a|"
+  },
+  {
+    "source": "\\verb*$a$",
+    "canonical": "\\verb*|a|",
+    "cell_canonical": "\\verb*|a|"
+  },
+  {
+    "source": "\\verb$|$",
+    "canonical": "\\verb!|!",
+    "cell_canonical": "\\verb!|!"
+  },
+  {
+    "source": "\\verb$|!$",
+    "canonical": "\\verb+|!+",
+    "cell_canonical": "\\verb+|!+"
+  },
+  {
+    "source": "\\verb$|!+$",
+    "canonical": "\\verb/|!+/",
+    "cell_canonical": "\\verb/|!+/"
+  },
+  {
+    "source": "\\verb$|!+/$",
+    "canonical": "\\verb:|!+/:",
+    "cell_canonical": "\\verb:|!+/:"
+  },
+  {
+    "source": "\\verb$|!+/:$",
+    "canonical": "\\verb;|!+/:;",
+    "cell_canonical": "\\verb;|!+/:;"
+  },
+  {
+    "source": "\\verb$|!+/:;$",
+    "canonical": "\\verb=|!+/:;=",
+    "cell_canonical": "\\verb=|!+/:;="
+  },
+  {
+    "source": "\\verb$|!+/:;=$",
+    "canonical": "\\verb¡|!+/:;=¡",
+    "cell_canonical": "\\verb¡|!+/:;=¡"
+  },
+  {
+    "source": "\\verb\\|!$\\",
+    "canonical": "\\verb+|!\\$+",
+    "cell_canonical": "\\verb+|!\\$+"
+  },
+  {
+    "source": "\\verb$a\\$",
+    "canonical": "\\verb|a\\|",
+    "cell_canonical": "\\verb!a\\!"
+  },
+  {
+    "source": "\\verb$a\\$",
+    "canonical": "\\verb|a\\|",
+    "cell_canonical": "\\verb!a\\!"
+  },
+  {
+    "source": "\\verb\\|x\\",
+    "canonical": "\\verb!|x!",
+    "cell_canonical": "\\verb!|x!"
+  },
+  {
+    "source": "\\verb*\\|x\\",
+    "canonical": "\\verb*!|x!",
+    "cell_canonical": "\\verb*!|x!"
+  },
+  {
+    "source": "\\verb\\|x\\",
+    "canonical": "\\verb!|x!",
+    "cell_canonical": "\\verb!|x!"
+  },
+  {
+    "source": "\\verb|a\\|",
+    "canonical": "\\verb|a\\|",
+    "cell_canonical": "\\verb!a\\!"
+  },
+  {
+    "source": "\\verb*|a\\|",
+    "canonical": "\\verb*|a\\|",
+    "cell_canonical": "\\verb*!a\\!"
+  },
+  {
+    "source": "\\verb|a\\|",
+    "canonical": "\\verb|a\\|",
+    "cell_canonical": "\\verb!a\\!"
+  },
+  {
+    "source": "\\verb!a\\|b!",
+    "canonical": "\\verb!a\\|b!",
+    "cell_canonical": "\\verb!a\\!\\verb!|b!"
+  },
+  {
+    "source": "\\verb!a\\|b\\|c!",
+    "canonical": "\\verb!a\\|b\\|c!",
+    "cell_canonical": "\\verb!a\\!\\verb!|b\\!\\verb!|c!"
+  },
+  {
+    "source": "\\verb!a\\|b!",
+    "canonical": "\\verb!a\\|b!",
+    "cell_canonical": "\\verb!a\\!\\verb!|b!"
+  },
+  {
+    "source": "\\verb a\\|b",
+    "canonical": "\\verb a\\|b",
+    "cell_canonical": "\\verb!a\\Vert b"
+  },
+  {
+    "source": "\\verb*Va\\|b",
+    "canonical": "\\verb*Va\\|b",
+    "cell_canonical": "\\verb*!a\\Vert b"
+  },
+  {
+    "source": "\\verb$a\\b",
+    "canonical": "\\verb|a\\b",
+    "cell_canonical": "\\verb|a\\b"
+  },
+  {
+    "source": "\\verb\\a$b",
+    "canonical": "\\verb|a\\$b",
+    "cell_canonical": "\\verb|a\\$b"
+  },
+  {
+    "source": "\\verb\\text{$}$",
+    "canonical": "\\verb|text{\\$}\\$",
+    "cell_canonical": "\\verb|text{\\$}\\$"
+  },
+  {
+    "source": "\\verb*\\text{$}$",
+    "canonical": "\\verb*|text{\\$}\\$",
+    "cell_canonical": "\\verb*|text{\\$}\\$"
+  },
+  {
+    "source": "\\verb|a \\verb$b$",
+    "canonical": "\\verb|a \\verb!b!",
+    "cell_canonical": "\\verb|a \\verb!b!"
+  },
+  {
+    "source": "\\verb(\\text{$x$}$y$",
+    "canonical": "\\verb|\\text{$x$}\\(y\\)",
+    "cell_canonical": "\\verb|\\text{$x$}\\(y\\)"
+  },
+  {
+    "source": "\\text{\\verb\\a}a\\$y$}",
+    "canonical": "\\text{\\verb|a}a|\\(y\\)}",
+    "cell_canonical": "\\text{\\verb|a}a|\\(y\\)}"
+  },
+  {
+    "source": "\\text{\\verb\\a}a\\$y$}",
+    "canonical": "\\text{\\verb|a}a|\\(y\\)}",
+    "cell_canonical": "\\text{\\verb|a}a|\\(y\\)}"
+  },
+  {
+    "source": "\\text{ \\verb\\a{\\$y$}",
+    "canonical": "\\text{ \\verb|a{|\\(y\\)}",
+    "cell_canonical": "\\text{ \\verb|a{|\\(y\\)}"
+  },
+  {
+    "source": "\\text{ \\verb\\a{\\$y$}",
+    "canonical": "\\text{ \\verb|a{|\\(y\\)}",
+    "cell_canonical": "\\text{ \\verb|a{|\\(y\\)}"
+  },
+  {
+    "source": "\\text{a\\verb\\%{\\$y$}",
+    "canonical": "\\text{a\\verb|%{|\\(y\\)}",
+    "cell_canonical": "\\text{a\\verb|%{|\\(y\\)}"
+  },
+  {
+    "source": "\\text{a\\verb\\%{\\$y$}",
+    "canonical": "\\text{a\\verb|%{|\\(y\\)}",
+    "cell_canonical": "\\text{a\\verb|%{|\\(y\\)}"
+  },
+  {
+    "source": "\\text{$x$\\verb\\}{{\\$y$}",
+    "canonical": "\\text{$x$\\verb|}{{|\\(y\\)}",
+    "cell_canonical": "\\text{$x$\\verb|}{{|\\(y\\)}"
+  },
+  {
+    "source": "\\text{$x$\\verb\\}{{\\$y$}",
+    "canonical": "\\text{$x$\\verb|}{{|\\(y\\)}",
+    "cell_canonical": "\\text{$x$\\verb|}{{|\\(y\\)}"
+  },
+  {
+    "source": "\\text{\\text{b}\\verb\\{a{\\$y$}",
+    "canonical": "\\text{\\text{b}\\verb|{a{|\\(y\\)}",
+    "cell_canonical": "\\text{\\text{b}\\verb|{a{|\\(y\\)}"
+  },
+  {
+    "source": "\\text{\\text{b}\\verb\\{a{\\$y$}",
+    "canonical": "\\text{\\text{b}\\verb|{a{|\\(y\\)}",
+    "cell_canonical": "\\text{\\text{b}\\verb|{a{|\\(y\\)}"
+  },
+  {
+    "source": "\\text{\\verb\\a}}{\\$y$}",
+    "canonical": "\\text{\\verb|a}}{|\\(y\\)}",
+    "cell_canonical": "\\text{\\verb|a}}{|\\(y\\)}"
+  },
+  {
+    "source": "\\text{\\verb\\a}}{\\$y$}",
+    "canonical": "\\text{\\verb|a}}{|\\(y\\)}",
+    "cell_canonical": "\\text{\\verb|a}}{|\\(y\\)}"
+  },
+  {
+    "source": "\\verb¥\\verb$|!+/:;=$\\verb |!+/:;=",
+    "canonical": "\\verb¢\\verb¡|!+/:;=¡\\verb¡|!+/:;=",
+    "cell_canonical": "\\verb¢\\verb¡|!+/:;=¡\\verb¡|!+/:;="
+  },
+  {
+    "source": "\\verb¥\\verb$|!+/:;=$\\verb |!+/:;=",
+    "canonical": "\\verb¢\\verb¡|!+/:;=¡\\verb¡|!+/:;=",
+    "cell_canonical": "\\verb¢\\verb¡|!+/:;=¡\\verb¡|!+/:;="
+  },
+  {
+    "source": "\\verb|\\verb\u2028|!+/:;=\u2028\\verb#|!+/:;=",
+    "canonical": "\\verb|\\verb\u2028|!+/:;=\u2028\\verb#|!+/:;=",
+    "cell_canonical": "\\verb|\\verb\u2028|!+/:;=\u2028\\verb#|!+/:;="
+  },
+  {
+    "source": "\\verb|\\verb\u2028|!+/:;=\u2028\\verb#|!+/:;=",
+    "canonical": "\\verb|\\verb\u2028|!+/:;=\u2028\\verb#|!+/:;=",
+    "cell_canonical": "\\verb|\\verb\u2028|!+/:;=\u2028\\verb#|!+/:;="
+  },
+  {
+    "source": "\\verb \\verb\u2028!+/:;=|\u2028\\verb£|!+/:;=",
+    "canonical": "\\verb \\verb\u2028!+/:;=|\u2028\\verb£|!+/:;=",
+    "cell_canonical": "\\verb \\verb\u2028!+/:;=|\u2028\\verb£|!+/:;="
+  },
+  {
+    "source": "\\verb \\verb\u2028!+/:;=|\u2028\\verb£|!+/:;=",
+    "canonical": "\\verb \\verb\u2028!+/:;=|\u2028\\verb£|!+/:;=",
+    "cell_canonical": "\\verb \\verb\u2028!+/:;=|\u2028\\verb£|!+/:;="
+  },
+  {
+    "source": "\\}\\text{\\verb|{|\\}\\textbf{}\\{\\\\%c\nb\\verb|{|{a%c\nb\\}}\\\\",
+    "canonical": "\\}\\text{\\verb|{|\\}\\textbf{}\\{\\\\b\\verb|{|{ab\\}}\\\\",
+    "cell_canonical": "\\}\\text{\\verb|{|\\}\\textbf{}\\{\\\\b\\verb|{|{ab\\}}\\\\"
+  },
+  {
+    "source": "a\\verb|%|\\textbf{",
+    "canonical": "a\\verb|%|\\textbf{",
+    "cell_canonical": "a\\verb|%|\\textbf{"
+  },
+  {
+    "source": "\\verb|{|\\LaTeXa\\{}}\\LaTeX\\LaTeX\\LaTeXa\\}}\\verb|%|\\textbf{{\\alpha",
+    "canonical": "\\verb|{|\\LaTeXa\\{}}\\LaTeX\\LaTeX\\LaTeXa\\}}\\verb|%|\\textbf{{\\alpha",
+    "cell_canonical": "\\verb|{|\\LaTeXa\\{}}\\LaTeX\\LaTeX\\LaTeXa\\}}\\verb|%|\\textbf{{\\alpha"
+  },
+  {
+    "source": "{{\\LaTeXa\\text{\\verb|%|\\text{ \\text{\\verb|%|\\alpha",
+    "canonical": "{{\\LaTeXa\\text{\\verb|%|\\text{ \\text{\\verb|%|\\alpha",
+    "cell_canonical": "{{\\LaTeXa\\text{\\verb|%|\\text{ \\text{\\verb|%|\\alpha"
+  },
+  {
+    "source": "\\verb|%|}\\verb|{|\\verb|{|\\alpha\\textbf{\\}\\textbf{{",
+    "canonical": "\\verb|%|}\\verb|{|\\verb|{|\\alpha\\textbf{\\}\\textbf{{",
+    "cell_canonical": "\\verb|%|}\\verb|{|\\verb|{|\\alpha\\textbf{\\}\\textbf{{"
+  },
+  {
+    "source": "\\alpha\\}\\verb|{|$%c\nba",
+    "canonical": "\\alpha\\}\\verb|{|\\$ba",
+    "cell_canonical": "\\alpha\\}\\verb|{|\\$ba"
+  },
+  {
+    "source": "a\\textbf{ %c\nb\\\\\\}\\text{\\LaTeX\\$\\{$",
+    "canonical": "a\\textbf{ b\\\\\\}\\text{\\LaTeX\\$\\{\\$",
+    "cell_canonical": "a\\textbf{ b\\\\\\}\\text{\\LaTeX\\$\\{\\$"
+  },
+  {
+    "source": " \\$",
+    "canonical": "\\$",
+    "cell_canonical": "\\$"
+  },
+  {
+    "source": "\\}\\LaTeX\\text{\\LaTeX{a\\{\\alpha$$\\alpha\\{\\verb|{|%c\nb",
+    "canonical": "\\}\\LaTeX\\text{\\LaTeX{a\\{\\alpha\\(\\)\\alpha\\{\\verb|{|b",
+    "cell_canonical": "\\}\\LaTeX\\text{\\LaTeX{a\\{\\alpha\\(\\)\\alpha\\{\\verb|{|b"
+  },
+  {
+    "source": " %c\nb\\LaTeXa\\alpha\\textbf{",
+    "canonical": "b\\LaTeXa\\alpha\\textbf{",
+    "cell_canonical": "b\\LaTeXa\\alpha\\textbf{"
+  },
+  {
+    "source": "\\alpha\\text{",
+    "canonical": "\\alpha\\text{",
+    "cell_canonical": "\\alpha\\text{"
+  },
+  {
+    "source": "\\}\\LaTeX}\\\\a}\\textbf{\\text{\\{\\{\\${\\verb|{|%c\nb\\verb|{|\\{",
+    "canonical": "\\}\\LaTeX}\\\\a}\\textbf{\\text{\\{\\{\\${\\verb|{|b\\verb|{|\\{",
+    "cell_canonical": "\\}\\LaTeX}\\\\a}\\textbf{\\text{\\{\\{\\${\\verb|{|b\\verb|{|\\{"
+  },
+  {
+    "source": "\\textbf{\\textbf{\\}",
+    "canonical": "\\textbf{\\textbf{\\}",
+    "cell_canonical": "\\textbf{\\textbf{\\}"
+  },
+  {
+    "source": "$\\}\\LaTeX \\textbf{\\text{{",
+    "canonical": "\\$\\}\\LaTeX \\textbf{\\text{{",
+    "cell_canonical": "\\$\\}\\LaTeX \\textbf{\\text{{"
+  },
+  {
+    "source": "\\\\a\\}\\$",
+    "canonical": "\\\\a\\}\\$",
+    "cell_canonical": "\\\\a\\}\\$"
+  },
+  {
+    "source": "$\\$%c\nb\\text{{\\\\}\\alpha$",
+    "canonical": "\\$\\$b\\text{{\\\\}\\alpha\\$",
+    "cell_canonical": "\\$\\$b\\text{{\\\\}\\alpha\\$"
+  },
+  {
+    "source": "%c\nb\\{\\LaTeX}",
+    "canonical": "b\\{\\LaTeX}",
+    "cell_canonical": "b\\{\\LaTeX}"
+  },
+  {
+    "source": "\\text{{\\text{$\\LaTeX\\$}a\\{\\\\\\verb|{|%c\nba}",
+    "canonical": "\\text{{\\text{$\\LaTeX\\$}a\\{\\\\\\verb|{|ba}",
+    "cell_canonical": "\\text{{\\text{$\\LaTeX\\$}a\\{\\\\\\verb|{|ba}"
+  },
+  {
+    "source": "\\verb|{|\\LaTeX\\} }%c\nb\\verb|%|\\verb|%|\\LaTeX{ \\LaTeX\\verb|{|$",
+    "canonical": "\\verb|{|\\LaTeX\\} }b\\verb|%|\\verb|%|\\LaTeX{ \\LaTeX\\verb|{|\\$",
+    "cell_canonical": "\\verb|{|\\LaTeX\\} }b\\verb|%|\\verb|%|\\LaTeX{ \\LaTeX\\verb|{|\\$"
+  },
+  {
+    "source": "\\\\a{\\\\",
+    "canonical": "\\\\a{\\\\",
+    "cell_canonical": "\\\\a{\\\\"
+  },
+  {
+    "source": "\\alpha\\verb|%|\\{}\\verb|{|",
+    "canonical": "\\alpha\\verb|%|\\{}\\verb|{|",
+    "cell_canonical": "\\alpha\\verb|%|\\{}\\verb|{|"
+  },
+  {
+    "source": "\\verb|%|}\\verb|{|\\LaTeX\\textbf{\\}%c\nb%c\nb",
+    "canonical": "\\verb|%|}\\verb|{|\\LaTeX\\textbf{\\}bb",
+    "cell_canonical": "\\verb|%|}\\verb|{|\\LaTeX\\textbf{\\}bb"
+  },
+  {
+    "source": "%c\nb\\textbf{\\}\\alpha}{}\\{\\verb|{|{\\}\\$$\\\\\\text{%c\nb",
+    "canonical": "b\\textbf{\\}\\alpha}{}\\{\\verb|{|{\\}\\$\\$\\\\\\text{b",
+    "cell_canonical": "b\\textbf{\\}\\alpha}{}\\{\\verb|{|{\\}\\$\\$\\\\\\text{b"
+  },
+  {
+    "source": "\\alpha%c\nb\\alpha\\LaTeX$\\text{\\verb|{|\\$$\\{\\}%c\nb",
+    "canonical": "\\alpha b\\alpha\\LaTeX\\$\\text{\\verb|{|\\$\\$\\{\\}b",
+    "cell_canonical": "\\alpha b\\alpha\\LaTeX\\$\\text{\\verb|{|\\$\\$\\{\\}b"
+  },
+  {
+    "source": "\\textbf{%c\nb\\{\\$\\\\ \\verb|%|\\}\\alpha\\}",
+    "canonical": "\\textbf{b\\{\\$\\\\ \\verb|%|\\}\\alpha\\}",
+    "cell_canonical": "\\textbf{b\\{\\$\\\\ \\verb|%|\\}\\alpha\\}"
+  },
+  {
+    "source": "$\\verb|{|\\\\\\{\\$\\${a\\textbf{\\verb|%|\\{\\verb|{|\\text{\\}",
+    "canonical": "\\$\\verb|{|\\\\\\{\\$\\${a\\textbf{\\verb|%|\\{\\verb|{|\\text{\\}",
+    "cell_canonical": "\\$\\verb|{|\\\\\\{\\$\\${a\\textbf{\\verb|%|\\{\\verb|{|\\text{\\}"
+  },
+  {
+    "source": "\\LaTeX\\textbf{}\\alpha\\\\\\}",
+    "canonical": "\\LaTeX\\textbf{}\\alpha\\\\\\}",
+    "cell_canonical": "\\LaTeX\\textbf{}\\alpha\\\\\\}"
+  },
+  {
+    "source": "\\verb|{|%c\nba\\alpha\\$",
+    "canonical": "\\verb|{|ba\\alpha\\$",
+    "cell_canonical": "\\verb|{|ba\\alpha\\$"
+  },
+  {
+    "source": "\\text{\\verb|%|\\$\\alpha$\\text{\\text{\\LaTeX\\text{}\\text{\\verb|{|\\}",
+    "canonical": "\\text{\\verb|%|\\$\\alpha\\$\\text{\\text{\\LaTeX\\text{}\\text{\\verb|{|\\}",
+    "cell_canonical": "\\text{\\verb|%|\\$\\alpha\\$\\text{\\text{\\LaTeX\\text{}\\text{\\verb|{|\\}"
+  },
+  {
+    "source": "\\$\\\\\\}\\text{{",
+    "canonical": "\\$\\\\\\}\\text{{",
+    "cell_canonical": "\\$\\\\\\}\\text{{"
+  },
+  {
+    "source": "\\alpha\\} a\\$  $\\LaTeX%c\nb$\\textbf{",
+    "canonical": "\\alpha\\} a\\$  \\(\\LaTeX b\\)\\textbf{",
+    "cell_canonical": "\\alpha\\} a\\$  \\(\\LaTeX b\\)\\textbf{"
+  },
+  {
+    "source": "}\\text{\\verb|{|\\verb|%|{%c\nb\\$}\\{}",
+    "canonical": "}\\text{\\verb|{|\\verb|%|{b\\$}\\{}",
+    "cell_canonical": "}\\text{\\verb|{|\\verb|%|{b\\$}\\{}"
+  },
+  {
+    "source": "\\{%c\nb\\{\\$\\}\\textbf{\\$\\verb|%|$\\}\\verb|{|\\verb|%|\\alpha",
+    "canonical": "\\{b\\{\\$\\}\\textbf{\\$\\verb|%|\\$\\}\\verb|{|\\verb|%|\\alpha",
+    "cell_canonical": "\\{b\\{\\$\\}\\textbf{\\$\\verb|%|\\$\\}\\verb|{|\\verb|%|\\alpha"
+  },
+  {
+    "source": "\\LaTeX{\\verb|{|\\LaTeX\\verb|{| \\}\\verb|%|\\verb|%|",
+    "canonical": "\\LaTeX{\\verb|{|\\LaTeX\\verb|{| \\}\\verb|%|\\verb|%|",
+    "cell_canonical": "\\LaTeX{\\verb|{|\\LaTeX\\verb|{| \\}\\verb|%|\\verb|%|"
+  },
+  {
+    "source": "\\textbf{\\textbf{\\\\\\\\\\text{\\textbf{\\{a\\text{\\text{$\\textbf{\\}\\verb|%|\\text{",
+    "canonical": "\\textbf{\\textbf{\\\\\\\\\\text{\\textbf{\\{a\\text{\\text{\\$\\textbf{\\}\\verb|%|\\text{",
+    "cell_canonical": "\\textbf{\\textbf{\\\\\\\\\\text{\\textbf{\\{a\\text{\\text{\\$\\textbf{\\}\\verb|%|\\text{"
+  },
+  {
+    "source": "\\{\\\\\\alpha\\$a\\}\\}\\verb|{|\\LaTeX\\{",
+    "canonical": "\\{\\\\\\alpha\\$a\\}\\}\\verb|{|\\LaTeX\\{",
+    "cell_canonical": "\\{\\\\\\alpha\\$a\\}\\}\\verb|{|\\LaTeX\\{"
+  },
+  {
+    "source": "\\}",
+    "canonical": "\\}",
+    "cell_canonical": "\\}"
+  },
+  {
+    "source": "}\\text{\\$\\textbf{\\}\\text{\\$",
+    "canonical": "}\\text{\\$\\textbf{\\}\\text{\\$",
+    "cell_canonical": "}\\text{\\$\\textbf{\\}\\text{\\$"
+  },
+  {
+    "source": "\\}{}\\\\\\textbf{\\LaTeX\\alpha\\}",
+    "canonical": "\\}{}\\\\\\textbf{\\LaTeX\\alpha\\}",
+    "cell_canonical": "\\}{}\\\\\\textbf{\\LaTeX\\alpha\\}"
+  },
+  {
+    "source": "\\alpha$",
+    "canonical": "\\alpha\\$",
+    "cell_canonical": "\\alpha\\$"
+  },
+  {
+    "source": "\\LaTeX",
+    "canonical": "\\LaTeX",
+    "cell_canonical": "\\LaTeX"
+  },
+  {
+    "source": "%c\nb\\{aa\\$\\text{\\$%c\nb}%c\nb%c\nb\\$a\\\\",
+    "canonical": "b\\{aa\\$\\text{\\$b}bb\\$a\\\\",
+    "cell_canonical": "b\\{aa\\$\\text{\\$b}bb\\$a\\\\"
+  },
+  {
+    "source": "$\\}\\{a\\\\}\\alpha\\{\\alpha\\textbf{{\\textbf{",
+    "canonical": "\\$\\}\\{a\\\\}\\alpha\\{\\alpha\\textbf{{\\textbf{",
+    "cell_canonical": "\\$\\}\\{a\\\\}\\alpha\\{\\alpha\\textbf{{\\textbf{"
+  },
+  {
+    "source": "}\\\\}\\$\\{\\alpha\\}",
+    "canonical": "}\\\\}\\$\\{\\alpha\\}",
+    "cell_canonical": "}\\\\}\\$\\{\\alpha\\}"
+  },
+  {
+    "source": "\\alpha$\\{%c\nb\\text{{\\$$\\textbf{%c\nb}\\verb|%|\\{\\alpha",
+    "canonical": "\\alpha\\$\\{b\\text{{\\$\\$\\textbf{b}\\verb|%|\\{\\alpha",
+    "cell_canonical": "\\alpha\\$\\{b\\text{{\\$\\$\\textbf{b}\\verb|%|\\{\\alpha"
+  },
+  {
+    "source": "\\}",
+    "canonical": "\\}",
+    "cell_canonical": "\\}"
+  },
+  {
+    "source": "\\${{\\textbf{\\verb|%|$\\$$ %c\nb\\}\\alpha \\LaTeX",
+    "canonical": "\\${{\\textbf{\\verb|%|\\(\\$\\) b\\}\\alpha \\LaTeX",
+    "cell_canonical": "\\${{\\textbf{\\verb|%|\\(\\$\\) b\\}\\alpha \\LaTeX"
+  },
+  {
+    "source": "\\\\} \\text{\\alpha\\}\\{}\\textbf{\\alpha\\$\\\\\\verb|%|%c\nb}\\{",
+    "canonical": "\\\\} \\text{\\alpha\\}\\{}\\textbf{\\alpha\\$\\\\\\verb|%|b}\\{",
+    "cell_canonical": "\\\\} \\text{\\alpha\\}\\{}\\textbf{\\alpha\\$\\\\\\verb|%|b}\\{"
+  },
+  {
+    "source": "a%c\nb\\}\\verb|{|\\verb|{|}\\textbf{aa\\alpha",
+    "canonical": "ab\\}\\verb|{|\\verb|{|}\\textbf{aa\\alpha",
+    "cell_canonical": "ab\\}\\verb|{|\\verb|{|}\\textbf{aa\\alpha"
+  },
+  {
+    "source": "\\\\\\{\\text{\\alpha\\verb|{|{\\text{\\}\\$}\\verb|{|\\verb|{|\\text{\\\\",
+    "canonical": "\\\\\\{\\text{\\alpha\\verb|{|{\\text{\\}\\$}\\verb|{|\\verb|{|\\text{\\\\",
+    "cell_canonical": "\\\\\\{\\text{\\alpha\\verb|{|{\\text{\\}\\$}\\verb|{|\\verb|{|\\text{\\\\"
+  },
+  {
+    "source": "\\verb|%|{\\alpha{\\alpha\\textbf{\\text{}\\LaTeX",
+    "canonical": "\\verb|%|{\\alpha{\\alpha\\textbf{\\text{}\\LaTeX",
+    "cell_canonical": "\\verb|%|{\\alpha{\\alpha\\textbf{\\text{}\\LaTeX"
+  },
+  {
+    "source": "\\{\\\\\\{\\{}",
+    "canonical": "\\{\\\\\\{\\{}",
+    "cell_canonical": "\\{\\\\\\{\\{}"
+  },
+  {
+    "source": "{\\verb|%|\\{$",
+    "canonical": "{\\verb|%|\\{\\$",
+    "cell_canonical": "{\\verb|%|\\{\\$"
+  },
+  {
+    "source": "}\\verb|%|\\{\\text{%c\nb }\\verb|{| \\verb|{|%c\nb",
+    "canonical": "}\\verb|%|\\{\\text{b }\\verb|{| \\verb|{|b",
+    "cell_canonical": "}\\verb|%|\\{\\text{b }\\verb|{| \\verb|{|b"
+  },
+  {
+    "source": "\\verb|{|{\\{ \\$\\}\\LaTeX",
+    "canonical": "\\verb|{|{\\{ \\$\\}\\LaTeX",
+    "cell_canonical": "\\verb|{|{\\{ \\$\\}\\LaTeX"
+  },
+  {
+    "source": "\\\\\\textbf{\\text{%c\nb\\verb|%|a}a",
+    "canonical": "\\\\\\textbf{\\text{b\\verb|%|a}a",
+    "cell_canonical": "\\\\\\textbf{\\text{b\\verb|%|a}a"
+  },
+  {
+    "source": "$\\LaTeX\\LaTeX\\verb|{|\\$\\verb|{|\\}\\LaTeX\\LaTeX\\verb|{|\\alphaa$ ",
+    "canonical": "\\(\\LaTeX\\LaTeX\\verb|{|\\$\\verb|{|\\}\\LaTeX\\LaTeX\\verb|{|\\alphaa\\)",
+    "cell_canonical": "\\(\\LaTeX\\LaTeX\\verb|{|\\$\\verb|{|\\}\\LaTeX\\LaTeX\\verb|{|\\alphaa\\)"
+  },
+  {
+    "source": "}\\text{\\LaTeX{\\}\\LaTeX}\\verb|%|%c\nb\\verb|{|",
+    "canonical": "}\\text{\\LaTeX{\\}\\LaTeX}\\verb|%|b\\verb|{|",
+    "cell_canonical": "}\\text{\\LaTeX{\\}\\LaTeX}\\verb|%|b\\verb|{|"
+  },
+  {
+    "source": "%c\nb\\textbf{\\LaTeX\\}",
+    "canonical": "b\\textbf{\\LaTeX\\}",
+    "cell_canonical": "b\\textbf{\\LaTeX\\}"
+  },
+  {
+    "source": "\\\\\\textbf{\\\\}$\\verb|%|\\\\\\text{\\verb|{|",
+    "canonical": "\\\\\\textbf{\\\\}\\$\\verb|%|\\\\\\text{\\verb|{|",
+    "cell_canonical": "\\\\\\textbf{\\\\}\\$\\verb|%|\\\\\\text{\\verb|{|"
+  },
+  {
+    "source": "a\\\\ {\\text{\\text{\\\\",
+    "canonical": "a\\\\ {\\text{\\text{\\\\",
+    "cell_canonical": "a\\\\ {\\text{\\text{\\\\"
+  },
+  {
+    "source": "\\alpha{\\alpha%c\nb",
+    "canonical": "\\alpha{\\alpha b",
+    "cell_canonical": "\\alpha{\\alpha b"
+  },
+  {
+    "source": "\\alpha\\{\\verb|{|a$ \\LaTeX\\\\}a%c\nb\\alpha\\$\\{\\verb|{|",
+    "canonical": "\\alpha\\{\\verb|{|a\\$ \\LaTeX\\\\}ab\\alpha\\$\\{\\verb|{|",
+    "cell_canonical": "\\alpha\\{\\verb|{|a\\$ \\LaTeX\\\\}ab\\alpha\\$\\{\\verb|{|"
+  },
+  {
+    "source": "\\verb|%|\\$\\textbf{\\{\\{a\\text{%c\nb{{\\verb|{|$}",
+    "canonical": "\\verb|%|\\$\\textbf{\\{\\{a\\text{b{{\\verb|{|\\$}",
+    "cell_canonical": "\\verb|%|\\$\\textbf{\\{\\{a\\text{b{{\\verb|{|\\$}"
+  },
+  {
+    "source": "\\textbf{\\{\\alpha{\\text{\\textbf{\\{}\\verb|{|\\verb|%|\\}\\verb|%|\\{$\\}\\\\",
+    "canonical": "\\textbf{\\{\\alpha{\\text{\\textbf{\\{}\\verb|{|\\verb|%|\\}\\verb|%|\\{\\$\\}\\\\",
+    "cell_canonical": "\\textbf{\\{\\alpha{\\text{\\textbf{\\{}\\verb|{|\\verb|%|\\}\\verb|%|\\{\\$\\}\\\\"
+  },
+  {
+    "source": "\\alpha\\verb|{| \\}\\$%c\nb\\LaTeX { {{\\verb|%|",
+    "canonical": "\\alpha\\verb|{| \\}\\$b\\LaTeX { {{\\verb|%|",
+    "cell_canonical": "\\alpha\\verb|{| \\}\\$b\\LaTeX { {{\\verb|%|"
+  },
+  {
+    "source": "\\text{\\\\a\\text{\\{$\\{$${",
+    "canonical": "\\text{\\\\a\\text{\\{\\(\\{\\)\\${",
+    "cell_canonical": "\\text{\\\\a\\text{\\{\\(\\{\\)\\${"
+  },
+  {
+    "source": "\\$\\LaTeX\\verb|{|a a\\LaTeX\\{\\verb|{|\\textbf{\\textbf{a$\\textbf{\\LaTeX\\alpha",
+    "canonical": "\\$\\LaTeX\\verb|{|a a\\LaTeX\\{\\verb|{|\\textbf{\\textbf{a\\$\\textbf{\\LaTeX\\alpha",
+    "cell_canonical": "\\$\\LaTeX\\verb|{|a a\\LaTeX\\{\\verb|{|\\textbf{\\textbf{a\\$\\textbf{\\LaTeX\\alpha"
+  },
+  {
+    "source": "\\LaTeX\\verb|{|\\verb|{|\\$\\alpha\\verb|%|\\text{\\text{$",
+    "canonical": "\\LaTeX\\verb|{|\\verb|{|\\$\\alpha\\verb|%|\\text{\\text{\\$",
+    "cell_canonical": "\\LaTeX\\verb|{|\\verb|{|\\$\\alpha\\verb|%|\\text{\\text{\\$"
+  },
+  {
+    "source": "%c\nb\\}\\{\\LaTeX%c\nb}\\$\\text{a\\text{}\\textbf{\\}",
+    "canonical": "b\\}\\{\\LaTeX b}\\$\\text{a\\text{}\\textbf{\\}",
+    "cell_canonical": "b\\}\\{\\LaTeX b}\\$\\text{a\\text{}\\textbf{\\}"
+  },
+  {
+    "source": "\\LaTeX\\}{",
+    "canonical": "\\LaTeX\\}{",
+    "cell_canonical": "\\LaTeX\\}{"
+  },
+  {
+    "source": "}\\\\%c\nb\\textbf{%c\nb\\LaTeX\\verb|{|",
+    "canonical": "}\\\\b\\textbf{b\\LaTeX\\verb|{|",
+    "cell_canonical": "}\\\\b\\textbf{b\\LaTeX\\verb|{|"
+  },
+  {
+    "source": "\\$",
+    "canonical": "\\$",
+    "cell_canonical": "\\$"
+  },
+  {
+    "source": "%c\nb\\{\\verb|%|\\LaTeX",
+    "canonical": "b\\{\\verb|%|\\LaTeX",
+    "cell_canonical": "b\\{\\verb|%|\\LaTeX"
+  },
+  {
+    "source": "\\LaTeX\\}\\textbf{} \\$\\{\\\\\\LaTeX",
+    "canonical": "\\LaTeX\\}\\textbf{} \\$\\{\\\\\\LaTeX",
+    "cell_canonical": "\\LaTeX\\}\\textbf{} \\$\\{\\\\\\LaTeX"
+  },
+  {
+    "source": "%c\nb\\verb|%|",
+    "canonical": "b\\verb|%|",
+    "cell_canonical": "b\\verb|%|"
+  },
+  {
+    "source": "%c\nb\\{}\\} {$ %c\nb\\\\\\alpha",
+    "canonical": "b\\{}\\} {\\$ b\\\\\\alpha",
+    "cell_canonical": "b\\{}\\} {\\$ b\\\\\\alpha"
+  },
+  {
+    "source": "\\verb|%|",
+    "canonical": "\\verb|%|",
+    "cell_canonical": "\\verb|%|"
+  },
+  {
+    "source": "\\}$} } \\alphaa",
+    "canonical": "\\}\\$} } \\alphaa",
+    "cell_canonical": "\\}\\$} } \\alphaa"
+  },
+  {
+    "source": "\\$aa",
+    "canonical": "\\$aa",
+    "cell_canonical": "\\$aa"
+  },
+  {
+    "source": "\\verb|{|",
+    "canonical": "\\verb|{|",
+    "cell_canonical": "\\verb|{|"
+  },
+  {
+    "source": "a\\verb|{|\\textbf{{\\}{\\alpha$%c\nb\\{}\\verb|%|",
+    "canonical": "a\\verb|{|\\textbf{{\\}{\\alpha\\$b\\{}\\verb|%|",
+    "cell_canonical": "a\\verb|{|\\textbf{{\\}{\\alpha\\$b\\{}\\verb|%|"
+  },
+  {
+    "source": "\\{",
+    "canonical": "\\{",
+    "cell_canonical": "\\{"
+  },
+  {
+    "source": "{\\textbf{}%c\nb\\\\\\textbf{\\LaTeX\\} \\$",
+    "canonical": "{\\textbf{}b\\\\\\textbf{\\LaTeX\\} \\$",
+    "cell_canonical": "{\\textbf{}b\\\\\\textbf{\\LaTeX\\} \\$"
+  },
+  {
+    "source": "\\textbf{",
+    "canonical": "\\textbf{",
+    "cell_canonical": "\\textbf{"
+  },
+  {
+    "source": "\\LaTeX",
+    "canonical": "\\LaTeX",
+    "cell_canonical": "\\LaTeX"
+  },
+  {
+    "source": "\\text{\\verb|{|\\verb|%|",
+    "canonical": "\\text{\\verb|{|\\verb|%|",
+    "cell_canonical": "\\text{\\verb|{|\\verb|%|"
+  },
+  {
+    "source": "\\verb|%|",
+    "canonical": "\\verb|%|",
+    "cell_canonical": "\\verb|%|"
+  },
+  {
+    "source": "{\\alpha\\verb|{|\\verb|%|$\\textbf{\\}%c\nb\\verb|{|\\verb|{|\\$",
+    "canonical": "{\\alpha\\verb|{|\\verb|%|\\$\\textbf{\\}b\\verb|{|\\verb|{|\\$",
+    "cell_canonical": "{\\alpha\\verb|{|\\verb|%|\\$\\textbf{\\}b\\verb|{|\\verb|{|\\$"
+  },
+  {
+    "source": "\\LaTeX\\verb|%|",
+    "canonical": "\\LaTeX\\verb|%|",
+    "cell_canonical": "\\LaTeX\\verb|%|"
+  },
+  {
+    "source": "a%c\nb\\alpha}\\verb|%|{ \\}{",
+    "canonical": "ab\\alpha}\\verb|%|{ \\}{",
+    "cell_canonical": "ab\\alpha}\\verb|%|{ \\}{"
+  },
+  {
+    "source": "a\\\\\\}\\{\\$\\text{",
+    "canonical": "a\\\\\\}\\{\\$\\text{",
+    "cell_canonical": "a\\\\\\}\\{\\$\\text{"
+  },
+  {
+    "source": "}\\$\\textbf{\\\\\\text{\\LaTeX",
+    "canonical": "}\\$\\textbf{\\\\\\text{\\LaTeX",
+    "cell_canonical": "}\\$\\textbf{\\\\\\text{\\LaTeX"
+  },
+  {
+    "source": "\\verb|{|$$%c\nb$\\textbf{$\\verb|{|\\text{\\$a\\$\\textbf{\\text{",
+    "canonical": "\\verb|{|\\(\\)b\\$\\textbf{\\$\\verb|{|\\text{\\$a\\$\\textbf{\\text{",
+    "cell_canonical": "\\verb|{|\\(\\)b\\$\\textbf{\\$\\verb|{|\\text{\\$a\\$\\textbf{\\text{"
+  },
+  {
+    "source": "\\\\\\alpha${{\\verb|{|\\textbf{\\\\a\\alpha}}",
+    "canonical": "\\\\\\alpha\\${{\\verb|{|\\textbf{\\\\a\\alpha}}",
+    "cell_canonical": "\\\\\\alpha\\${{\\verb|{|\\textbf{\\\\a\\alpha}}"
+  },
+  {
+    "source": "\\LaTeX\\verb|%|\\LaTeX\\LaTeX",
+    "canonical": "\\LaTeX\\verb|%|\\LaTeX\\LaTeX",
+    "cell_canonical": "\\LaTeX\\verb|%|\\LaTeX\\LaTeX"
+  },
+  {
+    "source": "\\verb|{|%c\nb\\{ ",
+    "canonical": "\\verb|{|b\\{",
+    "cell_canonical": "\\verb|{|b\\{"
+  },
+  {
+    "source": "$a$\\$$\\textbf{\\\\} \\$\\alpha",
+    "canonical": "\\(a\\)\\$\\$\\textbf{\\\\} \\$\\alpha",
+    "cell_canonical": "\\(a\\)\\$\\$\\textbf{\\\\} \\$\\alpha"
+  },
+  {
+    "source": "%c\nb\\LaTeX\\verb|%|\\LaTeX\\{\\alpha\\textbf{\\{\\text{\\\\$\\{\\LaTeX{a}",
+    "canonical": "b\\LaTeX\\verb|%|\\LaTeX\\{\\alpha\\textbf{\\{\\text{\\\\\\$\\{\\LaTeX{a}",
+    "cell_canonical": "b\\LaTeX\\verb|%|\\LaTeX\\{\\alpha\\textbf{\\{\\text{\\\\\\$\\{\\LaTeX{a}"
+  },
+  {
+    "source": "\\text{\\verb|{|%c\nb}\\verb|%|\\$\\verb|{|\\verb|%|}\\\\\\text{",
+    "canonical": "\\text{\\verb|{|b}\\verb|%|\\$\\verb|{|\\verb|%|}\\\\\\text{",
+    "cell_canonical": "\\text{\\verb|{|b}\\verb|%|\\$\\verb|{|\\verb|%|}\\\\\\text{"
+  },
+  {
+    "source": "\\text{\\$%c\nba\\text{\\alpha%c\nb\\verb|{|\\alpha\\alpha$",
+    "canonical": "\\text{\\$ba\\text{\\alpha b\\verb|{|\\alpha\\alpha\\$",
+    "cell_canonical": "\\text{\\$ba\\text{\\alpha b\\verb|{|\\alpha\\alpha\\$"
+  },
+  {
+    "source": "\\$\\$\\$",
+    "canonical": "\\$\\$\\$",
+    "cell_canonical": "\\$\\$\\$"
+  },
+  {
+    "source": "\\\\\\$",
+    "canonical": "\\\\\\$",
+    "cell_canonical": "\\\\\\$"
+  },
+  {
+    "source": "\\$\\}\\verb|%| \\verb|%|\\}\\$\\\\\\textbf{$a\\textbf{",
+    "canonical": "\\$\\}\\verb|%| \\verb|%|\\}\\$\\\\\\textbf{\\$a\\textbf{",
+    "cell_canonical": "\\$\\}\\verb|%| \\verb|%|\\}\\$\\\\\\textbf{\\$a\\textbf{"
+  },
+  {
+    "source": "\\verb|%|}\\textbf{",
+    "canonical": "\\verb|%|}\\textbf{",
+    "cell_canonical": "\\verb|%|}\\textbf{"
+  },
+  {
+    "source": " \\verb|{|\\\\\\verb|{|\\alpha\\}\\}",
+    "canonical": "\\verb|{|\\\\\\verb|{|\\alpha\\}\\}",
+    "cell_canonical": "\\verb|{|\\\\\\verb|{|\\alpha\\}\\}"
+  },
+  {
+    "source": "\\\\\\LaTeX\\verb|%|\\LaTeX\\text{a }\\\\\\text{$%c\nb\\text{%c\nb",
+    "canonical": "\\\\\\LaTeX\\verb|%|\\LaTeX\\text{a }\\\\\\text{\\$b\\text{b",
+    "cell_canonical": "\\\\\\LaTeX\\verb|%|\\LaTeX\\text{a }\\\\\\text{\\$b\\text{b"
+  },
+  {
+    "source": "\\\\\\}\\{\\verb|%| $\\}\\{\\$}\\textbf{a",
+    "canonical": "\\\\\\}\\{\\verb|%| \\$\\}\\{\\$}\\textbf{a",
+    "cell_canonical": "\\\\\\}\\{\\verb|%| \\$\\}\\{\\$}\\textbf{a"
+  },
+  {
+    "source": "\\verb|{|\\text{\\}\\\\}\\alpha}\\$a}\\textbf{\\{{\\textbf{\\alpha",
+    "canonical": "\\verb|{|\\text{\\}\\\\}\\alpha}\\$a}\\textbf{\\{{\\textbf{\\alpha",
+    "cell_canonical": "\\verb|{|\\text{\\}\\\\}\\alpha}\\$a}\\textbf{\\{{\\textbf{\\alpha"
+  },
+  {
+    "source": "\\\\  ",
+    "canonical": "\\\\",
+    "cell_canonical": "\\\\"
+  },
+  {
+    "source": "\\{\\{\\\\\\}%c\nb$\\textbf{\\verb|%|\\text{$}\\textbf{\\alpha\\{",
+    "canonical": "\\{\\{\\\\\\}b\\$\\textbf{\\verb|%|\\text{$}\\textbf{\\alpha\\{",
+    "cell_canonical": "\\{\\{\\\\\\}b\\$\\textbf{\\verb|%|\\text{$}\\textbf{\\alpha\\{"
+  },
+  {
+    "source": "\\textbf{\\$\\{ \\LaTeX\\LaTeX\\verb|{| }\\verb|{|",
+    "canonical": "\\textbf{\\$\\{ \\LaTeX\\LaTeX\\verb|{| }\\verb|{|",
+    "cell_canonical": "\\textbf{\\$\\{ \\LaTeX\\LaTeX\\verb|{| }\\verb|{|"
+  },
+  {
+    "source": "\\verb|{|\\verb|{|\\text{\\verb|{|\\}",
+    "canonical": "\\verb|{|\\verb|{|\\text{\\verb|{|\\}",
+    "cell_canonical": "\\verb|{|\\verb|{|\\text{\\verb|{|\\}"
+  },
+  {
+    "source": "\\}$\\verb|{|{\\verb|{|\\\\\\{\\\\\\$ \\\\{a\\textbf{",
+    "canonical": "\\}\\$\\verb|{|{\\verb|{|\\\\\\{\\\\\\$ \\\\{a\\textbf{",
+    "cell_canonical": "\\}\\$\\verb|{|{\\verb|{|\\\\\\{\\\\\\$ \\\\{a\\textbf{"
+  },
+  {
+    "source": "\\$a\\\\{\\$\\verb|{|",
+    "canonical": "\\$a\\\\{\\$\\verb|{|",
+    "cell_canonical": "\\$a\\\\{\\$\\verb|{|"
+  },
+  {
+    "source": "$\\\\  \\LaTeX$\\verb|{|a\\verb|%|$$%c\nb\\$",
+    "canonical": "\\(\\\\  \\LaTeX\\)\\verb|{|a\\verb|%|\\(\\)b\\$",
+    "cell_canonical": "\\(\\\\  \\LaTeX\\)\\verb|{|a\\verb|%|\\(\\)b\\$"
+  },
+  {
+    "source": "\\text{\\verb|{|",
+    "canonical": "\\text{\\verb|{|",
+    "cell_canonical": "\\text{\\verb|{|"
+  },
+  {
+    "source": "\\}\\verb|%|\\}{\\text{}a\\LaTeX\\alpha\\alpha{",
+    "canonical": "\\}\\verb|%|\\}{\\text{}a\\LaTeX\\alpha\\alpha{",
+    "cell_canonical": "\\}\\verb|%|\\}{\\text{}a\\LaTeX\\alpha\\alpha{"
+  },
+  {
+    "source": "\\\\\\verb|{|\\text{\\$\\verb|%| ",
+    "canonical": "\\\\\\verb|{|\\text{\\$\\verb|%|",
+    "cell_canonical": "\\\\\\verb|{|\\text{\\$\\verb|%|"
+  },
+  {
+    "source": "%c\nb\\\\%c\nb\\}$\\LaTeXa${{\\}$}\\verb|{|\\alpha\\}",
+    "canonical": "b\\\\b\\}\\(\\LaTeXa\\){{\\}\\$}\\verb|{|\\alpha\\}",
+    "cell_canonical": "b\\\\b\\}\\(\\LaTeXa\\){{\\}\\$}\\verb|{|\\alpha\\}"
+  },
+  {
+    "source": "\\textbf{\\\\%c\nb}$\\}$a\\}\\LaTeX{",
+    "canonical": "\\textbf{\\\\b}\\(\\}\\)a\\}\\LaTeX{",
+    "cell_canonical": "\\textbf{\\\\b}\\(\\}\\)a\\}\\LaTeX{"
+  },
+  {
+    "source": "\\text{\\}%c\nb\\}\\LaTeX\\verb|{|\\verb|%|\\LaTeX\\verb|{|\\textbf{\\\\ \\alpha\\}\\verb|%|",
+    "canonical": "\\text{\\}b\\}\\LaTeX\\verb|{|\\verb|%|\\LaTeX\\verb|{|\\textbf{\\\\ \\alpha\\}\\verb|%|",
+    "cell_canonical": "\\text{\\}b\\}\\LaTeX\\verb|{|\\verb|%|\\LaTeX\\verb|{|\\textbf{\\\\ \\alpha\\}\\verb|%|"
+  },
+  {
+    "source": "\\alpha\\alphaaa\\textbf{\\verb|%|\\$}\\verb|{|\\\\\\{ \\verb|%|\\text{",
+    "canonical": "\\alpha\\alphaaa\\textbf{\\verb|%|\\$}\\verb|{|\\\\\\{ \\verb|%|\\text{",
+    "cell_canonical": "\\alpha\\alphaaa\\textbf{\\verb|%|\\$}\\verb|{|\\\\\\{ \\verb|%|\\text{"
+  },
+  {
+    "source": "\\textbf{\\textbf{{{\\text{\\}\\textbf{",
+    "canonical": "\\textbf{\\textbf{{{\\text{\\}\\textbf{",
+    "cell_canonical": "\\textbf{\\textbf{{{\\text{\\}\\textbf{"
+  },
+  {
+    "source": "\\$\\textbf{{\\LaTeXa\\verb|{|\\alpha",
+    "canonical": "\\$\\textbf{{\\LaTeXa\\verb|{|\\alpha",
+    "cell_canonical": "\\$\\textbf{{\\LaTeXa\\verb|{|\\alpha"
+  },
+  {
+    "source": "%c\nb\\{\\verb|{|\\verb|{|\\verb|%|",
+    "canonical": "b\\{\\verb|{|\\verb|{|\\verb|%|",
+    "cell_canonical": "b\\{\\verb|{|\\verb|{|\\verb|%|"
+  },
+  {
+    "source": "\\textbf{}\\textbf{\\verb|%|\\LaTeX\\{\\\\\\textbf{%c\nb}\\verb|%|",
+    "canonical": "\\textbf{}\\textbf{\\verb|%|\\LaTeX\\{\\\\\\textbf{b}\\verb|%|",
+    "cell_canonical": "\\textbf{}\\textbf{\\verb|%|\\LaTeX\\{\\\\\\textbf{b}\\verb|%|"
+  },
+  {
+    "source": "$a\\}{\\$\\{}\\alpha\\verb|{|\\\\$\\LaTeX\\verb|%|\\LaTeX",
+    "canonical": "\\(a\\}{\\$\\{}\\alpha\\verb|{|\\\\\\)\\LaTeX\\verb|%|\\LaTeX",
+    "cell_canonical": "\\(a\\}{\\$\\{}\\alpha\\verb|{|\\\\\\)\\LaTeX\\verb|%|\\LaTeX"
+  },
+  {
+    "source": "\\text{a\\$\\LaTeX\\LaTeX{\\alphaa\\{\\verb|%|\\$\\$}\\$",
+    "canonical": "\\text{a\\$\\LaTeX\\LaTeX{\\alphaa\\{\\verb|%|\\$\\$}\\$",
+    "cell_canonical": "\\text{a\\$\\LaTeX\\LaTeX{\\alphaa\\{\\verb|%|\\$\\$}\\$"
+  },
+  {
+    "source": "\\alpha$\\$\\verb|{|\\$\\}\\textbf{\\alpha\\alpha\\verb|{|\\text{\\verb|{|",
+    "canonical": "\\alpha\\$\\$\\verb|{|\\$\\}\\textbf{\\alpha\\alpha\\verb|{|\\text{\\verb|{|",
+    "cell_canonical": "\\alpha\\$\\$\\verb|{|\\$\\}\\textbf{\\alpha\\alpha\\verb|{|\\text{\\verb|{|"
+  },
+  {
+    "source": "\\$\\}\\{\\\\$} ",
+    "canonical": "\\$\\}\\{\\\\\\$}",
+    "cell_canonical": "\\$\\}\\{\\\\\\$}"
+  },
+  {
+    "source": "}\\}\\}\\text{\\$\\LaTeX}\\LaTeX\\LaTeX",
+    "canonical": "}\\}\\}\\text{\\$\\LaTeX}\\LaTeX\\LaTeX",
+    "cell_canonical": "}\\}\\}\\text{\\$\\LaTeX}\\LaTeX\\LaTeX"
+  },
+  {
+    "source": "\\{\\$\\\\\\$} a$}\\} }\\$\\alpha\\alpha",
+    "canonical": "\\{\\$\\\\\\$} a\\$}\\} }\\$\\alpha\\alpha",
+    "cell_canonical": "\\{\\$\\\\\\$} a\\$}\\} }\\$\\alpha\\alpha"
+  },
+  {
+    "source": "\\LaTeX\\verb|{|\\verb|{|\\textbf{a\\alpha\\{$\\text{\\}\\text{\\\\\\text{\\\\\\alpha\\textbf{",
+    "canonical": "\\LaTeX\\verb|{|\\verb|{|\\textbf{a\\alpha\\{\\$\\text{\\}\\text{\\\\\\text{\\\\\\alpha\\textbf{",
+    "cell_canonical": "\\LaTeX\\verb|{|\\verb|{|\\textbf{a\\alpha\\{\\$\\text{\\}\\text{\\\\\\text{\\\\\\alpha\\textbf{"
+  },
+  {
+    "source": "{\\}\\{\\verb|{|\\$$\\$$\\textbf{\\text{",
+    "canonical": "{\\}\\{\\verb|{|\\$\\(\\$\\)\\textbf{\\text{",
+    "cell_canonical": "{\\}\\{\\verb|{|\\$\\(\\$\\)\\textbf{\\text{"
+  },
+  {
+    "source": "\\verb|{|\\textbf{\\text{\\verb|{|%c\nb\\LaTeX \\{",
+    "canonical": "\\verb|{|\\textbf{\\text{\\verb|{|b\\LaTeX \\{",
+    "cell_canonical": "\\verb|{|\\textbf{\\text{\\verb|{|b\\LaTeX \\{"
+  },
+  {
+    "source": "a\\text{\\alpha\\alpha\\textbf{\\verb|%|\\text{\\{\\\\\\text{ \\alpha\\verb|{|\\}\\$\\alpha",
+    "canonical": "a\\text{\\alpha\\alpha\\textbf{\\verb|%|\\text{\\{\\\\\\text{ \\alpha\\verb|{|\\}\\$\\alpha",
+    "cell_canonical": "a\\text{\\alpha\\alpha\\textbf{\\verb|%|\\text{\\{\\\\\\text{ \\alpha\\verb|{|\\}\\$\\alpha"
+  },
+  {
+    "source": "\\$\\\\\\$\\LaTeX\\\\\\verb|%| {",
+    "canonical": "\\$\\\\\\$\\LaTeX\\\\\\verb|%| {",
+    "cell_canonical": "\\$\\\\\\$\\LaTeX\\\\\\verb|%| {"
+  },
+  {
+    "source": "a$a\\verb|%|\\textbf{\\{\\LaTeX}\\verb|{|\\$\\verb|{|$\\text{\\}\\verb|{|",
+    "canonical": "a\\(a\\verb|%|\\textbf{\\{\\LaTeX}\\verb|{|\\$\\verb|{|\\)\\text{\\}\\verb|{|",
+    "cell_canonical": "a\\(a\\verb|%|\\textbf{\\{\\LaTeX}\\verb|{|\\$\\verb|{|\\)\\text{\\}\\verb|{|"
+  },
+  {
+    "source": " \\text{",
+    "canonical": "\\text{",
+    "cell_canonical": "\\text{"
+  },
+  {
+    "source": "a\\$$\\\\\\}}\\\\\\\\",
+    "canonical": "a\\$\\$\\\\\\}}\\\\\\\\",
+    "cell_canonical": "a\\$\\$\\\\\\}}\\\\\\\\"
+  },
+  {
+    "source": "\\textbf{$\\$a%c\nb%c\nb\\text{",
+    "canonical": "\\textbf{\\$\\$abb\\text{",
+    "cell_canonical": "\\textbf{\\$\\$abb\\text{"
+  },
+  {
+    "source": "\\LaTeX\\alpha\\verb|{| {",
+    "canonical": "\\LaTeX\\alpha\\verb|{| {",
+    "cell_canonical": "\\LaTeX\\alpha\\verb|{| {"
+  },
+  {
+    "source": "\\LaTeX\\verb|%|",
+    "canonical": "\\LaTeX\\verb|%|",
+    "cell_canonical": "\\LaTeX\\verb|%|"
+  },
+  {
+    "source": "\\{a\\$\\text{\\}%c\nb \\textbf{\\LaTeXa$\\textbf{\\text{$%c\nb",
+    "canonical": "\\{a\\$\\text{\\}b \\textbf{\\LaTeXa\\$\\textbf{\\text{\\$b",
+    "cell_canonical": "\\{a\\$\\text{\\}b \\textbf{\\LaTeXa\\$\\textbf{\\text{\\$b"
+  },
+  {
+    "source": "\\verb|%|",
+    "canonical": "\\verb|%|",
+    "cell_canonical": "\\verb|%|"
+  },
+  {
+    "source": " \\}{$\\\\",
+    "canonical": "\\}{\\$\\\\",
+    "cell_canonical": "\\}{\\$\\\\"
+  },
+  {
+    "source": "\\$%c\nb$}\\textbf{\\$\\alphaa\\$\\textbf{$}\\{ {%c\nb",
+    "canonical": "\\$b\\$}\\textbf{\\$\\alphaa\\$\\textbf{\\$}\\{ {b",
+    "cell_canonical": "\\$b\\$}\\textbf{\\$\\alphaa\\$\\textbf{\\$}\\{ {b"
+  },
+  {
+    "source": "\\LaTeX}",
+    "canonical": "\\LaTeX}",
+    "cell_canonical": "\\LaTeX}"
+  },
+  {
+    "source": "\\alpha\\verb|%|\\}a{{$\\text{\\${\\textbf{\\LaTeX\\alpha\\alpha",
+    "canonical": "\\alpha\\verb|%|\\}a{{\\$\\text{\\${\\textbf{\\LaTeX\\alpha\\alpha",
+    "cell_canonical": "\\alpha\\verb|%|\\}a{{\\$\\text{\\${\\textbf{\\LaTeX\\alpha\\alpha"
+  }
+]

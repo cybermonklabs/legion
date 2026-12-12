@@ -23,6 +23,9 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
+// baseGrammar is the grammar of the unstamped versions these tests write.
+const baseGrammar = false
+
 // refsUpdate is one row recorded by the clone-local after-update trigger on refs.
 type refsUpdate struct {
 	FromKind       string
@@ -184,7 +187,7 @@ func readStoredRefs(t *testing.T, database *store.Store, artifactID string) map[
 func assertStoredExcerptsEqualCut(t *testing.T, database *store.Store, service *Service, artifactID string, version int, requireStamp int) {
 	t.Helper()
 	ctx := context.Background()
-	markdown, blocks, err := service.TextWithBlocks(ctx, artifactID)
+	markdown, blocks, _, err := service.TextWithBlocks(ctx, artifactID)
 	if err != nil {
 		t.Fatalf("read document %s: %v", artifactID, err)
 	}
@@ -1013,6 +1016,219 @@ func TestTheExcerptReconciliationRecordsUnderTheOwnersLock(t *testing.T) {
 	}
 }
 
+// Reconciliation cuts live text but stamps each excerpt at the stored version. A newer math
+// writer's literal dollars re-render bare here, so that cut is omitted rather than served as a
+// formula. A dollar-free mention is still served, and neither mention remains owed.
+func TestExcerptReconciliationOmitsCutsThatReadApartFromTheirVersion(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	database, service := blockIndexService(t)
+	const live = "Costs $x$; see dispatch://CORE-1.\n\nPlain cites dispatch://CORE-2.\n"
+	const stored = "Costs \\$x\\$; see dispatch://CORE-1.\n\nPlain cites dispatch://CORE-2.\n"
+	document := createOwedDocument(t, database, service, "CORE-1", "", "literal-dollar-excerpts", live, stored)
+	settle(t, database, document)
+	citeCoreIssuesAtStamp(t, database, document, pmdoc.MathRendererVersion+1)
+	if markdown, _, math, err := service.TextWithBlocks(ctx, document); err != nil || math || markdown != live {
+		t.Fatalf("the live tree serves %q in math %t (%v), want literal dollars in the base grammar", markdown, math, err)
+	}
+	requireDollarCutLeftOutAtVersionOne(t, database, service, document)
+}
+
+// The excerpt reconciliation records a read holding the listed version's own bytes although the
+// version's stamp reads them in the other grammar, and leaves out each cut that reads apart in
+// the version's grammar. The room was written on a build that creates no math, so its text
+// `Costs $x$` is text in the base grammar, and version 1 stores the same bytes, stamped this
+// build's math renderer, where `$x$` is a formula. The read is the version's text by its bytes
+// (readsListedVersion), so the document is recorded at version 1 rather than deferred; the cut of
+// CORE-1's mention holds `$x$`, which reads apart in the two grammars, so it is left out
+// (dropExcerptsReadingApart), and CORE-2's dollar-free cut is recorded.
+//
+// With the gate in recordReconciledExcerpts reverted to holdsRendering, the stored bytes read by
+// their math stamp are the formula x and the cut in the base grammar is text, so holdsRendering
+// answers false (readsAs renders the two in two grammars), the record answers excerptReadMismatch
+// and the pass defers the document: it records no document, the first thing
+// requireDollarCutLeftOutAtVersionOne refuses.
+func TestExcerptReconciliationRecordsAReadOfItsVersionsBytesInTheOtherGrammar(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	database, service := blockIndexService(t)
+	const live = "Costs $x$; see dispatch://CORE-1.\n\nPlain cites dispatch://CORE-2.\n"
+	document := createOwedDocument(t, database, service, "CORE-1", "", "equal-dollar-excerpts", live, live)
+	settle(t, database, document)
+	stamp := pmdoc.MathRendererVersion
+	citeCoreIssuesAtStamp(t, database, document, stamp)
+	markdown, _, math, err := service.TextWithBlocks(ctx, document)
+	if err != nil || math || markdown != live || !pmdoc.ReadsApart(markdown, math, pmdoc.StampReadsMath(&stamp)) {
+		t.Fatalf("the live tree serves %q in math %t (%v), want version 1's bytes in the base grammar, which its math stamp reads apart", markdown, math, err)
+	}
+	requireDollarCutLeftOutAtVersionOne(t, database, service, document)
+}
+
+// citeCoreIssuesAtStamp stamps version 1 of document renderer and gives the document its two
+// mentions, of CORE-1 and CORE-2, owed their excerpts.
+func citeCoreIssuesAtStamp(t *testing.T, database *store.Store, document string, renderer int) {
+	t.Helper()
+	ctx := context.Background()
+	if _, err := database.Pool.Exec(ctx, `
+		update artifact_versions set renderer_version = $2 where artifact_id = $1 and number = 1
+	`, document, renderer); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := database.Pool.Exec(ctx, `
+		insert into refs (from_kind, from_id, to_kind, to_id)
+		values ('artifact', $1, 'issue', 'CORE-1'), ('artifact', $1, 'issue', 'CORE-2')
+	`, document); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// requireDollarCutLeftOutAtVersionOne runs one excerpt reconciliation pass over document, whose
+// version 1 is stamped in the math grammar and whose live text, in the base grammar, holds
+// `Costs $x$; see dispatch://CORE-1.` and `Plain cites dispatch://CORE-2.`, and fails unless the
+// pass recorded the document at version 1, not deferred: CORE-1's mention with no excerpt, its
+// literal dollars being a formula under the math stamp, and CORE-2's with its cut, served in the
+// stored version's grammar, with neither mention owed, listed again or backed off.
+func requireDollarCutLeftOutAtVersionOne(t *testing.T, database *store.Store, service *Service, document string) {
+	t.Helper()
+	ctx := context.Background()
+	if documents, _, err := service.ReconcileReferenceExcerpts(ctx); err != nil || documents != 1 {
+		t.Fatalf("reconcile the two mentions: documents %d, %v; want 1", documents, err)
+	}
+	rows := readStoredRefs(t, database, document)
+	if len(rows) != 2 {
+		t.Fatalf("stored %d mentions, want both retained", len(rows))
+	}
+	for _, target := range []refs.Target{{Kind: "issue", ID: "CORE-1"}, {Kind: "issue", ID: "CORE-2"}} {
+		row := rows[target]
+		if row.ExcerptVersion == nil || *row.ExcerptVersion != 1 {
+			t.Fatalf("%v stays owed or dates elsewhere: %+v; want recorded at version 1", target, row)
+		}
+		served, err := refs.StoredExcerpts(ctx, database.Pool, model.Actor{}, target.Kind, target.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		excerpt, held := served[document]
+		if target.ID == "CORE-1" {
+			if row.ExcerptText != nil || row.ExcerptBlockID != nil || held {
+				t.Fatalf("literal dollars are stored or served under the math stamp: row %+v, excerpt %+v, held %t", row, excerpt, held)
+			}
+		} else if !held || excerpt.Text != "Plain cites dispatch://CORE-2." || !excerpt.TextMath || row.ExcerptText == nil || *row.ExcerptText != excerpt.Text {
+			t.Fatalf("the dollar-free mention serves %+v (held %t), row %+v; want its text in the stored version's grammar", excerpt, held, row)
+		}
+	}
+	if isOwed(t, database, document) || owedVersionOfDocument(t, database, document) != 0 {
+		t.Fatal("a grammar-mismatched cut left the document owed")
+	}
+	if drifted, err := refs.DriftedExcerptsAt(ctx, database.Pool, referenceExcerptBatch, nil); err != nil || len(drifted) != 0 {
+		t.Fatalf("the next pass lists %+v (%v), want no owed work", drifted, err)
+	}
+	if version, attempts := backoffAttempts(t, database, document); version != 0 || attempts != 0 {
+		t.Fatalf("the grammar difference was deferred at version %d with %d attempts, want no retry", version, attempts)
+	}
+}
+
+// A version write records each mention's cut in the grammar of the version's renderer stamp, which
+// replaceVersionRefs reads with the version's writer and hands to both halves of the record. Version
+// 1, stamped in the math grammar, records the cut of a block holding `$x$`; version 2, stamped in
+// the base grammar, stores the same bytes, and its write stamps the mention at version 2, so the
+// route serves the cut in the grammar version 2 reads it in rather than serving version 2's text
+// dollars as a formula. The control, a document whose cited block holds no `$`, reads alike in both
+// grammars, and its mention keeps version 1's stamp. Each version is indexed as the block-index pass
+// indexes it, from the document's live text (indexRenderedVersion).
+func TestAVersionWriteStampsAMentionAtItsVersionWhereTheTwoGrammarsReadTheCutApart(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	database, service := blockIndexService(t)
+	core2 := refs.Target{Kind: "issue", ID: "CORE-2"}
+	stamp := func(t *testing.T, document string, version, renderer int) {
+		t.Helper()
+		if _, err := database.Pool.Exec(ctx, `
+			update artifact_versions set renderer_version = $3 where artifact_id = $1 and number = $2
+		`, document, version, renderer); err != nil {
+			t.Fatalf("stamp version %d of %s: %v", version, document, err)
+		}
+	}
+	index := func(t *testing.T, document string, version int) {
+		t.Helper()
+		live, blocks, liveMath, err := service.TextWithBlocks(ctx, document)
+		if err != nil {
+			t.Fatalf("read the document: %v", err)
+		}
+		var versionAt time.Time
+		if err := database.Pool.QueryRow(ctx, `
+			select created_at from artifact_versions where artifact_id = $1 and number = $2
+		`, document, version).Scan(&versionAt); err != nil {
+			t.Fatalf("read version %d: %v", version, err)
+		}
+		tx, err := database.Pool.Begin(ctx)
+		if err != nil {
+			t.Fatalf("begin the index of version %d: %v", version, err)
+		}
+		defer tx.Rollback(ctx)
+		if _, _, err := service.indexRenderedVersion(ctx, tx, document, version, versionAt, live, blocks, versionTree(service.logger, document, live, liveMath, blocks), nil, nil); err != nil {
+			t.Fatalf("index version %d: %v", version, err)
+		}
+		if err := tx.Commit(ctx); err != nil {
+			t.Fatalf("commit the index of version %d: %v", version, err)
+		}
+	}
+	served := func(t *testing.T, document string) model.GraphExcerpt {
+		t.Helper()
+		stored, err := refs.StoredExcerpts(ctx, database.Pool, model.Actor{}, core2.Kind, core2.ID)
+		if err != nil {
+			t.Fatalf("read the stored excerpts of CORE-2: %v", err)
+		}
+		excerpt, held := stored[document]
+		if !held {
+			t.Fatalf("the route serves no excerpt of %s for CORE-2; want its cut", document)
+		}
+		return excerpt
+	}
+	for _, row := range []struct {
+		slug, markdown string
+		restamped      bool
+	}{
+		{"dollar-cut", "Costs $x$; see dispatch://CORE-2.\n", true},
+		{"plain-cut", "Costs x; see dispatch://CORE-2.\n", false},
+	} {
+		t.Run(row.slug, func(t *testing.T) {
+			document := createOwedDocument(t, database, service, "CORE-1", "", row.slug, row.markdown, "")
+			settle(t, database, document)
+			stamp(t, document, 1, pmdoc.MathRendererVersion)
+			index(t, document, 1)
+			if first := served(t, document); !first.TextMath {
+				t.Fatalf("version 1, stamped in the math grammar, serves %+v; want its cut in the math grammar", first)
+			}
+			live, _, _, err := service.TextWithBlocks(ctx, document)
+			if err != nil {
+				t.Fatalf("read the document: %v", err)
+			}
+			second := nextVersionRow(t, database, document, live)
+			stamp(t, document, second, pmdoc.RendererVersion)
+			index(t, document, second)
+			want := 1
+			if row.restamped {
+				want = second
+			}
+			stored := readStoredRefs(t, database, document)[core2]
+			excerpt := served(t, document)
+			version, text := 0, ""
+			if stored.ExcerptVersion != nil {
+				version = *stored.ExcerptVersion
+			}
+			if stored.ExcerptText != nil {
+				text = *stored.ExcerptText
+			}
+			if version != want || text != excerpt.Text {
+				t.Errorf("after version %d the mention of CORE-2 is stamped %d holding %q and serves %q; want it stamped at version %d", second, version, text, excerpt.Text, want)
+			}
+			if pmdoc.ReadsApart(excerpt.Text, excerpt.TextMath, false) {
+				t.Errorf("after version %d CORE-2 is served %q in the math grammar, which version %d, in the base grammar, reads otherwise", second, excerpt.Text, second)
+			}
+		})
+	}
+}
+
 // The generic twin deliberately uses the existing owed insert and the recorder separately.
 // Only the candidate goes through replaceVersionRefs, so comparing their committed rows does
 // not use the initialized insert as its own oracle.
@@ -1154,7 +1370,7 @@ func TestComputedMentionInsertionPreservesRecordingSemantics(t *testing.T) {
 				`, candidate)); err != nil {
 					return err
 				}
-				_, err := replaceVersionRefs(ctx, tx, candidate, 2, at, located, nil, test.excerpts, true)
+				_, err := replaceVersionRefs(ctx, tx, candidate, 2, baseGrammar, at, located, nil, test.excerpts, true)
 				return err
 			}); err != nil {
 				t.Fatalf("joined computed replacement: %v", err)
@@ -1207,7 +1423,7 @@ func TestComputedMentionInsertionPreservesRecordingSemantics(t *testing.T) {
 				return write(ctx, tx, func(b *store.WriteBatch) error {
 					replacement.SettlingForms().Queue(b)
 					if test.excerpts != nil {
-						refs.QueueRecordExcerpts(b, twin, 2, test.excerpts)
+						refs.QueueRecordExcerpts(b, twin, 2, baseGrammar, test.excerpts)
 					} else {
 						refs.OweExcerpts(b, twin, 2)
 						if test.byRow {
@@ -1292,7 +1508,7 @@ func TestComputedMentionInsertionPreservesRecordingSemantics(t *testing.T) {
 					`, candidate)); err != nil {
 						return err
 					}
-					_, err := replaceVersionRefs(ctx, tx, candidate, 3, at, located, nil, test.excerpts, true)
+					_, err := replaceVersionRefs(ctx, tx, candidate, 3, baseGrammar, at, located, nil, test.excerpts, true)
 					return err
 				}); err != nil {
 					t.Fatal(err)
@@ -1436,7 +1652,7 @@ func testQueuedComputedMentions(t *testing.T, deferred bool) {
 					for j, ref := range citations {
 						located[j] = text.Located{Ref: ref}
 					}
-					change, err := replaceVersionRefs(ctx, tx, document, version, at, located, nil, cuts[i], true)
+					change, err := replaceVersionRefs(ctx, tx, document, version, baseGrammar, at, located, nil, cuts[i], true)
 					if err != nil {
 						return err
 					}
@@ -1445,7 +1661,7 @@ func testQueuedComputedMentions(t *testing.T, deferred bool) {
 					replacement := refs.PlanReplaceFrom(held, "artifact", document, citations, &at)
 					counted := slices.Clone(replacement.Changed())
 					if cuts[i] != nil {
-						moved, err := refs.ExcerptsMoved(ctx, tx, document, version, replacement.Held(), cuts[i])
+						moved, err := refs.ExcerptsMoved(ctx, tx, document, version, baseGrammar, replacement.Held(), cuts[i])
 						if err != nil {
 							return err
 						}
@@ -1463,7 +1679,7 @@ func testQueuedComputedMentions(t *testing.T, deferred bool) {
 						if excerpts == nil {
 							refs.OweExcerpts(b, document, version)
 						} else {
-							refs.QueueRecordExcerpts(b, document, version, excerpts)
+							refs.QueueRecordExcerpts(b, document, version, baseGrammar, excerpts)
 						}
 						return nil
 					}); err != nil {

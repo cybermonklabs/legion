@@ -43,6 +43,98 @@ const (
 	DisplayBody
 )
 
+// DisplayGrammar is the grammar of one display read, part of every key this process keeps a
+// reading under. Text with no stamp uses DisplayGrammarNow; a stored version or a render uses
+// DisplayRenderingGrammar. keepMathCode reads a math-language code fence as code; it is set
+// only where math is, since a read without math never reads such a fence as a formula.
+type DisplayGrammar struct {
+	math         bool
+	keepMathCode bool
+}
+
+// DisplayGrammarNow reads text with no stamp (a comment, a message, a request's text) in this
+// build's grammar, as Parse reads it. A stored version or a render is read in its own grammar
+// (DisplayRenderingGrammar), never in this one.
+func DisplayGrammarNow() DisplayGrammar {
+	return DisplayGrammar{math: createsMath()}
+}
+
+// DisplayRenderingGrammar reads renderer-written text in its own grammar: math is StampReadsMath
+// of a stored version's stamp, or the render's own grammar (WritesMath, Layout.WritesMath).
+func DisplayRenderingGrammar(math bool) DisplayGrammar {
+	return DisplayGrammar{math: math, keepMathCode: math}
+}
+
+// RenderingRead is how a text is read back. Rendered is whether the text is a rendering, a server
+// render's or a stored row's, rather than request input, the zero value. Math is the grammar that
+// rendering was written in, a stored row's being its stamp's (StampReadsMath), and is read only
+// where Rendered is set: request input is read in this build's input grammar.
+type RenderingRead struct {
+	Rendered, Math bool
+}
+
+// Parse reads markdown as a whole text: a rendering in its own grammar (ParseRendered of Math)
+// where Rendered, else request input as a read-back reads it, in this build's input grammar
+// (ParseRendering).
+func (read RenderingRead) Parse(markdown string) (*Node, error) {
+	if read.Rendered {
+		return ParseRendered(markdown, read.Math)
+	}
+	return ParseRendering(markdown)
+}
+
+// ParseFragment reads markdown as a fragment a write puts into a document, its tables padded on
+// budget, the write's: a rendering in its own grammar where Rendered, holding an element this
+// build cannot create only where held holds one (ParseRenderedFragment of Math), else request
+// input as an upload reads it, in this build's input grammar and holding no such element
+// (ParseFragment).
+func (read RenderingRead) ParseFragment(markdown string, budget *WriteBudget, held *Node) (*Node, error) {
+	if read.Rendered {
+		return ParseRenderedFragment(markdown, read.Math, budget, held)
+	}
+	return ParseFragment(markdown, false, budget)
+}
+
+// ReadsMath reports whether this read uses the math grammar: the rendering's grammar (Math) where
+// Rendered, else this build's input grammar (WritesMath(nil)).
+func (read RenderingRead) ReadsMath() bool {
+	if read.Rendered {
+		return read.Math
+	}
+	return WritesMath(nil)
+}
+
+// Grammar is the grammar this read draws a display tree in: the rendering's own
+// (DisplayRenderingGrammar of Math) where Rendered, else that of text with no stamp
+// (DisplayGrammarNow).
+func (read RenderingRead) Grammar() DisplayGrammar {
+	if read.Rendered {
+		return DisplayRenderingGrammar(read.Math)
+	}
+	return DisplayGrammarNow()
+}
+
+// fenceFormula reports whether g reads a math-language code fence as a formula.
+func (g DisplayGrammar) fenceFormula() bool {
+	return g.math && !g.keepMathCode
+}
+
+// CanStore reports whether g's reading of markdown may share a persistent text_trees row, whose
+// key holds no grammar. A row holds only a reading in the grammar of text with no stamp, written
+// where that reading is the base grammar's: a build that creates math stores no text holding a
+// `$`, and none holding the word math, which could be a math-language fence it reads as a
+// formula. So a reading holding a `$` shares a row only in this build's grammar for unstamped
+// text, where that grammar is the base one. A dollar-free text without the word math reads alike
+// in every grammar and shares a row whatever g is; one with the word math shares only where
+// neither g nor this build's grammar for unstamped text reads a math-language fence as a formula.
+func (g DisplayGrammar) CanStore(markdown string) bool {
+	now := DisplayGrammarNow()
+	if !ReadsAlikeInEitherGrammar(markdown) {
+		return g == now && !g.math
+	}
+	return !mayHoldMathFence(markdown) || !g.fenceFormula() && !now.fenceFormula()
+}
+
 // ReadForDisplay reads markdown as the tree a reader is shown, and never refuses: a document the
 // writer would not store is still a document somebody has to read. It is Parse with six
 // differences, the first four of them the rules of the browser's read-only engine
@@ -109,7 +201,10 @@ const (
 // directive opener to be refused, and leaves a lone carriage return inside a text node, which
 // HTML draws as no break at all. Normalizing here, above every split, is what keeps the whole
 // read - the parse, the fence lines it draws and the literal text it falls back to - seeing one
-// line ending.
+// line ending. The body of a display formula the read's grammar reads keeps every byte as written
+// (DisplayGrammar.LineFeeds), since a CR in it is a byte of the formula, which the browser's reader
+// keeps too; the literal text a refused block or document falls back to is written with line feeds
+// alone all the same.
 //
 // Every U+0000 is read as U+FFFD (nulAsReplacement) before any parser sees a byte of the text,
 // as CommonMark requires of a reader (§2.3 Insecure characters), as Parse does at the same seam
@@ -124,8 +219,19 @@ const (
 // block falls back to - and because the parse itself must see what the browser's parse sees:
 // U+0000 is neither punctuation nor a symbol and U+FFFD is both, so the replacement ends a
 // directive's name where the raw character would have stood inside it (displayDirectiveName).
+//
+// It reads text with no stamp - a comment, a message, a request's text - in this build's grammar
+// (DisplayGrammarNow). A stored version or a render reads in its own grammar through
+// DisplayGrammar.ReadForDisplay.
 func ReadForDisplay(markdown string, mode DisplayMode) *Node {
-	return displayModeSteps(readForDisplay(markdown, mode, unvisitedDisplay{}), mode)
+	return DisplayGrammarNow().ReadForDisplay(markdown, mode)
+}
+
+// ReadForDisplay is the display read of markdown in g: the one body of every display read,
+// which ReadForDisplay calls in this build's grammar for text with no stamp.
+func (g DisplayGrammar) ReadForDisplay(markdown string, mode DisplayMode) *Node {
+	doc, _ := readForDisplay(markdown, mode, g, unvisitedDisplay{})
+	return displayModeSteps(doc, mode)
 }
 
 // displayModeSteps is doc, a tree the display read drew in mode (readForDisplay), rewritten in
@@ -146,15 +252,24 @@ func displayModeSteps(doc *Node, mode DisplayMode) *Node {
 
 // readForDisplay is ReadForDisplay's read of markdown in mode, handing visit where what it draws
 // stands in the text it reads (displayVisitor), up to the steps that rewrite the tree it draws for
-// the mode (displayModeSteps), which its callers take. It is the display read's one driver: the
-// read of where a text draws code (readDisplayPlaces) goes through it too, in the mode of the tree
-// its reader is shown, so that read is of the trees ReadForDisplay draws.
-func readForDisplay(markdown string, mode DisplayMode, visit displayVisitor) *Node {
-	return displayDocument(nulAsReplacement(LineFeeds(markdown)), mode, visit)
+// the mode (displayModeSteps), which its callers take, with lineFed, the text as the read in
+// grammar reads its line endings (DisplayGrammar.LineFeeds), which that text is. A read of the
+// line endings that panics leaves no tree, as a panic of the read itself does: the document is
+// its literal text (literalDocument) and lineFed is empty. It is the display read's one driver:
+// the read of where a text draws code (readDisplayPlaces) goes through it too, in the mode of the
+// tree its reader is shown, so that read is of the trees ReadForDisplay draws.
+func readForDisplay(markdown string, mode DisplayMode, grammar DisplayGrammar, visit displayVisitor) (doc *Node, lineFed string) {
+	lineFed, err := grammar.LineFeeds(markdown)
+	if err != nil {
+		visit.literal()
+		return literalDocument(nulAsReplacement(markdown)), ""
+	}
+	return displayDocument(nulAsReplacement(lineFed), mode, grammar, visit), lineFed
 }
 
 // displayVisitor is handed, by the display read (displayDocument), where what it draws stands in
-// the text it reads, which is the text as ReadForDisplay writes it (LineFeeds, nulAsReplacement).
+// the text it reads, which is the text as ReadForDisplay writes it (DisplayGrammar.LineFeeds,
+// nulAsReplacement).
 type displayVisitor interface {
 	// spans is where the body starts in the text, past the front matter, and the body's top-level
 	// blocks, each a span of the body (displaySpans), handed before any tree is drawn.
@@ -201,7 +316,7 @@ var displayReader = markdownReader{display: true, md: goldmark.New(
 // refusing (ReadForDisplay), handing visit each step that places what it draws in markdown. A
 // panic anywhere in it is logged and answered with the document's literal text, as recoverPanic
 // answers one for a caller that may be refused.
-func displayDocument(markdown string, mode DisplayMode, visit displayVisitor) (doc *Node) {
+func displayDocument(markdown string, mode DisplayMode, grammar DisplayGrammar, visit displayVisitor) (doc *Node) {
 	defer func() {
 		if recovered := recover(); recovered != nil {
 			slog.Error("pmdoc: the display read panicked", "panic", recovered, "stack", string(debug.Stack()))
@@ -212,7 +327,7 @@ func displayDocument(markdown string, mode DisplayMode, visit displayVisitor) (d
 	source := []byte(markdown)
 	front, rest, unclosedFrontmatter := parseFrontmatterBlock(source)
 	body := source[rest:]
-	root, context, err := displayRoot(body, unclosedFrontmatter, NewWriteBudget())
+	root, context, err := displayRoot(body, unclosedFrontmatter, NewWriteBudget(), grammar)
 	if err != nil {
 		visit.literal()
 		return literalDocument(markdown)
@@ -223,7 +338,7 @@ func displayDocument(markdown string, mode DisplayMode, visit displayVisitor) (d
 	if err == nil {
 		visit.drawn(root, body, 0)
 	} else {
-		children = displayBlockByBlock(body, spans, mode, visit)
+		children = displayBlockByBlock(body, spans, mode, grammar, visit)
 	}
 	if front != nil {
 		children = append([]*Node{front}, children...)
@@ -234,8 +349,8 @@ func displayDocument(markdown string, mode DisplayMode, visit displayVisitor) (d
 	return &Node{Type: "doc", Children: children}
 }
 
-func displayRoot(body []byte, unclosedFrontmatter bool, budget *WriteBudget) (ast.Node, parser.Context, error) {
-	root, count, context, err := displayReader.read(body, unclosedFrontmatter, budget, 0)
+func displayRoot(body []byte, unclosedFrontmatter bool, budget *WriteBudget, grammar DisplayGrammar) (ast.Node, parser.Context, error) {
+	root, count, context, err := displayReader.withMath(grammar.math, grammar.keepMathCode).read(body, unclosedFrontmatter, budget, 0)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -317,11 +432,11 @@ func displaySpans(body []byte, root ast.Node) []textRange {
 // The spans share one budget, so the whole document still makes at most MaxDocumentElements
 // elements and its tables at most one write's padding cells, as the whole read would have. visit
 // is handed each span's tree that is drawn.
-func displayBlockByBlock(body []byte, spans []textRange, mode DisplayMode, visit displayVisitor) []*Node {
+func displayBlockByBlock(body []byte, spans []textRange, mode DisplayMode, grammar DisplayGrammar, visit displayVisitor) []*Node {
 	budget := NewWriteBudget()
 	children := make([]*Node, 0, len(spans))
 	for _, span := range spans {
-		children = append(children, displaySpanNodes(body[span.start:span.stop], span.start, budget, mode, visit)...)
+		children = append(children, displaySpanNodes(body[span.start:span.stop], span.start, budget, mode, grammar, visit)...)
 	}
 	return children
 }
@@ -331,14 +446,14 @@ func displayBlockByBlock(body []byte, spans []textRange, mode DisplayMode, visit
 // handed its tree where it is drawn. A span is read with no front matter: a `---` line opens front
 // matter only where the document does, and the document's own front matter was read before the
 // body (displayDocument).
-func displaySpanNodes(part []byte, offset int, budget *WriteBudget, mode DisplayMode, visit displayVisitor) []*Node {
-	if root, context, err := displayRoot(part, false, budget); err == nil {
+func displaySpanNodes(part []byte, offset int, budget *WriteBudget, mode DisplayMode, grammar DisplayGrammar, visit displayVisitor) []*Node {
+	if root, context, err := displayRoot(part, false, budget, grammar); err == nil {
 		if children, err := displayChildren(part, root, context, mode); err == nil {
 			visit.drawn(root, part, offset)
 			return children
 		}
 	}
-	text := strings.Trim(string(part), "\n")
+	text := strings.Trim(LineFeeds(string(part)), "\n")
 	if strings.TrimLeft(text, " \t\n") == "" {
 		return nil
 	}
@@ -346,12 +461,13 @@ func displaySpanNodes(part []byte, offset int, budget *WriteBudget, mode Display
 }
 
 // literalDocument is markdown read as nothing but its own text: one paragraph of literal text per
-// part between blank lines. It answers the refusals no block can be named for (ReadForDisplay)
-// without parsing the markdown again, which is what a document past the element limit must not
-// pay for.
+// part between blank lines, its line endings line feeds alone, a display formula's carriage returns
+// among them, since literal text holds no formula. It answers the refusals no block can be named
+// for (ReadForDisplay) without parsing the markdown again, which is what a document past the
+// element limit must not pay for.
 func literalDocument(markdown string) *Node {
 	doc := &Node{Type: "doc"}
-	for _, part := range displayParts(markdown) {
+	for _, part := range displayParts(LineFeeds(markdown)) {
 		doc.Children = append(doc.Children, &Node{Type: "paragraph", Children: displayLiteral(part)})
 	}
 	if len(doc.Children) == 0 {
@@ -386,14 +502,15 @@ func displayParts(text string) []string {
 
 // displayLiteral is text as one paragraph's inline content: each of its lines a text node, with a
 // hard break between them, so the paragraph shows the markdown exactly as it is written. The text
-// reaches it with line feeds alone (ReadForDisplay), so a line ends here where it ends for the
-// browser's reader.
+// the display read reads has line feeds alone but in a display formula's body (ReadForDisplay),
+// and literal text holds no formula, so each CR LF and lone carriage return ends a line here too
+// (LineFeeds), where it ends for the browser's reader.
 //
 // The room is counted line by line rather than reckoned as twice their number, which is a
 // multiplication a reader of the allocation cannot see a bound on: the count is exact, and a sum
 // of a text's lines and its line breaks can no more overflow than the text itself can.
 func displayLiteral(text string) []*Node {
-	lines := strings.Split(text, "\n")
+	lines := strings.Split(LineFeeds(text), "\n")
 	room := len(lines) - 1
 	for _, line := range lines {
 		if line != "" {
@@ -651,6 +768,8 @@ func displayChildTypes(directive *typedDirective) []string {
 
 func displayNodeType(block ast.Node) string {
 	switch current := block.(type) {
+	case *mathBlock:
+		return "math_block"
 	case *ast.Paragraph, *ast.TextBlock, *displayText, *displayHTML:
 		return "paragraph"
 	case *ast.Heading:

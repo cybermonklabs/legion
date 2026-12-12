@@ -1,9 +1,10 @@
 import {
   type AnchoredBlock,
   type AnchoredBlockHost,
-  AnchoredBlockView,
+  AnchoredNodeView,
   type AskStateOf,
   askBlockEditingPlugin,
+  blockIdOf,
   DOMSerializer,
   type EditorView,
   type NodeView,
@@ -11,6 +12,7 @@ import {
   type ProseMirrorNode,
   portalSlot,
   readingsInOpenAsksPlugin,
+  SchemaBlockView,
   SlottedBlockView,
   type ViewMutationRecord,
 } from "@legion/proof-editor";
@@ -206,6 +208,22 @@ class AskBlockView implements NodeView {
   }
 }
 
+/**
+ * Makes `inner`, the view ProseMirror made of a block that was not the anchored one, refuse an
+ * update that gives its block the anchored id, so that ProseMirror makes the block's view again
+ * through `installTypedBlocks`' node views, which wrap it in `AnchoredNodeView` and publish its
+ * thread slot. Every other update reaches the view's own `update`, called on the view itself as
+ * ProseMirror calls it, and the view keeps every other hook as it is. A view without an `update`
+ * keeps ProseMirror's own rule, which already refuses a node whose attributes changed.
+ */
+function refusingTheAnchor(inner: NodeView, anchoredBlockId: string): NodeView {
+  const { update } = inner;
+  if (update !== undefined) {
+    inner.update = (...args) => blockIdOf(args[0]) !== anchoredBlockId && update.apply(inner, args);
+  }
+  return inner;
+}
+
 /** Installs the document's typed blocks in the editor: `AskBlockView` for every `ask` node,
  * reporting the live set of hosts (in document order) whenever it changes,
  * `renderTypedBlock`'s node view for every other type in the block schema, `pictureNodeView` for
@@ -214,11 +232,14 @@ class AskBlockView implements NodeView {
  * keeping the library's other node views, and `askBlockEditingPlugin`. Call once per editor,
  * right after it is created.
  *
- * With `anchoredBlock`, every plain block type of the editor's schema that has no node view yet -
- * a paragraph, a heading, a quote, a list - takes `AnchoredBlockView`, which gives the one block
- * that `anchoredBlock` names a slot for a thread and draws every other block of those types by
- * its own spec, exactly as the default view does. Without it nothing changes: the document's own
- * page installs no such view at all.
+ * With `anchoredBlock`, each block type that this function and the view's own props do not draw
+ * takes one inner node view for all its blocks: a plugin's, where one draws the type (the editor's
+ * math views, its code-block view), else `SchemaBlockView`, which draws the block by its schema
+ * spec. The anchored block's view alone is wrapped in `AnchoredNodeView`, which gives it a thread
+ * slot and keeps its drawing and editing rules; every other block's view refuses the update that
+ * would make its block the anchored one (`refusingTheAnchor`), so ProseMirror wraps the block's
+ * next view. A type this function or the view's own props draw keeps its view and takes no slot.
+ * Without it nothing changes: the document's own page installs no anchored views at all.
  *
  * With `requirementSlots`, a `requirement` takes `RequirementBlockView`, which draws it as the
  * typed block's own view does and gives it the two slots the live spec's coverage marks are drawn
@@ -286,21 +307,42 @@ export function installTypedBlocks(
     // one; a redraw that mounts the next view before destroying the last leaves it last either
     // way.
     const publishAnchored = () => anchoredBlock.onHostChange([...anchored.values()].at(-1));
+    // The types this function and the view's own props already draw keep their views as before.
+    const drawnHere = new Set(Object.keys(nodeViews));
+    // A plugin's node view (the editor's math views, its code-block view) loses to a direct prop
+    // in ProseMirror, so it is read here, before setProps installs the direct props, and kept.
+    const pluginViews: Record<string, NodeViewConstructor> = {};
+    view.someProp("nodeViews", (views) => {
+      for (const [name, construct] of Object.entries(views)) {
+        if (!drawnHere.has(name)) pluginViews[name] ??= construct;
+      }
+      return false;
+    });
     for (const type of Object.values(view.state.schema.nodes)) {
       if (!type.isBlock || type.name === "doc" || type.spec.toDOM === undefined) {
         continue;
       }
-      if (type.name in nodeViews) {
+      if (drawnHere.has(type.name)) {
         continue;
       }
-      nodeViews[type.name] = (node: ProseMirrorNode) =>
-        new AnchoredBlockView(
-          node,
-          view.dom.ownerDocument,
-          anchoredBlock.blockId,
-          anchored,
-          publishAnchored
-        );
+      const innerView: NodeViewConstructor =
+        pluginViews[type.name] ??
+        ((node: ProseMirrorNode) => new SchemaBlockView(node, view.dom.ownerDocument));
+      nodeViews[type.name] = (...args) => {
+        const inner = innerView(...args);
+        const node = args[0];
+        return blockIdOf(node) === anchoredBlock.blockId
+          ? new AnchoredNodeView(
+              node,
+              inner,
+              view.dom.ownerDocument,
+              anchoredBlock.blockId,
+              anchored,
+              publishAnchored,
+              args[3]
+            )
+          : refusingTheAnchor(inner, anchoredBlock.blockId);
+      };
     }
   }
   view.setProps({

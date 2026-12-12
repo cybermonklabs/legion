@@ -15,23 +15,26 @@
  *    (`table`, `role=table`, `role=grid`), a board's lanes (a box marked
  *    `data-layout-scroll="board"`) or one picture (`img`, `picture`, `video`, `canvas`) the box
  *    scrolls no further than (with its own padding), or when the box is a code block scrolling its
- *    own lines, a data table's own box, the board box or an issue map's own box (a box marked
- *    `data-layout-scroll="map"`). The map's mark excuses that box alone: a box around a map is held
- *    to the rule, as is a box inside one. Anything else that overflows - a row of chips next to a
- *    table, a strip of pictures narrow or wide, a picture pushed past the box by what stands beside
- *    it, an icon's `svg`, the box's own text - makes it a breach.
+ *    own lines, a data table's own box, the board box, an issue map's own box (a box marked
+ *    `data-layout-scroll="map"`) or a display formula's own box (the preview
+ *    `[data-math="block"] > [data-math-preview]` that `packages/proof-editor/src/math-katex.css`
+ *    lets scroll). The map's mark excuses that box alone: a box around a map is held to the rule,
+ *    as is a box inside one. A display formula is exempt only as that box: a box around it that
+ *    scrolls for it, and an inline formula's preview, are breaches. Anything else that overflows -
+ *    a row of chips next to a table, a strip of pictures narrow or wide, a picture pushed past the
+ *    box by what stands beside it, an icon's `svg`, the box's own text - makes it a breach.
  *  - `clipped`: something is cut off at a side with no sign of it, in one of four ways.
  *    - An element runs past the left or right edge of the ancestor that clips it (`overflow-x`
  *      `hidden` or `clip`): only the outermost such element is reported, since its children are
  *      cut because it is. That ancestor's ellipsis excuses a plain `inline` element that draws
  *      in the ancestor's own lines - every element between them is `inline` too - whose text it
- *      stands in for, and nothing else: a span in a block or a flex item draws in that box's
- *      lines, which the ellipsis does not reach (`text-overflow` is not inherited), a chip
- *      (`inline-flex`), an `inline-block` or a block that runs past is pushed out of its row
- *      (point 2 of the rule), a picture loses the part the ellipsis does not stand in for, and an
- *      element's own ellipsis is cut away with the rest. A line clamp excuses only its last
- *      visible line, and only when it hides a line below the box: only then does it draw its
- *      ellipsis there.
+ *      stands in for. An inline formula piece's ellipsis also stands for KaTeX's internal drawing
+ *      boxes. Elsewhere a span in a block or a flex item draws in that box's lines, which the
+ *      ellipsis does not reach (`text-overflow` is not inherited), and a chip (`inline-flex`),
+ *      an `inline-block` or a block that runs past is pushed out of its row (point 2 of the rule).
+ *      A picture loses the part the ellipsis does not stand in for, and an element's own ellipsis
+ *      is cut away with the rest. A line clamp excuses only its last visible line, and only when
+ *      it hides a line below the box: only then does it draw its ellipsis there.
  *    - A box that clips holds more than its width of its own content (`scrollWidth` past
  *      `clientWidth`), which is how a line of text is cut, with no `text-overflow: ellipsis`; or,
  *      for a line-clamped box, a line runs past its side that the clamp's ellipsis does not mark:
@@ -110,7 +113,19 @@ export function measureLayout(): LayoutReading {
   const PICTURE = "img, picture, video, canvas";
   const PICTURE_OR_ICON = `${PICTURE}, svg`;
   const CODE_OR_PICTURE = `pre, ${PICTURE_OR_ICON}`;
-  const SCROLLS_FOR = "pre, table, [role='table'], [role='grid'], [data-layout-scroll='board']";
+  /** What a box may scroll for when everything past its edges is, or sits in, one of them. */
+  const HOLDS_WIDE = "pre, table, [role='table'], [role='grid'], [data-layout-scroll='board']";
+  /** A display formula's own box, which scrolls itself and nothing around it may scroll for: an
+   *  inline formula's preview and the formula's wrapper match nothing here. */
+  const FORMULA_BOX = "[data-math='block'] > [data-math-preview]";
+  /** A clipped inline piece's ellipsis stands for its whole formula drawing, including KaTeX's
+   *  atomic inline boxes such as a rule or a fraction. */
+  const INLINE_FORMULA_PIECE = "[data-math='inline'] > [data-math-preview] .base";
+  /** The boxes the box-scroll check skips whole, their own text included: each may scroll
+   *  sideways inside its own box for anything it holds. */
+  const SCROLLS_FOR = `${HOLDS_WIDE}, ${FORMULA_BOX}`;
+  /** An issue map's own box, which may scroll sideways for what it holds and is excused for that
+   *  alone (isExemptOverflowSource): its own text running past its edges is still a breach. */
   const MAP_BOX = "[data-layout-scroll='map']";
   /** A line's or a box's horizontal extent. */
   type Span = { readonly left: number; readonly right: number };
@@ -369,11 +384,12 @@ export function measureLayout(): LayoutReading {
     );
     const ownText = textRunsPast(el);
     // Exempt only what a code block, a data table or a board's lanes inside this box hold: a strip
-    // in a table's cell or a board's card is no table and no board scrolling in its own box. An
-    // issue map's mark excuses the box that carries it and no box around it or inside it.
+    // in a table's cell or a board's card is no table and no board scrolling in its own box, and a
+    // display formula scrolls in its own box alone, so no box around it scrolls for it. An issue
+    // map's mark excuses the box that carries it and no box around it or inside it.
     const isExemptOverflowSource = (inner: Element): boolean => {
       if (el.matches(MAP_BOX)) return true;
-      const holder = inner.closest(SCROLLS_FOR);
+      const holder = inner.closest(HOLDS_WIDE);
       if (holder !== null && el.contains(holder)) return true;
       const picture = inner.closest(PICTURE);
       if (picture === null) return false;
@@ -405,6 +421,7 @@ export function measureLayout(): LayoutReading {
     if (box.width === 0) continue;
     const edge = clipper.getBoundingClientRect();
     const clipStyle = styleOf(clipper);
+    if (clipStyle.textOverflow === "ellipsis" && clipper.matches(INLINE_FORMULA_PIECE)) continue;
     const inline = styleOf(el).display === "inline";
     const within = (span: Span) =>
       span.right <= edge.right + SLACK && span.left >= edge.left - SLACK;

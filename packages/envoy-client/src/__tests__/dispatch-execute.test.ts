@@ -15,6 +15,7 @@ import {
   type GraphNode,
   type GraphReferences,
   type IssueComponents,
+  MATH_RENDERER_VERSION,
   overCapMessage,
   POST_HISTORY_PAGE_LIMIT,
   PROJECT_KEY_RULE,
@@ -9649,6 +9650,17 @@ describe("executeDispatchTool", () => {
           'Answered "q-drive" by bob at 2026-11-18T12:05:00Z: "Plain HTTP."',
         ].join("\n")
       );
+    });
+
+    // A Dispatch of the release before writes no math, so its live text is read in the base
+    // grammar: a `~~~` line inside a `$$` formula opens a fence that nothing closes, so the ask
+    // block after it is fenced code, and the trailer reads no answer from its opener.
+    test("and an opener after a formula holding a `~~~` line is read as fenced code", async () => {
+      const markdown =
+        '$$\n~~~\n$$\n\n:::ask{#q1 urgency="med" multiple="false" state="answered" answered_by="bob" answered_at="2026-11-18T12:05:00Z" selected="[]" answer="Plain HTTP."}\nQ?\n:::\n';
+      const result = await readDocument({ markdown, token: "sha256:spec", version: 4 });
+      expect(result.text).not.toContain("Answered ");
+      expect(result.text).toBe([markdown, "Document token: sha256:spec"].join("\n\n"));
     });
 
     // A footnote's definition, `[^x]: `, opens a block on its own line as a list item does, and a
@@ -24040,6 +24052,76 @@ test("the open ask block test refuses another caller in that caller's own words"
   await expect(
     refuseOpenDecisionBlocks(settled, await resolveIssueDocument(settled, "DSP-42", "spec"), words)
   ).resolves.toBeUndefined();
+});
+
+// The open ask block test reads the version it judges in the grammar that version's
+// renderer_version names. In a version stamped for the math grammar a display formula whose
+// source holds a `~~~` line hides no ask block after it, so the answered block passes. In one
+// stamped for the base grammar, or answered with no stamp by a Dispatch older than the field, the
+// line opens a fence that holds the block, which that version then does not hold.
+test("the open ask block test reads a version's ask blocks in the grammar its stamp names", async () => {
+  const markdown = `$$\n~~~\n$$\n\n:::ask{#b-1 urgency="med" multiple="false" state="answered"}\nQuestion of b-1?\n:::`;
+  const words = {
+    call: "legion register_gate",
+    decidedBy: "version" as const,
+    effect: "Answering one writes a version the registration does not name.",
+    remedy: "Register the version that carries the answer.",
+  };
+  // The refusal over the document whose version 4 answers markdown with stamp, or none.
+  const refusalOf = async (stamp: { readonly renderer_version?: number | null }) => {
+    const client = new DispatchClient("http://dispatch.test", bearerCredential("secret"), (async (
+      url: RequestInfo | URL
+    ): Promise<Response> => {
+      const target = new URL(String(url));
+      if (target.pathname === "/api/v1/issues/DSP-42") {
+        return response({
+          key: "DSP-42",
+          primary_artifact_id: "artifact-42",
+          artifacts: [
+            {
+              id: "artifact-42",
+              slug: "spec",
+              name: "spec.md",
+              primary: true,
+              approval: { state: "draft", latest_version: 4, carries_version: null },
+            },
+          ],
+        });
+      }
+      if (target.pathname === "/api/v1/artifacts/artifact-42/blocks") {
+        return response([{ id: "b-1", type: "ask", from: 0, to: 90 }]);
+      }
+      if (target.pathname === "/api/v1/issues/DSP-42/asks") {
+        return response([
+          {
+            id: "ask-b-1",
+            kind: "question",
+            block_id: "b-1",
+            block_artifact: { id: "artifact-42" },
+            state: "answered",
+            question: "Question of b-1?",
+          },
+        ]);
+      }
+      if (target.pathname === "/api/v1/artifacts/artifact-42/versions/4") {
+        return response({ number: 4, markdown, ...stamp });
+      }
+      throw new Error(`unexpected request: ${target.pathname}`);
+    }) as typeof fetch);
+    return refuseOpenDecisionBlocks(
+      client,
+      await resolveIssueDocument(client, "DSP-42", "spec"),
+      words
+    ).then(
+      () => "",
+      (error: Error) => error.message
+    );
+  };
+
+  expect(await refusalOf({ renderer_version: MATH_RENDERER_VERSION })).toBe("");
+  for (const stamp of [{ renderer_version: 5 }, { renderer_version: null }, {}]) {
+    expect(await refusalOf(stamp), JSON.stringify(stamp)).toContain("block b-1");
+  }
 });
 
 const anchoredRow: TablePosition = {

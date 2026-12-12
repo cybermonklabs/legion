@@ -107,7 +107,7 @@ func sameWrittenMarks(left, right []Mark) bool {
 var anchorMarkTypes = map[string]bool{"proofComment": true, "proofSuggestion": true, "dispatchAsk": true}
 
 // MarksCovering returns the marks text written over r takes from the text r held, from one walk
-// of doc: each mark that every text run inside r carries.
+// of doc: each mark that every run inside r carries (markRuns), an inline formula being one run.
 //
 // anchors is each anchor mark among them, every anchor r lies wholly inside. Text written over r
 // belongs inside those anchors: a replacement spliced in without them ends each one's run where it
@@ -126,11 +126,11 @@ var anchorMarkTypes = map[string]bool{"proofComment": true, "proofSuggestion": t
 func MarksCovering(doc *Node, r Range) (anchors, spans []Mark) {
 	var covering []Mark
 	first := true
-	walk(doc, func(node *Node, _ []int, pos, end int) bool {
+	markRuns(doc, func(node *Node, _ string, pos, end int) bool {
 		if pos >= r.To {
 			return false
 		}
-		if node.Type != "text" || end <= r.From {
+		if end <= r.From {
 			return true
 		}
 		if first {
@@ -161,30 +161,34 @@ func MarksCovering(doc *Node, r Range) (anchors, spans []Mark) {
 	return anchors, spans
 }
 
-// AddMarks adds marks to every text node under node, in place.
+// AddMarks adds marks to every run under node, in place: each text node, and each inline formula
+// itself, never its source, which carries no mark (markRuns).
 func AddMarks(node *Node, marks []Mark) {
 	addMarks(node, marks, false)
 }
 
-// AddSpanMarks adds each of spans (MarksCovering) to every text node under node that carries no
-// mark of its type, in place. A mark of that type the text carries is its own - `**answered**`
-// written inside a bold span, a link of its own inside a link - and a span's mark of the type
-// beside it would write it twice, or two links over one text.
+// AddSpanMarks adds each of spans (MarksCovering) to every run under node that carries no mark of
+// its type, in place: each text node, and each inline formula itself, never its source. A mark of
+// that type the run carries is its own - `**answered**` written inside a bold span, a link of its
+// own inside a link - and a span's mark of the type beside it would write it twice, or two links
+// over one text. A formula takes every span's mark but inline code's, which cannot hold a formula
+// (validateNode), so a code span stops at the formula, as the browser editor's code command leaves
+// a formula unmarked (proof-editor's math.ts).
 func AddSpanMarks(node *Node, spans []Mark) {
 	addMarks(node, spans, true)
 }
 
-// addMarks adds a copy of each of marks to every text node under node, in place, and keeps each
-// node's marks in their order (sortMarks). skip passes over a mark of a type the node carries
-// already, AddSpanMarks' rule.
+// addMarks adds a copy of each of marks to every run under node (AddMarks), in place, and keeps
+// each run's marks in their order (sortMarks). skip passes over a mark of a type the run carries
+// already, AddSpanMarks' rule. An inline formula takes no inline code (AddSpanMarks).
 func addMarks(node *Node, marks []Mark, skip bool) {
 	if len(marks) == 0 {
 		return
 	}
-	if node.Type == "text" {
+	if node.Type == "text" || node.Type == "math_inline" {
 		added := false
 		for _, mark := range marks {
-			if skip && containsMark(node.Marks, mark.Type) {
+			if skip && containsMark(node.Marks, mark.Type) || node.Type == "math_inline" && mark.Type == "inlineCode" {
 				continue
 			}
 			node.Marks = append(node.Marks, Mark{Type: mark.Type, Attrs: cloneMarkAttrs(mark.Attrs)})
@@ -801,9 +805,9 @@ func lineMarkdown(paragraph *Node) string {
 // writtenMarks is the marks a node's text is written under: its visible marks, less a bare URL's
 // link, which the parser links again on its own, or an autolink's, which its angle brackets write
 // (isAngleURLLink), and less a www link's where the spelling writes it bare (wwwBare,
-// isBareWWWLink). A node that is not text is written under none.
+// isBareWWWLink). Inline math carries its surrounding marks too; other nontext nodes carry none.
 func writtenMarks(node *Node, escapePipes, wwwBare bool) []Mark {
-	if node.Type != "text" {
+	if node.Type != "text" && node.Type != "math_inline" {
 		return nil
 	}
 	marks := visibleMarks(node.Marks)
@@ -820,9 +824,15 @@ func adjacentDelimiter(marks []Mark) byte {
 	return markDelimiter(marks[len(marks)-1])
 }
 
+// markDelimiter is the delimiter mark is written with: `*` for strong and emphasis, or `_` where
+// a document holding a formula spells its span so (withAttentionMarkers), `~` for strikethrough,
+// and 0 for any other mark.
 func markDelimiter(mark Mark) byte {
 	switch mark.Type {
 	case "strong", "emphasis":
+		if writtenWithUnderscore(mark) {
+			return '_'
+		}
 		return '*'
 	case "strike_through":
 		return '~'
@@ -894,13 +904,22 @@ func renderMarkRank(markType string) int {
 	}
 }
 
+// openMark is the syntax that opens mark, and, for any mark but a link and a code span, closes it
+// too (closeInlineMark): a strong or emphasis mark the writer spells with `_`
+// (withAttentionMarkers) opens and closes with that character.
 func openMark(mark Mark) string {
 	switch mark.Type {
 	case "link":
 		return "["
 	case "strong":
+		if writtenWithUnderscore(mark) {
+			return "__"
+		}
 		return "**"
 	case "emphasis":
+		if writtenWithUnderscore(mark) {
+			return "_"
+		}
 		return "*"
 	case "strike_through":
 		return "~~"
@@ -911,13 +930,6 @@ func openMark(mark Mark) string {
 	}
 }
 
-func closeMark(mark Mark, escapePipes bool) string {
-	if mark.Type == "link" {
-		link := attrsOf[LinkAttrs](mark.Attrs.Core)
-		return "](" + escapeLinkDestination(link.Href.Value(), escapePipes) + titleSuffix(link.Title.Value(), escapePipes) + ")"
-	}
-	return openMark(mark)
-}
 func withoutSameMark(marks []Mark, mark Mark) []Mark {
 	out := make([]Mark, 0, len(marks))
 	for _, other := range marks {

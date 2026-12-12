@@ -38,6 +38,13 @@ function outletOf(node: Node, outlets: PaintOutlets | undefined): PaintOutlet | 
   return node instanceof HTMLElement ? outlets?.get(node) : undefined;
 }
 
+/** Formula source is authored; its preview and error are generated and stay opaque. */
+function mathSource(node: Node): string | undefined {
+  return node instanceof HTMLElement && node.hasAttribute("data-math")
+    ? (node.querySelector("[data-math-source]")?.textContent ?? "")
+    : undefined;
+}
+
 /** Assigns equal detached and live subtrees the same ID, without reading HTML back from either.
  * A drawn diagram compares as its source; a portal compares without React's children. */
 function* identify(
@@ -51,7 +58,8 @@ function* identify(
   const source = drawnSources.get(node) ?? node;
   const outlet = outletOf(source, outlets);
   let children: number[] | undefined;
-  const ownsChildren = outlet?.opaque === true;
+  const formula = mathSource(source);
+  const ownsChildren = outlet?.opaque === true || formula !== undefined;
   if (!ownsChildren) {
     for (let child = source.firstChild; child !== null; child = child.nextSibling) {
       children ??= [];
@@ -82,6 +90,7 @@ function* identify(
     outlet?.reference?.words,
     outlet?.reference?.address,
     ownsChildren,
+    formula,
     children,
   ]);
   let id = interned.get(key);
@@ -505,8 +514,13 @@ export function* reconcileMarkdown(
 
   function* remove(node: ChildNode): Generator<SliceYield> {
     let size = batchLimit === Infinity ? 1 : nodeCount(node, batchLimit + 1);
-    // Never take apart a portal or a generated drawing, even when removing the whole thing.
-    if (size > batchLimit && outletOf(node, previous)?.opaque !== true && !drawnSources.has(node)) {
+    // Never take apart a portal, a generated drawing or a formula, even when removing it whole.
+    if (
+      size > batchLimit &&
+      outletOf(node, previous)?.opaque !== true &&
+      !drawnSources.has(node) &&
+      mathSource(node) === undefined
+    ) {
       while (node.firstChild !== null) yield* remove(node.firstChild);
       size = 1;
     }
@@ -538,7 +552,10 @@ export function* reconcileMarkdown(
     // Mermaid replaces the whole shell. Coloured code keeps the source's element kind.
     const diagram = source !== undefined && source.nodeName !== live.nodeName;
     if (diagram && equal && fresh !== openMermaid) return;
-    if (source !== undefined && (!equal || fresh === openMermaid)) {
+    // A formula's preview is generated: an equal formula keeps it, a changed one is replaced.
+    const formula = mathSource(live) !== undefined;
+    if (formula && equal) return;
+    if (formula || (source !== undefined && (!equal || fresh === openMermaid))) {
       const following = live.nextSibling;
       yield* remove(live);
       yield* attach(parent, fresh, following);

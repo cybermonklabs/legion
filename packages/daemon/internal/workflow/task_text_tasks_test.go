@@ -123,9 +123,11 @@ func sentAt(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string, role c
 // text is taken: a goes on at its step on its steps with its counts, and only its text is the
 // version's; b and c stand as they stood, b with its text and steps; the issue does not move; no
 // step of a or b ends or starts, the one row queued is the run's plan node, so no agent is sent
-// anything, and the stored start task of each running step is as its start wrote it. The log of
-// the version names a as a task whose text alone it changed. a's next step's task then holds the
-// new text, and b's next step's task holds b's own text and none of a's.
+// anything, and the stored start task of each running step is as its start wrote it. The version
+// records the grammar of the text b and c hold, which twoRunning's plan rows leave unknown: false,
+// as their text holds no dollar. The log of the version names a as a task whose text alone it
+// changed. a's next step's task then holds the new text, and b's next step's task holds b's own
+// text and none of a's.
 //
 // The fault it catches is a refusal of a change of a running task's text while another task runs
 // (its control: compareVersion refusing every change of a running task, under which the version is
@@ -152,7 +154,10 @@ func TestALaterVersionChangesTheTextOfOneOfTwoRunningTasks(t *testing.T) {
 	}
 	for _, id := range []string{"b", "c"} {
 		task := now[id]
-		task.PlanVersion = was[id].PlanVersion
+		if task.Math == nil || *task.Math {
+			t.Fatalf("task %s after version 2 = %+v, want its grammar known and false: the version records the grammar of the text it holds", id, task)
+		}
+		task.PlanVersion, task.Math = was[id].PlanVersion, was[id].Math
 		if !reflect.DeepEqual(task, was[id]) {
 			t.Fatalf("task %s after version 2 = %+v, want it as it stood, %+v", id, now[id], was[id])
 		}

@@ -15,6 +15,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/sjawhar/envoy/dispatchblocks"
 	"github.com/sjawhar/envoy/httpoutage"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -1150,27 +1151,34 @@ func decodeReviews(artifactID string, response []reviewResponse) ([]Review, erro
 }
 
 // DocumentVersion reads GET /api/v1/artifacts/{id}/versions/{number} and returns the markdown that
-// version of the document holds, as Dispatch stored it. A version the document does not have is
-// Dispatch's 404 (Missing). It reads a document's version alone (Artifact.Document): a stored
-// file's version answers ErrStoredFile, never an empty document.
-func (c *HTTPClient) DocumentVersion(ctx context.Context, artifactID string, version int) (string, error) {
+// version of the document holds, as Dispatch stored it, with its stamp: the answer's
+// renderer_version, that version's own, nil where no renderer stamped it. A Dispatch that predates
+// the field answers none, and the version then reads as unstamped, in the base grammar, as the
+// daemon read every version before the field. A version the document does not have is Dispatch's
+// 404 (Missing). It reads a document's version alone (Artifact.Document): a stored file's version
+// answers ErrStoredFile, never an empty document.
+func (c *HTTPClient) DocumentVersion(ctx context.Context, artifactID string, version int) (string, *int, error) {
 	var response struct {
-		Markdown *string `json:"markdown"`
+		Markdown        *string `json:"markdown"`
+		RendererVersion *int    `json:"renderer_version"`
 	}
 	if err := c.request(ctx, http.MethodGet, "/api/v1/artifacts/"+url.PathEscape(artifactID)+"/versions/"+strconv.Itoa(version), nil, &response); err != nil {
-		return "", err
+		return "", nil, err
 	}
 	if response.Markdown == nil {
-		return "", fmt.Errorf("Dispatch artifact %q version %d answered no markdown: it is no document", artifactID, version)
+		return "", nil, fmt.Errorf("Dispatch artifact %q version %d answered no markdown: it is no document", artifactID, version)
 	}
-	return *response.Markdown, nil
+	return *response.Markdown, response.RendererVersion, nil
 }
 
 // PlanDocument reads one version of a document with its typed blocks: GET
 // /api/v1/artifacts/{id}/versions/{version}?blocks=true, whose blocks Dispatch reads from that
 // version's own text, then GET /api/v1/artifacts/{id} for the issue carrying it. Each block's
 // text is its body, cut from the markdown of the same answer at the block's byte range, without
-// its opening line and its closing fence. A Dispatch that answers no blocks key predates that read
+// its opening line and its closing fence. Its effective grammar is read from that body's bytes
+// and the returned rendering's stamp, not the original stored stamp. An absent or null wire stamp
+// means base grammar; missing provenance on a persisted snapshot is a different case.
+// A Dispatch that answers no blocks key predates that read
 // and gives ErrNoBlocks. An answer for another version, or a block whose range is not a fenced
 // block of its markdown, is an error naming it; a refusal of Dispatch's passes through (Missing).
 // A stored file's version answers ErrStoredFile, never a plan with no blocks.
@@ -1204,7 +1212,9 @@ func (c *HTTPClient) PlanDocument(ctx context.Context, artifactID string, versio
 		for _, attribute := range block.Attributes {
 			attributes[attribute.Name] = string(attribute.Value)
 		}
-		document.Blocks = append(document.Blocks, DocumentBlock{ID: block.ID, Type: block.Type, Attributes: attributes, Text: rest[:closing]})
+		body := rest[:closing]
+		document.Blocks = append(document.Blocks, DocumentBlock{ID: block.ID, Type: block.Type, Attributes: attributes,
+			Text: body, Math: dispatchblocks.GrammarOf(body, response.RendererVersion)})
 	}
 	// The artifact read is decoded for its issue key alone, so no shape of its approval fails a
 	// plan read: the plan reads no approval.

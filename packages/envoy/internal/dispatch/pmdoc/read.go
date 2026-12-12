@@ -31,7 +31,7 @@ func ReadBlockForRendering(e *crdt.YXmlElement) (*Node, error) {
 	if e == nil {
 		return nil, fmt.Errorf("%w: ReadBlockForRendering wants an element, got nil", ErrSchema)
 	}
-	return readElement(e, readLiveText, 1, false)
+	return readElement(e, readLiveText, 1, false, false, nil)
 }
 
 // ReadBlockForRenderingInView is ReadBlockForRendering of element read through view, a view of the
@@ -44,7 +44,7 @@ func ReadBlockForRenderingInView(view *crdt.ApplyView, element *crdt.YXmlElement
 	if element == nil {
 		return nil, fmt.Errorf("%w: ReadBlockForRenderingInView wants an element, got nil", ErrSchema)
 	}
-	return readElement(element, viewTextReader(view), 1, false)
+	return readElement(element, viewTextReader(view), 1, false, false, nil)
 }
 
 // ReadInView is ReadForRendering of frag as a remote apply has left it, read through view, the
@@ -130,7 +130,7 @@ func readValidatedDocument(frag *crdt.YXmlFragment, readText textReader, copyAtt
 }
 
 func readDocumentTree(frag *crdt.YXmlFragment, readText textReader, copyAttrs bool) (*Node, error) {
-	children, err := readChildren(frag, readText, 1, copyAttrs)
+	children, err := readChildren(frag, readText, 1, copyAttrs, false, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -149,14 +149,26 @@ func ValidateReadDocument(doc *Node) (ValidDocument, error) {
 	return ValidDocument{doc: doc}, nil
 }
 
-func readChildren(frag *crdt.YXmlFragment, readText textReader, depth int, copyAttrs bool) ([]*Node, error) {
+// readChildren reads frag's children; cell is whether they stand in a table cell, where an inline
+// formula reads with a cell's canonical source (CanonicalInlineSource). Where formulas is not nil,
+// readChildren appends to it the element of each inline formula among the children it reads, in
+// their order.
+func readChildren(frag *crdt.YXmlFragment, readText textReader, depth int, copyAttrs, cell bool, formulas *[]*crdt.YXmlElement) ([]*Node, error) {
 	var out []*Node
+	droppedMath := false
 	for _, child := range frag.Children() {
 		switch c := child.(type) {
 		case *crdt.YXmlElement:
-			n, err := readElement(c, readText, depth, copyAttrs)
+			n, err := readElement(c, readText, depth, copyAttrs, cell, nil)
 			if err != nil {
 				return nil, err
+			}
+			if n.Type == "math_inline" && active.Load().dropsFormula(MathSource(n)) {
+				droppedMath = true
+				continue
+			}
+			if formulas != nil && n.Type == "math_inline" {
+				*formulas = append(*formulas, c)
 			}
 			out = append(out, n)
 		case *crdt.YXmlText:
@@ -169,25 +181,54 @@ func readChildren(frag *crdt.YXmlFragment, readText textReader, depth int, copyA
 			return nil, fmt.Errorf("%w: unexpected yjs child %T", ErrSchema, child)
 		}
 	}
+	if droppedMath {
+		out = joinTexts(out)
+	}
 	return out, nil
 }
 
-func readElement(e *crdt.YXmlElement, readText textReader, depth int, copyAttrs bool) (*Node, error) {
+// readElement reads e; where formulas is not nil, it gets the element of each inline formula among
+// the children e reads as, in their order (readChildren).
+func readElement(e *crdt.YXmlElement, readText textReader, depth int, copyAttrs, cell bool, formulas *[]*crdt.YXmlElement) (*Node, error) {
 	if err := treeDepthError(depth); err != nil {
 		return nil, err
 	}
 	// GetAttributeValues owns its map; its values still belong to the document.
-	n := &Node{Type: e.NodeName, Attrs: decodeNodeAttrs(e.NodeName, e.GetAttributeValues(), true, copyAttrs)}
+	attrs := e.GetAttributeValues()
+	n := &Node{Type: e.NodeName}
+	if n.Type == "math_inline" {
+		// An inline formula's surrounding marks are its own marks, not an attribute it holds.
+		held := attrs[mathMarksAttr]
+		delete(attrs, mathMarksAttr)
+		encoded, ok := rawMarkAttrs(held)
+		if !ok {
+			return nil, fmt.Errorf("%w: inline math marks: want object, got %T", ErrSchema, held)
+		}
+		var err error
+		n.Marks, err = readYMarks(encoded, copyAttrs)
+		if err != nil {
+			return nil, err
+		}
+	}
+	n.Attrs = decodeNodeAttrs(e.NodeName, attrs, true, copyAttrs)
 	// A typed block an earlier build wrote may lack an attribute added since; it reads with the
 	// attribute's default, as the browser editor reads it.
 	if typ, typed := typedBlock(e.NodeName); typed {
 		n.Attrs.Block = withWrittenDefaults(typ, n.Attrs.Block)
 	}
-	children, err := readChildren(&e.YXmlFragment, readText, depth+1, copyAttrs)
+	children, err := readChildren(&e.YXmlFragment, readText, depth+1, copyAttrs, cell || tableCellNode(e.NodeName), formulas)
 	if err != nil {
 		return nil, err
 	}
 	n.Children = children
+	if n.Type == "math_inline" {
+		// An inline formula reads with its canonical source, the one every writer writes, so a
+		// source the editor holds as typed (`a `, `x\`) reads as the formula its rendering reads
+		// back as; one whose canonical source is empty reads as no formula (readChildren).
+		n.Children, _ = canonicalFormula(n, cell)
+	} else if n.Type == "paragraph" || n.Type == "heading" {
+		n.Children, _ = withFormulaBoundaries(n.Children, textblockBoundaries(n, n.Children, cell))
+	}
 	return n, nil
 }
 
@@ -211,17 +252,25 @@ func deltaTextNode(insert any, attributes crdt.Attributes, copyAttrs bool) (*Nod
 	if !ok {
 		return nil, fmt.Errorf("%w: unsupported yjs text embed %T", ErrSchema, insert)
 	}
-	n := &Node{Type: "text", Text: s}
+	marks, err := readYMarks(attributes, copyAttrs)
+	if err != nil {
+		return nil, err
+	}
+	return &Node{Type: "text", Text: s, Marks: marks}, nil
+}
+
+func readYMarks(attributes map[string]any, copyAttrs bool) ([]Mark, error) {
+	var marks []Mark
 	for name, raw := range attributes {
 		typ := yattrToMarkName(name)
 		attrs, err := attrsFromY(typ, raw, copyAttrs)
 		if err != nil {
 			return nil, fmt.Errorf("%w: mark %q attributes: %v", ErrSchema, name, err)
 		}
-		n.Marks = append(n.Marks, Mark{Type: typ, Attrs: attrs})
+		marks = append(marks, Mark{Type: typ, Attrs: attrs})
 	}
-	sortMarks(n.Marks)
-	return n, nil
+	sortMarks(marks)
+	return marks, nil
 }
 
 // readUnsharedText is text's nodes as readLiveText reads them, without ygo's ToDelta: it is

@@ -40,6 +40,38 @@
 //
 // The Dispatch server uses pmdoc.
 //
+// # Inline math dollars
+//
+// Where the build reads math, each opening dollar tries the first dollar outside backslash
+// pairs and balanced \text{…} groups on its line. Whitespace before that dollar or an ASCII
+// digit after it fails the try; the opener stays text and a later dollar may open. Held groups
+// keep their source unchanged. testdata/corpus/math-dollar-tries.md holds these readings in
+// paragraphs, list items, quotes and table cells; math-canonical-source.json holds the shared
+// Go and browser reading and writing rows.
+//
+// A held group must not cross a written formula boundary. A brace that would complete a formula's
+// incomplete \text{ group is written \} in prose, an image's alt text, or a link's or an image's
+// destination or title; both values and source stay unchanged. A completing brace in another
+// formula, code, raw HTML, or text written as its own link cannot be escaped there. Both writers
+// first keep it off the formula's line by writing a prose space as a soft line ending or by
+// putting a line ending in code-span padding; both forms keep the reader's tree and formula bytes.
+// The browser writes code values this scan reads with Go's line endings, never folding a line
+// into a space. A boundary slot uses a free one- or two-backtick fence where available, so a
+// longer fence does not turn a readable inline span into a code block. Both engines accept
+// padding only where every written value line continues the paragraph, including the last
+// line's padding space and closing fence. The browser caches each line verdict for the write.
+// Math-grammar bare URL boundaries are checked against the following Markdown as written:
+// the backslash escaping a text dollar must not let a URL absorb that text and a later formula.
+// In an editor-only tree with no such line slot, a verb holding an apparent opener is split before
+// its brace, preserving its literal content. Only a refused open text group uses \text {.
+// Read and the position walk use that contextual source; Update preserves the live typed source.
+// Real line endings and paragraphs end this context; other soft breaks stay spaces.
+// Each table cell has its own context. The shared full-tree boundary rows in
+// math-canonical-source.json hold both writers to two stable writes and reads.
+// In the math writing grammar, every footnote label escapes its closing braces, in references
+// and definitions alike. Base-grammar labels keep their previous spelling. Label keys and
+// stand-in definitions use that same grammar so exchange and block reads resolve the same calls.
+//
 // # Line endings in Markdown
 //
 // Stored-text readers treat a lone carriage return as a line feed before tokenization or
@@ -48,6 +80,10 @@
 // they retry its original reading on the unspent budget, so previously accepted text stays
 // readable. FindDecisionCard refuses nothing and always uses the line-feed reading. The
 // display, VersionSource and write parses keep their LineFeeds normalization, including CR LF.
+// Where a reader reads math, a carriage return in the body of a display formula is a byte of that
+// formula, which every reader keeps: each of these readings leaves it as written, and reads the
+// line endings around it, the formula's fences and its containers' prefixes among them, as line
+// feeds (formula_line_feeds.go).
 //
 // Render writes a lone CR in ordinary text, a link or image title, or image alt text as &#13;.
 // Readers decode that reference back to CR; they do not normalize decoded characters. In
@@ -55,6 +91,8 @@
 // front matter and raw HTML — Render writes LF instead. It prepares those literal values in
 // its shared-input tree walk before computing code fences, container prefixes and offsets.
 // Trees without a value to rewrite remain shared, and the caller's tree is never changed.
+// A display formula's body is no such literal: Render writes each carriage return it holds as it
+// is.
 //
 // # Equivalence with the browser
 //

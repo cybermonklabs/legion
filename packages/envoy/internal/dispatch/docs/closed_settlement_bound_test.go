@@ -234,7 +234,7 @@ func leaveTheSchema(t *testing.T, service *Service, artifactID string) {
 		t.Fatalf("put the document outside the Proof schema: %v", err)
 	}
 	waitForLandedAppends(t, service, artifactID)
-	if _, err := service.Text(ctx, artifactID); !errors.Is(err, ErrDocSchema) {
+	if _, _, err := service.Text(ctx, artifactID); !errors.Is(err, ErrDocSchema) {
 		t.Fatalf("read the document put outside the Proof schema = %v, want ErrDocSchema", err)
 	}
 }

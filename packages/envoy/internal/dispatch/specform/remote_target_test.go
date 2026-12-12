@@ -18,7 +18,7 @@ import (
 func TestAnAddressOfAMachineWithNoPathIsReadAsAPerson(t *testing.T) {
 	read := func(t *testing.T, body string) []Finding {
 		t.Helper()
-		extracted, err := ExtractDocument("spec.md", 1, ":::requirement{#honest}\n"+body+"\n:::\n")
+		extracted, err := ExtractDocument("spec.md", 1, ":::requirement{#honest}\n"+body+"\n:::\n", nil)
 		if err != nil {
 			t.Fatal(err)
 		}

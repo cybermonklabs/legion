@@ -8,7 +8,10 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
 
@@ -313,6 +316,13 @@ func TestTheDecisionsStepOwesARetiredDocumentWithOnlyACheckpointAboveItsMark(t *
 // document the restore cannot read, one holding an element this build does not know
 // (InjectUnknownElementForTest), fails the pass, which writes nothing: the document's retirement
 // row and its block rows stay as they were.
+//
+// Where that latest version is stamped in the math grammar and the live text it holds is this
+// build's base-grammar rendering of the same tree, the two spell a text dollar otherwise (`$x$` and
+// `\$x\$`), and the held rendering reads apart from the version's stamp. The restore then indexes
+// the version from its own stored bytes and the tree its stamp reads (indexHeldVersion,
+// storedVersionBlocks), so each block text the index records at that version is the version's
+// spelling, cut at the stored text's offsets, never the held rendering's.
 func TestARetiredDecisionsDocumentOwedAgainWithItsBlockIndexOwedIsRestored(t *testing.T) {
 	t.Parallel()
 	const passes = 5
@@ -439,7 +449,7 @@ func TestARetiredDecisionsDocumentOwedAgainWithItsBlockIndexOwedIsRestored(t *te
 		end := start + strings.Index(spec[start:], "\n:::\n") + len("\n:::\n")
 		issue.replace(issue.spec, spec[:start]+spec[end:])
 		issue.writeDuringRollback(decisions, "# Decisions\n\n"+block, false)
-		live, err := issue.service.Text(ctx, decisions)
+		live, _, err := issue.service.Text(ctx, decisions)
 		if err != nil {
 			t.Fatalf("read the decisions document the rollback edit wrote: %v", err)
 		}
@@ -458,6 +468,59 @@ func TestARetiredDecisionsDocumentOwedAgainWithItsBlockIndexOwedIsRestored(t *te
 		if latest, _, _ := latestDocumentVersion(t, issue.database, decisions); latest != number+1 {
 			t.Errorf("the decisions document's latest version is %d, want %d, the conversion's alone: version %d holds the live text, so the settlement writes none",
 				latest, number+1, number)
+		}
+	})
+	t.Run("a held base-grammar rendering under a math-stamped latest version is indexed from that version's stored bytes", func(t *testing.T) {
+		t.Parallel()
+		ctx := context.Background()
+		issue, decisions := newRetiredDecisionsDocument(t)
+		issue.writeDuringRollback(decisions, "# Decisions\n\n## Price the rollout\n\nCosts $x$ here.\n", false)
+		live, liveMath, err := issue.service.Text(ctx, decisions)
+		if err != nil || liveMath {
+			t.Fatalf("read the decisions document the rollback edit wrote: math %t (%v), want this build's base-grammar rendering", liveMath, err)
+		}
+		// The same tree as the math grammar spells it, which a build that creates math stores and
+		// stamps pmdoc.MathRendererVersion.
+		tree, err := pmdoc.ParseRendered(live, false)
+		if err != nil {
+			t.Fatalf("read the live rendering back: %v", err)
+		}
+		stored, _, err := documentMarkdownInGrammar(tree, true)
+		if err != nil {
+			t.Fatalf("render the live tree in the math grammar: %v", err)
+		}
+		const heldParagraph = "Costs $x$ here."
+		var storedParagraph string
+		for line := range strings.SplitSeq(stored, "\n") {
+			if strings.HasPrefix(line, "Costs ") {
+				storedParagraph = line
+			}
+		}
+		if !strings.Contains(live, heldParagraph) || storedParagraph == "" || storedParagraph == heldParagraph {
+			t.Fatalf("the live rendering %q and its math-grammar spelling %q spell the paragraph alike: this case proves nothing", live, stored)
+		}
+		number := nextVersionRow(t, issue.database, decisions, stored)
+		if _, err := issue.database.Pool.Exec(ctx, `
+			update artifact_versions set renderer_version = $3 where artifact_id = $1 and number = $2
+		`, decisions, number, pmdoc.MathRendererVersion); err != nil {
+			t.Fatalf("stamp version %d in the math grammar: %v", number, err)
+		}
+		appendRollbackVersionEvent(t, issue, decisions)
+		restoreWithin(t, issue, decisions, true)
+		rows, err := issue.database.Pool.Query(ctx, `
+			select text from document_block_texts
+			where artifact_id = $1 and version = $2 and text is not null order by block_id
+		`, decisions, number)
+		if err != nil {
+			t.Fatalf("read the block texts of version %d: %v", number, err)
+		}
+		texts, err := pgx.CollectRows(rows, pgx.RowTo[string])
+		if err != nil {
+			t.Fatalf("read the block texts of version %d: %v", number, err)
+		}
+		if !slices.Contains(texts, storedParagraph) || slices.Contains(texts, heldParagraph) {
+			t.Errorf("the block texts recorded at version %d are %q, want the paragraph cut from that version's stored bytes, %q, never the held rendering's %q",
+				number, texts, storedParagraph, heldParagraph)
 		}
 	})
 	t.Run("an unreadable decisions document", func(t *testing.T) {

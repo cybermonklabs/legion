@@ -186,9 +186,10 @@ type reviewResponse struct {
 // versionBlocksResponse is a document version as GET …/versions/{n}?blocks=true answers it: its
 // markdown, its number, and its typed blocks, nil when Dispatch sent no blocks key.
 type versionBlocksResponse struct {
-	Markdown string                `json:"markdown"`
-	Number   int                   `json:"number"`
-	Blocks   *[]versionBlockAnswer `json:"blocks"`
+	Markdown        string                `json:"markdown"`
+	Number          int                   `json:"number"`
+	RendererVersion *int                  `json:"renderer_version"`
+	Blocks          *[]versionBlockAnswer `json:"blocks"`
 }
 
 // versionBlockAnswer is one block of that answer: its id, type, byte range in the answer's

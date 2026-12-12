@@ -249,6 +249,7 @@ type artifactV2 struct {
 	// Blocks are a document's blocks, with include=blocks: from the tree Markdown was rendered
 	// from where include names text too.
 	Blocks *[]model.ArtifactBlock `json:"blocks,omitempty"`
+	math   bool
 }
 
 // artifactV2Include is what include= adds to each document row.
@@ -303,6 +304,7 @@ func (s *server) artifactRowsV2(ctx context.Context, r *http.Request, artifacts 
 			}
 			row.Markdown, row.Token, row.Version, row.Unsettled, row.Blocks = &text.Markdown, &text.Token, text.Version, &text.Unsettled, text.Blocks
 			row.Asks = text.Asks
+			row.math = text.math
 		case include.blocks:
 			blocks, err := s.documentBlocks(ctx, row.ID)
 			if err != nil {
@@ -322,7 +324,7 @@ func (s *server) artifactRowsV2(ctx context.Context, r *http.Request, artifacts 
 			reader.textOf(&approval.ReasonTree, approval.Reason)
 		}
 		if rows[index].Markdown != nil {
-			reader.text(&rows[index].MarkdownTree, *rows[index].Markdown)
+			reader.rendering(&rows[index].MarkdownTree, *rows[index].Markdown, rows[index].math)
 		}
 	}
 	reader.resolve()

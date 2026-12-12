@@ -27,6 +27,12 @@ export interface BlockReading<F extends TypedOpenerFrame> {
   /** Whether the reader collects each ask block's lines (AskBlockLines.body). */
   readonly bodies: boolean;
   /**
+   * Whether the lines are read in the math grammar, where a `$$` fence opens a display formula
+   * whose lines open no block (readAskBlocks): true for a stored version stamped at or above
+   * MATH_RENDERER_VERSION, as pmdoc.QuestionBlocks' math is; false for text in the base grammar.
+   */
+  readonly math: boolean;
+  /**
    * The reader of a typed block's opening line, given the line from its first colon on. It gives
    * undefined where the line opens no typed block. A line of three colons or more that it gives
    * undefined for, other than `:::` alone, is a directive the server refuses (refusedDirective).
@@ -50,9 +56,10 @@ export interface AskBlockLines<F extends TypedOpenerFrame> {
 
 /**
  * Each ask block in `lines`, in document order: a typed block that `reading.typedOpener` names
- * `ask`, outside fenced and indented code and, where `reading.frontMatter` is set, outside the
- * front matter a document opens with. The reader reads the blocks as goldmark and pmdoc read them
- * (the module comment):
+ * `ask`, outside fenced and indented code, outside a display formula where `reading.math` is set,
+ * and, where `reading.frontMatter` is set, outside the front matter a document opens with. The
+ * reader reads the blocks as goldmark and pmdoc read them (the module comment), as Go's twin,
+ * pmdoc.QuestionBlocks, does:
  *
  * - A line first goes past the containers it continues: a quote's `>` and one column after it, a
  *   list item's content columns, and a footnote definition's four columns. A blank line continues
@@ -70,6 +77,11 @@ export interface AskBlockLines<F extends TypedOpenerFrame> {
  * - A fence is three or more backticks or tildes, and a backtick fence's info string holds no
  *   backtick. A run of the same character at least as long closes it, within three columns of its
  *   containers and with only spaces and tabs after it. A container that ends ends the fence in it.
+ * - Where `reading.math` is set, a dollar fence is a line of two or more `$` and nothing else but
+ *   spaces and tabs (pmdoc's mathBlockParser.Open), within three columns of its containers, and it
+ *   interrupts a paragraph. Every line after it is formula source, up to a line of at least as
+ *   many `$` and nothing else but spaces and tabs within three columns of the containers, which
+ *   closes it (mathBlockParser.Continue). A container that ends ends the formula in it.
  * - A typed block closes at a line of as many colons or more, whatever block inside it the line
  *   would otherwise continue.
  * - A line that a container does not continue, and that opens no block, continues the paragraph
@@ -90,6 +102,7 @@ export function readAskBlocks<F extends TypedOpenerFrame>(
     opened: [],
     typedOpener: reading.typedOpener,
     bodies: reading.bodies,
+    math: reading.math,
     asks: [],
     emptyItemWithBlankLines: false,
     skipList: false,
@@ -135,6 +148,8 @@ interface BlockScan<F extends TypedOpenerFrame = TypedOpenerFrame> {
    *  (BlockReading). */
   readonly typedOpener: (text: string) => F | undefined;
   readonly bodies: boolean;
+  /** Whether a dollar fence opens a display formula (BlockReading.math). */
+  readonly math: boolean;
   /** Each ask block found so far. */
   readonly asks: AskBlockLines<F>[];
   /** goldmark's `emptyListItemWithBlankLines`. */
@@ -185,7 +200,12 @@ type ScanBlock =
        *  and where the reader collects no lines (BlockReading.bodies). */
       readonly body: string[] | undefined;
     })
-  | (ScanBlockBase & { readonly kind: "fence"; readonly char: string; readonly length: number });
+  | (ScanBlockBase & {
+      readonly kind: "fence";
+      /** The fence's character: a backtick, a tilde, or `$` for a display formula's. */
+      readonly char: string;
+      readonly length: number;
+    });
 
 /** What a block's continuation does with a line, as goldmark's `State`. */
 type Continuation = "close" | "continue" | "children";
@@ -388,7 +408,8 @@ function frontMatterHolds(scan: BlockScan, parent: ScanBlock): boolean {
 
 // goldmark's default block parsers and Dispatch's own, in goldmark's order of priority: setext
 // heading (100), thematic break (200), list (300), list item (400), indented code (500), ATX
-// heading (600), fenced code (700), blockquote (800), Dispatch's refused directive (900) and typed
+// heading (600), display formula (650, pmdoc's mathBlockParser, where the reading is in the math
+// grammar), fenced code (700), blockquote (800), Dispatch's refused directive (900) and typed
 // block (950), footnote definition (999), paragraph (1000).
 const SCAN_PARSERS: readonly ScanParser[] = [
   {
@@ -474,6 +495,21 @@ const SCAN_PARSERS: readonly ScanParser[] = [
     indented: false,
     open: (_scan, parent, line, _width, at) =>
       /^#{1,6}(?:[ \t]|$)/.test(line.text.slice(at)) ? leafAt(parent, line) : undefined,
+  },
+  {
+    triggers: "$",
+    interrupts: true,
+    indented: false,
+    open(scan, parent, line, _width, at) {
+      // pmdoc's mathBlockParser.Open: two or more dollars and nothing else but spaces and tabs.
+      // Its later lines open no block (NoChildren), and it closes as a fence of its own character
+      // does (continueScanBlock).
+      if (!scan.math) return undefined;
+      const length = runOf(line.text, at, "$");
+      if (length < 2 || !/^[ \t]*$/.test(line.text.slice(at + length))) return undefined;
+      line.takeAll();
+      return { block: { kind: "fence", char: "$", length, ...under(parent) }, children: false };
+    },
   },
   {
     triggers: "`~",
@@ -630,6 +666,9 @@ function continueScanBlock(scan: BlockScan, block: ScanBlock, line: ScanLine): C
       return "children";
     }
     case "fence": {
+      // A run of the fence's character at least as long, with only spaces and tabs after it,
+      // closes a code fence and a display formula's dollar fence alike (pmdoc's
+      // mathBlockParser.Continue).
       const { width, at } = line.indent();
       if (width < 4) {
         const length = runOf(line.text, at, block.char);

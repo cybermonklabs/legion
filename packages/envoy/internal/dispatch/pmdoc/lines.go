@@ -79,10 +79,10 @@ func (reader markdownReader) read(source []byte, unclosedFrontmatter bool, budge
 
 // readContext is the context one parse of a document's markdown with reader runs in - the
 // front-matter opener no line closes (frontmatterAttempt), the write's budget, the mark of a
-// display or a stored version's reader, and the count of what the parse makes on it, nil for a
-// budget that counts no elements - with that count. Every read of a document's markdown starts
-// here, the read-only reader of a body the parse refuses included (FindDecisionCard), so each of
-// them hands goldmark the same context and reads the same tree.
+// display or a stored version's reader, the math a reader asks for, and the count of what the
+// parse makes on it, nil for a budget that counts no elements - with that count. Every read of a
+// document's markdown starts here, the read-only reader of a body the parse refuses included
+// (FindDecisionCard), so each of them hands goldmark the same context and reads the same tree.
 func (reader markdownReader) readContext(unclosedFrontmatter bool, budget *WriteBudget, server int) (parser.Context, *parseCount) {
 	pc := parser.NewContext()
 	if unclosedFrontmatter {
@@ -97,6 +97,12 @@ func (reader markdownReader) readContext(unclosedFrontmatter bool, budget *Write
 	if reader.stored {
 		pc.Set(storedOpeningKey, true)
 	}
+	// A reader built with a math choice reads math as it chose, whatever this build creates; one
+	// built with none reads it as this build creates it (readsMath).
+	if reader.math != mathAsCreated {
+		pc.Set(readMathKey, reader.math == mathOn)
+	}
+	pc.Set(keepMathCodeKey, reader.keepMathCode)
 	pc.Set(writeBudgetKey, budget)
 	return pc, budget.elements.countParse(pc, server)
 }
@@ -342,7 +348,9 @@ func (p listItemColumns) Continue(node ast.Node, reader gmtext.Reader, pc parser
 // holds, so `  ~~~\n \nx` held the code ` \nx`, where that parser reads `\nx`. A last line of the
 // document with no line feed that holds nothing past the fence's indentation is no line of the code
 // to that parser (fenceEndsEmptyAttr): `  ~~~\nx\n ` holds the code `x`, and in a quote, which takes
-// a blank line from the code's end, the quote takes that line (fencedCodeText).
+// a blank line from the code's end, the quote takes that line (fencedCodeText). A math-language
+// fence read as a formula requests the same CR-aware body lines as native display math, so each
+// container removes its prefix after a lone CR too (lastLineColumns).
 type fenceClosure struct{ parser.BlockParser }
 
 var (
@@ -365,6 +373,12 @@ func (p fenceClosure) Open(parent ast.Node, reader gmtext.Reader, pc parser.Cont
 	node, state := p.BlockParser.Open(parent, reader, pc)
 	if node != nil {
 		node.SetAttribute(fenceIndentAttr, indent)
+		if readsMath(pc) && pc.Get(keepMathCodeKey) != true {
+			if fence, ok := node.(*ast.FencedCodeBlock); ok && string(fence.Language(reader.Source())) == "math" {
+				node.SetAttribute(mathFenceAttr, true)
+				reader.(*lastLineColumns).splitNext = true
+			}
+		}
 	}
 	return node, state
 }
@@ -377,19 +391,38 @@ func (p fenceClosure) Continue(node ast.Node, reader gmtext.Reader, pc parser.Co
 		node.SetAttribute(fenceClosedAttr, true)
 		return state
 	}
-	if !util.IsBlank(line) {
+	formula, _ := node.Attribute(mathFenceAttr)
+	blank := util.IsBlank(line)
+	if formula != true && !blank {
 		return state
 	}
 	last := node.Lines().Len() - 1
 	code := node.Lines().At(last)
-	indent, _ := node.Attribute(fenceIndentAttr)
-	if position, _ := util.IndentPositionPadding(line, offset, segment.Padding, indent.(int)); position < 0 {
-		// Goldmark appended the whole line; the code's line is empty but for its line feed.
-		code = lineFeedOnly(segment, reader.Source())
-		code.ForceNewline = true
+	source := reader.Source()
+	if blank {
+		indent, _ := node.Attribute(fenceIndentAttr)
+		if position, _ := util.IndentPositionPadding(line, offset, segment.Padding, indent.(int)); position < 0 {
+			// Goldmark appended the whole line; the line holds no text past the fence's indent.
+			code = lineFeedOnly(segment, source)
+			if formula == true {
+				// A formula keeps its whole line ending, the CR of a blank CR LF included.
+				if ending := lineEndingStart(source, segment.Stop); ending >= 0 {
+					code.Start = max(segment.Start, ending)
+				}
+			}
+			code.ForceNewline = true
+		}
+		if code.Start >= code.Stop && code.Padding == 0 && !bytes.HasSuffix(line, []byte("\n")) {
+			node.SetAttribute(fenceEndsEmptyAttr, true)
+		}
 	}
-	if code.Start >= code.Stop && code.Padding == 0 && !bytes.HasSuffix(line, []byte("\n")) {
-		node.SetAttribute(fenceEndsEmptyAttr, true)
+	if formula == true {
+		reader.(*lastLineColumns).splitNext = true
+		if code.Stop > code.Start && source[code.Stop-1] == '\r' {
+			// Goldmark forces an LF after a line without one, but this CR already ends the
+			// formula's line. Adding an LF would change a lone CR into a CR LF in its source.
+			code.ForceNewline = false
+		}
 	}
 	node.Lines().Set(last, code)
 	return state
@@ -693,8 +726,18 @@ func readSource(p parser.Parser, source []byte, context parser.Context) ast.Node
 // columns left as the line's (`> ```\n> x\n>\t` holds the code `x\n  `, as it does with a line
 // feed after the tab). The line is the columns, as goldmark's reader writes a padded line's value
 // (Segment.Value); a last line its containers leave nothing of stays no line to either parser.
+//
+// Display math, in a dollar fence or a math-language code fence read as a formula, requests
+// CommonMark line endings for each body line (splitNext). Splitting before the container parsers
+// run lets them remove the prefixes after lone CRs. These lines also keep their entire line ending
+// when a container consumes a blank line (AdvanceToEOL). Other blocks keep goldmark's LF-only reader.
 type lastLineColumns struct {
 	gmtext.Reader
+	splitNext bool
+	// mathEnd is the requested line's exclusive end, or 0 outside math. lfEnd is goldmark's
+	// original LF-line end; mathEnd < lfEnd means a lone CR split that line. partStart is the
+	// start of a subsequent part set without goldmark's AdvanceLine, or -1 when its head is valid.
+	mathEnd, lfEnd, partStart int
 }
 
 func (r *lastLineColumns) PeekLine() ([]byte, gmtext.Segment) {
@@ -705,24 +748,112 @@ func (r *lastLineColumns) PeekLine() ([]byte, gmtext.Segment) {
 	return line, segment
 }
 
-// AdvanceLine drops the columns left at the source's end, which goldmark's reader keeps there, so
-// the last line is read once.
+// AdvanceLine drops the final tab padding after reading it once. For display math it also splits
+// at lone CRs. Subsequent parts reuse the known LF end instead of rescanning the suffix at each
+// CR. LF searches cover each byte at most twice; CR searches cover disjoint parts.
 func (r *lastLineColumns) AdvanceLine() {
+	splitNext := r.splitNext
+	r.splitNext = false
+	if r.mathEnd != 0 {
+		if row, current := r.Reader.Position(); current.Stop == r.mathEnd && r.mathEnd < r.lfEnd {
+			if splitNext {
+				if end := loneCREnd(r.Source(), current.Stop, r.lfEnd); end > 0 {
+					r.Reader.SetPosition(row+1, gmtext.NewSegment(current.Stop, end))
+					r.Reader.Advance(0) // forgets the peeked line
+					r.mathEnd, r.partStart = end, current.Stop
+					return
+				}
+				r.mathEnd = r.lfEnd
+			} else {
+				r.mathEnd = 0
+			}
+			// No more splits: let goldmark establish the remainder's head and column count.
+			r.Reader.AdvanceLine()
+			return
+		}
+	}
+	r.mathEnd = 0
 	r.Reader.AdvanceLine()
-	if _, segment := r.Reader.Position(); segment.Start >= len(r.Source()) {
+	row, segment := r.Reader.Position()
+	if segment.Start >= len(r.Source()) {
 		r.Reader.SetPadding(0)
+	} else if splitNext {
+		r.mathEnd, r.lfEnd, r.partStart = segment.Stop, segment.Stop, -1
+		if end := loneCREnd(r.Source(), segment.Start, segment.Stop); end > 0 {
+			r.Reader.SetPosition(row, gmtext.NewSegment(segment.Start, end))
+			r.mathEnd = end
+		}
 	}
 }
 
-// AdvanceToEOL takes every column left at the source's end, as it takes the rest of any line, so
-// an item whose content stands past them takes them all (`> -  ```\n>    x\n>\t` holds the code
-// `x`).
+// loneCREnd is the offset just past the first CR in source[from:to] that a byte other than a line
+// feed follows there, or 0 where there is none.
+func loneCREnd(source []byte, from, to int) int {
+	for from < to {
+		cr := bytes.IndexByte(source[from:to], '\r')
+		if cr < 0 {
+			return 0
+		}
+		from += cr + 1
+		if from < to && source[from] != '\n' {
+			return from
+		}
+	}
+	return 0
+}
+
+// LineOffset counts a part AdvanceLine set from its start, as goldmark's reader counts a line from
+// its own: a tab spans the columns to the next multiple of four.
+func (r *lastLineColumns) LineOffset() int {
+	if r.mathEnd == 0 || r.mathEnd >= r.lfEnd || r.partStart < 0 {
+		return r.Reader.LineOffset()
+	}
+	_, segment := r.Reader.Position()
+	if segment.Stop != r.mathEnd || segment.Start < r.partStart {
+		return r.Reader.LineOffset()
+	}
+	columns := 0
+	for _, char := range r.Source()[r.partStart:segment.Start] {
+		if char == '\t' {
+			columns += util.TabWidth(columns)
+		} else {
+			columns++
+		}
+	}
+	return columns - segment.Padding
+}
+
+// AdvanceToEOL preserves the existing final-tab handling. On display-math lines it stops at the
+// start of the line ending: a list item must leave the CR of a blank CRLF line to the formula,
+// and goldmark's LF search must not advance past the end of a line split at a lone CR.
 func (r *lastLineColumns) AdvanceToEOL() {
+	if r.mathEnd != 0 {
+		if row, segment := r.Reader.Position(); segment.Stop == r.mathEnd {
+			if ending := lineEndingStart(r.Source(), segment.Stop); ending >= 0 {
+				r.Reader.SetPosition(row, gmtext.NewSegment(max(segment.Start, ending), segment.Stop))
+				r.Reader.Advance(0) // forgets the peeked line
+				return
+			}
+		}
+	}
 	r.Reader.AdvanceToEOL()
 	if _, segment := r.Reader.Position(); segment.Start >= len(r.Source()) && segment.Padding > 0 {
 		r.Reader.Advance(0) // forgets the line offset and the peeked line
 		r.Reader.SetPadding(0)
 	}
+}
+
+// lineEndingStart is where the line ending of the line that ends at stop starts: at its CR LF's
+// CR, or at its line feed or the CR that ends it alone; -1 for the source's last line where it
+// has no line ending.
+func lineEndingStart(source []byte, stop int) int {
+	switch {
+	case source[stop-1] == '\n' && stop >= 2 && source[stop-2] == '\r':
+		return stop - 2
+	case source[stop-1] == '\n' || source[stop-1] == '\r':
+		return stop - 1
+	}
+	return -1
 }
 
 // Advance takes n of the columns left at the source's end, where goldmark's reader takes none, so

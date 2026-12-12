@@ -1,5 +1,5 @@
 {
-  "version": 16,
+  "version": 17,
   "nodes": [
     { "name": "doc" },
     { "name": "paragraph" },
@@ -9,6 +9,8 @@
     { "name": "ordered_list" },
     { "name": "list_item" },
     { "name": "code_block" },
+    { "name": "math_inline", "since": 17, "creatable_since": 18 },
+    { "name": "math_block", "since": 17, "creatable_since": 18 },
     { "name": "hr" },
     { "name": "hardbreak" },
     { "name": "image" },
@@ -215,7 +217,7 @@
         "ci_repo": {
           "kind": "string",
           "since": 14,
-          "creatable_since": 17
+          "creatable_since": 18
         }
       },
       "since": 3,
@@ -302,7 +304,7 @@
         }
       },
       "since": 13,
-      "creatable_since": 17
+      "creatable_since": 18
     }
   ]
 }

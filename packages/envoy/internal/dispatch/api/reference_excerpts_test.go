@@ -23,12 +23,12 @@ type readCountingDocs struct {
 	reads atomic.Int64
 }
 
-func (d *readCountingDocs) Text(ctx context.Context, artifactID string) (string, error) {
+func (d *readCountingDocs) Text(ctx context.Context, artifactID string) (string, bool, error) {
 	d.reads.Add(1)
 	return d.API.Text(ctx, artifactID)
 }
 
-func (d *readCountingDocs) TextWithToken(ctx context.Context, artifactID string) (string, string, error) {
+func (d *readCountingDocs) TextWithToken(ctx context.Context, artifactID string) (string, string, bool, error) {
 	d.reads.Add(1)
 	return d.API.TextWithToken(ctx, artifactID)
 }
@@ -38,7 +38,7 @@ func (d *readCountingDocs) Blocks(ctx context.Context, artifactID string) ([]mod
 	return d.API.Blocks(ctx, artifactID)
 }
 
-func (d *readCountingDocs) TextWithBlocks(ctx context.Context, artifactID string) (string, []model.ArtifactBlock, error) {
+func (d *readCountingDocs) TextWithBlocks(ctx context.Context, artifactID string) (string, []model.ArtifactBlock, bool, error) {
 	d.reads.Add(1)
 	return d.API.TextWithBlocks(ctx, artifactID)
 }
@@ -61,7 +61,7 @@ func referenceExcerptHandler(t *testing.T) (http.Handler, *store.Store, *docs.Se
 // tightest byte range, that holds the mention.
 func renderedMentionExcerpt(t *testing.T, service *docs.Service, artifactID, reference string) model.GraphExcerpt {
 	t.Helper()
-	markdown, blocks, err := service.TextWithBlocks(context.Background(), artifactID)
+	markdown, blocks, _, err := service.TextWithBlocks(context.Background(), artifactID)
 	if err != nil {
 		t.Fatalf("render %s: %v", artifactID, err)
 	}

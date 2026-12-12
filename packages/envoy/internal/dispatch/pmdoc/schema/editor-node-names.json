@@ -17,6 +17,8 @@
     "html",
     "image",
     "list_item",
+    "math_block",
+    "math_inline",
     "ordered_list",
     "paragraph",
     "plan_role",

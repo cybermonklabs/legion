@@ -283,11 +283,23 @@ type excerptBuild struct {
 	mark        func(context.Context, Pool) (int64, error)
 }
 
+// queueRecordUnstamped and excerptsMovedUnstamped are this build's halves of a version write,
+// QueueRecordExcerpts and ExcerptsMoved, in the shape main's take, for a version written with no
+// renderer stamp, as every version these tests write is, which reads as the base grammar
+// (baseGrammar).
+func queueRecordUnstamped(b *store.WriteBatch, fromID string, version int, excerpts map[Target]model.GraphExcerpt) {
+	QueueRecordExcerpts(b, fromID, version, baseGrammar, excerpts)
+}
+
+func excerptsMovedUnstamped(ctx context.Context, q store.Queryer, fromID string, version int, held []Target, excerpts map[Target]model.GraphExcerpt) ([]Target, error) {
+	return ExcerptsMoved(ctx, q, fromID, version, baseGrammar, held, excerpts)
+}
+
 // thisBuild and mainBuild are the two builds of a roll: this build's statements (excerpts.go), and
 // main's, kept above.
 var (
 	thisBuild = excerptBuild{
-		record: RecordExcerpts, queueRecord: QueueRecordExcerpts, moved: ExcerptsMoved,
+		record: RecordExcerpts, queueRecord: queueRecordUnstamped, moved: excerptsMovedUnstamped,
 		clear: ClearExcerpts, stored: StoredExcerpts, drifted: DriftedExcerptsAt, mark: MarkStaleExcerpts,
 	}
 	mainBuild = excerptBuild{

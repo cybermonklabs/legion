@@ -31,12 +31,18 @@ func TextSum(text string) [32]byte { return sha256.Sum256([]byte(text)) }
 // markdown beside it.
 //
 // The answer is shared, never copied: a caller marshals it into a response and must not write to
-// it.
+// it. It reads text with no stamp in this build's grammar (DisplayGrammarNow); a stored version
+// or a render reads in its own grammar through DisplayGrammar.DisplayJSON.
 func DisplayJSON(markdown string, mode DisplayMode) json.RawMessage {
+	return DisplayGrammarNow().DisplayJSON(markdown, mode)
+}
+
+// DisplayJSON is the display tree of markdown read in g, the one body DisplayJSON calls.
+func (g DisplayGrammar) DisplayJSON(markdown string, mode DisplayMode) json.RawMessage {
 	if markdown == "" {
 		return nil
 	}
-	return DisplayJSONOf(TextSum(markdown), markdown, mode)
+	return g.DisplayJSONOf(TextSum(markdown), markdown, mode)
 }
 
 // DisplayJSONOf is DisplayJSON for a caller that already holds the text's sum: a read that
@@ -44,17 +50,24 @@ func DisplayJSON(markdown string, mode DisplayMode) json.RawMessage {
 // reader) reads the misses through this, so the text is never hashed a second time.
 //
 // The sum must be TextSum of markdown. It is the key this reading is both looked up and kept
-// under, so a sum of another text would answer that text's tree.
+// under, so a sum of another text would answer that text's tree. It reads text with no stamp in
+// this build's grammar; a stored version or a render reads through DisplayGrammar.DisplayJSONOf.
 func DisplayJSONOf(sum [32]byte, markdown string, mode DisplayMode) json.RawMessage {
+	return DisplayGrammarNow().DisplayJSONOf(sum, markdown, mode)
+}
+
+// DisplayJSONOf is DisplayJSONOf read in g, kept under g beside sum and mode, so one text read in
+// two grammars is two trees.
+func (g DisplayGrammar) DisplayJSONOf(sum [32]byte, markdown string, mode DisplayMode) json.RawMessage {
 	if markdown == "" {
 		return nil
 	}
-	key := displayCacheKey{sum: sum, mode: mode}
+	key := displayCacheKey{sum: sum, mode: mode, grammar: g}
 	if tree, held := displayCache.Get(key); held {
 		return tree
 	}
 	displayTreeBuilds.Add(1)
-	tree := encodeDisplayTree(markdown, mode)
+	tree := encodeDisplayTree(markdown, mode, g)
 	if tree == nil {
 		return nil
 	}
@@ -73,22 +86,28 @@ func DisplayJSONOf(sum [32]byte, markdown string, mode DisplayMode) json.RawMess
 // tree the cache already holds evicts nothing and holds nothing new.
 //
 // It counts no build either (DisplayTreeBuilds), on a hit or on a miss, since no response was
-// read to make it.
+// read to make it. It reads text with no stamp in this build's grammar.
 func DisplayTreeToStore(markdown string, mode DisplayMode) json.RawMessage {
-	if markdown == "" {
+	return DisplayGrammarNow().DisplayTreeToStore(markdown, mode)
+}
+
+// DisplayTreeToStore is DisplayTreeToStore read in g, and nil where g's reading may share no
+// text_trees row (CanStore): such a reading is kept in this process alone.
+func (g DisplayGrammar) DisplayTreeToStore(markdown string, mode DisplayMode) json.RawMessage {
+	if markdown == "" || !g.CanStore(markdown) {
 		return nil
 	}
-	if tree, held := displayCache.Get(displayCacheKey{sum: TextSum(markdown), mode: mode}); held {
+	if tree, held := g.HeldDisplayTree(TextSum(markdown), mode); held {
 		return tree
 	}
-	return encodeDisplayTree(markdown, mode)
+	return encodeDisplayTree(markdown, mode, g)
 }
 
 // encodeDisplayTree reads markdown for display in mode and encodes that reading, or answers nil
 // where the encoding failed - which only an attribute no JSON holds could cause, and which is
 // logged and costs a reader the markdown beside the tree and never the answer.
-func encodeDisplayTree(markdown string, mode DisplayMode) json.RawMessage {
-	tree, err := json.Marshal(ReadForDisplay(markdown, mode).toDisplayJSON())
+func encodeDisplayTree(markdown string, mode DisplayMode, grammar DisplayGrammar) json.RawMessage {
+	tree, err := json.Marshal(grammar.ReadForDisplay(markdown, mode).toDisplayJSON())
 	if err != nil {
 		slog.Warn("dispatch: display tree encoding failed", "error", err)
 		return nil
@@ -97,15 +116,15 @@ func encodeDisplayTree(markdown string, mode DisplayMode) json.RawMessage {
 }
 
 // HeldDisplayTree is the display tree this process already holds of the text whose SHA-256 is
-// sum, read in mode, and whether it holds one at all. It is the key DisplayJSONOf looks that
-// reading up under (displayCacheKey), which is the key the stored trees are keyed by too, so a
-// caller holding the sum asks without the text and without hashing it again.
+// sum, read in mode and in g, and whether it holds one at all. It is the key DisplayJSONOf looks
+// that reading up under (displayCacheKey), which is the key the stored trees are keyed by too, so
+// a caller holding the sum asks without the text and without hashing it again.
 //
 // A caller asks this to leave a text out of a read it would otherwise make - the query of the
 // stored trees a request's display tree reader runs - so the answer is about this process alone
 // and says nothing about the table. It marks the entry used, as the shaping that follows does.
-func HeldDisplayTree(sum [32]byte, mode DisplayMode) (json.RawMessage, bool) {
-	return displayCache.Get(displayCacheKey{sum: sum, mode: mode})
+func (g DisplayGrammar) HeldDisplayTree(sum [32]byte, mode DisplayMode) (json.RawMessage, bool) {
+	return displayCache.Get(displayCacheKey{sum: sum, mode: mode, grammar: g})
 }
 
 // PutStoredDisplayTree puts a tree this process did not read - the text_trees row of the text
@@ -129,11 +148,18 @@ func HeldDisplayTree(sum [32]byte, mode DisplayMode) (json.RawMessage, bool) {
 //
 // The tree is kept as it is handed over and charged its array's capacity (displayCacheEntrySize),
 // so the caller hands over an array of its own grown by append, as texttrees.Table.ReadKeys does.
+// It keeps the row as the reading of text with no stamp in this build's grammar.
 func PutStoredDisplayTree(sum [32]byte, mode DisplayMode, tree json.RawMessage) {
+	DisplayGrammarNow().PutStoredDisplayTree(sum, mode, tree)
+}
+
+// PutStoredDisplayTree is PutStoredDisplayTree of the reading in g. Its caller puts a row only
+// for a text g.CanStore admits, where the row is g's reading too.
+func (g DisplayGrammar) PutStoredDisplayTree(sum [32]byte, mode DisplayMode, tree json.RawMessage) {
 	if len(tree) == 0 {
 		return
 	}
-	keepDisplayTree(displayCacheKey{sum: sum, mode: mode}, tree)
+	keepDisplayTree(displayCacheKey{sum: sum, mode: mode, grammar: g}, tree)
 }
 
 var displayTreeBuilds atomic.Uint64
@@ -160,29 +186,30 @@ const DisplayHighlightMark = "searchHighlight"
 
 // DisplaySnippetJSON is the display tree of a search hit's snippet: markdown, the snippet already
 // read out of its source and balanced where it is a cut (SearchSnippet), read for display as it
-// stands in mode, the mode of the text it was cut from (texttrees.ModeOfKind), with
-// DisplayHighlightMark over every range the sentinels start and stop named. It does not balance
-// the markdown again: SearchSnippet, reading in the same mode, decided where the snippet is a cut
-// and where it is code, which no balancing of the snippet alone can see. The sentinels ride
-// through the read rather than being taken out before it, because they are private-use
-// characters, which the parser reads as ordinary word characters and leaves in the text nodes
-// they fall in: a tree walk then has their exact places, where an offset into the markdown would
-// have had to survive both the snippet's reading and the parse. The same reading leaves the ones
-// the query matched in an address or a caption in the attribute they fall in, and the walk takes
-// those out (highlightSnippet). Under DisplayBody, any sentinels inside an HTML comment are
-// dropped with that comment before the highlight walk runs; because ts_headline marks one word at
-// a time, a start and its stop stand together inside the comment and never leave the walk's
-// highlight state unbalanced (the same invariant highlightSnippet relies on when stripping
-// attributes).
+// stands in mode, the mode of the text it was cut from (texttrees.ModeOfKind), and in grammar, the
+// grammar of that text (a stored version's DisplayRenderingGrammar of its stamp,
+// DisplayGrammarNow for a text with no stamp), with DisplayHighlightMark over every range the
+// sentinels start and stop named. It does not balance the markdown again: SearchSnippet, reading in
+// the same mode and grammar, decided where the snippet is a cut and where it is code, which no
+// balancing of the snippet alone can see. The sentinels ride through the read rather than being
+// taken out before it, because they are private-use characters, which the parser reads as ordinary
+// word characters and leaves in the text nodes they fall in: a tree walk then has their exact
+// places, where an offset into the markdown would have had to survive both the snippet's reading
+// and the parse. The same reading leaves the ones the query matched in an address or a caption in
+// the attribute they fall in, and the walk takes those out (highlightSnippet). Under DisplayBody,
+// any sentinels inside an HTML comment are dropped with that comment before the highlight walk
+// runs; because ts_headline marks one word at a time, a start and its stop stand together inside
+// the comment and never leave the walk's highlight state unbalanced (the same invariant
+// highlightSnippet relies on when stripping attributes).
 //
 // The snippet is read fresh rather than from the cache: every query cuts its own headline, so a
 // cached snippet would be a tree nothing asks for again, taking the room of a body many readers
 // do share.
-func DisplaySnippetJSON(markdown, start, stop string, mode DisplayMode) json.RawMessage {
+func DisplaySnippetJSON(markdown, start, stop string, mode DisplayMode, grammar DisplayGrammar) json.RawMessage {
 	if markdown == "" {
 		return nil
 	}
-	tree := ReadForDisplay(markdown, mode)
+	tree := grammar.ReadForDisplay(markdown, mode)
 	highlightSnippet(tree, start, stop, false)
 	encoded, err := json.Marshal(tree.toDisplayJSON())
 	if err != nil {
@@ -379,11 +406,12 @@ func highlighted(marks []Mark) []Mark {
 	return append(out, Mark{Type: DisplayHighlightMark})
 }
 
-// displayCacheKey finds one reading of one text: the SHA-256 of the markdown and the mode it was
-// read in, since the two modes read the same text into different trees.
+// displayCacheKey finds one reading of one text: the SHA-256 of the markdown, the mode it was
+// read in and the grammar, since each of those can read the same text into a different tree.
 type displayCacheKey struct {
-	sum  [sha256.Size]byte
-	mode DisplayMode
+	sum     [sha256.Size]byte
+	mode    DisplayMode
+	grammar DisplayGrammar
 }
 
 // displayCache is the process's one display-tree cache, held for the process's life: a tree is
@@ -407,8 +435,8 @@ var displayCache = bytelru.New[displayCacheKey, json.RawMessage](DisplayCacheByt
 // bytelru makes its map afresh each time it has evicted half as many entries as it holds, the most
 // an entry held at any reading was 287 bytes (trees of 5,200 bytes), every run ended 0.89 MB or
 // more under the bound, the cache's heap moved by at most 0.06 MB over its last 20 turnovers, and
-// runs of 200 turnovers held at most 284 bytes an entry. The charge, this and the key's 40 bytes,
-// is 360 bytes, 73 above the worst of those.
+// runs of 200 turnovers held at most 284 bytes an entry. The charge is this constant
+// plus the key's own size (displayCacheEntrySize).
 const displayCacheEntryBytes = 320
 
 func keepDisplayTree(key displayCacheKey, tree json.RawMessage) {

@@ -255,7 +255,7 @@ func TestAnExcerptReadOfAnOlderVersionIsDeferredAndRetriedUntilItCutsTheListedOn
 	}
 	// Version 2's cut, which every row must come to hold: each differs from version 1's, so a row
 	// holding version 1's text is one the reconciliation cut from the older read.
-	markdown, blocks, err := writer.TextWithBlocks(ctx, document)
+	markdown, blocks, _, err := writer.TextWithBlocks(ctx, document)
 	if err != nil {
 		t.Fatalf("read version %d: %v", listed, err)
 	}
@@ -846,7 +846,7 @@ func TestAnEmptyReadOfAnOlderVersionIsDeferredAndRetriedUntilItCutsTheListedOne(
 	}
 	// Version 2 cuts an excerpt for every mention, so a row holding none stamped 2 holds the
 	// empty read's cut.
-	markdown, blocks, err := writer.TextWithBlocks(ctx, document)
+	markdown, blocks, _, err := writer.TextWithBlocks(ctx, document)
 	if err != nil {
 		t.Fatalf("read version %d: %v", listed, err)
 	}

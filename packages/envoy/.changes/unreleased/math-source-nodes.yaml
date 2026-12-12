@@ -1,0 +1,60 @@
+kind: Added
+body: |-
+  Read and edit stored inline and block math nodes at block schema version 17, preserving LaTeX source.
+  Creation remains staged until schema 18; ordinary Markdown keeps the previous grammar and drawing.
+  Existing native math nodes use a lazy KaTeX renderer, and formula errors leave their source visible.
+  Native display fences keep stored math distinct from legacy math-language code blocks.
+  Rebuilds keep formulas only in versions stamped at or above renderer version 100, the fixed math-grammar boundary.
+  Stored versions use the writer's grammar: this release stamps existing math and staged writes 100, and ordinary text the base's `RendererVersion`; an empty inline formula does not select math.
+  Every other version reads its dollars as text, whether or not the reading build creates math.
+  An actual math-creating release must raise its renderer version above 100.
+  Each comparison of a stored version reads both sides by their own grammar, so replacing a formula with the same bytes as text writes a new version, sends the edit notice, carries no approval or Keep, and moves the block's changed version, while literal dollars respelled for the other grammar still read as the same text everywhere but the block index, which dates such a block at the new version.
+  Decision text checksums retain the raw SHA-256 for base-grammar and dollar-free words, and separate dollar-bearing words by their rendering grammar, so keeping literal dollars never keeps equal bytes as a formula.
+  Stored-text edit checks read both the previous and the new rendering in their writer's grammar, preserving old mismatches without excusing new ones beside existing formulas.
+  Settlement counts a change of writing grammar as content even when rendered bytes match.
+  A failed token encoding or an unchanged whole-text upload retains the renderer stamp, so losing a token never makes a later rebuild drop formulas.
+  Deferred block dating, retained windows, decisions, task counts and spec extraction read each stored version in its own grammar.
+  Live coverage, results, footnotes and display trees retain their rendering's grammar without enabling formula creation for fresh request input.
+  Reference-graph text, search snippets, ambiguous block candidates and question maps retain their version's grammar; decision wording and rewrites retain their own rendering's grammar.
+  An unchanged ask question keeps its inner blocks only in the grammar the edit reads, so equal formula and literal-text bytes still replace the question.
+  A document mention's stored excerpt moves to the version that records it when the excerpt holds a `$` and the two versions read in different grammars, so the references panel draws it as the version it stands for reads it.
+  Document growth checks and renderer probes read formula source in the same grammar as the rendering they judge.
+  A refused edit names a find in its place only where the build reads that find back to the same text, so a build that only reads math names none across a formula.
+  Document-version JSON answers renderer_version beside its markdown, null where unstamped; reads with blocks answer the stamp of this build's rendering, and dispatchblocks reads requirements and other typed blocks by that stamp.
+  Formula source stays literal through CLI display-math edits and reference decoration; streaming prose retains unchanged previews.
+  Both parsers avoid repeated scans after an unclosed inline-math opener, keeping failed lookahead linear in the source length.
+  Surrounding inline formula marks survive collaborative saves, including link updates and removal.
+  Display fences keep browser indentation, tight-list spacing and every carriage return of their source, and formulas contribute their source to image alternative text.
+  A carriage return inside a display formula ends its line in both writers and both readers, as CommonMark ends one, so a formula in a quote or list item reads the same from either engine's Markdown; ordinary Markdown and code keep Go's line endings.
+  Each write of a text a reader is shown as a display tree keeps every byte of its display formulas' bodies and converts line endings elsewhere as before: comments, messages, answers, ask questions and options, resolution reasons and decline notes, approval questions with their summaries, priority descriptions, reasoning texts, constraint fields, result readings, the reason an issue is not architectural, and imported component prose.
+  A write that trims such a text finds its formulas in the trimmed text it stores, and an architecture sync whose read of that prose panics records the failure on its source and answers an internal error.
+  A whitespace-only line in a footnoted display formula keeps the source's whitespace without gaining the footnote's indentation.
+  Math typing scans escapes without backtracking; ordinary stored display trees retain their existing version.
+  A binary that reaches an older store before its type migration installs only the native elements that store version reads.
+  Inline formulas charge their live element and raw source text to the write's element budget; ordinary Markdown admission is unchanged.
+  Empty inline formulas are omitted from writes and removed from the editor when the caret leaves; empty display formulas retain tight-list spacing.
+  Selection formatting covers inline formulas, and reference links preserve their rendered formula DOM and MathML.
+  Each edge of an inline formula is one caret stop: arrow keys move into its source and back out beside it, and Backspace or Delete at an end of the source moves out without deleting, so a typed character goes into the source or right beside the formula, never in place of a formula the person did not select.
+  A selection that reaches into an inline formula's source from outside it, by mouse or by Shift with an arrow, Home or End key, holds the whole formula or none of it, so formatting it covers the formula with one mark.
+  A test-only staged server advertises its staged writers so a staged dashboard can create and save formulas through normal document admission.
+  Creating builds preserve image alternative text and literal dollars immediately before formulas without changing ordinary Markdown output.
+  Inline source normalization preserves balanced text groups, one that opens inside a verb's content included, and verbatim percent signs, with a linear comment scan.
+  Canonical inline verb sources take linear work on unclosed verbs, use only single-unit BMP fallback delimiters, and split content repeatedly when it exhausts every delimiter.
+  Line folding preserves closed verb content even when earlier unclosed verbs reserve every available delimiter.
+  Canonical inline sources keep the character that `\char` takes after its backtick: in a table cell an escaped pipe there is written as the pipe alone (`\char`\|` is `\char`|`) instead of `\Vert`, and whitespace or a control space there that ends the source is written as the character's number (`\char`\ ` is `\char32`) instead of being trimmed or written `\space`.
+  A verb that `\char` takes, or the control word `\verb` whose delimiter closes nothing on its line, is written `v`, the character `\char` reads from it (`\char`\verb!a\|b!` is `\char`v`), so the canonical form neither respells, splits nor closes it and draws exactly as its source does.
+  Both writers protect formula boundaries from later braces while preserving live typed source and following comment positions.
+  A later literal brace uses a source-preserving soft line ending or code-span padding before any contextual rewrite; a text line ending before inline HTML keeps the same formula source in both writers.
+  After a formula holding an open text group, the browser preserves a code span's literal line endings as Go does, so a brace on a later code line does not join the formula's line; boundary slots prefer a free one- or two-backtick fence, and padding is accepted only when every value line, including its closing padding and fence, stays in the paragraph.
+  In the math grammar a bare URL is checked against the following Markdown as written and bounded explicitly where an escaped text dollar would let the URL absorb a later formula.
+  An editor-only formula beside raw HTML with no line slot splits only the literal verb content that holds an apparent text group, choosing safe delimiters for each part instead of inserting a visible space.
+  Split verbs after a control word or script marker stay inside one argument group, including an operator followed by limits.
+  Math-grammar footnote references and definitions escape label braces together, while base-grammar labels keep their previous bytes; stored-math documents use the same grammar on a non-creating browser.
+  Paragraph hard breaks before inline HTML end the formula's written line in both writers.
+  HTML on the next line leaves the earlier formula's source unchanged.
+  Both readers read a formula that opens right after another formula's closing dollar, as Pandoc does, so `$x$$y$` is the formulas `x` and `y` and both writers keep two adjacent formulas with nothing between them.
+  The browser's writer, as Go's does, writes a digit that opens a text right after a formula, with no mark syntax between, as a numeric character reference (`$x$&#49;`), since a formula's closing dollar before a digit closes nothing.
+  The structural exchange (`dispatch-exchange-v1`) carries both math nodes: a display formula's source is its envelope's body byte for byte, and a header `math` key, written only where the document holds a formula, has every inline body written and read with math, so a formula reads back as one and a text dollar as text; a document holding no formula is exchanged in the same bytes, with no `math` key.
+  An exchange with no `math` key reads its inline dollars as text on every build, including a build that creates math.
+  The pre-mortem conversion cuts a document's newest version in the grammar of its renderer stamp and writes each cut in the converting build's input grammar, so a base-stamped `$x$` stays text on a build that creates math.
+  It refuses with `400 ARTIFACT_INPUT` a math-stamped version the math grammar's parser cannot read, and, naming the section, a cut it cannot write in that input grammar: a math-stamped formula on a build that creates no math, a `math`-language code block on a build that creates math, whatever its stamp, and a cut it reads again by its stamp that the stamp's grammar cannot read on its own, such as a section that a heading inside a typed block cuts short.

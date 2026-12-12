@@ -27,33 +27,46 @@ var ErrTargetNotFound = errors.New("target not found")
 var ErrTargetSpansBlocks = errors.New("target spans textblocks")
 
 // ErrMarkNotAllowed is the refusal of a mark on text that stands where the schema allows no mark of
-// its type: an ask's in a code block, or any anchor's in front matter. The refusal is a
-// *MarkNotAllowedError, which is ErrSchema too, so a caller that only knows ErrSchema still sees
-// it, and one that wrote the text itself can tell it apart from a fault of the document or the
-// server.
+// its type: an ask's in a code block, any anchor's in front matter, or any mark's in a formula's
+// source. The refusal is a *MarkNotAllowedError, which is ErrSchema too, so a caller that only
+// knows ErrSchema still sees it, and one that wrote the text itself can tell it apart from a fault
+// of the document or the server.
 var ErrMarkNotAllowed = errors.New("mark not allowed on this text")
 
 type MarkNotAllowedError struct {
-	Mark      string
+	Mark string
+	// Textblock is the textblock holding the refused text, or the formula, math_inline or
+	// math_block, whose source it is.
 	Textblock string
 	// At is where the text run holding the refused text begins in the document - its block's whole
-	// text, not where the refused range starts. A code block or the front matter holds its text as
-	// one run, so two refusals with the same Textblock and At are one place, and two with different
-	// At are two places of one kind.
+	// text, not where the refused range starts - or where its formula begins. A code block or the
+	// front matter holds its text as one run, so two refusals with the same Textblock and At are
+	// one place, and two with different At are two places of one kind.
 	At int
+	// Formula is the source of the formula Textblock names, which the refusal quotes.
+	Formula string
 }
 
+// Error names the mark and where it may not stand, and says nothing of the schema: the document is
+// inside it, and the refused range is the caller's, so the words a route answers it with tell the
+// caller what to move rather than that the document is broken.
 func (e *MarkNotAllowedError) Error() string {
-	return fmt.Sprintf("%s: mark %q is not allowed in %s", ErrSchema, e.Mark, e.Place())
+	switch e.Textblock {
+	case "math_inline":
+		return fmt.Sprintf("mark %q is not allowed inside the source of the inline formula %q; mark text outside the formula, or text that holds its whole source", e.Mark, e.Formula)
+	case "math_block":
+		return fmt.Sprintf("mark %q is not allowed in the source of the display formula %q; mark text outside the formula", e.Mark, e.Formula)
+	}
+	return fmt.Sprintf("mark %q is not allowed in %s", e.Mark, e.Place())
 }
 
 func (e *MarkNotAllowedError) Is(target error) bool {
 	return target == ErrMarkNotAllowed || target == ErrSchema
 }
 
-// Place names, for a person, where the refused text stands: "a code block", or "the front matter"
-// for text no textblock holds, since in a document inside the schema only front matter holds text
-// outside a paragraph, heading or code block.
+// Place names, for a person, where the refused text stands: "a code block", "the source of an
+// inline formula", or "the front matter" for text no textblock holds, since in a document inside
+// the schema only front matter holds text outside a paragraph, heading, code block or formula.
 func (e *MarkNotAllowedError) Place() string {
 	singular, _ := e.place()
 	return singular
@@ -76,6 +89,10 @@ func (e *MarkNotAllowedError) place() (singular, plural string) {
 		return "the front matter", ""
 	case "code_block":
 		return "a code block", "code blocks"
+	case "math_inline":
+		return "the source of an inline formula", "inline formula sources"
+	case "math_block":
+		return "the source of a display formula", "display formula sources"
 	}
 	return e.Textblock, e.Textblock + "s"
 }
@@ -759,6 +776,13 @@ func flattenedTextSize(doc *Node) (units, bytes int) {
 // doubling, which on a document whose paragraph is a mebibyte long was most of what a cold
 // one-word edit allocated (sjawhar/legion#2522). links says to record the URL and title of each
 // link's units (flattenedText.links), which only a quote's reading needs.
+//
+// An inline formula's source carries no mark: the marks around the formula are the formula's own,
+// and the walk reads the formula as one run under them (markRuns). So its source's units, and the
+// gap written on each side of the source, whose position lies inside the formula, are read under
+// the formula's marks: a quote that spells a link or a bold span around a formula spells it over
+// the formula's units too, as over the text beside it, and the document's units carry the same
+// markup.
 func buildFlattenedText(doc *Node, links bool) flattenedText {
 	units, bytes := flattenedTextSize(doc)
 	var out strings.Builder
@@ -767,20 +791,42 @@ func buildFlattenedText(doc *Node, links bool) flattenedText {
 	marks := make([]inlineMarkup, 0, units)
 	var linked []linkedUnits
 	lastEnd := -1
-	walk(doc, func(node *Node, _ []int, pos, end int) bool {
-		if node.Type != "text" {
-			return true
+	// lastFormula is the formula whose source the last run written was, nil where that run was a
+	// text.
+	var lastFormula *Node
+	markRuns(doc, func(node *Node, text string, pos, end int) bool {
+		formula := node.Type == "math_inline"
+		if formula {
+			// A formula holding no text node writes neither a unit nor a gap. The units of one
+			// that does stand inside it, after its opening token and before its closing one.
+			if len(node.Children) == 0 {
+				return true
+			}
+			pos, end = pos+1, end-1
 		}
 		if lastEnd >= 0 && lastEnd != pos {
+			// The gap stands at lastEnd: inside the formula the last run was the source of, or at
+			// the start of the formula this run is the source of.
+			gapFormula := lastFormula
+			if gapFormula == nil && formula && lastEnd == pos-1 {
+				gapFormula = node
+			}
+			var gap inlineMarkup
+			if gapFormula != nil {
+				gap = nodeInlineMarkup(gapFormula)
+			}
 			out.WriteByte(' ')
 			positions = append(positions, lastEnd)
-			marks = append(marks, 0)
+			marks = append(marks, gap)
+			if links && gap&inlineMarkupLink != 0 {
+				linked = append(linked, linkedUnits{from: len(positions) - 1, to: len(positions), link: linkOf(gapFormula.Marks)})
+			}
 		}
 		markup := nodeInlineMarkup(node)
 		from := len(positions)
 		// A quote is matched against the text every read serves, so a browser's U+0000 is U+FFFD
 		// here too; both are one UTF-16 unit, so no position moves.
-		for _, char := range nulAsReplacement(node.Text) {
+		for _, char := range nulAsReplacement(text) {
 			out.WriteRune(char)
 			width := 1
 			if char > 0xffff {
@@ -795,7 +841,10 @@ func buildFlattenedText(doc *Node, links bool) flattenedText {
 		if links && markup&inlineMarkupLink != 0 {
 			linked = append(linked, linkedUnits{from: from, to: len(positions), link: linkOf(node.Marks)})
 		}
-		lastEnd = end
+		lastEnd, lastFormula = end, nil
+		if formula {
+			lastFormula = node
+		}
 		return true
 	})
 	return flattenedText{value: out.String(), positions: positions, marks: marks, links: linked, forms: &textForms{}}
@@ -1302,14 +1351,12 @@ func distance(left, right int) int {
 // MarkSpans is the text a mark identity covers as ranges, in document order: its text runs, each
 // joined to the next when no text without the mark lies between them, so a run at a textblock's
 // end and one at the next textblock's start are one span across the boundary between them, as the
-// browser editor takes them, while text without the mark ends a span.
+// browser editor takes them, while text without the mark ends a span. An inline formula is one run
+// (markRuns).
 func MarkSpans(doc *Node, markType, id string) []Range {
 	var spans []Range
 	between := false
-	walk(doc, func(node *Node, _ []int, pos, end int) bool {
-		if node.Type != "text" {
-			return true
-		}
+	markRuns(doc, func(node *Node, _ string, pos, end int) bool {
 		if !nodeHasMarkID(node, markType, id) {
 			between = true
 			return true
@@ -1323,6 +1370,25 @@ func MarkSpans(doc *Node, markType, id string) []Range {
 		return true
 	})
 	return spans
+}
+
+// markRuns is walk over the runs a mark covers, in document order: each text run, with its text,
+// and each inline formula as one run over its whole span, with its source as its text. The editor
+// stores a mark that covers a whole formula on the formula (proof-editor's math.ts), and a
+// formula's source carries no mark (validateNode), so the formula's own marks are its run's and
+// its source is no run of its own. visit returning false stops the walk.
+func markRuns(doc *Node, visit func(node *Node, text string, pos, end int) bool) {
+	formulaEnd := -1
+	walk(doc, func(node *Node, _ []int, pos, end int) bool {
+		switch {
+		case node.Type == "math_inline":
+			formulaEnd = end
+			return visit(node, MathSource(node), pos, end)
+		case node.Type != "text" || pos < formulaEnd:
+			return true
+		}
+		return visit(node, node.Text, pos, end)
+	})
 }
 
 // FindMark finds the first document-contiguous range covered by a mark identity, the first of
@@ -1360,10 +1426,7 @@ func FindMarks(doc *Node, keys []MarkRef) map[MarkRef]MarkFound {
 	unfinished := len(wanted)
 	var open []*markSearch
 	run := 0
-	walk(doc, func(node *Node, _ []int, pos, end int) bool {
-		if node.Type != "text" {
-			return true
-		}
+	markRuns(doc, func(node *Node, text string, pos, end int) bool {
 		run++
 		for _, mark := range node.Marks {
 			id, ok := mark.Attrs.ID().Get()
@@ -1381,7 +1444,7 @@ func FindMarks(doc *Node, keys []MarkRef) map[MarkRef]MarkFound {
 				search.found = MarkFound{Range: Range{From: pos, To: pos}, Attrs: mark.Attrs}
 				open = append(open, search)
 			}
-			search.add(node.Text, pos, end)
+			search.add(text, pos, end)
 		}
 		kept := open[:0]
 		for _, search := range open {
@@ -1500,13 +1563,14 @@ type Marked struct {
 }
 
 // ListMarks returns each distinct Proof or Dispatch mark identity in document
-// order, with the author its first run names. doc must be a tree Validate accepts: the walk
-// descends into every node's children and computes no positions.
+// order, with the author its first run names, an inline formula being a run of its own
+// (markRuns). doc must be a tree Validate accepts: the walk descends into every node's children
+// and computes no positions.
 func ListMarks(doc *Node) []Marked {
 	seen := make(map[MarkRef]struct{})
 	var marked []Marked
 	Walk(doc, func(node *Node) bool {
-		if node.Type != "text" {
+		if node.Type != "text" && node.Type != "math_inline" {
 			return true
 		}
 		for _, mark := range node.Marks {
@@ -1600,6 +1664,13 @@ func (w *MarkWriter) Mark(txn *crdt.Transaction, r Range, mark Mark) error {
 	first := sort.Search(len(spans), func(index int) bool { return spans[index].To > r.From })
 	last := first
 	for ; last < len(spans) && spans[last].From < r.To; last++ {
+		if formula := spans[last].formula; formula != nil && !formula.markedWhole(r) {
+			source, _, _, err := yFormulaSource(formula.element)
+			if err != nil {
+				return err
+			}
+			return &MarkNotAllowedError{Mark: mark.Type, Textblock: formula.element.NodeName, At: formula.From, Formula: source}
+		}
 		if !markAllowedInTextblock(mark.Type, spans[last].textblock) {
 			return &MarkNotAllowedError{Mark: mark.Type, Textblock: spans[last].textblock, At: spans[last].From}
 		}
@@ -1609,12 +1680,93 @@ func (w *MarkWriter) Mark(txn *crdt.Transaction, r Range, mark Mark) error {
 	}
 
 	attributes := crdt.Attributes{markAttributeKey(mark): markAttributeValue(mark)}
+	var formula *crdt.YXmlElement
 	for _, span := range spans[first:last] {
+		if span.formula != nil {
+			if span.formula.element != formula {
+				formula = span.formula.element
+				if err := markFormula(txn, formula, mark); err != nil {
+					return err
+				}
+			}
+			continue
+		}
 		from := max(r.From, span.From) - span.From
 		to := min(r.To, span.To) - span.From
 		span.text.Format(txn, from, to-from, attributes)
 	}
 	return nil
+}
+
+// yFormula is the formula element a Yjs text is the source of, with the element's ProseMirror
+// range.
+type yFormula struct {
+	element *crdt.YXmlElement
+	Range
+}
+
+// markedWhole reports whether a mark over r goes on the formula: r holds an inline formula's whole
+// source (FormulaSourceReach), and the formula carries the mark itself, as the editor marks a
+// formula a mark covers whole (markRuns). A display formula carries none (validateNode), and a
+// mark over part of a source has no node to stand on, since the source carries none either.
+func (f *yFormula) markedWhole(r Range) bool {
+	_, _, holds := FormulaSourceReach(f.Range, r)
+	return f.element.NodeName == "math_inline" && holds
+}
+
+// FormulaSourceReach is how a range r reaches into the source of the formula whose ProseMirror
+// range is formula, the source standing one past the formula's start to one before its end:
+// overlaps, whether r takes in any of it; inside, whether r lies within it; and holds, whether r
+// holds all of it. A range that is exactly the source is inside and holds it. A range that holds
+// the source holds the formula, whatever of its edges the range reaches: a quote ends at the
+// formula's last source character as readily as past it. The mark writer (MarkWriter.Mark) and a
+// document edit (docs' formulaReach) read a range against a formula by this one rule.
+func FormulaSourceReach(formula, r Range) (overlaps, inside, holds bool) {
+	from, to := formula.From+1, formula.To-1
+	return r.From < to && r.To > from, r.From >= from && r.To <= to, r.From <= from && r.To >= to
+}
+
+// markFormula writes mark on an inline formula element, among the marks its mathMarksAttr
+// attribute holds, under the key a text run holds the mark under (markAttributeKey). The held map
+// is the document's own, so a new one replaces it.
+func markFormula(txn *crdt.Transaction, element *crdt.YXmlElement, mark Mark) error {
+	value, _ := element.GetAttributeValue(mathMarksAttr)
+	held, ok := rawMarkAttrs(value)
+	if !ok {
+		return fmt.Errorf("%w: inline math marks: want object, got %T", ErrSchema, value)
+	}
+	marks := make(map[string]any, len(held)+1)
+	for key, attrs := range held {
+		marks[key] = attrs
+	}
+	marks[markAttributeKey(mark)] = map[string]any(markAttributeValue(mark))
+	element.SetAttributeValue(txn, mathMarksAttr, marks)
+	return nil
+}
+
+// unmarkFormula takes the markType mark whose id is id off an inline formula element, reporting
+// whether it carried one.
+func unmarkFormula(txn *crdt.Transaction, element *crdt.YXmlElement, markType, id string) (bool, error) {
+	value, _ := element.GetAttributeValue(mathMarksAttr)
+	held, ok := rawMarkAttrs(value)
+	if !ok {
+		return false, fmt.Errorf("%w: inline math marks: want object, got %T", ErrSchema, value)
+	}
+	kept := make(map[string]any, len(held))
+	for key, attrs := range held {
+		if yattrToMarkName(key) != markType || markAttributeID(markType, attrs) != id {
+			kept[key] = attrs
+		}
+	}
+	switch {
+	case len(kept) == len(held):
+		return false, nil
+	case len(kept) == 0:
+		element.DeleteAttribute(txn, mathMarksAttr)
+	default:
+		element.SetAttributeValue(txn, mathMarksAttr, kept)
+	}
+	return true, nil
 }
 
 func markAllowedInTextblock(markType, textblock string) bool {
@@ -1637,15 +1789,23 @@ func markAttributeValue(mark Mark) crdt.Attributes {
 	return value
 }
 
+// yTextRange is a non-empty Yjs text's ProseMirror range, with the textblock holding it and the
+// formula it is the source of, nil for any other text.
 type yTextRange struct {
 	text      *crdt.YXmlText
 	textblock string
+	formula   *yFormula
 	Range
 }
 
 type yTextNode struct {
 	text      *crdt.YXmlText
 	textblock string
+	formula   *yFormula
+	// width is the ProseMirror width of an inline formula's source that Read gives in a form
+	// other than the room's text (yFragmentLocations), 0 for any other text, which is as wide as
+	// the room holds it.
+	width int
 }
 
 type textLocation struct {
@@ -1659,7 +1819,7 @@ type textLocation struct {
 func yTextRanges(frag *crdt.YXmlFragment) ([]yTextRange, error) {
 	var texts []yTextNode
 	var locations []textLocation
-	if _, err := yFragmentLocations(frag, "", 1, 0, &texts, &locations); err != nil {
+	if _, err := yFragmentLocations(frag, "", nil, false, 1, 0, &texts, &locations, nil); err != nil {
 		return nil, err
 	}
 
@@ -1667,6 +1827,9 @@ func yTextRanges(frag *crdt.YXmlFragment) ([]yTextRange, error) {
 	location := 0
 	for _, current := range texts {
 		length := current.text.Len()
+		if current.width != 0 {
+			length = current.width
+		}
 		if length == 0 {
 			continue
 		}
@@ -1689,6 +1852,7 @@ func yTextRanges(frag *crdt.YXmlFragment) ([]yTextRange, error) {
 		ranges = append(ranges, yTextRange{
 			text:      current.text,
 			textblock: current.textblock,
+			formula:   current.formula,
 			Range:     Range{From: from, To: to},
 		})
 	}
@@ -1699,16 +1863,25 @@ func yTextRanges(frag *crdt.YXmlFragment) ([]yTextRange, error) {
 }
 
 // yFragmentLocations appends each Yjs text among frag's children, which stand depth levels below
-// the document, to texts with the textblock holding it. When locations is not nil, it also appends
+// the document, to texts with the textblock holding it and the formula it is the source of
+// (formula, for frag's own texts). When locations is not nil, it also appends
 // the range of each text node walk would visit among them in the Node shape the fragment reads as,
 // with each text's delta operations as text nodes and each element as a node of its name and no
 // text, where the children start at ProseMirror position pos, and returns their size as nodeSize
 // counts it. It sizes and enters elements by walk's own rules (isOpaqueNodeType, opaqueNodeSize,
 // boundaryTokens): an element named text is a text run of no width, and no Yjs text inside it or
-// a leaf-named element is located. It refuses a node past MaxTreeDepth as Read does: an element,
-// or a text holding anything, which Read makes a text node of. Its refusals, met in document order
-// during the one traversal, precede any refusal from aligning texts with locations.
-func yFragmentLocations(frag *crdt.YXmlFragment, textblock string, depth, pos int, texts *[]yTextNode, locations *[]textLocation) (int, error) {
+// a leaf-named element is located. An inline formula is sized by the source Read gives it, its
+// canonical form (canonicalFormula), so the positions a caller finds in Read's tree name the same
+// places here: a formula Read drops (dropsFormula) takes no position, and one of unmarked texts
+// alone (yFormulaSource) whose room text is another form of its source is one run of the
+// canonical source's width (CanonicalInlineSource), named by its first text; a formula holding
+// anything else is walked as any element. No caller writes at a position inside a source: a mark
+// there is refused, and one holding the whole source goes on the formula. It refuses an embed in a
+// formula's text before deciding whether Read drops the formula, as Read does. It checks element
+// depth while reading, as Read does, and text depth only for text that Read keeps for validateNode
+// to check. Its refusals precede any refusal from aligning texts with locations. cell is whether
+// frag stands in a table cell, where an inline formula's canonical source is a cell's.
+func yFragmentLocations(frag *crdt.YXmlFragment, textblock string, formula *yFormula, cell bool, depth, pos int, texts *[]yTextNode, locations *[]textLocation, sources map[*crdt.YXmlElement]string) (int, error) {
 	start := pos
 	for _, child := range frag.Children() {
 		switch current := child.(type) {
@@ -1718,7 +1891,7 @@ func yFragmentLocations(frag *crdt.YXmlFragment, textblock string, depth, pos in
 					return 0, err
 				}
 			}
-			*texts = append(*texts, yTextNode{text: current, textblock: textblock})
+			*texts = append(*texts, yTextNode{text: current, textblock: textblock, formula: formula})
 			delta, err := yTextDeltaInTransaction(current)
 			if err != nil {
 				return 0, err
@@ -1746,6 +1919,37 @@ func yFragmentLocations(frag *crdt.YXmlFragment, textblock string, depth, pos in
 				innerBlock = name
 			}
 			opaque := isOpaqueNodeType(name)
+			if name == "math_inline" && locations != nil {
+				held, first, plain, err := yFormulaSource(current)
+				if err != nil {
+					return 0, err
+				}
+				if active.Load().dropsFormula(held) {
+					if !plain {
+						if err := yElementDepthError(&current.YXmlFragment, depth+1); err != nil {
+							return 0, err
+						}
+					}
+					continue
+				}
+				if plain {
+					source, contextual := sources[current]
+					if !contextual {
+						source = CanonicalInlineSource(held, cell)
+					}
+					if source != held {
+						if err := treeDepthError(depth + 1); err != nil {
+							return 0, err
+						}
+						width := len16(source)
+						sourced := &yFormula{element: current, Range: Range{From: pos, To: pos + width + boundaryTokens(name)}}
+						*texts = append(*texts, yTextNode{text: first, textblock: innerBlock, formula: sourced, width: width})
+						*locations = append(*locations, textLocation{pos: pos + boundaryTokens(name)/2, end: pos + boundaryTokens(name)/2 + width})
+						pos = sourced.To
+						continue
+					}
+				}
+			}
 			// walk visits an element named text as a text node holding no text, so it locates one of
 			// no width, and enters it no more than a leaf.
 			if name == "text" && locations != nil {
@@ -1755,7 +1959,19 @@ func yFragmentLocations(frag *crdt.YXmlFragment, textblock string, depth, pos in
 			if opaque {
 				innerLocations = nil
 			}
-			size, err := yFragmentLocations(&current.YXmlFragment, innerBlock, depth+1, pos+boundaryTokens(name)/2, texts, innerLocations)
+			innerFormula := formula
+			if name == "math_inline" || name == "math_block" {
+				innerFormula = &yFormula{element: current, Range: Range{From: pos}}
+			}
+			innerSources := sources
+			if locations != nil && (name == "paragraph" || name == "heading") {
+				var err error
+				innerSources, err = yContextualFormulaSources(current, cell, depth)
+				if err != nil {
+					return 0, err
+				}
+			}
+			size, err := yFragmentLocations(&current.YXmlFragment, innerBlock, innerFormula, cell || tableCellNode(name), depth+1, pos+boundaryTokens(name)/2, texts, innerLocations, innerSources)
 			if err != nil {
 				return 0, err
 			}
@@ -1764,11 +1980,105 @@ func yFragmentLocations(frag *crdt.YXmlFragment, textblock string, depth, pos in
 			} else {
 				pos += size + boundaryTokens(name)
 			}
+			if innerFormula != formula {
+				innerFormula.To = pos
+			}
 		default:
 			return 0, fmt.Errorf("%w: unexpected Yjs child %T", ErrSchema, child)
 		}
 	}
 	return pos - start, nil
+}
+
+// yContextualFormulaSources is the sources Read gives the formulas of textblock, by the element
+// each formula is read from. Only a textblock holding a formula Read keeps with a `\text{`
+// candidate needs the sibling-context read.
+func yContextualFormulaSources(textblock *crdt.YXmlElement, cell bool, depth int) (map[*crdt.YXmlElement]string, error) {
+	contextual := false
+	for _, child := range textblock.Children() {
+		element, ok := child.(*crdt.YXmlElement)
+		if !ok || element.NodeName != "math_inline" {
+			continue
+		}
+		source, _, _, err := yFormulaSource(element)
+		if err != nil {
+			return nil, err
+		}
+		contextual = contextual || !active.Load().dropsFormula(source) && strings.Contains(source, `\text{`)
+	}
+	if !contextual {
+		return nil, nil
+	}
+	var formulas []*crdt.YXmlElement
+	read, err := readElement(textblock, readTextInTransaction, depth, false, cell, &formulas)
+	if err != nil {
+		return nil, err
+	}
+	// The read gives the element of each formula it reads, in the order of its children.
+	sources := make(map[*crdt.YXmlElement]string, len(formulas))
+	for _, node := range read.Children {
+		if node.Type == "math_inline" {
+			sources[formulas[0]] = MathSource(node)
+			formulas = formulas[1:]
+		}
+	}
+	return sources, nil
+}
+
+// yElementDepthError checks the elements among frag's children and below, whose depths start at
+// depth, as readElement does before any formula is dropped. Text depth is checked only later by
+// validateNode, so a dropped formula's text is not checked. No Node tree is built for this walk.
+func yElementDepthError(frag *crdt.YXmlFragment, depth int) error {
+	for _, child := range frag.Children() {
+		if element, ok := child.(*crdt.YXmlElement); ok {
+			if err := treeDepthError(depth); err != nil {
+				return err
+			}
+			if err := yElementDepthError(&element.YXmlFragment, depth+1); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+// yFormulaSource reads the source a formula element holds in the room, inside the caller's
+// transaction: the inserts of its texts' deltas, joined in order, as Read's tree of the element
+// gives it (MathSource), and the first of those texts that holds anything. A child that is no text
+// adds nothing to the source, as it adds no text to Read's tree. plain is whether every child is a
+// text and no insert carries a mark, the only source Read puts in canonical form (plainFormula).
+// An embed in a text is refused.
+func yFormulaSource(element *crdt.YXmlElement) (source string, first *crdt.YXmlText, plain bool, err error) {
+	var joined strings.Builder
+	plain = true
+	for _, child := range element.Children() {
+		text, ok := child.(*crdt.YXmlText)
+		if !ok {
+			plain = false
+			continue
+		}
+		if text.Len() == 0 {
+			continue
+		}
+		if first == nil {
+			first = text
+		}
+		delta, err := yTextDeltaInTransaction(text)
+		if err != nil {
+			return "", first, false, err
+		}
+		for _, operation := range delta {
+			value, ok := operation.Insert.(string)
+			if !ok {
+				return "", first, false, fmt.Errorf("%w: unsupported Yjs text embed %T", ErrSchema, operation.Insert)
+			}
+			if len(operation.Attributes) != 0 {
+				plain = false
+			}
+			joined.WriteString(value)
+		}
+	}
+	return joined.String(), first, plain, nil
 }
 
 func Unmark(txn *crdt.Transaction, frag *crdt.YXmlFragment, markType, id string) error {
@@ -1784,7 +2094,17 @@ func Unmark(txn *crdt.Transaction, frag *crdt.YXmlFragment, markType, id string)
 		return err
 	}
 	found := false
+	// A mark over a whole inline formula is the formula's own (MarkWriter.Mark), taken off once.
+	var formula *crdt.YXmlElement
 	for _, span := range spans {
+		if span.formula != nil && span.formula.element != formula {
+			formula = span.formula.element
+			removed, err := unmarkFormula(txn, formula, markType, id)
+			if err != nil {
+				return err
+			}
+			found = found || removed
+		}
 		operations, err := yTextDeltaInTransaction(span.text)
 		if err != nil {
 			return err
@@ -1822,13 +2142,14 @@ func markAttributeID(typ string, value any) string {
 // (renderedMarkTypes) - Proof and Dispatch anchors - and with adjacent text runs under equal
 // written marks merged into one that keeps the first run's attributes and children. That is what
 // the rendering reads (writtenTree), with lineBreaks false, so no line break is rewritten, and
-// before characters are rewritten (charactersWrittenTree): the text and the attributes are node's own
-// bytes. The copy is the caller's, which cloneNode gives whether or not the rendering writes
-// anything otherwise, since callers own and change what they get (docs.asUploaded, the paragraph
-// a docs edit builds, spreadDifferences).
+// before characters are rewritten (charactersWrittenTree): the text and the attributes are node's
+// own bytes, but for an inline formula's source, which is its canonical form
+// (CanonicalInlineSource). The copy is the caller's, which cloneNode gives whether or not the
+// rendering writes anything otherwise, since callers own and change what they get
+// (docs.asUploaded, the paragraph a docs edit builds, spreadDifferences).
 func StripAnchorMarks(node *Node) *Node {
 	if node == nil {
 		return nil
 	}
-	return cloneNode(writtenTree(node, false, false))
+	return cloneNode(writtenTree(node, false, false, false))
 }

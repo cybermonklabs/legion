@@ -446,6 +446,65 @@ func TestReplaceAcrossAMarkedSpansEdgeIsRefused(t *testing.T) {
 	}
 }
 
+// A replace's find across the bold span around an inline formula is refused, and the find the
+// refusal names in its place is one the op resolves as it resolves its own find (findKeepingRange).
+// That find writes the formula between dollars, which a build that creates math reads as the
+// formula and a build that may only read math reads as text. So the reading build's refusal names
+// the bold span and no find, and the creating build's names the find, which, sent back with its
+// occurrence, replaces the text the refused find matched. Each refusal leaves the live and the
+// stored document as they were.
+func TestRefusedFindAcrossAFormulaSpanNamesAFindOnlyWhereTheBuildReadsItBack(t *testing.T) {
+	// Not parallel: seedRebuildableMath and onMathBuild use pmdoc.CreateStagedForTest, which the
+	// whole process shares.
+	alice := model.Actor{Kind: "user", ID: "alice"}
+	for _, build := range mathBuilds {
+		for _, block := range []struct{ name, prefix string }{{"a paragraph", ""}, {"a list item", "- "}} {
+			t.Run(build.name+", "+block.name, func(t *testing.T) {
+				markdown := block.prefix + "**left $x$** right.\n"
+				service, artifactID, _, _, _ := seedRebuildableMath(t, markdown)
+				// The seed writes only the live tree. Store it as a version, so the stored and live
+				// documents both show what the refused edit leaves.
+				if err := joinedWrite(service, func(ctx context.Context) error {
+					saved, err := service.SnapshotVersion(ctx, artifactID, alice)
+					if err == nil && !saved.Wrote {
+						err = fmt.Errorf("the snapshot wrote no version")
+					}
+					return err
+				}); err != nil {
+					t.Fatalf("store the seeded formula span: %v", err)
+				}
+				onMathBuild(t, build.creating)
+				_, err := joinedApplyOps(service, artifactID, []model.EditOp{{
+					Op: "replace", Find: block.prefix + "left x right", With: "changed",
+				}}, alice, nil)
+				var crossed *ErrFindCrossesSpan
+				if !errors.As(err, &crossed) || crossed.Kind() != "bold" || crossed.Span.Text != "left x" {
+					t.Fatalf("the edit = %v, want it refused for crossing the bold span %q", err, "left x")
+				}
+				requireDocument(t, service, artifactID, markdown, "the refused formula-span edit")
+				if !build.creating {
+					if crossed.Own.Quote != "" {
+						t.Fatalf("the refusal names the find %q, which this build reads with its dollars as text", crossed.Own.Quote)
+					}
+					return
+				}
+				if want := block.prefix + "**left $x$** right"; crossed.Own.Quote != want {
+					t.Fatalf("the refusal names the find %q, want %q with its formula and bold span", crossed.Own.Quote, want)
+				}
+				if _, err := joinedApplyOps(service, artifactID, []model.EditOp{{
+					Op: "replace", Find: crossed.Own.Quote, Occurrence: crossed.Own.Occurrence, With: "changed",
+				}}, alice, nil); err != nil {
+					t.Fatalf("resend the named find %q: %v, want it taken", crossed.Own.Quote, err)
+				}
+				read, _, err := service.Text(context.Background(), artifactID)
+				if want := block.prefix + "changed.\n"; err != nil || read != want {
+					t.Fatalf("the resent find left %q (%v), want %q", read, err, want)
+				}
+			})
+		}
+	}
+}
+
 // A replace's find that runs past a span's edge and spells the span's own markup over all of the
 // span's text it covers is taken, whatever the span: a link, bold, italic or code each take the
 // one rule (pmdoc.TextblockAt.CrossedSpan). The with is written over the text the find covers,
@@ -730,7 +789,7 @@ func TestAcceptedSuggestionInsideAMarkedSpanKeepsTheSpanWhole(t *testing.T) {
 				t.Fatalf("accept %q over %q: %v", test.accepted, test.quote, err)
 			}
 			stored := storedMarkdown(t, service.store, artifactID)
-			read, err := service.Text(context.Background(), artifactID)
+			read, _, err := service.Text(context.Background(), artifactID)
 			if err != nil {
 				t.Fatalf("read the document: %v", err)
 			}

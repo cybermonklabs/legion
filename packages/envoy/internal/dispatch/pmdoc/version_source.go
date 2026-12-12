@@ -55,7 +55,8 @@ type TypedSource struct {
 // markdown names, and for a typed block, at every depth the parser admits one, its byte range in
 // markdown and the attributes its opening line holds (TypedSource). It is the source a reader of a
 // version's own bytes takes, rather than a rendering of them, whose ranges index markdown that
-// was never stored.
+// was never stored. stamp is that version's renderer_version, nil for base grammar; it alone
+// decides how the stored dollars read, whatever this build creates.
 //
 // The parse reads markdown as every reader of a document does: each CR LF and each lone carriage
 // return ends a line (LineFeeds), and each U+0000 reads as U+FFFD (parseMarkdown). Each range is
@@ -64,11 +65,11 @@ type TypedSource struct {
 // line parseStoredDirectiveOpen reads. A version holding an element this build does not know is
 // ErrUnknownElement, as a stored rendering read back is refused (ParseRenderingWithBlockIDs). The
 // parse spends the read-back's budget, since a stored version is a reading of what a write stored.
-// It mints no block id, so it reads the same listing from the same bytes every time.
-func VersionSource(markdown string) ([]SourceBlock, error) {
+// It mints no block id, so the same bytes and stamp give the same listing every time.
+func VersionSource(markdown string, stamp *int) ([]SourceBlock, error) {
 	normalized := LineFeeds(markdown)
 	var blocks []SourceBlock
-	_, err := parseMarkdown(storedVersionReader, normalized, fromStart, true, "", readBackBudget(), func(doc *Node, root ast.Node, _ []byte, rest int) {
+	_, err := parseMarkdown(storedVersionReader.withMath(StampReadsMath(stamp), true), normalized, fromStart, true, "", readBackBudget(), func(doc *Node, root ast.Node, _ []byte, rest int) {
 		blocks = sourceBlocks(doc, typedSpans(root), storedOffsets(markdown, normalized, rest))
 	})
 	if err != nil {

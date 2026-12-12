@@ -55,6 +55,25 @@ Every attempt of one press sends that one token, because the idempotency key cov
 A first upload of a name replaces no version and names no token, and neither does a document whose tree is outside the Proof schema: it renders no markdown and so has no token, and an upload is how it is repaired.
 Any other failure of that read ends the upload and says so, rather than uploading with no token: the page does not know what it would be replacing.
 
+Schema 17 reads `math_inline` and `math_block`; schema 18 creates them.
+An ordinary dashboard always reads native math nodes, but never offers to create them.
+No browser runtime setting enables math.
+An ordinary build keeps the earlier Markdown grammar, including fenced `math` code blocks, and loads no KaTeX for that content.
+A stored math node still draws and can be edited, without changing its formula source.
+KaTeX and its stylesheets load only when a math node draws.
+Each formula draws only inside its own boxes: an inline formula breaks only between the pieces KaTeX lays out, at top-level relations or operators, and each piece clips without moving its baseline; a piece wider than its column is cut with an ellipsis, with the whole source as the preview's title.
+A one-line preview keeps its clamp, and a display formula scrolls sideways inside its own box and clips above and below; a size a formula sets itself is at most 20em.
+Native display math serializes with dollar fences longer than any dollar run in its source.
+An empty display formula uses two fence lines with no blank body line, including in tight lists.
+An erased inline formula has no Markdown spelling: writers omit it, and the editor removes it when the caret leaves.
+Stored `code_block(language=math)` keeps its code-fence spelling, so mixed documents retain both node kinds through saves.
+Reference decoration leaves formula source untouched, and streamed prose retains unchanged formula previews.
+CLI replacements inside an inline or a display formula write literal source, not Markdown.
+Links, strong, emphasis and strikethrough applied to an editor selection cover its inline formulas too; raw formula text stays unmarked.
+The collaborative binding stores surrounding marks only on `math_inline` elements, leaving existing inline leaves unchanged.
+Indented display fences and tight list items follow the browser parser's fenced-block rules.
+The test settings that turn math creation on are in `e2e/README.md`, and the acceptance checks, with how to run them, in the head comment of `e2e/math-acceptance.ts`.
+
 ## Document editing
 
 Move a paragraph, heading or list item with Cmd+Shift+Up/Down on macOS.
@@ -397,9 +416,9 @@ read once what it opened is drawn.
 At each width `e2e/layout-check.ts` loads the page fresh, waits for `waitForRouteSettled`, and runs
 `measureLayout` (`e2e/layout-measure.ts`) in the page: a page that scrolls sideways, a box that
 does for anything but a code block, one picture wider than the box, a data table, a board's
-lanes or an issue map's own box, something cut off at a side with no ellipsis (a code block's
-text, a picture and a fixed layer's own text among them), a closed `data-layout-group` showing
-more entries than its cap, a
+lanes, an issue map's own box or a display formula's own box, something cut off at a side with
+no ellipsis (a code block's text, a picture and a fixed layer's own text among them), a closed
+`data-layout-group` showing more entries than its cap, a
 group that declares a cap other than a whole number from 1 to 10 or marks more than one "+N"
 control, and a group the route must mark (`requiredGroups`) of which no shown entry is marked.
 Each direct child of a `data-layout-group` element is one entry, except the one "+N" control,
@@ -419,6 +438,9 @@ in Liberation Mono and Liberation Sans, and the editor's `SF Mono` and the diagr
 the sheet that declares them never reached the page, or if the root's `Inter` text is not drawn
 in DejaVu Sans; it loads no face its page does not draw. The rows run
 in `en-US` and UTC, so a run on any machine measures the text CI measures.
+KaTeX's lazy stylesheet supplies its own bundled faces instead of a host fallback.
+The font-stack invariant verifies each emitted KaTeX font against the locked package's bytes and decodes every face before accepting its family.
+This check loads those faces only in its isolated instrument page; no-math application pages still request none.
 `e2e/layout-measure.stub.e2e.ts` draws each defect and each allowed
 case, and holds the instrument to reporting the one and not the other.
 `e2e/issue-header-layout.stub.e2e.ts` holds today's issue header below its title to a height at

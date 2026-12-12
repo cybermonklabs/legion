@@ -360,6 +360,7 @@ test("ArtifactDetails fetches and renders a document diff only after the reader 
       markdown: version === 1 ? "Before\n" : "After\n",
       named: false,
       number: version,
+      renderer_version: null,
       summary: null,
     })
   );
@@ -418,6 +419,7 @@ test("ArtifactDetails's document compare stops loading at a version kept from a 
             markdown: version === 2 ? "" : "After\n",
             named: false,
             number: version,
+            renderer_version: null,
             summary: null,
           }
   );

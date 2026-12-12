@@ -335,6 +335,7 @@ export const clockSpecNames: readonly string[] = [
   "conversation-large",
   "heavy-bodies",
   "inbox-dismissed-timing",
+  "math-speed",
   "nested-directive",
   "priority-page-lab",
   "selection-in-view-cost",

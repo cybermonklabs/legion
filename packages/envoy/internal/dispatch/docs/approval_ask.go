@@ -111,12 +111,14 @@ func openApprovalAsk(ctx context.Context, tx pgx.Tx, artifactID string) (*model.
 // (versionWrite.settlement), or the reopen's follow of a version written while the issue was
 // closed, which a settlement or a comment anchor's snapshot wrote, and which no stored version
 // tells apart (FollowClosedIssueVersions). Only then, when the document waits on the human (its
-// requested_version is the version the request names), and markdown either holds the stored text
-// of that version as the approval's restore compares it (restoresApprovedText: byte for byte, or,
-// for a version another renderer version stored or none stamped, as this build renders it) or
-// differs from it in the server-owned attributes of its ask blocks alone, every ask block agreeing
-// with its node (R5's test, changesAskAttributesAlone, which holds that version to its rendering
-// by the same rule), does its requested_version move with its version, quietly: a settlement saves
+// requested_version is the version the request names), and markdown, read in the grammar its
+// version's renderer version stamp names (pmdoc.StampReadsMath, nil where the row stores none),
+// either holds the stored text of that version as the approval's restore compares it
+// (restoresApprovedText: byte for byte in one grammar, or, for a version another renderer version
+// stored or none stamped, or one of the other grammar, as this build renders it) or differs from
+// it in the server-owned attributes of its ask blocks alone, every ask block agreeing with its
+// node (R5's test, changesAskAttributesAlone, which holds that version to its rendering by the
+// same rule), does its requested_version move with its version, quietly: a settlement saves
 // what the room already holds - the blocks a close and a reopen wrote back, or the state a
 // person's answer, resolve or decline wrote into the ask's block - so the text the person was
 // asked about did not change and the request keeps its turn as if it had not moved, waking nobody.
@@ -135,8 +137,8 @@ func openApprovalAsk(ctx context.Context, tx pgx.Tx, artifactID string) (*model.
 // Commit. Where its writes are queued, the ledger records the request as moved
 // (recordPendingApproval), so the carry that follows in the same version write reads the request
 // as this move leaves it.
-func MoveApprovalAsk(ctx context.Context, tx pgx.Tx, broker *events.Broker, artifactID string, version model.Version, markdown string, mover model.Actor, bySettlement bool, origins text.Origins) error {
-	return moveApprovalAsk(ctx, tx, broker, artifactID, version, markdown, nil, mover, nil, bySettlement, origins)
+func MoveApprovalAsk(ctx context.Context, tx pgx.Tx, broker *events.Broker, artifactID string, version model.Version, markdown string, stamp *int, mover model.Actor, bySettlement bool, origins text.Origins) error {
+	return moveApprovalAsk(ctx, tx, broker, artifactID, version, markdown, stamp, nil, mover, nil, bySettlement, origins)
 }
 
 // moveApprovalAsk is MoveApprovalAsk with tree, the tree markdown was rendered from where the
@@ -156,7 +158,7 @@ func MoveApprovalAsk(ctx context.Context, tx pgx.Tx, broker *events.Broker, arti
 // writes at most one version of the document (a settlement's) or none (the reopen's follow). The
 // rule compares with that version, the one the request names, whatever versions a closed issue's
 // settlements wrote since, which moved no request.
-func moveApprovalAsk(ctx context.Context, tx pgx.Tx, broker *events.Broker, artifactID string, version model.Version, markdown string, tree *pmdoc.Node, mover model.Actor, keptEditor *model.Actor, bySettlement bool, origins text.Origins) error {
+func moveApprovalAsk(ctx context.Context, tx pgx.Tx, broker *events.Broker, artifactID string, version model.Version, markdown string, stamp *int, tree *pmdoc.Node, mover model.Actor, keptEditor *model.Actor, bySettlement bool, origins text.Origins) error {
 	ask, err := openApprovalAsk(ctx, tx, artifactID)
 	if err != nil {
 		return err
@@ -177,11 +179,11 @@ func moveApprovalAsk(ctx context.Context, tx pgx.Tx, broker *events.Broker, arti
 	}
 	keepsTurn := false
 	if bySettlement && moved.RequestedVersion == moved.Version {
-		if keepsTurn, err = restoresApprovedText(ctx, tx, artifactID, moved.Version, markdown); err != nil {
+		if keepsTurn, err = restoresApprovedText(ctx, tx, artifactID, moved.Version, markdown, stamp); err != nil {
 			return err
 		}
 		if !keepsTurn {
-			if keepsTurn, err = changesAskAttributesAlone(ctx, tx, artifactID, moved.Version, version.Number, markdown, tree); err != nil {
+			if keepsTurn, err = changesAskAttributesAlone(ctx, tx, artifactID, moved.Version, version.Number, markdown, stamp, tree); err != nil {
 				return err
 			}
 		}
@@ -225,9 +227,11 @@ func moveApprovalAsk(ctx context.Context, tx pgx.Tx, broker *events.Broker, arti
 // settlement's ledger and the block-id backfill's are in the context of the writes they own, so
 // this refuses neither.
 //
-// The new question, the approval it encodes, the references it cites, the parts it leaves and
-// its edited_at are worked out here; the update, the references' writes, the parts' writes, the
-// append and the stamp are one step (write).
+// The new question, which ApprovalQuestionText makes of documents and summary, the approval it
+// encodes, the references it cites, the parts it leaves and its edited_at are worked out here; the
+// update, the references' writes, the parts' writes, the append and the stamp are one step
+// (write). A read of the new question's line endings that panicked is the error, pmdoc.ErrPanic,
+// and nothing is written.
 // edited_at is clock_timestamp(), read here rather than in the update, so the event's copy of the
 // row carries it before the write phase runs, and so does ask, which a later step of the same
 // transaction queues from (carryApproval's answer).
@@ -261,7 +265,11 @@ func rewriteApprovalAsk(
 	}
 	sink := eventSink(ctx)
 	previous := model.NewAskEditPrevious(*ask)
-	ask.Question = ApprovalQuestion(documents, summary)
+	question, err := ApprovalQuestionText(documents, summary)
+	if err != nil {
+		return err
+	}
+	ask.Question = question
 	// A fresh approval rather than the old one changed in place: the event below keeps its own
 	// copy of the row, which a later rewording of the same request in this transaction must not
 	// reach before the event is appended.
@@ -331,6 +339,10 @@ func EncodeApproval(approval *model.AskApproval) ([]byte, error) {
 	return encoded, nil
 }
 
+// ApprovalQuestion is an approval request's question as built from documents and summary, before
+// its line endings are read: every document and version it names, then summary, when there is one.
+// A request stores it as ApprovalQuestionText makes it, and the prefix a summary follows is read
+// from it (ApprovalAskSummary).
 func ApprovalQuestion(documents []model.AskApprovalDocument, summary string) string {
 	named := make([]string, 0, len(documents))
 	for _, document := range documents {
@@ -343,6 +355,38 @@ func ApprovalQuestion(documents []model.AskApprovalDocument, summary string) str
 	return question + " " + summary
 }
 
+// ApprovalQuestionText is the question an approval request stores: the prefix ApprovalQuestion
+// builds, as built, then summary with line feeds alone but in the body of a display formula, whose
+// bytes are the formula's (pmdoc.DisplayGrammar.LineFeeds), since every reader is shown the
+// question as the tree the server reads it into. The summary is read where the question holds it,
+// after the documents' names, whatever a name holds: a `$$` that starts the summary opens no
+// formula, and a formula of the summary that a name's code fence holds is code, whose line endings
+// are line feeds. The prefix keeps its bytes, a name's carriage return among them, so the release
+// before, which reads a summary only after the prefix as built (ApprovalAskSummary), reads each
+// question this one writes. The prefix reads alone as it reads in the question, since its last
+// line, which ends "(version N)?", opens and closes no formula. A read that panicked is the error,
+// pmdoc.ErrPanic.
+func ApprovalQuestionText(documents []model.AskApprovalDocument, summary string) (string, error) {
+	prefix := ApprovalQuestion(documents, "")
+	if summary == "" {
+		return prefix, nil
+	}
+	grammar := pmdoc.DisplayGrammarNow()
+	lined, err := grammar.LineFeeds(ApprovalQuestion(documents, summary))
+	if err != nil {
+		return "", err
+	}
+	linedPrefix, err := grammar.LineFeeds(prefix)
+	if err != nil {
+		return "", err
+	}
+	read, ok := strings.CutPrefix(lined, linedPrefix+" ")
+	if !ok {
+		return "", fmt.Errorf("the approval question's prefix %q reads otherwise beside its summary", prefix)
+	}
+	return prefix + " " + read, nil
+}
+
 func joinWithAnd(parts []string) string {
 	if len(parts) < 2 {
 		return strings.Join(parts, "")
@@ -353,7 +397,10 @@ func joinWithAnd(parts []string) string {
 // ApprovalAskSummary parses the summary after the server-owned approval question prefix. A
 // question naming the request's first document alone is read too: that is what the release before
 // the one that grew a request to two documents writes when a version move rewords such a request
-// during a rolling deploy.
+// during a rolling deploy. Each prefix is tried as built, as a request stores it, and then with its
+// line endings read, as renewApprovalAsk reads a stored question before it takes its summary and
+// as a later release may store it, which a name holding a carriage return changes. A read of a
+// prefix's line endings that panicked is the error, pmdoc.ErrPanic.
 func ApprovalAskSummary(ask model.Ask) (string, error) {
 	candidates := [][]model.AskApprovalDocument{ask.Approval.Documents}
 	if len(ask.Approval.Documents) > 1 {
@@ -361,14 +408,34 @@ func ApprovalAskSummary(ask model.Ask) (string, error) {
 	}
 	for _, documents := range candidates {
 		prefix := ApprovalQuestion(documents, "")
-		if ask.Question == prefix {
-			return "", nil
+		if summary, ok := summaryAfter(ask.Question, prefix); ok {
+			return summary, nil
 		}
-		if summary, ok := strings.CutPrefix(ask.Question, prefix+" "); ok && summary != "" {
+		lined, err := pmdoc.DisplayGrammarNow().LineFeeds(prefix)
+		if err != nil {
+			return "", err
+		}
+		if lined == prefix {
+			continue
+		}
+		if summary, ok := summaryAfter(ask.Question, lined); ok {
 			return summary, nil
 		}
 	}
 	return "", fmt.Errorf("approval ask %s has a question not written by the approval route", ask.ID)
+}
+
+// summaryAfter is the summary of question after prefix, a question's prefix as ApprovalAskSummary
+// tries it: "" for a question that is prefix alone, the text after prefix and a space where that
+// text holds something, and false for any other question.
+func summaryAfter(question, prefix string) (string, bool) {
+	if question == prefix {
+		return "", true
+	}
+	if summary, ok := strings.CutPrefix(question, prefix+" "); ok && summary != "" {
+		return summary, true
+	}
+	return "", false
 }
 
 func approvalMoves(current, next []model.AskApprovalDocument) bool {

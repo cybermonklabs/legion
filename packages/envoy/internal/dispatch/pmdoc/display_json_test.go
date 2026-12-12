@@ -72,7 +72,7 @@ func TestTheDisplayCacheHoldsItsBound(t *testing.T) {
 func TestDisplaySnippetJSONMarksWhatTheQueryMatched(t *testing.T) {
 	t.Parallel()
 	const start, stop = "\uE000", "\uE001"
-	tree := DisplaySnippetJSON("Keep the "+start+"astrolabe"+stop+" here", start, stop, DisplayLatest)
+	tree := DisplaySnippetJSON("Keep the "+start+"astrolabe"+stop+" here", start, stop, DisplayLatest, DisplayGrammarNow())
 	var root struct {
 		Content []struct {
 			Content []struct {
@@ -106,6 +106,53 @@ func TestDisplaySnippetJSONMarksWhatTheQueryMatched(t *testing.T) {
 	}
 }
 
+// A search hit's snippet is cut (SearchSnippet) and drawn (DisplaySnippetJSON) in the grammar of
+// the text it is cut from: a version stamped for the math grammar draws `$x$` as a formula, and
+// one stamped for the base grammar draws it as text, as text with no stamp is drawn on a build
+// that does not create math (DisplayGrammarNow). The match is marked in each.
+func TestASearchSnippetIsDrawnInTheGrammarOfTheTextItIsCutFrom(t *testing.T) {
+	t.Parallel()
+	const start, stop = "\uE000", "\uE001"
+	const source = "The astrolabe costs $x$ here."
+	headline := "The " + start + "astrolabe" + stop + " costs $x$ here."
+	for _, row := range []struct {
+		name    string
+		grammar DisplayGrammar
+		formula bool
+	}{
+		{"a version stamped for the math grammar", DisplayRenderingGrammar(true), true},
+		{"a version stamped for the base grammar", DisplayRenderingGrammar(false), false},
+		{"a text with no stamp", DisplayGrammarNow(), createsMath()},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			snippet := SearchSnippet(headline, source, start, stop, DisplayLatest, row.grammar)
+			tree := DisplaySnippetJSON(snippet, start, stop, DisplayLatest, row.grammar)
+			var text, highlighted strings.Builder
+			var formulas []string
+			for _, run := range snippetRuns(t, tree) {
+				if run.node == "math_inline" {
+					formulas = append(formulas, run.text)
+					continue
+				}
+				text.WriteString(run.text)
+				if run.highlighted {
+					highlighted.WriteString(run.text)
+				}
+			}
+			if highlighted.String() != "astrolabe" {
+				t.Errorf("the snippet highlights %q, want the matched word: %s", highlighted.String(), tree)
+			}
+			if row.formula {
+				if !slices.Equal(formulas, []string{"x"}) || strings.Contains(text.String(), "$") {
+					t.Errorf("the snippet draws the formulas %q and the text %q, want the formula x and no dollar: %s", formulas, text.String(), tree)
+				}
+			} else if len(formulas) != 0 || !strings.Contains(text.String(), "costs $x$ here.") {
+				t.Errorf("the snippet draws the formulas %q and the text %q, want $x$ as text: %s", formulas, text.String(), tree)
+			}
+		})
+	}
+}
+
 // An empty sentinel is none: it cuts nothing, so a snippet read with one comes back with its text
 // whole and the other sentinel taken out. An empty start opens no highlight, and an empty stop
 // closes none.
@@ -126,7 +173,7 @@ func TestDisplaySnippetJSONReadsAnEmptySentinelAsNone(t *testing.T) {
 		{name: "both empty", markdown: "Keep the astrolabe here"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			tree := DisplaySnippetJSON(test.markdown, test.start, test.stop, DisplayLatest)
+			tree := DisplaySnippetJSON(test.markdown, test.start, test.stop, DisplayLatest, DisplayGrammarNow())
 			text, highlighted := readHTMLSnippet(t, tree)
 			if text != "Keep the astrolabe here" {
 				t.Errorf("the snippet %q reads %q, want its text without the sentinel: %s", test.markdown, text, tree)
@@ -149,7 +196,7 @@ func TestDisplaySnippetJSONReadsTheBalancedSnippet(t *testing.T) {
 		"after it for the rest of the week until friday comes around again"
 	headline := "eight nine ten eleven twelve thirteen fourteen fifteen sixteen the new " + start + "anchor" + stop +
 		" build today** and then more words after it for the rest"
-	tree := DisplaySnippetJSON(SearchSnippet(headline, source, start, stop, DisplayLatest), start, stop, DisplayLatest)
+	tree := DisplaySnippetJSON(SearchSnippet(headline, source, start, stop, DisplayLatest, DisplayGrammarNow()), start, stop, DisplayLatest, DisplayGrammarNow())
 	if bytes.Contains(tree, []byte("**")) {
 		t.Errorf("the cut's unmatched delimiter reached the tree: %s", tree)
 	}
@@ -158,9 +205,11 @@ func TestDisplaySnippetJSONReadsTheBalancedSnippet(t *testing.T) {
 	}
 }
 
-// snippetRun is one text node of a snippet tree's first paragraph: its text, the href of its link
-// mark where it has one, and whether it carries DisplayHighlightMark.
+// snippetRun is one inline node of a snippet tree's first paragraph: its type, its text (for a
+// node that holds text nodes, as a formula holds its source, theirs), the href of its link mark
+// where it has one, and whether it carries DisplayHighlightMark.
 type snippetRun struct {
+	node        string
 	text        string
 	href        string
 	highlighted bool
@@ -172,7 +221,11 @@ func snippetRuns(t *testing.T, tree []byte) []snippetRun {
 	var root struct {
 		Content []struct {
 			Content []struct {
-				Text  string `json:"text"`
+				Type    string `json:"type"`
+				Text    string `json:"text"`
+				Content []struct {
+					Text string `json:"text"`
+				} `json:"content"`
 				Marks []struct {
 					Type  string `json:"type"`
 					Attrs struct {
@@ -190,7 +243,10 @@ func snippetRuns(t *testing.T, tree []byte) []snippetRun {
 	}
 	var runs []snippetRun
 	for _, piece := range root.Content[0].Content {
-		run := snippetRun{text: piece.Text}
+		run := snippetRun{node: piece.Type, text: piece.Text}
+		for _, child := range piece.Content {
+			run.text += child.Text
+		}
 		for _, mark := range piece.Marks {
 			switch mark.Type {
 			case "link":
@@ -233,8 +289,8 @@ func TestASnippetMarksALinksWordsAndNeverItsAddress(t *testing.T) {
 		},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			snippet := SearchSnippet(test.headline, test.source, start, stop, DisplayLatest)
-			tree := DisplaySnippetJSON(snippet, start, stop, DisplayLatest)
+			snippet := SearchSnippet(test.headline, test.source, start, stop, DisplayLatest, DisplayGrammarNow())
+			tree := DisplaySnippetJSON(snippet, start, stop, DisplayLatest, DisplayGrammarNow())
 			var text, highlighted strings.Builder
 			linked := false
 			for _, run := range snippetRuns(t, tree) {
@@ -282,7 +338,7 @@ func TestNoSentinelReachesASnippetsAttributes(t *testing.T) {
 		"A <span title=\"" + marked + "\">x</span> here",
 		"A note[^" + marked + "].\n\n[^" + marked + "]: The " + marked + " note.\n",
 	} {
-		tree := DisplaySnippetJSON(markdown, start, stop, DisplayLatest)
+		tree := DisplaySnippetJSON(markdown, start, stop, DisplayLatest, DisplayGrammarNow())
 		if bytes.Contains(tree, []byte(start)) || bytes.Contains(tree, []byte(stop)) {
 			t.Errorf("a sentinel of %q reached the tree: %s", markdown, tree)
 		}
@@ -306,17 +362,17 @@ func TestASnippetMarksAMatchInsideHTML(t *testing.T) {
 	for _, test := range []struct{ name, snippet, text string }{
 		{
 			name:    "a block of HTML set back into its headline",
-			snippet: SearchSnippet("Notes \nThe  "+start+"zqai"+stop, details, start, stop, DisplayLatest),
+			snippet: SearchSnippet("Notes \nThe  "+start+"zqai"+stop, details, start, stop, DisplayLatest, DisplayGrammarNow()),
 			text:    details,
 		},
 		{
 			name:    "a short body whose headline stands in it as it is",
-			snippet: SearchSnippet(start+"zqai"+stop, "<p>Use the zqai rig</p>", start, stop, DisplayLatest),
+			snippet: SearchSnippet(start+"zqai"+stop, "<p>Use the zqai rig</p>", start, stop, DisplayLatest, DisplayGrammarNow()),
 			text:    "<p>Use the zqai rig</p>",
 		},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			tree := DisplaySnippetJSON(test.snippet, start, stop, DisplayLatest)
+			tree := DisplaySnippetJSON(test.snippet, start, stop, DisplayLatest, DisplayGrammarNow())
 			if bytes.Contains(tree, []byte(start)) || bytes.Contains(tree, []byte(stop)) {
 				t.Errorf("a sentinel of %q reached the tree: %s", test.snippet, tree)
 			}
@@ -404,7 +460,7 @@ func TestDisplaySnippetJSONBodyModeDropsHTMLComments(t *testing.T) {
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			bodyTree := DisplaySnippetJSON(tc.snippet, start, stop, DisplayBody)
+			bodyTree := DisplaySnippetJSON(tc.snippet, start, stop, DisplayBody, DisplayGrammarNow())
 			if bytes.Contains(bodyTree, []byte(`"type":"html"`)) {
 				t.Errorf("DisplayBody snippet kept an html node: %s", bodyTree)
 			}
@@ -423,10 +479,50 @@ func TestDisplaySnippetJSONBodyModeDropsHTMLComments(t *testing.T) {
 					text.String(), highlighted.String(), tc.wantText, tc.wantHighlighted, bodyTree)
 			}
 
-			latestTree := DisplaySnippetJSON(tc.snippet, start, stop, DisplayLatest)
+			latestTree := DisplaySnippetJSON(tc.snippet, start, stop, DisplayLatest, DisplayGrammarNow())
 			if !bytes.Contains(latestTree, []byte(`"type":"html"`)) {
 				t.Errorf("DisplayLatest snippet dropped its html node: %s", latestTree)
 			}
 		})
+	}
+}
+
+func TestDisplayCacheSeparatesInputAndStoredRenderingGrammars(t *testing.T) {
+	// Not parallel: CreateStagedForTest changes the process's creation policy.
+	for _, creating := range []bool{false, true} {
+		markdown := "```math\nz\n```\n\n$x$\n"
+		if creating {
+			markdown = strings.Replace(markdown, "z\n", "w\n", 1)
+		}
+		func() {
+			if creating {
+				defer CreateStagedForTest()()
+			}
+			// Read input first, including its math-language fence on a creating build.
+			_ = DisplayJSON(markdown, DisplayVersion)
+			for _, math := range []bool{false, true} {
+				grammar := DisplayRenderingGrammar(math)
+				var root struct {
+					Content []struct {
+						Type    string `json:"type"`
+						Content []struct {
+							Type string `json:"type"`
+							Text string `json:"text"`
+						} `json:"content"`
+					} `json:"content"`
+				}
+				tree := grammar.DisplayJSON(markdown, DisplayVersion)
+				if err := json.Unmarshal(tree, &root); err != nil {
+					t.Fatalf("decode the rendering's tree: %v", err)
+				}
+				if len(root.Content) != 2 || root.Content[0].Type != "code_block" || len(root.Content[1].Content) != 1 {
+					t.Fatalf("the rendering's tree does not hold code followed by one inline value: %s", tree)
+				}
+				inline := root.Content[1].Content[0]
+				if math && inline.Type != "math_inline" || !math && (inline.Type != "text" || inline.Text != "$x$") {
+					t.Fatalf("creating %t, math %t: the inline reading is %+v: %s", creating, math, inline, tree)
+				}
+			}
+		}()
 	}
 }

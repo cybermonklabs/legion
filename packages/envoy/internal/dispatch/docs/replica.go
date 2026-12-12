@@ -50,7 +50,8 @@ import (
 //
 // The note answers that class as an immutable commitNote, which ygo logs beside the commit's update
 // on every open update log (crdt.LoggedUpdate.Note): its position, whether it changed the
-// markdown, the ask ids its state holds, its verdict and the blocks it touched.
+// markdown or its writer's grammar, the ask ids its state holds, its verdict and the blocks it
+// touched.
 //
 // Delivery is after the lock: every drainer of the room's log - the update observer, the
 // after-transaction drain, the room query's drain (observeRoomDoc) and the read points (atPoint,
@@ -185,6 +186,13 @@ func layoutRenderingWith(markdown string, offsets []pmdoc.BlockOffset, layout *p
 	return &layoutRendering{markdown: markdown, offsets: offsets, layout: layout}
 }
 
+// sameAs reports whether rendering and other are one rendering of the document: the same bytes in
+// the same grammar (pmdoc.Layout.WritesMath of the render each came from), since the same bytes
+// in two grammars are two trees (`$y$` is a formula in one and text in the other).
+func (rendering *layoutRendering) sameAs(other *layoutRendering) bool {
+	return rendering.markdown == other.markdown && rendering.layout.WritesMath() == other.layout.WritesMath()
+}
+
 // renderPathCounts counts how readers, the commit notes and writes obtained their renderings. All
 // rooms use the service's counters (keepRendering); tests and measurement builds read them to tell
 // reuse from rendering.
@@ -272,22 +280,23 @@ func (s *noteScratch) topLevelBlock(root, changed crdt.SharedType) (block crdt.S
 }
 
 // drainClassifier records update, which the room's log handed over at commit position seq (0 for
-// a replay, which takes none), given whether it changed the room's rendered markdown and, when it
-// did, the ask blocks it left: the caller's own copy of its note's set, which the classifier may
-// keep (roomState.askBlocks), nil where the note knows none - a state that does not render, or a
-// note that panicked - so the room's record of its ask blocks stays as it is
-// (observeAskBlocksForUpdate). It reports whether the update is one the room's settlement follows,
-// whether it changed the content, and whether this process made it - a peer's update or a
-// published live write's, rather than another process's append a catch-up applied. It runs under
-// the room's deliver, so the room's own record of what each update introduced moves forward
-// in commit order.
+// a replay, which takes none), given whether it changed the room's rendered markdown or its
+// writer's grammar and, when it did, the ask blocks it left: the caller's own copy of its note's
+// set, which the classifier may keep (roomState.askBlocks), nil where the note knows none - a
+// state that does not render, or a note that panicked - so the room's record of its ask blocks
+// stays as it is (observeAskBlocksForUpdate). It reports whether the update is one the room's
+// settlement follows, whether it changed the content, and whether this process made it - a peer's
+// update or a published live write's, rather than another process's append a catch-up applied. It
+// runs under the room's deliver, so the room's own record of what each update introduced moves
+// forward in commit order.
 type drainClassifier func(update crdt.LoggedUpdate, seq uint64, changed bool, asks map[string]struct{}) (settles, contentChanged, local bool)
 
 // commitNote is the class the room's commit note gave one commit, which ygo logs beside it
-// (crdt.LoggedUpdate.Note): its position, whether it changed the rendered markdown, the ask block
-// ids of the state it left (nil where none is known: its state does not render, or the note
-// panicked), its schema verdict, and the top-level blocks it touched. Nothing writes it once the
-// note has returned it; asks is shared with the room and with the notes before and after it.
+// (crdt.LoggedUpdate.Note): its position, whether it changed the rendered markdown or its writer's
+// grammar (layoutRendering.sameAs), the ask block ids of the state it left (nil where none is
+// known: its state does not render, or the note panicked), its schema verdict, and the top-level
+// blocks it touched. Nothing writes it once the note has returned it; asks is shared with the room
+// and with the notes before and after it.
 type commitNote struct {
 	seq            uint64
 	contentChanged bool
@@ -800,15 +809,17 @@ func (r *roomRendering) publishedOn(txn *crdt.Transaction, view *crdt.ApplyView)
 }
 
 // take makes rendering, a rendering inside the schema of the state the commit left, the room's, and
-// records on note whether the markdown changed and the room's ask set. A rendering whose markdown
-// equals the one before keeps that string, so the room holds one.
+// records on note whether it changed the room's rendering - its markdown, or the grammar that
+// markdown is written in (sameAs) - and the room's ask set. A rendering the same as the one before
+// keeps that one's string, so the room holds one.
 func (r *roomRendering) take(note *commitNote, before, rendering *layoutRendering) {
-	if before != nil && before != rendering && before.markdown == rendering.markdown {
+	same := before != nil && before.sameAs(rendering)
+	if same && before != rendering {
 		kept := *rendering
 		kept.markdown = before.markdown
 		rendering = &kept
 	}
-	note.contentChanged = before == nil || before.markdown != rendering.markdown
+	note.contentChanged = !same
 	note.asks, note.verdict = r.asks, verdictInsideSchema
 	r.rendering = rendering
 	r.verdict.Store(int32(verdictInsideSchema))
@@ -838,10 +849,10 @@ func (r *roomRendering) splice(view *crdt.ApplyView, blocks []roomBlock, before 
 
 // renderWhole renders the room whole through view (pmdoc.ReadInView), counted as every whole
 // render of a document is (renderPathCounts, countDocumentRender), and records the class on note:
-// a rendering that changed the markdown or not, with the ask ids of its tree, from which every
-// block's are made again; or, for a state that does not render, a content change with no ask
-// blocks known and the verdict its error gives (verdictOf), which drops the room's rendering, so
-// the commits after it render whole until one renders.
+// a rendering that changed the markdown or its grammar or not (take), with the ask ids of its
+// tree, from which every block's are made again; or, for a state that does not render, a content
+// change with no ask blocks known and the verdict its error gives (verdictOf), which drops the
+// room's rendering, so the commits after it render whole until one renders.
 func (r *roomRendering) renderWhole(view *crdt.ApplyView, fragment *crdt.YXmlFragment, blocks []roomBlock, note *commitNote, before *layoutRendering) {
 	r.paths.noteRendered.Add(1)
 	tree, err := pmdoc.ReadInView(view, fragment)
@@ -1001,15 +1012,16 @@ func (r *roomRendering) dropLogBase(live *crdt.Doc) {
 
 // takeEntries delivers what one drain of the room's log handed over, in commit order: each entry
 // to the room's classifier (classify) with its note's facts - its position, whether it changed
-// the markdown and, where it did, a copy of its ask set, which the classifier may keep - having
-// first handed it to the test's delivery hook (commitHooks.afterClassDelivered). An entry with no
-// note whose update is the empty update is a replay (ygo logs one for a commit that changed
-// nothing and parked only delete ranges the room held parked already): it commits nothing of the
-// room's state, so it takes no position and no class, and only its parked bytes are queued for
-// the store (classifyDrained). An entry with no note and an update is no commit ygo leaves
-// unnoted: it is delivered as a content change with no ask blocks known, at the next position,
-// and logged. Outcomes of entries with seq > split accumulate into after rather than through;
-// split == math.MaxUint64 sends every entry to through. The caller holds deliver.
+// the markdown or its writer's grammar and, where it did, a copy of its ask set, which the
+// classifier may keep - having first handed it to the test's delivery hook
+// (commitHooks.afterClassDelivered). An entry with no note whose update is the empty update is a
+// replay (ygo logs one for a commit that changed nothing and parked only delete ranges the room
+// held parked already): it commits nothing of the room's state, so it takes no position and no
+// class, and only its parked bytes are queued for the store (classifyDrained). An entry with no
+// note and an update is no commit ygo leaves unnoted: it is delivered as a content change with no
+// ask blocks known, at the next position, and logged. Outcomes of entries with seq > split
+// accumulate into after rather than through; split == math.MaxUint64 sends every entry to through.
+// The caller holds deliver.
 func (r *roomRendering) takeEntries(entries []crdt.LoggedUpdate, split uint64) (through, after drainedOutcome) {
 	for _, entry := range entries {
 		note, _ := entry.Note.(*commitNote)

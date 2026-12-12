@@ -2,6 +2,7 @@ import { afterEach, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { MATH_RENDERER_VERSION } from "@legion/contracts";
 import {
   IDEMPOTENCY_KEY_HEADER,
   TEXT_REFUSAL_HEADER,
@@ -228,7 +229,8 @@ async function uploaded(writes: ReplayWrites, content: string, name = "plan.md")
 // Catches: an answer of a route of the set whose status or JSON shape is not one Dispatch's
 // OpenAPI document declares for that route (which the CLI's client reads as an answer it lost),
 // an answer that names no Idempotency-Key back, a write the stand-in leaves unanswered, or a read
-// of what the run wrote served in another shape than its route's.
+// of what the run wrote served in another shape than its route's, or a run-written base-grammar
+// version with no numeric base-grammar renderer stamp.
 test("replay writes answer each route of the set in the shape its route declares", async () => {
   const writes = replay(capture, { at, filed: ["DEMO-30"] });
   const answers: [string, string, Sent][] = [];
@@ -319,6 +321,7 @@ test("replay writes answer each route of the set in the shape its route declares
     "/api/v1/issues/DEMO-30/handoffs",
     `/api/v1/comments/${commentId}`,
     `/api/v1/artifacts/${planId}/versions/1`,
+    `/api/v1/artifacts/${planId}/versions/1?blocks=true`,
     "/api/v1/issues/DEMO-30/artifacts/plan-md",
     "/api/v1/issues/DEMO-21",
     "/api/v1/issues/DEMO-21/comments",
@@ -328,9 +331,16 @@ test("replay writes answer each route of the set in the shape its route declares
     "/api/v1/artifacts/art-21/text?blocks=true",
     "/api/v1/artifacts/art-21/blocks",
     "/api/v1/artifacts/art-21/versions/3",
+    "/api/v1/artifacts/art-21/versions/3?blocks=true",
   ]) {
     const answer = served(writes, path);
     expect([path, answer.status, undeclared("GET", path, answer)]).toEqual([path, 200, []]);
+    if (/\/versions\/\d+(?:\?|$)/.test(path)) {
+      const { renderer_version: stamp } = z
+        .object({ renderer_version: z.number().int() })
+        .parse(answer.body);
+      expect(stamp).toBeLessThan(MATH_RENDERER_VERSION);
+    }
   }
   expect(served(writes, "/api/v1/artifacts/art-21/text").body).toMatchObject({
     markdown: "# Spec of DEMO-21\n\nThe first rule.\n\nThe second and last rule.\n",
@@ -372,6 +382,7 @@ test("a read of what the run wrote answers each query as Dispatch's route reads 
     body: {
       ...plain.body,
       markdown: program.markdown,
+      renderer_version: program.rendererVersion,
       sha256: createHash("sha256").update(program.markdown).digest("hex"),
       size: encoder.encode(program.markdown).byteLength,
       blocks: program.blocks,

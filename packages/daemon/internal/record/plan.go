@@ -13,6 +13,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/sjawhar/envoy/dispatchblocks"
 	"github.com/sjawhar/envoy/steprecord"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -161,6 +162,65 @@ func GivenByEarlierOwners(ctx context.Context, store Store, tx pgx.Tx, version P
 	return !owners && err == nil, err
 }
 
+// PlanVersionRelation is how a proposed version relates to the plan the generation will run.
+type PlanVersionRelation uint8
+
+const (
+	PlanIsFirst PlanVersionRelation = iota
+	PlanIsSameVersion
+	PlanIsOtherDocument
+	PlanIsOlderVersion
+	PlanIsLaterVersion
+)
+
+// PlanComparison holds the plan a proposed version is judged against and its relation to it.
+// PassedOver is a version only earlier owners gave, which the write removes before a first plan.
+// Only PlanIsLaterVersion compares task text; the other relations take or refuse without it.
+type PlanComparison struct {
+	Stored     *StoredPlan
+	PassedOver *PlanVersion
+	Relation   PlanVersionRelation
+}
+
+// BeforeItsWork says whether issue stands before its first step: admitted, or a root waiting
+// there on a person. Its task has not started, so a first plan takes it.
+func BeforeItsWork(issue Issue) bool {
+	return issue.Phase == phase.Admitted || issue.Phase == phase.AwaitingPerson
+}
+
+// PlanComparisonOf chooses the held plan for both a registration's pre-fact reads and the
+// workflow's judgement. Before the issue's work, a plan only earlier owners gave is passed over.
+// An unrecorded issue has no tree to judge those owners by, so its held plan stays in force.
+// A give of the version in force is taken again; another document or an older version is refused.
+// Default steps that no document wrote allow a first document, but still enforce version order.
+func PlanComparisonOf(ctx context.Context, store Store, tx pgx.Tx, issue *Issue, stored *StoredPlan, next plan.Plan) (PlanComparison, error) {
+	comparison := PlanComparison{Stored: stored}
+	if stored != nil && issue != nil && BeforeItsWork(*issue) {
+		earlier, err := GivenByEarlierOwners(ctx, store, tx, stored.Version, *issue)
+		if err != nil {
+			return PlanComparison{}, err
+		}
+		if earlier {
+			comparison.PassedOver, comparison.Stored = &stored.Version, nil
+		}
+	}
+	if comparison.Stored == nil {
+		return comparison, nil
+	}
+	held := comparison.Stored.Version
+	switch {
+	case held.ArtifactID != "" && held.ArtifactID == next.ArtifactID && held.Version == next.Version:
+		comparison.Relation = PlanIsSameVersion
+	case held.ArtifactID != "" && held.ArtifactID != next.ArtifactID:
+		comparison.Relation = PlanIsOtherDocument
+	case next.Version <= held.Version:
+		comparison.Relation = PlanIsOlderVersion
+	default:
+		comparison.Relation = PlanIsLaterVersion
+	}
+	return comparison, nil
+}
+
 // TaskPlace is where a task stands: at a step (PlaceStep, Position from 1), at its retro or its
 // merge (Position 0), or at no act (Kind "", Position 0).
 type TaskPlace struct {
@@ -256,8 +316,11 @@ type PlanTask struct {
 	Task        string
 	PlanVersion int
 	BlockText   string
-	Needs       []string
-	PartOf      string
+	// Math is the effective grammar bound to this exact BlockText and PlanVersion, nil where
+	// no writer recorded it or an older writer changed either without updating its binding.
+	Math   *bool
+	Needs  []string
+	PartOf string
 	// ParentRef is the block's `parent` whole, as the version gave it (plan.Task.ParentRef), "" for
 	// none: a later version that changes it for a running task is refused (plan.RunningChange).
 	ParentRef string
@@ -591,7 +654,14 @@ func NamedSteps(steps []PlanStep) []plan.Step {
 	return named
 }
 
-// Block returns the task attributes stored on this row. NamedSteps reads the steps from separate rows.
+// MathKnown reports whether the row records its text's grammar, or the shared grammar rule
+// proves its text reads alike in both grammars. A missing binding never guesses at dollar text.
+func (t *PlanTask) MathKnown() bool {
+	return t.Math != nil || dispatchblocks.ReadsAlikeInEitherGrammar(t.BlockText)
+}
+
+// Block returns the stored block. Call MathKnown before comparing its text: an unknown grammar
+// must be reconstructed from the document's version. NamedSteps reads the separately stored steps.
 func (t *PlanTask) Block() plan.Task {
 	return plan.Task{
 		ID:        t.Task,
@@ -601,6 +671,7 @@ func (t *PlanTask) Block() plan.Task {
 		Owner:     t.OwnerRole,
 		Merges:    t.Merges,
 		Text:      t.BlockText,
+		Math:      t.Math != nil && *t.Math,
 	}
 }
 
@@ -756,6 +827,8 @@ func (p *StoredPlan) Running() ([]RunningStep, error) {
 // (NameAgents names them before this write; PutPlan has no rule of its own). Each name a step of a
 // key but the owner's holds is kept in the lasting record of the names keys held (KeyNames), with
 // the latest generation that gave it, which no write or deletion of a plan removes.
+// Each task's grammar is written with its text and version; the binding reuses the block_text
+// and plan_version arguments, so it cannot describe a different snapshot.
 func (s *Postgres) PutPlan(ctx context.Context, tx pgx.Tx, v PlanVersion, tasks []PlanTask, steps []PlanStep) error {
 	describe := fmt.Sprintf("put version %d of the plan of %s at generation %d", v.Version, v.Issue, v.Generation)
 	given := make([]string, 0, len(tasks))
@@ -791,15 +864,17 @@ func (s *Postgres) PutPlan(ctx context.Context, tx pgx.Tx, v PlanVersion, tasks 
 		if needs == nil {
 			needs = []string{}
 		}
-		if _, err := tx.Exec(ctx, `insert into plan_tasks (issue, generation, task, plan_version, block_text, needs, part_of, parent_ref, owner_role, merges,
+		if _, err := tx.Exec(ctx, `insert into plan_tasks (issue, generation, task, plan_version, block_text,
+			block_math, block_math_text, block_math_version, needs, part_of, parent_ref, owner_role, merges,
 			steps_by_default, state, stopped_reason, running_kind, position, pass, rounds, conflict_rounds, backward_moves, cap_told)
-			values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20)
+			values ($1, $2, $3, $4, $5, $21, $5, $4, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20)
 			on conflict (issue, generation, task) do update set plan_version = excluded.plan_version, block_text = excluded.block_text,
+			block_math = excluded.block_math, block_math_text = excluded.block_math_text, block_math_version = excluded.block_math_version,
 			needs = excluded.needs, part_of = excluded.part_of, parent_ref = excluded.parent_ref, owner_role = excluded.owner_role,
 			merges = excluded.merges, steps_by_default = excluded.steps_by_default`,
 			v.Issue, int64(v.Generation), task.Task, task.PlanVersion, task.BlockText, needs, task.PartOf, task.ParentRef, task.OwnerRole, task.Merges,
 			task.StepsByDefault, task.State, task.StoppedReason, task.Place.Kind, task.Place.Position,
-			task.Counts.Pass, task.Counts.Rounds, task.Counts.ConflictRounds, moves, task.Counts.CapTold); err != nil {
+			task.Counts.Pass, task.Counts.Rounds, task.Counts.ConflictRounds, moves, task.Counts.CapTold, task.Math); err != nil {
 			return fmt.Errorf("%s: task %s: %w", describe, task.Task, err)
 		}
 	}
@@ -1061,7 +1136,10 @@ func (s *Postgres) PlanTasksOf(ctx context.Context, tx pgx.Tx, project string) (
 // planTaskColumns is the columns of a plan_tasks row, named by their table so a read joined to
 // another table names no column twice, in the order scanPlanTasks reads them.
 const planTaskColumns = `plan_tasks.issue, plan_tasks.generation, plan_tasks.task, plan_tasks.plan_version,
-	plan_tasks.block_text, plan_tasks.needs, plan_tasks.part_of, plan_tasks.parent_ref, plan_tasks.owner_role, plan_tasks.merges,
+	plan_tasks.block_text,
+	case when plan_tasks.block_math_text = plan_tasks.block_text and plan_tasks.block_math_version = plan_tasks.plan_version
+		then plan_tasks.block_math end as block_math,
+	plan_tasks.needs, plan_tasks.part_of, plan_tasks.parent_ref, plan_tasks.owner_role, plan_tasks.merges,
 	plan_tasks.steps_by_default, plan_tasks.state, plan_tasks.stopped_reason, plan_tasks.running_kind, plan_tasks.position,
 	plan_tasks.pass, plan_tasks.rounds, plan_tasks.conflict_rounds, plan_tasks.backward_moves, plan_tasks.cap_told,
 	plan_tasks.branch, plan_tasks.join_conflicts, plan_tasks.hold_reason,
@@ -1101,7 +1179,7 @@ type planTaskScan struct {
 
 func (s *planTaskScan) targets() []any {
 	task := &s.read
-	return []any{&task.Issue, &s.generation, &task.Task, &task.PlanVersion, &task.BlockText, &task.Needs, &task.PartOf, &task.ParentRef,
+	return []any{&task.Issue, &s.generation, &task.Task, &task.PlanVersion, &task.BlockText, &task.Math, &task.Needs, &task.PartOf, &task.ParentRef,
 		&task.OwnerRole, &task.Merges, &task.StepsByDefault, &task.State, &task.StoppedReason, &task.Place.Kind, &task.Place.Position,
 		&task.Counts.Pass, &task.Counts.Rounds, &task.Counts.ConflictRounds, &s.moves, &task.Counts.CapTold,
 		&task.Branch, &task.JoinConflicts, &task.HoldReason, &task.HeldStart.Start, &task.HeldStart.Task, &task.HeldStart.Reason, &s.heldReadmission,
@@ -1261,6 +1339,8 @@ func plansInForceWhere(ctx context.Context, store Store, tx pgx.Tx, issue Issue,
 // ran before plans goes on as it did; a generation to that holds a plan already is refused. The
 // names keys held (KeyNames) are the issue's in every generation, so the copy keeps them where
 // they stand and writes none.
+// Both carry branches copy block_math, block_math_text and block_math_version with the task's
+// text and version, preserving a known grammar or an unknown binding without reinterpreting it.
 func (s *Postgres) CarryPlan(ctx context.Context, tx pgx.Tx, issue string, from, to uint64, carried bool) error {
 	describe := fmt.Sprintf("carry the plan of %s from generation %d to %d", issue, from, to)
 	if from == to {
@@ -1277,17 +1357,20 @@ func (s *Postgres) CarryPlan(ctx context.Context, tx pgx.Tx, issue string, from,
 	if taken {
 		return fmt.Errorf("%s: generation %d holds a plan already", describe, to)
 	}
-	tasks := `insert into plan_tasks (issue, generation, task, plan_version, block_text, needs, part_of, parent_ref, owner_role, merges,
-		steps_by_default, state)
-		select issue, $3, task, plan_version, block_text, needs, part_of, parent_ref, owner_role, merges, steps_by_default, 'waiting'
+	tasks := `insert into plan_tasks (issue, generation, task, plan_version, block_text, block_math, block_math_text, block_math_version,
+		needs, part_of, parent_ref, owner_role, merges, steps_by_default, state)
+		select issue, $3, task, plan_version, block_text, block_math, block_math_text, block_math_version,
+		needs, part_of, parent_ref, owner_role, merges, steps_by_default, 'waiting'
 		from plan_tasks where issue = $1 and generation = $2`
 	var names []string
 	if carried {
-		tasks = `insert into plan_tasks (issue, generation, task, plan_version, block_text, needs, part_of, parent_ref, owner_role, merges,
+		tasks = `insert into plan_tasks (issue, generation, task, plan_version, block_text, block_math, block_math_text, block_math_version,
+			needs, part_of, parent_ref, owner_role, merges,
 			steps_by_default, state, stopped_reason, hold_reason, running_kind, position, pass, rounds, conflict_rounds, backward_moves,
 			cap_told, branch, join_conflicts, children_wait_start, children_wait_task, children_wait_reason, children_wait_readmission,
 			step_wait, step_wait_since, start_reason, step_wait_from, start_report, start_task, start_moved_back, start_readmission)
-			select issue, $3, task, plan_version, block_text, needs, part_of, parent_ref, owner_role, merges, steps_by_default,
+			select issue, $3, task, plan_version, block_text, block_math, block_math_text, block_math_version,
+			needs, part_of, parent_ref, owner_role, merges, steps_by_default,
 			state, stopped_reason, hold_reason, running_kind, position, pass, rounds, conflict_rounds, backward_moves,
 			cap_told, branch, join_conflicts, children_wait_start, children_wait_task, children_wait_reason, children_wait_readmission,
 			step_wait, step_wait_since, start_reason, step_wait_from, start_report, start_task, start_moved_back, start_readmission

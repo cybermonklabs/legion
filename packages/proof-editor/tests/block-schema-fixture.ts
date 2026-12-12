@@ -10,6 +10,12 @@ export const serverBlockSchema: BlockSchema = JSON.parse(
   )
 );
 
+/** The server's schema one version on, where editors may create native math and draw math fences. */
+export const mathBlockSchema: BlockSchema = {
+  ...serverBlockSchema,
+  version: serverBlockSchema.version + 1,
+};
+
 /** The sha256 of a reading's JSON with every block id taken out, which no two readings mint
  *  alike. */
 export function readingDigest(doc: ProseMirrorNode): string {

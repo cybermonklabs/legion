@@ -128,6 +128,10 @@ var countedRows = map[string]func() []countedShape{
 	"TestHeavyBodiesAtTheBlockCapParseInWorkProportionalToTheirLength":                   heavyBodyParseShapes,
 	"TestHeavyBodiesAtTheBodyCapParseAndEncodeInWorkProportionalToTheirLength":           heavyBodyWriteShapes,
 	"TestParseForWriteRefusesDeeplyNestedBareDirectivesQuickly":                          nestedDirectiveShapes,
+	"TestMathFailedInlineLookaheadGrowsLinearly":                                         mathFailedLookaheadShapes,
+	"TestMathHeldGroupLookaheadGrowsLinearly":                                            mathHeldGroupShapes,
+	"TestMathCanonicalSourceDropsRepeatedCommentsLinearly":                               mathRepeatedCommentShapes,
+	"TestMathCanonicalSourceUnclosedVerbsGrowLinearly":                                   mathUnclosedVerbShapes,
 }
 
 // countedStages keeps the four independent readings around the operation, not its preparation.

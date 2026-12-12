@@ -529,6 +529,13 @@ test.each([
   }
 );
 
+// The live text of the release before is read in the base grammar, since that release writes no
+// math: a `~~~` line inside a `$$` formula opens a fence that nothing closes, so the ask block after
+// it is fenced code and the text renders the block no state.
+test("a `~~~` line in a formula of the release before's live text fences the opener after it", () => {
+  expect(renderedAskOf(`$$\n~~~\n$$\n\n${answeredOpener}\nQ?\n:::\n`, "q1")).toBeUndefined();
+});
+
 // The release before writes an opener's values with the references the renderer writes, and the
 // CLI reads every numeric reference and five named ones there, in one pass (`askOpenerAttributes`
 // in packages/contracts). The page reads one opener as the CLI does: a decimal quote, `&quot;`,

@@ -128,9 +128,15 @@ func (s *server) editMessage(w http.ResponseWriter, r *http.Request) {
 // refusal.
 func (s *server) editMessageAs(w http.ResponseWriter, r *http.Request, actor model.Actor, input editMessageInput) {
 	// An edit stores line feeds alone, as a message's creation does (validateCreateMessage) and as
-	// the comment edit does: a body that holds a carriage return draws differently in every reader
-	// of the stored text, the message.edited event and its deliveries among them.
-	input.Body = pmdoc.LineFeeds(input.Body)
+	// the comment edit does, but in the body of a display formula, whose bytes are the formula's
+	// (pmdoc.DisplayGrammar.LineFeeds): a body that holds a carriage return draws differently in
+	// every reader of the stored text, the message.edited event and its deliveries among them.
+	lineFed, err := pmdoc.DisplayGrammarNow().LineFeeds(input.Body)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	input.Body = lineFed
 	if strings.TrimSpace(input.Body) == "" {
 		writeError(w, r, apicode.InvalidMessage, "message body is required")
 		return

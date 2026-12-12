@@ -110,7 +110,10 @@ func runeAfter(nodes []*Node, index, offset int) (rune, bool) {
 type runSegments struct {
 	nodes  []*Node
 	prefix string
-	cuts   []runCut
+	// math is the grammar the render writes the run in (renderer.math), which each segment and
+	// group is read back in (readsBackUnder).
+	math bool
+	cuts []runCut
 	// spellings, while the run is written by segments, is the spelling each segment is written in;
 	// nil while every segment is written in the run's one spelling.
 	spellings []runSpelling
@@ -170,9 +173,9 @@ type segmentRow struct {
 	fused    []int
 }
 
-// newRunSegments is nodes, a run whose lines after the first are written behind prefix, cut at
-// each of its cuts, or nil where it holds none.
-func newRunSegments(nodes []*Node, prefix string) *runSegments {
+// newRunSegments is nodes, a run whose lines after the first are written behind prefix in the
+// grammar math names, cut at each of its cuts, or nil where it holds none.
+func newRunSegments(nodes []*Node, prefix string, math bool) *runSegments {
 	cuts := runCutsOf(nodes)
 	if len(cuts) == 0 {
 		return nil
@@ -180,6 +183,7 @@ func newRunSegments(nodes []*Node, prefix string) *runSegments {
 	s := &runSegments{
 		nodes:        nodes,
 		prefix:       prefix,
+		math:         math,
 		cuts:         cuts,
 		fused:        make([]bool, len(cuts)+1),
 		groups:       []int{0},
@@ -395,7 +399,7 @@ func (s *runSegments) read(written []byte, spelling runSpelling, whole map[[sha2
 				depth, read = whole[sha256.Sum256(written)]
 			}
 			if !read {
-				depth = readsBackUnder(written[start:end], s.prefix, s.groupLabels[group], s.groupSignatures[group])
+				depth = readsBackUnder(written[start:end], s.prefix, s.groupLabels[group], s.groupSignatures[group], s.math)
 			}
 			reading := segmentReading{depth: depth}
 			if depth < readBackReaderCount {
@@ -491,7 +495,7 @@ func (r *renderer) spellBySegment(s *runSegments, from int, context inlineContex
 		}
 	}
 	if !read {
-		depth = readsBackUnder(written, s.prefix, labels, signature)
+		depth = readsBackUnder(written, s.prefix, labels, signature, s.math)
 	}
 	return depth > 0
 }
@@ -545,7 +549,7 @@ func (s *runSegments) segmentDepth(reading segmentReading, first, last, segment 
 		nodes = s.nodesOf(segment, segment+1)
 		s.segmentNodes[segment] = nodes
 	}
-	depth := readsBackUnder(written, s.prefix, referencedLabels(nodes), inlineSignature(nodes))
+	depth := readsBackUnder(written, s.prefix, referencedLabels(nodes), inlineSignature(nodes), s.math)
 	s.segmentReads[key] = depth
 	return depth
 }

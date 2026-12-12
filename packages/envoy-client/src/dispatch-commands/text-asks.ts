@@ -27,7 +27,8 @@ export type LiveText = { readonly markdown: string; readonly asks?: readonly Tex
 export function liveTextAsks(text: LiveText): readonly TextAsk[] {
   if (text.asks !== undefined && text.asks !== null) return text.asks;
   // kept for one release: release-before-text
-  return openerAsks(askOpenerLines(text.markdown));
+  // A Dispatch of the release before writes no math, so its live text is read in the base grammar.
+  return openerAsks(askOpenerLines(text.markdown, false));
 }
 
 /** The asks that `lines`, opening lines of ask blocks as `askOpenerLines` gives them, carry on

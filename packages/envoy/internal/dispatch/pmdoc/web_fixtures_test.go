@@ -346,8 +346,8 @@ func webDisplayJSON(t *testing.T, markdown string, mode DisplayMode) json.RawMes
 func webSnippetJSON(t *testing.T, markdown string, mode DisplayMode) json.RawMessage {
 	t.Helper()
 	source := strings.NewReplacer(webSnippetStart, "", webSnippetStop, "").Replace(markdown)
-	snippet := SearchSnippet(markdown, source, webSnippetStart, webSnippetStop, mode)
-	tree := DisplaySnippetJSON(snippet, webSnippetStart, webSnippetStop, mode)
+	snippet := SearchSnippet(markdown, source, webSnippetStart, webSnippetStop, mode, DisplayGrammarNow())
+	tree := DisplaySnippetJSON(snippet, webSnippetStart, webSnippetStop, mode, DisplayGrammarNow())
 	if tree == nil {
 		t.Fatalf("the snippet of %q read into no tree", markdown)
 	}

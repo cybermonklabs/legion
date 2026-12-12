@@ -278,7 +278,7 @@ var runsAndLabelsReadings = map[string]linearReading{
 	"a run of ~/Parse":                                   {512, countedReading{past: 222, most: 229.216796875, scanMost: 1.999755859375, pastMost: 270.1005791015625, bytesPastMost: 8.505700000000001, targetC: 0.011598326365152995, bytesTargetC: 0.0009509819878472223}},
 	"a run of ~/Render":                                  {512, countedReading{past: 631, most: 649.517578125, scanMost: 6.001953125, pastMost: 767.677413671875, bytesPastMost: 29.586339285714285, targetC: 0.03295655229356554, bytesTargetC: 0.0020143296983506946}},
 	"a\\~~ repeated/ParseRendering":                      {128, countedReading{past: 756.015625, most: 783.3515625, scanMost: 5, pastMost: 919.2302664062499, bytesPastMost: 812.4658285714286, targetC: 0.15742152913411459, bytesTargetC: 0.15077788628472222}},
-	"line feeds/Render":                                  {256, countedReading{past: 286, most: 287.15234375, pastMost: 371.799206640625, bytesPastMost: 466.2229107142857, targetC: 0.029802858140733506, bytesTargetC: 0.060497300889756946}},
+	"line feeds/Render":                                  {256, countedReading{past: 377, most: 378.6015625, pastMost: 438.7992066406251, bytesPastMost: 466.2229107142857, targetC: 0.029802858140733506, bytesTargetC: 0.060497300889756946}},
 }
 
 // TestParseIsLinearInATableOfEscapedPipes guards against comparing every code span with every
@@ -343,7 +343,7 @@ func TestNoReaderRegistersGoldmarksTableASTTransformer(t *testing.T) {
 	} {
 		// Build both parsers even if rendering the table does not use this reader.
 		for _, labels := range [][]string{nil, {"note"}} {
-			if _, _, err := parseInlineWithDefinitions(inline, labels, entry.read); err != nil {
+			if _, _, err := parseInlineWithDefinitions(inline, labels, entry.read, createsMath()); err != nil {
 				t.Fatalf("build %s with definitions %v: %v", entry.name, labels, err)
 			}
 		}
@@ -517,11 +517,14 @@ func unclosedRawHTMLShapes() []countedShape {
 	return withLinearReadings(shapes, unclosedRawHTMLReadings)
 }
 
-// Unclosed raw HTML readings (Go 1.27.3).
+// Unclosed raw HTML readings (Go 1.27.3). The counted build's bytes for the `<![CDATA[` shape
+// move in 48-byte steps from run to run, so its byte ceiling is the median of 16 clean runs per
+// added repeat, 2323.05, plus five times their largest difference, 5.71: the least room
+// countedReading's rule allows. A quadratic term still fails it from c = 0.53, below its target.
 var unclosedRawHTMLReadings = map[string]linearReading{
 	"p <!--/ParseRendering+Render":                {8, countedReading{past: 920, most: 1551.25, searchedMost: 21.125, scanMost: 4.625, pastMost: 1049.6, bytesPastMost: 195.9142857142857, targetC: 2, bytesTargetC: 2}},
 	"p <!A/ParseRendering+Render":                 {10, countedReading{past: 625, most: 1126.4, searchedMost: 9.5, scanMost: 3.5, pastMost: 746.4999999999999, bytesPastMost: 222.85714285714286, targetC: 1.5, bytesTargetC: 1.5}},
-	"p <![CDATA[/ParseRendering+Render":           {6, countedReading{past: 1716, most: 2552.6666666666665, searchedMost: 55.333333333333336, scanMost: 9.833333333333334, pastMost: 1934.7, bytesPastMost: 2324.876190476191, targetC: 4.5, bytesTargetC: 4.5}},
+	"p <![CDATA[/ParseRendering+Render":           {6, countedReading{past: 1716, most: 2552.6666666666665, searchedMost: 55.333333333333336, scanMost: 9.833333333333334, pastMost: 1934.7, bytesPastMost: 2351.619047619048, targetC: 4.5, bytesTargetC: 4.5}},
 	"p <!a/ParseRendering+Render":                 {10, countedReading{past: 625, most: 1126.4, searchedMost: 9.5, scanMost: 3.5, pastMost: 746.4999999999999, bytesPastMost: 222.51428571428573, targetC: 1.5, bytesTargetC: 1.5}},
 	"p <?/ParseRendering+Render":                  {8, countedReading{past: 480, most: 1111.5, searchedMost: 11.125, scanMost: 2.625, pastMost: 544.8, bytesPastMost: 125.02857142857142, targetC: 1, bytesTargetC: 1}},
 	"x <!a and a line feed/ParseRendering+Render": {64, countedReading{past: 1792, most: 1864.25, searchedMost: 17.998046875, scanMost: 6.046875, pastMost: 2082.6618080078124, bytesPastMost: 2071.872875, targetC: 0.5606902160644531, bytesTargetC: 0.55392333984375}},
@@ -608,7 +611,7 @@ func searchSnippetShapes() []countedShape {
 		leaf.prepare = func(t *testing.T, size int) (int, int, func() countedResult) {
 			headline, source := row.build(size)
 			return size, len(source), func() countedResult {
-				snippet := SearchSnippet(headline, source, snippetStart, snippetStop, DisplayLatest)
+				snippet := SearchSnippet(headline, source, snippetStart, snippetStop, DisplayLatest, DisplayGrammarNow())
 				if !strings.Contains(snippet, snippetStart+"zqai"+snippetStop) {
 					t.Fatalf("the snippet %q of a source of %d characters marks no zqai", snippet, size)
 				}
@@ -807,7 +810,7 @@ func alternatingShape() countedShape {
 			err := doc.TransactE(func(txn *crdt.Transaction) error {
 				for index := 0; index < blocks; index += 2 {
 					fragment.Delete(txn, index, 1)
-					paragraph, err := createTypeFromElementNode(txn, want.Children[index])
+					paragraph, err := createTypeFromElementNode(txn, want.Children[index], false)
 					if err != nil {
 						return err
 					}

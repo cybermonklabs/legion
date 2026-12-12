@@ -10,16 +10,19 @@ import (
 
 // RenderStamp is the half of a version row's render stamp its writer holds in Go: the document
 // token of the tree the version's markdown was rendered from, which a read answers beside that
-// markdown, and the renderer version of the build that rendered it (pmdoc.RendererVersion), which
-// a later build compares with its own before it serves the markdown. The other half - the head
-// the tree stood at and the transaction that wrote the update row standing there - is read in the
-// insert itself (RenderStampHead, RenderStampValues), so it is the head that insert's own appends
-// left.
+// markdown, and the renderer version of that rendering, which a later build compares with its
+// own before it serves the markdown. It is pmdoc.RendererVersion, or pmdoc.MathRendererVersion
+// when this release writes the math grammar. The other half - the head the tree stood at and
+// the transaction that wrote the update row standing there - is read in the insert itself
+// (RenderStampHead, RenderStampValues), so it is the head that insert's own appends left.
 //
-// Both are nil together: for a write holding no tree of the markdown it stores - an upload whose
-// replacement changed nothing writes no tree - and for a tree holding a value no token encodes.
-// The row then carries no token and no renderer version, and every read of it renders the
-// document, as a read of a version written before the stamp existed does.
+// A write holding neither the rendered tree nor its read-back has no stamp. A whole-text upload
+// that changes nothing still holds its parse's read-back, so it records the renderer alone
+// (Ledger.RenderStampOf). The read-back's block ids need not be the live tree's, so they cannot
+// give that tree a token. A tree holding a value no token encodes also records the renderer alone:
+// losing that grammar would make a later stored read turn formulas into text. A null token keeps
+// storedText off its fast path and is returned as no token by a read at a cut; readers of the
+// renderer do not need the token.
 type RenderStamp struct {
 	Token    *string
 	Renderer *int
@@ -46,22 +49,43 @@ const RenderStampValues = `(select version from head),
 		(select u.xmin::text from doc_updates u
 			where u.artifact_id = $1 and u.version = (select version from head))`
 
-// renderStampOf is the stamp a version write of tree stores: the tree's document token and this
-// build's renderer version. A nil tree, or one holding a value no token encodes (nodeToken), is
-// the empty stamp, which stores neither and reads as an unstamped version does; the warning of
-// such a tree goes to logger, the writing service's (logTo).
+// renderStampOf is the stamp a version write of tree stores: the tree's document token and the
+// renderer version of its writing grammar. This release stamps the math grammar MathRendererVersion
+// and the base grammar RendererVersion; a later build's newer RendererVersion stays its own.
+// A nil tree is the empty stamp, which stores neither and reads as an unstamped version does; a
+// tree holding a value no token encodes (nodeToken) stores its renderer version alone, and the
+// warning goes to logger (logTo).
 func renderStampOf(logger *slog.Logger, artifactID string, tree *pmdoc.Node) RenderStamp {
 	if tree == nil {
 		return RenderStamp{}
 	}
+	renderer := rendererVersionOf(tree)
 	token, err := nodeToken(tree)
 	if err != nil {
-		logTo(logger).Warn("dispatch: a document version stored no render stamp: its tree has no document token",
+		logTo(logger).Warn("dispatch: a document version stored no document token: its tree has none",
 			"artifact", artifactID, "error", err)
-		return RenderStamp{}
+		return RenderStamp{Renderer: &renderer}
 	}
-	renderer := pmdoc.RendererVersion
 	return RenderStamp{Token: &token, Renderer: &renderer}
+}
+
+// rendererVersionOf is the renderer stamp for the grammar this build writes tree in, whether
+// tree is the rendered tree itself or the read-back of that same rendering. The shared writer
+// rule ignores empty inline math, and every formula it writes survives the read-back.
+func rendererVersionOf(tree *pmdoc.Node) int {
+	return RendererVersionFor(pmdoc.RendererVersion < pmdoc.MathRendererVersion && pmdoc.WritesMath(tree))
+}
+
+// RendererVersionFor is the renderer stamp this build gives its own rendering, written in the
+// math grammar where math says so: pmdoc.RendererVersion, or pmdoc.MathRendererVersion for a
+// math-grammar rendering of a build whose RendererVersion is below it. A build at or above
+// MathRendererVersion writes every rendering in the math grammar and stamps it with its own
+// RendererVersion.
+func RendererVersionFor(math bool) int {
+	if math && pmdoc.RendererVersion < pmdoc.MathRendererVersion {
+		return pmdoc.MathRendererVersion
+	}
+	return pmdoc.RendererVersion
 }
 
 // RenderStampOf is the render stamp of a version row storing markdown, for a version a caller
@@ -70,13 +94,21 @@ func renderStampOf(logger *slog.Logger, artifactID string, tree *pmdoc.Node) Ren
 // and an issue's first spec (api/issue_create.go). It stamps the tree this transaction's write of
 // artifactID left, and only where that tree is what markdown was rendered from, as
 // IndexDocumentReferences shares the write's rendering only where it is the version's markdown.
-// Any other markdown takes the empty stamp.
+// A whole-text write that changed nothing holds only its parse's read-back (ReadBackOf). Its
+// grammar is the writer's too, because ReplaceText takes a write as unchanged only where the
+// replacement renders the live tree's bytes in the live tree's grammar: so the row keeps the
+// renderer but no token, since the parse's block ids need not be the live tree's. Markdown neither
+// tree accounts for takes the empty stamp.
 func (l *Ledger) RenderStampOf(artifactID, markdown string) RenderStamp {
 	rendered := l.writtenRendering(artifactID)
-	if rendered.tree == nil || rendered.markdown != markdown {
-		return RenderStamp{}
+	if rendered.tree != nil && rendered.markdown == markdown {
+		return renderStampOf(l.logger(), artifactID, rendered.tree)
 	}
-	return renderStampOf(l.logger(), artifactID, rendered.tree)
+	if tree := l.ReadBackOf(artifactID, markdown); tree != nil {
+		renderer := rendererVersionOf(tree)
+		return RenderStamp{Renderer: &renderer}
+	}
+	return RenderStamp{}
 }
 
 // storedVersionSQL reads, for the room $1 names, everything a stored text read weighs, in one
@@ -137,19 +169,17 @@ const storedVersionSQL = `
 // read before the drain raised them and the log after it let go, the commit in neither. That the
 // room is there at all is read first, so a document no room holds costs this read nothing before
 // it goes the way it always went.
-func (s *Service) storedText(ctx context.Context, artifactID string) (string, string, bool, error) {
+func (s *Service) storedText(ctx context.Context, artifactID string) (string, string, *int, bool, error) {
 	if _, joined := txFromContext(ctx); joined {
-		return "", "", false, nil
+		return "", "", nil, false, nil
 	}
-	// A failed room's recovery is waited out first, as every read of the document waits for it
-	// (heldTree), so a read of a room this process is rebuilding is refused rather than served
-	// from a version written before the failure.
+	// A failed room's recovery is waited out before a version is served.
 	if err := s.awaitRoomRecovery(ctx, artifactID); err != nil {
-		return "", "", false, err
+		return "", "", nil, false, err
 	}
 	live := s.srv.GetDoc(artifactID)
 	if live == nil {
-		return "", "", false, nil
+		return "", "", nil, false, nil
 	}
 	var markdown, token, row *string
 	var head *int64
@@ -158,33 +188,31 @@ func (s *Service) storedText(ctx context.Context, artifactID string) (string, st
 	if err := s.store.Pool.QueryRow(ctx, storedVersionSQL, artifactID).Scan(
 		&markdown, &token, &head, &row, &renderer, &stamp.Version, &stamp.Row,
 	); err != nil {
-		return "", "", false, fmt.Errorf("read the document's stored version: %w", err)
+		return "", "", nil, false, fmt.Errorf("read the document's stored version: %w", err)
 	}
 	if markdown == nil || token == nil || head == nil || row == nil || renderer == nil {
-		return "", "", false, nil
+		return "", "", nil, false, nil
 	}
 	if *renderer != pmdoc.RendererVersion || *head != stamp.Version || *row != stamp.Row {
-		return "", "", false, nil
+		return "", "", nil, false, nil
 	}
 	// A commit no drain has classified is in the room's log, or in the hands of the drain that
 	// holds the room's deliver until it has counted it (takeEntries). deliver is only tried: this
 	// read waits for no drain.
 	if rendering := s.renderingOf(live); rendering == nil || !rendering.allClassified() {
-		return "", "", false, nil
+		return "", "", nil, false, nil
 	}
 	if hook := s.commitHooks.beforeStoredTextCounts.Load(); hook != nil {
 		(*hook)(artifactID)
 	}
-	// The counts are the room's state's, which outlives the room itself (roomState), so an
-	// update a room that has since been evicted or failed still owes keeps its document off this
-	// path.
+	// The document's roomState, which counts the room's pendingUpdates and durableAppends,
+	// outlives the room while either count is above zero (unusedLocked), so an evicted or failed
+	// room's owed updates still keep the document off this path.
 	if s.hasPendingUpdates(artifactID) || s.hasDurableAppend(artifactID) {
-		return "", "", false, nil
+		return "", "", nil, false, nil
 	}
-	// A room evicted since has no instance for the document this read found (instanceOf), so its
-	// cursor is nil and the read is not served.
 	if cursor := s.cursorOf(live); cursor == nil || cursor.heldThrough() != *head {
-		return "", "", false, nil
+		return "", "", nil, false, nil
 	}
-	return *markdown, *token, true, nil
+	return *markdown, *token, renderer, true, nil
 }

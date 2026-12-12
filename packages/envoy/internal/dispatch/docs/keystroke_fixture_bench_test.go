@@ -80,7 +80,7 @@ func BenchmarkKeystrokeOnTheFixtureBesideReads(b *testing.B) {
 		read func(service *Service, artifactID string) error
 	}{
 		{"Text", func(service *Service, artifactID string) error {
-			_, err := service.Text(context.Background(), artifactID)
+			_, _, err := service.Text(context.Background(), artifactID)
 			return err
 		}},
 		{"Blocks", func(service *Service, artifactID string) error {

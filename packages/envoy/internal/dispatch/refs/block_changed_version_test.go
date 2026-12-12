@@ -7,6 +7,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
@@ -101,5 +102,160 @@ func TestAPassOverSeveralVersionsDatesATextChangeToTheVersionThatMadeIt(t *testi
 	}
 	if recorded != 2 || text != "One, rewritten." {
 		t.Errorf("b1's text at version 3 is the row of version %d holding %q, want version 2's, %q", recorded, text, "One, rewritten.")
+	}
+}
+
+// One pass over owed versions dates a text holding `$` only through versions stamped in the
+// indexed version's grammar, and a text with none through every version (textSince). Versions 2,
+// 4 and 5 are stamped in the math grammar and version 3 by no renderer, the base grammar: b1, the
+// formula a from version 4, dates to 4; b2, `$b$` from version 2, dates to 4, since version 3 ends
+// its run; b3, `Plain.` from version 2, dates to 2.
+func TestADeferredPassDatesADollarTextOnlyThroughVersionsOfItsGrammar(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	tx := windowFixture(t)
+	artifact, _ := createReferenceArtifact(t, tx, "WIND-1", "WIND", "spec-md")
+	first, firstBlocks := documentOf([]part{{"b1", "paragraph", "One."}, {"b2", "paragraph", "Two."}, {"b3", "paragraph", "Three."}})
+	firstAt := writeStoredVersion(t, tx, artifact, 1, first)
+	if _, _, _, err := IndexBlocks(ctx, tx, artifact, 1, firstAt, first, firstBlocks, nil, nil, text.Origins{}, TypedFacts{}); err != nil {
+		t.Fatalf("index version 1: %v", err)
+	}
+	earlier, _ := documentOf([]part{{"b1", "paragraph", "One, rewritten."}, {"b2", "paragraph", "$b$"}, {"b3", "paragraph", "Plain."}})
+	secondAt := writeStoredVersion(t, tx, artifact, 2, earlier)
+	writeStoredVersion(t, tx, artifact, 3, earlier)
+	later, laterBlocks := documentOf([]part{{"b1", "paragraph", "$a$"}, {"b2", "paragraph", "$b$"}, {"b3", "paragraph", "Plain."}})
+	fourthAt := writeStoredVersion(t, tx, artifact, 4, later)
+	fifthAt := writeStoredVersion(t, tx, artifact, 5, later)
+	if _, err := tx.Exec(ctx, `
+		update artifact_versions set renderer_version = 100 where artifact_id = $1 and number in (2, 4, 5)
+	`, artifact); err != nil {
+		t.Fatalf("stamp versions 2, 4 and 5 in the math grammar: %v", err)
+	}
+	if _, won, _, err := IndexBlocks(ctx, tx, artifact, 5, fifthAt, later, laterBlocks, nil, nil, text.Origins{}, TypedFacts{}); err != nil || !won {
+		t.Fatalf("index version 5 in one pass over versions 2 to 5: won %t, %v", won, err)
+	}
+
+	changes := blockChanges(t, tx, artifact)
+	for _, want := range []struct {
+		id      string
+		version int
+		at      time.Time
+		what    string
+	}{
+		{"b1", 4, fourthAt, "the formula a, which versions 4 and 5 hold"},
+		{"b2", 4, fourthAt, "the formula b at versions 4 and 5, literal $b$ at version 3 and the formula b at version 2"},
+		{"b3", 2, secondAt, "Plain., which versions 2 to 5 hold in either grammar"},
+	} {
+		if got := changes[want.id]; got.version != want.version || !got.at.Equal(want.at) {
+			t.Errorf("%s, %s, changed at version %d, %s, want version %d, %s", want.id, want.what, got.version, got.at, want.version, want.at)
+		}
+	}
+}
+
+// A build that creates math cuts a version stamped in the base grammar in that grammar, its own,
+// not in the math grammar it writes, so a dollar-bearing text of it reads apart from the same bytes
+// of a math-grammar version: one pass on such a build dates `Costs $5.`, stamped in the base
+// grammar at version 2 and in the math grammar at version 3, to version 3 (textSince).
+func TestADeferredPassOnABuildCreatingMathReadsAVersionByItsStamp(t *testing.T) {
+	// Not parallel: it makes the process create math (pmdoc.CreateStagedForTest), which every
+	// parse and render in the process reads.
+	ctx := context.Background()
+	tx := windowFixture(t)
+	artifact, _ := createReferenceArtifact(t, tx, "WIND-1", "WIND", "spec-md")
+	first, firstBlocks := documentOf([]part{{"b1", "paragraph", "Before."}})
+	firstAt := writeStoredVersion(t, tx, artifact, 1, first)
+	if _, _, _, err := IndexBlocks(ctx, tx, artifact, 1, firstAt, first, firstBlocks, nil, nil, text.Origins{}, TypedFacts{}); err != nil {
+		t.Fatalf("index version 1: %v", err)
+	}
+	priced, pricedBlocks := documentOf([]part{{"b1", "paragraph", "Costs $5."}})
+	writeStoredVersion(t, tx, artifact, 2, priced)
+	thirdAt := writeStoredVersion(t, tx, artifact, 3, priced)
+	if _, err := tx.Exec(ctx, `
+		update artifact_versions set renderer_version = case when number = 3 then 100 else 4 end where artifact_id = $1
+	`, artifact); err != nil {
+		t.Fatalf("stamp version 3 in the math grammar and the others in the base grammar: %v", err)
+	}
+	defer pmdoc.CreateStagedForTest()()
+	if _, won, _, err := IndexBlocks(ctx, tx, artifact, 3, thirdAt, priced, pricedBlocks, nil, nil, text.Origins{}, TypedFacts{}); err != nil || !won {
+		t.Fatalf("index version 3 in one pass over versions 2 and 3 on a build that creates math: won %t, %v", won, err)
+	}
+	if got := blockChanges(t, tx, artifact)["b1"]; got.version != 3 || !got.at.Equal(thirdAt) {
+		t.Errorf("b1, `Costs $5.` stamped in the base grammar at version 2 and in the math grammar at version 3, changed at version %d, %s, want version 3, %s",
+			got.version, got.at, thirdAt)
+	}
+}
+
+// A deferred pass dates a block by each stored version's grammar, not its markdown bytes alone.
+// Version 2 holds literal $x$ and version 3 holds formula x in the same bytes. The first formula
+// is version 3, even when neither version was indexed before the pass.
+func TestMathBlockIndexDatesADeferredFormulaByEachVersionsGrammar(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	tx := windowFixture(t)
+	artifact, _ := createReferenceArtifact(t, tx, "WIND-1", "WIND", "spec-md")
+	first, firstBlocks := documentOf([]part{{"b1", "paragraph", "Before."}})
+	firstAt := writeStoredVersion(t, tx, artifact, 1, first)
+	if _, _, _, err := IndexBlocks(ctx, tx, artifact, 1, firstAt, first, firstBlocks, nil, nil, text.Origins{}, TypedFacts{}); err != nil {
+		t.Fatal(err)
+	}
+	second, _ := documentOf([]part{{"b1", "paragraph", "$x$"}})
+	writeStoredVersion(t, tx, artifact, 2, second)
+	third, thirdBlocks := documentOf([]part{{"b1", "paragraph", "$x$"}})
+	thirdAt := writeStoredVersion(t, tx, artifact, 3, third)
+	if _, err := tx.Exec(ctx, `update artifact_versions set renderer_version = case when number = 3 then 100 else 4 end where artifact_id = $1`, artifact); err != nil {
+		t.Fatal(err)
+	}
+	if _, won, _, err := IndexBlocks(ctx, tx, artifact, 3, thirdAt, third, thirdBlocks, nil, nil, text.Origins{}, TypedFacts{}); err != nil || !won {
+		t.Fatalf("index version 3: won=%t err=%v", won, err)
+	}
+	changes := blockChanges(t, tx, artifact)
+	if got := changes["b1"]; got.version != 3 {
+		t.Fatalf("formula x at version 3 is dated to version %d, which stores literal $x$ in the base grammar; want 3", got.version)
+	}
+}
+
+// A newer math writer escapes literal dollars even in a document holding no formula. The block
+// index cuts that version in the math grammar its stamp reads, so its paragraph is `\$x\$`, never
+// the formula `$x$` a later version holds: the literal dollars must not date that formula back to
+// their version, and dollar-free text still dates back.
+func TestDeferredFormulaDatingChecksTheRerendersGrammar(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	tx := windowFixture(t)
+	artifact, _ := createReferenceArtifact(t, tx, "WIND-1", "WIND", "spec-md")
+	first, firstBlocks := documentOf([]part{{"formula", "paragraph", "Before."}, {"plain", "paragraph", "Before too."}})
+	firstAt := writeStoredVersion(t, tx, artifact, 1, first)
+	if _, _, _, err := IndexBlocks(ctx, tx, artifact, 1, firstAt, first, firstBlocks, nil, nil, text.Origins{}, TypedFacts{}); err != nil {
+		t.Fatal(err)
+	}
+	literal, _ := documentOf([]part{{"formula", "paragraph", `\$x\$`}, {"plain", "paragraph", "Plain."}})
+	secondAt := writeStoredVersion(t, tx, artifact, 2, literal)
+	formula, blocks := documentOf([]part{{"formula", "paragraph", "$x$"}, {"plain", "paragraph", "Plain."}})
+	thirdAt := writeStoredVersion(t, tx, artifact, 3, formula)
+	if _, err := tx.Exec(ctx, `
+		update artifact_versions set renderer_version = $2 where artifact_id = $1 and number in (2, 3)
+	`, artifact, pmdoc.MathRendererVersion+1); err != nil {
+		t.Fatal(err)
+	}
+	if _, won, _, err := IndexBlocks(ctx, tx, artifact, 3, thirdAt, formula, blocks, nil, nil, text.Origins{}, TypedFacts{}); err != nil || !won {
+		t.Fatalf("index the formula after a literal-dollar version: won %t, %v", won, err)
+	}
+	changes := blockChanges(t, tx, artifact)
+	if got := changes["formula"]; got.version != 3 || !got.at.Equal(thirdAt) {
+		t.Fatalf("formula x is dated at version %d, %s; want version 3, %s, never the earlier literal dollars", got.version, got.at, thirdAt)
+	}
+	if got := changes["plain"]; got.version != 2 || !got.at.Equal(secondAt) {
+		t.Fatalf("dollar-free text is dated at version %d, %s; want version 2, %s", got.version, got.at, secondAt)
+	}
+	var version int
+	var body string
+	if err := tx.QueryRow(ctx, `
+		select version, text from document_block_texts
+		where artifact_id = $1 and block_id = 'formula' order by version desc limit 1
+	`, artifact).Scan(&version, &body); err != nil {
+		t.Fatal(err)
+	}
+	if version != 3 || body != "$x$" {
+		t.Fatalf("the formula's text row is version %d, %q; want version 3 holding $x$", version, body)
 	}
 }

@@ -257,6 +257,7 @@ test("Unfurl reads the immutable document version named by a reference", async (
     markdown: "Version three",
     named: true,
     number: 3,
+    renderer_version: null,
     summary: "Version three",
   });
   const queryClient = new QueryClient({
@@ -300,6 +301,7 @@ test("Unfurl unfurls a dispatch project document reference with its name and doc
     markdown: "Project version three",
     named: true,
     number: 3,
+    renderer_version: null,
     summary: "Version three",
   });
   const getIssue = spyOn(api, "getIssue");

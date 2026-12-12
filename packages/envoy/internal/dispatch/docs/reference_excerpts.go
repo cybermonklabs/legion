@@ -139,7 +139,7 @@ func (s *Service) indexDeferredVersion(ctx context.Context, tx pgx.Tx, artifactI
 		return model.ReferenceChanges{}, graphstore.Uncaused{}, err
 	}
 	reader := refs.NewReader(ctx, tx, record.Writer, "artifact", artifactID, s.origins)
-	changes, err := replaceVersionRefs(ctx, tx, artifactID, version, versionAt, reader.Mentions(markdown), decisions.Moved(), nil, false)
+	changes, err := replaceVersionRefs(ctx, tx, artifactID, version, record.Math, versionAt, reader.Mentions(markdown), decisions.Moved(), nil, false)
 	return changes, decisions.Stated(), err
 }
 
@@ -198,9 +198,10 @@ func offsetBlocks(offsets []pmdoc.BlockOffset) []model.ArtifactBlock {
 // transaction (refs.Reader.Mentions), so the document's own edges, its blocks' and their
 // excerpts read the bare keys, `#id`s and short ids it writes alike. The reading resolves the
 // short ids for the version's writer, the one its block index states every node and tuple as
-// written by (indexedVersionOf). blocks index into markdown, the render they came from; tree, when
-// the caller holds it, is the tree markdown was rendered from, and nil otherwise, for which
-// markdown is read back once (versionTree). The event the caller appends names the counted
+// written by (indexedVersionOf). blocks index into markdown, the render they came from; tree is
+// the tree markdown was rendered from, held by its caller or read back in that render's grammar
+// (versionTree), and nil where the index needs none or none reads back, for which it writes no
+// pointers and no typed facts. The event the caller appends names the counted
 // targets the document's references and their excerpts, its blocks and its blocks' links moved
 // (replaceVersionRefs), since a node is counted once for each block citing it. The reading, the
 // index's plans and the counted targets are worked out where it is called; its writes go through
@@ -232,7 +233,6 @@ func (s *Service) indexRenderedVersion(ctx context.Context, tx pgx.Tx, artifactI
 		return model.ReferenceChanges{}, graphstore.Uncaused{}, err
 	}
 	located := refs.NewReader(ctx, tx, record.Writer, "artifact", artifactID, s.origins).Mentions(markdown)
-	tree = versionTree(s.logger, artifactID, markdown, blocks, tree)
 	pointers := blockPointers(blocks, tree)
 	facts, err := refs.DecisionFacts(ctx, tx, artifactID, record, blocks, tree, pointers, typedSources(ctx, tx, artifactID, tree, settled))
 	if err != nil {
@@ -253,20 +253,21 @@ func (s *Service) indexRenderedVersion(ctx context.Context, tx pgx.Tx, artifactI
 	if err := write(ctx, tx, indexBlocks); err != nil {
 		return model.ReferenceChanges{}, graphstore.Uncaused{}, err
 	}
-	changes, err := replaceVersionRefs(ctx, tx, artifactID, version, versionAt, located, moved, refs.MentionExcerpts(markdown, blocks, located, s.origins), won)
+	changes, err := replaceVersionRefs(ctx, tx, artifactID, version, record.Math, versionAt, located, moved, refs.MentionExcerpts(markdown, blocks, located, s.origins), won)
 	return changes, stated, err
 }
 
-// versionTree is the tree a version's markdown was rendered from: tree, when its caller holds it,
-// and otherwise markdown read back, which only a version holding blocks whose pointers or typed
-// nodes the index writes needs (refs.HoldsTypedBlocks). A version whose markdown does not read
+// versionTree is the tree markdown, a render the server wrote in the grammar math names (the
+// WritesMath of that same render), reads back as, for a caller that holds blocks of that render
+// and not its tree. Only blocks whose pointers or typed nodes the index writes need it
+// (refs.HoldsTypedBlocks); otherwise it is nil and nothing is read. A render that does not read
 // back is indexed with no pointers and no typed facts, as one the server cannot read is with no
 // blocks, and logged to logger, the indexing service's (logTo).
-func versionTree(logger *slog.Logger, artifactID, markdown string, blocks []model.ArtifactBlock, tree *pmdoc.Node) *pmdoc.Node {
-	if tree != nil || len(blocks) == 0 || (!pmdoc.HasLinkKinds() && !refs.HoldsTypedBlocks(blocks)) {
-		return tree
+func versionTree(logger *slog.Logger, artifactID, markdown string, math bool, blocks []model.ArtifactBlock) *pmdoc.Node {
+	if len(blocks) == 0 || (!pmdoc.HasLinkKinds() && !refs.HoldsTypedBlocks(blocks)) {
+		return nil
 	}
-	read, err := pmdoc.ParseRendering(markdown)
+	read, err := pmdoc.ParseRendered(markdown, math)
 	if err != nil {
 		logTo(logger).Warn("dispatch: a document version's block pointers and typed nodes are not indexed: its markdown does not read back",
 			"artifact", artifactID, "error", LoggedError(err))
@@ -297,12 +298,12 @@ func blockPointers(blocks []model.ArtifactBlock, tree *pmdoc.Node) []refs.Pointe
 // (refs.OweExcerpts, replaceVersionRefs), for the excerpt reconciliation, which reads the document
 // itself, or the block-index pass, whichever records the version first.
 func (s *Service) indexUnrenderedVersion(ctx context.Context, tx pgx.Tx, artifactID string, version int, versionAt time.Time, markdown string) (model.ReferenceChanges, error) {
-	writer, err := versionWriterOf(ctx, tx, artifactID, version)
+	writer, math, err := versionWriterOf(ctx, tx, artifactID, version)
 	if err != nil {
 		return model.ReferenceChanges{}, err
 	}
 	reader := refs.NewReader(ctx, tx, writer, "artifact", artifactID, s.origins)
-	return replaceVersionRefs(ctx, tx, artifactID, version, versionAt, reader.Mentions(markdown), nil, nil, false)
+	return replaceVersionRefs(ctx, tx, artifactID, version, math, versionAt, reader.Mentions(markdown), nil, nil, false)
 }
 
 // replaceVersionRefs reconciles the document's references, dated versionAt, to the mentions
@@ -321,6 +322,12 @@ func (s *Service) indexUnrenderedVersion(ctx context.Context, tx pgx.Tx, artifac
 // reconciliation, queued after it, settle the document's row of the forms queue in the statement
 // that settles the whole grammar's (refs.Replacement.SettlingForms).
 //
+// math is the grammar version's row is stamped in (pmdoc.StampReadsMath of its renderer_version,
+// which each caller reads with the version's writer: versionWriterOf), which the record compares
+// the grammar of each mention row's stamp with, in its read phase (refs.ExcerptsMoved) and its
+// write (refs.QueueRecordExcerpts) alike. A mention QueueWithExcerpts inserts is stamped version,
+// so it reads in that grammar from its insert on.
+//
 // A nil excerpts is a version whose excerpts the write cannot cut: it owes the document's excerpts
 // whole, in one row (refs.OweExcerpts), writes none of its mention rows, and moves no freshness,
 // so the pass that records the version writes each mention row once where its cut changed. While
@@ -328,7 +335,7 @@ func (s *Service) indexUnrenderedVersion(ctx context.Context, tx pgx.Tx, artifac
 // read here in tx before the write), it also sets each mention row null (refs.ClearExcerpts), as
 // that build's own version write does, so that build serves no excerpt of an older version and its
 // reconciliation finds the document.
-func replaceVersionRefs(ctx context.Context, tx pgx.Tx, artifactID string, version int, versionAt time.Time, located []text.Located, moved []refs.Target, excerpts map[refs.Target]model.GraphExcerpt, blocksIndexed bool) (model.ReferenceChanges, error) {
+func replaceVersionRefs(ctx context.Context, tx pgx.Tx, artifactID string, version int, math bool, versionAt time.Time, located []text.Located, moved []refs.Target, excerpts map[refs.Target]model.GraphExcerpt, blocksIndexed bool) (model.ReferenceChanges, error) {
 	replacement, err := planReplacement(ctx, tx, "artifact", artifactID, text.Refs(located), &versionAt)
 	if err != nil {
 		return model.ReferenceChanges{}, err
@@ -339,12 +346,12 @@ func replaceVersionRefs(ctx context.Context, tx pgx.Tx, artifactID string, versi
 	counted := slices.Concat(replacement.Changed(), moved)
 	var writeExcerpts func(b *store.WriteBatch)
 	if excerpts != nil {
-		recorded, err := refs.ExcerptsMoved(ctx, tx, artifactID, version, replacement.Held(), excerpts)
+		recorded, err := refs.ExcerptsMoved(ctx, tx, artifactID, version, math, replacement.Held(), excerpts)
 		if err != nil {
 			return model.ReferenceChanges{}, err
 		}
 		counted = append(counted, recorded...)
-		writeExcerpts = func(b *store.WriteBatch) { refs.QueueRecordExcerpts(b, artifactID, version, excerpts) }
+		writeExcerpts = func(b *store.WriteBatch) { refs.QueueRecordExcerpts(b, artifactID, version, math, excerpts) }
 	} else {
 		byRow, err := fleetOwesExcerptsByRow(ctx, tx)
 		if err != nil {
@@ -461,39 +468,41 @@ func recordBlockIndex(ctx context.Context, tx pgx.Tx, artifactID string, index r
 
 // indexedVersionOf is what version's own row says of its block index (refs.IndexedVersion): the
 // document's ref_key, issue and scope, from its address as this transaction leaves it
-// (addressOfDocument), and the version's writer (versionWriterOf).
+// (addressOfDocument), and the version's writer and grammar (versionWriterOf).
 func indexedVersionOf(ctx context.Context, tx pgx.Tx, artifactID string, version int) (refs.IndexedVersion, error) {
 	address, err := addressOfDocument(ctx, tx, artifactID)
 	if err != nil {
 		return refs.IndexedVersion{}, err
 	}
-	writer, err := versionWriterOf(ctx, tx, artifactID, version)
+	writer, math, err := versionWriterOf(ctx, tx, artifactID, version)
 	if err != nil {
 		return refs.IndexedVersion{}, err
 	}
-	record := refs.IndexedVersion{RefKey: address.RefKey, Issue: address.IssueKey, Writer: writer}
+	record := refs.IndexedVersion{RefKey: address.RefKey, Issue: address.IssueKey, Writer: writer, Math: math}
 	record.Project, record.Parties = graphstore.SessionScope(address.Project, address.Session)
 	return record, nil
 }
 
-// versionWriterOf is the writer version's own row records, its first author: from the version
-// this transaction queued and has not written where that is the version, which no read of the
-// table answers yet, and else from the stored row (refs.ReadIndexedVersion). A version that
-// records no author has the zero actor, nobody.
-func versionWriterOf(ctx context.Context, tx pgx.Tx, artifactID string, version int) (model.Actor, error) {
+// versionWriterOf is the writer version's own row records, its first author, and whether its
+// markdown is written in the math grammar, by the renderer version the row is stamped with
+// (pmdoc.StampReadsMath): from the version this transaction queued and has not written where that
+// is the version, which no read of the table answers yet, and else from the stored row
+// (refs.ReadIndexedVersion). A version that records no author has the zero actor, nobody.
+func versionWriterOf(ctx context.Context, tx pgx.Tx, artifactID string, version int) (model.Actor, bool, error) {
 	if ledger := queueFor(ctx, tx); ledger != nil {
 		if pending, queued := ledger.latest[artifactID]; queued && pending.Number == version {
+			math := pmdoc.StampReadsMath(pending.rendererVersion)
 			if len(pending.Authors) > 0 {
-				return pending.Authors[0], nil
+				return pending.Authors[0], math, nil
 			}
-			return model.Actor{}, nil
+			return model.Actor{}, math, nil
 		}
 	}
 	record, err := refs.ReadIndexedVersion(ctx, tx, artifactID, version)
 	if err != nil {
-		return model.Actor{}, err
+		return model.Actor{}, false, err
 	}
-	return record.Writer, nil
+	return record.Writer, record.Math, nil
 }
 
 // planReplacement plans the reconciliation of fromKind/fromID's references with found, a new edge
@@ -864,8 +873,12 @@ func (s *Service) ReconcileReferenceExcerpts(ctx context.Context) (documents int
 // lock (lockArtifactOwner). Under that lock, a removed document or one whose latest version is now
 // above the version listed (rule 1 of the record rule) is skipped without writing, and still counts
 // as moved so a full batch advances. Otherwise the text the excerpts were cut from must be the
-// listed version's text (holdsRendering): one read of that version through its key compares its
-// stored text byte for byte, or, for another renderer version's or an unstamped version, through
+// listed version's text (readsListedVersion): one read of that version through its key compares
+// its stored text with the cut, which is the version's text where it is the stored bytes, whatever
+// the two grammars, since the excerpts below are held to the version's grammar, or where it holds
+// the version's tree (holdsRendering): the stored text read in the grammar its stamp names and the
+// cut in the grammar of the live text it was cut from, byte for byte in one grammar, or, for
+// another renderer version's or an unstamped version and for one of the other grammar, through
 // readsAs. A cut from other text, older or holding an edit no version has saved, writes nothing
 // and is deferred (refs.DeferExcerptsAt), its mentions and freshness left as they were until a
 // later pass reads it again. A matching read's excerpts are recorded by the record rule
@@ -897,6 +910,20 @@ func (s *Service) ReconcileReferenceExcerpts(ctx context.Context) (documents int
 // at that version. A document retired after the drift listed it is skipped as a removed one is,
 // under the owner's lock (recordReconciledExcerpts), and leaves the drift with nothing written.
 //
+// The excerpts are cut from the live text but stored under the version the drift named, and a
+// reader draws each by that version's renderer stamp (refs.StoredExcerpts), so a cut is stored only
+// where it reads in that grammar as it reads in the live text's. The version's grammar is the one
+// refs.ReadIndexedVersion reads from the stamp of that version's row; a row's stamp is written with
+// the row and never rewritten, so that read, made before the owner's lock, reads what the record's
+// transaction would. Where the live text is written in the other grammar, a cut that holds a `$`
+// may be a formula in one grammar and text in the other (pmdoc.ReadsApart), so no excerpt is
+// recorded for its mention (dropExcerptsReadingApart): the record rule stores the mention with
+// none, stamped at the version, and the route shows the document's name for it, as for a document
+// it cannot read, until a later version's write records that version's own cut. The other mentions
+// are recorded as they are. The document is not deferred for it: the two grammars stay apart until
+// a later version is written, so a retry would read the same text again on every pass. Each
+// recorded document that leaves out such a mention is logged once, with how many it left out.
+//
 // What this pass leaves out as not yet due (refs.DriftedExcerptsAt) is judged at the pass's start,
 // and each deferral (refs.DeferExcerptsAt) counts its wait from the moment it is made, both on the
 // database's clock, or on a test's fake (excerptMoment): a document deferred after a pass that ran
@@ -919,8 +946,9 @@ func (s *Service) reconcileReferenceExcerpts(ctx context.Context, retryBase time
 	}
 	for _, document := range drifted {
 		var excerpts map[refs.Target]model.GraphExcerpt
+		apart := 0
 		var cut *string
-		markdown, blocks, hasState, err := s.textWithBlocksAndState(ctx, document.FromID)
+		markdown, blocks, liveMath, hasState, err := s.textWithBlocksAndState(ctx, document.FromID)
 		switch {
 		case ctx.Err() != nil:
 			return documents, false, ctx.Err()
@@ -953,6 +981,7 @@ func (s *Service) reconcileReferenceExcerpts(ctx context.Context, retryBase time
 			}
 			reader := refs.NewReader(ctx, s.store.Pool, record.Writer, "artifact", document.FromID, s.origins)
 			excerpts = refs.MentionExcerpts(markdown, blocks, reader.Mentions(markdown), s.origins)
+			apart = dropExcerptsReadingApart(excerpts, liveMath, record.Math)
 			// With no stored state there is no cut; an empty read is one (textWithBlocksAndState).
 			if hasState {
 				cut = &markdown
@@ -963,7 +992,7 @@ func (s *Service) reconcileReferenceExcerpts(ctx context.Context, retryBase time
 		}
 		// The reconciliation appends no event, so what it moved is named nowhere: until it stores
 		// an excerpt, the route answers a mention owed one with the document's name.
-		outcome, err := s.recordReconciledExcerpts(ctx, document, excerpts, cut)
+		outcome, err := s.recordReconciledExcerpts(ctx, document, excerpts, cut, liveMath)
 		if err != nil {
 			if ctx.Err() != nil {
 				return documents, false, ctx.Err()
@@ -982,6 +1011,10 @@ func (s *Service) reconcileReferenceExcerpts(ctx context.Context, retryBase time
 				"artifact", document.FromID, "version", document.Version)
 			deferDocument(document)
 			continue
+		}
+		if apart > 0 {
+			s.log().Warn("dispatch: reference excerpt reconciliation recorded no excerpt for mentions whose block reads otherwise in the grammar of the version it records than in the live text; they keep the document's name until a later version records them",
+				"artifact", document.FromID, "version", document.Version, "mentions", apart)
 		}
 		documents++
 		moved++
@@ -1019,18 +1052,23 @@ const (
 // back with nothing written and reports excerptSkipped.
 //
 // Otherwise one keyed read checks the listed version (readVersionText). With a non-nil cut, it
-// reads that version's text and renderer stamp. The stored text must hold the cut's rendering
-// (holdsRendering). Byte matches are accepted. For another renderer stamp or no stamp, readsAs can
-// also accept the text. A mismatch rolls back with no mention or freshness written and reports
-// excerptReadMismatch. An empty read is a non-nil cut, "", held to the stored text as any other
-// (textWithBlocksAndState).
+// reads that version's text and renderer stamp. The cut must be the listed version's text
+// (readsListedVersion): the stored bytes, whatever the two grammars, or the stored text, read in
+// the grammar its stamp names (pmdoc.StampReadsMath), holding the cut's rendering, read in the
+// grammar cutMath names, the grammar of the read the cut was made from (holdsRendering). Equal
+// bytes in two grammars count because the caller has left out each excerpt that reads otherwise in
+// the version's grammar (dropExcerptsReadingApart), so what is recorded reads as that version's
+// text. For another renderer stamp or no stamp, and for a stored text of the other grammar,
+// readsAs can also accept the text. A mismatch rolls back with no mention or freshness written and
+// reports excerptReadMismatch. An empty read is a non-nil cut, "", held to the stored text as any
+// other (textWithBlocksAndState).
 //
 // A nil cut, the read of a document that was unreadable or has no stored state
 // (reconcileReferenceExcerpts), represents the version's stored markdown with no blocks. No block
 // holds a mention, so excerpts is empty. The keyed read fetches no text and only confirms that the
 // version stores markdown. A missing version or null markdown reports excerptReadMismatch.
 // Otherwise it commits refs.RecordExcerpts and reports excerptRecorded.
-func (s *Service) recordReconciledExcerpts(ctx context.Context, document refs.ExcerptDrift, excerpts map[refs.Target]model.GraphExcerpt, cut *string) (excerptRecordOutcome, error) {
+func (s *Service) recordReconciledExcerpts(ctx context.Context, document refs.ExcerptDrift, excerpts map[refs.Target]model.GraphExcerpt, cut *string, cutMath bool) (excerptRecordOutcome, error) {
 	tx, err := s.store.Pool.Begin(ctx)
 	if err != nil {
 		return excerptRecorded, err
@@ -1056,11 +1094,11 @@ func (s *Service) recordReconciledExcerpts(ctx context.Context, document refs.Ex
 	if latest > document.Version {
 		return excerptSkipped, nil
 	}
-	stored, stamp, err := readVersionText(ctx, tx, document.FromID, document.Version, cut)
+	stored, stamp, err := readVersionText(ctx, tx, document.FromID, document.Version, cut, cutMath)
 	if err != nil {
 		return excerptRecorded, err
 	}
-	if stored == nil || cut != nil && !holdsRendering(*stored, stamp, *cut) {
+	if stored == nil || cut != nil && !readsListedVersion(*stored, stamp, *cut, cutMath) {
 		return excerptReadMismatch, nil
 	}
 	if _, err := refs.RecordExcerpts(ctx, tx, document.FromID, document.Version, excerpts); err != nil {
@@ -1070,4 +1108,20 @@ func (s *Service) recordReconciledExcerpts(ctx context.Context, document refs.Ex
 		return excerptRecorded, err
 	}
 	return excerptRecorded, nil
+}
+
+// dropExcerptsReadingApart deletes from excerpts, cut from a live text written in the grammar
+// liveMath names, each excerpt that may read as another text in the grammar versionMath names, the
+// grammar of the version the excerpts are stored under: its text holds a `$` and the two grammars
+// differ (pmdoc.ReadsApart). It answers how many it deleted. The record rule then stores those
+// mentions with no excerpt (refs.RecordExcerpts), which the route answers with the document's name.
+func dropExcerptsReadingApart(excerpts map[refs.Target]model.GraphExcerpt, liveMath, versionMath bool) int {
+	apart := 0
+	for target, excerpt := range excerpts {
+		if pmdoc.ReadsApart(excerpt.Text, liveMath, versionMath) {
+			delete(excerpts, target)
+			apart++
+		}
+	}
+	return apart
 }

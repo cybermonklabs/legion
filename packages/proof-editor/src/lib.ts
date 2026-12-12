@@ -159,6 +159,14 @@ import { hardBreakHandlers } from "./hard-break-before-html";
 import { insertMenuPlugin } from "./insert-menu";
 import { linkBoxPlugin } from "./link-box";
 import { configureListTab, listTabPlugin } from "./list-tab";
+import {
+  mathCreatable,
+  mathInputPlugin,
+  mathSchemas,
+  withoutEmptyInlineMath,
+  withTextGroupSoftBreaksAsSpaces,
+} from "./math";
+import { mathViewPlugin } from "./math-view";
 import { mermaidCodeBlockPlugin } from "./mermaid-code-block-view";
 import type { MermaidDrawer } from "./mermaid-svg";
 import { outlinerActionsPlugin, outlinerGfm } from "./outliner-actions";
@@ -289,13 +297,14 @@ export { createTypedBlockCommands } from "./typed-block-commands";
 export {
   type AnchoredBlock,
   type AnchoredBlockHost,
-  AnchoredBlockView,
+  AnchoredNodeView,
   type AskStateOf,
   askBlockEditingPlugin,
   editingAskBlockPos,
   portalSlot,
   readingsInOpenAsks,
   readingsInOpenAsksPlugin,
+  SchemaBlockView,
   SlottedBlockView,
 } from "./typed-block-views";
 
@@ -411,7 +420,8 @@ export interface CreateProofEditorOptions {
    *  it saves as markdown. */
   proofMarks?: boolean;
   /** Accessible names the host gives overflowing scroll boxes the editor draws (a wide table, a
-   *  wide Mermaid preview, or a wide code block). Without one, the editor leaves them unnamed. */
+   *  wide Mermaid preview, a wide code block, or a wide display formula). Without one, the editor
+   *  leaves them unnamed. */
   scrollerLabels?: ScrollerLabels;
 }
 
@@ -828,6 +838,7 @@ async function theConstruction(
     // `link` 0 too (`renderMarkRank` in packages/envoy/internal/dispatch/pmdoc/marks.go), and
     // ProseMirror's own basic schema defines `link` first.
     .use(linkSchema)
+    .use(mathInputPlugin(opts.blockSchema))
     .use(commonmarkPreset)
     // Before gfm's table plugins and Milkdown's clipboard, so its paste handler answers first.
     .use(clipboardPastePlugin)
@@ -840,6 +851,7 @@ async function theConstruction(
     // text/plain paste makes a visible one (./clipboard-paste.ts).
     .use(
       milkdownRemarkPlugins({
+        math: mathCreatable(opts.blockSchema),
         rawHtml: "refuse",
         softBreaks: "inline",
         typedBlocks: opts.blockSchema
@@ -851,6 +863,7 @@ async function theConstruction(
     // `use` flattens its argument twice, so an array of composed schemas — each of them a pair
     // of plugins — is an argument Milkdown accepts but its own signature cannot express.
     .use(codeBlockExtPlugins as unknown as MilkdownPlugin[])
+    .use(mathSchemas as unknown as MilkdownPlugin[])
     // Every block carries a stable blockId (see ./editor/schema/block-ids.ts).
     .use(
       opts.blockSchema
@@ -909,8 +922,9 @@ async function theConstruction(
   const editor = await builder
     .use(findHighlightsPlugin)
     .use(taskCheckboxesPlugin)
-    .use(mermaidCodeBlockPlugin(opts.drawMermaid, opts.scrollerLabels))
+    .use(mermaidCodeBlockPlugin(opts.drawMermaid, opts.blockSchema, opts.scrollerLabels))
     .use(codeHighlightingPlugin(opts.highlightCode))
+    .use(mathViewPlugin(opts.scrollerLabels))
     .use(scrollerNamesPlugin(opts.scrollerLabels))
     .use(markdownLinkClickPlugin)
     // Register unified marks plugin
@@ -973,6 +987,10 @@ async function theConstruction(
     installSelfHealingParser(ctx);
     if (opts.blockSchema) installCreationGate(ctx, opts.blockSchema);
     setDefaultMarkdownParser(ctx.get(parserCtx));
+    const serialize = ctx.get(serializerCtx);
+    ctx.set(serializerCtx, (doc) =>
+      serialize(withTextGroupSoftBreaksAsSpaces(withoutEmptyInlineMath(doc)))
+    );
   });
 
   const view = editor.ctx.get(editorViewCtx);
@@ -1064,6 +1082,7 @@ async function theConstruction(
       const importParser = ParserState.create(
         editor.ctx.get(schemaCtx),
         applyParseRemarkPlugins(unified().use(remarkParse), {
+          math: mathCreatable(opts.blockSchema),
           rawHtml: "refuse",
           softBreaks: "space",
           typedBlocks: opts.blockSchema

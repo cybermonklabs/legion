@@ -13,6 +13,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
 const (
@@ -36,6 +37,10 @@ const (
 // lineEndingsNamed is each block id the versions above name: every other id a read answers is one
 // it minted.
 var lineEndingsNamed = []string{"c1", "ship"}
+
+// lineEndingsStamp is the renderer stamp the versions above are read by: this build's, as a version
+// this build stored carries it.
+var lineEndingsStamp = pmdoc.RendererVersion
 
 // mintedIDOpener is a minted id as a typed block's opening line writes it, `#<id>`: each id minted
 // here, by VersionRenderingBlocks' name-based mint and by the process's generator, is a UUID.
@@ -115,16 +120,16 @@ func TestAVersionWithCarriageReturnsReadsItsBlocksAsItsLineFeedCopy(t *testing.T
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
 			what := "VersionRenderingBlocks of the " + test.name + " version"
-			markdown, blocks, err := VersionRenderingBlocks(test.stored)
+			markdown, blocks, _, err := VersionRenderingBlocks(test.stored, &lineEndingsStamp)
 			if err != nil {
 				t.Fatalf("%s %q: %v, want the blocks of the version with line feeds alone", what, test.stored, err)
 			}
-			wantMarkdown, wantBlocks, err := VersionRenderingBlocks(test.lineFed)
+			wantMarkdown, wantBlocks, _, err := VersionRenderingBlocks(test.lineFed, &lineEndingsStamp)
 			if err != nil {
 				t.Fatalf("%s, line feeds alone, %q: %v", what, test.lineFed, err)
 			}
 			requireLineFedBlocks(t, what, markdown, blocks, wantMarkdown, wantBlocks)
-			againMarkdown, againBlocks, err := VersionRenderingBlocks(test.stored)
+			againMarkdown, againBlocks, _, err := VersionRenderingBlocks(test.stored, &lineEndingsStamp)
 			if err != nil {
 				t.Fatalf("%s, read again: %v", what, err)
 			}
@@ -149,7 +154,7 @@ func TestTheBlockIDsAVersionMintsAreNamedFromItsStoredBytes(t *testing.T) {
 	}
 	idsOf := func(what, stored string) []string {
 		t.Helper()
-		_, blocks, err := VersionRenderingBlocks(stored)
+		_, blocks, _, err := VersionRenderingBlocks(stored, &lineEndingsStamp)
 		if err != nil {
 			t.Fatalf("VersionRenderingBlocks of the %s version %q: %v", what, stored, err)
 		}
@@ -207,11 +212,11 @@ func TestAVersionWithCarriageReturnsReadsItsTextAsItsLineFeedCopy(t *testing.T) 
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
-			got, err := service.VersionAskedText(ctx, artifactID, test.stored, test.withBlocks, test.kept)
+			got, err := service.VersionAskedText(ctx, artifactID, test.stored, &lineEndingsStamp, test.withBlocks, test.kept)
 			if err != nil {
 				t.Fatalf("%s: VersionAskedText(%q): %v, want the text of the version with line feeds alone", test.name, test.stored, err)
 			}
-			want, err := service.VersionAskedText(ctx, artifactID, test.lineFed, test.withBlocks, test.kept)
+			want, err := service.VersionAskedText(ctx, artifactID, test.lineFed, &lineEndingsStamp, test.withBlocks, test.kept)
 			if err != nil {
 				t.Fatalf("%s: VersionAskedText(%q), line feeds alone: %v", test.name, test.lineFed, err)
 			}
@@ -237,6 +242,62 @@ func TestAVersionWithCarriageReturnsReadsItsTextAsItsLineFeedCopy(t *testing.T) 
 				if got.Markdown != test.stored || len(got.Blocks) != 0 {
 					t.Errorf("%s: the text reads %q with %d blocks, want the stored bytes %q and no blocks", test.name, got.Markdown, len(got.Blocks), test.stored)
 				}
+			}
+		})
+	}
+}
+
+// A version read with blocks uses its stored stamp for both the formula and the grammar of the
+// served text. The same paragraph bytes stamped in the base grammar stay text.
+func TestAVersionAskedTextReadsFormulasByItsStoredStamp(t *testing.T) {
+	t.Parallel()
+	service, artifactID := newTestService(t)
+	const markdown = "Pay $y$ now.\n\n" + shipBlock
+	for _, row := range []struct {
+		name  string
+		stamp int
+		math  bool
+	}{
+		{"math stamp", pmdoc.MathRendererVersion, true},
+		{"base stamp", pmdoc.RendererVersion, false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			got, err := service.VersionAskedText(context.Background(), artifactID, markdown, &row.stamp, true, false)
+			if err != nil {
+				t.Fatalf("read the stamped version with blocks: %v", err)
+			}
+			if got.Math != row.math {
+				t.Errorf("the served text uses math=%t, want math=%t for stamp %d: %q", got.Math, row.math, row.stamp, got.Markdown)
+			}
+			if !slices.ContainsFunc(got.Blocks, func(block model.ArtifactBlock) bool {
+				return block.Type == "ask" && block.ID == "ship"
+			}) {
+				t.Fatalf("the served blocks hold no ask ship: %+v", got.Blocks)
+			}
+			tree, err := pmdoc.ParseRendered(got.Markdown, got.Math)
+			if err != nil {
+				t.Fatalf("read the served text in its own grammar: %v", err)
+			}
+			if len(tree.Children) == 0 || tree.Children[0].Type != "paragraph" {
+				t.Fatalf("the served text holds no first paragraph: %q", got.Markdown)
+			}
+			var formulas int
+			pmdoc.Walk(tree.Children[0], func(node *pmdoc.Node) bool {
+				if node.Type == "math_inline" {
+					formulas++
+					if source := pmdoc.TextContent(node); source != "y" {
+						t.Errorf("the served formula holds %q, want y", source)
+					}
+				}
+				return true
+			})
+			wantFormulas, wantText := 0, "Pay $y$ now."
+			if row.math {
+				wantFormulas, wantText = 1, "Pay y now."
+			}
+			if text := pmdoc.TextContent(tree.Children[0]); formulas != wantFormulas || text != wantText {
+				t.Errorf("the served paragraph holds %d formulas and text %q, want %d formulas and text %q",
+					formulas, text, wantFormulas, wantText)
 			}
 		})
 	}

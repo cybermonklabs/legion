@@ -92,11 +92,11 @@ func openStoredApprovalAsk(t *testing.T, database *store.Store, artifactID strin
 	return id
 }
 
-// moveStoredApprovalAsk writes version number of artifactID with markdown and moves the open
-// approval request to it in the same transaction, as a settlement of a person's edit does
-// (bySettlement), and returns the events the move appended. The move queues its writes and its
-// event on a ledger of the transaction's own (queueWrites), as a settlement's are, and they run as
-// the transaction's write phase before it commits.
+// moveStoredApprovalAsk writes version number of artifactID with markdown, stamped with no renderer
+// version, and moves the open approval request to it in the same transaction, as a settlement of a
+// person's edit does (bySettlement), and returns the events the move appended. The move queues its
+// writes and its event on a ledger of the transaction's own (queueWrites), as a settlement's are,
+// and they run as the transaction's write phase before it commits.
 func moveStoredApprovalAsk(t *testing.T, database *store.Store, artifactID string, number int, markdown string) []model.Event {
 	t.Helper()
 	ctx := context.Background()
@@ -112,7 +112,7 @@ func moveStoredApprovalAsk(t *testing.T, database *store.Store, artifactID strin
 		t.Fatalf("write version %d: %v", number, err)
 	}
 	queued, ledger := queueWrites(ctx, tx)
-	if err := MoveApprovalAsk(queued, tx, events.NewBroker(), artifactID, model.Version{Number: number}, markdown,
+	if err := MoveApprovalAsk(queued, tx, events.NewBroker(), artifactID, model.Version{Number: number}, markdown, nil,
 		model.Actor{Kind: "user", ID: "alice"}, true, text.Origins{}); err != nil {
 		t.Fatalf("move the request to version %d: %v", number, err)
 	}

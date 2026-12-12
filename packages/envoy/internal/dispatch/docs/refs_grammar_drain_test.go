@@ -143,7 +143,7 @@ func TestTheDrainIndexesTextStoredWithoutTheWholeGrammar(t *testing.T) {
 		t.Fatalf("create the notes: %v", err)
 	}
 	seedServiceText(t, service, notes, "Ship it after CORE-2.\n")
-	live, _, err := service.TextWithBlocks(ctx, notes)
+	live, _, _, err := service.TextWithBlocks(ctx, notes)
 	if err != nil {
 		t.Fatalf("read the notes: %v", err)
 	}
@@ -257,7 +257,7 @@ func TestTheDrainOwesADocumentIndexedByAnEarlierGrammar(t *testing.T) {
 		t.Fatalf("create the notes: %v", err)
 	}
 	seedServiceText(t, service, notes, "Ship it after CORE-2.\n")
-	live, _, err := service.TextWithBlocks(ctx, notes)
+	live, _, _, err := service.TextWithBlocks(ctx, notes)
 	if err != nil {
 		t.Fatalf("read the notes: %v", err)
 	}

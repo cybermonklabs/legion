@@ -34,6 +34,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -156,9 +157,11 @@ func (e *PremortemMapError) Error() string {
 func (e *PremortemMapError) Unwrap() error { return e.refusal }
 
 // PremortemDocumentError is a document the conversion cannot read as a pre-mortem: no document of
-// the issue at that slug (Missing), a file that holds no markdown, or markdown that lacks a section
-// a pre-mortem holds. The route answers a missing one 404 ARTIFACT_NOT_FOUND and any other 400
-// ARTIFACT_INPUT.
+// the issue at that slug (Missing), a file that holds no markdown, a document something other than
+// a conversion retired, a version parsePremortem refuses, or one a cut of which
+// premortem.inInputGrammar refuses; each of those two lists its refusals. The route answers a
+// missing one 404 ARTIFACT_NOT_FOUND and any other 400 ARTIFACT_INPUT. A panic (pmdoc.ErrPanic) is
+// none of these: premortemReadError.
 type PremortemDocumentError struct {
 	Missing bool
 	Problem string
@@ -291,25 +294,74 @@ func markdownHeading(line string) (int, string) {
 	return level, strings.TrimSpace(line[level:])
 }
 
-// parsePremortem reads a pre-mortem's markdown: the verdict, under the level-2 heading that opens
-// with "Verdict"; risk 0, under the level-2 heading "Risk 0, ..."; each numbered risk, under a
-// level-3 heading "<n>\. ..." beneath "The ten ways it goes wrong"; and the two closing sections,
-// each under its level-2 heading. A section runs to the next heading of its level or above, and its
-// text is its lines word for word, without the blank lines around them. Headings and fenced code
-// blocks are read line by line (markdownHeading, fenceAfter), so a heading inside a fenced code
-// block is the code's own text. A section missing, a risk numbered twice, and a risk without its
-// early warning or its prevention are refused, naming what is wrong.
-func parsePremortem(markdown string) (premortem, error) {
-	lines := strings.Split(strings.ReplaceAll(markdown, "\r\n", "\n"), "\n")
+// parsePremortem reads a pre-mortem's markdown, a stored version's text, in the grammar math names:
+// the math grammar where math is true, which the version's stamp reads it in
+// (pmdoc.StampReadsMath), and the base grammar where it is false. It reads the verdict, under the
+// level-2 heading that opens with "Verdict"; risk 0, under the level-2 heading "Risk 0, ..."; each
+// numbered risk, under a level-3 heading "<n>\. ..." beneath "The ten ways it goes wrong"; and the
+// two closing sections, each under its level-2 heading. A section runs to the next heading of its
+// level or above, and its text is its lines word for word, without the blank lines around them.
+//
+// In the base grammar headings and fenced code blocks are read line by line (markdownHeading,
+// fenceAfter), so a heading inside a fenced code block is the code's own text. In the math grammar
+// the headings are the parser's (pmdoc.RenderingOutline): a heading bounds a section where the
+// outline places it with its `#` at its line's start, as markdownHeading requires, and
+// markdownHeading reads its line as a heading. So a heading line inside a display formula, a code
+// block or an HTML block bounds no section, nor does a heading inside a list item, a quote or a
+// footnote definition, which the line scan never reads either; a heading inside a typed block
+// bounds one, as it does in the line scan.
+//
+// Each text it answers is a cut of the version's text in that grammar, which the conversion then
+// writes in this build's input grammar (premortem.inInputGrammar, which lists the cuts it
+// refuses). This is the one list of the versions a conversion refuses as no pre-mortem it reads,
+// each naming what is wrong:
+//   - the outline refusal: a math-stamped version that pmdoc.RenderingOutline refuses, such as one
+//     holding a typed block whose type this build's manifest does not declare, saying its
+//     version's grammar cannot read it (the base grammar's line scan parses no block, so it
+//     refuses no such version);
+//   - a section missing;
+//   - a risk heading whose number strconv.Atoi cannot hold, saying the heading numbers no risk:
+//     risk 0's level-2 heading or a numbered risk's level-3 one, such as
+//     `## Risk 999999999999999999999999999999999999, the price`;
+//   - a risk numbered twice;
+//   - a risk without its early warning or its prevention.
+//
+// A panic (pmdoc.ErrPanic) is none of these: it is answered as it is (premortemReadError).
+func parsePremortem(markdown string, math bool) (premortem, error) {
+	normalized := strings.ReplaceAll(markdown, "\r\n", "\n")
+	lines := strings.Split(normalized, "\n")
 	var headings []documentHeading
-	fenced := ""
-	for index, line := range lines {
-		var fenceLine bool
-		if fenced, fenceLine = fenceAfter(fenced, line); fenceLine || fenced != "" {
-			continue
+	if math {
+		outline, err := pmdoc.RenderingOutline(normalized, true)
+		if errors.Is(err, pmdoc.ErrPanic) {
+			return premortem{}, err
 		}
-		if level, text := markdownHeading(line); level > 0 {
-			headings = append(headings, documentHeading{line: index, level: level, text: text})
+		if err != nil {
+			return premortem{}, fmt.Errorf("its version's grammar cannot read it: %w", err)
+		}
+		// index is the index in lines of the line that starts at the offset counted. The outline
+		// holds its headings in document order, so each count starts where the last one ended.
+		index, counted := 0, 0
+		for _, at := range outline.Headings {
+			if at.Start != at.LineStart {
+				continue
+			}
+			index += strings.Count(normalized[counted:at.LineStart], "\n")
+			counted = at.LineStart
+			if level, text := markdownHeading(lines[index]); level > 0 {
+				headings = append(headings, documentHeading{line: index, level: level, text: text})
+			}
+		}
+	} else {
+		fenced := ""
+		for index, line := range lines {
+			var fenceLine bool
+			if fenced, fenceLine = fenceAfter(fenced, line); fenceLine || fenced != "" {
+				continue
+			}
+			if level, text := markdownHeading(line); level > 0 {
+				headings = append(headings, documentHeading{line: index, level: level, text: text})
+			}
 		}
 	}
 	// section is the text under the heading at headings[at], to the next heading of its level or
@@ -436,30 +488,89 @@ func listItemText(lines []string, label string) (string, bool) {
 	return "", false
 }
 
+// inInputGrammar writes each text of p in this build's input grammar, the grammar every later read
+// draws a lens's and a risk's text in, where p was cut from a stored version in the grammar
+// stampMath names, its stamp's (parsePremortem): the verdict, the two closing sections, and each
+// risk's heading, early warning and prevention, in that order, each so that it reads there as its
+// version read it (pmdoc.InputGrammarText). The first cut it cannot write so is refused, naming
+// its section. This is the one list of the cuts a conversion refuses:
+//   - a formula on a build that creates no math, whose base grammar has no spelling for one, so
+//     the conversion writes no math node its build cannot read back (pmdoc.UnheldError);
+//   - a code block whose language is math on a build that creates math, whatever the stamp, since
+//     that build's input grammar reads such a fence as a formula and no escape keeps it code
+//     (pmdoc.UnheldError);
+//   - a cut read again by its stamp, because the two grammars differ and it holds a `$` or because
+//     it holds the word math on a build that creates math, that the stamp's grammar cannot read on
+//     its own, wrapping the reader's refusal: where a heading line inside a typed block cuts a
+//     base-stamped section there, the cut `:::decision{#d1}\nCosts $5.` holds a typed block no
+//     line closes.
+//
+// A panic (pmdoc.ErrPanic) is none of these: it is answered naming the section alone
+// (premortemReadError).
+//
+// p is left part written where it answers an error, which refuses the whole conversion.
+func (p *premortem) inInputGrammar(stampMath bool) error {
+	type section struct {
+		text *string
+		name string
+	}
+	sections := []section{
+		{&p.verdict, "the verdict"},
+		{&p.worldClass, fmt.Sprintf("the section %q", "## "+premortemWorldClassHeading)},
+		{&p.firstSlice, fmt.Sprintf("the section %q", "## "+premortemFirstSliceHeading)},
+	}
+	for index := range p.risks {
+		risk := &p.risks[index]
+		named := fmt.Sprintf("risk %d (%s)", risk.number, risk.heading)
+		sections = append(sections, section{&risk.heading, "the heading of " + named},
+			section{&risk.earlyWarning, "the early warning of " + named}, section{&risk.prevention, "the prevention of " + named})
+	}
+	for _, at := range sections {
+		written, err := pmdoc.InputGrammarText(*at.text, stampMath)
+		var unheld *pmdoc.UnheldError
+		switch {
+		case errors.Is(err, pmdoc.ErrPanic):
+			return fmt.Errorf("%s: %w", at.name, err)
+		case errors.As(err, &unheld):
+			return fmt.Errorf("%s holds %s", at.name, unheld.Holds)
+		case err != nil:
+			return fmt.Errorf("%s cannot be read on its own in its version's grammar: %w", at.name, err)
+		}
+		*at.text = written
+	}
+	return nil
+}
+
 // premortemSource is the document a conversion reads: its id, its store address (the ref_key a
 // tuple names it by), its dispatch:// address, whether it is retired, and its newest version's
-// number and markdown.
+// number, markdown and grammar.
 type premortemSource struct {
 	id, refKey, address string
 	retired             bool
 	version             int
 	markdown            string
+	// math is whether the version's stamp, its renderer_version, reads its markdown in the math
+	// grammar (pmdoc.StampReadsMath): false for a base-grammar stamp and for none.
+	math bool
 }
 
-// readPremortemSource reads the newest version of the document slug of the issue key.
+// readPremortemSource reads the newest version of the document slug of the issue key: its markdown
+// and, in the same statement, its renderer_version, the stamp whose grammar the conversion cuts
+// that markdown in (parsePremortem) and reads each cut by (premortem.inInputGrammar).
 func readPremortemSource(ctx context.Context, tx pgx.Tx, key, slug string) (premortemSource, error) {
 	source := premortemSource{refKey: graphstore.ArtifactRefKey(key, "", "", slug)}
 	var markdown *string
+	var stamp *int
 	var kind string
 	var primary bool
 	err := tx.QueryRow(ctx, `
 		select a.id::text, a.kind, a.is_primary,
 		       exists (select 1 from artifact_retirements r where r.artifact_id = a.id),
-		       v.number, v.markdown
+		       v.number, v.markdown, v.renderer_version
 		from artifacts a join artifact_versions v on v.artifact_id = a.id
 		where a.ref_key = $1 and a.issue_key = $2
 		order by v.number desc limit 1
-	`, source.refKey, key).Scan(&source.id, &kind, &primary, &source.retired, &source.version, &markdown)
+	`, source.refKey, key).Scan(&source.id, &kind, &primary, &source.retired, &source.version, &markdown, &stamp)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return premortemSource{}, &PremortemDocumentError{Missing: true, Problem: fmt.Sprintf("%s holds no document %q", key, slug)}
 	}
@@ -471,7 +582,7 @@ func readPremortemSource(ctx context.Context, tx pgx.Tx, key, slug string) (prem
 		return premortemSource{}, &PremortemDocumentError{Problem: fmt.Sprintf(
 			"%s is a file and holds no markdown: a pre-mortem is a markdown document", source.address)}
 	}
-	source.markdown = *markdown
+	source.markdown, source.math = *markdown, pmdoc.StampReadsMath(stamp)
 	return source, nil
 }
 
@@ -652,17 +763,21 @@ func premortemChecks(ctx context.Context, q store.Queryer, who model.Actor, entr
 // api/inbox_read.go's markInboxReadThreads puts before every other, and the owner of the document
 // it converts - and the owner lock of the document of every check the map names (its race with a
 // retirement or an index pass: lockReasoningOwners). So two conversions of one issue queue there
-// and the second reads what the first wrote. It reads the document's newest version. A
-// document whose address carries a moved_to tuple already is converted: the call answers that
-// lens, AlreadyConverted, and writes nothing. Otherwise it parses the document (parsePremortem),
-// holds entries to it (checkPremortemMap), retires the document and moves its address to the lens
-// (retireConvertedDocument), and then writes, through writeReasoningNodes at graphstore.NoEvent,
-// one lens of kind pre-mortem under the issue's node, whose verdict is the document's verdict
-// followed by its two closing sections, and under it one risk for each risk of the document in
-// the order of their numbers, each with its heading, its early warning and its prevention and a
-// prevented_by tuple to each check its entry names. It answers the report and the events the
-// conversion appended - the document.retired of the retirement - which the caller publishes once
-// tx commits.
+// and the second reads what the first wrote. It reads the document's newest version and that
+// version's stamp. A document whose address carries a moved_to tuple already is converted: the
+// call answers that lens, AlreadyConverted, and writes nothing. Otherwise it cuts the version's
+// text in the grammar its stamp reads it in (parsePremortem), so a heading line inside a fenced
+// code block or inside a display formula of the math grammar bounds no section, and writes each
+// cut in this build's input grammar, the grammar every later read draws the lens's and the risks'
+// texts in, so that each reads there as the version read it (premortem.inInputGrammar). Then it
+// holds entries to the document (checkPremortemMap), retires the document and moves its address to
+// the lens (retireConvertedDocument), and then writes, through writeReasoningNodes at
+// graphstore.NoEvent, one lens of kind pre-mortem under the issue's node, whose verdict is the
+// document's verdict followed by its two closing sections, and under it one risk for each risk of
+// the document in the order of their numbers, each with its heading, its early warning and its
+// prevention and a prevented_by tuple to each check its entry names. It answers the report and the
+// events the conversion appended - the document.retired of the retirement - which the caller
+// publishes once tx commits.
 //
 // The document is retired before the risks are written so that the store holds their
 // prevented_by tuples to the document as it will stand: nobody runs a retired document's checks,
@@ -675,14 +790,16 @@ func premortemChecks(ctx context.Context, q store.Queryer, who model.Actor, entr
 // so the store's own rules hold the write as they would hold the real one and nothing of it
 // remains, and it answers the report without the addresses nothing holds, and no event.
 //
-// A map the document refuses is a PremortemMapError, and a document that is none, no pre-mortem,
-// or retired by anything but a conversion a PremortemDocumentError; each is refused before
-// anything is written. An entry naming a check of another project than the issue's, a check of a
-// retired document, or a check of the document the conversion retires, is refused by the store's
-// rule as the write runs, in a dry run as in a real one, and answered as the PremortemMapError of
-// that entry, wrapping the store's graphstore.ErrInvalidPointer (refusedPrevention); the write it
-// refused is the savepoint's, rolled back, or tx's, which the caller rolls back on that error, so
-// nothing of it remains and the document stays unretired.
+// A map the document refuses is a PremortemMapError, and a document that is none or retired by
+// anything but a conversion is a PremortemDocumentError, as is a version parsePremortem refuses
+// and one a cut of which premortem.inInputGrammar refuses, each naming what those two functions
+// list. Each is refused before anything is written. A panic in either (pmdoc.ErrPanic) is no
+// refusal: premortemReadError. An entry naming a check of another project than the issue's, a
+// check of a retired document, or a check of the document the conversion retires, is refused by
+// the store's rule as the write runs, in a dry run as in a real one, and answered as the
+// PremortemMapError of that entry, wrapping the store's graphstore.ErrInvalidPointer
+// (refusedPrevention); the write it refused is the savepoint's, rolled back, or tx's, which the
+// caller rolls back on that error, so nothing of it remains and the document stays unretired.
 func ConvertPremortem(ctx context.Context, tx pgx.Tx, proving, recorded model.Actor, key, slug string, entries []PremortemEntry, dryRun bool) (PremortemReport, []model.Event, error) {
 	var checks []string
 	for _, entry := range entries {
@@ -724,10 +841,12 @@ func ConvertPremortem(ctx context.Context, tx pgx.Tx, proving, recorded model.Ac
 		return PremortemReport{}, nil, &PremortemDocumentError{Problem: fmt.Sprintf(
 			"%s is retired, and no conversion moved its address to a lens: a retired document takes no conversion", source.address)}
 	}
-	document, err := parsePremortem(source.markdown)
+	document, err := parsePremortem(source.markdown, source.math)
 	if err != nil {
-		return PremortemReport{}, nil, &PremortemDocumentError{Problem: fmt.Sprintf(
-			"%s (version %d) is no pre-mortem this conversion reads: %v", source.address, source.version, err)}
+		return PremortemReport{}, nil, premortemReadError(source, err, "is no pre-mortem this conversion reads")
+	}
+	if err := document.inInputGrammar(source.math); err != nil {
+		return PremortemReport{}, nil, premortemReadError(source, err, "cannot be converted on this build")
 	}
 	reader := proving.Recorded()
 	preventions, err := checkPremortemMap(ctx, tx, reader, document, entries)
@@ -805,6 +924,20 @@ func ConvertPremortem(ctx context.Context, tx pgx.Tx, proving, recorded model.Ac
 	report.Summary = fmt.Sprintf("Converted %s (version %d) into the pre-mortem lens %s under %s, with %d risks; "+
 		"the document is retired and its address moves to the lens.", source.address, source.version, lens, key, len(report.Risks))
 	return report, []model.Event{retired}, nil
+}
+
+// premortemReadError is what ConvertPremortem answers for err, an error parsePremortem or
+// premortem.inInputGrammar answered for source's version, where problem is what a refusal from
+// that stage says of the version. A panic of pmdoc's (pmdoc.ErrPanic) is pmdoc's bug and no
+// refusal of the document, answered as an internal error (writeHandlerError), the command's exit
+// 2: it is err wrapped naming the version. Any other error is a refusal: the
+// PremortemDocumentError that names the version, then says problem and err, which the route
+// answers 400 ARTIFACT_INPUT and the command exits 1 on.
+func premortemReadError(source premortemSource, err error, problem string) error {
+	if errors.Is(err, pmdoc.ErrPanic) {
+		return fmt.Errorf("convert %s (version %d): %w", source.address, source.version, err)
+	}
+	return &PremortemDocumentError{Problem: fmt.Sprintf("%s (version %d) %s: %v", source.address, source.version, problem, err)}
 }
 
 // retireConvertedDocument retires source, the document of the issue key the conversion writes the
@@ -935,11 +1068,12 @@ func decodePremortemEntries(raw json.RawMessage) ([]PremortemEntry, string) {
 // which the conversion retires, is the store's 400 INVALID_POINTER, naming the entry, its risk and
 // the check, in a dry run as in a real one; an entry naming a check of a document whose block
 // index is owed is 409 BLOCK_INDEX_OWED with its Retry-After, naming the entry, its risk, the
-// document and the owed version; no document {slug} of the issue is 404
-// ARTIFACT_NOT_FOUND, and a document that is no pre-mortem, or that something other than a
-// conversion retired, 400 ARTIFACT_INPUT. Each writes nothing, and leaves the document unretired. A
-// document converted already answers 200 naming its lens and writes nothing, and so does a dry
-// run, naming what it would write.
+// document and the owed version; no document {slug} of the issue is 404 ARTIFACT_NOT_FOUND; and a
+// document that something other than a conversion retired, a version parsePremortem refuses, and
+// one a cut of which premortem.inInputGrammar refuses are 400 ARTIFACT_INPUT, naming what those
+// two functions list, in a dry run as in a real one. Each writes nothing, and leaves the document
+// unretired. A document converted already answers 200 naming its lens and writes nothing, and so
+// does a dry run, naming what it would write.
 func (s *server) convertPremortemRoute(w http.ResponseWriter, r *http.Request) {
 	var input premortemConvertInput
 	if err := decodeJSON(r, &input); err != nil {
@@ -963,27 +1097,8 @@ func (s *server) convertPremortemRoute(w http.ResponseWriter, r *http.Request) {
 	}
 	defer tx.Rollback(ctx)
 	report, events, err := ConvertPremortem(ctx, tx, caller.proving, caller.recorded, r.PathValue("key"), r.PathValue("slug"), entries, input.DryRun)
-	var refusedMap *PremortemMapError
-	var refusedDocument *PremortemDocumentError
-	var owed *apiError
-	switch {
-	case errors.As(err, &refusedMap) && errors.Is(err, graphstore.ErrInvalidPointer):
-		writeError(w, r, apicode.InvalidPointer, refusedMap.Error())
-		return
-	case errors.As(err, &refusedMap) && errors.As(err, &owed) && owed.code == apicode.BlockIndexOwed:
-		s.writeHandlerError(w, r, &apiError{code: owed.code, retryAfter: owed.retryAfter, message: refusedMap.Error()})
-		return
-	case errors.As(err, &refusedMap):
-		writeError(w, r, apicode.ArtifactInput, refusedMap.Error())
-		return
-	case errors.As(err, &refusedDocument) && refusedDocument.Missing:
-		writeError(w, r, apicode.ArtifactNotFound, refusedDocument.Error())
-		return
-	case errors.As(err, &refusedDocument):
-		writeError(w, r, apicode.ArtifactInput, refusedDocument.Error())
-		return
-	case err != nil:
-		s.writeHandlerError(w, r, err)
+	if err != nil {
+		s.writePremortemConvertError(w, r, err)
 		return
 	}
 	if err := tx.Commit(ctx); err != nil {
@@ -1001,4 +1116,27 @@ func (s *server) convertPremortemRoute(w http.ResponseWriter, r *http.Request) {
 		s.storeDisplayTrees(ctx, r.PathValue("key"), walkedTexts(report.texts)...)
 	}
 	WriteJSON(w, http.StatusOK, report)
+}
+
+// writePremortemConvertError answers err, an error of ConvertPremortem, as convertPremortemRoute
+// says: a refused map or document by its refusal's code, and any other error, a panic
+// (pmdoc.ErrPanic, premortemReadError) among them, as writeHandlerError answers it.
+func (s *server) writePremortemConvertError(w http.ResponseWriter, r *http.Request, err error) {
+	var refusedMap *PremortemMapError
+	var refusedDocument *PremortemDocumentError
+	var owed *apiError
+	switch {
+	case errors.As(err, &refusedMap) && errors.Is(err, graphstore.ErrInvalidPointer):
+		writeError(w, r, apicode.InvalidPointer, refusedMap.Error())
+	case errors.As(err, &refusedMap) && errors.As(err, &owed) && owed.code == apicode.BlockIndexOwed:
+		s.writeHandlerError(w, r, &apiError{code: owed.code, retryAfter: owed.retryAfter, message: refusedMap.Error()})
+	case errors.As(err, &refusedMap):
+		writeError(w, r, apicode.ArtifactInput, refusedMap.Error())
+	case errors.As(err, &refusedDocument) && refusedDocument.Missing:
+		writeError(w, r, apicode.ArtifactNotFound, refusedDocument.Error())
+	case errors.As(err, &refusedDocument):
+		writeError(w, r, apicode.ArtifactInput, refusedDocument.Error())
+	default:
+		s.writeHandlerError(w, r, err)
+	}
 }

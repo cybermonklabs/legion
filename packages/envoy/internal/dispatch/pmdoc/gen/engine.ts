@@ -13,8 +13,10 @@ export function readBlockSchema() {
   return JSON.parse(readFileSync(join(import.meta.dir, "..", "schema", "blocks.json"), "utf8"));
 }
 
-export function createEngine(readOnly: boolean, blockId: BlockIdGenerator) {
-  return createHeadlessProof({ blockSchema: readBlockSchema(), readOnly, blockId });
+export function createEngine(readOnly: boolean, blockId: BlockIdGenerator, stagedMath = false) {
+  const blockSchema = readBlockSchema();
+  if (stagedMath) blockSchema.version++;
+  return createHeadlessProof({ blockSchema, readOnly, blockId });
 }
 
 export async function createMarkdownReader(readOnly = false) {

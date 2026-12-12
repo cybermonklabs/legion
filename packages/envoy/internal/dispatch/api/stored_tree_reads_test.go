@@ -447,3 +447,282 @@ func TestACutAReadAnswersCarriesItsTreeAndStoresNone(t *testing.T) {
 		requireAnsweredTree(t, read.response, read.treePath, text)
 	}
 }
+
+// requireDollarTree checks the tree a consumer receives, not another read of its
+// markdown: x is a formula only when formula is true, and otherwise $x$ stays text.
+func requireDollarTree(t *testing.T, tree json.RawMessage, formula bool) {
+	t.Helper()
+	var root footnotedTreeNode
+	if err := json.Unmarshal(tree, &root); err != nil {
+		t.Fatalf("decode the dollar tree: %v: %s", err, tree)
+	}
+	var formulas int
+	var text strings.Builder
+	var walk func(footnotedTreeNode)
+	walk = func(node footnotedTreeNode) {
+		if node.Type == "math_inline" {
+			formulas++
+		}
+		text.WriteString(node.Text)
+		for _, child := range node.Content {
+			walk(child)
+		}
+	}
+	walk(root)
+	if formula {
+		if formulas != 1 || strings.Contains(text.String(), "$x$") || !strings.Contains(text.String(), "x") {
+			t.Fatalf("the tree holds %d formulas and text %q, want formula x and no literal $x$: %s", formulas, text.String(), tree)
+		}
+	} else if formulas != 0 || !strings.Contains(text.String(), "$x$") {
+		t.Fatalf("the tree holds %d formulas and text %q, want literal $x$ and no formula: %s", formulas, text.String(), tree)
+	}
+}
+
+// requireCodeSpanTree checks the tree a consumer receives, not another read of its markdown: it
+// holds no formula, and holds a text node whose text is code alone carrying the code span's mark,
+// inlineCode, so a tree whose span lost its mark or whose dollar became a formula fails.
+func requireCodeSpanTree(t *testing.T, tree json.RawMessage, code string) {
+	t.Helper()
+	var root footnotedTreeNode
+	if err := json.Unmarshal(tree, &root); err != nil {
+		t.Fatalf("decode the code span's tree: %v: %s", err, tree)
+	}
+	var formulas, spans int
+	var walk func(footnotedTreeNode)
+	walk = func(node footnotedTreeNode) {
+		if node.Type == "math_inline" {
+			formulas++
+		}
+		if node.Type == "text" && node.Text == code {
+			for _, mark := range node.Marks {
+				if mark.Type == "inlineCode" {
+					spans++
+				}
+			}
+		}
+		for _, child := range node.Content {
+			walk(child)
+		}
+	}
+	walk(root)
+	if formulas != 0 || spans == 0 {
+		t.Fatalf("the tree holds %d formulas and %d code spans of %q, want the code span and no formula: %s", formulas, spans, code, tree)
+	}
+}
+
+func TestAVersionDisplayAndBlocksReadByTheStoredStampDespiteACachedInputTree(t *testing.T) {
+	// Not parallel: CreateStagedForTest changes the process's creation policy.
+	_, handler, database, served := browserDocumentServer(t)
+	issue := createArtifactIssue(t, handler)
+	for index, row := range []struct {
+		stamp    *int
+		creating bool
+		formula  bool
+	}{
+		{new(pmdoc.MathRendererVersion), false, true},
+		{new(pmdoc.RendererVersion), true, false},
+		{nil, true, false},
+	} {
+		markdown := unshownText("A stamped reading.") + "\n\n:::requirement{#r1}\n$x$\n:::\n"
+		document := createIssueDocument(t, handler, issue.Key, "display-"+strconv.Itoa(index)+".md", "Before.\n")
+		settleServed(t, served)
+		storeVersionAs(t, database, document.ID, 1, markdown, row.stamp)
+		func() {
+			if row.creating {
+				defer pmdoc.CreateStagedForTest()()
+			}
+			// A background fill or an earlier input read used the default grammar.
+			// Neither its in-process entry nor its persistent row is the stamped read.
+			poison := pmdoc.DisplayJSON(markdown, pmdoc.DisplayVersion)
+			if err := texttrees.New(database.Pool).StoreModeTrees(t.Context(), []texttrees.ModeTree{{
+				Key: texttrees.Key{Sum: pmdoc.TextSum(markdown), Mode: pmdoc.DisplayVersion}, Tree: poison,
+			}}); err != nil {
+				t.Fatalf("prepopulate the default grammar's row: %v", err)
+			}
+			for _, route := range []string{
+				"/api/v1/artifacts/" + document.ID + "/versions/1",
+				"/api/v1/artifacts/" + document.ID + "/versions/1?blocks=true",
+				"/api/v2/artifacts/" + document.ID + "/versions/1",
+				"/api/v2/artifacts/" + document.ID + "/versions/1?include=blocks",
+			} {
+				response := treesRequest(t, handler, route, true)
+				if response.Code != http.StatusOK {
+					t.Fatalf("GET %s: status=%d body=%s", route, response.Code, response.Body.String())
+				}
+				answer := decodeBody[artifactVersionText](t, response)
+				requireDollarTree(t, json.RawMessage(answer.MarkdownTree), row.formula)
+				if strings.Contains(route, "?") {
+					if answer.Blocks == nil || len(*answer.Blocks) != 1 || (*answer.Blocks)[0].ID != "r1" {
+						t.Fatalf("GET %s: blocks=%+v, want requirement r1", route, answer.Blocks)
+					}
+					want := "$x$"
+					if row.creating && !row.formula {
+						want = `\$x\$`
+					}
+					block := (*answer.Blocks)[0]
+					if got := sliceMarkdown(answer.Markdown, block.From, block.To); !strings.Contains(got, want) {
+						t.Fatalf("GET %s: the requirement's range gives %q, want %q", route, got, want)
+					}
+				}
+			}
+		}()
+	}
+}
+
+// A creating build's reading of dollars or a math-language fence cannot share a persistent body
+// tree with a reading build. With no stored tree to reuse, the reading build serves literal
+// dollars and an ordinary code block.
+func TestACreatingBuildDoesNotStoreMathSensitiveBodyTrees(t *testing.T) {
+	// Not parallel: CreateStagedForTest changes the process's creation policy.
+	handler, database := newTestHandlerWithStore(t)
+	for _, row := range []struct {
+		name, project, body string
+		dollars             bool
+	}{
+		{"dollars", "MDOLL", unshownText("Costs $x$ here."), true},
+		{"dollar-free math fence", "MFENC", unshownText("The cost:") + "\n\n```math\nz\n```\n", false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			var key string
+			func() {
+				defer pmdoc.CreateStagedForTest()()
+				key = commentingIssue(t, handler, row.project, row.body)
+				if tree, held := storedBodyTreeOf(t, database, row.body); held {
+					t.Errorf("the creating build stored a body tree of %q: %s", row.body, tree)
+				}
+			}()
+			response := treesRequest(t, handler, "/api/v1/issues/"+key+"/comments", true)
+			tree, held := valueAt(t, response, "0.body_tree")
+			if !held {
+				t.Fatalf("the comment list carries no body_tree: %s", response.Body.String())
+			}
+			if row.dollars {
+				requireDollarTree(t, tree, false)
+				return
+			}
+			var root footnotedTreeNode
+			if err := json.Unmarshal(tree, &root); err != nil {
+				t.Fatalf("decode the math fence's tree: %v: %s", err, tree)
+			}
+			if len(root.Content) != 2 || root.Content[1].Type != "code_block" {
+				t.Fatalf("the reading build serves %s, want a paragraph and a code_block, not a formula", tree)
+			}
+		})
+	}
+}
+
+// A document version's JSON names renderer_version, the stamp of the markdown it carries, on every
+// route that answers it: the version's own renderer_version where it serves the stored bytes, null
+// where no renderer stamped them, and with blocks the stamp this build gives its own rendering of
+// the version. The rendering keeps no stamp its grammar is not: an unstamped version, and a newer
+// build's math-grammar text holding no formula, which this build renders again in the base
+// grammar, are each answered with this build's base stamp. Read in the grammar its answer names,
+// each answer's markdown holds a formula exactly where the stored version did.
+func TestAVersionReadNamesTheStampOfTheMarkdownItCarries(t *testing.T) {
+	t.Parallel()
+	_, handler, database, served := browserDocumentServer(t)
+	issue := createArtifactIssue(t, handler)
+	newer := pmdoc.MathRendererVersion + 1
+	for index, row := range []struct {
+		name     string
+		dollars  string
+		stamp    *int
+		rendered int
+		formula  bool
+	}{
+		{"a math-grammar version holding a formula", "$x$", new(pmdoc.MathRendererVersion), pmdoc.MathRendererVersion, true},
+		{"a base-grammar version", "$x$", new(pmdoc.RendererVersion), pmdoc.RendererVersion, false},
+		{"an unstamped version", "$x$", nil, pmdoc.RendererVersion, false},
+		{"a newer build's math-grammar version holding no formula", `\$x\$`, &newer, pmdoc.RendererVersion, false},
+	} {
+		markdown := unshownText("A stamped version.") + "\n\n:::requirement{#r1}\nCosts " + row.dollars + " here.\n:::\n"
+		document := createIssueDocument(t, handler, issue.Key, "stamp-"+strconv.Itoa(index)+".md", "Before.\n")
+		settleServed(t, served)
+		storeVersionAs(t, database, document.ID, 1, markdown, row.stamp)
+		stored := "null"
+		if row.stamp != nil {
+			stored = strconv.Itoa(*row.stamp)
+		}
+		for _, read := range []struct {
+			route string
+			want  string
+		}{
+			{"/api/v1/artifacts/" + document.ID + "/versions/1", stored},
+			{"/api/v1/issues/" + issue.Key + "/artifacts/" + document.Slug + "/versions/1", stored},
+			{"/api/v2/artifacts/" + document.ID + "/versions/1", stored},
+			{"/api/v1/artifacts/" + document.ID + "/versions/1?blocks=true", strconv.Itoa(row.rendered)},
+			{"/api/v1/issues/" + issue.Key + "/artifacts/" + document.Slug + "/versions/1?blocks=true", strconv.Itoa(row.rendered)},
+			{"/api/v2/artifacts/" + document.ID + "/versions/1?include=blocks", strconv.Itoa(row.rendered)},
+		} {
+			response := treesRequest(t, handler, read.route, false)
+			if raw, held := valueAt(t, response, "renderer_version"); !held || string(raw) != read.want {
+				t.Errorf("%s: GET %s answers renderer_version %s (held %t), want %s", row.name, read.route, raw, held, read.want)
+				continue
+			}
+			answer := decodeBody[artifactVersionText](t, response)
+			formulas := 0
+			pmdoc.Walk(pmdoc.DisplayRenderingGrammar(pmdoc.StampReadsMath(answer.RendererVersion)).ReadForDisplay(answer.Markdown, pmdoc.DisplayVersion), func(node *pmdoc.Node) bool {
+				if node.Type == "math_inline" {
+					formulas++
+				}
+				return true
+			})
+			if (formulas > 0) != row.formula {
+				t.Errorf("%s: GET %s answers %q, which its renderer_version %s reads with %d formulas, want a formula: %t",
+					row.name, read.route, answer.Markdown, read.want, formulas, row.formula)
+			}
+		}
+	}
+}
+
+func TestALiveDocumentHoldingAFormulaIsShownInItsRenderGrammarOnANonCreatingBuild(t *testing.T) {
+	// Not parallel: CreateStagedForTest changes the process's creation policy.
+	_, handler, database, _ := browserDocumentServer(t)
+	issue := createArtifactIssue(t, handler)
+	markdown := unshownText("A live formula.") + "\n\n$x$\n"
+	var document model.Artifact
+	func() {
+		defer pmdoc.CreateStagedForTest()()
+		document = uploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "live-formula.md", markdown).Artifact
+	}()
+	// Text with no stamp in this build's grammar would turn x into text; the live
+	// rendering wrote math because the document already holds it.
+	_ = pmdoc.DisplayJSON(markdown, pmdoc.DisplayLatest)
+	for _, route := range []string{
+		"/api/v1/artifacts/" + document.ID + "/text",
+		"/api/v1/artifacts/" + document.ID + "/text?blocks=true",
+	} {
+		response := treesRequest(t, handler, route, true)
+		if response.Code != http.StatusOK {
+			t.Fatalf("GET %s: status=%d body=%s", route, response.Code, response.Body.String())
+		}
+		answer := decodeBody[artifactText](t, response)
+		if answer.Markdown != markdown {
+			t.Fatalf("GET %s answered %q, want the live rendering %q", route, answer.Markdown, markdown)
+		}
+		requireDollarTree(t, json.RawMessage(answer.MarkdownTree), true)
+	}
+	for _, route := range []string{
+		"/api/v2/artifacts/" + document.ID + "?include=text",
+		"/api/v2/artifacts/" + document.ID + "?include=text,blocks",
+	} {
+		response := treesRequest(t, handler, route, true)
+		if response.Code != http.StatusOK {
+			t.Fatalf("GET %s: status=%d body=%s", route, response.Code, response.Body.String())
+		}
+		tree, held := valueAt(t, response, "markdown_tree")
+		if !held {
+			t.Fatalf("GET %s carries no markdown_tree: %s", route, response.Body.String())
+		}
+		requireDollarTree(t, tree, true)
+	}
+	// An unstamped version with the same bytes is literal $x$, not this formula.
+	storeVersionAs(t, database, document.ID, 1, markdown, nil)
+	response := treesRequest(t, handler, "/api/v1/artifacts/"+document.ID+"/text", true)
+	if response.Code != http.StatusOK {
+		t.Fatalf("read after the stored grammar changed: status=%d body=%s", response.Code, response.Body.String())
+	}
+	if answer := decodeBody[artifactText](t, response); !answer.Unsettled || answer.Version == nil || *answer.Version != 1 {
+		t.Fatalf("the live formula text names version %v, unsettled %t; want version 1 unsettled", answer.Version, answer.Unsettled)
+	}
+}

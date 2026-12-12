@@ -67,7 +67,7 @@ func TestTheManifestNamesEveryNodeAndMarkThisPackageKnows(t *testing.T) {
 	t.Parallel()
 	wantNodes := []string{
 		"blockquote", "bullet_list", "code_block", "doc", "footnote_definition", "footnote_reference",
-		"frontmatter", "hardbreak", "heading", "hr", "html", "image", "list_item", "ordered_list",
+		"frontmatter", "hardbreak", "heading", "hr", "html", "image", "list_item", "math_block", "math_inline", "ordered_list",
 		"paragraph", "table", "table_cell", "table_header", "table_header_row", "table_row", "text",
 	}
 	wantMarks := []string{
@@ -453,22 +453,22 @@ func TestTheCheckMarksAreReadAtNAndWrittenFromNPlusOne(t *testing.T) {
 
 // The plan_role block, which manifest version 13 adds (a role a plan defines: the block's id is the
 // role's name, its type and model attributes are the role's type and model, and its body, in
-// Markdown, is the role's prompt), is read from version 13, N, and created from version 17, a
-// later one: the raises to 14, 15 and 16 do not write plan_role, and a
-// raise of the version to V by a change that is not an element's writer sets that element's
+// Markdown, is the role's prompt), is read from version 13, N, and created from version 18, a later
+// one: none of the raises to 14, 15, 16 and 17 came from a change that writes plan_role, and a raise
+// of the version to V by a change that is not an element's writer sets that element's
 // creatable_since to V+1 where it stands at V or below
 // (TestThisBuildCreatesTheDecisionBlocksAndNotThePlanRoleOrCIRepo). A build at each version from N
-// to 16 reads a stored plan_role, with the headings, lists and code a prompt holds, and writes one
+// to 17 reads a stored plan_role, with the headings, lists and code a prompt holds, and writes one
 // only into a document that already holds it, so no write of one of them puts one into a document
-// that holds none; a build at 17 writes one into a document that holds none; and a build at N-1,
+// that holds none; a build at 18 writes one into a document that holds none; and a build at N-1,
 // the release before, declares no plan_role, so it creates none and reads a stored document holding
 // one as an element it does not know (ErrUnknownElement, answered 409 DOC_NEWER_CONTENT;
 // requireReadFromAndWrittenFrom), while it still reads a plan task carrying parent. Each build is
 // the embedded manifest as of its version (manifestAsOf), so each assertion holds whether this
-// build is 16 or later.
+// build is 17 or later.
 func TestThePlanRoleIsReadAtNAndCreatedFromALaterVersion(t *testing.T) {
-	// Not parallel: it installs the process-wide manifest at five versions.
-	const n, creates = 13, 17
+	// Not parallel: it installs the process-wide manifest at seven versions.
+	const n, creates = 13, 18
 	const markdown = ":::plan_role{#prober type=\"testing\" model=\"listed-model\"}\n# Prober\n\nProbe the change.\n\n- one\n- two\n:::\n"
 	element := Element{Kind: TypedBlockElement, Name: "plan_role"}
 	stored := requireReadFromAndWrittenFrom(t, element, n, creates, markdown, "More.\n")
@@ -699,18 +699,19 @@ func TestThisBuildCreatesTheTaskMerges(t *testing.T) {
 	}
 }
 
-// This build, at version 16, creates the decision and reading blocks, every attribute of decision
+// This build, at version 17, creates the decision and reading blocks, every attribute of decision
 // and an ask's shaped, each read from version 12 and created from version 15, the release of the
 // typed-node pass that writes their nodes. It reads the plan_role block, read from version 13, and
-// check's ci_repo, read from version 14, and creates neither: each is created only from version 17.
+// check's ci_repo, read from version 14, and creates neither: each is created only from version 18.
 // A raise of the version by a change that is not an element's writer sets that element's
-// creatable_since to the new version plus one, so the raise to 16, which writes neither, moved both
-// from 16 to 17. This build reads a document that holds one of them and edits beside it; it writes
-// an element of the decision group into a document that holds none, and refuses a write that puts
-// plan_role or ci_repo into one, saying it cannot write it yet (api's
-// TestTheNewTypesAreReadButNotWrittenBeforeTheirNodePass runs the write routes under the manifest
-// of the build at 12, which reads the decision group and creates none of it). This case reads the
-// shipped manifest as it is, so it fails when blocks.json moves one of their numbers.
+// creatable_since to the new version plus one, so the raises to 15, 16 and 17, which write
+// neither, moved both from 15 to 16, then from 16 to 17 and then from 17 to 18. This build reads a
+// document that holds one of them and edits beside it; it writes an element of the decision group
+// into a document that holds none, and refuses a write that puts plan_role or ci_repo into one,
+// saying it cannot write it yet (api's TestTheNewTypesAreReadButNotWrittenBeforeTheirNodePass runs
+// the write routes under the manifest of the build at 12, which reads the decision group and
+// creates none of it). This case reads the shipped manifest as it is, so it fails when blocks.json
+// moves one of their numbers.
 func TestThisBuildCreatesTheDecisionBlocksAndNotThePlanRoleOrCIRepo(t *testing.T) {
 	t.Parallel()
 	version := SchemaVersion()
@@ -721,8 +722,8 @@ func TestThisBuildCreatesTheDecisionBlocksAndNotThePlanRoleOrCIRepo(t *testing.T
 		{Kind: TypedBlockElement, Name: "decision"}:               decisionGroup,
 		{Kind: TypedBlockElement, Name: "reading"}:                decisionGroup,
 		{Kind: AttributeElement, Block: "ask", Name: "shaped"}:    decisionGroup,
-		{Kind: TypedBlockElement, Name: "plan_role"}:              {Since: 13, CreatableSince: 17},
-		{Kind: AttributeElement, Block: "check", Name: "ci_repo"}: {Since: 14, CreatableSince: 17},
+		{Kind: TypedBlockElement, Name: "plan_role"}:              {Since: 13, CreatableSince: 18},
+		{Kind: AttributeElement, Block: "check", Name: "ci_repo"}: {Since: 14, CreatableSince: 18},
 	}
 	for _, name := range []string{"uncertainty", "uncertainty_reason", "shaped", "from_ask", "replaced", "decided_by", "kept_by", "kept_text_sum"} {
 		want[Element{Kind: AttributeElement, Block: "decision", Name: name}] = decisionGroup
@@ -775,14 +776,14 @@ const (
 	checkWithCIRepo    = ":::check{#k ci_check=\"go-checks\" ci_repo=\"acme/widgets\" negative_control=\"Break the build and watch this fail.\"}\nThe build passes.\n:::\n"
 )
 
-// Version 14 reads check.ci_repo without creating it, and only version 17 creates it (this build,
-// at 16, does not: TestThisBuildCreatesTheDecisionBlocksAndNotThePlanRoleOrCIRepo): it reads a
+// Version 14 reads check.ci_repo without creating it, and only version 18 creates it (this build,
+// at 17, does not: TestThisBuildCreatesTheDecisionBlocksAndNotThePlanRoleOrCIRepo): it reads a
 // stored check that names a repository and edits a document that holds one, and refuses a write
 // that puts ci_repo into a document that holds none, saying it cannot write it yet. Version 13
 // reads and writes a check, but it cannot read or write one that holds ci_repo.
 func TestTheAttributeCIRepoIsUnknownToABuildOneVersionBack(t *testing.T) {
 	// Not parallel: it installs the process-wide manifest at two versions.
-	const reads, creates = 14, 17
+	const reads, creates = 14, 18
 	attribute := Element{Kind: AttributeElement, Block: "check", Name: "ci_repo"}
 	if versions, declared := attribute.Versions(); !declared || versions != (BlockElementVersions{Since: reads, CreatableSince: creates}) {
 		t.Fatalf("attribute ci_repo of check = %+v, %t; want since %d and creatable_since %d", versions, declared, reads, creates)
@@ -847,10 +848,10 @@ func TestTheAttributeCIRepoIsUnknownToABuildOneVersionBack(t *testing.T) {
 // store here holds a made-up typed block, staged, read from this build's version and created
 // from the next, so the test holds whatever the shipped manifest stages. Until the process is
 // told, a write that puts the block into a document that holds none is refused, and once told the
-// same write is taken. The setting changes what a write may create and nothing a reader is told:
-// SchemaCreatable stays as it was. The store's installer installs the manifest again at each
-// wake, and the setting outlives that reinstall. Its restore makes the process refuse the write
-// again.
+// same write is taken. SchemaCreatable then advertises the highest since the process can write,
+// so a staged dashboard can edit through the normal fleet admission. The store's installer
+// installs the manifest again at each wake, and the setting outlives that reinstall. Its restore
+// makes the process refuse the write and advertise its ordinary creation version again.
 func TestATestProcessCreatesAStagedElementOnlyWhenTold(t *testing.T) {
 	const markdown = ":::staged{#s1}\nBody.\n:::\n"
 	built := BuiltSchemaVersion()
@@ -875,8 +876,8 @@ func TestATestProcessCreatesAStagedElementOnlyWhenTold(t *testing.T) {
 	if _, err := ParseForWrite(markdown, nil); err != nil {
 		t.Fatalf("a write of the staged block once the process is told = %v, want it taken", err)
 	}
-	if got := SchemaCreatable(); got != creatable {
-		t.Errorf("SchemaCreatable() once the process is told = %d, want the %d it was", got, creatable)
+	if got := SchemaCreatable(); got != built {
+		t.Errorf("SchemaCreatable() once the process is told = %d, want staged version %d", got, built)
 	}
 	if err := installStoreManifest(t, staged); err != nil {
 		t.Fatalf("install the store manifest again, as the store's installer does at a wake: %v", err)
@@ -886,6 +887,9 @@ func TestATestProcessCreatesAStagedElementOnlyWhenTold(t *testing.T) {
 	}
 
 	restore()
+	if got := SchemaCreatable(); got != creatable {
+		t.Errorf("SchemaCreatable() after restore = %d, want ordinary version %d", got, creatable)
+	}
 	if _, err := ParseForWrite(markdown, nil); !errors.Is(err, ErrSchema) || !strings.Contains(err.Error(), refusal) {
 		t.Errorf("a write of the staged block after the restore = %v, want it refused again", err)
 	}
@@ -934,6 +938,57 @@ func installStoreManifest(t *testing.T, value BlockSchema) error {
 	previous := active.Load()
 	t.Cleanup(previous.install)
 	return Install(value)
+}
+
+// A new binary can reach a store before its type migration does. Its native elements are
+// installed only once the store reaches their since, without changing their creation versions.
+func TestAStoreBeforeANativeElementInstallsOnlyWhatItsVersionReads(t *testing.T) {
+	var own BlockSchema
+	if err := json.Unmarshal(embedded.json, &own); err != nil {
+		t.Fatal(err)
+	}
+	versions := []int{own.Version, own.Version + 1}
+	for _, elements := range [][]BlockSchemaElement{own.Nodes, own.Marks} {
+		for _, element := range elements {
+			if element.Since > 1 {
+				versions = append(versions, element.Since-1)
+			}
+		}
+	}
+	slices.Sort(versions)
+	for _, version := range slices.Compact(versions) {
+		var store BlockSchema
+		if err := json.Unmarshal(manifestAsOf(t, version), &store); err != nil {
+			t.Fatal(err)
+		}
+		// The store declares typed blocks, not the binary's native nodes and marks.
+		store.Nodes, store.Marks = nil, nil
+		if err := installStoreManifest(t, store); err != nil {
+			t.Fatalf("install the store at version %d: %v", version, err)
+		}
+		var installed BlockSchema
+		if err := json.Unmarshal(SchemaJSON(), &installed); err != nil {
+			t.Fatal(err)
+		}
+		wantVersion := min(version, own.Version)
+		if installed.Version != wantVersion {
+			t.Fatalf("store version %d installed version %d, want %d", version, installed.Version, wantVersion)
+		}
+		for _, group := range []struct {
+			name      string
+			own, held []BlockSchemaElement
+		}{{"nodes", own.Nodes, installed.Nodes}, {"marks", own.Marks, installed.Marks}} {
+			var want []BlockSchemaElement
+			for _, element := range group.own {
+				if max(element.Since, 1) <= wantVersion {
+					want = append(want, element)
+				}
+			}
+			if !slices.Equal(group.held, want) {
+				t.Errorf("store version %d installed native %s %+v, want %+v", version, group.name, group.held, want)
+			}
+		}
+	}
 }
 
 // runsAlone makes the testing package refuse t as a parallel test, now and later: t.Setenv fails

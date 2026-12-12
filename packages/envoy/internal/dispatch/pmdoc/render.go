@@ -8,6 +8,7 @@ import (
 	"strings"
 	"unicode"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -50,12 +51,36 @@ import (
 // Version 4 writes each blank line between two items of a list once; versions 1 and 3 wrote two
 // lines for each blank line they counted there, the first carrying its containers' prefix with the
 // space after it. Version 2 was that change alone, on a build without version 3's.
+//
+// This number is free below MathRendererVersion for changes that create no math. This release
+// reads math but does not create it. Its stored renderings use this number for the base grammar
+// and MathRendererVersion for the math grammar (WritesMath, docs' renderStampOf). Both a build
+// that creates math and this read-only build rendering an existing formula write the math grammar:
+// each text dollar that would read as a formula is escaped. A build that makes both math nodes
+// creatable raises this number above MathRendererVersion, to 101 or more, so it renders this
+// release's 100-stamped versions again rather than serving them as its own. A read-only build
+// keeps this number below MathRendererVersion.
+// TestRendererVersionPassesMathRendererVersionExactlyWhereTheBuildCreatesMath holds that rule.
 const RendererVersion = 9
+
+// MathRendererVersion is the fixed first stamp for the math grammar: a stored rendering stamped
+// at or above it reads with its formulas as math nodes, and one stamped below it with every dollar
+// as text, on every build (ParseStoredRendering). This release uses 100 when WritesMath chooses the
+// math grammar, including when a read-only build renders existing math. The number never moves:
+// deployed builds read later stamps against their embedded boundary. An actual build that creates
+// both math nodes raises RendererVersion above 100; staged test hooks do not change that constant.
+// It is the contract's boundary (contracts.MathRendererVersion), which a client reads a version's
+// text by too.
+const MathRendererVersion = contracts.MathRendererVersion
 
 type renderer struct {
 	b                bytes.Buffer
 	inlineCodeFence  string
 	inlineCodePadded bool
+	math             bool
+	// holdsFormula selects the attention-boundary repair only for a document holding math,
+	// independently of whether this build creates math (math).
+	holdsFormula bool
 	// labelBrackets is decided when a link opens, over the whole label it opens, and read by every
 	// text node of that label. One node cannot judge it: what pairs with a bracket may sit in a
 	// sibling node of the same link.
@@ -82,6 +107,30 @@ type renderer struct {
 	// openers is each text `<` the inline run being written wrote as it is (angleOpener), and
 	// escapedOpeners those of them its writing again escapes (writeInlineRun).
 	openers, escapedOpeners []angleOpener
+	// bareLinks records bare URL spans in a math rendering so writeInlineRun can check their
+	// boundaries against the following markdown as written, including its dollar escapes.
+	bareLinks []bareLinkSpan
+	// escapedBraces is each `}` of the inline run being written, in its text, an image's alt text
+	// or a link's or an image's resource (textBrace), that is written `\}`, so no `\text{` group a
+	// formula on its line leaves open closes around the formula's closing dollar
+	// (formulaBoundaries), in writing order.
+	escapedBraces []textBrace
+	// explicitWWW is each brace-bearing www link of the inline run being written that is written as
+	// an explicit link, so that the Go and browser boundary scans see the same bytes
+	// (boundaryWWWNodes).
+	explicitWWW map[*Node]bool
+	// lineSlots is each text space of the inline run being written that is written as a line
+	// ending, in writing order, and lineCode each code span of it whose value is written after a
+	// line ending and before a space: the slots at which the line scan keeps a `}` it cannot
+	// escape off the line of a formula whose `\text{` group that brace would close
+	// (formulaBoundaries). slotLineAt is where the line such a text line ending opens starts in
+	// the markdown, 0 where the run wrote none: HTML written right there stands at that line's
+	// start, and its line is judged as the line a hard break opens is (indentHTMLLine).
+	lineSlots  []textBrace
+	lineCode   []*Node
+	slotLineAt int
+	// codeFences holds the boundary-only fence chosen where a code span uses a line slot.
+	codeFences map[*Node]string
 	// segments records cuts and spellings while a run is searched or written by segments.
 	segments *runSegments
 	// markRuns records delimiter runs beside text for the first writing's flanking check.
@@ -139,18 +188,26 @@ func Render(doc *Node) (string, error) {
 	return r.b.String(), nil
 }
 
-// renderSpanless is Render writing no cell for a table's spans: each cell once, and the header as
-// wide as the widest row as it holds cells (tableGrid). The read-back of one document-level block
-// at a time (ReadBackBlock) reads it so. It runs once for each block a write changed, where a
-// budget for each render would let a write across many tables add maxSpanCells cells for every one
-// of them; a render of the whole document, the one a write stores or reads back (NewMisread),
-// spends one budget in all.
-func renderSpanless(doc *Node) (string, error) {
-	r, err := render(doc, 0)
+// RenderWritingMath is Render with whether that rendering is written in the math grammar
+// (writesMath, WritesMath of doc), as the one render that wrote it chose: a comparison of two
+// renderings holds the grammar beside the bytes, since equal bytes in two grammars are two trees
+// (`$y$` is a formula in one and text in the other), and takes it here without walking doc again.
+func RenderWritingMath(doc *Node) (string, bool, error) {
+	r, err := render(doc, maxSpanCells)
 	if err != nil {
-		return "", err
+		return "", false, err
 	}
-	return r.b.String(), nil
+	return r.b.String(), r.math, nil
+}
+
+// renderSpanless is the renderer of Render writing no cell for a table's spans: each cell once,
+// and the header as wide as the widest row as it holds cells (tableGrid). The read-back of one
+// document-level block at a time (ReadBackBlock) reads it so. It runs once for each block a write
+// changed, where a budget for each render would let a write across many tables add maxSpanCells
+// cells for every one of them; a render of the whole document, the one a write stores or reads
+// back (NewMisread), spends one budget in all.
+func renderSpanless(doc *Node) (*renderer, error) {
+	return render(doc, 0)
 }
 
 // SpanBudget is one budget of the empty cells tables' spans add (maxSpanCells) that several renders
@@ -183,22 +240,39 @@ func (d ValidDocument) RenderWithBlockOffsets() (string, []BlockOffset, error) {
 }
 
 func renderWithBlockOffsets(doc *Node, validate bool) (string, []BlockOffset, error) {
-	r, err := renderDocument(doc, maxSpanCells, validate, false)
+	r, err := renderDocument(doc, maxSpanCells, validate, false, writesMath)
 	if err != nil {
 		return "", nil, err
 	}
 	return r.b.String(), r.blockOffsets, nil
 }
 
-func render(doc *Node, spanCells int) (*renderer, error) {
-	return renderDocument(doc, spanCells, true, false)
+// RenderWithBlockOffsetsIn is RenderWithBlockOffsets written in the grammar math names rather than
+// in the one this build chooses (writesMath): in the math grammar where math says so or doc holds
+// math (holdsMath), since the base grammar has no spelling for a formula, and in the base grammar
+// otherwise, whatever this build creates. wroteMath is the grammar it wrote. It is for a tree read
+// from a stored rendering by its stamp (ParseStoredRendering): rendered in the grammar that stamp
+// reads (StampReadsMath), it is that version's own rendering on every build, the one its writer
+// stored, where this build's grammar could write the same tree otherwise (a base-grammar version's
+// bare `$x$` escaped on a build that creates math).
+func RenderWithBlockOffsetsIn(doc *Node, math bool) (markdown string, offsets []BlockOffset, wroteMath bool, err error) {
+	r, err := renderDocument(doc, maxSpanCells, true, false, func(holds bool) bool { return holds || math })
+	if err != nil {
+		return "", nil, false, err
+	}
+	return r.b.String(), r.blockOffsets, r.math, nil
 }
 
-// renderDocument is render, validating doc first only when validate says so and recording the
-// renderer's layout as well when recordLayout says so: ValidDocument's rendering passes false for
-// the tree it validated once already. A nil or non-doc tree is refused either way, every refusal
-// of the renderer's own runs either way, and a panic is an ErrPanic either way.
-func renderDocument(doc *Node, spanCells int, validate, recordLayout bool) (r *renderer, err error) {
+func render(doc *Node, spanCells int) (*renderer, error) {
+	return renderDocument(doc, spanCells, true, false, writesMath)
+}
+
+// renderDocument is render, validating doc first only when validate says so, recording the
+// renderer's layout as well when recordLayout says so, and writing in the grammar writes picks from
+// whether doc holds math (writesMath for this build's rendering): ValidDocument's rendering passes
+// false for the tree it validated once already. A nil or non-doc tree is refused either way, every
+// refusal of the renderer's own runs either way, and a panic is an ErrPanic either way.
+func renderDocument(doc *Node, spanCells int, validate, recordLayout bool, writes func(holds bool) bool) (r *renderer, err error) {
 	// The renderer reads back what it writes (blockKinds, parseInlineWithDefinitions).
 	defer recoverPanic(&r, &err, "rendering a document")
 	if doc == nil || doc.Type != "doc" {
@@ -220,21 +294,23 @@ func renderDocument(doc *Node, spanCells int, validate, recordLayout bool) (r *r
 	breakLineHTML := htmlOnBreakLines(doc, written)
 	doc = written
 	if holdsOnlyAnEmptyParagraph(doc) {
-		r = &renderer{spanBudget: spanCells}
+		// Such a document writes nothing, in either grammar; its renderer still states the grammar
+		// the rule chooses (writes), as a version's stamp of it does.
+		r = &renderer{spanBudget: spanCells, math: writes(false)}
 		if recordLayout {
-			r.layout = onlyAnEmptyParagraphLayout()
+			r.layout = onlyAnEmptyParagraphLayout(r.math)
 		}
 		return r, nil
 	}
 	labels := definedFootnoteLabels(doc)
-	r = renderBlocks(doc, labels, breakLineHTML, false, spanCells, recordLayout)
+	r = renderBlocks(doc, labels, breakLineHTML, false, spanCells, recordLayout, writes)
 	blankEmptyCode := r.wroteBlankEmptyCode
 	// An empty code block in a typed block in a spread list item is written with a line between its
 	// fences, as the writer before sjawhar/legion#1464 wrote it, except in a document holding a
 	// shape this parser reads only as the browser editor does, where that line is refused
 	// (emptyCodeWrittenBare): there the document is written again with the fences alone.
-	if r.err == nil && r.wroteBlankEmptyCode && holdsBrowserOnlyShape(r.b.Bytes()) {
-		r = renderBlocks(doc, labels, breakLineHTML, true, spanCells, recordLayout)
+	if r.err == nil && r.wroteBlankEmptyCode && holdsBrowserOnlyShape(r.b.Bytes(), r.math) {
+		r = renderBlocks(doc, labels, breakLineHTML, true, spanCells, recordLayout, writes)
 	}
 	if r.err != nil {
 		return nil, r.err
@@ -245,8 +321,9 @@ func renderDocument(doc *Node, spanCells int, validate, recordLayout bool) (r *r
 	return r, nil
 }
 
-func renderBlocks(doc *Node, labels footnoteLabelSet, breakLineHTML map[*Node]bool, bareEmptyCode bool, spanCells int, recordLayout bool) *renderer {
-	r := &renderer{footnoteLabels: labels, breakLineHTML: breakLineHTML, bareEmptyCode: bareEmptyCode, spanBudget: spanCells}
+func renderBlocks(doc *Node, labels footnoteLabelSet, breakLineHTML map[*Node]bool, bareEmptyCode bool, spanCells int, recordLayout bool, writes func(holds bool) bool) *renderer {
+	holds := holdsMath(doc)
+	r := &renderer{footnoteLabels: labels, breakLineHTML: breakLineHTML, bareEmptyCode: bareEmptyCode, spanBudget: spanCells, math: writes(holds), holdsFormula: holds}
 	if recordLayout {
 		r.layout = newLayout(len(doc.Children))
 	}
@@ -268,9 +345,9 @@ func renderBlocks(doc *Node, labels footnoteLabelSet, breakLineHTML map[*Node]bo
 	return r
 }
 
-func holdsBrowserOnlyShape(markdown []byte) bool {
+func holdsBrowserOnlyShape(markdown []byte, math bool) bool {
 	_, rest, unclosed := parseFrontmatterBlock(markdown)
-	root, err := blockReader.parse(markdown[rest:], unclosed, readBackBudget(), fromStart)
+	root, err := blockReader.withMath(math, true).parse(markdown[rest:], unclosed, readBackBudget(), fromStart)
 	return err == nil && browserOnlyShape(root) != ""
 }
 
@@ -417,7 +494,7 @@ func (r *renderer) block(n *Node, prefix string) {
 	}
 	switch n.Type {
 	case "paragraph":
-		r.paragraphInline(n.Children, prefix)
+		r.paragraphInline(n.Children, prefix, textblockBoundaries(n, n.Children, false))
 	case "heading":
 		r.heading(n, prefix)
 	case "blockquote":
@@ -428,6 +505,39 @@ func (r *renderer) block(n *Node, prefix string) {
 		r.leave()
 	case "bullet_list", "ordered_list":
 		r.list(n, prefix)
+	case "math_block":
+		// Native display fences stay distinct from legacy code_block(language=math).
+		source := MathSource(n)
+		fence := strings.Repeat("$", max(2, longestRun(source, '$')+1))
+		r.writeSyntax(fence)
+		r.writeSyntax("\n")
+		if source != "" {
+			// Each line of the source takes the containers' prefix as a code block's line does,
+			// a blank one in a footnote definition without its indentation (writeCodeLinePrefix):
+			// after a line feed, and after a CR that no line feed follows, at which micromark and
+			// Go's reader (lastLineColumns) end the formula's line, as the browser's writer does.
+			// A CR that ends the source takes none: the line feed written after it ends that line
+			// with it.
+			written := 0
+			if prefix != "" {
+				// writeCodeLinePrefix reads the line ahead only in a footnote definition with no
+				// quote inside it (inFootnoteBelowQuotes); elsewhere every line takes the whole
+				// prefix. The frame is the same for every line, so that is decided once here.
+				footnote := r.scope().inFootnoteBelowQuotes()
+				r.writeDisplayLinePrefix(source, prefix, footnote)
+				for index := range len(source) {
+					if char := source[index]; char == '\n' || char == '\r' && index+1 < len(source) && source[index+1] != '\n' {
+						r.writeText(source[written : index+1])
+						r.writeDisplayLinePrefix(source[index+1:], prefix, footnote)
+						written = index + 1
+					}
+				}
+			}
+			r.writeText(source[written:])
+			r.writeSyntax("\n")
+		}
+		r.writeSyntax(prefix)
+		r.writeSyntax(fence)
 	case "code_block":
 		language := attrsOf[CodeBlockAttrs](n.Attrs.Core).Language.Value()
 		fence := codeBlockFence(n)
@@ -468,7 +578,7 @@ func (r *renderer) block(n *Node, prefix string) {
 		r.table(n, prefix)
 	case "footnote_definition":
 		label := attrsOf[FootnoteAttrs](n.Attrs.Core).Label.Value()
-		r.footnoteLineAt, r.footnoteLabel = r.b.Len(), escapeFootnoteLabel(label)
+		r.footnoteLineAt, r.footnoteLabel = r.b.Len(), escapeFootnoteLabel(label, r.math)
 		if r.definitionOpensOnALaterLine() {
 			r.writeSyntax("[^" + r.footnoteLabel + "]:\n" + prefix + definitionIndent)
 		} else {
@@ -579,29 +689,22 @@ func typedFence(n *Node, column int) int {
 	return max(3, closingColons(n, column)+1)
 }
 
-// heading writes heading n. An ATX heading is one line, so a heading holding a line break is
-// written setext, its lines as a paragraph's and an underline after them, as the browser editor
-// writes it. Only levels one and two have that form; past them the break is written as a space, as
-// the browser editor also writes it.
+// heading writes heading n in the form textblockBoundaries gives it: setext, its lines as a
+// paragraph's and an underline after them, or ATX, each hard break written as a space.
 func (r *renderer) heading(n *Node, prefix string) {
 	level := HeadingLevel(n)
-	if !holdsHardBreak(n.Children) {
-		r.writeSyntax(strings.Repeat("#", level) + " ")
-		r.headingInline(n.Children, prefix)
-		return
-	}
-	switch level {
-	case 1, 2:
+	boundaries := textblockBoundaries(n, n.Children, false)
+	if !boundaries.heading {
 		underline := "---"
 		if level == 1 {
 			underline = "==="
 		}
-		r.setextInline(n.Children, prefix)
+		r.setextInline(n.Children, prefix, boundaries)
 		r.writeSyntax("\n" + prefix + underline)
-	default:
-		r.writeSyntax(strings.Repeat("#", level) + " ")
-		r.headingInline(hardBreaksAsSpaces(n.Children), prefix)
+		return
 	}
+	r.writeSyntax(strings.Repeat("#", level) + " ")
+	r.inlineAfterSyntax(hardBreaksAsSpaces(n.Children), prefix, boundaries)
 }
 
 func (r *renderer) list(n *Node, prefix string) {
@@ -782,7 +885,7 @@ func (r *renderer) writeCodeText(node *Node, prefix string) {
 // nothing with no indentation after the prefix's last quote marker (`> `) - the code's first line
 // as well as a later one.
 func (r *renderer) writeCodeLinePrefix(rest, prefix string) {
-	if frame := r.scope(); frame.footnote != nil && frame.quotes == frame.footnote.quotes && blankLineAhead(rest) {
+	if frame := r.scope(); frame.inFootnoteBelowQuotes() && blankLineAhead(rest) {
 		switch marker := strings.LastIndex(prefix, "> "); {
 		case rest != "" && rest[0] != '\n':
 			prefix = prefix[:frame.footnote.indentAt] + prefix[frame.footnote.indentAt+len(definitionIndent):]
@@ -801,6 +904,27 @@ func blankLineAhead(text string) bool {
 		end = len(text)
 	}
 	return strings.Trim(text[:end], " \t") == ""
+}
+
+// displayLineAhead is the first line of rest, a display formula's source from a line's start,
+// without its line ending: up to its first CR or line feed, either of which ends a formula's line
+// (lastLineColumns), the CR before the line feed written after the source included.
+func displayLineAhead(rest string) string {
+	if end := strings.IndexAny(rest, "\r\n"); end >= 0 {
+		return rest[:end]
+	}
+	return rest
+}
+
+// writeDisplayLinePrefix writes prefix ahead of the display formula's line that rest starts with,
+// as writeCodeLinePrefix writes a code line's where footnote says a blank line can drop a footnote
+// definition's indentation, and whole where it cannot.
+func (r *renderer) writeDisplayLinePrefix(rest, prefix string, footnote bool) {
+	if footnote {
+		r.writeCodeLinePrefix(displayLineAhead(rest), prefix)
+		return
+	}
+	r.writeSyntax(prefix)
 }
 
 func emptyCode(node *Node) bool {
@@ -959,6 +1083,20 @@ func escapeImageSource(src string, escapePipes bool) string {
 	return escapeDestination(src, escapePipes, `\&`)
 }
 
+// linkResource is the destination and title the writer writes between a link's `](` and `)`.
+// Where a `}` in them would close a `\text{` group a formula before it on its line leaves open,
+// the inline writer adds a backslash before it (formulaBoundaries), which both readers decode.
+func linkResource(link Mark, escapePipes bool) string {
+	attrs := attrsOf[LinkAttrs](link.Attrs.Core)
+	return escapeLinkDestination(attrs.Href.Value(), escapePipes) + titleSuffix(attrs.Title.Value(), escapePipes)
+}
+
+// imageResource is the source and title the writer writes between an image's `](` and `)`, which
+// take a backslash before a `}` as a link's resource does (linkResource).
+func imageResource(image ImageAttrs, escapePipes bool) string {
+	return escapeImageSource(image.Src.Value(), escapePipes) + titleSuffix(image.Title.Value(), escapePipes)
+}
+
 // escapeDestination writes href as a destination that both readers, which decode a destination's
 // escapes and character references, read back as href: a backslash before ASCII punctuation,
 // before a character written as a reference or ending href, which would escape what follows it
@@ -1055,13 +1193,14 @@ func escapeTableHTMLPipes(value string, escapePipes bool) string {
 // opens a run shaped as a character reference (characterReferenceLength), and white space, which
 // no label holds as written, is a numeric character reference, whose `&` a backslash right before
 // it would escape.
-// A label that reads back as written stays as it is.
-func escapeFootnoteLabel(label string) string {
+// In the math grammar a `}` is escaped too, so a label cannot close an earlier formula's held
+// group. Base-grammar documents keep their existing spelling.
+func escapeFootnoteLabel(label string, math bool) string {
 	var written strings.Builder
 	written.Grow(len(label))
 	for index, char := range label {
 		switch {
-		case char == '[' || char == ']' || char == '|':
+		case char == '[' || char == ']' || char == '|' || math && char == '}':
 			written.WriteByte('\\')
 		case char == '\\' && (index+1 == len(label) || isASCIIPunctuation(label[index+1]) || unicode.IsSpace(firstRune(label[index+1:]))):
 			written.WriteByte('\\')
@@ -1085,23 +1224,33 @@ func holdsHardBreak(nodes []*Node) bool {
 	return false
 }
 
+// hardBreaksAsSpaces is nodes with each hard break written as a space, and nodes itself where they
+// hold none.
 func hardBreaksAsSpaces(nodes []*Node) []*Node {
-	out := make([]*Node, len(nodes))
+	var out []*Node
 	for index, n := range nodes {
-		if n.Type == "hardbreak" {
-			n = &Node{Type: "text", Text: " "}
+		if n.Type != "hardbreak" {
+			continue
 		}
-		out[index] = n
+		if out == nil {
+			out = slices.Clone(nodes)
+		}
+		out[index] = &Node{Type: "text", Text: " "}
+	}
+	if out == nil {
+		return nodes
 	}
 	return out
 }
 
 // asWritten is doc as its markdown writes it: without the marks the rendering does not write
-// (renderedMarkTypes) and with adjacent text runs under equal marks merged (writtenTree, which is
-// what StripAnchorMarks copies), merging marks that differ only in an unwritten marker,
-// with each line break its textblocks hold in the one form markdown carries, with each U+0000 as
-// U+FFFD, and with each lone carriage return of code, raw HTML or front matter as a line feed
-// (charactersWrittenTree). Those characters are written last, once
+// (renderedMarkTypes), with each inline formula's source in its canonical form
+// (CanonicalInlineSource) as its line writes it (formulaBoundaries) and with adjacent text runs
+// under equal marks merged (writtenTree, which is what StripAnchorMarks copies), merging marks that
+// differ only in an unwritten marker, with each line break its textblocks hold in the one form
+// markdown carries, with each U+0000 as U+FFFD, and with each lone carriage return of code, raw
+// HTML or front matter as a line feed (charactersWrittenTree); a display formula's source is no
+// such literal, and keeps each carriage return it holds. Those characters are written last, once
 // every merge is decided, so each decision is taken on the values as they are: two runs whose
 // links differ only in a U+0000 and a U+FFFD stay two runs. The browser editor holds two more line
 // breaks. A soft line break it keeps from a paste (a hard break with isInline) it draws as a
@@ -1116,7 +1265,7 @@ func hardBreaksAsSpaces(nodes []*Node) []*Node {
 // document with no anchor mark, no line break to rewrite, no U+0000 and no lone carriage return in
 // a literal is doc itself. What it returns is only read.
 func asWritten(doc *Node) *Node {
-	return charactersWrittenTree(writtenTree(doc, true, true), true)
+	return charactersWrittenTree(writtenTree(doc, true, true, false), true)
 }
 
 // writtenTree is node as asWritten writes it before charactersWrittenTree rewrites characters
@@ -1125,10 +1274,11 @@ func asWritten(doc *Node) *Node {
 // breaks written (writtenLineBreaks): not under a textblock or a code block, and under none of
 // them for StripAnchorMarks, which copies what it gives with lineBreaks false.
 // alike also merges runs whose marks differ only in unwritten attributes.
-// StripAnchorMarks leaves those distinct because its result is a tree a write keeps.
-func writtenTree(node *Node, lineBreaks, alike bool) *Node {
+// StripAnchorMarks leaves those distinct because its result is a tree a write keeps. cell is
+// whether node stands in a table cell, where an inline formula's canonical source is a cell's.
+func writtenTree(node *Node, lineBreaks, alike, cell bool) *Node {
 	marks, marksKept := renderedMarks(node.Marks)
-	children, childrenKept := childrenAsWritten(node, lineBreaks, alike)
+	children, childrenKept := childrenAsWritten(node, lineBreaks, alike, cell)
 	if marksKept && childrenKept {
 		return node
 	}
@@ -1160,23 +1310,36 @@ func renderedMarks(marks []Mark) ([]Mark, bool) {
 // childrenAsWritten is node's children as asWritten writes them, and whether that is node's own
 // slice. Each child is written (writtenTree), and adjacent text runs whose written marks are equal
 // merge into one that keeps the first's attributes and children. A paragraph or heading's children
-// then have their line breaks written where they hold one to rewrite (holdsLineBreakToWrite).
+// then have their line breaks written where they hold one to rewrite (holdsLineBreakToWrite), and
+// their formulas' sources as their lines write them (withFormulaBoundaries).
 // Nothing here writes a U+0000. charactersWrittenTree does that after every merge, so two runs
 // whose links differ only in a U+0000 and a U+FFFD stay two runs.
-func childrenAsWritten(node *Node, lineBreaks, alike bool) ([]*Node, bool) {
+func childrenAsWritten(node *Node, lineBreaks, alike, cell bool) ([]*Node, bool) {
+	if node.Type == "math_inline" {
+		// A formula is written with its canonical source, which reads back as itself.
+		children, changed := canonicalFormula(node, cell)
+		return children, !changed
+	}
 	textblock := lineBreaks && (node.Type == "paragraph" || node.Type == "heading")
-	childLineBreaks := lineBreaks && !textblock && node.Type != "code_block"
+	childLineBreaks := lineBreaks && !textblock && node.Type != "code_block" && node.Type != "math_block"
 	children := node.Children
 	// out is nil while the children written so far are node's own; merged is whether its last
 	// node is a merge of runs this pass made, whose text a later run may extend.
 	var out []*Node
 	merged := false
 	for index, child := range children {
-		clean := writtenTree(child, childLineBreaks, alike)
+		if emptyMathInline(child) {
+			if out == nil {
+				out = make([]*Node, index, len(children))
+				copy(out, children[:index])
+			}
+			continue
+		}
+		clean := writtenTree(child, childLineBreaks, alike, cell || tableCellNode(node.Type))
 		var previous *Node
-		if out != nil {
+		if len(out) > 0 {
 			previous = out[len(out)-1]
-		} else if index > 0 {
+		} else if out == nil && index > 0 {
 			previous = children[index-1]
 		}
 		mergeable := previous != nil && previous.Type == "text" && clean.Type == "text" &&
@@ -1206,6 +1369,13 @@ func childrenAsWritten(node *Node, lineBreaks, alike bool) ([]*Node, bool) {
 	if textblock && holdsLineBreakToWrite(out) {
 		out = writtenLineBreaks(out)
 		kept = false
+	}
+	// Every reading of a textblock, with its line breaks written or not, writes its formulas'
+	// sources as the line they are written on needs (formulaBoundaries).
+	if node.Type == "paragraph" || node.Type == "heading" {
+		if spaced, changed := withFormulaBoundaries(out, textblockBoundaries(node, out, cell)); changed {
+			out, kept = spaced, false
+		}
 	}
 	return out, kept
 }
@@ -1418,7 +1588,8 @@ func HoldsALoneCR(text string) bool {
 // written as a line feed (loneCRsAsLineFeeds). Both are one byte, so the result is as long as
 // text, and a CR LF stays the two bytes it is. Text that holds no lone carriage return
 // (HoldsALoneCR), text whose only carriage returns open CR LFs among it, is answered as it is,
-// with no copy.
+// with no copy. A text a reader is shown as a display tree, whose display formulas keep their
+// bytes, is written so with DisplayGrammar.LoneCRLineFeeds instead.
 func LoneCRLineFeeds(text string) string {
 	if !HoldsALoneCR(text) {
 		return text

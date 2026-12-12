@@ -3,7 +3,7 @@
 # revision: 24a5fc94915cda5704897c497af6312c140db40d
 --- a/src/lib-headless.ts
 +++ b/src/lib-headless.ts
-@@ -13,43 +13,46 @@
+@@ -13,43 +13,47 @@
   * `createProofEditor`'s own shape.
   */
  
@@ -41,6 +41,7 @@
 +import { nonInterruptingSublistJoin } from "./empty-list-paragraph.js";
 +import { hardBreakHandlers } from "./hard-break-before-html.js";
 +import type { RawHtml, SoftBreaks } from "./markdown-policies.js";
++import { mathCreatable, withoutEmptyInlineMath, withTextGroupSoftBreaksAsSpaces } from "./math.js";
 +import { proofMarkHandler } from "./proof-mark-writer.js";
 +import { createProofSchema, type MarkdownParsedSpec } from "./proof-schema.js";
 +import { applyParseRemarkPlugins, applySerializerRemarkPlugins } from "./remark-plugins.js";
@@ -79,7 +80,7 @@
    serializeMarkdown(doc: ProseMirrorNode): string;
  }
  
-@@ -59,85 +62,151 @@ export interface HeadlessProofOptions {
+@@ -59,109 +63,179 @@ export interface HeadlessProofOptions {
    blockId?: BlockIdGenerator;
    /** Typed block schema fetched from the document service before construction. */
    blockSchema?: BlockSchema;
@@ -227,6 +228,7 @@
 +    rawHtml: RawHtml
 +  ): ((markdown: string) => ProseMirrorNode) => {
 +    const parseProcessor = applyParseRemarkPlugins(unified().use(remarkParse), {
++      math: mathCreatable(options.blockSchema),
 +      rawHtml,
 +      softBreaks,
 +      typedBlocks: options.readOnly
@@ -274,7 +276,9 @@
 -    .use(remarkContainerDirectives)
 +  // The list's extensions of the Markdown syntax and of how it is written, in its order, since the
 +  // writer writes what they read.
-+  const serializeProcessor = applySerializerRemarkPlugins(unified())
++  const serializeProcessor = applySerializerRemarkPlugins(unified(), {
++    math: mathCreatable(options.blockSchema),
++  })
      .use(remarkStringify, {
        handlers: {
 +        // Text under a mark span takes the writer's own escapes (./proof-mark-writer.ts).
@@ -297,7 +301,13 @@
    const serializer = SerializerState.create(
      schema as never,
      serializeProcessor as never
-@@ -150,18 +219,19 @@ export async function createHeadlessProof(
+   ) as unknown as (doc: ProseMirrorNode) => string;
+   const serializeMarkdown = (doc: ProseMirrorNode): string => {
+     currentDoc = doc;
+-    return serializer(doc);
++    return serializer(withTextGroupSoftBreaksAsSpaces(withoutEmptyInlineMath(doc)));
+   };
+ 
    return { schema, parseMarkdown, serializeMarkdown };
  }
  

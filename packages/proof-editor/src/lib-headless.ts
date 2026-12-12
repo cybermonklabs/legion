@@ -27,6 +27,7 @@ import { withoutLeafMarks } from "./editor/schema/leaf-marks";
 import { nonInterruptingSublistJoin } from "./empty-list-paragraph.js";
 import { hardBreakHandlers } from "./hard-break-before-html.js";
 import type { RawHtml, SoftBreaks } from "./markdown-policies.js";
+import { mathCreatable, withoutEmptyInlineMath, withTextGroupSoftBreaksAsSpaces } from "./math.js";
 import { proofMarkHandler } from "./proof-mark-writer.js";
 import { createProofSchema, type MarkdownParsedSpec } from "./proof-schema.js";
 import { applyParseRemarkPlugins, applySerializerRemarkPlugins } from "./remark-plugins.js";
@@ -146,6 +147,7 @@ export async function createHeadlessProof(
     rawHtml: RawHtml
   ): ((markdown: string) => ProseMirrorNode) => {
     const parseProcessor = applyParseRemarkPlugins(unified().use(remarkParse), {
+      math: mathCreatable(options.blockSchema),
       rawHtml,
       softBreaks,
       typedBlocks: options.readOnly
@@ -188,7 +190,9 @@ export async function createHeadlessProof(
 
   // The list's extensions of the Markdown syntax and of how it is written, in its order, since the
   // writer writes what they read.
-  const serializeProcessor = applySerializerRemarkPlugins(unified())
+  const serializeProcessor = applySerializerRemarkPlugins(unified(), {
+    math: mathCreatable(options.blockSchema),
+  })
     .use(remarkStringify, {
       handlers: {
         // Text under a mark span takes the writer's own escapes (./proof-mark-writer.ts).
@@ -213,7 +217,7 @@ export async function createHeadlessProof(
   ) as unknown as (doc: ProseMirrorNode) => string;
   const serializeMarkdown = (doc: ProseMirrorNode): string => {
     currentDoc = doc;
-    return serializer(doc);
+    return serializer(withTextGroupSoftBreaksAsSpaces(withoutEmptyInlineMath(doc)));
   };
 
   return { schema, parseMarkdown, serializeMarkdown };

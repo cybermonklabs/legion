@@ -43,13 +43,16 @@ type RebuildReport struct {
 // (refuseReadingsWithoutAnswers), each against the latest version. Supplied markdown is caller
 // text: it is parsed as an upload is, and its rendering is weighed as a new document's is
 // (SeedText). The latest version is the server's own rendering of the document, read back as
-// every stored rendering is (pmdoc.ParseRendering), so a document whose version is past what one
-// write may make - stored before that bound, or grown past it by browser edits - still rebuilds,
-// and so does one holding an element this build reads but may not create yet, which the seed puts
-// back rather than creates (encodeDocumentTreeHolding). Supplied markdown that differs from the
-// latest version is a document change, so the same transaction writes its version, which moves
-// the open approval request to it (writeVersionTx, MoveApprovalAsk); the VersionResult is what
-// the caller's artifact.version event names. A rebuild of a closed issue's document from its
+// every stored rendering is (pmdoc.ParseStoredRendering), so a document whose version is past what
+// one write may make - stored before that bound, or grown past it by browser edits - still
+// rebuilds, and so does one holding an element this build reads but may not create yet, which the
+// seed puts back rather than creates (encodeDocumentTreeHolding). A version written in the math
+// grammar (renderer_version at or above pmdoc.MathRendererVersion) is read with its formulas as
+// math nodes whether or not this build creates them; every other version may spell a text dollar
+// bare, so it is read with every dollar as text on every build. Supplied markdown that differs
+// from the latest version is a document change, so the same transaction writes its version,
+// which moves the open approval request to it (writeVersionTx, MoveApprovalAsk); the VersionResult
+// is what the caller's artifact.version event names. A rebuild of a closed issue's document from its
 // latest version writes the close's ask states into the tree it seeds, as the close's final sweep
 // writes them into the issue's other documents (closedIssueAskState), and marks the document
 // owing the settlement those writes leave owed, so no ask block the close withdrew reads open
@@ -139,7 +142,7 @@ func (s *Service) RebuildDocument(ctx context.Context, artifactID string, markdo
 		// The version's markdown is the server's own, not the caller's, so an element this build
 		// does not know in it is newer content, as every read of the document answers it, not
 		// invalid markdown.
-		parsed, parseErr := pmdoc.ParseRendering(latest.markdown)
+		parsed, parseErr := pmdoc.ParseStoredRendering(latest.markdown, latest.rendererVersion)
 		if newer := documentSchemaError(parseErr); errors.Is(newer, ErrDocNewerContent) {
 			return RebuildReport{}, VersionResult{}, newer
 		}
@@ -212,16 +215,16 @@ func (s *Service) RebuildDocument(ctx context.Context, artifactID string, markdo
 		return RebuildReport{}, VersionResult{}, err
 	}
 	if markdown != nil {
-		if err := weighRendering("", canonical); err != nil {
+		if err := weighRendering("", false, canonical, pmdoc.WritesMath(tree)); err != nil {
 			return RebuildReport{}, VersionResult{}, err
 		}
 		// Supplied markdown is a caller's write, so a block pointer, a check block or a reading it
 		// introduces over the latest version is checked: the rules that read a check block alone
-		// first, then those that read the database. That version is read back as the tree before
-		// the write; one that does not read back holds no pointer, no check block and no reading.
+		// first, then those that read the database. That version is read back by its renderer
+		// stamp as the tree before the write; an unreadable version holds none of those blocks.
 		// The check blocks the write introduces are found once, for both refusals that read them.
 		var prior *pmdoc.Node
-		if latestTree, err := pmdoc.ParseRendering(latest.markdown); err == nil {
+		if latestTree, err := pmdoc.ParseStoredRendering(latest.markdown, latest.rendererVersion); err == nil {
 			prior = latestTree
 		}
 		introduced := introducedCIChecks(tree, prior)
@@ -274,9 +277,11 @@ func (s *Service) RebuildDocument(ctx context.Context, artifactID string, markdo
 		// kept for one release: roll-window-attributes
 		logUnindexedAskBlocks(s.logger, *owner.IssueKey, closedStates.marked)
 	}
-	// Supplied markdown whose rendering the latest version holds - byte for byte, or as another
-	// renderer version's spelling of the same tree (latestVersionRow.holds) - writes no version.
-	if markdown == nil || latest.holds(canonical) {
+	// Supplied markdown whose rendering the latest version holds - byte for byte in one grammar, or
+	// as another renderer version's or the other grammar's spelling of the same tree
+	// (latestVersionRow.holds) - writes no version. The rendering's grammar is the one its writer
+	// chooses for the rebuilt tree (pmdoc.WritesMath).
+	if markdown == nil || latest.holds(canonical, pmdoc.WritesMath(tree)) {
 		return report, VersionResult{Version: latest.Version}, nil
 	}
 	// RebuildTx holds the document's advisory lock until this transaction ends, so the pending

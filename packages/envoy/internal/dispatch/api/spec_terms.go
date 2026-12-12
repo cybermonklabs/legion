@@ -128,7 +128,8 @@ func listedWhere(document string, version int, issue string) string {
 // approvedSpecTexts reads the latest approved version of each covered document under root: the
 // root's terms.md, and the spec and the Verification document of each issue whose nearest named
 // root is root (refs.IssueDescendants, less each named root below root and its own subtree). One
-// statement reads every such document with the markdown of that version, in the order of
+// statement reads every such document with the markdown of that version and its renderer_version,
+// by which the markdown is read (specform.ExtractDocument), in the order of
 // docs.LatestApprovedReview, so the statements of a judgment do not grow with the documents under
 // its root; a document that no person approved has no row. Only a person approves a covered
 // document: a plan review approves a plan document alone (createArtifactPlanReview), whose role
@@ -175,10 +176,10 @@ func (f SpecForm) approvedSpecTexts(ctx context.Context, q queryer, root string)
 	}
 	rows, err := q.Query(ctx, `
 		select covered.id::text, covered.name, covered.issue_key, covered.slug, covered.created_at,
-			approved.version, approved.number, approved.markdown
+			approved.version, approved.number, approved.markdown, approved.renderer_version
 		from artifacts covered
 		cross join lateral (
-			select latest.version, stored.number, coalesce(stored.markdown, '') as markdown
+			select latest.version, stored.number, coalesce(stored.markdown, '') as markdown, stored.renderer_version
 			from (
 				select artifact_reviews.version from artifact_reviews
 				where artifact_reviews.artifact_id = covered.id and artifact_reviews.state = 'approved'
@@ -200,11 +201,12 @@ func (f SpecForm) approvedSpecTexts(ctx context.Context, q queryer, root string)
 		document approvedSpecDocument
 		stored   *int
 		markdown string
+		stamp    *int
 	}
 	versions, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (approvedVersion, error) {
 		var each approvedVersion
 		document := &each.document
-		err := row.Scan(&document.id, &document.name, &document.issue, &document.slug, &document.createdAt, &document.version, &each.stored, &each.markdown)
+		err := row.Scan(&document.id, &document.name, &document.issue, &document.slug, &document.createdAt, &document.version, &each.stored, &each.markdown, &each.stamp)
 		return each, err
 	})
 	if err != nil {
@@ -219,7 +221,7 @@ func (f SpecForm) approvedSpecTexts(ctx context.Context, q queryer, root string)
 		if each.stored == nil {
 			return approvedSpec{}, errorf(apicode.VersionNotFound, "%s has no version %d", document.name, document.version)
 		}
-		extracted, err := specform.ExtractDocument(document.name, document.version, each.markdown)
+		extracted, err := specform.ExtractDocument(document.name, document.version, each.markdown, each.stamp)
 		if unreadable := (*specform.UnreadableError)(nil); errors.As(err, &unreadable) {
 			approved.unread = append(approved.unread, unreadApproved(document, document.version, err, false))
 			continue
@@ -398,8 +400,10 @@ type definitionOf struct {
 // order the approvals' events committed (docs.ReviewOrder): its version, its event (events.id, 0
 // for an approval from before reviews kept their event, migration 0120) and its time. The newest
 // approval of each version other than the one $2 names for its document also carries that
-// version's markdown, so one query reads every older approved version. The approvals are read from
-// artifact_reviews alone, under that name, since docs.ReviewOrder names its columns so.
+// version's markdown, so one query reads every older approved version, and each row carries its
+// version's renderer_version, by which the markdown is read (specform.ExtractDocument). The
+// approvals are read from artifact_reviews alone, under that name, since docs.ReviewOrder names
+// its columns so.
 const definitionJoinsQuery = `
 	with approved as (
 		select artifact_id, version, event_seq, created_at,
@@ -409,7 +413,8 @@ const definitionJoinsQuery = `
 		where artifact_id = any($1::uuid[]) and state = 'approved'
 	)
 	select ap.artifact_id::text, ap.version, coalesce(e.id, 0), ap.created_at,
-		case when ap.version <> latest.version and ap.of_version = 1 then coalesce(v.markdown, '') end
+		case when ap.version <> latest.version and ap.of_version = 1 then coalesce(v.markdown, '') end,
+		v.renderer_version
 	from approved ap
 	join unnest($1::uuid[], $2::int[]) as latest(id, version) on latest.id = ap.artifact_id
 	join artifacts a on a.id = ap.artifact_id
@@ -466,15 +471,16 @@ func definitionJoins(ctx context.Context, q queryer, root string, roots []string
 		event      int64
 		approvedAt time.Time
 		markdown   *string
+		stamp      *int
 	)
-	if _, err := pgx.ForEachRow(rows, []any{&id, &one.version, &event, &approvedAt, &markdown}, func() error {
+	if _, err := pgx.ForEachRow(rows, []any{&id, &one.version, &event, &approvedAt, &markdown, &stamp}, func() error {
 		one.at = moment{event: event}
 		if event == 0 {
 			one.at = moment{at: approvedAt}
 		}
 		approvals[id] = append(approvals[id], one)
 		if markdown != nil {
-			extracted, err := specform.ExtractDocument(byID[id].name, one.version, *markdown)
+			extracted, err := specform.ExtractDocument(byID[id].name, one.version, *markdown, stamp)
 			if unreadable := (*specform.UnreadableError)(nil); errors.As(err, &unreadable) {
 				unread = append(unread, unreadApproved(byID[id], one.version, err, true))
 				return nil

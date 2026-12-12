@@ -3632,7 +3632,7 @@ func TestApplyOpsMovingAnAnsweredAskBlockKeepsItsAnswer(t *testing.T) {
 
 	// An agent cannot take the person's answered decision out of the document: its delete is
 	// refused, and the document and its versions stay as they were.
-	before, err := service.Text(context.Background(), artifactID)
+	before, _, err := service.Text(context.Background(), artifactID)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -3642,7 +3642,7 @@ func TestApplyOpsMovingAnAnsweredAskBlockKeepsItsAnswer(t *testing.T) {
 		len(kept.Asks) != 1 || kept.Asks[0].Question != "Which transport?" || kept.Asks[0].RetypedTo != "" {
 		t.Fatalf("an agent's delete of the answered ask block = %v, want it refused as the answered ask kept", err)
 	}
-	if after, err := service.Text(context.Background(), artifactID); err != nil || after != before {
+	if after, _, err := service.Text(context.Background(), artifactID); err != nil || after != before {
 		t.Fatalf("the refused delete left the document %q (%v), want it as it was, %q", after, err, before)
 	}
 	if after := latestVersionNumber(t, service, artifactID); after != versions {
@@ -3747,7 +3747,7 @@ func TestAnEditIsRefusedForTheOpenAsksOfTheBlocksItDropsItself(t *testing.T) {
 func TestApplyOperationReplaceChargesTheWriteForOneParseOfItsWith(t *testing.T) {
 	t.Parallel()
 	dense := strings.Repeat(")_", 30_000)
-	measured := pmdoc.MeasureDocument(dense)
+	measured := pmdoc.MeasureDocument(dense, false)
 	if measured.TooHeavy() || 2*measured.Elements <= pmdoc.MaxDocumentElements {
 		t.Fatalf("the with makes %d elements, want one parse of it under %d and two over", measured.Elements, pmdoc.MaxDocumentElements)
 	}

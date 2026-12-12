@@ -975,7 +975,7 @@ func TestAFindOverPartOfALinkWrittenAsItsOwnTextIsRefused(t *testing.T) {
 			seedServiceText(t, service, artifactID, test.markdown)
 			// The document reads the markdown as the renderer writes it, an autolink bare and an
 			// email address as a link to its mailto: URL.
-			read, err := service.Text(context.Background(), artifactID)
+			read, _, err := service.Text(context.Background(), artifactID)
 			if err != nil {
 				t.Fatalf("read the document: %v", err)
 			}
@@ -1205,7 +1205,7 @@ func TestEveryFindARefusalNamesIsTakenWithNoCharacterReferenceAndKeepsUnnamedLin
 			service, artifactID := newTestService(t)
 			ran++
 			seedServiceText(t, service, artifactID, tc.markdown)
-			beforeText, err := service.Text(context.Background(), artifactID)
+			beforeText, _, err := service.Text(context.Background(), artifactID)
 			if err != nil {
 				t.Fatalf("read document before: %v", err)
 			}
@@ -1268,7 +1268,7 @@ func TestEveryFindARefusalNamesIsTakenWithNoCharacterReferenceAndKeepsUnnamedLin
 			if _, err := joinedApplyOps(service, artifactID, edit(crossed.Own.Quote, crossed.Own.Occurrence), actor, nil); err != nil {
 				t.Fatalf("%s named find %+v (from %q) in %q: %v, want it taken", tc.op, crossed.Own, tc.find, tc.markdown, err)
 			}
-			afterText, err := service.Text(context.Background(), artifactID)
+			afterText, _, err := service.Text(context.Background(), artifactID)
 			if err != nil {
 				t.Fatalf("read document after: %v", err)
 			}

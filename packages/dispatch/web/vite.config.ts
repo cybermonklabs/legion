@@ -240,6 +240,12 @@ export default defineConfig({
     rollupOptions: { output: sourceMapOutput },
   },
   define: {
+    // With both test settings, this builds a test-only dashboard that creates the math nodes
+    // (`features/doc/schema.ts`). An ordinary build folds it to false, and no product or browser
+    // runtime setting turns it on.
+    __DISPATCH_TEST_CREATE_STAGED__: JSON.stringify(
+      process.env.DISPATCH_TEST_HOOKS === "1" && process.env.DISPATCH_TEST_CREATE_STAGED === "1"
+    ),
     // Keep the entry chunk distinct across deployments, including no-source-change image rebuilds.
     // DISPATCH_BUILD, where a caller sets it, wins over GITHUB_SHA, which is the run's commit and
     // not always the one built, and over the clock, which differs per build. Its one caller,

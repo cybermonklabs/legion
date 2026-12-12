@@ -2,12 +2,14 @@ import {
   DISPLAY_HIGHLIGHT_MARK,
   DOMSerializer,
   documentFromJSON,
+  mathCreatable,
   type RenderSpecWithAttrs,
   Schema,
 } from "@legion/proof-editor/display";
 import type { DocumentJSON } from "@legion/proof-editor/document-json";
 import type { HeadlessProofEditor } from "@legion/proof-editor/headless";
 
+import { compiledBlockSchema } from "../doc/schema";
 import type { MarkdownEngine } from "./markdown-engine";
 import {
   buildDispatchReference,
@@ -29,6 +31,11 @@ import { SEARCH_HIGHLIGHT_ATTRIBUTE } from "./search-highlight";
  * (`buildEngine`'s `draw`) are built here for the same reason again: both name `Schema`, and
  * neither can run before the editor's own schema exists.
  */
+
+/** Whether this build may create math, by the rule every parse and the editor read
+ *  (`mathCreatable`): only then does a stored `math` code fence draw as a formula, as the
+ *  editor's code-block view draws it. */
+const mathFences = mathCreatable(compiledBlockSchema);
 
 /**
  * Proof's DOM serializer, except for a pending picture (`pendingPictureSpec`) and a picture
@@ -52,6 +59,10 @@ function pictureSerializer(schema: Schema): DOMSerializer {
   return new DOMSerializer(
     {
       ...base.nodes,
+      code_block: (node) =>
+        mathFences && node.attrs.language === "math"
+          ? ["div", { "data-math": "block" }, ["span", { "data-math-source": "" }, 0]]
+          : base.nodes.code_block(node),
       image: (node) => {
         const pending = pendingPictureSpec(node.attrs);
         if (pending !== undefined) return pending;

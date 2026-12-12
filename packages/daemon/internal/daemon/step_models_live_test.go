@@ -1350,7 +1350,7 @@ func (g *stepModelsGitHub) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 // with its lifecycle under the workflow, no design gate registered and no pull request. Its
 // architect's claim is a launch a previous daemon began and never recorded, which the boot
 // relaunches. So each issue's plan is given before its work starts, the one moment a first plan is
-// taken (workflow's beforeItsWork). The stop of its task also finds a task to stop. Every role's
+// taken (record.BeforeItsWork). The stop of its task also finds a task to stop. Every role's
 // prompt is an operator's short prompt file (writePrompt): nothing here reads a prompt.
 func (r *stepModelsLive) seed() {
 	t := r.t

@@ -75,19 +75,23 @@ func settledVersionNumber(ctx context.Context, q queryer, artifactID string) (in
 // and a version another session writes in between stores other text, so it is not named over the
 // text read before it, however late this runs. Where no version stores markdown - a room holding
 // edits no version holds yet - it is the newest version, with unsettled true: the text holds edits
-// after it; nil, unsettled true, for a document with no version. The match is the markdown alone:
-// the document token is no part of it, since the token covers inline marks the markdown leaves
+// after it; nil, unsettled true, for a document with no version. The match includes
+// the grammar wherever a dollar could make equal bytes different trees. The document token
+// is no part of it, since the token covers inline marks the markdown leaves
 // out, and a comment anchored after a version changes the document's token and writes no version,
 // which would leave that version's own text matching no version. Postgres compares two texts'
 // lengths before it reads them, so a version of another length costs the match no read of its
 // markdown. One statement, so the newest version and the match are of one snapshot.
-func versionOfText(ctx context.Context, q queryer, artifactID, markdown string) (version *int, unsettled bool, err error) {
+func versionOfText(ctx context.Context, q queryer, artifactID, markdown string, math bool) (version *int, unsettled bool, err error) {
 	var matched, latest *int
 	if err := q.QueryRow(ctx, `
 		select
-			(select number from artifact_versions where artifact_id = $1 and markdown = $2 order by number desc limit 1),
+			(select number from artifact_versions
+			 where artifact_id = $1 and markdown = $2
+			   and ($4 or coalesce(renderer_version >= $5, false) = $3)
+			 order by number desc limit 1),
 			(select max(number) from artifact_versions where artifact_id = $1)
-	`, artifactID, markdown).Scan(&matched, &latest); err != nil {
+	`, artifactID, markdown, math, pmdoc.ReadsAlikeInEitherGrammar(markdown), pmdoc.MathRendererVersion).Scan(&matched, &latest); err != nil {
 		return nil, false, fmt.Errorf("read the version of the document's text: %w", err)
 	}
 	if matched != nil {
@@ -473,13 +477,14 @@ func (s *server) recordReview(w http.ResponseWriter, r *http.Request, actor mode
 		return
 	}
 	// The reason is markdown every reader of the review is shown as the tree the server reads it
-	// into, so it is read with line feeds alone (pmdoc.LineFeeds), as a comment's body is: the
-	// review's row and the answer of the approval request it answers hold the one text.
-	var reason *string
-	if input.Reason != nil {
-		if trimmed := strings.TrimSpace(pmdoc.LineFeeds(*input.Reason)); trimmed != "" {
-			reason = &trimmed
-		}
+	// into, so it is stored as a review stores it (reviewReasonOf): trimmed, then with line feeds
+	// alone but in the body of a display formula, whose bytes are the formula's, as an answer is,
+	// so the review's row and the answer of the approval request it answers hold the one text. A
+	// read of its line endings that fails refuses the review.
+	reason, err := reviewReasonOf(input.Reason)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
 	}
 	if state == "changes_requested" && reason == nil {
 		writeError(w, r, apicode.ReasonRequired, "requesting changes requires a reason")
@@ -710,11 +715,11 @@ func (s *server) requestApproval(w http.ResponseWriter, r *http.Request, input a
 	status int, answer approvalRequestResponse, answered bool,
 ) {
 	// A summary is trimmed and must hold text, so "" below means the request named none. It
-	// becomes part of the request's question, which every reader is shown as the tree the server
-	// reads it into, so it is read with line feeds alone (pmdoc.LineFeeds), as a comment's body is.
+	// becomes part of the request's question, and its line endings are read there, where the
+	// question holds it, as the question is made (approvalQuestion, docs.ApprovalQuestionText).
 	var summary string
 	if input.Summary != nil {
-		summary = strings.TrimSpace(pmdoc.LineFeeds(*input.Summary))
+		summary = strings.TrimSpace(*input.Summary)
 		if summary == "" {
 			writeError(w, r, apicode.SummaryInput, "summary is blank; say what the human is approving, or omit it")
 			return
@@ -1136,19 +1141,36 @@ func (s *server) renewApprovalAsk(
 	now time.Time,
 	scope string,
 ) ([]*model.Event, error) {
-	openSummary, err := docs.ApprovalAskSummary(*open)
+	// The summaries are compared as the open request's question stores them
+	// (docs.ApprovalQuestionText), each read back from a question where that question holds it
+	// (docs.ApprovalAskSummary): the open request's from its question read with line feeds alone
+	// but in the body of a display formula (pmdoc.DisplayGrammar.LineFeeds), since a question an
+	// earlier release stored may hold a CR LF or a lone carriage return, and the same summary sent
+	// again over it is still a retry; and the one this request sends, where it sends one, from the
+	// question it makes of the open request's documents. A rewording is handed the summary as
+	// sent, since docs.RewriteApprovalAsk makes its question so itself.
+	question, err := pmdoc.DisplayGrammarNow().LineFeeds(open.Question)
 	if err != nil {
 		return nil, err
 	}
-	// Read with line feeds alone, as requestApproval reads the request's summary: a question
-	// written before the route read summaries that way may hold a CR LF or a lone carriage return,
-	// and the same summary sent again over it is still a retry.
-	openSummary = pmdoc.LineFeeds(openSummary)
+	openSummary, err := docs.ApprovalAskSummary(model.Ask{ID: open.ID, Question: question, Approval: open.Approval})
+	if err != nil {
+		return nil, err
+	}
+	sentSummary := openSummary
 	if summary == "" {
 		summary = openSummary
+	} else {
+		sent, err := docs.ApprovalQuestionText(open.Approval.Documents, summary)
+		if err != nil {
+			return nil, err
+		}
+		if sentSummary, err = docs.ApprovalAskSummary(model.Ask{ID: open.ID, Question: sent, Approval: open.Approval}); err != nil {
+			return nil, err
+		}
 	}
 	renewed := renewedApprovalDocuments(open.Approval.Documents, documents)
-	changed := summary != openSummary || len(renewed) != len(open.Approval.Documents)
+	changed := sentSummary != openSummary || len(renewed) != len(open.Approval.Documents)
 	// Every version write moves the open request to its version (docs.MoveApprovalAsk) under the
 	// owner lock this request holds, so the turn read here is the one every read reports.
 	waitingOn, err := askWaitingOn(ctx, tx, open.ID)
@@ -1284,11 +1306,17 @@ func (s *server) handBackApprovalAsk(ledger *docs.Ledger, ask *model.Ask, actor 
 // (migration 0064) admits a version of at most ten digits.
 const maxApprovalVersion = 9_999_999_999
 
-// approvalQuestion is an approval ask's question: every document and version it names, then the
-// requester's summary of what the human is approving, when one was given. A summary that would
-// take the ask past the bound its wording shares is refused naming the characters left for it.
+// approvalQuestion is an approval ask's question as the request stores it
+// (docs.ApprovalQuestionText): every document and version it names, then the requester's summary
+// of what the human is approving, when one was given. A summary that would take the ask past the
+// bound its wording shares is refused naming the characters left for it, the summary counted as
+// the question holds it (docs.ApprovalAskSummary). A read of the question's line endings that
+// panicked is the error, pmdoc.ErrPanic.
 func approvalQuestion(documents []model.AskApprovalDocument, summary string) (string, error) {
-	question := docs.ApprovalQuestion(documents, summary)
+	question, err := docs.ApprovalQuestionText(documents, summary)
+	if err != nil {
+		return "", err
+	}
 	if summary == "" {
 		return question, nil
 	}
@@ -1304,7 +1332,11 @@ func approvalQuestion(documents []model.AskApprovalDocument, summary string) (st
 	}
 	fixed := docs.AskWordingUnits(docs.ApprovalQuestion(longest, ""), approvalAskOptions)
 	left := max(0, contracts.DispatchEventBodyMax-fixed-1)
-	if length := itemblocks.Units16(summary); length > left {
+	held, err := docs.ApprovalAskSummary(model.Ask{Question: question, Approval: &model.AskApproval{Documents: documents}})
+	if err != nil {
+		return "", err
+	}
+	if length := itemblocks.Units16(held); length > left {
 		return "", capExceededError("summary", length, left)
 	}
 	return question, nil

@@ -170,11 +170,15 @@ function scanAsks(markdown: string, frontMatter: boolean): NewAsk[] {
   const typedOpener = (text: string) => typedOpenerAt(text, 0);
   // Dispatch trims a block's question with Go's `strings.TrimSpace` (parseAskBlock,
   // packages/envoy/internal/dispatch/docs/ask_blocks.go), so the text is cut as Go cuts it.
-  return readAskBlocks(lines, { frontMatter, bodies: true, typedOpener }).map(({ frame, body }) => {
-    const { id } = frame;
-    const text = goTrimSpace(body.join("\n"));
-    return { kind: "block", ...(id === undefined ? {} : { id }), text, opening: openingOf(text) };
-  });
+  // The markdown is what the call is about to write, which the server reads in its input
+  // grammar; that grammar creates no math, so a `$$` line is text (math false).
+  return readAskBlocks(lines, { frontMatter, bodies: true, math: false, typedOpener }).map(
+    ({ frame, body }) => {
+      const { id } = frame;
+      const text = goTrimSpace(body.join("\n"));
+      return { kind: "block", ...(id === undefined ? {} : { id }), text, opening: openingOf(text) };
+    }
+  );
 }
 
 /**

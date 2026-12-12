@@ -13,6 +13,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
@@ -460,24 +461,76 @@ func TestQuestionMapReadsABlockIDWrittenQuoted(t *testing.T) {
 	}
 }
 
+// A version written in the math grammar, its renderer_version at or above
+// pmdoc.MathRendererVersion, holds a display formula as formula source: a formula whose source
+// holds a `~~~` line hides no question block after it, in a stored version and in one a write has
+// queued. The same text in the base grammar reads that line as a fence nothing closes, which holds
+// the block, so its question map is empty.
+func TestQuestionMapReadsAMathVersionsDisplayFormulaAsFormulaSource(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	ctx := context.Background()
+	tx, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin: %v", err)
+	}
+	defer tx.Rollback(ctx)
+	createReferenceProject(t, tx, "ACME")
+	createReferenceIssue(t, tx, "ACME-1", "ACME")
+	const markdown = "$$\n~~~\n$$\n\n:::ask{#after}\nWhich?\n:::\n"
+	issueAsk := func(id string) text.Ref { return text.Extract("dispatch://ACME-1/ask/"+id, text.Origins{})[0] }
+	for _, row := range []struct {
+		grammar string
+		stamp   int
+		holds   bool
+	}{
+		{"math", pmdoc.MathRendererVersion, true},
+		{"base", pmdoc.RendererVersion, false},
+	} {
+		document := insertScopeDocument(t, tx, "ACME-1", "formula-"+row.grammar, false)
+		ask := insertScopeBlockAsk(t, tx, "ACME-1", document, "after")
+		insertScopeVersion(t, tx, document, 1, markdown)
+		if _, err := tx.Exec(ctx, `update artifact_versions set renderer_version = $2 where artifact_id = $1`, document, row.stamp); err != nil {
+			t.Fatalf("stamp the %s grammar's version: %v", row.grammar, err)
+		}
+		want := map[string]text.Ref{}
+		if row.holds {
+			want["after"] = issueAsk(ask)
+		}
+		if got := readQuestionMap(t, ctx, tx, model.Actor{}, document); len(got) != len(want) || len(want) > 0 && !reflect.DeepEqual(got, want) {
+			t.Errorf("question map of the stored version stamped %d = %#v; want %#v", row.stamp, got, want)
+		}
+		stamp := row.stamp
+		queued := queuedDocument{id: document, markdown: markdown, rendererVersion: &stamp}
+		got, err := questionMap(WithPending(ctx, queued), tx, nil, document, NewQuestionBlocksCache())
+		if err != nil {
+			t.Fatalf("question map of the queued version stamped %d: %v", row.stamp, err)
+		}
+		if len(got.Questions) != len(want) || len(want) > 0 && !reflect.DeepEqual(got.Questions, want) {
+			t.Errorf("question map of the queued version stamped %d = %#v; want %#v", row.stamp, got.Questions, want)
+		}
+	}
+}
+
 // queuedDocument is what one write has queued of one document and not written yet (Pending): the
-// markdown of the version it writes and the asks settlement makes for that version's new
-// question blocks. It answers for no other row.
+// markdown of the version it writes, the renderer_version that version's row will store, and the
+// asks settlement makes for that version's new question blocks. It answers for no other row.
 type queuedDocument struct {
-	id       string
-	markdown string
-	asks     []PendingBlockAsk
+	id              string
+	markdown        string
+	rendererVersion *int
+	asks            []PendingBlockAsk
 }
 
 func (q queuedDocument) PendingIssue(string) bool { return false }
 
 func (q queuedDocument) PendingArtifact(string) (string, string, bool) { return "", "", false }
 
-func (q queuedDocument) PendingMarkdown(artifactID string) (string, bool) {
+func (q queuedDocument) PendingMarkdown(artifactID string) (string, *int, bool) {
 	if artifactID != q.id {
-		return "", false
+		return "", nil, false
 	}
-	return q.markdown, true
+	return q.markdown, q.rendererVersion, true
 }
 
 func (q queuedDocument) PendingBlockAsks(artifactID string) []PendingBlockAsk {

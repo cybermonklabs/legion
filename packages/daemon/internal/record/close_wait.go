@@ -7,6 +7,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/sjawhar/envoy/dispatchblocks"
+
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 )
 
@@ -185,6 +187,25 @@ type CheckApproval struct {
 	Version  int                      `json:"version"`
 	Approved []dispatch.DocumentBlock `json:"approved,omitempty"`
 	Current  []dispatch.DocumentBlock `json:"current,omitempty"`
+	// GrammarRead marks a snapshot whose blocks retain the grammar of their own text.
+	// Older JSON has no mark; its grammar-dependent checks must be read again.
+	GrammarRead bool `json:"grammar_read,omitempty"`
+}
+
+// NeedsGrammarRead reports whether an older approval snapshot lacks the grammar needed to compare
+// its check text. Dollar-free text reads alike in either grammar and needs no reconstruction.
+func (a *CheckApproval) NeedsGrammarRead() bool {
+	if a == nil || a.Version == 0 || a.GrammarRead {
+		return false
+	}
+	for _, blocks := range [][]dispatch.DocumentBlock{a.Approved, a.Current} {
+		for _, block := range blocks {
+			if block.Type == checkBlockType && !dispatchblocks.ReadsAlikeInEitherGrammar(block.Text) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // checkBlockType is the block type of a check in a document version's blocks.
@@ -205,8 +226,9 @@ const (
 //     verifying. Each check's basis must count for the recorded merge under its class's rule
 //     (checkAtNewestMerge). A check with no counted basis makes the read Unread and is not listed.
 //     Each check that counts and does not pass is listed with its state (CloseCheckOf).
-//   - Unapproved compares the approved version's check blocks with the current ones
-//     (unapprovedSince).
+//   - An approval snapshot with no recorded grammar for a dollar-bearing check makes the read
+//     Unread, so the next read refreshes it (NeedsGrammarRead). Otherwise Unapproved compares the
+//     approved version's check blocks with the current ones (unapprovedSince).
 //   - The production term reads every check of the issue's generation (productionTerm).
 //     It waits for a check of the newest merge to open and for each check to close as recorded.
 //   - Defects is each open defect that is no check's reason, no production check's reason and no
@@ -248,7 +270,11 @@ func CloseWaitOf(f CloseFacts) CloseWait {
 			wait.Checks = append(wait.Checks, state)
 		}
 	}
-	wait.Unapproved = unapprovedSince(answer.Approval)
+	if answer.Approval.NeedsGrammarRead() {
+		wait.Unread = true
+	} else {
+		wait.Unapproved = unapprovedSince(answer.Approval)
+	}
 	return wait
 }
 
@@ -537,11 +563,11 @@ func UnapprovedChecks(approval *CheckApproval) []string {
 	return unapproved
 }
 
-// sameCheckBlock says whether now is the check approved approved: the same text and attributes,
-// or, where the approved block holds neither subject nor program, the same once both are taken
-// out of each.
+// sameCheckBlock says whether now is the check approved approved: the same text read in the same
+// grammar (Math) and the same attributes, or, where the approved block holds neither subject nor
+// program, the same once both are taken out of each.
 func sameCheckBlock(approved, now dispatch.DocumentBlock) bool {
-	if approved.Text != now.Text {
+	if approved.Text != now.Text || approved.Math != now.Math {
 		return false
 	}
 	if maps.Equal(approved.Attributes, now.Attributes) {

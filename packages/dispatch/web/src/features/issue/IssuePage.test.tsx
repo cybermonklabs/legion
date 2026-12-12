@@ -2227,6 +2227,7 @@ async function expectNothingDrawnAtTheFirstVersion(answer: CoverageAnswer): Prom
     },
     named: false,
     number: 1,
+    renderer_version: null,
     summary: null,
   });
   const reads = answerCoverageReads(answer);
@@ -2437,6 +2438,7 @@ test("IssuePage highlights a historical quote from its comment deep link", async
     },
     named: false,
     number: 1,
+    renderer_version: null,
     summary: null,
   });
   const listComments = spyOn(api, "listComments").mockResolvedValue([
@@ -2514,6 +2516,7 @@ test("IssuePage reports an ambiguous historical quote as changed text", async ()
     },
     named: false,
     number: 1,
+    renderer_version: null,
     summary: null,
   });
   const listComments = spyOn(api, "listComments").mockResolvedValue([
@@ -3192,6 +3195,7 @@ test("IssuePage copies the issue key on click, its reference on a modifier click
     markdown: "# Primary v1",
     named: false,
     number: 1,
+    renderer_version: null,
     summary: null,
   });
   const view = renderIssuePage("/issues/CORE-1/spec", "/issues/CORE-1/artifacts/spec?v=1");

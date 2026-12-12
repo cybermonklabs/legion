@@ -40,6 +40,13 @@ func (r *renderer) scope() scope {
 
 func (r *renderer) inFootnote() bool { return r.scope().footnote != nil }
 
+// inFootnoteBelowQuotes reports whether the frame's blocks stand in a footnote definition with no
+// quote inside it around them. There a blank code or display formula line is written without the
+// definition's indentation, which no quote marker follows to carry it (writeCodeLinePrefix).
+func (s scope) inFootnoteBelowQuotes() bool {
+	return s.footnote != nil && s.quotes == s.footnote.quotes
+}
+
 func (r *renderer) enter(container *Node, prefix string) {
 	frame := r.scope()
 	frame.node, frame.prefix = container, prefix

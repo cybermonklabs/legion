@@ -55,9 +55,30 @@ function versionsOf(element: BlockElementVersions): { creatable: number; since: 
   return { creatable: element.creatable_since ?? 1, since: element.since ?? 1 };
 }
 
-// R is the newest `since` among elements this page may create, not the manifest's
-// version. Task metadata makes version 16 the page's creatable version.
-test("the compiled manifest creates task metadata at 16 but not plan_role or ci_repo", () => {
+// The page presents the manifest it was built with: its version V, and R, the highest `since`
+// among the elements it may create (`creatable_since` V or less), as Go's `pmdoc.SchemaCreatable`
+// computes it. The manifest is at version 17. It reads the math_inline and math_block nodes from
+// V and creates them from V+1, so the page writes neither: creation belongs to the page's own
+// manifest, never to whichever server answers it during a rolling release. It reads and creates
+// plan_task's size, skills and docs, the task metadata, from 16, so the page writes them. It reads
+// the decision group - the decision and reading blocks, every attribute of decision and the ask
+// block's `shaped` - from 12, the version of the build that reads it first, and creates it from
+// 15, so the page writes it. It reads the plan_role block from 13 and the check block's `ci_repo`
+// from 14 and creates each from V+1, so the page writes neither. It creates `plan_task.merges`,
+// `plan_task.owner`, `plan_task.parent`, and `check.subject` and `check.program`, each read from
+// the version before the one it is created from, and created by 12. At 12, 13 and 14, whose
+// builds read the decision group and create none of it, R is `merges`'s `since`, the newest of
+// those attributes, and each counts toward R: removing the newest created attribute drops R to the
+// next one's `since`; there the new blocks, `ask.shaped`, `ci_repo`, the task metadata and the math
+// nodes leave R where the same manifest without them has it. At V, the task metadata sets R at 16,
+// which plan_role, `ci_repo` and the math nodes leave where it is; without the task metadata, the
+// decision group sets R at 12, and without the group too, R is `merges`'s `since`. In the manifest
+// at V+1, the math nodes, read from V, set R; without them, the task metadata sets it at 16;
+// without that too, `ci_repo`, read from 14, sets it; without `ci_repo` too, plan_role, read from
+// 13, sets it; and without all of them, the decision group holds R at 12. A version an earlier
+// release introduced is a literal here, since a later release leaves it where it is; V and V+1
+// come from the manifest.
+test("the compiled manifest is the page's own: it creates plan_task's merges, owner and parent, check's marks, the decision group from 15 and the task metadata at 16, and reads plan_role from 13, check's ci_repo from 14 and the math nodes from V before creating them from V+1", () => {
   expect(compiledBlockSchema.nodes?.map(({ name }) => name)).toContain("paragraph");
   expect(compiledBlockSchema.types.map(({ name }) => name)).toEqual([
     "callout",
@@ -70,7 +91,7 @@ test("the compiled manifest creates task metadata at 16 but not plan_role or ci_
     "plan_role",
   ]);
   const version = compiledBlockSchema.version;
-  expect(version).toBe(16);
+  expect(version).toBe(17);
   const task = compiledBlockSchema.types.find(({ name }) => name === "plan_task");
   const merges = task?.attributes.merges;
   const owner = task?.attributes.owner;
@@ -109,14 +130,23 @@ test("the compiled manifest creates task metadata at 16 but not plan_role or ci_
       "the compiled manifest declares the decision, reading and plan_role blocks and the ask block's shaped"
     );
   }
+  const mathNames = ["math_inline", "math_block"];
+  const math = mathNames.map((name) => {
+    const node = compiledBlockSchema.nodes?.find((node) => node.name === name);
+    if (node === undefined) throw new Error(`the compiled manifest declares the ${name} node`);
+    return node;
+  });
 
-  // The decision group has been creatable since 15. The unrelated staged
-  // elements keep their first reader versions and move creation to V+1.
+  // The decision group is read from 12 and created from 15; plan_role is read from 13, check's
+  // ci_repo from 14 and the math nodes from V, and each of those is created from V+1.
   for (const element of [decision, reading, shaped, ...Object.values(decision.attributes)]) {
     expect(versionsOf(element)).toEqual({ creatable: 15, since: 12 });
   }
   expect(versionsOf(planRole)).toEqual({ creatable: version + 1, since: 13 });
   expect(versionsOf(ciRepo)).toEqual({ creatable: version + 1, since: 14 });
+  for (const node of math) {
+    expect(versionsOf(node)).toEqual({ creatable: version + 1, since: version });
+  }
   const withoutCIRepo = (schema: BlockSchema): BlockSchema =>
     withoutAttributes(schema, "check", ["ci_repo"]);
   const withoutTheGroup = (schema: BlockSchema): BlockSchema => {
@@ -130,10 +160,14 @@ test("the compiled manifest creates task metadata at 16 but not plan_role or ci_
     ...schema,
     types: schema.types.filter(({ name }) => name !== "plan_role"),
   });
+  const withoutMath = (schema: BlockSchema): BlockSchema => ({
+    ...schema,
+    nodes: schema.nodes?.filter(({ name }) => !mathNames.includes(name)),
+  });
   const withoutTaskMetadata = (schema: BlockSchema): BlockSchema =>
     withoutAttributes(schema, "plan_task", ["size", "skills", "docs"]);
   const withoutTheStaged = (schema: BlockSchema): BlockSchema =>
-    withoutCIRepo(withoutPlanRole(schema));
+    withoutMath(withoutCIRepo(withoutPlanRole(schema)));
   const taskMetadata: [string, BlockAttributeKind][] = [
     ["size", "minutes"],
     ["skills", "string[]"],
@@ -142,8 +176,8 @@ test("the compiled manifest creates task metadata at 16 but not plan_role or ci_
   for (const [name, kind] of taskMetadata) {
     expect(task.attributes[name]).toEqual({
       kind,
-      since: version,
-      creatable_since: version,
+      since: 16,
+      creatable_since: 16,
     });
   }
 
@@ -158,8 +192,10 @@ test("the compiled manifest creates task metadata at 16 but not plan_role or ci_
   }
   expect(versionsOf(program).since).toBe(versionsOf(subject).since);
 
-  // Before the decision group becomes creatable, each earlier task attribute
-  // counts toward R; the staged elements and decision group count for nothing.
+  // At 12, the build that reads the decision group first, at 13, the build that reads plan_role
+  // first, and at 14, the build that reads `ci_repo` first, R is `merges`'s `since`, each created
+  // attribute counts toward it, and the new blocks, `ask.shaped`, `ci_repo`, the task metadata and
+  // the math nodes count for nothing.
   const newestFirst = ["merges", "owner", "parent"];
   const nextCreated = [owner, parent, subject];
   for (const reads of [12, 13, 14]) {
@@ -180,21 +216,24 @@ test("the compiled manifest creates task metadata at 16 but not plan_role or ci_
   // Version 15 creates the decision group, whose first reader is version 12.
   expect(schemaCreatable({ ...compiledBlockSchema, version: 15 })).toBe(12);
 
-  // Task metadata sets R at 16. Without it, the decision group still sets R
-  // at 12; removing that group exposes the previously created task attributes.
-  expect(schemaCreatable(compiledBlockSchema)).toBe(version);
-  expect(schemaCreatable(withoutTheStaged(compiledBlockSchema))).toBe(version);
+  // At V, the task metadata sets R at 16, and plan_role, `ci_repo` and the math nodes count for
+  // nothing. Without the task metadata, the decision group sets R at 12; without the group too, R
+  // is `merges`'s `since`.
+  expect(schemaCreatable(compiledBlockSchema)).toBe(16);
+  expect(schemaCreatable(withoutTheStaged(compiledBlockSchema))).toBe(16);
   expect(schemaCreatable(withoutTaskMetadata(compiledBlockSchema))).toBe(12);
   expect(schemaCreatable(withoutTheGroup(withoutTaskMetadata(compiledBlockSchema)))).toBe(
     versionsOf(merges).since
   );
 
-  // At V+1 task metadata still sets R to 16. Removing it exposes ci_repo,
-  // then plan_role, then the decision group, in their original reader order.
+  // At V+1, the math nodes set R at V; without them, the task metadata sets R at 16; without it
+  // too, `ci_repo` sets R at 14; without `ci_repo` too, plan_role sets R at 13; without all of
+  // them, the decision group holds R at 12.
   const next = raisedByOne(compiledBlockSchema);
   expect(schemaCreatable(next)).toBe(version);
-  expect(schemaCreatable(withoutTaskMetadata(next))).toBe(14);
-  expect(schemaCreatable(withoutCIRepo(withoutTaskMetadata(next)))).toBe(13);
+  expect(schemaCreatable(withoutMath(next))).toBe(16);
+  expect(schemaCreatable(withoutTaskMetadata(withoutMath(next)))).toBe(14);
+  expect(schemaCreatable(withoutCIRepo(withoutTaskMetadata(withoutMath(next))))).toBe(13);
   expect(schemaCreatable(withoutTaskMetadata(withoutTheStaged(next)))).toBe(12);
 });
 

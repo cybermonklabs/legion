@@ -13,6 +13,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/steprecord"
@@ -217,31 +218,31 @@ func TestRegisterPlanTakesARoleTheDeploymentDefines(t *testing.T) {
 	}
 }
 
-// planReadFailing is the record store whose read of an issue's plan fails while fail is set, as a
-// database that refuses the read would. Every other read and write is the store's own.
+// planReadFailing fails Plan reads while fail reports that the requested failure condition
+// holds. Other reads and writes use the real store.
 type planReadFailing struct {
 	record.Store
-	fail bool
+	fail func() bool
 }
 
 func (p *planReadFailing) Plan(ctx context.Context, tx pgx.Tx, issue string, generation uint64) (*record.StoredPlan, error) {
-	if p.fail {
+	if p.fail != nil && p.fail() {
 		return nil, errors.New("the read of the plan failed")
 	}
 	return p.Store.Plan(ctx, tx, issue, generation)
 }
 
-// register_plan reads where each task of the plan stands once the fact is taken (runningAt), on
-// the first registration and on its retry alike: the one path of `running`. When that read fails,
-// the registration is answered 500 RECORD_UNAVAILABLE with the version taken, and a retry while
-// the read still fails is answered the same. Each registration reaches the handler, which stores
-// nothing here, under the one id the route names it by (intake.ApplyFact applies every PlanGiven,
+// register_plan reads the plan in force before the fact and where its tasks stand after the fact
+// (runningAt), on the first registration and its retry alike. A failed pre-fact read records
+// nothing. A failed post-fact read answers 500 RECORD_UNAVAILABLE with the version taken, and a
+// retry while that read still fails is answered the same. Each registration reaches the handler,
+// which stores nothing here, under the one id the route names it by (intake.ApplyFact applies every PlanGiven,
 // and the workflow answers a give of the version in force as taken). The fault is a registration
 // answered 200 without `running`, which would tell the owner that no step of the plan runs. The
 // control is the same registration once the read works again: it is answered 200 with the plan.
 func TestARegistrationWhoseReadOfTheRecordFailsIsAnsweredRecordUnavailable(t *testing.T) {
 	h, facts, statuses := planHarness(t)
-	records := &planReadFailing{Store: record.NewStore(), fail: true}
+	records := &planReadFailing{Store: record.NewStore(), fail: func() bool { return true }}
 	h.handler = NewServer("127.0.0.1", 8437, Options{
 		Supervisor: h.supervisor, BootTokens: h.tokens, Project: testProject, OperatorToken: testOperatorToken,
 		Controller: h.store, Grants: credential.New(nil), Pool: h.store.Pool(), Record: records,
@@ -252,18 +253,103 @@ func TestARegistrationWhoseReadOfTheRecordFailsIsAnsweredRecordUnavailable(t *te
 	const unread = "Legion took version 4 of the plan, but could not read where its tasks stand; give register_plan the same version again to read them"
 	given := []intake.Fact{givenPlan("LEGION-208", 1, architect.token, planDoc, 4, implementerReviewer...)}
 
+	refusedSaying(t, registerPlan(h, architect.grant(t), "LEGION-208", planDoc, 4), http.StatusInternalServerError, "RECORD_UNAVAILABLE",
+		"could not read the plan in force; retry register_plan")
+	if got := facts.recorded(); len(got) != 0 {
+		t.Fatalf("a failed pre-fact record read recorded %+v, want nothing", got)
+	}
+	recordedBefore := len(facts.recorded())
+	records.fail = func() bool { return len(facts.recorded()) > recordedBefore }
+
 	refusedSaying(t, registerPlan(h, architect.grant(t), "LEGION-208", planDoc, 4), http.StatusInternalServerError, "RECORD_UNAVAILABLE", unread)
 	if got := facts.recorded(); !reflect.DeepEqual(got, given) {
 		t.Fatalf("facts after the first registration = %#v, want %#v: the version is taken though its answer could not be read", got, given)
 	}
+	recordedBefore = len(facts.recorded())
 	refusedSaying(t, registerPlan(h, architect.grant(t), "LEGION-208", planDoc, 4), http.StatusInternalServerError, "RECORD_UNAVAILABLE", unread)
-	records.fail = false
+	records.fail = nil
 	const taken = `{"plan":{"version":4,"tasks":[{"id":"a","steps":["implementer","reviewer"]}]}}`
 	if again := registerPlan(h, architect.grant(t), "LEGION-208", planDoc, 4); again.Code != http.StatusOK || strings.TrimSpace(again.Body.String()) != taken {
 		t.Fatalf("the retry once the read works = %d %s, want 200 with its one task", again.Code, again.Body)
 	}
 	if got, want := facts.recorded(), slices.Repeat(given, 3); !reflect.DeepEqual(got, want) {
 		t.Fatalf("facts = %#v, want %#v: one for each registration of the one version", got, want)
+	}
+}
+
+// A legacy row has no grammar provenance. register_plan reconstructs the held version before it
+// records its comparison fact, keeping the returned text and grammar together and binding them
+// to the exact old text and version. A failed required read records no fact. The response still
+// exposes only task ids and steps, never the internal text or grammar.
+func TestRegisterPlanReconstructsLegacyGrammarBeforeRecordingItsFact(t *testing.T) {
+	h, facts, statuses := planHarness(t)
+	architect := newLiveClaim(t, h, "LEGION-208", claim.RoleArchitect)
+	if err := store.Transact(t.Context(), h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		return record.NewStore().PutPlan(ctx, tx,
+			record.PlanVersion{Issue: "LEGION-208", Generation: 1, Version: 1, Source: record.PlanSourceOwner,
+				ArtifactID: planDoc, GivenBy: architect.token, GivenAt: time.Now().UTC()},
+			[]record.PlanTask{{Issue: "LEGION-208", Generation: 1, Task: "a", PlanVersion: 1, BlockText: "$x$", State: record.TaskWaiting}}, nil)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	current := taskBlock("a", "implementer reviewer")
+	current.Text, current.Math = "$x$", true
+	statuses.givePlan(planDoc, 4, current)
+	// Version 1 is deliberately absent, while version 4 is readable.
+	refusedSaying(t, registerPlan(h, architect.grant(t), "LEGION-208", planDoc, 4), http.StatusNotFound, "ARTIFACT_NOT_ON_ISSUE",
+		planDoc+" at version 1 is not a document of LEGION-208")
+	if got := facts.recorded(); len(got) != 0 {
+		t.Fatalf("the missing held version recorded %+v, want no comparison fact", got)
+	}
+	var marked bool
+	if err := h.store.Pool().QueryRow(t.Context(), "select exists (select 1 from processed_events where source = 'api' and event_id = $1)",
+		"plan:LEGION-208:1:"+planDoc+":4").Scan(&marked); err != nil || marked {
+		t.Fatalf("failed acquisition marked the fact=%t, error %v; want false", marked, err)
+	}
+	earlier := current
+	earlier.Text, earlier.Math = `\$x\$`, false
+	statuses.givePlan(planDoc, 1, earlier)
+	got := registerPlan(h, architect.grant(t), "LEGION-208", planDoc, 4)
+	if got.Code != http.StatusOK || strings.Contains(got.Body.String(), "Math") || strings.Contains(got.Body.String(), "$x$") {
+		t.Fatalf("register the reconstructed snapshot = %d %s, want the unchanged public answer", got.Code, got.Body)
+	}
+	recorded := facts.recorded()
+	if len(recorded) != 1 {
+		t.Fatalf("facts = %+v, want one after successful acquisition", recorded)
+	}
+	fact := recorded[0].(intake.PlanGiven)
+	want := []intake.HeldTaskText{{Task: "a", Version: 1, StoredText: "$x$", Text: `\$x\$`, Math: false}}
+	if !reflect.DeepEqual(fact.HeldTexts, want) || !fact.Plan.Tasks[0].Math {
+		t.Fatalf("fact = %+v, want bound held snapshot %+v and current math=true", fact, want)
+	}
+}
+
+// Before the issue's work, a plan only an earlier owner gave is passed over without comparing
+// its tasks. Even a legacy dollar-bearing task needs no held-version read in that case.
+func TestRegisterPlanSkipsLegacyGrammarOfAnEarlierOwnersPlanBeforeWork(t *testing.T) {
+	w := newPlanWorld(t, true)
+	if err := store.Transact(t.Context(), w.h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		return record.NewStore().PutPlan(ctx, tx,
+			record.PlanVersion{Issue: "LEGION-209", Generation: 1, Version: 1, Source: record.PlanSourceOwner,
+				ArtifactID: childDoc, GivenBy: w.sub.token, GivenAt: time.Now().UTC()},
+			[]record.PlanTask{{Issue: "LEGION-209", Generation: 1, Task: "a", PlanVersion: 1, BlockText: "$x$", State: record.TaskWaiting}}, nil)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	w.leaves(t, "LEGION-211")
+	current := taskBlock("a", "implementer reviewer")
+	current.Text, current.Math = "$x$", true
+	w.h.handoffs.givePlan(childDoc, 2, current)
+	// Dispatch has no held version: every attempt to read it would fail.
+	delete(w.h.handoffs.plans, planVersion(childDoc, 1))
+
+	w.taken(t, w.root, 2, "the earlier owner's legacy task is not compared")
+
+	if slices.Contains(w.h.handoffs.reads, "plan:"+planVersion(childDoc, 1)) {
+		t.Fatalf("Dispatch reads = %v, want no read of the passed-over version", w.h.handoffs.reads)
+	}
+	if got, want := w.versionsOf(t, 1), []versionRow{ownersVersion(2, w.root)}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("the stored versions = %+v, want %+v: the earlier owner's plan is replaced", got, want)
 	}
 }
 

@@ -216,6 +216,56 @@ func TestAProposedNodesExcerptCarriesItsTreeOnlyUnderTheHeader(t *testing.T) {
 	requireTreeInAnswerSchema(t, document, "/api/v1/issues/{key}/proposed", "nodes.0.excerpt.text_tree")
 }
 
+// A proposed paragraph of a document is answered with the block's stored excerpt, a cut of its
+// text at version 1, so the proposed read draws the excerpt in the grammar of version 1's renderer
+// stamp, not in this build's input grammar, as the reference graph's read draws an edge's excerpt
+// of the same block (TestAGraphReadDrawsADocumentBlocksExcerptsInTheGrammarOfTheirVersion): on a
+// build that creates no math, the bytes `$x$` are a formula where a math renderer stamped the
+// version and the text `$x$` where a base renderer did.
+func TestTheProposedReadDrawsADocumentBlocksExcerptInTheGrammarOfItsVersion(t *testing.T) {
+	t.Parallel()
+	handler, database := newTestHandlerWithStore(t)
+	issue := createInteractionIssue(t, handler, "PMATH", "Proposed math", "An opening paragraph.\n")
+	const paragraph = "Costs $x$ here."
+	document := uploadIssueDocument(t, handler, issue.Key, "proposed-math.md", "Intro paragraph.\n\n"+paragraph+"\n")
+	blockID := blockIDsByText(t, handler, document.ID)[paragraph]
+	if blockID == "" {
+		t.Fatalf("the document lists no block of the paragraph %q", paragraph)
+	}
+	block := refs.BlockRef("dispatch://"+issue.Key+"/artifact/"+document.Slug, blockID)
+	if response := writeStateAs(t, handler, issue.Key, block, graphstore.StateProposed, "alice"); response.Code != http.StatusOK {
+		t.Fatalf("write proposed on %s: status=%d body=%s", block, response.Code, response.Body.String())
+	}
+	target := "/api/v1/issues/" + issue.Key + "/proposed"
+	for _, row := range []struct {
+		name    string
+		stamp   *int
+		formula bool
+	}{
+		{"stamped MathRendererVersion", new(pmdoc.MathRendererVersion), true},
+		{"stamped RendererVersion", new(pmdoc.RendererVersion), false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			stampVersion(t, database, document.ID, 1, row.stamp)
+			response := treesRequest(t, handler, target, true)
+			if response.Code != http.StatusOK {
+				t.Fatalf("GET %s: status=%d body=%s", target, response.Code, response.Body.String())
+			}
+			var excerpt *proposedExcerptRead
+			for _, held := range decodeBody[issueProposed](t, response).Nodes {
+				if held.Node.Ref == block {
+					excerpt = held.Excerpt
+				}
+			}
+			if excerpt == nil || !strings.Contains(excerpt.Text, paragraph) || excerpt.TextTree == nil {
+				t.Fatalf("GET %s answers %s with the excerpt %+v, want the paragraph's stored excerpt %q with its tree: %s",
+					target, block, excerpt, paragraph, response.Body.String())
+			}
+			requireDollarTree(t, json.RawMessage(excerpt.TextTree), row.formula)
+		})
+	}
+}
+
 // The lens catalogue the block schema read answers holds stored texts: each kind's words, and each
 // of its sources' standard and reference, the texts of a constraint of the catalogue. Each carries
 // its display tree when, and only when, the request holds `Dispatch-Trees: 1`, and the emitted

@@ -2498,10 +2498,11 @@ So for each surface the two builds share, this is what build N+1 may change whil
     This build reads and creates `decision`, `reading` and `ask`'s `shaped`, which version 12 reads and version 15 creates.
     A build of version 12, 13 or 14 refuses a write that adds any of them to a document not already holding that element.
     It accepts a write that adds one where the document already holds that element, and states none of its typed facts; the drain of `refs_decisions_forms_owed` indexes such a version with this build's pass, which states them (migration `20261126040100`, Database migrations, below).
-    This build reads the typed block `plan_role` from version 13 and creates it from version 17, so it refuses a write that adds `plan_role` to a document not already holding it.
-    It reads `check`'s `ci_repo` from version 14 and creates it from version 17, so it refuses a write that adds `ci_repo` to a document that does not already hold it.
+    This build reads the typed block `plan_role` from version 13 and creates it from version 18, so it refuses a write that adds `plan_role` to a document not already holding it.
+    It reads `check`'s `ci_repo` from version 14 and creates it from version 18, so it refuses a write that adds `ci_repo` to a document that does not already hold it.
     Manifest version 14, which adds `ci_repo`, moved the `creatable_since` of the other four from 14 to 15, and manifest version 15, which creates `decision`, `reading` and `ask`'s `shaped`, moved that of `plan_role` and `ci_repo` from 15 to 16 (The type migrations of the block schema, below).
     Version 16 creates the three task values and moves `plan_role` and `ci_repo` from being creatable at 16 to 17, because this release writes neither.
+    Version 17 reads the native nodes `math_inline` and `math_block`, which version 18 creates, and moves `plan_role` and `ci_repo` from being creatable at 17 to 18, because this release writes none of the four.
 
   An element stays readable while stored documents may hold it: no release removes a readable element from the manifest.
   A build that still meets an element it does not know answers `409 DOC_NEWER_CONTENT` for that document, and its document socket closes with `4425` (Document errors, below).
@@ -2518,9 +2519,32 @@ So for each surface the two builds share, this is what build N+1 may change whil
   The room may already cache that rendering.
   Numbered historical versions retain their stored bytes.
 
-  `ParseForWrite` and `ParseInline` normalize CR LF and lone carriage returns with `pmdoc.LineFeeds` before decoding character references.
+  `ParseForWrite` and `ParseInline` normalize CR LF and lone carriage returns to line feeds before decoding character references.
+  A display formula's body is the exception wherever the grammar reads that formula:
+  a write, a stored version's read and the display read keep each byte of it, carriage returns included, since they are bytes of the formula.
+  Every text a write stores that a reader is shown as a display tree is stored the same way: a comment's, a message's and an answer's body, an ask's question and options, a review's and a resolution's reason, an approval request's summary, and the other display texts of the API and the architecture import; a write that trims such a text trims it first, so its formulas are read in the text as stored, and an approval request's question keeps the prefix that names its documents exactly as built.
+  A replace inside a display formula writes its `with` as the formula's source, carriage returns included.
   A carriage return decoded from a reference stays in the text.
   An exchange's code and front matter bodies keep their bytes, carriage returns included.
+
+- **Stored documents: math.**
+  This build reads `math_inline` and `math_block` from their `since` in `pmdoc/schema/blocks.json`, the version this build declares, and creates them only from their `creatable_since`, the version above it.
+  Markdown math parsing and typing remain off until creation is allowed; an existing math tree still validates, renders and accepts source edits and adjacent edits.
+  Ordinary Markdown keeps the earlier grammar, and a stored `code_block` whose language is `math` stays code in this release, so neither loads KaTeX.
+  A rebuild from a latest version whose `renderer_version` is at or above `pmdoc.MathRendererVersion`, the fixed math-grammar boundary, keeps its formulas as math nodes on every reading build.
+  This release stamps a rendering in the math grammar `pmdoc.MathRendererVersion`: when it renders existing math, or when staged test hooks enable math creation.
+  Ordinary text keeps `pmdoc.RendererVersion`, below `pmdoc.MathRendererVersion`, and an empty inline formula selects no math grammar; an empty display formula still does.
+  An actual build that makes both math nodes creatable must raise `RendererVersion` above `MathRendererVersion`, so it renders this release's math-grammar versions again rather than serving them as its own.
+  A rebuild from any version stamped below `MathRendererVersion`, or with no stamp, reads every dollar as text, even on a build that creates math.
+  Every comparison of a stored version with another rendering reads each side in the grammar its own stamp or writer names: a save, a settlement, a rebuild, an approval's restore and carry, an edit notice, a Keep of a decisions section, the block index and `envoy-dispatch stored-order` all treat formula `y` and the same bytes `$y$` as text as two texts.
+  All but the block index treat `$x$` stamped below `MathRendererVersion` and `\$x\$` stamped `MathRendererVersion` as one text; a block whose changed version is of the other grammar keeps that version only where its text is the same bytes and holds no `$`, and any other such block takes the new version, since a block's row records no grammar of its own sum.
+  The room's update observer and a live write's shadow count a change of grammar as a content change even when the rendered bytes match, so settlement saves a last formula replaced with the same bytes as literal text.
+  If a document token cannot be encoded, or an unchanged upload holds only its parsed read-back, the version still records the writer's renderer number without a token.
+  That version is not served by the stored-text fast path, but a rebuild still reads its formulas by its renderer number.
+  Deferred block dating and retained windows read every version by its own stamp, including versions skipped by the first indexing pass.
+  Decision reads, task counts, source ranges, spec extraction and version comparisons use the stamp fetched beside the same version's Markdown.
+  Live coverage, results, footnotes and display trees use the grammar returned by the same render or cached read.
+  Fresh request input keeps the creation gate.
 
 - **Stored documents: the document socket, and ygo's encoding.**
   A page's document socket is writable by the whole fleet's numbers (`internal/dispatch/docs/socket_admission.go`, `authorize`):
@@ -6006,11 +6030,19 @@ The conversion first takes, in one `events.LockOwnerRows` call, the issue's owne
 It reads the document's newest version, appends a `moved_to` tuple from the document's address, kind `artifact` at its `ref_key`, to the lens it is about to write, and retires the document through `docs.RetireDocument`, the one retire path, with the reason `converted into the pre-mortem lens <lens address>`: the document leaves its issue's document list, takes no new text (`409 DOCUMENT_RETIRED`), and one `document.retired` event records it, which the route publishes once its transaction commits and which reaches every server's stream from the commit when the command writes it.
 Nobody runs a retired document's checks, so the retirement retracts, in its transaction and under that event, each `prevented_by` tuple the store asserts at a block of the document (`retiredPreventions`), and the store refuses any `prevented_by` to one after it.
 Then it writes through `writeReasoningNodes` at no event one lens of kind `pre-mortem` under the issue, whose verdict is the document's verdict followed by its two closing sections, "What a world-class implementation looks like" and "The smallest first slice that proves the model", word for word, and under it one risk for risk 0 and each numbered risk, each with its heading, its early warning and its prevention and a `prevented_by` tuple to each check its line names, a check of any issue of the issue's project.
-Its old address then answers the lens: `GET /api/v1/references?to=<the document's address>` names the lens as its node, as a moved block's old address names the block it moved to, and the references read of an issue whose content links to the document's address (`GET /api/v1/issues/{key}/references`) holds the lens as a member of `kind` `lens` at the lens's `address`, whose `artifact` is the retired document; both read the tuple through `block_moved_to`, which migration `20261117042519_block_moved_to_lens` widens to a document's address and its lens.
+The newest version is cut into those sections in the grammar of its `renderer_version` stamp, so a heading line inside a code block, or, in the math grammar, inside a display formula's dollar fence, cuts no section.
+In the math grammar the sections are cut at the headings the parser reads at the start of a line (`pmdoc.RenderingOutline`), so a heading line inside an HTML block, a list item, a quote or a footnote definition cuts none either, and a display formula in a list item ends inside that item.
+A math-stamped version that parser cannot read is refused, saying its version's grammar cannot read it, though the base grammar's line scan, which parses no block, would cut it: one holding a typed block whose type this build's manifest does not declare, say.
+A cut is stored byte for byte where it holds no `$` or the two grammars are one, and is otherwise read by its stamp and written again by this build's writer (`pmdoc.InputGrammarText`).
+So on a build that creates math a base-stamped `$x$` is stored `\$x\$` and stays text, `$5 and $6` is stored `\$5 and \$6`, and `_em_` in a cut that holds a `$` is stored `*em*`.
+A cut of any kind `premortem.inInputGrammar` lists, which `POST /api/v1/issues/{key}/artifacts/{slug}/premortem-convert` names in the [HTTP API v1 reference](https://cybermonklabs.github.io/legion/dispatch/reference/api-v1/), is refused, naming its section.
+One such kind is a cut its version's grammar cannot read on its own: on a build that creates math, a heading line inside a typed block of a base-stamped version cuts the section there, and the cut `:::decision{#d1}\nCosts $5.` is refused, since read alone its typed block is never closed.
+The document's old address then answers the lens: `GET /api/v1/references?to=<the document's address>` names the lens as its node, as a moved block's old address names the block it moved to, and the references read of an issue whose content links to the document's address (`GET /api/v1/issues/{key}/references`) holds the lens as a member of `kind` `lens` at the lens's `address`, whose `artifact` is the retired document; both read the tuple through `block_moved_to`, which migration `20261117042519_block_moved_to_lens` widens to a document's address and its lens.
 `GET /api/v1/block-links` takes its two documents by id and reads no address, so it follows no move: a retired document keeps its row, its versions and its blocks, and the links to them read as before.
 A line of any other shape, a number the document does not hold, a number twice, a risk the document holds with no line, and an address that names no `check` block that is not `gone` are refused, exit 1, naming the line, and nothing is written; so is a document that is none, holds no verdict, risk or closing section, or was retired by anything but a conversion.
 The conversion's document-read refusals are defined by `api.PremortemDocumentError` and `readPremortemSource` in the [conversion implementation](../../internal/dispatch/api/premortem_convert.go).
 A line naming a check of another project, a check of a retired document, or a check of the document being converted, which the conversion has retired by the time it writes the risks, is refused by the store's rule on `prevented_by` (`graphstore`'s `pointerRules`) as the write runs, exit 1, naming the line, its risk and the check by its address, with `--dry-run` as without it, and nothing is written: the document stays unretired.
+A panic of pmdoc's reader or writer while the conversion cuts the version or writes a cut (`pmdoc.ErrPanic`) is this build's bug, not the document's: the route answers it as an internal error, the command exits 2, and nothing is written.
 `--dry-run` runs every write in a savepoint it rolls back and prints what the conversion would write, with no address; a document whose address carries a `moved_to` tuple already is reported converted, naming its lens, and nothing is written.
 
 ### The type migrations of the block schema
@@ -6043,10 +6075,20 @@ It moves `creatable_since` from 14 to 15 on `decision`, `reading` and `plan_role
 Migration `20261201193844` requires `20261201081635` to be applied first, for the order of the versions: it moves every block type from 14 to 15, the version `pmdoc/schema/blocks.json` declared at the time, writing on each type node the attributes `20261201081635` left on it but the values it moves, in the same bounded shape.
 It leaves the `creatable_since` of `decision`, `reading`, `decision`'s eight attributes and `ask`'s `shaped` at the 15 that `20261201081635` set, so from this release a build creates them: this release writes them.
 It moves `creatable_since` from 15 to 16 on `plan_role` and on `check`'s `ci_repo` attribute node, by the same rule: this release writes neither, so a build at version 15 creates none of them.
-Migration `20261210181500` requires `20261203111020` to be applied first, for the order of the versions: it moves every block type from 15 to 16, the version `pmdoc/schema/blocks.json` declares, writing on each type node the attributes `20261201193844` and `20261203111020` left on it, `ask`'s `waits_on_person` among them, but the values it moves, in the same bounded shape.
+Migration `20261210181500` requires `20261203111020` to be applied first, for the order of the versions: it moves every block type from 15 to 16, the version `pmdoc/schema/blocks.json` declared at the time, writing on each type node the attributes `20261201193844` and `20261203111020` left on it, `ask`'s `waits_on_person` among them, but the values it moves, in the same bounded shape.
 It adds `plan_task`'s optional `size` (`minutes`), `skills` and `docs` (both `string[]`) attribute nodes, each read and created from version 16: this release writes them.
 It moves `creatable_since` from 16 to 17 on `plan_role` and on `check`'s `ci_repo` attribute node, by the same rule: this release writes neither, so a build at version 16 creates none of them.
 `TestThePlanTaskBumpInstallsFromTheStore` runs it over a backfilled store of the release before, and the store it leaves must build the file's schema.
+
+Migration `20261211211817_graph_supertags_math` requires `20261210181500` to be applied first, for the order of the versions: it moves all eight block types from version 16 to 17, the version `pmdoc/schema/blocks.json` declares, writing on each type node the attributes `20261210181500` left on it but the values it moves, so `ask` keeps `waits_on_person`.
+It moves `creatable_since` from 17 to 18 on the two still-staged elements, `plan_role` and `check`'s `ci_repo` attribute node, by the same rule: this release writes neither, so a build at version 17 creates none of them.
+It leaves the `creatable_since` of `decision`, `reading`, `decision`'s eight attributes and `ask`'s `shaped` at the 15 that `20261201081635` set, leaves the attribute nodes of `plan_task`'s `size`, `skills` and `docs` as `20261210181500` wrote them, and appends each value it changes as a tuple at source event 0.
+Native math node declarations come from the binary, not type nodes in the store.
+Math is readable at 17 and creatable only at 18; this migration enables no staged writer.
+Like `20261123080000`, it writes literal rows and updates by primary key alone, and it leaves every node and tuple the backfill wrote as it was (`TestATypeMigrationAfterTheBackfillIsAdmittedAndLeavesTheFilesSchema`).
+It sorts above `20261203165018_question_map_revisions`, so it runs beside the question map's three `graph_tuples` triggers (`20261203165025`).
+Each of those triggers runs only for a `copied_from` tuple to an `ask`, by its `when` clause, and no row this migration inserts is one, so none of them runs for its writes.
+If a new binary reaches the store before this migration, it installs the store's earlier version without native elements introduced later.
 
 ### The view over the store
 
@@ -7712,7 +7754,7 @@ The [reference reads](../../internal/dispatch/api/references.go) check that the 
   The routes are the node routes under `/api/v1/issues/{key}/nodes/{id}/` (`{id}`, and a pointer's `to` and `from`), `POST /api/v1/issues/{key}/lenses` (`on`, `triggered_by`) and `/risks` (`lens`, `prevented_by`), the pre-mortem conversion's checks, `GET /api/v1/lenses?on=` and an unpinned `GET /api/v1/references` or `GET /api/v2/references` read.
   A decision or a reading resolves through its node wherever the store holds one that is not `gone` (`writeStatedBlock`, `owedBlock`): a write of more than 2,000 blocks states one for each decision and reading its version holds and takes `gone` each one it no longer holds, while a write that runs no typed-node pass - one whose tree does not render as its markdown, and an older build's - leaves the nodes an earlier version's pass left, so a decision the owed version added is then this refusal, and one it dropped still resolves on the node routes, while the references reads, which read its text at the owed version, answer it this refusal (`blockWithText`).
   Every other block is this refusal, whether or not an earlier version's row stands for it, naming the document and the owed version, with `Retry-After: 30`, the reconciliation's period (`docs.BlockIndexReconcileInterval`).
-  The references read answers such a block's text from the owed version's stored markdown (`owedBlockText`) and its last change as the reconciliation records it when it indexes that version (`refs.KeepUnchangedVersion`), but for a block whose text only another renderer version's respelling moved, which answers the owed version while the index is owed.
+  The references read answers such a block's text from the owed version's stored markdown, read by that version's renderer stamp and cut as the reconciliation cuts the version's texts, in the grammar of the rendering it is cut from (`owedBlockText`), and its last change as the reconciliation records it when it indexes that version (`refs.KeepUnchangedVersion`): an earlier changed version only where the index's row holds the same text and that version's grammar reads it as the owed version's does, and the owed version for a block whose text only another renderer version's respelling moved, while the index is owed.
   A process parses each owed version once and keeps the block texts of the 32 versions it read last (`refs.VersionTexts`), so the first read of each owed version in a process pays the parse and a later read of it reads nothing.
   A pinned reference, and a caller who may not see the document or the block, are answered as [A block of a document whose block index is owed](#a-block-of-a-document-whose-block-index-is-owed) says.
   No request indexes the document itself.

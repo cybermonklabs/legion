@@ -515,14 +515,14 @@ func wroteAnswerWords(found pmdoc.BlockValues, node *pmdoc.Node) bool {
 // withheld goes to logger, the settling service's (logTo).
 //
 // kept for one release: roll-window-attributes
-func (r *settlementReconciliation) withholdAnswersWithoutRoom(logger *slog.Logger, artifactID string, tree *pmdoc.Node, before string) {
+func (r *settlementReconciliation) withholdAnswersWithoutRoom(logger *slog.Logger, artifactID string, tree *pmdoc.Node, before string, beforeMath bool) {
 	if len(r.inStep) == 0 {
 		return
 	}
-	after, err := renderTree(tree)
+	after, afterMath, err := renderTreeWritingMath(tree)
 	rendered := err == nil
 	if rendered {
-		if err = weighRendering(before, after); err == nil {
+		if err = weighRendering(before, beforeMath, after, afterMath); err == nil {
 			return
 		}
 	}
@@ -533,7 +533,7 @@ func (r *settlementReconciliation) withholdAnswersWithoutRoom(logger *slog.Logge
 	}
 	returned := make([]bool, len(r.inStep))
 	if rendered {
-		r.returnAnswersWithRoom(tree, before, returned)
+		r.returnAnswersWithRoom(tree, before, beforeMath, returned)
 	}
 	withheld := 0
 	droppedRepairs, droppedEvents := map[int]bool{}, map[int]bool{}
@@ -564,12 +564,12 @@ func (r *settlementReconciliation) withholdAnswersWithoutRoom(logger *slog.Logge
 // adds to its block's own rendering (grownBy).
 //
 // kept for one release: roll-window-attributes
-func (r *settlementReconciliation) returnAnswersWithRoom(tree *pmdoc.Node, before string, returned []bool) {
-	left, err := renderTree(tree)
+func (r *settlementReconciliation) returnAnswersWithRoom(tree *pmdoc.Node, before string, beforeMath bool, returned []bool) {
+	left, math, err := renderTreeWritingMath(tree)
 	if err != nil {
 		return
 	}
-	document, was := renderingOf(left), renderingOf(before)
+	document, was := renderingOf(left, math), renderingOf(before, beforeMath)
 	for index, answer := range r.inStep {
 		withheld := *answer.node
 		withheld.Attrs.Block = maps.Clone(answer.node.Attrs.Block)

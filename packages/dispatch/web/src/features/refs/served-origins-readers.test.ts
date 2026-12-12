@@ -16,7 +16,7 @@ import { RowText } from "../issue-page/RowText";
 import { citedReferences as rowCitedReferences } from "../issue-page/row-references";
 import { headRefs } from "./head-refs";
 import { citedReferences, warmMarkdownRenderer } from "./markdown-engine";
-import { collectReferenceAnchors } from "./RefLink";
+import { collectReferenceAnchors, linkifyDispatchRefs } from "./RefLink";
 import { useWholeRouteRead } from "./reference-target";
 import { nodeRouteFromHref, referenceRouteFromHref } from "./routes";
 import { readTextReferences } from "./text-references";
@@ -388,4 +388,25 @@ test("a row's words read before whoami names a former address are read again onc
   setDispatchOrigins(NAMED);
 
   expect(rowCitedReferences(text)).toEqual(["dispatch://CORE-1"]);
+});
+
+test("reference decoration leaves valid and invalid formula source and generated DOM alone", () => {
+  const root = document.createElement("div");
+  root.innerHTML =
+    '<span data-math="inline"><span data-math-source>\\text{CORE-1}</span></span>' +
+    '<span data-math="inline" data-math-state="error"><span data-math-source>\\text{CORE-1</span>' +
+    `<span data-math-preview><a href="${SERVED}/issues/CORE-1">CORE-1</a></span></span>` +
+    "<p>CORE-1</p>";
+  const formulas = Array.from(root.querySelectorAll("[data-math]"), (node) => node.outerHTML);
+  linkifyDispatchRefs(root, {
+    cited: new Set(["dispatch://CORE-1"]),
+    facts: { issues: ["CORE-1"] },
+  });
+  const anchors = collectReferenceAnchors(root);
+  expect(Array.from(root.querySelectorAll("[data-math]"), (node) => node.outerHTML)).toEqual(
+    formulas
+  );
+  expect(anchors).toHaveLength(1);
+  expect(anchors[0].anchor.getAttribute("href")).toBe("/issues/CORE-1");
+  expect(root.querySelector("p a")).not.toBeNull();
 });

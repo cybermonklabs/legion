@@ -16,6 +16,7 @@ go_library(
         "//packages/daemon/internal/claim",
         "//packages/daemon/internal/redact",
         "//packages/daemon/internal/tlsalert",
+        "//packages/envoy/dispatchblocks",
         "//packages/envoy/httpoutage",
     ],
 )
@@ -67,6 +68,7 @@ go_test(
         "//packages/envoy/cipheraddr",
         "//packages/envoy/cipherclient",
         "//packages/envoy/ciphertest",
+        "//packages/envoy/dispatchblocks",
     ],
 )
 

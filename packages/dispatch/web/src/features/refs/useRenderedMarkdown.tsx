@@ -4,6 +4,7 @@ import {
   type ProseMirrorNode,
 } from "@legion/proof-editor/display";
 import { OUTLINE_HIDDEN_ATTR } from "@legion/proof-editor/fold-anchor";
+import { drawMath } from "@legion/proof-editor/math";
 import { replaceEqualDeep } from "@tanstack/react-query";
 import {
   type ReactNode,
@@ -123,6 +124,20 @@ export type PaintMarkdown = (
   parsed: ProseMirrorNode,
   serializer: DOMSerializer
 ) => void;
+
+/** A display formula in a line of inline content, as a paint of one line writes it: the
+ *  children of the serializer's `math_block` shell in a `span` marked as an inline formula, which
+ *  `drawMath` draws inline. */
+export function inlineDisplayFormula(
+  node: ProseMirrorNode,
+  serializer: DOMSerializer
+): HTMLElement {
+  const block = serializer.serializeNode(node);
+  const inline = document.createElement("span");
+  inline.dataset.math = "inline";
+  inline.append(...Array.from(block.childNodes));
+  return inline;
+}
 
 export interface RenderedMarkdown {
   /** The element holds literal source because the engine was unavailable, the engine refused
@@ -781,6 +796,7 @@ export function useRenderedMarkdown(
             (askDocument === undefined ? NO_ASK_HOSTS : collectAskHosts(element, askDocument))
         );
         setAnchors(prepared ?? portalAnchors(element, decorate, references, host));
+        const stopMath = drawMath(element);
         const stopHighlighting = drawCodeHighlights(element);
         const stopDiagrams = drawMermaidDiagrams(
           element,
@@ -794,6 +810,7 @@ export function useRenderedMarkdown(
           cellLines.current = { element, stop: drawCellLineWidths(element) };
         }
         drawing.current = () => {
+          stopMath();
           stopHighlighting();
           stopDiagrams();
         };

@@ -11,10 +11,12 @@ import (
 
 // HeadingDecision is a section of an issue's decisions document, read on its heading block for
 // a Keep. Text is the section's markdown, from its heading
-// to its last block. TextSHA256 is the sum of that text (decisionread.TextSum): the sum the
-// release before's Decisions read served, and the sum the conversion compares a Keep with
-// (issueRestore.sectionKeeps). ChangedVersion is the greatest version the block index recorded
-// for one of the section's blocks, as that read gave it. DecisionHeading alone answers it.
+// to its last block. TextSHA256 is the sum of that text in the grammar this build's rendering of
+// the document wrote it in (decisionread.WordsSum over the document's blocks): the sum the
+// release before's Decisions read served for words in the base grammar, and the sum the
+// conversion compares a Keep with (issueRestore.sectionKeeps). ChangedVersion is the greatest
+// version the block index recorded for one of the section's blocks, as that read gave it.
+// DecisionHeading alone answers it.
 //
 // kept for one release: heading-keep
 type HeadingDecision struct {
@@ -71,7 +73,7 @@ func (s *Service) DecisionHeading(ctx context.Context, q store.Queryer, artifact
 	}
 	return HeadingDecision{
 		Text:           text,
-		TextSHA256:     decisionread.TextSum(text),
+		TextSHA256:     decisionread.WordsSum(text, tree.Children),
 		ChangedVersion: sectionChangedVersion(changes, ids),
 	}, true, nil
 }

@@ -23,7 +23,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/dispatch/text/mentions"
@@ -871,10 +870,12 @@ func (s *server) putAskStateV2(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			sent, current := body, body
-			if sent.Text != nil {
-				lined := pmdoc.LineFeeds(*sent.Text)
-				sent.Text = &lined
+			sentText, err := answerLineFeeds(sent.Text)
+			if err != nil {
+				s.writeHandlerError(w, r, err)
+				return
 			}
+			sent.Text = sentText
 			current.Selected, current.Text = ask.Answer.Selected, ask.Answer.Text
 			if putChangesNothing(sent, current, setBy(model.CanonicalLogin(ask.Answer.User)), actor.ID) {
 				written.writeUnchanged(w, r, http.StatusOK, id)
@@ -890,11 +891,22 @@ func (s *server) putAskStateV2(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if resolution := ask.Resolution; ask.State == "resolved" && resolution != nil && resolution.Kind == body.State {
-			// The reasons compared with line feeds alone: the sent one as recordResolution stores
-			// it, trimmed, and the stored one as every reader of it reads it, so a reason an
-			// earlier write stored with its carriage returns is still the reason sent again.
+			// The reasons compared as each is stored: the sent one as recordResolution stores it
+			// (trimmedDisplayLineFeeds), and the stored one, which a write stored trimmed, read with
+			// line feeds alone but in the body of a display formula (displayLineFeedsIn), as every
+			// reader of it reads it, so a reason an earlier write stored with its carriage returns is
+			// still the reason sent again.
 			sent, current := body, body
-			sent.Reason, current.Reason = strings.TrimSpace(pmdoc.LineFeeds(sent.Reason)), pmdoc.LineFeeds(resolution.Reason)
+			current.Reason = resolution.Reason
+			lined, err := trimmedDisplayLineFeeds(sent.Reason)
+			if err == nil {
+				sent.Reason = lined
+				err = displayLineFeedsIn(&current.Reason)
+			}
+			if err != nil {
+				s.writeHandlerError(w, r, err)
+				return
+			}
 			if putChangesNothing(sent, current, setBy(actorIdentity(resolution.Actor)), actorIdentity(actor)) {
 				written.writeUnchanged(w, r, http.StatusOK, id)
 				return
@@ -910,14 +922,23 @@ func (s *server) putAskStateV2(w http.ResponseWriter, r *http.Request) {
 		}
 		if resolution := ask.Resolution; ask.State == "resolved" && resolution != nil && resolution.Kind == model.AskResolutionDeclined {
 			warnLoneCRActSession(r, actor, body.Actor)
-			// The notes compared with line feeds alone: the sent one as recordDecline stores it,
-			// trimmed, and the stored one as every reader of it reads it, so a note an earlier
-			// write stored with its carriage returns is still the note sent again.
-			note := ""
+			// The notes compared as each is stored: the sent one as recordDecline stores it
+			// (trimmedDisplayLineFeeds), and the stored one, which a write stored trimmed, read with
+			// line feeds alone but in the body of a display formula (displayLineFeedsIn), as every
+			// reader of it reads it, so a note an earlier write stored with its carriage returns is
+			// still the note sent again.
+			note, stored := "", resolution.Reason
+			var err error
 			if body.Reason != nil {
-				note = strings.TrimSpace(pmdoc.LineFeeds(*body.Reason))
+				note, err = trimmedDisplayLineFeeds(*body.Reason)
 			}
-			stored := pmdoc.LineFeeds(resolution.Reason)
+			if err == nil {
+				err = displayLineFeedsIn(&stored)
+			}
+			if err != nil {
+				s.writeHandlerError(w, r, err)
+				return
+			}
 			sent, current := body, body
 			sent.Reason, current.Reason = &note, &stored
 			if putChangesNothing(sent, current, setBy(actorIdentity(resolution.Actor)), actorIdentity(actor)) {

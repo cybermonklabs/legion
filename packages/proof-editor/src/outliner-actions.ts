@@ -10,7 +10,7 @@ import { $prose } from "@milkdown/kit/utils";
 import { gfm, wrapInTaskListInputRule } from "@milkdown/preset-gfm";
 import { toggleTaskAtPos } from "proof-sdk-upstream/src/editor/plugins/task-checkboxes";
 import { type BlockSchema, creatable } from "./block-schema";
-import { type LinkRange, linkAddress, openLinkBox, writeLink } from "./link-box";
+import { type LinkRange, linkAddress, openLinkBox, takesLink, writeLink } from "./link-box";
 import { foldAtSelection, toggleFold, visibleSiblings } from "./outliner-folds";
 import { hasMod, isMac, moveDirection } from "./outliner-keys";
 import { itemAt, moveSelectedOutline } from "./outliner-structure";
@@ -55,15 +55,16 @@ function selectedText(view: EditorView): LinkRange | undefined {
   ) {
     return undefined;
   }
+  const range = { from: selection.from, to: selection.to };
   let text = false;
   let allowed = true;
-  doc.nodesBetween(selection.from, selection.to, (node, _pos, parent) => {
-    if (node.isText) {
-      if (!parent?.type.allowsMarkType(schema.marks.link)) allowed = false;
-      else text = true;
-    }
+  doc.nodesBetween(range.from, range.to, (node, pos, parent) => {
+    if (!takesLink(node, pos, range)) return true;
+    if (!parent?.type.allowsMarkType(schema.marks.link)) allowed = false;
+    else text = true;
+    return false;
   });
-  return text && allowed ? { from: selection.from, to: selection.to } : undefined;
+  return text && allowed ? range : undefined;
 }
 
 /** The task that a box, `[ ]` or `[x]`, at the start of a list item's first paragraph and ending

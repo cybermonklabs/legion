@@ -126,6 +126,37 @@ func TestSlice16RefusesARangeInsideAPair(t *testing.T) {
 	}
 }
 
+// Splice16 writes between the edges slice16 cuts at, and refuses an edge inside a pair with
+// slice16's own error, which is not ErrSchema.
+func TestSplice16RefusesAnEdgeInsideAPair(t *testing.T) {
+	t.Parallel()
+	value := "a" + pairA + "b" // a, D83D, DCCA, b
+	for name, test := range map[string]struct {
+		from, to int
+		want     string
+	}{
+		"over the pair":          {from: 1, to: 3, want: "a-b"},
+		"before the pair":        {from: 0, to: 1, want: "-" + pairA + "b"},
+		"after the pair":         {from: 3, to: 4, want: "a" + pairA + "-"},
+		"an empty splice beside": {from: 3, to: 3, want: "a" + pairA + "-b"},
+	} {
+		if got, err := Splice16(value, test.from, test.to, "-"); err != nil || got != test.want {
+			t.Errorf("%s: Splice16(%q, %d, %d, %q) = %q, %v, want %q", name, value, test.from, test.to, "-", got, err, test.want)
+		}
+	}
+	for name, edges := range map[string][2]int{
+		"a start inside the pair": {2, 4},
+		"an end inside the pair":  {0, 2},
+		"an empty splice inside":  {2, 2},
+	} {
+		got, err := Splice16(value, edges[0], edges[1], "-")
+		_, sliced := slice16(value, edges[0], edges[1])
+		if err == nil || errors.Is(err, ErrSchema) || sliced == nil || err.Error() != sliced.Error() {
+			t.Errorf("%s: Splice16(%q, %d, %d, %q) = %q, %v, want slice16's error %v, which is not ErrSchema", name, value, edges[0], edges[1], "-", got, err, sliced)
+		}
+	}
+}
+
 // A quote's context is cut at positions in UTF-16 units; a cut inside a pair keeps the whole pair.
 func TestContext16KeepsEveryCharacterItTouchesWhole(t *testing.T) {
 	t.Parallel()

@@ -403,6 +403,18 @@ func renderTreeWithOffsets(tree *pmdoc.Node) (string, []pmdoc.BlockOffset, error
 	return markdown, offsets, nil
 }
 
+// renderTreeWritingMath is renderTree with the grammar that same render wrote the markdown in
+// (pmdoc.RenderWritingMath), with no block offsets or layout, so a write that reads its own
+// rendering back reads it in that grammar.
+func renderTreeWritingMath(tree *pmdoc.Node) (string, bool, error) {
+	markdown, math, err := pmdoc.RenderWritingMath(tree)
+	countDocumentRender(markdown)
+	if err != nil {
+		return "", false, renderTreeError(err)
+	}
+	return markdown, math, nil
+}
+
 // renderTreeWithLayout is renderTreeWithOffsets recording the rendering's pmdoc.Layout as well,
 // from the same render: for a write that hands the operation it writes through the rendering it
 // made of the tree it wrote, which a warm operation offers the room's commit note, which may keep
@@ -434,6 +446,15 @@ func documentMarkdown(tree *pmdoc.Node) (string, error) {
 	return markdown, err
 }
 
+// documentMarkdownWritingMath is documentMarkdown with the grammar that same render wrote it in
+// (pmdoc.RenderWritingMath), so a read that answers the rendering names its grammar without
+// walking the tree again.
+func documentMarkdownWritingMath(tree *pmdoc.Node) (string, bool, error) {
+	markdown, math, err := pmdoc.RenderWritingMath(tree)
+	countDocumentRender(markdown)
+	return markdown, math, documentSchemaError(err)
+}
+
 // documentMarkdownWithOffsets is documentMarkdown with each identified block's byte range, from the
 // same render.
 func documentMarkdownWithOffsets(tree *pmdoc.Node) (string, []pmdoc.BlockOffset, error) {
@@ -442,9 +463,20 @@ func documentMarkdownWithOffsets(tree *pmdoc.Node) (string, []pmdoc.BlockOffset,
 	return markdown, offsets, documentSchemaError(err)
 }
 
+// documentMarkdownInGrammar is documentMarkdownWithOffsets written in the grammar math names
+// (pmdoc.RenderWithBlockOffsetsIn) rather than this build's: the math grammar where math says so or
+// the tree holds math, the base grammar otherwise. A tree read from a stored rendering by its stamp
+// renders, in the grammar that stamp reads, to that version's own bytes on every build.
+func documentMarkdownInGrammar(tree *pmdoc.Node, math bool) (string, []pmdoc.BlockOffset, error) {
+	markdown, offsets, _, err := pmdoc.RenderWithBlockOffsetsIn(tree, math)
+	countDocumentRender(markdown)
+	return markdown, offsets, documentSchemaError(err)
+}
+
 // documentRenderingWithLayout is documentMarkdownWithOffsets that records the rendering's
 // pmdoc.Layout as well, from the same render, for a rendering the room may keep and splice a
-// changed block into later (roomRendering.note).
+// changed block into later (roomRendering.note), and for a read that matches the rendering's
+// blocks in the grammar that render wrote it in (Layout.WritesMath, closedVersionBlocks).
 func documentRenderingWithLayout(tree *pmdoc.Node) (string, []pmdoc.BlockOffset, *pmdoc.Layout, error) {
 	markdown, offsets, layout, err := pmdoc.RenderWithLayout(tree)
 	countDocumentRender(markdown)
@@ -506,17 +538,22 @@ func readFragmentForRendering(fragment *crdt.YXmlFragment) (*pmdoc.Node, error) 
 	return tree, nil
 }
 
-// renderFragmentMarkdown is what fragment renders now, read without pmdoc.Read's copy and with
-// neither its layout nor its tree, for the measures that compare one rendering with another and
-// keep neither's blocks - a live write's shadow (roomShadow.renderLocked) and the fold of a
-// document's stored updates (renderStoredFold) - which pmdoc.RenderWithLayout would hand a
-// pmdoc.Layout each has nothing to do with.
-func renderFragmentMarkdown(fragment *crdt.YXmlFragment) (string, error) {
+// renderFragmentMarkdown is what fragment renders now, and whether that rendering is written in
+// the math grammar, from the same render (pmdoc.RenderWritingMath: the one rule the writer chose it
+// by), read without pmdoc.Read's copy and with neither its layout nor its tree, for the measures
+// that compare one rendering with another and keep neither's blocks - a live write's shadow
+// (roomShadow.renderLocked) and the fold of a document's stored updates (renderStoredFold) - which
+// pmdoc.RenderWithLayout would hand a pmdoc.Layout each has nothing to do with. The render is
+// counted, and a tree only the renderer refuses is the document's error, as documentMarkdown has
+// them.
+func renderFragmentMarkdown(fragment *crdt.YXmlFragment) (string, bool, error) {
 	tree, err := readFragmentForRendering(fragment)
 	if err != nil {
-		return "", err
+		return "", false, err
 	}
-	return documentMarkdown(tree)
+	markdown, math, err := pmdoc.RenderWritingMath(tree)
+	countDocumentRender(markdown)
+	return markdown, math, documentSchemaError(err)
 }
 
 // newDocumentCopy is newCappedDocumentCopy at maxUpdateItems, for a decode that runs for no

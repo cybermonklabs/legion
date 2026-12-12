@@ -1,6 +1,7 @@
 package docs
 
 import (
+	"context"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -79,7 +80,13 @@ func TestDeletingABlockOfATypedBlockInATightItemKeepsTheBlocksApart(t *testing.T
 			}
 			settleCurrentGeneration(t, service, artifactID)
 
-			markdown := latestVersionMarkdown(t, service, artifactID)
+			var markdown string
+			var stamp *int
+			if err := service.store.Pool.QueryRow(context.Background(), `
+				select markdown, renderer_version from artifact_versions where artifact_id = $1 order by number desc limit 1
+			`, artifactID).Scan(&markdown, &stamp); err != nil {
+				t.Fatalf("read the latest version: %v", err)
+			}
 			if markdown != test.stored {
 				t.Fatalf("the stored version is %q, want %q", markdown, test.stored)
 			}
@@ -92,7 +99,7 @@ func TestDeletingABlockOfATypedBlockInATightItemKeepsTheBlocksApart(t *testing.T
 			if held := len(holder.Children); held != test.blocks {
 				t.Fatalf("the delete's holder reads back holding %d blocks, want %d", held, test.blocks)
 			}
-			if verdict, err := pmdoc.RefuseMisreadStored(nil, "", back, markdown); err != nil || verdict.Refusal != nil {
+			if verdict, err := pmdoc.RefuseMisreadStored(nil, "", false, back, markdown, pmdoc.StampReadsMath(stamp)); err != nil || verdict.Refusal != nil {
 				t.Fatalf("the stored text %q reads back otherwise than the room: %v, %v", markdown, verdict.Refusal, err)
 			}
 		})

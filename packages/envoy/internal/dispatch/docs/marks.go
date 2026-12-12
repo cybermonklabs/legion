@@ -152,13 +152,18 @@ func anchorQuote(covered string) string {
 	return pmdoc.LineFeeds(covered)
 }
 
-// markQuoteInTxn finds quote in doc and writes the supplied mark within txn.
+// markQuoteInTxn finds quote in doc and writes the supplied mark within txn. A quote that lands
+// where no mark of its kind may stand (pmdoc.ErrMarkNotAllowed) is refused with that refusal as it
+// is: the caller's anchor to move, which a route answers as such, and no fault of the document.
 func markQuoteInTxn(txn *crdt.Transaction, fragment *crdt.YXmlFragment, doc *pmdoc.Node, quote string, occurrence, near *int, spec MarkSpec) (pmdoc.Range, error) {
 	range_, err := pmdoc.FindQuote(doc, quote, occurrence, near)
 	if err != nil {
 		return pmdoc.Range{}, err
 	}
 	if err := pmdoc.MarkRange(txn, fragment, range_, spec.pmMark()); err != nil {
+		if errors.Is(err, pmdoc.ErrMarkNotAllowed) {
+			return pmdoc.Range{}, err
+		}
 		return pmdoc.Range{}, documentSchemaError(err)
 	}
 	return range_, nil
@@ -421,10 +426,14 @@ func (s *Service) applySuggestion(ctx context.Context, artifactID, id, replaceWi
 			return write(next)
 		}
 
-		// A suggestion's text reaches the document with line feeds alone (pmdoc.LineFeeds). It is
+		// A suggestion's text reaches the document with line feeds alone, but in the body of a
+		// display formula the write reads, which keeps its bytes (pmdoc.FragmentLineFeeds). It is
 		// stored so when the suggestion is created, but one created before that holds its text as
 		// sent.
-		with := pmdoc.LineFeeds(replaceWith)
+		with, err := pmdoc.FragmentLineFeeds(replaceWith, tree)
+		if err != nil {
+			return err
+		}
 		// The replacement's markdown and the tables its splice cuts are this accept's to pad.
 		budget := pmdoc.NewWriteBudget()
 		at, _ := pmdoc.ContainingTextblock(tree, range_.From)
@@ -434,7 +443,9 @@ func (s *Service) applySuggestion(ctx context.Context, artifactID, id, replaceWi
 		code := at.Node.Type == "code_block"
 		var replacement *pmdoc.Node
 		if code {
-			replacement = codeReplacement(acceptedCode(tree, with, at, range_))
+			// Code text is written as it is, never read as markdown, so it holds no formula and
+			// every line ending of it is a line feed.
+			replacement = codeReplacement(acceptedCode(tree, pmdoc.LineFeeds(with), at, range_))
 		} else if replacement, err = inlineAware(with, edgesOf(at, range_), opensDocument(tree, range_.From), budget, tree); err != nil {
 			return err
 		}

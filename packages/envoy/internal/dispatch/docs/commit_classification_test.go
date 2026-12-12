@@ -3236,7 +3236,7 @@ func readResident(t *testing.T, room *classifiedRoom, blockID string) residentRe
 	ctx := t.Context()
 	var reads residentReads
 	_, reads.blocks = room.service.Blocks(ctx, room.artifactID)
-	reads.textMarkdown, _, reads.text = room.service.TextWithBlocks(ctx, room.artifactID)
+	reads.textMarkdown, _, _, reads.text = room.service.TextWithBlocks(ctx, room.artifactID)
 	reads.tokenMarkdown, _, _, reads.token = room.service.TextWithTokenAndBlocks(ctx, room.artifactID)
 	_, reads.path = room.service.BlockPath(ctx, room.artifactID, blockID)
 	return reads

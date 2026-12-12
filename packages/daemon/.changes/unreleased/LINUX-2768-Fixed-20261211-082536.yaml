@@ -1,0 +1,12 @@
+kind: Fixed
+body: |-
+    Plan-task and approved-check comparisons keep the effective grammar of each block's rendered
+    text. Equal dollar bytes read as text and as a formula count as changed; renderer numbers alone
+    do not. Task rows bind grammar to their exact text and plan version across updates, reloads and
+    both kinds of plan carry. Older writers cannot leave stale grammar accepted after changing
+    text or version. Legacy dollar-bearing task snapshots are reconstructed before recording a
+    comparison fact, and a failed required read records nothing. Approval snapshots without
+    grammar provenance are refreshed before their dollar text can decide the close.
+time: 2026-12-11T08:25:36Z
+custom:
+    Issue: LINUX-2768

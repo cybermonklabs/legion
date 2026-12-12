@@ -44,7 +44,7 @@ func TestDecisionCutsKeepOriginalBytesAtLoneCREndings(t *testing.T) {
 		},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			cuts, read := decisionCuts(row.markdown)
+			cuts, read := decisionCuts(row.markdown, false)
 			if !read || len(cuts) != 2 {
 				t.Fatalf("decisionCuts(%q) = %+v, read=%v, want two sections", row.markdown, cuts, read)
 			}
@@ -55,7 +55,7 @@ func TestDecisionCutsKeepOriginalBytesAtLoneCREndings(t *testing.T) {
 					t.Errorf("section %q = %+v, found=%v, want %q at %d, alone", want.heading, cut, found, want.text, start)
 					continue
 				}
-				if cut.text != row.markdown[start:start+len(want.text)] || cut.sum != decisionread.TextSum(want.text) {
+				if cut.text != row.markdown[start:start+len(want.text)] || cut.sum != decisionread.TextSum(want.text, false) {
 					t.Errorf("section %q does not retain its original bytes and their sum: %+v", want.heading, cut)
 				}
 			}

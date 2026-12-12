@@ -61,7 +61,7 @@ func TestAWriteMayNotGrowADocumentPastWhatOneUploadMayHold(t *testing.T) {
 			if want == "" {
 				want = tooLong(test.before, test.after)
 			}
-			err := weighRendering(test.before, test.after)
+			err := weighRendering(test.before, false, test.after, false)
 			if want == "-" {
 				if err != nil {
 					t.Fatalf("refused: %v, want it taken", err)
@@ -72,6 +72,30 @@ func TestAWriteMayNotGrowADocumentPastWhatOneUploadMayHold(t *testing.T) {
 				t.Fatalf("got %v, want ErrDocumentTooLarge saying %q and what to do", err, want)
 			}
 		})
+	}
+}
+
+func TestDocumentBoundMeasuresExistingFormulaSourceAsMath(t *testing.T) {
+	// Not parallel: seedRebuildableMath uses pmdoc.CreateStagedForTest to seed existing math.
+	service, artifactID, _, _, _ := seedRebuildableMath(t, "$$\nx\n$$\n")
+	// A `)_` pair weighs about 1.5 elements in the base read, so one pair per element of the bound
+	// puts the source past it there, while the math read keeps the whole source as one formula.
+	source := strings.Repeat(")_", pmdoc.MaxDocumentElements)
+	markdown := "$$\n" + source + "\n$$\n"
+	if size := pmdoc.MeasureDocument(markdown, false); !size.TooHeavy() {
+		t.Fatalf("the wrong grammar measures %+v, want source past the document's element bound", size)
+	}
+	actor := model.Actor{Kind: "user", ID: "alice"}
+	if _, err := joinedReplaceText(service, artifactID, markdown, actor); err != nil {
+		t.Fatalf("grow an existing formula whose source is opaque to the document bound: %v", err)
+	}
+	written, _, math, err := service.TextWithBlocks(context.Background(), artifactID)
+	if err != nil || !math || written != markdown {
+		t.Fatalf("the replacement serves %q in math %t (%v), want the formula source unchanged", written, math, err)
+	}
+	// The same source sent as fresh input still spends the input grammar's write budget.
+	if _, err := SeedRendering(source); !errors.Is(err, pmdoc.ErrTooManyElements) {
+		t.Fatalf("fresh source-shaped text = %v, want ErrTooManyElements rather than a math read", err)
 	}
 }
 
@@ -172,7 +196,7 @@ func TestTheAsksOfADocumentPastTheBoundCanStillBeAnsweredAndResolved(t *testing.
 	artifactID := createDocument(t, service.store, "One line.\n")
 	seedByWriter(t, service, artifactID, 1, strings.Repeat("word ", 230_000)+"\n\n"+ask("chosen")+"\n"+ask("resolved")+"\n"+ask("worded"))
 	settleCurrentGeneration(t, service, artifactID)
-	before, err := service.Text(context.Background(), artifactID)
+	before, _, err := service.Text(context.Background(), artifactID)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -190,7 +214,7 @@ func TestTheAsksOfADocumentPastTheBoundCanStillBeAnsweredAndResolved(t *testing.
 		settleAskAs(t, service, artifactID, block, blockAskOn(t, service, artifactID, block).ID, alice, change)
 	}
 	settleCurrentGeneration(t, service, artifactID)
-	after, err := service.Text(context.Background(), artifactID)
+	after, _, err := service.Text(context.Background(), artifactID)
 	if err != nil {
 		t.Fatal(err)
 	}

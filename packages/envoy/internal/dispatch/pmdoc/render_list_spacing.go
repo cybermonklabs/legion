@@ -246,8 +246,8 @@ func isList(n *Node) bool {
 }
 
 // opensAfterParagraphAlone reports whether block opens on the line after a paragraph without a blank
-// line: a quote, a code block (written fenced), a heading written on one line, a rule, a typed
-// block, a footnote definition, a bullet list, or an ordered list starting at one, whose first
+// line: a quote, a code or math block (written fenced), a heading written on one line, a rule, a
+// typed block, a footnote definition, a bullet list, or an ordered list starting at one, whose first
 // item holds something (an empty item interrupts no paragraph, emptyItemGuard). Two blocks answer
 // to opensAfterBlock instead, since what stands before them decides: a table, and a list, which
 // opens after a container whatever its first item is.
@@ -256,10 +256,10 @@ func opensAfterParagraphAlone(block *Node) bool {
 		return true
 	}
 	switch block.Type {
-	case "blockquote", "code_block", "hr", "footnote_definition":
+	case "blockquote", "code_block", "math_block", "hr", "footnote_definition":
 		return true
 	case "heading":
-		return !holdsHardBreak(block.Children)
+		return !holdsHardBreak(block.Children) && textblockBoundaries(block, block.Children, false).heading
 	case "bullet_list", "ordered_list":
 		if block.Type == "ordered_list" && IntOr(attrsOf[OrderedListAttrs](block.Attrs.Core).Order, 1) != 1 {
 			return false
@@ -296,16 +296,16 @@ func mergesIntoQuote(previous, child *Node) bool {
 
 // continuesTable reports whether block's first line, written on the line after a table's last row,
 // would continue the table rather than open block: a paragraph's text, or the text of a heading
-// written setext (a level-one or level-two heading holding a hard break), which both parsers read
-// as a row; another table's header row, a row too; and an ordered list starting past one, which
-// cannot interrupt a paragraph and which Parse refuses there. Every other block is written on that
-// line, as before: a list opening with an empty item opens there too.
+// written setext (textblockBoundaries), which both parsers read as a row; another table's header
+// row, a row too; and an ordered list starting past one, which cannot interrupt a paragraph and
+// which Parse refuses there. Every other block is written on that line, as before: a list opening
+// with an empty item opens there too.
 func continuesTable(block *Node) bool {
 	switch block.Type {
 	case "paragraph", "table":
 		return true
 	case "heading":
-		return holdsHardBreak(block.Children) && HeadingLevel(block) <= 2
+		return !textblockBoundaries(block, block.Children, false).heading
 	case "ordered_list":
 		return IntOr(attrsOf[OrderedListAttrs](block.Attrs.Core).Order, 1) != 1
 	}

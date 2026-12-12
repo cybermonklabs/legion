@@ -100,11 +100,11 @@ func BenchmarkATypedBlockCallingEightThousandLabels(b *testing.B) {
 func TestStandInDefinitionsReadBackAsTheLabelsTheyStandFor(t *testing.T) {
 	t.Parallel()
 	const markdown = "See [^a\\]b] and [^k1]."
-	if got := WithStandInDefinitions(markdown, nil); got != markdown {
+	if got := WithStandInDefinitions(markdown, nil, false); got != markdown {
 		t.Errorf("WithStandInDefinitions with no labels = %q, want %q", got, markdown)
 	}
 	labels := []string{"a]b", "k1"}
-	withStandIns := WithStandInDefinitions(markdown, labels)
+	withStandIns := WithStandInDefinitions(markdown, labels, false)
 	if want := markdown + "\n\n[^a\\]b]: x\n\n[^k1]: x"; withStandIns != want {
 		t.Fatalf("WithStandInDefinitions = %q, want %q", withStandIns, want)
 	}
@@ -146,10 +146,10 @@ func TestATextWritesTheDefinedLabelsItsCallsHoldUpToCase(t *testing.T) {
 		t.Fatalf("FootnoteDefinitionLabels = %q, want %q", defined, want)
 	}
 	const written = "See [^K1], [^a\\]b], \\[^esc] and [^k10x]."
-	if got, want := KeyFootnoteLabels(defined).Written(written), []string{"a]b", "esc", "k1"}; !slices.Equal(got, want) {
+	if got, want := KeyFootnoteLabels(defined, false).Written(written), []string{"a]b", "esc", "k1"}; !slices.Equal(got, want) {
 		t.Errorf("KeyFootnoteLabels(defined).Written(%q) = %q, want %q", written, got, want)
 	}
-	if got := KeyFootnoteLabels(defined).Written("No call."); len(got) != 0 {
+	if got := KeyFootnoteLabels(defined, false).Written("No call."); len(got) != 0 {
 		t.Errorf("KeyFootnoteLabels(defined).Written of a text with no call = %q, want none", got)
 	}
 }
@@ -203,7 +203,7 @@ func TestABlocksCallsCostNothingForEachLabelItsDocumentDefines(t *testing.T) {
 		return
 	}
 	block, nine, nineThousand := longBlockCalls()
-	few, many := KeyFootnoteLabels(nine), KeyFootnoteLabels(nineThousand)
+	few, many := KeyFootnoteLabels(nine, false), KeyFootnoteLabels(nineThousand, false)
 	if got := few.Written(block); !slices.Equal(got, nine) {
 		t.Errorf("the block's reading against the keys of 9 labels = %q, want %q", got, nine)
 	}
@@ -224,7 +224,7 @@ func TestABlocksCallsCostNothingForEachLabelItsDocumentDefines(t *testing.T) {
 // a document (footnotesCalledIn).
 func BenchmarkALongBlocksCallsAgainstNineThousandLabels(b *testing.B) {
 	block, nine, nineThousand := longBlockCalls()
-	keys := KeyFootnoteLabels(nineThousand)
+	keys := KeyFootnoteLabels(nineThousand, false)
 	b.ReportAllocs()
 	b.ResetTimer()
 	for range b.N {
@@ -258,7 +258,7 @@ func TestALongBlocksOpenCallsAgainstALongLabelWriteTheSameLabels(t *testing.T) {
 	open, escaped, labels := longLabelOpenCalls()
 	want := []string{"k1"}
 	for _, block := range []struct{ name, markdown string }{{"open", open}, {"escaped", escaped}} {
-		if got := KeyFootnoteLabels(labels).Written(block.markdown); !slices.Equal(got, want) {
+		if got := KeyFootnoteLabels(labels, false).Written(block.markdown); !slices.Equal(got, want) {
 			t.Errorf("the reading of the %s block of %d bytes = %q, want %q", block.name, len(block.markdown), got, want)
 		}
 	}
@@ -271,7 +271,7 @@ func TestALongBlocksOpenCallsAgainstALongLabelWriteTheSameLabels(t *testing.T) {
 // (footnotesCalledIn).
 func BenchmarkALongBlocksOpenCallsAgainstALongLabel(b *testing.B) {
 	open, escaped, labels := longLabelOpenCalls()
-	keys := KeyFootnoteLabels(labels)
+	keys := KeyFootnoteLabels(labels, false)
 	want := []string{"k1"}
 	read := func(markdown string) func(*testing.B) {
 		return func(b *testing.B) {

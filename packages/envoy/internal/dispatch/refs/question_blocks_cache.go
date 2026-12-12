@@ -118,15 +118,16 @@ func (c *QuestionBlocksCache) snapshot(doc string) ([]int32, []int64, map[int32]
 
 // versionBlocks is the question blocks of version number of doc at stamp, as the question-map
 // statement that bound held's pairs (snapshot) answered it. Where the statement sent the version's
-// markdown, the version's (number, stamp) was not among held, and the markdown is parsed and, where
-// keep holds, offered to the cache (keep) - keep is false for a version this transaction wrote and
-// for a document no stored row holds. Where it sent none, held holds that very pair, and its blocks
-// are answered without a parse.
-func (c *QuestionBlocksCache) versionBlocks(doc string, number int32, stamp int64, markdown *string, keep bool, held map[int32]cachedVersionBlocks) ([]pmdoc.QuestionBlock, error) {
+// markdown, the version's (number, stamp) was not among held, and the markdown is parsed in the
+// grammar math names (pmdoc.StampReadsMath of the version's renderer_version) and, where keep
+// holds, offered to the cache (keep) - keep is false for a version this transaction wrote and for
+// a document no stored row holds. Where it sent none, held holds that very pair, and its blocks,
+// parsed in that version's grammar when they were kept, are answered without a parse.
+func (c *QuestionBlocksCache) versionBlocks(doc string, number int32, stamp int64, markdown *string, math, keep bool, held map[int32]cachedVersionBlocks) ([]pmdoc.QuestionBlock, error) {
 	if markdown != nil {
 		c.recordMarkdownRead()
 		c.recordParse()
-		blocks := pmdoc.QuestionBlocks(*markdown)
+		blocks := pmdoc.QuestionBlocks(*markdown, math)
 		if keep {
 			c.keep(doc, number, stamp, blocks)
 		}
