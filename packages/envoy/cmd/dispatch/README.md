@@ -138,7 +138,7 @@ The broker also narrows any trade that asks for `read`, but a result entry's, wh
 A `read-person` token that names its person holds the `person` scope alone, never `approve` or `p0`, and every other read-only broker token holds no OAuth scope.
 A personal token minted with `read` is read-only too (`POST /api/v1/me/agent-tokens` in the [HTTP API v1 reference](https://cybermonklabs.github.io/legion/dispatch/reference/api-v1/)).
 Dispatch serves a read-only token on the reads of its read class and on the caller-introspection routes (below), and on no other route.
-Every GET route's declaration states one read class (`routeDecl.Read`, `internal/dispatch/api/read_classes.go` for what a class is): a read, which writes nothing but the record of the token's use, the caches Dispatch rebuilds from what it holds, a search's own record (Search, below), and the results read's owed comparisons, or a GET that writes.
+Every GET route's declaration states one read class (`routeDecl.Read`, `internal/dispatch/api/read_classes.go` for what a class is): a read, which writes nothing but the record of the token's use, the caches Dispatch rebuilds from what it holds, and a search's own record (Search, below), or a GET that writes.
 `register` refuses to mount a table with a GET row that has no class.
 Every other route of the table but a caller-introspection route, and `GET /ws/live`, answers a read-only token `403 READ_ONLY_TOKEN` (`contracts.DispatchReadOnlyToken`, generated from `packages/contracts`) with no `WWW-Authenticate` challenge (`refuseLimitedToken`).
 A read-only token that carries a cut reads at that cut (Reads at a past time, below).
@@ -147,21 +147,19 @@ Caller-introspection routes (below) answer it with no cut.
 Every other read and `GET /ws/live` answer it `403 AS_OF_TOKEN_NOT_SERVED` (`contracts.DispatchAsOfTokenNotServed`) instead, naming the cut, rather than answer it with the present.
 No `/api/v2` route answers `as_of`.
 Both refusals come before the route's scopes, the sign-in check, the `Idempotency-Key` and the handler, so a refused request claims no key and writes nothing but the record of the token's use: a broker token's spent DPoP proof, which the token's verification records before the refusal, or a personal token's last use.
-`GET /api/v1/issues/{key}/results` and `GET /api/v2/issues/{key}/checks` are reads: a read-only caller and a writer answer from the same stored comparison rows and owe the same missing or stale answers.
-Neither request stores a pull request head, a branch answer or a comparison event.
-After building its answer, each writes its owed reads in one insert-or-update of `comparison_reads_owed`, shared across callers and processes.
-A missing answer is `unknown` with `read_failed`, or a merged pull request's incomplete stored row; a stale answer remains usable while its refresh is owed.
-The delivery reconcile reads those answers in the background and wakes the owing issues (Background loops, below).
-There is no request-local GitHub overlay, process-local commit claim, default-branch cache or unseen-branch hold.
-Only a check CI proves can still read GitHub on the request path: the selected heads' check runs, one page of 100 and another while the page is full, with installation lookup and token mint as needed.
-Those calls can fill the GitHub client's installation and token caches and record a shared rate limit.
-A read at a cut, by `as_of` or by a token that carries one, asks GitHub nothing and owes nothing; it refuses `?at=` with `400 AS_OF_NOT_SERVED` (Reads at a past time, below).
-A present read naming `?at=` owes no comparison read and makes only the check-run reads its CI checks need.
-Polling an issue with no CI-proven check therefore makes no request to GitHub, even when comparison answers are missing.
-Polling one with CI-proven checks still spends the check-run calls, while repeated misses for one comparison answer share one owed row.
+`GET /api/v1/issues/{key}/results` is a read: a read-only token's read of it asks GitHub exactly what a writer's read made at the same moment asks, answers what that read answers on the rows stored then, and stores no pull request head, no branch commit and no event.
+It keeps no answer after its request: it reads the writer's claims and settles of a commit's pull requests, the unseen holds and the default-branch cache without writing any of them, and each of its reads of the stored heads runs the writer's own statement over the stored rows with that request's own answers laid on.
+What it changes in the process is what a writer's read changes there the same way: the GitHub client's installation and token caches fill (`githubapp.Client.RepositoryToken`), a lapsed unseen hold is deleted when it is read (`delivery.Branches.unseenHeld`), and a rate limit GitHub answers is recorded in `github_rate_limits` for every process (`githubapp.Client.request`).
+So every read at the present time asks GitHub what a writer's read at that moment asks.
+For each result commit that no stored head and no writer's claim or settle covers when the read plans, it makes one pulls read (`GET /repos/{owner}/{repo}/commits/{sha}/pulls`), and for each pull request that read names whose title, body, branch and links name no issue Dispatch holds, it reads the commit messages, one to five pages of 100 (`GET /repos/{owner}/{repo}/pulls/{number}/commits`, `delivery.fetchCommitMessagesWithToken`); a pulls read planned before an earlier application of the same read learns a head at that commit is discarded when applied and still counts.
+It makes one compare read for each step of an `after_merge` or `default_branch` walk that no fresh stored branch row and no unseen hold answers, the check-runs read of a check CI proves at the issue's newest pull request head (one page of 100, and the next while a page comes full) on every read, and the repository's default-branch read wherever the process's cache entry is older than five minutes.
+A read at a cut, by `as_of` or by a token that carries one, asks GitHub nothing: it answers the results as they stood at the cut and refuses `?at=` with `400 AS_OF_NOT_SERVED` (Reads at a past time, below).
+A read at the present time that names a commit with `?at=` makes only the reads of GitHub for a check CI proves: its check runs, and, where the issue has no open pull request, the read of a merged one Dispatch holds no time of merge for (`fillMergeTimes`), which orders the merged heads.
+Those reads spend the GitHub App installation's rate limit, the one the writers' reads and both reconciles spend; GitHub gives an installation at least 5,000 REST requests an hour (its `X-RateLimit-Limit`, which Dispatch does not read).
+A poll every N seconds of an issue whose read makes R of those reads costs R × 3600 / N of them an hour: an issue with two uncovered result commits where the first learns the pull request heading the second (`TestAReadOnlyResultsReadAnswersAsAWriterInEveryState`, rows 2 and 3) makes three, two pulls reads and the default-branch read, so a poll every 10 seconds spends 1,080 an hour, and a read whose issue has 300 uncovered result commits makes at least 300 pulls reads, one for each, so 17 such reads spend 5,000.
 When GitHub answers a request as rate-limited, the client records the limit until `Retry-After`, else `X-RateLimit-Reset` where no request is left, else a minute, and at most an hour (`githubapp.Client.request`), and until then it sends no request on that installation's token for any caller in any process (`githubapp.Client.send`; the App's own installation lookups and token mints are not held).
-While a limit holds, stored comparison answers still answer, a check CI proves can read `unread` (`github_unreadable`), and the background read leaves an unanswered owe queued for a later pass.
-No cap bounds a caller's check-run reads.
+While it holds, a writer's read-through finds the repository unreadable, an answer the process then keeps for five minutes, or, where the process's answer for the repository is fresh, is refused after its claim, which then holds the commit off for five minutes (`delivery.CommitPullReadStaleAfter`); a check CI proves answers `unread` (`github_unreadable`); the CI reconcile's pass ends at the limit; and each step of the delivery reconcile is refused.
+No cap bounds a read-only caller's reads.
 The undo is to end the poll, or to end the read-only token, by its kind:
 
 - A personal token: `DELETE /api/v1/me/agent-tokens/{id}`, after which the server answers `401 TOKEN_REVOKED` (`revokeAgentToken` and `personalTokenActor`, `internal/dispatch/api/agent_tokens.go`).
@@ -657,7 +655,7 @@ A queue read answers every queue move recorded before it began, and a move recor
 The list is GitHub's own record of open pull requests and their reviews, unlike the search index, which can trail an approval and omit an approved pull request.
 A direct read that finds a retained pull request closed removes its reviews, so it is read once.
 An open pull request gets a head row if none exists.
-If the stored head, head branch or base differs from the current read, the window refreshes the row through `Attributor.refreshPullRequestHead`.
+If the stored head, head branch or base differs from the current read, the window refreshes the row through `Attributor.RefreshPullRequestHead`.
 An agreeing row needs no GitHub read for attribution.
 If an issue link already owes a read, that read repairs the row instead.
 An incomplete attribution read leaves the rank unread and records the retry with the head row.
@@ -2539,15 +2537,6 @@ So for each surface the two builds share, this is what build N+1 may change whil
   What this build does answer is an element it does not know (`DOC_NEWER_CONTENT`, above) and the encodings two deployed builds already speak, which the two-build documents test drives; neither is the upgrade.
   This is the one statement of that rule; the other documents point here for it.
 
-- **Stored versions.**
-  A version row holds its whole text, or a delta (`artifact_version_forms.text_form` 2) against the version after it, and every reader of version text goes through one accessor (`internal/dispatch/versions`).
-  The version form's metadata (the delta, the text's length and SHA-256, and the schema version) is stored in `artifact_version_forms`, keyed by the version row, with no foreign key (migration `20261203203220_artifact_versions_text_form`).
-  This release reads both forms and writes whole rows only, as every build before it does.
-  Every process of this release records that it reads delta rows in a registration table of its own, `server_process_version_forms`, keyed by its instance, with no foreign key: `version_forms = 2` (`processes.VersionForms`, migration `20261203203222_server_processes_version_forms`), written in the statement that writes its `server_processes` row and deleted with that row; a process of an earlier build writes no row there.
-  Neither migration takes a lock on `artifact_versions` or `server_processes`: each creates a table of its own and alters no existing one, and a foreign key to either table would take `SHARE ROW EXCLUSIVE` on it, which waits behind the previous release's readers.
-  Once any build has written a delta row, this release is the lowest build a rollback can go to: a build before it reads a delta row as a file version, since a row with no `markdown` is a file version to it (`internal/dispatch/files/backfill.go`, `nextVersion`).
-  The two-build test reads every version the previous release wrote back through this release as the previous release answered it, and each build reads every version the other writes (`twobuild_versions_test.go`).
-
 - **NATS.**
   The settings of the stream `ENVOY_NOTIFICATIONS` and of the delivery durables carry a generation in their metadata (`dispatch.stream-generation`, `dispatch.consumer-generation`).
   A change to the stream's `MaxAge`, `Duplicates` or subjects, or to a durable's config, takes a new generation (`streamConfigGeneration` in `internal/bus/stream.go`, `consumerConfigGeneration` in `internal/dispatch/delivery/intake.go`, each pinned by a test row).
@@ -2665,7 +2654,6 @@ Beside a build that writes no document nodes, they hold the census to naming a r
 Beside a build whose removals write document nodes, they hold each node to that build's own statement and the census to naming none.
 The same-tree pairing (CI job `dispatch-two-builds-same`) follows the deletion behavior described in those tests rather than assuming that a delete frees an address.
 Through the previous build it adds a decision, a reading and an ask's `shaped` to a spec this build wrote holding each (`twobuild_typed_nodes_test.go`): beside a build that creates none of them, it reads that the version holds none of their typed facts and holds this build's passes, once that build stops, to stating every one; beside one that creates them, it holds that build's own write to stating them.
-On a database the previous build alone migrated, at its schema, it records what the previous build answers for every version it wrote through each route that returns version text, at the present and at a past time, and holds this build, once its migrations have run there, and the previous build beside it to the same answers; then each build writes versions, the CLI of each reads them, and each build reads every version the other wrote (`twobuild_versions_test.go`).
 Beside the previous release it holds the stored priority membership (`TestTwoBuildsKeepThePriorityMembersEqualToTheWalk` in `twobuild_priority_members_test.go`): after each write of that release to `priority_tuples` or to an issue's parent, the census of `priority_members` reads no difference from the walk and two processes of this tree, one reading the table and one walking, answer `GET /api/v1/priorities` byte for byte alike, and a boot fill that runs while that release writes leaves the census at zero differences.
 The test does not require the fill's batches to overlap the previous release's writes: it logs how many of those writes landed before the fill could begin, while it ran and after it finished.
 Beside the previous release it holds what each issue resolves by its chain (`TestTwoBuildsKeepTheIssueResolvedEqualToTheWalk` in `twobuild_issue_resolved_test.go`): after each write of that release to an issue's parent, priority or repository or to an issue's component attachment, the census of `issue_resolved` reads no difference from the walks, two processes of this tree, one reading the table and one walking, answer the project's listing byte for byte alike, and that release's own listing answers the same issues; a boot fill that runs while that release writes leaves the census at zero differences.
@@ -2886,20 +2874,8 @@ A process that finds it held tries again
   Beside the head pass it deletes the records of applied GitHub deliveries older than seven days (`delivery.PruneAppliedDeliveries`), since the intake records them whether or not delivery is configured.
   Both run before the pass reads the settings and outside the deploy repository's permission check (`Reconcile.runOnce`), the head pass since every deployment compares a recorded result with those heads;
   the optional [close step](#closing-stale-pull-requests) runs next under the same lease, also outside the settings and deploy repository's permission check.
-  The next step reads the GitHub reads the results read owes (the owed comparison reads, next item), also without delivery settings and under the same lease.
-  All later steps need delivery settings and the deploy repository's permission check.
+  Every other step of the pass needs delivery settings and that check, so without the settings only the head refresh, the prune and the close step, if enabled, run.
   After the runs and the attribution of stored pull requests to issues, the pass records the production deploys of the runs it reached (`delivery.RecordProductionDeploys`), then attributes the merged pull requests to deploys (`Reconcile.reconcileDeployAttribution`), then appends the `issue.deployed` of each pull request whose deploy is now attributed (`delivery.RecordDeployedEvents`).
-
-- The owed comparison reads step of a delivery reconcile pass (`readOwedComparisonReads`) reads at most 100 rows of `comparison_reads_owed`, default branches first, then the rows with the fewest failed reads and the oldest owes.
-  It also runs without delivery settings, under the same lease, and its GitHub calls count as `delivery_reconcile`.
-  The request path stores each owing issue's observation, missing or stale, with missing winning over stale for the same key.
-  GitHub is read outside a transaction; scalar answers and commit-pulls' answered markers are then stored in the transaction that settles the queue row and appends `issue.github_read_landed`.
-  Pull-request head writes retain their own transactions.
-  Settlement locks the row's current issue keys and their owners before storing an answer.
-  An issue that saw a missing answer wakes when an answer stands stored; one that saw a stale answer wakes only if the answer changed.
-  A row owed again during its read keeps its newer revision, with the keys just woken marked stale, so an equal answer on the next pass sends no duplicate wake.
-  A failed read stays queued and increments `reads`; a refusal deleted without an answer wakes nobody.
-  Each pass logs `dispatch delivery: owed comparison reads` with `read`, `landed`, `failed` and `left`.
 
 - The attribution step of a delivery reconcile pass (`Reconcile.reconcileDeployAttribution`) reads at most 200 merged pull requests with no row of `pull_request_deploys`, of any repository that has deploys, and spends at most 100 GitHub calls a pass: for each it asks whether each deploy of its repository recorded and deployed at or after the merge holds its merge commit, oldest deploy first, from `commit_holds` and else from GitHub's compare, and stores the first that holds it.
   It reads the compare through `githubapp.Client.CommitOnBranch`, which asks for page 2 with one commit a page and decodes only `status`.
@@ -3001,8 +2977,7 @@ A process that finds it held tries again
 Outside these classes, the document compaction sweep (lease `document-compaction`) runs every hour from a tick at start whether or not NATS is configured.
 The display tree fill (lease `text-tree-fill`, `texttreefill.Run`) runs every hour from a tick at start and holds its lease for a whole pass, which stores a tree for every stored text that has none at this build's display-parser version.
 The outbox's publish scan is woken, never periodic (`outbox.Run`), and settlement resumption runs every minute.
-The block index reconciliation (lease `block-index`) and the reference drains (lease `refs-drains`, `docs.Service.RunRefsFormsReconciliation`) each run every 30 s, or every 2 s while one of their batches is full or the one-source queue's seed walk is not done.
-The reference drains are one loop running a pass of each active queue - the reference forms queue, the Decisions page's two queues, the store forms queue, the result forms queue and the one-source queue - with a batch of the one-source queue's seed (`store.WalkRefsOneSourceSeed`) before that queue's pass while that walk is not done, under a name no earlier build's loop takes, so a period a process of a build before this one serves under its own `refs-forms`, `refs-forms-decisions`, `refs-forms-store` or `refs-forms-result` leaves no queue undrained here.
+The block index reconciliation (lease `block-index`) and the reference forms drain (lease `refs-forms-result`, `docs.Service.RunRefsFormsReconciliation`) each run every 30 s, or every 2 s while one of their batches is full.
 The repair of closed and reopened issues' asks (lease `issue-ask-repair`, Database migrations below) runs every 10 minutes after its boot pass.
 The leased loops record their passes and periods in `duty_passes`.
 The per-feature listeners (the delivery live hub, the event stream relay and the events outbox) keep their own connections and keep-alive pings.
@@ -3446,27 +3421,17 @@ What the operator does:
   A branch whose edited file already declares main's identity, as the pre-merge check requires, fills the row with main's identity, and main boots on it.
   A production database meets this refusal only on a rollback by hand to a release it never ran, one older than the release that first applied a migration it holds; roll back only to a release the database ran, as the auto-deployer does, which rolls back to the image that was running, and only when the deploy applied no version.
 
-- A file renamed, or edited on purpose in a way that changes no statement (a comment, or the space between tokens), whose schema the database already holds, takes the line the refusal names, alone on a line of its own and outside every literal; in a `-- pgmigrate:non-transactional` file it goes after the marker, which stays the first line, and the loader refuses a file whose marker stands on any other line, naming it, since such a file would run in a transaction.
+- A file renamed, or edited on purpose in a way that changes no schema (a comment, say), whose schema the database already holds, takes the line the refusal names, alone on a line of its own and outside every literal; in a `-- pgmigrate:non-transactional` file it goes after the marker, which stays the first line, and the loader refuses a file whose marker stands on any other line, naming it, since such a file would run in a transaction.
   A replaces line accepts the database as it is and repairs no schema.
   A schema-changing edit therefore takes no such line by itself.
-  In Dispatch's store, the pre-merge check refuses an edit of a landed migration that changes a statement, whatever its replaces lines (below): a change of behaviour there is a new migration.
   The first replaces line names the identity the version first shipped with, and a later line goes after the ones there, in their order; the next boot accepts the row as it is.
   The line names a `<version>_<name>.up.sql` of the file's own version and 64 lower-case hex digits, and the loader refuses the whole set, naming the file and line, for a line that begins `-- replaces:` and is written any other way, and for one that Postgres reads as part of a string literal, a dollar-quoted body or a continued string, where it would declare nothing.
   A line ending in a carriage return, as a file with CRLF line endings has, is read without it.
-  Before the merge, the `envoy-go-build` job compares every migration the base already holds with the head's file of the same version, building `./internal/pgmigrate/cmd/edited-migrations` and running it with `--base <commit>` (built and run, it exits 2 when the check could not be taken; `go run` reports every failure as exit 1), in the step "Check that no landed migration changes a statement and none is edited without its replaces line".
-  Dispatch's store is held to the statement rule there (`pgmigrate.StatementRule`): a head file that changes a statement of the base's file, token for token as Postgres reads it (a string, a quoted identifier and a dollar-quoted body each one token), or one of its `-- pgmigrate:` directive lines, the whole line byte for byte with each carriage return in it, or the line it stands on, is refused whatever replaces lines it holds, naming the file, the line, and the token or directive line that differs, with the base's where it has one, and the refusal asks for a new migration and offers no replaces line.
-  So a marker line that changes from a line feed to CRLF is refused, although the runner reads both as marked: it reads line 1 up to its line feed less one carriage return (`nonTransactionalHeader`), so a second carriage return, or another byte after one on that line, makes it read the file as unmarked.
-  The broker's store keeps the replaces rule alone (`pgmigrate.ReplacesRule`), so an edit there passes with its replaces lines as below.
-  The check fails a head file whose first replaces line is not the base's first identity, a head file whose replaces lines do not begin with the base's, in the base's order, then one naming the base's file itself, name and checksum, since each of those is an identity or a text a database the base accepts may record, and a base file whose version the head no longer has a file of, each naming the lines to begin with, so the pull request that edits an applied migration, a comment included, meets the refusal before any database does.
+  Before the merge, the `envoy-go-build` job compares every migration the base already holds with the head's file of the same version, building `./internal/pgmigrate/cmd/edited-migrations` and running it with `--base <commit>` (built and run, it exits 2 when the check could not be taken; `go run` reports every failure as exit 1).
+  The base is the first parent of the commit the run tests, on a pull request and in the merge queue; on the bypass check's run at main's tip (`main-bypass-check.yaml`, whose push can carry several commits) it is the commit main pointed at before that push, passed as ci.yaml's `migration-base` input, and a dispatch on main that names none fails the check.
+  On a dispatch of another branch that names none, the base is the branch's merge base with main (`.github/scripts/edited-migrations-base.sh` picks the base for each run).
+  It fails a head file whose first replaces line is not the base's first identity, a head file whose replaces lines do not begin with the base's, in the base's order, then one naming the base's file itself, name and checksum, since each of those is an identity or a text a database the base accepts may record, and a base file whose version the head no longer has a file of, each naming the lines to begin with, so the pull request that edits an applied migration, a comment included, meets the refusal before any database does.
   A revert of an edit is refused there too, since a database the edited release created applied the edit's text: the revert keeps the replaces lines.
-
-- The pre-merge comparison uses the base that `.github/scripts/edited-migrations-base.sh` selects.
-  On a pull request, the base is the first parent of the commit the run tests.
-  In the merge queue, the base is the merge base of the group's head with `main`, not the head of the entry ahead.
-  The comparison therefore covers every entry included between that base and the group's head.
-  On the bypass check's run at `main`'s tip (`main-bypass-check.yaml`, whose push can carry several commits), it is the commit `main` pointed at before that push, passed as `ci.yaml`'s `migration-base` input.
-  A dispatch on `main` that names no base fails the check.
-  On a dispatch of another branch that names none, the base is the branch's merge base with `main`.
 
 - An edit that changes the schema can take a replaces line only if every later release supports both schema histories.
   In one history the database ran the earlier text, and in the other it ran the edit.
@@ -3488,9 +3453,6 @@ What the operator does:
   Its first text created two triggers on `messages` instead.
   A database that ran the first text keeps those two triggers, and they move the same revisions.
   The first text also created the triggers of nine other tables, in its one transaction; the new text creates none, and nine migrations after it, `20261203165019` to `20261203165027`, create those triggers, one table each, and on a database that ran the first text replace each with the same definition.
-  These edits, including `20261204090404_message_send_request_key`, landed before Dispatch's store took the statement rule.
-  Dispatch's store takes no such edit now: a change of behaviour is a new migration.
-  The broker's store alone keeps the replaces route for later edits.
 
 **The limit.**
 A release cannot accept a text it has never seen, so it refuses a database whose migration a later release applied from an edited text: a database that a later release created from empty when that release had edited a migration, and a production database that skipped the release which first shipped a migration, rolled back by hand to that release.
@@ -3498,8 +3460,8 @@ A release boots on a database a later release filled, since a fill records the v
 That is the same row a development database leaves when it ran another branch's edit, and refusing it is what this check is for.
 A production database is created once and booted by every later release, so a rollback onto it to a release it ran, and a rolling update over it, still boot: a later release applies no version the earlier one holds, and leaves each row's applied text as it was.
 A fill records the file of the build that boots, not the text the database ran, so an edited text a database ran before the runners recorded identities is not detected: the first boot of this runner records its own file's identity for that version, and refuses nothing.
-The two-build tests build their database the same way, in production's order: the previous release migrates it from empty, writes rows through its own API (a project, two issues, the second's spec citing the first issue and that issue's spec, comments by a person and a session, an ask with a follower, a project document with a comment and a status change: `seedThroughTheEarlierBuild`, `cmd/dispatch/twobuild_seed_test.go`, which logs each table's added rows as `seeded rows: <table> <count>` and fails when a table those writes fill gained none), then this tree migrates it forward over those rows, and the previous release boots on that (`laneDatabase`, `cmd/dispatch/twobuild_harness_test.go`); the browser step starts the previous release first for the same reason (`packages/dispatch/e2e/harness-listeners.ts`).
-So a pull request that edits a migration the previous release holds, with its replaces line, keeps that lane green, as it keeps production booting (`TestTheReleaseBeforeBootsOverTheLaneDatabaseOfAPullRequestThatEditsAShippedMigration`, whose control is a database the pull request's tree migrated from empty, which the previous release refuses), and a migration that cannot run over the rows production holds, such as a `not null` column with no default on a table the seed fills, fails the lane.
+The two-build tests build their database the same way, in production's order: the previous release migrates it from empty, then this tree migrates it forward, and the previous release boots on that (`laneDatabase`, `cmd/dispatch/twobuild_harness_test.go`); the browser step starts the previous release first for the same reason (`packages/dispatch/e2e/harness-listeners.ts`).
+So a pull request that edits a migration the previous release holds, with its replaces line, keeps that lane green, as it keeps production booting (`TestTheReleaseBeforeBootsOverTheLaneDatabaseOfAPullRequestThatEditsAShippedMigration`, whose control is a database the pull request's tree migrated from empty, which the previous release refuses).
 
 Every row a runner before this one wrote has a null name, so a database's first boot of this runner fills each one with the identity this runner records of its file, and refuses none.
 A migration edited in place after this runner's first release needs its replaces line, which the pre-merge check requires.
@@ -3512,14 +3474,7 @@ A passing check does not establish the runner's public-schema requirement: check
 A file whose first line is exactly `-- pgmigrate:non-transactional` runs outside a transaction (`pgmigrate.ExecNonTransactional`).
 The store's test `TestTheEmbeddedMigrationsPassEveryCheckLoadMakes` holds the embedded set to `pgmigrate.Load`, which accepts that marker only on one statement, parsed as PostgreSQL parses it: one non-unique `CREATE INDEX CONCURRENTLY IF NOT EXISTS`, or one `DROP INDEX CONCURRENTLY IF EXISTS` of one index with `RESTRICT`, the default.
 UNIQUE indexes, a drop without `CONCURRENTLY` or without `IF EXISTS`, a drop with `CASCADE`, a drop of two or more objects or of anything but an index, multiple statements and other commands refuse the whole set there.
-A start does not repeat that parse, which compiles libpg_query's WebAssembly (about 1.7 s of CPU and 220 MiB of heap, ten times that time under `-race`), for a set that cannot change after the build: a marked migration the database has not applied is read when its turn comes by the repository's own scanner of Postgres's SQL (`pgmigrate.scanConcurrentIndex`).
-For a build it reads the statement's head and takes the index's name and table from it; a drop runs as written and needs no name fields.
-`pgmigrate.ExecNonTransactional` refuses an empty file or a file with multiple statements before it runs SQL.
-The scanner requires either the build head `CREATE INDEX CONCURRENTLY IF NOT EXISTS <name> ON [ONLY] <table>` or one `DROP INDEX CONCURRENTLY IF EXISTS <one index> [RESTRICT]`.
-Postgres refuses the rest of what `Load` refuses when it runs the statement, after a build's leftover check below.
-Either refusal comes at the migration's turn, after the pending migrations before it have been applied.
-`TestTheScannerReadsEachMarkedMigrationAsConcurrentIndexDoes` holds that reading to libpg_query's on every marked migration of the set, and `TestTheScannerRefusesEachShapeConcurrentIndexRefuses` holds the scanner to refusing, as libpg_query's reading does, each shape it lists: a unique index, in lower case and in capitals, a build without `CONCURRENTLY`, without `IF NOT EXISTS` or without a name, an empty quoted name, an unterminated quoted table name, two statements, a statement that is neither a concurrent index build nor a concurrent drop, `begin`, a file with no statement, `ONLY (` with no closing parenthesis, a head that ends after `ON`, and a head whose `create` is a quoted identifier.
-Its DROP rows also check that missing flags, `CASCADE` and multiple indexes are refused.
+A start does not repeat that parse, which compiles libpg_query's WebAssembly, for a set that cannot change after the build: a marked migration the database has not applied is parsed when its turn comes, and refused before its statement runs (`pgmigrate.ExecNonTransactional`), after the pending migrations before it have been applied.
 The loader, at a start as in that test, refuses, naming the line, a file that holds the marker as a comment of its own on any other line, as one does with a replaces line written above it: that file would run in a transaction, and its concurrent build or drop would fail on a fresh database.
 The runner owns and closes that connection and holds the session-level advisory lock on the same migration key through the statement and its separate version insert, excluding transactional runners and schema-version readers too.
 Every runner takes that key by polling `pg_try_advisory_lock` as statements of its own, with nothing open between two tries, and never by a blocking call: a backend blocked on a lock keeps the snapshot its statement took, and a concurrent index build waits for every older snapshot, so a blocking wait and the build that holds the key deadlock (SQLSTATE 40P01, measured on PostgreSQL 18.6).
@@ -3933,69 +3888,6 @@ a block's mentions and its `part_of` edge to its document.
 The five foreign keys take `SHARE ROW EXCLUSIVE` on `artifacts` for the migration's short transaction, so an artifact write waits behind it while a read does not, and re-stating the view holds `graph_edges` `ACCESS EXCLUSIVE`, so a reference read waits too.
 Its one insert marks every document owed a block index in `document_block_versions`, a table it creates, and the server's reconciliation indexes them with no command run.
 It refuses and rewrites no existing row.
-`document_block_texts` holds, for each version, the whole text of each block whose text changed and a row with no text for each block it dropped; the release of migration `20261202155452` (below) stores the same texts in `document_block_spans` beside it, and the release after that one drops it.
-
-Migrations `20261202155452_document_block_spans` and `20261202155453_document_block_spans_copy` ship in the first of two releases that store the block texts in `document_block_spans` in place of `document_block_texts`, as the rule above splits a drop.
-`document_block_spans` stores each block text of a version once: a row whose text another row of the same version contains stores only the block id of a row that holds it (`held_in`) and where it stands in that row's text, in characters (`start` and `length`), and every other row stores its own `text` (`refs.HoldTexts`).
-`20261202155452` creates that table with its index `document_block_spans_held_in`, the view `document_block_history`, which every reader of a block text reads and which in this release reads `document_block_texts` alone, the table `document_block_spans_owed`, the function `write_legacy_block_texts`, and two statement triggers on `document_block_texts` that run `owe_block_texts_copy()`.
-It copies, refuses and rewrites no existing row.
-`20261202155453` creates `document_block_spans_copy`, the copy's one row, whose sweep starts at once where `document_block_texts` holds a row and reads done where it holds none, and `server_process_block_spans`, a table keyed on a process's `instance` alone, in which a process of this release registers, in the statement that writes its `server_processes` row (`processes.Register`), that it writes `document_block_spans`.
-That table holds no foreign key to `server_processes` and is filled by no backfill, so the migration takes no lock on `server_processes`, which every page reads.
-Deregistration and the prune delete a process's `server_processes` row and, in the same statement, its `server_process_block_spans` row, as they do its other registration rows: `server_processes` first, the order the registration writes them in.
-
-This release writes each block text to both tables in one transaction: to `document_block_spans` in its stored form, and whole to `document_block_texts` through `write_legacy_block_texts`.
-It deletes no row of `document_block_texts`, so the release before reads every block text while the release rolls and after a rollback.
-A write of `document_block_texts` by the release before makes the triggers name its document in `document_block_spans_owed`, or raise its `generation` there, in the same transaction.
-The copy is the last arm of every block-index tick, under the lease `block-index`, so it needs no command and adds no lease.
-Each tick it copies the documents `document_block_spans_owed` names, then, while the copy row is sweeping, the next documents of `document_block_texts`, and once that sweep reaches the end it sets `copied_at` and starts a verification sweep, which compares every key of `document_block_texts` with `document_block_spans` and sets `verified_at` at its end.
-A tick writes at most 20,000 rows, a batch at most 2,000 rows or 8 MiB of text, and a text over 8 MiB is copied in a transaction of its own whose bounds grow with its size at 32 MiB a second.
-Each transaction that takes a document's owner lock first sets `transaction_timeout` to 800 ms, `idle_in_transaction_session_timeout` to 200 ms, and `lock_timeout` and `statement_timeout` to 500 ms, so Postgres ends it, and frees its locks, once it passes those bounds, whatever the server process does.
-Each batch reads its rows back as the contract's view reads them and rolls back on a difference, which leaves the document owed, and a document leaves `document_block_spans_owed` only once its own check of every key finds no difference and no write has come since.
-A tick that copied, checked or rolled back anything, or after which the copy still owes something, logs `dispatch: block texts copied` with `documents`, `rows`, `held`, `mismatches`, `checked`, `rolled_back`, `left_to_copy`, `lock_held_max_ms`, `rehold_versions`, `rehold_oldest_age_s`, `oversized_texts`, `oversized_largest_bytes`, `oversized_lock_held_max_ms`, `sweeping` and `verifying`.
-Where `document_block_texts` is gone, the copy does nothing and logs nothing.
-The copy runs only on PostgreSQL 17 or later, the first release with the `transaction_timeout` that each of its transactions sets first: on an earlier server it copies nothing and logs, each tick, `dispatch: block texts copy copies nothing: the server lacks transaction_timeout, which PostgreSQL 17 added and every transaction of the copy sets first, so the copy, and the contract migration C1 that waits for it, wait for PostgreSQL 17 or later` with the server's `server_version_num`.
-
-The release that drops `document_block_texts` carries two migrations, whose SQL is in `internal/dispatch/store/testdata/` and which this release's tests apply.
-The first, C1 (`block_texts_contract_1_drained.sql`), adds three validated constraints on two small tables, so it refuses while one fails:
-
-- `document_block_spans_owed_drained`, `check (false)` on `document_block_spans_owed`, refuses while any document is owed a copy.
-  From its commit on, a write of `document_block_texts` by an earlier release fails, since its trigger's insert fails the constraint, so no text is written to the old table alone.
-
-- `document_block_spans_copy_done` refuses while `copied_at` or `verified_at` is null: while the copy's sweep or its verification sweep has not ended.
-
-- `document_block_spans_copy_every_process_registered`, `check (block_texts_contract_unregistered_processes() = 0)` on the copy's one row, refuses while any row of `server_processes`, live or not yet pruned, has no `server_process_block_spans` row: a process of an earlier release.
-  C1 creates that function, which counts those rows, sets no setting and reads no catalog.
-  This guard runs once, as C1 adds it: Postgres checks the constraint while C1's `add constraint` runs, over the `server_processes` rows C1's snapshot holds, so a process that registers after that statement is not counted, and C1 then drops the constraint again with its function in the same migration.
-  C1 drops them because a dump taken between C1 and C2 must restore: nothing C1 leaves reads another table, so the dump restores, under `pg_restore --jobs`, whatever order the restore loads the tables in (`TestADumpTakenBetweenC1AndC2RestoresInParallel`).
-  No fence stands on `server_processes` after C1.
-
-C1 alters no table that every page reads.
-A process of a release before this one can therefore still register between C1's commit and C2's.
-From C1's commit on, that process's legacy write fails at `document_block_spans_owed_drained`, and once C2 has committed, each of its reads and writes of a block text fails, since `document_block_texts` is gone.
-That window is accepted, as is a rollback past two releases, to a release before this one, which fails the same way.
-The second release removes the old table once no process serves it, and the guard checks that as C1 adds it; a standing fence after it would guard only against a build from before this change that starts after the contract, which is such a rollback, and the two-release rule does not support it.
-
-C1's explicit precondition query, `internal/dispatch/store/testdata/block_texts_contract_1_drained.census.sql`, counts the owed documents, plus `1` unless the copy row has `copied_at` and `verified_at` set, plus the rows of `server_processes`, live or not, with no `server_process_block_spans` row.
-It counts those rows itself, since C1's guard function does not exist before C1.
-No pre-deploy migration census runs it: it is the first of the three reads below, which must hold before the pull request that carries C1 and C2 merges.
-The query also counts `1` where the copy row is missing, a state C1's checks on that table pass, since a check validates no row.
-Boot applies C1 without the query, so on a database restored from a backup taken before the copy ended, C1 fails the boot, naming its constraint, until this release has run the copy there.
-The second migration, C2 (`block_texts_contract_2_drop.sql`), replaces `write_legacy_block_texts` with an empty body and `document_block_history` with a view over `document_block_spans` alone with the same columns, and drops `document_block_texts` with its triggers, `owe_block_texts_copy()`, `document_block_spans_owed` and `document_block_spans_copy`.
-`TestBlockSpansMigrationsRunThroughTheCurrentRunner` applies `20261202155452` and `20261202155453` through the boot's runner, and C1 and C2 through its `pgmigrate.Locking.Exec`, each in a transaction of its own, over a database whose `document_block_texts` holds rows.
-A failure rolls each of the four back whole, and a refused version record rolls back the statements of the migration it records.
-`document_block_texts` keeps its file and each row's `xmin` and values through the two migrations and C1.
-Neither migration nor C1 copies a row; the copy does.
-`TestNoBlockSpansMigrationLocksServerProcesses` applies the same four through `pgmigrate.Locking.Exec`, its first lock included, and reads `pg_locks` before each commits: none holds a mode on `server_processes` above `ACCESS SHARE`, and C1 holds exactly `ACCESS SHARE`, its guard's read.
-
-A process of an earlier release reads `document_block_texts` by name, so the pull request that carries C1 and C2 merges only once three reads, made after this release serves, hold:
-
-1. C1's explicit precondition query answers `0`.
-
-2. `server_processes` holds no row, live or not, without a `server_process_block_spans` row: a process whose heartbeats fail drops out of `processes.Live` while it still serves, but its row stays until it shuts down or the prune deletes it after `processes.PruneAge`, 10 minutes.
-
-3. Every pod of the Dispatch namespace (`defaultDispatchNamespace`, `packages/envoy/infra/gcp/dispatch.go`) that runs the Dispatch server, a terminating one included, runs the image of a release that carries `20261202155452`:
-   `kubectl -n dispatch get pods -o jsonpath='{range .items[*]}{.metadata.name} {.metadata.deletionTimestamp} {.spec.containers[*].image}{"\n"}{end}'`.
-   This read sees a process whose row the prune deleted while its pod still serves.
 
 Migration `0122_artifact_versions_block_index_trigger` creates `document_block_versions_owe` and an `after insert` trigger on `artifact_versions` that marks a document owed a block index whenever any build inserts a version carrying markdown.
 A version a build without the block index writes during the roll is then indexed by the reconciliation, and a block-aware build's own index of the version, later in the same transaction, settles the mark.
@@ -4825,7 +4717,7 @@ a build that predates these forms re-reads the whole text on each such write, wh
 The asks trigger also owes every write of an ask's `options` and of its `answer`, which `20261103205039` does not watch:
 they are the ask's other parts, which such a build re-indexes on that write, its answer's one row write (`update asks set state = 'answered', answer = …`) included.
 The asks' scope triggers have no counterpart here.
-A write this release makes settles its own row in the write's transaction once it has indexed the source's whole text (`refs.Replacement.SettlingDrainedQueues` and `refs.ItemIndexing.SettlingDrainedQueues`, each riding in a statement of the write's batch), so only a write of an earlier build is left owed.
+A write this release makes settles its own row in the write's transaction once it has indexed the source's whole text (`refs.Replacement.SettlingForms` and `refs.ItemIndexing.SettlingForms`, each riding in a statement of the write's batch), so only a write of an earlier build is left owed.
 Each touches no row.
 
 Migration `20261117025905_refs_forms_seed` owes that index to every text already stored: each comment, each ask, each issue message and each document with a markdown version.
@@ -4850,11 +4742,11 @@ A delete that cascades from the owner's own delete owes nothing: the owner is go
 Each holds its table's lock alone for its short transaction and touches no row.
 
 A complete index settles a source's row only after indexing the source's whole text, its blocks too, and after every delete that index made:
-`refs.replaceRefs` after the block index the same write made before it, an ask's parts index after its question (`refs.PlanAskParts` queued with `ItemIndexing.SettlingDrainedQueues`, and the question reconciled after the parts on a write that holds the parts alone, as an answer, a resolution and the block index of an owed ask do), a gone source's re-index after its delete, and `rebuild-refs`' orphan sweep, which deletes the edges of every gone source and then what the queue holds for every gone source, in one transaction.
+`refs.replaceRefs` after the block index the same write made before it, an ask's parts index after its question (`refs.PlanAskParts` queued with `ItemIndexing.SettlingForms`, and the question reconciled after the parts on a write that holds the parts alone, as an answer, a resolution and the block index of an owed ask do), a gone source's re-index after its delete, and `rebuild-refs`' orphan sweep, which deletes the edges of every gone source and then what the queue holds for every gone source, in one transaction.
 When a physical document removal settles these queues, it does so after deleting the document's reference rows and before deleting the document's row.
 A write that leaves the source's blocks for later settles nothing of this queue: `rebuild-refs`' re-index of each source, and a document version with no rendering, leave the source owed until this release's own block index of it, which a process of the previous release may otherwise take and write without these forms.
 So only a delete by a build that does not settle the queue, or a write of this release that left the blocks to its block index, leaves a source owed.
-The server drains the queue itself, in a duty of its own (`docs.Service.RunRefsFormsReconciliation`, lease `refs-drains`, `packages/envoy/AGENTS.md`), so the edges of these forms in text stored before this release, or rewritten by the release before it, appear with no edit and no command run.
+The server drains the queue itself, in a duty of its own (`docs.Service.RunRefsFormsReconciliation`, lease `refs-forms-result`, `packages/envoy/AGENTS.md`), so the edges of these forms in text stored before this release, or rewritten by the release before it, appear with no edit and no command run.
 
 Migration `20261126040000_refs_decisions_forms_owed` creates `refs_decisions_forms_owed (kind, id, enqueued_at)`, the queue of text owed an index with the reading of an issue's Decisions page this release adds
 — `dispatch://CORE-45/decisions` and the page's own link, `/issues/CORE-45/decisions` on the deployment's origin, which both name the issue, whose decision nodes the page reads —
@@ -4900,71 +4792,13 @@ The seed runs after every trigger above, so no write is between a seed that has 
 It takes `ACCESS SHARE` on `comments`, `asks`, `messages`, `artifacts` and `artifact_versions` and `ROW EXCLUSIVE` on the queue it writes.
 The one table it writes is `20261126040000`'s, which holds no row at deploy, and the rows it inserts are new work owed, not a rewrite.
 
-The duty that drains `refs_forms_owed` drains both queues too, one pass of each in a tick, the forms queue first, the live queue next and the bootstrap queue after it, each with a cursor, a memo of the documents it found live ahead and a log line of its own (`queue=`); the store forms queue's pass, which a later release adds to the same loop (below), runs between the live queue's and the bootstrap queue's, and the one-source queue's after all four;
+The duty that drains `refs_forms_owed` drains both queues too, one pass of each in a tick, the forms queue first, the live queue next and the bootstrap queue last, each with a cursor, a memo of the documents it found live ahead and a log line of its own (`queue=`);
 the tick waits 2 s when any pass was full and 30 s otherwise, and a pass that fails or is full never keeps another from running.
 Only the seed migration writes the bootstrap queue, so the first pass that runs without an error and leaves it empty ends its drain, which logs that once and reads the queue no more for the life of the process; a database whose seed found no text costs the duty that one read and count.
-Its lease is `refs-drains`, which no earlier build takes: the one-source queue's paragraph below says why.
-The duty reserves the one connection the lease pool holds for the reference drains (`refs drains` in `cmd/dispatch/startup_leases.go`), so the pool is no larger.
+Its lease is `refs-forms-result`, which no earlier build takes: the paragraph of the result forms queue's relay migration, `20261211023100_refs_forms_result_relay_trigger`, below says why.
+The duty reserves the one connection of the lease pool the forms drain holds (`refs forms` in `cmd/dispatch/startup_leases.go`), so the pool is no larger.
 During a roll a process of the release before still drains `refs_forms_owed` with the grammar it knows, so each row it takes is relayed here and indexed again by this build, which costs work and loses nothing.
 A row is re-indexed only while it holds the `enqueued_at` it was listed with, under the source's owner lock (`refs.StillOwed`, `docs.Service.indexOwedDocument`), so a write that lands between the listing and the lock leaves the row for the next pass.
-
-Migration `20261203001000_refs_one_source_owed` creates `refs_one_source_owed (kind, id, enqueued_at)`, the queue of text owed an index with the rule that gives a mention one source
-— a bare key or a `#id` written in code (a code span, a fence or an indented block) is held by no index, where an address written there is a reference as one written in prose is; the question and the options of an ask a document block holds belong to the block, so the document indexes them and the ask's own rows hold its answer alone; and a document reads no reference inside the `answer=` or `selected=` value of an ask block's opening line, which is a copy of the ask's answer — which a build that predates the rule reads all three of, so its re-index of a text writes those edges back.
-`kind` is `comment`, `ask`, `message` or `artifact` (a document at its latest version), with no `scope`, since this rule changes no `#id`, and `refs_one_source_owed_enqueued` is the index the drain reads oldest first.
-A row stays owed until a build that reads this rule has indexed that text itself.
-It is a queue of its own rather than a row of `refs_forms_owed` for that queue's reasons read against the release before this one: a server of it drains `refs_forms_owed` and settles a row by `(kind, id)` alone, so it would consume these rows with the rule it knows.
-It also creates the two trigger functions the four migrations after it attach (`refs_one_source_owe`, whose kind is its trigger's argument, and `refs_one_source_owe_version`).
-It creates a table, an index and two functions and touches no row, and the release before it neither reads nor writes any of them.
-
-Migrations `20261203001001_comments_refs_one_source_trigger`, `20261203001002_asks_refs_one_source_trigger`, `20261203001003_messages_refs_one_source_trigger` and `20261203001004_artifact_versions_refs_one_source_trigger` attach those functions on the writes `20261117025901`-`20261117025904` owe `refs_forms_owed` for, with the same predicates, each in its own migration so each transaction holds one table's `SHARE ROW EXCLUSIVE` alone:
-a build that predates this rule re-reads the whole text on each such write, which writes those edges back.
-The asks trigger watches `block_artifact_id`, so the settlement that gives an ask its block owes the ask: an ask that gains a block loses its question's and its options' own edges under this rule.
-Each touches no row.
-
-Migrations `20261203001005_refs_one_source_insert_trigger`, `20261203001006_block_refs_refs_one_source_insert_trigger`, `20261203001007_comment_block_refs_refs_one_source_insert_trigger`, `20261203001008_message_block_refs_refs_one_source_insert_trigger` and `20261203001009_ask_block_refs_refs_one_source_insert_trigger` owe this queue every source an edge insert touches, through one statement trigger over the inserted rows on each of the five edge tables, as `20261117025906`-`20261117025910` owe `refs_forms_owed` every source an edge delete touches.
-The watch is on the insert because the fault is the other way round: the forms an older build cannot read are edges it deletes, and the readings this rule changes are edges it writes back, through a re-index that need write no source row — its drain of a `refs_grammar_owed` `scope` row, its drain of `refs_forms_owed`, and its block-index pass of a document left owed one.
-`refs` owes each `(from_kind, from_id)` of the queue's four kinds whose id is a canonical lowercase uuid, a synthetic source's id being passed over rather than refused, and `block_refs` owes its document, `comment_block_refs` its comment, `message_block_refs` its issue message and `ask_block_refs` its ask.
-Each insert keeps a row already owed as it stands, and a row written for an owner that is gone owes nothing.
-Each holds its table's lock alone for its short transaction and touches no row.
-
-Migration `20261203001010_refs_one_source_seed` creates `refs_one_source_seed`, the one row that records how far the walk that seeds that queue has got:
-a keyset cursor for each of the queue's four source kinds in the order the walk takes them (`comment_id`, `ask_id`, `message_id`, `document_id`, each the highest id of that kind's table the walk has covered, the all-zero uuid before that kind's first batch and null once the walk has read the kind to its end), and `done`.
-The document kind's cursor is `document_id` and not `artifact_id`, because it is a position in the walk and no record of a document: a document's removal leaves it where it stands, as it leaves `document_search_backfill.artifact_id`, which api's removal census exempts for that reason.
-It owes no source and reads one row of each source table, through `exists`, to record `done` where no source is stored yet, as `20261201082431` records its fill done for a new database, so a database that a server or `cmd/dispatch-seed` writes after its migrations owes no walk.
-It locks only the table it creates and commits in milliseconds.
-
-The walk itself is `store.WalkRefsOneSourceSeed`, which the reference drains' loop calls once a pass while the cursor says it is not done (`docs.Service.RunRefsFormsReconciliation`, lease `refs-drains`), not a migration.
-A migration is one transaction, and one statement over the whole corpus reads every comment body, every ask's parts and every document's latest markdown, the last of them from `artifact_versions`, 5.2 GiB on production: that same read, written as the `document_search` fill's one statement, measured 35.5 s on a production-shaped database (`artifact_versions` 3337 MB, 200,000 versions, 40,000 documents).
-Every row such a statement owes stays uncommitted for its whole length, and `20261203001001`-`20261203001009`'s triggers are live before it, so a write of a source it had owed would wait for the whole statement — its trigger meets the `(kind, id)` key the statement holds — while that writer holds its source's owner lock and every other write on that owner queues behind it;
-and a writer touching two stored sources in the reverse of the statement's order could deadlock with it (`40P01`), which the migration runner does not retry, failing the migration and the boot behind it.
-Each call runs one transaction with two statements.
-The first locks the cursor row `for update` and reads up to `store.RefsOneSourceSeedBatch` (1,000) sources of the current kind by keyset, returning the ids the predicate selects and the last id it read.
-At about 0.9 ms per document in the measurement above, reading a document batch takes about a second and holds no owed key.
-The second inserts the selected ids in order (`on conflict (kind, id) do nothing`, so a row a trigger wrote keeps its `enqueued_at`) and advances the cursor, moves to the next kind, or records the walk done.
-The 500 ms `lock_timeout` bounds each lock wait, and the write statement's 400 ms `statement_timeout` counts all of its waits together.
-If the batch times out (`55P03` or `57014`), it rolls back before a writer waiting on a key it inserted reaches PostgreSQL's deadlock check.
-The loop retries the batch after its short step (two seconds).
-Boot does not wait for the walk.
-One process walks at a time under the loop's lease.
-A pass that finds the cursor done reads that one row and no source table.
-The drain works through the owed sources at its own batch size, up to 200 rows listed and 20 documents indexed per pass.
-It can continue after the walk is done.
-The one-source drain's line shows `seed_kind` alongside the queue counts.
-Only successful drain passes report counts, and the queue has converged when the line reports `seed_done=true` and `owed_texts=0`.
-
-The predicate can hold more sources than those whose edges this rule changes and never fewer:
-each ask a document block holds (`block_id` is set);
-each document whose latest markdown version holds an ask opener carrying `answer=` or `selected=`;
-and each comment, ask (its question, each option's label and description, its answer's text and each label its answer selected, read as JSON rather than as `options::text`, which spells a tab as `\t`), issue message and document at its latest markdown version whose text holds a backtick, a run of three tildes, a tab, or four spaces in a row, which is where a key written in code stands.
-The same predicate over the whole tables, wrapped in `select count(*)`, stands in the doc comment of `store.WalkRefsOneSourceSeed`: one read-only statement a person can run on production before the deploy to see how many sources the walk owes.
-The triggers are live before the first batch, so a source written after the walk has passed its kind's cursor is owed by its trigger, and the walk leaves no source the predicate names unowed.
-A batch reads `asks`, `comments`, `messages`, `artifacts` and `artifact_versions` under `ACCESS SHARE`, locks the cursor row for update, and writes `refs_one_source_owed` and `refs_one_source_seed`.
-
-This release settles a source's row of this queue in the statements that settle `refs_forms_owed`'s, which run after every insert the write's index of the whole text made as well as after every delete (`refs.Replacement.SettlingDrainedQueues`, `refs.ItemIndexing.SettlingDrainedQueues`, `refs.ForgetDocument`, and `rebuild-refs`' orphan sweep, which clears every drained queue of every gone source in its own transaction), and the Decisions page's two queues and the store forms queue in the statement after those.
-So only an insert by a build that does not settle the queue, or a write of this release that left the blocks to its block index, leaves a source owed.
-The server drains this queue in the same loop as the forms queue, the Decisions page's two queues, the store forms queue and the result forms queue, a pass of each under the `refs-drains` lease, so the edges of this rule converge with no edit and no command run and no lease of its own (`docs.Service.RunRefsFormsReconciliation`).
-That lease is named apart from the releases before this one, `refs-forms` and `refs-forms-decisions`, and from `refs-forms-store` and `refs-forms-result`, the names builds of `main` before this one took for their forms drains: each loop takes its own name on the same interval, a period one process serves is skipped by the others (`duty.Exclusive`), and a period such a build served would drain nothing of this queue, which it knows nothing of.
-The loop reserves the one connection of the lease pool those releases reserved for their forms drain (`refs drains` in `cmd/dispatch/startup_leases.go`), so the pool is no larger.
 
 Migration `20261206140000_refs_store_forms_owed` creates `refs_store_forms_owed (kind, id, enqueued_at)`, the queue of text owed an index with the reference forms this release adds for a node the store names by its own id
 — `dispatch://lens/<uuid>`, `dispatch://risk/<uuid>`, `dispatch://constraint/<uuid>`, `dispatch://interaction/<uuid>`, `dispatch://lens_kind/<slug>` and a lens's finding, `dispatch://lens/<uuid>#b-<id>` —
@@ -4981,11 +4815,12 @@ A build using `refs-forms-decisions` or `refs-forms` settles `refs_forms_owed` a
 This release clears the row in the statement that follows its delete from `refs_forms_owed` in every transaction that indexes a source's whole text, the one that clears the Decisions page's queues, as one more delete of that statement (`refs.queueSettleSourceOwed` and `ItemIndexing.queueRecordIndexed`), so a write of this release costs no statement more, only the insert and the delete of one row; `rebuild-refs`' orphan sweep clears the rows of every gone source.
 Where a physical document removal clears the store-forms queue, its delete shares the statement that clears the reference backoff and the relayed queues, adding no statement there either.
 The shared settlement order is described in [reference settlement](../../internal/dispatch/refs/refs.go) and [item indexing](../../internal/dispatch/refs/item_blocks.go).
-The reference drains' loop drains this queue too, one pass in each round after the live queue of the Decisions page and before its bootstrap queue, with a cursor, a memo of the documents it found live ahead and a log line of its own (`queue=refs_store_forms_owed`), and it indexes each document with this build's own pass (`docs.drainFormsDocument`).
-The loop runs under `refs-drains`, named apart from every earlier build's forms drain for the reason the one-source queue's paragraph above gives, on the one connection the lease pool reserves for the reference drains.
-A process of each build can take one source in one period, which costs work and loses nothing.
-This build re-indexes a row only under the source's owner lock, and only while the row holds the `enqueued_at` it was listed with (`refs.StillOwed`).
-After a rollback to the release before the relay keeps writing a row for each source that release settles, which the next release drains.
+The duty that drains `refs_forms_owed` drains this queue too, one pass in each tick after the live queue of the Decisions page and before its bootstrap queue, with a cursor, a memo of the documents it found live ahead and a log line of its own (`queue=refs_store_forms_owed`), and it indexes each document with this build's own pass (`docs.drainFormsDocument`).
+The duty's current lease, `refs-forms-result`, differs from `refs-forms-decisions` and `refs-forms`, the leases of older builds that predate this store queue.
+A process of either older build serves a period of its own forms duty without draining this store queue.
+Under a shared name, this build's process would find that period served and skip its pass.
+So in a roll forward or back, the queue would wait while such a process kept serving each period first.
+After a rollback to either older build the relay keeps writing a row for each source that build settles, which a build that reads the store forms drains.
 `create trigger` takes `SHARE ROW EXCLUSIVE` on `refs_forms_owed`, which both builds' writes of a text insert into, so the migration waits for each writer of the table, within the runner's lock timeout, and is tried again;
 it holds that table's lock alone, for milliseconds, and touches no row.
 
@@ -5007,9 +4842,9 @@ It inserts each deleted row into `refs_result_forms_owed` only while its source 
 `ON CONFLICT (kind, id) DO NOTHING` keeps an already-owed row's `enqueued_at`.
 This build clears its relayed row in the statement after the delete from `refs_forms_owed`, in the existing statement that clears the Decisions and store forms queues (`refs.queueSettleSourceOwed`, `ItemIndexing.queueRecordIndexed` and `refs.settleRelayedFormsStatement`); where a physical document removal clears those queues, it clears this one in the same statement.
 The statement order matters because the relay fires at the end of the first statement: a delete beside it in a common table expression would run before the relay.
-The reference drains' loop drains this queue too, one pass in each round after the store forms queue and before the Decisions page's bootstrap queue, indexing documents with this build's own pass (`docs.newRefsDrains`, `docs.drainFormsDocument`).
-The loop runs under `refs-drains`, named apart from every earlier build's forms drain, `refs-forms`, `refs-forms-decisions`, `refs-forms-store` and `refs-forms-result`, for the reason the one-source queue's paragraph above gives: the release before uses `refs-forms-store` and drains the store queue but not this result queue, while older builds use `refs-forms-decisions` or `refs-forms` and leave more queues owed.
-Sharing a lease would let an earlier build serve the period without draining the result queue and make this build skip its pass (`docs.RefsDrainsLease`, `duty.Exclusive`).
+The duty drains this queue once per tick, after the store forms queue and before the Decisions page's bootstrap queue, indexing documents with this build's own pass (`docs.newFormsDrains`, `docs.drainFormsDocument`).
+Its lease is `refs-forms-result`: the release before uses `refs-forms-store` and drains the store queue but not this result queue, while older builds use `refs-forms-decisions` or `refs-forms` and leave more queues owed.
+Sharing a lease would let an earlier build serve the period without draining the result queue and make this build skip its pass (`docs.RefsFormsLease`, `duty.Exclusive`).
 After a rollback to the release before the relay keeps writing result-queue rows that build cannot clear, for a later build that drains them.
 `create trigger` takes `SHARE ROW EXCLUSIVE` on `refs_forms_owed`, alone in this migration's transaction, so it can wait for the table's writers and hold writes behind it until commit, under the runner's lock timeout.
 The migration rewrites no stored row.
@@ -5114,8 +4949,7 @@ A merged row takes both from its `pull_request` envelope or GitHub's answer.
 A write without merge fields keeps their stored values (`delivery.UpsertPullRequestHead`).
 An open row stores neither, because GitHub's open-pull-request `merge_commit_sha` is a test merge.
 Stored merges sort by `merged_at`, newest first, then number (`delivery.Attributor.MergeOfIssue`, `MergeIn`, `delivery.LandingOf`).
-The results reader owes a missing merge time to the delivery reconcile, in one read for every row that lacks one, where a rule older than this build's `delivery.AttributionRuleVersion` last judged the row, and answers from the stored rows.
-A row the current rule judged with no merge time has had GitHub's answer already, so no read owes it again.
+The results reader fills missing times before choosing a merge.
 If a needed time remains unknown, the merged set stays unordered.
 `event_at` records an attribution update, not a merge time.
 `delivery.AttributionRuleVersion` is 12, so reconciliation offers each stored merged row once more.
@@ -5125,7 +4959,7 @@ Rule 12 makes a cited GitHub issue whose linking issue resolves to another repos
 Each pass offers at most `delivery.RejudgedHeadsPerPass` rows, whose refresh reads both columns from GitHub.
 `pull_request_heads_merged_head_ref` indexes `(lower(repo), head_ref)` for merged rows.
 It finds merged pull requests whose head was an integration branch, so the reader can follow its recorded landing.
-`commit_holds` records whether a commit holds a merge, keyed by lowercased `(repo, commit_sha, merge_sha)`: the results read reads it (`delivery.ReadStoredCommitHolds`), and the delivery reconcile writes it (`storeCommitHold`).
+`commit_holds` records whether a commit holds a merge, keyed by lowercased `(repo, commit_sha, merge_sha)` (`delivery.Branches.CommitHolds`).
 Commits cannot change, so both yes and no persist.
 A failed read is never stored.
 `deploys` records each program's build and deploy time.
@@ -5403,11 +5237,11 @@ a recorded result is compared with those heads in every deployment, and behind t
 A failed head pass is logged, and named in `delivery_settings.last_error` beside the other steps' failures when the pass reached them.
 The head pass also takes every merged row that no read of GitHub has reached since its last write, whatever its issue, and every open or merged row an older rule judged, and offers such a row once after each write that left it unread and once per rule version (`20261128191029_pull_request_heads_merged_unread_any_issue` above, `delivery.AttributionRuleVersion`, `20261105070440_pull_request_heads_attribution_rule` below).
 A pull request merged under an older rule keeps whatever that rule concluded, and nothing else ever looks at a merged row again, so without that arm a result at such a merged head would stand at no basis, or at the head of an issue the pull request no longer names, for good.
-Outside the reconcile, the `pull_request` envelope and the read-through after recording a result write the row (`delivery.Attributor.ReadThroughCommitPulls`).
-A results read never reads those pull requests itself: it owes a missing or stale lookup to the reconcile (`GET /api/v1/issues/{key}/results` in the [HTTP API v1 reference](https://cybermonklabs.github.io/legion/dispatch/reference/api-v1/)).
+The row is written outside the reconcile by the `pull_request` envelope, and by the read-through made for a commit that heads no pull request Dispatch knows (`delivery.Attributor.ReadThroughCommitPulls`):
+a recorded result makes one, and so does the read of an issue's results (`GET /api/v1/issues/{key}/results` in the [HTTP API v1 reference](https://cybermonklabs.github.io/legion/dispatch/reference/api-v1/)).
 `pull_request_heads_issue_head` answers the heads one issue's checks are compared with, `pull_request_heads_open_stale` the reconcile's open rows, `pull_request_heads_merged_unread` and `pull_request_heads_merged_rule` its merged rows
 — the first partial on `state = 'merged' and checked_at is null` (`20261128191029_pull_request_heads_merged_unread_any_issue`), the second on `state = 'merged'` and keyed by `attribution_rule` (`20261111060005_pull_request_heads_merged_rule`)
-— and `pull_request_heads_repo_head` (`20261105112616`, below) the question the results read asks before it owes a lookup:
+— and `pull_request_heads_repo_head` (`20261105112616`, below) the question the results read asks before it reads GitHub:
 whether any open or merged stored pull request has this commit of this repository as its head.
 A new table, as above.
 
@@ -5423,7 +5257,7 @@ A build from before `20261107234701`'s release still serves on the schema that d
 A new table, as above.
 
 Migration `20261107234701_branch_commits` creates `branch_commits`, what Dispatch's GitHub App answered about one commit of one branch of one repository: whether that branch carries it.
-A result for an `after_merge` check can stand on the work's merged branch or the default branch, and a `default_branch` result only on the default branch; the results read uses the stored answer for each branch and owes a missing or stale answer to the delivery reconcile.
+A result for an `after_merge` check stands at a commit on the branch the check's issue's pull request merged into or on the repository's default branch, and one for a `default_branch` check only at a commit on the repository's default branch, so the question the results read asks names a branch and the answer is kept under one; the answer is read when the results are read, never written by a push, so this cache keeps those reads off GitHub.
 Its primary key is `(repo, branch, sha)` — the repository, the branch as GitHub names it, and the 40-hex commit — with `on_branch`, GitHub's answer, and `checked_at`, when it was read.
 A yes is kept for good, since a rewrite of a branch does not undo that the work reached it, and a no is re-read after five minutes, on every branch alike, since a commit merges later.
 Recording a merged pull request writes one row of its own: the merge commit is on its base branch, which GitHub's merge proves and nothing can prove later (`delivery.UpsertPullRequestHead`): in a repository that deletes a branch when its pull request merges and merges by squash, no later compare read can show that commit on the base, and the default branch holds a squash of it instead.
@@ -5432,26 +5266,6 @@ It is a new table and not a `branch` column on `default_branch_commits`, whose p
 So the release that added this table wrote nothing to `default_branch_commits` and left it as it was.
 The table starts empty, with no backfill: a `default_branch_commits` row named no branch, and the default branch it was asked about may since have been renamed, so no backfill could be faithful and every answer is earned again with one GitHub read.
 A new table, as above.
-
-Migration `20261205172053_comparison_reads_owed` creates the results read's one queue of missing or stale GitHub comparison answers.
-Its primary key is `(kind, repo, ref, sha, number)`; `kind` selects a commit's pull requests, a repository's default branch, a commit's place on a branch, a commit's hold of a merge, or a merged pull request.
-`issue_keys` holds at most 1,000 owing issues, and `missing_issue_keys` the subset whose reads found no answer; the others found a stale answer.
-An upsert adds keys within that bound, keeps missing over stale, and advances `revision`, while retaining `owed_at` and failed `reads`.
-The delivery reconcile settles only its selected revision; a newer revision remains, with the issues it woke marked stale.
-`comparison_reads_owed_order` indexes `((kind <> 'default_branch'), reads, owed_at)`, the reconcile's order: the default-branch rows first, then the rows read the fewest times, then the rows owed longest.
-
-Migration `20261205172054_repository_default_branches` stores each repository's default branch, its `readable` flag and `read_at`, keyed by its canonical lowercased name.
-A refusal preserves the previous branch name and sets `readable` false.
-The answer is fresh for five minutes; a stale row still answers and owes a refresh.
-
-Migration `20261205172055_branch_compare_refusals` stores a branch's refused compare read, keyed by `(repo, branch)` with `refused_at`.
-Repository names are canonical and lowercased; branch names remain case-sensitive.
-A refusal is fresh for five minutes and answers only a commit with no stored branch answer.
-An answered compare deletes the refusal; the repository's stored default branch gets no refusal row.
-
-All three migrations create new tables that the previous release neither reads nor writes, so the releases can roll together.
-The boot's rename pass writes each table's `repo`, retaining its other fields and deleting collisions as described below.
-Rolling back past these migrations is an image rollback alone; the tables and their version rows remain.
 
 Migrations `20261105093500_user_threads_dismissed_at` through `20261105093507_user_agent_thread_dismissed_clear` are the Inbox's dismissal:
 a thread stays in a person's Inbox, read or not, until they dismiss it.
@@ -5518,7 +5332,7 @@ One GitHub repository under two names was two repositories to Dispatch:
 The pair lives on this row because this row is where Dispatch already held the old name, the operator set it through the settings route of the release that added it, under the authority that set a mapping, and Dispatch asks GitHub nothing:
 a name a repository was renamed away from cannot be read at all, so a rename is declared, never discovered.
 The canonical name of a repository is the new name of its pair, else the name itself, compared case-insensitively (`refs.Renames.Canonical`, and `refs.CanonicalRepoSQL` inside a statement), over the pairs the server reads once at boot (below), and these sites read it:
-both sides of the attribution's hold (`attributionHeld`) and its link sources, which compare a URL under both names of a pair (`attributionCandidates`); the repository the results read compares in and owes reads of, and the record route asks GitHub about (`checkIssueRepository`), and a result's linked repository (`commitRepositoryOf`, `linkedPullRequestTerms`); the key every writer of a `pull_request_heads` row uses (`Attributor.refreshPullRequestHead`, `Attributor.readCommitPulls` under `ReadThroughCommitPulls`, and `Intake.recordPullRequestHead`), which re-keys a row stored under an old name and drops that row (`upsertHeadUnderCanonicalName`); the issue reference read, which finds a link under either name (`GET /api/v1/issues/resolve`, `resolveIssueRef`); and the CI reconcile, which reads every repository it covers under the name it has now, so no pass asks GitHub about a name it cannot read (`cireconcile`, `Reconciler.covered`).
+both sides of the attribution's hold (`attributionHeld`) and its link sources, which compare a URL under both names of a pair (`attributionCandidates`); the repository the results route asks GitHub about (`checkIssueRepository`) and a result's linked repository (`commitRepositoryOf`, `linkedPullRequestTerms`); the key every writer of a `pull_request_heads` row uses (`Attributor.RefreshPullRequestHead`, `Attributor.ReadCommitPulls` under `ReadThroughCommitPulls`, and `Intake.recordPullRequestHead`), which re-keys a row stored under an old name and drops that row (`upsertHeadUnderCanonicalName`); the issue reference read, which finds a link under either name (`GET /api/v1/issues/resolve`, `resolveIssueRef`); and the CI reconcile, which reads every repository it covers under the name it has now, so no pass asks GitHub about a name it cannot read (`cireconcile`, `Reconciler.covered`).
 A column check refuses a repository renamed to itself, and the route that wrote the pairs refused a pair whose target was itself renamed and a rename of a repository another mapping already pointed at, so the canonical name is one step away and no cycle exists.
 The listener holds the other half of a rename:
 `ENVOY_GITHUB_REPOSITORY_RENAMES` publishes every GitHub envelope of the current repository a second time under its former name, so the operator configures there each pair the rows hold (`packages/envoy/deploy/README.md`, "Listener configuration").
@@ -5546,8 +5360,8 @@ It gives that one value, which nothing changes after the read (`refs.Renames`), 
 A read that fails is logged at ERROR and counted as a failure of the pass below, and the server then serves with no pairs.
 
 Before it serves, the boot writes the new name of each pair in place of the old name in every stored repository field of Dispatch (`store.RewriteRenamedRepositories`, a boot task bounded at 30 s), but for the fields it never writes (below).
-It writes twenty-seven lines of fields in this order, each line in one transaction:
-`issues.repo`, `projects.default_repo`, `issue_facts.repo`, `check_results.commit_repo`, `issue_external_links.url`, `pull_request_heads.repo` and `.url`, `pull_request_closes.repo`, `pull_request_reads_owed.repo`, `pull_request_link_reads.repo`, `pull_request_attribution_moves.repo`, `commit_pull_reads.repo`, `branch_commits.repo`, `commit_holds.repo`, `comparison_reads_owed.repo`, `repository_default_branches.repo`, `branch_compare_refusals.repo`, `deploys.repo` and `.generation`, `pull_request_deploys.repo`, `delivery_pull_requests.repo`, `.url` and `.attribution_cited_issues`, `delivery_runs.repo` and `.url` with `delivery_run_jobs.repo`, `delivery_run_warnings.repo`, `delivery_changes.repo`, `delivery_settings.deploy_repo` and `.excluded_repos`, `delivery_reconcile_progress.scope`, `architecture_sources.repo`, `ci_reconcile_passes.cursor_repository` and `spec_check_run_reads.repository`.
+It writes twenty-three lines of fields in this order, each line in one transaction:
+`issues.repo`, `projects.default_repo`, `issue_facts.repo`, `check_results.commit_repo`, `issue_external_links.url`, `pull_request_heads.repo` and `.url`, `pull_request_closes.repo`, `pull_request_reads_owed.repo`, `pull_request_link_reads.repo`, `pull_request_attribution_moves.repo`, `commit_pull_reads.repo`, `branch_commits.repo`, `commit_holds.repo`, `deploys.repo`, `delivery_pull_requests.repo`, `.url` and `.attribution_cited_issues`, `delivery_runs.repo` and `.url` with `delivery_run_jobs.repo`, `delivery_run_warnings.repo`, `delivery_changes.repo`, `delivery_settings.deploy_repo` and `.excluded_repos`, `delivery_reconcile_progress.scope`, `architecture_sources.repo`, `ci_reconcile_passes.cursor_repository` and `spec_check_run_reads.repository`.
 A `pull_request_texts` row names its head row by a foreign key with `on update cascade` and `on delete cascade`, so it follows that row's new name, and goes with a head row the pass deletes.
 A name matches when its lower case is the pair's old name.
 A URL matches when its host is `github.com` or `www.github.com` and its first two path segments are the old `owner/name` in any case, and the pass writes the new `owner/name` there and keeps every other character.
@@ -5577,12 +5391,13 @@ an issue's own repository and its external link URLs on a create and a patch, a 
 The attribution of pull requests, the results read, the writers of `pull_request_heads`, the issue reference read (`GET /api/v1/issues/resolve`) and the CI reconcile still read the pairs (`refs.Renames`, `refs.CanonicalRepoSQL`).
 So a row that a failed pass left on an old name still attaches its pull requests.
 
-Migration `20261105112616_pull_request_heads_repo_head` creates `pull_request_heads_repo_head` on `pull_request_heads (lower(repo), head_sha)`, the index behind the question the results read asks before it owes a commit-pulls lookup:
+Migration `20261105112616_pull_request_heads_repo_head` creates `pull_request_heads_repo_head` on `pull_request_heads (lower(repo), head_sha)`, the index behind the question the results read asks before it reads GitHub about a commit:
 has any open or merged stored pull request this commit of this repository as its head, whatever issue it is attributed to (`delivery.HeadStoredAt`)?
-A `before_merge` result whose commit heads no stored pull request can owe a lookup that the delivery reconcile reads through GitHub, on the reconcile's own clock (`delivery.Attributor.readThroughCommitPulls`).
-This lets a result recorded before its pull request opened come to stand at that head.
-A stored head needs no such lookup: its events keep it current, and the reconcile reads it when a write leaves it unread or an older rule judged it.
-So a child's result on its parent's tab whose commit heads the child's own pull request owes no lookup (`comparisonReader.owePulls`, `headStoredAt`).
+A `before_merge` result whose commit heads no row attributed to the check's own issue is read through GitHub, which is how a result recorded before its pull request opened comes to stand at that head, and that read can repair nothing for a commit Dispatch already holds an open or merged pull request for:
+the pull request's own events keep such a row current, the reconcile reads it whenever a write leaves it unread, and offers it once per rule version, so asking GitHub again from a read teaches nothing.
+So the read asks this first, and a child's result on its parent's tab
+— whose commit heads the child's own pull request, attributed to the child
+— costs no GitHub call at all (`api/results_comparison.go`, `comparisonReader.readThroughHead`).
 A closed-unmerged row counts for nothing there:
 it is a basis for no result, no pass of Dispatch's reads it again, and a pull request closed at a commit does not stop another being opened from the same head, so counting one would leave every result at that commit standing at no basis for good.
 The key is `lower(repo)` because that read compares the repository without case, as every other comparison of a repository does (`refs.CanonicalRepoSQL`):
@@ -6724,7 +6539,7 @@ The check scores the project's issues whose status is not `done`, less the new i
 the terms are the related-item check's own (`pickRelatedTerms`, `api/related_terms.go`), and the statement drives from them into `issues.search` and `document_search`, so each term is one probe of a GIN index and no candidate's spec vector is read more than once per term.
 Every lexeme an issue key contributes is dropped from those terms, so a spec that cites the nearest issue it ruled out is not refused for citing it.
 Because no key is scored, titles filed from one template, one for each issue they concern, would score as copies of each other;
-so the scoring statement leaves a candidate out when both titles name issue keys (`[A-Z][A-Z0-9]{1,9}-[1-9][0-9]*`, `dispatchwire.IssueKeyFragment` as a word, which also reads a word such as `SHA-256`) and the new title names neither the candidate's own key nor any key the candidate's title names (`duplicateNamesAnotherIssue`, a condition inside the statement, before its limit of five candidates).
+so the scoring statement leaves a candidate out when both titles name issue keys (`[A-Z][A-Z0-9]{1,9}-[0-9]+`, which also reads a word such as `SHA-256`) and the new title names neither the candidate's own key nor any key the candidate's title names (`duplicateNamesAnotherIssue`, a condition inside the statement, before its limit of five candidates).
 A key in a spec does not count.
 A text whose picked terms number fewer than `duplicateMinTerms` (3), or that holds no more than three lexemes of its own, is not scored at all:
 a share of one or two terms is 1.0 against any issue that holds them.
@@ -6893,7 +6708,7 @@ Those writes determine whether a run still lists and counts the document, and wh
 The [document guide](../../../../docs/site/src/content/docs/dispatch/documents.md) describes the document page.
 The [HTTP API reference](https://cybermonklabs.github.io/legion/dispatch/reference/api/) and [HTTP API v1 reference](https://cybermonklabs.github.io/legion/dispatch/reference/api-v1/) list the document lifecycle routes and their refusals from the source declarations in `internal/dispatch/api/route_*.go`.
 Read these descriptions in the same checkout, or generate the reference pages from the same build, rather than using a deployed page from another build.
-A write on a context with no run appends none, so the block-index reconciliation tick, which indexes a version of more than 1,600 blocks or one with no rendering out of its request, names no run.
+A write on a context with no run appends none, so the block-index reconciliation tick, which indexes a version of more than 2,000 blocks or one with no rendering out of its request, names no run.
 A document's settlement carries no run either (`docs.Service.settleRoomWithin`), even the one an issue's close runs on the closer's context before it closes (`settleIssueBeforeClose`): it saves what the room's writers left in it, so the asks it retracts or restores and the blocks it indexes name no run.
 
 The delete of a comment or an issue message whose text a run gave its model ends that run's stream for every reader after it, as the stream route's description in `GET /api/v1` says (`goingWithdrawal`, `internal/dispatch/api/going.go`).
@@ -7511,7 +7326,7 @@ The reasons, which `asof.AbsentFields` gives for each member:
   An event log's ask events keep their wording, which is each event's own record.
   `GET /api/v1/asks/open` leaves out no wording: the restore writes only an ask decided before the edit that it undoes, so the record gives the wording of each ask open at the cut.
 
-- A check's version and digest, and whether a check's words moved after a result, come from the block index, which can be written after the version is saved: a write leaves it to the block-index reconciliation for a version of more than 1,600 blocks or whose tree does not render as its markdown, and the reconciliation re-indexes a version in place.
+- A check's version and digest, and whether a check's words moved after a result, come from the block index, which can be written after the version is saved: a write leaves it to the block-index reconciliation for a version of more than 2,000 blocks or whose tree does not render as its markdown, and the reconciliation re-indexes a version in place.
   No record gives the time of that write, so an answer at any cut leaves out each check's `version` and `sha256` and each result's `check_words_moved`, whatever the block index holds.
 
 - An ask's part ids and revision: no writer stores them in an ask's events, so no record gives them at a cut.
@@ -7892,10 +7707,10 @@ The [reference reads](../../internal/dispatch/api/references.go) check that the 
 
 - `409 BLOCK_INDEX_OWED`
 
-  A route named a block of a document whose block index is owed: no `document_block_versions` row of the document holds a version, as a write of more than 1,600 blocks leaves the index to the block-index reconciliation, and the index holds no record of the document's newest version (`document_indexed_versions`), so `document_blocks` holds an earlier version's rows or none, and no row says which blocks the owed version holds (`refs.OwedBlockNode`, `blockIndexOwedSQL`).
+  A route named a block of a document whose block index is owed: no `document_block_versions` row of the document holds a version, as a write of more than 2,000 blocks leaves the index to the block-index reconciliation, and the index holds no record of the document's newest version (`document_indexed_versions`), so `document_blocks` holds an earlier version's rows or none, and no row says which blocks the owed version holds (`refs.OwedBlockNode`, `blockIndexOwedSQL`).
   `rebuild-refs` marks every document owed a re-index, its row holding no version (`refs.RebuildAll`), and a document whose newest version the index recorded owes nothing here all the same: `document_blocks` holds that version's rows, and its blocks answer from them as before, while a document whose newest version the index has not recorded stays owed.
   The routes are the node routes under `/api/v1/issues/{key}/nodes/{id}/` (`{id}`, and a pointer's `to` and `from`), `POST /api/v1/issues/{key}/lenses` (`on`, `triggered_by`) and `/risks` (`lens`, `prevented_by`), the pre-mortem conversion's checks, `GET /api/v1/lenses?on=` and an unpinned `GET /api/v1/references` or `GET /api/v2/references` read.
-  A decision or a reading resolves through its node wherever the store holds one that is not `gone` (`writeStatedBlock`, `owedBlock`): a write of more than 1,600 blocks states one for each decision and reading its version holds and takes `gone` each one it no longer holds, while a write that runs no typed-node pass - one whose tree does not render as its markdown, and an older build's - leaves the nodes an earlier version's pass left, so a decision the owed version added is then this refusal, and one it dropped still resolves on the node routes, while the references reads, which read its text at the owed version, answer it this refusal (`blockWithText`).
+  A decision or a reading resolves through its node wherever the store holds one that is not `gone` (`writeStatedBlock`, `owedBlock`): a write of more than 2,000 blocks states one for each decision and reading its version holds and takes `gone` each one it no longer holds, while a write that runs no typed-node pass - one whose tree does not render as its markdown, and an older build's - leaves the nodes an earlier version's pass left, so a decision the owed version added is then this refusal, and one it dropped still resolves on the node routes, while the references reads, which read its text at the owed version, answer it this refusal (`blockWithText`).
   Every other block is this refusal, whether or not an earlier version's row stands for it, naming the document and the owed version, with `Retry-After: 30`, the reconciliation's period (`docs.BlockIndexReconcileInterval`).
   The references read answers such a block's text from the owed version's stored markdown (`owedBlockText`) and its last change as the reconciliation records it when it indexes that version (`refs.KeepUnchangedVersion`), but for a block whose text only another renderer version's respelling moved, which answers the owed version while the index is owed.
   A process parses each owed version once and keeps the block texts of the 32 versions it read last (`refs.VersionTexts`), so the first read of each owed version in a process pays the parse and a later read of it reads nothing.
