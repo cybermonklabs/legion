@@ -251,7 +251,7 @@ func TestAScopeOverrideAnswersOnlyTheFactsItAccepts(t *testing.T) {
 	if got := ScopeOf(Push{Repo: scopeRepo, Branch: "legion/" + scopeIssue}); !reflect.DeepEqual(got, treelock.Exclusive()) {
 		t.Errorf("ScopeOf(Push) under the override = %+v, want exclusive", got)
 	}
-	if got := ScopeOf(DispatchIssue{Key: scopeIssue}); !reflect.DeepEqual(got, treelock.ForIssues(scopeIssue)) {
+	if got := ScopeOf(DispatchIssue{Key: scopeIssue, Status: "in_progress", HandedOver: true}); !reflect.DeepEqual(got, treelock.ForIssues(scopeIssue)) {
 		t.Errorf("ScopeOf(DispatchIssue) under the override = %+v, want its own rule", got)
 	}
 	restore()
