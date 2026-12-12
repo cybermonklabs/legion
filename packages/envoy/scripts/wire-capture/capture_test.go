@@ -6,9 +6,13 @@ import (
 	"bytes"
 	"context"
 	"crypto/hmac"
+	"crypto/rand"
+	"crypto/rsa"
 	"crypto/sha256"
+	"crypto/x509"
 	"encoding/hex"
 	"encoding/json"
+	"encoding/pem"
 	"fmt"
 	"io"
 	"maps"
@@ -20,6 +24,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -31,6 +36,7 @@ import (
 	"github.com/sjawhar/envoy/internal/catchup"
 	"github.com/sjawhar/envoy/internal/catchup/catchuptest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
+	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testnats/wirerecord"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
@@ -430,6 +436,9 @@ func listeningAddress(output string) string {
 	return ""
 }
 
+// startDispatch starts envoy-dispatch with a GitHub App of the capture's own (appKey) whose GitHub
+// is the capture's stand-in (fakeGitHub): without an App key Dispatch leaves its delivery intakes
+// idle, and those are the intake the fixture's intake steps drive.
 func (st *stack) startDispatch(t *testing.T) {
 	t.Helper()
 	home := t.TempDir()
@@ -445,6 +454,10 @@ func (st *stack) startDispatch(t *testing.T) {
 		"DISPATCH_LISTEN_HOST=127.0.0.1",
 		"DISPATCH_PORT="+strconv.Itoa(held.Port),
 		"DISPATCH_WEB_DIST="+home,
+		"DISPATCH_APP_CLIENT_ID=Iv1.wire-capture",
+		"DISPATCH_APP_ID=1",
+		"DISPATCH_APP_PEM_B64="+appKey(t),
+		"DISPATCH_GITHUB_API_BASE="+fakeGitHub(t),
 	)
 	held.Pass(cmd, "DISPATCH_LISTEN_FD")
 	dispatch := st.start(t, dispatchProgram, cmd)
@@ -496,6 +509,45 @@ func (st *stack) startCatchup(t *testing.T) {
 	})
 }
 
+// appPEM is the private key of the capture's GitHub App, made once for the whole run.
+var appPEM = sync.OnceValues(func() (string, error) {
+	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		return "", err
+	}
+	return string(pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(key)})), nil
+})
+
+// appKey is the capture's GitHub App private key as PEM.
+func appKey(t *testing.T) string {
+	t.Helper()
+	key, err := appPEM()
+	if err != nil {
+		t.Fatalf("make the GitHub App key: %v", err)
+	}
+	return key
+}
+
+// fakeGitHub is a GitHub of the capture's own for Dispatch's App, so no request reaches
+// api.github.com: the App and its webhook deliveries, no installation, and 404 for any other read,
+// which every reader of Dispatch takes as a read that found nothing or failed. A pull request's
+// head is then written from its envelope alone, as Dispatch writes it when its commit messages
+// cannot be read.
+func fakeGitHub(t *testing.T) string {
+	t.Helper()
+	return githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/app":
+			_, _ = io.WriteString(w, `{"id":1,"slug":"wire-capture","name":"Wire capture","client_id":"Iv1.wire-capture"}`)
+		case "/app/installations", "/app/hook/deliveries":
+			_, _ = io.WriteString(w, `[]`)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+			_, _ = io.WriteString(w, `{"message":"Not Found"}`)
+		}
+	}})
+}
+
 // freePort is a loopback port no socket held when it was read, for a program that opens its port
 // itself and takes no socket it inherits.
 func freePort(t *testing.T) int {
@@ -539,50 +591,60 @@ func (st *stack) writeLogs() {
 }
 
 // run takes each step of the fixture in order, each waiting for its own effect before the next.
+// Each step is a subtest of its own, so a step whose effect never comes fails by its name and the
+// steps after it still run, and the capture still compares what they recorded.
 func (st *stack) run(t *testing.T) {
 	t.Helper()
 	for i, step := range st.fixture.Steps {
-		t.Logf("%s on %s: step %d, %s: %s", st.label, st.store.name, i+1, step.Kind, step.Name)
-		switch step.Kind {
-		case "dispatch_started":
-			st.dispatchStarted(t)
-		case "register":
-			st.register(t, step)
-		case "github_webhook":
-			st.githubWebhook(t, step)
-		case "send":
-			st.expectSuccess(t, step, st.send(t, step))
-		case "publish":
-			st.expectSuccess(t, step, st.publish(t, step))
-		case "role_claim":
-			st.expect(t, step, st.listener(t, http.MethodPost, "/v1/roles/set", map[string]string{"session_id": step.Session, "role": step.Role}), http.StatusOK)
-		case "role_lane_forward":
-			st.roleLane(t, step, clientPublish(agentSubjects+step.Session))
-		case "role_lane_refused":
-			st.roleRefused(t, step)
-		case "role_lane_malformed":
-			st.roleLaneMalformed(t, step)
-		case "takeover_claim":
-			st.takeoverClaim(t, step)
-		case "dispatch_write":
-			st.dispatchWrite(t, step)
-		case "intake_acknowledged":
-			st.awaitCount(t, dispatchProgram, "envoy-dispatch's intake to acknowledge a delivery", intakeAnswer(acknowledged), 1)
-		case "intake_handback":
-			st.intakeHandback(t, step)
-		case "natstail":
-			st.natstail(t, step)
-		case "publish_denied":
-			st.publishDenied(t, step)
-		case "send_unacknowledged":
-			st.sendUnacknowledged(t, step)
-		case "send_undeployed":
-			st.sendUndeployed(t, step)
-		case "catchup_endpoints":
-			st.catchupEndpoints(t)
-		default:
-			t.Fatalf("step %d is of the kind %q, which the capture does not run", i+1, step.Kind)
-		}
+		t.Run(fmt.Sprintf("%s_on_%s_step_%02d_%s", st.label, st.store.name, i+1, step.Kind), func(t *testing.T) {
+			st.step(t, i, step)
+		})
+	}
+}
+
+// step takes step, the fixture's step i, and waits for its effect.
+func (st *stack) step(t *testing.T, i int, step step) {
+	t.Helper()
+	t.Logf("%s on %s: step %d, %s: %s", st.label, st.store.name, i+1, step.Kind, step.Name)
+	switch step.Kind {
+	case "dispatch_started":
+		st.dispatchStarted(t)
+	case "register":
+		st.register(t, step)
+	case "github_webhook":
+		st.githubWebhook(t, step)
+	case "send":
+		st.expectSuccess(t, step, st.send(t, step))
+	case "publish":
+		st.expectSuccess(t, step, st.publish(t, step))
+	case "role_claim":
+		st.expect(t, step, st.listener(t, http.MethodPost, "/v1/roles/set", map[string]string{"session_id": step.Session, "role": step.Role}), http.StatusOK)
+	case "role_lane_forward":
+		st.roleLane(t, step, clientPublish(agentSubjects+step.Session))
+	case "role_lane_refused":
+		st.roleRefused(t, step)
+	case "role_lane_malformed":
+		st.roleLaneMalformed(t, step)
+	case "takeover_claim":
+		st.takeoverClaim(t, step)
+	case "dispatch_write":
+		st.dispatchWrite(t, step)
+	case "intake_acknowledged":
+		st.awaitCount(t, dispatchProgram, "envoy-dispatch's intake to acknowledge a delivery", intakeAnswer(acknowledged), 1)
+	case "intake_handback":
+		st.intakeHandback(t, step)
+	case "natstail":
+		st.natstail(t, step)
+	case "publish_denied":
+		st.publishDenied(t, step)
+	case "send_unacknowledged":
+		st.sendUnacknowledged(t, step)
+	case "send_undeployed":
+		st.sendUndeployed(t, step)
+	case "catchup_endpoints":
+		st.catchupEndpoints(t)
+	default:
+		t.Fatalf("step %d is of the kind %q, which the capture does not run", i+1, step.Kind)
 	}
 }
 
