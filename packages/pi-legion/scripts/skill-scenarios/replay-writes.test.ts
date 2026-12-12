@@ -648,6 +648,57 @@ test("replay writes give each filing the next key of its project, then a spare k
   ]);
 });
 
+// Catches: an issue's dependency list read under one of needs and blocked_by alone, or as two
+// lists, or chosen otherwise than Dispatch chooses it (api/issue_relations.go decodeIssueWaits): a
+// non-null needs ahead of blocked_by, a null member read as an absent one, [] as a cleared list;
+// or a captured read that holds no needs given one by a write that names no dependency.
+test("a filing and an update give the issue's one dependency list as both needs and blocked_by", async () => {
+  const { needs: _needs, ...earlier }: Record<string, unknown> = {
+    ...capturedIssue(),
+    blocked_by: ["DEMO-9"],
+  };
+  const writes = replay(
+    [
+      capturedAnswer("/api/v1/issues/DEMO-21", earlier),
+      ...capture.filter((read) => read.path !== "/api/v1/issues/DEMO-21"),
+    ],
+    { at, filed: ["DEMO-30", "DEMO-31"] }
+  );
+  const lists = (key: string) => {
+    const { body } = served(writes, `/api/v1/issues/${key}`);
+    return [body.needs, body.blocked_by];
+  };
+  const answers = [];
+  for (const members of [{}, { needs: ["DEMO-21"], blocked_by: ["DEMO-9"] }]) {
+    const sent = await send(writes, "POST", "/api/v1/issues", {
+      project: "DEMO",
+      title: "A child",
+      ...members,
+      actor,
+    });
+    answers.push([sent.status, ...lists(Filed.parse(sent.body).key)]);
+  }
+  for (const members of [
+    { title: "Retitled" },
+    { needs: null, blocked_by: ["DEMO-30"] },
+    { needs: null, blocked_by: null },
+    { blocked_by: [] },
+    { needs: [], blocked_by: ["DEMO-31"] },
+  ]) {
+    const sent = await send(writes, "PATCH", "/api/v1/issues/DEMO-21", { ...members, actor });
+    answers.push([sent.status, ...lists("DEMO-21")]);
+  }
+  expect(answers).toEqual([
+    [201, [], []],
+    [201, ["DEMO-21"], ["DEMO-21"]],
+    [200, undefined, ["DEMO-9"]],
+    [200, ["DEMO-30"], ["DEMO-30"]],
+    [200, ["DEMO-30"], ["DEMO-30"]],
+    [200, [], []],
+    [200, [], []],
+  ]);
+});
+
 // Catches: a fenced example recorded as a plan task. The recorded tasks and served blocks must
 // come from the same canonical parser output, including fences beside indented code.
 test("the stand-in records only the canonical task blocks beside fenced examples", async () => {

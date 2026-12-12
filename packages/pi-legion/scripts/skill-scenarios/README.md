@@ -130,6 +130,8 @@ The routes answered are the ones the write commands of the owners' real planning
 
 - `POST /api/v1/issues` (`dispatch issue`, with its spec and `--parent`).
 - `PATCH /api/v1/issues/<KEY>` and, for a closing reason, `POST /api/v1/issues/<KEY>/messages` (`dispatch issue-update`); a closed issue refuses `409 ISSUE_CLOSED` except a rank, components, external links that add no URL, or a reopening status, alone or together. Every other field waits for a separate reopen, and closing it again is refused (`issue_patch.go writeIssue`).
+  A filing or an update names the issue's dependency list by `needs` where that is a list, else by `blocked_by`: a member sent as null names none, `[]` clears the list, and a write that names none leaves it as it was (`issue_relations.go decodeIssueWaits`).
+  The reads of an issue the run filed or gave a list give that one list as both `needs` and `blocked_by`, as Dispatch's `model.NormalizeIssueDependencies` does; a captured issue the run gave no list keeps the members its read was captured with.
 - `POST` and `DELETE /api/v1/issues/<KEY>/claim` (`dispatch claim`, `--release`).
 - `POST /api/v1/issues/<KEY>/comments` (`dispatch comment`: on the issue, on a document's quote, a reply, a reply under an ask); a closed issue takes each of these, as Dispatch's does, and refuses a suggestion `409 ISSUE_CLOSED` (`lockCommentOwner`).
 - `POST /api/v1/issues/<KEY>/artifacts` (`dispatch artifact`: JSON for `--content` and `--content-file`, multipart for `--path`, and a later version with `--force --precondition-json`); an upload to a closed issue is refused `409 ISSUE_CLOSED` before its body is read, naming no `Idempotency-Key`, as Dispatch refuses it ahead of its keyed layer (`refuseUploadToAClosedIssue`).
