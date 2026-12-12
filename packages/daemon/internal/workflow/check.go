@@ -336,11 +336,10 @@ func (e *Engine) lookChecks(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 }
 
 // lookChecksOf is each check a look runs (D5), from read, the issue's newest read of its checks:
-// each check block of its answer whose `when` is after_merge or default_branch and that names no
-// ci_check. unread is "" for an answer that decodes, whether it lists such a check or none, and
-// otherwise its cause (noReadCause, readFailedCause or undecodedReadCause). The store holds no read
-// with neither an answer nor a failure (record.Postgres.PutCheckRead), so an empty answer does not
-// decode.
+// each check block of its answer that the look runs (lookRunsCheck). unread is "" for an answer
+// that decodes, whether it lists such a check or none, and otherwise its cause (noReadCause,
+// readFailedCause or undecodedReadCause). The store holds no read with neither an answer nor a
+// failure (record.Postgres.PutCheckRead), so an empty answer does not decode.
 func lookChecksOf(read *record.CheckRead) (checks []dispatch.CheckBlock, unread string, answer record.CheckReadAnswer) {
 	switch {
 	case read == nil:
@@ -352,11 +351,17 @@ func lookChecksOf(read *record.CheckRead) (checks []dispatch.CheckBlock, unread 
 		return nil, undecodedReadCause, record.CheckReadAnswer{}
 	}
 	for _, block := range answer.Results.Checks {
-		if (block.When == dispatch.CheckAfterMerge || block.When == dispatch.CheckDefaultBranch) && block.CICheck == "" {
+		if lookRunsCheck(&block) {
 			checks = append(checks, block)
 		}
 	}
 	return checks, "", answer
+}
+
+// lookRunsCheck says whether block is a check a production look runs: its when is after_merge or
+// default_branch and it names no ci_check.
+func lookRunsCheck(block *dispatch.CheckBlock) bool {
+	return (block.When == dispatch.CheckAfterMerge || block.When == dispatch.CheckDefaultBranch) && block.CICheck == ""
 }
 
 // giveLookID gives check's current look a look id of its own (record.ProductionCheck.LookID:

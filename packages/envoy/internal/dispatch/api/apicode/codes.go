@@ -258,17 +258,31 @@ var (
 	// InternalError is INTERNAL. It is not named after the code alone: the leak guard's
 	// private-host rule (.github/private-names.toml, private_host_rule) reads a selector of that
 	// name followed by a method call as a host under the internal domain, and refuses the push.
-	InternalError        = both("INTERNAL", http.StatusInternalServerError)
-	InvalidAdvances      = both("INVALID_ADVANCES", http.StatusBadRequest)
-	InvalidAnchor        = both("INVALID_ANCHOR", http.StatusBadRequest)
-	InvalidAnswer        = both("INVALID_ANSWER", http.StatusBadRequest)
-	InvalidArtifact      = both("INVALID_ARTIFACT", http.StatusBadRequest)
-	InvalidAsk           = both("INVALID_ASK", http.StatusBadRequest)
-	InvalidAskBlock      = both("INVALID_ASK_BLOCK", http.StatusBadRequest)
-	InvalidAskState      = both("INVALID_ASK_STATE", http.StatusBadRequest)
-	InvalidAskThread     = both("INVALID_ASK_THREAD", http.StatusBadRequest)
-	InvalidAuthor        = both("INVALID_AUTHOR", http.StatusBadRequest)
-	InvalidBody          = both("INVALID_BODY", http.StatusBadRequest)
+	InternalError    = both("INTERNAL", http.StatusInternalServerError)
+	InvalidAdvances  = both("INVALID_ADVANCES", http.StatusBadRequest)
+	InvalidAnchor    = both("INVALID_ANCHOR", http.StatusBadRequest)
+	InvalidAnswer    = both("INVALID_ANSWER", http.StatusBadRequest)
+	InvalidArtifact  = both("INVALID_ARTIFACT", http.StatusBadRequest)
+	InvalidAsk       = both("INVALID_ASK", http.StatusBadRequest)
+	InvalidAskBlock  = both("INVALID_ASK_BLOCK", http.StatusBadRequest)
+	InvalidAskState  = both("INVALID_ASK_STATE", http.StatusBadRequest)
+	InvalidAskThread = both("INVALID_ASK_THREAD", http.StatusBadRequest)
+	InvalidAuthor    = both("INVALID_AUTHOR", http.StatusBadRequest)
+	InvalidBody      = both("INVALID_BODY", http.StatusBadRequest)
+	// InvalidCICheck is INVALID_CI_CHECK.
+	//
+	// A document write leaves a check block carrying `ci_check` that breaks one of the four rules of a check CI proves (`docs.CICheckRuleIn`), and the message names the block, its `ci_check` and the rule: `check <id> (ci_check "<name>"): <rule>`.
+	// The rules, in the order they are read: `a check proved by CI carries no run`; `ci_check takes when of before_merge`; `a check proved by CI names its negative control`;
+	// and, read in the write's transaction, `this check already holds a recorded result, so it does not become CI's; write a new check block under a new id and delete this one`.
+	// A write that leaves a check block carrying an invalid `ci_repo` (`docs`' `ciRepoRule`) is refused the same way, and the message names the block, its `ci_repo` and the rule: `check <id> (ci_repo "<value>"): <rule>`.
+	// The rule is `ci_repo names one GitHub repository as owner/repo`, an owner and a name GitHub allows (`refs.SplitGitHubRepo`), so `acme`, `acme/widgets/extra` and `acme/..` each break it.
+	// Valid repository applicability needs no `ci_check`.
+	// A block is held to the three attribute rules of `ci_check` where it carries one, then to the repository rule, and last to the recorded-result rule where it carries `ci_check`.
+	// Every route that writes a document refuses it - an issue's create, an upload of a document or a version, `POST /edits` and its attribute operations (never wrapped into `INVALID_OP`), and a rebuild from supplied markdown - for each check block the write adds and each one whose `ci_check`, `ci_repo`, `run`, `when` or `negative_control` it changes, compared by block id with the document before the write;
+	// an edit elsewhere in a document never meets another writer's block.
+	// A blank `ci_check` names no run, and a blank `ci_repo` names no repository.
+	// This build keeps `ci_repo` creation staged until block schema version 17 and retains valid ordinary scope already stored in a document; `docs`' `ciRepoRule` holds the rollout of ordinary repository scope.
+	// A browser's edit is never refused: settlement removes a broken `ci_check` without erasing valid scope, removes an invalid `ci_repo`, and posts one `block.invalid` per repaired block naming the rule as `reason` and `block_type: "check"`.
 	InvalidCICheck       = both("INVALID_CI_CHECK", http.StatusBadRequest)
 	InvalidClosedBefore  = both("INVALID_CLOSED_BEFORE", http.StatusBadRequest)
 	InvalidClosedSince   = both("INVALID_CLOSED_SINCE", http.StatusBadRequest)
@@ -311,10 +325,13 @@ var (
 	IssueClaimed         = both("ISSUE_CLAIMED", http.StatusConflict)
 	IssueClosed          = both("ISSUE_CLOSED", http.StatusConflict)
 	IssueNotFound        = both("ISSUE_NOT_FOUND", http.StatusNotFound)
-	JSONContentType      = both("JSON_CONTENT_TYPE", http.StatusUnsupportedMediaType)
-	LabelsInput          = both("LABELS_INPUT", http.StatusBadRequest)
-	LegionNotConfigured  = both("LEGION_NOT_CONFIGURED", http.StatusNotFound)
-	LegionSettingInput   = both("LEGION_SETTING_INPUT", http.StatusBadRequest)
+	// IssueCreateScopeRequired refuses issue creation when enforcement is on and the request's
+	// credential holds neither person nor issue-create; its challenge names issue-create.
+	IssueCreateScopeRequired = both("ISSUE_CREATE_SCOPE_REQUIRED", http.StatusForbidden)
+	JSONContentType          = both("JSON_CONTENT_TYPE", http.StatusUnsupportedMediaType)
+	LabelsInput              = both("LABELS_INPUT", http.StatusBadRequest)
+	LegionNotConfigured      = both("LEGION_NOT_CONFIGURED", http.StatusNotFound)
+	LegionSettingInput       = both("LEGION_SETTING_INPUT", http.StatusBadRequest)
 	// LegionStatusScopeRequired refuses one of R26's three writes of a Legion issue (#4601) to a
 	// credential that holds neither the person scope nor legion-status; its challenge names
 	// legion-status.
@@ -425,6 +442,7 @@ var (
 	SearchCoverageNotFilled        = both("SEARCH_COVERAGE_NOT_FILLED", http.StatusServiceUnavailable)
 	SearchCoverageTimeout          = both("SEARCH_COVERAGE_TIMEOUT", http.StatusServiceUnavailable)
 	SearchBusy                     = both("SEARCH_BUSY", http.StatusServiceUnavailable)
+	SearchItemsNotFilled           = both("SEARCH_ITEMS_NOT_FILLED", http.StatusServiceUnavailable)
 	SearchTimeout                  = both("SEARCH_TIMEOUT", http.StatusServiceUnavailable)
 	SessionGroupIDInput            = both("SESSION_GROUP_ID_INPUT", http.StatusBadRequest)
 	SessionGroupInput              = both("SESSION_GROUP_INPUT", http.StatusBadRequest)
@@ -919,9 +937,9 @@ var (
 	AskHoldsState        = v1Only("ASK_HOLDS_STATE", http.StatusConflict)
 	ConstraintInput      = v1Only("CONSTRAINT_INPUT", http.StatusBadRequest)
 	FindingInput         = v1Only("FINDING_INPUT", http.StatusBadRequest)
-	LensInput            = v1Only("LENS_INPUT", http.StatusBadRequest)
-	LensKindRequired     = v1Only("LENS_KIND_REQUIRED", http.StatusBadRequest)
-	NodeGone             = v1Only("NODE_GONE", http.StatusConflict)
+	LensInput            = both("LENS_INPUT", http.StatusBadRequest)
+	LensKindRequired     = both("LENS_KIND_REQUIRED", http.StatusBadRequest)
+	NodeGone             = both("NODE_GONE", http.StatusConflict)
 	NodeNotProposed      = v1Only("NODE_NOT_PROPOSED", http.StatusConflict)
 	NodeStateNotWritable = v1Only("NODE_STATE_NOT_WRITABLE", http.StatusConflict)
 	PointerInput         = v1Only("POINTER_INPUT", http.StatusBadRequest)

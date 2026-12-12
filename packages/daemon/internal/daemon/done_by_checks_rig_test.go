@@ -104,6 +104,9 @@ type doneByChecksOptions struct {
 	// restarts the scratch Dispatch without it so all daemon reads and writes run on the
 	// real staged schema.
 	seedStagedDocuments bool
+	// beforeBoot, when set, seeds a state left by an earlier daemon after the rig's usual
+	// issue and GitHub setup. It runs before any daemon can process the operation under test.
+	beforeBoot func(*doneByChecksRig, []madeIssue)
 }
 
 // doneByChecksIssueSpec is one issue a run makes, in Dispatch and in the daemon's store: its title,
@@ -147,8 +150,8 @@ func newDoneByChecksRig(t *testing.T) *doneByChecksRig {
 // events on, and makes each issue of options with its documents (makeIssue). It seeds the daemon's
 // store with each as its options say (seedIssue), opens each one's pull request on GitHub and
 // publishes GitHub's opened of it, merges the one its spec names merged (mergedBeforeTheBoot),
-// boots the daemon, registers each tree's architect and registers the project's controller
-// (registerController).
+// runs options.beforeBoot when set, boots the daemon, registers each tree's architect and
+// registers the project's controller (registerController).
 func newDoneByChecksRigWith(t *testing.T, options doneByChecksOptions) *doneByChecksRig {
 	t.Helper()
 	natsURL := workflowNATS(t)
@@ -222,6 +225,9 @@ func newDoneByChecksRigWith(t *testing.T, options doneByChecksOptions) *doneByCh
 		if issue.mergedAs != "" {
 			r.mergedBeforeTheBoot(issue)
 		}
+	}
+	if options.beforeBoot != nil {
+		options.beforeBoot(r, made)
 	}
 	r.boot()
 	for _, issue := range made {
@@ -894,6 +900,21 @@ type doneByChecksEvent struct {
 	Payload json.RawMessage `json:"payload"`
 }
 
+// factID is the event_id of the processed_events row (source dispatch) that the daemon writes in
+// the transaction that applies the event's fact: the dedupe key of the envelope Dispatch publishes
+// the event in.
+func (e doneByChecksEvent) factID() string { return fmt.Sprintf("dispatch-%d", e.ID) }
+
+// resultRecorded holds for Dispatch's result.recorded of result.
+func resultRecorded(result string) func(doneByChecksEvent) bool {
+	return func(event doneByChecksEvent) bool {
+		var payload struct {
+			ResultID string `json:"result_id"`
+		}
+		return event.Type == "result.recorded" && json.Unmarshal(event.Payload, &payload) == nil && payload.ResultID == result
+	}
+}
+
 // eventOf is the first event of issue's log that match holds for, and whether one does.
 func (r *doneByChecksRig) eventOf(issue string, match func(doneByChecksEvent) bool) (doneByChecksEvent, bool, error) {
 	const page = 200
@@ -935,17 +956,17 @@ func (r *doneByChecksRig) awaitApplied(what, issue string, match func(doneByChec
 			event = found
 		}
 		err := r.st.Pool().QueryRow(context.Background(),
-			"select processed_at from processed_events where source = 'dispatch' and event_id = $1", fmt.Sprintf("dispatch-%d", event.ID)).Scan(&processedAt)
+			"select processed_at from processed_events where source = 'dispatch' and event_id = $1", event.factID()).Scan(&processedAt)
 		if err != nil {
-			why = fmt.Errorf("no processed_events row of dispatch-%d (%s, seq %d): %v", event.ID, event.Type, event.Seq, err)
+			why = fmt.Errorf("no processed_events row of %s (%s, seq %d): %v", event.factID(), event.Type, event.Seq, err)
 			return false
 		}
 		return true
 	}) {
 		t.Fatalf("the daemon applied no event of %s for %s within %s: %v", issue, what, stepRecordsWait, why)
 	}
-	t.Logf("%s applied: processed_events row (source dispatch, event_id dispatch-%d, processed_at %s) of %s event %d of %s, payload %s",
-		what, event.ID, processedAt.UTC().Format(time.RFC3339Nano), event.Type, event.Seq, issue, event.Payload)
+	t.Logf("%s applied: processed_events row (source dispatch, event_id %s, processed_at %s) of %s event %d of %s, payload %s",
+		what, event.factID(), processedAt.UTC().Format(time.RFC3339Nano), event.Type, event.Seq, issue, event.Payload)
 	return processedAt
 }
 
@@ -953,12 +974,7 @@ func (r *doneByChecksRig) awaitApplied(what, issue string, match func(doneByChec
 // issue (awaitApplied): the DispatchResultChanged fact. It answers the row's time.
 func (r *doneByChecksRig) awaitResultFact(result string) time.Time {
 	r.t.Helper()
-	return r.awaitApplied("the DispatchResultChanged fact of result "+result, r.key, func(event doneByChecksEvent) bool {
-		var payload struct {
-			ResultID string `json:"result_id"`
-		}
-		return event.Type == "result.recorded" && json.Unmarshal(event.Payload, &payload) == nil && payload.ResultID == result
-	})
+	return r.awaitApplied("the DispatchResultChanged fact of result "+result, r.key, resultRecorded(result))
 }
 
 // doneByChecksRead is one read of an issue's checks as the daemon's store keeps it (close_reads,
@@ -1632,8 +1648,12 @@ func (g *doneByChecksGitHub) thePullRequest(r *http.Request) (doneByChecksPullRe
 	return g.pullRequest(number)
 }
 
+// pullAnswer includes the current base commit for recorded-head review (readReviewBase).
+// The caller holds g.mu while reading the refs.
 func (g *doneByChecksGitHub) pullAnswer(pull *doneByChecksPullRequest) map[string]any {
-	return pull.answer(g.options.pullTitle, g.options.pullLabels)
+	answer := pull.answer(g.options.pullTitle, g.options.pullLabels)
+	answer["base"].(map[string]any)["sha"] = g.refs[pull.base]
+	return answer
 }
 
 // pullsRoute is GET /repos/{repo}/pulls: the pull requests of the state the query names (open
@@ -1669,7 +1689,10 @@ func (g *doneByChecksGitHub) pullRequestRoute(w http.ResponseWriter, r *http.Req
 		g.write(w, http.StatusNotFound, map[string]string{"message": "Not Found"})
 		return
 	}
-	g.write(w, http.StatusOK, g.pullAnswer(&pull))
+	g.mu.Lock()
+	answer := g.pullAnswer(&pull)
+	g.mu.Unlock()
+	g.write(w, http.StatusOK, answer)
 }
 
 // pullCommits is the pull request's one commit, its head, written when it opened.
@@ -1855,4 +1878,84 @@ func (g *doneByChecksGitHub) updateRefsMove(ref, before, after string, force boo
 	}
 	g.setRef(branch, after, "updateRefs", "daemon")
 	return ""
+}
+
+// seedProductionRepair records an admitted repair left by an earlier daemon, before this rig
+// boots: a production failure of the predecessor, carried by change 2, and a waiting default task.
+// The gate awaits registration, so admission starts no step until the test registers it.
+// The predecessor's merged row is cleared as StartNextChange clears it, but its merge stays.
+// Dispatch learns that merge before boot, while the daemon has no consumer.
+func (r *doneByChecksRig) seedProductionRepair() record.Defect {
+	t := r.t
+	t.Helper()
+	r.publishPull(doneByChecksPull, "closed")
+	r.awaitAnswer("the predecessor merge before boot", func(answer doneByChecksAnswer) error {
+		for _, basis := range answer.ComparedWith {
+			if basis.Kind == dispatch.CheckBasisBranch && basis.Branch == "main" && (basis.Repo == "" || basis.Repo == liveRepo) &&
+				basis.MergeCommit == doneByChecksMergeCommit {
+				return nil
+			}
+		}
+		return fmt.Errorf("compared_with names no entry of branch main at merge_commit %s", doneByChecksMergeCommit)
+	})
+	ctx := context.Background()
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	pull, _ := r.standIn.pullRequest(doneByChecksPull)
+	merge := record.Merge{Repo: liveRepo, Number: doneByChecksPull, Head: stepRecordsHead,
+		SHA: doneByChecksMergeCommit, Base: "main", MergedAt: pull.mergedAt.UTC()}
+	issue := r.issueRow(r.key)
+	issue.Generation, issue.NextChange, issue.NextChanges = 2, 2, 1
+	issue.NextChangeFollows, issue.NextChangeFollowsRepo = merge.Number, merge.Repo
+	issue.CloseWaitSince = &merge.MergedAt
+	issue.CloseWait, _ = json.Marshal(record.StoredWait{Entered: merge.MergedAt})
+	failure := record.Defect{Issue: r.key, Generation: 1, Kind: record.DefectKindProduction,
+		Text: "The widget cache still serves stale pages in production.", Head: merge.SHA, ReportedAt: now, CarriedBy: 2}
+	if err := store.Transact(ctx, r.st.Pool(), func(ctx context.Context, tx pgx.Tx) (err error) {
+		if err = r.records.PutIssue(ctx, tx, issue); err != nil {
+			return err
+		}
+		if _, err = r.records.PutMergeSnapshot(ctx, tx, r.key, merge); err != nil {
+			return err
+		}
+		if err = r.records.PutNextChangeStart(ctx, tx, r.key, merge); err != nil {
+			return err
+		}
+		if err = r.records.DeletePullRequest(ctx, tx, liveRepo, doneByChecksPull); err != nil {
+			return err
+		}
+		if _, err = tx.Exec(ctx, "delete from design_gates where issue = $1", r.key); err != nil {
+			return err
+		}
+		version := record.PlanVersion{Issue: r.key, Generation: 2, Source: record.PlanSourceDefault, GivenAt: now}
+		task := record.PlanTask{Issue: r.key, Generation: 2, Task: "default", BlockText: "Repair the widget cache in the repository.",
+			State: record.TaskWaiting, StepsByDefault: true}
+		defaults := (config.Project{}).RunsByDefault()
+		steps := make([]record.PlanStep, len(defaults))
+		for at, step := range defaults {
+			steps[at] = record.PlanStep{Issue: r.key, Generation: 2, Task: "default", Position: at + 1,
+				Role: step.Role, AgentKey: step.Key, Type: record.BuiltinDeployment.Roles[step.Role].Type}
+		}
+		if err = r.records.PutPlan(ctx, tx, version, []record.PlanTask{task}, steps); err != nil {
+			return err
+		}
+		failure.ID, err = r.records.PutDefect(ctx, tx, failure)
+		if err != nil {
+			return err
+		}
+		return r.records.PutProductionCheck(ctx, tx, record.ProductionCheck{Issue: r.key, Project: r.cfg.Project, Tree: r.key,
+			Repo: liveRepo, Number: merge.Number, MergeSHA: merge.SHA, Role: claim.RoleTester, Generation: 1, OpenedGeneration: 1,
+			OpenedAt: now.Add(-time.Minute), BoundAt: now.Add(time.Hour), ClosedAt: &now, Outcome: record.CheckDefect, Looks: 1})
+	}); err != nil {
+		t.Fatalf("seed the production repair of %s: %v", r.key, err)
+	}
+	// The preceding run's tester can record independent Verification results, but has no open
+	// production look and cannot answer the production failure by recording such a result.
+	tester := r.token(claim.RoleTester)
+	if _, err := r.st.AdmitClaim(ctx, supervise.Claim{Token: tester, Project: r.project, Tree: r.key, Issue: r.key,
+		Role: claim.RoleTester, Generation: 1, State: supervise.StateLaunching,
+		BootTokenHash: supervise.HashBootToken("interrupted-" + randomSuffix(t))}); err != nil {
+		t.Fatalf("record the preceding tester of %s: %v", r.key, err)
+	}
+	writePrompt(t, r.cfg, tester)
+	return failure
 }

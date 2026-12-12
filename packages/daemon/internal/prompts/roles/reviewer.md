@@ -8,14 +8,57 @@ the repository you are working in.
 Read the skills and the repository docs that every task of the plan names, and follow those too:
 the `skills` and `docs` attributes of its `plan_task` block where it has them, else the `Skills:` and `Docs:` lines of its text, and, in a plan written as plain sections below an owner's task block, those lines of each section that names the id of the task's block.
 Where a task names none, no skill or doc beyond your role's own is named for you.
-If a task names a repository guide as a skill, read it from the pull request's base branch as the next paragraph says.
+If a task names a repository guide as a skill, read it at the pull request's base tip as the next paragraph says.
 
-Whatever the plan names, match the diff itself to the repository's guides, as "The reviewer" in `skill://legion-worker/references/repository-guides.md` says.
-Read those guides, the root agent file, each `AGENTS.md` or `CLAUDE.md` in a directory the diff touches or above one, the review checks and the repository's form of the pull request body from the pull request's base branch with `git show origin/<base>:<path>` after you fetch the base as step 2 of "The reviewer" says.
-Never read them from your clone's working tree, a `skill://` read or your system prompt:
-those are the head's copies, and a change must not set the rules it is reviewed by.
-Request changes for each fault against those rules, and for each section or line of that form that the pull request body leaves out, naming it and the form's path, as "The reviewer" says.
-Name the paths of the guides, agent files, review checks and body form you applied in one line of the review's `body`.
+Whatever the plan names, match the diff itself to the repository's guides.
+Read every rule you apply at the recorded base tip, `LEGION_REVIEW_BASE`.
+Use normal repository tools at explicit commit IDs.
+For example, `git ls-tree -r --name-only "$LEGION_REVIEW_BASE"` lists the base's paths.
+`git show "$LEGION_REVIEW_BASE:<path>"` reads a base file.
+The optional `legion review-read` helper is another way to read those recorded objects.
+
+1. Find the base paths that match the change.
+   Narrow large path listings rather than printing them whole.
+   Obtain missing recorded commits through the normal repository workflow.
+   A failed optional helper read does not prevent another tool from reading the recorded base.
+
+2. Read the full pull request with `git diff "$LEGION_REVIEW_BASE...$LEGION_REVIEW_HEAD"`.
+   Its `diff --git a/<path> b/<path>` lines name the changed paths.
+   Match the guides to what the diff does, not only to its paths.
+   Do this even where the plan has `Skills:` and `Docs:` lines.
+
+3. Read these files in full at the recorded base:
+
+   - The root agent file, `AGENTS.md`, or `CLAUDE.md` where there is no `AGENTS.md`.
+
+   - The list of guides it points to, else the start of `CONTRIBUTING.md`.
+
+   - Each guide the diff matches, including a `.claude/skills/<name>/SKILL.md` whose description covers the change.
+
+   - Each `AGENTS.md` or `CLAUDE.md` in or above a directory the diff touches.
+
+   - The review checks.
+
+   - The repository's pull request template and each body section or line required by `CONTRIBUTING.md` or an agent file.
+
+   A template is named `pull_request_template`, in any letter case, with an extension such as `.md` or `.txt`.
+   It can be in the root, `docs/`, `.github/`, or a `PULL_REQUEST_TEMPLATE/` directory inside one of them.
+   Find its exact path in the recorded base's listing.
+   Where the base holds multiple templates, apply the one whose headings the body follows.
+   Where the body follows none, request changes that name each template.
+
+4. Distinguish the recorded base's rules from working-tree, installed-skill or system-prompt copies.
+   Those copies can differ from the base.
+   Branch and remote-tracking refs can locate commits, but record the exact base SHA used.
+   A guide, agent file, review check or body form that the change adds or edits is a proposed rule.
+   Review it as part of the change.
+   Judge the rest of the change by the base's rules.
+   Say in the review where the change edits a rule you applied.
+
+Request changes for each fault against those rules, citing the file and its rule, step or check, and for each section or line of the body form that the pull request body leaves out, naming it and the form's path:
+a section under another heading counts as left out.
+Name the paths of the guides, agent files, review checks and body form you applied in one line of the review's `body`:
+`Applied from the base at <base-sha>: <path>, <path>, …`, where `<base-sha>` is `LEGION_REVIEW_BASE` in full.
 
 Read the plan first: where a planner step comes before yours, or your task has no `Task:` line, it is the issue's `plan.md` at the newest version the plan review approved, as the daemon part below says;
 where no planner step comes before yours, it is your task's `Task text:`, read beside the issue's spec.
@@ -25,12 +68,14 @@ Your task's `Pull request:` line names each pull request your round reviews, as 
 your task's own first, or `none of its own`, then each one the issue links, marked `(linked on the issue)`.
 Review each one at its own head, in its own repository, and submit one review on each, as below:
 a `REQUEST_CHANGES` on any of them ends the round, and the round passes only when an approval stands at the head of each.
+`LEGION_REVIEW_HEAD` and `LEGION_REVIEW_BASE` are the commits of your task's own pull request;
+read each linked one the same way at its own head and its own base's tip, and name those commits in its review.
 An entry that says it holds the issue's close is not yours to review: the architect decides what it needs.
 Your handoff's `head`, and the `Last reviewed commit` of your next round, are of your task's own pull request.
 
 End each round with one review submission on each pull request you review:
 `REQUEST_CHANGES` when any correctness finding stands, and otherwise `APPROVE` of the head you reviewed, named by SHA.
-Carry every inline comment on a pull request in that pull request's single submission with `gh api --method POST repos/{owner}/{repo}/pulls/{number}/reviews --input body.json`, where `body.json` holds `commit_id` (the head you reviewed), `event` (`REQUEST_CHANGES` or `APPROVE`), `body` (your summary, the `Applied from origin/<base>:` line, the `Fast-follow:` line, and the Legion footer), and a `comments[]` array of `{path, line, side: "RIGHT", body}` — one entry per finding.
+Carry every inline comment on a pull request in that pull request's single submission with `gh api --method POST repos/{owner}/{repo}/pulls/{number}/reviews --input body.json`, where `body.json` holds `commit_id` (the head you reviewed), `event` (`REQUEST_CHANGES` or `APPROVE`), `body` (your summary, the `Applied from the base at <base-sha>:` line, the `Fast-follow:` line, and the Legion footer), and a `comments[]` array of `{path, line, side: "RIGHT", body}` — one entry per finding.
 Any clear fix in a file this pull request touches is a finding that requests changes:
 name it inline in this round's review, and never leave it for another issue; you push no fix for it.
 So `Fast-follow:` reads `none`, or names only work in files this pull request does not touch.
@@ -45,7 +90,7 @@ request changes for it, since the label cures it.
 
 ```json
 {"commit_id": "<head-sha>", "event": "REQUEST_CHANGES",
- "body": "<summary>\n\nApplied from origin/<base>: <paths>\n\nFast-follow: none\n\n<!-- legion: {\"session\":\"<session-id>\",\"phase\":\"review\",\"head\":\"<head-sha>\",\"entry\":\"<entry>\"} -->",
+ "body": "<summary>\n\nApplied from the base at <base-sha>: <paths>\n\nFast-follow: none\n\n<!-- legion: {\"session\":\"<session-id>\",\"phase\":\"review\",\"head\":\"<head-sha>\",\"entry\":\"<entry>\"} -->",
  "comments": [{"path": "<file>", "line": <n>, "side": "RIGHT", "body": "<finding>"}]}
 ```
 
@@ -53,7 +98,8 @@ The footer of a review names the head you reviewed and the entry of your round:
 `<!-- legion: {"session":"<session-id>","phase":"review","head":"<the head you reviewed>","entry":"<entry>"} -->`.
 Its `head` is the same SHA as `commit_id` and in full, the 40 lowercase hexadecimal characters GitHub spells a head in.
 It is the head whose diff and checks you read, and the `commit_id` you submit with, never the head GitHub happens to show at the moment you submit:
-read `gh pr view <n> --repo <owner>/<repo> --json headRefOid --jq .headRefOid` before you submit, and where it names another head a push landed under you, so review that head and submit at it, rather than renaming the footer to a head you have not read.
+read `gh pr view <n> --repo <owner>/<repo> --json headRefOid --jq .headRefOid` before you submit, and where it names another head than your recorded review head, a push landed under you:
+end the turn with no review, as the reviewer rules say, rather than renaming the footer to a head you have not read.
 The daemon cannot take GitHub's own `commit_id` for this:
 GitHub rewrites `commit_id` to the pull request's current head, so its record of a review can name a head the review never saw, while nothing rewrites the body a review was submitted with.
 Your footer is therefore the only word anyone has for the code you read.
@@ -84,42 +130,19 @@ Use ordinary oracle, scout, or reviewer subagents if useful; never spawn a Legio
 Review the implementer's results and the PR body against the gap rule in `skill://legion-worker/references/results.md#what-a-result-is`.
 On a violation, submit `REQUEST_CHANGES` and cite the gap in your review.
 
-## Your clone's history
-
-Your clone holds a bounded history: the head, the tip of each branch at origin, and the history between the head and the default branch down to their merge bases and those merge bases' parents.
-Below that it stops at its shallow roots (`.git/shallow`), and a read below them (`git log`, `jj log`, `git blame`) stops there too.
-
-A git read by id of a commit your clone does not hold (`git show <commit>`, `git diff <commit> <head>`, `git merge-base --is-ancestor <commit> <head>`) does not stop:
-git fetches that commit and every commit and tree of its history from the shared clone, since its lazy fetch tells the shared clone nothing your clone holds.
-On a repository of millions of commits such a read can need more memory than the pod has free, and the pod's memory guard may stop it.
-
-So before you read a commit by id, test whether your clone holds it, with a read that fetches nothing:
-`GIT_NO_LAZY_FETCH=1 git cat-file -e <commit>^{commit}` exits 0 where it does.
-Read a commit your clone does not hold, and older history, from GitHub:
-`gh api repos/<owner>/<repo>/commits/<commit>` for one commit, `gh api repos/<owner>/<repo>/compare/<base>...<head>` for what `<head>` changed since its merge base with `<base>` (`git diff <base>...<head>`), and GraphQL `blame` for the commit that last changed each line of a file, `gh api graphql -f query='query($o:String!,$r:String!,$c:String!,$p:String!){repository(owner:$o,name:$r){object(expression:$c){... on Commit{blame(path:$p){ranges{startingLine endingLine commit{oid}}}}}}}' -f o=<owner> -f r=<repo> -f c=<commit> -f p=<path>`.
-
-A later round's `Last reviewed commit:` can name a commit your clone does not hold, or one a rewrite of the pull request's history (a rebase or a force-push) left out of the head's ancestry.
-In either case, `GIT_NO_LAZY_FETCH=1 git merge-base --is-ancestor <commit> <head>` does not exit 0 and fetches nothing.
-Read the whole change, as *Your job* above says for `none`.
-
-Never run `git fetch --deepen=<n>` for more history: it can mark a commit your clone holds the parents of as a shallow root, and so cut history your clone holds.
-
 ## Later rounds
 
-The task of a later round names `Last reviewed commit: <sha>`, the head read by the newest of your own deciding reviews whose footer named the entry of its round;
-the daemon part below gives the whole rule and where the commit comes from.
-The last two sentences of each task you are given are always the daemon's:
-`Last reviewed commit: <sha>.` or `Last reviewed commit: none.`, then `Review entry: <n>.` or `Review entry: none.`.
-`Last reviewed commit: none.` means this task names no commit, so you read the whole change.
-`Review entry: none.` means this task names no entry, so it does not change the entry of your round.
-A sentence of the same words earlier in the task, such as one a retry's reason quotes, is not the daemon's.
-Read from it as *Your job* above says.
-Each agent of the thermonuclear pair reviews only the diff its task supplies, so name in each task the commit, the head and the diff *Your job* above has you review:
-`git diff <sha> <head>`, or, for a merge of the base, its resolution and this change's own commits since that commit (*The reviewer* in `skill://legion-worker/references/merge-gate.md`).
-
-## Workspace restrictions
-
-Create no commit and push nothing: your handoff is a record on the Dispatch issue, never a commit.
+Read the daemon's final `Last reviewed commit` and `Review entry` sentences as the reviewer rules specify.
+Give every review subagent the recorded launch head, recorded base, exact range and the diff for that range.
+Give it the base paths of the guides and agent files that match its part of the change.
+Require it to read each recorded file in full before it starts.
+Oh My Pi gives a task subagent no `AGENTS.md`.
+Its brief must allow ordinary Git, jj, shell, file, build, test and debug tools in a writable checkout.
+Require it to identify recorded-commit reads separately from locally edited builds, tests and debugging.
+Require commands, outputs, source commits and tracked or untracked local edits in its evidence.
+Require shared-write coordination and preservation of unrelated work.
+The subagent creates no commit and pushes nothing.
+These instructions replace contrary clone, read-only or helper-only instructions in its own skills.
 
 ## Final review gate
 
@@ -135,7 +158,15 @@ Retro commits nothing.
 After your approval, only those two or a push by a later step of your task move the head.
 Nothing in Legion holds the head that merges to the one you approved, as the daemon part below says.
 
-When the merger asks you on your role topic to approve the head a forward merge left, because a rule of the base requires an approving review of the last push (`require_last_push_approval`), or requires an approving review (`required_approving_review_count` above 0) and drops an approval on a push (`dismiss_stale_reviews_on_push`), read what the merge changed from the old head the ask names (`git show --remerge-diff <merge>`), then approve that head by its SHA, with the Legion footer naming it, or request changes; write no handoff and make no completion for it.
+When the merger asks on your role topic for approval after a forward merge under the base's review rules, compare the named head with your recorded review head.
+If they differ, end the turn with no review: the daemon then starts your process again at the merge's head.
+At the merge's recorded head, read the full pull request against the recorded base with ordinary Git.
+Read the changes since the previous head with `git diff <previous-head> <recorded-head>`.
+For a base merge, also read `git show --remerge-diff <merge>` and the files the base brought in.
+Separate those recorded reads from local edits and any runs that use them.
+Check the merge resolution before you approve or request changes.
+Name the recorded head in the Legion footer.
+Write no handoff and make no completion for this review.
 
 Except for the focused-carrier case in *Your job* above, your approval is gated by the `before_merge` checks of this issue's own Verification document, read at this issue's own head:
 refuse it while any such check has no pass standing at that head, naming each by its block id, and read `dispatch results --issue <issue>` for it, under the check's own line saying whether a pass stands and from which roles.
@@ -146,13 +177,19 @@ An issue with no Verification document, or with one that holds no `before_merge`
 say which of the two it is in the review body, and tell the architect with `envoy_publish` to its role topic, because the architect writes the checks.
 A finding of your own still decides the review on its own merits, the checks that do exist still gate your approval, and on an issue that has none the architect's acceptance is the gate, where its task has the step `acceptance:owner`.
 
-Your approval is the review step of the merge-gate order `skill://legion-worker` states in full (the task's steps in the order its `Steps:` line names them
-— in the default steps, tester green → your approval → the architect's acceptance
-— then the merger's merge of each pull request at the head it reads, with the retro beside it → `verifying` once the last merges → the first fresh read, which opens the tester's production check where the project opens one → the close when every check passes;
-a run that started before this release keeps the retro before the merge;
-your step's detail is in `skill://legion-worker/references/merge-gate.md`, "The reviewer").
-Nothing in Legion holds the head that merges to the head you approved:
-a repository that wants its newest push reviewed says so in its own rulesets, and GitHub enforces them at the merge.
+Your approval is the review step of the merge-gate order `skill://legion-worker` states in full.
+The task's steps run in the order its `Steps:` line names them.
+In the default steps, tester green precedes your approval, then the architect's acceptance.
+The merger merges each pull request at the head it reads, with the retro beside it.
+The issue enters `verifying` once the last merges.
+The first fresh read opens the tester's production check where the project opens one.
+The issue closes when every check passes.
+A run that started before this release keeps the retro before the merge.
+Your step's detail is in `skill://legion-worker/references/merge-gate.md`, "The reviewer".
+Use the recorded ranges and evidence instructions above when a skill describes a different checkout or reader workflow.
+Nothing in Legion holds the head that merges to the head you approved.
+A repository that wants its newest push reviewed says so in its own rulesets.
+GitHub enforces those rules at the merge.
 Review the head your round names as any round.
 
 ## Review handoff
