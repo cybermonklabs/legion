@@ -20,9 +20,17 @@
 # file under packages/ carries one.
 #
 # A file contributes its tests when its constraint is the bare tag — the line is exactly
-# `//go:build <tag>`, whitespace aside. A file with no `//go:build` line, or with one that does
-# not mention the tag, contributes nothing and is no error: that is every ordinary test of the
-# package, and leaving them out is the point.
+# `//go:build <tag>`, whitespace aside — or a disjunction of bare tags one of whose terms is the
+# tag, as `//go:build multiprocess || failover`: build-tag words joined by `||` alone, with no
+# `!`, `&&` or parenthesis. Go builds such a file when any one of its terms holds, so `-tags <tag>`
+# compiles it as surely as it compiles a bare-tag one, and its tests belong to the tag's run. A run
+# that sets another of its terms compiles it too, as an untagged run on Linux compiles a
+# `memory || linux` file, so its tests may run there as well: a test run twice costs time, where
+# one left out of the tag's `-run` would be a gap nothing reports. A contributing file that
+# declares no test, as a file of helpers two tags share does, adds no name and is no error, so long
+# as another contributing file declares one (refusal 3). A file with no `//go:build` line, or with
+# one that does not mention the tag (`othertag || linux` among them), contributes nothing and is no
+# error: that is every ordinary test of the package, and leaving them out is the point.
 #
 # What it prints: one line on standard output, `^(A|B|C)$`, the names sorted, and nothing else.
 # A test is a top-level `func Test…(`, `func Fuzz…(` or `func Example…(` of a contributing file,
@@ -33,11 +41,16 @@
 # standard output. It refuses:
 #
 #   1. any argument count but two, or a directory that does not exist;
-#   2. a constraint that mentions the tag in any shape but the bare one — a conjunction
-#      (`memory && linux`), a disjunction, a negation (`!memory`), a parenthesised form. Every
-#      file carrying one of the six tags in use has the bare form today, so a future
-#      `//go:build memory && linux` is a loud failure here and never a silent omission from a
-#      `-run` that would then skip that file's tests while the job still reported green;
+#   2. a constraint that mentions the tag in any other shape — a conjunction (`memory && linux`),
+#      a negation (`!memory`, and a disjunction holding one, `!memory || linux` or
+#      `memory || !linux`), a parenthesised form. Reading those takes evaluating the expression
+#      over every term, GOOS and GOARCH among them, which a string match does not do, so the
+#      script refuses each rather than guess at it. Every file carrying a tag this script is run
+#      for has one of the two forms it reads today — packages/envoy/cmd/dispatch/broker_rig_test.go,
+#      the helpers the multiprocess tests and the failover drill share, is the one disjunction,
+#      `multiprocess || failover` — so a future `//go:build memory && linux` is a loud failure
+#      here and never a silent omission from a `-run` that would then skip that file's tests
+#      while the job still reported green;
 #   3. finding no test. A renamed tag or a moved file is then loud: the calling step assigns this
 #      output and fails under `bash -e`, instead of running `-run ""`, which matches every test —
 #      the very thing this script exists to stop.
@@ -93,21 +106,39 @@ mentions_tag() {
   return 1
 }
 
+# Whether CONSTRAINT is a disjunction of bare tags one of whose terms is TAG: every term between
+# the `||`s is a build-tag word, whitespace aside, and one of them is exactly TAG. The bare
+# `memory` is the disjunction of one term. A term holding `!`, `&&` or a parenthesis is no tag
+# word, so `!memory || linux` and `(memory || x) && linux` are no such disjunction, and neither
+# is a line with an empty term (`memory ||`).
+in_disjunction() {
+  local -a terms
+  local term named=1
+  mapfile -t terms <<<"${1//||/$'\n'}"
+  for term in "${terms[@]}"; do
+    [[ $term =~ ^[[:space:]]*([[:alnum:]_.]+)[[:space:]]*$ ]] || return 1
+    [ "${BASH_REMATCH[1]}" = "$2" ] && named=0
+  done
+  return "$named"
+}
+
 tagged=()
 for file in "$dir"/*_test.go; do
   constraint=$(constraint_of "$file")
-  if [ "$constraint" = "$tag" ]; then
+  if in_disjunction "$constraint" "$tag"; then
     tagged+=("$file")
   elif [ -n "$constraint" ] && mentions_tag "$constraint" "$tag"; then
     fail "$file: '//go:build $constraint' names '$tag' in a shape this script will not read." \
-      "Only the bare '//go:build $tag' contributes its tests, so this file would be left out of" \
-      "a -run that claims to cover the tag. Put the tag's tests in a file constrained by the tag" \
-      "alone, or teach this script the shape."
+      "Only the bare '//go:build $tag', or a disjunction of bare tags naming it such as" \
+      "'//go:build $tag || othertag', contributes its tests, so this file would be left out of" \
+      "a -run that claims to cover the tag. Put the tag's tests in a file constrained by one of" \
+      "those two shapes, or teach this script the shape."
   fi
 done
 
 if [ ${#tagged[@]} -eq 0 ]; then
-  fail "no *_test.go file in '$dir' is constrained by '//go:build $tag' alone"
+  fail "no *_test.go file in '$dir' is constrained by '//go:build $tag', alone or in a" \
+    "disjunction of bare tags"
 fi
 
 # $2 of a `func Name(…)` line, less the arguments: a top-level test, never a method, since a
@@ -124,8 +155,8 @@ names=$(awk '
 ' "${tagged[@]}" | LC_ALL=C sort -u)
 
 if [ -z "$names" ]; then
-  fail "the ${#tagged[@]} file(s) in '$dir' constrained by '//go:build $tag' declare no Test," \
-    "Fuzz or Example function"
+  fail "the ${#tagged[@]} file(s) in '$dir' whose constraint names '$tag' alone or in a" \
+    "disjunction of bare tags declare no Test, Fuzz or Example function"
 fi
 
 printf '^(%s)$\n' "${names//$'\n'/|}"

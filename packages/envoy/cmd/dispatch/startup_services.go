@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
+	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 	"github.com/sjawhar/envoy/internal/dispatch/modelpace"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -51,13 +52,21 @@ func (startup *startupState) prepareServices() {
 	if boot.IAPAudience != "" {
 		slog.Info("dispatch: naming people from Identity-Aware Proxy's signed assertion", "audience", boot.IAPAudience, "keys", boot.IAPKeySetURL, "domain", boot.SignInDomain)
 	}
-	requestIdentity := requestIdentityFor(boot, signingKey, people, sessions, signIn)
+	// The process's one identity cache: the request identity (and the document service, which
+	// shares it) keeps each sign-in's answer there, and the API each personal token's, for at most
+	// identity.IdentityCacheTTL, and every writer that ends a credential drops its entry there.
+	identityCache := identity.NewCache(clock.Real())
+	requestIdentity := requestIdentityFor(boot, signingKey, people, sessions, signIn, identityCache)
 
 	broker := events.NewBroker()
+	// The document service reads the request identity through the API's timing of a document
+	// socket's upgrade (api.DocumentSocketIdentity): its Login is that upgrade's one resolution of
+	// its caller, and the time it takes is served on /metrics as the API's own resolutions are
+	// (envoy_dispatch_auth_duration_seconds). The API, built below, reads requestIdentity itself.
 	documentService, documentOrigins := newDocumentService(boot, serverURL, docs.Deps{
 		Store:       database,
 		Events:      broker,
-		Identity:    requestIdentity,
+		Identity:    api.DocumentSocketIdentity(requestIdentity),
 		BuildCommit: buildCommit,
 	})
 	// The restoration main runs after this stage (restoreDecidedWordings) schedules settlements,
@@ -80,6 +89,7 @@ func (startup *startupState) prepareServices() {
 	startup.signingKey = signingKey
 	startup.sessions = sessions
 	startup.requestIdentity = requestIdentity
+	startup.identityCache = identityCache
 	startup.broker = broker
 	startup.documentService = documentService
 	startup.specForm = specForm
@@ -89,7 +99,7 @@ func (startup *startupState) configureRuntime() {
 	boot, ctx := startup.boot, startup.ctx
 	signingKey, webDistDir := startup.signingKey, startup.webDistDir
 	dashboardBuild, people, sessions := startup.dashboardBuild, startup.people, startup.sessions
-	requestIdentity, signIn := startup.requestIdentity, startup.signIn
+	requestIdentity, identityCache, signIn := startup.requestIdentity, startup.identityCache, startup.signIn
 	database, serverURL, documentService := startup.database, startup.serverURL, startup.documentService
 	specForm, broker, renames := startup.specForm, startup.broker, startup.renames
 	appCfg, agentStream, agentPublisher := startup.appCfg, startup.agentStream, startup.agentPublisher
@@ -162,6 +172,7 @@ func (startup *startupState) configureRuntime() {
 		People:         people,
 		Sessions:       sessions,
 		Identity:       requestIdentity,
+		IdentityCache:  identityCache,
 		SignIn:         signIn,
 		Store:          database,
 		ServerURL:      serverURL,
@@ -396,6 +407,7 @@ func appContextOptions(boot bootConfig, built routes.AppContextOptions) routes.A
 	built.SearchItemsWorkerRuns = true
 	built.TestHooksEnabled = boot.TestHooksEnabled
 	built.RouteRosterTTL = boot.RouteRosterTTL
+	built.CredentialCheck = boot.CredentialCheck
 	built.ListenerTakeoverWindow = boot.ListenerTakeoverWindow
 	built.DefineBound = boot.DefineBound
 	built.HorizonStallAfter = boot.HorizonStallAfter

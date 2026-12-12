@@ -32,6 +32,7 @@ _TEST_DATA = _PACKAGE + [
     "//packages/envoy/internal/ciphertoken:introspect.go",
     "//packages/envoy/internal/dispatch/api:reads_envoy_client",
     "//packages/envoy/internal/dispatch/asof:testdata/absent-fields.json",
+    "//packages/envoy/internal/dispatch/store:dpop_proofs.go",
     "//packages/test-fixtures:srcs",
     "//skills:tree",
 ]

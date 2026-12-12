@@ -20,7 +20,8 @@ var (
 )
 
 // TaggedFilter preserves the native tagged-only invocation: only tests of files constrained by
-// the exact bare tag contribute, and unfamiliar constraints that mention it are refused.
+// the bare tag, or by a disjunction of bare tags one of whose terms is the tag, contribute, and
+// unfamiliar constraints that mention it are refused.
 func TaggedFilter(root, tag string, inputs []string) (string, error) {
 	var dirs, parts []string
 	for _, input := range inputs {
@@ -69,7 +70,7 @@ func taggedNames(dir, tag string) ([]string, bool, error) {
 		if err != nil {
 			return nil, true, err
 		}
-		if constraint != tag {
+		if !inDisjunction(constraint, tag) {
 			if slices.Contains(strings.Fields(notTagChar.ReplaceAllString(constraint, " ")), tag) {
 				return nil, true, fmt.Errorf("%s: //go:build %s mentions %s in an unsupported shape", path, constraint, tag)
 			}
@@ -83,10 +84,30 @@ func taggedNames(dir, tag string) ([]string, bool, error) {
 		names = append(names, found...)
 	}
 	if hasTests && (!hasTagged || len(names) == 0) {
-		return nil, true, fmt.Errorf("%s: no tests constrained by //go:build %s alone", dir, tag)
+		return nil, true, fmt.Errorf("%s: no tests constrained by //go:build %s, alone or in a disjunction of bare tags", dir, tag)
 	}
 	slices.Sort(names)
 	return slices.Compact(names), hasTests, nil
+}
+
+// inDisjunction reports whether constraint is a disjunction of bare tags one of whose terms is
+// tag, as `multiprocess || failover`: every term between the `||`s is a build-tag word,
+// whitespace aside, and one of them is exactly tag. The bare tag is the disjunction of one term.
+// Go builds such a file when any one of its terms holds, so `-tags <tag>` compiles it as surely
+// as a bare-tag file, and its tests belong to the tag's run; a file of helpers two tags share
+// declares no test and adds no name. A term holding `!`, `&&` or a parenthesis is no tag word,
+// so `!memory || linux` and `(memory || x) && linux` are no such disjunction, and neither is a
+// line with an empty term (`memory ||`): reading those takes evaluating the expression.
+func inDisjunction(constraint, tag string) bool {
+	named := false
+	for _, term := range strings.Split(constraint, "||") {
+		term = strings.TrimSpace(term)
+		if term == "" || notTagChar.MatchString(term) {
+			return false
+		}
+		named = named || term == tag
+	}
+	return named
 }
 
 func constraintOf(path string) (string, error) {
