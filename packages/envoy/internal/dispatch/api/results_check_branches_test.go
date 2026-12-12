@@ -134,9 +134,9 @@ func TestBranchScopedChecksUseTheirHeadsAcrossRepositories(t *testing.T) {
 // part is open on legion/KEY-y in acme/two and a pull request on legion/KEY in acme/one, where R's
 // CI run passed. R is compared with acme/one's head alone and its pass stands there: a part of
 // another repository than the one R names does not hold R back (R3). Once that part has merged and
-// a part opens on legion/KEY-y in acme/one, R is not yet due. R is a check CI proves, as a check
-// that names ci_repo is, so its pass is the result its run at acme/one's head derived: Dispatch
-// refuses a recorded result for such a check (refuseCheckProvedByCI).
+// a part opens on legion/KEY-y in acme/one, R is not yet due. R is a check CI proves, so its pass
+// is the result its run at acme/one's head derived: Dispatch refuses a recorded result for such a
+// check (refuseCheckProvedByCI).
 func TestACheckNamingItsCIRepositoryWaitsOnlyForAPartThere(t *testing.T) {
 	// Not parallel: it swaps pmdoc's schema manifest for the whole process (useTheNextReleasesManifest, pmdoc.UseManifestForTest).
 	useTheNextReleasesManifest(t)

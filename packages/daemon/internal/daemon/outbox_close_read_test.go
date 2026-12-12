@@ -383,7 +383,7 @@ func TestTheReadAtTheMergeHeadIsNotMadeForACheckThatNamesBranches(t *testing.T) 
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			results := dispatch.IssueResults{Issue: "LEGION-208", VerificationArtifactID: "verification-208", Checks: tc.checks}
-			if got := needsReadAtHead(results, mergeHead); got != tc.want {
+			if got := needsReadAtHead(results, record.CloseFacts{Merge: record.Merge{Head: mergeHead}}); got != tc.want {
 				t.Fatalf("needsReadAtHead = %t, want %t", got, tc.want)
 			}
 		})

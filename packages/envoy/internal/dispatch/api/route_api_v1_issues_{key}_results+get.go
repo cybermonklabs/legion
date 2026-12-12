@@ -19,7 +19,7 @@ var _ = declareRoute(routeDecl{
 	Auth:    authAny,
 	Description: "The checks of the issue's Verification document in document order, as {issue, verification_artifact_id, checks}. " +
 		"Each check carries its attributes (when, surface, run, negative_control, ci_check, ci_repo, subject, program) and its branches as a list if named. " +
-		"ci_repo, the repository (owner/repo) whose CI runs the check's ci_check, is served as written and absent where the block names none. " +
+		"ci_repo, repository applicability for ordinary and CI-derived checks (owner/repo), is served as written and absent where the block names none. " +
 		"Each serves reference appears as the block writes it, in the block's order. The field is absent where the block names none. " +
 		"The check carries the version its words last changed in, their digest, and every result recorded against it from any issue. " +
 		"The check's text drops every word that writes a URL with a scheme, including bare URLs and autolinks. It keeps dispatch:// addresses as written. " +
@@ -87,6 +87,11 @@ var _ = declareRoute(routeDecl{
 		"are none, compared_nothing explains why. Each basis is named, pull_request or branch and can include " +
 		"repo, commit, branch, merge_commit, pull_request and learned_at. Only a linked basis carries repo. A " +
 		"branch's merge_commit is the merge a result must hold on that branch.\n\n" +
+		"An ordinary or CI-derived check carrying ci_repo applies only to that repository's actual heads " +
+		"and branches, including the merge required on each branch. Invalid nonempty scope or missing " +
+		"applicable heads never falls back to the issue's repository. A result of another repository never " +
+		"counts, even at the same SHA. Blank scope preserves every unscoped required-head obligation. " +
+		"Ordinary checks derive no CI result.\n\n" +
 		"A result can stand only at a head in the repository that holds the result. For a due before_merge " +
 		"check, Dispatch selects required heads across the repositories and branches in scope as above. " +
 		"If any pull request in scope is open, every open head in scope is required and merged heads " +
@@ -162,7 +167,8 @@ var _ = declareRoute(routeDecl{
 		"unknown with reason not_placed. Dispatch skips results known to be at another commit. If none " +
 		"remains, it gives no with reason no_result.\n\n" +
 		"A production or graph check with when set to after_merge or default_branch reads its program's " +
-		"current deploy. Only results for that build recorded at or after its deploy time count. A named " +
+		"current deploy in its declared repository, or the issue's repository when unscoped. Only results " +
+		"for that build recorded at or after its deploy time count. A named " +
 		"program selects that program alone. An unnamed check selects the only deployed program if there is " +
 		"one. Several deployed programs without a selection give unknown with reason program_not_named. No " +
 		"current deploy gives unknown with reason no_deploy. A deploy that does not hold the required merge " +
@@ -201,7 +207,7 @@ var _ = declareRoute(routeDecl{
 		countWord(wholeDurationUnits(ciReadDeadline, time.Second)) + "-second " +
 		"deadline. For each exact check run name, the highest run ID decides. Dispatch reads no check runs if " +
 		"the issue has no check that CI proves.\n\n" +
-		"A check that carries ci_repo is read at the heads of the issue's pull requests in that repository " +
+		"A before_merge check that carries ci_repo is read at the heads of the issue's pull requests in that repository " +
 		"alone. Dispatch compares the names without case, trims one trailing .git as GitHub does, and reads " +
 		"an old name of a renamed repository as its new name, under which every row is stored. On a read " +
 		"without ?at=, branch filtering and part deferral apply as above; a part open in another repository " +

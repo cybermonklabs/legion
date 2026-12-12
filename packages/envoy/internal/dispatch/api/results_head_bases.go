@@ -38,9 +38,9 @@ func (c *comparisonReader) attributedHeads(ctx context.Context, issueKey string)
 // in its scope. Only open heads are subjects while any are open in that scope.
 // Otherwise the newest merged head is the only subject, if the order is known.
 //
-// scope is the scope of the repository a check CI proves names in `ci_repo` (ciRepoScope), and ""
-// for every other check. Where it names one, the heads are the issue's pull requests in that
-// repository alone (repositoryHeads, R3), and each decision here is made within them: whether a
+// scope is the repository an ordinary or CI-derived check names in `ci_repo` (ciRepoScope),
+// and "" where it names none. Scoped heads are the issue's pull requests in that
+// repository alone (repositoryHeads), and each decision here is made within them: whether a
 // part is open there, whether a pull request is open there, whether the merged ones there can be
 // ordered, and which of them merged last there. A head of another repository is then neither a
 // basis nor a subject of the check, nor a part that holds it back, and where the issue has no pull
@@ -146,14 +146,13 @@ func (c *comparisonReader) canonicalBranchScope(scope model.CheckBranchSet) mode
 }
 
 // comparisonKeyFor keeps part checks out of the whole-issue memo entry, including
-// when they have no matching head, and a check CI proves that names a repository in `ci_repo`
+// when they have no matching head, and a check of any `when` that names a repository in `ci_repo`
 // (scope, ciRepoScope) out of the entry of a check that names none or another. Branch names
 // contain no whitespace after parsing.
 func comparisonKeyFor(check displaymodel.CheckBlock, scope string) comparisonKey {
-	key := comparisonKey{issue: check.IssueKey, when: check.When}
+	key := comparisonKey{issue: check.IssueKey, when: check.When, repo: scope}
 	if check.When == docs.CheckWhenBeforeMerge {
 		key.branches = strings.Join(check.Branches, " ")
-		key.repo = scope
 	}
 	return key
 }
