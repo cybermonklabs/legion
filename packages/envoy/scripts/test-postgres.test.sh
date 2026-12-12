@@ -156,7 +156,7 @@ pass() { printf 'PASS: %s\n' "$1"; }
 # The command each case runs: it marks its run among the docker calls and writes the two variables
 # it was given to $SEEN.
 # shellcheck disable=SC2016 # expanded by the command's own bash
-readonly record='echo "command ran" >>"$FAKE_CALLS"; printf "%s\n%s\n" "$DISPATCH_TEST_DATABASE_URL" "$BROKER_TEST_DATABASE_URL" >"$SEEN"'
+readonly record='echo "command ran" >>"$FAKE_CALLS"; printf "%s" "$PPID" >"$FAKE_STATE/launcher"; printf "%s\n%s\n" "$DISPATCH_TEST_DATABASE_URL" "$BROKER_TEST_DATABASE_URL" >"$SEEN"'
 # Starts its arguments with INT, TERM and HUP at their default action, which a shell started with
 # one of them ignored (a background job, nohup) cannot trap.
 readonly default_signals=(python3 -c 'import os, signal, sys
@@ -191,6 +191,9 @@ run_case() {
       || [ ! -f "$state/containers/sentinel-labelled" ] \
       || [ ! -f "$state/containers/sentinel-unlabelled" ]; then
       fail "run uses its exact ownership label and preserves other containers"
+    fi
+    if [ -f "$state/launcher" ] && [[ $owner != legion.test-postgres.pid="$(cat "$state/launcher")"-* ]]; then
+      fail "ownership label names the launcher process"
     fi
   fi
 }
