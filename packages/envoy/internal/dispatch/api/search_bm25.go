@@ -834,7 +834,7 @@ func readBM25(ctx context.Context, tx pgx.Tx, parameters searchParameters, bound
 	// The plan settings are made in a savepoint of their own, opened by the transaction's Begin: the
 	// store refuses savepoint SQL text (store.TransactionControlError). Its rollback undoes them
 	// before the statement that ranks the page plans, and the read only reads, so the rollback loses
-	// nothing. A read that failed is rolled back too, which leaves tx as the read found it.
+	// nothing.
 	planned, err := tx.Begin(ctx)
 	if err != nil {
 		return searchBM25Read{}, err
