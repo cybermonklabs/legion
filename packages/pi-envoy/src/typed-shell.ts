@@ -5,6 +5,7 @@ import {
   SHELL_COMMAND_REPORT_TEXT,
   SHELL_OUTPUT_MAX,
 } from "@legion/contracts/agent-stream";
+import { DISPATCH_PERSON_TYPED_VARIABLE } from "@legion/contracts/dispatch-api-constants";
 import { messageFor } from "@legion/envoy-client/errors";
 import { jsonLineRecord } from "@legion/envoy-client/json-line-record";
 import { killGroup, spawnWatched } from "@legion/envoy-client/process-group";
@@ -111,9 +112,9 @@ let commandsStarted = 0;
 const recordShellCommand = jsonLineRecord<ShellCommandRecord>(process.env, SHELL_RECORD_FILE);
 
 /** The assignment a person's typed `dispatch` line runs with, which the `dispatch` command reads
- *  once and sends on each of its writes as `Dispatch-Person-Typed: 1`: Dispatch records such a
- *  write as the person's (exempt_person_typed) and marks its events `person_typed`. */
-const PERSON_TYPED_ASSIGNMENT = "DISPATCH_PERSON_TYPED=1";
+ *  once and sends on each request but a GET or HEAD as `Dispatch-Person-Typed: 1`: Dispatch
+ *  records such a write as the person's (exempt_person_typed) and marks its events `person_typed`. */
+const PERSON_TYPED_ASSIGNMENT = `${DISPATCH_PERSON_TYPED_VARIABLE}=1`;
 
 /** A first simple `dispatch` command, not a longer word or a function declaration. */
 const DISPATCH_FIRST_WORD = /^dispatch(?!\s*\()(?=$|[\s;&|<>()])/;

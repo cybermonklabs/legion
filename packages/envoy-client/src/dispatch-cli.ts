@@ -1,8 +1,9 @@
 import { closeSync, constants, fstatSync, openSync, readFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import type { WhoamiResponse } from "@legion/contracts";
+import { DISPATCH_PERSON_TYPED_VARIABLE } from "@legion/contracts";
 import {
+  type AskgateState,
   askgateState,
   bytesDigest,
   consumeMarker,
@@ -21,7 +22,12 @@ import {
 } from "./dispatch-command";
 import { ApiGateRefusal, sendApiCall } from "./dispatch-commands/api";
 import { printsJson } from "./dispatch-commands/as-of";
-import { askOnceWithinDryRun, DRY_RUN_DEADLINE_MS, defined } from "./dispatch-commands/context";
+import {
+  askOnceWithinDryRun,
+  DRY_RUN_DEADLINE_MS,
+  defined,
+  lazyWhoami,
+} from "./dispatch-commands/context";
 import { OK, REFUSED, USAGE } from "./dispatch-commands/exit-codes";
 import { parentStatusConflictLines } from "./dispatch-commands/failures";
 import {
@@ -78,7 +84,7 @@ import { printable } from "./runner-log";
 import { sessionDispatchSettings, sessionEnvoySettings } from "./session-settings";
 import { ToolInputError } from "./tool-input-errors";
 import { createEnvoyClient, EnvoyApiError } from "./transport";
-import { WRITING_RULES_COMMANDS, writingRulesRefusal } from "./writing-rules";
+import { writingRulesRefusal } from "./writing-rules";
 
 export interface DispatchCliIo {
   /** Where the text the model reads goes: results, refusals and notices alike. */
@@ -397,7 +403,7 @@ async function runProxyCommand(
   // command, a program of its own, did not type.
   const commandEnv: Record<string, string> = {};
   for (const [name, value] of Object.entries(rawEnv)) {
-    if (name !== PERSON_TYPED_VARIABLE && value !== undefined) commandEnv[name] = value;
+    if (name !== DISPATCH_PERSON_TYPED_VARIABLE && value !== undefined) commandEnv[name] = value;
   }
   return await runDispatchProxy({
     socket,
@@ -412,21 +418,18 @@ async function runProxyCommand(
   });
 }
 
-/** The variable pi-envoy's typed shell sets for a `!dispatch` line a person typed. */
-const PERSON_TYPED_VARIABLE = "DISPATCH_PERSON_TYPED";
-
 /**
  * Whether this call runs a person's own typed line: `DISPATCH_PERSON_TYPED=1`, which pi-envoy's
  * typed shell puts before a `!dispatch …` line a person typed. The call reads it once, as it
- * starts, and its clients send `Dispatch-Person-Typed: 1` on each write. It deletes the variable
- * from `process.env` before the call logs in, presents a credential or starts any child process
- * or proxy command, and every copy of the environment the call makes leaves it out, so nothing the
- * call starts inherits it. A caller in this process that passes a detached `rawEnv` is read the
- * same way.
+ * starts, and its clients send `Dispatch-Person-Typed: 1` on each request but a GET or HEAD.
+ * It deletes the variable from `process.env` before the call logs in, presents a credential or
+ * starts any child process or proxy command, and every copy of the environment the call makes
+ * leaves it out, so nothing the call starts inherits it. A caller in this process that passes a
+ * detached `rawEnv` is read the same way.
  */
 function personTypedCall(rawEnv: Readonly<Record<string, string | undefined>>): boolean {
-  const typed = rawEnv[PERSON_TYPED_VARIABLE] === "1";
-  delete process.env[PERSON_TYPED_VARIABLE];
+  const typed = rawEnv[DISPATCH_PERSON_TYPED_VARIABLE] === "1";
+  delete process.env[DISPATCH_PERSON_TYPED_VARIABLE];
   return typed;
 }
 
@@ -453,7 +456,8 @@ export async function runDispatchCli(
   const personTyped = personTypedCall(rawEnv);
   const env: Record<string, string> = {};
   for (const [name, value] of Object.entries(rawEnv)) {
-    if (name !== PERSON_TYPED_VARIABLE && value !== undefined && value !== "") env[name] = value;
+    if (name !== DISPATCH_PERSON_TYPED_VARIABLE && value !== undefined && value !== "")
+      env[name] = value;
   }
   // `dispatch login` logs the machine in, before any session of it exists: a person runs it in a
   // terminal, so it reads no host, no session and no envoy.json (`dispatch-commands/login.ts`).
@@ -741,20 +745,12 @@ export async function runDispatchCli(
   for (const line of resolved.warnings) note(line);
   if ("problem" in resolved) return refuse(resolved.problem, USAGE, parsed.tool);
   const { config } = resolved;
-  // Origin resolution must see the same caller during the rules precheck, held execution and
-  // real execution. Keep this lazy and retry a failed lookup, as the executor's default does.
-  let identity: Promise<WhoamiResponse> | undefined;
-  const whoami = (): Promise<WhoamiResponse> => {
-    identity ??= new DispatchClient(config.url, config.credential, io.fetchImpl ?? fetch, {
+  // The rules check, its held run and the real run resolve a call's origin as one caller.
+  const whoami = lazyWhoami(() =>
+    new DispatchClient(config.url, config.credential, io.fetchImpl ?? fetch, {
       userAgent: io.userAgent,
-    })
-      .whoami()
-      .catch((error: unknown) => {
-        identity = undefined;
-        throw error;
-      });
-    return identity;
-  };
+    }).whoami()
+  );
   // The fields the executeDispatchTool calls below share,
   // named once so that a field added here reaches them. A function rather than a value, so the
   // session's title file is read as a call is built: inside that call's try, which makes a
@@ -811,12 +807,38 @@ export async function runDispatchCli(
     }
   }
 
-  // A broken gate record still refuses first. A live gate checks these rules before
-  // spending its marker or recording its unreviewed-write warning.
-  let rulesChecked = false;
-  const writingRulesExit = async (): Promise<number | undefined> => {
-    rulesChecked = true;
-    if (personTyped || WRITING_RULES_COMMANDS[parsed.tool] !== true) return undefined;
+  // AskGate: a session a live Oh My Pi process records with its gate bound (its AskGate record in
+  // this directory) posts a gated write only with one marker the gate minted for this exact argv,
+  // whatever ran the CLI. A session no live process records needs none.
+  const notCalled = `dispatch ${commandName(parsed.tool)} was not called:`;
+  const markerUnchecked = (error: unknown): number =>
+    refuse(
+      `${notCalled} AskGate's marker for this call could not be checked: ${messageFor(error)}.`,
+      REFUSED,
+      parsed.tool,
+      { mode: "block", why: messageFor(error) }
+    );
+  let gate: AskgateState | undefined;
+  if (gatedWrite(parsed.tool, parsed.args, io.cwd)) {
+    try {
+      gate = askgateState(dir);
+    } catch (error) {
+      return markerUnchecked(error);
+    }
+    if (gate.kind === "broken") {
+      return refuse(
+        `${notCalled} AskGate's record for this session, ${gate.problem}, so whether AskGate reviewed this write cannot be told.`,
+        REFUSED,
+        parsed.tool,
+        { mode: "block", why: gate.problem }
+      );
+    }
+  }
+
+  // A refusal must leave AskGate's marker and warn ledger untouched for the retry. `dispatch api`
+  // with no method sends a GET, which holds no write, so its route is not read twice.
+  const readsOnly = parsed.tool === "dispatch_api" && parsed.args.method === undefined;
+  if (!personTyped && !readsOnly) {
     try {
       const refusal = await writingRulesRefusal({
         tool: parsed.tool,
@@ -856,114 +878,84 @@ export async function runDispatchCli(
     } catch (error) {
       return refuse(`dispatch: ${messageFor(error)}`, USAGE, parsed.tool);
     }
-    return undefined;
-  };
+  }
 
-  // AskGate: a session a live Oh My Pi process records with its gate bound (its AskGate record in
-  // this directory) posts a gated write only with one marker the gate minted for this exact argv,
-  // whatever ran the CLI. A session no live process records needs none.
   let uploadBytes: Uint8Array | undefined;
-  if (gatedWrite(parsed.tool, parsed.args, io.cwd)) {
-    const notCalled = `dispatch ${commandName(parsed.tool)} was not called:`;
+  if (gate?.kind === "on") {
     try {
-      const gate = askgateState(dir);
-      if (gate.kind === "broken") {
+      // Each file the argv names, read once: its digest for the check, and an upload's bytes,
+      // which are then the bytes the upload sends, so nothing changes between the check and
+      // the send. Only a regular file is read; any other file has no digest, which matches no
+      // reviewed marker.
+      const files: FileDigest[] = [];
+      for (const file of fileOperands(argv)) {
+        let bytes: Buffer | undefined;
+        try {
+          const fd = openSync(operandPath(io.cwd, file), constants.O_RDONLY | constants.O_NONBLOCK);
+          try {
+            if (fstatSync(fd).isFile()) bytes = readFileSync(fd);
+          } finally {
+            closeSync(fd);
+          }
+        } catch {
+          // Not there, or not this process's to open: no digest.
+        }
+        files.push({ ...file, sha256: bytes === undefined ? null : bytesDigest(bytes) });
+        if (file.flag === "--path" && file.operand === parsed.args.path) uploadBytes = bytes;
+      }
+      const spent = consumeMarker(gate.stores, argv, parsed.args, files, Date.now());
+      // The asks this write would open for a person, counted from the write's own text: the
+      // one number pi-envoy's record of an unmarked write carries, so a session holding a
+      // Dispatch token alone can count the asks that went out, or were refused, unreviewed.
+      // Each ask the call opens counts one; a `replace`'s `with`, which `newAsks` reads as
+      // every string the server might parse it as, counts as the most asks any one of those
+      // readings opens (`newAskCount`). The ledger carries the count and never the ask text.
+      // An upload's asks are in its file, whose bytes are already read above, and which the dry
+      // run's arguments name only by path. A re-upload's blocks are counted again: the write
+      // carries them.
+      const asksCarried = spent.ok
+        ? 0
+        : newAskCount(
+            parsed.tool,
+            uploadBytes === undefined
+              ? parsed.args
+              : { ...parsed.args, content: new TextDecoder().decode(uploadBytes) }
+          );
+      if (!spent.ok && gate.mode === "block") {
         return refuse(
-          `${notCalled} AskGate's record for this session, ${gate.problem}, so whether AskGate reviewed this write cannot be told.`,
+          spent.changed === undefined
+            ? `${notCalled} AskGate is on for this session, and ${spent.why}. ${LITERAL_FORM} Send the write again in that form, as a bash call of its own.`
+            : `${notCalled} AskGate is on for this session, and ${spent.why}. ${SAME_MESSAGE} Send the call again in a later message than the one that changes the file.`,
           REFUSED,
           parsed.tool,
-          { mode: "block", why: gate.problem }
+          { mode: "block", why: spent.why, asksCarried }
         );
       }
-      if (gate.kind === "on") {
-        const rulesExit = await writingRulesExit();
-        if (rulesExit !== undefined) return rulesExit;
-        // Each file the argv names, read once: its digest for the check, and an upload's bytes,
-        // which are then the bytes the upload sends, so nothing changes between the check and
-        // the send. Only a regular file is read; any other file has no digest, which matches no
-        // reviewed marker.
-        const files: FileDigest[] = [];
-        for (const file of fileOperands(argv)) {
-          let bytes: Buffer | undefined;
-          try {
-            const fd = openSync(
-              operandPath(io.cwd, file),
-              constants.O_RDONLY | constants.O_NONBLOCK
-            );
-            try {
-              if (fstatSync(fd).isFile()) bytes = readFileSync(fd);
-            } finally {
-              closeSync(fd);
-            }
-          } catch {
-            // Not there, or not this process's to open: no digest.
-          }
-          files.push({ ...file, sha256: bytes === undefined ? null : bytesDigest(bytes) });
-          if (file.flag === "--path" && file.operand === parsed.args.path) uploadBytes = bytes;
-        }
-        const spent = consumeMarker(gate.stores, argv, parsed.args, files, Date.now());
-        // The asks this write would open for a person, counted from the write's own text: the
-        // one number pi-envoy's record of an unmarked write carries, so a session holding a
-        // Dispatch token alone can count the asks that went out, or were refused, unreviewed.
-        // Each ask the call opens counts one; a `replace`'s `with`, which `newAsks` reads as
-        // every string the server might parse it as, counts as the most asks any one of those
-        // readings opens (`newAskCount`). The ledger carries the count and never the ask text.
-        // An upload's asks are in its file, whose bytes are already read above, and which the dry
-        // run's arguments name only by path. A re-upload's blocks are counted again: the write
-        // carries them.
-        const asksCarried = spent.ok
-          ? 0
-          : newAskCount(
-              parsed.tool,
-              uploadBytes === undefined
-                ? parsed.args
-                : { ...parsed.args, content: new TextDecoder().decode(uploadBytes) }
-            );
-        if (!spent.ok && gate.mode === "block") {
+      if (!spent.ok) {
+        // The ledger line that tells pi-envoy this write went out unreviewed is written before
+        // the write is sent, on its own: a ledger that cannot take it stops the write here, so
+        // no unreviewed write posts unrecorded.
+        try {
+          appendResult(dir, {
+            tool: parsed.tool,
+            askgate: { mode: "warn", why: spent.why, asksCarried },
+          });
+        } catch (error) {
           return refuse(
-            spent.changed === undefined
-              ? `${notCalled} AskGate is on for this session, and ${spent.why}. ${LITERAL_FORM} Send the write again in that form, as a bash call of its own.`
-              : `${notCalled} AskGate is on for this session, and ${spent.why}. ${SAME_MESSAGE} Send the call again in a later message than the one that changes the file.`,
+            `${notCalled} AskGate is on for this session in warn mode, and ${spent.why}. A write that posts unreviewed is first recorded in this session's ledger, and the ledger could not be written: ${messageFor(error)}.`,
             REFUSED,
-            parsed.tool,
-            { mode: "block", why: spent.why, asksCarried }
+            parsed.tool
           );
         }
-        if (!spent.ok) {
-          // The ledger line that tells pi-envoy this write went out unreviewed is written before
-          // the write is sent, on its own: a ledger that cannot take it stops the write here, so
-          // no unreviewed write posts unrecorded.
-          try {
-            appendResult(dir, {
-              tool: parsed.tool,
-              askgate: { mode: "warn", why: spent.why, asksCarried },
-            });
-          } catch (error) {
-            return refuse(
-              `${notCalled} AskGate is on for this session in warn mode, and ${spent.why}. A write that posts unreviewed is first recorded in this session's ledger, and the ledger could not be written: ${messageFor(error)}.`,
-              REFUSED,
-              parsed.tool
-            );
-          }
-          print(
-            spent.changed === undefined
-              ? `dispatch: warning: AskGate is on for this session in warn mode, and ${spent.why}, so this write posts unreviewed. ${LITERAL_FORM} Send the next one in that form.`
-              : `dispatch: warning: AskGate is on for this session in warn mode, and ${spent.why}, so this write posts unreviewed. ${SAME_MESSAGE} Send a write in a later message than the call that changes its file.`
-          );
-        }
+        print(
+          spent.changed === undefined
+            ? `dispatch: warning: AskGate is on for this session in warn mode, and ${spent.why}, so this write posts unreviewed. ${LITERAL_FORM} Send the next one in that form.`
+            : `dispatch: warning: AskGate is on for this session in warn mode, and ${spent.why}, so this write posts unreviewed. ${SAME_MESSAGE} Send a write in a later message than the call that changes its file.`
+        );
       }
     } catch (error) {
-      return refuse(
-        `${notCalled} AskGate's marker for this call could not be checked: ${messageFor(error)}.`,
-        REFUSED,
-        parsed.tool,
-        { mode: "block", why: messageFor(error) }
-      );
+      return markerUnchecked(error);
     }
-  }
-  if (!rulesChecked) {
-    const rulesExit = await writingRulesExit();
-    if (rulesExit !== undefined) return rulesExit;
   }
 
   // A result names an owner the session is not subscribed to, or the line that subscribes it,

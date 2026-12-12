@@ -476,6 +476,10 @@ export const DISPATCH_GENERATED_TEXT_HEADER = "Dispatch-Generated-Text";
  *  not a credential: it changes no scope, owner or validation check. A read never carries it. */
 export const DISPATCH_PERSON_TYPED_HEADER = "Dispatch-Person-Typed";
 
+/** The environment variable, with value `1`, that pi-envoy's typed shell sets for a `dispatch`
+ *  command a person typed; that command reads it and sends `DISPATCH_PERSON_TYPED_HEADER`. */
+export const DISPATCH_PERSON_TYPED_VARIABLE = "DISPATCH_PERSON_TYPED";
+
 /** The code of the `409` (with `Retry-After: 1`) for a key whose first request is still running;
  *  nothing was run, and the client asks again under the same key. */
 export const IDEMPOTENCY_KEY_IN_FLIGHT = "KEY_IN_FLIGHT";

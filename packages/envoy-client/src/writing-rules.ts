@@ -12,15 +12,46 @@ import {
 } from "./dispatch-session-state";
 import { messageFor } from "./errors";
 
-/** The four CLI commands that show the reader's rules before their first write. */
+/** The commands whose first write can be an ask, a new issue, a comment or a message;
+ *  `writingRulesWrite` decides each call by the write it holds. */
 export const WRITING_RULES_COMMANDS: Readonly<Record<string, true>> = {
   dispatch_ask: true,
   dispatch_issue: true,
   dispatch_comment: true,
   dispatch_message: true,
+  dispatch_edit_ask: true,
+  dispatch_edit_comment: true,
+  dispatch_edit_message: true,
+  dispatch_request_approval: true,
+  dispatch_suggest: true,
+  dispatch_send_to_agent: true,
+  dispatch_issue_update: true,
+  dispatch_api: true,
 };
 
 export const WRITING_RULES_SETTINGS_MS = 10 * 60_000;
+
+/** Only `/api/v1` routes: no command writes a v2 route, and `dispatch api` refuses one. A
+ *  broadcast sends a message as `send_to_agent` does, so its body needs no field of prose. */
+export function writingRulesWrite(method: string, path: string, body: unknown): boolean {
+  if (method !== "POST" && method !== "PATCH" && method !== "PUT") return false;
+  if (!path.startsWith("/api/v1/")) return false;
+  if (method === "POST" && path === "/api/v1/broadcasts") return true;
+  if (typeof body !== "object" || body === null || Array.isArray(body)) return false;
+  const fields = body as Record<string, unknown>;
+  if (method === "POST" && path === "/api/v1/issues") {
+    return typeof fields.title === "string";
+  }
+  if (method === "POST" && /\/approval-requests$/.test(path)) {
+    return typeof fields.summary === "string";
+  }
+  return (
+    /\/(?:asks|comments|messages|suggestions)(?:\/[^/]+(?:\/(?:reply|replies))?)?$/.test(path) &&
+    ["question", "options", "body", "suggestion", "replace_with"].some((field) =>
+      Object.hasOwn(fields, field)
+    )
+  );
+}
 
 export interface WritingRulesCall {
   readonly tool: string;
@@ -57,6 +88,9 @@ export async function writingRulesRefusal(call: WritingRulesCall): Promise<strin
     if (!(error instanceof DispatchWriteHeld)) return undefined;
     held = error;
   }
+  const path = new URL(held.url).pathname;
+  const body = jsonObject(held.body);
+  if (!writingRulesWrite(held.method, path, body)) return undefined;
   try {
     if (!claimWritingRules(call.dir, count)) return undefined;
   } catch (error) {
@@ -68,8 +102,8 @@ export async function writingRulesRefusal(call: WritingRulesCall): Promise<strin
   let text: string;
   try {
     const answer = await call.client.writingRules({
-      route: `${held.method} ${new URL(held.url).pathname}`,
-      body: jsonObject(held.body),
+      route: `${held.method} ${path}`,
+      body,
     });
     if (answer.text.trim() === "") throw new Error("Dispatch returned no rules text");
     text = answer.text;

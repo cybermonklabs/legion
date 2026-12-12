@@ -14,6 +14,7 @@ import {
   writingRulesStandin,
 } from "../../test/writing-rules";
 import { rulesCli } from "../../test/writing-rules-cli";
+import { mintMarker, selfOwner, writeAskgateRecord } from "../askgate-marker";
 import { bearerCredential } from "../bearer";
 import { DispatchClient, DispatchWriteHeld } from "../dispatch-http";
 import {
@@ -22,7 +23,18 @@ import {
   saveWritingRulesSettings,
   writingRulesCompactions,
 } from "../dispatch-session-state";
-import { writingRulesRefusal } from "../writing-rules";
+import { writingRulesRefusal, writingRulesWrite } from "../writing-rules";
+import {
+  ARTIFACT_ID,
+  askBody,
+  checkResultRecordedBody,
+  commentBody,
+  handoffBody,
+  issueBody,
+  messageBody,
+  UUID,
+  versionBody,
+} from "./dispatch-command-surface-responses";
 
 const makeRoot = temporaryDirectories("written-rules-state");
 afterEach(() => setSystemTime());
@@ -30,6 +42,29 @@ afterEach(() => setSystemTime());
 function scenario() {
   const root = makeRoot();
   const dispatch = writingRulesStandin();
+  dispatch.state.answer = (request) => {
+    switch (`${request.method} ${request.path}`) {
+      case "GET /api/v1/issues/DSP-1":
+      case "PATCH /api/v1/issues/DSP-1":
+        return Response.json(issueBody());
+      case "GET /api/v1/projects":
+        return Response.json([]);
+      case `PATCH /api/v1/asks/${UUID}`:
+        return Response.json(askBody());
+      case `PATCH /api/v1/comments/${UUID}`:
+        return Response.json(commentBody());
+      case `PATCH /api/v1/messages/${UUID}`:
+        return Response.json(messageBody());
+      case "POST /api/v1/issues/DSP-1/results":
+        return Response.json(checkResultRecordedBody(), { status: 201 });
+      case "POST /api/v1/issues/DSP-1/handoffs/implement":
+        return Response.json(handoffBody(), { status: 201 });
+      case `POST /api/v1/artifacts/${ARTIFACT_ID}/edits`:
+        return Response.json({ applied: 1, version: versionBody(), changed: true });
+      default:
+        return undefined;
+    }
+  };
   const dir = join(root, "state", "sessions", RULES_SESSION);
   return {
     root,
@@ -208,23 +243,57 @@ describe("the written-rules state table", () => {
   for (const args of [
     ["projects"],
     ["artifact", "--issue", "DSP-1", "--name", "brief.md", "--content", "# Brief"],
-    ["doc-edit", "--issue", "DSP-1", "--ops-json", '[{"op":"append","markdown":"A note."}]'],
+    [
+      "doc-edit",
+      "--issue",
+      "DSP-1",
+      "--artifact",
+      "spec",
+      "--ops-json",
+      '[{"op":"delete_column","block":"table-123","index":1}]',
+      "--precondition-json",
+      '{"blocks":[{"id":"table-123","token":"sha256:current-table-token"}]}',
+    ],
+    ["handoff-write", "--issue", "DSP-1", "--phase", "implement", "--body", '{"note":"Done."}'],
   ]) {
-    test(`${args.join(" ")} asks nothing about written rules`, async () => {
+    test(`${args[0]}, outside the written-rules commands, runs with no settings read`, async () => {
       const { root, dispatch } = scenario();
-      await rulesCli(root, "http://dispatch.test", { args, fetchImpl: dispatch.fetch });
+      const result = await rulesCli(root, "http://dispatch.test", {
+        args,
+        fetchImpl: dispatch.fetch,
+      });
+      expect(result.code, result.stdout).toBe(0);
       expect(dispatch.asked("/api/v1/settings/writing-rules")).toHaveLength(0);
     });
   }
 
-  test("a person's typed call keeps the agent's first-show interval untouched", async () => {
-    const { dir, dispatch, run } = scenario();
-    expect((await run({ DISPATCH_PERSON_TYPED: "1" })).code).toBe(0);
-    expect(dispatch.asked("/api/v1/settings/writing-rules")).toHaveLength(0);
-    expect(fs.existsSync(join(dir, "writing-rules-shown-0"))).toBe(false);
-    expect((await run()).code).toBe(1);
-    expect(dispatch.posted()).toHaveLength(1);
-  });
+  for (const args of [
+    ["comment", "--issue", "DSP-1", "--body", "The deploy finished."],
+    ["edit-comment", "--comment", UUID, "--body", "The deploy finished."],
+  ]) {
+    test(`a person's typed ${args[0]} keeps the agent's first-show interval untouched`, async () => {
+      const { root, dir, dispatch } = scenario();
+      const typed = await rulesCli(root, "http://dispatch.test", {
+        args,
+        env: { DISPATCH_PERSON_TYPED: "1" },
+        fetchImpl: dispatch.fetch,
+      });
+      expect(typed.code, typed.stdout).toBe(0);
+      expect(dispatch.asked("/api/v1/settings/writing-rules")).toHaveLength(0);
+      expect(fs.existsSync(join(dir, "writing-rules-shown-0"))).toBe(false);
+      const agent = await rulesCli(root, "http://dispatch.test", {
+        args,
+        fetchImpl: dispatch.fetch,
+      });
+      expect(agent.code, agent.stdout).toBe(1);
+      expect(agent.stdout).toContain(RULES_MARKER);
+      expect(fs.existsSync(join(dir, "writing-rules-shown-0"))).toBe(true);
+      const sent = dispatch.requests.filter(
+        (request) => request.method !== "GET" && request.path !== "/api/v1/writing-rules"
+      );
+      expect(sent).toHaveLength(1);
+    });
+  }
 
   test("invalid arguments use the existing usage refusal and claim nothing", async () => {
     const { root, dir, dispatch } = scenario();
@@ -341,6 +410,169 @@ describe("the written-rules state table", () => {
   });
 });
 
+const DEPLOYED = "The deploy finished.";
+
+/** State table A row 20: each command's first write that is an ask, a comment or a message. */
+const proseCalls = [
+  {
+    args: ["edit-comment", "--comment", UUID, "--body", DEPLOYED],
+    route: `PATCH /api/v1/comments/${UUID}`,
+  },
+  {
+    args: ["edit-ask", "--ask", UUID, "--question", "Which deployment window?"],
+    route: `PATCH /api/v1/asks/${UUID}`,
+  },
+  {
+    args: ["edit-message", "--message", UUID, "--body", DEPLOYED],
+    route: `PATCH /api/v1/messages/${UUID}`,
+  },
+  {
+    args: ["request-approval", "--issue", "DSP-1", "--summary", DEPLOYED],
+    route: `POST /api/v1/artifacts/${ARTIFACT_ID}/approval-requests`,
+  },
+  {
+    args: [
+      "suggest",
+      "--issue",
+      "DSP-1",
+      "--artifact",
+      "spec",
+      "--quote",
+      "old wording",
+      "--replace-with",
+      "new wording",
+    ],
+    route: "POST /api/v1/issues/DSP-1/comments",
+  },
+  {
+    args: ["send-to-agent", "--session", UUID, "--body", DEPLOYED, "--delivery", "aside"],
+    route: `POST /api/v1/agents/${UUID}/messages`,
+  },
+  {
+    args: ["issue-update", "--issue", "DSP-1", "--status", "done", "--reason", DEPLOYED],
+    route: "POST /api/v1/issues/DSP-1/messages",
+  },
+  {
+    args: [
+      "api",
+      "--method",
+      "POST",
+      "--path",
+      "/api/v1/issues/DSP-1/comments",
+      "--body",
+      JSON.stringify({ body: DEPLOYED }),
+    ],
+    route: "POST /api/v1/issues/DSP-1/comments",
+  },
+  {
+    args: [
+      "api",
+      "--method",
+      "POST",
+      "--path",
+      "/api/v1/broadcasts",
+      "--body",
+      JSON.stringify({ body: DEPLOYED, delivery: "aside", session_ids: [UUID] }),
+    ],
+    route: "POST /api/v1/broadcasts",
+  },
+];
+
+describe("the written-rules held-write scope", () => {
+  test("a first qualifying edit keeps its AskGate marker until the retry posts", async () => {
+    const { root, dir, dispatch } = scenario();
+    const args = ["edit-comment", "--comment", UUID, "--body", DEPLOYED];
+    const invoke = (argv: readonly string[]) =>
+      rulesCli(root, "http://dispatch.test", { args: argv, fetchImpl: dispatch.fetch });
+    const dry = await invoke([...args, "--dry-run"]);
+    expect(dry.code, dry.stdout).toBe(0);
+    const owner = selfOwner(join(root, "state"));
+    writeAskgateRecord(dir, owner, "block");
+    const marker = mintMarker(
+      owner.store,
+      {
+        argv: args,
+        args: JSON.parse(dry.stdout),
+        files: [],
+        toolCallId: "written-rules-edit",
+        outcome: "verdict",
+      },
+      Date.now()
+    );
+    const first = await invoke(args);
+    expect(first.code, first.stdout).toBe(1);
+    expect(first.stdout).toContain(RULES_MARKER);
+    expect(fs.existsSync(join(dir, "writing-rules-shown-0"))).toBe(true);
+    expect(fs.existsSync(marker)).toBe(true);
+    expect(dispatch.asked(`/api/v1/comments/${UUID}`)).toHaveLength(0);
+    const retry = await invoke(args);
+    expect(retry.code, retry.stdout).toBe(0);
+    expect(fs.existsSync(marker)).toBe(false);
+    expect(dispatch.asked(`/api/v1/comments/${UUID}`)).toHaveLength(1);
+  });
+
+  for (const { args, route } of proseCalls) {
+    test(`the first ${args[0]} write shows the rules and does not send ${route}`, async () => {
+      const { root, dir, dispatch } = scenario();
+      const first = await rulesCli(root, "http://dispatch.test", {
+        args,
+        fetchImpl: dispatch.fetch,
+      });
+      expect(first.code, first.stdout).toBe(1);
+      expect(first.stdout).toContain(RULES_MARKER);
+      expect(fs.existsSync(join(dir, "writing-rules-shown-0"))).toBe(true);
+      expect(
+        dispatch.requests
+          .filter((request) => request.method !== "GET")
+          .map((request) => `${request.method} ${request.path}`)
+      ).toEqual(["POST /api/v1/writing-rules"]);
+      expect(dispatch.asked("/api/v1/writing-rules")[0]?.body).toMatchObject({ route });
+    });
+  }
+
+  // State table A row 21: a listed command whose first write is none of the four kinds.
+  for (const args of [
+    ["issue-update", "--issue", "DSP-1", "--priority", "1"],
+    ["api", "--path", "/api/v1/issues/DSP-1"],
+    [
+      "api",
+      "--method",
+      "POST",
+      "--path",
+      "/api/v1/issues/DSP-1/results",
+      "--body",
+      JSON.stringify({ check: "deploy", verdict: "pass" }),
+    ],
+    ["edit-ask", "--ask", UUID, "--urgency", "blocking"],
+  ]) {
+    test(`${args.join(" ")} runs and leaves the next write's refusal`, async () => {
+      const { root, dir, dispatch, run } = scenario();
+      const first = await rulesCli(root, "http://dispatch.test", {
+        args,
+        fetchImpl: dispatch.fetch,
+      });
+      expect(first.code, first.stdout).toBe(0);
+      expect(first.stdout).not.toContain(RULES_MARKER);
+      expect(dispatch.asked("/api/v1/writing-rules")).toHaveLength(0);
+      expect(fs.existsSync(join(dir, "writing-rules-shown-0"))).toBe(false);
+      expect((await run()).code).toBe(1);
+      expect(dispatch.asked("/api/v1/writing-rules")).toHaveLength(1);
+    });
+  }
+
+  for (const [method, path, body] of [
+    ["POST", "/api/v2/issues/DSP-1/comments", { body: DEPLOYED }],
+    ["POST", "/api/v1/issues/DSP-1/results", { body: DEPLOYED }],
+    ["GET", "/api/v1/issues/DSP-1/comments", { body: DEPLOYED }],
+    ["PATCH", "/api/v1/issues/DSP-1", { title: DEPLOYED }],
+    ["PATCH", `/api/v1/asks/${UUID}`, { urgency: "blocking" }],
+  ] as const) {
+    test(`${method} ${path} is none of the writes the rules refuse`, () => {
+      expect(writingRulesWrite(method, path, body)).toBe(false);
+    });
+  }
+});
+
 test("capture stops keyed, unkeyed and proxy-bound writes before credential presentation or fetch", async () => {
   let credentials = 0,
     fetches = 0;
@@ -398,7 +630,11 @@ test("a failed rules computation releases its own claim after another call found
     settingsClient: settings,
     passesCheck: async () => true,
     heldRun: async () => {
-      throw new DispatchWriteHeld("POST", `http://dispatch.test${RULES_COMMENT}`, "{}");
+      throw new DispatchWriteHeld(
+        "POST",
+        `http://dispatch.test${RULES_COMMENT}`,
+        JSON.stringify({ body: DEPLOYED })
+      );
     },
     warn: () => undefined,
   };

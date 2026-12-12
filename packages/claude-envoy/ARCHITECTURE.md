@@ -12,7 +12,10 @@
 
 - `bin/dispatch`: puts the `dispatch` command on the Bash tool's `PATH`.
 
-- `hooks/session-hook.ts`: reports completed `SessionStart` events with `source: "compact"` to `@legion/envoy-client/dispatch-session-state` through `noteCompaction`.
+- `hooks/session-hook.ts`: the session-start and turn-end hook commands for Claude Code and Codex.
+  At session start it exports the `dispatch` command's configuration and a Legion pane's jj attribution, records the session's id and title, and puts the session's open asks, people's recent answers and the dispatch-first skill into the model's context.
+  Its turn-end check reminds the session of open asks it authored that have gone stale.
+  It reports completed `SessionStart` events with `source: "compact"` to `@legion/envoy-client/dispatch-session-state` through `noteCompaction`.
   Other session starts and subagent starts do not advance the written-rules state.
   `docs/site/src/content/docs/dispatch/for-agents.md` at the repository root, "The written rules", describes the shared CLI refusal.
 

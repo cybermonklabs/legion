@@ -32,6 +32,7 @@ export function writingRulesStandin() {
     beforeRules: undefined as (() => void | Promise<void>) | undefined,
     beforeSettings: undefined as (() => void | Promise<void>) | undefined,
     beforeComment: undefined as (() => void | Promise<void>) | undefined,
+    answer: undefined as ((request: RulesRequest) => Response | undefined) | undefined,
   };
   const noRoute = (method: string, path: string) =>
     Response.json(
@@ -146,6 +147,8 @@ export function writingRulesStandin() {
         waiting_on_agent: 0,
         asks: [],
       });
+    const answer = state.answer?.({ method: request.method, path, body });
+    if (answer !== undefined) return answer;
     if (request.method === "GET") return Response.json({});
     return noRoute(request.method, path);
   });

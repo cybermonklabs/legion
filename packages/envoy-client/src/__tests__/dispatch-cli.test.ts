@@ -39,7 +39,7 @@ import {
   writingRulesStandin,
 } from "../../test/writing-rules";
 import { rulesCli } from "../../test/writing-rules-cli";
-import { askgateStore, keepStore, mintMarker, pidNamespace, processStart } from "../askgate-marker";
+import { mintMarker, processStart, selfOwner, writeAskgateRecord } from "../askgate-marker";
 import { forgetBrokerClients } from "../broker-credential";
 import {
   cliRefusals,
@@ -2827,6 +2827,10 @@ describe("the dispatch CLI", () => {
     expect(code, stdout).toBe(0);
     expect(stalled.keys).toHaveLength(2);
     expect(stalled.keys[1]).toBe(stalled.keys[0] ?? "");
+    const state = JSON.parse(
+      readFileSync(join(stateDir, "sessions", "ses-1", "state.json"), "utf-8")
+    );
+    expect(Object.keys(state).sort()).toEqual(["advice", "follows", "pictures", "writingRules"]);
   });
 
   // Every `dispatch` command is a process of its own and carries nothing of Dispatch's keyed layer
@@ -4922,25 +4926,10 @@ describe("the written rules before AskGate", () => {
         const dry = await runRules([...rulesArguments, "--dry-run"]);
         expect(dry.code).toBe(0);
         const state = join(root, "state");
-        const start = processStart(process.pid);
-        const ns = pidNamespace();
-        const store = askgateStore(state, process.pid, start, ns);
-        keepStore(store, Date.now());
-        const owners = join(state, "sessions", RULES_SESSION, "askgate");
-        mkdirSync(owners, { recursive: true });
-        writeFileSync(
-          join(owners, `${process.pid}-${start}.json`),
-          JSON.stringify({
-            v: 2,
-            pid: process.pid,
-            start,
-            ns,
-            store,
-            mode,
-          })
-        );
+        const owner = selfOwner(state);
+        writeAskgateRecord(join(state, "sessions", RULES_SESSION), owner, mode);
         const marker = mintMarker(
-          store,
+          owner.store,
           {
             argv: rulesArguments,
             args: JSON.parse(dry.stdout),
@@ -4996,17 +4985,8 @@ describe("the written rules before AskGate", () => {
   test("block-mode AskGate meets the retry only after the written-rules refusal", async () => {
     const root = makeDirectory(),
       stand = writingRulesStandin();
-    const state = join(root, "state"),
-      start = processStart(process.pid),
-      ns = pidNamespace();
-    const store = askgateStore(state, process.pid, start, ns);
-    keepStore(store, Date.now());
-    const owners = join(state, "sessions", RULES_SESSION, "askgate");
-    mkdirSync(owners, { recursive: true });
-    writeFileSync(
-      join(owners, `${process.pid}-${start}.json`),
-      JSON.stringify({ v: 2, pid: process.pid, start, ns, store, mode: "block" })
-    );
+    const state = join(root, "state");
+    writeAskgateRecord(join(state, "sessions", RULES_SESSION), selfOwner(state), "block");
     const first = await rulesCli(root, "http://dispatch.test", { fetchImpl: stand.fetch });
     expect(first.code).toBe(1);
     expect(first.stdout).toContain(RULES_MARKER);

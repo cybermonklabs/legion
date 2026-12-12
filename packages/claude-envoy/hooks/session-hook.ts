@@ -40,9 +40,9 @@
 // 3. Record the CURRENT session id for this Claude process so the channel
 //    server, which keeps the id it was spawned with, can follow a `/clear`.
 // 4. On a SessionStart whose source is `compact`, count the completed compaction for the
-//    written-rules refusal (`noteCompaction`) in the session directory of a nonempty
-//    `ENVOY_SESSION_ID`, else of the input's `session_id`. A failure is one `envoy:` line on
-//    stderr and does not stop the jobs after it.
+//    written-rules refusal (`noteCompaction`) in the session directory of the session the
+//    `dispatch` command uses (`configuredSessionId`), else of the input's `session_id`. A
+//    failure is one `envoy:` line on stderr and does not stop the jobs after it.
 // 5. Put the session's open Dispatch asks into the model's context, after one `envoy: <warning>`
 //    line for each file the read found and did not read (a checkout's `.opencode/envoy.json`,
 //    naming its rename), as the other plugins' start notices and the `dispatch` command name it.
@@ -159,7 +159,12 @@ import {
 } from "@legion/pi-shared/jj-attribution"
 import { z } from "zod"
 import { version as packageVersion } from "../package.json" with { type: "json" }
-import { claudeProjectDirectory, configuredValue, pluginDataDirectory } from "../src/claude-session"
+import {
+  claudeProjectDirectory,
+  configuredSessionId,
+  configuredValue,
+  pluginDataDirectory,
+} from "../src/claude-session"
 import { procStarted, sessionHandoffFile, writeSessionHandoff } from "../src/session-identity"
 import { recordChosenTitle } from "../src/session-state"
 import { shorterInterval } from "../src/shorter-interval"
@@ -422,7 +427,11 @@ async function openAsks(raw: unknown): Promise<void> {
     process.stderr.write(`envoy: could not record the session title — ${messageFor(error)}\n`)
   }
 
-  const rulesSession = process.env["ENVOY_SESSION_ID"] || input.session_id
+  const rulesSession =
+    configuredSessionId({
+      ENVOY_SESSION_ID: process.env["ENVOY_SESSION_ID"],
+      CLAUDE_CODE_SESSION_ID: process.env["CLAUDE_CODE_SESSION_ID"],
+    }) ?? input.session_id
   if (input.hook_event_name === "SessionStart" && input.source === "compact") {
     try {
       noteCompaction(sessionDirectory(process.env, rulesSession))

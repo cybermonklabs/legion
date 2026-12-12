@@ -456,6 +456,19 @@ export function dispatchClientFor(
   });
 }
 
+/** One `GET /api/v1/whoami` for every caller of the answer; a failed read is not kept, so the
+ *  next caller reads again. */
+export function lazyWhoami(read: () => Promise<WhoamiResponse>): () => Promise<WhoamiResponse> {
+  let identity: Promise<WhoamiResponse> | undefined;
+  return () => {
+    identity ??= read().catch((error: unknown) => {
+      identity = undefined;
+      throw error;
+    });
+    return identity;
+  };
+}
+
 /**
  * The context every spec command starts from, built from the checked call. The client names the
  * configured server in a transport error (`DispatchClient`: its URL by `urlForText`, the failure

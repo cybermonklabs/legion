@@ -16,6 +16,7 @@ import {
   temporaryDirectory,
 } from "@legion/test-fixtures/temporary-directories"
 import { settled, until } from "@legion/test-fixtures/wait"
+import { claudeStreamSession } from "./claude-stream"
 
 const claude = process.env["LEGION_TEST_CLAUDE"]
 const onActions = process.env["GITHUB_ACTIONS"] === "true"
@@ -89,7 +90,8 @@ test.skipIf(skipped)(
       ANTHROPIC_API_KEY: `sk-ant-${fixtureSecret("api")}`,
       CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1",
     })
-    const child = Bun.spawn(
+    const host = claudeStreamSession(
+      { work, env },
       [
         claude,
         "--plugin-dir",
@@ -106,66 +108,10 @@ test.skipIf(skipped)(
         "--session-id",
         session,
       ],
-      { cwd: work, env, stdin: "pipe", stdout: "pipe", stderr: "pipe" },
+      cleanup,
     )
-    const results: Record<string, unknown>[] = []
-    let output = "",
-      errors = ""
-    const reading = (async () => {
-      let buffered = ""
-      const decoder = new TextDecoder()
-      for await (const bytes of child.stdout) {
-        const text = decoder.decode(bytes, { stream: true })
-        output += text
-        buffered += text
-        for (let end = buffered.indexOf("\n"); end >= 0; end = buffered.indexOf("\n")) {
-          const line = buffered.slice(0, end)
-          buffered = buffered.slice(end + 1)
-          try {
-            const parsed: unknown = JSON.parse(line)
-            if (
-              typeof parsed === "object" &&
-              parsed !== null &&
-              "type" in parsed &&
-              parsed.type === "result"
-            )
-              results.push(parsed as Record<string, unknown>)
-          } catch {
-            /* A host diagnostic is kept in output, not treated as a result. */
-          }
-        }
-      }
-    })()
-    const stderr = (async () => {
-      errors = await new Response(child.stderr).text()
-    })()
-    cleanup.push(async () => {
-      if (child.exitCode === null) child.kill("SIGKILL")
-      await child.exited
-      await Promise.all([reading, stderr])
-    })
-    async function turn(text: string) {
-      const id = randomUUID()
-      child.stdin.write(
-        `${JSON.stringify({ type: "user", uuid: id, message: { role: "user", content: [{ type: "text", text }] } })}\n`,
-      )
-      child.stdin.flush()
-      const result = await until("Claude Code to finish its real input", () => {
-        const own = results.find(
-          (row) =>
-            row["user_message_uuid"] === id ||
-            (Array.isArray(row["user_message_uuids"]) && row["user_message_uuids"].includes(id)),
-        )
-        if (own !== undefined) return own
-        if (child.exitCode !== null)
-          throw new Error(`Claude exited ${child.exitCode}: ${output}\n${errors}`)
-        return undefined
-      })
-      if (result["is_error"] !== false)
-        throw new Error(`Claude refused ${text}: ${JSON.stringify(result)}\n${output}`)
-    }
-    await turn("Discuss the deployment.")
-    await turn("Discuss the rollback.")
+    await host.turn("Discuss the deployment.")
+    await host.turn("Discuss the rollback.")
     const first = await rulesCliChild(root, server.url, {
       DISPATCH_HOST: "claude",
       CLAUDE_CODE_SESSION_ID: session,
@@ -183,7 +129,7 @@ test.skipIf(skipped)(
       ).code,
     ).toBe(0)
     const before = modelCalls
-    await turn("/compact")
+    await host.turn("/compact")
     expect(modelCalls).toBeGreaterThan(before)
     await until(
       "Claude's completed compaction hook to append for the overridden CLI session",

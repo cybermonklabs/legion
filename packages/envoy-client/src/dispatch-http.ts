@@ -1990,7 +1990,8 @@ export interface DispatchClientOptions {
   /** The `User-Agent` every request sends, the program that made this client and its release
    *  (`<program>/<release>`); `DISPATCH_CLIENT_USER_AGENT` when unset. */
   readonly userAgent?: string | undefined;
-  /** This command was typed by a person. Marks writes only; never read from the environment. */
+  /** This command was typed by a person: each request but a GET or HEAD carries the mark. Never
+   *  read from the environment. */
   readonly personTyped?: boolean | undefined;
   /** Capture every non-GET/non-HEAD request before credentials, attempts or transmission. */
   readonly holdWrites?: boolean | undefined;

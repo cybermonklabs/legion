@@ -25,10 +25,12 @@ import { hasErrnoCode, messageFor } from "./errors";
 /**
  * The `dispatch` CLI's state, one directory per host session under `<root>/sessions/<session id>`
  * (`dispatch-session-directory.ts` names it): what a long-lived host kept in memory across calls
- * (the triage lines and pictures already shown, the asks whose follow notice was printed) in
- * `state.json`, a ledger of every spec command's result in `results.jsonl`, and the pictures and
- * long results the CLI wrote for the agent to open. The state names issue keys and picture
- * addresses, so every file is the owner's alone.
+ * (the triage lines and pictures already shown, the asks whose follow notice was printed) and the
+ * written-rules settings last read, in `state.json`; a ledger of every spec command's result in
+ * `results.jsonl`; one line per completed compaction in `writing-rules-compactions.jsonl`; one
+ * `writing-rules-shown-<N>` file for each compaction count whose rules a call showed; and the
+ * pictures and long results the CLI wrote for the agent to open. The state names issue keys and
+ * picture addresses, so every file is the owner's alone.
  *
  * Two calls racing in one session can lose a memory entry; that costs one repeated line.
  */
