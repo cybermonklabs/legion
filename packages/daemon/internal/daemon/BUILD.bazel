@@ -489,6 +489,7 @@ go_test(
         "intake_notice_test.go",
         "intake_routes_test.go",
         "intakelimit_test.go",
+        "issue_branch_after_merge_live_test.go",
         "issue_branch_refusal_test.go",
         "issue_branch_test.go",
         "issue_pod_start_kind_test.go",
