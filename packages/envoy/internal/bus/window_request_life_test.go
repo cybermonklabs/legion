@@ -7,6 +7,7 @@ import (
 
 	"github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -27,7 +28,9 @@ import (
 func TestARequestAnswersUnavailableOnceItsWindowsLifeEndsBeforeTheClientHearsOfTheLoss(t *testing.T) {
 	t.Parallel()
 	_, url := testnats.Start(t)
-	client, err := ConnectOwningStream([]string{url}, answered(t)...)
+	// The first pin's window clock is separate from answered's acknowledgement clock and the
+	// Request's day-long timeout, so this row holds it until the test's give-up too.
+	client, err := ConnectOwningStream([]string{url}, answered(t, WithWindowClock(movedAtTheGiveUp(t, clocktest.New(time.Now()))))...)
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}

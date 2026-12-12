@@ -19,6 +19,7 @@ import (
 
 	natsserver "github.com/nats-io/nats-server/v2/server"
 	"github.com/nats-io/nats.go"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -334,12 +335,13 @@ func TestAStartGivesItsByteLimitToAStreamWithNone(t *testing.T) {
 // A full stream refuses a publish with ErrStreamFull, which is no ErrRefused, through PublishWithin
 // and through a window's send, and keeps every message it stored before it filled: the same count,
 // first and last sequence, bytes and contents (single server, small limit). Each publish waits to
-// the test's give-up (testwait.Context), and its own bound (publishBound) runs on the
-// acknowledgement clock answered gives the client, so no 5 s bound of the bus's ends one.
+// the test's give-up (testwait.Context), and in a bounded run its acknowledgement bound
+// (publishBound) runs on the acknowledgement clock answered gives the client. The fresh window's
+// first pin has an independent 5 s bound on WithWindowClock, held through movedAtTheGiveUp.
 func TestAFullStreamRefusesAPublishAndKeepsEveryStoredMessage(t *testing.T) {
 	t.Parallel()
 	const limit = 16 << 10
-	client, err := ConnectOwningStream([]string{testnats.URL(t)}, answered(t, WithStreamMaxBytes(limit))...)
+	client, err := ConnectOwningStream([]string{testnats.URL(t)}, answered(t, WithStreamMaxBytes(limit), WithWindowClock(movedAtTheGiveUp(t, clocktest.New(time.Now()))))...)
 	if err != nil {
 		t.Fatalf("start: %v", err)
 	}
