@@ -444,30 +444,22 @@ func deliveryExpectsReply(delivery string, wanted contracts.ExpectsReply) contra
 // that is not running yet, so it is not kept: it settles with the listener's own no-holder answer
 // (kept.listenerAnswer) as refused, as a stopped session refuses it, and nothing is published.
 //
-// A publish names no session, so no session's sight (access.SessionSeesProjectClause) judges
-// whoever takes the role's copy. A closing or private project requires private transport
-// (access.ClosedToDeveloperBoxesSQL), which the publish cannot select (dispatchenvoy.RolePublishInput
-// names no Project). For a post of a project, its private visibility or a person's limited
-// membership can also cause a session-sight refusal (access.SightMayWithholdSQL). Either reason
-// withholds the publish (sightMayRefuse): the send answers the listener's own no-holder answer
-// (kept.listenerAnswer) as refused, with roleNotKept, as a send the listener refused
-// role_not_kept answers. The attempt then waits for a holder of the role, its claim given back
-// (awaitMentionRoleHolder, awaitRoleHolder), and the delivery sweep sends it again for
+// While rolePublishWithheld answers true (a post that needs private transport, or one a sight
+// rule could refuse a session), nothing is published: the send answers the listener's own
+// no-holder answer (kept.listenerAnswer) as refused, with roleNotKept, as a send the listener
+// refused role_not_kept answers. The attempt then waits for a holder of the role, its claim given
+// back (awaitMentionRoleHolder, awaitRoleHolder), and the delivery sweep sends it again for
 // roleHolderWait. A try that finds the role held sends to its holder, judged by its sight as every
 // send to a session is (withheldFromDelivery, withheldFromMessage); a try past that wait that still
 // finds no holder settles failed with the no-holder answer and no session, as a role whose read
 // names no Legion daemon fails (unheldRoleTarget). Nothing is published or sent while the send
 // waits, so no publish or send of it raises the role's wake.
-//
-// No route creates a role post on no issue today, so a role publish is always of a post with a
-// project. If a later route creates one, sightMayRefuse still admits a post of no project and
-// judges a message by the project whose text it carries (messages.source_project).
 func (s *server) publishForRole(ctx context.Context, d resolvedDelivery) sendOutcome {
 	kept := d.target.redirect
 	if d.connectedOnly {
 		return refusedWith(&kept.listenerAnswer)
 	}
-	if s.sightMayRefuse(ctx, d) {
+	if s.rolePublishWithheld(ctx, d) {
 		withheld := refusedWith(&kept.listenerAnswer)
 		withheld.roleNotKept = true
 		return withheld
@@ -495,25 +487,30 @@ func (s *server) publishForRole(ctx context.Context, d resolvedDelivery) sendOut
 	return sendOutcome{envelopeID: &published.EnvelopeID, queued: published.Kept, reached: published.Session}
 }
 
-// sightMayRefuse reports whether private transport is required or a sight rule could refuse a
-// session d's post, so a publish for a role's next holder may not carry it (publishForRole).
-// A closing or private project requires private transport (privateProjectOf), which a role publish
-// cannot select (dispatchenvoy.RolePublishInput). For a post of a project, private visibility or
-// limited membership can cause a session-sight refusal (access.SightMayWithholdSQL); closing alone
-// does not. A post of no project - d.project "", the post having neither an issue's or document's
-// project nor, as a message on no issue, a project whose text it carries (messages.source_project,
+// rolePublishWithheld reports whether a publish for a role's next holder may not carry d's post
+// (publishForRole). A publish names no session, so no session's sight judges whoever takes the
+// role's copy (access.SessionSeesProjectClause), and either of two reasons withholds it. A closing
+// or private project requires private transport (privateProjectOf, access.ClosedToDeveloperBoxesSQL),
+// which a role publish cannot select (dispatchenvoy.RolePublishInput names no Project). For a post
+// of a project, its private visibility or a person's limited membership can also cause a
+// session-sight refusal (access.SightMayWithholdSQL); closing alone does not.
+//
+// A post of no project - d.project "", the post having neither an issue's or document's project
+// nor, as a message on no issue, a project whose text it carries (messages.source_project,
 // sendResolvedDelivery) - is no project's item, which no sight rule judges for any session
 // (withheldFromProject), so it answers false, with no statement. No route creates a role post on
-// no issue today, so a role publish is always of a post with a project. The no-project and
-// source_project rules also cover a later route that creates one. The pair this try's claim read
-// (d.limits) answers the limited member where it can, with no statement: Hides is false with no
-// private project and no limited member, and true with no private project only for a limited
-// member. With another project private, Hides
-// says nothing of limited members, so the post's own project is read (postSightMayWithholdQuery),
-// which for a project that is not private answers whether a person is a limited member. A read
-// that fails answers true, so nothing is published when Dispatch could not read either check. A
-// pair the claim could not read never reaches a send: its caller records frameUnreadFailure first.
-func (s *server) sightMayRefuse(ctx context.Context, d resolvedDelivery) bool {
+// no issue today, so a role publish is always of a post with a project. If a later route creates
+// one, rolePublishWithheld still admits a post of no project and judges a message by the project
+// whose text it carries (messages.source_project).
+//
+// The pair this try's claim read (d.limits) answers the limited member where it can, with no
+// statement: Hides is false with no private project and no limited member, and true with no
+// private project only for a limited member. With another project private, Hides says nothing of
+// limited members, so the post's own project is read (postSightMayWithholdQuery), which for a
+// project that is not private answers whether a person is a limited member. A read that fails
+// answers true, so nothing is published when Dispatch could not read either check. A pair the
+// claim could not read never reaches a send: its caller records frameUnreadFailure first.
+func (s *server) rolePublishWithheld(ctx context.Context, d resolvedDelivery) bool {
 	if d.project == "" {
 		return false
 	}

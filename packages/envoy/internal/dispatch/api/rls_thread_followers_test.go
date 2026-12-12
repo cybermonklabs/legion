@@ -94,9 +94,7 @@ func TestAThreadFollowerItsReaderDoesNotSeeIsLeftOutOfTheList(t *testing.T) {
 				"actor":   claimActorBody(credit.sight.session, credit.sight.title),
 			}), http.StatusOK)
 	}
-	for _, writer := range []struct{ session, title string }{
-		{hidden[threadreach.HowWriter].session, hidden[threadreach.HowWriter].title}, {sightSeen, sightSeenTitle},
-	} {
+	for _, writer := range []threadFollowerSight{hidden[threadreach.HowWriter], {threadreach.HowWriter, sightSeen, sightSeenTitle}} {
 		wantStatus(t, writer.session+"'s reply", w.bearer(t, "agent-token", http.MethodPost, "/api/v1/issues/"+key+"/comments", map[string]any{
 			"body": "Noted, says " + writer.session + ".", "reply_to": root, "actor": claimActorBody(writer.session, writer.title),
 		}), http.StatusCreated)
@@ -149,7 +147,6 @@ func TestAThreadFollowerItsReaderDoesNotSeeIsLeftOutOfTheList(t *testing.T) {
 			}
 		}
 	}
-	alice := map[string][]commentThreadFollower{}
 	bob := map[string][]commentThreadFollower{}
 	bobBodies := map[string]string{}
 	for _, version := range versions {
@@ -157,7 +154,6 @@ func TestAThreadFollowerItsReaderDoesNotSeeIsLeftOutOfTheList(t *testing.T) {
 		if body := response.Body.String(); body != public[version] {
 			t.Errorf("alice's %s list once %s is private:\n%s\nwant it as before:\n%s", version, rlsHush, body, public[version])
 		}
-		alice[version] = decodeBody[commentThreadFollowers](t, response).Followers
 		response = read(t, rlsMember, version, 1)
 		bobBodies[version] = response.Body.String()
 		bob[version] = decodeBody[commentThreadFollowers](t, response).Followers
@@ -167,12 +163,7 @@ func TestAThreadFollowerItsReaderDoesNotSeeIsLeftOutOfTheList(t *testing.T) {
 	}
 	for _, sight := range threadFollowerSights {
 		t.Run(sight.how, func(t *testing.T) {
-			whole := commentThreadFollower{SessionID: sight.session, Title: sight.title, How: sight.how}
 			for _, version := range versions {
-				if !slices.Contains(alice[version], whole) {
-					t.Errorf("alice's %s list once %s is private = %+v, want it to name %+v: a full member who sees the session reads it",
-						version, rlsHush, alice[version], whole)
-				}
 				if index := slices.IndexFunc(bob[version], func(row commentThreadFollower) bool { return row.SessionID == sight.session }); index >= 0 {
 					t.Errorf("bob's %s list names %+v, a session he does not see that the thread reaches by how %s", version, bob[version][index], sight.how)
 				}
@@ -224,10 +215,6 @@ func TestTheFollowersOfACommentItsReaderDoesNotReadAnswerAsAMissingComment(t *te
 					absent.Code, absent.Body.String())
 			}
 			hiddenRead := w.as(t, rlsMember, http.MethodGet, followers(comment), nil)
-			if hiddenRead.Code != http.StatusNotFound || responseCode(t, hiddenRead) != "COMMENT_NOT_FOUND" {
-				t.Errorf("bob's read of the followers of comment %s, of %s: status=%d body=%s, want 404 COMMENT_NOT_FOUND",
-					comment, rlsHush, hiddenRead.Code, hiddenRead.Body.String())
-			}
 			answeredAsMissing(t, "bob's read of the followers of a comment of "+rlsHush, hiddenRead, absent, comment, missing)
 			owner := w.asOK(t, rlsOwner, http.MethodGet, followers(comment), nil, http.StatusOK)
 			want := []commentThreadFollower{{SessionID: sightHidden, Title: sightHiddenTitle, How: threadreach.HowWriter}}

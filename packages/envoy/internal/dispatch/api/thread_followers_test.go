@@ -362,11 +362,7 @@ func TestTheThreadFollowersReadRefusesAnAsksThreadAMissingCommentAndAProjectTheC
 	`, f.issue); err != nil {
 		t.Fatalf("make the issue's project private: %v", err)
 	}
-	if _, err := f.database.Pool.Exec(context.Background(), `
-		insert into session_projects (session_id, project_key) select $1, project_key from issues where key = $2
-	`, answersSession, f.issue); err != nil {
-		t.Fatalf("tie %s to the project it replied in: %v", answersSession, err)
-	}
+	placeSessions(t, f.database, "ANS", answersSession)
 	if _, err := f.database.Pool.Exec(context.Background(), `insert into session_projects_filled default values`); err != nil {
 		t.Fatalf("mark the session ties filled: %v", err)
 	}

@@ -120,7 +120,7 @@ func TestARolePublishReceiptNamesOnlyAReachedSessionItsReaderSees(t *testing.T) 
 	w := newRolePublishWorld(t)
 	w.privateProject(t, "OTHER")
 	placeSessions(t, w.database, "OTHER", stoppedNewest)
-	if _, err := w.database.Pool.Exec(t.Context(), `insert into session_projects_filled default values on conflict do nothing`); err != nil {
+	if _, err := w.database.Pool.Exec(t.Context(), `insert into session_projects_filled default values`); err != nil {
 		t.Fatalf("mark the session projects filled: %v", err)
 	}
 	if _, err := w.database.Pool.Exec(t.Context(),
@@ -563,8 +563,8 @@ func TestAnUnresponsiveHolderOfARoleMayNotReplyToWhatWasKeptForIt(t *testing.T) 
 // For a post of a project, private visibility or a person's limited membership can also let a
 // sight rule refuse a session. In either case Dispatch publishes nothing for the role, and the
 // attempt waits for a holder, whose sight then judges it as every send to a session is judged
-// (publishForRole, sightMayRefuse). No route creates a role post on no issue, so a role publish is
-// always of a post with a project.
+// (publishForRole, rolePublishWithheld). No route creates a role post on no issue, so a role
+// publish is always of a post with a project.
 
 // rolePublishWorld is the world of the rows that judge whether a post is published for a role no
 // session holds: a server pointed at the stand-in listener of stopped agents
@@ -795,11 +795,11 @@ func TestAHolderThatDoesNotSeeAWaitingPostsProjectIsSentNothingOnceItTakesTheRol
 
 // With no closing or private project for its post and no limited member, no sight rule could
 // refuse a session a post, so a message and a mention of a role no session holds, whose role read
-// says its project answers, are published for the role's next holder as main publishes them: each
-// on the role's topic, kept and naming its post, and each attempt queued with no session. So they
-// are where every project is public, and where another project is private, which the pair a claim
-// reads cannot tell from a limited member (deliverymask.Limits.Hides), so the post's own project
-// is read (access.SightMayWithholdSQL).
+// says its project answers, are published for the role's next holder: each on the role's topic,
+// kept and naming its post, and each attempt queued with no session. So they are where every
+// project is public, and where another project is private, which the pair a claim reads cannot
+// tell from a limited member (deliverymask.Limits.Hides), so the post's own project is read
+// (access.SightMayWithholdSQL).
 func TestAPostNoSightRuleCouldRefuseIsPublishedForARoleNoSessionHolds(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

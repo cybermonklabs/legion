@@ -369,7 +369,7 @@ func (f *statementFailer) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data
 func (f *statementFailer) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
 
 // A role kept for its next holder is published only when its post needs no private transport and
-// no sight rule could refuse a session its post (sightMayRefuse). A failed read of either check
+// no sight rule could refuse a session its post (rolePublishWithheld). A failed read of either check
 // publishes nothing: the read of whether the post's project is closing or private (the transport
 // check), and, while another project is private (deliverymask.Limits), the read of whether its
 // project could withhold a session (postSightMayWithholdQuery). Each failure refuses the listener's
@@ -377,7 +377,7 @@ func (f *statementFailer) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQue
 // role's holder and the delivery sweep reads again. The control is the same publish once the
 // read answers: no project row holds TEST and no person is a limited member, so it is published,
 // and the listener keeps it.
-func TestAPublishForARoleWhoseSightReadFailsIsWithheld(t *testing.T) {
+func TestAPublishForARoleWhoseWithholdReadFailsIsWithheld(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name   string
