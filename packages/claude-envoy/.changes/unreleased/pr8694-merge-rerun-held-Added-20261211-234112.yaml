@@ -8,7 +8,8 @@ body: |-
   merges and completes. Its `RERUN_ENDED` entry also covers a run of a step beside its task's merge
   that a new head of the task's work, or the merge of its pull request, ended: nothing was recorded,
   and the step runs again in the agent's session where its pass is stale at the task's new head.
-  The change is in pi-shared, which has no changelog of its own.
+  The change is in pi-shared, shared by the Claude Code and Codex CLI
+  plugins.
 time: 2026-12-11T23:41:12Z
 custom:
-  Issue: INFRA-6539
+  Issue: pr8694

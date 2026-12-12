@@ -8,4 +8,4 @@ body: |-
   values are `testing`, `reviewing` and `step`, including deployment-defined attesting roles.
 time: 2026-12-11T21:51:11Z
 custom:
-  Issue: INFRA-6539
+  Issue: pr8694

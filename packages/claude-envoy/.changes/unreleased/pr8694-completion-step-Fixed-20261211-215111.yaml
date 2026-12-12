@@ -7,7 +7,7 @@ body: |-
   `ready_for_update` also reads the record for its claim, so its optional head is from that
   task's branch when the claim runs a step again beside the merge.
   A record without the descriptor keeps the existing task lookup and fallback. The change is
-  in pi-shared, which has no changelog of its own.
+  in pi-shared, shared by the Claude Code and Codex CLI plugins.
 time: 2026-12-11T21:51:11Z
 custom:
-  Issue: INFRA-6539
+  Issue: pr8694
