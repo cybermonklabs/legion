@@ -14,7 +14,7 @@ bazel/test-inventory.sh                                            # check every
 CI chooses its tests from the Bazel graph alone; no other list of targets exists.
 The `targets` job of `.github/workflows/ci.yaml` runs `.github/scripts/ci-targets/targets.py`, which selects the tests bazel-diff finds the change reaches on a pull request and in a merge group, and every test on a schedule or a dispatch of `main`.
 A test's tags give its class: `browser`, then `x86_64`, and arm64 for a test with neither; the job `test-<class>` runs the class's tests, spread over its legs.
-A pull request leaves out the tests tagged `slow`.
+A pull request leaves out the tests tagged `slow` (a hold the times table records) or `merge-group-placement`.
 What a test needs beyond `bazel test --config=ci` is an attribute of its target: `race = "on"`, a Go build tag (`gotags`, or `go_tagged_test`), a `deadline`, and the variables it reads in `env_inherit`, as the top of `.bazelrc` says.
 The envoy-go legs and the document service's race legs still run natively, in the jobs `envoy-go-legs` and `envoy-go-race-docs`.
 

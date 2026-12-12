@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -56,13 +57,15 @@ type fixture struct {
 	t         *testing.T
 	artifacts string
 	plan      string
-	files     map[string]string
+	// root is the checkout, whose .github/ci/test-times.json is the previous table when it holds one.
+	root  string
+	files map[string]string
 }
 
 func newFixture(t *testing.T) *fixture {
 	t.Helper()
 	dir := t.TempDir()
-	f := &fixture{t: t, artifacts: filepath.Join(dir, "runs"), plan: filepath.Join(dir, "plan", "configured-plan.json"), files: map[string]string{}}
+	f := &fixture{t: t, artifacts: filepath.Join(dir, "runs"), plan: filepath.Join(dir, "plan", "configured-plan.json"), root: filepath.Join(dir, "checkout"), files: map[string]string{}}
 	// The start head's plan: lint's go-notices, daemon-go's legs 1 and 2 (leg 1 held by the
 	// policy), the always-run test job, the step-models-chain job its caller holds off pull
 	// requests, and envoy-go's alone unit, whose own job refuses pull requests.
@@ -223,7 +226,7 @@ func (f *fixture) table(args ...string) (*table, int, string) {
 	f.t.Helper()
 	out := filepath.Join(filepath.Dir(f.artifacts), "test-times.json")
 	var stdout, stderr bytes.Buffer
-	status := run(append([]string{"table", "--base", "start", "--artifacts", f.artifacts, "--out", out}, args...), &stdout, &stderr, f.deps())
+	status := run(append([]string{"table", "--base", "start", "--artifacts", f.artifacts, "--root", f.root, "--out", out}, args...), &stdout, &stderr, f.deps())
 	if status != 0 {
 		return nil, status, stderr.String()
 	}
@@ -286,6 +289,28 @@ func (f *fixture) standardArgs() []string {
 	}
 }
 
+// laterArgs are the arguments of a later table: main's pull-request run 210 in place of 200 and 201.
+func (f *fixture) laterArgs() []string {
+	return []string{
+		"--pack-runs", "100,101", "--pr-runs", "210", "--lint-pr-runs", "300 301 302",
+		"--ordinary-runs", "400", "--pair-runs", "500",
+		"--replaces", filepath.Join(filepath.Dir(f.artifacts), "replaces.json"),
+	}
+}
+
+// heldLabels names the targets a table holds, sorted.
+func heldLabels(t *table) []string {
+	var labels []string
+	for label, r := range t.Targets {
+		if r.Slow {
+			labels = append(labels, label)
+		}
+	}
+	slices.Sort(labels)
+	return labels
+}
+
+// TestTableFromRuns writes the first table: with no previous one, its holds come from the evidence.
 func TestTableFromRuns(t *testing.T) {
 	f := newFixture(t)
 	f.standard()
@@ -329,7 +354,7 @@ func TestTableFromRuns(t *testing.T) {
 		"//d:two_test":     false, // leg 2 ran on pull requests
 		"//d:shared_test":  false, // held in leg 1, run in leg 2
 		"//s:chain_test":   true,  // its caller's if: refuses pull_request
-		"//p:new_test":     true,  // the cut adds it; the work it replaces was refused by its caller
+		"//p:new_test":     false, // the cut adds it; the work it replaces is dispatch-two-builds', a placement and no hold
 		"//e:alone_test":   true,  // its job's own if: admits merge groups and schedules alone
 		"//d:nothing_test": false,
 	} {
@@ -348,8 +373,12 @@ func TestTableFromRuns(t *testing.T) {
 		!strings.Contains(owners[0].Why, heldBackPath) {
 		t.Errorf("shared_test owners %+v", owners)
 	}
-	if owners := got.Targets["//p:new_test"].Owners; len(owners) != 1 || owners[0].Caller != "dispatch-two-builds" || owners[0].Unit != "basebuild" {
+	if owners := got.Targets["//p:new_test"].Owners; len(owners) != 1 || owners[0].Caller != "dispatch-two-builds" || owners[0].Unit != "basebuild" ||
+		owners[0].Held || !strings.Contains(owners[0].Why, "merge-group-placement") {
 		t.Errorf("new_test owners %+v", owners)
+	}
+	if held := heldLabels(got); !reflect.DeepEqual(held, []string{"//d:one_test", "//e:alone_test", "//s:chain_test", "//t:sampled_test"}) {
+		t.Errorf("the first table holds %v", held)
 	}
 
 	// Lint's check target takes the cut's own pull-request runs; no other target does.
@@ -392,6 +421,91 @@ func TestLintTargetsStayPreCutWithoutTheirRuns(t *testing.T) {
 	lint := got.Targets["//:lint_check"]
 	if lint.Placement != "pre-cut" || !lint.Slow || lint.Owners[0].Why != heldBackPath+" holds lint's job lint" {
 		t.Errorf("lint_check %+v", *lint)
+	}
+}
+
+// later writes the first table as the previous one, with its edit, and main's later pull-request
+// run 210: sampled_test, held, ran in none of it; fast_test, never held, and chain_test ran above
+// 600 s; one_test, held, ran fast once.
+func (f *fixture) later(t *testing.T, edit func(*table)) (*table, string) {
+	t.Helper()
+	first, status, stderr := f.table(f.standardArgs()...)
+	if status != 0 {
+		t.Fatalf("the first table: status %d: %s", status, stderr)
+	}
+	edit(first)
+	data, err := json.MarshalIndent(first, "", "  ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.run(210, "pull_request", mainHead, map[string][]result{
+		"bazel-bep-test-x86_64-1": {{label: "//t:fast_test", seconds: 900}, {label: "//s:chain_test", seconds: 800}, {label: "//d:one_test", seconds: 30}},
+	})
+	return first, string(data)
+}
+
+func TestLaterTableKeepsEachHoldAndStartsNone(t *testing.T) {
+	f := newFixture(t)
+	f.standard()
+	// The pull request that made chain_test fast took its hold out of the table.
+	first, previous := f.later(t, func(prev *table) { prev.Targets["//s:chain_test"].Slow = false })
+	path := filepath.Join(filepath.Dir(f.artifacts), "previous.json")
+	f.write(path, previous)
+	got, status, stderr := f.table(append(f.laterArgs(), "--previous", path)...)
+	if status != 0 {
+		t.Fatalf("status %d: %s", status, stderr)
+	}
+	if !reflect.DeepEqual(got.Runs.PR, []string{"210"}) {
+		t.Errorf("pr runs %v, want this table's own", got.Runs.PR)
+	}
+	if held := heldLabels(got); !reflect.DeepEqual(held, []string{"//d:one_test", "//e:alone_test", "//t:sampled_test"}) {
+		t.Errorf("the later table holds %v, want exactly the previous table's holds", held)
+	}
+
+	// A hold stays with the evidence read before it, although the new runs hold no sample of it.
+	sampled := got.Targets["//t:sampled_test"]
+	if !sampled.Slow || sampled.Placement != "pull_request" || sampled.PRP90S == nil || *sampled.PRP90S != 610 ||
+		sampled.PRSamples != 2 || !reflect.DeepEqual(sampled.PRRuns, []string{"200", "201"}) ||
+		!reflect.DeepEqual(sampled.PRHeads, []string{mainHead}) ||
+		!reflect.DeepEqual(sampled.PRProfiles, []string{"bazel-bep-test-1", "bazel-bep-test-2"}) {
+		t.Errorf("sampled_test %+v", *sampled)
+	}
+	// A fast new sample ends no hold either: one_test keeps its pre-cut placement and owners.
+	one := got.Targets["//d:one_test"]
+	if !one.Slow || one.Placement != "pre-cut" || one.PRP90S != nil || one.PRSamples != 0 || len(one.PRRuns) != 0 ||
+		!reflect.DeepEqual(one.Owners, first.Targets["//d:one_test"].Owners) {
+		t.Errorf("one_test %+v", *one)
+	}
+	// A row never held is not held by a p90 above 600 s: fast_test runs on pull requests.
+	fast := got.Targets["//t:fast_test"]
+	if fast.Slow || fast.Placement != "pull_request" || fast.PRP90S == nil || *fast.PRP90S != 900 || !reflect.DeepEqual(fast.PRRuns, []string{"210"}) {
+		t.Errorf("fast_test %+v", *fast)
+	}
+	// A removed hold stays removed, whatever the new runs measure.
+	chain := got.Targets["//s:chain_test"]
+	if chain.Slow || chain.Placement != "pull_request" || chain.PRP90S == nil || *chain.PRP90S != 800 {
+		t.Errorf("chain_test %+v", *chain)
+	}
+	// Packing is measured anew in every table.
+	if shared := got.Targets["//d:shared_test"]; shared.PackS != 55 || shared.Slow {
+		t.Errorf("shared_test %+v", *shared)
+	}
+}
+
+func TestTheCheckoutsTableIsThePrevious(t *testing.T) {
+	f := newFixture(t)
+	f.standard()
+	_, previous := f.later(t, func(*table) {})
+	f.write(filepath.Join(f.root, ".github", "ci", "test-times.json"), previous)
+	got, status, stderr := f.table(f.laterArgs()...)
+	if status != 0 {
+		t.Fatalf("status %d: %s", status, stderr)
+	}
+	if held := heldLabels(got); !reflect.DeepEqual(held, []string{"//d:one_test", "//e:alone_test", "//s:chain_test", "//t:sampled_test"}) {
+		t.Errorf("the later table holds %v, want the checkout's table's holds", held)
+	}
+	if sampled := got.Targets["//t:sampled_test"]; sampled.PRP90S == nil || *sampled.PRP90S != 610 {
+		t.Errorf("sampled_test %+v", *sampled)
 	}
 }
 
@@ -441,6 +555,19 @@ func TestTableRefuses(t *testing.T) {
 			f.write(path, labels)
 			return append(args, "--population", path)
 		}, "the pack runs executed no result of //x:missing_test, which the population holds"},
+		{"a hold no pack run executed", func(f *fixture, args []string) []string {
+			path := filepath.Join(filepath.Dir(f.artifacts), "previous.json")
+			f.write(path, `{"targets": {"//x:gone_test": {"placement": "pull_request", "pr_p90_s": 700, "pr_runs": ["9"], "slow": true}}}`)
+			return append(args, "--previous", path)
+		}, "holds //x:gone_test, which no pack run executed"},
+		{"a previous table that is not there", func(f *fixture, args []string) []string {
+			return append(args, "--previous", filepath.Join(filepath.Dir(f.artifacts), "nothing.json"))
+		}, "the previous table: open "},
+		{"a previous table with no targets", func(f *fixture, args []string) []string {
+			path := filepath.Join(filepath.Dir(f.artifacts), "previous.json")
+			f.write(path, `{"base": "x"}`)
+			return append(args, "--previous", path)
+		}, "holds no targets"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			f := newFixture(t)

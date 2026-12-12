@@ -492,7 +492,9 @@ step_test(
 # dashboard or e2e change selects them. exclusive runs each alone in its leg. A Playwright run
 # empties its output directory when it starts (e2e/playwright.config.ts's outputDir,
 # e2e/test-results), so each writes under a directory of its own beneath it (--output, which
-# Playwright resolves from this package, the target's working directory).
+# Playwright resolves from this package, the target's working directory). merge-group-placement:
+# the pair ran only in the dispatch-two-builds job, in the merge group and never on a pull request,
+# before the graph chose CI's work, and keeps that placement, which is no hold.
 [
     step_test(
         name = "e2e_cross_build_%s" % build.replace("-", "_"),
@@ -515,6 +517,7 @@ step_test(
         ],
         tags = [
             "exclusive",
+            "merge-group-placement",
             "no-sandbox",
             "release-comparison",
             "requires-network",

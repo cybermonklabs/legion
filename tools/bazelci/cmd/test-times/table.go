@@ -4,9 +4,11 @@ import (
 	"bufio"
 	"bytes"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
+	"io/fs"
 	"math"
 	"os"
 	"os/exec"
@@ -17,7 +19,7 @@ import (
 	"strings"
 )
 
-// slowSeconds is the pull-request 90th percentile above which a target is slow.
+// slowSeconds is the pull-request 90th percentile above which the first table holds a target.
 const slowSeconds = 600
 
 type table struct {
@@ -65,8 +67,8 @@ type deps struct {
 }
 
 type options struct {
-	pack, pr, lintPR, ordinary, pair             []string
-	base, artifacts, basePlan, replaces, popFile string
+	pack, pr, lintPR, ordinary, pair                       []string
+	base, artifacts, basePlan, replaces, popFile, previous string
 }
 
 // packed is one target's packing time: the largest of its pack runs, and the runs that gave it.
@@ -89,6 +91,7 @@ func runTable(args []string, stdout, stderr io.Writer, d deps) int {
 	basePlan := flags.String("base-plan", "", "the configured-plan.json bazel-shards plan wrote at --base (written here when absent)")
 	replaces := flags.String("replaces", "", `JSON {"<target the cut adds>": ["<caller>/<unit>[/<leg>]", ...]}: the work each new target replaces`)
 	population := flags.String("population", "", "the labels the table must hold, one a line")
+	previous := flags.String("previous", "", "the table this one follows, whose holds it keeps (default: .github/ci/test-times.json in --root, where the checkout holds one)")
 	root := flags.String("root", defaultRoot(), "the checkout")
 	out := flags.String("out", "", "where the table goes (default .github/ci/test-times.json in --root)")
 	bazel := flags.String("bazel", "bazel", "the Bazel that writes the start head's plan")
@@ -119,10 +122,17 @@ func runTable(args []string, stdout, stderr io.Writer, d deps) int {
 	} else {
 		target = fromWorkingDirectory(target)
 	}
+	prior := fromWorkingDirectory(*previous)
+	if prior == "" {
+		prior = filepath.Join(*root, ".github", "ci", "test-times.json")
+		if _, err := os.Stat(prior); errors.Is(err, fs.ErrNotExist) {
+			prior = ""
+		}
+	}
 	o := options{
 		pack: pack, pr: pr, lintPR: lintPR, ordinary: ordinary, pair: pair,
 		base: *base, artifacts: fromWorkingDirectory(*artifacts), basePlan: fromWorkingDirectory(*basePlan),
-		replaces: fromWorkingDirectory(*replaces), popFile: fromWorkingDirectory(*population),
+		replaces: fromWorkingDirectory(*replaces), popFile: fromWorkingDirectory(*population), previous: prior,
 	}
 	t, err := buildTable(o, d, stderr)
 	if err != nil {
@@ -140,21 +150,26 @@ func runTable(args []string, stdout, stderr io.Writer, d deps) int {
 		fmt.Fprintln(stderr, "test-times table:", err)
 		return 1
 	}
-	report(stdout, t, target)
+	report(stdout, t, target, prior)
 	return 0
 }
 
-// report prints what the table holds.
-func report(w io.Writer, t *table, path string) {
-	placed, slow := map[string]int{}, 0
+// report prints what the table holds, and where its holds came from.
+func report(w io.Writer, t *table, path, prior string) {
+	placed, held := map[string]int{}, 0
 	for _, r := range t.Targets {
 		placed[r.Placement]++
 		if r.Slow {
-			slow++
+			held++
 		}
 	}
-	fmt.Fprintf(w, "test-times: %d targets (%d placed by pull-request samples, %d by their work before the cut), %d slow; wrote %s\n",
-		len(t.Targets), placed["pull_request"], placed["pre-cut"], slow, path)
+	fmt.Fprintf(w, "test-times: %d targets (%d placed by pull-request samples, %d by their work before the cut), %d held off pull requests; wrote %s\n",
+		len(t.Targets), placed["pull_request"], placed["pre-cut"], held, path)
+	if prior == "" {
+		fmt.Fprintln(w, "test-times: no previous table, so the holds are the evidence's: this is the first table")
+	} else {
+		fmt.Fprintf(w, "test-times: kept every hold of %s with the evidence it was read from; started and ended none\n", prior)
+	}
 	for _, family := range families {
 		l := t.Limits[family]
 		fmt.Fprintf(w, "test-times: %s: ordinary %s, pair %s, setup %s minutes\n", family, minutes(l.OrdinaryMinutes), minutes(l.PairMinutes), minutes(l.SetupMinutes))
@@ -185,6 +200,21 @@ func buildTable(o options, d deps, warn io.Writer) (*table, error) {
 	sha, err := d.resolve(o.base)
 	if err != nil {
 		return nil, fmt.Errorf("--base %s: %w", o.base, err)
+	}
+	// The holds of the table this one follows. With none, this is the first table, whose holds come
+	// from the evidence; a later table keeps each hold and starts none.
+	prev, err := readPrevious(o.previous)
+	if err != nil {
+		return nil, err
+	}
+	first := prev == nil
+	held := map[string]*row{}
+	if prev != nil {
+		for label, r := range prev.Targets {
+			if r != nil && r.Slow {
+				held[label] = r
+			}
+		}
 	}
 
 	// Packing: every target the pack runs reached, each executed there.
@@ -244,6 +274,15 @@ func buildTable(o options, d deps, warn io.Writer) (*table, error) {
 		if len(extra) > 0 {
 			return nil, fmt.Errorf("the pack runs executed %s, which the population does not hold", sample10(extra))
 		}
+	}
+	var gone []string
+	for label := range held {
+		if pack[label] == nil {
+			gone = append(gone, label)
+		}
+	}
+	if len(gone) > 0 {
+		return nil, fmt.Errorf("%s holds %s, which no pack run executed: a hold ends only in a change to the table, so the change that deletes a held target removes its hold", o.previous, sample10(gone))
 	}
 
 	// Placement samples: main's pull-request runs, and the cut's own for lint's check targets.
@@ -323,6 +362,15 @@ func buildTable(o options, d deps, warn io.Writer) (*table, error) {
 			PRProfiles: []string{},
 			Owners:     nonNil(owners),
 		}
+		if old := held[label]; old != nil {
+			// A held target runs on no pull request, so it gets no new sample, and no measurement may
+			// end its hold: the hold stays with the evidence read before it, until the pull request
+			// that makes the target fast takes the hold out of the table.
+			r.Placement, r.PRP90S, r.PRSamples, r.Owners, r.Slow = old.Placement, old.PRP90S, old.PRSamples, nonNil(old.Owners), true
+			r.PRRuns, r.PRHeads, r.PRProfiles = nonNil(old.PRRuns), nonNil(old.PRHeads), nonNil(old.PRProfiles)
+			t.Targets[label] = r
+			continue
+		}
 		if len(taken) > 0 {
 			walls := make([]float64, 0, len(taken))
 			for _, s := range taken {
@@ -338,13 +386,13 @@ func buildTable(o options, d deps, warn io.Writer) (*table, error) {
 			r.PRRuns = sortedRuns(r.PRRuns)
 			r.PRHeads = sortedUnique(r.PRHeads)
 			r.PRProfiles = sortedUnique(r.PRProfiles)
-			r.Slow = p90 > slowSeconds
+			r.Slow = first && p90 > slowSeconds
 		} else {
 			if len(owners) == 0 {
 				unowned = append(unowned, label)
 			}
 			r.Placement = "pre-cut"
-			r.Slow = len(owners) > 0
+			r.Slow = first && len(owners) > 0
 			for _, w := range owners {
 				r.Slow = r.Slow && w.Held
 			}
@@ -419,6 +467,26 @@ func readReplaces(path string, head *startHead, targets map[string]*packed) (map
 		}
 	}
 	return replaced, nil
+}
+
+// readPrevious reads the table this one follows: --previous, or the table the checkout holds. An
+// empty path is no previous table, so this is the first.
+func readPrevious(path string) (*table, error) {
+	if path == "" {
+		return nil, nil
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil, fmt.Errorf("the previous table: %w", err)
+	}
+	var t table
+	if err := json.Unmarshal(data, &t); err != nil {
+		return nil, fmt.Errorf("the previous table %s: %w", path, err)
+	}
+	if t.Targets == nil {
+		return nil, fmt.Errorf("the previous table %s holds no targets", path)
+	}
+	return &t, nil
 }
 
 // nearestRank is the nearest-rank percentile: the value at rank ceil(p*n) of the sorted values.

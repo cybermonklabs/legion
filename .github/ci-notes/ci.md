@@ -121,11 +121,11 @@ admits; its header lists both. The routes:
 
 | Route | When | What `targets` selects | Jobs started |
 | --- | --- | --- | --- |
-| pull_request | a `pull_request` event | the tests bazel-diff finds impacted against the base, without those tagged `slow` | every job |
+| pull_request | a `pull_request` event | the tests bazel-diff finds impacted against the base, without those tagged `slow` or `merge-group-placement` | every job |
 | group | a `merge_group` event; or a `workflow_dispatch` of a `refs/heads/force-march/` ref that sjawhar or sjawhar-agent[bot] started (the train) | the impacted tests, `slow` included, without those tagged `merge-group-excluded` | every job |
 | full | a `schedule` event; or a `workflow_dispatch` of `refs/heads/main` naming neither `job` nor `two-builds-previous` | every test | every job |
 | release | a `workflow_dispatch` off main naming `two-builds-previous` and no `job` | the tests tagged `release-comparison`, all of them `x86_64` | `targets` and `test-x86_64` |
-| named | a `workflow_dispatch` naming one work job | that job's whole class, `slow` included | `targets` and that job |
+| named | a `workflow_dispatch` naming one work job | that job's whole class, `slow` and `merge-group-placement` included | `targets` and that job |
 
 ci-route.sh decides nothing any other job reads: every job of ci.yaml reads the same event fields
 directly in its `if:`, and no `needs` output. With ALL standing for
@@ -168,9 +168,11 @@ the plain name `ci-ok` on that branch's head.
 2. The classes, from the tags in the BUILD files: `browser`; `x86_64` without `browser`; arm64,
    the rest. Each class is one test job (`.github/scripts/ci-targets/targets.py#JOBS` holds each
    job's class and its number of legs, which must equal the job's literal matrix).
-3. What the route leaves out or keeps: pull_request leaves out the tests tagged `slow`; group
-   leaves out those tagged `merge-group-excluded`; full keeps every test; release keeps only the
-   tests tagged `release-comparison`; named keeps the named job's class alone, `slow` included.
+3. What the route leaves out or keeps: pull_request leaves out the tests tagged `slow` or
+   `merge-group-placement` ([holds and placements](#what-a-pull-request-leaves-out-holds-and-placements));
+   group leaves out those tagged `merge-group-excluded`; full keeps every test; release keeps only
+   the tests tagged `release-comparison`; named keeps the named job's class alone, `slow` and
+   `merge-group-placement` included.
 4. The partition of each class across its job's legs, which decides only where a test runs, never
    whether: with the times table, .github/ci/test-times.json, longest-processing-time packing over
    each test's `pack_s`, and a test the table holds no row for refuses the partition by name;
@@ -192,16 +194,58 @@ validates before it runs (run id, attempt, head, route, `complete: true` and eve
 its `e2e-lane`, `e2e-shard` and `e2e-project` tags, which ci-ok's row accounting reads; and
 `base.txt`, the change base.
 
-The slow tag: a test tagged `slow` runs on a merge group, on the daily run and on a dispatch, and
-not on a pull request. The times table says which tests are slow, and the step "Check the slow
-tags agree with the times table" (`.github/scripts/ci-targets/targets.py#check_slow`) refuses a
-`slow` tag the table does not call for, and a missing one it does: a row with pull-request samples
-is slow when its pull-request p90 is above 600 seconds; a row with none keeps the placement its
-work had before the graph chose CI's work, and is slow exactly when every owner of that work was
-held off pull requests. Without the table no test may carry the tag. The table is committed, with
-the ids of the runs it was read from; `bazel run //tools/bazelci/cmd/test-times -- table` writes
-it from those runs' leg artifacts, and a change that moves a test or makes a leg drift updates it
-in its own pull request.
+The times table is committed, with the ids of the runs it was read from;
+`bazel run //tools/bazelci/cmd/test-times -- table` writes it from those runs' leg artifacts, and a
+change that moves a test or makes a leg drift updates it in its own pull request.
+
+## What a pull request leaves out: holds and placements
+
+A pull request runs every test its change reaches, however long it takes, except the tests of two
+tags, which every other route runs where it reaches them: a merge group, the daily run and a
+dispatch.
+
+`slow` is a hold: the test is held off pull requests while an open issue, which is recorded
+outside this repository, makes it fast. The hold's record is the test's row in the times table,
+.github/ci/test-times.json, whose `slow` is true, beside the evidence the hold was read from before
+it began. The step "Check the slow tags agree with the times table"
+(`.github/scripts/ci-targets/targets.py#check_slow`) holds the tag and the record together both
+ways: a test tagged `slow` whose row holds no hold refuses, and so does a held row whose test
+lacks the tag. A held row without its evidence refuses too: it must be placed by pull-request
+samples whose 90th percentile is above 600 seconds, read from the pull-request runs the row names,
+or by its work before the graph chose CI's work, with every owner of that work held off pull
+requests. A row measured above 600 seconds whose `slow` is false or absent passes, and its test
+runs on pull requests. Without the table no test may carry the tag.
+
+- A hold starts in a change of its own: the test's pull-request 90th percentile, read from
+  pull-request runs before the hold, is above 600 seconds, and an open issue to make it fast is
+  recorded outside the repository. The change tags the test `slow` and sets its row's `slow` to
+  true, with that evidence in the row.
+- A hold ends in the pull request that makes the test fast: it takes the tag off and sets the
+  row's `slow` to false, in the same change. A test still above 600 seconds then runs on pull
+  requests until a new open issue holds it again.
+- After the first table, measurement never starts a hold or ends one. The first table, written
+  with no table before it, took its holds from the evidence: a row placed by pull-request samples
+  above 600 seconds, or a row placed by its work before the graph chose CI's work whose every
+  owner was held. Each later table keeps every hold of the table it follows, with that evidence
+  unchanged, because a held test runs on no pull request and so gets no new sample; however long
+  a test's new samples are, it starts no hold.
+
+`merge-group-placement` is a placement, not a hold: it needs no hold in the table and no issue. It
+marks the tests the two dispatch-two-builds jobs ran in the merge group before the graph chose
+CI's work (the two-build scenarios of //packages/envoy/cmd/dispatch, the browser cross-build pair
+of //packages/dispatch and the two builders of //packages/envoy/scripts), which keep that place.
+A test tagged both `slow` and `merge-group-placement` refuses the same step. The other placement
+that is not a hold is the suite whose tests need an image built at the head, the sandbox runtime's
+real-cluster tests: its image job and its rig legs keep their merge-group and daily placement.
+
+The holds at a head, from the graph and from the table, which name the same tests:
+
+    bazel query 'attr(tags, "\bslow\b", tests(//...))'
+    jq -r '.targets | to_entries[] | select(.value.slow == true) | .key' .github/ci/test-times.json
+
+The placed tests:
+
+    bazel query 'attr(tags, "\bmerge-group-placement\b", tests(//...))'
 
 ## The checks targets runs over the whole graph
 
@@ -279,10 +323,11 @@ request's run shows it. The trigger is this file's, and no workflow of its own c
 deployment reads the scheduled runs by workflow file and event.
 
 What it runs, and why. A pull request runs the tests Bazel reaches from its base that are not
-tagged `slow`. A merge group runs every test its change reaches, `slow` included. The scheduled run
-is the full route: every test of the graph at main's own tip, so a change that landed through a
-merge group is tested again on main's commit within a day, and a test no change reached for a
-while runs anyway. Its legs also run the daily pair of the tests tagged `daily-compare`
+tagged `slow` or `merge-group-placement`. A merge group runs every test its change reaches, those
+included. The scheduled run is the full route: every test of the graph at main's own tip, so a
+change that landed through a merge group is tested again on main's commit within a day, and a test
+no change reached for a while runs anyway. Its legs also run the daily pair of the tests tagged
+`daily-compare`
 ([what a leg runs](#what-a-leg-runs-and-the-evidence-it-keeps)), which runs on no other route. It
 runs no cancel act, which cancels the runs of the groups the queue replaced, while a scheduled run
 replaces none.
@@ -413,8 +458,10 @@ first-rollout-gate scenarios, the browser cross-build pair and the two builders)
 `x86_64`, so only `targets` and `test-x86_64` start, and ci-ok is skipped. `test-x86_64` hands the
 input to those tests as `TWO_BUILDS_PREVIOUS`, which they inherit, so the commit it names is
 their previous build in place of the newest legion-envoy-v* release in main's history. The
-same-build scenario, `dispatch_twobuild_same_test`, carries no such tag: it runs wherever a change
-reaches it, as any test does, and the release comparison leaves it out.
+same-build scenario, `dispatch_twobuild_same_test`, carries no such tag, so the release comparison
+leaves it out; like the others, it is tagged `merge-group-placement`, so a merge group runs it
+where a change reaches it, and a pull request does not
+([holds and placements](#what-a-pull-request-leaves-out-holds-and-placements)).
 ci-route.sh refuses the input on main, beside `job`, and on the train.
 
 release-envoy-listener.yaml's release_publish dispatches it at each legion-envoy-v* tag it pushes,

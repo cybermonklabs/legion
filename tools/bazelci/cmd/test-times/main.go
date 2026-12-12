@@ -1,7 +1,7 @@
 // test-times writes .github/ci/test-times.json, the committed times table of the CI `targets` job:
 // it packs each test job's class population into the job's legs by each target's packing time,
-// checks every `slow` tag against the table's placement, and takes each leg's time limit from its
-// family's measured limit.
+// records each hold that keeps a target off pull requests (`slow`) with the evidence it was read
+// from, and takes each leg's time limit from its family's measured limit.
 //
 //	test-times table --pack-runs <ids> --pr-runs <ids> --base <start head> --artifacts <dir> [flags]
 //
@@ -14,25 +14,34 @@
 //	<dir>/<run id>/<artifact>/... its bazel-bep-* artifacts (gh run download -p 'bazel-bep-*'), each
 //	                          bep.json under them a Bazel build-event stream
 //
-// Each row of the table is a test target, with two parts that never stand in for each other:
+// Each row of the table is a test target, with three parts that never stand in for each other:
 //
 //   - Packing (pack_s, pack_runs): the target's executed seconds in the --pack-runs, the fresh
 //     named-job dispatches at the candidate head: the sum over its shards of each shard's executed
 //     attempts, the load it puts on its leg; the largest where several pack runs executed it. A
 //     result a cache served is no time. Every target a pack run reached must have executed there.
-//   - Placement (placement, pr_p90_s, pr_samples, pr_runs, pr_heads, pr_profiles, owners, slow).
-//     A target with executed pull-request samples takes the nearest-rank 90th percentile of them,
-//     one sample a run (its longest shard, attempts summed), with placement "pull_request", and is
-//     slow when that is above 600 s. The samples are the --pr-runs, pull-request runs of main's
+//   - Placement (placement, pr_p90_s, pr_samples, pr_runs, pr_heads, pr_profiles, owners), the
+//     evidence a hold rests on. A target with executed pull-request samples takes the nearest-rank
+//     90th percentile of them, one sample a run (its longest shard, attempts summed), with
+//     placement "pull_request". The samples are the --pr-runs, pull-request runs of main's
 //     history; for lint's check targets only (the targets every pre-cut owner of which is the lint
 //     caller) also the --lint-pr-runs, the cut's own draft pull-request runs at three heads or more.
-//     A target with none keeps the placement its work had before the cut: placement "pre-cut",
-//     slow exactly when every one of its owners at the start head was held on pull requests. Its
-//     owners are the entries of the start head's configured plan (bazel-shards plan, scheduled,
-//     over the whole catalog) that hold it, or, for a target the cut adds, the entries --replaces
-//     names for it. An owner is held where .github/ci/pull-request-held-back.json holds its caller,
-//     its job or its leg, where ci.yaml's job of its caller refuses pull_request in its `if:`, or
-//     where its own job's `if:` in its workflow does.
+//     A target with none keeps the placement its work had before the cut: placement "pre-cut".
+//     Its owners are the entries of the start head's configured plan (bazel-shards plan,
+//     scheduled, over the whole catalog) that hold it, or, for a target the cut adds, the entries
+//     --replaces names for it. An owner is held where .github/ci/pull-request-held-back.json holds
+//     its caller, its job or its leg, where ci.yaml's job of its caller refuses pull_request in its
+//     `if:`, or where its own job's `if:` in its workflow does; an owner of the dispatch-two-builds
+//     caller never is, since its two jobs' merge-group run is a placement its targets keep through
+//     the tag merge-group-placement, not a hold.
+//   - The hold (slow): true while an open issue, recorded outside the repository, makes the
+//     target fast. The first table, written with no previous one, holds a target whose
+//     pull-request p90 is above 600 s, or a pre-cut target every owner of which was held. A later
+//     table keeps each hold of the previous one (--previous, or the table the checkout holds), with
+//     the placement fields it was read from, since a held target runs on no pull request and so
+//     gets no new sample; it never starts a hold and never ends one. Only a change to the table
+//     does: the pull request that makes a held target fast sets its slow to false and takes its
+//     BUILD tag off. A held target that no pack run executed refuses the table by name.
 //
 // The limits of each test job family (test-arm64, test-x86_64, test-browser) are 1.5 times the
 // largest measured leg of the family, from its job's start to its end (setup included, pickup

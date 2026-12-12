@@ -15,8 +15,13 @@ import (
 
 const heldBackPath = ".github/ci/pull-request-held-back.json"
 
-// owner is one entry of the start head's configured plan that ran a target, and whether pull
-// requests ran it.
+// placementCaller is the start head's caller of the two dispatch-two-builds jobs. They ran in the
+// merge group, and their work stays there as a placement, not a hold: its targets carry the tag
+// merge-group-placement, which needs no hold, so none of its owners is held.
+const placementCaller = "dispatch-two-builds"
+
+// owner is one entry of the start head's configured plan that ran a target, and whether a hold kept
+// pull requests from running it (a placement is no hold).
 type owner struct {
 	Caller string `json:"caller"`
 	Unit   string `json:"unit"`
@@ -120,8 +125,11 @@ func readStartHead(planPath, sha string, show func(path string) ([]byte, error))
 	return head, nil
 }
 
-// entryHeld says whether pull requests at the start head left the entry's work out, and why.
+// entryHeld says whether a hold at the start head kept pull requests from the entry's work, and why.
 func entryHeld(e planEntry, policy map[string]json.RawMessage, workflow func(string) (*workflowFile, error)) (bool, string, error) {
+	if e.Caller == placementCaller {
+		return false, fmt.Sprintf("%s's jobs ran in the merge group, a placement its targets keep through the tag merge-group-placement, not a hold", placementCaller), nil
+	}
 	if why, held, err := heldBy(policy, e); err != nil || held {
 		return held, why, err
 	}
