@@ -12,6 +12,7 @@ import {
   replyDraftsSignedIn,
   replyDraftsSignedOut,
 } from "../inbox/reply-drafts";
+import { useLoadedMarkdownEngine } from "../refs/markdown-engine";
 import { type Shape, shape } from "../writes/tab-storage";
 import type { ComposerAnchor, ComposerKind, ComposerOwner, ReplyTarget } from "./composer-model";
 import {
@@ -194,7 +195,9 @@ const keptAway = shape.record({
  *  so what is read here is trusted only once its shape is checked (`keptAway`, `keptDraft`), and
  *  what does not fit reads as no draft. A draft that fits is read back as a held send's is
  *  (`restoredDraft`): one the build before this one kept holds its mentions in an array beside
- *  a body that only draws them, and they come back as the mentions in the text that name them. */
+ *  a body that only draws them, and they come back as the mentions in the text that name them,
+ *  which the one serializer writes. Read before the engine has loaded, such a draft keeps its
+ *  array, and a store's hooks read it again once the engine loads (`useUnsent`, `useAway`). */
 function parsed(kept: string): unknown {
   if (kept === "") return undefined;
   try {
@@ -232,14 +235,18 @@ export function unsentDraftsOf(client: QueryClient): UnsentDrafts {
     const awayStore = createDraftStore("away");
     function useUnsent(name: string): SentDraft | undefined {
       const [kept] = store.useDraft(name);
-      return useMemo(() => parseSent(kept), [kept]);
+      const engine = useLoadedMarkdownEngine();
+      // biome-ignore lint/correctness/useExhaustiveDependencies: the engine's load is a trigger; `restoredDraft` reads the loaded engine itself
+      return useMemo(() => parseSent(kept), [engine, kept]);
     }
     function useKept(name: string): boolean {
       return useUnsent(name) !== undefined;
     }
     function useAway(name: string): readonly AwayDraft[] {
       const [kept] = awayStore.useDraft(name);
-      return useMemo(() => parseAway(kept), [kept]);
+      const engine = useLoadedMarkdownEngine();
+      // biome-ignore lint/correctness/useExhaustiveDependencies: the engine's load is a trigger; `restoredDraft` reads the loaded engine itself
+      return useMemo(() => parseAway(kept), [engine, kept]);
     }
     // A draft is kept by the reply part of its address, the words it is about and the statement
     // it is on: one per reply, one for a message that answers none, one per quote of a margin

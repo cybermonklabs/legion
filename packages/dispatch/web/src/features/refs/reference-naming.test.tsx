@@ -16,7 +16,7 @@ import type {
 import { DismissControl, RowDismissContext } from "../inbox/DismissControl";
 import { ThreadTitle } from "../inbox/ThreadTitle";
 import { MarkdownBody } from "./MarkdownBody";
-import { useMarkdownHeadline, warmMarkdownRenderer } from "./markdown-engine";
+import { loadedEngine, useMarkdownHeadline, warmMarkdownRenderer } from "./markdown-engine";
 import { partyLink } from "./party-mention";
 import { PlainText, usePlainHeadline } from "./plain-text";
 import { WordedLinksMarked } from "./RefLink";
@@ -1244,7 +1244,10 @@ test("a party's link whose words a hard break cuts keeps them, painted and proje
 // the mention it was picked as, which reads as the session's current name, painted and projected
 // alike.
 test("a party picked by a name holding formatting characters reads as its current name after a rename", async () => {
-  const markdown = `Ask ${partyLink("fix *the* cache", `dispatch://agent/${SESSION}`)} now.`;
+  const engine = loadedEngine();
+  if (engine === undefined) throw new Error("the Markdown engine did not load");
+  const link = partyLink(engine, "fix *the* cache", `dispatch://agent/${SESSION}`);
+  const markdown = `Ask ${link} now.`;
   const view = draw(<PaintedAndProjected markdown={markdown} />, clientWithParties());
   try {
     const painted = view.getByTestId("painted");

@@ -667,7 +667,9 @@ export function useRefPicker({
   const selectionPending = holdingSearchRows && ordered.length === 0;
 
   const insertion = (row: RefPickerRow | undefined): RefPickerInsertion | undefined =>
-    row === undefined || trigger === undefined ? undefined : insertionFor(row, trigger, caret);
+    row === undefined || trigger === undefined
+      ? undefined
+      : insertionFor(row, trigger, caret, links);
 
   const pressKey = (key: string): RefPickerKeyResult => {
     if (!visible || trigger === undefined) return { action: "ignored" };

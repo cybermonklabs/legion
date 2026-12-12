@@ -1,6 +1,7 @@
 import type { DecisionEntry, DisplayTree } from "../../api/types";
+import { storedReading } from "../decision-card/stored-reading";
+import { loadedEngine, type MarkdownEngine, syntaxRoot } from "../refs/markdown-engine";
 import { readTextReferences } from "../refs/text-references";
-import { ownWords } from "./decision-words";
 
 /** The words a node holds, its children's included: what `pmdoc.FindQuote` matches a quote
  *  against, since a quote names the document's text and never its markdown. The server writes
@@ -73,19 +74,18 @@ function isPlainTitleBlock(node: DisplayTree): boolean {
   return holdsNoReference(wordsOf(node));
 }
 
-/** Characters or block openers that draw more than plain text in markdown: a list, quote,
- *  thematic break, link, image, code span, emphasis, strikethrough, HTML, or escape. */
-const PLAIN_TITLE_MARKDOWN = /^(?![-*+>]\s|\d+[.)]\s|-{3,}$)[^\n`*_~[\]<>\\]+$/;
-/** A bare address that GFM turns into a link when the browser parses markdown. */
-const AUTOLINK_ADDRESS = /https?:\/\/|mailto:|www\./i;
-
-/** Whether a markdown block holds only plain text that a card's title shows in full. Used only
- *  in the rolling-deploy fallback with no server reading, so a formatted or reference-bearing
- *  first line stays in the body there too. */
-function isPlainTitleMarkdown(markdown: string): boolean {
-  if (markdown === "" || markdown.startsWith(UNSURE_PREFIX)) return false;
-  if (!PLAIN_TITLE_MARKDOWN.test(markdown) || AUTOLINK_ADDRESS.test(markdown)) return false;
-  return holdsNoReference(markdown);
+/** Whether the markdown block `markdown` holds only plain text that a card's title shows in
+ *  full, as the one parser (`engine`) reads it: one paragraph of unmarked text that is its own
+ *  characters on one line, no `Unsure:` doubt, and no reference a body links. Used only in the
+ *  fallback with no server reading, so a formatted or reference-bearing first line stays in the
+ *  body there too. */
+function isPlainTitleMarkdown(engine: MarkdownEngine, markdown: string): boolean {
+  if (markdown.includes("\n")) return false;
+  const reading = engine.read(markdown)?.toJSON() as DisplayTree | undefined;
+  const blocks = reading?.content;
+  if (!Array.isArray(blocks) || blocks.length !== 1) return false;
+  const block = (blocks as DisplayTree[])[0];
+  return block !== undefined && isPlainTitleBlock(block) && wordsOf(block) === markdown;
 }
 
 /** Whether `text` holds no reference that a body links (`readTextReferences`). */
@@ -100,51 +100,66 @@ function holdsNoReference(text: string): boolean {
  *  words (`name`, undefined for an ask's question), the block that names it is left out too, if
  *  the plain heading shows all of that block. In the server's reading of the text, its top-level
  *  blocks (`text` as nodes), that is the naming block (`nameBlock`) where `isPlainTitleBlock`
- *  holds, as a converted section's plain first paragraph is. Where the answer carried no reading -
- *  a pod of the build before this one serves none during a rolling deploy - `text` is the
- *  markdown: it is split at its blank lines, a block that opens with `#` is a heading, and the
- *  first block names the decision where it equals `name` and holds plain text alone
- *  (`isPlainTitleMarkdown`), since the name there is the first line of the markdown
- *  (`decisionName`). A multi-line paragraph, a directive fence, or a block with a link, mark,
- *  image or reference stays in the body. */
-export function blocksBelowHeading(text: string, name: string | undefined): string[];
+ *  holds, as a converted section's plain first paragraph is. Where the answer carried no reading,
+ *  `text` is the markdown, and its blocks are the top-level blocks the one parser (`engine`)
+ *  reads, each its own lines: a heading is left out, and the first block names the decision where
+ *  it equals `name` and holds plain text alone (`isPlainTitleMarkdown`). A multi-line paragraph,
+ *  a directive fence, or a block with a link, mark, image or reference stays in the body. Until
+ *  the engine has loaded the markdown is one block, and its callers draw again once it loads. */
+export function blocksBelowHeading(
+  text: string,
+  name: string | undefined,
+  engine?: MarkdownEngine
+): string[];
 export function blocksBelowHeading(
   text: readonly DisplayTree[],
   name: string | undefined
 ): DisplayTree[];
 export function blocksBelowHeading(
   text: string | readonly DisplayTree[],
-  name: string | undefined
+  name: string | undefined,
+  engine: MarkdownEngine | undefined = loadedEngine()
 ): string[] | DisplayTree[] {
   if (typeof text === "string") {
-    const blocks = text
-      .split(/\n\s*\n/)
-      .map((block) => block.trim())
-      .filter((block) => block !== "");
-    const named = name !== undefined && blocks[0] === name && isPlainTitleMarkdown(name);
-    return blocks.filter((block, index) => !block.startsWith("#") && !(named && index === 0));
+    const tree = engine?.syntax(text);
+    if (engine === undefined || tree === undefined) return text.trim() === "" ? [] : [text.trim()];
+    const blocks = (syntaxRoot(tree).children ?? []).flatMap((node) => {
+      const start = node.position?.start.offset;
+      const end = node.position?.end.offset;
+      if (start === undefined || end === undefined) return [];
+      return [{ heading: node.type === "heading", source: text.slice(start, end).trim() }];
+    });
+    const first = blocks[0];
+    const named =
+      name !== undefined &&
+      first !== undefined &&
+      first.source === name &&
+      isPlainTitleMarkdown(engine, name);
+    return blocks
+      .filter((block, index) => !block.heading && !(named && index === 0))
+      .map((block) => block.source);
   }
   const naming = name === undefined ? undefined : nameBlock(text);
   const hidden = naming !== undefined && isPlainTitleBlock(naming) ? naming : undefined;
   return text.filter((node) => node.type !== "heading" && node !== hidden);
 }
 
+/** A decision's reading: the tree the server read its text into, or, for an answer that carried
+ *  none, the one engine's reading of its text (`storedReading`), which reads as the text's own
+ *  characters until the engine has loaded. */
+function readingOf(tree: DisplayTree | undefined, text: string): DisplayTree {
+  return tree ?? storedReading(text);
+}
+
 /** A decision's name as the server's read of a decision names it (`decisionread`'s Heading): the
  *  words of the first block of its own content that holds any (`nameBlock`), so a heading is
  *  named by its words and never by the `#` that marks it one. Read from the tree the server read
- *  the text into; for an answer that carried no reading, from the first line of its own markdown
- *  that holds anything but a directive's fence, its heading marker taken off. */
+ *  the text into, or for an answer that carried no reading, from the one engine's (`readingOf`). */
 export function decisionName(tree: DisplayTree | undefined, text: string): string {
-  const content = ownTree(tree)?.content;
-  if (tree !== undefined && Array.isArray(content)) {
-    const block = nameBlock(content as DisplayTree[]);
-    return block === undefined ? "" : wordsOf(block).trim();
-  }
-  const line = ownWords(text)
-    .split("\n")
-    .map((written) => written.trim())
-    .find((written) => written !== "" && !written.startsWith(":::"));
-  return line === undefined ? "" : line.replace(/^#+\s*/, "");
+  const content = ownTree(readingOf(tree, text))?.content;
+  if (!Array.isArray(content)) return "";
+  const block = nameBlock(content as DisplayTree[]);
+  return block === undefined ? "" : wordsOf(block).trim();
 }
 
 /** The word that opens a paragraph a decision's words give as its doubt, which a view draws
@@ -169,16 +184,11 @@ export function isUnsureBlock(node: DisplayTree): boolean {
 }
 
 /** Whether a decision's own words hold their `Unsure:` paragraph: a top-level block of their
- *  reading that is one, or, for an answer that carried no reading, a block of their markdown
- *  that starts with the word. */
+ *  reading that is one, the server's reading or for an answer that carried none the one
+ *  engine's (`readingOf`). */
 export function holdsUnsureParagraph(tree: DisplayTree | undefined, text: string): boolean {
-  const content = ownTree(tree)?.content;
-  if (tree !== undefined && Array.isArray(content)) {
-    return (content as DisplayTree[]).some(isUnsureBlock);
-  }
-  return ownWords(text)
-    .split(/\n\s*\n/)
-    .some((block) => block.trim().startsWith(UNSURE_PREFIX));
+  const content = ownTree(readingOf(tree, text))?.content;
+  return Array.isArray(content) && (content as DisplayTree[]).some(isUnsureBlock);
 }
 
 /** The words of the `Unsure:` paragraph a decision's node holds as values: converting a

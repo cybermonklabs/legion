@@ -70,7 +70,10 @@ export function blockInvalidDescription(payload: BlockInvalidEventPayload): stri
   return `marked decision ${payload.block_id} malformed: ${payload.reason}`;
 }
 
-/** Why Dispatch closed the pull request, in the pinned event and the Activity tab. */
+/** Why Dispatch closed the pull request, in the pinned event and the Activity tab. The pull
+ *  request's name is a link to it, drawn from the tree built here: no Markdown is written for
+ *  it, so nothing in the repository's name is read as markup and the line needs no parser. The
+ *  part's text is the link's words, which is what the tree draws. */
 export function pullRequestCloseLine(
   { repo, number, url, rule, since }: IssuePullRequestClosedEventPayload,
   verb: "Closed" | "closed"
@@ -80,14 +83,16 @@ export function pullRequestCloseLine(
     rule === "idle"
       ? "nobody changed it for 7 days"
       : `its issue had been ${rule === "done" ? "done" : "in backlog"} since ${since}`;
-  // Only a GitHub pull request URL can become a Markdown link destination.
+  // Only a GitHub pull request URL becomes a link.
   if (!/^https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/pull\/[1-9]\d*$/u.test(url)) {
     return [`${verb} pull request ${pullRequest}: ${reason}`];
   }
-  const label = pullRequest.replace(/[()[\]\\*_`~&<>!]/gu, "\\$&");
+  const linked = { attrs: { href: url }, type: "link" };
+  const words = { marks: [linked], text: pullRequest, type: "text" };
+  const link = { content: [{ content: [words], type: "paragraph" }], type: "doc" };
   return [
     `${verb} pull request `,
-    { prose: `[${label}](${url})`, source: undefined, tree: undefined },
+    { prose: pullRequest, source: undefined, tree: link },
     `: ${reason}`,
   ];
 }

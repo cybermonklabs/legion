@@ -1,6 +1,20 @@
-import { expect, test } from "bun:test";
+import { beforeAll, expect, test } from "bun:test";
 
-import { splitBlocks } from "./document-blocks";
+import { loadedEngine, warmMarkdownRenderer } from "../refs/markdown-engine";
+import { splitBlocks as splitWith } from "./document-blocks";
+
+// The blocks are the one parser's, which loads lazily; the rows run in random order, so the file
+// loads it before its first row.
+beforeAll(async () => {
+  await warmMarkdownRenderer();
+});
+
+/** `markdown`'s blocks as the engine the page reads with splits them (`splitBlocks`). */
+function splitBlocks(markdown: string) {
+  const engine = loadedEngine();
+  if (engine === undefined) throw new Error("the Markdown engine did not load");
+  return splitWith(engine, markdown);
+}
 
 test("a fenced code block holding a decision block as an example stays one code block", () => {
   const fenced = [

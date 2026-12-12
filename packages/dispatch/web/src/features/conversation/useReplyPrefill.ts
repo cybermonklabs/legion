@@ -1,5 +1,6 @@
 import { type RefObject, useEffect } from "react";
 
+import { loadedEngine } from "../refs/markdown-engine";
 import { quoteWaiting } from "../threads/quote-reply";
 import { type Draft, prefillMentions, replyPrefill, type SeededMention } from "./composer-draft";
 import type { ReplyTarget } from "./composer-model";
@@ -21,6 +22,9 @@ interface ReplyPrefillInput {
   readonly replyKept: boolean;
   readonly replySeedsRef: RefObject<readonly SeededMention[]>;
   readonly replyTo: ReplyTarget | null;
+  /** Whether the draft owes a seed the engine was not loaded to write (`MentionComposer`): a new
+   *  reply's prefill, written once it loads. */
+  readonly seedOwedRef: RefObject<boolean>;
   readonly standing: boolean;
 }
 
@@ -37,6 +41,7 @@ export function useReplyPrefill({
   replyKept,
   replySeedsRef,
   replyTo,
+  seedOwedRef,
   standing,
 }: ReplyPrefillInput): void {
   useEffect(() => {
@@ -52,6 +57,8 @@ export function useReplyPrefill({
     if (previousReplyRef.current === replyTo.id) return;
     const movedFrom = previousReplyRef.current;
     previousReplyRef.current = replyTo.id;
+    // A new reply owes no seed but the prefill below, where it writes one.
+    seedOwedRef.current = false;
     // A standing box never takes the focus for its own target: nobody asked for it, and the
     // Inbox column mounts one for every row the reader steps onto. Nor does a reply its host drew
     // again from a held send (`replyKept`): the Reply that asked for the focus has ended, and the
@@ -86,6 +93,8 @@ export function useReplyPrefill({
     // so the reader's own end of the reply takes out those and no others.
     if (outlined) replySeedsRef.current = prefillMentions(replyTo);
     prefilledRef.current = prefill.body;
+    // Before the engine loads the prefill writes nothing, and the reply owes it.
+    seedOwedRef.current = loadedEngine() === undefined;
     replaceDraft(prefill);
     takeFocus();
   }, [
@@ -101,6 +110,7 @@ export function useReplyPrefill({
     replyKept,
     replySeedsRef,
     replyTo,
+    seedOwedRef,
     standing,
   ]);
 }

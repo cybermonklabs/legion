@@ -127,7 +127,7 @@ test("a delivery address is read as a party only where a route is written that w
     SESSION,
   ]) {
     expect(partyOfAddress(target)).toBe(undefined);
-    expect(partyMention(target, "Planner")).toBe(undefined);
+    expect(partyMention(engine(), target, "Planner")).toBe(undefined);
   }
 });
 
@@ -135,10 +135,17 @@ test("a delivery address is read as a party only where a route is written that w
 // mention sign and the party's name, which every reader then reads as `@` and the party's
 // current name (R4).
 test("a party's mention is written as the mention sign and its name", () => {
-  expect(partyMention(`session:${SESSION}`, "Planner")).toBe(`[@Planner](${AGENT})`);
-  expect(partyMention("role:reviewer", " reviewer ")).toBe("[@reviewer](dispatch://role/reviewer)");
-  // A party with no name that fits on one line is mentioned by its address.
-  expect(partyMention(`session:${SESSION}`, "two\nlines")).toBe(`[@session:${SESSION}](${AGENT})`);
+  expect(partyMention(engine(), `session:${SESSION}`, "Planner")).toBe(`[@Planner](${AGENT})`);
+  expect(partyMention(engine(), "role:reviewer", " reviewer ")).toBe(
+    "[@reviewer](dispatch://role/reviewer)"
+  );
+  // A party with no name that fits on one line is mentioned by its address, which reads back as
+  // those words of a link to the party.
+  const byAddress = partyMention(engine(), `session:${SESSION}`, "two\nlines") ?? "";
+  expect(parsedLinkWords(engine(), byAddress)?.words).toBe(`@session:${SESSION}`);
+  expect(
+    readTextReferences(byAddress).references.map((found) => byAddress.slice(found.start, found.end))
+  ).toEqual([AGENT]);
 });
 
 // What the composer writes in front of the reader - a channel's seed into an empty draft, and a

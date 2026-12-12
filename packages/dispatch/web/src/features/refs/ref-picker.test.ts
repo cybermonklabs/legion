@@ -9,6 +9,7 @@ import {
   insertionText,
   matchesPickerDoor,
   matchesQuery,
+  type RefPickerInsertion,
   type RefPickerRow,
   rankPickerRows,
   readTrigger,
@@ -172,7 +173,9 @@ test("each door opens in a link's address on a trigger typed there, and says it 
   expect(
     applyInsertion(
       closed,
-      insertionFor(row("issue", "Fix", "dispatch://CORE-1"), atEnd, "[the plan](#plan".length)
+      inserted(
+        insertionFor(row("issue", "Fix", "dispatch://CORE-1"), atEnd, "[the plan](#plan".length)
+      )
     ).text
   ).toBe("[the plan](dispatch://CORE-1)");
 });
@@ -224,28 +227,36 @@ test("a party pick inserts its mention and every other pick the bare address", (
   const prose = { inAddress: false };
   // A mention's words are `@` and the name: a reader reads it as `@` and the party's current
   // name, so a session renamed since still reads as it is called now (R4).
-  expect(insertionText(row("agent", "Planner", "dispatch://agent/planner-session"), prose)).toBe(
-    "[@Planner](dispatch://agent/planner-session)"
-  );
-  expect(insertionText(row("role", "reviewer", "dispatch://role/reviewer"), prose)).toBe(
+  expect(
+    insertionText(engine(), row("agent", "Planner", "dispatch://agent/planner-session"), prose)
+  ).toBe("[@Planner](dispatch://agent/planner-session)");
+  expect(insertionText(engine(), row("role", "reviewer", "dispatch://role/reviewer"), prose)).toBe(
     "[@reviewer](dispatch://role/reviewer)"
   );
   expect(
-    insertionText(row("person", "alice@example.com", "dispatch://person/alice@example.com"), prose)
+    insertionText(
+      engine(),
+      row("person", "alice@example.com", "dispatch://person/alice@example.com"),
+      prose
+    )
   ).toBe("[@alice@example.com](dispatch://person/alice@example.com)");
   // A name holding a bracket cannot break out of the link's words.
-  expect(insertionText(row("agent", "Planner [2]", "dispatch://agent/two"), prose)).toBe(
+  expect(insertionText(engine(), row("agent", "Planner [2]", "dispatch://agent/two"), prose)).toBe(
     "[@Planner \\[2\\]](dispatch://agent/two)"
   );
 
-  expect(insertionText(row("issue", "Fix the thing", "dispatch://CORE-1"), prose)).toBe(
+  expect(insertionText(engine(), row("issue", "Fix the thing", "dispatch://CORE-1"), prose)).toBe(
     "dispatch://CORE-1"
   );
   expect(
-    insertionText(row("component", "The relay", "dispatch://CORE/component/relay"), prose)
+    insertionText(engine(), row("component", "The relay", "dispatch://CORE/component/relay"), prose)
   ).toBe("dispatch://CORE/component/relay");
   expect(
-    insertionText(row("document-block", "First words", "dispatch://CORE-1/spec#b-one"), prose)
+    insertionText(
+      engine(),
+      row("document-block", "First words", "dispatch://CORE-1/spec#b-one"),
+      prose
+    )
   ).toBe("dispatch://CORE-1/spec#b-one");
 });
 
@@ -254,6 +265,12 @@ function engine() {
   const loaded = loadedEngine();
   if (loaded === undefined) throw new Error("the Markdown engine did not load");
   return loaded;
+}
+
+/** `insertion`, which a pick in a Markdown host makes once the engine has loaded. */
+function inserted(insertion: RefPickerInsertion | undefined): RefPickerInsertion {
+  if (insertion === undefined) throw new Error("the pick wrote nothing");
+  return insertion;
 }
 
 /** What a draft's chip reads the first reference of `body` as, with the words it reads, as the
@@ -277,17 +294,18 @@ test("a party's name holding Markdown's markup is written as literal words, whic
   const agent = "dispatch://agent/planner-session";
   const picked = row("agent", "fix *the* cache", agent);
   const written = `[@fix \\*the\\* cache](${agent})`;
-  expect(insertionText(picked, { inAddress: false })).toBe(written);
-  expect(partyMention("session:planner-session", "fix *the* cache")).toBe(written);
+  expect(insertionText(engine(), picked, { inAddress: false })).toBe(written);
+  expect(partyMention(engine(), "session:planner-session", "fix *the* cache")).toBe(written);
   expect(chip(`Ask ${written} now.`)).toEqual({
     picture: false,
     reads: "mention",
     words: "@fix *the* cache",
   });
 
+  // Each formatting character reads back as itself: the link's words are the name as written.
   const odd = "a_b `c` ~~d~~ \\e [f]";
-  const oddWritten = partyLink(odd, agent);
-  expect(oddWritten).toBe(`[@a\\_b \\\`c\\\` \\~\\~d\\~\\~ \\\\e \\[f\\]](${agent})`);
+  const oddWritten = partyLink(engine(), odd, agent);
+  expect(parsedLinkWords(engine(), oddWritten)?.words).toBe(`@${odd}`);
   expect(chip(`Ask ${oddWritten} now.`)).toEqual({
     picture: false,
     reads: "mention",
@@ -296,7 +314,7 @@ test("a party's name holding Markdown's markup is written as literal words, whic
 
   const trigger = readTrigger("ask @fi");
   if (trigger === undefined) throw new Error("the trigger reads nothing");
-  expect(insertionFor(picked, trigger, "ask @fi".length).link).toEqual({
+  expect(inserted(insertionFor(picked, trigger, "ask @fi".length)).link).toEqual({
     href: agent,
     words: "@fix *the* cache",
   });
@@ -309,16 +327,16 @@ test("a party's name holding an angle bracket or an ampersand reads back as writ
   const agent = "dispatch://agent/s1";
   expect(
     ["Fix <Suspense> fallback", "Tom &amp; Jerry"].map(
-      (name) => parsedLinkWords(engine(), partyLink(name, agent))?.words
+      (name) => parsedLinkWords(engine(), partyLink(engine(), name, agent))?.words
     )
   ).toEqual(["@Fix <Suspense> fallback", "@Tom &amp; Jerry"]);
-  expect(partyLink("Fix <Suspense> fallback", agent)).toBe(
+  expect(partyLink(engine(), "Fix <Suspense> fallback", agent)).toBe(
     `[@Fix \\<Suspense> fallback](${agent})`
   );
-  expect(partyLink("Tom &amp; Jerry", agent)).toBe(`[@Tom \\&amp; Jerry](${agent})`);
+  expect(partyLink(engine(), "Tom &amp; Jerry", agent)).toBe(`[@Tom \\&amp; Jerry](${agent})`);
   // The seed a channel owes its party and a kept draft's rewrite write the same link.
-  expect(partyMention("session:s1", "Fix <Suspense> fallback")).toBe(
-    partyLink("Fix <Suspense> fallback", agent)
+  expect(partyMention(engine(), "session:s1", "Fix <Suspense> fallback")).toBe(
+    partyLink(engine(), "Fix <Suspense> fallback", agent)
   );
 });
 
@@ -333,7 +351,7 @@ test("a pick in a link's address inserts the bare address, a party's too, and no
     row("role", "reviewer", "dispatch://role/reviewer"),
     row("person", "alice@example.com", "dispatch://person/alice@example.com"),
   ]) {
-    expect(insertionText(party, trigger)).toBe(party.reference);
+    expect(insertionText(engine(), party, trigger)).toBe(party.reference);
     expect(insertionFor(party, trigger, text.length)).toEqual({
       end: text.length,
       start: "[the plan](".length,
@@ -344,10 +362,12 @@ test("a pick in a link's address inserts the bare address, a party's too, and no
   expect(
     applyInsertion(
       text,
-      insertionFor(
-        row("agent", "Planner", "dispatch://agent/planner-session"),
-        trigger,
-        text.length
+      inserted(
+        insertionFor(
+          row("agent", "Planner", "dispatch://agent/planner-session"),
+          trigger,
+          text.length
+        )
       )
     )
   ).toEqual({
@@ -360,7 +380,9 @@ test("an issue picked in a link's address completes the link", () => {
   const text = "[the plan](#CO";
   const trigger = readTrigger(text);
   if (trigger === undefined) throw new Error("the trigger reads nothing");
-  const insertion = insertionFor(row("issue", "Fix", "dispatch://CORE-1"), trigger, text.length);
+  const insertion = inserted(
+    insertionFor(row("issue", "Fix", "dispatch://CORE-1"), trigger, text.length)
+  );
   expect(insertion).toEqual({
     end: text.length,
     start: "[the plan](".length,
@@ -378,7 +400,7 @@ test("an insertion replaces the trigger through the caret and keeps the text aft
   const caret = "see #CO".length;
   const trigger = readTrigger(text.slice(0, caret));
   if (trigger === undefined) throw new Error("the trigger reads nothing");
-  const insertion = insertionFor(row("issue", "Fix", "dispatch://CORE-1"), trigger, caret);
+  const insertion = inserted(insertionFor(row("issue", "Fix", "dispatch://CORE-1"), trigger, caret));
 
   expect(insertion).toEqual({
     end: 7,
@@ -414,5 +436,5 @@ test("a party's insertion carries its words and its address, and no other pick d
   });
 
   const issue = insertionFor(row("issue", "Fix", "dispatch://CORE-1"), trigger, text.length);
-  expect(issue.link).toBeUndefined();
+  expect(issue?.link).toBeUndefined();
 });

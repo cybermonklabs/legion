@@ -1,8 +1,22 @@
-import { expect, test } from "bun:test";
+import { beforeAll, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 
-import { cutDecisionBlocks } from "./decision-blocks";
+import { loadedEngine, warmMarkdownRenderer } from "../refs/markdown-engine";
+import { cutDecisionBlocks as cutWith } from "./decision-blocks";
+
+// Where the blocks stand is the one parser's to say, which loads lazily; the rows run in random
+// order, so the file loads it before its first row.
+beforeAll(async () => {
+  await warmMarkdownRenderer();
+});
+
+/** `markdown` with its decision blocks cut as the engine the page reads with cuts them. */
+function cutDecisionBlocks(markdown: string): string {
+  const engine = loadedEngine();
+  if (engine === undefined) throw new Error("the Markdown engine did not load");
+  return cutWith(engine, markdown);
+}
 
 /** One of the decision-block fixtures this cut and the Go server's share. */
 function fixture(name: string): string {

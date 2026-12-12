@@ -76,7 +76,11 @@ import {
 } from "../conversation/send-request";
 import { useAgents } from "../conversation/useAgents";
 import { AgentName, AgentUnresponsiveNote, UNRESPONSIVE_KEEPS_MESSAGES } from "../refs/AgentName";
-import { useLoadedMarkdownEngine } from "../refs/markdown-engine";
+import {
+  loadedEngine,
+  useLoadedMarkdownEngine,
+  warmMarkdownRenderer,
+} from "../refs/markdown-engine";
 import { partyMention } from "../refs/party-mention";
 import { type DraftParties, draftParties } from "../refs/party-references";
 import { commentQuery } from "../refs/reference-target";
@@ -114,13 +118,15 @@ const composeBroadcast = defineBroadcastKind<ComposedSend>({
  *  cannot turn a leading code fence, list or other block into ordinary prose. A picked mode (the
  *  multi-recipient comment) treats commands as text; otherwise keep the existing command at the
  *  front of the request and count mentions in the text that will remain after it is stripped.
- *  Refuse a command with no text before adding mentions, which would make it look nonempty. */
+ *  Refuse a command with no text before adding mentions, which would make it look nonempty. Who
+ *  the draft names is read, and each mention it owes is written, by the one engine: `waiting`
+ *  while it has not loaded, when the draft is as typed and a send waits for the engine. */
 function issueCommentDraft(
   body: string,
   recipients: readonly string[],
   agents: ReadonlyMap<string, Agent>,
   mode: "picked" | "typed"
-): { body: string; parties: DraftParties; refusal: string | null } {
+): { body: string; parties: DraftParties; refusal: string | null; waiting: boolean } {
   const plan = mode === "typed" ? deliveryPlan(body, "steer") : undefined;
   const prose = plan?.body ?? body;
   const written = draftParties(prose);
@@ -128,17 +134,20 @@ function issueCommentDraft(
     plan === undefined
       ? undefined
       : commandWithoutTextRefusal(plan, COMPOSER_WORDS.refusals.afterCommand);
-  if (refusal !== undefined) return { body, parties: written, refusal };
+  if (refusal !== undefined) return { body, parties: written, refusal, waiting: false };
+  const engine = loadedEngine();
+  if (engine === undefined) return { body, parties: written, refusal: null, waiting: true };
   const missing: string[] = [];
   for (const sessionId of recipients) {
     const target = `session:${sessionId}`;
     if (written.targets.includes(target)) continue;
-    const mention = partyMention(target, agents.get(sessionId)?.title || sessionId);
+    const mention = partyMention(engine, target, agents.get(sessionId)?.title || sessionId);
     if (mention === undefined) {
       return {
         body,
         parties: written,
         refusal: "A selected session cannot be mentioned on an issue.",
+        waiting: false,
       };
     }
     missing.push(mention);
@@ -154,6 +163,7 @@ function issueCommentDraft(
       count > MAX_COMMENT_MENTIONS
         ? `At most ${MAX_COMMENT_MENTIONS} recipients per issue comment; this one would reach ${count}.`
         : null,
+    waiting: false,
   };
 }
 
@@ -396,9 +406,11 @@ const STATE_WORDS: Record<RecipientState, string> = {
  */
 export function ComposeDialog({ onClose }: { onClose: () => void }): ReactNode {
   const dialog = useDialog<HTMLDivElement>({ onClose: () => closeOrAsk(), open: true });
-  // Who a draft addresses is read with the engine's syntax tree, so the dialog draws again once
-  // the engine its box's focus warms has loaded.
-  useLoadedMarkdownEngine();
+  // Who a draft addresses is read, and the mentions an issue comment owes are written, with the
+  // one engine, so the dialog draws again once the engine its box's focus warms has loaded.
+  const engine = useLoadedMarkdownEngine();
+  // A Send of the comment pressed before the engine loaded, which is pressed again once it has.
+  const [sendOnLoad, setSendOnLoad] = useState(false);
   const writes = useWrites();
   const heldSends = useHeldSends();
   const { agents, current, refilling } = useAgents(true, true);
@@ -567,6 +579,13 @@ export function ComposeDialog({ onClose }: { onClose: () => void }): ReactNode {
     ) {
       return;
     }
+    if (preparedComment.waiting) {
+      // The mentions the comment owes are the one serializer's to write: the press waits for the
+      // engine, and the draft stays as typed meanwhile.
+      setSendOnLoad(true);
+      void warmMarkdownRenderer().catch(() => setSendOnLoad(false));
+      return;
+    }
     const prior = refusedComment.current;
     const unchangedMode = prior?.request.plainDelivery === delivery ? prior : undefined;
     const request = requestFor(unchangedMode?.request, unchangedMode?.error, {
@@ -616,6 +635,15 @@ export function ComposeDialog({ onClose }: { onClose: () => void }): ReactNode {
         }
       );
   };
+
+  // A Send pressed while the engine was loading, made again with this render's draft once it has
+  // loaded (`sendIssueComment`).
+  // biome-ignore lint/correctness/useExhaustiveDependencies: the press is made once, by the render the engine's load brings
+  useEffect(() => {
+    if (!sendOnLoad || engine === undefined) return;
+    setSendOnLoad(false);
+    sendIssueComment();
+  }, [engine, sendOnLoad]);
 
   const pickIssue = (key: string) => {
     if (key !== issueKey) setRefusal(null);

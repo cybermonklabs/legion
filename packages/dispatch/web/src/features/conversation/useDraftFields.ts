@@ -1,6 +1,7 @@
 import { type Dispatch, type RefObject, type SetStateAction, useCallback, useState } from "react";
 
 import { appendToDraft } from "../artifacts/ArtifactUpload";
+import { loadedEngine } from "../refs/markdown-engine";
 import { type FollowedBlocks, followEdit } from "./block-spans";
 import {
   type AskOptionDraft,
@@ -31,6 +32,8 @@ interface DraftFieldsInput {
   readonly replacement: string;
   readonly replacementField: RefObject<MentionFieldHandle | null>;
   readonly replySeedsRef: RefObject<readonly SeededMention[]>;
+  /** Whether the draft owes a seed the engine was not loaded to write (`MentionComposer`). */
+  readonly seedOwedRef: RefObject<boolean>;
   readonly seedMentions: readonly { readonly target: string; readonly title: string }[];
   readonly setAskOptions: Dispatch<SetStateAction<AskOptionDraft[]>>;
   readonly setBody: (body: string) => void;
@@ -51,6 +54,7 @@ export function useDraftFields({
   replacement,
   replacementField,
   replySeedsRef,
+  seedOwedRef,
   seedMentions,
   setAskOptions,
   setBody,
@@ -113,6 +117,8 @@ export function useDraftFields({
    *  after the first is seeded as the first was. The kind, the urgency and `Allow multiple` are
    *  the reader's settings, not the draft, and stay. */
   const clearDraft = () => {
+    // A seed the engine is not loaded to write yet is owed, and written once it is.
+    seedOwedRef.current = loadedEngine() === undefined;
     if (hosted) {
       const seed = seedHostedDraft("", seedMentions[0]);
       hostSeedsRef.current = seed.seeds;

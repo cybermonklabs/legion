@@ -12,7 +12,13 @@ import {
 // biome-ignore lint/style/noRestrictedImports: a paste and a drop of files, an IME composition key, an edit into the control a send holds read-only, the same-batch pairs inside act, and the hand-made beforeinput an edit's blocks are followed by
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
-import { type ComponentProps, createRef, type ReactNode, useState } from "react";
+import {
+  type ComponentProps,
+  createRef,
+  type ReactNode,
+  useState,
+  useSyncExternalStore,
+} from "react";
 import { MemoryRouter } from "react-router-dom";
 
 import { displayTree } from "../../__tests__/display-trees";
@@ -59,7 +65,8 @@ import { threadSendKey } from "../inbox/ThreadBody";
 import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import type { AgentText } from "../refs/AgentName";
 import { MarkdownBody } from "../refs/MarkdownBody";
-import { warmMarkdownRenderer } from "../refs/markdown-engine";
+import * as markdownEngine from "../refs/markdown-engine";
+import { type MarkdownEngine, warmMarkdownRenderer } from "../refs/markdown-engine";
 import { mentionOptions, stoppedRoleOptions } from "../refs/party-options";
 import { settleRefPickerSearch } from "../refs/ref-picker-fixture";
 import { relativeTimeLabel } from "../refs/relative-time";
@@ -1218,6 +1225,155 @@ test("a draft an older build kept for an address with its mentions comes back na
     );
   } finally {
     view.unmount();
+    createComment.mockRestore();
+  }
+});
+
+/** The engine as a page sees it before its load lands: none, to every reader of it, until
+ *  `load` hands them the one the file's `beforeAll` loaded and draws again every component that
+ *  reads it (`useLoadedMarkdownEngine`). A press that waits for the load finds it started. */
+function coldEngine() {
+  const real = markdownEngine.loadedEngine();
+  if (real === undefined) throw new Error("the Markdown engine did not load");
+  let shown: MarkdownEngine | undefined;
+  const listeners = new Set<() => void>();
+  const subscribe = (listener: () => void) => {
+    listeners.add(listener);
+    return () => {
+      listeners.delete(listener);
+    };
+  };
+  const read = () => shown;
+  const spies = [
+    spyOn(markdownEngine, "loadedEngine").mockImplementation(read),
+    spyOn(markdownEngine, "useLoadedMarkdownEngine").mockImplementation(() =>
+      useSyncExternalStore(subscribe, read, read)
+    ),
+    spyOn(markdownEngine, "warmMarkdownRenderer").mockResolvedValue(undefined),
+  ];
+  return {
+    load: () =>
+      act(() => {
+        shown = real;
+        for (const listener of listeners) listener();
+      }),
+    restore: () => {
+      for (const spy of spies) spy.mockRestore();
+    },
+  };
+}
+
+// A channel's seed is a party's mention, which the one serializer writes, so before the engine
+// has loaded the field holds only what the reader types; the seed lands once it loads, in front
+// of those words, as main's seed stood at the start of the draft, and once.
+test("a seed the engine was not loaded to write lands once it loads, in front of the words typed before", async () => {
+  const user = userEvent.setup();
+  const engine = coldEngine();
+  const seedMentions = [{ target: "session:A", title: "Planner" }];
+  const { rerender, view } = renderComposer({ agents: [planner], seedMentions });
+  try {
+    const field = screen.getByLabelText<HTMLTextAreaElement>("Comment");
+    expect(field.value).toBe("");
+    await user.type(field, "please look");
+    expect(field.value).toBe("please look");
+    engine.load();
+    await waitFor(() => expect(field.value).toBe("[@Planner](dispatch://agent/A) please look"));
+    // A later draw writes it no second time.
+    rerender({ agents: [planner], seedMentions });
+    expect(field.value).toBe("[@Planner](dispatch://agent/A) please look");
+  } finally {
+    view.unmount();
+    engine.restore();
+  }
+});
+
+// Seeding is by party: a draft whose words already name the channel's party before the engine
+// loads gets no second mention of it when the seed lands.
+test("a draft that names the seed's party before the engine loads gets no second mention of it", async () => {
+  const user = userEvent.setup();
+  const engine = coldEngine();
+  const { view } = renderComposer({
+    agents: [planner],
+    seedMentions: [{ target: "session:A", title: "Planner" }],
+  });
+  try {
+    const field = screen.getByLabelText<HTMLTextAreaElement>("Comment");
+    act(() => field.focus());
+    await user.paste("[@Planner](dispatch://agent/A) please look");
+    engine.load();
+    await waitFor(() => expect(field.value).toBe("[@Planner](dispatch://agent/A) please look"));
+  } finally {
+    view.unmount();
+    engine.restore();
+  }
+});
+
+/** The composer a standing Inbox reply box draws over the draft `olderDraft` an older build kept
+ *  under its send's name. */
+function renderOlderUnsentReply() {
+  const queryClient = new QueryClient({
+    defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
+  });
+  const sendKey: MutationKey = ["inbox-thread", "thread-1"];
+  unsentDraftsOf(queryClient).write(composerNameOf(sendKey), olderDraft);
+  return render(
+    <MemoryRouter future={{ v7_relativeSplatPath: true, v7_startTransition: true }}>
+      <QueryClientProvider client={queryClient}>
+        <MentionComposer
+          box="inbox-thread-reply"
+          inline
+          kind="comment"
+          mutationKey={sendKey}
+          onClose={() => {}}
+          onSent={() => {}}
+          owner={{ issueKey: "CORE-1", kind: "issue" }}
+          replyTo={{ actor: plannerAuthor, excerpt: "", id: "comment-9", parentKind: "comment" }}
+          standing
+        />
+      </QueryClientProvider>
+    </MemoryRouter>
+  );
+}
+
+// An older build's draft read back before the engine has loaded keeps its `@Planner` words and
+// the mentions beside them; once the engine loads, the field holds the mention that names the
+// party, written by the one serializer.
+test("an older build's draft restored before the engine loads names its party once it loads", async () => {
+  const engine = coldEngine();
+  const view = renderOlderUnsentReply();
+  try {
+    const field = screen.getByLabelText<HTMLTextAreaElement>("Reply");
+    expect(field.value).toBe(olderDraft.body);
+    engine.load();
+    await waitFor(() => expect(field.value).toBe(OLDER_DRAFT_RESTORED));
+  } finally {
+    view.unmount();
+    engine.restore();
+  }
+});
+
+// A Send of such a draft before the engine loads posts nothing until the mentions are written
+// into it, so no older record goes out without its links.
+test("a Send of an older build's draft before the engine loads posts it with its mentions once the engine loads", async () => {
+  const createComment = spyOn(api, "createComment").mockResolvedValue(createdComment);
+  const user = userEvent.setup();
+  const engine = coldEngine();
+  const view = renderOlderUnsentReply();
+  try {
+    await user.click(screen.getByRole("button", { name: "Send" }));
+    expect(createComment).not.toHaveBeenCalled();
+    engine.load();
+    await waitFor(() =>
+      expect(createComment).toHaveBeenCalledWith(
+        "CORE-1",
+        { body: OLDER_DRAFT_RESTORED, delivery: "steer", reply_to: "comment-9" },
+        keyedAttempt
+      )
+    );
+    expect(createComment).toHaveBeenCalledTimes(1);
+  } finally {
+    view.unmount();
+    engine.restore();
     createComment.mockRestore();
   }
 });
