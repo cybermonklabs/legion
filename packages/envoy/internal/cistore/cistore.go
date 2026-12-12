@@ -1973,9 +1973,9 @@ func (s *Store) ReclaimSettlement(key string, generation uint64, staleBefore int
 // here, since its holder may have published already: a holder of the new claim that dies too
 // leaves it to be renewed again rather than reclaimed. The settlement it publishes has the same
 // generation, snapshot and dedupe key as the one the dead holder may have published. The envelope
-// carries no Nats-Msg-Id, so the stream stores both copies, and each reader drops the second by its
-// dedupe key and generation: every reader sees one identity across a crash between a publish and
-// its mark.
+// carries no Nats-Msg-Id, so the stream stores both copies, and each reader takes the second for a
+// copy of the first by its generation and snapshot: every reader sees one identity across a crash
+// between a publish and its mark.
 //
 // A claim taken with verify on and not marked is never renewed here, answered or not: its holder
 // published nothing, since it publishes only once its mark has committed, so the claim is reclaimed
