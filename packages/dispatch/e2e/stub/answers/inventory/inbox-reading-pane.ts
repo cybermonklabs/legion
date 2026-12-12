@@ -181,7 +181,7 @@ export const inboxReadingPaneInbox = defineGetEntry(inboxReadingPaneState, {
           name: "spec.md",
           version: 4,
           requested_version: 4,
-          approved: { version: 3, at: APPROVED_AT, by: alice },
+          approved: { version: 3, carries_version: null, at: APPROVED_AT, by: alice },
           documents: [
             {
               artifact_id: ids.approvalArtifactId,
