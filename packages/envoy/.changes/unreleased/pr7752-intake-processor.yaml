@@ -83,9 +83,10 @@ body: |-
   Incomplete log inspections fail, and real reader evidence is exported even after a fatal row.
   Every CI settlement claim carries a claim ID that begins with `cs1-`, made in the write that
   grants the claim, and a settlement's EventID hashes that ID with its dedupe key. A claim keeps
-  its ID through a takeover and through a failed publication, which no longer releases it: with
-  verify on the holder publishes again after a second, and with verify off a replica takes the
-  lapsed claim over. So recovery after a publish-before-mark crash or a failed publication
+  its ID through a takeover and through a failed publication, which no longer releases it: a
+  claim that waits for Dispatch's verify answer is published again by its holder's wait a second
+  later, and any other claim (verify off, or a resettlement with verify on) is taken over by a
+  replica once it lapses. So recovery after a publish-before-mark crash or a failed publication
   publishes under the same Generation, EventID and DedupeKey while fencing earlier holders, and a
   record made again after it expired or was deleted, which numbers its generations from 0 again
   under a new claim ID, settles under new EventIDs that the daemon does not skip as already
