@@ -193,7 +193,7 @@ func keepCopy(t *testing.T, rig *roleRig, role string, item contracts.Envelope) 
 	if err != nil {
 		t.Fatal(err)
 	}
-	ack, err := rig.client.JS().Publish(bus.KeptRoleSubject(role), data, natsgo.MsgId(bus.KeptMsgID(item.DedupeKey, role)))
+	ack, err := rig.client.JS().Publish(bus.KeptRoleSubject(role), data, natsgo.MsgId(bus.KeptMsgID(item.DedupeKey, bus.KeptRoleSubject(role))))
 	if err != nil {
 		t.Fatalf("keep the copy %s (source event %s) on role %s's kept lane: %v", item.EventID, item.SourceEventID, role, err)
 	}
@@ -646,7 +646,7 @@ func TestAKeptDeliverysNoticeThatNamesNoCopyOfItIsPassedOver(t *testing.T) {
 			other := keepDelivery(t, rig, role, seedRolePost(t, rig.database, listenerwire.DispatchPostComment, role))
 			notice := expiryNoticeOf(t, role, kept)
 			notice.Sequence = other.Sequence
-			if err := rig.client.PublishKeptCopyExpiry(context.Background(), notice); err != nil {
+			if err := rig.client.PublishKeptCopyExpiry(context.Background(), bus.KeptExpiredSubject(role), notice); err != nil {
 				t.Fatalf("store the notice naming the other post's copy: %v", err)
 			}
 			return lastNotice(t, rig, bus.KeptExpiredSubject(role))
@@ -758,7 +758,7 @@ func TestAKeptDeliverysNoticeSaysWhetherItsForwardMayHaveReachedAHolder(t *testi
 				defer unsubscribe()
 				notice := expiryNoticeOf(t, role, kept)
 				notice.ForwardUnconfirmed = tc.forward
-				if err := rig.client.PublishKeptCopyExpiry(context.Background(), notice); err != nil {
+				if err := rig.client.PublishKeptCopyExpiry(context.Background(), bus.KeptExpiredSubject(role), notice); err != nil {
 					t.Fatalf("store the expiry notice: %v", err)
 				}
 
@@ -808,7 +808,7 @@ func TestAKeptDeliverysNoticeReadBeforeItsAttemptIsQueuedIsRecordedAndHoldsNothi
 			defer unsubscribe()
 			notice := expiryNoticeOf(t, role, earlyCopy)
 			notice.ForwardUnconfirmed = true
-			if err := rig.client.PublishKeptCopyExpiry(context.Background(), notice); err != nil {
+			if err := rig.client.PublishKeptCopyExpiry(context.Background(), bus.KeptExpiredSubject(role), notice); err != nil {
 				t.Fatalf("store the early notice: %v", err)
 			}
 			expire(t, rig.client, role, laterCopy)
@@ -919,7 +919,7 @@ func TestAKeptDeliverysNoticeOfAnotherRoleSettlesNothingAndBlocksNothing(t *test
 				outbox := holding(t, rig.deps())
 				subscription, unsubscribe := rig.broker.Subscribe()
 				defer unsubscribe()
-				if err := rig.client.PublishKeptCopyExpiry(context.Background(), forged); err != nil {
+				if err := rig.client.PublishKeptCopyExpiry(context.Background(), bus.KeptExpiredSubject(forger), forged); err != nil {
 					t.Fatalf("store the forged notice: %v", err)
 				}
 				forgery := lastNotice(t, rig, bus.KeptExpiredSubject(forger))
