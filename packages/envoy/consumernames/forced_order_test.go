@@ -76,7 +76,10 @@ func (r *protocolRig) publish(t *testing.T, subject string) []uint64 {
 func (r *protocolRig) heldConsumer(t *testing.T, name string, seqs []uint64) forcedorder.Held {
 	t.Helper()
 	ctx := context.Background()
-	consumer := r.awaitLed(t, name)
+	consumer, err := r.live.js.Consumer(ctx, testStream, name)
+	if err != nil {
+		t.Fatal(err)
+	}
 	batch, err := consumer.Fetch(protocolMessages, jetstream.FetchMaxWait(10*time.Second))
 	if err != nil {
 		t.Fatal(err)
