@@ -218,7 +218,7 @@ func sameStagingMembers(a, b []Member) bool {
 }
 
 // stagingRequest is s's build request under a fresh contents-write token, or
-// not ok after a logged token refusal.
+// not ok after a logged token refusal or an unresolved lower-layer head.
 func (b *Bot) stagingRequest(ctx context.Context, s Staging) (conflicts.StageRequest, bool) {
 	token, err := b.Tokens.ContentsWriteToken(ctx, s.Repo)
 	if err != nil {
@@ -227,8 +227,17 @@ func (b *Bot) stagingRequest(ctx context.Context, s Staging) (conflicts.StageReq
 	}
 	req := conflicts.StageRequest{Repo: s.Repo, Token: token, Base: s.BaseSHA, Members: make([]conflicts.StageMember, 0, len(s.Members))}
 	for _, m := range s.Members {
-		lower, _ := memberNumber(s.Members, m.Lower)
-		req.Members = append(req.Members, conflicts.StageMember{Number: m.Number, Head: m.Head, Below: lower.Head})
+		below := ""
+		if m.Lower != 0 {
+			lower, found := memberNumber(s.Members, m.Lower)
+			if !found || lower.Head == "" {
+				b.log().WarnContext(ctx, "dispatch: merge bot: staging request has no lower-layer head",
+					"repo", s.Repo, "staging", s.ID, "number", m.Number, "lower", m.Lower)
+				return conflicts.StageRequest{}, false
+			}
+			below = lower.Head
+		}
+		req.Members = append(req.Members, conflicts.StageMember{Number: m.Number, Head: m.Head, Below: below})
 	}
 	return req, true
 }
