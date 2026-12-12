@@ -1,10 +1,18 @@
 import { expect } from "@playwright/test";
+import { nodeRouteFromHref } from "../../web/src/features/refs/routes";
+import { settledValue } from "../settled";
+import { graphMembership, loadOutlinePages } from "./outline-reads";
 import {
+  assertUniqueRendererIds,
   canonicalFixture,
+  drawnRowPlacements,
+  nodeRow,
   openView,
   parentOf,
   press,
+  readOutlineWindows,
   recordInput,
+  rendererNodeId,
   requireCapability,
   root,
   row,
@@ -12,7 +20,7 @@ import {
   wholeText,
   words,
 } from "./page";
-import type { Scenario, ScenarioCase } from "./scenario-types";
+import type { OutlineNode, OutlineRead, Scenario, ScenarioCase } from "./scenario-types";
 
 const STRUCTURAL_ACTIONS = [
   "New node below",
@@ -196,29 +204,224 @@ export const gv06: Scenario = async (page, source) => {
   expect(writes, "no structural write is sent while controls are read-only").toEqual([]);
 };
 
+/** Returned parents and serves determine every path, including descendants of shared checks.
+ *  This oracle reads API facts, never the frontend's Graph projection. */
+function apiGraphPaths(
+  key: string,
+  nodes: ReadonlyMap<string, OutlineNode>,
+  tuples: OutlineRead["tuples"],
+  expected: ReadonlySet<string>
+): Map<string, string[][]> {
+  const serves = new Map<string, Set<string>>();
+  for (const tuple of tuples) {
+    const target = nodes.get(tuple.to.id);
+    if (
+      tuple.kind !== "serves" ||
+      (target?.supertag !== "requirement" && target?.supertag !== "criterion")
+    )
+      continue;
+    const targets = serves.get(tuple.from.id) ?? new Set<string>();
+    targets.add(tuple.to.id);
+    serves.set(tuple.from.id, targets);
+  }
+  const parents = new Map<string, (string | null)[]>();
+  for (const node of nodes.values()) {
+    if (!expected.has(node.id)) continue;
+    const kind = node.supertag || node.kind;
+    const served = kind === "check" || kind === "plan_task" ? [...(serves.get(node.id) ?? [])] : [];
+    const ownStatements = served.filter((id) => (nodes.get(id)?.issue ?? key) === key);
+    const canonicalParents =
+      kind === "check" && node.issue !== undefined && node.issue !== key && ownStatements.length > 0
+        ? ownStatements
+        : [node.parent?.id ?? null, ...served];
+    parents.set(
+      node.id,
+      [...new Set(canonicalParents)].map((parent) => {
+        const seen = new Set<string>();
+        while (parent !== null && !expected.has(parent)) {
+          if (seen.has(parent)) return null;
+          seen.add(parent);
+          parent = nodes.get(parent)?.parent?.id ?? null;
+        }
+        return parent;
+      })
+    );
+  }
+  const pathsTo = (id: string, above: readonly string[]): string[][] => {
+    if (above.includes(id)) return [];
+    return (parents.get(id) ?? []).flatMap((parent) => {
+      if (parent === null) return [[id]];
+      return pathsTo(parent, [...above, id]).map((path) => [...path, id]);
+    });
+  };
+  return new Map([...expected].map((id) => [id, pathsTo(id, [])]));
+}
+
+/** Resolve the drawn address through actual wire block/document metadata, not an id suffix. */
+function graphHrefNodes(
+  href: string | null,
+  origin: string,
+  key: string,
+  nodes: readonly OutlineNode[]
+): OutlineNode[] {
+  if (href === null) return [];
+  const route = nodeRouteFromHref(href, [origin]);
+  if (route === undefined || !("key" in route)) return [];
+  return nodes.filter((node) => {
+    if ((node.issue ?? key) !== route.key) return false;
+    if (route.kind === "spec" || route.kind === "artifact") {
+      return (
+        route.block !== undefined &&
+        node.block_id === route.block.id &&
+        node.document?.slug === (route.kind === "spec" ? "spec" : route.slug) &&
+        Boolean(node.document?.artifact_id)
+      );
+    }
+    if ("id" in route) return route.id === node.id && route.kind === node.kind;
+    return route.kind === "issue" && node.id === route.key && node.kind === "issue";
+  });
+}
+
 export const gv07: Scenario = async (page, source) => {
   const fixture = await source.load("plan");
   const absent = fixture.statements[1];
   if (absent === undefined)
     throw new Error("Graph integrity fixture has no provenance-free statement");
+  const walk = await readOutlineWindows(source, fixture.key, "graph");
+  const wireNodes = walk.flatMap((answer) => answer.nodes);
+  const nodes = new Map<string, OutlineNode>();
+  for (const node of wireNodes) {
+    // A later context repeat is not a replacement for the walk's selected node.
+    if (!nodes.has(node.id) || node.role !== "context") nodes.set(node.id, node);
+  }
+  const apiNodes = [...nodes.values()];
+  const tuples = walk.flatMap((answer) => answer.tuples);
+  const { universe, expected, excluded, exempt } = graphMembership(fixture, wireNodes);
+  expect(expected.size, "Graph integrity API walk has admitted rows").toBeGreaterThan(0);
+  expect(expected.has(absent.id), "provenance-free statement belongs to the API row set").toBe(
+    true
+  );
+  const paths = apiGraphPaths(fixture.key, nodes, tuples, expected);
+  const canonicalParents = new Set(apiNodes.map((node) => node.parent?.id));
+  const erasureCandidate = apiNodes.find(
+    (node) => expected.has(node.id) && canonicalParents.has(node.id)
+  );
+  expect(erasureCandidate, "Graph integrity API walk has a non-row-excluded parent").toBeDefined();
+  const shaped = tuples.filter((tuple) => tuple.kind === "shaped");
+  expect(shaped.length, "Graph integrity API walk records shaping provenance").toBeGreaterThan(0);
+  expect(
+    shaped.filter((tuple) => tuple.to.id === absent.id),
+    "provenance-free statement has no recorded shaping tuple"
+  ).toEqual([]);
+  await source.record("gv07-api-oracle", {
+    nodes: apiNodes,
+    tuples,
+    U: [...universe],
+    E: [...expected],
+    X: [...excluded].map(([id, reason]) => ({ id, reason })),
+    exemptIds: [...exempt],
+    placements: [...paths].map(([id, idPaths]) => ({
+      id,
+      parents: idPaths.map((path) => path.at(-2) ?? null),
+      paths: idPaths,
+    })),
+    erasureCandidate: erasureCandidate?.id,
+    serverPages: walk.map(({ cursor, comments_before, remaining }) => ({
+      cursor,
+      comments_before,
+      remaining,
+    })),
+  });
+  const rendererNodes = apiNodes
+    .filter((node) => expected.has(node.id))
+    .map((node) => ({ id: node.id, block: node.block_id, slug: node.document?.slug }));
+  assertUniqueRendererIds(rendererNodes);
+  const canonicalByRenderer = new Map(rendererNodes.map((node) => [rendererNodeId(node), node.id]));
+  const absentNode = rendererNodes.find((node) => node.id === absent.id);
+  if (absentNode === undefined)
+    throw new Error("provenance-free statement has no API row metadata");
   await openView(page, fixture, "graph");
-  for (const node of [
-    ...fixture.statements,
-    ...fixture.decisions,
-    ...fixture.asks,
-    ...fixture.comments,
-    ...fixture.checks,
-    ...(fixture.plan?.tasks.slice(0, 5) ?? []),
-  ]) {
+  const paging = await loadOutlinePages(page, source, fixture.key, "graph", walk);
+  await source.record("gv07-loaded-pages", paging);
+  for (const node of rendererNodes) {
     await expect(
-      row(page, node.id).first(),
-      `Graph retains canonical node ${node.id}`
+      nodeRow(page, node).first(),
+      `GV-07 membership: Graph retains canonical node ${node.id}`
     ).toBeVisible();
   }
+
+  const placements = await settledValue("Graph's complete flattened topology", () =>
+    drawnRowPlacements(page)
+  );
+  await source.record("gv07-drawn-placements", placements);
+  const canonicalId = (rendererId: string): string => {
+    const id = canonicalByRenderer.get(rendererId);
+    if (id === undefined) {
+      throw new Error(`GV-07 placement: drawn row ${rendererId} has no API-admitted identity`);
+    }
+    return id;
+  };
+  const actualPaths = new Map<string, string[][]>();
+  for (const placement of placements) {
+    const id = canonicalId(placement.id);
+    const held = actualPaths.get(id) ?? [];
+    held.push(placement.path.map(canonicalId));
+    actualPaths.set(id, held);
+  }
+  for (const [id, expectedPaths] of paths) {
+    expect(
+      (actualPaths.get(id) ?? []).map((path) => JSON.stringify(path)).sort(),
+      `GV-07 placement: ${id} keeps every API-derived parent path and repeated placement`
+    ).toEqual(expectedPaths.map((path) => JSON.stringify(path)).sort());
+  }
+
+  // Graph draws shaping links in DecisionCard, not in Spec's because packets. Card ask links
+  // and authored body links have other meanings and are not shaping relationships.
+  const links = await settledValue("Graph's drawn shaping relationships", () =>
+    root(page)
+      .locator("[data-decision-statements] a")
+      .evaluateAll((anchors) =>
+        anchors.map((anchor) => ({
+          from: anchor.closest("[data-node-row]")?.getAttribute("data-node-id") ?? null,
+          href: anchor.getAttribute("href"),
+        }))
+      )
+  );
+  const origin = new URL(page.url()).origin;
+  const provenance = links.map((link) => ({
+    ...link,
+    source: link.from === null ? undefined : canonicalByRenderer.get(link.from),
+    targets: graphHrefNodes(link.href, origin, fixture.key, apiNodes),
+  }));
+  await source.record("gv07-drawn-provenance", provenance);
   await expect(
-    row(page, absent.id).locator("[data-spec-because] a, [data-decision-card]"),
-    "Graph invents no provenance for a provenance-free statement"
+    nodeRow(page, absentNode).locator("[data-decision-statements] a"),
+    "GV-07 provenance: Graph draws no shaping link on the provenance-free statement"
   ).toHaveCount(0);
+  expect(provenance.length, "GV-07 provenance: Graph draws recorded shaping links").toBeGreaterThan(
+    0
+  );
+  for (const link of provenance) {
+    expect(
+      link.source,
+      `GV-07 provenance: ${link.href} has an API-admitted owning row`
+    ).toBeDefined();
+    expect(
+      link.targets.map((node) => node.id),
+      `GV-07 provenance: ${link.href} resolves to one canonical API target`
+    ).toHaveLength(1);
+    const target = link.targets[0];
+    expect(
+      shaped.some(
+        (tuple) =>
+          tuple.from.id === link.source &&
+          tuple.from.kind === nodes.get(link.source ?? "")?.kind &&
+          tuple.to.id === target?.id &&
+          tuple.to.kind === target?.kind
+      ),
+      `GV-07 provenance: ${link.source} -> ${target?.id} is a recorded shaped tuple`
+    ).toBe(true);
+  }
 };
 
 export const gv08: Scenario = async (page, source) => {
@@ -253,7 +456,7 @@ export const graphCases: readonly ScenarioCase[] = [
   {
     id: "GV-07",
     run: gv07,
-    base: "fails on retaining all canonical nodes without invented provenance",
+    base: "missing Graph view precondition; no Graph integrity assertion is reached",
   },
   {
     id: "GV-08",

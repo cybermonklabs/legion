@@ -1,6 +1,7 @@
 import { expect, type Page, type Route } from "@playwright/test";
 import { CONTROL_LABELS, GRAPH_WORDS } from "../../web/src/features/issue-page/page-words";
 import { DWELL_MS } from "../../web/src/features/shell/useDwell";
+import { watchStoredPuts } from "../keyed-writes";
 import { settledValue } from "../settled";
 import {
   canonicalFixture,
@@ -251,18 +252,25 @@ const GRAPH_ROW_KINDS: Readonly<Record<string, true>> = {
   risk: true,
 };
 
-function graphMembership(fixture: ScenarioFixture, nodes: readonly OutlineNode[]) {
-  const canonical = canonicalFixture(fixture);
+export function graphMembership(fixture: ScenarioFixture, nodes: readonly OutlineNode[]) {
+  const canonical = fixture.canonical;
   const universe = new Set(nodes.map((node) => node.id));
   const directChildren = new Set(
-    canonical.members.filter((node) => node.kind === "issue").map((node) => node.id)
+    canonical === undefined
+      ? fixture.plan === undefined
+        ? []
+        : [fixture.plan.descendant.issue]
+      : canonical.members.filter((node) => node.kind === "issue").map((node) => node.id)
   );
   const knownExcluded = new Map([
     [fixture.key, "owner issue has no outline row"],
-    [canonical.memo.id, "fixture memo is hosted on the memo surface"],
     [fixture.anchored.id, "comment on text is hosted in the margin"],
   ]);
-  const surfaces = new Set([canonical.memo.id, fixture.anchored.id]);
+  const surfaces = new Set([fixture.anchored.id]);
+  if (canonical !== undefined) {
+    knownExcluded.set(canonical.memo.id, "fixture memo is hosted on the memo surface");
+    surfaces.add(canonical.memo.id);
+  }
   const margin = fixture.margin;
   if (margin !== undefined) {
     const threads = [
@@ -283,7 +291,7 @@ function graphMembership(fixture: ScenarioFixture, nodes: readonly OutlineNode[]
       surfaces.add(node.id);
     }
   }
-  for (const node of canonical.members) {
+  for (const node of canonical?.members ?? []) {
     if (node.variant === "restating-block") {
       knownExcluded.set(node.id, "decision restates an answered ask");
     }
@@ -342,6 +350,125 @@ function graphMembership(fixture: ScenarioFixture, nodes: readonly OutlineNode[]
   return { universe, expected, excluded, exempt };
 }
 
+/** Load the browser's canonical continuations and local pages against the independent walk. */
+export async function loadOutlinePages(
+  page: Page,
+  source: ScenarioSource,
+  key: string,
+  view: View,
+  walk: readonly OutlineRead[]
+) {
+  const pattern = outlinePattern(key);
+  const scope =
+    view === "conversation"
+      ? root(page).locator("[data-issue-body]")
+      : root(page).locator(`[data-${view}-body]`).locator("..");
+  const canonicalMore =
+    view === "graph"
+      ? root(page).locator("[data-graph-next-page]")
+      : scope.getByRole("button", { name: /^Show more(?: · [\d,]+ left)?$/ });
+  const older = scope.getByRole("button", {
+    exact: true,
+    name: CONTROL_LABELS.canonical_load_older,
+  });
+  const cursors: string[] = [];
+  const windows: string[] = [];
+  let currentWindow: string | null = null;
+  for (const [index, answer] of walk.entries()) {
+    if (answer.cursor === null && answer.comments_before === null) break;
+    const olderWindow = answer.cursor === null;
+    const more =
+      view === "graph"
+        ? canonicalMore
+        : scope.getByRole("button", {
+            exact: true,
+            name:
+              answer.remaining === null
+                ? CONTROL_LABELS.show_more
+                : `${CONTROL_LABELS.show_more} · ${answer.remaining} ${CONTROL_LABELS.show_more_left}`,
+          });
+    const control = olderWindow ? older : more;
+    if (olderWindow) {
+      await expect(
+        canonicalMore,
+        `${view} drains a window before loading older comments`
+      ).toHaveCount(0);
+    } else if (view === "graph") {
+      await expect(control).toHaveText(
+        answer.remaining === null
+          ? GRAPH_WORDS.more
+          : `${GRAPH_WORDS.more} · ${answer.remaining.toLocaleString()} ${GRAPH_WORDS.left}`
+      );
+    }
+    await expect(control, `${view} offers canonical page ${index + 2}`).toBeVisible();
+    await expect(control).toBeEnabled();
+    const answered = page.waitForResponse((response) => {
+      const url = new URL(response.url());
+      return (
+        response.request().method() === "GET" &&
+        pattern.test(url.href) &&
+        url.searchParams.get("view") === view &&
+        (olderWindow
+          ? url.searchParams.has("comments_before") && !url.searchParams.has("cursor")
+          : url.searchParams.has("cursor"))
+      );
+    });
+    await press(source, control);
+    const response = await answered;
+    expect(response.ok(), `${view} canonical page ${index + 2} succeeds`).toBe(true);
+    expect(await response.finished()).toBeNull();
+    const query = new URL(response.url()).searchParams;
+    const cursor = query.get("cursor");
+    const commentsBefore = query.get("comments_before");
+    expect(query.get("frame"), `${view} canonical paging requests the browser's frame`).toBe("1");
+    expect(cursor, `${view} requests the independent continuation cursor`).toBe(answer.cursor);
+    expect(commentsBefore, `${view} requests the independent comment window`).toBe(
+      olderWindow ? answer.comments_before : currentWindow
+    );
+    if (olderWindow) {
+      if (commentsBefore === null) throw new Error(`${view} older window has no comments_before`);
+      expect(windows, `${view} older-comment windows make progress`).not.toContain(commentsBefore);
+      windows.push(commentsBefore);
+      currentWindow = commentsBefore;
+    } else {
+      if (cursor === null) throw new Error(`${view} later page has no cursor`);
+      expect(cursors, `${view} canonical pages advance their cursors`).not.toContain(cursor);
+      expect(commentsBefore, `${view} cursor stays in its comment window`).toBe(currentWindow);
+      cursors.push(cursor);
+    }
+    await settledValue(`${view} canonical page ${index + 2} rows`, () => drawnIds(page));
+  }
+  await expect(canonicalMore, `${view} has loaded every canonical page`).toHaveCount(0);
+  await expect(older, `${view} has loaded every older-comment window`).toHaveCount(0);
+  const localMore = root(page)
+    .locator("[data-graph-more], [data-verification-more-checks], [data-verification-earlier]")
+    .or(
+      root(page)
+        .locator("[data-decisions-part]")
+        .getByRole("button", { name: /^Show the next 20 · [\d,]+ left$/ })
+    );
+  let localPagesLoaded = 0;
+  for (;;) {
+    const before = await settledValue(`${view} local paging state`, async () => ({
+      controls: await localMore.count(),
+      rows: await rows(page).count(),
+    }));
+    if (before.controls === 0) break;
+    await press(source, localMore.first());
+    await expect
+      .poll(() => rows(page).count(), { message: `${view} local paging adds rows` })
+      .toBeGreaterThan(before.rows);
+    localPagesLoaded += 1;
+  }
+  return {
+    canonicalPagesLoaded: cursors.length + windows.length + 1,
+    cursors,
+    commentWindowsLoaded: windows.length + 1,
+    commentsBefore: windows,
+    localPagesLoaded,
+  };
+}
+
 export const or05: Scenario = async (page, source) => {
   await requireCapability(page, source, 1);
   const fixture = await source.load("native");
@@ -390,122 +517,9 @@ export const or05: Scenario = async (page, source) => {
   ]) {
     expect(expected.has(id), `required witness ${id} belongs to E`).toBe(true);
   }
-  const pattern = outlinePattern(fixture.key);
-  const loadPages = async (view: View, walk: readonly OutlineRead[]) => {
-    const scope =
-      view === "conversation"
-        ? root(page).locator("[data-issue-body]")
-        : root(page).locator(`[data-${view}-body]`).locator("..");
-    const canonicalMore =
-      view === "graph"
-        ? root(page).locator("[data-graph-next-page]")
-        : scope.getByRole("button", { name: /^Show more(?: · [\d,]+ left)?$/ });
-    const older = scope.getByRole("button", {
-      exact: true,
-      name: CONTROL_LABELS.canonical_load_older,
-    });
-    const cursors: string[] = [];
-    const windows: string[] = [];
-    let currentWindow: string | null = null;
-    for (const [index, answer] of walk.entries()) {
-      if (answer.cursor === null && answer.comments_before === null) break;
-      const olderWindow = answer.cursor === null;
-      const more =
-        view === "graph"
-          ? canonicalMore
-          : scope.getByRole("button", {
-              exact: true,
-              name:
-                answer.remaining === null
-                  ? CONTROL_LABELS.show_more
-                  : `${CONTROL_LABELS.show_more} · ${answer.remaining} ${CONTROL_LABELS.show_more_left}`,
-            });
-      const control = olderWindow ? older : more;
-      if (olderWindow) {
-        await expect(
-          canonicalMore,
-          `${view} drains a window before loading older comments`
-        ).toHaveCount(0);
-      } else if (view === "graph") {
-        await expect(control).toHaveText(
-          answer.remaining === null
-            ? GRAPH_WORDS.more
-            : `${GRAPH_WORDS.more} · ${answer.remaining.toLocaleString()} ${GRAPH_WORDS.left}`
-        );
-      }
-      await expect(control, `${view} offers canonical page ${index + 2}`).toBeVisible();
-      await expect(control).toBeEnabled();
-      const answered = page.waitForResponse((response) => {
-        const url = new URL(response.url());
-        return (
-          response.request().method() === "GET" &&
-          pattern.test(url.href) &&
-          url.searchParams.get("view") === view &&
-          (olderWindow
-            ? url.searchParams.has("comments_before") && !url.searchParams.has("cursor")
-            : url.searchParams.has("cursor"))
-        );
-      });
-      await press(source, control);
-      const response = await answered;
-      expect(response.ok(), `${view} canonical page ${index + 2} succeeds`).toBe(true);
-      expect(await response.finished()).toBeNull();
-      const query = new URL(response.url()).searchParams;
-      const cursor = query.get("cursor");
-      const commentsBefore = query.get("comments_before");
-      expect(query.get("frame"), `${view} canonical paging requests the browser's frame`).toBe("1");
-      expect(cursor, `${view} requests the independent continuation cursor`).toBe(answer.cursor);
-      expect(commentsBefore, `${view} requests the independent comment window`).toBe(
-        olderWindow ? answer.comments_before : currentWindow
-      );
-      if (olderWindow) {
-        if (commentsBefore === null) throw new Error(`${view} older window has no comments_before`);
-        expect(windows, `${view} older-comment windows make progress`).not.toContain(
-          commentsBefore
-        );
-        windows.push(commentsBefore);
-        currentWindow = commentsBefore;
-      } else {
-        if (cursor === null) throw new Error(`${view} later page has no cursor`);
-        expect(cursors, `${view} canonical pages advance their cursors`).not.toContain(cursor);
-        expect(commentsBefore, `${view} cursor stays in its comment window`).toBe(currentWindow);
-        cursors.push(cursor);
-      }
-      await settledValue(`${view} canonical page ${index + 2} rows`, () => drawnIds(page));
-    }
-    await expect(canonicalMore, `${view} has loaded every canonical page`).toHaveCount(0);
-    await expect(older, `${view} has loaded every older-comment window`).toHaveCount(0);
-    const localMore = root(page)
-      .locator("[data-graph-more], [data-verification-more-checks], [data-verification-earlier]")
-      .or(
-        root(page)
-          .locator("[data-decisions-part]")
-          .getByRole("button", { name: /^Show the next 20 · [\d,]+ left$/ })
-      );
-    let localPagesLoaded = 0;
-    for (;;) {
-      const before = await settledValue(`${view} local paging state`, async () => ({
-        controls: await localMore.count(),
-        rows: await rows(page).count(),
-      }));
-      if (before.controls === 0) break;
-      await press(source, localMore.first());
-      await expect
-        .poll(() => rows(page).count(), { message: `${view} local paging adds rows` })
-        .toBeGreaterThan(before.rows);
-      localPagesLoaded += 1;
-    }
-    return {
-      canonicalPagesLoaded: cursors.length + windows.length + 1,
-      cursors,
-      commentWindowsLoaded: windows.length + 1,
-      commentsBefore: windows,
-      localPagesLoaded,
-    };
-  };
   for (const { view, pages: walk } of earlierWalks) {
     await openView(page, fixture, view);
-    const paging = await loadPages(view, walk);
+    const paging = await loadOutlinePages(page, source, fixture.key, view, walk);
     const dom = new Set(
       (await settledValue(`${view} fully loaded row identities`, () => drawnIds(page))).filter(
         (id): id is string => id !== null
@@ -546,7 +560,7 @@ export const or05: Scenario = async (page, source) => {
     "Graph's server walk retains every surface-hosted node"
   ).toEqual([]);
   await openView(page, fixture, "graph");
-  const paging = await loadPages("graph", graphWalk);
+  const paging = await loadOutlinePages(page, source, fixture.key, "graph", graphWalk);
   await source.record("graph-retained-pages", paging);
   await expect
     .poll(
@@ -1095,8 +1109,12 @@ export const or17ReadDwellBoundary: Scenario = async (page, source) => {
 
 export const or17ReadDwellSuccess: Scenario = async (page, source) => {
   const { fixture, writes } = await dwellSetup(page, source);
-  const held = await holdRequest(page, `**/api/v1/me/issues/${fixture.key}/state`, "PUT");
+  const state = `**/api/v1/me/issues/${fixture.key}/state`;
+  const held = await holdRequest(page, state, "PUT");
   try {
+    // A PUT sends no `Idempotency-Key` (`goesUnderKey`): its key is the write store's own. The
+    // watcher goes in after the hold, so it reads that key before the hold takes the request.
+    const stored = await watchStoredPuts(page, state);
     await openDwellHost(page, fixture.key, "conversation");
     await expect
       .poll(async () => {
@@ -1112,7 +1130,6 @@ export const or17ReadDwellSuccess: Scenario = async (page, source) => {
     await expect.poll(() => held.requests.length).toBe(1);
     const sent = await held.arrived;
     expect(writes).toHaveLength(1);
-    expect(sent.headers()["idempotency-key"]).toBeTruthy();
     const events = await source.request<{ seq: number }[]>(
       "GET",
       `/api/v1/issues/${fixture.key}/events?limit=1&order=desc`
@@ -1120,6 +1137,9 @@ export const or17ReadDwellSuccess: Scenario = async (page, source) => {
     const head = events[0]?.seq;
     expect(head).toBeGreaterThan(0);
     expect(sent.postDataJSON()).toEqual({ last_read_seq: head });
+    expect(stored, "the read mark goes out once, under the write store's key").toEqual([
+      { input: { last_read_seq: head }, key: expect.stringMatching(/\S/) },
+    ]);
     held.release();
     await expect.poll(() => mark(source, fixture.key)).toBe(head);
     await page.keyboard.press("ControlOrMeta+Home");

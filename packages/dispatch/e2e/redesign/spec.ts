@@ -1,14 +1,19 @@
 import { expect } from "@playwright/test";
+import { answerAsk } from "../api";
 import {
+  addShapingAsk,
   assertUniqueRendererIds,
-  chooseAnswer,
+  expectAskShapesStatement,
   expectInboxAsk,
+  expectSpecColumn,
+  expectSpecItem,
+  legacyBaseRenderer,
   nodeRow,
   openView,
   press,
-  root,
   specDecisionRow,
   specProvenance,
+  specShapedBy,
   wholeText,
   words,
 } from "./page";
@@ -24,12 +29,14 @@ export const sp01: Scenario = async (page, source) => {
   await source.request("GET", `/api/v1/issues/${fixture.key}/decisions`);
   await openView(page, fixture, "spec");
   await wholeText(words(nodeRow(page, statement)), statement.words);
-  const provenance = nodeRow(page, statement).locator("[data-spec-because]");
+  await expectSpecItem(page, statement);
+  const { provenance, link: sourceLink } = specShapedBy(page, statement, decision);
+  await expect(provenance, "the statement names its shaping decision once").toHaveCount(1);
   await expect(
     provenance,
     "the statement keeps its recorded shaping decision within the item"
   ).toContainText(decision.words);
-  const sourceLink = provenance.getByRole("link").first();
+  await expect(sourceLink, "the named decision has one link to it").toHaveCount(1);
   await expect(sourceLink).toHaveAttribute("href", /.+/);
   await press(source, sourceLink);
   await expect(specDecisionRow(page, decision)).toBeVisible();
@@ -73,6 +80,7 @@ export const sp03: Scenario = async (page, source) => {
   const packet = nodeRow(page, statement);
   await expect(words(packet)).toContainText(statement.words);
   await expect(words(packet)).not.toContainText(decision.words);
+  await expectSpecItem(page, statement);
   const provenance = specProvenance(page, statement, decision);
   await expect(provenance).toHaveCount(1);
   await expect(provenance).toContainText(decision.words);
@@ -88,47 +96,102 @@ export const sp04: Scenario = async (page, source) => {
   await source.request("GET", `/api/v1/issues/${fixture.key}/decisions`);
   await openView(page, fixture, "spec");
   await expect(nodeRow(page, absent)).toContainText(absent.words);
+  const column = await expectSpecColumn(page, absent);
   await expect(
-    nodeRow(page, absent),
+    column,
     "known missing provenance is told without a fabricated decision"
   ).toContainText(/No (?:recorded |shaping )?decision/i);
   await expect(
-    nodeRow(page, absent).locator("[data-decision-card], [data-spec-because] a")
+    column.locator("[data-spec-decision], [data-spec-source], [data-decision-card], a"),
+    "a provenance-free statement's own column draws no placeholder decision"
+  ).toHaveCount(0);
+  await expect(
+    nodeRow(page, absent).locator("[data-decision-card], [data-spec-because] a"),
+    "a provenance-free statement's own row draws no fabricated decision"
   ).toHaveCount(0);
 };
 
 export const sp05: Scenario = async (page, source) => {
   const fixture = await source.load("ordinary");
   const statement = fixture.statements[0];
-  const ask = fixture.asks.find((item) => !item.answer);
-  if (statement === undefined || ask === undefined)
-    throw new Error("Spec action fixture lacks its statement or question");
-  assertUniqueRendererIds(fixture.statements);
+  if (statement === undefined) throw new Error("Spec action fixture lacks its statement");
+  const ask = await addShapingAsk(fixture, statement);
+  assertUniqueRendererIds([...fixture.statements, ask]);
+  // At most the base's 32-character informed-decision chip, so the base draws these words whole.
+  const initialAnswer = "Shapes this statement first.";
+  await answerAsk(ask.id, {
+    expected_edited_at: null,
+    selected: ["Amber"],
+    text: initialAnswer,
+  });
+  await expectAskShapesStatement(fixture, statement, ask);
   await openView(page, fixture, "spec");
-  const link = nodeRow(page, statement)
-    .getByRole("link", { name: /decision|Cedar/i })
-    .first();
+  await expect(nodeRow(page, statement)).toContainText(statement.words);
+  await expectSpecColumn(page, statement);
+  const { provenance, link: packetLink } = specShapedBy(page, statement, ask);
+  await expect(provenance, "the statement names its own shaping ask once").toHaveCount(1);
+  await expect(provenance).toContainText(initialAnswer);
+  // The base lists additional decisions as informed-by links in the statement's own line, each
+  // to its own page address; the page adds `?issue_page=new` to the link it draws.
+  const askPath = `/issues/${fixture.key}/asks/${ask.id}`;
+  const link = legacyBaseRenderer
+    ? provenance
+        .locator("[data-spec-because-link], [data-spec-informed]")
+        .and(
+          page.locator(
+            `[href=${JSON.stringify(askPath)}], [href^=${JSON.stringify(`${askPath}?`)}]`
+          )
+        )
+    : packetLink;
+  await expect(link, "the shaping ask has one link of its own").toHaveCount(1);
   await expect(link, "a statement exposes its canonical shaping decision").toHaveAttribute(
     "href",
     /.+/
   );
   await press(source, link);
-  await openView(page, fixture, "decisions");
-  await chooseAnswer(page, source, ask.id);
+  if (legacyBaseRenderer) {
+    await expect
+      .poll(() => new URL(page.url()).pathname, {
+        message: "the Spec link opens the shaping ask's own address",
+      })
+      .toBe(askPath);
+  }
+  const packet = nodeRow(page, ask);
+  await expect(packet, "the Spec link lands on the same shaping ask").toHaveCount(1);
+  await expect(packet).toBeVisible();
+  await expect(packet).toContainText(ask.words);
+  await expect(packet).toContainText(initialAnswer);
+  await expect(packet).toContainText("Amber");
+  await expect(packet.locator("[data-ask-body]")).toHaveCount(1);
+  await press(source, packet.getByRole("button", { name: "Change answer", exact: true }));
+  await expect(packet.getByRole("radio", { name: "Amber", exact: true })).toBeChecked();
+  await press(source, packet.getByRole("radio", { name: "Birch", exact: true }));
+  const changedAnswer = "Shapes this statement again.";
+  await packet.getByRole("textbox", { name: "Your answer", exact: true }).fill(changedAnswer);
+  await press(source, packet.getByRole("button", { name: "Save answer", exact: true }));
   await expect
     .poll(
       async () =>
         (
-          await source.request<{ ask: { answer: { selected: string[] } | null } }>(
-            "GET",
-            `/api/v1/asks/${ask.id}`
-          )
-        ).ask.answer?.selected
+          await source.request<{
+            ask: { answer: { selected: string[]; text: string | null } | null };
+          }>("GET", `/api/v1/asks/${ask.id}`)
+        ).ask.answer
     )
-    .toEqual(["Amber"]);
+    .toMatchObject({ selected: ["Birch"], text: changedAnswer });
   await page.reload();
-  await expect(root(page)).toContainText("Amber");
-  await expectInboxAsk(page, fixture, ask.id, "Amber");
+  await expect(packet).toHaveCount(1);
+  await expect(packet).toContainText(ask.words);
+  await expect(packet).toContainText("Birch");
+  await expect(packet).toContainText(changedAnswer);
+  await expectAskShapesStatement(fixture, statement, ask);
+  await openView(page, fixture, "spec");
+  await expect(nodeRow(page, statement)).toContainText(statement.words);
+  await expectSpecColumn(page, statement);
+  await expect(provenance).toHaveCount(1);
+  await expect(provenance).toContainText(changedAnswer);
+  await expect(link).toHaveCount(1);
+  await expectInboxAsk(page, fixture, ask.id, "Birch");
 };
 
 export const specCases: readonly ScenarioCase[] = [

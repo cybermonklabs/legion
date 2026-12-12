@@ -546,6 +546,19 @@ A closed, view-independent classification excludes named non-row identities, wir
 Each earlier view loads its canonical and local pages, then checks its settled drawn ids against the expected set without adding to it.
 Graph must retain every expected identity in its complete server walk and loaded rows; surface-hosted descendants remain required in the server walk but are exempt from row checks.
 
+`GV-07` shares that classification and browser page loader, but takes its complete independent API walk from Graph itself, including results and all plan tasks.
+The public plan fixture supplies its owner, anchored margin comment, seeded plan descendant and wire-marked memos without a native manifest; unknown kinds and unseeded issue identities still throw.
+`OR-05` keeps its native capability gate, canonical witnesses and earlier-view membership claims.
+`GV-07` requires every API-admitted node through `nodeRow`, retaining the exact-SHA legacy identity mapping and its collision refusal.
+It compares every flattened UI row's ancestor path with API-derived placements, including serving parents, nearest drawn ancestors, descendant checks and results repeated under shared checks.
+Every Graph `[data-decision-statements] a` must resolve from its owning row and actual address to a recorded, directed `shaped` tuple using API block and document metadata.
+Decision cards remain allowed, and the provenance-free statement must have no shaping link.
+The API attachment records the first admitted node with a canonical child as the erasure-control identity; isolated frontend controls must fail membership or placement for erasure, and provenance for an invented decision link, not setup.
+
+`OR-17`'s read mark is a PUT, and the API client sends `Idempotency-Key` only with a POST or a PATCH (`goesUnderKey`, `web/src/api/client.ts`).
+`outline/read-dwell-success` reads the mark's key from the write store instead, with `watchStoredPuts` (`e2e/keyed-writes.ts`) installed after the hold, so the watcher reads the key before the hold takes the request.
+It requires exactly one stored PUT, with the mark's body and a nonempty key, beside its own count of the requests, the body and head sent, the stored mark and no second write on a return to the end.
+
 `DISPATCH_E2E_LEGACY_BASE_FRONTEND` selects the frozen base renderer.
 Only `33c09deb8c61b701d1a26b5cb90338e34dd2e05b` enables stored slug/block row mapping and the base DecisionCell locator.
 Unset or empty values keep canonical-only identities and locators.
@@ -570,6 +583,44 @@ The current frontend still requires `[data-ask-body]` and forbids `[data-decisio
 `CV-01`, `CV-04` and `DI-03` keep their strict shared-ask packet and radio selectors on both frontends.
 They never map to the base's private option buttons.
 
+`SP-01` and `SP-03` read a statement's shaping decision, on the current frontend, in the one `[data-spec-item]` whose own row is the statement (`specItem`, `e2e/redesign/page.ts`).
+Their shared `expectSpecItem` guard requires that item to be unique.
+Inside that item they read the `[data-spec-decision]` packet whose `[data-spec-source]` names the decision's node, so a packet of another item does not count; the packet must also be unique.
+`SP-01` follows that packet's "whole decision" link, requires the decision's row where it leads, and goes Back to the statement.
+On the pinned base, `SP-01` reads the statement row's `[data-spec-because]` line and follows its `[data-spec-because-link]`, and `SP-03` reads the decision's `[data-spec-cell]` that names the statement in `data-spec-statements`.
+
+`specProvenanceColumn` selects the statement's complete sibling `[data-spec-because]` column on the current frontend, or the pinned base's `[data-spec-cell][role="treeitem"]` whose `data-spec-statements` names its mapped row.
+`SP-04`, `SP-05`, `DI-03` and `DN-08` use `expectSpecColumn` to require the statement's own item first on the current frontend, then one associated column on both frontends, before reading its content.
+`SP-04` keeps the provenance-free statement's identity and words, reads its honest no-decision line from that column, and rejects decision packets, sources, cards and links there, including a placeholder drawn beside the statement.
+`SP-04` also rejects `[data-decision-card]` and `[data-spec-because] a` inside the statement's own row.
+
+`SP-05` and `DI-03` each insert their own ask block into their scenario's spec through `editArtifact`, with Amber and Birch options and a `shaped` reference to the inspected statement.
+`addShapingAsk` discovers its real ask ID through `listIssueAsks`, selecting the ask whose `block_artifact` is the spec and whose `block_id` is that block: an issue's own block ask has no `artifact_id`.
+The ask's ID, API reads and writes stay the ask's UUID.
+It also carries the ask's stored block and its document's slug, which the pinned base's block-row mapping uses: that base draws a block ask as the row `<slug>#b-<block>`.
+`SP-05` and `DI-03` read the ask's row through `nodeRow`, and `chooseAnswer` takes that renderer node; `CV-04` passes its existing issue-level ask record, which has no slug or block, so its row stays the ask's UUID on both frontends.
+`expectAskShapesStatement` requires that answered ask's tie in `getIssueDecisions`.
+`SP-05` answers it for setup, follows its own Spec packet's link, checks the landing ask's identity, then changes that answer through the shared card's Change answer, Birch radio and Save answer controls.
+On the pinned base it also requires the exact `/issues/<KEY>/asks/<askId>` pathname after following the mapped link.
+On the current frontend the identified landing row and shared-card checks establish the same record without requiring a particular pathname.
+It reads that exact ask's changed selection and words through the API, a fresh load, Spec context and Inbox's Answers view.
+The pinned base names additional shaping decisions in the statement's inline because line, each as a link whose words are cut at 32 characters.
+`SP-05` selects the link whose path is its ask's own, with or without a query, not the leading decision's link.
+Both `SP-05` answers and the `DI-03` answer fit within 32 characters and omit Amber and Birch.
+Free text therefore cannot satisfy their selected-option DOM assertions.
+`DI-03` first requires the exact open Inbox row, keeps `chooseAnswer`'s strict Amber radio and Answer controls, then reads the same ask through its API, fresh Decisions row, Inbox answer and Spec packet.
+It also keeps the existing recorded agent decision's words in the statement's column.
+`expectInboxAsk`, also used by `CV-04`, still requires the answered ask to leave the open Inbox and its issue's asks read to succeed.
+After navigation it waits for `inboxList(page)` to be visible before checking absence, so an initial pending or failed asks read cannot count as absence.
+This waits for the asks/sign-in list state, not for thread or credential reads.
+Its Answers assertion requires the exact `[data-answer-row="<askId>"]` with a Change answer control, so an earlier answer or another ask cannot supply the selected option or question.
+
+`DN-08` requires nonempty statement, person and agent identities and words, and checks that both decisions really shape that statement.
+It reads both identified packets in the statement's one complete column on the current frontend.
+On the pinned base it reads the complete ordered run from the statement row's inline because line, not the cell that holds only the leading decision.
+Both words must be present and both text indexes nonnegative before the person-before-agent comparison.
+The Decisions-view guards against review controls, counts and review wording, the person's grouping, and the real replacement write and Replaced-only wording remain.
+
 `VT-03` keeps the complete requirement-card count and selects the ordinary fixture's second requirement, `r-two`, its serving check and that check's newest recorded result.
 It establishes their identities, nesting and whole visible text before reading all three rectangles as one settled measurement.
 The check must follow and indent within its requirement; the result must follow and indent at least as far as its check.
@@ -579,6 +630,12 @@ The copied-provenance control is a required separate proof step, not a repositor
 That proof must visibly copy the actual Spec decision/provenance source column into Verification at each tested viewport.
 Its visible `[data-spec-cell]` must fail the named assertion, “Verification has no visible Spec shaping-decision/provenance region, even when stacked”, before the flow measurement.
 No execution of that separate control is claimed here.
+
+`VT-06` fails the read its frontend draws the checks from: on the pinned base the issue's results read, and on the current frontend the canonical tree read in Verification's scope (`view=verification`).
+It holds that GET from a reload, checks that the held request is that read, aborts it, and requires each aborted attempt to report its failure, a Retry and no Passed state.
+Once the Retry no longer reads busy, it presses Retry, which must send the same read again and get an answer.
+The checks must then return with no Passed state and no Retry, and the page must not navigate between the press and that recovery.
+The historical-cut check runs after that recovery, as a check of its own.
 
 `DISPATCH_E2E_CAPABILITY_EVIDENCE` names a JSON file of capability evidence for the serving provider.
 When unset, the source supplies no capability evidence, so guarded cases remain pending.
@@ -596,11 +653,26 @@ The file is an object keyed by positive decimal capability-ledger row numbers; e
 The selected value must match `expected`, `/healthz`'s `commit` must match `testedHead`, and `carryingCommits` and `readyCases` must both be nonempty.
 Use the serving provider's commit for `testedHead`, not the separately selected frontend commit.
 The evidence file alone does not make a capability ready.
+`PL-02` and `PL-11` neither read the evidence file nor call `requireCapability`.
+On the current frontend each first sends that frontend's own Plan read, `GET /api/v2/issues/<KEY>/tree?view=plan&frame=1` with `Dispatch-Trees: 1`, before it opens Plan.
+It sends no `Dispatch-Web-Build`: the page's client names its loaded entry chunk there, Dispatch only writes that value on the request's access-log line, and this read runs before any page loads.
+Only an HTTP 400 answer whose JSON holds the top-level `code` `INVALID_QUERY` and the top-level string `error` `view takes conversation, graph, spec, verification, decisions; "plan" is none of them` exactly leaves the case pending on capability row 1.
+Before it is pending, the case reads `/healthz` and attaches `capability-1-plan-view`.
+The attachment holds `head` (`/healthz`'s `commit`), the read's method, path and headers, and the answer's status and body text.
+A `/healthz` that fails, or answers with no 40-character lowercase hexadecimal `commit`, fails the case.
+Any other answer runs the case's own Plan assertions, including a 200, another 400 and a body that is not JSON.
+The pinned base sends no such read and keeps its own Plan path.
 
 Without `PLAYWRIGHT_BASE_URL`, the source identifies the harness stack as `isolated`.
 With `PLAYWRIGHT_BASE_URL`, it defaults to `production`, which refuses fault-injection scenarios.
 Set `DISPATCH_E2E_STACK=isolated` only when that external URL names an isolated test stack and fault injection is permitted there.
 This declaration does not change capability readiness.
+
+`holdRequest` (`e2e/redesign/page.ts`) lets a request of another method go on at once, and holds each request of its method until `release`, then lets it go on or hands it to the scenario's `refuse`.
+Its `dispose` releases the hold, waits until every request the route took has finished its action, including one that arrived during the wait, and only then removes that one route.
+Playwright continues a request still in a route's hands when the page loses its last route (playwright-core 1.64.1, `Route.removeHandler`), so a callback that then continued, aborted or fulfilled the same request would fail with `Route is already handled!`.
+A single failed action makes `dispose` reject with that error after the route is removed.
+Several failed actions are reported together in an `AggregateError`, in request-arrival order.
 
 The `decisions` fixture builds 19 of the 22 `DI-02` variants through supported product routes, then fails setup explicitly for the three it cannot write:
 

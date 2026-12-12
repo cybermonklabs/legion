@@ -1,15 +1,19 @@
 import { expect } from "@playwright/test";
 import { settledValue } from "../settled";
 import {
+  addShapingAsk,
   answeredAskPacket,
   assertUniqueRendererIds,
   chooseAnswer,
+  expectAskShapesStatement,
   expectInboxAsk,
+  expectSpecColumn,
   nodeRow,
   openView,
   requireCapability,
   root,
   row,
+  specShapedBy,
 } from "./page";
 import type { Scenario, ScenarioCase } from "./scenario-types";
 
@@ -84,31 +88,47 @@ export const di02: Scenario = async (page, source) => {
 
 export const di03: Scenario = async (page, source) => {
   const fixture = await source.load("ordinary");
-  const ask = fixture.asks.find((item) => !item.answer);
-  if (ask === undefined) throw new Error("shared decision fixture has no open question");
+  const statement = fixture.statements[0];
+  const decision = fixture.decisions[0];
+  if (statement === undefined || decision === undefined) {
+    throw new Error("shared decision fixture has no shaped statement or recorded decision");
+  }
+  const ask = await addShapingAsk(fixture, statement);
+  assertUniqueRendererIds([...fixture.statements, ...fixture.decisions, ask]);
+  await page.goto("/");
+  const inbox = page.locator(`[data-inbox-row="${ask.id}"]`);
+  await expect(inbox, "the same shaping ask starts in the open Inbox").toHaveCount(1);
+  await expect(inbox).toContainText(ask.words);
   await openView(page, fixture, "decisions");
-  await chooseAnswer(page, source, ask.id);
+  const packet = nodeRow(page, ask);
+  await expect(packet.locator("[data-ask-body]")).toHaveCount(1);
+  const answer = "Shapes this statement directly.";
+  await packet.getByRole("textbox", { name: "Your answer", exact: true }).fill(answer);
+  await chooseAnswer(page, source, ask);
   await expect
     .poll(
       async () =>
         (
-          await source.request<{ ask: { answer: { selected: string[] } | null } }>(
-            "GET",
-            `/api/v1/asks/${ask.id}`
-          )
-        ).ask.answer?.selected
+          await source.request<{
+            ask: { answer: { selected: string[]; text: string | null } | null };
+          }>("GET", `/api/v1/asks/${ask.id}`)
+        ).ask.answer
     )
-    .toEqual(["Amber"]);
+    .toMatchObject({ selected: ["Amber"], text: answer });
+  await expectAskShapesStatement(fixture, statement, ask);
   await page.reload();
-  await expect(row(page, ask.id)).toContainText("Amber");
+  await expect(packet).toHaveCount(1);
+  await expect(packet).toContainText(ask.words);
+  await expect(packet).toContainText("Amber");
+  await expect(packet).toContainText(answer);
   await expectInboxAsk(page, fixture, ask.id, "Amber");
   await openView(page, fixture, "spec");
-  const shaping = fixture.statements[0];
-  if (shaping === undefined) throw new Error("shared decision fixture has no shaped statement");
-  await expect(
-    row(page, shaping.id).locator("[data-spec-because]"),
-    "Spec keeps the same canonical decision context"
-  ).toContainText(fixture.decisions[0]?.words ?? "");
+  await expect(nodeRow(page, statement)).toContainText(statement.words);
+  const column = await expectSpecColumn(page, statement);
+  const { provenance } = specShapedBy(page, statement, ask);
+  await expect(provenance, "the statement keeps this ask's own Spec packet").toHaveCount(1);
+  await expect(provenance, "Spec keeps the same canonical decision context").toContainText(answer);
+  await expect(column).toContainText(decision.words);
 };
 
 export const di04: Scenario = async (page, source) => {

@@ -82,7 +82,7 @@ export const cv04: Scenario = async (page, source) => {
   const ask = fixture.asks.find((item) => !item.answer);
   if (ask === undefined) throw new Error("shared-action fixture has no open question");
   await openView(page, fixture, "conversation");
-  await chooseAnswer(page, source, ask.id);
+  await chooseAnswer(page, source, ask);
   await expect
     .poll(
       async () =>

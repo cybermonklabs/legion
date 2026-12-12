@@ -17,7 +17,14 @@ import {
   wholeText,
   words,
 } from "./page";
-import type { ExpectedTask, Scenario, ScenarioCase, ScenarioFixture } from "./scenario-types";
+import {
+  type ExpectedTask,
+  PendingCapability,
+  type Scenario,
+  type ScenarioCase,
+  type ScenarioFixture,
+  type ScenarioSource,
+} from "./scenario-types";
 
 const ACCEPTED_SIZES = [
   { minutes: 45, value: "45m" },
@@ -30,6 +37,21 @@ const ACCEPTED_SIZES = [
 
 const REFUSED_SIZES = ["2d", "0m", "-1m", "10001m"] as const;
 const INVALID_STORED_SIZES = ["1h30", "2d"] as const;
+
+/** A provider that serves no `view=plan` refuses the current frontend's Plan read with this exact
+ *  answer: its `/api/v2` query decoder names the views it takes in the top-level `error`. */
+const PLAN_VIEW_REFUSED = {
+  status: 400,
+  code: "INVALID_QUERY",
+  error: 'view takes conversation, graph, spec, verification, decisions; "plan" is none of them',
+} as const;
+const SERVING_HEAD = /^[0-9a-f]{40}$/;
+
+/** The display-tree header the current frontend's client sends on every read
+ *  (`DispatchApiClient#answered`, `web/src/api/client.ts`). That client also names its loaded entry
+ *  chunk in `Dispatch-Web-Build`, which Dispatch only writes on the request's access-log line; this
+ *  read runs before any page loads and has no build of its own to name, so it sends none. */
+const PLAN_READ_HEADERS = { "Dispatch-Trees": "1" } as const;
 
 function planData(fixture: ScenarioFixture) {
   if (fixture.plan === undefined) {
@@ -76,6 +98,57 @@ async function orderedTaskIds(page: Page): Promise<string[]> {
         )
         .filter((id) => id !== "")
     );
+}
+
+function parsedJson(text: string): unknown {
+  try {
+    return JSON.parse(text);
+  } catch {
+    return undefined;
+  }
+}
+
+/** Sends the current frontend's own Plan read (`canonicalOutlinePath`,
+ *  `web/src/features/issue-page/outline/outline-client.ts`) and holds the case pending on
+ *  capability row 1 only when the provider answers with exactly `PLAN_VIEW_REFUSED`, recorded with
+ *  the head that provider serves. Any other answer, a 200 among them, goes on to the case's own
+ *  assertions. The pinned base reads Plan another way, so it sends no such read. */
+async function requirePlanView(
+  page: Page,
+  source: ScenarioSource,
+  fixture: ScenarioFixture
+): Promise<void> {
+  if (legacyBaseRenderer) return;
+  const path = `/api/v2/issues/${encodeURIComponent(fixture.key)}/tree?view=plan&frame=1`;
+  const answer = await page.request.get(path, { headers: PLAN_READ_HEADERS });
+  const status = answer.status();
+  if (status !== PLAN_VIEW_REFUSED.status) return;
+  const body = await answer.text();
+  const refusal = parsedJson(body);
+  if (
+    typeof refusal !== "object" ||
+    refusal === null ||
+    Reflect.get(refusal, "code") !== PLAN_VIEW_REFUSED.code ||
+    Reflect.get(refusal, "error") !== PLAN_VIEW_REFUSED.error
+  ) {
+    return;
+  }
+  const health = await page.request.get("/healthz");
+  const healthBody = await health.text();
+  const served = health.ok() ? parsedJson(healthBody) : undefined;
+  const head =
+    typeof served === "object" && served !== null ? Reflect.get(served, "commit") : undefined;
+  if (typeof head !== "string" || !SERVING_HEAD.test(head)) {
+    throw new Error(
+      `Plan view refusal has no valid serving head: GET /healthz ${health.status()} ${healthBody}`
+    );
+  }
+  await source.record("capability-1-plan-view", {
+    head,
+    request: { method: "GET", path, headers: PLAN_READ_HEADERS },
+    answer: { status, body },
+  });
+  throw new PendingCapability(1);
 }
 
 export const pl01: Scenario = async (page, source) => {
@@ -133,6 +206,7 @@ export const pl02: Scenario = async (page, source) => {
   assertUniqueRendererIds(plan.tasks);
   const taskFor = planTaskLookup(plan.tasks);
   const drawnId = (id: string) => rendererNodeId(taskFor(id));
+  await requirePlanView(page, source, fixture);
   await openView(page, fixture, "plan");
   const drawn = await orderedTaskIds(page);
   for (const id of plan.chain) {
@@ -457,10 +531,11 @@ export const pl11: Scenario = async (page, source) => {
   const fixture = await source.load("plan");
   const plan = planData(fixture);
   assertUniqueRendererIds(plan.tasks);
-  await openView(page, fixture, "plan");
-  await recordInput(page, source);
   const first = plan.tasks[0];
   if (first === undefined) throw new Error("plan fixture has no first step");
+  await requirePlanView(page, source, fixture);
+  await openView(page, fixture, "plan");
+  await recordInput(page, source);
   const trigger = nodeRow(page, first).or(stepRow(page, first)).first();
   await expect(trigger).toBeVisible();
   await press(source, trigger);

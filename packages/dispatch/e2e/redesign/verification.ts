@@ -1,10 +1,12 @@
 import type { components } from "@legion/contracts/dispatch-api";
 import { encodeBlockId } from "@legion/contracts/dispatch-block-ref";
-import { expect } from "@playwright/test";
+import { expect, type Frame } from "@playwright/test";
 import { compareTimestamps } from "../../web/src/lib/timestamps";
 import { settledValue } from "../settled";
 import {
   assertUniqueRendererIds,
+  holdRequest,
+  legacyBaseRenderer,
   nodeRow,
   openView,
   parentOf,
@@ -214,23 +216,85 @@ export const vt05: Scenario = async (page, source) => {
 export const vt06: Scenario = async (page, source) => {
   const fixture = await source.load("missing");
   assertUniqueRendererIds([...fixture.statements, ...fixture.checks]);
+  const checksNeverPassed = async () => {
+    for (const check of fixture.checks) {
+      await expect(nodeRow(page, check).first()).toHaveCount(1);
+      await expect(
+        nodeRow(page, check)
+          .first()
+          .locator("[data-node-state]")
+          .filter({ hasText: /^Passed$/ }),
+        "missing, historical, changed or retracted evidence is never Passed"
+      ).toHaveCount(0);
+    }
+  };
   await openView(page, fixture, "verification");
-  for (const check of fixture.checks) {
-    await expect(nodeRow(page, check).first()).toHaveCount(1);
-    await expect(
-      nodeRow(page, check)
-        .first()
-        .locator("[data-node-state]")
-        .filter({ hasText: /^Passed$/ }),
-      "missing, historical, changed or retracted evidence is never Passed"
-    ).toHaveCount(0);
+  await checksNeverPassed();
+  // The read the view draws its checks from: the frozen base reads the issue's results, and the
+  // current frontend reads the canonical tree in Verification's scope.
+  const key = encodeURIComponent(fixture.key);
+  const escaped = key.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const readPath = legacyBaseRenderer
+    ? `/api/v1/issues/${key}/results`
+    : `/api/v2/issues/${key}/tree`;
+  const pattern = legacyBaseRenderer
+    ? new RegExp(`/api/v1/issues/${escaped}/results(?:[?#]|$)`)
+    : new RegExp(`/api/v2/issues/${escaped}/tree\\?(?=(?:[^#]*&)?view=verification(?:[&#]|$))`);
+  let failing = true;
+  const held = await holdRequest(page, pattern, "GET", async (route) => {
+    if (failing) await route.abort("failed");
+    else await route.continue();
+  });
+  let navigations = 0;
+  const navigated = (frame: Frame) => {
+    if (frame === page.mainFrame()) navigations += 1;
+  };
+  try {
+    await page.reload();
+    const sent = await held.arrived;
+    const read = new URL(sent.url());
+    expect(read.pathname, "the fault is on this frontend's read").toBe(readPath);
+    expect(read.searchParams.get("view")).toBe(legacyBaseRenderer ? null : "verification");
+    held.release();
+    const retry = root(page).getByRole("button", { name: "Retry", exact: true });
+    await expect(retry).toBeVisible();
+    await expect(root(page).locator('[data-node-state="passed"]')).toHaveCount(0);
+    // A busy Retry asks nothing, and the read's own next attempt would answer in its place.
+    await expect(retry).not.toHaveAttribute("aria-busy", "true");
+    const faulted = [...held.requests];
+    await expect
+      .poll(() => faulted.map((request) => request.failure()?.errorText ?? null), {
+        message: "every attempt of the read failed in the browser",
+      })
+      .not.toContain(null);
+    await source.record("injected-verification-read-fault", {
+      read: `${read.pathname}${read.search}`,
+      failures: faulted.map((request) => request.failure()?.errorText ?? null),
+    });
+    const pressed = held.requests.length;
+    failing = false;
+    page.on("framenavigated", navigated);
+    await press(source, retry);
+    await expect
+      .poll(() => held.requests.length, { message: "Retry sends the read again" })
+      .toBeGreaterThan(pressed);
+    const retried = held.requests[pressed];
+    if (retried === undefined) throw new Error("Retry sent no read");
+    expect(retried.url(), "Retry sends the same read").toBe(sent.url());
+    const answer = await retried.response();
+    expect(answer?.ok(), "the read Retry sent answers").toBe(true);
+    await source.record("verification-read-retry", {
+      read: `${read.pathname}${read.search}`,
+      status: answer?.status() ?? null,
+    });
+    await checksNeverPassed();
+    await expect(retry, "the answered read takes its Retry away").toHaveCount(0);
+    await expect(root(page).locator('[data-node-state="passed"]')).toHaveCount(0);
+    expect(navigations, "Retry recovers the read without a navigation").toBe(0);
+  } finally {
+    page.off("framenavigated", navigated);
+    await held.dispose();
   }
-  const pattern = `**/api/v*/issues/${fixture.key}/results*`;
-  await page.route(pattern, (route) => route.abort("failed"));
-  await page.reload();
-  await expect(root(page).getByRole("button", { name: "Retry", exact: true })).toBeVisible();
-  await expect(root(page).locator('[data-node-state="passed"]')).toHaveCount(0);
-  await page.unroute(pattern);
   const version = await source.request<{ versions?: { number: number }[] }>(
     "GET",
     `/api/v1/artifacts/${fixture.spec.id}`

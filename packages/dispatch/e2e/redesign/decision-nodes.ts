@@ -5,9 +5,13 @@ import { baseUrl, editArtifact } from "../api";
 import { asFixtureAgent } from "../fixtures/redesign/shape";
 import { settledState } from "../settled";
 import {
+  assertUniqueRendererIds,
   decisionReadPattern,
   drawnIds,
+  expectSpecColumn,
   holdRequest,
+  legacyBaseRenderer,
+  nodeRow,
   onScreen,
   openView,
   press,
@@ -17,6 +21,7 @@ import {
   root,
   row,
   rows,
+  specProvenance,
   watchRequests,
   wholeText,
   words,
@@ -234,12 +239,36 @@ export const dn07: Scenario = async (page, source) => {
 
 export const dn08: Scenario = async (page, source) => {
   const fixture = await source.load("decision-nodes");
+  const statement = fixture.statements[0];
   const person = variants(fixture).person;
+  const agent = fixture.decisions[0];
+  if (statement === undefined || person === undefined || agent === undefined) {
+    throw new Error("person-first Spec fixture needs its statement, person and agent decisions");
+  }
+  if (
+    [statement, person, agent].some((node) => node.id.trim() === "" || node.words.trim() === "") ||
+    !statement.reference
+  ) {
+    throw new Error(
+      "person-first Spec fixture needs real identities, words and a statement reference"
+    );
+  }
+  assertUniqueRendererIds([...fixture.statements, ...fixture.decisions, person]);
   const read = await source.request<DecisionsRead>(
     "GET",
     `/api/v1/issues/${fixture.key}/decisions`
   );
-  expect(read.entries?.find((entry) => entry.text.includes(person.words))?.kind).toBe("person");
+  const entry = read.entries?.find((item) => item.node.id === person.id);
+  const agentEntry = read.entries?.find((item) => item.node.id === agent.id);
+  if (entry?.document === undefined || entry.document === null || agentEntry === undefined) {
+    throw new Error("person-first Spec fixture lost a stored shaping decision");
+  }
+  expect(entry.kind).toBe("person");
+  expect(entry.text).toContain(person.words);
+  expect(agentEntry.kind).toBe("agent");
+  expect(agentEntry.text).toContain(agent.words);
+  expect(entry.shaped?.map((tie) => tie.to.ref)).toContain(statement.reference);
+  expect(agentEntry.shaped?.map((tie) => tie.to.ref)).toContain(statement.reference);
   await openView(page, fixture, "decisions");
   const target = row(page, person.id);
   await expect(target).toHaveCount(1);
@@ -249,14 +278,32 @@ export const dn08: Scenario = async (page, source) => {
   await expect(target).not.toContainText(/Waiting for review|Kept by|Changed by/);
   await expect(part(page, person.id)).toHaveAttribute("data-decisions-part", "yours");
   await openView(page, fixture, "spec");
-  const because = row(page, fixture.statements[0]?.id ?? "").locator("[data-spec-because]");
-  await expect(because).toContainText(person.words);
-  const text = await because.innerText();
-  expect(text.indexOf(person.words)).toBeLessThan(text.indexOf(fixture.decisions[0]?.words ?? ""));
-  const entry = read.entries?.find((item) => item.text.includes(person.words));
-  if (entry?.document === undefined || entry.document === null) {
-    throw new Error("person decision has no stored block");
+  const column = await expectSpecColumn(page, statement);
+  // The base's cell holds the leading decision; its inline line holds the complete ordered run.
+  const because = legacyBaseRenderer
+    ? nodeRow(page, statement).locator("[data-spec-because]")
+    : column;
+  await expect(because, "the statement has one ordered shaping-decision run").toHaveCount(1);
+  if (!legacyBaseRenderer) {
+    for (const decision of [person, agent]) {
+      const packet = specProvenance(page, statement, decision);
+      await expect(packet, "the ordered column holds this identified decision once").toHaveCount(1);
+      await expect(packet).toContainText(decision.words);
+    }
   }
+  await expect(because).toContainText(person.words);
+  await expect(because).toContainText(agent.words);
+  const text = await because.innerText();
+  const personAt = text.indexOf(person.words);
+  const agentAt = text.indexOf(agent.words);
+  expect(
+    personAt,
+    "the person's decision is present before comparing order"
+  ).toBeGreaterThanOrEqual(0);
+  expect(agentAt, "the agent's decision is present before comparing order").toBeGreaterThanOrEqual(
+    0
+  );
+  expect(personAt).toBeLessThan(agentAt);
   await source.request("POST", `/api/v1/artifacts/${entry.document.artifact_id}/edits`, {
     ops: [
       {

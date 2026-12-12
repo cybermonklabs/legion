@@ -258,6 +258,8 @@ export interface ExpectedNode {
 /** The wire read, not the client's outline model. Context members retain their source facts. */
 export interface OutlineNode {
   id: string;
+  block_id?: string;
+  document?: { artifact_id: string; slug: string; position?: number };
   kind: string;
   supertag: string;
   role: "tree" | "query" | "context";
