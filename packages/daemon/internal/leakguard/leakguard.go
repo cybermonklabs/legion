@@ -16,8 +16,9 @@
 //
 // A call site reaches the guard through one of three entry points — Push, GhCall and Text — and
 // reads one of three answers from a refused write: a *Refusal, which is about the text the write
-// carries; a *SetupFailure, which is the check missing, the check failing, the engine failing, a
-// rule file that cannot be used, or a destination whose visibility cannot be read; and a
+// carries or a source ref that moved; a *SetupFailure, which is the check missing, the check
+// failing, the engine failing, a source ref or rule file that cannot be read, or a destination
+// whose visibility cannot be read; and a
 // *NotFound, which is a destination GitHub answers 404 for. All three refuse the write; they are
 // three types so that a call site can say which one it met, the way the shared check itself keeps
 // "LEAK CHECK: refusing" apart from "LEAK CHECK SETUP ERROR". A write with no repository behind
@@ -44,6 +45,9 @@
 // What grows with the push is the list of its commits, about one line of a commit's id each, with
 // one commit the entries of its files with a zero byte git is still to be asked about, never their
 // blobs, and with one merge the paths its diff against its first parent lists.
+//
+// Before clearing a push, the guard rereads each source ref and refuses one that moved during the
+// checks; a ref may still move after that read and before the transport sends the push.
 //
 // The guard sets neither PUBLIC_LEAK_CHECK_REPO_NAMES nor PUBLIC_LEAK_CHECK_INTERNAL for the
 // shared check. That is a decision of this issue's approved spec, not an omission: with those two

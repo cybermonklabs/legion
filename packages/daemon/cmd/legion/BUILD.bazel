@@ -218,6 +218,7 @@ go_test(
         "jj_warnings_test.go",
         "launcher_sigterm_test.go",
         "launcher_test.go",
+        "leak_check_moved_ref_test.go",
         "leak_check_test.go",
         "main_test.go",
         "merge_history_report_candidates_test.go",

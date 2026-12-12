@@ -1,0 +1,114 @@
+package leakguard
+
+import (
+	"fmt"
+	"strings"
+	"testing"
+
+	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
+	"github.com/sjawhar/legion/daemon/internal/fixturegit"
+	"github.com/sjawhar/legion/daemon/internal/leakguard/leakguardtest"
+)
+
+func TestPushRefMovedDuringSharedCheck(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		rules      bool
+		visibility Visibility
+	}{
+		{"no rules", false, Public},
+		{"private destination", true, Private},
+		{"public destination", true, Public},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root, repo, remote := t.TempDir(), t.TempDir(), t.TempDir()
+			git := fixturegit.Isolated(t, t.TempDir())
+			git.Run(repo, fixturegit.InitWorkTree("", "main")...)
+			git.Run(remote, fixturegit.InitBare("", "main")...)
+			git.Run(repo, "git", "commit", "--allow-empty", "-qm", "checked")
+			checked := git.Run(repo, "git", "rev-parse", "HEAD")
+			git.Run(repo, "git", "commit", "--allow-empty", "-qm", "later")
+			later := git.Run(repo, "git", "rev-parse", "HEAD")
+			git.Run(repo, "git", "update-ref", "refs/heads/main", checked)
+			check := leakguardtest.Write(t, root, fmt.Sprintf("cat >/dev/null\ngit update-ref refs/heads/main %s\n", later))
+			env := fixtureenv.Isolated(t.TempDir())
+			if tc.rules {
+				env = withRules(t, env)
+			}
+			guard := New(Options{Check: check, Env: env, Visibility: answers(tc.visibility, nil), RoleState: t.TempDir()})
+			url := remote
+			if tc.visibility == Private {
+				url = "https://github.com/example/repo.git"
+			}
+			err := guard.Push(bound(t), PushRequest{Dir: repo, Remote: "origin", URL: url, Updates: []Update{{LocalRef: "refs/heads/main", LocalSHA: checked, RemoteRef: "refs/heads/main", RemoteSHA: noSHA}}})
+			if err == nil {
+				t.Fatal("moved source was cleared")
+			}
+			for _, want := range []string{"refs/heads/main", checked, later, "nothing was sent", "push again"} {
+				if !strings.Contains(err.Error(), want) {
+					t.Errorf("error %q lacks %q", err, want)
+				}
+			}
+		})
+	}
+}
+
+func TestPushRechecksOnlyNamedRefs(t *testing.T) {
+	repo := t.TempDir()
+	git := fixturegit.Isolated(t, t.TempDir())
+	git.Run(repo, fixturegit.InitWorkTree("", "main")...)
+	git.Run(repo, "git", "commit", "--allow-empty", "-qm", "checked")
+	sha := git.Run(repo, "git", "rev-parse", "HEAD")
+	guard := New(Options{Check: leakguardtest.Write(t, t.TempDir(), passes), Env: fixtureenv.Isolated(t.TempDir())})
+	for _, tc := range []struct {
+		name, ref, oid  string
+		failure, noRepo bool
+	}{
+		{"unmoved ref", "refs/heads/main", sha, false, false},
+		{"deleted ref", "refs/heads/missing", noSHA, false, true},
+		{"object name", sha, sha, false, true},
+		{"abbreviated object name", sha[:12], sha, false, true},
+		{"missing ref", "refs/heads/missing", sha, true, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := repo
+			if tc.noRepo {
+				dir = t.TempDir()
+			}
+			err := guard.Push(bound(t), PushRequest{Dir: dir, Remote: "origin", URL: "https://example.invalid/repo", Updates: []Update{{LocalRef: tc.ref, LocalSHA: tc.oid, RemoteRef: "refs/heads/main", RemoteSHA: noSHA}}})
+			if tc.failure {
+				setupFailure(t, err)
+			} else if err != nil {
+				t.Fatalf("push refused: %v", err)
+			}
+		})
+	}
+}
+
+func TestPushAnnotatedTagRecheckedAsObject(t *testing.T) {
+	for _, moved := range []bool{false, true} {
+		t.Run(fmt.Sprintf("moved=%t", moved), func(t *testing.T) {
+			repo := t.TempDir()
+			git := fixturegit.Isolated(t, t.TempDir())
+			git.Run(repo, fixturegit.InitWorkTree("", "main")...)
+			git.Run(repo, "git", "commit", "--allow-empty", "-qm", "commit")
+			git.Run(repo, "git", "tag", "-am", "first tag", "first")
+			checked := git.Run(repo, "git", "rev-parse", "refs/tags/first")
+			git.Run(repo, "git", "tag", "-am", "second tag", "second")
+			later := git.Run(repo, "git", "rev-parse", "refs/tags/second")
+			script := passes
+			if moved {
+				script = fmt.Sprintf("cat >/dev/null\ngit update-ref refs/tags/first %s\n", later)
+			}
+			guard := New(Options{Check: leakguardtest.Write(t, t.TempDir(), script), Env: fixtureenv.Isolated(t.TempDir())})
+			err := guard.Push(bound(t), PushRequest{Dir: repo, Remote: "origin", URL: "https://example.invalid/repo", Updates: []Update{{LocalRef: "refs/tags/first", LocalSHA: checked, RemoteRef: "refs/tags/first", RemoteSHA: noSHA}}})
+			if moved {
+				if err == nil || !strings.Contains(err.Error(), checked) || !strings.Contains(err.Error(), later) {
+					t.Errorf("moved tag: got %v, want refusal naming both tag objects", err)
+				}
+			} else if err != nil {
+				t.Errorf("unchanged tag refused: %v", err)
+			}
+		})
+	}
+}

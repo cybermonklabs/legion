@@ -17,6 +17,7 @@ import (
 
 	"github.com/sjawhar/envoy/testexec"
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
+	"github.com/sjawhar/legion/daemon/internal/fixturegit"
 	"github.com/sjawhar/legion/daemon/internal/leakguard/leakguardtest"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"golang.org/x/sys/unix"
@@ -339,8 +340,13 @@ func TestACheckUnderTheDigestRunsFromAPrivateCopyThatIsGoneAfter(t *testing.T) {
 		return g.Text(bound(t), TextRequest{Repo: "invented-org/invented-repo", Text: "a title\n"})
 	}
 	push := func(t *testing.T, g *Guard) error {
-		return g.Push(bound(t), PushRequest{Dir: t.TempDir(), Remote: "origin", URL: "https://github.com/invented-org/invented-repo.git",
-			Updates: []Update{{LocalRef: "refs/heads/x", LocalSHA: strings.Repeat("1", 40), RemoteRef: "refs/heads/x", RemoteSHA: noSHA}}})
+		repo := t.TempDir()
+		git := fixturegit.Isolated(t, t.TempDir())
+		git.Run(repo, fixturegit.InitWorkTree("", "main")...)
+		git.Run(repo, "git", "commit", "--allow-empty", "-qm", "checked")
+		sha := git.Run(repo, "git", "rev-parse", "HEAD")
+		return g.Push(bound(t), PushRequest{Dir: repo, Remote: "origin", URL: "https://github.com/invented-org/invented-repo.git",
+			Updates: []Update{{LocalRef: "refs/heads/main", LocalSHA: sha, RemoteRef: "refs/heads/x", RemoteSHA: noSHA}}})
 	}
 	cleared := func(t *testing.T, err error) {
 		if err != nil {

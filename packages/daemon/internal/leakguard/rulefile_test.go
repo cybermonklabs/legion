@@ -77,10 +77,8 @@ func TestANamedRuleFileRefusesAFixtureName(t *testing.T) {
 	}
 }
 
-// A deployment that names no rule file runs no private-name rule: the same three writes pass. The
-// shared check runs for each of them, as it does today; the visibility seam is never asked, and the
-// push's commits are never read (the stand-in git on PATH, which would be asked for the commit the
-// push names, never runs). An empty pointer names no file either.
+// With no rule file the shared check still runs, but no visibility or commit content is read.
+// The push rereads its source ref once before it is cleared. An empty pointer names no file either.
 func TestNoRuleFileRunsNoPrivateNameRule(t *testing.T) {
 	for _, tc := range []struct {
 		name    string
@@ -92,7 +90,7 @@ func TestNoRuleFileRunsNoPrivateNameRule(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			bin, records := t.TempDir(), t.TempDir()
 			checked, gitRan := filepath.Join(records, "checked"), filepath.Join(records, "git")
-			writeProgram(t, bin, "git", recordsItsCall(gitRan)+"exit 1\n")
+			writeProgram(t, bin, "git", recordsItsCall(gitRan)+"printf '%s\\n' '"+strings.Repeat("1", 40)+"'\n")
 			var asked []string
 			guard := New(Options{
 				Check:      leakguardtest.Write(t, t.TempDir(), leakguardtest.Recording(leakguardtest.Passes)),
@@ -115,8 +113,9 @@ func TestNoRuleFileRunsNoPrivateNameRule(t *testing.T) {
 			if len(asked) != 0 {
 				t.Errorf("the visibility of %q was read, want no read with no rule to run", asked)
 			}
-			if got := countLines(t, gitRan); got != 0 {
-				t.Errorf("git ran %d times, want none: a push with no rule to run reads no commit", got)
+			record, err := os.ReadFile(gitRan)
+			if err != nil || countLines(t, gitRan) != 1 || !strings.Contains(string(record), "rev-parse --verify --quiet --end-of-options refs/heads/work") {
+				t.Errorf("git recorded %q, %v; want one source-ref reread and no commit-content read", record, err)
 			}
 		})
 	}

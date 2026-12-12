@@ -1,0 +1,7 @@
+kind: Fixed
+body: |-
+    The pre-push leak guard refuses a push when its source ref moves during the checks.
+    A ref can still move between that reread and the transport sending the push, including after the hook exits.
+time: 2026-12-12T07:41:18Z
+custom:
+    Issue: INFRA-9071

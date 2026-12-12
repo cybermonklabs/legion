@@ -133,8 +133,10 @@ func PushName(remote string) string {
 // holds, the author, the committer, each other header (a merge's mergetag), the message, each
 // added or renamed path, and each added line; and for a blob or a tree a ref or a tag is at, the
 // blob's lines or the tree's paths and lines (Guard.blobRecords, Guard.treeRecords). Where no rule
-// is named, no visibility is read and no git reads a commit. Under a deployment that runs no
-// shared check (sharedCheck) the rules are the whole of it.
+// is named, no visibility is read and no git reads the push's records. Under a deployment that runs
+// no shared check (sharedCheck) the rules are the whole of it.
+// After the checks, each source ref is reread and a moved ref refuses the push; a ref may still
+// move between that read and the transport sending it.
 //
 // What the destination already holds, the commits and the tag objects, blobs and trees at its
 // refs, is read from the destination itself, once, where an update is no deletion
@@ -175,7 +177,7 @@ func (g *Guard) Push(ctx context.Context, req PushRequest) error {
 		return err
 	}
 	if rules == nil {
-		return nil
+		return g.recheckPushRefs(ctx, req, what)
 	}
 	slug := RepoFromURL(req.URL)
 	public, err := g.scanThrough(ctx, what, slug)
@@ -183,7 +185,7 @@ func (g *Guard) Push(ctx context.Context, req PushRequest) error {
 		return err
 	}
 	if !public {
-		return nil
+		return g.recheckPushRefs(ctx, req, what)
 	}
 	var not string
 	var objects []string
@@ -204,7 +206,31 @@ func (g *Guard) Push(ctx context.Context, req PushRequest) error {
 	if err := g.pushRecords(ctx, req, not, objects, parent, pass.add); err != nil && pass.err == nil {
 		return &SetupFailure{What: what, Why: "what the push adds could not be read", Err: err}
 	}
-	return pass.end(what)
+	if err := pass.end(what); err != nil {
+		return err
+	}
+	return g.recheckPushRefs(ctx, req, what)
+}
+
+// recheckPushRefs reads the raw object each source names, including annotated tags and other
+// non-commit objects. Git supplies an object name itself as the local ref for a push by object ID.
+func (g *Guard) recheckPushRefs(ctx context.Context, req PushRequest, what string) error {
+	for _, update := range req.Updates {
+		if update.deletion() || (len(update.LocalRef) >= 4 && len(update.LocalRef) <= len(update.LocalSHA) && strings.EqualFold(update.LocalRef, update.LocalSHA[:len(update.LocalRef)])) {
+			continue
+		}
+		now, err := g.git(ctx, req.Dir, "rev-parse", "--verify", "--quiet", "--end-of-options", update.LocalRef)
+		if err != nil {
+			return &SetupFailure{What: what, Why: "the source ref " + shownText(update.LocalRef) + " could not be reread", Err: err}
+		}
+		now = strings.TrimSpace(now)
+		if now != update.LocalSHA {
+			return &Refusal{What: what, By: byMovedRef, Lines: []string{
+				fmt.Sprintf("%s was %s and now names %s; nothing was sent; push again", update.LocalRef, update.LocalSHA, now),
+			}}
+		}
+	}
+	return nil
 }
 
 // pushRecords hands emit everything a push would publish, as records, update by update: the ref

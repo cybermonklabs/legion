@@ -64,6 +64,7 @@ func TestAnOctopusMergeIsReadFromItsFiles(t *testing.T) {
 			} {
 				t.Run(tc.name, func(t *testing.T) {
 					guard := guardWith(t, leakguardtest.Write(t, t.TempDir(), passes), Public)
+					fixturegit.Isolated(t, t.TempDir()).Run(repo, "git", "update-ref", "refs/heads/main", tc.head)
 					err := guard.Push(bound(t), mainPush(repo, base, tc.head, "origin", destination))
 					wantReport(t, err, tc.want...)
 				})
