@@ -126,7 +126,7 @@ same step before and after its change, and compares the two rows.
 | `replay.sh` | The LINUX replay's `stack.sh` commands, sourced by it: `replay-seed-patch-check`, `replay-seed`, `replay-manifest`, `replay-get`, `replay-prepare` and the `reset --replay` that resets from a prepared template |
 | `run-step.sh` | The one command for a named step |
 | `run-series.sh` | The series of six steps, 0.25x to 10x |
-| `polls-limits.sh` | The polls' limits at a base and a head commit on one seed, the negative control, and with `--page-scenario` each commit's scenario step and the control's, the question page's replay beside the polls under cookie sign-in, and the identity check's negative control on the header step of each (The polls run, below) |
+| `polls-limits.sh` | The polls' limits at a base and a head commit on one seed, the negative control, and with `--page-scenario` each commit's scenario step and the control's, the question page's replay beside the polls under cookie sign-in, and the identity check's negative control on `head-polls` (The polls run, below) |
 | `capture-pages.sh` | The paired browser capture of the question-map page at two pinned builds, and the frozen scenario `loadgen page-scenario-build` makes of it (The paired page capture, below) |
 | `polls-check.sh` | The polls steps' `--before-window` check: the poll fixtures' counts in the database that takes the load, and under cookie sign-in `loadgen polls-maps-check` (The polls run, below) |
 | `restart-step.sh` | One step whose listener is killed in the middle of the window, and its report (The listener restart, below) |
@@ -910,37 +910,37 @@ the head's, and it holds the run lock for its whole run (One run at a time, abov
   `scenario-summary.json` sets it aside.
 - **The verdicts.** Each polls step is judged by `loadgen server-latency` over its
   `dispatch.log` from its window's start, with `--routes` naming both polls and `--scheduled`
-  naming its `summary.json` (below). `control-polls` passes as a control where its question map
-  fails on p95 and its answers poll passes. A scenario step is judged twice: by
-  `loadgen server-latency` with `--scenario <step>/scenario-summary.json` beside `--routes` and
-  `--scheduled`, which reports the scenario's rows apart from the polls' and, of them, judges
+  naming its `summary.json` (below). A scenario step is judged twice: by `loadgen server-latency`
+  with `--scenario <step>/scenario-summary.json` beside `--routes` and `--scheduled`, which
+  reports the scenario's rows apart from the polls' and, of them, judges
   `scenario GET /api/v1/references/questions` alone, recorded as `<step>`; and by
   `loadgen signin-check --step <step dir> --scenario <step>/scenario-summary.json`, the proof that
-  its people were signed in by cookie, recorded as `<step>-identity`. `control-scenario` passes
-  as a control where its `scenario GET /api/v1/references/questions` row fails on p95, as
-  `control-polls` passes where its bare question-map row does.
-- **The identity control.** After each scenario step `<x>-scenario` whose header step
-  `<x>-polls` is in `<out>` with its `meta.json` and `dispatch.log` (`base`, `head` or
-  `control`), the script runs
-  `loadgen signin-check --step <out>/<x>-polls --scenario <out>/<x>-scenario/scenario-summary.json`,
-  recorded as `<x>-polls-identity-control`. The identity header admitted that step's people, and
-  it has no `signins.json`, so the control passes where `signin-check` exits non-zero, finding no
-  identity pass, and fails the run where `signin-check` passes the header step. A scenario step
-  whose header step is not in `<out>` gets no identity control. The script runs every step it was
-  asked for, then exits 1 where a polls or scenario step failed, where a scenario step's identity
-  check failed, where `signin-check` passed a header step, where a control did not fail as it
-  must, or where a head reading below is missing.
+  its people were signed in by cookie, recorded as `<step>-identity`. A control step is judged by
+  the same `loadgen server-latency` with `--control`, and passes as a control where that exits 0:
+  `control-polls` where its bare `GET /api/v1/references/questions` row fails on p95 and its
+  answers poll passes, and `control-scenario` where its bare question-map row and its
+  `scenario GET /api/v1/references/questions` row both fail on p95.
+- **The identity control.** After `head-scenario` (`--step all` and `--step head`, with
+  `--page-scenario`), the script runs
+  `loadgen signin-check --header-control --step <out>/head-polls --scenario <out>/head-scenario/scenario-summary.json`,
+  recorded as `head-polls-identity-control`. The identity header admitted `head-polls`' people,
+  and it has no `signins.json`, so the control passes only where that command exits 0: a request
+  line of `head-polls` names a `caller_kind=user` caller that `signins.json` does not list (The
+  identity check, below). No identity control runs after `base-scenario` or `control-scenario`.
+  The script runs every step it was asked for, then exits 1 where a polls or scenario step failed,
+  where a scenario step's identity check failed, where the identity control did not pass, where a
+  control did not fail as it must, or where a head reading below is missing.
 
 | File under `<out>` | What it holds |
 | --- | --- |
 | `<step>/` | The step directory (Run one step, above) |
 | `<step>-latency.txt` | `loadgen server-latency`'s report of the step |
 | `<step>-identity.txt` | Of a scenario step: `loadgen signin-check`'s output |
-| `<x>-polls-identity-control.txt` | After the scenario step `<x>-scenario`: `loadgen signin-check`'s output over the header step `<x>-polls` |
+| `head-polls-identity-control.txt` | After `head-scenario`: `loadgen signin-check --header-control`'s output over `head-polls` |
 | `routes-polls-judged.txt` | The two polls, the routes a polls step must cover (`--routes`) |
 | `head-cache-stats.txt` | `envoy_dispatch_question_blocks_cache_entries` and `envoy_dispatch_question_blocks_cache_bytes` of the head polls step, read every 30 s from its window's start on Dispatch's own `/metrics`, and the last reading at or before the window's end |
 | `revision-tables-stat.txt` | `pg_stat_user_tables`' `relname`, `n_live_tup`, `n_dead_tup`, `last_autovacuum` and `autovacuum_count` of `question_document_revisions`, `question_owner_revisions`, `question_project_revisions` and `question_version_revisions` in database `dispatch` after `head-writes` |
-| `verdicts.txt` | One line a step, `<step>: <verdict>`, naming its report: `base-polls`, `head-polls`, `base-writes` and `head-writes` (or `control-polls`), and with `--page-scenario` `base-scenario`, `base-scenario-identity`, `base-polls-identity-control`, `head-scenario`, `head-scenario-identity` and `head-polls-identity-control` (or `control-scenario`, `control-scenario-identity` and `control-polls-identity-control`); besides, `head-cache-stats` and `revision-tables-stat`. A scenario step's `<step>` line is `pass` or its report's `verdict:` line, which names each failed row (the polls' and `scenario GET /api/v1/references/questions`), each attribution failure and each client that fails its account; `control-scenario`'s line says whether its scenario question-map row failed on p95. A `<step>-identity` line is `pass` or `signin-check`'s last line, `loadgen signin-check: FAIL: ...`, which names each failed condition and its first line or address; a `<x>-polls-identity-control` line gives `signin-check`'s last line where it found no identity pass on the header step, as it must |
+| `verdicts.txt` | One line a step, `<step>: <verdict>`, naming its report: `base-polls`, `head-polls`, `base-writes` and `head-writes` (or `control-polls`), and with `--page-scenario` `base-scenario`, `base-scenario-identity`, `head-scenario`, `head-scenario-identity` and `head-polls-identity-control` (or `control-scenario` and `control-scenario-identity`); besides, `head-cache-stats` and `revision-tables-stat`. A scenario step's `<step>` line is `pass` or its report's `verdict:` line, which names each failed row (the polls' and `scenario GET /api/v1/references/questions`), each attribution failure and each client that fails its account. A control step's line is its report's last line, `control passes: ...` or `no control pass: ...`, which names the rows it read and why. A `<step>-identity` line is `pass` or `signin-check`'s last line, `loadgen signin-check: FAIL: ...`, which names each failed condition and its first line or address; the `head-polls-identity-control` line is `signin-check --header-control`'s last line, `control passes: ...` naming the first request line of a caller `signins.json` does not list, or why it is no control pass |
 
 This tree's Dispatch serves `/metrics` on its HTTP port (`cmd/dispatch` `dispatchHandler`) and
 reads no `DISPATCH_METRICS_ADDR`, so the stack's metrics port (`LOADTEST_METRICS_PORT`) refuses
@@ -981,7 +981,8 @@ into `loadgen`. `polls_maps_check_test.go` holds each refusal against an `httpte
 
 ```bash
 "$LOADTEST_ROOT/bin/loadgen" server-latency --log <step>/dispatch.log --from <meta.json window_start> \
-  [--to <RFC 3339>] [--routes <file>] [--scheduled <step>/summary.json] [--scenario <step>/scenario-summary.json]
+  [--to <RFC 3339>] [--routes <file>] [--scheduled <step>/summary.json] [--scenario <step>/scenario-summary.json] \
+  [--control]
 ```
 
 It reads Dispatch's request lines, the one line each served request writes
@@ -1011,8 +1012,8 @@ p95 at most 300 ms, p99 at most 1,000 ms, and 1,000 × 5xx at most the count.
 - The page scenario's requests (The question page's replay, below) are told by their clients'
   fixed User-Agents, `dispatch-map-scenario/client-00` to `client-09`, never by a path or a query.
   Each such request line is reported in a row of its own, `scenario <METHOD> <route pattern>`, and
-  in no other row, so the polls' rows, the `GET /api/v1/references/questions` row that
-  `polls-limits.sh`'s `route_verdict` reads among them, count no scenario request.
+  in no other row, so the polls' rows, the bare `GET /api/v1/references/questions` row that
+  `--control` reads among them, count no scenario request.
 - Of the scenario's rows only `scenario GET /api/v1/references/questions`, the page's
   question-map reads, takes a verdict: of the page's routes it is the one poll this check bounds,
   and the page's other reads (the Inbox, the issue and ask reads, the documents' text) are other
@@ -1052,7 +1053,17 @@ p95 at most 300 ms, p99 at most 1,000 ms, and 1,000 × 5xx at most the count.
   header step's do not.
 - A step that `summary.json` or `scenario-summary.json` sets aside takes no verdict: each row's
   verdict is the set-aside reason.
-- It exits 1 when the run fails or takes no verdict, after it prints the report.
+- `--control` judges the step as a negative control, one run on a build whose question-map handler
+  is delayed: the report is the same, its own verdict line reads `as a step: ...`, and its last
+  line is the control's, `verdict: control passes: ...` or `verdict: no control pass: ...`, naming
+  the rows it read. Without `--scenario` the step passes as a control only where the bare
+  `GET /api/v1/references/questions` row fails p95 and the bare
+  `GET /api/v1/agents/{session_id}/answers` row passes; with `--scenario`, only where the bare
+  `GET /api/v1/references/questions` row and the `scenario GET /api/v1/references/questions` row
+  both fail p95. A step set aside is no control. `polls-limits.sh` judges `control-polls` and
+  `control-scenario` by it (The polls run, above).
+- It exits 1 when the run fails or takes no verdict, or with `--control` when the step does not
+  pass as a control, after it prints the report.
 
 `server_latency_test.go` holds it to two captured logs: `testdata/request-lines-production.txt`
 (production's request log) and `testdata/request-lines-stack.txt` (a stack's `dispatch.log`), each
@@ -1068,12 +1079,19 @@ them; the scenario's question-map row fails at the p95 and p99 bounds, while a s
 of another route is reported with its numbers, `not judged`, and fails no run; each client and
 opening is accounted for; a scenario request line no route of the file is credited to fails as an
 attribution failure; and fast refusals, an unexpected 304, a sent request with no line, an empty
-question-map row and a set-aside `scenario-summary.json` cannot pass.
+question-map row and a set-aside `scenario-summary.json` cannot pass. It holds `--control` too: a
+scenario step passes as a control when both question-map rows fail p95, and not when only one of
+them or neither does or when the step is set aside; a polls step when its question-map row fails
+p95 and its answers poll passes, and not otherwise. And it holds `signin-check --header-control`
+(The identity check, below): the header fixture `testdata/request-lines-stack.txt` with no
+`signins.json` passes as the control, naming its caller; the cookie fixture with its
+`signins.json` does not, even where its clients condition fails; nor does a missing scenario
+summary or step.
 
 ### The identity check (`signin-check`)
 
 ```bash
-"$LOADTEST_ROOT/bin/loadgen" signin-check --step <step dir> --scenario <scenario-summary.json> [--stack <stack.json>]
+"$LOADTEST_ROOT/bin/loadgen" signin-check --step <step dir> --scenario <scenario-summary.json> [--stack <stack.json>] [--header-control]
 ```
 
 `signin-check` is a scenario step's proof that its people were admitted by the session cookie of a
@@ -1099,12 +1117,19 @@ when:
 It prints what it read, one `FAIL:` line for each condition the step fails, with how many lines or
 addresses break it and the first of them (by line number and what it read of that line, or by
 address), and exits 1 with those conditions on its last line; it prints `verdict: pass` and exits
-0 otherwise. Its negative control is the same run's header step of the same commit: after each
-scenario step `<x>-scenario`, `polls-limits.sh` runs it over `<out>/<x>-polls` with that scenario
-step's `scenario-summary.json`, into `<out>/<x>-polls-identity-control.txt`, and records it in
-`verdicts.txt` as `<x>-polls-identity-control` (The polls run, above). A header step has no
-`signins.json`, so its first person line fails, naming the header name it carried; the control
-passes where `signin-check` exits non-zero, and fails the run where it passes the header step.
+0 otherwise.
+
+Its negative control is `--header-control`, on a header step, whose people the identity header
+admitted: the same reads and `FAIL:` lines, then a last line of its own. It exits 0, with
+`verdict: control passes: ...` naming the first such line, only where the unsigned-callers
+condition fails: a request line in the window names a `caller_kind=user` caller that
+`signins.json` does not list. A header step has no `signins.json`, so its first person line does.
+Any other failed condition is no control pass: a header step has none of the scenario clients'
+lines, so its clients condition fails whatever admitted its people. A step or scenario file it
+cannot read is no control pass either; each exits 1. After `head-scenario`, `polls-limits.sh`
+runs it over `<out>/head-polls` with `head-scenario`'s `scenario-summary.json`, into
+`<out>/head-polls-identity-control.txt`, and records it in `verdicts.txt` as
+`head-polls-identity-control` (The polls run, above).
 
 `signin_check_test.go` holds it, with the Postgres read stood in for, to the capture-only scenario
 step (The question page's replay, below): `testdata/signin-check-cookie.log`, a cut of its

@@ -3,7 +3,8 @@ package main
 // loadgen signin-check (README.md, "The polls run"): the proof that a scenario step's people were
 // admitted by the session cookie of a sign-in made before its window, with a membership confirmed
 // before the window and not refreshed in it. polls-limits.sh runs it after each scenario step and
-// records it in verdicts.txt as <step>-identity.
+// records it in verdicts.txt as <step>-identity; and, with --header-control, after head-scenario
+// over head-polls, the header step beside it, recorded as head-polls-identity-control.
 
 import (
 	"bufio"
@@ -115,12 +116,21 @@ func runSignInCheck(args []string) error {
 // route than /healthz; each of the scenario's ten User-Agents is one the --scenario file lists, and
 // has request lines; no line is on /auth/start or /auth/callback; and each address signins.json
 // lists has a people row whose confirmed_at is set and earlier than window_start.
+//
+// With --header-control it judges the step as the check's negative control on a header step, one
+// whose people the identity header admitted: after the same reads and FAIL lines, it answers no
+// error only where the unsigned-callers condition fails, a request line in the window naming a
+// caller_kind=user caller that signins.json does not list. Any other failed condition is no
+// control pass: a header step has none of the scenario's clients' lines, so its clients condition
+// fails whatever admitted its people. A step or scenario file it cannot read is no control pass
+// either.
 func signInCheck(args []string, stdout, stderr io.Writer, readPeople readPeopleConfirmed) error {
 	fset := flag.NewFlagSet("signin-check", flag.ContinueOnError)
 	fset.SetOutput(stderr)
 	stepDir := fset.String("step", "", "the step's directory: its meta.json, dispatch.log and signins.json (required)")
 	scenarioPath := fset.String("scenario", "", "the scenario step's scenario-summary.json, whose clients' User-Agents must have request lines (required)")
 	stackPath := fset.String("stack", "", "stack.json path, which names the Postgres of the step's people rows (default $LOADTEST_ROOT/stack.json)")
+	headerControl := fset.Bool("header-control", false, "judge the step as the negative control on a header step: pass only where a request line in the window names a caller_kind=user caller signins.json does not list")
 	if err := fset.Parse(args); err != nil {
 		return err
 	}
@@ -277,10 +287,29 @@ func signInCheck(args []string, stdout, stderr io.Writer, readPeople readPeopleC
 			return err
 		}
 	}
+	if *headerControl {
+		return headerControlVerdict(stdout, &unsigned)
+	}
 	if len(failures) > 0 {
 		return fmt.Errorf("FAIL: %s", strings.Join(failures, "; "))
 	}
 	_, err = fmt.Fprintf(stdout, "verdict: pass: every person request line in the window names an address signins.json lists, none answered 401, none is anonymous but /healthz and none is a sign-in; each of the scenario's 10 User-Agents has request lines in the window; and each of the %s signins.json lists was confirmed before the window's start and not since.\n",
 		addresses(len(logins)))
+	return err
+}
+
+// headerControlVerdict writes the negative control's verdict on a header step from its
+// unsigned-callers condition, and answers an error where the step does not pass as the control: no
+// request line in the window names a caller_kind=user caller that signins.json does not list.
+func headerControlVerdict(stdout io.Writer, unsigned *identityCondition) error {
+	if unsigned.count == 0 {
+		why := "no request line in the window names a caller_kind=user caller that signins.json does not list, so nothing shows a person the identity header admitted"
+		if _, err := fmt.Fprintf(stdout, "verdict: no control pass: %s\n", why); err != nil {
+			return err
+		}
+		return errors.New("no control pass: " + why)
+	}
+	_, err := fmt.Fprintf(stdout, "verdict: control passes: the unsigned-callers condition fails on %s whose caller_kind=user caller signins.json does not list, as on a step whose people the identity header admitted; the first, %s\n",
+		plural(unsigned.count, "request line"), unsigned.first)
 	return err
 }

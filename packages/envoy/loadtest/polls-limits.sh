@@ -45,9 +45,10 @@
 #   6. <out>/revision-tables-stat.txt: pg_stat_user_tables' relname, n_live_tup, n_dead_tup,
 #      last_autovacuum and autovacuum_count of the four question-map revision tables in the
 #      database the head writes step loaded (`dispatch`), read after that step.
-#   7. <out>/verdicts.txt: one line a step. control-polls passes as a control where its question map
-#      fails on p95 and its answers poll passes; control-scenario passes as a control where its
-#      scenario GET /api/v1/references/questions row fails on p95.
+#   7. <out>/verdicts.txt: one line a step. A control step is judged by loadgen server-latency
+#      --control, and passes as a control where that exits 0: control-polls where its question map
+#      fails on p95 and its answers poll passes; control-scenario where its bare question-map row
+#      and its scenario GET /api/v1/references/questions row both fail on p95.
 #   8. With --page-scenario, a scenario step after the other steps of each commit it runs:
 #      base-scenario and head-scenario (--step all runs both after the four above; --step base and
 #      --step head each its commit's one after its two), and with --step control, control-scenario
@@ -63,17 +64,17 @@
 #      <step>/scenario-summary.json, into <out>/<step>-identity.txt, which verdicts.txt records as
 #      <step> and <step>-identity. Before the step runs, a loadgen with no server-latency --scenario or
 #      no signin-check stops the run, naming what it lacks.
-#   9. After a scenario step <x>-scenario whose header step <x>-polls is in <out> (its meta.json and
-#      dispatch.log), the identity check's negative control: loadgen signin-check --step
-#      <out>/<x>-polls --scenario <out>/<x>-scenario/scenario-summary.json, into
-#      <out>/<x>-polls-identity-control.txt, which verdicts.txt records as <x>-polls-identity-control.
-#      It passes where signin-check exits non-zero, finding no identity pass on a step whose people
-#      the identity header admitted, and fails where signin-check passes that step.
+#   9. After head-scenario (--step all and --step head, with --page-scenario), the identity check's
+#      negative control: loadgen signin-check --header-control --step <out>/head-polls --scenario
+#      <out>/head-scenario/scenario-summary.json, into <out>/head-polls-identity-control.txt, which
+#      verdicts.txt records as head-polls-identity-control. It passes only where that command exits
+#      0: a request line of head-polls, a header step with no signins.json, names a caller_kind=user
+#      caller that signins.json does not list.
 #
 # It exits 1 when a polls or scenario step fails its limits, when a scenario step's identity check
-# fails, when signin-check passes a header step, when a control does not fail as a control must, or
-# when the head's cache or revision-table readings are missing, after every step it was asked for
-# has run; a step that cannot run stops it at once.
+# fails, when the identity check's header control does not pass, when a control does not fail as a
+# control must, or when the head's cache or revision-table readings are missing, after every step
+# it was asked for has run; a step that cannot run stops it at once.
 set -euo pipefail
 
 here=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
@@ -273,9 +274,12 @@ set_aside_why() { jq -er '.set_aside.why // empty' "$1/summary.json"; }
 routes=$out/routes-polls-judged.txt
 printf '%s\n' 'GET /api/v1/references/questions' 'GET /api/v1/agents/{session_id}/answers' >"$routes"
 
-# polls_step NAME SHA|control: a polls step, run once more where it is set aside, then judged.
+# polls_step NAME SHA|control: a polls step, run once more where it is set aside, then judged; the
+# control's by server-latency --control.
 polls_step() {
-  local name=$1 at=$2 dir=$out/$1 why report=$out/$1-latency.txt rc=0 qmap answers
+  local name=$1 at=$2 dir=$out/$1 why report=$out/$1-latency.txt rc=0
+  local -a control=()
+  [ "$at" != control ] || control=(--control)
   run_step "$name" polls "$at"
   if why=$(set_aside_why "$dir"); then
     note "step $name is set aside: $why; it runs once more, its first attempt kept in $dir.set-aside"
@@ -286,25 +290,25 @@ polls_step() {
   fi
   [ "$name" != head-polls ] || cache_stats "$dir" "$out/head-cache-stats.readings"
   "$stack" loadgen server-latency --log "$dir/dispatch.log" --from "$(jq -er .window_start "$dir/meta.json")" \
-    --routes "$routes" --scheduled "$dir/summary.json" >"$report" || rc=$?
-  if [ "$at" = control ]; then
-    qmap=$(route_verdict "$report" 'GET /api/v1/references/questions')
-    answers=$(route_verdict "$report" 'GET /api/v1/agents/{session_id}/answers')
-    if [[ $qmap == FAIL:*p95* && $answers == pass ]]; then
-      verdict "$name" "the question map fails on p95 and the answers poll passes, as the control must ($report)"
-    else
-      verdict "$name" "the control does not fail as it must: question map '$qmap', answers poll '$answers' ($report)" failed
-    fi
-  elif ((rc == 0)); then
-    verdict "$name" "pass ($report)"
-  else
-    verdict "$name" "$(sed -n 's/^verdict: //p' "$report") ($report)" failed
-  fi
+    --routes "$routes" --scheduled "$dir/summary.json" "${control[@]}" >"$report" || rc=$?
+  latency_verdict "$name" "$at" "$report" "$rc"
 }
 
-# route_verdict REPORT ROUTE: the verdict cell of ROUTE's row in a server-latency report.
-route_verdict() {
-  awk -v route="$2" 'index($0, "| " route " |") == 1 { n = split($0, cell, " \\| "); v = cell[n]; sub(/ \|$/, "", v); print v }' "$1"
+# latency_verdict NAME SHA|control REPORT STATUS: the verdicts.txt line of a polls or scenario step
+# from its server-latency report and that command's exit status. A control step's report ends with
+# the control's verdict (server-latency --control), which exits 0 only where the delayed question
+# map fails as the control must.
+latency_verdict() {
+  local name=$1 at=$2 report=$3 rc=$4 last
+  last=$(sed -n 's/^verdict: //p' "$report")
+  last=${last:-server-latency exited $rc and wrote no verdict line}
+  if ((rc == 0)) && [ "$at" != control ]; then
+    verdict "$name" "pass ($report)"
+  elif ((rc == 0)); then
+    verdict "$name" "$last ($report)"
+  else
+    verdict "$name" "$last ($report)" failed
+  fi
 }
 
 # scenario_set_aside_why DIR: why a scenario step is set aside: summary.json's reason, for its
@@ -330,10 +334,12 @@ scenario_judges() {
 }
 
 # scenario_step NAME SHA|control: a scenario step, run once more where it is set aside, then judged
-# by server-latency over the polls and the scenario's rows, and by signin-check; then the identity
-# check's negative control on its commit's header step (identity_control).
+# by server-latency over the polls and the scenario's rows (with --control for the control's), and
+# by signin-check.
 scenario_step() {
-  local name=$1 at=$2 dir=$out/$1 why report=$out/$1-latency.txt identity=$out/$1-identity.txt rc=0 qmap
+  local name=$1 at=$2 dir=$out/$1 why report=$out/$1-latency.txt identity=$out/$1-identity.txt rc=0
+  local -a control=()
+  [ "$at" != control ] || control=(--control)
   scenario_judges
   run_step "$name" scenario "$at"
   if why=$(scenario_set_aside_why "$dir"); then
@@ -344,19 +350,8 @@ scenario_step() {
     why=$(scenario_set_aside_why "$dir") && die "step $name is set aside again, so it gives no verdict: $why (summary.json or scenario-summary.json set_aside, $dir)"
   fi
   "$stack" loadgen server-latency --log "$dir/dispatch.log" --from "$(jq -er .window_start "$dir/meta.json")" \
-    --routes "$routes" --scheduled "$dir/summary.json" --scenario "$dir/scenario-summary.json" >"$report" || rc=$?
-  if [ "$at" = control ]; then
-    qmap=$(route_verdict "$report" 'scenario GET /api/v1/references/questions')
-    if [[ $qmap == FAIL:*p95* ]]; then
-      verdict "$name" "the scenario's question map fails on p95, as the control must ($report)"
-    else
-      verdict "$name" "the control does not fail as it must: scenario question map '$qmap' ($report)" failed
-    fi
-  elif ((rc == 0)); then
-    verdict "$name" "pass ($report)"
-  else
-    verdict "$name" "$(sed -n 's/^verdict: //p' "$report") ($report)" failed
-  fi
+    --routes "$routes" --scheduled "$dir/summary.json" --scenario "$dir/scenario-summary.json" "${control[@]}" >"$report" || rc=$?
+  latency_verdict "$name" "$at" "$report" "$rc"
   rc=0
   "$stack" loadgen signin-check --step "$dir" --scenario "$dir/scenario-summary.json" >"$identity" 2>&1 || rc=$?
   if ((rc == 0)); then
@@ -364,25 +359,24 @@ scenario_step() {
   else
     verdict "$name-identity" "$(tail -n 1 "$identity") ($identity)" failed
   fi
-  identity_control "$name"
 }
 
-# identity_control NAME: after the scenario step NAME, <x>-scenario, signin-check over its commit's
-# header step <x>-polls where <out> holds it, against NAME's scenario-summary.json. That step's people
-# were admitted by the identity header and it has no signins.json, so signin-check must find no
-# identity pass there: the control passes where it exits non-zero, and fails the run where it passes.
+# identity_control: after head-scenario, signin-check --header-control over head-polls, the header
+# step of the same commit, against head-scenario's scenario-summary.json. head-polls' people were
+# admitted by the identity header and it has no signins.json, so the control passes only where that
+# command exits 0: a request line names a caller_kind=user caller that signins.json does not list.
+# Its clients condition failing is not enough, since a header step has no scenario client's line
+# whatever admitted its people; a missing summary or step is no pass either.
 identity_control() {
-  local header=${1%-scenario}-polls rc=0 file
-  file=$out/$header-identity-control.txt
-  if [ ! -f "$out/$header/meta.json" ] || [ ! -f "$out/$header/dispatch.log" ]; then
-    note "$out holds no header step $header (its meta.json and dispatch.log), so no identity control runs after $1"
-    return 0
-  fi
-  "$stack" loadgen signin-check --step "$out/$header" --scenario "$out/$1/scenario-summary.json" >"$file" 2>&1 || rc=$?
-  if ((rc != 0)); then
-    verdict "$header-identity-control" "signin-check finds no identity pass on the header step, as it must: $(tail -n 1 "$file") ($file)"
+  local file=$out/head-polls-identity-control.txt rc=0 last
+  "$stack" loadgen signin-check --header-control --step "$out/head-polls" \
+    --scenario "$out/head-scenario/scenario-summary.json" >"$file" 2>&1 || rc=$?
+  last=$(tail -n 1 "$file")
+  last=${last#verdict: }
+  if ((rc == 0)); then
+    verdict head-polls-identity-control "$last ($file)"
   else
-    verdict "$header-identity-control" "signin-check passes the header step $header, whose people no cookie admitted ($file)" failed
+    verdict head-polls-identity-control "$last ($file)" failed
   fi
 }
 
@@ -419,6 +413,7 @@ case $which_steps in
     if [ -n "$page_scenario" ]; then
       scenario_step base-scenario "$base"
       scenario_step head-scenario "$head"
+      identity_control
     fi
     ;;
   base)
@@ -429,7 +424,10 @@ case $which_steps in
   head)
     polls_step head-polls "$head"
     writes_step head-writes "$head"
-    if [ -n "$page_scenario" ]; then scenario_step head-scenario "$head"; fi
+    if [ -n "$page_scenario" ]; then
+      scenario_step head-scenario "$head"
+      identity_control
+    fi
     ;;
   control)
     polls_step control-polls control

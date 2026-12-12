@@ -19,7 +19,7 @@ import (
 // (internal/dispatch/accesslog, recorder.write), in slog's text form, as cmd/dispatch installs it.
 //
 //	loadgen server-latency --log <dispatch.log> --from <RFC 3339> [--to <RFC 3339>] [--routes <file>]
-//	  [--scheduled <summary.json>] [--scenario <scenario-summary.json>]
+//	  [--scheduled <summary.json>] [--scenario <scenario-summary.json>] [--control]
 //
 // It reduces the request lines whose time is in [--from, --to] (--to defaults to the log's end) by
 // method and route pattern to their count, p50, p95 and p99 by nearest rank of elapsed_ms, the max,
@@ -68,6 +68,16 @@ import (
 // either file sets aside takes no verdict. The report then gives each population, the polls' and the
 // scenario's, in a row of its own: its schedule, its answers by status, its percentiles and means,
 // and its attribution failures.
+//
+// --control judges the step as a negative control instead: a step run on a build whose
+// question-map handler is delayed, so that its question-map reads must fail p95. The report is the
+// same, its own verdict line is written `as a step: ...`, and its last line is the control's
+// verdict. Without --scenario the step passes as a control only where the bare
+// GET /api/v1/references/questions row fails p95 and the bare GET
+// /api/v1/agents/{session_id}/answers row passes; with --scenario, only where the bare
+// GET /api/v1/references/questions row and the `scenario GET /api/v1/references/questions` row
+// both fail p95. A step set aside is no control. It exits non-zero when the step does not pass as
+// a control, naming why, whatever its own verdict.
 
 const (
 	latencyP95LimitMs = 300
@@ -261,11 +271,18 @@ func pageScenarioAgents() map[string]bool {
 	return agents
 }
 
+// The two polls' routes, as their request lines name them: the bare rows a control step is read by
+// (--control).
+var (
+	questionMapPollRoute = routeKey{method: "GET", route: pageQuestionMapPath}
+	answersPollRoute     = routeKey{method: "GET", route: "/api/v1/agents/{session_id}/answers"}
+)
+
 // scenarioJudgedRoute is the route of the one scenario row that takes a verdict: the page's
 // question-map reads, the one route of the page that is a poll this check bounds. The page's other
 // reads (the Inbox, the issue and ask reads, the documents' text) are other checks' to bound, so
 // their scenario rows are reported with their numbers and not judged.
-var scenarioJudgedRoute = routeKey{method: "GET", route: pageQuestionMapPath}
+var scenarioJudgedRoute = questionMapPollRoute
 
 // routeLatency is one method and route pattern's request lines in the window; elapsed is sorted
 // once the log is read.
@@ -625,15 +642,18 @@ func creditScenarioRoutes(sum *pageScenarioSummary, rows map[routeKey]*routeLate
 // and for a route --routes does not list; aside is the step's set_aside. A scenario row holds the
 // page scenario's request lines of its route; credit is nil for one without --scenario. judged is
 // false for a route --routes does not list and for each scenario row but scenarioJudgedRoute's.
+// p95Breach is the reason its p95 breaks the limit by, empty where it does not or where the row
+// was not judged against the limits.
 type latencyRow struct {
-	key      routeKey
-	rl       *routeLatency
-	judged   bool
-	sched    *scheduledCounts
-	scenario bool
-	credit   *scenarioCredit
-	aside    *setAsideSummary
-	reasons  []string
+	key       routeKey
+	rl        *routeLatency
+	judged    bool
+	sched     *scheduledCounts
+	scenario  bool
+	credit    *scenarioCredit
+	aside     *setAsideSummary
+	reasons   []string
+	p95Breach string
 }
 
 func (row *latencyRow) label() string {
@@ -679,7 +699,8 @@ func (row *latencyRow) judge() {
 func (row *latencyRow) judgeLimits() {
 	count, sorted := row.lines(), row.rl.elapsed
 	if p95 := nearestRank(sorted, 95); p95 > latencyP95LimitMs {
-		row.reasons = append(row.reasons, fmt.Sprintf("p95 %d ms > %d ms", p95, latencyP95LimitMs))
+		row.p95Breach = fmt.Sprintf("p95 %d ms > %d ms", p95, latencyP95LimitMs)
+		row.reasons = append(row.reasons, row.p95Breach)
 	}
 	if p99 := nearestRank(sorted, 99); p99 > latencyP99LimitMs {
 		row.reasons = append(row.reasons, fmt.Sprintf("p99 %d ms > %s ms", p99, num(latencyP99LimitMs, 0)))
@@ -917,7 +938,7 @@ func runServerLatency(args []string) error {
 }
 
 // serverLatency runs the command with args, writes its report to stdout and answers an error when
-// the run fails or takes no verdict.
+// the run fails or takes no verdict, or with --control when the step does not pass as a control.
 func serverLatency(args []string, stdout, stderr io.Writer) error {
 	fs := flag.NewFlagSet("server-latency", flag.ContinueOnError)
 	fs.SetOutput(stderr)
@@ -927,6 +948,7 @@ func serverLatency(args []string, stdout, stderr io.Writer) error {
 	routesPath := fs.String("routes", "", "the routes the run must cover, one `<METHOD> <route pattern>` a line; a route it does not list is not judged")
 	scheduledPath := fs.String("scheduled", "", "the step's summary.json: each listed route's schedule, summed over the mix lines whose path matches it, and set_aside (needs --routes)")
 	scenarioPath := fs.String("scenario", "", "a scenario step's scenario-summary.json: the routes, clients and openings its page scenario rows are credited and accounted against, and set_aside")
+	control := fs.Bool("control", false, "judge the step as the negative control on a build whose question-map handler is delayed: without --scenario the bare question-map row must fail p95 and the answers poll's pass, with it the bare and the scenario question-map rows must both fail p95")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -1117,21 +1139,91 @@ func serverLatency(args []string, stdout, stderr io.Writer) error {
 	for _, m := range lg.malformed {
 		md.line("malformed request line %d: %s", m.line, m.reason)
 	}
+	// With --control the step's own verdict is evidence, and the control's is the last line.
+	stepVerdict := "verdict: "
+	if *control {
+		stepVerdict = "as a step: "
+	}
 	var verdict error
 	switch {
 	case aside != nil:
 		verdict = fmt.Errorf("no verdict: the step is set aside (%s set_aside): %s", asideFile, aside.Why)
-		md.line("verdict: none: the step is set aside: %s", aside.Why)
+		md.line("%snone: the step is set aside: %s", stepVerdict, aside.Why)
 	case len(failures) > 0:
 		verdict = fmt.Errorf("the run fails: %s", strings.Join(failures, "; "))
-		md.line("verdict: FAIL: %s", strings.Join(failures, "; "))
+		md.line("%sFAIL: %s", stepVerdict, strings.Join(failures, "; "))
 	default:
-		md.line("verdict: pass")
+		md.line("%spass", stepVerdict)
+	}
+	if *control {
+		why, err := controlVerdict(rows[:bareRows], rows[bareRows:], scen != nil, aside)
+		if err != nil {
+			verdict = fmt.Errorf("no control pass: %w", err)
+			md.line("verdict: no control pass: %v", err)
+		} else {
+			verdict = nil
+			md.line("verdict: control passes: %s", why)
+		}
 	}
 	if _, err := io.WriteString(stdout, md.String()); err != nil {
 		return err
 	}
 	return verdict
+}
+
+// controlVerdict judges a step run on a build whose question-map handler is delayed, from its bare
+// rows and its scenario rows, once each row is judged: it answers why the step passes as a control,
+// or an error naming why it does not. Without a scenario (withScenario false) the bare question-map
+// row must fail p95 and the answers poll's row pass, so that the delay, not the step, failed it;
+// with one, the bare and the scenario question-map rows must both fail p95. A step set aside took no
+// verdict, so it is no control.
+func controlVerdict(bare, scenario []*latencyRow, withScenario bool, aside *setAsideSummary) (string, error) {
+	if aside != nil {
+		return "", fmt.Errorf("the step is set aside, so it is no control: %s", aside.Why)
+	}
+	find := func(rows []*latencyRow, key routeKey, label string) (*latencyRow, error) {
+		for _, row := range rows {
+			if row.key == key {
+				return row, nil
+			}
+		}
+		return nil, fmt.Errorf("the report has no %s row", label)
+	}
+	var reasons []string
+	failsP95 := func(rows []*latencyRow, key routeKey, label string) string {
+		row, err := find(rows, key, label)
+		switch {
+		case err != nil:
+			reasons = append(reasons, err.Error())
+		case row.p95Breach == "":
+			reasons = append(reasons, fmt.Sprintf("%s does not fail p95 (its verdict: %s)", label, row.verdict()))
+		}
+		if row == nil {
+			return ""
+		}
+		return row.p95Breach
+	}
+	mapLabel := questionMapPollRoute.String()
+	mapBreach := failsP95(bare, questionMapPollRoute, mapLabel)
+	if withScenario {
+		scenarioLabel := "scenario " + scenarioJudgedRoute.String()
+		scenarioBreach := failsP95(scenario, scenarioJudgedRoute, scenarioLabel)
+		if len(reasons) > 0 {
+			return "", errors.New(strings.Join(reasons, "; "))
+		}
+		return fmt.Sprintf("%s fails p95 (%s) and %s fails p95 (%s), as both question-map rows must on the delayed build",
+			mapLabel, mapBreach, scenarioLabel, scenarioBreach), nil
+	}
+	answersLabel := answersPollRoute.String()
+	if answers, err := find(bare, answersPollRoute, answersLabel); err != nil {
+		reasons = append(reasons, err.Error())
+	} else if v := answers.verdict(); v != "pass" {
+		reasons = append(reasons, fmt.Sprintf("%s does not pass (its verdict: %s), so the step fails beyond the delayed question map", answersLabel, v))
+	}
+	if len(reasons) > 0 {
+		return "", errors.New(strings.Join(reasons, "; "))
+	}
+	return fmt.Sprintf("%s fails p95 (%s) and %s passes, as the delayed build's question map must fail alone", mapLabel, mapBreach, answersLabel), nil
 }
 
 // scenarioReport is what a report with --scenario gives beside its rows: the routes of

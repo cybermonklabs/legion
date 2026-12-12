@@ -533,14 +533,17 @@ func scenarioPageLines(t *testing.T, sum pageScenarioSummary) []pageLogLine {
 // lines of one page load (testdata/request-lines-scenario.txt), the user_agent and route fields as
 // the server wrote them, replayed for each client and opening beside the polls' lines of the cookie
 // log (testdata/signin-check-cookie.log). A scenario request is reported in its own `scenario`
-// row and never in the polls' rows, the bare GET /api/v1/references/questions row that
-// polls-limits.sh's route_verdict reads among them; of the scenario's rows only
+// row and never in the polls' rows, the bare GET /api/v1/references/questions row that a control
+// step is read by among them; of the scenario's rows only
 // `scenario GET /api/v1/references/questions` takes a verdict, and it fails at each bound, while a
 // slow or refused row of another route is reported with its numbers, not judged, and fails no run;
 // the polls' lines cannot stand in for the scenario's; each client and opening is accounted for; a
 // scenario request line no route of the file is credited to fails as an attribution failure; and
 // fast refusals, an unexpected 304, a sent request with no line, an empty map row and a set-aside
-// scenario-summary.json cannot pass.
+// scenario-summary.json cannot pass. As a control (--control), a scenario step passes only where
+// its bare and its scenario question-map rows both fail p95, and a polls step only where its bare
+// question-map row fails p95 and its answers poll passes; and signin-check's header control passes
+// only where a request line names a caller_kind=user caller signins.json does not list.
 func TestPageScenarioReducerSeparatesPopulations(t *testing.T) {
 	var sum pageScenarioSummary
 	if err := readJSONFile(filepath.Join("testdata", "signin-check-scenario-summary.json"), &sum); err != nil {
@@ -553,19 +556,25 @@ func TestPageScenarioReducerSeparatesPopulations(t *testing.T) {
 		routes[l.key] = true
 	}
 	const polls = 500
-	var pb strings.Builder
-	at := sum.WindowStart.Add(time.Second)
-	logLines(&pb, &at, fixtureRequestLine(t, "signin-check-cookie.log", "/api/v1/references/questions"), polls, 200, 9)
-	logLines(&pb, &at, fixtureRequestLine(t, "signin-check-cookie.log", "/api/v1/agents/{session_id}/answers"), polls, 200, 4)
-	pollsText := pb.String()
+	// pollsOf is the polls' lines of the cookie log, the question map's elapsed_ms set to qmapMs and
+	// the answers poll's to answersMs.
+	pollsOf := func(qmapMs, answersMs int64) string {
+		var b strings.Builder
+		at := sum.WindowStart.Add(time.Second)
+		logLines(&b, &at, fixtureRequestLine(t, "signin-check-cookie.log", "/api/v1/references/questions"), polls, 200, qmapMs)
+		logLines(&b, &at, fixtureRequestLine(t, "signin-check-cookie.log", "/api/v1/agents/{session_id}/answers"), polls, 200, answersMs)
+		return b.String()
+	}
+	pollsText := pollsOf(9, 4)
 	mix := map[string]routeSummary{qmapBlocksLine: sentAll(polls, 200), answersEmptyLine: sentAll(polls, 200)}
 	both := []string{questionMapRoute, answersRoute}
 	const scenarioMap = "scenario " + questionMapRoute
 	mapKey := routeKey{method: "GET", route: "/api/v1/references/questions"}
 
-	logOf := func(lines []pageLogLine, extra ...string) string {
+	// logWith is pollsLines, then the lines of lines, then extra.
+	logWith := func(pollsLines string, lines []pageLogLine, extra ...string) string {
 		var b strings.Builder
-		b.WriteString(pollsText)
+		b.WriteString(pollsLines)
 		for _, l := range lines {
 			b.WriteString(l.text + "\n")
 		}
@@ -574,6 +583,7 @@ func TestPageScenarioReducerSeparatesPopulations(t *testing.T) {
 		}
 		return b.String()
 	}
+	logOf := func(lines []pageLogLine, extra ...string) string { return logWith(pollsText, lines, extra...) }
 	summaryOf := func(t *testing.T, s pageScenarioSummary) string {
 		t.Helper()
 		b, err := json.Marshal(s)
@@ -623,7 +633,7 @@ func TestPageScenarioReducerSeparatesPopulations(t *testing.T) {
 			}
 		}
 		if len(bare) != 1 {
-			t.Errorf("%d lines start with the row route_verdict reads, want 1:\n%s", len(bare), r.out)
+			t.Errorf("%d lines start with the bare question-map row a control step is read by, want 1:\n%s", len(bare), r.out)
 		}
 		r.wantCells(t, questionMapRoute, map[string]string{"count": "500", "scheduled": "500", "200s": "500", "verdict": "pass"})
 		r.wantCells(t, scenarioMap, map[string]string{"count": "60", "scheduled": "60", "sent": "60", "answered": "60", "200s": "60",
@@ -817,6 +827,121 @@ func TestPageScenarioReducerSeparatesPopulations(t *testing.T) {
 		r := serverLatencyOver(t, logOf(page), "--from", sum.WindowStart.Add(-time.Second).Format(time.RFC3339Nano), "--scenario", summaryOf(t, sum))
 		if r.err == nil || !strings.Contains(r.err.Error(), "window_start") {
 			t.Errorf("a --from that is not the scenario's window_start is taken (%v)", r.err)
+		}
+	})
+
+	// control runs server-latency --control over log, with --scenario s where s is not nil, and
+	// answers its result and its report's lines that start `verdict: `.
+	control := func(t *testing.T, log string, aside *setAsideSummary, s *pageScenarioSummary) (latencyResult, []string) {
+		t.Helper()
+		args := []string{"--from", from, "--routes", routesFile(t, both...), "--scheduled", summaryFile(t, mix, aside), "--control"}
+		if s != nil {
+			args = append(args, "--scenario", summaryOf(t, *s))
+		}
+		r := serverLatencyOver(t, log, args...)
+		var verdicts []string
+		for _, line := range strings.Split(r.out, "\n") {
+			if strings.HasPrefix(line, "verdict: ") {
+				verdicts = append(verdicts, line)
+			}
+		}
+		return r, verdicts
+	}
+	// wantControl requires a control pass where pass is true, and none otherwise, its verdict line
+	// naming each of mentions.
+	wantControl := func(t *testing.T, r latencyResult, verdicts []string, pass bool, mentions ...string) {
+		t.Helper()
+		if len(verdicts) != 1 {
+			t.Fatalf("%d verdict lines, want the control's alone:\n%s", len(verdicts), r.out)
+		}
+		v := verdicts[0]
+		switch {
+		case pass && (r.err != nil || !strings.HasPrefix(v, "verdict: control passes: ")):
+			t.Errorf("no control pass (%v), want one:\n%s", r.err, r.out)
+		case !pass && (r.err == nil || !strings.HasPrefix(v, "verdict: no control pass: ")):
+			t.Errorf("the step passes as a control (%v), want no control pass:\n%s", r.err, r.out)
+		}
+		for _, m := range mentions {
+			if !strings.Contains(v, m) {
+				t.Errorf("the control's verdict does not name %q: %s", m, v)
+			}
+		}
+	}
+	slowMapReads := withMapReads(60, "elapsed_ms", "412")
+
+	t.Run("a scenario step passes as the control only where both question-map rows fail p95", func(t *testing.T) {
+		r, v := control(t, logWith(pollsOf(412, 4), slowMapReads), nil, &sum)
+		wantControl(t, r, v, true, questionMapRoute+" fails p95 (p95 412 ms > 300 ms)", scenarioMap+" fails p95 (p95 412 ms > 300 ms)")
+		if !strings.Contains(r.out, "\nas a step: FAIL: ") {
+			t.Errorf("the step's own verdict is not given as evidence:\n%s", r.out)
+		}
+
+		r, v = control(t, logWith(pollsOf(9, 4), slowMapReads), nil, &sum)
+		wantControl(t, r, v, false, questionMapRoute+" does not fail p95 (its verdict: pass)")
+		r, v = control(t, logWith(pollsOf(412, 4), page), nil, &sum)
+		wantControl(t, r, v, false, scenarioMap+" does not fail p95 (its verdict: pass)")
+		r, v = control(t, logOf(page), nil, &sum)
+		wantControl(t, r, v, false, questionMapRoute+" does not fail p95", scenarioMap+" does not fail p95")
+
+		aside := sum
+		aside.SetAside = &pageScenarioSetAside{Why: "the page scenario did not keep its schedule: 1 of its 30 client openings missed their time"}
+		r, v = control(t, logWith(pollsOf(412, 4), slowMapReads), nil, &aside)
+		wantControl(t, r, v, false, "the step is set aside, so it is no control", aside.SetAside.Why)
+	})
+
+	t.Run("a polls step passes as the control only where its question map fails p95 and its answers poll passes", func(t *testing.T) {
+		r, v := control(t, pollsOf(412, 4), nil, nil)
+		wantControl(t, r, v, true, questionMapRoute+" fails p95 (p95 412 ms > 300 ms) and "+answersRoute+" passes")
+		r, v = control(t, pollsOf(9, 4), nil, nil)
+		wantControl(t, r, v, false, questionMapRoute+" does not fail p95 (its verdict: pass)")
+		r, v = control(t, pollsOf(412, 412), nil, nil)
+		wantControl(t, r, v, false, answersRoute+" does not pass (its verdict: FAIL: p95 412 ms > 300 ms)")
+		r, v = control(t, pollsOf(412, 4), &setAsideSummary{Why: "the request generator broke its schedule"}, nil)
+		wantControl(t, r, v, false, "the step is set aside, so it is no control: the request generator broke its schedule")
+	})
+
+	t.Run("signin-check's header control passes only on a caller signins.json does not list", func(t *testing.T) {
+		fx := readSignInCheckFixtures(t)
+		headerControl := func(t *testing.T, dir, scenario string, people map[string]*time.Time) (string, error) {
+			t.Helper()
+			var out strings.Builder
+			err := signInCheck([]string{"--header-control", "--step", dir, "--scenario", scenario}, &out, io.Discard, standInPeopleRows(people))
+			return out.String(), err
+		}
+		// The stack's header fixture, with no signins.json: the identity header named its people.
+		header := signInCheckStep(t, readTestdata(t, "request-lines-stack.txt"), nil, time.Date(2026, 12, 3, 17, 0, 0, 0, time.UTC))
+		out, err := headerControl(t, header, fx.scenarioAt, nil)
+		if err != nil || !strings.Contains(out, "\nFAIL: unsigned callers: ") ||
+			!strings.Contains(out, "\nverdict: control passes: ") || !strings.Contains(out, "caller_kind=user caller=caller-a@example.test") {
+			t.Errorf("the header fixture is no control pass naming its caller (%v):\n%s", err, out)
+		}
+
+		// The cookie step with its signins.json and none of the scenario clients' lines, so that its
+		// clients condition fails as a header step's does: every caller of it is signed in.
+		var kept []string
+		for _, line := range strings.Split(fx.log, "\n") {
+			if !strings.Contains(line, " user_agent=dispatch-map-scenario/") {
+				kept = append(kept, line)
+			}
+		}
+		out, err = headerControl(t, signInCheckStep(t, strings.Join(kept, "\n"), fx.signins, fx.windowStart), fx.scenarioAt, fx.people)
+		if err == nil || !strings.Contains(out, "\nFAIL: scenario clients: ") || strings.Contains(out, "FAIL: unsigned callers: ") ||
+			!strings.Contains(out, "\nverdict: no control pass: ") {
+			t.Errorf("a cookie step whose clients condition alone fails passes as the header control (%v):\n%s", err, out)
+		}
+		out, err = headerControl(t, signInCheckStep(t, fx.log, fx.signins, fx.windowStart), fx.scenarioAt, fx.people)
+		if err == nil || !strings.Contains(out, "\nverdict: no control pass: ") {
+			t.Errorf("the captured cookie step passes as the header control (%v):\n%s", err, out)
+		}
+
+		// A summary or a step that is not there is no control pass.
+		out, err = headerControl(t, header, filepath.Join(t.TempDir(), "scenario-summary.json"), nil)
+		if err == nil || strings.Contains(out, "control passes") {
+			t.Errorf("a missing scenario summary passes as the header control (%v):\n%s", err, out)
+		}
+		out, err = headerControl(t, filepath.Join(t.TempDir(), "head-polls"), fx.scenarioAt, nil)
+		if err == nil || strings.Contains(out, "control passes") {
+			t.Errorf("a missing step passes as the header control (%v):\n%s", err, out)
 		}
 	})
 }
