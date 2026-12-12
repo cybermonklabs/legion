@@ -150,6 +150,14 @@ Two runs of the job that restored neither Bazel cache (the repository cache and 
 They took 363 s and 373 s: the Bazel step 318 s and 348 s of that, nearly all of it the `bun_test` target's 301 s and 322 s, and every other step 19 s or less.
 The 12-minute limit, 720 s, rests on those two runs alone: it holds the slower of them nearly twice over.
 
+At `a4abda8c`, when the test script ran every file one after another in one process, job 150464797697 took 11 min 55 s and `bun_test` took 643.3 s.
+The JUnit report records 631.7 s in tests: `answers-claude.test.ts` took 150.1 s, `open-asks-hook.test.ts` 105.8 s, `legion-phase-hook-claude.test.ts` 73.2 s and `codex-real.test.ts` 47.9 s.
+One file at a time left three of the four runner CPUs idle once the job's other targets had finished.
+The test script runs every file except `open-asks-hook.test.ts` with `--parallel=4` (`bun_test`), then that file alone (`bun_test_open_asks`), each file once.
+Its six broker-route rows and its large-summary row must finish their reads within the hook's 3 s production bound, and they passed 20 of 20 runs only up to their calibrated load of 32 busy loops on two CPUs, so no other test file runs beside them.
+Both commands keep `--timeout=150000` and the row-deadline preload: Bun 1.4.4 forwards the explicit timeout and preload into every parallel worker, so its native kill and shared waits keep the same guard.
+Bazel runs the two commands as separate test targets so each writes its own JUnit report, and both reserve all four CPUs so they cannot run beside each other on this runner.
+
 The sections from here on are `.github/workflows/ci.yaml`'s own, the router's, in the order
 their comment blocks stood in it.
 
