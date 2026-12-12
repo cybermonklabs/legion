@@ -1,0 +1,30 @@
+# h-v-api-accounting's source control double-coded-answer (COUNTERS.md, "The thirty proof
+# controls"), owned by J1/coded_answers: controls/api-proof-double-coded-answer.patch, in which the
+# bank counts each answer that carries a code twice from the fixture's first native call on. The
+# doubled coded answers make R exceed A in J1's closing cut, which the cut's reading rejects before
+# the exact delta is read, so the step below is the closing cut's. The executor api_accounting runs
+# the unmodified native command, then the same command in a git worktree of the exact head with the
+# patch applied, never the harness's checkout. The control matches when that step fails in J1 while
+# the unmodified command passed, so api-accounting.native-exact fails.
+checks: [h-v-api-accounting]
+executor: api_accounting
+harness:
+  controls: []
+builds: []
+knobs:
+  api_proof_control: controls/api-proof-double-coded-answer.patch
+  api_proof_case: J1
+  api_proof_step: 'J1 native coded answers and direct-header fixtures: closing cut'
+external_test:
+  source_commit: head
+  argv: [go, test, -v, -count=1, -run, '^TestJetStreamRequestObservationsKeepTheirSourcesAndCuts$', ./cmd/dispatch]
+  env:
+    DISPATCH_TEST_DATABASE_URL: $LEGION_TEST_PG_DSN
+    ENVOY_API_PROOF_DIR: $RUN/api-proof
+  max_duration: 90m
+  expected_artifacts:
+    - api-proof/api-proof.jsonl
+    - original/api-proof/api-proof.jsonl
+    - original/api-proof.tgz
+  mode: native_control
+expect_fail: [api-accounting.native-exact]
