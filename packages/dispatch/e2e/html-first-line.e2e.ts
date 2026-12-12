@@ -247,9 +247,26 @@ async function expectBravoUnderKbd(editor: Locator, when: string): Promise<void>
   expect(items, `Bravo under the </kbd> item ${when}`).toContainEqual(["Bravo", "</kbd>"]);
 }
 
+/** Waits until the stored text is no longer `before`, and attaches the stored text it read last
+ *  whether the wait ended or not: a build whose reader refuses the save keeps `before`, and the
+ *  attachment shows what it stored. */
+async function storedAfterEnter(
+  testInfo: TestInfo,
+  read: () => Promise<string>,
+  before: string,
+  message: string
+): Promise<string> {
+  let stored = before;
+  try {
+    await expect.poll(async () => (stored = await read()), { message }).not.toBe(before);
+  } finally {
+    await keep(testInfo, "stored-bytes", stored);
+  }
+  return stored;
+}
+
 /** Holds `stored` to the tree the editor held after Enter, as the headless engine reads it. */
 async function expectStoredRead(testInfo: TestInfo, stored: string, live: Capture): Promise<void> {
-  await keep(testInfo, "stored-bytes", stored);
   const read = engineAnswer({ markdown: stored, want: live.tree });
   await keep(testInfo, "stored-tree", read.reading);
   expect(read.reading, "the engine's reading of the stored text").toEqual({ tree: read.want });
@@ -335,12 +352,12 @@ test.describe(() => {
       const live = await pressEnter(page, editor, testInfo, golden);
 
       phase("stored read");
-      let stored = before;
-      await expect
-        .poll(async () => (stored = await storedSpec()), {
-          message: "the stored spec after Enter",
-        })
-        .not.toBe(before);
+      const stored = await storedAfterEnter(
+        testInfo,
+        storedSpec,
+        before,
+        "the stored spec after Enter"
+      );
       await expectStoredRead(testInfo, stored, live);
       await expectReloaded(page, editor, testInfo, live);
 
@@ -376,12 +393,12 @@ test.describe(() => {
 
       phase("stored read");
       await editor.blur();
-      let stored = before;
-      await expect
-        .poll(async () => (stored = await storedDescription()), {
-          message: "the stored description after Enter",
-        })
-        .not.toBe(before);
+      const stored = await storedAfterEnter(
+        testInfo,
+        storedDescription,
+        before,
+        "the stored description after Enter"
+      );
       await expectStoredRead(testInfo, stored, live);
       await expectReloaded(page, editor, testInfo, live);
 
