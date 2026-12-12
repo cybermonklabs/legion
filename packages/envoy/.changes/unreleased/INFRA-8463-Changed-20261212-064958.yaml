@@ -1,0 +1,17 @@
+kind: Changed
+body: |-
+  Migration `20261212064519_rule_functions_standard_bodies` creates the session rule functions
+  `session_clause_visible` and `session_content_visible` again with SQL-standard bodies
+  (`begin atomic … end`) holding the same select, which PostgreSQL stores parsed. PostgreSQL no
+  longer parses their text, opening each table they read by name, each time it plans a statement
+  that calls them, nor in its executor whenever its cached plan of them is invalidated
+  (PostgreSQL 18) or at the first call in each such statement (PostgreSQL 17, the oldest release
+  the deployment accepts). Every answer is unchanged, the migration reads and rewrites no row, and
+  rollback is an image rollback alone. PostgreSQL now records that the functions depend on each
+  table and column they read and refuses to drop or retype such a column while they do: a later
+  migration that drops such a column first replaces the functions with bodies that do not read
+  it, and one that retypes such a column drops the functions, or replaces them with bodies that do
+  not read it, before the type change and creates them again after it, in the same migration.
+time: 2026-12-12T06:49:58Z
+custom:
+    Issue: INFRA-8463

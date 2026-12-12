@@ -2,7 +2,6 @@ package access
 
 import (
 	"context"
-	"strings"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
@@ -12,27 +11,58 @@ import (
 )
 
 // TestTheContentFunctionIsTheBodyGoRenders: session_content_visible, the function a migrated
-// database holds, is sessionContentFunctionBody as it renders now, word for word (whitespace aside).
-// The rule is written once, in Go over store.PersonSeesProjectSQL, which it reads; a change of either
-// that ships without a migration replacing the function fails here rather than leaving the
-// database answering the old rule. The function sets nothing for its calls (no SET clause), as
-// session_clause_visible does not, and is declared at the cost that keeps statements on their
-// indexes.
+// database holds, is sessionContentFunctionBody as it renders now. The function's body is
+// SQL-standard (`begin atomic … end`), which PostgreSQL stores parsed (prosqlbody) and keeps no
+// text of, so the test compares PostgreSQL's rendering of that stored body
+// (pg_get_function_sqlbody) with its rendering of a function made the same way from the Go text in
+// pg_temp, in a transaction it rolls back. The scratch function has the same name and argument
+// names, since the rendering qualifies an argument by its function's name, so the two renderings
+// are equal exactly when the two bodies parse to the same tree, whatever their whitespace and
+// comments. The rule is written once, in Go over store.PersonSeesProjectSQL, which it reads; a
+// change of either that ships without a migration replacing the function fails here rather than
+// leaving the database answering the old rule. The function sets nothing for its calls (no SET
+// clause), as session_clause_visible does not, and is declared at the cost that keeps statements
+// on their indexes.
 //
 // Control: a word of the rendered body changed (the open viewer's tie test dropped), and the test
-// names the difference.
+// fails naming where the two renderings part and both renderings whole.
 func TestTheContentFunctionIsTheBodyGoRenders(t *testing.T) {
+	ctx := context.Background()
 	database := storetest.Open(t)
-	var source string
+	tx, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin: %v", err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	var held string
 	var settings []string
 	var cost float32 // pg_proc.procost is a float4
-	if err := database.Pool.QueryRow(context.Background(), `
-		select prosrc, coalesce(proconfig, '{}'), procost from pg_proc where proname = 'session_content_visible'`).Scan(&source, &settings, &cost); err != nil {
+	if err := tx.QueryRow(ctx, `
+		select coalesce(pg_get_function_sqlbody(oid), ''), coalesce(proconfig, '{}'), procost
+		from pg_proc where oid = 'public.session_content_visible(text, jsonb)'::regprocedure`).Scan(&held, &settings, &cost); err != nil {
 		t.Fatalf("read session_content_visible: %v", err)
 	}
-	words := func(text string) string { return strings.Join(strings.Fields(text), " ") }
-	if held, rendered := words(source), words(sessionContentFunctionBody()); held != rendered {
-		t.Errorf("session_content_visible's body differs from sessionContentFunctionBody: a migration must replace the function\nheld:     %s\nrendered: %s", held, rendered)
+	if _, err := tx.Exec(ctx, `
+		create function pg_temp.session_content_visible(session_id text, viewer jsonb) returns boolean
+		language sql stable cost 0.0001
+		begin atomic `+sessionContentFunctionBody()+`; end`); err != nil {
+		t.Fatalf("create pg_temp.session_content_visible from sessionContentFunctionBody: %v", err)
+	}
+	var rendered string
+	if err := tx.QueryRow(ctx, `
+		select pg_get_function_sqlbody('pg_temp.session_content_visible(text, jsonb)'::regprocedure)`).Scan(&rendered); err != nil {
+		t.Fatalf("render pg_temp.session_content_visible: %v", err)
+	}
+	switch {
+	case held == "":
+		t.Errorf("session_content_visible keeps its body as text, want a stored body: a migration must create it with `begin atomic … end`")
+	case held != rendered:
+		at := 0
+		for at < len(held) && at < len(rendered) && held[at] == rendered[at] {
+			at++
+		}
+		t.Errorf("session_content_visible's stored body differs from the one sessionContentFunctionBody makes, from byte %d: held %q, rendered %q; a migration must replace the function\nheld:     %s\nrendered: %s",
+			at, held[at:min(at+120, len(held))], rendered[at:min(at+120, len(rendered))], held, rendered)
 	}
 	if len(settings) > 0 {
 		t.Errorf("session_content_visible sets %v on each of its calls, want none", settings)
@@ -43,18 +73,31 @@ func TestTheContentFunctionIsTheBodyGoRenders(t *testing.T) {
 }
 
 // TestTheRuleFunctionsReadTheirTablesWhateverTheCallersSearchPath: session_content_visible and
-// session_clause_visible set no search_path, so each runs under its caller's, and each names every
-// table it reads by its schema, so a caller whose search_path puts another schema first, holding
-// tables of the same names, is answered from public's rows all the same. Schema shadow holds a
-// session_projects that places ses_shadowed in PRIV and a session_owners that ties it to bob alone;
-// public holds neither row. bob, a restricted member PRIV names, reads ses_shadowed by neither rule
-// under the default search_path, and by neither under `shadow, public`.
+// session_clause_visible set no search_path, and their bodies are stored parsed (SQL-standard), so
+// each name in them was bound once, when the migration created the function, under the runner's
+// search_path, whose current schema the runner requires to be public; each body also names every
+// table it reads by its schema. A caller's search_path does not reach either body, so a caller
+// whose search_path puts another schema first, holding tables of the same names, is answered from
+// public's rows all the same. That rests on both bodies being stored, so the test first requires
+// each function to have one (prosqlbody) and names each whose body is text. Schema shadow holds a
+// session_projects that places ses_shadowed in PRIV and a session_owners that ties it to bob
+// alone; public holds neither row. bob, a restricted member PRIV names, reads ses_shadowed by
+// neither rule under the default search_path, and by neither under `shadow, public`.
 //
-// Control: session_content_visible's tables named without their schema (the migration's first
-// text), and under `shadow, public` bob reads ses_shadowed's content.
+// Control: session_content_visible created again under `shadow, public`, its tables named without
+// their schema, and bob reads ses_shadowed's content under either search_path.
 func TestTheRuleFunctionsReadTheirTablesWhateverTheCallersSearchPath(t *testing.T) {
 	ctx := context.Background()
 	database := seedAccess(t)
+	for _, function := range []string{"public.session_clause_visible(text, jsonb, boolean)", "public.session_content_visible(text, jsonb)"} {
+		var stored bool
+		if err := database.Pool.QueryRow(ctx, `select prosqlbody is not null from pg_proc where oid = $1::text::regprocedure`, function).Scan(&stored); err != nil {
+			t.Fatalf("read %s: %v", function, err)
+		}
+		if !stored {
+			t.Errorf("%s keeps its body as text, whose names bind under each caller's search_path, want a stored body (`begin atomic … end`)", function)
+		}
+	}
 	if _, err := database.Pool.Exec(ctx, `
 		insert into session_projects_filled default values;
 		create schema shadow;
@@ -251,10 +294,11 @@ func TestAnExpiredListenerRecordStillRecordsTheProjectsItReached(t *testing.T) {
 // project, it calls the function once a session (functionCalls, auto_explain's plans of nested
 // statements). With no private project an open viewer's read calls it not at all and passes every
 // session: SessionContentClause's own `open and not private` arm answers it (R9), as it answers
-// every party of every conversation PartyClause reads.
+// every party of every conversation PartyClause reads. Each count holds under custom plans and
+// under generic plans (planModes), and every failure names the mode.
 //
 // Control: that arm taken out of SessionContentClause's own SQL, and the read with no private
-// project makes fifty calls, which the test names.
+// project makes fifty calls under each mode, which the test names.
 func TestTheContentRuleAsksItsFunctionOncePerSessionAndNeverUnderR9(t *testing.T) {
 	ctx := context.Background()
 	database := seedAccess(t)
@@ -275,8 +319,10 @@ func TestTheContentRuleAsksItsFunctionOncePerSessionAndNeverUnderR9(t *testing.T
 		if !viewer.AnyPrivate {
 			t.Fatalf("%s resolves as %+v, want a deployment that holds a private project", person, viewer)
 		}
-		if calls := functionCalls(t, database, "session_owners", read, viewerArg(t, viewer)); len(calls) != 50 {
-			t.Errorf("%s's read over fifty sessions made %d calls of session_content_visible, want one a session", person, len(calls))
+		for _, mode := range planModes {
+			if calls := functionCalls(t, database, mode, read, viewerArg(t, viewer)); len(calls) != 50 {
+				t.Errorf("under %s, %s's read over fifty sessions made %d calls of session_content_visible, want one a session", mode, person, len(calls))
+			}
 		}
 	}
 	if _, err := database.Pool.Exec(ctx, `update projects set visibility = 'public'`); err != nil {
@@ -286,8 +332,10 @@ func TestTheContentRuleAsksItsFunctionOncePerSessionAndNeverUnderR9(t *testing.T
 	if viewer.AnyPrivate || !viewer.Open {
 		t.Fatalf("alice resolves as %+v with every project public, want an open viewer of no private project", viewer)
 	}
-	if calls := functionCalls(t, database, "session_owners", read, viewerArg(t, viewer)); len(calls) != 0 {
-		t.Errorf("with no private project, alice's read over fifty sessions made %d calls of session_content_visible, want none (R9)", len(calls))
+	for _, mode := range planModes {
+		if calls := functionCalls(t, database, mode, read, viewerArg(t, viewer)); len(calls) != 0 {
+			t.Errorf("under %s, with no private project, alice's read over fifty sessions made %d calls of session_content_visible, want none (R9)", mode, len(calls))
+		}
 	}
 	var passed int
 	if err := database.Pool.QueryRow(ctx, read, viewerArg(t, viewer)).Scan(&passed); err != nil {

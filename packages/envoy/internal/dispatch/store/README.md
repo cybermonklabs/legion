@@ -78,6 +78,12 @@ Migration `20261210180602_asks_fill_approved_carries_version` fills a missing `a
 It backfills existing requests and fills older builds' later writes, without overwriting an explicit member or rewriting events.
 The Database migrations section of `../../../cmd/dispatch/README.md` describes the match, refusals, locks and rollback.
 
+**A migration that drops or retypes a column the session rule functions read changes them around it.**
+`session_clause_visible` and `session_content_visible` have SQL-standard bodies (`begin atomic … end`), which PostgreSQL stores parsed, binding each name once when a migration creates them (`20261212064519_rule_functions_standard_bodies`).
+So PostgreSQL records their dependence on each table and column they read, and refuses to drop or retype such a column while they depend on it; a body that still reads the column records the dependence again.
+A migration that drops such a column first replaces the functions with bodies that do not read it.
+One that retypes such a column drops the functions, or replaces them with bodies that do not read it, before the type change, and creates them again after it, in the same migration.
+
 **A read at a past time binds each statement to the cut.**
 Package `internal/dispatch/asof` reads Dispatch as it stood at a past time, the cut.
 A route that answers `as_of` runs its present statements under a context that carries the cut (`asof.WithCut`).
