@@ -1,7 +1,7 @@
 import type { ReactNode } from "react";
 
 import { dsGhostHoverOnHead } from "../theme/classes";
-import { focusVisibleRing } from "../theme/shell-classes";
+import { focusVisibleRing, linkHoverText, linkText } from "../theme/shell-classes";
 
 /**
  * The design language's controls on the ask card and the issue header (the design's Part 3 and
@@ -24,6 +24,12 @@ export const dsGhostControlStart = `${dsGhostControl} -ml-2`;
  *  one that cannot refuse draw the same box. */
 export const dsControlBox =
   "ds-control inline-flex h-7 items-center rounded-md px-3 text-sm max-md:h-9";
+
+/** A text action of the card: words in link colour that do one thing, with no box drawn around
+ *  them - the jump to the answer, "Write a reply", and on Threads a reply's own Reply and Edit -
+ *  at the same one height as the card's other controls. */
+export const dsTextAction =
+  `ds-control inline-flex h-7 items-center text-sm font-medium max-md:h-9 ${linkText} ${linkHoverText}`;
 
 /** The trigger of the shared list (`components/MultiSelect.tsx`) where a ghost control stands:
  *  the same look as `dsGhostControl`, narrowing with the row it is in. The trigger is the button

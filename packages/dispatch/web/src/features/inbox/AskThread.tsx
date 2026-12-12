@@ -7,6 +7,7 @@ import { createPortal } from "react-dom";
 import type { ArtifactOwner, WriteMethod } from "../../api/client";
 import { holdReadThrough } from "../../api/read-bound";
 import type { Ask, AskRead, Comment, CommentWithTrees, OpenAskOwner } from "../../api/types";
+import { dsTextAction } from "../../components/design-controls";
 import { ARM_ON_PRESS } from "../../components/focus-place";
 import { useHeldThroughAnswer } from "../../components/held-press";
 import { QueryError } from "../../components/QueryError";
@@ -16,8 +17,6 @@ import { useSending } from "../../hooks/useSending";
 import { textPrimaryOnSurface } from "../../theme/classes";
 import {
   borderDefault,
-  linkHoverText,
-  linkText,
   pageInkText,
   pageLineBorder,
   pageQuietText,
@@ -949,7 +948,7 @@ export function AskThread({
       {pinned && !threadOnScreen
         ? pinnedBlock(
             <button
-              className={`ds-control inline-flex h-7 items-center text-sm font-medium max-md:h-9 ${linkText} ${linkHoverText}`}
+              className={dsTextAction}
               data-ask-answer-jump=""
               // The reader's place moves through the one module that records it, so the
               // landing correction does not read this jump as the reader's own scroll.

@@ -1,6 +1,7 @@
 import type { CSSProperties, ReactNode, Ref } from "react";
 
 import type { CommentWithTrees, MessageWithTrees } from "../../../api/types";
+import { dsTextAction } from "../../../components/design-controls";
 import {
   focusVisibleRing,
   pageInkText,
@@ -31,25 +32,36 @@ export function depthStyle(depth: number): CSSProperties {
 /** A control of an entry: its Reply and its Edit. */
 const ENTRY_CONTROL = `rounded-md px-1 font-medium underline ${pageMutedText} ${focusVisibleRing}`;
 
+/** The same control under a reply of a question's card on Threads, drawn as the card draws its
+ *  own text actions (`dsTextAction`): link colour, at the card's control height, 28 px on a
+ *  desktop and 36 px on a phone. It keeps the entry's 4 px either side, so its words stand where
+ *  they stood, and on a phone the 44 px press squares of Reply and Edit (styles.css) stay apart
+ *  across the 8 px between them. */
+const CARD_ENTRY_CONTROL = `${dsTextAction} rounded-md px-1 ${focusVisibleRing}`;
+
 /** An entry's controls, on one line in the page's own words, one group in this order: Reply,
  *  then Edit where the reader may edit the entry (`onEdit`). They stand under the words of an
  *  entry of a record (`RecordEntry`) and of a reply of a question's card in its record
- *  (`ThreadRecord.tsx`). */
+ *  (`ThreadRecord.tsx`), which draws them in its own look (`look="card"`). */
 export function EntryControls({
+  look,
   onEdit,
   onReply,
 }: {
+  /** Draws them as a question's card draws its text actions (`CARD_ENTRY_CONTROL`). */
+  readonly look?: "card";
   /** Opens the reader's own comment to edit; none where the entry takes no edit. */
   readonly onEdit?: () => void;
   readonly onReply: () => void;
 }): ReactNode {
+  const control = look === "card" ? CARD_ENTRY_CONTROL : ENTRY_CONTROL;
   return (
     <p className="flex gap-2 text-xs">
-      <button className={ENTRY_CONTROL} onClick={onReply} type="button" {...pageChrome}>
+      <button className={control} onClick={onReply} type="button" {...pageChrome}>
         {CONTROL_LABELS.reply}
       </button>
       {onEdit === undefined ? null : (
-        <button className={ENTRY_CONTROL} onClick={onEdit} type="button" {...pageChrome}>
+        <button className={control} onClick={onEdit} type="button" {...pageChrome}>
           {CONTROL_LABELS.edit}
         </button>
       )}
