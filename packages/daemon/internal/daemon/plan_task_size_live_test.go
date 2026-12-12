@@ -152,7 +152,7 @@ func TestPlanTaskSizeLive(t *testing.T) {
 	t.Cleanup(func() { _ = conn.Close(context.Background()) })
 	proof.step("c-size-document", func() {
 		stored, anchored := v16StoresSizes(doc, conn, key)
-		proof.note("version-16 build %s stored %d plans holding a size in its unit form", v16, len(stored)+1)
+		proof.note("version-16 build %s stored %d plans holding a size in its unit form, and %s, a copy of %s", v16, len(stored), anchored.name, stored[0].name)
 		if !d.stop() {
 			t.Fatal("stop the version-16 build")
 		}
@@ -170,7 +170,8 @@ func TestPlanTaskSizeLive(t *testing.T) {
 				schema.Version, size, sizeSince, sizeCreatableSince)
 		}
 		ordinaryReadsStoredSizes(doc, conn, key, stored)
-		ordinaryKeepsStoredSizes(doc, conn, key, stored, anchored)
+		ordinaryKeepsStoredSizes(doc, conn, key, stored)
+		ordinaryKeepsAnchoredSize(doc, conn, key, anchored)
 
 		if !d.stop() {
 			t.Fatal("stop the ordinary build before raising its disposable store")
@@ -263,52 +264,59 @@ type sizeStoredDocument struct {
 }
 
 // v16StoresSizes is the version-16 build storing, through its document API on issue, the plans
-// whose sizes the ordinary build then reads: stored-plan.md, whose task a holds size="90m" and task
-// b none, in one version; and stored-zero.md and stored-big.md, whose task a holds size="0m" and
-// size="10001m", counts outside 1..sizeMost that build took, each in a document and a second
-// numbered version. It stores last stored-anchored.md, a copy of stored-plan.md, and answers it
-// apart from the others, as the document the ordinary build's uploads over an open comment write
-// (ordinaryKeepsAnchoredSize). It fails the test unless each stored version holds each task's
-// opening line as it was written, the size in the unit form among them.
+// whose sizes the ordinary build then reads (stored): stored-plan.md, whose task a holds
+// size="90m" and task b none, in one version; and stored-zero.md and stored-big.md, whose task a
+// holds size="0m" and size="10001m", counts outside 1..sizeMost that build took, each in a
+// document and a second numbered version. It also stores anchored, stored-anchored.md, a copy of
+// stored-plan.md in one version, the document the ordinary build's uploads over an open comment
+// write (ordinaryKeepsAnchoredSize). Each is stored by v16StoresDocument.
 func v16StoresSizes(r *ownerStepsRig, conn *pgx.Conn, issue string) (stored []sizeStoredDocument, anchored sizeStoredDocument) {
-	t := r.t
-	t.Helper()
-	documents := []sizeStoredDocument{
+	r.t.Helper()
+	stored = []sizeStoredDocument{
 		{name: "stored-plan.md", versions: 1, tasks: []sizeTask{{"a", "90m", sizeBody}, {"b", "", "Check the change."}}},
 		{name: "stored-zero.md", versions: 2, tasks: []sizeTask{{"a", "0m", "Count the minutes."}}},
 		{name: "stored-big.md", versions: 2, tasks: []sizeTask{{"a", "10001m", "Count the minutes."}}},
-		{name: "stored-anchored.md", versions: 1, tasks: []sizeTask{{"a", "90m", sizeBody}, {"b", "", "Check the change."}}},
 	}
-	for index := range documents {
-		document := &documents[index]
-		document.id = r.document(document.name, sizeMarkdown(document.tasks...))
-		for version := 2; version <= document.versions; version++ {
-			var live sizeText
-			if err := r.personRead("/api/v1/artifacts/"+document.id+"/text", &live); err != nil {
-				t.Fatalf("the version-16 build's text read of %s: %v", document.name, err)
-			}
-			document.tasks[0].body = fmt.Sprintf("Count the minutes, version %d.", version)
-			status, body := sizeReplace(r, issue, document.name, live.Token, sizeMarkdown(document.tasks...))
-			what := fmt.Sprintf("the version-16 build's upload of version %d of %s", version, document.name)
-			if got := sizeWritten(r, what, http.StatusCreated, status, body); got != version {
-				t.Fatalf("%s stored version %d", what, got)
+	for index := range stored {
+		v16StoresDocument(r, conn, issue, &stored[index])
+	}
+	anchored = sizeStoredDocument{name: "stored-anchored.md", versions: 1, tasks: []sizeTask{{"a", "90m", sizeBody}, {"b", "", "Check the change."}}}
+	v16StoresDocument(r, conn, issue, &anchored)
+	return stored, anchored
+}
+
+// v16StoresDocument is the version-16 build storing document on issue: its first version, then
+// each later one up to document.versions, giving task a new text, and it sets document.id. It
+// fails the test unless each stored version holds each task's opening line as it was written, the
+// size in the unit form among them.
+func v16StoresDocument(r *ownerStepsRig, conn *pgx.Conn, issue string, document *sizeStoredDocument) {
+	t := r.t
+	t.Helper()
+	document.id = r.document(document.name, sizeMarkdown(document.tasks...))
+	for version := 2; version <= document.versions; version++ {
+		var live sizeText
+		if err := r.personRead("/api/v1/artifacts/"+document.id+"/text", &live); err != nil {
+			t.Fatalf("the version-16 build's text read of %s: %v", document.name, err)
+		}
+		document.tasks[0].body = fmt.Sprintf("Count the minutes, version %d.", version)
+		status, body := sizeReplace(r, issue, document.name, live.Token, sizeMarkdown(document.tasks...))
+		what := fmt.Sprintf("the version-16 build's upload of version %d of %s", version, document.name)
+		if got := sizeWritten(r, what, http.StatusCreated, status, body); got != version {
+			t.Fatalf("%s stored version %d", what, got)
+		}
+	}
+	for version := 1; version <= document.versions; version++ {
+		var markdown string
+		if err := conn.QueryRow(t.Context(), `select markdown from artifact_versions where artifact_id = $1 and number = $2`, document.id, version).Scan(&markdown); err != nil {
+			t.Fatalf("read version %d of %s from the store: %v", version, document.name, err)
+		}
+		for _, task := range document.tasks {
+			if !strings.Contains(markdown, sizeOpening(task)) {
+				t.Fatalf("the version-16 build stored version %d of %s as %q, which does not open task %s as %q", version, document.name, markdown, task.id, sizeOpening(task))
 			}
 		}
-		for version := 1; version <= document.versions; version++ {
-			var markdown string
-			if err := conn.QueryRow(t.Context(), `select markdown from artifact_versions where artifact_id = $1 and number = $2`, document.id, version).Scan(&markdown); err != nil {
-				t.Fatalf("read version %d of %s from the store: %v", version, document.name, err)
-			}
-			for _, task := range document.tasks {
-				if !strings.Contains(markdown, sizeOpening(task)) {
-					t.Fatalf("the version-16 build stored version %d of %s as %q, which does not open task %s as %q", version, document.name, markdown, task.id, sizeOpening(task))
-				}
-			}
-		}
-		r.note("the version-16 build stored %s (%s), %d version(s), its task a opening %q", document.name, document.id, document.versions, sizeOpening(document.tasks[0]))
 	}
-	last := len(documents) - 1
-	return documents[:last], documents[last]
+	r.note("the version-16 build stored %s (%s), %d version(s), its task a opening %q", document.name, document.id, document.versions, sizeOpening(document.tasks[0]))
 }
 
 // ordinaryRefusesSize is the ordinary build's refusal of a new size on issue, each answer recorded.
@@ -363,12 +371,10 @@ func ordinaryReadsStoredSizes(r *ownerStepsRig, conn *pgx.Conn, issue string, st
 // quote-anchored edit rewriting the task, an edit of the task's attributes and an insert of a new
 // task holding a size, and so is each write that sets a size to 0 or 10001, each leaving the
 // document as it was. A whole-document upload repeating a's size, as 90m and as 90, is taken and a
-// keeps 90m; one giving b 90m is refused. The same two uploads of anchored, stored-plan.md's copy,
-// over an open comment anchored in a's text, are taken too (ordinaryKeepsAnchoredSize). The
-// removal of a's size is taken. A Yjs update that sets a's size to 45, as a page built at
-// 6cece6d2631c sends it, is stored and versioned as 45m, and every read gives 45 (pageGivesSize).
-// The creation of a document holding 90m is refused.
-func ordinaryKeepsStoredSizes(r *ownerStepsRig, conn *pgx.Conn, issue string, stored []sizeStoredDocument, anchored sizeStoredDocument) {
+// keeps 90m; one giving b 90m is refused; the removal of a's size is taken. A Yjs update that sets
+// a's size to 45, as a page built at 6cece6d2631c sends it, is stored and versioned as 45m, and
+// every read gives 45 (pageGivesSize). The creation of a document holding 90m is refused.
+func ordinaryKeepsStoredSizes(r *ownerStepsRig, conn *pgx.Conn, issue string, stored []sizeStoredDocument) {
 	t := r.t
 	t.Helper()
 	for index := range stored {
@@ -426,7 +432,6 @@ func ordinaryKeepsStoredSizes(r *ownerStepsRig, conn *pgx.Conn, issue string, st
 	}
 	status, body := sizeReplace(r, issue, plan.name, current.Live.Token, sizeMarkdown(a, withSize(b, a.size)))
 	requireRefusedUnchanged(r, conn, fmt.Sprintf("the whole-document upload giving task b, which holds no size, size=%q", a.size), sizeStaged, plan.id, current, status, body)
-	ordinaryKeepsAnchoredSize(r, conn, issue, anchored)
 
 	status, body = sizeEdit(r, plan.id, a.id, "")
 	plan.versions = sizeWritten(r, "the attribute edit removing task a's size", http.StatusOK, status, body)

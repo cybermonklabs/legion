@@ -97,11 +97,7 @@ A write that changes `a`'s size is refused naming `a`, its type and the count 90
 A write that gives a size to a task that holds none is refused saying the build reads the attribute but cannot write it yet: the same three giving `b` size 30, an insert at the document's end of a new task holding size 30, and attribute edits setting `b`'s size to 0 and to 10001.
 A whole-document upload repeating `a`'s size as `90m`, and another as `90`, each with new text, is taken, and `a` keeps `size="90m"`.
 One giving `b`, which holds no size, `size="90m"` is refused with the document unchanged.
-Then the driver opens a comment on `stored-anchored.md` through `POST /api/v1/issues/{key}/comments`, anchored on the quote `Make the change` in `a`'s text (`ordinaryKeepsAnchoredSize`), and reads it back through `GET /api/v1/comments/{id}`: open, its anchor quoting those words and not orphaned.
-An upload over an open anchor writes its target into a copy of the document first, where it marks the anchor again (docs' `ReplaceText`).
-Two whole-document uploads of `stored-anchored.md`, from the token of its live text holding the comment, repeat `a`'s size as `90m` and then as `90`, each giving `b`, a paragraph outside the quote, new text.
-Each is taken; its version, the live text and `/api/v2`'s read hold `b`'s new text and `a` with `size="90m"`, every read and the daemon's plan read give 90, and the comment still reads open, anchored on its quote and not orphaned.
-In `stored-plan.md` again, an attribute edit removing `a`'s size is taken, and every read then lists no size on `a`.
+An attribute edit removing `a`'s size is taken, and every read then lists no size on `a`.
 Then a page built at `6cece6d2631c` sets `a`'s size to 45 through the document's room, as that page's editor sends it (`sizePageSetsSize`).
 The driver plays the page over the room's Hocuspocus framing: it dials `/ws/doc/{id}` as `step-records` in `X-Dispatch-User`, with `schema_version=16`, `schema_creatable=16` and the token `16` that the page presents, takes the room's document, and sends one update that sets the `plan_task` element's `size` to the number 45, written as lib0 writes a JavaScript integer.
 It requires the room to grant the token `read-write`, `a` to hold no size before the update, and the room to answer the update with SyncStatus 1, applied and stored, within 30 s.
@@ -109,6 +105,10 @@ The room checks no element of a browser's update, so the ordinary build takes it
 The driver waits up to 30 s for the live text to settle at the next version.
 It requires the live text, `/api/v2`'s read and that version to hold `a` with `size="45m"` and `b` with none, and the live text, `/api/v2`'s document and version reads, the blocks read, the version read and the daemon's plan read to give `a`'s size as 45.
 The creation of a document holding `size="90m"` is refused, and no document is written.
+Then the driver opens a comment on `stored-anchored.md` through `POST /api/v1/issues/{key}/comments`, anchored on the quote `Make the change` in `a`'s text (`ordinaryKeepsAnchoredSize`), and reads it back through `GET /api/v1/comments/{id}`: open, its anchor quoting those words and not orphaned.
+An upload over an open anchor writes its target into a copy of the document first, where it marks the anchor again (docs' `ReplaceText`).
+Two whole-document uploads of `stored-anchored.md`, from the token of its live text holding the comment, repeat `a`'s size as `90m` and then as `90`, each giving `b`, a paragraph outside the quote, new text.
+Each is taken; its version, the live text and `/api/v2`'s read hold `b`'s new text and `a` with `size="90m"`, every read and the daemon's plan read give 90, and the comment still reads open, anchored on its quote and not orphaned.
 The update of a typed block's attribute by the head's own browser editor is not the driver's: the editor refuses it itself, which `packages/proof-editor/tests/manifest-schema.test.ts`'s test "task skills and docs are created at 16, size is read from 16 and created from 18, and a version-15 editor knows none of them" holds (its editor at this manifest throws on `setBlockAttributes("task", { size: 90 })`).
 
 The candidate creates `size="90"`, changes it to 45, removes it, and writes 120, 1 and 10000 through the edit route, one version each.
@@ -178,7 +178,7 @@ The other control `c-size-document` names, which restores `main`'s two sentences
 - Refuse only a size that the held document lacks, as the store's own rule does: in `refuseSetMinutes` in `packages/envoy/internal/dispatch/pmdoc/schema.go`, the step of `refuseUncreatable` that judges each `minutes` value on its own block, pass every value this build cannot create, so only the element check refuses it, and only where the document the write starts from holds no `size` at all.
   The refusal of the whole-document upload changing `a`'s size to 45 must fail, and those of the other writes on `a` and `b` after it.
 
-- Judge the scratch copy of a whole-document upload against an empty document instead of the held one: in `ReplaceText` in `packages/envoy/internal/dispatch/docs/mutation.go`, write the target into the scratch document with `pmdoc.Update(txn, scratchFragment, target)` in place of `pmdoc.UpdateHolding(txn, scratchFragment, target, current)`.
+- Judge the scratch copy of a whole-document upload against an empty document instead of the tree it writes: in `ReplaceText` in `packages/envoy/internal/dispatch/docs/mutation.go`, write the target into the scratch document with `pmdoc.Update(txn, scratchFragment, target)` in place of `pmdoc.UpdateHolding(txn, scratchFragment, target, target)`.
   The first upload of `stored-anchored.md` over its open comment, repeating `a`'s size as `90m`, must fail; no write before it writes a scratch copy, since none is a whole-document upload over an open anchor.
 
 - Refuse the change in the markdown write alone: in `packages/proof-editor/src/typed-block-commands.ts`, `clientAttributes`, drop the refusal of an attribute value the editor cannot create yet, so the editor's update of a typed block's attribute refuses no size and only the parse of a markdown write does.

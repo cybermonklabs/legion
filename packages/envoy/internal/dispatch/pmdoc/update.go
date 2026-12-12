@@ -43,21 +43,10 @@ func UpdateHolding(txn *crdt.Transaction, frag *crdt.YXmlFragment, want, held *N
 	return writeDocument(txn, frag, want, func() *Node { return held })
 }
 
-// UpdateDocument is Update of want, a tree its holder has already validated, without validating
-// it again. It is a write like any other, so it refuses what Update refuses (refuseUncreatable).
-// The zero ValidDocument is Update's error for a nil document.
-func UpdateDocument(txn *crdt.Transaction, frag *crdt.YXmlFragment, want ValidDocument) error {
-	if err := updateShape(txn, frag, want.doc); err != nil {
-		return err
-	}
-	return writeDocument(txn, frag, want.doc, heldInFragment(frag))
-}
-
-// UpdateDocumentHolding is UpdateDocument judged against held, the document the write starts
-// from, as UpdateHolding judges a write, rather than against what frag holds: an edit stamps the
-// block ids frag lacks or repeats on the tree it starts from, and that stamped tree, not frag,
-// holds each block under the id the write gives it.
-func UpdateDocumentHolding(txn *crdt.Transaction, frag *crdt.YXmlFragment, want ValidDocument, held *Node) error {
+// UpdateDocument is UpdateHolding of want, a tree its holder has already validated, without
+// validating it again: it writes want into frag, judged against held, the document the write
+// starts from (refuseUncreatable). The zero ValidDocument is Update's error for a nil document.
+func UpdateDocument(txn *crdt.Transaction, frag *crdt.YXmlFragment, want ValidDocument, held *Node) error {
 	if err := updateShape(txn, frag, want.doc); err != nil {
 		return err
 	}

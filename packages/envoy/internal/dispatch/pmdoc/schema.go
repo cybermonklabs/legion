@@ -499,11 +499,13 @@ func minutesDigits(value any) string {
 }
 
 // refuseSetMinutes is the step of refuseUncreatable that judges each `minutes` value nodes hold on
-// the block it stands on, naming the first it refuses in document order, or nil. A value the block
-// of the same id and type in held, the document the write starts from, holds already, in either
-// spelling, is kept, any count among them. Where this build cannot create the attribute yet, every
-// other value is refused: one that changes the count such a block holds, naming that count, which
-// the write may give again or remove (heldMinutesRefusal), and one on a block that holds none
+// the block it stands on, naming the first it refuses in document order, or nil. A value that a
+// block of the same id and type in held, the document the write starts from, holds already, in
+// either spelling, is kept, any count among them: where held holds that id on two such blocks, as
+// a browser's copy of a block leaves them until a settlement stamps the copy, either one's value.
+// Where this build cannot create the attribute yet, every other value is refused: one on a block
+// whose id such a block holds a count under, naming the count the first of them holds, which the
+// write may give again or remove (heldMinutesRefusal), and one on a block that holds none
 // (uncreatableRefusal). So until the raise that creates plan_task's size, no API or markdown write
 // sets or changes one, even in a document that holds sizes. The room takes a browser's Yjs update
 // unchecked, though, so a page of the version-16 build that stored the form sets and changes sizes
@@ -514,7 +516,7 @@ func minutesDigits(value any) string {
 // any other value (parseTypedAttributeValue). held answers nil for a write that starts from
 // nothing, and is called only where nodes hold a value to compare.
 func refuseSetMinutes(nodes []*Node, held func() *Node) error {
-	var kept map[string]*Node
+	var kept map[string][]*Node
 	var refusal error
 	for _, root := range nodes {
 		Walk(root, func(node *Node) bool {
@@ -538,12 +540,12 @@ func refuseSetMinutes(nodes []*Node, held func() *Node) error {
 				if kept == nil {
 					kept = heldTypedBlocks(held)
 				}
-				before, holds := heldMinutes(kept, node, attribute.Name)
+				counts := heldMinutes(kept, node, attribute.Name)
 				after, ok := heldMinutesValue(value)
 				switch {
-				case holds && ok && before == after:
-				case !creates && holds:
-					refusal = heldMinutesRefusal(node, attribute.Name, before)
+				case ok && slices.Contains(counts, after):
+				case !creates && len(counts) > 0:
+					refusal = heldMinutesRefusal(node, attribute.Name, counts[0])
 				case !creates:
 					refusal = uncreatableRefusal(element)
 				default:
@@ -562,42 +564,46 @@ func refuseSetMinutes(nodes []*Node, held func() *Node) error {
 	return nil
 }
 
-// heldTypedBlocks is each typed block held holds, by its id, its first where two share one; an
-// empty map for a nil held or one that answers nil.
-func heldTypedBlocks(held func() *Node) map[string]*Node {
-	blocks := map[string]*Node{}
+// heldTypedBlocks is each typed block held holds, by its id, every holder of an id in document
+// order; an empty map for a nil held or one that answers nil.
+func heldTypedBlocks(held func() *Node) map[string][]*Node {
+	blocks := map[string][]*Node{}
 	if held == nil {
 		return blocks
 	}
 	Walk(held(), func(node *Node) bool {
 		if id, named := node.Attrs.BlockID.Get(); named && IsTypedBlock(node.Type) {
-			if _, repeated := blocks[id]; !repeated {
-				blocks[id] = node
-			}
+			blocks[id] = append(blocks[id], node)
 		}
 		return true
 	})
 	return blocks
 }
 
-// heldMinutes is the count the block of node's id and type in kept (heldTypedBlocks) holds under
-// its `minutes` attribute name, and whether it holds one.
-func heldMinutes(kept map[string]*Node, node *Node, name string) (float64, bool) {
+// heldMinutes is each count the blocks of node's id and type in kept (heldTypedBlocks) hold under
+// their `minutes` attribute name, in document order; none for a node that has no id.
+func heldMinutes(kept map[string][]*Node, node *Node, name string) []float64 {
 	id, named := node.Attrs.BlockID.Get()
 	if !named {
-		return 0, false
+		return nil
 	}
-	prior, found := kept[id]
-	if !found || prior.Type != node.Type {
-		return 0, false
+	var counts []float64
+	for _, prior := range kept[id] {
+		if prior.Type != node.Type {
+			continue
+		}
+		if count, holds := heldMinutesValue(prior.Attrs.Block[name]); holds {
+			counts = append(counts, count)
+		}
 	}
-	return heldMinutesValue(prior.Attrs.Block[name])
+	return counts
 }
 
 // heldMinutesRefusal is the refusal of a write that changes count, the `minutes` value attribute
-// name of node's block holds already, where this build cannot create the attribute yet. It names
-// the block and the count, which the write may give again or remove: an attribute edit gives the
-// count as the number, and markdown in either spelling.
+// name of node's block holds already (the first of them, where two blocks hold node's id), where
+// this build cannot create the attribute yet. It names the block and the count, which the write
+// may give again or remove: an attribute edit gives the count as the number, and markdown in either
+// spelling.
 func heldMinutesRefusal(node *Node, name string, count float64) error {
 	digits := strconv.FormatUint(uint64(count), 10)
 	return fmt.Errorf("%w: typed block %q of type %q holds attribute %q as %s, and this Dispatch build cannot change it yet: give it %s (in markdown, %s or %sm), or remove it",
