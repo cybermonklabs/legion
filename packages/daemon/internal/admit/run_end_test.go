@@ -10,6 +10,7 @@ import (
 	"slices"
 	"sort"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -30,8 +31,12 @@ import (
 func appliedFactKinds(t *testing.T) []string {
 	t.Helper()
 	kinds := map[string]bool{}
+	bySource := map[string]map[string]bool{}
 	collect := func(file, receiver, function string) {
 		t.Helper()
+		if bySource[file] == nil {
+			bySource[file] = map[string]bool{}
+		}
 		parsed, err := parser.ParseFile(token.NewFileSet(), file, nil, 0)
 		if err != nil {
 			t.Fatalf("parse %s: %v", file, err)
@@ -58,6 +63,7 @@ func appliedFactKinds(t *testing.T) []string {
 				for _, typ := range types {
 					if sel, ok := typ.(*ast.SelectorExpr); ok && sel.X.(*ast.Ident).Name == "intake" {
 						kinds[sel.Sel.Name] = true
+						bySource[file][sel.Sel.Name] = true
 					}
 				}
 				return true
@@ -68,12 +74,55 @@ func appliedFactKinds(t *testing.T) []string {
 		}
 	}
 	collect("../workflow/engine.go", "Engine", "apply")
-	collect("admit.go", "Admission", "applyFact")
+	collect("admit.go", "operation", "applyFact")
 	var list []string
 	for kind := range kinds {
 		list = append(list, kind)
 	}
 	sort.Strings(list)
+	// Each scan must find exactly its own baseline, including kinds the other scan also finds.
+	// Add a new handled kind to its scan's list; remove a deliberately dropped one from that list.
+	baselines := map[string]string{
+		"../workflow/engine.go": `
+			BackwardMove BasePush BasisChangesRead CatchUpApplied CheckBound CheckLookEnded CheckReport
+			CheckWakeDue ClaimFailed ClaimLaunched ClaimReady ClaimWriteRefused CloseChecksRead CloseRoot
+			ConflictConfirmDone ControllerMemoryGuardKill ControllerTick CutoverMergerRepair DaemonBooted
+			DefectReport DefectWithdrawal DispatchApprovalMoved DispatchArtifact DispatchAskClosed
+			DispatchAskOpened DispatchAskReply DispatchAskRestored DispatchIssue DispatchResultChanged
+			EntrySweep ForwardMergeComputed GateAboveDispatch GateRegistered GateRequestFound HandoffComplete
+			LingerExpired ListenerWake MemoryGuardKill MergeQueueReadDone MergeSnapshotRead
+			OwnersAcceptanceRepair PendingBasisRead PlanGiven PodBackstopDue PullRequestBranchReadDone
+			PullRequestChecks PullRequestClosed PullRequestDequeued PullRequestLinkReadDone
+			PullRequestMergeStateUnread PullRequestMergeability PullRequestMerged PullRequestMissing
+			PullRequestOpened PullRequestReview PullRequestReviewRequests PullRequestSynchronized Push
+			ReparentRead RestartPhase RetroBoundEnded RetroReport RetryOrEscalate SessionLost
+			SessionStoreFault SignOff TaskStopped VolumeNearFull WorkerBackgroundStalled WorkerSilent`,
+		"admit.go": `
+			ChildAdoption ControllerTick DispatchConsumerPosition DispatchIssue EntrySweep Handover
+			LingerDeadline OwedPass P0BoundChanged SignalDeadline TaskConfirmed`,
+	}
+	for file, baseline := range baselines {
+		actual := bySource[file]
+		if len(actual) == 0 {
+			t.Fatalf("%s fact-kind scan found no kinds", file)
+		}
+		known := strings.Fields(baseline)
+		for _, kind := range known {
+			if !actual[kind] {
+				t.Fatalf("%s fact-kind scan lost %s: take it off that scan's baseline only if the handler no longer handles it", file, kind)
+			}
+		}
+		for kind := range actual {
+			if !slices.Contains(known, kind) {
+				t.Fatalf("%s fact-kind scan found %s, which its baseline lacks: add it", file, kind)
+			}
+		}
+	}
+	for file := range bySource {
+		if _, ok := baselines[file]; !ok {
+			t.Fatalf("%s fact-kind scan has no baseline: add one", file)
+		}
+	}
 	if len(list) < 40 {
 		t.Fatalf("read %d fact kinds (%v), want the engine's and admission's whole lists", len(list), list)
 	}
@@ -446,6 +495,8 @@ func zeroFact(t *testing.T, kind string) intake.Fact {
 		intake.ListenerWake{}, intake.PodBackstopDue{}, intake.WorkerSilent{}, intake.WorkerBackgroundStalled{},
 		intake.ControllerTick{}, intake.SignalDeadline{}, intake.ChildAdoption{}, intake.DispatchConsumerPosition{}, intake.EntrySweep{},
 		intake.LingerDeadline{}, intake.OwedPass{},
+		// A role's agent taking its task: admission owes a pass for it and moves no phase.
+		intake.TaskConfirmed{},
 		intake.Handover{}, intake.CloseRoot{}, intake.ControllerMemoryGuardKill{}, intake.PendingBasisRead{},
 		intake.BasisChangesRead{}, intake.ReparentRead{}, intake.TaskJoined{}, intake.CloseChecksRead{}, intake.MergeSnapshotRead{}, intake.DispatchResultChanged{},
 		// An older issue's merge read, which names no issue here, so it moves nothing.

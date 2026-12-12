@@ -3725,7 +3725,7 @@ func (w *workflowRuntime) pollHoldReleaseWith(ctx context.Context, reader positi
 		}
 		hold, target := w.admission.Holds(), w.admission.Target()
 		// A position short of the target releases nothing, yet admission's release runs a whole pass
-		// on it (Admission.release). The ack floor moves at almost every tick while a backlog drains,
+		// on it (admit.operation.release). The ack floor moves at almost every tick while a backlog drains,
 		// so applying each such reading would run one pass after another for the whole hold and
 		// starve the consumer the hold waits for. Only a reached position is applied; the passes the
 		// line owes meanwhile run as every other fact's do.
@@ -3986,11 +3986,11 @@ func (w *workflowRuntime) claimReady(c supervise.Claim) {
 }
 
 // taskConfirmed applies the fact that a role's agent took the work the daemon gave it
-// (supervise's Deps.TaskConfirmed): admission decides on it whether a root whose architect owed
-// that task now waits on a person (workflow's ReconcileAwaiting), which otherwise waits for the
-// next tick. The machine calls it inside its own decision, so the fact is applied on a goroutine
-// of its own, bounded by readyReleaseTimeout; a failure is logged and not the daemon's end, since
-// the tick decides the same thing again.
+// (supervise's Deps.TaskConfirmed): admission owes a pass on it, and that owed pass, within one
+// rest, decides whether a root whose architect owed that task now waits on a person (workflow's
+// ReconcileAwaiting), which otherwise waits for the next tick. The machine calls it inside its
+// own decision, so the fact is applied on a goroutine of its own, bounded by readyReleaseTimeout;
+// a failure is logged and not the daemon's end, since the tick decides the same thing again.
 func (w *workflowRuntime) taskConfirmed(c supervise.Claim) {
 	if c.Issue == "" || c.Role == claim.RoleController {
 		return
