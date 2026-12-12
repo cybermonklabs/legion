@@ -53,7 +53,7 @@ func TestMessagesOnAKeyWaitBehindAFailedDelivery(t *testing.T) {
 	var failedOnce atomic.Bool
 	e := newEngine(t, engine.Config{Pool: st.PG(), Project: "p", Messages: []engine.MessageHandler{{Kind: pingKind, Owner: "test",
 		Handle: func(ctx context.Context, tx pg.Tx, _ engine.Key, payload []byte) error {
-			if strings.Contains(string(payload), `"n": 1`) && failedOnce.CompareAndSwap(false, true) {
+			if strings.Contains(string(payload), `"n":1`) && failedOnce.CompareAndSwap(false, true) {
 				return errors.New("first delivery fails")
 			}
 			return insert(ctx, tx, "handled", string(payload))
@@ -77,7 +77,7 @@ func TestMessagesOnAKeyWaitBehindAFailedDelivery(t *testing.T) {
 	if err := st.Pool().QueryRow(context.Background(), `select v from handled order by id limit 1`).Scan(&first); err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(first, `"n": 1`) {
+	if !strings.Contains(first, `"n":1`) {
 		t.Fatalf("second message overtook the failed first message: first delivered %s", first)
 	}
 }

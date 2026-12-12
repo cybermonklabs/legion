@@ -40,13 +40,13 @@ func forgetStatement(f *FactMark) pg.Statement {
 
 // sendStatement queues a message to key, due at once.
 func sendStatement(project string, key Key, kind MessageKind, payload []byte) pg.Statement {
-	return pg.Write(`insert into messages (project, key, kind, payload) values ($1, $2, $3, $4::jsonb)`,
+	return pg.Write(`insert into messages (project, key, kind, payload) values ($1, $2, $3, $4)`,
 		project, key.String(), string(kind), string(payload))
 }
 
 // sendAtStatement queues a message to key, due at due.
 func sendAtStatement(project string, key Key, kind MessageKind, payload []byte, due time.Time) pg.Statement {
-	return pg.Write(`insert into messages (project, key, kind, payload, due_at) values ($1, $2, $3, $4::jsonb, $5)`,
+	return pg.Write(`insert into messages (project, key, kind, payload, due_at) values ($1, $2, $3, $4, $5)`,
 		project, key.String(), string(kind), string(payload), due)
 }
 

@@ -9,9 +9,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 )
 
-// PostgreSQL's jsonb representation inserts spaces between array elements. A valid payload within
-// PayloadMax must still commit when its jsonb text representation is larger than PayloadMax.
-func TestAValidPayloadAtTheBoundSurvivesJSONBFormatting(t *testing.T) {
+// A valid payload at the input bound is stored as the same bytes, without JSONB expansion.
+func TestAValidPayloadAtTheBoundIsStoredExactly(t *testing.T) {
 	t.Parallel()
 	st := storeRig(t, "")
 	e := newEngine(t, engine.Config{Pool: st.PG(), Project: "p"})
@@ -28,7 +27,7 @@ func TestAValidPayloadAtTheBoundSurvivesJSONBFormatting(t *testing.T) {
 	if err != nil {
 		t.Fatalf("valid %d-byte payload was refused: %v", len(payload), err)
 	}
-	if got := count(t, st, `select count(*) from messages where octet_length(payload::text) > $1`, engine.PayloadMax); got != 1 {
-		t.Fatalf("%d stored messages have the expected expanded jsonb representation, want 1", got)
+	if got := count(t, st, `select count(*) from messages where octet_length(payload) = $1 and payload = $2`, len(payload), payload); got != 1 {
+		t.Fatalf("%d stored messages match the input bytes, want 1", got)
 	}
 }
