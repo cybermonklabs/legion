@@ -548,8 +548,7 @@ harness_test(
     ],
 )
 
-# Job test: the release credential check. Its rule-8 cases on the real release.yaml copy the file
-# and the two names actions its names jobs use into a fixture, so those are inputs too.
+# Job test: the release credential check.
 harness_test(
     name = "check_release_credentials_test",
     src = "check-release-credentials.test.sh",
@@ -558,9 +557,6 @@ harness_test(
         "shell_commands.py",
         "test-lib.sh",
         "workflow_conditions.py",
-        "//:.github/workflows/release.yaml",
-        "//.github/actions/private-names-packed-plugin:all_files",
-        "//.github/actions/private-names-release-notes:all_files",
     ],
 )
 

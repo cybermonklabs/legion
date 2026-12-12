@@ -66,27 +66,12 @@
 #    without one the step exits 127 and the job carries on: that is what left every legion
 #    release's "## Worker image" section unwritten until release.yaml's worker_image_release,
 #    a job that checked nothing out, got its checkout.
-# 8. A step that starts publishing a package waits for the private-name check of what it publishes.
-#    A step downloads the artifact its `with.name` names when it uses actions/download-artifact,
-#    and the one its `with.artifact` names when it uses a local action. A names job maps
-#    secrets.PRIVATE_NAME_TERMS and checks output of the jobs it needs: the artifacts its steps
-#    download. In any other job, a step whose `if:` tests `needs.<build>.result == 'success'` for a
-#    build a names job needs, as a conjunction (no `||`), is the first step of a package's chain:
-#    that step and each later step of its job whose `if:` reads `steps.<id>.` of a step already in
-#    the chain. That first `if:` also tests `needs.<N>.result == 'success'` for each names job N
-#    of that build, else a finding of N publishes anyway, unless all five of these hold. Each
-#    step of a job can read each file an earlier step of the job downloaded, so what the chain's
-#    own steps download does not bound what it publishes. (1) Each artifact N scans is known: N
-#    downloads it by a plain name, a string holding no `${{`. (2) A names job of that build scans
-#    an artifact a step of the chain downloads, so that names job checks the chain. (3) No step of
-#    the job, from its first step to the chain's last, downloads an artifact N scans. (4) No step
-#    in that span downloads by `pattern`, with no name, or with a name that is not plain text.
-#    (5) No `run:` of a step in that span names an artifact N scans, as text. A `run:` that
-#    downloads artifacts without naming them, by a pattern or a variable say, is not read. So
-#    release.yaml's codex_envoy_names and claude_envoy_names both need claude_envoy_build: the
-#    Claude chain ends before the Codex tarball's download and does not wait for
-#    codex_envoy_names, and the Codex download, which comes after the Claude tarball's, waits for
-#    both.
+# 8. A step that starts publishing a build job's output waits for that output's private-name check.
+#    A names job maps secrets.PRIVATE_NAME_TERMS and checks the output of each job it needs.
+#    In any other job, a step whose `if:` tests `needs.<build>.result ==
+#    'success'` for such a build, as a conjunction (no `||`), is the first step of that package's
+#    chain, since every later step of it reads the step before it: that `if:` also tests
+#    `needs.<names job>.result == 'success'`. Else a finding of the names job publishes anyway.
 #    An `if:` that joins packages with `||`, such as the setup-node step that serves every npm
 #    publish, is no step of one package and is not read. A names job also brings in, through its
 #    steps and the local composite actions they use at any depth (read as the paragraph below
@@ -832,135 +817,35 @@ def check_conditions(path: Path, jobs: Mapping) -> None:
             )
 
 
-# 8. A step that starts publishing a package waits for the names jobs that check what it publishes.
+# 8. A step that starts publishing a build's output waits for the names job that checks it.
 NAMES_SECRET = re.compile(
     r"(?<![\w./-])secrets\s*(?:\.\s*PRIVATE_NAME_TERMS\b|\[\s*['\"]PRIVATE_NAME_TERMS['\"]\s*\])",
     re.IGNORECASE,
 )
 SUCCESS_TEST = re.compile(NEEDS_REF + r"result\s*==\s*'success'", re.IGNORECASE)
-# A step's output read by id, by dot (`steps.x.outcome`) or by index (`steps['x'].outcome`).
-STEPS_REF = re.compile(
-    r"\bsteps\s*(?:\.\s*([\w-]+)|\[\s*['\"]([\w-]+)['\"]\s*\])\s*\.", re.IGNORECASE
-)
-DOWNLOAD_ARTIFACT = "actions/download-artifact"
-
-
-def download_of(step) -> tuple[bool, str | None]:
-    """Whether the step downloads an artifact, and the artifact's name when the step gives it as
-    plain text: the `with.name` of an actions/download-artifact step, or the `with.artifact` of a
-    step that uses a local action. The name is None when the step gives none (a download by
-    `pattern`, or of every artifact of the run, as an empty name is too) or gives one that is not
-    plain text (not a string, or one holding `${{`)."""
-    uses = step.get("uses") if isinstance(step, Mapping) else None
-    if not isinstance(uses, str):
-        return False, None
-    with_ = step.get("with") if isinstance(step.get("with"), Mapping) else {}
-    if uses.split("@", 1)[0].lower() == DOWNLOAD_ARTIFACT:
-        value = with_.get("name")
-    elif uses.startswith("./") and "artifact" in with_:
-        value = with_.get("artifact")
-    else:
-        return False, None
-    return True, value if isinstance(value, str) and value and "${{" not in value else None
-
-
-def artifacts_of(steps: list) -> set[str] | None:
-    """The artifacts the steps download (download_of). None when that is unknown: no download at
-    all, or one whose name is not given as plain text."""
-    found: set[str] = set()
-    for step in steps:
-        downloads, artifact = download_of(step)
-        if not downloads:
-            continue
-        if artifact is None:
-            return None
-        found.add(artifact)
-    return found or None
-
-
-def chain_of(steps: list, first: int) -> list[int]:
-    """The positions of the package chain the step at first starts: that step, and each later step
-    of its job whose `if:` reads `steps.<id>.` of a step already in the chain (an id compared
-    case-insensitively, as GitHub reads the context)."""
-    chain = []
-    ids = set()
-    for position in range(first, len(steps)):
-        step = steps[position]
-        if not isinstance(step, Mapping):
-            continue
-        cond = step.get("if")
-        reads = {
-            (match.group(1) or match.group(2)).lower()
-            for match in STEPS_REF.finditer(cond if isinstance(cond, str) else "")
-        }
-        if position > first and not reads & ids:
-            continue
-        chain.append(position)
-        if isinstance(step.get("id"), str):
-            ids.add(step["id"].lower())
-    return chain
 
 
 def check_names_gates(path: Path, jobs: Mapping) -> None:
     names_of: dict[str, list[str]] = {}
-    scanned: dict[str, set[str] | None] = {}
     for name, job in jobs.items():
         if isinstance(job, Mapping) and any(NAMES_SECRET.search(text) for _, _, text in texts_of(job)):
-            steps = job.get("steps") if isinstance(job.get("steps"), list) else []
-            scanned[str(name)] = artifacts_of(steps)
             for build in needs_of(job):
                 names_of.setdefault(str(build).lower(), []).append(str(name))
     for name, job in jobs.items():
         if not isinstance(job, Mapping) or not isinstance(job.get("steps"), list):
             continue
-        steps = job["steps"]
-        for index, step in enumerate(steps):
+        for index, step in enumerate(job["steps"]):
             cond = step.get("if") if isinstance(step, Mapping) else None
             if not isinstance(cond, str) or "||" in cond:
                 continue
             tested = {
                 (match.group(1) or match.group(2)).lower() for match in SUCCESS_TEST.finditer(cond)
             }
-            gated = [
-                (build, names) for build, names in names_of.items()
-                if build in tested and str(name) not in names
-            ]
-            if not gated:
-                continue
-            chain = chain_of(steps, index)
-            in_chain = {download_of(steps[at])[1] for at in chain} - {None}
-            # The span a skip rests on: each step of the job from its first to the chain's last,
-            # since a step of the chain can read each file an earlier step of the job downloaded.
-            span = steps[: chain[-1] + 1]
-            in_span = [download_of(each) for each in span]
-            named = {artifact for downloads, artifact in in_span if downloads and artifact}
-            unnamed = any(downloads and artifact is None for downloads, artifact in in_span)
-            runs = [
-                each["run"] for each in span
-                if isinstance(each, Mapping) and isinstance(each.get("run"), str)
-            ]
-            for build, names in gated:
-                # Condition 2: a names job of this build scans an artifact a step of the chain
-                # downloads, so that names job checks the chain.
-                checked = any(
-                    scanned[names_job] and not scanned[names_job].isdisjoint(in_chain)
-                    for names_job in names
-                )
+            for build, names in names_of.items():
+                if build not in tested or str(name) in names:
+                    continue
                 for names_job in names:
                     if names_job.lower() in tested:
-                        continue
-                    # The chain skips this names job, another package's check, only when each
-                    # artifact it scans is known (condition 1), condition 2 holds, and nothing in
-                    # the span reaches what it scans: no step downloads it by name (3), no step
-                    # downloads with no plain name, which may be it (4), and no run: names it (5).
-                    checks = scanned[names_job]
-                    if (
-                        checks
-                        and checked
-                        and checks.isdisjoint(named)
-                        and not unnamed
-                        and not any(artifact in run for artifact in checks for run in runs)
-                    ):
                         continue
                     problem(
                         path, step.lines.get("if", line_of(step, jobs.lines.get(name, 1))),
@@ -1094,7 +979,7 @@ if LISTENER in loaded:
 for path, (_, jobs) in loaded.items():
     check_conditions(path, jobs)
 
-# 8. A step that starts publishing a package waits for the names jobs that check what it publishes.
+# 8. A step that starts publishing a build's output waits for the names job that checks it.
 for path, (_, jobs) in loaded.items():
     check_names_gates(path, jobs)
 
