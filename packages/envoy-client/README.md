@@ -1279,7 +1279,12 @@ command's own write that lands this way fails the command (exit 1) with that lin
 means: a picture upload (nothing else was written: run the call again, which uploads it as its
 next version), or the closing reason of `issue-update --status done` (the close was not sent: read
 the issue's messages for the reason, then close with one that points at it). The close's own
-`PATCH` landing this way is the command's write, and exits 0. A `POST` that writes nothing
+`PATCH` landing this way is the command's write, and exits 0.
+The `PATCH` of
+`dispatch issue blocker add` or `dispatch issue blocker remove` landing this way exits 1 instead:
+only its answer's `needs_change` tells a change from a Dispatch older than the member, which
+ignores it, so the line adds that whether the links changed is unknown and to read the issue.
+A `POST` that writes nothing
 (`markdownRoundTrip`, `fileRoundTrip`, `related`, `dryRunResult`) made nothing either, so that
 replayed 2xx is no landing: the client asks the call once more under a new key, which runs it
 afresh, and a second such answer is a `DispatchAnswerNotKeptError` (`code` `ANSWER_NOT_KEPT`,
@@ -1647,13 +1652,19 @@ through a `bin/dispatch` shim. The command line has one command per spec, and `p
 `login`, which no spec defines and `dispatch-command.ts` lists in `COMMANDS_OUTSIDE_THE_SPECS`
 (both below). `dispatch-command.ts` derives the spec commands and their flags from the specs: one
 command per spec, named by the spec's name without its `dispatch_` prefix and with hyphens for
-underscores (`issue-update`), one flag per field
+underscores (`issue-update`), except a command of more than one word, which `MULTI_WORD_COMMANDS`
+names: `dispatch_issue_blocker_add` and `dispatch_issue_blocker_remove` are `issue blocker add`
+and `issue blocker remove`.
+It derives one flag per field
 (`reply_to_ask` → `--reply-to-ask`), `--<field>-file <path>` for every string (`-` reads stdin),
-`--no-<field>` for a boolean, `--clear-<field>` for a nullable field or a list, a repeated
+`--no-<field>` for a boolean, a repeated
 singular flag for a list (`--label a --label b`, `--option "Label: what it costs"`, split at the
 first `: `; a label holding `: ` goes in `--options-json`, which the generated command line uses
-for such a list), and `--<field>-json` for any other object. Only one flag of a call may read
-stdin. The command reads each file and stdin as bytes and decodes them as UTF-8, keeping a byte
+for such a list), and `--<field>-json` for any other object.
+`--clear-<field>` sends null for a nullable field, and `[]` for a list whose schema admits an empty one (no `minItems` above 0).
+A non-nullable list that requires an item has no clear flag: `--blocked-by` of the blocker commands is one.
+Only one flag of a call may read stdin.
+The command reads each file and stdin as bytes and decodes them as UTF-8, keeping a byte
 order mark as U+FEFF (`readFileText`, `dispatch-file-text.ts`, which `bin/dispatch.ts` hands
 `runDispatchCli`). Bytes that are not UTF-8, which it once stored as U+FFFD, refuse the command,
 for every field and every command, with exit 1, before anything is sent. A field that holds no
@@ -2125,12 +2136,12 @@ A reparent refused for a child, against the status it also wrote, is told to run
 first, in a call of its own, and the reparent after it, without `--status`.
 Either way, a call that carried `--expected-sequence` is told that the first of its two calls
 keeps that sequence, and that before the second it reads the issue again, decides the second
-call's changes again from that read (a `--blocked-by` list from that read's `blocked_by`, for
-example), and sends that read's `last_seq` in `--expected-sequence`.
+call's changes again from that read (a `--label` set from that read's `labels`, for example), and
+sends that read's `last_seq` in `--expected-sequence`.
 A fenced reparent after a status change is decided again the same way, so it is not told to keep
 the call's other flags.
 The sequence read again alone would let the second call write what the call decided on the old
-read, a whole `--blocked-by` list among it, over a link another session added between the calls.
+read, a whole `--label` set among it, over a label another session added between the calls.
 When Dispatch took the call but the session's state (a picture, the ledger, the memory) could not
 be written, the result still prints, with one line saying so. `dispatch proxy` is the exception to
 this paragraph's output and exit statuses. It leaves standard output to its command, and it writes
@@ -2663,6 +2674,26 @@ A build older than the route answers no route: the
 write asks again as every write does, then the command refuses naming the route and sends no
 PATCH, since a PATCH would write the status without the option. The CLI's `--dry-run` prints the
 arguments and asks Dispatch nothing.
+`dispatch issue blocker add --issue <KEY> --blocked-by <KEY>` and `dispatch issue blocker remove`,
+with `--blocked-by` repeated for up to 20 keys, change only the blocked-by links they name: each
+sends one `PATCH /api/v1/issues/{key}` as the session actor, holding `needs_add` or `needs_remove`
+and no other member of the issue, and reads nothing first (`src/dispatch-commands/blockers.ts`).
+Dispatch merges the keys into the issue's links inside its own write, so every link the call does
+not name stays, and two calls that change one issue's links at once each keep their change. The
+result's first line comes from the answer, `KEY: blocked by A, C; added C; already blocked by A`,
+or `removed B; not blocked by D` for a removal: the issue's whole list after the write (`needs`,
+else `blocked_by`), and the keys the answer's `needs_change` names as changed. The write's
+recipients follow as every write prints them (`withWriteRecipients`). An answer without
+`needs_change` comes from a Dispatch older than the members, which ignores them: the command exits
+1, saying that the server is older and that the issue's links did not change (`needsChangeFrom`,
+`src/dispatch-commands/older-server.ts`).
+A `PATCH` that landed without its answer (`DispatchWriteLandedError`) has no `needs_change` either: the command exits 1, saying that whether the issue's links changed is unknown.
+Read them with `dispatch read --issue <KEY>`.
+Dispatch's own refusal prints with its code (`ISSUE_CLOSED: …`) and exits 1.
+Neither command takes `--clear-blocked-by`, since `--blocked-by` must name a key.
+`dispatch issue-update` takes no `--blocked-by` and no
+`--clear-blocked-by`: either is refused before any request (exit 2), naming the two commands.
+`dispatch issue --blocked-by` still sets the first list of a new issue.
 `dispatch issues --json` prints `{issues, total, offset, limit}`, each issue with its status, its
 own `priority`, `resolved_priority` and `priority_from` (neither of the two from a Dispatch older
 than that walk), parent and labels, as one JSON object and nothing else.

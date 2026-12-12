@@ -60,6 +60,12 @@ type updateIssueInput struct {
 	Assignee      json.RawMessage       `json:"assignee"`
 	Parent        json.RawMessage       `json:"parent"`
 	BlockedBy     *[]string             `json:"blocked_by"`
+	// NeedsAdd and NeedsRemove are issue keys whose blocked-by links the write adds and removes,
+	// merged into the links the issue holds when the write commits, so every other link stays
+	// (mergeNeeds). Neither goes beside BlockedBy, which replaces the whole list. The answer to a
+	// write that carries either holds needs_change (issuePatchAnswer).
+	NeedsAdd    *[]string `json:"needs_add"`
+	NeedsRemove *[]string `json:"needs_remove"`
 	// Advances is the replacement list of priority ids this issue advances ([] clears it), and
 	// AdvancesRevision the revision the read this write is answering returned. A write that
 	// carries the revision is a whole-set write; one that carries none writes single acts and
@@ -89,8 +95,9 @@ func (s *server) patchIssue(w http.ResponseWriter, r *http.Request) {
 
 // answerIssueWrite serves one write of the issue the request's path names through writeIssue: it
 // resolves who writes from the request and the actor the call's fields name, writes, and answers
-// the issue with its advice, or the write's refusal. The plain PATCH of both versions and the
-// marked status write (POST /api/v2/issues/{key}/status-writes) answer through it, so the two
+// the issue with its advice, and with needs_change for a write whose body carries needs_add or
+// needs_remove (issuePatchAnswer), or the write's refusal. The plain PATCH of both versions and
+// the marked status write (POST /api/v2/issues/{key}/status-writes) answer through it, so the two
 // answer alike; the status-change form of PATCH /api/v2/issues/{key} goes to
 // changeIssueStatusFrom. Only /api/v2 takes design_gates alongside the other issue fields.
 func (s *server) answerIssueWrite(w http.ResponseWriter, r *http.Request, call issueWriteCall) {
@@ -117,7 +124,20 @@ func (s *server) answerIssueWrite(w http.ResponseWriter, r *http.Request, call i
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	WriteJSON(w, http.StatusOK, withAdvice(written.issue, written.advice))
+	var answer any = written.issue
+	if written.needsChange != nil {
+		answer = issuePatchAnswer{Issue: written.issue, NeedsChange: written.needsChange}
+	}
+	WriteJSON(w, http.StatusOK, withAdvice(answer, written.advice))
+}
+
+// issuePatchAnswer is the answer of a write through answerIssueWrite whose body carries needs_add
+// or needs_remove: the issue as the write left it, and beside its fields needs_change, what the
+// write did to its blocked-by links. The answer to every other write is the issue alone, which is
+// why needs_change is optional in the shape of the routes that answer it.
+type issuePatchAnswer struct {
+	model.Issue
+	NeedsChange *issueNeedsChange `json:"needs_change,omitempty"`
 }
 
 // issueWriteCall is one write of one issue through the PATCH's write core (writeIssue).
@@ -251,6 +271,10 @@ type issueWriteResult struct {
 	// moved is what the write of a step of an option changed (issueWriteCallStep.moved): nil for
 	// every other write, and for a write that wrote nothing.
 	moved *statusChangeMove
+	// needsChange is what a write whose body carries needs_add or needs_remove did to the issue's
+	// blocked-by links (mergeNeeds), which its answer carries (issuePatchAnswer), also where it
+	// changed none. It is nil for every other write.
+	needsChange *issueNeedsChange
 }
 
 // writeIssue is the PATCH's write core. It parses the call's fields, takes the owner locks of
@@ -260,13 +284,24 @@ type issueWriteResult struct {
 // writeHandlerError answers with the status, code and text the PATCH answers.
 func (s *server) writeIssue(ctx context.Context, call issueWriteCall) (issueWriteResult, error) {
 	input, actor := call.fields, call.writer.actor
+	// blocked_by replaces the issue's whole list of blocked-by links, and needs_add and
+	// needs_remove change the links they name alone (mergeNeeds), so a write takes one kind or the
+	// other.
+	changesBlockers := input.NeedsAdd != nil || input.NeedsRemove != nil
+	if input.BlockedBy != nil && changesBlockers {
+		return issueWriteResult{}, errorf(apicode.BlockedByInput, "blocked_by cannot be set beside needs_add or needs_remove")
+	}
 	var blockers []string
 	if input.BlockedBy != nil {
 		var err error
-		blockers, err = normalizeIssueBlockers(*input.BlockedBy)
+		blockers, err = normalizeIssueBlockers("blocked_by", *input.BlockedBy)
 		if err != nil {
 			return issueWriteResult{}, err
 		}
+	}
+	blockerAdds, blockerRemoves, err := normalizeNeedsChange(input.NeedsAdd, input.NeedsRemove)
+	if err != nil {
+		return issueWriteResult{}, err
 	}
 	var advances []string
 	if input.Advances != nil {
@@ -373,21 +408,28 @@ func (s *server) writeIssue(ctx context.Context, call issueWriteCall) (issueWrit
 	if parent != nil {
 		parentKey = *parent
 	}
+	// The keys the write links the issue to: blocked_by's whole list, or the keys needs_add names,
+	// never both. A key needs_remove names is none of them: dropping a link takes no lock of the
+	// key's project and no check of the caller's view of it.
+	targets := blockers
+	if input.NeedsAdd != nil {
+		targets = blockerAdds
+	}
 	// A credential that names one project is asked about the parent and each target where their
 	// project is read, since this route's own address names neither (project_scope.go): a parent
-	// or a blocked_by target that no issue holds, or of a private project that the credential does
-	// not name, gets the 400 of a key that does not exist. They are read first here, with no lock
+	// or a target that no issue holds, or of a private project that the credential does not name,
+	// gets the 400 of a key that does not exist. They are read first here, with no lock
 	// held and before a close settles the issue's documents or the transaction begins, so a write
 	// the credential may not make settles nothing, and a key that does not exist and a private
 	// key are refused at the same step whatever else the body holds. The read takes the
 	// credential's own project as the issue's, which is not read yet: that project only decides
 	// which keys the answer calls foreign, and this call does not use the answer. The lock step
-	// asks again before any lock, against the issue's project, and writeBlockedBy or
-	// validateIssueParent under them. A status change asks the same about each issue a step of it
-	// writes, before its first step (planStatusChangeUnderLocks).
+	// asks again before any lock, against the issue's project, and writeBlockedBy,
+	// writeNeedsChange or validateIssueParent under them. A status change asks the same about
+	// each issue a step of it writes, before its first step (planStatusChangeUnderLocks).
 	callerProject := call.writer.callerProject
-	if callerProject != "" && (parentKey != "" || len(blockers) > 0) {
-		if _, err := foreignDependencyTargets(ctx, s.deps.Store.Pool, callerProject, callerProject, blockers, parentKey); err != nil {
+	if callerProject != "" && (parentKey != "" || len(targets) > 0) {
+		if _, err := foreignDependencyTargets(ctx, s.deps.Store.Pool, callerProject, callerProject, targets, parentKey); err != nil {
 			return issueWriteResult{}, err
 		}
 	}
@@ -454,8 +496,11 @@ func (s *server) writeIssue(ctx context.Context, call issueWriteCall) (issueWrit
 	// only while no other write of a priority or a parent runs beside this one. Every such write
 	// takes this one lock first, before any owner lock, so two of them run one after the other: a
 	// create under a parent (createIssue), and each step of a status change or of R25's fix that
-	// unlinks a child, which comes through here with a parent of null.
-	dependencyWrite := input.BlockedBy != nil || parentProvided || priorityProvided || input.RefuseOpenForeignChildren
+	// unlinks a child, which comes through here with a parent of null. So is a write of needs_add
+	// or needs_remove: it reads the links it merges into under these locks, which every write of
+	// an issue's links takes, so two such writes of one issue merge one after the other and each
+	// keeps the change of the other.
+	dependencyWrite := input.BlockedBy != nil || changesBlockers || parentProvided || priorityProvided || input.RefuseOpenForeignChildren
 	// The lock step below reads each target's and the parent's project again, and asks
 	// access.CredentialCovers about each of another project before any lock is taken
 	// (lockIssueDependencyWrite).
@@ -465,7 +510,7 @@ func (s *server) writeIssue(ctx context.Context, call issueWriteCall) (issueWrit
 			return issueWriteResult{}, err
 		}
 		if dependencyWrite {
-			if err := lockIssueDependencyWrite(ctx, tx, project, callerProject, blockers, parentKey); err != nil {
+			if err := lockIssueDependencyWrite(ctx, tx, project, callerProject, targets, parentKey); err != nil {
 				return issueWriteResult{}, err
 			}
 		}
@@ -615,10 +660,22 @@ func (s *server) writeIssue(ctx context.Context, call issueWriteCall) (issueWrit
 		// reopening status; every other field, its repository included, and closing it again,
 		// waits for a reopen.
 		addsLink := input.ExternalLinks != nil && !isExternalLinksSubset(*input.ExternalLinks, before.ExternalLinks)
-		others := input.Title != nil || input.Labels != nil || input.LabelsAdd != nil || priorityProvided || input.Route != nil || addsLink || assigneeProvided || parentProvided || input.BlockedBy != nil || input.Advances != nil || repoProvided || dueDateProvided
+		others := input.Title != nil || input.Labels != nil || input.LabelsAdd != nil || priorityProvided || input.Route != nil || addsLink || assigneeProvided || parentProvided || input.BlockedBy != nil || changesBlockers || input.Advances != nil || repoProvided || dueDateProvided
 		if others || (input.Status != nil && !reopening) || (input.Status == nil && input.Rank == nil && !componentsProvided && input.ExternalLinks == nil && call.gates == nil) {
 			return issueWriteResult{}, errorf(apicode.IssueClosed, "issue is closed")
 		}
+	}
+	// needs_add and needs_remove merge into the links the issue holds as this write read them
+	// (before), under the dependency locks and its owner lock. Every write of an issue's links
+	// holds both, so the merge starts from the links the last such write committed, never from a
+	// read made before the locks.
+	var needsChange *issueNeedsChange
+	if changesBlockers {
+		change, err := mergeNeeds(before.BlockedBy, blockerAdds, blockerRemoves)
+		if err != nil {
+			return issueWriteResult{}, err
+		}
+		needsChange = &change
 	}
 	// labels_add merges into the labels the issue holds under its owner lock. The merge is made
 	// here, so the rule's plan below holds the labels the write leaves, and a merge past the cap
@@ -773,7 +830,10 @@ func (s *server) writeIssue(ctx context.Context, call issueWriteCall) (issueWrit
 	if dueDateProvided {
 		set("due_date", dueDate)
 	}
-	changed := len(sets) > 0 || componentsProvided || input.BlockedBy != nil || input.Advances != nil
+	// A needs_add or needs_remove that changes no link writes nothing, so a write of it alone
+	// appends no event.
+	linksMoved := needsChange != nil && needsChange.moved()
+	changed := len(sets) > 0 || componentsProvided || input.BlockedBy != nil || linksMoved || input.Advances != nil
 	// The close's and the reopen's document work (prepareWithdrawal, prepareRestoration): it reads
 	// the asks, which none of the patch's row writes below touches, and queues its writes. It runs
 	// before the advice so the advice knows which asks the patch withdraws or restores; its writes
@@ -868,6 +928,11 @@ func (s *server) writeIssue(ctx context.Context, call issueWriteCall) (issueWrit
 			return issueWriteResult{}, err
 		}
 	}
+	if needsChange != nil {
+		if err := writeNeedsChange(ctx, tx, key, before.Project, callerProject, blockerAdds, *needsChange); err != nil {
+			return issueWriteResult{}, err
+		}
+	}
 	if input.Advances != nil {
 		if err := writeIssueAdvances(ctx, tx, key, heldAdvances, advances, actor, s.clock().Now().UTC()); err != nil {
 			return issueWriteResult{}, err
@@ -897,7 +962,7 @@ func (s *server) writeIssue(ctx context.Context, call issueWriteCall) (issueWrit
 		if err := ledger.Commit(ctx); err != nil {
 			return issueWriteResult{}, err
 		}
-		return issueWriteResult{issue: before, advice: advice, previousLastSeq: before.LastSeq}, nil
+		return issueWriteResult{issue: before, advice: advice, previousLastSeq: before.LastSeq, needsChange: needsChange}, nil
 	}
 	// Every owner this transaction appends to must be in one LockOwners call before the
 	// first append: the issue itself, the status-change parent, both ends of a reparent, and each
@@ -1240,7 +1305,7 @@ func (s *server) writeIssue(ctx context.Context, call issueWriteCall) (issueWrit
 	}
 	return issueWriteResult{
 		issue: after, advice: advice, previousLastSeq: before.LastSeq, wrote: true, appended: appended,
-		namedEvents: namedEvents, closed: closing, withdrawn: withdrawn, moved: moved,
+		namedEvents: namedEvents, closed: closing, withdrawn: withdrawn, moved: moved, needsChange: needsChange,
 	}, nil
 }
 

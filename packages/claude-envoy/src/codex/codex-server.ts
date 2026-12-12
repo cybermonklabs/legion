@@ -5,6 +5,7 @@ import { homedir } from "node:os"
 import { delimiter, isAbsolute, join, resolve } from "node:path"
 import { setTimeout as delay } from "node:timers/promises"
 import { DELIVERY_CAPABILITIES } from "@legion/contracts"
+import { commandAt, MULTI_WORD_COMMANDS } from "@legion/envoy-client/dispatch-command"
 import {
   type ActiveDispatchConfig,
   activeDispatchSettings,
@@ -205,7 +206,7 @@ export function callingThread(meta: unknown): string | undefined {
 export function dispatchToolDefinition() {
   return {
     description:
-      'Runs an allowed `dispatch` command as this session, outside Codex\'s sandbox. Pass the words after `dispatch` as `args` (for example ["read", "--issue", "LEGION-3"]) and what the command would read on standard input as `stdin` (the text of a here-document given as `--body-file -`). `["--help"]` lists the commands. Answers with what the command printed and its exit code. It runs only the Dispatch commands that start no process the caller names, change no shared sign-in, write no caller-named host file, and act as this session (`dispatch proxy` and `dispatch login` are refused here and belong in a terminal; `dispatch api` sends GET only, with no `--method`; `dispatch result` runs without `--project`). A command that a Dispatch spec defines exits 0 when it wrote or read. It exits 1 when Dispatch or AskGate refused it, Dispatch failed, the command could not reach Dispatch, its trade for a token at the secrets broker failed, or Dispatch kept no answer for a call that writes nothing (`ANSWER_NOT_KEPT`, which you run again). It exits 2 on a usage error or a session or configuration it cannot use.',
+      'Runs an allowed `dispatch` command as this session, outside Codex\'s sandbox. Pass the words after `dispatch` as `args` (for example ["read", "--issue", "LEGION-3"]) and what the command would read on standard input as `stdin` (the text of a here-document given as `--body-file -`). `["--help"]` lists the commands. Answers with what the command printed and its exit code. It runs only the Dispatch commands that start no process the caller names, change no shared sign-in, write no caller-named host file, and act as this session (`dispatch proxy` and `dispatch login` are refused here and belong in a terminal; `dispatch api` sends GET only, with no `--method`; `dispatch result` runs without `--project`). A command that a Dispatch spec defines exits 0 when it wrote or read. It exits 1 when Dispatch or AskGate refused it, Dispatch failed, the command could not reach Dispatch, its trade for a token at the secrets broker failed, or Dispatch kept no answer for a call that writes nothing (`ANSWER_NOT_KEPT`, which you run again). `dispatch issue blocker add` and `dispatch issue blocker remove` also exit 1 when Dispatch answers without `needs_change` (a Dispatch older than the command), or when their write\'s answer is lost. It exits 2 on a usage error or a session or configuration it cannot use.',
     inputSchema: {
       properties: {
         args: {
@@ -322,6 +323,8 @@ export const DISPATCH_TOOL_COMMANDS: Readonly<Record<string, DispatchToolCommand
   "handoff-write": SESSION_COMMAND,
   inbox: SESSION_COMMAND,
   issue: SESSION_COMMAND,
+  "issue blocker add": SESSION_COMMAND,
+  "issue blocker remove": SESSION_COMMAND,
   "issue-update": SESSION_COMMAND,
   issues: SESSION_COMMAND,
   lens: SESSION_COMMAND,
@@ -383,14 +386,38 @@ export function dispatchCommandAllowed(entry: DispatchToolCommand): boolean {
 }
 
 /**
+ * The subcommand `args` names, and the words after it: a name of more than one word whose words
+ * begin `args` (`commandAt`), and otherwise the first word. Words that begin such a name
+ * (`MULTI_WORD_COMMANDS`) but for its last word (`issue blocker`, `issue blocker move`) name that
+ * unfinished subcommand, the words given up to the one that differs, which no entry holds, so the
+ * tool refuses it as unknown rather than run it as the one-word command its first word is.
+ */
+function toolSubcommand(args: readonly string[]): {
+  readonly subcommand: string
+  readonly rest: readonly string[]
+} {
+  const named = commandAt(args)
+  if (named !== undefined && named.words > 1) {
+    return { subcommand: named.command, rest: args.slice(named.words) }
+  }
+  const names = Object.values(MULTI_WORD_COMMANDS).map((name) => name.split(" "))
+  const group = names.find(
+    (words) => words.length > 2 && words.slice(0, -1).every((word, index) => args[index] === word),
+  )
+  const length = group === undefined ? 1 : Math.min(group.length, args.length)
+  return { subcommand: args.slice(0, length).join(" "), rest: args.slice(length) }
+}
+
+/**
  * Checks `args` against {@link DISPATCH_TOOL_COMMANDS} before running `dist/dispatch.js`. Returns
  * the refusal line to answer with when the subcommand is not allowed, is unknown, or carries a
  * refused option, and `undefined` when the call may run. Empty `args` and a leading `--help` only
  * print the command list and are allowed.
  */
 export function dispatchToolRefusal(args: readonly string[]): string | undefined {
-  const [subcommand, ...rest] = args
-  if (subcommand === undefined || subcommand === "--help") return undefined
+  const [first] = args
+  if (first === undefined || first === "--help") return undefined
+  const { subcommand, rest } = toolSubcommand(args)
   const entry = Object.hasOwn(DISPATCH_TOOL_COMMANDS, subcommand)
     ? DISPATCH_TOOL_COMMANDS[subcommand]
     : undefined

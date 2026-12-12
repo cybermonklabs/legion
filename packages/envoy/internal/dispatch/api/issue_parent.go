@@ -144,12 +144,38 @@ func legionManagedStatusOfRow(ctx context.Context, tx pgx.Tx, key, project strin
 	return managed, nil
 }
 
-func normalizeIssueBlockers(targets []string) ([]string, error) {
+// normalizeIssueBlockers holds the issue keys of field, a list member of a write (blocked_by,
+// needs_add or needs_remove), to contracts.MaxIssueBlockers, counted before repeats are removed,
+// and answers them sorted without repeats. A refusal names field.
+func normalizeIssueBlockers(field string, targets []string) ([]string, error) {
 	if len(targets) > contracts.MaxIssueBlockers {
-		return nil, countExceededError(apicode.BlockedByInput, "blocked_by", len(targets), contracts.MaxIssueBlockers)
+		return nil, countExceededError(apicode.BlockedByInput, field, len(targets), contracts.MaxIssueBlockers)
 	}
 	slices.Sort(targets)
 	return slices.Compact(targets), nil
+}
+
+// normalizeNeedsChange is the keys of a write's needs_add (add) and needs_remove (remove), each
+// held and sorted as normalizeIssueBlockers holds a list, and nil for a member the write leaves
+// out. A key named in both is 400 BLOCKED_BY_INPUT, since such a write does not say whether the
+// issue keeps that link.
+func normalizeNeedsChange(add, remove *[]string) (adds, removes []string, err error) {
+	if add != nil {
+		if adds, err = normalizeIssueBlockers("needs_add", *add); err != nil {
+			return nil, nil, err
+		}
+	}
+	if remove != nil {
+		if removes, err = normalizeIssueBlockers("needs_remove", *remove); err != nil {
+			return nil, nil, err
+		}
+	}
+	for _, key := range adds {
+		if _, both := slices.BinarySearch(removes, key); both {
+			return nil, nil, errorf(apicode.BlockedByInput, "%s is in both needs_add and needs_remove", key)
+		}
+	}
+	return adds, removes, nil
 }
 
 // lockProjectIssueDependencies serializes blocker and parent changes before any owner, row or rank
@@ -637,6 +663,31 @@ func assertParentLeavesNoDependencyCycle(ctx context.Context, tx pgx.Tx, child, 
 // about each target of another project here, under the locks, and this is the final check.
 // lockIssueDependencyWrite asks the same before any lock is taken, and refuses in the same words.
 func writeBlockedBy(ctx context.Context, tx pgx.Tx, issue, project, caller string, targets []string) error {
+	if err := refuseBlockedByTargets(ctx, tx, issue, project, caller, targets); err != nil {
+		return err
+	}
+	if err := assertBlockersLeaveNoWaitPath(ctx, tx, issue, targets); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(ctx, `delete from issue_links where issue_key = $1 and kind = 'blocked_by'`, issue); err != nil {
+		return err
+	}
+	if len(targets) == 0 {
+		return nil
+	}
+	_, err := tx.Exec(ctx, `
+		insert into issue_links (issue_key, kind, target_key)
+		select $1, 'blocked_by', target_key from unnest($2::text[]) as target_key
+	`, issue, targets)
+	return err
+}
+
+// refuseBlockedByTargets refuses targets, keys a write links issue to, where one is issue itself
+// (400 BLOCKED_BY_INPUT), no issue holds it, or it is of another project than project, issue's
+// own, that caller, the one project the request's credential names, does not cover
+// (blockedByNotFound). A caller that names no project covers every project. The reads run under
+// the dependency locks, and are the final check of each target.
+func refuseBlockedByTargets(ctx context.Context, tx pgx.Tx, issue, project, caller string, targets []string) error {
 	if slices.Contains(targets, issue) {
 		return errorf(apicode.BlockedByInput, "%s cannot be blocked by itself", issue)
 	}
@@ -653,23 +704,87 @@ func writeBlockedBy(ctx context.Context, tx pgx.Tx, issue, project, caller strin
 			return blockedByNotFound(target)
 		}
 	}
+	return nil
+}
+
+// assertBlockersLeaveNoWaitPath refuses links from issue to targets that would make issue wait on
+// itself: issue's start waits on each target's done, so a target's done must not reach issue's
+// start (assertNoWaitPath).
+func assertBlockersLeaveNoWaitPath(ctx context.Context, tx pgx.Tx, issue string, targets []string) error {
 	from := make([]waitNode, len(targets))
 	for index, target := range targets {
 		from[index] = waitNode{key: target, done: true}
 	}
-	if err := assertNoWaitPath(ctx, tx, from, waitNode{key: issue}); err != nil {
+	return assertNoWaitPath(ctx, tx, from, waitNode{key: issue})
+}
+
+// issueNeedsChange is what a write of needs_add and needs_remove did to an issue's blocked-by
+// links, which the write's answer carries as needs_change (issuePatchAnswer): the keys it added,
+// which the issue did not hold before, and the keys it removed, which it did, each sorted, and []
+// where the write changed none.
+type issueNeedsChange struct {
+	Added   []string `json:"added"`
+	Removed []string `json:"removed"`
+}
+
+// moved reports whether the write changed a link.
+func (change issueNeedsChange) moved() bool {
+	return len(change.Added) > 0 || len(change.Removed) > 0
+}
+
+// mergeNeeds merges adds and removes, a write's needs_add and needs_remove as
+// normalizeNeedsChange answers them, into held, the issue's blocked-by links as the write reads
+// them under its locks: the links after the write are held and adds, less removes. It answers the
+// keys the merge adds and removes, and refuses a merge that leaves the issue more than
+// contracts.MaxIssueBlockers links with 400 BLOCKED_BY_INPUT, naming the count after the merge. A
+// key of adds that held names, and a key of removes it does not, changes nothing.
+func mergeNeeds(held, adds, removes []string) (issueNeedsChange, error) {
+	change := issueNeedsChange{Added: []string{}, Removed: []string{}}
+	for _, key := range adds {
+		if !slices.Contains(held, key) {
+			change.Added = append(change.Added, key)
+		}
+	}
+	for _, key := range removes {
+		if slices.Contains(held, key) {
+			change.Removed = append(change.Removed, key)
+		}
+	}
+	if count := len(held) + len(change.Added) - len(change.Removed); count > contracts.MaxIssueBlockers {
+		return issueNeedsChange{}, countExceededError(apicode.BlockedByInput, "blocked_by", count, contracts.MaxIssueBlockers)
+	}
+	return change, nil
+}
+
+// writeNeedsChange writes change, the merge of a write's needs_add (adds) and needs_remove into
+// issue's blocked-by links (mergeNeeds), to issue_links: it deletes the rows of the keys the merge
+// removes, inserts those of the keys it adds, and leaves every other link as it stands. It checks
+// the keys adds names alone (refuseBlockedByTargets), not the links the issue already holds: such
+// a link is no part of what the caller asked, and a check of it could refuse a write over a link
+// the caller did not name. A key the merge adds must not make the issue wait on itself
+// (assertBlockersLeaveNoWaitPath); a removed key gets no check, since dropping a wait closes no
+// ring. caller is the one project the request's credential names, as writeBlockedBy takes it.
+func writeNeedsChange(ctx context.Context, tx pgx.Tx, issue, project, caller string, adds []string, change issueNeedsChange) error {
+	if err := refuseBlockedByTargets(ctx, tx, issue, project, caller, adds); err != nil {
 		return err
 	}
-	if _, err := tx.Exec(ctx, `delete from issue_links where issue_key = $1 and kind = 'blocked_by'`, issue); err != nil {
+	if err := assertBlockersLeaveNoWaitPath(ctx, tx, issue, change.Added); err != nil {
 		return err
 	}
-	if len(targets) == 0 {
+	if len(change.Removed) > 0 {
+		if _, err := tx.Exec(ctx, `
+			delete from issue_links where issue_key = $1 and kind = 'blocked_by' and target_key = any($2::text[])
+		`, issue, change.Removed); err != nil {
+			return err
+		}
+	}
+	if len(change.Added) == 0 {
 		return nil
 	}
 	_, err := tx.Exec(ctx, `
 		insert into issue_links (issue_key, kind, target_key)
 		select $1, 'blocked_by', target_key from unnest($2::text[]) as target_key
-	`, issue, targets)
+	`, issue, change.Added)
 	return err
 }
 

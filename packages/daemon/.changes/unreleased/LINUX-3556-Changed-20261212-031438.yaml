@@ -1,0 +1,8 @@
+kind: Changed
+body: |-
+  The architect prompt moves each dependent of a child it folds to the issue that takes the
+  child's work: it adds that issue with `dispatch issue blocker add` first, then removes the child
+  with `dispatch issue blocker remove`, so the dependent always has a blocker.
+time: 2026-12-12T03:14:38Z
+custom:
+    Issue: LINUX-3556

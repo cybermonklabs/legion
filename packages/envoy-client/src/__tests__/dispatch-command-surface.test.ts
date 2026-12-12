@@ -30,6 +30,7 @@ import {
   lensBody,
   lensesBody,
   messageBody,
+  needsChangeBody,
   nodeStateBody,
   OTHER_UUID,
   planReviewBody,
@@ -234,6 +235,13 @@ function answerFor(method: string, pathname: string, body?: unknown): Response {
     }
   }
   if (segments[2] === "issues" && segments.length >= 4) {
+    if (rest === "" && method === "PATCH") {
+      const sent: { needs_add?: string[]; needs_remove?: string[] } =
+        typeof body === "string" ? JSON.parse(body) : {};
+      if (sent.needs_add !== undefined || sent.needs_remove !== undefined) {
+        return response(needsChangeBody(segments[3] ?? ISSUE, sent));
+      }
+    }
     if (rest === "" && (method === "GET" || method === "PATCH")) {
       return response(issueBody(segments[3]));
     }
@@ -495,6 +503,8 @@ function recordRequest(url: string, init: RequestInit | undefined): RecordedRequ
 const writeCommands = [
   "dispatch_issue",
   "dispatch_issue_update",
+  "dispatch_issue_blocker_add",
+  "dispatch_issue_blocker_remove",
   "dispatch_claim",
   "dispatch_project",
   "dispatch_project_update",

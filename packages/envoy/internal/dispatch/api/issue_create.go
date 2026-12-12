@@ -103,7 +103,7 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 		return
 	}
 	actor := caller.actor
-	blockers, err := normalizeIssueBlockers(input.BlockedBy)
+	blockers, err := normalizeIssueBlockers("blocked_by", input.BlockedBy)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
