@@ -34,8 +34,9 @@ Its rows are of three kinds.
 - The first group drives `lib/rig.sh`'s `start_with_settings`, and `start_held` with `--setting`, with a sentinel password.
   It reads, for each, every argument vector of the chain (a `python3` and an `env` first on `PATH` record theirs and exec the real programs), the live `/proc/<pid>/cmdline` of the service and of what it started, and the service's own `/proc/<pid>/environ`.
   The service must hold the password in its environment, and no other of the driver's, and no argument vector may hold it.
+  The service writes its pid last, from the program it then waits in, and execs nothing after it: a pid written before an exec could be read while that exec's environment still reads empty (`untilExecDone`, [`lib/own-group.ts`](./own-group.md#libown-groupts)).
   The same two starts written with `env -i NAME=value` in their arguments (after `start_process`, or after the `--` of `start_held`) are the controls, which must leak the sentinel, so a clean reading is known to mean something.
-  The rows run on Linux with `bash`, `python3`, `env` and `sleep`, and a host without them fails each by name under `GITHUB_ACTIONS` and skips outside it.
+  The rows run on Linux with `bash`, `python3`, `env`, `sleep` and `mkfifo`, and a host without them fails each by name under `GITHUB_ACTIONS` and skips outside it.
 
 - The second reads every script of `scripts/e2e` and `scripts/e2e/lib`, and every file a source in one of them reaches, through the scan.
   It visits every simple command and assignment in the syntax tree, in functions, branches, loops and substitutions too.
