@@ -602,6 +602,12 @@ func walkName(function *ast.FuncDecl) string {
 // the fence's refusal before anything is read: `if err := treelock.ProjectRead(ctx); err != nil {
 // return …, err }`.
 func guardedByProjectRead(body *ast.BlockStmt) bool {
+	return guardedBy(body, "ProjectRead")
+}
+
+// guardedBy is whether body's first statement is the read fence's guard through treelock's
+// function guard: `if err := treelock.<guard>(…); err != nil { return …, err }`.
+func guardedBy(body *ast.BlockStmt, guardName string) bool {
 	if body == nil || len(body.List) == 0 {
 		return false
 	}
@@ -615,7 +621,7 @@ func guardedByProjectRead(body *ast.BlockStmt) bool {
 	}
 	name, ok := assign.Lhs[0].(*ast.Ident)
 	call, isCall := assign.Rhs[0].(*ast.CallExpr)
-	if !ok || !isCall || !isTreelockCall(call, "ProjectRead") {
+	if !ok || !isCall || !isTreelockCall(call, guardName) {
 		return false
 	}
 	condition, ok := guard.Cond.(*ast.BinaryExpr)
@@ -664,6 +670,11 @@ func callsTreelock(node ast.Node, name string) bool {
 var fencedByName = []string{
 	"internal/record Postgres.ControllerNoticePending", "internal/record ReadLineFacts", "internal/record ReadLineFactsUnder",
 }
+
+// guardedByBase are the project reads whose guard is treelock.ProjectReadOfBase rather than
+// ProjectRead: the read of the open pull requests on a base, which a linked head's push makes for
+// the base its scope names (treelock.ForPullRequestHead) and refuses under any other tree scope.
+var guardedByBase = map[string]bool{"internal/record Postgres.OpenPullRequestsOnBase": true}
 
 // listedFencedReads are the other functions the plan names as project reads of tree state, which
 // the walk must class as such or the list has lost one: the plan's ten and the seven a review
@@ -788,8 +799,12 @@ func TestEveryProjectReadOfTreeStateRefusesUnderATreeScope(t *testing.T) {
 			t.Errorf("%s reads tree state project-wide (%q), and the test finds no declaration of it to read", key, fenced[key])
 			continue
 		}
-		if !guardedByProjectRead(function.Body) {
-			t.Errorf("%s reads tree state project-wide (%q), and its first statement is not `if err := treelock.ProjectRead(ctx); err != nil { return …, err }`", key, fenced[key])
+		guard := "ProjectRead"
+		if guardedByBase[key] {
+			guard = "ProjectReadOfBase"
+		}
+		if !guardedBy(function.Body, guard) {
+			t.Errorf("%s reads tree state project-wide (%q), and its first statement is not `if err := treelock.%s(…); err != nil { return …, err }`", key, fenced[key], guard)
 		}
 	}
 	for _, key := range listedFencedReads {

@@ -1,0 +1,511 @@
+package daemon
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"log/slog"
+	"slices"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/pause"
+	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
+	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
+	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
+)
+
+// crossWait bounds every wait of the cross-tree subtests.
+const crossWait = 30 * time.Second
+
+// crossIssue is what the cross-tree subtests read of an issue's record.
+type crossIssue struct {
+	tree, title string
+	generation  int64
+	phase       string
+}
+
+func readCrossIssue(t *testing.T, pool *store.Pool, key string) crossIssue {
+	t.Helper()
+	var got crossIssue
+	if err := pool.QueryRow(context.Background(), `select tree, title, generation, phase from issues where key = $1`, key).Scan(
+		&got.tree, &got.title, &got.generation, &got.phase); err != nil {
+		t.Fatalf("read the record of %s: %v", key, err)
+	}
+	return got
+}
+
+// heldWrite is a fact's one planted handler: it sets the title of the issue key to title, then
+// waits on hold until the test lets it go (a nil hold waits on nothing).
+type heldWrite struct {
+	key, title string
+	hold       *treesHold
+}
+
+func (h heldWrite) Apply(ctx context.Context, tx pgx.Tx, _ intake.Fact) (intake.Result, error) {
+	if h.key != "" {
+		if _, err := tx.Exec(ctx, `update issues set title = $2 where key = $1`, h.key, h.title); err != nil {
+			return intake.Result{}, err
+		}
+	}
+	if h.hold != nil {
+		h.hold.hold()
+	}
+	return intake.Result{}, nil
+}
+
+// applyingAsync applies fact on pool with handlers, marked as source's id, on a goroutine of its
+// own, and answers its error.
+func applyingAsync(ctx context.Context, pool store.TxPool, source, id string, fact intake.Fact, handlers ...intake.Handler) <-chan error {
+	done := make(chan error, 1)
+	go func() {
+		result, err := intake.ApplyFact(pg.InClass(ctx, pg.ClassFacts), pool, source, id, fact, handlers...)
+		if err == nil && result.Refusal != nil {
+			err = fmt.Errorf("refused: %#v", result.Refusal)
+		}
+		done <- err
+	}()
+	return done
+}
+
+func receive(t *testing.T, what string, done <-chan error) error {
+	t.Helper()
+	select {
+	case err := <-done:
+		return err
+	case <-time.After(crossWait):
+		t.Fatalf("%s did not end", what)
+		return nil
+	}
+}
+
+// secondPool is a pool of pool's database apart from it, for project: facts applied on it meet
+// pool's facts at the database's barrier alone, not at pool's fact gate.
+func secondPool(t *testing.T, pool *store.Pool, project string) *store.Pool {
+	t.Helper()
+	st, err := testpg.OpenStore(context.Background(), pool.Config().ConnString())
+	if err != nil {
+		t.Fatalf("open a second store: %v", err)
+	}
+	t.Cleanup(st.Close)
+	st.Pool().UseProject(project)
+	return st.Pool()
+}
+
+// barrierWaiting says whether a backend waits on project's barrier in mode.
+func barrierWaiting(t *testing.T, pool *store.Pool, project, mode string) bool {
+	t.Helper()
+	var waits bool
+	if err := pool.QueryRow(context.Background(), `select exists (select 1 from pg_locks where not granted and mode = $2 and `+barrierWhere+`)`,
+		project, mode).Scan(&waits); err != nil {
+		t.Fatalf("read the barrier's waiters: %v", err)
+	}
+	return waits
+}
+
+// fallbackLines captures the runner's fallback lines (treelock.NoteFallback writes them to the
+// process's default logger) until the test ends, and answers a reader of them as "<operation>
+// (<reason>)". The default logger is the process's, so a test that calls it is not parallel.
+func fallbackLines(t *testing.T) func() []string {
+	t.Helper()
+	logs := &syncBuffer{}
+	previous := slog.Default()
+	slog.SetDefault(slog.New(slog.NewJSONHandler(logs, nil)))
+	t.Cleanup(func() { slog.SetDefault(previous) })
+	return func() []string {
+		var lines []string
+		for line := range bytes.Lines([]byte(logs.String())) {
+			var entry map[string]any
+			if json.Unmarshal(line, &entry) != nil || entry["msg"] != "tree lock: retrying transaction" {
+				continue
+			}
+			lines = append(lines, fmt.Sprintf("%v (%v)", entry["operation"], entry["reason"]))
+		}
+		return lines
+	}
+}
+
+// takeRecord records the scope kind and roots of each take of a context marked by name
+// (markHold), in order.
+type takeRecord struct {
+	mu    sync.Mutex
+	takes map[string][]string
+	at    map[string]time.Time
+}
+
+func (r *takeRecord) hook(ctx context.Context, scope treelock.Scope, roots []string) error {
+	name, _ := ctx.Value(holdKey{}).(string)
+	if name == "" {
+		return nil
+	}
+	kind := map[treelock.Kind]string{treelock.KindExclusive: "exclusive", treelock.KindTrees: "trees", treelock.KindNone: "none"}[scope.Kind]
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.takes == nil {
+		r.takes, r.at = map[string][]string{}, map[string]time.Time{}
+	}
+	r.takes[name] = append(r.takes[name], fmt.Sprintf("%s %v", kind, roots))
+	if _, seen := r.at[name]; !seen {
+		r.at[name] = time.Now()
+	}
+	return nil
+}
+
+func (r *takeRecord) of(name string) []string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return slices.Clone(r.takes[name])
+}
+
+func (r *takeRecord) firstAt(name string) (time.Time, bool) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	at, ok := r.at[name]
+	return at, ok
+}
+
+// TestCrossTreeOperationsStayCorrect holds, for each operation that spans trees, that its end
+// state is the state of one serial order of it and the facts it races. Each subtest names its
+// interleaving and its order.
+func TestCrossTreeOperationsStayCorrect(t *testing.T) {
+	// Not parallel: treelock.UseHooks and the default logger are the process's.
+	const tree, queued, other = "CAPTURE-1", "CAPTURE-2", "CAPTURE-3"
+	adoption := intake.ChildAdoption{Tree: tree, Children: []intake.AdoptedChild{{Issue: queued, Parent: tree, Status: "todo", Seq: 4}}}
+
+	// adoption: an adoption that moves X (a queued root, tree A = X) into tree B starts while a
+	// fact of tree A holds A's key; the adoption waits for that fact, and both commit in that
+	// order. The fact writes no row the adoption writes, so no row lock orders the two: only the
+	// barrier does.
+	t.Run("adoption", func(t *testing.T) {
+		pool := isolatedOutboxPool(t)
+		w := copyRuntime(t, pool, &copyBoard{}, 2)
+		seedLiveTree(t, pool, tree)
+		seedWaitingRoot(t, pool, queued, "B")
+		held := newTreesHold()
+		t.Cleanup(held.let)
+		fact := applyingAsync(t.Context(), w.pool, "test", "x-held", intake.DispatchIssue{Key: queued}, heldWrite{hold: held})
+		held.await(t, "the fact of tree A")
+		adopted := applyingAsync(t.Context(), w.pool, "api", "waves/adopt", adoption, w.handlers...)
+		time.Sleep(500 * time.Millisecond)
+		if got := readCrossIssue(t, pool, queued); got.tree != queued {
+			t.Fatalf("%s is in tree %s while the fact of its tree is held, want %s: the adoption did not wait", queued, got.tree, queued)
+		}
+		held.let()
+		if err := receive(t, "the fact of tree A", fact); err != nil {
+			t.Fatalf("the fact of tree A: %v", err)
+		}
+		if err := receive(t, "the adoption", adopted); err != nil {
+			t.Fatalf("the adoption: %v", err)
+		}
+		if got := readCrossIssue(t, pool, queued); got.tree != tree {
+			t.Fatalf("%s = %+v, want it in tree %s", queued, got, tree)
+		}
+	})
+
+	// moved-issue: a fact of X that arrives while the adoption holds the exclusive barrier waits
+	// on the barrier, reads X's tree after the adoption commits, takes tree B's key alone and
+	// writes there, with no fallback. LGT02 cannot arise here: legion_take_trees takes the barrier
+	// before it resolves the scope, so the scope is read once the adoption has committed.
+	t.Run("moved-issue", func(t *testing.T) {
+		pool := isolatedOutboxPool(t)
+		w := copyRuntime(t, pool, &copyBoard{}, 2)
+		seedLiveTree(t, pool, tree)
+		seedWaitingRoot(t, pool, queued, "B")
+		takes := &takeRecord{}
+		adopting := newTreesTakeHold(marked("adoption"))
+		useTakeHolds(t, takes.hook, adopting)
+		fallbacks := fallbackLines(t)
+		adopted := applyingAsync(markHold(t.Context(), "adoption"), w.pool, "api", "waves/adopt", adoption, w.handlers...)
+		adopting.await(t, "the adoption")
+		// The late fact runs on a pool of its own, under the copy runtime's pool's project, so it
+		// meets the adoption at the database's barrier, where pg_locks shows its wait.
+		late := applyingAsync(markHold(t.Context(), "late"), secondPool(t, pool, w.pool.Project()), "test", "x-late", intake.DispatchIssue{Key: queued},
+			heldWrite{key: queued, title: "written by the late fact"})
+		testwait.Eventually(t, "the late fact of X to wait on the barrier", func() bool { return barrierWaiting(t, pool, w.pool.Project(), "ShareLock") })
+		adopting.let()
+		if err := receive(t, "the adoption", adopted); err != nil {
+			t.Fatalf("the adoption: %v", err)
+		}
+		if err := receive(t, "the late fact of X", late); err != nil {
+			t.Fatalf("the late fact of X: %v", err)
+		}
+		if got := takes.of("late"); !slices.Equal(got, []string{"trees [" + tree + "]"}) {
+			t.Fatalf("the late fact of X took %v, want tree %s's key alone: it read X's tree before the adoption committed; fallbacks %v",
+				got, tree, fallbacks())
+		}
+		if got := readCrossIssue(t, pool, queued); got.tree != tree || got.title != "written by the late fact" {
+			t.Fatalf("%s = %+v, want it in tree %s with the late fact's write", queued, got, tree)
+		}
+	})
+
+	// pause-start: a pause and a start authorization (AdmitClaim) of a claim of tree B, forced in
+	// both orders by holding the first after its take. Admitted first, the claim is among those
+	// the pause asks to stop; paused first, the start is authorized only after the pause committed
+	// and the claim is not among them, so it meets the open pause. Either way no start escapes it.
+	for _, pauseFirst := range []bool{false, true} {
+		name := "pause-start/the start first"
+		if pauseFirst {
+			name = "pause-start/the pause first"
+		}
+		t.Run(name, func(t *testing.T) {
+			pool := isolatedOutboxPool(t)
+			pool.UseProject(testpg.Project)
+			// The pause and the start run on two stores of the one database, as two daemons'
+			// writers would, so they meet at its barrier, where pg_locks shows the second's wait,
+			// and not at one pool's fact gate.
+			stores := make([]*store.Store, 2)
+			for i := range stores {
+				opened, err := testpg.OpenStore(t.Context(), pool.Config().ConnString())
+				if err != nil {
+					t.Fatal(err)
+				}
+				t.Cleanup(opened.Close)
+				opened.Pool().UseProject(testpg.Project)
+				stores[i] = opened
+			}
+			st := stores[0]
+			token, err := claim.ProjectToken(testpg.Project)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := st.OpenTreeLifecycle(t.Context(), token, "TEST-1", treelifecycle.AuthorityWorkflow); err != nil {
+				t.Fatal(err)
+			}
+			started := supervise.Claim{Token: claim.Token("legion-" + token + "-test-1-implementer"), Project: token, Tree: "TEST-1", Issue: "TEST-1",
+				Role: claim.RoleImplementer, State: supervise.StateQueued}
+			first, second := "admit", "pause"
+			if pauseFirst {
+				first, second = "pause", "admit"
+			}
+			hold := newTreesTakeHold(marked(first))
+			useTakeHolds(t, nil, hold)
+			var stops []store.PauseStopClaim
+			storeOf := map[string]*store.Store{first: stores[0], second: stores[1]}
+			pauseOp := func(ctx context.Context) error {
+				var err error
+				_, stops, err = storeOf["pause"].Pause(ctx, store.PauseRequest{Project: testpg.Project, By: store.PauseActor{Kind: store.PauseByOperator},
+					Reason: "pause-start", At: time.Now(), StopRow: pause.StopRow})
+				return err
+			}
+			admit := func(ctx context.Context) error {
+				_, err := storeOf["admit"].AdmitClaim(ctx, started)
+				return err
+			}
+			run := map[string]func(context.Context) error{"admit": admit, "pause": pauseOp}
+			done := map[string]chan error{"admit": make(chan error, 1), "pause": make(chan error, 1)}
+			for _, op := range []string{first, second} {
+				if op == second {
+					hold.await(t, "the "+first)
+				}
+				go func() { done[op] <- run[op](markHold(t.Context(), op)) }()
+			}
+			// The second waits on the barrier the first holds; where nothing orders them it ends
+			// while the first is held, and the outcome below shows what that cost.
+			testwait.Eventually(t, "the "+second+" to wait on the barrier or to end", func() bool {
+				return barrierWaiting(t, pool, testpg.Project, "ExclusiveLock") || len(done[second]) > 0
+			})
+			hold.let()
+			for _, op := range []string{first, second} {
+				if err := receive(t, "the "+op, done[op]); err != nil {
+					t.Fatalf("the %s: %v", op, err)
+				}
+			}
+			stopped := slices.ContainsFunc(stops, func(stop store.PauseStopClaim) bool { return stop.Claim == started.Token })
+			if stopped == pauseFirst {
+				t.Fatalf("the pause asks to stop %v; the claim admitted %s is among them: %t, want %t", stops, map[bool]string{true: "after it", false: "before it"}[pauseFirst],
+					stopped, !pauseFirst)
+			}
+		})
+	}
+
+	// grant-last-slot: two facts of two different trees each lead to an admission grant with one
+	// slot left; one grant takes it and the other waits in the line, so the slots stay within the
+	// cap. And a grant binds the granted tree at its current generation: a fact of that tree that
+	// moves it to a new generation holds its key while the grant waits for the exclusive barrier,
+	// and the grant then binds the new generation.
+	t.Run("grant-last-slot", func(t *testing.T) {
+		pool := isolatedOutboxPool(t)
+		w := copyRuntime(t, pool, &copyBoard{}, 1)
+		seedWaitingRoot(t, pool, queued, "A")
+		seedTickMirror(t, pool, queued, "todo", 1)
+		seedWaitingRoot(t, pool, other, "B")
+		seedTickMirror(t, pool, other, "todo", 1)
+		var dones []<-chan error
+		for _, key := range []string{queued, other} {
+			dones = append(dones, applyingAsync(t.Context(), w.pool, "dispatch", "todo-"+key, intake.DispatchIssue{Key: key, Seq: 2, Type: "issue.updated",
+				Status: "todo", Title: key, Rank: map[string]string{queued: "A", other: "B"}[key], ResolvedRepo: "acme/widgets", HandedOver: true}, w.handlers...))
+		}
+		for _, done := range dones {
+			if err := receive(t, "a fact of a waiting tree", done); err != nil {
+				t.Fatalf("a fact of a waiting tree: %v", err)
+			}
+		}
+		drainFixtureRank(t, w.pool, w.admission, w.dispatch, w.handlers...)
+		if slotted := tickSlotted(t, pool); len(slotted) != 1 {
+			t.Fatalf("slots = %v with a cap of 1 and two trees waiting, want one grant: two grants took the last slot, or none was made", slotted)
+		}
+	})
+	t.Run("grant-last-slot/the stale generation", func(t *testing.T) {
+		pool := isolatedOutboxPool(t)
+		w := copyRuntime(t, pool, &copyBoard{}, 1)
+		seedWaitingRoot(t, pool, queued, "A")
+		seedTickMirror(t, pool, queued, "todo", 1)
+		// The fact that moves the generation is held after its take and before its write, so it
+		// holds the tree's key and no row lock: only the key orders the grant behind it.
+		held := newTreesTakeHold(marked("bump"))
+		useTakeHolds(t, nil, held)
+		bump := applyingAsync(markHold(t.Context(), "bump"), w.pool, "test", "x-generation", intake.DispatchIssue{Key: queued}, generationBump{key: queued})
+		held.await(t, "the fact that moves the granted tree's generation")
+		// The grant comes of a Dispatch fact of the granted tree, run on a pool of its own so it
+		// meets the held fact at the database alone: it waits for the tree's key, so it has not
+		// committed while that fact is held.
+		granted := applyingAsync(t.Context(), secondPool(t, pool, w.pool.Project()), "dispatch", "grant", intake.DispatchIssue{Key: queued, Seq: 2,
+			Type: "issue.updated", Status: "todo", Title: queued, Rank: "A", ResolvedRepo: "acme/widgets", HandedOver: true}, w.handlers...)
+		time.Sleep(500 * time.Millisecond)
+		var committed bool
+		if err := pool.QueryRow(t.Context(), `select exists (select 1 from processed_events where source = 'dispatch' and event_id = 'grant')`).Scan(&committed); err != nil {
+			t.Fatal(err)
+		}
+		if committed {
+			t.Fatal("the grant committed while the fact that moves the granted tree's generation was held")
+		}
+		held.let()
+		if err := receive(t, "the fact that moves the generation", bump); err != nil {
+			t.Fatalf("the fact that moves the generation: %v", err)
+		}
+		if err := receive(t, "the grant", granted); err != nil {
+			t.Fatalf("the grant: %v", err)
+		}
+		drainFixtureRank(t, w.pool, w.admission, w.dispatch, w.handlers...)
+		got := readCrossIssue(t, pool, queued)
+		if got.generation != 2 {
+			t.Fatalf("%s = %+v after the grant, want generation 2: the grant bound the generation it read before the fact that moved it committed", queued, got)
+		}
+		if slotted := tickSlotted(t, pool); !slices.Equal(slotted, []string{queued}) {
+			t.Fatalf("slots = %v, want %s granted", slotted, queued)
+		}
+	})
+
+	// no-upgrade: two facts, of trees A and B, each write the other tree's issue; each ends its
+	// transaction on the write fence and runs again exclusive, and both commit with no deadlock.
+	t.Run("no-upgrade", func(t *testing.T) {
+		pool := isolatedOutboxPool(t)
+		w := copyRuntime(t, pool, &copyBoard{}, 2)
+		seedWaitingRoot(t, pool, queued, "A")
+		seedWaitingRoot(t, pool, other, "B")
+		takes := &takeRecord{}
+		useTakeHolds(t, takes.hook)
+		fallbacks := fallbackLines(t)
+		meeting := newRendezvous(2)
+		var dones []<-chan error
+		for _, pair := range [][2]string{{queued, other}, {other, queued}} {
+			name := "fact of " + pair[0]
+			dones = append(dones, applyingAsync(markHold(t.Context(), name), w.pool, "test", name, intake.DispatchIssue{Key: pair[0]},
+				crossWrite{own: pair[0], other: pair[1], meeting: meeting}))
+		}
+		for _, done := range dones {
+			if err := receive(t, "a fact that writes the other tree", done); err != nil {
+				t.Fatalf("a fact that writes the other tree: %v", err)
+			}
+		}
+		for _, key := range []string{queued, other} {
+			if got := readCrossIssue(t, pool, key); got.title != "written across" {
+				t.Fatalf("%s = %+v, want the other fact's write", key, got)
+			}
+		}
+		got := fallbacks()
+		slices.Sort(got)
+		if want := []string{"fact intake.DispatchIssue (fence)", "fact intake.DispatchIssue (fence)"}; !slices.Equal(got, want) {
+			t.Fatalf("fallbacks %v, want each fact's one, for the fence; takes %v and %v", got, takes.of("fact of "+queued), takes.of("fact of "+other))
+		}
+	})
+
+	// writers: each writer R3 names races a fact of the same tree: the fact holds tree TEST-1's
+	// key under the shared barrier, and the writer's transaction waits behind it, so the two
+	// never interleave and neither write is lost.
+	for _, row := range writerRows {
+		t.Run("writers/"+row.name, func(t *testing.T) {
+			rig := newBarrierRig(t)
+			if row.setup != nil {
+				row.setup(t, rig)
+			}
+			fact := `select legion_take_trees($1, '{}'::text[], '{}'::text[], array['TEST-1'], '{}'::text[], '{}'::int[], '{}'::text[], '{}'::text[], '{}'::text[])`
+			if !waitsBehind(t, rig, fact, row.write) {
+				t.Errorf("%s did not wait for the fact of tree TEST-1", row.name)
+			}
+		})
+	}
+
+	// not-starved: while facts of other trees keep arriving, an exclusive operation holds the
+	// barrier within 5 s of its request (the chosen bound of c-cross-tree-conflict).
+	t.Run("not-starved", func(t *testing.T) {
+		r := newTreesRig(t, 4, phase.Implementing)
+		takes := &takeRecord{}
+		useTakeHolds(t, takes.hook)
+		r.boot(nil)
+		stop := make(chan struct{})
+		var published sync.WaitGroup
+		published.Go(func() {
+			for n := 2; ; n++ {
+				select {
+				case <-stop:
+					return
+				case <-time.After(20 * time.Millisecond):
+				}
+				r.publishIssue(r.roots[n%len(r.roots)], "in_progress")
+			}
+		})
+		time.Sleep(time.Second)
+		asked := time.Now()
+		adopted := adoptOutside(r, "exclusive")
+		err := receive(t, "the exclusive operation", adopted)
+		close(stop)
+		published.Wait()
+		if err != nil {
+			t.Fatalf("the exclusive operation: %v", err)
+		}
+		held, ok := takes.firstAt("exclusive")
+		if !ok {
+			t.Fatal("the exclusive operation's take was never recorded")
+		}
+		if waited := held.Sub(asked); waited > 5*time.Second {
+			t.Fatalf("the exclusive operation held the barrier %s after its request, want within 5s", waited.Round(time.Millisecond))
+		}
+	})
+}
+
+// generationBump is a fact's one planted handler: it moves the issue key to its next generation.
+type generationBump struct {
+	key string
+}
+
+func (g generationBump) Apply(ctx context.Context, tx pgx.Tx, _ intake.Fact) (intake.Result, error) {
+	_, err := tx.Exec(ctx, `update issues set generation = generation + 1 where key = $1`, g.key)
+	return intake.Result{}, err
+}
+
+// crossWrite is a fact's one planted handler that writes another tree: it waits until both facts
+// of the no-upgrade subtest have taken their keys (meeting, once each), then sets the title of the
+// issue other. A write the fence refuses ends the attempt, and the runner runs the fact again
+// exclusive, where it meets nobody.
+type crossWrite struct {
+	own, other string
+	meeting    *rendezvous
+}
+
+func (c crossWrite) Apply(ctx context.Context, tx pgx.Tx, _ intake.Fact) (intake.Result, error) {
+	c.meeting.meet(c.own)
+	_, err := tx.Exec(ctx, `update issues set title = 'written across' where key = $1`, c.other)
+	return intake.Result{}, err
+}
