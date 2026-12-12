@@ -4891,58 +4891,36 @@ function InboxBody({
     const selected = mode !== "cards" && id === paneSelection.id;
     // Only the drawer's open row draws a card; every closed row keeps its mark checkbox.
     if (mode === "cards" && id === openInDrawer) {
+      // The props every open card row takes, of every kind; a press on the row away from its
+      // controls closes it back to its short row (`closeDrawerRow`). React's `key` stays on the
+      // element the list keys.
+      const cardRowProps: InboxRowProps & { onSelect: (id: string) => void } = {
+        group: band.key,
+        groupedBy,
+        marked: rowMarked,
+        onMark: markRow,
+        onRelease,
+        onSelect: closeDrawerRow,
+        ordinal,
+        row,
+        section,
+      };
       if (row.kind === "answered") {
-        return (
-          <AnsweredCardRow
-            answered={row.answered}
-            group={band.key}
-            groupedBy={groupedBy}
-            key={id}
-            marked={rowMarked}
-            onMark={markRow}
-            onRelease={onRelease}
-            onSelect={closeDrawerRow}
-            ordinal={ordinal}
-            row={row}
-            section={section}
-          />
-        );
+        return <AnsweredCardRow answered={row.answered} key={id} {...cardRowProps} />;
       }
       if (row.kind === "ask") {
         return (
           <InboxCardRow
             ask={row.ask}
-            group={band.key}
-            groupedBy={groupedBy}
             key={id}
-            marked={rowMarked}
             onAnswered={recordAnswered}
-            onMark={markRow}
-            onRelease={onRelease}
-            onSelect={closeDrawerRow}
-            ordinal={ordinal}
-            row={row}
-            section={section}
             threadUpdatedAt={inbox.dataUpdatedAt}
             viewer={viewer}
+            {...cardRowProps}
           />
         );
       }
-      return (
-        <ThreadCardRow
-          group={band.key}
-          groupedBy={groupedBy}
-          key={id}
-          marked={rowMarked}
-          onMark={markRow}
-          onRelease={onRelease}
-          onSelect={closeDrawerRow}
-          ordinal={ordinal}
-          row={row}
-          section={section}
-          thread={row.thread}
-        />
-      );
+      return <ThreadCardRow key={id} thread={row.thread} {...cardRowProps} />;
     }
     // The props every short row takes, at either width and of every kind; each row adds its own
     // item and what else it draws, and React's `key` stays on the element the list keys.
