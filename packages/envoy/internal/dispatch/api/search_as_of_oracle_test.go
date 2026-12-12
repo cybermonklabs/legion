@@ -1218,8 +1218,7 @@ func cutIdentities(response displaymodel.SearchResponse) []string {
 }
 
 // cutHitsVisible fails the test on each of results that actor, a visibility argument
-// (refs.VisibilityArg), may not see. The probes go in one batch, one statement for each result in
-// its order, so that a page's checks cost one round trip.
+// (refs.VisibilityArg), may not see.
 func cutHitsVisible(t *testing.T, database *store.Store, results []displaymodel.SearchResult, actor any, label string) {
 	t.Helper()
 	if len(results) == 0 {
@@ -1237,7 +1236,9 @@ func cutHitsVisible(t *testing.T, database *store.Store, results []displaymodel.
 	for _, result := range results {
 		var visible bool
 		if err := answers.QueryRow().Scan(&visible); err != nil {
-			_ = answers.Close()
+			if closeErr := answers.Close(); closeErr != nil {
+				t.Errorf("%s: close the visibility reads: %v", label, closeErr)
+			}
 			t.Fatalf("read whether %s %s is visible: %v", result.Kind, result.ID, err)
 		}
 		if !visible {
