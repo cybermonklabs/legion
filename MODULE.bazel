@@ -121,7 +121,7 @@ http_archive = use_repo_rule("@bazel_tools//tools/build_defs/repo:http.bzl", "ht
 http_archive(
     name = "seaweedfs_linux_amd64",
     build_file_content = 'exports_files(["weed"], visibility = ["//visibility:public"])',
-    sha256 = "a5b73384efb1b3848e8ba464420475b2e0c12c17c32d7939546cd496728849a7",
+    sha256 = "b5b73384efb1b3848e8ba464420475b2e0c12c17c32d7939546cd496728849a7",
     urls = ["https://github.com/seaweedfs/seaweedfs/releases/download/3.97/linux_amd64.tar.gz"],
 )
 
