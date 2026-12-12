@@ -10,8 +10,8 @@ agent sees it, through the HTTP API and the real `dispatch` CLI
 shell's Dispatch URL, token file and Envoy configuration never reach it). It covers a comment
 citing a block and the block's backlinks, a deleted and restored block, a pinned block reference
 that changes and is removed, `GET /api/v1/block-links` between the blocks of two documents, each
-block's changed version, every block `part_of` its document, a link in a list item, the six facts
-every node carries (`made_by`, `made_at`, `changed_by`, `changed_at`, `parent`, `parent_version`)
+block's changed version, every block `part_of` its document, a link in a list item, six facts
+of every node (`made_by`, `made_at`, `changed_by`, `changed_at`, `parent`, `parent_version`)
 for an issue, a document, a file, a picture, a block, a removed pinned block, an ask, a comment, a
 message, a session and a component, read by its own reference, as an edge's other end and on the
 `Node:` line of `dispatch read`, and the older `GET /api/v1/artifacts/{id}/references` route. It
@@ -28,7 +28,7 @@ carries: a comment and a message of 48,000 characters taken and read back whole,
 32,001 characters refused by name, and `dispatch limits` (A8); a passage only at the end of a block
 longer than 32,000 characters found by meaning and a one-line ask option found by its text, each
 hit naming the block (A9, skipped with one `SKIP:` line on a server with no embedder); and a
-question of 2,001 characters taken by `dispatch ask` and by a document's decision block (A14).
+question of 2,001 characters taken by `dispatch ask` and by a document's ask block (A14).
 Each passing check prints `PASS: <section> <what>`; the first
 failure prints `FAIL: <section> <what>: <observed>` and exits 1. Its inputs:
 
@@ -58,7 +58,7 @@ failure prints `FAIL: <section> <what>: <observed>` and exits 1. Its inputs:
   line, and every other section runs.
 
 It writes two issues in `PROJECT`: the first holds the spec, comments, messages and the documents
-`cites.md`, `decisions.md`, `changes.md` and `list.md`; the second is its child, retitled, holding an
+`cites.md`, `rollout.md`, `changes.md` and `list.md`; the second is its child, retitled, holding an
 ask the script rewords, a comment on a quote of its spec and a reply, a message and a reply, and the
 uploads `notes.txt` and `pixel.png`. It resolves the ask and closes both issues, also when a check
 fails.
@@ -146,11 +146,9 @@ DISPATCH_URL=http://127.0.0.1:8777 DISPATCH_TOKEN=e2e-token PROJECT=CORE \
   bash packages/dispatch/e2e/acceptance/verification.sh
 ```
 
-`e2e/acceptance/write-guards.sh` drives the three guards on a write the same way, through the
-real CLI and the HTTP API beside it. A person approves an issue's specification and the question
-`dispatch ask` opens on that issue names the review: who gave it, when, that they approved, their
-reason, and the line asking the sender to say what changed since it. An agent uploads a document
-holding a question, the person answers it, and the agent uploads the body it composed again,
+`e2e/acceptance/write-guards.sh` drives the two guards on a write the same way, through the
+real CLI and the HTTP API beside it. An agent uploads a document holding a question, a person
+answers it, and the agent uploads the body it composed again,
 writing the same question with no `#id`: the uploaded block takes the live block's id, so the
 issue still holds that one answered ask and the settlement writes the answer onto the block
 again. An upload naming a token the live document has moved past is refused `409 PRECONDITION_FAILED`,
@@ -159,9 +157,8 @@ non-zero, nothing is written, and the same upload naming the token `dispatch doc
 taken. A replacement that names no token at all is taken unchecked, since no deployed `dispatch`
 command could name one, so that check runs against the one
 server the rest of the script drives. Its inputs are `DISPATCH_URL`, the bearer, `PROJECT` and
-`DEV_SIGNIN_LOGIN`, which is required here because the review and the answer are a person's
-writes. It writes three issues in
-`PROJECT` and closes all three, also when a check fails. Against `bun run dispatch:local`:
+`DEV_SIGNIN_LOGIN`, which is required here because the answer is a person's write. It writes two
+issues in `PROJECT` and closes both, also when a check fails. Against `bun run dispatch:local`:
 
 ```bash
 DISPATCH_URL=http://127.0.0.1:8777 DISPATCH_TOKEN=e2e-token PROJECT=CORE DEV_SIGNIN_LOGIN=alice \
@@ -331,18 +328,110 @@ DISPATCH_URL=https://dispatch.internal.example DISPATCH_TOKEN_FILE=<file holding
 `cd packages/dispatch && bun test e2e/__tests__/priority-list-production.test.ts` runs it against
 stand-ins of `curl`, `gh`, `gcloud` and `sleep` that reach nothing past the host.
 
+`e2e/acceptance/priority-page-lab.sh` is the driver of the check `c-paged-page`:
+on R1's corpus of production's counts it holds that each load of the priority page sends a first
+page of at most 200 rows, and measures the reads the page draws its first rows from, which must
+answer within 75 ms at p90, the lab's stand-in for production's 200 ms. It runs where Postgres,
+Go, Bun and Playwright's Chromium are installed, a build Job, with `DISPATCH_TEST_DATABASE_URL`
+naming a loopback Postgres server, from `packages/dispatch`:
+
+1. `TestWriteTheListCorpusForABrowser` (`packages/envoy/internal/dispatch/api`) writes the corpus
+   and fills `priority_members` into a database of the run's own and leaves it there;
+2. `e2e/harness-up.ts` serves it through `e2e/run-server.sh`, over the web app the script builds,
+   with the server's access log in a file of the run, and the last open issue of `priority-01` in
+   the server's order is given an assignee no other issue has;
+3. `e2e/priority-page-lab.e2e.ts` loads `/priorities/priority-01` in 20 fresh contexts, each with
+   the User-Agent `priority-page-lab/<n>`, lets the page's first page and the whole read beside it
+   both reach the server, each under its own user agent (`priority-page-lab/<n>/<place>`), records
+   the read the first rows come from (the first to answer among the reads whose rows hold them:
+   the first page, unless the whole read answered first), and reads the whole result once every
+   issue is in: the Assignee filter and the Key sort, descending. It then opens
+   the page with that sort, and with the sort and that filter, already set, holds each load's
+   whole read in the browser until it has read the table drawn from the first page alone, and
+   reads it again once the whole read is in: the table must draw no part of the result as the
+   whole. It counts the whole reads it held for each of those two loads and writes the counts to
+   its JSON; without `READS_WHOLE` a load that held none cannot be measured (exit 2), unless an
+   earlier line already missed, which keeps exit 1;
+4. the script sends the priorities page's two fault lists 20 times each: the parked list whole,
+   and the in-flight list as the web app reads it, its first page and one whole read together.
+   It then times `listAll` 20 times where the app calls it: the checkout's own client sends each
+   read through a `fetch` that passes it on to the server, and a read's span runs from its first
+   request to the end of its last answer, on that one process's clock. Each run first sends
+   `main`'s single read of the listing alone, then the checkout's own `listAll`
+   (`everyAdvancesIssue`, which the issues table actions call) beside its own first page. The
+   verdict on `listAll` is that it sends exactly `main`'s one request in each of those runs: the
+   timer records every request it sends, and a `listAll` that sends anything else - pages in
+   sequence, or a first page and then every later page at once - fails the check. Its time is
+   printed as information and decides nothing: its p90, its ratio to the single read's p90 in the
+   same Job, both reads' server times, the first page's p90 and the node the run is on
+   (`NODE_NAME`, which the build Job sets). A `listAll split` line splits each of the three spans
+   into the server's time for that request and the client and connection overhead.
+
+The form of step 4 is the run's input, taken before the seed. Without `READS_WHOLE` the script
+cannot measure (exit 2) a checkout that does not export `ISSUE_PAGE_ROWS`, whatever made the
+import fail; `READS_WHOLE=1`, which only the check's control at the merge base sets, names the
+whole form, and the script cannot measure a checkout that exports the count under it.
+
+It prints the form it reads in and the check's verdict lines, and exits 0 when each holds,
+1 when one misses, and 2 when it cannot measure. A load must send a first-page read that answered
+200, whichever read its first rows came from: where the whole read answers first, a person sees
+the whole list at once, and a line no grep reads counts those loads. Any read of a load that
+answered other than 200 fails the run. Under `READS_WHOLE=1`, `listAll` times `main`'s single read
+alone, as information.
+`cd packages/dispatch && bun test e2e/__tests__/priority-page-lab.test.ts` runs the form's choice
+against stand-ins of every tool the steps after it start.
+
+The paged work table starts its first page and one whole read together. It draws the first page
+as soon as it answers, and swaps to the whole list when the whole read answers; what waits for the
+whole read is written once, on `AllInContext` (`web/src/features/project/issues-table-columns.tsx`).
+Once the whole list is in, nothing reads the first page again: a refresh, `listAll` and Start next
+use the whole read. The wait adds no request to an ordinary load or to an action on a table whose
+whole read is in.
+
+`e2e/acceptance/priority-page-production.sh` is the driver of the check `c-paged-page-production`:
+it measures in production the server's time for the read the priority page draws its first rows
+from, the page's own first request for its table's rows, which it sends itself through the API,
+as `priority-list-production.sh` above sends its forms. On the live priority with the most open
+issues it sends `GET /api/v1/issues?advances=<id>&open=true&limit=<rows>&offset=0`, its parameters
+in the page's order, with the `Dispatch-Trees: 1` header the web app sends, as the fixture beside
+it, `priority-page-request.json`, holds them: its rows per page, its path and query with
+`{priority}` and `{rows}` in place, and its headers. This directory imports nothing of the web
+package; `packages/dispatch/web/src/api/issue-pages.test.ts` holds the fixture equal to
+`ISSUE_PAGE_ROWS` and to the request `advancesIssuePage` sends. It sends that request 200 times, one
+at a time, each with the User-Agent `priority-page-production/<probe id>`, and reads back from the
+container logs the `elapsed_ms` of each read. It opens no browser: production signs in no agent's
+browser, and the page itself, its first rows, paging, filters and sort, is `c-paged-page`'s in the
+lab. It takes the inputs, waits and resumes of `priority-list-production.sh`, whose fleet and probe
+steps it shares through `lib.sh`: it stops after 21 reads took over 1,000 ms by `curl`'s clock
+(`PROBE_STOPPED=reads:<n>`), prints `the first rows: p90 N ms over M reads, at most 200 ms` or
+`…, over 200 ms`, and exits as that driver does, and 2 where the fixture holds no first-page
+request. `BEFORE_DEPLOY=1` sends in place of the fixture's path the one `main`'s page sends first,
+the unpaged `GET /api/v1/issues?advances=<id>&open=true`, with the fixture's headers.
+`cd packages/dispatch && bun test e2e/__tests__/priority-page-production.test.ts` runs it against
+stand-ins of `curl`, `gh`, `gcloud` and `sleep` that reach nothing past the host.
+
 `e2e/acceptance/priorities-production.sh` is the driver of the check `c-both-forms-production`: it
 measures how long production's server takes to answer the priorities read in each of its two
-forms, as the p90 of the access log's `elapsed_ms` over three hours of production's own reads of
-`GET /api/v1/priorities`.
-It sends no read of the priorities itself: it reads the lines of that route back from the
-deployment's container logs with `gcloud logging read`, and keeps those of `method=GET` and
-`status=200`.
+forms, as the p90 of the access log's `elapsed_ms`: for the full read over three hours of people's
+own reads of `GET /api/v1/priorities`, and for the summary over a probe of 200 reads of
+`GET /api/v1/priorities?summary=true` that the script sends itself.
+It reads the lines of the route in those three hours back from the deployment's container logs
+with `gcloud logging read`, and keeps those of `method=GET` and `status=200` whose `user_agent`
+does not start with `priorities-production/`, a probe's.
 A line carries no query string, so its `bytes`, the bytes sent after compression, tell the two
-forms apart: a line below 2,048 bytes is the summary (`?summary=true`, two counts and no row), and
-one at or above it is the full read.
-A form's p90 is the value at rank ceil(0.9 n) of its lines' `elapsed_ms` in ascending order, and
-the form passes at 200 ms or under.
+forms apart: a line at or above 2,048 bytes is the full read, and one below it a summary
+(`?summary=true`, two counts and no row) that a person sent, which the look counts and no verdict
+reads.
+The probe starts once those three hours have run, so the server's pools hold connections of every
+age up to the hour after which pgxpool closes one, and not only the deploy's new ones.
+It sends its reads one at a time with the bearer, each with the User-Agent
+`priorities-production/<probe id>/summary`, stops after 21 of them took over 1,000 ms by curl's
+clock, and reads their lines back again every 30 s for at most 10 minutes until the log holds every
+line it sent, as the probe of the look above does; `e2e/acceptance/lib.sh` holds the steps the two
+probes share.
+A form's p90 is the value at rank ceil(0.9 n) of its lines' `elapsed_ms` in ascending order, the
+summary's over every line of the probe whatever its status, and the form passes at 200 ms or
+under.
 Before it reads the log, `/healthz`'s `fleet_commit`, the commit every live server process serves,
 must carry `MERGE_SHA` by GitHub's compare (`identical` or `ahead`), and the three hours from
 `FLEET_SINCE` must have passed.
@@ -357,56 +446,69 @@ second counted as a whole one.
 Where it names another commit, or the log holds no such line, `FLEET_SINCE` is the earlier look's
 value where `FLEET_COMMIT` is the fleet's commit, and now otherwise.
 The three hours the look reads are the three from `FLEET_SINCE`.
-It prints how many lines of the route the log holds in those hours, and how many of them are a
-`GET` answered 200.
-For each form the three hours hold a read of, `the full read` or `the summary`, it then prints
-`<form>: p90 N ms over M reads, at most 200 ms` or `..., over 200 ms`, and
-`<form>: smallest S bytes, largest L bytes`.
-A form the three hours hold fewer than 200 reads of adds `<form>: M reads, fewer than 200`.
+It prints how many lines of the route the log holds in those hours, how many of them are a `GET`
+answered 200 and how many of those a probe sent, and how many summaries people sent.
+For the full read it then prints `the full read: p90 N ms over M reads, at most 200 ms` or
+`..., over 200 ms`, and `the full read: smallest S bytes, largest L bytes`, and adds
+`the full read: M reads, fewer than 200` where the three hours hold fewer than 200.
+For the summary it prints the p90 of curl's clock and
+`PROBE_ID=<id> PROBE_AT=<time> PROBE_STOPPED=<none or summary:reads>`, then from the probe's lines
+`the summary: p90 N ms over M reads, at most 200 ms` (only with all 200 lines) or
+`..., over 200 ms`, or `the summary: stopped after M reads, K of them over 200 ms on the server`.
 A look that has to wait for the fleet's three hours ends on the line
 `production's fleet serves <commit>, and its three hours start at <FLEET_SINCE>: read again at or after <FLEET_SINCE + 3 h> with FLEET_SINCE=<FLEET_SINCE> FLEET_COMMIT=<commit>`,
-and one that has to wait for a form's 200 reads on
-`read again at or after <time> with FLEET_SINCE=<time> FLEET_COMMIT=<commit>`
-(`WINDOW_START=<time>` under `WINDOW_START`).
+and one that has to wait for the full read's 200 reads or for the probe's lines on
+`read again at or after <time> with ...`: `FLEET_SINCE=<time> FLEET_COMMIT=<commit>` for the next
+three hours (`WINDOW_START=<time>` under `WINDOW_START`), then the probe's three values where the
+next look reads its lines back, or `no PROBE_ID` where it sends a new probe.
 Each line names the values the next look takes, and the look exits 3.
 A look that has to wait for the fleet ends on a line of its own, and exits 3: the fleet serves no
 one commit, it does not carry `MERGE_SHA`, GitHub did not answer, or GitHub's compare says neither
 way.
 That line names no value: the next look takes the inputs this one took.
 
-Its inputs are `DISPATCH_URL`, the deployed Dispatch; `MERGE_SHA`, the merge commit's 40 hex
-digits; and `LOGGING_PROJECT`, the Google Cloud project that holds the deployment's container
-logs.
+Its inputs are `DISPATCH_URL`, the deployed Dispatch; the bearer the probe reads the summary with,
+in `DISPATCH_TOKEN` or `DISPATCH_TOKEN_FILE`; `MERGE_SHA`, the merge commit's 40 hex digits; and
+`LOGGING_PROJECT`, the Google Cloud project that holds the deployment's container logs.
 This public repository names no such project, so the driver refuses to start without it (exit 2).
-It takes no bearer: `/healthz` is the one request it sends to Dispatch.
 Each time it takes or prints is UTC to the second, `YYYY-MM-DDTHH:MM:SSZ`.
 A later look also takes the values the line of an earlier one names: `FLEET_SINCE`, the start of
 the three hours, and `FLEET_COMMIT`, the commit they count for, which the look counts from where
 the log does not say when the fleet began to serve its commit, so a deploy in between starts them
-over, and where the three hours it names start after that moment.
-A look that found fewer than 200 reads of a form names the end of the three hours it read, where
-the next three start, and that value stands where it is past the announcement.
+over, and where the three hours it names start after that moment; and `PROBE_ID`, `PROBE_AT` and
+`PROBE_STOPPED`, all three or none, with which the look sends no probe and reads back that probe's
+lines, where the commit inside the probe id carries `MERGE_SHA`.
+A look that found fewer than 200 reads of the full read names the end of the three hours it read,
+where the next three start, and that value stands where it is past the announcement.
 `WINDOW_START=<time>` is for the check's negative control alone: the look then reads the three
-hours from that time, skips the test of the fleet's commit, and names `WINDOW_START` in the line
-it ends on when it waits; it refuses `WINDOW_START` beside `FLEET_SINCE`.
+hours from that time, skips the test of the fleet's commit, sends no probe, since a probe reads the
+build production serves now, and prints `the summary: not read under WINDOW_START`; it names
+`WINDOW_START` in the line it ends on when it waits, and refuses `WINDOW_START` beside
+`FLEET_SINCE` or a probe's values.
 `gh` and `gcloud` run as the accounts they are signed in with.
-It exits 0 when both forms are at most 200 ms over at least 200 reads each; 1 when a form's p90 is
-over 200 ms; 2 when the look cannot measure (an input unset or malformed, no answer from
-`/healthz`, a log read that failed, an announcement of the fleet's commit whose entry holds no
-time as Logging writes one, or a line of the route without its `status`, `elapsed_ms` and
-`bytes`); and 3 for a look that waits (a fleet that does not carry the merge or serves no one
-commit, a compare GitHub does not answer, three hours still to come, or a form with fewer than
-200 reads).
+It exits 0 when both forms are at most 200 ms, the full read over at least 200 reads and the
+summary over all 200 lines of the probe; 1 when a form's p90 is over 200 ms, a line of the probe
+answered a status other than 200, or a stopped probe holds 21 or more lines over 200 ms; 2 when the
+look cannot measure (an input unset or malformed, no answer from `/healthz`, a first answer of the
+probe that is not 200 or does not hold the summary's two counts, a log read that failed, an
+announcement of the fleet's commit whose entry holds no time as Logging writes one, a line of the
+route without its `user_agent`, `status`, `elapsed_ms` and `bytes`, no line of the probe in the log
+after 10 minutes, a probe id of another build, or under `WINDOW_START` a full read that neither
+fails nor waits, since the summary is not read); and 3 for a look that waits (a fleet that does
+not carry the merge or serves no one commit, a compare GitHub does not answer, three hours still to
+come, a full read with fewer than 200 reads, lines of the probe the log lacks, or a stopped probe
+whose lines hold fewer than 21 over 200 ms).
 A look that finds a failure exits 1 even where it would also wait.
 The first look, from the repository root; each later one adds the values the last one named:
 
 ```bash
-DISPATCH_URL=https://dispatch.internal.example MERGE_SHA=<merge commit> \
-  LOGGING_PROJECT=<project> bash packages/dispatch/e2e/acceptance/priorities-production.sh
+DISPATCH_URL=https://dispatch.internal.example DISPATCH_TOKEN_FILE=<file holding the bearer> \
+  MERGE_SHA=<merge commit> LOGGING_PROJECT=<project> \
+  bash packages/dispatch/e2e/acceptance/priorities-production.sh
 ```
 
 `cd packages/dispatch && bun test e2e/__tests__/priorities-production.test.ts` runs it against
-stand-ins of `curl`, `gh`, `gcloud` and `date` that reach nothing past the host.
+stand-ins of `curl`, `gh`, `gcloud`, `sleep` and `date` that reach nothing past the host.
 
 `e2e/acceptance/replace-blocks.sh` drives what `doc-edit`'s `replace` does with a `with` that
 names blocks: a list written over a paragraph's whole text, a list written over the text of a
@@ -472,24 +574,59 @@ DATABASE_URL=<a PostgreSQL this run may truncate> bash e2e/acceptance/with-harne
 The `curl` is the harness's dev sign-in (`/auth/_dev/signin`), which records `alice` as a person
 who has signed in, so the project may name her.
 
-`e2e-token` is the agent bearer the harness pins. The browser suite starts its stacks through
-Playwright's own global setup, which no shell driver can reach.
+`e2e-token` is the agent bearer the harness pins.
+The browser suite starts its stacks through Playwright's own global setup, which no shell driver
+can reach.
 
-Twelve drivers source `e2e/acceptance/lib.sh`: the eleven above, and
-`e2e/acceptance/node-projects.sh`, the driver of the check `c-a-node-projects`.
-It holds the preamble they share: it refuses an unset input or a missing command with exit 2, and
-reads the bearer from `DISPATCH_TOKEN` or `DISPATCH_TOKEN_FILE` without printing it, unsetting
-both so no process the script starts inherits it.
-It holds the check vocabulary, `pass`, `fail`, `skip`, `want_status`, `expect` and `query`.
-It also holds the steps the two looks at production share: `cannot_measure`, which ends a look
+`e2e/acceptance/lib.sh` is the preamble and the check vocabulary the drivers in `e2e/acceptance/`
+share: it refuses an unset input or a missing command with exit 2, reads the bearer from
+`DISPATCH_TOKEN` or `DISPATCH_TOKEN_FILE` without printing it, unsetting both so no process the
+script starts inherits it, and holds the `pass`, `fail`, `skip`, `want_status`, `expect` and
+`query` each of them checks with.
+It also holds the steps the three looks at production share: `cannot_measure`, which ends a look
 that cannot measure with exit 2; `stamp` and `epoch`, a time as a look prints one and back again;
+`now`, the host's clock in seconds; `fetch`, one GET with its status and curl's time;
+`p90_rank`, the rank of the p90 among n values;
 `p90`; `fleet_commit`, the commit `/healthz` says the fleet serves; `carries`, GitHub's compare of
 `MERGE_SHA` with a commit; `container_log`, the `gcloud logging read` of Dispatch's container logs
 with the flags and terms it is given, through which `access_log` reads; `access_log`, the
-`gcloud logging read` of the access log's lines; `announcement`, the server's newest announcement
-of a build in those logs; `fleet_since`, the start of a look's three hours; and
-`fleet_waits`, the line that ends a look still waiting for the fleet's three hours (exit 3).
-`with-harness.sh` is no driver and sources none of it.
+`gcloud logging read` of the access log's lines; `request_fields`, the status and the elapsed time
+an access log line holds; `announcement`, the server's newest announcement
+of a build in those logs; `fleet_since`, the start of a look's three hours;
+`fleet_waits`, the line that ends a look still waiting for the fleet's three hours (exit 3); and
+the probe's steps: `probe_numbers`, the probe's numbers, which each look sets first;
+`probe_inputs`, an earlier look's probe given back to it; `probe_replays`, the look that reads such
+a probe back and sends nothing; `fleet_serves_merge`, the fleet's commit and its three hours before
+a probe is sent; `largest_priority`, the live priority with the most open issues;
+`probe_starts`, the probe's id and start; `send_probe`, the
+probe sent now; `probe_sent`, what it sent of each form; `read_probe_log`, its lines the log holds
+now; `probe_complete`, whether the log holds every line it sent; `probe_log_wait`, the one loop
+that reads a probe's lines again until they are all there or the window ends; `probe_lines`, the
+probe of forms read through it; `probe_verdicts`, each form's p90 by the server's
+clock; `probe_over`, a form whose p90 is over the bound; and `probe_waits`, when the next look
+comes where the lines decided nothing yet, with the span a lost line names.
+It holds the steps `priority-page-lab.sh` judges its browser run's loads with:
+`navigation_line`, `first_page_read`, `paged_line`, `load_reads`, `read_issue_page_rows`,
+`listall_check`, `listall_spans`, `listall_line` and `held_whole_read_line`.
+Every driver sources it, most of them directly, except those the list after "These drivers source
+none of it" names.
+`answer-attribute-removal.sh`, `answered-decisions.sh`, `decision-nodes.sh` and
+`restore-redirects.sh` source `lib-baseline.sh` beside it, and `lens-schema.sh` and
+`node-visibility-census.sh` source it through `lib-processes.sh`, which sources `lib-baseline.sh`,
+which sources `lib.sh`.
+These drivers source none of it:
+`document-roundtrip.sh` and `omp-roundtrip.sh` check with functions of their own,
+`outside-path-reach.sh` is handed to a person as one file (below), `outside-edge-refusals.sh`
+is one file that sources nothing (below), and the outside agent's legs, `outside-agent-public.sh`,
+`outside-agent-tailnet.sh` and `outside-agent-codex.sh`, source `outside-agent-lib.sh`, since
+`outside-agent-lib.sh` is written for bash 3.2, as the public leg is, and `lib.sh` is not (it runs
+`declare -A` and `mapfile`).
+`with-harness.sh` is no driver and sources none of it, and a file another script of the directory
+sources, such as `lib-baseline.sh`, `lib-processes.sh`, `seed-decisions.sh`,
+`node-visibility-census-lib.sh` or `outside-agent-lib.sh`, is a file a driver sources, not a
+driver.
+`e2e/acceptance/node-projects.sh`, which sources it directly, is the driver of the check
+`c-a-node-projects`.
 
 `e2e/acceptance/outside-path-reach.sh` is the driver of the check `c-outside-path-reach`: it
 measures which of our listed addresses a machine reaches over the path given to a person from
@@ -619,8 +756,18 @@ their agents, on their own machine and on the public internet, work with ours th
 origins, and the gate both legs make before a real person from outside is named on an access
 list. The tailnet leg is the one command and runs on a developer box; it starts the public leg
 on a runner on the public internet. `e2e/acceptance/outside-agent-acceptance.md` says how to run
-them, what each row reads, and the controls. `cd packages/dispatch && bun test
-e2e/__tests__/outside-agent-acceptance.test.ts e2e/__tests__/outside-agent-public.test.ts` checks
-that each leg prints `UNKNOWN`, never `PASS`, for a row whose target is absent, and that each leg
-holds its rows to their controls (the public leg's P6, P7, P10 and T5 part; the tailnet leg's T2,
-T3, T5, P7, the sweep, the workflow's inputs and the pins) against stand-ins of what it drives.
+them, what each row reads, and the controls.
+`cd packages/dispatch && bun test e2e/__tests__/outside-agent-acceptance.test.ts` runs eight credential-protection cases against stand-ins, three of them families of rows.
+The credential-protection cases keep workflow inputs on stdin in private or internal repositories.
+They check revocation of the full member's agent token and helper login on the normal path, helper-login revocation on TERM, and failed-preparation cleanup.
+In the browser gate's owner-command run, invitation links stay out of `workflow-args` (argv).
+They stay out of stdout and stderr in all three browser runs: owner-command, already-listed address and the owner's browser session.
+The grants probe is read only from an existing service holder's own metadata, before and after the run, and no run reads a full member's list of credential grants.
+Three holder-contract families carry the mixed grants case: they reject every unsafe or changed holder read and keep each driver row's verdict.
+When no grant has both no operator and no approver, the workflow gets no `grants_probe_id`: probing a grant that names either could revoke a person's credential.
+That file gives every leg it runs a `HOME` and a `TMPDIR` under its scratch root.
+`memoryRoot` selects that root: writable, executable tmpfs with enough free space, else `tmpdir()`.
+It checks free space without reserving it.
+The credential-protection file keeps a 32 MiB free-space threshold.
+The leg's `TMPDIR` is a `tmp` leaf under its `HOME`.
+It adds each listed character once, in this order, if the caller's `TMPDIR` contains it: space, `'`, `"`, `?`, `\`.

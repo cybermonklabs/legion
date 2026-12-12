@@ -6,12 +6,14 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -158,76 +160,74 @@ func (s *server) reopenComment(w http.ResponseWriter, r *http.Request) {
 // resolved who acts: the work of POST /api/v1/comments/{id}/reopen and of PUT
 // /api/v2/comments/{id}/state {state: open}. It answers the comment itself, or the refusal.
 func (s *server) reopenCommentAs(w http.ResponseWriter, r *http.Request, actor model.Actor) {
-	tx, err := s.begin(r.Context())
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
-	defer tx.Rollback(r.Context())
-	documentCtx, ledger := s.deps.Docs.Join(r.Context(), tx)
-	defer ledger.Discard()
-	comment, err := s.lockedComment(r.Context(), tx, r.PathValue("id"))
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
-	if comment.ReplyTo != nil || comment.AskID != nil {
-		writeError(w, r, apicode.InvalidComment, "reopen the thread root")
-		return
-	}
-	artifactName, err := s.commentArtifactName(r.Context(), tx, comment)
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
-	// Everything up to Commit is the read phase (Docs.Join): this route and ProjectMark queue their
-	// writes on the ledger, in the order made, and Commit sends them as one batch.
-	if err := queueExec(ledger, `
+	s.retryWrite(w, r, "reopen comment", func(r *http.Request, tx pgx.Tx) {
+		defer tx.Rollback(r.Context())
+		documentCtx, ledger := s.deps.Docs.Join(r.Context(), tx)
+		defer ledger.Discard()
+		comment, err := s.lockedComment(r.Context(), tx, r.PathValue("id"))
+		if err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+		if comment.ReplyTo != nil || comment.AskID != nil {
+			writeError(w, r, apicode.InvalidComment, "reopen the thread root")
+			return
+		}
+		artifactName, err := s.commentArtifactName(r.Context(), tx, comment)
+		if err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+		// Everything up to Commit is the read phase (Docs.Join): this route and ProjectMark queue their
+		// writes on the ledger, in the order made, and Commit sends them as one batch.
+		if err := queueExec(ledger, `
 		update comments
 		set resolved = false, resolved_by = null, resolved_at = null
 		where id = $1
 	`, comment.ID); err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
-	comment.Resolved = false
-	comment.ResolvedBy = nil
-	comment.ResolvedAt = nil
-	// A reopen is refused above on a reply, so the mark this writes is the thread's own; a
-	// resolved orphaned suggestion reopens like any thread (projectThreadMark).
-	if err := s.projectThreadMark(documentCtx, tx, ledger, comment, actor); err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
-	payload, err := s.commentEventPayload(r.Context(), tx, &comment, artifactName, commentEventThread{}, model.ReferenceChanges{})
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
-	event, err := s.queueEvent(ledger, ownerOf(comment.IssueKey, comment.ArtifactID).event(
-		"comment.reopened",
-		actor,
-		payload,
-	))
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
-	comment, err = s.hydrateWrittenComment(r.Context(), tx, actor, comment)
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
-	if err := ledger.Commit(r.Context()); err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
-	s.publish(r.Context(), *event)
-	WriteJSON(w, http.StatusOK, newShapedComment(comment, wantsDisplayTrees(r)))
+			s.writeHandlerError(w, r, err)
+			return
+		}
+		comment.Resolved = false
+		comment.ResolvedBy = nil
+		comment.ResolvedAt = nil
+		// A reopen is refused above on a reply, so the mark this writes is the thread's own; a
+		// resolved orphaned suggestion reopens like any thread (projectThreadMark).
+		if err := s.projectThreadMark(documentCtx, tx, ledger, comment, actor); err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+		payload, err := s.commentEventPayload(r.Context(), tx, &comment, artifactName, commentEventThread{}, model.ReferenceChanges{})
+		if err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+		event, err := s.queueEvent(ledger, ownerOf(comment.IssueKey, comment.ArtifactID).event(
+			"comment.reopened",
+			actor,
+			payload,
+		))
+		if err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+		comment, err = s.hydrateWrittenComment(r.Context(), tx, actor, comment)
+		if err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+		if err := ledger.Commit(r.Context()); err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+		s.publish(r.Context(), *event)
+		WriteJSON(w, http.StatusOK, newShapedComment(comment, wantsDisplayTrees(r)))
+	})
 }
 
 // editCommentInput is the body of PATCH /api/v1/comments/{id} and of PATCH /api/v2/comments/{id}
-// (editCommentV2).
+// (editCommentV2), and the edit PUT /api/v2/comments/{id}/body makes of its own
+// (putCommentBodyV2).
 //
 // actor is who makes the edit, for a bearer caller that names its own session: the route is the
 // author's, and an agent's comment has an author of kind session, so a session that reads its
@@ -257,14 +257,23 @@ func (s *server) editComment(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	s.editCommentAs(w, r, actor, input)
+	s.editCommentAs(w, r, actor, input, nil)
 }
 
 // editCommentAs rewrites the body of the comment the path's {id} names as input asks, by actor,
 // once the route has read its body and resolved who acts (correctionActor): the work of PATCH
-// /api/v1/comments/{id} and PATCH /api/v2/comments/{id}. It answers the comment itself, or the
-// refusal.
-func (s *server) editCommentAs(w http.ResponseWriter, r *http.Request, actor model.Actor, input editCommentInput) {
+// /api/v1/comments/{id}, PATCH /api/v2/comments/{id} and PUT /api/v2/comments/{id}/body. It
+// answers the comment itself, or the refusal.
+//
+// match is the ETags a PUT of the body names in If-Match, and nil for both PATCH routes, which
+// write over whatever the comment holds and read base_revision only as the revision their carried
+// blocks were read at. With match the edit is held to it under the owner lock
+// (commentBodyPrecondition), which reads the body as GET /api/v2/comments/{id}/body answers it and
+// compares its ETag; its carried blocks take the revision of that read, the one the matching ETag
+// names, as their base, a body that changes nothing answers that read and writes nothing
+// (commentBodyUnchanged), and it answers the body it wrote under its new ETag, read in its own
+// transaction once its writes have run.
+func (s *server) editCommentAs(w http.ResponseWriter, r *http.Request, actor model.Actor, input editCommentInput, match *ifMatch) {
 	// An edit stores line feeds alone, as a comment's creation does (writeComment): the
 	// display read ends a line at a carriage return too, but a body that holds one draws
 	// differently in every other reader of the stored text. The carried offsets below are the
@@ -279,104 +288,188 @@ func (s *server) editCommentAs(w http.ResponseWriter, r *http.Request, actor mod
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	var carried *refs.CarriedEdit
-	if input.Blocks != nil {
-		if input.BaseRevision == nil {
-			writeError(w, r, apicode.InvalidComment, "blocks: requires base_revision, the comment's revision the blocks were read at")
+	if input.Blocks != nil && input.BaseRevision == nil && match == nil {
+		writeError(w, r, apicode.InvalidComment, "blocks: requires base_revision, the comment's revision the blocks were read at")
+		return
+	}
+	s.retryWrite(w, r, "edit comment", func(r *http.Request, tx pgx.Tx) {
+		defer tx.Rollback(r.Context())
+		documentCtx, ledger := s.deps.Docs.Join(r.Context(), tx)
+		defer ledger.Discard()
+		// The prologue that keeps lockedComment's 409 ISSUE_CLOSED off this route and refuses every
+		// caller but the author of a comment that stands.
+		comment, ok := s.lockedCommentForCorrection(w, r, tx, actor, "edit")
+		if !ok {
 			return
 		}
-		carried = &refs.CarriedEdit{BaseRevision: *input.BaseRevision, Blocks: input.Blocks}
-	}
-	tx, err := s.begin(r.Context())
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
-	defer tx.Rollback(r.Context())
-	documentCtx, ledger := s.deps.Docs.Join(r.Context(), tx)
-	defer ledger.Discard()
-	// The prologue that keeps lockedComment's 409 ISSUE_CLOSED off this route and refuses every
-	// caller but the author of a comment that stands.
-	comment, ok := s.lockedCommentForCorrection(w, r, tx, actor, "edit")
-	if !ok {
-		return
-	}
-	// The owner lock above decided this comment is edited, a closed issue's included, so its
-	// anchor's document writes are comment marks (docs.WithCommentMarks): the margin projection
-	// below, which a closed issue takes as it takes the edit. A comment carrying a pending
-	// suggestion takes the context here, where the create withholds it from one: the projection
-	// rewrites the record of a mark that already stands - the comment's body is that record's
-	// text - and places no suggestion of its own, and a new suggestion is what a closed issue
-	// refuses.
-	documentCtx = docs.WithCommentMarks(documentCtx)
-	artifactName, err := s.commentArtifactName(r.Context(), tx, comment)
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
-	// Everything up to Commit is the read phase (Docs.Join): this route and ProjectMark queue their
-	// writes on the ledger, in the order made, and Commit sends them as one batch. edited_at is the
-	// transaction's now(), which the queued update writes, read here so the projection and the
-	// event carry it before that update runs.
-	editedAt, err := ledger.Now(r.Context())
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
-	if err := queueExec(ledger, `
+		if match != nil {
+			present, err := commentBodyPrecondition(r.Context(), tx, comment, *match)
+			if err != nil {
+				s.writeHandlerError(w, r, err)
+				return
+			}
+			input.BaseRevision = &present.revision
+			if commentBodyUnchanged(actor, comment, input, present) {
+				writeCommentBody(w, present)
+				return
+			}
+		}
+		var carried *refs.CarriedEdit
+		if input.Blocks != nil {
+			carried = &refs.CarriedEdit{BaseRevision: *input.BaseRevision, Blocks: input.Blocks}
+		}
+		// The owner lock above decided this comment is edited, a closed issue's included, so its
+		// anchor's document writes are comment marks (docs.WithCommentMarks): the margin projection
+		// below, which a closed issue takes as it takes the edit. A comment carrying a pending
+		// suggestion takes the context here, where the create withholds it from one: the projection
+		// rewrites the record of a mark that already stands - the comment's body is that record's
+		// text - and places no suggestion of its own, and a new suggestion is what a closed issue
+		// refuses.
+		documentCtx = docs.WithCommentMarks(documentCtx)
+		artifactName, err := s.commentArtifactName(r.Context(), tx, comment)
+		if err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+		// Everything up to Commit is the read phase (Docs.Join): this route and ProjectMark queue their
+		// writes on the ledger, in the order made, and Commit sends them as one batch. edited_at is the
+		// transaction's now(), which the queued update writes, read here so the projection and the
+		// event carry it before that update runs.
+		editedAt, err := ledger.Now(r.Context())
+		if err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+		if err := queueExec(ledger, `
 		update comments
 		set body = $2, edited_at = $3
 		where id = $1
 	`, comment.ID, input.Body, editedAt); err != nil {
-		s.writeHandlerError(w, r, err)
-		return
+			s.writeHandlerError(w, r, err)
+			return
+		}
+		previousBody := comment.Body
+		comment.Body = input.Body
+		comment.EditedAt = timestampPtr(&editedAt)
+		if err := queuePostBodyHistory(ledger, refs.ItemComment, comment.ID, previousBody, actor); err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+		referenceChanges, err := s.queueEditedItemReferences(r.Context(), tx, ledger, comment.Author, refs.ItemComment, comment.ID, previousBody, comment.Body, editedAt, carried)
+		if carriedErr := (*itemblocks.CarriedError)(nil); errors.As(err, &carriedErr) {
+			writeError(w, r, apicode.InvalidComment, carriedErr.Error())
+			return
+		}
+		if err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+		if err := s.projectThreadMark(documentCtx, tx, ledger, comment, actor); err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+		// An edit of a comment's words made for a run (store.WithRun, which withinGoingRun puts on a
+		// request naming its run) names the comment as changed by that run where it changed them
+		// (spec requirement r-interaction). Nothing else this route writes reaches the comment's node,
+		// so it writes that node for the run (planCommentChangedForRun). The node write is queued after
+		// the row's update, its references and its mark, and what it states right after comment.edited
+		// (graphstore.QueueCaused over graphstore.LatestEvent), as an issue's own field write does
+		// (writeIssue).
+		var commentNode graphstore.Uncaused
+		if previousBody != comment.Body {
+			if commentNode, err = planCommentChangedForRun(r.Context(), tx, comment, editedAt, actor); err != nil {
+				s.writeHandlerError(w, r, err)
+				return
+			}
+			if err := ledger.Queue(func(b *store.WriteBatch) error {
+				graphstore.QueueNodes(b, commentNode)
+				return nil
+			}); err != nil {
+				s.writeHandlerError(w, r, err)
+				return
+			}
+		}
+		payload, logins, err := s.commentCorrectionPayload(r.Context(), tx, &comment, artifactName, referenceChanges)
+		if err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+		event, err := s.queueLoggedEvent(ledger, ownerOf(comment.IssueKey, comment.ArtifactID).event(
+			"comment.edited",
+			actor,
+			payload,
+		), logins, "comment", comment.ID)
+		if err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+		if match != nil {
+			var written commentBodyV2
+			if err := ledger.CommitReading(r.Context(), func(ctx context.Context, tx pgx.Tx) error {
+				var err error
+				written, err = readCommentBody(ctx, tx, comment.ID)
+				return err
+			}); err != nil {
+				s.writeHandlerError(w, r, err)
+				return
+			}
+			s.publish(r.Context(), *event)
+			s.storeBodyDisplayTrees(r.Context(), comment.ID, input.Body)
+			writeCommentBody(w, written)
+			return
+		}
+		comment, err = s.hydrateWrittenComment(r.Context(), tx, actor, comment)
+		if err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+		// The stamp queueLoggedEvent queues with the event appends no event, so the id sequence still
+		// names comment.edited here.
+		if err := ledger.Queue(func(b *store.WriteBatch) error {
+			graphstore.QueueCaused(b, commentNode, graphstore.LatestEvent)
+			return nil
+		}); err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+		if err := ledger.Commit(r.Context()); err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+		s.publish(r.Context(), *event)
+		s.storeBodyDisplayTrees(r.Context(), comment.ID, input.Body)
+		WriteJSON(w, http.StatusOK, newShapedComment(comment, wantsDisplayTrees(r)))
+	})
+}
+
+// planCommentChangedForRun plans the write of comment's node that names it changed at at by by,
+// for the run ctx carries (graphstore.PlanChangedForRun), for a write of the comment's row that
+// reaches no node of the store: an edit of its words (editComment) and its delete
+// (deleteComment), each made for a run (store.WithRun, which withinGoingRun puts on a request
+// naming its run). The comment is a node of the store where its row names its node
+// (comments.node_kind), which a comment left out of the store (commentStored's unprojected), or
+// one a process of the release before wrote and the backfill has not stated yet, does not, and has
+// none for a run to name. That column is read here, in the caller's read phase and for a run
+// alone, under the owner lock every writer of the comment holds, in the one statement that reads
+// the scope of what the comment belongs to (graphstore.CommentScopeOf). The node is the one the
+// create and the backfill write (graphstore.CommentFacts' node): in that project, or between those
+// parties, made by its author at its created_at. Its relations stand as they were stated and are
+// stated again by nobody. It answers the zero Uncaused, for which QueueNodes and QueueCaused queue
+// nothing, for no run and for a comment the store holds no node of. The caller queues the node
+// write (graphstore.QueueNodes) after its row's write and every document write it makes, and what
+// it states right after its own event (graphstore.QueueCaused over graphstore.LatestEvent).
+func planCommentChangedForRun(ctx context.Context, tx pgx.Tx, comment model.Comment, at time.Time, by model.Actor) (graphstore.Uncaused, error) {
+	if store.RunOf(ctx) == "" {
+		return graphstore.Uncaused{}, nil
 	}
-	previousBody := comment.Body
-	comment.Body = input.Body
-	comment.EditedAt = timestampPtr(&editedAt)
-	if err := queuePostBodyHistory(ledger, refs.ItemComment, comment.ID, previousBody, actor); err != nil {
-		s.writeHandlerError(w, r, err)
-		return
+	stored, project, parties, err := graphstore.CommentScopeOf(ctx, tx, comment.ID, comment.IssueKey, comment.ArtifactID)
+	if err != nil || !stored {
+		return graphstore.Uncaused{}, err
 	}
-	referenceChanges, err := s.queueEditedItemReferences(r.Context(), tx, ledger, comment.Author, refs.ItemComment, comment.ID, previousBody, comment.Body, editedAt, carried)
-	if carriedErr := (*itemblocks.CarriedError)(nil); errors.As(err, &carriedErr) {
-		writeError(w, r, apicode.InvalidComment, carriedErr.Error())
-		return
-	}
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
-	if err := s.projectThreadMark(documentCtx, tx, ledger, comment, actor); err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
-	payload, logins, err := s.commentCorrectionPayload(r.Context(), tx, &comment, artifactName, referenceChanges)
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
-	event, err := s.queueLoggedEvent(ledger, ownerOf(comment.IssueKey, comment.ArtifactID).event(
-		"comment.edited",
-		actor,
-		payload,
-	), logins, "comment", comment.ID)
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
-	comment, err = s.hydrateWrittenComment(r.Context(), tx, actor, comment)
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
-	if err := ledger.Commit(r.Context()); err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
-	s.publish(r.Context(), *event)
-	s.storeBodyDisplayTrees(r.Context(), comment.ID, input.Body)
-	WriteJSON(w, http.StatusOK, newShapedComment(comment, wantsDisplayTrees(r)))
+	return graphstore.PlanChangedForRun(ctx, at, by, func() (graphstore.Node, error) {
+		node, _ := graphstore.CommentFacts(nil, comment.ID, comment.Author, comment.CreatedAt, graphstore.NoEvent, "", "", project, parties)
+		return node, nil
+	})
 }
 
 // recordOrphanedCommentAnchor records on the comment's row what a document write just found:
@@ -450,264 +543,261 @@ func (s *server) commentActionAs(w http.ResponseWriter, r *http.Request, actor m
 	if action != "resolve" {
 		writer = s.specWriterOf(r, actor)
 	}
-	tx, err := s.begin(r.Context())
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
-	defer tx.Rollback(r.Context())
-	documentCtx, ledger := s.deps.Docs.Join(r.Context(), tx)
-	defer ledger.Discard()
-	comment, err := s.lockedComment(r.Context(), tx, r.PathValue("id"))
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
-	artifactName, err := s.commentArtifactName(r.Context(), tx, comment)
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
-	projectionKind := ""
-	eventType := "comment.resolved"
-	resolvedBy, err := encodeJSON(actor)
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
-	// Everything up to Commit is the read phase (Docs.Join): this route and the document operations
-	// queue their writes on the ledger, in the order made, and Commit sends them as one batch.
-	// resolved_at is the transaction's now(), which the queued update writes, read here so the
-	// projection and the event carry it before that update runs.
-	switch action {
-	case "resolve":
-		// An orphaned suggestion's mark is gone, so it has no projection kind to carry; the
-		// resolve still lands and ProjectMark writes only the marks map. Resolve is the one way
-		// to close a suggestion that can no longer be accepted or rejected.
-		kind, kindErr := s.commentProjectionKind(documentCtx, comment)
-		if kindErr != nil && !errors.Is(kindErr, docs.ErrAnchorMissing) {
-			s.writeHandlerError(w, r, kindErr)
-			return
-		}
-		if kindErr == nil {
-			projectionKind = kind
-		}
-		resolvedAt, err := ledger.Now(r.Context())
+	s.retryWrite(w, r, "act on comment", func(r *http.Request, tx pgx.Tx) {
+		defer tx.Rollback(r.Context())
+		documentCtx, ledger := s.deps.Docs.Join(r.Context(), tx)
+		defer ledger.Discard()
+		comment, err := s.lockedComment(r.Context(), tx, r.PathValue("id"))
 		if err != nil {
 			s.writeHandlerError(w, r, err)
 			return
 		}
-		if err := queueExec(ledger, `
+		artifactName, err := s.commentArtifactName(r.Context(), tx, comment)
+		if err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+		projectionKind := ""
+		eventType := "comment.resolved"
+		resolvedBy, err := encodeJSON(actor)
+		if err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+		// Everything up to Commit is the read phase (Docs.Join): this route and the document operations
+		// queue their writes on the ledger, in the order made, and Commit sends them as one batch.
+		// resolved_at is the transaction's now(), which the queued update writes, read here so the
+		// projection and the event carry it before that update runs.
+		switch action {
+		case "resolve":
+			// An orphaned suggestion's mark is gone, so it has no projection kind to carry; the
+			// resolve still lands and ProjectMark writes only the marks map. Resolve is the one way
+			// to close a suggestion that can no longer be accepted or rejected.
+			kind, kindErr := s.commentProjectionKind(documentCtx, comment)
+			if kindErr != nil && !errors.Is(kindErr, docs.ErrAnchorMissing) {
+				s.writeHandlerError(w, r, kindErr)
+				return
+			}
+			if kindErr == nil {
+				projectionKind = kind
+			}
+			resolvedAt, err := ledger.Now(r.Context())
+			if err != nil {
+				s.writeHandlerError(w, r, err)
+				return
+			}
+			if err := queueExec(ledger, `
 			update comments
 			set resolved = true, resolved_by = $2, resolved_at = $3
 			where id = $1
 		`, comment.ID, resolvedBy, resolvedAt); err != nil {
-			s.writeHandlerError(w, r, err)
-			return
-		}
-		comment.Resolved = true
-		comment.ResolvedBy = &actor
-		comment.ResolvedAt = timestampPtr(&resolvedAt)
-	case "accept", "reject":
-		// Both move the suggestion's replacement text into the document, and the delete cleared
-		// that text with the body, so neither has anything left to move. It is refused before
-		// the suggestion itself is read, since the delete took that too. A resolve of a deleted
-		// thread stands: it moves no text.
-		if comment.DeletedAt != nil {
-			s.writeHandlerError(w, r, deletedPostError(refs.ItemComment))
-			return
-		}
-		if comment.Suggestion == nil {
-			writeError(w, r, apicode.InvalidSuggestion, "accept and reject require a suggestion")
-			return
-		}
-		if comment.Suggestion.Accepted != nil {
-			writeError(w, r, apicode.AlreadyActioned, "suggestion has already been actioned")
-			return
-		}
-		if action == "accept" && comment.Anchor == nil {
-			writeError(w, r, apicode.InvalidSuggestion, "accept requires an anchored suggestion")
-			return
-		}
-		kind, kindErr := s.commentProjectionKind(documentCtx, comment)
-		if kindErr != nil && !errors.Is(kindErr, docs.ErrAnchorMissing) {
-			s.writeHandlerError(w, r, kindErr)
-			return
-		}
-		if kindErr == nil {
-			projectionKind = kind
-		}
-		if comment.Anchor != nil {
-			// The check of who writes an issue's spec or Verification document, on the document
-			// the suggestion is anchored in, before the document call. The accept and the reject
-			// need the person scope at the route's gate, so the check passes them at once.
-			if err := refuseSpecWriterOfDocuments(r.Context(), tx, writer, comment.Anchor.ArtifactID); err != nil {
 				s.writeHandlerError(w, r, err)
 				return
 			}
-			var markErr error
-			if action == "accept" {
-				markErr = s.deps.Docs.AcceptSuggestion(documentCtx, comment.Anchor.ArtifactID, comment.Anchor.MarkID, comment.Suggestion.ReplaceWith, actor)
-			} else {
-				markErr = s.deps.Docs.RejectSuggestion(documentCtx, comment.Anchor.ArtifactID, comment.Anchor.MarkID, actor)
+			comment.Resolved = true
+			comment.ResolvedBy = &actor
+			comment.ResolvedAt = timestampPtr(&resolvedAt)
+		case "accept", "reject":
+			// Both move the suggestion's replacement text into the document, and the delete cleared
+			// that text with the body, so neither has anything left to move. It is refused before
+			// the suggestion itself is read, since the delete took that too. A resolve of a deleted
+			// thread stands: it moves no text.
+			if comment.DeletedAt != nil {
+				s.writeHandlerError(w, r, deletedPostError(refs.ItemComment))
+				return
 			}
-			if markErr != nil {
-				if !errors.Is(markErr, docs.ErrAnchorOrphaned) {
-					s.writeHandlerError(w, r, markErr)
-					return
-				}
-				// An anchor already orphaned changes nothing, and appends no event, as a refresh
-				// that changes nothing appends none.
-				changed := !comment.Anchor.Orphaned
-				if err := recordOrphanedCommentAnchor(ledger, &comment); err != nil {
+			if comment.Suggestion == nil {
+				writeError(w, r, apicode.InvalidSuggestion, "accept and reject require a suggestion")
+				return
+			}
+			if comment.Suggestion.Accepted != nil {
+				writeError(w, r, apicode.AlreadyActioned, "suggestion has already been actioned")
+				return
+			}
+			if action == "accept" && comment.Anchor == nil {
+				writeError(w, r, apicode.InvalidSuggestion, "accept requires an anchored suggestion")
+				return
+			}
+			kind, kindErr := s.commentProjectionKind(documentCtx, comment)
+			if kindErr != nil && !errors.Is(kindErr, docs.ErrAnchorMissing) {
+				s.writeHandlerError(w, r, kindErr)
+				return
+			}
+			if kindErr == nil {
+				projectionKind = kind
+			}
+			if comment.Anchor != nil {
+				// The check of who writes an issue's spec or Verification document, on the document
+				// the suggestion is anchored in, before the document call. The accept and the reject
+				// need the person scope at the route's gate, so the check passes them at once.
+				if err := refuseSpecWriterOfDocuments(r.Context(), tx, writer, comment.Anchor.ArtifactID); err != nil {
 					s.writeHandlerError(w, r, err)
 					return
 				}
-				var orphaned *model.Event
-				if changed {
-					if orphaned, err = s.queueOrphanedAnchorEvent(r.Context(), tx, ledger, comment, actor); err != nil {
+				var markErr error
+				if action == "accept" {
+					markErr = s.deps.Docs.AcceptSuggestion(documentCtx, comment.Anchor.ArtifactID, comment.Anchor.MarkID, comment.Suggestion.ReplaceWith, actor)
+				} else {
+					markErr = s.deps.Docs.RejectSuggestion(documentCtx, comment.Anchor.ArtifactID, comment.Anchor.MarkID, actor)
+				}
+				if markErr != nil {
+					if !errors.Is(markErr, docs.ErrAnchorOrphaned) {
+						s.writeHandlerError(w, r, markErr)
+						return
+					}
+					// An anchor already orphaned changes nothing, and appends no event, as a refresh
+					// that changes nothing appends none.
+					changed := !comment.Anchor.Orphaned
+					if err := recordOrphanedCommentAnchor(ledger, &comment); err != nil {
 						s.writeHandlerError(w, r, err)
 						return
 					}
-				}
-				if err := ledger.Commit(r.Context()); err != nil {
-					s.writeHandlerError(w, r, err)
+					var orphaned *model.Event
+					if changed {
+						if orphaned, err = s.queueOrphanedAnchorEvent(r.Context(), tx, ledger, comment, actor); err != nil {
+							s.writeHandlerError(w, r, err)
+							return
+						}
+					}
+					if err := ledger.Commit(r.Context()); err != nil {
+						s.writeHandlerError(w, r, err)
+						return
+					}
+					if orphaned != nil {
+						s.publish(r.Context(), *orphaned)
+					}
+					s.writeHandlerError(w, r, markErr)
 					return
 				}
-				if orphaned != nil {
-					s.publish(r.Context(), *orphaned)
-				}
-				s.writeHandlerError(w, r, markErr)
+			}
+			accepted := action == "accept"
+			if accepted {
+				eventType = "suggestion.accepted"
+			} else {
+				eventType = "suggestion.rejected"
+			}
+			comment.Resolved = true
+			comment.Suggestion.Accepted = &accepted
+			// The decision is merged into the column (jsonb ||), so every key the create stored and
+			// this write does not name stays: the kind, which the delete of a rejected suggestion reads
+			// to tell an insert's quote, the comment's own words, from document text (deleteCommentAs).
+			suggestion, err := encodeJSON(comment.Suggestion)
+			if err != nil {
+				s.writeHandlerError(w, r, err)
 				return
 			}
-		}
-		accepted := action == "accept"
-		if accepted {
-			eventType = "suggestion.accepted"
-		} else {
-			eventType = "suggestion.rejected"
-		}
-		comment.Resolved = true
-		comment.Suggestion.Accepted = &accepted
-		// The decision is merged into the column (jsonb ||), so every key the create stored and
-		// this write does not name stays: the kind, which the delete of a rejected suggestion reads
-		// to tell an insert's quote, the comment's own words, from document text (deleteCommentAs).
-		suggestion, err := encodeJSON(comment.Suggestion)
-		if err != nil {
-			s.writeHandlerError(w, r, err)
-			return
-		}
-		resolvedAt, err := ledger.Now(r.Context())
-		if err != nil {
-			s.writeHandlerError(w, r, err)
-			return
-		}
-		// The owner's lock this transaction holds keeps the suggestion as it was read above, so the
-		// guard finds it undecided; were it decided, the update's callback refuses as the read
-		// refused it, and Commit returns that refusal. The read above found the column holding a
-		// suggestion, an object, so the merge has an object to merge into.
-		if err := ledger.Queue(func(b *store.WriteBatch) error {
-			b.Queue("", `
+			resolvedAt, err := ledger.Now(r.Context())
+			if err != nil {
+				s.writeHandlerError(w, r, err)
+				return
+			}
+			// The owner's lock this transaction holds keeps the suggestion as it was read above, so the
+			// guard finds it undecided; were it decided, the update's callback refuses as the read
+			// refused it, and Commit returns that refusal. The read above found the column holding a
+			// suggestion, an object, so the merge has an object to merge into.
+			if err := ledger.Queue(func(b *store.WriteBatch) error {
+				b.Queue("", `
 				update comments
 				set resolved = true, resolved_by = $2, resolved_at = $3, suggestion = suggestion || $4::jsonb
 				where id = $1 and suggestion->>'accepted' is null
 			`, comment.ID, resolvedBy, resolvedAt, suggestion).Exec(func(tag pgconn.CommandTag) error {
-				if tag.RowsAffected() == 0 {
-					return errorf(apicode.AlreadyActioned, "suggestion has already been actioned")
-				}
+					if tag.RowsAffected() == 0 {
+						return errorf(apicode.AlreadyActioned, "suggestion has already been actioned")
+					}
+					return nil
+				})
 				return nil
-			})
-			return nil
-		}); err != nil {
-			s.writeHandlerError(w, r, err)
-			return
+			}); err != nil {
+				s.writeHandlerError(w, r, err)
+				return
+			}
+			comment.ResolvedBy = &actor
+			comment.ResolvedAt = timestampPtr(&resolvedAt)
 		}
-		comment.ResolvedBy = &actor
-		comment.ResolvedAt = timestampPtr(&resolvedAt)
-	}
-	s.registerCommentAnchor(ledger, comment, actor, true)
-	if comment.Anchor != nil {
-		replies, err := s.loadReplyChain(r.Context(), tx, everyReader, "reply_to", comment.ID)
-		if err != nil {
-			s.writeHandlerError(w, r, err)
-			return
+		s.registerCommentAnchor(ledger, comment, actor, true)
+		if comment.Anchor != nil {
+			replies, err := s.loadReplyChain(r.Context(), tx, everyReader, "reply_to", comment.ID)
+			if err != nil {
+				s.writeHandlerError(w, r, err)
+				return
+			}
+			if err := s.deps.Docs.ProjectMark(documentCtx, comment.Anchor.ArtifactID, comment.Anchor.MarkID, commentMarkRecord(comment, replies, projectionKind), actor); err != nil {
+				s.writeHandlerError(w, r, err)
+				return
+			}
 		}
-		if err := s.deps.Docs.ProjectMark(documentCtx, comment.Anchor.ArtifactID, comment.Anchor.MarkID, commentMarkRecord(comment, replies, projectionKind), actor); err != nil {
-			s.writeHandlerError(w, r, err)
-			return
-		}
-	}
-	events := make([]*model.Event, 0, 2)
-	if action == "accept" {
-		// Accepting a suggestion is a decision, so it names the version it produced; the
-		// transactional apply never schedules a settle (R30), so this is the only version write.
-		summary := acceptedVersionName(comment.Body, comment.Anchor.Quote, comment.Suggestion.ReplaceWith)
-		named, err := s.deps.Docs.NamedVersion(documentCtx, comment.Anchor.ArtifactID, summary, actor)
-		if err != nil {
-			s.writeHandlerError(w, r, err)
-			return
-		}
-		// The version records the comment whose accept named it (artifact_versions.accepted_from),
-		// in this transaction, so the comment's delete finds the version by that link and renames
-		// it (renameAcceptedVersion) however many other versions of the document carry its time.
-		// The update is queued after the version's insert, which NamedVersion queued above.
-		if err := queueExec(ledger, `
+		events := make([]*model.Event, 0, 2)
+		if action == "accept" {
+			// Accepting a suggestion is a decision, so it names the version it produced; the
+			// transactional apply never schedules a settle (R30), so this is the only version write.
+			summary := acceptedVersionName(comment.Body, comment.Anchor.Quote, comment.Suggestion.ReplaceWith)
+			named, err := s.deps.Docs.NamedVersion(documentCtx, comment.Anchor.ArtifactID, summary, actor)
+			if err != nil {
+				s.writeHandlerError(w, r, err)
+				return
+			}
+			// The version records the comment whose accept named it (artifact_versions.accepted_from),
+			// in this transaction, so the comment's delete finds the version by that link and renames
+			// it (renameAcceptedVersion) however many other versions of the document carry its time.
+			// The update is queued after the version's insert, which NamedVersion queued above.
+			if err := queueExec(ledger, `
 			update artifact_versions set accepted_from = $3 where artifact_id = $1 and number = $2
 		`, comment.Anchor.ArtifactID, named.Version.Number, comment.ID); err != nil {
-			s.writeHandlerError(w, r, err)
-			return
+				s.writeHandlerError(w, r, err)
+				return
+			}
+			diff, err := s.namedVersionDiff(r.Context(), tx, ledger, comment.Anchor.ArtifactID, named.Version)
+			if err != nil {
+				s.writeHandlerError(w, r, err)
+				return
+			}
+			versionEvent, err := s.commitArtifactVersionEvent(ledger, ownerOf(comment.IssueKey, comment.ArtifactID), actor, comment.Anchor.ArtifactID, artifactName, named, diff)
+			if err != nil {
+				s.writeHandlerError(w, r, err)
+				return
+			}
+			events = append(events, versionEvent)
 		}
-		diff, err := s.namedVersionDiff(r.Context(), tx, ledger, comment.Anchor.ArtifactID, named.Version)
+		payload, err := s.commentEventPayload(r.Context(), tx, &comment, artifactName, commentEventThread{}, model.ReferenceChanges{})
 		if err != nil {
 			s.writeHandlerError(w, r, err)
 			return
 		}
-		versionEvent, err := s.commitArtifactVersionEvent(ledger, ownerOf(comment.IssueKey, comment.ArtifactID), actor, comment.Anchor.ArtifactID, artifactName, named, diff)
+		event, err := s.queueEvent(ledger, ownerOf(comment.IssueKey, comment.ArtifactID).event(
+			eventType,
+			actor,
+			payload,
+		))
 		if err != nil {
 			s.writeHandlerError(w, r, err)
 			return
 		}
-		events = append(events, versionEvent)
-	}
-	payload, err := s.commentEventPayload(r.Context(), tx, &comment, artifactName, commentEventThread{}, model.ReferenceChanges{})
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
-	event, err := s.queueEvent(ledger, ownerOf(comment.IssueKey, comment.ArtifactID).event(
-		eventType,
-		actor,
-		payload,
-	))
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
-	events = append(events, event)
-	comment, err = s.hydrateWrittenComment(r.Context(), tx, actor, comment)
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
-	if err := ledger.Commit(r.Context()); err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
-	s.publish(r.Context(), appendedEvents(events...)...)
-	if action == "accept" {
-		// The accepted text may have gone the way an edit's can: removed by a concurrent browser
-		// change after this write's version was rendered and before it reached the room, which is
-		// past undoing (LEGION-269). The accept stands and says so.
-		lost, known := ledger.LostOps(comment.Anchor.ArtifactID)
-		accepted := acceptedComment{shapedComment: newShapedComment(comment, wantsDisplayTrees(r))}
-		if known {
-			gone := len(lost) > 0
-			accepted.Lost = &gone
+		events = append(events, event)
+		comment, err = s.hydrateWrittenComment(r.Context(), tx, actor, comment)
+		if err != nil {
+			s.writeHandlerError(w, r, err)
+			return
 		}
-		WriteJSON(w, http.StatusOK, accepted)
-		return
-	}
-	WriteJSON(w, http.StatusOK, newShapedComment(comment, wantsDisplayTrees(r)))
+		if err := ledger.Commit(r.Context()); err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+		s.publish(r.Context(), appendedEvents(events...)...)
+		if action == "accept" {
+			// The accepted text may have gone the way an edit's can: removed by a concurrent browser
+			// change after this write's version was rendered and before it reached the room, which is
+			// past undoing (LEGION-269). The accept stands and says so.
+			lost, known := ledger.LostOps(comment.Anchor.ArtifactID)
+			accepted := acceptedComment{shapedComment: newShapedComment(comment, wantsDisplayTrees(r))}
+			if known {
+				gone := len(lost) > 0
+				accepted.Lost = &gone
+			}
+			WriteJSON(w, http.StatusOK, accepted)
+			return
+		}
+		WriteJSON(w, http.StatusOK, newShapedComment(comment, wantsDisplayTrees(r)))
+	})
 }
 
 // acceptedComment is the accept route's response: the comment, plus whether the live document

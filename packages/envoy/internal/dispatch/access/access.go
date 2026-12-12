@@ -28,8 +28,6 @@ import (
 	"errors"
 	"fmt"
 
-	"github.com/jackc/pgx/v5"
-
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -41,12 +39,6 @@ import (
 // session - so such an actor has nothing to resolve, and answering it as a credential that lists
 // nothing would quietly widen or narrow what it sees.
 var ErrUnresolvedActor = errors.New("access: the actor carries no credential to resolve; resolve the request's caller (optionalActor)")
-
-// Querier is what this package reads through: a pool or a transaction.
-type Querier interface {
-	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
-	Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error)
-}
 
 // Marker opens every SQL fragment this package writes; the fragment's own name and ` */` follow.
 const Marker = "/* project access: "
@@ -73,6 +65,9 @@ func fragment(name, sql string) string { return Marker + name + " */ " + sql }
 // project is private or its person is a limited member: a broker token's list existed before
 // projects could be private, when its caller was answered no list (R9), and a personal token's
 // list is new with private projects.
+//
+// It names projects by its schema, public.projects, so a statement bound at a cut still reads
+// present projects. Resolve's other access tables have no shadows.
 func VisibleProjectsSQL() string {
 	return fragment("VisibleProjectsSQL", `
 		with deployment as (
@@ -176,6 +171,12 @@ func ProjectClause(projectExpr, viewerParam string) string {
 		ViewerFlag(viewerParam, "all"), viewerParam, projectExpr))
 }
 
+// EveryProjectClause passes when the viewer sees every present project. Its caller must read the
+// complete projects table as the owner: public.projects bypasses an as-of shadow, not row security.
+func EveryProjectClause(viewerParam string) string {
+	return clause("EveryProjectClause", "not exists (select from public.projects every_project where not "+ProjectClause("every_project.key", viewerParam)+")")
+}
+
 // HiddenPrivateProjectClause passes a row of the project keyExpr names when that project is
 // private and the viewer does not see it: the projects whose ownership of a repository is to hide it
 // from the viewer, in a read a later slice adds. It probes the projects primary key once per row: its
@@ -247,7 +248,7 @@ func PersonClause(loginExpr, viewerParam string) string {
 // The server's viewer, the viewer's own session and an open viewer of a deployment that holds no
 // private project are answered in the statement's own SQL, so those rows call nothing and read
 // nothing (R9). Every other row asks session_clause_visible (the migration's function, which runs
-// as its owner with search_path pinned and names each table by its schema, plan D5, so a policy
+// as its owner with search_path pinned and names each table by its schema, so a policy
 // that binds this clause reads what it reads past row security). Postgres never inlines that
 // function, since its body reads tables, and runs it once per row it asks about; its declared cost
 // is what keeps the statements that bind this clause on their indexes, which the same decision
@@ -346,7 +347,7 @@ func SessionContentClause(sessionExpr, viewerParam string) string {
 // function. The function runs as its owner (security definer), so a policy that binds
 // SessionContentClause reads the session's rows past row security, with search_path pinned to
 // pg_catalog, public, and every table it reads is named by its schema, as session_clause_visible
-// names its tables (plan D5).
+// names its tables.
 //
 // The listener record it reads is the projection of route_roster's one row, which serves reads
 // only until its expires_at (routeRosterTTL past the listener's answer, by the database's clock).
@@ -530,7 +531,7 @@ func PartyClause(partiesExpr, viewerParam string) string {
 // objects that a credential naming no project may write, but for a private project that the token
 // does not name. Each write check of internal/dispatch/api asks it with the visibility of the
 // project that the write names.
-func Resolve(ctx context.Context, q Querier, actor model.Actor) (model.Viewer, error) {
+func Resolve(ctx context.Context, q store.Queryer, actor model.Actor) (model.Viewer, error) {
 	if actor.Credential == nil {
 		return model.Viewer{}, ErrUnresolvedActor
 	}
@@ -571,7 +572,7 @@ func Resolve(ctx context.Context, q Querier, actor model.Actor) (model.Viewer, e
 // project back to the credential that asked it alone. The API's viewer middleware (its
 // resolveViewer) and the GitHub proxy's gate (routes' repositoryGate) resolve their callers here,
 // and no other writer of a viewer sets its Credential.
-func ResolveCaller(ctx context.Context, q Querier, actor model.Actor) (model.Viewer, error) {
+func ResolveCaller(ctx context.Context, q store.Queryer, actor model.Actor) (model.Viewer, error) {
 	viewer, err := Resolve(asof.WithoutCut(ctx), q, actor)
 	if err != nil {
 		return model.Viewer{}, err
@@ -593,7 +594,7 @@ func ResolveCaller(ctx context.Context, q Querier, actor model.Actor) (model.Vie
 // agent of a person on it, nor keep, at a rebuild, an edge resolved while the project was public.
 // A reader still sees a reference only through its own visibility. An author that records no
 // person sees what a credential naming nobody sees: the public projects.
-func RecordedViewer(ctx context.Context, q Querier, recorded model.Actor) (model.Viewer, error) {
+func RecordedViewer(ctx context.Context, q store.Queryer, recorded model.Actor) (model.Viewer, error) {
 	login := ""
 	switch {
 	case recorded.Kind == "user":

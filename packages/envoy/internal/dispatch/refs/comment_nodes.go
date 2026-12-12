@@ -57,7 +57,7 @@ type commentRow struct {
 // past the store's address bound (CommentInTheStore), which no writer gives a node. The caller
 // reads it under the owner locks of those comments (LockCommentOwners), which it takes before, so
 // what it reads is what it writes.
-func CommentsNamingNoNode(ctx context.Context, q graphstore.Queryer, ids []string, causes []int64) (CommentWrite, error) {
+func CommentsNamingNoNode(ctx context.Context, q store.Queryer, ids []string, causes []int64) (CommentWrite, error) {
 	rows, err := q.Query(ctx, `
 		select c.id::text, c.author, c.created_at,
 		       coalesce(anchor.ref_key, ''), coalesce(owner.ref_key, ''), named.cause,
@@ -167,8 +167,8 @@ func (w CommentWrite) Queue(b *store.WriteBatch) {
 	b.Queue("name the nodes of a comment batch on their rows", `
 		update comments c
 		set node_kind = $3, node_address = p.address
-		from unnest($1::text[], $2::text[]) as p (id, address)
-		where c.id = p.id::uuid
+		from (select p.id::uuid as id, p.address from unnest($1::text[], $2::text[]) as p (id, address) offset 0) p
+		where c.id = p.id
 	`, w.ids, w.ids, graphstore.KindComment)
 }
 

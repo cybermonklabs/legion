@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -36,7 +37,7 @@ func TestTheSwitchFloorCountsFromTheClosingStatesVisibility(t *testing.T) {
 		WriteJSON(w, http.StatusOK, map[string]any{"project": key, "live_tokens": 0, "last_expires_at": nil})
 	})}}
 	broker.Start()
-	t.Cleanup(broker.Close)
+	testcleanup.Add(t, broker.Close)
 
 	handler, _, _, served := newRegisteredTestServer(t, testServerOptions{store: database, agentSecretsURL: broker.URL})
 	createSuggestionProject(t, handler, key)
@@ -73,7 +74,7 @@ func TestTheSwitchFloorCountsFromTheClosingStatesVisibility(t *testing.T) {
 	`); err != nil {
 		t.Fatalf("install the closing commit gate: %v", err)
 	}
-	t.Cleanup(func() {
+	testcleanup.Add(t, func() {
 		if _, err := database.Pool.Exec(context.Background(), `
 			drop trigger test_hold_closing_commit on projects;
 			drop function test_hold_closing_commit();

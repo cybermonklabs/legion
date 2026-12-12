@@ -31,8 +31,9 @@ var twoBuildsSigningKey = auth.SingleSigningKey("two-builds-asset-test-key")
 // newAssetRouter is a Dispatch process serving the build at distDir, with assets behind it for a
 // file that build does not hold and requestAssets behind the API's source-map read:
 // routes.AppContext's WebDistDir and AssetStore, and AppContextOptions.RequestAssetStore, as
-// cmd/dispatch/main.go wires them after it publishes its own build. A caller signs in by naming
-// itself in identity.UserHeader (identity.HeaderIdentity), which records the person.
+// cmd/dispatch wires them (startup_services.go) after it publishes its own build
+// (startup_database.go). A caller signs in by naming itself in identity.UserHeader
+// (identity.HeaderIdentity), which records the person.
 func newAssetRouter(t *testing.T, pool *store.Pool, distDir string, assets, requestAssets routes.AssetStore) http.Handler {
 	t.Helper()
 	people := store.NewPgPeopleStore(pool, twoBuildsSigningKey, nil)

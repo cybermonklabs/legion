@@ -3,6 +3,7 @@ package graphstore
 import (
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -52,6 +53,15 @@ type Claim struct {
 // and every tuple after them, because each tuple arm of a write that has nodes reads the node
 // arm before its first row (nodesWrittenFirst).
 //
+// No arm holds its nodes to the types the store holds, as queueNodes does (queueSupertagCheck):
+// the arms are spliced into their caller's one statement - the publisher's record of a batch
+// above all - and a refusal decided before that statement runs has no statement of its own to run
+// in, while one decided inside it would end the record of a batch already sent. Every node an arm
+// writes is a person, a session, a role or a page (QueueAuthored, QueueSessionRecorded,
+// QueueReached, asks' Follow and the publisher's own), each of a supertag the store seeds
+// (20261109051232) and no migration removes, so no arm writes a node of a type the store does
+// not hold.
+//
 // A node's or a tuple's SourceEvent may be LatestEvent, for a record whose event its write phase
 // appends right before this statement: every cause column is read through causeOf.
 func WriteArms(first int, nodes []Node, tuples []Tuple, claims []Claim) (string, []any, error) {
@@ -71,8 +81,19 @@ func WriteArmsUncaused(first int, nodes []Node, tuples []Tuple, claims []Claim) 
 }
 
 // writeArms is both: states says whether the node arm states the base attributes of each node
-// it makes, or marks it for the cause that comes later.
+// it makes, or marks it for the cause that comes later. A node, a value tuple or a claim stating
+// a state or a visibility at a value that attribute does not take is refused before any arm is
+// built (checkBaseValues), and so is a node reserved for its author whose kind takes no such node
+// (CheckVisibilityAdmitted), so the caller's statement never runs it; so is a relation or a claim
+// whose kind the pointer type rules hold (pointerRules): an arm reads none of the nodes such a
+// rule names, so that relation is appended through Write or Caused alone (refusePointersInArms).
 func writeArms(first int, nodes []Node, tuples []Tuple, claims []Claim, states bool) (string, []any, Uncaused, error) {
+	if err := checkBaseValues(nodes, tuples, claims); err != nil {
+		return "", nil, Uncaused{}, err
+	}
+	if err := refusePointersInArms(tuples, claims); err != nil {
+		return "", nil, Uncaused{}, err
+	}
 	relations, values := splitTuples(tuples)
 	if len(nodes) == 0 && len(relations) == 0 && len(values) == 0 && len(claims) == 0 {
 		return "", nil, Uncaused{}, nil
@@ -105,8 +126,20 @@ func writeArms(first int, nodes []Node, tuples []Tuple, claims []Claim, states b
 			}
 			held = Uncaused{Nodes: uncaused, mark: mark}
 		}
-		add(func(at int) string { return nodeArm(at, states) }, args)
+		hasScope := slices.ContainsFunc(nodes, func(node Node) bool { return node.Project != "" || len(node.Parties) > 0 })
+		add(func(at int) string { return nodeArm(at, states, hasScope) }, args)
 		after = nodesWrittenFirst
+		if hasScope {
+			arms = append(arms, `graph_block_node_projects_repaired as (`+blockNodeProjectRepair(`
+				select kind, id from graph_nodes_written
+				where (project_key is not null or parties is not null) and dispatch_rule_project_writing()
+			`)+` returning 1)`)
+			arms = append(arms, `graph_tuple_projects_repaired as (`+tupleProjectRepair(`
+				select kind, id from graph_nodes_written
+				where (project_key is not null or parties is not null) and dispatch_rule_project_writing()
+				  and (select count(*) from graph_block_node_projects_repaired) >= 0
+			`)+`)`)
+		}
 	}
 	if len(relations) > 0 {
 		args, err := tupleParams(relations)
@@ -166,16 +199,29 @@ const nodesWrittenFirst = `(select count(*) from graph_nodes_written) >= 0`
 // states is false for a writer whose cause is appended after these arms (WriteArmsUncaused): the
 // nodes it makes carry the mark bound after the node arrays instead of a cause (nodeMarks), as
 // made, so the append that cause comes with states those same attributes for that event.
-func nodeArm(first int, states bool) string {
+func nodeArm(first int, states, hasScope bool) string {
 	source := causeOf("source_event")
 	if !states {
 		source = markSQL("$"+strconv.Itoa(first+len(nodeArrayTypes)), markMade)
 	}
-	written := `graph_nodes_written as (
+	lockPrefix, lockWhere := "", ""
+	if hasScope {
+		kindParam := "$" + strconv.Itoa(first)
+		idParam := "$" + strconv.Itoa(first+1)
+		projectParam := "$" + strconv.Itoa(first+9)
+		partiesParam := "$" + strconv.Itoa(first+10)
+		lockPrefix = scopedGraphNodesLockCTE(
+			`select kind, id from unnest(`+kindParam+`::text[], `+idParam+`::text[]) as incoming(kind, id)`,
+			`select kind, id from unnest(`+kindParam+`::text[], `+idParam+`::text[], `+projectParam+`::text[], `+partiesParam+`::text[]) as incoming(kind, id, project_key, parties)
+			 where incoming.project_key is not null or incoming.parties is not null`,
+		) + ",\n"
+		lockWhere = "\n\twhere (select count(*) from graph_nodes_locked) >= 0"
+	}
+	written := lockPrefix + `graph_nodes_written as (
 	insert into graph_nodes (` + nodeColumns + `)
 	select kind, id, supertag, visibility, state, attributes, made_at, made_by, ` + source + `,
 	       project_key, string_to_array(parties, ' ')
-	from unnest(` + nodeArrays(first) + `) as node(` + nodeColumns + `)
+	from unnest(` + nodeArrays(first) + `) as node(` + nodeColumns + `)` + lockWhere + `
 	order by kind, id
 	on conflict (kind, id) do nothing
 	returning kind, id, visibility, state, project_key, parties, made_at, made_by, source_event
@@ -431,7 +477,7 @@ func nodeParams(nodes []Node) ([]any, error) {
 	parties := make([]*string, len(nodes))
 	var writers writerEncoder
 	for index, node := range nodes {
-		encoded, err := encodeAttributes(node.Attributes)
+		encoded, err := encodeAttributes(node.Supertag, node.Attributes)
 		if err != nil {
 			return nil, fmt.Errorf("encode attributes of node %s/%s: %w", node.Kind, node.ID, err)
 		}

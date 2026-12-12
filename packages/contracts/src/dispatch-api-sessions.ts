@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { ActorSchema, InboundBySchema } from "./dispatch-api-core";
+import { referenceChangesFields } from "./dispatch-api-refs";
 
 /**
  * The sessions Dispatch knows: the registry rows the Agents page lists, who is subscribed to an
@@ -12,6 +13,7 @@ import { ActorSchema, InboundBySchema } from "./dispatch-api-core";
 // this record is both the audit trail and the direct notice routed to that
 // session's own agent topic regardless of the issue's route.
 export const subscriptionRemovedEventPayloadFields = {
+  withheld: referenceChangesFields.withheld,
   session_id: z.string(),
   by: ActorSchema,
   topics: z.array(z.string()).readonly(),
@@ -62,3 +64,16 @@ export const RoleUndeliveredEventPayloadSchema = z
   .readonly();
 
 export type RoleUndeliveredEventPayload = z.output<typeof RoleUndeliveredEventPayloadSchema>;
+
+/** Why Dispatch's HTTP stop route could not read an answer from the session. */
+export const AgentInterruptNoAnswerCauseSchema = z.enum(["no_responder", "timeout", "unreadable"]);
+export type AgentInterruptNoAnswerCause = z.output<typeof AgentInterruptNoAnswerCauseSchema>;
+
+/** A 409 from the HTTP stop route, not an answer on the session's NATS reply subject.
+ * Older Dispatch builds omit `cause`; a cause this reader does not know gives no certainty. */
+export const AgentInterruptNoAnswerResponseSchema = z.object({
+  code: z.literal("AGENT_NO_ANSWER"),
+  error: z.string(),
+  cause: AgentInterruptNoAnswerCauseSchema.optional(),
+});
+export type AgentInterruptNoAnswerResponse = z.output<typeof AgentInterruptNoAnswerResponseSchema>;

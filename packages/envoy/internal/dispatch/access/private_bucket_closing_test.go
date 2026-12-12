@@ -39,7 +39,7 @@ func (r *bucketRig) closingSeed() {
 
 // closingValue is CLOSE's value once its closing state has begun, private since the private_since
 // q reads.
-func (r *bucketRig) closingValue(q Querier) []byte {
+func (r *bucketRig) closingValue(q store.Queryer) []byte {
 	r.t.Helper()
 	since := r.privateSince(q, "CLOSE")
 	if since == nil {

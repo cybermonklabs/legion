@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/retry"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -426,8 +427,23 @@ func (s *server) eventLogUnbrokenThrough(ctx context.Context) (int64, error) {
 
 // eventFeedHeadWait bounds how long eventFeedHead waits on a process that has proven no horizon
 // yet, while no mark it keeps counts (an event insert of this database open since before every
-// mark). It waits nowhere else.
-const eventFeedHeadWait = 2 * time.Second
+// mark), measured on the server's poll clock (Deps.PollClock). It waits nowhere else.
+//
+// While it waits it marks again after each wait of eventFeedHeadBackoff: eventFeedHeadFirstWait,
+// doubling up to eventFeedHeadLongestWait. eventFeedHeadFirstWait is how soon a whoami held by an
+// insert that ends at once marks again, so such a hold costs it about 10 ms;
+// eventFeedHeadLongestWait bounds what a held whoami costs the database, one mark and the reads
+// that judge it every 250 ms until the insert ends or eventFeedHeadWait has passed, and how late
+// past the insert's end it answers.
+const (
+	eventFeedHeadWait        = 2 * time.Second
+	eventFeedHeadFirstWait   = 10 * time.Millisecond
+	eventFeedHeadLongestWait = 250 * time.Millisecond
+)
+
+// eventFeedHeadBackoff is eventFeedHead's schedule of waits between its marks, read by the wait it
+// last used (Next).
+var eventFeedHeadBackoff = retry.Backoff{Base: eventFeedHeadFirstWait, Cap: eventFeedHeadLongestWait}
 
 // ErrEventHeadUnproven is eventFeedHead's answer when it has no id it can vouch for: GET
 // /auth/whoami answers it, and only it, 503 EVENT_HEAD_UNAVAILABLE, which the page asks again for
@@ -448,17 +464,19 @@ var ErrEventHeadUnproven = errors.New("no event id is proven final yet: an event
 //
 // It never answers 0 for a log it cannot vouch for: a process with no mark counting and no horizon
 // proven or persisted (a first boot, a reset log) would send its page to replay the whole log. That
-// one waits, eventFeedHeadWait at most, marking again, and past it answers ErrEventHeadUnproven,
-// which is logged and which the page asks again for.
+// one waits, eventFeedHeadWait at most, marking again after each wait of eventFeedHeadBackoff, and
+// past it answers ErrEventHeadUnproven, which is logged and which the page asks again for. The
+// waits and their bound run on the server's poll clock (Deps.PollClock).
 func (s *server) eventFeedHead(ctx context.Context) (int64, error) {
 	floor, ok, _, err := s.writerFloor(ctx)
 	if err != nil || ok || floor > 0 {
 		return floor, err
 	}
-	deadline := time.Now().Add(eventFeedHeadWait)
-	for wait := 10 * time.Millisecond; time.Now().Before(deadline); wait = min(2*wait, 250*time.Millisecond) {
-		if !waitFor(ctx, wait) {
-			return 0, ctx.Err()
+	polls := s.pollClock()
+	deadline := polls.Now().Add(eventFeedHeadWait)
+	for wait := eventFeedHeadBackoff.Next(0); polls.Now().Before(deadline); wait = eventFeedHeadBackoff.Next(wait) {
+		if err := polls.Sleep(ctx, wait); err != nil {
+			return 0, err
 		}
 		if floor, ok, _, err = s.writerFloor(ctx); err != nil || ok || floor > 0 {
 			return floor, err
@@ -477,7 +495,12 @@ func (s *server) readEventRows(ctx context.Context, pool *store.Pool, who model.
 		return nil, err
 	}
 	defer rows.Close()
+	// The loop only copies each row out, and the actors are decoded once the rows are read: pgx
+	// holds the statement, and the pooled connection under it, until the last row is read, so
+	// work done inside the loop keeps the connection from the pool and counts as database time
+	// (store.requestTimer). A replay reads up to maxLiveReplay rows here.
 	events := []model.Event{}
+	actors := [][]byte{}
 	for rows.Next() {
 		var event model.Event
 		var actor, payload []byte
@@ -495,14 +518,17 @@ func (s *server) readEventRows(ctx context.Context, pool *store.Pool, who model.
 		); err != nil {
 			return nil, err
 		}
-		if err := json.Unmarshal(actor, &event.Actor); err != nil {
-			return nil, fmt.Errorf("decode event actor: %w", err)
-		}
 		event.Payload = json.RawMessage(payload)
 		events = append(events, event)
+		actors = append(actors, actor)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
+	}
+	for index, actor := range actors {
+		if err := json.Unmarshal(actor, &events[index].Actor); err != nil {
+			return nil, fmt.Errorf("decode event actor: %w", err)
+		}
 	}
 	if err := s.attachAskEventFields(ctx, pool, who, events); err != nil {
 		return nil, err
@@ -742,7 +768,7 @@ func (s *server) readPostMarks(ctx context.Context, pool *store.Pool, ids map[re
 // among ids (refs.CanonicalUUIDs), so a payload id that is not a uuid is left out rather than
 // failing the read, as it would under a cast of the whole parameter: compared as text, the
 // column's cast calls uuid_out, which is not leakproof, so under row security no index served it
-// (form F1, plan D6). No id to read is no statement, "".
+// (form F1). No id to read is no statement, "".
 func postMarksStatement(ids map[refs.ItemKind][]string) (string, []any, error) {
 	// One select per kind that has an id to read, in a fixed order rather than a map's, each
 	// with the parameter its ids are passed as.
@@ -986,7 +1012,7 @@ func (s *server) attachAskDocumentArtifacts(ctx context.Context, pool *store.Poo
 // jsonb in a sub-select run with offset 0, so each join to artifacts compares its primary key with
 // a plain column: under row security a cast of the ask's id to text, or a join condition that reads
 // another table's jsonb, is held to be leaky, and the request role read asks and artifacts whole
-// (form F1, plan D6).
+// (form F1).
 var askDocumentArtifactsQuery = `
 	select a.id::text, aa.project_key, aa.slug, aa.name, aa.is_primary,
 		pa.project_key, pa.slug, pa.name, pa.is_primary

@@ -37,6 +37,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/testcheckout"
 )
 
 // The listener's start on NATS (Phase 5: connectListenerBus, which dials and reconciles the stream)
@@ -95,7 +96,7 @@ func serveStartRoutes(t *testing.T, start *natsStart) string {
 	t.Helper()
 	var deps atomic.Pointer[listenerDeps]
 	mux := http.NewServeMux()
-	registerProbeRoutes(mux, &deps, start, nil)
+	registerProbeRoutes(mux, &deps, nil, start, nil)
 	listener, err := testport.ListenLoopback()
 	if err != nil {
 		t.Fatalf("listen for the probe routes: %v", err)
@@ -186,7 +187,7 @@ func (r *listenerStartRun) beginStep(cfg config.Service, edge *edgeGrant, start 
 // the codes the step called it with, and atExit what the step had written to its log (written) when
 // it first did. Only the start's goroutine writes them, before it reports its outcome.
 type stepExit struct {
-	written bytes.Buffer
+	written logtest.Buffer
 	codes   []int
 	atExit  string
 }
@@ -1389,14 +1390,10 @@ func TestTheListenerStartEndsAtTheCredentialBound(t *testing.T) {
 		// program gives a start a clock of its own (bus.WithStartClock, which only tests pass), so
 		// every start waits on the process's clock. The walk must have found each option's own
 		// declaration in internal/bus, or it read too little to say that no other file calls it.
-		root, err := filepath.Abs(filepath.Join("..", ".."))
-		if err != nil {
-			t.Fatal(err)
-		}
-		here, err := os.Getwd()
-		if err != nil {
-			t.Fatal(err)
-		}
+		// The walk reads the checkout's tree (testcheckout): under Bazel the working directory is
+		// the runfiles tree, which holds only this target's files.
+		root := testcheckout.In(t, filepath.Join("..", ".."))
+		here := testcheckout.Dir(t)
 		busDir := filepath.Join(root, "internal", "bus")
 		calls, declared := optionCalls(t, root, "WithCredentialWait")
 		if len(declared) != 1 || filepath.Dir(declared[0]) != busDir {

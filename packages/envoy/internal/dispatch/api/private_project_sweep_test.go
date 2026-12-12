@@ -1,14 +1,13 @@
 package api
 
-// The tests of INFRA-4799's R8 that walk Dispatch's whole route table. The cases of
-// private_project_writes_test.go name the write checks one by one. These walk every mutating route
+// These tests walk Dispatch's whole route table. The cases of private_project_writes_test.go name
+// the write checks one by one. These walk every mutating route
 // whose declaration states the class scopeProject (routeDecl.WriteClass), whichever object its
 // path names (an issue, a project, a document, an ask, a comment, a message or a check result),
 // and send each as a broker token that names one project:
 //
 //   - at an object of another project that is public: the answer is never 403 PROJECT_SCOPE, which
-//     is what a credential that names no project gets at such an object too (R8's first sentence,
-//     for every route);
+//     is what a credential that names no project gets at such an object too;
 //   - at an object of a private project that the token does not name: the answer is the answer to
 //     the same write at an object that does not exist, in status and code, never a 2xx, and nothing
 //     is written; and the same write by a token that names the private project is never 403
@@ -253,6 +252,8 @@ func TestEveryProjectRouteAnswersAPrivateProjectsObjectAsAMissingOne(t *testing.
 		filed = append(filed, objects{route, method, held, missing})
 	}
 	rig.makePrivate(t)
+	// Filing leaves detached writers. Finish them before the whole-graph refusal baselines.
+	awaitQuietDatabase(t, rig.database, false)
 	refused := 0
 	for _, set := range filed {
 		before := rig.written(t)

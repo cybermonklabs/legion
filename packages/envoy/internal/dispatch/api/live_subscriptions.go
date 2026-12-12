@@ -268,13 +268,6 @@ func (sight liveSight) hasMoved() bool {
 	}
 }
 
-// refreshAt resolves the socket's caller again (Refresh) at event, one that can move what a caller
-// sees, or nil where nothing relayed asked, and reports whether the subscription goes on: false
-// once its sight has moved, or the read failed, which closed the socket.
-func (sight liveSight) refreshAt(ctx context.Context, event *model.Event) bool {
-	return sight.Refresh(ctx, event) == nil && !sight.hasMoved()
-}
-
 // countedSince is since where the gap a resume stands behind is counted beside the log's shape, on
 // the system store, which counts every event of the gap (eventSubscriptionCheck): for a viewer that
 // sees every project. Any other viewer's gap is counted under that viewer (replayThrough), and

@@ -110,9 +110,11 @@ func ClaimedSessionHidden(ctx context.Context, tx pgx.Tx, actor model.Actor) (bo
 // its row as it is: the title is what that session already holds, which the request does not
 // see, and the write it came with answers as a write of a session no row holds does.
 // TestTheSessionTitleTriggerIsTheBodyGoRenders holds the migrated function to this text.
+// It takes priority_members_lock_shared before the title row to keep the lock order of the issue-field triggers.
 func sessionTitleFunctionBody() string {
 	return `
 begin
+  perform public.priority_members_lock_shared();
   if ` + ClaimedSessionHiddenSQL(`new.actor->>'id'`) + ` then
     return null;
   end if;

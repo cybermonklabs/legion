@@ -1,0 +1,27 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "testwait",
+    srcs = [
+        "deadline.go",
+        "flock.go",
+        "passed_deadline.go",
+        "remaining.go",
+        "teardown.go",
+        "testwait.go",
+    ],
+    importpath = "github.com/sjawhar/legion/daemon/internal/testwait",
+    visibility = ["//packages/daemon:__subpackages__"],
+)
+
+go_test(
+    name = "testwait_test",
+    srcs = [
+        "deadline_test.go",
+        "remaining_test.go",
+        "teardown_test.go",
+        "testwait_test.go",
+        "until_test.go",
+    ],
+    embed = [":testwait"],
+)

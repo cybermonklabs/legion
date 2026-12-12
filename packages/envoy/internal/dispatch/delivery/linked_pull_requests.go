@@ -91,7 +91,7 @@ const linkedHeadJoin = `join pull_request_heads h on lower(h.repo) = lower(l.rep
 // caller's row security passes: dispatch_pull_request_head_of reads it through
 // pull_request_heads_repo_head's leading column by the same comparison as linkedHeadJoin, as the
 // owner, and applies the table's policy, given a pull request the issue's external links name,
-// which the statement read under row security (plan D6, group G).
+// which the statement read under row security.
 const linkedHeads = `select found.repo, found.number from linked_pulls l
 		cross join lateral public.dispatch_pull_request_head_of(l.repo, l.number) found`
 
@@ -120,7 +120,7 @@ func linkedPullRequestsQuery(renames refs.Renames) string {
 // the issue does not resolve to, in the order the issue lists its links. The result route reads
 // it to say which repositories a result of the issue may name a commit of (api/results_linked.go,
 // refuseUnknownCommit), so the route and the results read take one list.
-func (a *Attributor) LinkedPullRequests(ctx context.Context, q refs.Queryer, issueKey string) ([]LinkedPullRequest, error) {
+func (a *Attributor) LinkedPullRequests(ctx context.Context, q store.Queryer, issueKey string) ([]LinkedPullRequest, error) {
 	rows, err := q.Query(ctx, a.linkedQuery, issueKey)
 	if err != nil {
 		return nil, fmt.Errorf("read the pull requests %s links: %w", issueKey, err)

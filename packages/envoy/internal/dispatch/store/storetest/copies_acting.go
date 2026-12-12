@@ -12,9 +12,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// INFRA-7591's R1 copies onto each row of its class the project its row-security rule reads, and
+// Row-security copies place each row's governing project directly onto the row, and
 // those copies act only while no build without the change serves (plan P13): a database this
-// tree's runner migrates holds migration 20261206171402's literal rows, writing and reading false,
+// tree's runner migrates holds migration 20261212195002's literal rows, writing and reading false,
 // with the mark stamped at the migration's now(), so no trigger sets a copy, no policy reads one,
 // and a full pass of the fill waits one store.OwnerLockMarkWindow, an hour, before it starts. A
 // deployment stands with the copies acting once its first full pass has ended. The functions here

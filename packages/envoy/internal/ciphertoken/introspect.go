@@ -154,9 +154,10 @@ func cutOf(answer Introspection) (time.Time, error) {
 // Envoy listener refuses a held Caller after its own checks, while Dispatch does not read Held yet.
 // A not-held answer's not_held_until is kept no later than its deadline (answerCache.remember);
 // the Envoy listener refuses a Caller past it (Verifier.Lapsed), while Dispatch does not read it
-// yet. Consented is non-nil only for a consented token, carrying its consentable scopes, including
-// the empty list a person approved, and SignIn the sign-in it was traded from. Approve is true for
-// a confirmed box sign-in's token alone, the ordinary shape that holds the word ScopeApprove.
+// yet. Consented is non-nil only for a consented token, carrying its reader-supported scopes,
+// including the empty list a person approved, and SignIn the sign-in it was traded from.
+// Approve is true for a confirmed box sign-in's token alone, the ordinary shape that holds the
+// word ScopeApprove.
 // LegionStatus is whether Scope holds the word ScopeLegionStatus. Both are read one word at a time
 // as shapeOf reads it and with no slice built, since this too runs on every request a verifier
 // decides.

@@ -50,7 +50,7 @@ func TestIssuePodLocatorsStoredBefore0054NameTheRolesContainer(t *testing.T) {
 	if err := store.Pool().QueryRow(ctx, `select locator = $1::jsonb from claims where token = 'legion-legion-legion-210-tester'`, tmux).Scan(&unchanged); err != nil || !unchanged {
 		t.Errorf("the tmux locator changed (%v): unchanged %t", err, unchanged)
 	}
-	claims, err := store.Claims(ctx)
+	claims, err := everyStoredClaim(ctx, store)
 	if err != nil {
 		t.Fatalf("Claims after 0054: %v", err)
 	}

@@ -25,8 +25,8 @@ var followedBaseColumns = map[string][]string{
 	"artifacts": {"issue_key", "project_key", "session_id", "slug", "ref_key"},
 	"comments":  {"issue_key", "artifact_id"},
 	"asks":      {"issue_key", "artifact_id", "block_artifact_id"},
-	"messages":  {"issue_key"}, "check_results": {"issue_key"},
-	"events": {"project_key", "issue_key", "artifact_id"}, "going_requests": {"project"},
+	"messages":  {"issue_key", "source_project"}, "check_results": {"issue_key", "check_issue_key"},
+	"events": {"project_key", "issue_key", "artifact_id", "type", "payload"}, "going_requests": {"project"},
 	"document_blocks": {"artifact_id", "node_id"},
 }
 
@@ -492,10 +492,11 @@ func copyFromProblems(source sourcetest.Source, class map[string]bool, declarati
 }
 
 var memberWriterReasons = map[string]string{
-	"priority_members_recompute":           "SECURITY DEFINER upkeep called by the issues/priority_tuples triggers and system FillPriorityMembers",
-	"priority_member_projects_drain_batch": "P15's system-owner drain batch",
-	"priority_member_projects_start_batch": "P16's system-owner start-pass batch",
-	"priority_member_projects_fill_batch":  "R6's system-owner fill batch",
+	"priority_members_recompute":     "SECURITY DEFINER upkeep called by the issues/priority_tuples triggers and system FillPriorityMembers",
+	"issues_priority_members_delete": "SECURITY DEFINER deferred trigger removing deleted issues' priority_members rows (20261206095646)",
+	"issues_priority_members_fields": "SECURITY DEFINER deferred trigger updating issue status/project/close/claim fields on priority_members (20261206095646)",
+	"issues_priority_members_pair":   "SECURITY DEFINER deferred trigger updating newest-event fields on priority_members (20261206095646)",
+	"issues_priority_members_rank":   "SECURITY DEFINER deferred trigger updating issue rank on priority_members (20261206095646)",
 }
 var memberWrite = regexp.MustCompile(`(?i)\b(?:insert\s+into|update|delete\s+from|merge\s+into|copy)\s+(?:public\.)?priority_members\b|\btruncate(?:\s+table)?\s+(?:public\.)?priority_members\b`)
 
@@ -507,11 +508,15 @@ func memberStatementProblems(s sourcetest.Statement) []string {
 }
 
 var memberGoWriterReasons = map[string]string{
-	"DrainPriorityMemberProjects": "P15's system-owner drain batches",
-	"FillPriorityMemberProjects":  "P16's system-owner start pass and fill batches",
+	"internal/dispatch/store/priority_member_projects_fill.go writePriorityMemberProjectsBatch": "P15/P16 system-owner bounded drain and fill batch UPDATE on priority_members",
 }
 
-func TestEachPriorityMemberHoldsTheProjectsOfItsChain(t *testing.T) {
+var memberDeclWriterReasons = map[string]string{
+	"internal/dispatch/store/priority_members_fill.go PriorityMembersFieldsFill": "system-owner priority_members fields backfill CursorFill declaration",
+	"internal/dispatch/store/priority_members_fill.go PriorityMembersOrderFill":  "system-owner priority_members order backfill CursorFill declaration",
+}
+
+func priorityMemberWriterInventory(t *testing.T) {
 	t.Run("no_request_statement_writes_the_members", func(t *testing.T) {
 		sourceInventoryControl(t, "handlerWritesMembers", memberStatementProblems)
 		reachable := sourcetest.RequestFunctions(sourcetest.ModuleSources(t))
@@ -523,8 +528,13 @@ func TestEachPriorityMemberHoldsTheProjectsOfItsChain(t *testing.T) {
 				continue
 			}
 			request := reachable[filepath.ToSlash(filepath.Join(sourcetest.ModuleRoot, statement.Path))+" "+statement.Function]
-			reason := memberGoWriterReasons[statement.Function]
-			if request || reason == "" || !strings.HasPrefix(statement.Path, "internal/dispatch/store/") {
+			reason := ""
+			if statement.Function != "" {
+				reason = memberGoWriterReasons[statement.Path+" "+statement.Function]
+			} else if statement.Value != "" {
+				reason = memberDeclWriterReasons[statement.Path+" "+statement.Value]
+			}
+			if request || reason == "" {
 				sourceInventoryProblems(t, memberStatementProblems(statement))
 			} else {
 				t.Logf("reviewed system member writer %s: %s", statement.Site(), reason)

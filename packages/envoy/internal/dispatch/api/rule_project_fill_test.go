@@ -20,12 +20,11 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// The fill of INFRA-7591's copied projects and the switch that turns them on and off (plan section
-// 6, T3): the subtests whose subject is the switch or the fill, each on a database of its own,
-// storetest.OpenCopiesOff where the copies start off and storetest.Open where they start acting,
-// each running its passes itself, with storetest.AgeRuleProjectMark before each pass that needs to
-// start (plan section 12's setup). No trigger of P4 or P5 exists yet at T3, so the stale and empty
-// copies here are written by hand, as the owner, and the passes set them.
+// The copied-project fill and the switch that turns copies on and off: each subtest runs on a
+// database of its own (storetest.OpenCopiesOff where copies start off, storetest.Open where they
+// start acting), driving passes directly with storetest.AgeRuleProjectMark before each pass that
+// needs to start. Where a fixture writes a stale or empty copy while P4 triggers are active, it
+// disables only a_rule_project_copy for that fixture write and enables it again immediately.
 
 // ruleProjectFillTestCommit is the commit each test's fill names on its lines.
 const ruleProjectFillTestCommit = "rule-project-fill-test"
@@ -633,7 +632,9 @@ func TestTheFillSetsEachOldRowAndKeepsEachAnswer(t *testing.T) {
 						fmt.Sprintf("00000000-0000-4000-8000-%012d", index))
 				}
 				stale := "00000000-0000-4000-8000-000000000008"
-				w.exec(`update comments set rule_project = 'BX' where id = $1::uuid`, stale)
+				w.exec(`alter table comments disable trigger a_rule_project_copy;
+					update comments set rule_project = 'BX' where id = $1::uuid;
+					alter table comments enable trigger a_rule_project_copy`, stale)
 				w.age()
 				var watermark int64
 				var xmin string
@@ -900,7 +901,7 @@ func TestTheFillSetsEachOldRowAndKeepsEachAnswer(t *testing.T) {
 				}
 			}
 		}
-		for _, pair := range [][2]string{{"artifacts", "document_blocks"}, {"comments", "comment_blocks"}, {"going_requests", "going_events"}, {"workflow_nodes", "workflow_tuples"}} {
+		for _, pair := range [][2]string{{"artifacts", "document_blocks"}, {"asks", "ask_blocks"}, {"comments", "comment_blocks"}, {"workflow_nodes", "workflow_tuples"}} {
 			if position[pair[0]] > position[pair[1]] {
 				t.Errorf("the walk sets %s before %s", pair[1], pair[0])
 			}
@@ -962,7 +963,9 @@ func TestTheFillSetsEachOldRowAndKeepsEachAnswer(t *testing.T) {
 						args []any
 					}{
 						{`delete from going_request_posts where comment_id = any($1::uuid[])`, []any{posts[:3]}},
+						{`alter table going_request_posts disable trigger a_rule_project_copy`, nil},
 						{`update going_request_posts set rule_project = 'BX' where comment_id = $1::uuid`, []any{posts[8]}},
+						{`alter table going_request_posts enable trigger a_rule_project_copy`, nil},
 						{`vacuum full going_request_posts`, nil},
 					} {
 						if _, err := w.database.Pool.Exec(ctx, write.sql, write.args...); err != nil {
@@ -1120,11 +1123,11 @@ func TestTheFillSetsEachOldRowAndKeepsEachAnswer(t *testing.T) {
 		// The race leaves an empty copy. A nonempty stale copy is a separate control: the pass at
 		// start must not replace it. Disable P4 for this fixture alone, as the plan's fill setup
 		// requires, so the same test keeps exercising the pass once those triggers exist.
-		w.exec(`alter table refs disable trigger user;
+		w.exec(`alter table refs disable trigger a_rule_project_copy;
 			update refs set to_rule_project = null where to_id in ('PX-1', 'PX-2', 'PX-3', 'PX-4');
 			update refs set to_rule_project = 'unchanged' where to_id = 'PX-5';
-			alter table refs enable trigger user`)
-		before := w.text(`select jsonb_agg(to_jsonb(r) - 'from_rule_project' - 'to_rule_project' order by to_id)::text from refs r`)
+			alter table refs enable trigger a_rule_project_copy`)
+		before := w.text(`select jsonb_agg(to_jsonb(r) - 'from_rule_project' - 'to_rule_project' - 'from_source_rule_project' - 'to_source_rule_project' - 'to_check_rule_project' order by to_id)::text from refs r`)
 		w.exec(`insert into rule_project_own_updates (xact, table_name, row_key)
 			values (pg_current_xact_id(), 'refs', 'ended transaction')`)
 		stop := errors.New("interrupt the pass at start")
@@ -1146,7 +1149,7 @@ func TestTheFillSetsEachOldRowAndKeepsEachAnswer(t *testing.T) {
 			t.Fatalf("the pass at start changed a nonempty copy to %q", copied)
 		}
 		requireRefsCopies(w, from, targets[:4])
-		if after := w.text(`select jsonb_agg(to_jsonb(r) - 'from_rule_project' - 'to_rule_project' order by to_id)::text from refs r`); after != before {
+		if after := w.text(`select jsonb_agg(to_jsonb(r) - 'from_rule_project' - 'to_rule_project' - 'from_source_rule_project' - 'to_source_rule_project' - 'to_check_rule_project' order by to_id)::text from refs r`); after != before {
 			t.Error("the pass at start changed a base column")
 		}
 		if left := w.number(`select count(*) from rule_project_own_updates where row_key = 'ended transaction'`); left != 0 {
@@ -1161,6 +1164,9 @@ func TestTheFillSetsEachOldRowAndKeepsEachAnswer(t *testing.T) {
 // fill's batches and of the switch's end; the other rows are T2's and T6's.
 func TestACopiedProjectNeverOutlivesItsSource(t *testing.T) {
 	t.Parallel()
+	testRuleProjectGraphWriterRaces(t)
+	testRuleProjectWriterTransactions(t)
+	testRuleProjectGoWriterConcurrency(t)
 
 	t.Run("every_fill_batch_locks_its_tables_first", func(t *testing.T) {
 		t.Parallel()

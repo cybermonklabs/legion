@@ -281,9 +281,9 @@ var issuePriorityStandingQuery = `
 
 // readIssuePriorityStanding reads the issue key's issuePriorityStanding through q, and false for a
 // key that no issue holds or whose project the request's viewer does not see (viewerSees), which
-// it answers as it answers a missing one (spec v7 R3). It reads as the owner (store.AsOwnerIn, in
+// it answers as it answers a missing one. It reads as the owner (store.AsOwnerIn, in
 // q's transaction or in one of its own on a pool), since the walk is a write rule that must read
-// the chain whole (plan D5): under row security it would stop at an issue above key in a project
+// the chain whole: under row security it would stop at an issue above key in a project
 // the writer does not see, and a new child under a public child of a private P0 root would pass
 // for work under no P0. It takes no lock: a check under a write's locks reads what those locks
 // hold still, and a check before them (refuseP0BeforeSettlement, the create's first check) only
@@ -410,8 +410,8 @@ func (s *server) refuseP0BeforeSettlement(ctx context.Context, writer issueWrite
 // parent (J2 of dispatch://INFRA-5793): such an issue resolves to what parent resolves to, so where
 // parent reads P0 the create makes a new P0 issue, and from a credential that does not hold p0 it
 // is 403 OAUTH_SCOPE_REQUIRED naming p0 unless the writer is the written project's controller
-// or the writer's session is parent's architect. For the architect exception, the session is
-// the one in parent's own issue_role_holders row with the role architect, which the Legion
+// or the writer's session is parent's architect. For the architect exception, the session is a
+// session in one of parent's own issue_role_session_holders rows with the role architect, which the Legion
 // daemon of parent's project publishes, in whatever project parent is: the architect of an issue
 // further above does not count, and neither does a session that holds another role of parent or
 // its claim. While parent's project's proven-sessions setting is on, that session counts only on

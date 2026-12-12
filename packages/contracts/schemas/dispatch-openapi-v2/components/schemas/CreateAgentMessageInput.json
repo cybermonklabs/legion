@@ -1,0 +1,42 @@
+{
+  "properties": {
+    "body": {
+      "type": "string"
+    },
+    "connected_only": {
+      "type": "boolean"
+    },
+    "delivery": {
+      "type": "string"
+    },
+    "in_reply_to": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "in_reply_to_block": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "occurrence": {
+      "type": [
+        "null",
+        "integer"
+      ]
+    },
+    "quote": {
+      "type": [
+        "null",
+        "string"
+      ]
+    }
+  },
+  "required": [
+    "body",
+    "delivery"
+  ],
+  "type": "object"
+}

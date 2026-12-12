@@ -11,7 +11,7 @@ var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodGet, Pattern: "/access/person", Auth: authBearer,
 		Read:        readNoHistory,
-		Description: "Read the member kind of the person named by ?person=. Only a verified service account listed in DISPATCH_ACCESS_ACCOUNTS can read this answer. Other authenticated callers receive 403 ACCESS_ACCOUNT_REQUIRED. A missing person parameter is 400 INVALID_QUERY.",
+		Description: "Read the member kind of the person named by ?person=. Only a verified service account listed in DISPATCH_ACCESS_ACCOUNTS can read this answer. Other authenticated callers receive 403 ACCESS_ACCOUNT_REQUIRED. A missing or blank person parameter is 400 INVALID_QUERY.",
 		Handler:     s.getPersonAccessAnswer,
 		Resource:    "person", Kind: kindSingleton,
 		Query: personAccessAnswerParams{},

@@ -13,10 +13,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// TestForeignChildRefusalHidesPrivateKeysFromViewerWithoutProject (plan D10, R3): the refusals
+// TestForeignChildRefusalHidesPrivateKeysFromViewerWithoutProject: the refusals
 // that read a parent's open children of other projects, and the results route's filter of a
 // check's issues, keep a key only where the request's viewer sees its project, whatever the
-// credential lists; the refusal itself still reads every open child (store.AsOwner, plan D5), so
+// credential lists; the refusal itself still reads every open child (store.AsOwner), so
 // it fires when only children the caller does not see are open. HUSH is private and owned by
 // alice; OPEN is public. A credential that names no project is the case main got wrong: it was
 // answered every child (seenForeignChildren, seenConflictIssues and resolveCheck returned every

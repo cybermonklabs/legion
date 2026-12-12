@@ -74,7 +74,7 @@ state as (
 ),
 -- Every change to who follows an ask, read from the records that make one: the asker follows
 -- from the ask's creation, a session follows from each reply it posts on the ask (both through
--- asks.QueueFollowAuthor, which appends no event), and ask.follower_added / ask.follower_removed
+-- asks.PlanFollowAuthor, which appends no event), and ask.follower_added / ask.follower_removed
 -- add and remove one.
 follower_events as materialized (
     select f.payload ->> 'ask_id' as ask_id, f.payload ->> 'session_id' as session_id,
@@ -189,12 +189,16 @@ select s.id::text as comment_id,
            when not s.has_issue then ''
            when s.route_from = s.claim_from then s.route_from
            else s.route_from || ';claim=' || s.claim_from
-       end as route_source
+       end as route_source,
+       -- Last, so a reader of the earlier columns by place reads them where they were.
+       coalesce(attempts.session_id, '') as mention_attempt_session_id
 from state s
 left join targets t on t.comment_id = s.id
 -- The mention whose target is this pair's target, and every delivery attempt of it. Envelope ids
 -- and modes are both listed by attempt, one element per attempt, so the nth envelope id (empty
--- for an attempt the listener minted none for) belongs to the nth mode.
+-- for an attempt the listener minted none for) belongs to the nth mode. The state, error and
+-- session are the newest attempt's: an attempt Dispatch published for a role's first holder names
+-- no session, whatever the mention resolved to when the comment was created.
 left join comment_mentions m on m.comment_id = s.id and m.target = t.target
 left join lateral (
     select string_agg(coalesce(cd.envelope_id, ''), ',' order by cd.attempt) as envelope_ids,
@@ -202,7 +206,8 @@ left join lateral (
            (array_agg(cd.reply_id::text order by cd.attempt desc)
                filter (where cd.delivery = 'btw' and cd.reply_id is not null))[1] as btw_reply_id,
            (array_agg(cd.state order by cd.attempt desc))[1] as state,
-           (array_agg(coalesce(cd.error, cd.resolve_error) order by cd.attempt desc))[1] as error
+           (array_agg(coalesce(cd.error, cd.resolve_error) order by cd.attempt desc))[1] as error,
+           (array_agg(cd.session_id order by cd.attempt desc))[1] as session_id
     from comment_deliveries cd
     where cd.comment_id = s.id and cd.target = m.target
 ) attempts on true

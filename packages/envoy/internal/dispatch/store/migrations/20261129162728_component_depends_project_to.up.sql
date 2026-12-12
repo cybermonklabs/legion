@@ -5,7 +5,7 @@
 -- same way, comparing project_key and to_id one by one with the address's two halves: under row
 -- security PostgreSQL uses no index for a condition that calls a function that is not leakproof,
 -- so component_depends_to_node, whose expression `project_key || '/' || to_id` calls textcat,
--- serves no read of the request role (plan D6, group F; departure 18), and the primary key leads
+-- serves no read of the request role, and the primary key leads
 -- with from_id. This index keys the two columns themselves, so each such read is an index probe of
 -- one component's dependants rather than a read of every dependency.
 -- It is built `concurrently`, outside the runner's transaction, because while a release rolls the

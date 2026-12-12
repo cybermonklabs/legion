@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/deliverymask"
 	"github.com/sjawhar/envoy/internal/roles"
 	"github.com/sjawhar/envoy/internal/session"
@@ -86,6 +87,16 @@ type roleForward struct {
 	// batch (pendingEvent.private, resolveRoleHolders), the fallback pass (fallbackEvent.private)
 	// and the expiry pass (loadExpiryPrivateProjects).
 	private string
+	// maskIssueNames reports whether any project is private or any member is limited.
+	// The batch, fallback or expiry pass reads it beside the event's publish form.
+	// A handover copies it from its keep.
+	// withholdFromUnseenHolder uses it to include referenced projects in one session-sight read.
+	maskIssueNames bool
+	// copySight holds the holder check's sight, referenced projects included.
+	// issueScope holds references read outside a batch. Batches use batchEvent.issueScope.
+	// The copy mask reuses both.
+	issueScope *issueCopyScope
+	copySight  access.SessionSight
 }
 
 // reachesHolder reports whether f would reach its holder with a copy of its own: a holder is known,
@@ -270,7 +281,7 @@ func resolveRoleHolders(ctx context.Context, deps Deps, events []*batchEvent, re
 				continue
 			}
 			dest.forward = forwardOf(dest.role, event.item, result.resolution, result.err, result.at)
-			dest.forward.private = event.private
+			dest.forward.private, dest.forward.maskIssueNames = event.private, event.maskIssueNames
 			dest.forward.mentionKeys = dest.mentionKeys
 			dest.forward.settledKeys = dest.settledKeys
 		}
@@ -1067,7 +1078,7 @@ func (f *roleForward) handOverKeptCopy(ctx context.Context, deps Deps, sender bu
 		return fmt.Errorf("resolve the holder of role %s, which a copy was just kept for: %w", role, err)
 	}
 	handover := forwardOf(role, item, resolution, nil, time.Now())
-	handover.private = f.private
+	handover.private, handover.maskIssueNames = f.private, f.maskIssueNames
 	if handover.keptFor != "" || handover.skip != "" || handover.err != nil {
 		return nil
 	}
@@ -1081,11 +1092,12 @@ func (f *roleForward) handOverKeptCopy(ctx context.Context, deps Deps, sender bu
 	}
 	stamped := keptAt.UnixMilli()
 	item.KeptAt = &stamped
-	// The kept copy is the envelope its keep stored, masked then for every reader of the role's
-	// kept lane (forwardReader answers them all for a keep), which hides at least what any holder
-	// may not see; a mask restores nothing an earlier one hid. The handover masks it again for the
-	// holder it reaches, as a guard (delivery_subjects.go).
-	masked, skip, err := newCopyMasks(deps).envelopeFor(ctx, item, deliverymask.SessionReader(handover.holder))
+	// The keep already masked this copy for every reader of the role's kept lane.
+	// Mask it again for this holder, using the scope and sight from withholdFromUnseenHolder.
+	// Earlier withheld markers stay because no mask restores a field.
+	masks := newCopyMasks(deps)
+	masks.issueScope, masks.issueSight = handover.issueScope, scopeSight(handover.copySight)
+	masked, skip, err := masks.envelopeFor(ctx, item, deliverymask.SessionReader(handover.holder))
 	if err != nil {
 		return fmt.Errorf("judge what role %s's kept copy of %s carries to %s: %w", role, item.EventID, handover.holder, err)
 	}

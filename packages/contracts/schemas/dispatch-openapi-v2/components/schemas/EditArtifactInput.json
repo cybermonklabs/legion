@@ -1,0 +1,37 @@
+{
+  "properties": {
+    "actor": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/Actor"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "ops": {
+      "items": {
+        "$ref": "#/components/schemas/EditOp"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "precondition": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/EditPrecondition"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "summary": {
+      "type": "string"
+    }
+  },
+  "type": "object"
+}

@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -1648,7 +1649,7 @@ func TestStrandedMessageAttemptIsResumedRatherThanDeliveredTwice(t *testing.T) {
 			w.WriteHeader(http.StatusNotFound)
 		}
 	}))
-	t.Cleanup(listener.Close)
+	testcleanup.Add(t, listener.Close)
 	handler, database := newTargetedMessageHandlerOn(t, listener.URL, clocktest.Held())
 	issue := createInteractionIssue(t, handler, "TEST", "Stranded targeted attempt", "before")
 
@@ -2339,10 +2340,10 @@ func TestReplyDuringASendStillRecordsTheDeliveryReceipt(t *testing.T) {
 // owed-receipt-from-row rule: a send that errors after the session has already replied leaves
 // the row "sent" (the reply's own write, which always wins over whatever the send reports), so
 // the one receipt this attempt owes must say "sent" too - built from that row, not from the
-// send's own failed outcome. completeMessageDelivery's pre-built send-side receipt already
+// send's own failed outcome. The receipt as completeMessageDelivery's send reported it already
 // reads "failed" with the send's error text at the point the settle discovers the row was
-// answered first; only answeredReceipt, built from the row settleDeliveryAttempt just read,
-// gets this right.
+// answered first; only receiptOf, built from the row settleDeliveryAttempt just read, gets this
+// right.
 func TestReplyDuringASendThatErrorsStillRecordsTheOwedReceiptAsSent(t *testing.T) {
 	t.Parallel()
 	var handler http.Handler

@@ -11,12 +11,12 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// TestCredentialCoversDecidesOnlyPrivateProjects (R3, plan D8): a list decides only which private
+// TestCredentialCoversDecidesOnlyPrivateProjects: a list decides only which private
 // projects its credential reaches, for every credential, a limited member's as a full member's
 // (its person's limit is Sees', not this test's). carol's token that lists PRIV covers PUB and
 // PRIV, and not PRIV2; a person's token that lists none covers the public projects and no private
 // one, since a private project needs a token that lists it; the shared token covers PUB and not
-// PRIV; a credential of no person that lists PRIV covers PRIV and PUB (R3); a browser lists
+// PRIV; a credential of no person that lists PRIV covers PRIV and PUB; a browser lists
 // nothing and covers every project. A results token's write is held to its one project, private or
 // public (ResultsOnly, withinProjectScope's write rule): one of PRIV covers PRIV alone, and one of
 // PUB covers PUB alone. The empty project stands for every project and is not private, so each
@@ -69,7 +69,7 @@ func TestACredentialOfNoPersonSeesThePrivateProjectsItLists(t *testing.T) {
 	}
 }
 
-// TestTheListRuleIsOneInGoAndSQL (plan D8, R1): the list rule is one formula, which its Go form
+// TestTheListRuleIsOneInGoAndSQL: the list rule is one formula, which its Go form
 // (Credential.Sees, through CredentialCovers) and its SQL form (VisibleProjectsSQL, through
 // Resolve) both answer: a caller sees project P when its person sees P and P is public, or its
 // list names P, or it is the person's browser; a caller of no person sees P when P is public or its
@@ -77,7 +77,7 @@ func TestACredentialOfNoPersonSeesThePrivateProjectsItLists(t *testing.T) {
 // member's. A person sees P when P's owner is the person, P's access list names the person, P's
 // list names a group the person is a member of (a limited member too), or P is public and the
 // person is a full member, so a limited member sees no public project whose list does not name it,
-// whatever its credential lists (the architect's ruling on departure 6).
+// whatever its credential lists.
 //
 // The callers: the browser of a full member (full@) and of a limited member (restricted@), each's
 // personal token and broker token, a broker token of a person no people row holds (newbie@, whom

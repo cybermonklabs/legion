@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/legion/daemon/internal/capabilities"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/envlisting"
 	"github.com/sjawhar/legion/daemon/internal/execfile"
@@ -36,7 +37,7 @@ func binary(t *testing.T, dir, name string) string {
 }
 
 // currentJJ is what the worker image's jj prints for `jj --version`.
-const currentJJ = "jj 0.46.0-sami.20261128-120945-bafe29d7455ccc5594e3adb9f40f7fea9b4c3651"
+const currentJJ = "jj 0.46.0-sami.20261209-063922-c3e850bd1a43e06b73f9117ab4041de5d3b81b46"
 
 // fakeJJ is an executable jj in dir whose `jj --version` prints version.
 func fakeJJ(t *testing.T, dir, version string) string {
@@ -437,7 +438,7 @@ func TestResolveClaudeNamesEveryGap(t *testing.T) {
 	if _, err := resolve(); err == nil || !strings.Contains(err.Error(), "holds no dist/envoy-channel.js: build the plugin") {
 		t.Fatalf("resolveClaude with an unbuilt plugin = %v", err)
 	}
-	for _, file := range []string{"dist/envoy-channel.js", "legion/.claude-plugin/plugin.json"} {
+	for _, file := range capabilities.ClaudePluginFiles() {
 		if err := os.MkdirAll(filepath.Dir(filepath.Join(plugin, file)), 0o700); err != nil {
 			t.Fatal(err)
 		}

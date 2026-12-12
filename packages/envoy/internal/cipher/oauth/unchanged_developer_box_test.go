@@ -22,6 +22,7 @@ import (
 const projectReadUnavailable = "The authorization server is currently unable to handle the request due to a temporary overloading or maintenance of the server. Dispatch could not be asked whether the token's person sees the projects it names; try again."
 
 func TestADeveloperBoxTradeIsAnsweredAsOnMainWhileNoProjectIsClosed(t *testing.T) {
+	t.Parallel()
 	t.Run("earlier Dispatch", testEarlierDispatchTrades)
 	t.Run("no project answer", testTradesWithoutProjectAnswers)
 	t.Run("aged answers", testTradesWithAgedProjectAnswers)

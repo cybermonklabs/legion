@@ -17,8 +17,8 @@
 -- access.TestTheContentFunctionIsTheBodyGoRenders fails while the function a migrated database
 -- holds differs from that text.
 --
--- This replaces a function. It neither reads, rewrites nor refuses any row, and the census answers
--- 0. The release before this one calls the function by the same name and arguments, so under an
+-- This replaces a function. It neither reads, rewrites nor refuses any row.
+-- The release before this one calls the function by the same name and arguments, so under an
 -- image rollback it answers by this rule; rollback is an image rollback alone.
 create or replace function session_content_visible(session_id text, viewer jsonb) returns boolean
 language sql stable cost 0.0001

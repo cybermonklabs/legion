@@ -1,0 +1,234 @@
+name: Run one immutable configured group
+description: >-
+  Runs the existing caller/unit/leg's configured plan entry with native Bazel evidence.
+  The catalog owns patterns and invocation flags. List-only and execution use the same
+  digest-bound selection. A missing, malformed, wrong-head or missing-group plan fails;
+  no workflow declaration or empty fallback supplies replacement targets.
+  Existing service setup, runtime identity, BEP, test logs and executed-only Go events remain.
+  Native evidence keeps file:// test-log paths so collection also works with the remote cache.
+inputs:
+  job:
+    description: The id of the job of .github/workflows/ci.yaml this unit belongs to.
+    required: true
+  workflow:
+    description: >-
+      The caller's `job.workflow_file_path`: the workflow file that defines the calling job, which
+      the action hashes into the job's test runtime identity. GitHub sets it, so a step copied into
+      another workflow names that workflow.
+    required: true
+  changes:
+    description: The producing plan job's result, passed as toJSON(needs.changes).
+    required: false
+    default: ""
+  unit:
+    description: The configured unit name (after `<caller>/` in .github/ci/configurations.json).
+    required: true
+  leg:
+    description: Which leg of the unit this runner takes, from 1.
+    required: false
+    default: "1"
+  list-only:
+    description: >-
+      'true' to read the leg's targets and run nothing: the output `labels` holds them, and the
+      job runs the leg in a later step of this action with the same job, unit and leg, which runs
+      the targets this step read.
+    required: false
+    default: "false"
+outputs:
+  labels:
+    description: >-
+      With `list-only`, the labels the leg runs, as a JSON array of strings (`[]` for a leg that
+      takes none); empty otherwise.
+    value: ${{ steps.run.outputs.labels }}
+runs:
+  using: composite
+  steps:
+    - id: download
+      uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+      continue-on-error: true
+      with:
+        name: configured-plan
+        path: ${{ runner.temp }}/configured-plan
+
+    - name: Run the leg's targets with Bazel
+      id: run
+      shell: bash
+      env:
+        JOB: ${{ inputs.job }}
+        WORKFLOW_FILE: ${{ inputs.workflow }}
+        CHANGES: ${{ inputs.changes }}
+        UNIT: ${{ inputs.unit }}
+        LEG: ${{ inputs.leg }}
+        LIST_ONLY: ${{ inputs.list-only }}
+      run: |
+        set -euo pipefail
+        # Bazel records its client's environment in the uploaded build events.
+        unset ACTIONS_ID_TOKEN_REQUEST_TOKEN ACTIONS_ID_TOKEN_REQUEST_URL
+        if [ ! -s "$WORKFLOW_FILE" ]; then
+          echo "::error::bazel-test: workflow must name a non-empty file: $WORKFLOW_FILE" >&2
+          exit 1
+        fi
+        if [ -n "$CHANGES" ]; then
+          case "$(jq -er '.result' <<<"$CHANGES")" in
+            success | failure) ;;
+            *) echo "::error::bazel-test: planning did not finish with a usable manifest" >&2; exit 1 ;;
+          esac
+        fi
+        LEGION_TEST_RUNTIME_ID=$(sha256sum -- "$WORKFLOW_FILE" .github/ci-images.yaml .github/ci-tools.yaml | sha256sum)
+        export LEGION_TEST_RUNTIME_ID=${LEGION_TEST_RUNTIME_ID%% *}
+        out="$RUNNER_TEMP/bazel-test/$JOB-$UNIT-$LEG"
+        mkdir -p "$out"
+        plan="$RUNNER_TEMP/configured-plan/configured-plan.json"
+        command=(bazel run --config=ci //tools/bazelci/cmd/bazel-shards --)
+        selection=()
+        if [ -f "$out/listed.json" ]; then
+          selection=(--selection "$(jq -er .selection "$out/listed.json")")
+        fi
+        "${command[@]}" list --plan "$plan" --workflow "$WORKFLOW_FILE" --source "$JOB/$UNIT" --leg "$LEG" \
+          "${selection[@]}" > "$out/selection.json"
+        labels=$(jq -c .labels "$out/selection.json")
+        echo "labels=$labels" >> "$GITHUB_OUTPUT"
+        COMMAND=$(jq -er .command "$out/selection.json")
+        echo "command=$COMMAND" >> "$GITHUB_OUTPUT"
+        jq -r '.labels[]' "$out/selection.json" > "$out/targets.txt"
+        if [ "$LIST_ONLY" = true ]; then
+          cp "$out/selection.json" "$out/listed.json"
+          exit 0
+        fi
+        if [ -s "$out/targets.txt" ]; then
+          # .github/scripts/go_cpu_record.py (BAZEL_LEG) reads this line and the list after it to
+          # find each leg's targets in a run's log.
+          legs=$(jq -er --arg caller "$JOB" --arg unit "$UNIT" \
+            '[.entries[] | select(.caller == $caller and .unit == $unit)] | length' "$plan")
+          echo "bazel-test: $JOB/$UNIT leg $LEG of $legs runs $(wc -l < "$out/targets.txt") target(s):"
+          cat "$out/targets.txt"
+        fi
+        if [ "$COMMAND" = test ] && [ -s "$out/targets.txt" ]; then
+          evidence="$RUNNER_TEMP/go-test-events/bazel/$JOB-$UNIT-$LEG"
+          mkdir -p "$evidence" "$RUNNER_TEMP/go-test-events/cpu"
+          cp "$out/targets.txt" "$evidence/targets.txt"
+          : > "$evidence/executed.jsonl"
+          jq -nc --arg name "$JOB-$UNIT-$LEG" '{name: $name}' >> "$RUNNER_TEMP/go-test-events/bazel/invocations.jsonl"
+        fi
+        bazel build --config=ci //tools/bazelci/cmd/bazel-cache
+        reader="$(bazel info bazel-bin)/tools/bazelci/cmd/bazel-cache/bazel-cache_/bazel-cache"
+        "${command[@]}" run --plan "$plan" --workflow "$WORKFLOW_FILE" --source "$JOB/$UNIT" --leg "$LEG" \
+          --selection "$(jq -er .selection "$out/selection.json")" --keep "$out" --verdict-reader "$reader"
+
+
+    # Each target's testlogs directory, found by the test.log the BEP file names for it, so the
+    # path holds whatever configuration the unit's flags chose.
+    - name: Keep each target's test.xml, test.log and outputs beside the BEP file
+      if: always() && inputs.list-only != 'true'
+      shell: bash
+      env:
+        OUT: ${{ runner.temp }}/bazel-test/${{ inputs.job }}-${{ inputs.unit }}-${{ inputs.leg }}
+        COMMAND: ${{ steps.run.outputs.command }}
+      run: |
+        set -euo pipefail
+        [ -f "$OUT/bep.json" ] || exit 0
+        # Keep raw BEP evidence beside execution events for the CPU reader. targets.txt was
+        # written before Bazel started, so a missing or truncated BEP cannot prove an empty run.
+        if [ "$COMMAND" = test ]; then
+          evidence="$RUNNER_TEMP/go-test-events/bazel/$(basename "$OUT")"
+          mkdir -p "$evidence"
+          cp "$OUT/bep.json" "$evidence/bep.json"
+        fi
+        jq -c 'select(.id.testResult) |
+          {id: .id.testResult, status: .testResult.status,
+           execution: (if .testResult.cachedLocally then "reused-local"
+                       elif .testResult.executionInfo.cachedRemotely then "reused-remote"
+                       else "executed" end)}' "$OUT/bep.json" > "$OUT/test-results.jsonl"
+        jq -r 'select(.id.testResult) | .testResult.testActionOutput[]? | select(.name == "test.log") | .uri' "$OUT/bep.json" |
+          sed 's|^file://||' | while IFS= read -r log; do
+            dir=$(dirname -- "$log")
+            [ -d "$dir" ] || continue
+            relative=${dir#*/testlogs/}
+            mkdir -p "$OUT/testlogs/$relative"
+            cp -RL -- "$dir/." "$OUT/testlogs/$relative/"
+          done
+
+    # Only results executed in this invocation become current-run events. The original logs and
+    # cache provenance remain in the BEP artifact. Read each result's own log, so shards and
+    # attempts stay distinct rather than borrowing another result's top-level test.log, and record
+    # each file under the result's BEP id in the leg's executed.jsonl, which go_cpu_record.py reads.
+    # test2json -t keeps each test's Elapsed. Use the result's BEP time for package Elapsed and
+    # drop conversion-time Time stamps, so go_cpu_record.py still takes its window from CPU rows.
+    - name: Keep each Go test target's test2json events
+      if: always() && inputs.list-only != 'true'
+      shell: bash
+      env:
+        OUT: ${{ runner.temp }}/bazel-test/${{ inputs.job }}-${{ inputs.unit }}-${{ inputs.leg }}
+        UNIT: ${{ inputs.unit }}
+        LEG: ${{ inputs.leg }}
+      run: |
+        set -euo pipefail
+        [ -f "$OUT/bep.json" ] || exit 0
+        grep -qF 'go_test rule' "$OUT/bep.json" || exit 0
+        events="$RUNNER_TEMP/go-test-events"
+        mkdir -p "$events"
+        jq -rs '
+          [ .[] | select(.id.targetConfigured and .configured.targetKind == "go_test rule") |
+            .id.targetConfigured.label ] as $go |
+          .[] | select(.id.testResult) |
+          select(.id.testResult.label as $label | $go | index($label)) |
+          select((.testResult.cachedLocally // false) == false and
+                 (.testResult.executionInfo.cachedRemotely // false) == false) |
+          .id.testResult as $id |
+          .testResult as $res |
+          ($res.testActionOutput[]? | select(.name == "test.log")) as $log |
+          (if $res.testAttemptDurationMillis != null then
+             $res.testAttemptDurationMillis | tonumber / 1000
+           elif ($res.testAttemptDuration // "" | test("^[0-9]+(\\.[0-9]+)?s$")) then
+             $res.testAttemptDuration | rtrimstr("s") | tonumber
+           else
+             "::error::bazel-test: executed result \($id.label) (\($id.run // 1)/\($id.shard // 0)/\($id.attempt // 1)) has no testAttemptDurationMillis or testAttemptDuration\n" | halt_error(1)
+           end) as $elapsed |
+          [$id.label, ($id.run // 1), ($id.shard // 0), ($id.attempt // 1), $log.uri, ($id | tojson), $elapsed] | @tsv
+        ' "$OUT/bep.json" |
+          while IFS=$'\t' read -r label run shard attempt uri id elapsed; do
+            target=${label#"${label%%//*}"}
+            target=${target#//}
+            package=${target%%:*}
+            name=${target#*:}
+            log=${uri#file://}
+            if [ ! -f "$log" ]; then
+              echo "::error::bazel-test: executed result $label ($run/$shard/$attempt) has no test.log at $log" >&2
+              exit 1
+            fi
+            module=$package
+            while [ -n "$module" ] && [ ! -f "$GITHUB_WORKSPACE/$module/go.mod" ]; do
+              case "$module" in
+                */*) module=${module%/*} ;;
+                *) module= ;;
+              esac
+            done
+            [ -n "$module" ] || continue
+            path=$(awk '$1 == "module" { print $2; exit }' "$GITHUB_WORKSPACE/$module/go.mod")
+            if ! command -v go > /dev/null; then
+              echo "::error::bazel-test: converting $label/test.log requires go on PATH. Run actions/setup-go before bazel-test." >&2
+              exit 1
+            fi
+            file="bazel-$UNIT-$LEG-${package//\//-}-$name-$run-$shard-$attempt.jsonl"
+            go tool test2json -t -p "$path${package#"$module"}" < "$log" |
+              jq -c --argjson elapsed "$elapsed" '
+                del(.Time) |
+                if (.Test | not) and (.Action == "pass" or .Action == "fail" or .Action == "skip")
+                then .Elapsed = $elapsed else . end
+              ' > "$events/$file"
+            jq -nc --argjson id "$id" --arg events "$file" '{id: $id, events: $events}' \
+              >> "$events/bazel/$(basename "$OUT")/executed.jsonl"
+          done
+
+    # include-hidden-files: a target of a package under .github keeps its test.log under
+    # testlogs/.github/, which upload-artifact leaves out by default. The directory holds only the
+    # BEP file, the leg's lists of targets and the testlogs directories the step
+    # "Keep each target's test.xml, test.log and outputs beside the BEP file" copied there.
+    - if: always() && inputs.list-only != 'true'
+      uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+      with:
+        name: bazel-bep-${{ inputs.job }}-${{ inputs.unit }}-${{ inputs.leg }}
+        path: ${{ runner.temp }}/bazel-test/${{ inputs.job }}-${{ inputs.unit }}-${{ inputs.leg }}
+        include-hidden-files: true
+        if-no-files-found: ignore
+        overwrite: true

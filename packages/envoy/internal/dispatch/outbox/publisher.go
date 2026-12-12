@@ -179,7 +179,9 @@ type Deps struct {
 	// before that: a pair whose verdict rests on a list of an expired record is then not judged,
 	// so that destination is sent nothing and its event backs off, as when the listener does not
 	// answer. Nil, as this package's tests leave it, refreshes nothing and judges each pair by the
-	// record as it stands.
+	// record as it stands. The write answer's selector (SelectWriteDestinations) asks nothing
+	// whatever this field holds, so a pair there whose verdict rests on a list of an expired record
+	// stays unjudged and fails the selection.
 	RefreshListenerRecord func(context.Context) bool
 }
 
@@ -1143,6 +1145,9 @@ func resolveDestinations(ctx context.Context, deps Deps, events []*batchEvent) (
 		resolvable = append(resolvable, event)
 		_, _ = eventDestinations(ctx, deps, event, want)
 	}
+	if err := prepareBatchIssueScope(ctx, deps, resolvable, want); err != nil {
+		return nil, err
+	}
 	found, err := readLookups(ctx, deps, want)
 	if err != nil {
 		return nil, err
@@ -1151,6 +1156,7 @@ func resolveDestinations(ctx context.Context, deps Deps, events []*batchEvent) (
 	// of every session they would send a copy to (unpinnedRoleMentions, mentionHolds).
 	resolved := resolveUnpinnedRoleMentions(ctx, deps, found.readings()...)
 	for _, event := range resolvable {
+		event.copySight = found.sight
 		to, err := eventDestinations(ctx, deps, event, found)
 		event.destinationsOf, event.mentionPending, event.resolveErr = to.list, to.mentionPending, err
 		event.resolveLost = lostToContextEnd(ctx, event.resolveErr)
@@ -1160,22 +1166,15 @@ func resolveDestinations(ctx context.Context, deps Deps, events []*batchEvent) (
 	return resolved, nil
 }
 
-// destinations collects an event's destinations, each subject once: a subject an earlier route
-// already reaches is not added again, and neither is one a fallback row owns
-// (mentionDeliveries.held), which the fallback pass publishes or settles (publishFallbackCopies).
-// comment is the new comment whose mention attempts a settle or a hold of one of its copies writes
-// through, and delivered the destinations the event reached, or NATS refused for good, before
-// this read (batchEvent.delivered). mentions is what the event's mentions did (a new comment's
-// alone), and mentionPending whether a session's copy was held back for a mention still being
-// sent (leftTo). failed holds the settles and the holds of held-back copies that failed, and the
-// sessions whose sight the batch could not judge, which end no list: each backs the event off once
-// the destinations the list does name are sent (err). look, project and eventID are what a
-// session's copy is judged by (withheld): the batch's lookup, the event's project and its id; and
-// withheldFrom the sessions withheld already, each logged once.
+// destinations separates selection from mention effects, so a write answer cannot settle an
+// attempt or keep a fallback copy. Each subject is selected once, excluding copies already
+// owned by the fallback pass. look, project and eventID judge each session's sight (withheld);
+// failed holds unread sights, which back the event off after its other destinations are sent.
+// withheldFrom records sessions already withheld, each logged once.
 type destinations struct {
 	list           []destination
 	seen           map[string]struct{}
-	comment        mentionComment
+	actions        []mentionAction
 	delivered      map[string]struct{}
 	mentions       mentionDeliveries
 	mentionPending bool
@@ -1358,21 +1357,69 @@ func (d *destinations) err(cause error) error {
 // which backs the event off once they are sent. So a recipient read the batch has no answer for
 // (unansweredRecipients) still lets the owner topic, the route and the claimant go first. A settle
 // or a hold of a held-back copy that failed ends no list and is returned with the whole of it
-// (destinations.err).
+// (eventDestinations).
 //
 // ctx and deps are what such a settle or hold runs on (mentionComment): the batch's context and
 // its store. A pass over a lookup that answers nothing (wanted) reads no attempt, so it makes
 // neither.
 func eventDestinations(ctx context.Context, deps Deps, item *batchEvent, look lookup) (*destinations, error) {
+	var failed []mentionAction
+	var failures []error
+	for {
+		selected, err := selectEventDestinations(item, look)
+		performed := false
+		comment := mentionComment{ctx: ctx, deps: deps, event: item.event, id: payloadString(item.event.Payload, "id")}
+		for _, action := range selected.actions {
+			repeated := false
+			for _, prior := range failed {
+				repeated = repeated || action.same(prior)
+			}
+			if repeated {
+				continue
+			}
+			performed = true
+			if action.state == mentionAbandoned {
+				settled, settleErr := comment.settleAbandoned(action.outcomes.kind, action.key)
+				if settleErr != nil {
+					action.outcomes.states[action.key] = mentionSending
+					failures, failed = append(failures, settleErr), append(failed, action)
+					continue
+				}
+				action.outcomes.states[action.key] = settled
+			} else {
+				if holdErr := comment.holdFallbackCopy(action.outcomes.kind, action.key, action.destination); holdErr != nil {
+					failures, failed = append(failures, holdErr), append(failed, action)
+					continue
+				}
+				selected.mentions.held[action.destination] = struct{}{}
+			}
+		}
+		if !performed {
+			if len(failures) == 0 {
+				return selected, err
+			}
+			return selected, errors.Join(err, errors.Join(failures...))
+		}
+		// A sender may have claimed the attempt while settlement waited on its owner.
+		// Select again from the state the transaction actually committed.
+	}
+}
+
+// selectEventDestinations reads routing and attempt state without settling attempts or keeping
+// fallback copies. The publisher executes actions and selects again. Write answers do neither.
+func selectEventDestinations(item *batchEvent, look lookup) (*destinations, error) {
 	event := item.event
-	d := &destinations{seen: map[string]struct{}{}, delivered: item.delivered, look: look, project: event.Project, eventID: event.ID}
-	if event.Project != "" {
-		look.judgedBy(event.Project)
+	project := event.Project
+	if project == "" {
+		project = item.sourceProject
+	}
+	d := &destinations{seen: map[string]struct{}{}, delivered: item.delivered, look: look, project: project, eventID: event.ID}
+	if project != "" {
+		look.judgedBy(project)
 	}
 	var err error
 	if event.Type == "comment.created" && payloadHasMentions(event.Payload) {
 		commentID := payloadString(event.Payload, "id")
-		d.comment = mentionComment{ctx: ctx, deps: deps, event: event, id: commentID}
 		if d.mentions, err = look.mentionDeliveries(commentID); err != nil {
 			return d, err
 		}

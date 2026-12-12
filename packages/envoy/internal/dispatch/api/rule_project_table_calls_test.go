@@ -1,0 +1,218 @@
+package api
+
+import (
+	"context"
+	"fmt"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+)
+
+func ruleProjectCountFixture(t *testing.T, table string) *store.Store {
+	t.Helper()
+	return ruleProjectProducerFixture(t, table)
+}
+
+func testRuleProjectWholeTables(t *testing.T) {
+	inventory := openRuleProjectInventory(t)
+	tables := make([]string, 0, len(inventory.class))
+	for _, table := range inventory.class {
+		if _, left := leftOutOfTheClass[table]; !left {
+			tables = append(tables, table)
+		}
+	}
+	tables = append(tables, "graph_nodes", "embeddings", "going_requests")
+	slices.Sort(tables)
+	for _, table := range slices.Compact(tables) {
+		t.Run(table, func(t *testing.T) {
+			database := ruleProjectCountFixture(t, table)
+			counter := newRuleProjectCounter(t, database)
+			statement := "select count(*) from public." + pgx.Identifier{table}.Sanitize()
+			var total int64
+			if err := database.Pool.QueryRow(t.Context(), statement).Scan(&total); err != nil {
+				t.Fatal(err)
+			}
+			if total == 0 {
+				t.Fatal("the table has no real row to scan")
+			}
+			if table == "user_agent_thread_dismissed" {
+				var held int64
+				if err := database.Pool.QueryRow(t.Context(), `select count(*) from user_agent_thread_dismissed where rule_project is not null or source_rule_project is not null`).Scan(&held); err != nil {
+					t.Fatal(err)
+				}
+				if held != 0 {
+					t.Fatal("the real user-root dismissal fixture unexpectedly has a project")
+				}
+			}
+			budget := ruleProjectReaderBudget(t, database, table)
+			var listed int64
+			for _, viewer := range []model.Viewer{{Person: "owner@example.com", Open: true, AnyPrivate: true, Sees: []string{"ACME"}}, {Person: "outsider@example.com", Open: true, AnyPrivate: true}} {
+				ruleProjectAs(t, database, viewer, func(ctx context.Context, tx pgx.Tx) {
+					counter.reset(t)
+					var seen int64
+					if err := tx.QueryRow(ctx, statement).Scan(&seen); err != nil {
+						t.Fatal(err)
+					}
+					counts := counter.counts(t)
+					ruleProjectCallsWithinBudget(t, table, counts, budget)
+					if len(viewer.Sees) > 0 {
+						listed = seen
+						if seen == 0 {
+							t.Fatal("the listed reader saw no seeded row")
+						}
+					}
+					if len(viewer.Sees) == 0 && seen >= listed {
+						t.Fatalf("the outsider saw %d rows, listed reader %d: no private target was refused", seen, listed)
+					}
+				})
+			}
+		})
+	}
+}
+
+func testRuleProjectWriteCalls(t *testing.T) {
+	for _, table := range copiedProjectChildTables {
+		t.Run(table, func(t *testing.T) {
+			database := ruleProjectCountFixture(t, table)
+			budget := ruleProjectReaderBudget(t, database, table)
+			counter := newRuleProjectCounter(t, database)
+			name := "public." + pgx.Identifier{table}.Sanitize()
+			rows, err := database.Pool.Query(t.Context(), `select a.attname::text,coalesce(a.attnum=any(i.indkey),false),a.attidentity='a'
+				from pg_attribute a left join pg_index i on i.indrelid=a.attrelid and i.indisprimary
+				where a.attrelid=$1::regclass and a.attnum>0 and not a.attisdropped and a.attgenerated=''
+				and not a.attname=any(public.dispatch_rule_project_columns($2)) order by a.attnum`, name, table)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var columns, keys []string
+			column, overriding := "", ""
+			for rows.Next() {
+				var field string
+				var key, always bool
+				if err := rows.Scan(&field, &key, &always); err != nil {
+					rows.Close()
+					t.Fatal(err)
+				}
+				if always {
+					overriding = " overriding system value"
+				}
+				quoted := pgx.Identifier{field}.Sanitize()
+				columns = append(columns, quoted)
+				if key {
+					keys = append(keys, quoted)
+				} else if column == "" {
+					column = quoted
+				}
+			}
+			rows.Close()
+			if err := rows.Err(); err != nil {
+				t.Fatal(err)
+			}
+			if column == "" {
+				column = columns[0]
+			}
+			var value string
+			held := ""
+			if table == "graph_nodes" {
+				held = " where (kind in ('issue','artifact','ask','comment','message','block') and project_key is not null) or (kind='result' and rule_project is not null and check_rule_project is not null)"
+			}
+			if err := database.Pool.QueryRow(t.Context(), "select row_to_json(s)::text from (select "+strings.Join(columns, ",")+" from "+name+held+" order by ctid limit 1)s").Scan(&value); err != nil {
+				t.Fatal(err)
+			}
+			statements := []string{"update " + name + " set " + column + "=" + column + held}
+			insert := "insert into " + name + "(" + strings.Join(columns, ",") + ")" + overriding + " select " + strings.Join(columns, ",") + " from jsonb_populate_record(null::" + name + ",$1::jsonb)"
+			if len(keys) > 0 {
+				statements = append(statements, insert+" on conflict("+strings.Join(keys, ",")+") do update set "+column+"=excluded."+column)
+			} else {
+				statements = append(statements, insert)
+			}
+			for i, statement := range statements {
+				t.Run(fmt.Sprint(i), func(t *testing.T) {
+					ruleProjectAs(t, database, model.Viewer{Person: "owner@example.com", Open: true, AnyPrivate: true, Sees: []string{"ACME", "BETA"}}, func(ctx context.Context, tx pgx.Tx) {
+						counter.reset(t)
+						var args []any
+						if strings.Contains(statement, "$1") {
+							args = []any{value}
+						}
+						tag, err := tx.Exec(ctx, statement, args...)
+						if err != nil {
+							t.Fatal(err)
+						}
+						if tag.RowsAffected() == 0 {
+							t.Fatal("the write exercised no row")
+						}
+						counts := counter.counts(t)
+						ruleProjectCallsWithinBudget(t, table, counts, ruleProjectCallBudget{decisions: 3 * budget.decisions, projects: 3 * budget.projects})
+					})
+				})
+			}
+		})
+	}
+}
+
+func testRuleProjectWorkflowCalls(t *testing.T) {
+	database := ruleProjectCountFixture(t, "workflow_tuples")
+	counter := newRuleProjectCounter(t, database)
+	ruleProjectAs(t, database, model.Viewer{Open: true, AnyPrivate: true, Sees: []string{"ACME"}}, func(ctx context.Context, tx pgx.Tx) {
+		counter.reset(t)
+		if len(ruleProjectReadRows(t, tx, `select from_id,to_id from workflow_tuples`)) == 0 {
+			t.Fatal("workflow tuple missing")
+		}
+		ruleProjectNoRowCalls(t, counter.counts(t))
+	})
+}
+
+func testRuleProjectSchemaCalls(t *testing.T) {
+	database := storetest.Open(t)
+	counter := newRuleProjectCounter(t, database)
+	ruleProjectAs(t, database, model.Viewer{Open: false, AnyPrivate: true, Person: "reader@example.com"}, func(ctx context.Context, tx pgx.Tx) {
+		counter.reset(t)
+		if len(ruleProjectReadRows(t, tx, `select from_kind,from_id,to_kind,to_id from graph_tuples`)) == 0 {
+			t.Fatal("schema tuples absent")
+		}
+		ruleProjectNoRowCalls(t, counter.counts(t))
+	})
+}
+
+func testRuleProjectNonProjectCalls(t *testing.T) {
+	database := storetest.Open(t)
+	copiedProjectExec(t, database.Pool, `insert into graph_nodes(kind,id,supertag,visibility,state,made_at,made_by,source_event) values ('person','reader@example.com','person','public','live',now(),'{}',0)`)
+	counter := newRuleProjectCounter(t, database)
+	ruleProjectAs(t, database, model.Viewer{Person: "reader@example.com", Open: true, AnyPrivate: true}, func(ctx context.Context, tx pgx.Tx) {
+		counter.reset(t)
+		if len(ruleProjectReadRows(t, tx, `select id from graph_nodes where kind='person' and id='reader@example.com'`)) != 1 {
+			t.Fatal("person node missing")
+		}
+		if got := counter.counts(t)["dispatch_node_visible"]; got != 1 {
+			t.Fatalf("person decision calls=%d, want 1", got)
+		}
+	})
+}
+
+func testRuleProjectEmptyCalls(t *testing.T) {
+	database := ruleProjectCountFixture(t, "comments")
+	copiedProjectExec(t, database.Pool, `alter table comments disable trigger user`)
+	copiedProjectExec(t, database.Pool, `update comments set rule_project=null`)
+	copiedProjectExec(t, database.Pool, `alter table comments enable trigger user`)
+	counter := newRuleProjectCounter(t, database)
+	var all int64
+	if err := database.Pool.QueryRow(t.Context(), `select count(*) from comments`).Scan(&all); err != nil {
+		t.Fatal(err)
+	}
+	ruleProjectAs(t, database, model.Viewer{Open: true, AnyPrivate: true, Sees: []string{"ACME"}}, func(ctx context.Context, tx pgx.Tx) {
+		counter.reset(t)
+		rows := ruleProjectReadRows(t, tx, `select id from comments`)
+		if len(rows) == 0 {
+			t.Fatal("empty-copy fallback hid the comment")
+		}
+		if got := counter.counts(t)["dispatch_issue_or_document_visible"]; got != all {
+			t.Fatalf("empty rows=%d, fallback calls=%d", all, got)
+		}
+	})
+}

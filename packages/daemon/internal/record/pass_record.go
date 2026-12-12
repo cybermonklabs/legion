@@ -7,12 +7,15 @@ package record
 // back and each candidate of the line the pass passed over. The types below are the line's three
 // lists, each element a JSON object whose fields are named issue, kind, reason and place.
 
-// SlotGiven is one slot a pass gave out: the issue that took it and the kind of entry of the
-// waiting line it stood as (LineKind.String()), which says what its promotion was.
+// SlotGiven is one slot a pass gave out: the issue and the kind of entry it stood as
+// (LineKind.String()), or GivenApprovalRestore when an approval owed the slot.
 type SlotGiven struct {
 	Issue string `json:"issue"`
 	Kind  string `json:"kind"`
 }
+
+// GivenApprovalRestore is the grant of a slot an effective review approval owed.
+const GivenApprovalRestore = "approval_restore"
 
 // SlotTaken is one slot a pass took back: the issue that held it and the path of the pass that
 // took it.

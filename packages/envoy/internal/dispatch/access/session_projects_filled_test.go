@@ -248,7 +248,7 @@ func TestTheFillMarkerIsReadOncePerStatement(t *testing.T) {
 // planLoops explains sql, run with args, and answers how many of its plan's nodes scan relation and
 // how many loops they ran in all, reading the plan through explaintest. A plan that scans relation
 // nowhere fails the test, since a count over it would measure nothing.
-func planLoops(t *testing.T, q Querier, relation, sql string, args ...any) (scans, total int) {
+func planLoops(t *testing.T, q store.Queryer, relation, sql string, args ...any) (scans, total int) {
 	t.Helper()
 	var raw []byte
 	if err := q.QueryRow(context.Background(), `explain (analyze, costs off, timing off, format json) `+sql, args...).Scan(&raw); err != nil {
@@ -278,7 +278,7 @@ func planLoops(t *testing.T, q Querier, relation, sql string, args ...any) (scan
 // once a session, and each call reads route_roster_session_projects through its primary key,
 // keyed on id, in no node more than once. With no private project an open viewer's read calls it
 // not at all (R9). The function runs as its owner (security definer), as the policies that bind
-// SessionClause need, with search_path pinned to pg_catalog, public (plan D5), and names each table
+// SessionClause need, with search_path pinned to pg_catalog, public, and names each table
 // by its schema.
 //
 // Controls: drop route_roster_session_projects_pkey on the connection the read runs on, and each

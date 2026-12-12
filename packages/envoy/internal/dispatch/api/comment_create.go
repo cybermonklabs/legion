@@ -54,7 +54,12 @@ type commentInput struct {
 	Suggestion *struct {
 		ReplaceWith string `json:"replace_with"`
 	} `json:"suggestion"`
-	Actor *model.Actor `json:"actor"`
+	// Visibility is who the comment is for (graphstore.VisibilityFor): `project`, which no
+	// visibility means too, writes it for everyone who reads the project; `author` is refused by
+	// the store, 400 VISIBILITY_NOT_ADMITTED naming the kind, because not every read of a comment
+	// binds the visibility predicate, and nothing of the comment is stored.
+	Visibility string       `json:"visibility" enum:"project,author"`
+	Actor      *model.Actor `json:"actor"`
 }
 
 // storedSuggestion is a suggestion as the create writes it into the row's suggestion column: the
@@ -254,13 +259,13 @@ type commentThreadTarget struct {
 	AskID       *string
 	ReplyRoot   *model.Comment
 	AskQuestion string
-	// AskState is the state of the thread's ask as its node holds it (askNodeStateOf), the state
+	// AskState is the state of the thread's ask as its node holds it (asks.NodeStateOf), the state
 	// the comment's event shows (commentEventThread), as every read of an answer reads the node
 	// (R3).
 	AskState string
 	// AskOpen says the ask's row holds it open, which decides whether a reply records a turn
 	// (openAsk). A reply's turn is a write the ask's turn moves by, so it is decided on the row,
-	// as every read that decides a transition reads it (askNodeStateOf); the two differ only
+	// as every read that decides a transition reads it (asks.NodeStateOf); the two differ only
 	// inside a roll's window, where the row is the newer of the two.
 	AskOpen bool
 	// AskMoved says the ask is an approval request a version moved past the one its agent last
@@ -569,7 +574,7 @@ func (s *server) describeAsk(
 ) (commentThreadTarget, error) {
 	target := commentThreadTarget{AskID: askID}
 	err := tx.QueryRow(ctx, `
-		select a.question, `+askNodeStateOf("a")+`, a.state = '`+asks.StateOpen+`', `+approvalMoved+`,
+		select a.question, `+asks.NodeStateOf("a")+`, a.state = '`+asks.StateOpen+`', `+approvalMoved+`,
 		       case when a.author->>'kind' = 'session' then a.author->>'id' end
 		from asks a
 		where a.id = $1
@@ -807,17 +812,9 @@ func (s *server) readCommentRoutes(ctx context.Context, owner owner, askID *stri
 	return route, sessionRoutes, nil
 }
 
-// beginCommentWrite opens the comment's transaction, takes its owner's lock, and verifies that the
-// route the listener resolved is still the one the issue row carries, read under that lock. A
-// route that moved in between leaves the resolution unusable, so the write is resolved once more
-// rather than suppressing the wrong session's fan-out.
-func (s *server) beginCommentWrite(ctx context.Context, owner owner, resolved commentResolution, write closedWrite) (commentWrite, error) {
-	tx, err := s.begin(ctx)
-	if err != nil {
-		return commentWrite{}, err
-	}
-	// The transaction is the caller's on success only, so every refusal unwinds here: a later
-	// check that forgot its own rollback would hold a pooled connection for the process's life.
+// The listener's resolution stays outside every database attempt; its route must
+// still be checked after a deadlock releases the owner's lock.
+func (s *server) lockCommentWrite(ctx context.Context, tx pgx.Tx, owner owner, resolved commentResolution, write closedWrite) (commentWrite, error) {
 	status, err := s.lockCommentOwner(ctx, tx, owner, resolved.route, write)
 	if err != nil {
 		_ = tx.Rollback(ctx)
@@ -885,6 +882,21 @@ func (s *server) writeComment(w http.ResponseWriter, r *http.Request, owner owne
 	if !ok {
 		return
 	}
+	// The visibility the request asks for is decided by the credential that proved the caller, as
+	// the reasoning write decides it (writeReasoningNodes), and never by the session a bearer's
+	// body names: that session proves nobody. A request that asks for none is project-visible.
+	visibility := graphstore.VisibilityProject
+	if input.Visibility != "" {
+		proving, ok := s.actingReader(w, r)
+		if !ok {
+			return
+		}
+		var err error
+		if visibility, err = graphstore.VisibilityFor(input.Visibility, proving); err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+	}
 	if input.Suggestion == nil && strings.TrimSpace(input.Body) == "" {
 		writeError(w, r, apicode.InvalidComment, "comment body is required")
 		return
@@ -899,7 +911,7 @@ func (s *server) writeComment(w http.ResponseWriter, r *http.Request, owner owne
 	}
 	// A mention is a reference, so who this comment names is in its body (R4): the parties are
 	// read beside any the request's own array carries. The grammar alone answers them
-	// (text.ExtractAt, the reading text.Mentions itself begins with), so this costs no query:
+	// (text.ExtractAt, the reading mentions.Mentions itself begins with), so this costs no query:
 	// a resolver can only add the issue a bare key names and the ask a `#id` names, and rewrite
 	// an ask, comment, message or block id written short, and none of those is a party. A bare
 	// key and a short id do change what a resolving read answers - a `#id` would not, the
@@ -913,7 +925,7 @@ func (s *server) writeComment(w http.ResponseWriter, r *http.Request, owner owne
 	}
 
 	// Every Envoy listener lookup this comment needs happens here, with no transaction and no
-	// pooled connection held (resolveCommentDeliveries). beginCommentWrite re-reads the issue's
+	// pooled connection held (resolveCommentDeliveries). lockCommentWrite re-reads the issue's
 	// route under the owner's lock and refuses a resolution the locked row no longer agrees with -
 	// and refuses, under that same lock, an owner this pooled read already found missing (or, for
 	// a suggestion, closed), which is why a comment the write cannot accept pays for no lookup
@@ -946,7 +958,12 @@ func (s *server) writeComment(w http.ResponseWriter, r *http.Request, owner owne
 			return
 		}
 	}
-	start, err := resolveThenLock(r.Context(),
+	pool, err := s.readyPool()
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	_, err = resolveThenLock(r.Context(),
 		func(ctx context.Context) (commentResolution, error) {
 			resolved, err := s.resolveCommentDeliveries(ctx, owner, input, mentionTargets, delivery)
 			if err == nil {
@@ -958,312 +975,325 @@ func (s *server) writeComment(w http.ResponseWriter, r *http.Request, owner owne
 			}
 			return resolved, err
 		},
-		func(ctx context.Context, resolved commentResolution) (commentWrite, error) {
-			return s.beginCommentWrite(ctx, owner, resolved, write)
+		func(ctx context.Context, resolved commentResolution) (struct{}, error) {
+			err := store.RetryDeadlock(ctx, pool, "write comment", func(tx pgx.Tx) error {
+				start, err := s.lockCommentWrite(ctx, tx, owner, resolved, write)
+				if err != nil {
+					return err
+				}
+				failure := &retryWriteFailure{}
+				r := r.WithContext(context.WithValue(r.Context(), retryWriteKey{}, failure))
+				func() {
+					status, resolvedMentions := start.status, start.mentions
+					// Only a pinned session is stored on a mention, its attempt and comment_mentions; an
+					// unanswered mention stays unpinned there, and the sender resolves it after the response.
+					mentions := make([]model.Mention, 0, len(resolvedMentions))
+					for _, resolved := range resolvedMentions {
+						mentions = append(mentions, model.Mention{
+							Target: resolved.Target, Delivery: resolved.Delivery, SessionID: resolved.SessionID,
+						})
+					}
+					defer tx.Rollback(r.Context())
+					documentCtx, ledger := s.deps.Docs.Join(r.Context(), tx)
+					defer ledger.Discard()
+					// The owner lock above decided this comment is written, a closed issue's included, so its
+					// anchor's document writes are comment marks (docs.WithCommentMarks); a suggestion's are not,
+					// and the document service still refuses them on a closed issue.
+					if !isSuggestion {
+						documentCtx = docs.WithCommentMarks(documentCtx)
+					}
+					threadTarget, err := s.normalizeCommentThreadTarget(r.Context(), tx, ledger, actor, owner, input)
+					if err != nil {
+						s.writeHandlerError(w, r, err)
+						return
+					}
+					if input.Turn != nil {
+						if threadTarget.AskID == nil {
+							writeError(w, r, apicode.TurnRequiresAsk, "turn is only valid on a reply to an ask")
+							return
+						}
+						if *input.Turn != "human" && *input.Turn != "agent" {
+							writeError(w, r, apicode.InvalidComment, "turn must be human or agent")
+							return
+						}
+					}
+					input.ReplyTo = threadTarget.ReplyTo
+					input.AskID = threadTarget.AskID
+					replyRoot := threadTarget.ReplyRoot
+					turn := threadTarget.replyTurn(actor, input.Turn)
+					rowID, err := commentRowID(r.Context(), tx)
+					if err != nil {
+						s.writeHandlerError(w, r, err)
+						return
+					}
+					markKind := docs.MarkComment
+					if input.Suggestion != nil {
+						markKind = docs.MarkSuggestion
+					}
+					// Everything up to Commit is the read phase (Docs.Join): the document operations and this
+					// route queue their writes on the ledger, in the order made, and Commit sends them as one
+					// batch. Write advice is read here, before the first write is queued, so its queries hold no
+					// transaction id, and counts the comment.created this comment appends (writeAdvice).
+					var advice *writeAdvice
+					if owner.IssueKey != nil && status != nil {
+						advice = s.writeAdvice(
+							r.Context(), tx, routeName(r.Context()), *owner.IssueKey, actor, adviceAsks{}, *status, "comment.created", false,
+						)
+					}
+					anchor, artifactName, snapshot, err := s.resolveAnchor(documentCtx, tx, owner, input.Anchor, markKind, rowID, actor)
+					if err != nil {
+						s.writeHandlerError(w, r, err)
+						return
+					}
+
+					projection := model.Comment{Anchor: anchor}
+					if input.Suggestion != nil {
+						projection.Suggestion = &model.Suggestion{ReplaceWith: input.Suggestion.ReplaceWith}
+					}
+					projectionKind, err := s.commentProjectionKind(documentCtx, projection)
+					if err != nil {
+						s.writeHandlerError(w, r, err)
+						return
+					}
+					var suggestion *model.Suggestion
+					if input.Suggestion != nil {
+						suggestion = &model.Suggestion{ReplaceWith: input.Suggestion.ReplaceWith}
+					}
+					comment := model.Comment{
+						ID: rowID, IssueKey: owner.IssueKey, ArtifactID: owner.ArtifactID, Author: actor, Body: input.Body, Anchor: anchor,
+						ReplyTo: input.ReplyTo, Answers: threadTarget.Answers, AskID: input.AskID, Turn: turn, Suggestion: suggestion,
+						Mentions: mentions, Deliveries: []model.CommentDelivery{}, RepliesToBlock: threadTarget.ReplyBlock.nodeID(),
+					}
+					if threadTarget.ReplyBlock != nil {
+						// The comment's insert is queued, so the read that gives a stored reply its block finds
+						// nothing yet: the block read in the read phase is carried here instead, and the insert
+						// stores the words of it the reply quotes from what it carries (queueCommentRow).
+						issueKey, project, slug, err := s.ownerAddress(r.Context(), tx, owner)
+						if err != nil {
+							s.writeHandlerError(w, r, err)
+							return
+						}
+						comment.ReplyBlock = threadTarget.ReplyBlock.replyBlock(issueKey, project, slug)
+					}
+					stored, err := queueCommentRow(r.Context(), tx, ledger, &comment, visibility, projectionKind)
+					if err != nil {
+						s.writeHandlerError(w, r, err)
+						return
+					}
+					// The recovery point in the comment's own transaction, queued right after its insert: a repeat
+					// under the key is answered with this comment, its owed mentions queued behind the answer
+					// (replayComment), however this request ends; a repeat that took the key over meanwhile
+					// refuses it, and the comment rolls back.
+					if err := ledger.Queue(func(b *store.WriteBatch) error {
+						return queueRequestKeyRecovery(r.Context(), b, commentRecovery{CommentID: rowID})
+					}); err != nil {
+						s.writeHandlerError(w, r, err)
+						return
+					}
+					waitingOn := threadTarget.waitingOnAfter(turn)
+					if comment.Anchor != nil {
+						s.registerCommentAnchor(ledger, comment, actor, false)
+						if err := s.deps.Docs.ProjectMark(documentCtx, comment.Anchor.ArtifactID, comment.Anchor.MarkID, commentMarkRecord(comment, nil, projectionKind), actor); err != nil {
+							s.writeHandlerError(w, r, err)
+							return
+						}
+					}
+					var reopenedRoot *model.Comment
+					var reopenedArtifactName string
+					if replyRoot != nil {
+						root := *replyRoot
+						// A reply reopens a resolved root, except a decided suggestion's: accepting or rejecting
+						// it is final, so the reply joins the thread and leaves who decided it, and when, as they
+						// were.
+						decided := root.Suggestion != nil && root.Suggestion.Accepted != nil
+						if root.Resolved && !decided {
+							if err := queueExec(ledger, `
+				update comments
+				set resolved = false, resolved_by = null, resolved_at = null
+				where id = $1
+			`, root.ID); err != nil {
+								s.writeHandlerError(w, r, err)
+								return
+							}
+							root.Resolved = false
+							root.ResolvedBy = nil
+							root.ResolvedAt = nil
+							reopenedRoot = &root
+							s.registerCommentAnchor(ledger, root, actor, true)
+							reopenedArtifactName, err = s.commentArtifactName(r.Context(), tx, root)
+							if err != nil {
+								s.writeHandlerError(w, r, err)
+								return
+							}
+						}
+						if root.Anchor != nil {
+							replies, err := s.loadReplyChain(r.Context(), tx, everyReader, "reply_to", root.ID)
+							if err != nil {
+								s.writeHandlerError(w, r, err)
+								return
+							}
+							// The chain the table holds lacks this reply, whose insert is queued.
+							replies = withReply(replies, comment)
+							// A decided or orphaned suggestion's mark is gone, so it has no projection kind to
+							// carry; the reply still lands and ProjectMark writes only the marks map, as a reopen
+							// or a resolve of that suggestion does.
+							rootProjectionKind := ""
+							kind, kindErr := s.commentProjectionKind(documentCtx, root)
+							if kindErr != nil && !errors.Is(kindErr, docs.ErrAnchorMissing) {
+								s.writeHandlerError(w, r, kindErr)
+								return
+							}
+							if kindErr == nil {
+								rootProjectionKind = kind
+							}
+							if err := s.deps.Docs.ProjectMark(documentCtx, root.Anchor.ArtifactID, root.Anchor.MarkID, commentMarkRecord(root, replies, rootProjectionKind), actor); err != nil {
+								s.writeHandlerError(w, r, err)
+								return
+							}
+						}
+					}
+					attempts := make([]model.CommentDelivery, len(resolvedMentions))
+					claims := make([]time.Time, len(resolvedMentions))
+					for index, mention := range resolvedMentions {
+						if err := queueExec(ledger, `
+			insert into comment_mentions (comment_id, target, delivery, resolved_session_id)
+			values ($1, $2, $3, $4)
+		`, comment.ID, mention.Target, mention.Delivery, mention.SessionID); err != nil {
+							s.writeHandlerError(w, r, err)
+							return
+						}
+						resolveError := (*string)(nil)
+						if mention.ResolveError != "" {
+							resolveError = &mention.ResolveError
+						}
+						// The attempt commits with its comment, pending and claimed by this process: the mention
+						// sender holds that claim while the send waits on its recipient's lane and writes it again
+						// while it waits (refreshHeldClaims), so the delivery sweep never takes a queued send's
+						// attempt and sends it past the comments before it. An attempt no sender reaches - one
+						// refused once the sender stopped, past the queue's bound, or still queued when the drain
+						// ends - has its claim given back and is pending and unclaimed (mentionSender.enqueue,
+						// mentionSender.wait); one a kill leaves queued keeps a claim nothing writes again, which
+						// lapses a lease later. Either way the delivery sweep has it then (resumeOwedDeliveries).
+						//
+						// The insert is queued with the transaction's other writes, so the row it returns - the
+						// attempt the answer carries and the claim the sender holds - is read by the statement's
+						// own callback as the batch runs, into this mention's slot.
+						if err := ledger.Queue(func(b *store.WriteBatch) error {
+							b.Queue("", `
+				insert into comment_deliveries (comment_id, target, attempt, delivery, session_id, resolve_error, state, claimed_at)
+				values ($1, $2, 1, $3, $4, $5, 'pending', now())
+				returning `+commentDeliveryColumns+`, claimed_at`,
+								comment.ID, mention.Target, mention.Delivery, mention.SessionID, resolveError,
+							).QueryRow(func(row pgx.Row) error {
+								attempt, err := scanCommentDelivery(row, &claims[index])
+								attempts[index] = attempt
+								return err
+							})
+							return nil
+						}); err != nil {
+							s.writeHandlerError(w, r, err)
+							return
+						}
+					}
+					referenceChanges, err := s.queueCommentReferences(r.Context(), tx, ledger, comment)
+					if err != nil {
+						s.writeHandlerError(w, r, err)
+						return
+					}
+					events := []*model.Event{}
+					if snapshot != nil {
+						snapshotEvent, err := s.commitArtifactVersionEvent(ledger, owner, actor, anchor.ArtifactID, artifactName, *snapshot, nil)
+						if err != nil {
+							s.writeHandlerError(w, r, err)
+							return
+						}
+						events = append(events, snapshotEvent)
+					}
+					if reopenedRoot != nil {
+						payload, err := s.commentEventPayload(r.Context(), tx, reopenedRoot, reopenedArtifactName, commentEventThread{}, model.ReferenceChanges{})
+						if err != nil {
+							s.writeHandlerError(w, r, err)
+							return
+						}
+						event, err := s.queueEvent(ledger, owner.event(
+							"comment.reopened",
+							actor,
+							payload,
+						))
+						if err != nil {
+							s.writeHandlerError(w, r, err)
+							return
+						}
+						events = append(events, event)
+					}
+					event, err := s.queueCommentCreated(
+						r.Context(), tx, ledger, owner, &comment, artifactName, threadTarget, waitingOn, referenceChanges, start.commentResolution, stored,
+					)
+					if err != nil {
+						s.writeHandlerError(w, r, err)
+						return
+					}
+					events = append(events, event)
+					// The test seam: a case holds the write here, with every event it appended and nothing
+					// committed, or ends it in a rollback (server beforeCommentCommit). It is the write phase's
+					// last statement, whose result is read once every statement before it has run and before the
+					// commit. Nothing but a test sets it.
+					if s.beforeCommentCommit != nil {
+						if err := ledger.Queue(func(b *store.WriteBatch) error {
+							b.Queue("", `select 1`).Exec(func(pgconn.CommandTag) error {
+								return s.beforeCommentCommit(r.Context(), appendedEvents(events...))
+							})
+							return nil
+						}); err != nil {
+							s.writeHandlerError(w, r, err)
+							return
+						}
+					}
+					if err := ledger.Commit(r.Context()); err != nil {
+						s.writeHandlerError(w, r, err)
+						return
+					}
+					s.publish(r.Context(), appendedEvents(events...)...)
+					// Publishing stores the event's body tree. Store the full body only if the event cut it.
+					if event.Payload.(model.CommentEventPayload).BodyTruncated {
+						s.storeBodyDisplayTrees(r.Context(), comment.ID, input.Body)
+					}
+					// On a context the client's going away does not cancel: a send this sender refuses gives its
+					// attempt's claim back, which must not be left undone because the caller hung up.
+					//
+					// Each send carries the take-over pacing its mention's resolution started
+					// (resolveCommentDeliveries), so a comment waits about one listener take-over window in all,
+					// here as it did when the request itself sent: a resolution that already waited that window
+					// out settles with its outcome on the lane's first try. A send that waits on a held lane
+					// first starts a window of its own at its delivery (mentionSend.takeover).
+					sending := context.WithoutCancel(r.Context())
+					for i, mention := range resolvedMentions {
+						s.mentions.enqueue(sending, mentionSend{
+							comment: comment, created: *event, mention: mention, actor: actor, attempt: 1,
+							claimed: claims[i], takeover: start.takeovers[i],
+						})
+					}
+					// The answer carries each attempt as it committed, pending: the mention sender settles it
+					// after this response, and its comment.delivery receipt says how it ended.
+					// A mention of a session the writer does not see reads as one of a session id that does not
+					// exist (maskCommentDeliveryAnswer). The mask writes its rows in place, and the event
+					// published above and each mention's send hold the comment's mentions, so the answer masks a
+					// copy: those keep every pin, which each frame masks for its own reader (encodeFrame).
+					comment.Deliveries = attempts
+					comment.Mentions = slices.Clone(comment.Mentions)
+					maskCommentDeliveryAnswer(r.Context(), s.maskPool(), &comment)
+					WriteJSON(w, http.StatusCreated, withAdvice(commentWriteResponse{shapedComment: newShapedComment(comment, wantsDisplayTrees(r)), AskWaitingOn: waitingOn}, advice))
+				}()
+				return failure.err
+			})
+			return struct{}{}, err
 		},
 		errorf(apicode.RouteChanged,
 			"the issue's delivery route changed while this comment was being written; post it again"),
 	)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
-		return
 	}
-	tx, status, resolvedMentions := start.tx, start.status, start.mentions
-	// Only a pinned session is stored on a mention, its attempt and comment_mentions; an
-	// unanswered mention stays unpinned there, and the sender resolves it after the response.
-	mentions := make([]model.Mention, 0, len(resolvedMentions))
-	for _, resolved := range resolvedMentions {
-		mentions = append(mentions, model.Mention{
-			Target: resolved.Target, Delivery: resolved.Delivery, SessionID: resolved.SessionID,
-		})
-	}
-	defer tx.Rollback(r.Context())
-	documentCtx, ledger := s.deps.Docs.Join(r.Context(), tx)
-	defer ledger.Discard()
-	// The owner lock above decided this comment is written, a closed issue's included, so its
-	// anchor's document writes are comment marks (docs.WithCommentMarks); a suggestion's are not,
-	// and the document service still refuses them on a closed issue.
-	if !isSuggestion {
-		documentCtx = docs.WithCommentMarks(documentCtx)
-	}
-	threadTarget, err := s.normalizeCommentThreadTarget(r.Context(), tx, ledger, actor, owner, input)
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
-	if input.Turn != nil {
-		if threadTarget.AskID == nil {
-			writeError(w, r, apicode.TurnRequiresAsk, "turn is only valid on a reply to an ask")
-			return
-		}
-		if *input.Turn != "human" && *input.Turn != "agent" {
-			writeError(w, r, apicode.InvalidComment, "turn must be human or agent")
-			return
-		}
-	}
-	input.ReplyTo = threadTarget.ReplyTo
-	input.AskID = threadTarget.AskID
-	replyRoot := threadTarget.ReplyRoot
-	turn := threadTarget.replyTurn(actor, input.Turn)
-	rowID, err := commentRowID(r.Context(), tx)
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
-	markKind := docs.MarkComment
-	if input.Suggestion != nil {
-		markKind = docs.MarkSuggestion
-	}
-	// Everything up to Commit is the read phase (Docs.Join): the document operations and this
-	// route queue their writes on the ledger, in the order made, and Commit sends them as one
-	// batch. Write advice is read here, before the first write is queued, so its queries hold no
-	// transaction id, and counts the comment.created this comment appends (writeAdvice).
-	var advice *writeAdvice
-	if owner.IssueKey != nil && status != nil {
-		advice = s.writeAdvice(
-			r.Context(), tx, routeName(r.Context()), *owner.IssueKey, actor, adviceAsks{}, *status, "comment.created", false,
-		)
-	}
-	anchor, artifactName, snapshot, err := s.resolveAnchor(documentCtx, tx, owner, input.Anchor, markKind, rowID, actor)
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
-
-	projection := model.Comment{Anchor: anchor}
-	if input.Suggestion != nil {
-		projection.Suggestion = &model.Suggestion{ReplaceWith: input.Suggestion.ReplaceWith}
-	}
-	projectionKind, err := s.commentProjectionKind(documentCtx, projection)
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
-	var suggestion *model.Suggestion
-	if input.Suggestion != nil {
-		suggestion = &model.Suggestion{ReplaceWith: input.Suggestion.ReplaceWith}
-	}
-	comment := model.Comment{
-		ID: rowID, IssueKey: owner.IssueKey, ArtifactID: owner.ArtifactID, Author: actor, Body: input.Body, Anchor: anchor,
-		ReplyTo: input.ReplyTo, Answers: threadTarget.Answers, AskID: input.AskID, Turn: turn, Suggestion: suggestion,
-		Mentions: mentions, Deliveries: []model.CommentDelivery{}, RepliesToBlock: threadTarget.ReplyBlock.nodeID(),
-	}
-	if threadTarget.ReplyBlock != nil {
-		// The comment's insert is queued, so the read that gives a stored reply its block finds
-		// nothing yet: the block read in the read phase is carried here instead, and the insert
-		// stores the words of it the reply quotes from what it carries (queueCommentRow).
-		issueKey, project, slug, err := s.ownerAddress(r.Context(), tx, owner)
-		if err != nil {
-			s.writeHandlerError(w, r, err)
-			return
-		}
-		comment.ReplyBlock = threadTarget.ReplyBlock.replyBlock(issueKey, project, slug)
-	}
-	stored, err := queueCommentRow(r.Context(), tx, ledger, &comment, projectionKind)
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
-	// The recovery point in the comment's own transaction, queued right after its insert: a repeat
-	// under the key is answered with this comment, its owed mentions queued behind the answer
-	// (replayComment), however this request ends; a repeat that took the key over meanwhile
-	// refuses it, and the comment rolls back.
-	if err := ledger.Queue(func(b *store.WriteBatch) error {
-		return queueRequestKeyRecovery(r.Context(), b, commentRecovery{CommentID: rowID})
-	}); err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
-	waitingOn := threadTarget.waitingOnAfter(turn)
-	if comment.Anchor != nil {
-		s.registerCommentAnchor(ledger, comment, actor, false)
-		if err := s.deps.Docs.ProjectMark(documentCtx, comment.Anchor.ArtifactID, comment.Anchor.MarkID, commentMarkRecord(comment, nil, projectionKind), actor); err != nil {
-			s.writeHandlerError(w, r, err)
-			return
-		}
-	}
-	var reopenedRoot *model.Comment
-	var reopenedArtifactName string
-	if replyRoot != nil {
-		root := *replyRoot
-		// A reply reopens a resolved root, except a decided suggestion's: accepting or rejecting
-		// it is final, so the reply joins the thread and leaves who decided it, and when, as they
-		// were.
-		decided := root.Suggestion != nil && root.Suggestion.Accepted != nil
-		if root.Resolved && !decided {
-			if err := queueExec(ledger, `
-				update comments
-				set resolved = false, resolved_by = null, resolved_at = null
-				where id = $1
-			`, root.ID); err != nil {
-				s.writeHandlerError(w, r, err)
-				return
-			}
-			root.Resolved = false
-			root.ResolvedBy = nil
-			root.ResolvedAt = nil
-			reopenedRoot = &root
-			s.registerCommentAnchor(ledger, root, actor, true)
-			reopenedArtifactName, err = s.commentArtifactName(r.Context(), tx, root)
-			if err != nil {
-				s.writeHandlerError(w, r, err)
-				return
-			}
-		}
-		if root.Anchor != nil {
-			replies, err := s.loadReplyChain(r.Context(), tx, everyReader, "reply_to", root.ID)
-			if err != nil {
-				s.writeHandlerError(w, r, err)
-				return
-			}
-			// The chain the table holds lacks this reply, whose insert is queued.
-			replies = withReply(replies, comment)
-			// A decided or orphaned suggestion's mark is gone, so it has no projection kind to
-			// carry; the reply still lands and ProjectMark writes only the marks map, as a reopen
-			// or a resolve of that suggestion does.
-			rootProjectionKind := ""
-			kind, kindErr := s.commentProjectionKind(documentCtx, root)
-			if kindErr != nil && !errors.Is(kindErr, docs.ErrAnchorMissing) {
-				s.writeHandlerError(w, r, kindErr)
-				return
-			}
-			if kindErr == nil {
-				rootProjectionKind = kind
-			}
-			if err := s.deps.Docs.ProjectMark(documentCtx, root.Anchor.ArtifactID, root.Anchor.MarkID, commentMarkRecord(root, replies, rootProjectionKind), actor); err != nil {
-				s.writeHandlerError(w, r, err)
-				return
-			}
-		}
-	}
-	attempts := make([]model.CommentDelivery, len(resolvedMentions))
-	claims := make([]time.Time, len(resolvedMentions))
-	for index, mention := range resolvedMentions {
-		if err := queueExec(ledger, `
-			insert into comment_mentions (comment_id, target, delivery, resolved_session_id)
-			values ($1, $2, $3, $4)
-		`, comment.ID, mention.Target, mention.Delivery, mention.SessionID); err != nil {
-			s.writeHandlerError(w, r, err)
-			return
-		}
-		resolveError := (*string)(nil)
-		if mention.ResolveError != "" {
-			resolveError = &mention.ResolveError
-		}
-		// The attempt commits with its comment, pending and claimed by this process: the mention
-		// sender holds that claim while the send waits on its recipient's lane and writes it again
-		// while it waits (refreshHeldClaims), so the delivery sweep never takes a queued send's
-		// attempt and sends it past the comments before it. An attempt no sender reaches - one
-		// refused once the sender stopped, past the queue's bound, or still queued when the drain
-		// ends - has its claim given back and is pending and unclaimed (mentionSender.enqueue,
-		// mentionSender.wait); one a kill leaves queued keeps a claim nothing writes again, which
-		// lapses a lease later. Either way the delivery sweep has it then (resumeOwedDeliveries).
-		//
-		// The insert is queued with the transaction's other writes, so the row it returns - the
-		// attempt the answer carries and the claim the sender holds - is read by the statement's
-		// own callback as the batch runs, into this mention's slot.
-		if err := ledger.Queue(func(b *store.WriteBatch) error {
-			b.Queue("", `
-				insert into comment_deliveries (comment_id, target, attempt, delivery, session_id, resolve_error, state, claimed_at)
-				values ($1, $2, 1, $3, $4, $5, 'pending', now())
-				returning `+commentDeliveryColumns+`, claimed_at`,
-				comment.ID, mention.Target, mention.Delivery, mention.SessionID, resolveError,
-			).QueryRow(func(row pgx.Row) error {
-				attempt, err := scanCommentDelivery(row, &claims[index])
-				attempts[index] = attempt
-				return err
-			})
-			return nil
-		}); err != nil {
-			s.writeHandlerError(w, r, err)
-			return
-		}
-	}
-	referenceChanges, err := s.queueCommentReferences(r.Context(), tx, ledger, comment)
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
-	events := []*model.Event{}
-	if snapshot != nil {
-		snapshotEvent, err := s.commitArtifactVersionEvent(ledger, owner, actor, anchor.ArtifactID, artifactName, *snapshot, nil)
-		if err != nil {
-			s.writeHandlerError(w, r, err)
-			return
-		}
-		events = append(events, snapshotEvent)
-	}
-	if reopenedRoot != nil {
-		payload, err := s.commentEventPayload(r.Context(), tx, reopenedRoot, reopenedArtifactName, commentEventThread{}, model.ReferenceChanges{})
-		if err != nil {
-			s.writeHandlerError(w, r, err)
-			return
-		}
-		event, err := s.queueEvent(ledger, owner.event(
-			"comment.reopened",
-			actor,
-			payload,
-		))
-		if err != nil {
-			s.writeHandlerError(w, r, err)
-			return
-		}
-		events = append(events, event)
-	}
-	event, err := s.queueCommentCreated(
-		r.Context(), tx, ledger, owner, &comment, artifactName, threadTarget, waitingOn, referenceChanges, start.commentResolution, stored,
-	)
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
-	events = append(events, event)
-	// The test seam: a case holds the write here, with every event it appended and nothing
-	// committed, or ends it in a rollback (server beforeCommentCommit). It is the write phase's
-	// last statement, whose result is read once every statement before it has run and before the
-	// commit. Nothing but a test sets it.
-	if s.beforeCommentCommit != nil {
-		if err := ledger.Queue(func(b *store.WriteBatch) error {
-			b.Queue("", `select 1`).Exec(func(pgconn.CommandTag) error {
-				return s.beforeCommentCommit(r.Context(), appendedEvents(events...))
-			})
-			return nil
-		}); err != nil {
-			s.writeHandlerError(w, r, err)
-			return
-		}
-	}
-	if err := ledger.Commit(r.Context()); err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
-	s.publish(r.Context(), appendedEvents(events...)...)
-	s.storeBodyDisplayTrees(r.Context(), comment.ID, input.Body)
-	// On a context the client's going away does not cancel: a send this sender refuses gives its
-	// attempt's claim back, which must not be left undone because the caller hung up.
-	//
-	// Each send carries the take-over pacing its mention's resolution started
-	// (resolveCommentDeliveries), so a comment waits about one listener take-over window in all,
-	// here as it did when the request itself sent: a resolution that already waited that window
-	// out settles with its outcome on the lane's first try. A send that waits on a held lane
-	// first starts a window of its own at its delivery (mentionSend.takeover).
-	sending := context.WithoutCancel(r.Context())
-	for i, mention := range resolvedMentions {
-		s.mentions.enqueue(sending, mentionSend{
-			comment: comment, created: *event, mention: mention, actor: actor, attempt: 1,
-			claimed: claims[i], takeover: start.takeovers[i],
-		})
-	}
-	// The answer carries each attempt as it committed, pending: the mention sender settles it
-	// after this response, and its comment.delivery receipt says how it ended.
-	// A mention of a session the writer does not see reads as one of a session id that does not
-	// exist (maskCommentDeliveryAnswer). The mask writes its rows in place, and the event
-	// published above and each mention's send hold the comment's mentions, so the answer masks a
-	// copy: those keep every pin, which each frame masks for its own reader (encodeFrame).
-	comment.Deliveries = attempts
-	comment.Mentions = slices.Clone(comment.Mentions)
-	maskCommentDeliveryAnswer(r.Context(), s.deps.Store.Pool, &comment)
-	WriteJSON(w, http.StatusCreated, withAdvice(commentWriteResponse{shapedComment: newShapedComment(comment, wantsDisplayTrees(r)), AskWaitingOn: waitingOn}, advice))
 }
 
 // issueComment is a comment that a write in this process leaves on an issue, in the write's own
@@ -1285,7 +1315,7 @@ type issueComment struct {
 // (commentStored) and is never left out of the store: its node and its two base attributes are
 // written as every comment's are. An author graphstore.AuthorOf names nobody of, as Dispatch's
 // system actors are, writes no authored_by and no author's node (graphstore.QueueAuthored), which
-// is what the store census reads off such a row (graphcensus's commentAuthor). It has no
+// is what the store census reads off such a row (graphcensus's authorNode). It has no
 // suggestion, so its row stores no suggestion and no kind (queueCommentRow).
 //
 // The body takes the comment route's own checks (createCommentFor): its line endings become line
@@ -1313,7 +1343,7 @@ func (s *server) queueIssueComment(
 		ID: id, IssueKey: owner.IssueKey, Author: author, Body: body,
 		Mentions: []model.Mention{}, Deliveries: []model.CommentDelivery{},
 	}
-	stored, err := queueCommentRow(ctx, tx, ledger, &comment, "")
+	stored, err := queueCommentRow(ctx, tx, ledger, &comment, graphstore.VisibilityProject, "")
 	if err != nil {
 		return nil, "", err
 	}
@@ -1332,12 +1362,13 @@ func commentRowID(ctx context.Context, tx pgx.Tx) (string, error) {
 	return id, err
 }
 
-// queueCommentRow queues on ledger the comment's node and then the insert of comment's row, which
-// names that node, and writes the row's created_at into comment. It answers what the comment is in
-// the node and tuple store (commentStored), whose facts wait for the comment's event
-// (queueCommentCreated). Its caller holds the owner lock that every comment insert takes first:
-// the comment route's (lockCommentOwner), or that of the issue write that leaves the comment
-// (writeIssue, lockIssueOwners).
+// queueCommentRow queues on ledger the comment's node, at visibility, and then the insert of
+// comment's row, which names that node, and writes the row's created_at into comment. It answers
+// what the comment is in the node and tuple store (commentStored), whose facts wait for the
+// comment's event (queueCommentCreated). Its caller holds the owner lock that every comment insert
+// takes first: the comment route's (lockCommentOwner), or that of the issue write that leaves the
+// comment (writeIssue, lockIssueOwners). visibility is what graphstore.VisibilityFor answered the
+// comment route's request, and graphstore.VisibilityProject for a comment an issue write leaves.
 //
 // The row's suggestion column holds comment's suggestion with suggestionKind, the kind its mark
 // recorded (storedSuggestion), which the delete reads (loadStoredSuggestion). Every caller states
@@ -1359,7 +1390,7 @@ func commentRowID(ctx context.Context, tx pgx.Tx) (string, error) {
 // row's created_at against its node's made_at, and graph_edges answers a comment's edges from the
 // row before its kind's cutover and from the tuples after it.
 func queueCommentRow(
-	ctx context.Context, tx pgx.Tx, ledger *docs.Ledger, comment *model.Comment, suggestionKind string,
+	ctx context.Context, tx pgx.Tx, ledger *docs.Ledger, comment *model.Comment, visibility, suggestionKind string,
 ) (commentStoreWrite, error) {
 	author, err := encodeJSON(comment.Author)
 	if err != nil {
@@ -1381,15 +1412,16 @@ func queueCommentRow(
 		return commentStoreWrite{}, err
 	}
 	// What this comment is in the node and tuple store: its node, queued before the row that names
-	// it, and the facts the row is the projection of, which wait for the event that stores it. The
-	// node write appends nothing (graphstore.QueueNodes): every fact of this write, the two base
-	// attributes it states among them, is appended under that event, which is appended after the
-	// row. A comment left out of the store (unprojected) has no node to write.
+	// it, in the project of the issue or the document it belongs to, and the facts the row is the
+	// projection of, which wait for the event that stores it. The node write appends nothing
+	// (graphstore.QueueNodes): every fact of this write, the base attributes it states among them,
+	// is appended under that event, which is appended after the row. A comment left out of the
+	// store (unprojected) has no node to write.
 	project, parties, err := graphstore.ScopeOf(ctx, tx, comment.IssueKey, comment.ArtifactID)
 	if err != nil {
 		return commentStoreWrite{}, err
 	}
-	stored, err := commentStored(ctx, tx, comment.ID, comment.Author, comment.CreatedAt, comment.Anchor, comment.ArtifactID, project, parties)
+	stored, err := commentStored(ctx, tx, comment.ID, comment.Author, comment.CreatedAt, visibility, comment.Anchor, comment.ArtifactID, project, parties)
 	if err != nil {
 		return commentStoreWrite{}, err
 	}
@@ -1457,7 +1489,7 @@ func (s *server) queueCommentCreated(
 		return nil, err
 	}
 	// What the comment states, under the event that stored it, queued right after that event
-	// (graphstore.LatestEvent): its node's cause, its two base attributes, and the artifacts it
+	// (graphstore.LatestEvent): its node's cause, its base attributes, and the artifacts it
 	// is anchored to and owned by, with the move of its node row onto that event
 	// (graphstore.QueueCaused). Then who wrote it, as the node and tuple store holds it: the
 	// author's node and the comment's authored_by tuple, under the same event. A comment left out
@@ -1467,8 +1499,8 @@ func (s *server) queueCommentCreated(
 	// takes the author's person node and their session node in one statement in ascending (kind,
 	// id): a follow before it would take the session first and leave the person to that
 	// statement, which is the pair in the other order, and two such writes racing over a session
-	// and an owner the store holds neither of would deadlock. The follow is planned here,
-	// in the read phase, under the owner lock the comment's write holds over the ask's thread
+	// and an owner the store holds neither of would deadlock. The follow is planned here, in the
+	// read phase, under the owner lock the comment's write holds over the ask's thread
 	// (asks.PlanFollowAuthor), and queued in that step.
 	var follow asks.PlannedFollow
 	if comment.AskID != nil {
@@ -1503,7 +1535,7 @@ func (s *server) queueCommentCreated(
 // the row and there is no node to name otherwise. The facts are not: on the request path no event
 // exists while the row is written, so they wait for the event that caused the write
 // (graphstore.QueueCaused), queued right after it in the same write phase, where refs.QueueStamp
-// already runs. The node's two base attributes wait with them: the write holds them for that
+// already runs. The node's base attributes wait with them: the write holds them for that
 // event rather than letting the node write state them, so that they carry the event that stored
 // the comment like every other fact of this write. The block index states its own nodes the same
 // way (graphstore.Uncaused). Each writer of a comment skips both for a comment left out of the
@@ -1515,22 +1547,28 @@ type commentStoreWrite struct {
 	// unprojected is a comment any of whose relation ends is past the store's address bound: it
 	// has no node and no tuples, and its row's node columns stay null, so the old comments arm of
 	// graph_edges answers every one of its edges rather than the tuple arm answering it without
-	// the edge the bound would drop (R22).
+	// the edge the bound would drop.
 	unprojected bool
 }
 
-// commentStored is what the comment rowID states (graphstore.CommentFacts): its node,
-// project-visible and live, in project or between parties (graphstore.ScopeOf of what it belongs
-// to), made by its author at the row's own created_at, and the artifact it is anchored to and the
+// commentStored is what the comment rowID states (graphstore.CommentFacts): its node, at
+// visibility and live, in project or between parties (graphstore.ScopeOf of what it belongs to),
+// made by its author at the row's own created_at, and the artifact it is anchored to and the
 // artifact that owns it, each stated only where the comment has one. Both relations name the
 // artifact by its address, which is its ref_key, so the two artifacts' addresses are read here, in
 // the caller's read phase, in one statement.
+//
+// visibility is what graphstore.VisibilityFor answered the request, and the store refuses a
+// comment reserved for its author (graphstore.ErrVisibilityNotAdmitted) when writeNode writes it.
+// A comment left out of the store (unprojected) reaches no node write, so it is held to that same
+// rule here, and a comment asked for `author` is refused whichever way it would be stored.
 func commentStored(
 	ctx context.Context,
 	tx pgx.Tx,
 	rowID string,
 	author model.Actor,
 	at time.Time,
+	visibility string,
 	anchor *model.Anchor,
 	ownerArtifactID *string,
 	project string,
@@ -1562,10 +1600,17 @@ func commentStored(
 	// arm answers both of its edges (graph_edges). The census counts it in the past-bound class.
 	if (anchorAddress != "" && !graphstore.AddressFits(anchorAddress)) ||
 		(ownerAddress != "" && !graphstore.AddressFits(ownerAddress)) {
+		if err := graphstore.CheckVisibilityAdmitted(graphstore.KindComment, rowID, visibility); err != nil {
+			return commentStoreWrite{}, err
+		}
 		return commentStoreWrite{unprojected: true}, nil
 	}
 	node, tuples := graphstore.CommentFacts(nil, rowID, author, at, graphstore.NoEvent, anchorAddress, ownerAddress, project, parties)
-	return commentStoreWrite{written: graphstore.PlanUncaused([]graphstore.Node{node}, tuples)}, nil
+	node.Visibility = visibility
+	// The comment is the node this write creates (graphstore.Created), named changed by a run
+	// where its cause is appended (caused); its author's node, which graphstore.QueueAuthored
+	// writes, is never marked.
+	return commentStoreWrite{written: graphstore.PlanUncaused([]graphstore.Node{graphstore.Created(node)}, tuples)}, nil
 }
 
 // rowNode is the node columns a comment's row names: the comment kind and the comment's own id,

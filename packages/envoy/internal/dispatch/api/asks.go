@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -143,6 +144,7 @@ type createAskInput struct {
 	Multiple *bool              `json:"multiple"`
 	Urgency  string             `json:"urgency"`
 	Anchor   *model.AnchorInput `json:"anchor"`
+	AskedOf  *string            `json:"asked_of" description:"A signed-in person's email; it stays selected even if the issue's assignee changes. When absent the issue assignee or project default receives the ask."`
 	Actor    *model.Actor       `json:"actor"`
 }
 
@@ -204,6 +206,11 @@ func (readBack askReadBack) commit(ctx context.Context, ledger *docs.Ledger, id 
 func (s *server) openAsk(
 	w http.ResponseWriter, r *http.Request, owner owner, input createAskInput, readBack askReadBack,
 ) (model.Ask, *writeAdvice, *model.Suggestions, bool) {
+	input.Question = pmdoc.LineFeeds(input.Question)
+	for index := range input.Options {
+		input.Options[index].Label = pmdoc.LineFeeds(input.Options[index].Label)
+		input.Options[index].Description = pmdoc.LineFeeds(input.Options[index].Description)
+	}
 	actor, ok := s.requireActor(w, r, input.Actor)
 	if !ok {
 		return model.Ask{}, nil, nil, false
@@ -237,230 +244,233 @@ func (s *server) openAsk(
 		s.writeHandlerError(w, r, err)
 		return model.Ask{}, nil, nil, false
 	}
-
-	tx, err := s.begin(r.Context())
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return model.Ask{}, nil, nil, false
-	}
-	defer tx.Rollback(r.Context())
-	documentCtx, ledger := s.deps.Docs.Join(r.Context(), tx)
-	defer ledger.Discard()
-	status, err := s.requireOpenOwnerStatus(r.Context(), tx, owner)
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return model.Ask{}, nil, nil, false
-	}
-	// The ask's id and its created_at, drawn before anything is written: the node goes in before
-	// the row, and each relation it states is dated as graph_edges' old arm dates the row, by the
-	// transaction's now(), its column default, which the insert below writes explicitly, so the
-	// ask this route answers and its event carry the time the row will hold.
-	var ask model.Ask
-	if err := tx.QueryRow(r.Context(), `select gen_random_uuid()::text, now()`).Scan(&ask.ID, &ask.CreatedAt); err != nil {
-		s.writeHandlerError(w, r, err)
-		return model.Ask{}, nil, nil, false
-	}
-	rowID := ask.ID
-	// The person this question reaches, read here in the read phase, under the owner's lock
-	// requireOpenOwnerStatus took, through the rule every read of that person shares, so a
-	// /api/v1 caller is told whose Inbox it just landed in rather than having to read the ask
-	// again; a /api/v2 route reads its whole answer on this transaction (readBack) and needs none
-	// of it. A new ask is handed to nobody, so the rule is read over its owner alone
-	// (askWaitingOnPerson): the row itself is only queued below.
-	var waitingOnPerson string
-	if readBack == nil {
-		waitingOnPerson, err = askWaitingOnPerson(r.Context(), tx, owner, nil)
+	var askedOf *string
+	if input.AskedOf != nil {
+		canonical, err := s.allowedLogin(r.Context(), *input.AskedOf)
 		if err != nil {
 			s.writeHandlerError(w, r, err)
 			return model.Ask{}, nil, nil, false
 		}
-	}
-	// Everything up to Commit is the read phase (Docs.Join): the document operations and this
-	// route queue their writes on the ledger, in the order made, and Commit sends them as one
-	// batch. Write advice is read here, before the first write is queued, so its queries hold no
-	// transaction id, and counts the ask.opened this ask appends (writeAdvice). This write opens
-	// a question, so it hears about the asks of this issue a person declined to answer, and the
-	// same question is not put to them again.
-	var advice *writeAdvice
-	if owner.IssueKey != nil && status != nil {
-		advice = s.writeAdvice(
-			r.Context(), tx, routeName(r.Context()), *owner.IssueKey, actor, adviceAsks{excluded: []string{rowID}}, *status, "ask.opened", true,
-		)
-	}
-	anchor, artifactName, snapshot, err := s.resolveAnchor(documentCtx, tx, owner, input.Anchor, docs.MarkAsk, rowID, actor)
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return model.Ask{}, nil, nil, false
+		askedOf = &canonical
 	}
 
-	options, err := encodeJSON(input.Options)
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return model.Ask{}, nil, nil, false
-	}
-	author, err := encodeJSON(actor)
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return model.Ask{}, nil, nil, false
-	}
-	var anchorJSON any
-	if anchor != nil {
-		anchorJSON, err = encodeJSON(anchor)
-		if err != nil {
-			s.writeHandlerError(w, r, err)
-			return model.Ask{}, nil, nil, false
-		}
-	}
-	// The ask's node goes in before its row, in the project of the issue or the document it is
-	// asked on, with the documents it is anchored to and belongs to and who asked it
-	// (graphstore.AskFacts), read here in the read phase, the asker's node and facts written as
-	// the owner (graphstore.PlanAuthored); its write is a step of the write phase, queued before
-	// the row's insert, which names the node, and what it states waits for the ask.opened event
-	// below (graphstore.QueueCaused).
-	project, parties, err := graphstore.ScopeOf(r.Context(), tx, owner.IssueKey, owner.ArtifactID)
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return model.Ask{}, nil, nil, false
-	}
-	var anchorArtifact *string
-	if anchor != nil {
-		anchorArtifact = &anchor.ArtifactID
-	}
-	places, err := graphstore.ReadAskPlaces(r.Context(), tx, anchorArtifact, owner.ArtifactID, nil)
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return model.Ask{}, nil, nil, false
-	}
-	nodes, facts, marked := graphstore.AskFacts(rowID, project, parties, actor, ask.CreatedAt, graphstore.NoEvent, places)
-	askNode := graphstore.PlanAuthored(nodes, facts, actor)
-	if err := ledger.Queue(func(b *store.WriteBatch) error {
-		graphstore.QueueNodes(b, askNode)
-		return nil
-	}); err != nil {
-		s.writeHandlerError(w, r, err)
-		return model.Ask{}, nil, nil, false
-	}
-	nodeKind, nodeAddress := graphstore.AskRowNode(rowID, marked)
-	if err := queueExec(ledger, `
-		insert into asks (id, issue_key, artifact_id, author, question, options, multiple, urgency, anchor, kind, created_at, node_kind, node_address)
-		values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
-	`, rowID, owner.IssueKey, owner.ArtifactID, author, input.Question, options, multiple, urgency, anchorJSON, kind, ask.CreatedAt, nodeKind, nodeAddress); err != nil {
-		s.writeHandlerError(w, r, err)
-		return model.Ask{}, nil, nil, false
-	}
-	// The asker follows the ask it opened, and a session asker is a node of the store from this
-	// write on; its node learns the ask.opened event below, right after that event's insert. The
-	// ask is new, so its follower row is too, and the follow is planned with no read
-	// (asks.PlanFollowNewAsk: the ask's node queued above is the one the row is marked with, and
-	// the row is dated by the ask's created_at); its step fills followed when the write phase runs
-	// it, before the step that causes it.
-	follow := asks.PlanFollowNewAsk(rowID, actor, ask.CreatedAt)
-	var followed graphstore.Uncaused
-	if err := ledger.Queue(func(b *store.WriteBatch) error {
-		var err error
-		followed, err = follow.Queue(b, graphstore.NoEvent)
-		return err
-	}); err != nil {
-		s.writeHandlerError(w, r, err)
-		return model.Ask{}, nil, nil, false
-	}
-	ask.IssueKey = owner.IssueKey
-	ask.ArtifactID = owner.ArtifactID
-	ask.Author = actor
-	ask.Question = input.Question
-	ask.Options = input.Options
-	ask.Multiple = multiple
-	ask.Urgency = urgency
-	ask.Anchor = anchor
-	ask.State = "open"
-	ask.Kind = kind
-	if anchor != nil {
-		ask.AnchorArtifact, err = s.loadAskAnchorArtifact(r.Context(), tx, anchor.ArtifactID)
-		if err != nil {
-			s.writeHandlerError(w, r, err)
-			return model.Ask{}, nil, nil, false
-		}
-	}
-	// The question and the parts are read with the whole grammar (refs.Reader.Mentions), so the
-	// bare keys, `#id`s and short ids they write are stored as the ask's edges, and the index's
-	// statements follow the row's insert, queued above, which the rows of a part reference. The
-	// event below names what the question and the parts moved between them.
-	askChanges, err := s.queueNewAskReferences(r.Context(), tx, ledger, ask)
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return model.Ask{}, nil, nil, false
-	}
-	appended := []*model.Event{}
-	if snapshot != nil {
-		snapshotEvent, err := s.commitArtifactVersionEvent(ledger, owner, actor, anchor.ArtifactID, artifactName, *snapshot, nil)
-		if err != nil {
-			s.writeHandlerError(w, r, err)
-			return model.Ask{}, nil, nil, false
-		}
-		appended = append(appended, snapshotEvent)
-	}
-	// The ask's thread_logins are read by its event's insert, after the ask's own insert and the
-	// user_threads trigger it fires.
-	event, err := s.queueLoggedEvent(ledger, owner.event(
-		"ask.opened", actor, model.NewAskEventPayload(ask, askChanges),
-	), events.ThreadLoginsOf(ask.ID), "ask", ask.ID)
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return model.Ask{}, nil, nil, false
-	}
-	// The ask's node and the asker's follow learn the ask.opened event the step before appended.
-	if err := ledger.Queue(func(b *store.WriteBatch) error {
-		graphstore.QueueCaused(b, askNode, graphstore.LatestEvent)
-		graphstore.QueueCaused(b, followed, graphstore.LatestEvent)
-		return nil
-	}); err != nil {
-		s.writeHandlerError(w, r, err)
-		return model.Ask{}, nil, nil, false
-	}
-	// The person read in the read phase above for a /api/v1 caller is set only now, after the
-	// payload is built:
-	// model.Ask carries the field on reads alone, and no `ask.*` event payload may hold it
-	// (model.Ask's own comment, and AskEventPayloadSchema in packages/contracts, which strips it).
-	ask.WaitingOnPerson = waitingOnPerson
-	appended = append(appended, event)
-	// The review the issue's specification already carries, reported beside the advice above.
-	// It is read here, in the read phase after every write of this ask is queued, so it answers
-	// for the specification as this write leaves it: a version the anchor's snapshot queued of
-	// that document, and a review that version's carry queued, come off the ledger, and the rest
-	// from the table. It is about the document rather than about this session, so it is read for
-	// a person's question as for an agent's, and it rides the advice the write already answers
-	// rather than a read of its own. A question on a project document has no issue and so no
-	// specification, and a write whose advice read failed carries nothing to hang it on; both
-	// report no review.
-	if advice != nil && owner.IssueKey != nil {
-		advice.StandingReview = s.standingReviewAdvice(
-			r.Context(), tx, ledger, routeName(r.Context()), *owner.IssueKey,
-		)
-	}
-	// A /api/v2 route reads its answer between the write phase, which writes the rows it reads,
-	// and the commit (askReadBack).
-	if err := readBack.commit(r.Context(), ledger, ask.ID); err != nil {
-		s.writeHandlerError(w, r, err)
-		return model.Ask{}, nil, nil, false
-	}
-	ask.OpenedEventID = &event.ID
-	s.publish(r.Context(), appendedEvents(appended...)...)
-	s.storeDisplayTrees(r.Context(), ask.ID, texttrees.AskWrittenTexts(nil, ask.Question, ask.Options)...)
-	// The related-item check. An ask on an issue searches that issue's project and, normally, rides its check's
-	// result on the issue's own advice; one on an unlinked project document searches the
-	// document's and has no issue state to report, so its advice carries the result alone, as does
-	// an issue ask whose write-advice read failed. The check resolves the project itself under its
-	// own deadline, so that lookup cannot hold this response past relatedAllowance.
-	source := suggestionSource{kind: "ask", askID: ask.ID, actor: actor}
-	if owner.IssueKey != nil {
-		source.issueKey = *owner.IssueKey
-	} else if owner.ArtifactID != nil {
-		source.artifactID = *owner.ArtifactID
-	}
-	suggestions := s.relatedCheck(r.Context(), relatedInput{
-		text: ask.Question, title: ask.Question, source: source, question: true, record: true,
+	var result model.Ask
+	var resultAdvice *writeAdvice
+	var resultSuggestions *model.Suggestions
+	var succeeded bool
+	s.retryWrite(w, r, "open ask", func(r *http.Request, tx pgx.Tx) {
+		result, resultAdvice, resultSuggestions, succeeded = func() (model.Ask, *writeAdvice, *model.Suggestions, bool) {
+			defer tx.Rollback(r.Context())
+			documentCtx, ledger := s.deps.Docs.Join(r.Context(), tx)
+			defer ledger.Discard()
+			status, err := s.requireOpenOwnerStatus(r.Context(), tx, owner)
+			if err != nil {
+				s.writeHandlerError(w, r, err)
+				return model.Ask{}, nil, nil, false
+			}
+			// The ask's id and its created_at, drawn before anything is written: the node goes in before
+			// the row, and each relation it states is dated as graph_edges' old arm dates the row, by the
+			// transaction's now(), its column default, which the insert below writes explicitly, so the
+			// ask this route answers and its event carry the time the row will hold. Beside them, in the
+			// same statement, the spec of the owning issue, the document an ask that names no other is in
+			// (refs.AskScopeOf), which the ask.opened names as its question map's (scopeArtifactID below).
+			var ask model.Ask
+			var issueSpec *string
+			if err := tx.QueryRow(r.Context(), `select gen_random_uuid()::text, now(), `+refs.IssueSpec(`$1::text`), owner.IssueKey).
+				Scan(&ask.ID, &ask.CreatedAt, &issueSpec); err != nil {
+				s.writeHandlerError(w, r, err)
+				return model.Ask{}, nil, nil, false
+			}
+			rowID := ask.ID
+			// Resolve the recipient under the owner's lock, including an explicitly named person.
+			var waitingOnPerson string
+			if readBack == nil {
+				waitingOnPerson, err = askWaitingOnPerson(r.Context(), tx, owner, askedOf)
+				if err != nil {
+					s.writeHandlerError(w, r, err)
+					return model.Ask{}, nil, nil, false
+				}
+			}
+			// Everything up to Commit is the read phase (Docs.Join): the document operations and this
+			// route queue their writes on the ledger, in the order made, and Commit sends them as one
+			// batch. Write advice is read here, before the first write is queued, so its queries hold no
+			// transaction id, and counts the ask.opened this ask appends (writeAdvice). This write opens
+			// a question, so it hears about the asks of this issue a person declined to answer, and the
+			// same question is not put to them again.
+			var advice *writeAdvice
+			if owner.IssueKey != nil && status != nil {
+				advice = s.writeAdvice(
+					r.Context(), tx, routeName(r.Context()), *owner.IssueKey, actor, adviceAsks{excluded: []string{rowID}}, *status, "ask.opened", true,
+				)
+			}
+			anchor, artifactName, snapshot, err := s.resolveAnchor(documentCtx, tx, owner, input.Anchor, docs.MarkAsk, rowID, actor)
+			if err != nil {
+				s.writeHandlerError(w, r, err)
+				return model.Ask{}, nil, nil, false
+			}
+
+			options, err := encodeJSON(input.Options)
+			if err != nil {
+				s.writeHandlerError(w, r, err)
+				return model.Ask{}, nil, nil, false
+			}
+			author, err := encodeJSON(actor)
+			if err != nil {
+				s.writeHandlerError(w, r, err)
+				return model.Ask{}, nil, nil, false
+			}
+			var anchorJSON any
+			if anchor != nil {
+				anchorJSON, err = encodeJSON(anchor)
+				if err != nil {
+					s.writeHandlerError(w, r, err)
+					return model.Ask{}, nil, nil, false
+				}
+			}
+			// The ask's node goes in before its row, in the project of the issue or the document it is
+			// asked on, with the documents it is anchored to and belongs to and who asked it
+			// (graphstore.AskFacts), read here in the read phase, the asker's node and facts written as
+			// the owner (graphstore.PlanAuthored); its write is a step of the write phase, queued before
+			// the row's insert, which names the node, and what it states waits for the ask.opened event
+			// below (graphstore.QueueCaused).
+			project, parties, err := graphstore.ScopeOf(r.Context(), tx, owner.IssueKey, owner.ArtifactID)
+			if err != nil {
+				s.writeHandlerError(w, r, err)
+				return model.Ask{}, nil, nil, false
+			}
+			var anchorArtifact *string
+			if anchor != nil {
+				anchorArtifact = &anchor.ArtifactID
+			}
+			places, err := graphstore.ReadAskPlaces(r.Context(), tx, anchorArtifact, owner.ArtifactID, nil)
+			if err != nil {
+				s.writeHandlerError(w, r, err)
+				return model.Ask{}, nil, nil, false
+			}
+			nodes, facts, marked := graphstore.AskFacts(rowID, project, parties, actor, ask.CreatedAt, graphstore.NoEvent, places)
+			// The ask is the node this create makes, first of the nodes AskFacts answers
+			// (graphstore.Created).
+			nodes[0] = graphstore.Created(nodes[0])
+			askNode := graphstore.PlanAuthored(nodes, facts, actor)
+			if err := ledger.Queue(func(b *store.WriteBatch) error {
+				graphstore.QueueNodes(b, askNode)
+				return nil
+			}); err != nil {
+				s.writeHandlerError(w, r, err)
+				return model.Ask{}, nil, nil, false
+			}
+			nodeKind, nodeAddress := graphstore.AskRowNode(rowID, marked)
+			if err := queueExec(ledger, `
+		insert into asks (id, issue_key, artifact_id, author, question, options, multiple, urgency, anchor, kind, created_at, node_kind, node_address, asked_of)
+		values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
+	`, rowID, owner.IssueKey, owner.ArtifactID, author, input.Question, options, multiple, urgency, anchorJSON, kind, ask.CreatedAt, nodeKind, nodeAddress, askedOf); err != nil {
+				s.writeHandlerError(w, r, err)
+				return model.Ask{}, nil, nil, false
+			}
+			// The asker follows the ask it opened, and a session asker is a node of the store from this
+			// write on; its node learns the ask.opened event below, right after that event's insert. The
+			// ask is new, so its follower row is too, and the follow is planned with no read
+			// (asks.PlanFollowNewAsk: the ask's node queued above is the one the row is marked with, and
+			// the row is dated by the ask's created_at); its step fills followed when the write phase runs
+			// it, before the step that causes it.
+			follow := asks.PlanFollowNewAsk(rowID, actor, ask.CreatedAt)
+			var followed graphstore.Uncaused
+			if err := ledger.Queue(func(b *store.WriteBatch) error {
+				var err error
+				followed, err = follow.Queue(b, graphstore.NoEvent)
+				return err
+			}); err != nil {
+				s.writeHandlerError(w, r, err)
+				return model.Ask{}, nil, nil, false
+			}
+			ask.IssueKey = owner.IssueKey
+			ask.ArtifactID = owner.ArtifactID
+			ask.Author = actor
+			ask.Question = input.Question
+			ask.Options = input.Options
+			ask.Multiple = multiple
+			ask.Urgency = urgency
+			ask.Anchor = anchor
+			ask.State = "open"
+			ask.Kind = kind
+			ask.AskedOf = askedOf
+			if anchor != nil {
+				ask.AnchorArtifact, err = s.loadAskAnchorArtifact(r.Context(), tx, anchor.ArtifactID)
+				if err != nil {
+					s.writeHandlerError(w, r, err)
+					return model.Ask{}, nil, nil, false
+				}
+			}
+			// The question and the parts are read with the whole grammar (refs.Reader.Mentions), so the
+			// bare keys, `#id`s and short ids they write are stored as the ask's edges, and the index's
+			// statements follow the row's insert, queued above, which the rows of a part reference. The
+			// event below names what the question and the parts moved between them.
+			askChanges, err := s.queueNewAskReferences(r.Context(), tx, ledger, ask)
+			if err != nil {
+				s.writeHandlerError(w, r, err)
+				return model.Ask{}, nil, nil, false
+			}
+			appended := []*model.Event{}
+			if snapshot != nil {
+				snapshotEvent, err := s.commitArtifactVersionEvent(ledger, owner, actor, anchor.ArtifactID, artifactName, *snapshot, nil)
+				if err != nil {
+					s.writeHandlerError(w, r, err)
+					return model.Ask{}, nil, nil, false
+				}
+				appended = append(appended, snapshotEvent)
+			}
+			// The ask's thread_logins are read by its event's insert, after the ask's own insert and the
+			// user_threads trigger it fires.
+			event, err := s.queueLoggedEvent(ledger, owner.event(
+				"ask.opened", actor, model.NewAskEventPayload(ask, askChanges, refs.AskScopeOf(ask, deref(issueSpec))),
+			), events.ThreadLoginsOf(ask.ID), "ask", ask.ID)
+			if err != nil {
+				s.writeHandlerError(w, r, err)
+				return model.Ask{}, nil, nil, false
+			}
+			// The ask's node and the asker's follow learn the ask.opened event the step before appended.
+			if err := ledger.Queue(func(b *store.WriteBatch) error {
+				graphstore.QueueCaused(b, askNode, graphstore.LatestEvent)
+				graphstore.QueueCaused(b, followed, graphstore.LatestEvent)
+				return nil
+			}); err != nil {
+				s.writeHandlerError(w, r, err)
+				return model.Ask{}, nil, nil, false
+			}
+			// The person read in the read phase above for a /api/v1 caller is set only now, after the
+			// payload is built:
+			// model.Ask carries the field on reads alone, and no `ask.*` event payload may hold it
+			// (model.Ask's own comment, and AskEventPayloadSchema in packages/contracts, which strips it).
+			ask.WaitingOnPerson = waitingOnPerson
+			appended = append(appended, event)
+			// A /api/v2 route reads its answer between the write phase, which writes the rows it reads,
+			// and the commit (askReadBack).
+			if err := readBack.commit(r.Context(), ledger, ask.ID); err != nil {
+				s.writeHandlerError(w, r, err)
+				return model.Ask{}, nil, nil, false
+			}
+			ask.OpenedEventID = &event.ID
+			s.publish(r.Context(), appendedEvents(appended...)...)
+			s.storeDisplayTrees(r.Context(), ask.ID, texttrees.AskWrittenTexts(nil, ask.Question, ask.Options)...)
+			// The related-item check. An ask on an issue searches that issue's project and, normally, rides its check's
+			// result on the issue's own advice; one on an unlinked project document searches the
+			// document's and has no issue state to report, so its advice carries the result alone, as does
+			// an issue ask whose write-advice read failed. The check resolves the project itself under its
+			// own deadline, so that lookup cannot hold this response past relatedAllowance, and offers only
+			// items of the projects the caller may read (relatedCheckOf).
+			source := suggestionSource{kind: "ask", askID: ask.ID, actor: actor}
+			if owner.IssueKey != nil {
+				source.issueKey = *owner.IssueKey
+			} else if owner.ArtifactID != nil {
+				source.artifactID = *owner.ArtifactID
+			}
+			suggestions := s.relatedCheckOf(r, relatedInput{
+				text: ask.Question, title: ask.Question, source: source, question: true, record: true,
+			})
+			return ask, advice, suggestions, true
+		}()
 	})
-	return ask, advice, suggestions, true
+	return result, resultAdvice, resultSuggestions, succeeded
 }
 
 // editAskInput is the body of PATCH /api/v1/asks/{id}, and the reword half of PATCH
@@ -558,113 +568,175 @@ func (s *server) rewordAsk(w http.ResponseWriter, r *http.Request, input editAsk
 		asThePerson = &person
 	}
 
-	tx, err := s.begin(r.Context())
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return model.Ask{}, false
-	}
-	defer tx.Rollback(r.Context())
-	// A block ask's text lives in its `:::ask` block and the row projects it, so writing both
-	// needs the document: the edit joins the ledger here, before it takes any lock.
-	//
-	// Locks, in the order this handler takes them: the owner's lock (requireOpenOwner), under
-	// which it reads the ask row, then - inside the live write - the room's writer slot and the
-	// document's advisory lock. Settlement takes the owner's lock, the advisory lock, then the ask
-	// rows. They cannot deadlock because a block ask's owner IS its block document's owner:
-	// createAskBlock copies the document's owner onto the ask, so the owner's lock serialises both
-	// transactions before either takes a second lock. closeAsk relies on the same invariant.
-	documentCtx, ledger := s.deps.Docs.Join(r.Context(), tx)
-	defer ledger.Discard()
-	unlockedAsk, err := s.loadAsk(r.Context(), tx, r.PathValue("id"))
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return model.Ask{}, false
-	}
-	if err := s.requireOpenOwner(documentCtx, tx, ownerOf(unlockedAsk.IssueKey, unlockedAsk.ArtifactID)); err != nil {
-		s.writeHandlerError(w, r, err)
-		return model.Ask{}, false
-	}
-	ask, err := s.readAskForTransition(documentCtx, tx, unlockedAsk.ID)
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return model.Ask{}, false
-	}
-	if ask.State != "open" {
-		writeError(w, r, apicode.AskNotOpen, "only open asks may be edited")
-		return model.Ask{}, false
-	}
-	if ask.Kind == "approval" {
-		writeError(w, r, apicode.AskKindFixed, "an approval ask's question and options are fixed; revise its document, then, once the human has agreed to every point in it, hand the request back with `dispatch request-approval`")
-		return model.Ask{}, false
-	}
-	if actor.Kind == "session" && !ask.Author.SameAs(actor) {
-		// A session rewording its own ask is recorded as that session acting for its owner, as
-		// it always was, so nothing a session reads back of its own reword changes. Rewording
-		// somebody else's is the person's act, which needs the `person` scope: a credential of
-		// theirs that holds it is recorded as the person with the agent beside them, exactly as
-		// their browser's reword is recorded as them, and every other credential keeps the
-		// refusal.
-		if asThePerson == nil {
-			writeError(w, r, apicode.NotAuthor,
-				"only the asking session, or a credential holding the person scope, may edit an ask")
-			return model.Ask{}, false
-		}
-		actor = *asThePerson
-	}
+	var result model.Ask
+	var succeeded bool
+	s.retryWrite(w, r, "reword ask", func(r *http.Request, tx pgx.Tx) {
+		result, succeeded = func() (model.Ask, bool) {
+			defer tx.Rollback(r.Context())
+			// A block ask's text lives in its `:::ask` block and the row projects it, so writing both
+			// needs the document: the edit joins the ledger here, before it takes any lock.
+			//
+			// Locks, in the order this handler takes them: the owner's lock (requireOpenOwner), under
+			// which it reads the ask row, then - inside the live write - the room's writer slot and the
+			// document's advisory lock. Settlement takes the owner's lock, the advisory lock, then the ask
+			// rows. They cannot deadlock because a block ask's owner IS its block document's owner:
+			// createAskBlock copies the document's owner onto the ask, so the owner's lock serialises both
+			// transactions before either takes a second lock. closeAsk relies on the same invariant.
+			documentCtx, ledger := s.deps.Docs.Join(r.Context(), tx)
+			defer ledger.Discard()
+			unlockedAsk, err := s.loadAsk(r.Context(), tx, r.PathValue("id"))
+			if err != nil {
+				s.writeHandlerError(w, r, err)
+				return model.Ask{}, false
+			}
+			if err := s.requireOpenOwner(documentCtx, tx, ownerOf(unlockedAsk.IssueKey, unlockedAsk.ArtifactID)); err != nil {
+				s.writeHandlerError(w, r, err)
+				return model.Ask{}, false
+			}
+			ask, scope, err := s.readAskForTransition(documentCtx, tx, unlockedAsk.ID)
+			if err != nil {
+				s.writeHandlerError(w, r, err)
+				return model.Ask{}, false
+			}
+			if ask.State != "open" {
+				writeError(w, r, apicode.AskNotOpen, "only open asks may be edited")
+				return model.Ask{}, false
+			}
+			if ask.Kind == "approval" {
+				writeError(w, r, apicode.AskKindFixed, "an approval ask's question and options are fixed; revise its document, then, once the human has agreed to every point in it, hand the request back with `dispatch request-approval`")
+				return model.Ask{}, false
+			}
+			if actor.Kind == "session" && !ask.Author.SameAs(actor) {
+				// A session rewording its own ask is recorded as that session acting for its owner, as
+				// it always was, so nothing a session reads back of its own reword changes. Rewording
+				// somebody else's is the person's act, which needs the `person` scope: a credential of
+				// theirs that holds it is recorded as the person with the agent beside them, exactly as
+				// their browser's reword is recorded as them, and every other credential keeps the
+				// refusal.
+				if asThePerson == nil {
+					writeError(w, r, apicode.NotAuthor,
+						"only the asking session, or a credential holding the person scope, may edit an ask")
+					return model.Ask{}, false
+				}
+				actor = *asThePerson
+			}
 
+			wording := askWording{Question: input.Question, Options: input.Options, Multiple: input.Multiple}
+			if input.Urgency != nil {
+				wording.Urgency = &requestedUrgency
+			}
+			// The bound is on the ask as it will be stored, not on the fields this request named: an
+			// edit that sends options alone is held against the question the row already holds.
+			edited := wording.applyTo(ask)
+			if err := validateAskWording(edited.Question, edited.Options); err != nil {
+				s.writeHandlerError(w, r, err)
+				return model.Ask{}, false
+			}
+			if ask.BlockID != nil {
+				blockArtifact, err := blockArtifactOf(ask)
+				if err != nil {
+					s.writeHandlerError(w, r, err)
+					return model.Ask{}, false
+				}
+				// The check of who writes an issue's spec or Verification document, on the block's
+				// document alone: an edit settles no copy of the ask, and a copy takes only its source's
+				// server attributes, not its wording.
+				if err := refuseSpecWriterOfDocuments(r.Context(), tx, writer, blockArtifact); err != nil {
+					s.writeHandlerError(w, r, err)
+					return model.Ask{}, false
+				}
+			}
+			ask, previous, event, err := s.writeAskEdit(documentCtx, tx, ledger, ask, scope, wording, actor, nil)
+			if err != nil {
+				s.writeHandlerError(w, r, err)
+				return model.Ask{}, false
+			}
+			if err := readBack.commit(r.Context(), ledger, ask.ID); err != nil {
+				s.writeHandlerError(w, r, err)
+				return model.Ask{}, false
+			}
+			s.publish(r.Context(), *event)
+			// The question and options this edit replaced are stored beside the new ones: the row holds
+			// only what the ask says now, and every read of the ask's history (askEditReads) is shown the
+			// previous wording, which no other write would ever store.
+			s.storeDisplayTrees(r.Context(), ask.ID, texttrees.AskWrittenTexts(
+				texttrees.AskWrittenTexts(nil, ask.Question, ask.Options), previous.Question, previous.Options)...)
+			return ask, true
+		}()
+	})
+	return result, succeeded
+}
+
+// askWording is a rewording of an ask: the fields an edit names, nil for each it leaves as it
+// is. Urgency is already normalized (normalizeAskUrgency). QuestionMarkdown is whether Question is
+// markdown, which a decision block's rewrite alone writes (rewriteDecisionBlock,
+// docs.AskBlockEdit.QuestionMarkdown); every other edit's question is plain text.
+type askWording struct {
+	Question         *string
+	Options          *[]model.AskOption
+	Multiple         *bool
+	Urgency          *string
+	QuestionMarkdown bool
+}
+
+// applyTo is ask with the wording's named fields in place of its own.
+func (wording askWording) applyTo(ask model.Ask) model.Ask {
+	if wording.Question != nil {
+		ask.Question = *wording.Question
+	}
+	if wording.Options != nil {
+		ask.Options = *wording.Options
+	}
+	if wording.Multiple != nil {
+		ask.Multiple = *wording.Multiple
+	}
+	if wording.Urgency != nil {
+		ask.Urgency = *wording.Urgency
+	}
+	return ask
+}
+
+// writeAskEdit writes wording into the open ask as actor's edit, in tx, whose document context
+// is ctx and whose writes queue on ledger (docs.API.Join): the edit route's one path (rewordAsk),
+// which a Rewrite takes too (applyAskRewrite, rewriteDecisionBlock). The caller has taken the
+// ask's owner's lock, read the ask under it, checked the wording's bounds and, for a block ask,
+// who writes its document. A block ask's `:::ask` block is written first and the row takes what
+// the block parses back to, so the document's next version holds the wording; the row, the ask's
+// references and its parts follow, and an ask.edited holding the previous wording is appended,
+// each queued on the ledger in that order. rewrite, where set, is the rewrite the edit is: the
+// event carries it and is quiet, so it reaches no session as a card. It answers
+// the ask as edited, its previous wording and the event, which is the appended one once the
+// caller's commit has run the write phase, and which the caller publishes then. scope is the
+// ask's scope as the caller's read under the lock gave it (readAskForTransition), which the
+// event names as its question map's (model.AskEventPayload.ScopeArtifactID).
+func (s *server) writeAskEdit(ctx context.Context, tx pgx.Tx, ledger *docs.Ledger, ask model.Ask, scope string, wording askWording, actor model.Actor, rewrite *model.AskRewriteEdit) (model.Ask, model.AskEditPrevious, *model.Event, error) {
 	previous := model.NewAskEditPrevious(ask)
-	if input.Question != nil {
-		ask.Question = *input.Question
-	}
-	if input.Options != nil {
-		ask.Options = *input.Options
-	}
-	if input.Multiple != nil {
-		ask.Multiple = *input.Multiple
-	}
-	if input.Urgency != nil {
-		ask.Urgency = requestedUrgency
-	}
-	// The bound is on the ask as it will be stored, not on the fields this request named: an
-	// edit that sends options alone is held against the question the row already holds.
-	if err := validateAskWording(ask.Question, ask.Options); err != nil {
-		s.writeHandlerError(w, r, err)
-		return model.Ask{}, false
-	}
+	ask = wording.applyTo(ask)
 	// The block is the text's source of truth. Write it first, then take the row's values from
 	// what the block parses back to, so trimming can never leave the two disagreeing and the
-	// next settlement has nothing to reconcile. Only the fields this request named are written:
+	// next settlement has nothing to reconcile. Only the fields this edit named are written:
 	// the row holds the question as plain text, so rebuilding the whole body from it would strip
 	// an untouched question's formatting and links and orphan the anchors inside it.
 	if ask.BlockID != nil {
 		blockArtifact, err := blockArtifactOf(ask)
 		if err != nil {
-			s.writeHandlerError(w, r, err)
-			return model.Ask{}, false
+			return model.Ask{}, previous, nil, err
 		}
-		// The check of who writes an issue's spec or Verification document, on the block's
-		// document alone: an edit settles no copy of the ask, and a copy takes only its source's
-		// server attributes, not its wording.
-		if err := refuseSpecWriterOfDocuments(r.Context(), tx, writer, blockArtifact); err != nil {
-			s.writeHandlerError(w, r, err)
-			return model.Ask{}, false
+		edit := docs.AskBlockEdit{
+			Question: wording.Question, Options: wording.Options, Multiple: wording.Multiple, Urgency: wording.Urgency,
+			QuestionMarkdown: wording.QuestionMarkdown,
 		}
-		edit := docs.AskBlockEdit{Question: input.Question, Options: input.Options, Multiple: input.Multiple}
-		if input.Urgency != nil {
-			edit.Urgency = &requestedUrgency
-		}
-		stored, err := s.deps.Docs.SetAskBlockText(documentCtx, blockArtifact, *ask.BlockID, edit, actor)
+		stored, err := s.deps.Docs.SetAskBlockText(ctx, blockArtifact, *ask.BlockID, edit, actor)
 		if err != nil {
-			s.writeHandlerError(w, r, err)
-			return model.Ask{}, false
+			return model.Ask{}, previous, nil, err
 		}
 		ask.Question = stored.Question
 		// The row keeps the options it held where the write left a block no parse reads as a
 		// decision, whose joined options a row must not take for the reason
 		// docs.AskBlockText.SeveralOptionLists holds. It keeps them whichever fields the
-		// request named: a request that sends the question and options together sends those
+		// edit named: an edit that sends the question and options together sends those
 		// joined options, since a block holding two lists is refused any others
-		// (docs.SetAskBlockText), so taking the request's own would write that same reading
+		// (docs.SetAskBlockText), so taking the edit's own would write that same reading
 		// into the row. The next edit of a block that reads as a decision writes the options
 		// it sends.
 		if stored.SeveralOptionLists {
@@ -677,59 +749,83 @@ func (s *server) rewordAsk(w http.ResponseWriter, r *http.Request, input editAsk
 	}
 	options, err := encodeJSON(ask.Options)
 	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return model.Ask{}, false
+		return model.Ask{}, previous, nil, err
 	}
 	// edited_at is the transaction's now(), which the queued update writes, read here so the ask
-	// this route answers and its event carry it before that update runs.
-	editedAt, err := ledger.Now(r.Context())
+	// this edit answers and its event carry it before that update runs.
+	editedAt, err := ledger.Now(ctx)
 	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return model.Ask{}, false
+		return model.Ask{}, previous, nil, err
 	}
 	if err := queueExec(ledger, `
 		update asks
 		set question = $2, options = $3, multiple = $4, urgency = $5, edited_at = $6
 		where id = $1
 	`, ask.ID, ask.Question, options, ask.Multiple, ask.Urgency, editedAt); err != nil {
-		s.writeHandlerError(w, r, err)
-		return model.Ask{}, false
+		return model.Ask{}, previous, nil, err
 	}
 	ask.EditedAt = timestampPtr(&editedAt)
-	askChanges, err := s.queueEditedReferences(documentCtx, tx, ledger, ask.Author, "ask", ask.ID, previous.Question, ask.Question)
+	askChanges, err := s.queueEditedReferences(ctx, tx, ledger, ask.Author, "ask", ask.ID, previous.Question, ask.Question)
 	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return model.Ask{}, false
+		return model.Ask{}, previous, nil, err
 	}
 	// The edit writes the question and the options, so it is a revision of the ask's parts: plan
 	// them at the edited_at the queued update writes, which the row above carries already, queue
 	// the index after that update and after the question's reconciliation just queued, and name
 	// what they moved beside the rest.
-	askChanges, err = s.queueAskParts(documentCtx, ledger, ask, nil, editedAt, true, askChanges)
+	askChanges, err = s.queueAskParts(ctx, ledger, ask, nil, editedAt, true, askChanges)
 	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return model.Ask{}, false
+		return model.Ask{}, previous, nil, err
 	}
-	event, err := s.queueStampedEvent(ledger, ownerOf(ask.IssueKey, ask.ArtifactID).event(
-		"ask.edited",
-		actor,
-		model.NewAskEditEventPayload(ask, previous, actor, askChanges),
-	), "ask", ask.ID)
+	// An edit of an ask's words made for a run (store.WithRun, which withinGoingRun puts on a
+	// request naming its run) names the ask as changed by that run where it changed them
+	// (spec requirement r-interaction): its question, or the words of an option
+	// (askWordsChanged); an edit of its urgency or of multiple alone changes no fact the store
+	// holds of the ask and no words of it, and names no change. Nothing else this edit writes
+	// reaches the ask's node, so it writes that node as the create and the backfill write it
+	// (graphstore.AskNode): in the project, or between the parties, of what it is asked on
+	// (graphstore.ScopeOf, read here in the read phase), made by its asker at its created_at, and
+	// names it changed at its edited_at by its writer (graphstore.PlanChangedForRun, which reads
+	// and plans nothing for no run). The node write is queued after the row's update and the
+	// parts the edit queued above, and what it states right after ask.edited
+	// (graphstore.QueueCaused over graphstore.LatestEvent), as an issue's own field write does
+	// (writeIssue).
+	var askNode graphstore.Uncaused
+	if askWordsChanged(previous, ask) {
+		askNode, err = graphstore.PlanChangedForRun(ctx, editedAt, actor, func() (graphstore.Node, error) {
+			project, parties, err := graphstore.ScopeOf(ctx, tx, ask.IssueKey, ask.ArtifactID)
+			if err != nil {
+				return graphstore.Node{}, err
+			}
+			return graphstore.AskNode(ask.ID, project, parties, ask.Author, ask.CreatedAt), nil
+		})
+		if err != nil {
+			return model.Ask{}, previous, nil, err
+		}
+		if err := ledger.Queue(func(b *store.WriteBatch) error {
+			graphstore.QueueNodes(b, askNode)
+			return nil
+		}); err != nil {
+			return model.Ask{}, previous, nil, err
+		}
+	}
+	payload := model.NewAskEditEventPayload(ask, previous, actor, askChanges, scope)
+	if rewrite != nil {
+		payload.Rewrite, payload.Quiet = rewrite, true
+	}
+	event, err := s.queueStampedEvent(ledger, ownerOf(ask.IssueKey, ask.ArtifactID).event("ask.edited", actor, payload), "ask", ask.ID)
 	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return model.Ask{}, false
+		return model.Ask{}, previous, nil, err
 	}
-	if err := readBack.commit(r.Context(), ledger, ask.ID); err != nil {
-		s.writeHandlerError(w, r, err)
-		return model.Ask{}, false
+	// The stamp queueStampedEvent queues with the event appends no event, so the id sequence
+	// still names ask.edited here.
+	if err := ledger.Queue(func(b *store.WriteBatch) error {
+		graphstore.QueueCaused(b, askNode, graphstore.LatestEvent)
+		return nil
+	}); err != nil {
+		return model.Ask{}, previous, nil, err
 	}
-	s.publish(r.Context(), *event)
-	// The question and options this edit replaced are stored beside the new ones: the row holds
-	// only what the ask says now, and every read of the ask's history (askEditReads) is shown the
-	// previous wording, which no other write would ever store.
-	s.storeDisplayTrees(r.Context(), ask.ID, texttrees.AskWrittenTexts(
-		texttrees.AskWrittenTexts(nil, ask.Question, ask.Options), previous.Question, previous.Options)...)
-	return ask, true
+	return ask, previous, event, nil
 }
 
 // blockArtifactOf is the document an indexed ask's block lives in. Every write that touches the
@@ -739,6 +835,17 @@ func blockArtifactOf(ask model.Ask) (string, error) {
 		return "", fmt.Errorf("ask %q has block id without block artifact", ask.ID)
 	}
 	return *ask.BlockArtifactID, nil
+}
+
+// askWordsChanged is whether an edit changed the words of the ask, as the row now stores them
+// against what it held before: its question, or the label or the description of an option, an
+// option added or an option dropped. An option's block id is no word of it, and multiple and
+// urgency are none either. It is what an edit made for a run names the ask's node changed by
+// (writeAskEdit).
+func askWordsChanged(previous model.AskEditPrevious, ask model.Ask) bool {
+	return previous.Question != ask.Question || !slices.EqualFunc(previous.Options, ask.Options, func(was, now model.AskOption) bool {
+		return was.Label == now.Label && was.Description == now.Description
+	})
 }
 
 func timestampPtr(value *time.Time) *string {
@@ -775,8 +882,8 @@ type openAsk struct {
 	HumanReplied     bool                `json:"human_replied"`
 	LastReply        *model.AskLastReply `json:"last_reply"`
 	WaitingOn        string              `json:"waiting_on"`
-	// WaitingOnPerson is the person the ask waits on (askedOfPersonExpression): the person it
-	// was handed to, else its issue's assignee, else its project's default assignee.
+	// WaitingOnPerson is the explicit recipient, else the issue's assignee, else the project's
+	// default assignee (askedOfPersonExpression).
 	WaitingOnPerson string `json:"waiting_on_person"`
 }
 
@@ -879,7 +986,7 @@ func (s *server) listOpenAsks(w http.ResponseWriter, r *http.Request) {
 // ask's node where its row names one (askOpenOf), and node_address because the ask-node probes key
 // on it (askNodeAnswerOf, askNodeValueOf, askNodeRelationOf): without it a probe of mine's row
 // could not name the node. Its two arms are the two scopes, of which the request names exactly
-// one: an author session's asks are the ones dispatch_session_asks answers (plan D6, form F2,
+// one: an author session's asks are the ones dispatch_session_asks answers (form F2,
 // migration 20261129182417), which reads asks_session_author_created_at_id_idx as the owner, since
 // under row security no index serves the author's expression, each read by its id under row
 // security.
@@ -915,10 +1022,9 @@ func openAsksStatement(clock string) string {
 				i.priority,
 				` + refs.IssuePriorityResolved + ` as resolved_priority,
 				` + refs.IssuePrioritySource + ` as priority_from,
-				-- The issue's own assignee beside its key and title, which is not the person the
-				-- question reaches: a question on an issue nobody holds carries a null assignee
-				-- here and the project's default in waiting_on_person below. The Inbox's rows
-				-- carry the pair the same way (inboxIssue, api/inbox.go).
+				-- The issue's assignee is not necessarily the person the question reaches.
+				-- An unassigned issue carries null here; waiting_on_person resolves the explicit
+				-- recipient or project default. Inbox rows carry the pair the same way.
 				case
 					when i.key is not null then jsonb_build_object('issue', jsonb_build_object('key', i.key, 'title', i.title, 'assignee', i.assignee))
 					else jsonb_build_object('document', jsonb_build_object('project', ar.project_key, 'slug', ar.slug, 'name', ar.name))
@@ -1070,11 +1176,8 @@ type askRead struct {
 }
 
 func (s *server) getAsk(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) || !requireUUIDPath(w, r, "ask", apicode.AskIDInput) {
-		return
-	}
 	who, ok := s.actingReader(w, r)
-	if !ok {
+	if !ok || !requireUUIDPath(w, r, "ask", apicode.AskIDInput) {
 		return
 	}
 	ask, err := s.loadAsk(r.Context(), s.deps.Store.Pool, r.PathValue("id"))
@@ -1115,7 +1218,8 @@ func (s *server) getAsk(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	edits, err := s.loadAskEdits(r.Context(), s.deps.Store.Pool, ask.ID)
+	// The ask's rewrite reads the newest of these edits, so the one statement gives both.
+	edits, err := s.loadAskEditsAndRewrite(r.Context(), s.deps.Store.Pool, &ask)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -1164,7 +1268,7 @@ func (s *server) getAsk(w http.ResponseWriter, r *http.Request) {
 // oldest first, so a reader can see each version the question went through. It reads them through
 // loadAskEditsByAsk, given askID, the ask's canonical id, alone: at the present the ask is read
 // under row security, and its ask.edited events through dispatch_ask_edit_events, an owner lookup
-// given the ask's id alone (plan D6, form F2, migration 20261129170856), since the payload's ->> is
+// given the ask's id alone (form F2, migration 20261129170856), since the payload's ->> is
 // not leakproof, so under row security no index serves a read of events by the id in their
 // payload, and the request role read events_ask_payload_id whole.
 func (s *server) loadAskEdits(ctx context.Context, q queryer, askID string) ([]model.AskEdit, error) {
@@ -1190,42 +1294,63 @@ func askEventsSource(ctx context.Context) (from string, atCut bool) {
 	return asof.AskEventsAtCut("$1::text[]", cut.Literal()), true
 }
 
-// answerEventsQuery selects the ask.answered events (aliased e) that record a person's own answer,
-// one row per answer. A document settlement can restore an answered block and write the same
-// answer event under its editor, so only an event whose actor is the user the answer names counts,
-// and the repeats of one answer (its ask and its `at`) collapse to the earliest event. columns is
-// the select list; from is the events it reads, aliased e, and filter narrows them further:
-// `events e` and the person's answer events for listMyAnswers (myAnswersStatement), `events e`
-// and the listed asks' answer events for loadAskAnswersByAsk at the present (askAnswersFilter),
-// and askEventsSource's events and true for loadAskAnswersByAsk at a cut.
+// A document settlement can restore an answered block and write the same answer under its
+// editor. Only an event whose actor matches the user in the answer counts. For the same ask
+// and answer time, keep the earliest matching event.
+const (
+	answerEventKey        = `e.payload->>'id', e.payload->'answer'->>'at'`
+	answerEventActorMatch = `e.actor->>'kind' = 'user'
+		  and e.actor->>'id' = e.payload->'answer'->>'user'`
+	answerEventOrder = `order by ` + answerEventKey + `, e.id asc`
+)
+
+// answerEventsQuery selects one event per answer from events aliased e. columns is the select
+// list; from is the events it reads, aliased e, and filter narrows them further: `events e` and
+// the person's answer events for listMyAnswers (myAnswersStatement), and askEventsSource's events
+// and true for loadAskAnswersByAsk at a cut. loadAskAnswersByAsk at the present reads
+// askAnswersStatement.
 func answerEventsQuery(columns, from, filter string) string {
-	return `select distinct on (e.payload->>'id', e.payload->'answer'->>'at') ` + columns + `
+	return `select distinct on (` + answerEventKey + `) ` + columns + `
 		from ` + from + `
-		where e.type = 'ask.answered' and e.actor->>'kind' = 'user'
-		  and e.actor->>'id' = e.payload->'answer'->>'user' and ` + filter + `
-		order by e.payload->>'id', e.payload->'answer'->>'at', e.id asc`
+		where e.type = 'ask.answered' and ` + answerEventActorMatch + ` and ` + filter + `
+		` + answerEventOrder
 }
 
-// askAnswersFilter narrows answerEventsQuery to the ask.answered events of the asks whose ids $1
-// holds (text[]), the asks read under row security: the lookup answers their events' ids, which
-// the statement reads by events' primary key under row security.
+// askAnswersFilter narrows askAnswersStatement's keyed read to the ask.answered events of the asks
+// whose ids $1 holds (text[]), the asks read under row security: the lookup answers their events'
+// ids, which the statement reads by events' primary key under row security.
 const askAnswersFilter = `e.id in (
 			select found.id from public.dispatch_ask_answered_events(
 				array(select k.id::text from asks k where k.id = any($1::text[]::uuid[]))) found)`
 
-// askAnswersStatement is loadAskAnswersByAsk's read at the present.
-var askAnswersStatement = answerEventsQuery(`e.payload->>'id', e.payload->'answer', e.id`, `events e`, askAnswersFilter)
+// askAnswerColumns is the select list of each read of loadAskAnswersByAsk.
+const askAnswerColumns = `e.payload->>'id', e.payload->'answer', e.id`
+
+// askAnswersStatement is loadAskAnswersByAsk's read at the present. It keeps the actor predicate
+// out of the keyed read, in a materialized step of its own, so PostgreSQL reads the listed asks'
+// answer events by the ids askAnswersFilter gives instead of scanning the index over answers by
+// users.
+var askAnswersStatement = `
+		with answer_events as materialized (
+			select e.id, e.payload, e.actor
+			from events e
+			where e.type = 'ask.answered' and ` + askAnswersFilter + `
+		)
+		select distinct on (` + answerEventKey + `) ` + askAnswerColumns + `
+		from answer_events e
+		where ` + answerEventActorMatch + `
+		` + answerEventOrder
 
 // loadAskAnswersByAsk reads every real answer to each listed ask back from its ask.answered
-// events (answerEventsQuery), oldest first, keyed by ask id; an ask nobody answered gets an
+// events, oldest first, keyed by ask id; an ask nobody answered gets an
 // empty slice. One query for the whole list: the ask read batches one ask, an issue's ask list
 // asked for a thread a page of them.
 //
 // At the present the asks are read under row security, and their ask.answered events through
-// dispatch_ask_answered_events, an owner lookup given the ids of those asks alone (plan D6, form
+// dispatch_ask_answered_events, an owner lookup given the ids of those asks alone (form
 // F2, migration 20261129015910), which reads events_ask_payload_id as the owner; each event it
-// answers is read by its id under row security (askAnswersFilter). At a cut it reads the events
-// askEventsSource gives.
+// answers is read by its id under row security (askAnswersFilter), and its actor is tested after
+// that read (askAnswersStatement). At a cut it reads the events askEventsSource gives.
 func (s *server) loadAskAnswersByAsk(ctx context.Context, q queryer, askIDs []string) (map[string][]model.AskAnswer, error) {
 	answers := make(map[string][]model.AskAnswer, len(askIDs))
 	for _, askID := range askIDs {
@@ -1236,7 +1361,7 @@ func (s *server) loadAskAnswersByAsk(ctx context.Context, q queryer, askIDs []st
 	}
 	statement := askAnswersStatement
 	if from, atCut := askEventsSource(ctx); atCut {
-		statement = answerEventsQuery(`e.payload->>'id', e.payload->'answer', e.id`, from, `true`)
+		statement = answerEventsQuery(askAnswerColumns, from, `true`)
 	}
 	rows, err := q.Query(ctx, statement, askIDs)
 	if err != nil {
@@ -1288,22 +1413,24 @@ func (s *server) loadAskAnswers(ctx context.Context, q queryer, askID string) ([
 // loadAsk reads one ask for a response: unlike readAskForTransition, which feeds the
 // ask.* event payloads, it carries WaitingOn for an open ask.
 func (s *server) loadAsk(ctx context.Context, q queryer, id string) (model.Ask, error) {
+	var openedEventID *int64
 	ask, _, err := scanAskRead(q.QueryRow(ctx, `
-		select `+askReadColumns+`
+		select `+askReadColumns+`, `+events.AskOpenedEventIDSQL(ctx)+`
 		`+askReadFrom+`
 		where a.id = $1
-	`, id))
+	`, id), &openedEventID)
 	if err != nil {
 		return model.Ask{}, err
 	}
-	if err := s.attachOpenedEventIDs(ctx, q, []*model.Ask{&ask}); err != nil {
-		return model.Ask{}, err
+	if openedEventID == nil {
+		return model.Ask{}, missingAskOpenedEvent(ask.ID)
 	}
+	ask.OpenedEventID = openedEventID
 	return ask, nil
 }
 
 // pgx caches prepared plans by query text. State and ownership each have a fixed query, with the
-// state written in as a literal. A state is the ask's node's (askNodeStateOf), which every row
+// state written in as a literal. A state is the ask's node's (asks.NodeStateOf), which every row
 // these read shows (scanAskRead), so a list by state is picked by the state it shows (R3); no
 // index of asks holds it, so the issue's lists read asks_issue_key (20261101182426) and a
 // document's read asks_artifact_id (0032), and each filters the owner's asks by their node's
@@ -1312,28 +1439,29 @@ func (s *server) loadAsk(ctx context.Context, q queryer, id string) (model.Ask, 
 // (issueSummaryJoins). asks_open_artifact, the partial index 0009 built for a document's open
 // asks, went unused for the nine days the index audit measured and migration 20261101182440 drops
 // it. An issue's asks with no state filter read asks_issue_key too. They are vars, not consts,
-// because askReadFrom builds its anchor join from store.CastableUUID and askNodeStateOf its read
+// because askReadFrom builds its anchor join from store.CastableUUID and asks.NodeStateOf its read
 // of the node from graphstore.CurrentTupleRead.
 var (
 	listIssueAsksQueryAll = `select ` + askReadColumns + ` ` + askReadFrom + `
 		where a.issue_key = $1 order by a.created_at, a.id`
 	listIssueAsksQueryOpen = `select ` + askReadColumns + ` ` + askReadFrom + `
-		where a.issue_key = $1 and ` + askNodeStateOf("a") + ` = 'open' order by a.created_at, a.id`
+		where a.issue_key = $1 and ` + asks.NodeStateOf("a") + ` = 'open' order by a.created_at, a.id`
 	listIssueAsksQueryAnswered = `select ` + askReadColumns + ` ` + askReadFrom + `
-		where a.issue_key = $1 and ` + askNodeStateOf("a") + ` = 'answered' order by a.created_at, a.id`
+		where a.issue_key = $1 and ` + asks.NodeStateOf("a") + ` = 'answered' order by a.created_at, a.id`
 	listArtifactAsksQueryAll = `select ` + askReadColumns + ` ` + askReadFrom + `
 		where a.artifact_id = $1 order by a.created_at, a.id`
 	listArtifactAsksQueryOpen = `select ` + askReadColumns + ` ` + askReadFrom + `
-		where a.artifact_id = $1 and ` + askNodeStateOf("a") + ` = 'open' order by a.created_at, a.id`
+		where a.artifact_id = $1 and ` + asks.NodeStateOf("a") + ` = 'open' order by a.created_at, a.id`
 	listArtifactAsksQueryAnswered = `select ` + askReadColumns + ` ` + askReadFrom + `
-		where a.artifact_id = $1 and ` + askNodeStateOf("a") + ` = 'answered' order by a.created_at, a.id`
+		where a.artifact_id = $1 and ` + asks.NodeStateOf("a") + ` = 'answered' order by a.created_at, a.id`
 )
 
 // queryOwnerAsks returns an owner's asks, oldest first, filtered by state ("all",
 // "open", or "answered"), each with its opening event id, its block document, the part ids of its
-// options and answer with its part revision (attachAskPartIDs), and WaitingOn when open. The
-// newest reply in each ask's thread is returned keyed by ask id; an ask nobody has replied to has
-// no entry. The issue detail's `open_asks` and the issue's own ask list read through it.
+// options and answer with its part revision (attachAskPartIDs), its rewrite (queueAskRewrites)
+// and WaitingOn when open. The newest reply in each ask's thread is returned keyed by ask id; an
+// ask nobody has replied to has no entry. The issue detail's `open_asks` and the issue's own ask
+// list read through it.
 func (s *server) queryOwnerAsks(ctx context.Context, q queryer, who model.Actor, owner owner, state string) ([]model.Ask, map[string]model.AskLastReply, error) {
 	var query, value string
 	switch {
@@ -1364,9 +1492,9 @@ func (s *server) queryOwnerAsks(ctx context.Context, q queryer, who model.Actor,
 }
 
 // queryAskReads runs statement, an askReadColumns query, and answers its asks in the order it
-// lists them, each with its details (loadAskDetails), and the newest reply in each ask's thread
-// keyed by ask id (scanAskReads). An owner's asks (queryOwnerAsks) and an issue's ask page
-// (readAskThreadPage) read through it.
+// lists them, each with its details and its rewrite (loadAskReadDetails), and the newest reply in
+// each ask's thread keyed by ask id (scanAskReads). An owner's asks (queryOwnerAsks) and an
+// issue's ask page (readAskThreadPage) read through it.
 func queryAskReads(ctx context.Context, q queryer, who model.Actor, statement string, args ...any) ([]model.Ask, map[string]model.AskLastReply, error) {
 	rows, err := q.Query(ctx, statement, args...)
 	if err != nil {
@@ -1377,7 +1505,7 @@ func queryAskReads(ctx context.Context, q queryer, who model.Actor, statement st
 	if err != nil {
 		return nil, nil, err
 	}
-	if err := loadAskDetails(ctx, q, who, askReadPointers(asks)); err != nil {
+	if err := loadAskReadDetails(ctx, q, who, askReadPointers(asks)); err != nil {
 		return nil, nil, err
 	}
 	return asks, replies, nil
@@ -1416,26 +1544,37 @@ func askReadPointers(asks []model.Ask) []*model.Ask {
 	return pointers
 }
 
+// askScopeColumn and askScopeJoin are the scope of the ask aliased a (refs.AskScopeColumn), as
+// text, and the join of its issue's spec that scope reads, for a statement over askRowFrom: an
+// ask.* event names the scope of the row its write holds, read in the read of that row the write
+// already makes, and every /api/v2 ask row carries it (askV2Rows). "" is an ask on no document.
+var (
+	askScopeColumn = refs.AskScopeColumn("a", "sp") + `::text`
+	askScopeJoin   = "\n\t" + refs.AskScopeJoin("a", "sp")
+)
+
 // readAskForTransition reads one ask for the transition about to be applied, after the caller took
-// its owner's lock (requireOpenOwner). It takes no row lock: every writer of an ask while requests
+// its owner's lock (requireOpenOwner), and the ask's scope beside it (askScopeColumn), which the
+// transition's event names. It takes no row lock: every writer of an ask while requests
 // are served - a transition, an edit, an approval request, move or carry, a settlement, an anchor
 // refresh - holds its owner's lock first, so two transitions of the same ask, and a reply against
 // a transition, run one after the other, and the ask read here holds still until this transaction
 // ends. (The boot's restoration of decided wordings, docs.RestoreDecidedWordings, runs before the
 // server serves anything.)
-func (s *server) readAskForTransition(ctx context.Context, tx pgx.Tx, id string) (model.Ask, error) {
+func (s *server) readAskForTransition(ctx context.Context, tx pgx.Tx, id string) (model.Ask, string, error) {
+	var scope *string
 	ask, err := scanAskRow(tx.QueryRow(ctx, `
-		select `+askRowColumns+`
-		`+askRowFrom+`
+		select `+askRowColumns+`, `+askScopeColumn+`
+		`+askRowFrom+askScopeJoin+`
 		where a.id = $1
-	`, id))
+	`, id), &scope)
 	if err != nil {
-		return model.Ask{}, err
+		return model.Ask{}, "", err
 	}
 	if err := s.attachOpenedEventIDs(ctx, tx, []*model.Ask{&ask}); err != nil {
-		return model.Ask{}, err
+		return model.Ask{}, "", err
 	}
-	return ask, nil
+	return ask, deref(scope), nil
 }
 
 func (s *server) attachOpenedEventIDs(
@@ -1476,12 +1615,15 @@ func applyOpenedEventIDs(asks []*model.Ask, openedEventIDs map[string]int64) err
 	for _, ask := range asks {
 		openedEventID, ok := openedEventIDs[ask.ID]
 		if !ok {
-			return fmt.Errorf("ask %q has no event", ask.ID)
+			return missingAskOpenedEvent(ask.ID)
 		}
-		ask.OpenedEventID = new(int64)
-		*ask.OpenedEventID = openedEventID
+		ask.OpenedEventID = &openedEventID
 	}
 	return nil
+}
+
+func missingAskOpenedEvent(id string) error {
+	return fmt.Errorf("ask %q has no event", id)
 }
 
 func validUrgency(value string) bool {

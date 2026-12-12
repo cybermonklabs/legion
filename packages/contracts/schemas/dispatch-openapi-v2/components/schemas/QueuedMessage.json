@@ -1,0 +1,35 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "dedupe_key": {
+      "type": "string"
+    },
+    "event_id": {
+      "type": "string"
+    },
+    "payload": {
+      "type": "string"
+    },
+    "payload_summary": {
+      "type": "string"
+    },
+    "source": {
+      "type": "string"
+    },
+    "subject": {
+      "type": "string"
+    },
+    "urgency": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "subject",
+    "dedupe_key",
+    "event_id",
+    "source",
+    "payload_summary",
+    "payload"
+  ],
+  "type": "object"
+}

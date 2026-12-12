@@ -24,14 +24,7 @@ func newServedRig(t *testing.T) *signInRig {
 	rig.issuer.EnableCodeFlow(rig.issuer.PublishKey(t, "served-signing-key"), rigClientID, "dispatch-secret", tableCanonical+"/auth/callback", tableServed+"/auth/callback")
 	rig.options.ServedOrigins = []string{tableServed}
 	rig.options.FormerOrigins = []string{tableFormer}
-	ctx, err := BuildAppContext(withDocuments(t, rig.options))
-	if err != nil {
-		t.Fatalf("build context: %v", err)
-	}
-	standInEventLog(ctx, 0)
-	handler, background := New(ctx)
-	cleanupRouterBackground(t, background)
-	rig.ctx, rig.handler = ctx, handler
+	rig.build(t)
 	return rig
 }
 

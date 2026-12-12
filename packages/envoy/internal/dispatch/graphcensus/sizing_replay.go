@@ -55,7 +55,7 @@ type replayedParents struct{ moved, read, unreadable int64 }
 // under another parent than the version it indexed before did, which is how many part_of moves
 // that index stated (refs' planBlockParents). No table written before the store holds a
 // block's parent, so each version's markdown is parsed, against the block schema the store's type
-// nodes build (installStoreBlockSchema), and its blocks placed by the walk the index places them
+// nodes build (installed by readStoreKinds), and its blocks placed by the walk the index places them
 // by (refs.PlaceBlocks).
 //
 // A version's markdown names no paragraph's id - a parse mints a fresh one for every block that
@@ -67,9 +67,6 @@ type replayedParents struct{ moved, read, unreadable int64 }
 // version that does not parse is counted as read and unreadable, and neither it nor the version
 // after it is compared, as the index wrote no blocks for it.
 func replayParents(ctx context.Context, tx pgx.Tx) (replayedParents, error) {
-	if err := installStoreBlockSchema(ctx, tx); err != nil {
-		return replayedParents{}, err
-	}
 	rows, err := tx.Query(ctx, replayVersionsQuery)
 	if err != nil {
 		return replayedParents{}, fmt.Errorf("read the indexed versions of the window: %w", err)
@@ -121,14 +118,17 @@ func replayParents(ctx context.Context, tx pgx.Tx) (replayedParents, error) {
 // transaction of its own: that would take another snapshot than the versions the replay reads,
 // and the census's one connection holds its transaction open.
 //
-// A database the store does not exist on yet holds no type node, and the sizing takes its
-// readings there too (commentWriterPeople), so there the replay parses against the schema the
-// process holds, which in the census subcommand is the embedded file: it installs no other.
+// A database not migrated to this build (storeAbsence) holds no type node this build reads: the
+// store does not exist on it yet, or it is the store of a release before, whose graph_nodes this
+// build's reader does not read. The sizing takes its readings there too (commentWriterPeople),
+// so there the replay parses against the schema the process holds, which in the census subcommand
+// is the embedded file: it installs no other.
 func installStoreBlockSchema(ctx context.Context, tx pgx.Tx) error {
-	var held bool
-	if err := tx.QueryRow(ctx, `select to_regclass('graph_nodes') is not null`).Scan(&held); err != nil {
-		return fmt.Errorf("look up the store's type nodes: %w", err)
+	absent, err := storeAbsence(ctx, tx)
+	if err != nil {
+		return err
 	}
+	held := absent == ""
 	if held {
 		if err := tx.QueryRow(ctx, `select exists (select 1 from graph_nodes where kind = $1)`,
 			schemanodes.KindSupertag).Scan(&held); err != nil {

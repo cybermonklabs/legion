@@ -1,8 +1,8 @@
 package api
 
 // rls_test_helpers_test.go holds the helpers every test of this package builds a server or calls
-// a method on under row security with (plan D1, "Every existing api, routes and docs test runs on
-// the request store"): testDeps for the stores, viewed for a handler served without the route
+// a method on under row security with, since every api, routes and docs test runs on the
+// request store: testDeps for the stores, viewed for a handler served without the route
 // table's chain, and personViewer and asPerson for a method called with a bare context that does
 // request work, which takes that viewer through store.WithViewer. A background loop's pass a test
 // runs itself takes store.WithSystemWork, as cmd/dispatch marks the context it hands each loop.
@@ -40,7 +40,7 @@ func viewed(s *server, handler http.HandlerFunc) http.HandlerFunc {
 // viewer a test hands store.WithViewer for a method it calls as that person.
 func personViewer(t testing.TB, database *store.Store, login string) model.Viewer {
 	t.Helper()
-	viewer, err := access.Resolve(context.Background(), database.Pool, model.Actor{Kind: "user", ID: login, Credential: personCredential, Proven: true})
+	viewer, err := access.ResolveCaller(context.Background(), database.Pool, model.Actor{Kind: "user", ID: login, Credential: personCredential, Proven: true})
 	if err != nil {
 		t.Fatalf("resolve %s's viewer: %v", login, err)
 	}

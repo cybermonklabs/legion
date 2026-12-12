@@ -9,7 +9,13 @@ import (
 )
 
 // CopyColumns are the added columns named by R1 and R6. Output aliases are not reads.
-var CopyColumns = map[string]bool{"rule_project": true, "target_rule_project": true, "from_rule_project": true, "to_rule_project": true, "rule_projects": true}
+var CopyColumns = map[string]bool{
+	"rule_project": true, "target_rule_project": true,
+	"from_rule_project": true, "to_rule_project": true,
+	"source_rule_project": true, "from_source_rule_project": true, "to_source_rule_project": true,
+	"check_rule_project": true, "from_check_rule_project": true, "to_check_rule_project": true,
+	"rule_projects": true,
+}
 
 // rowValue follows whole rows through CTEs, subqueries, record/JSON conversions and aliases.
 // Named base fields are safe; an opaque value that still includes the row is not.
@@ -458,7 +464,7 @@ func CopyReads(sql string, class map[string]bool, allowInherited bool) ([]string
 	return r.problems, nil
 }
 
-var copiedColumnName = regexp.MustCompile(`(?i)\b(?:rule_project|target_rule_project|from_rule_project|to_rule_project|rule_projects|inherited)\b`)
+var copiedColumnName = regexp.MustCompile(`(?i)\b(?:rule_project|target_rule_project|from_rule_project|to_rule_project|source_rule_project|from_source_rule_project|to_source_rule_project|check_rule_project|from_check_rule_project|to_check_rule_project|rule_projects|inherited)\b`)
 
 // NamesColumn is only a candidate filter; CopyReads resolves references and ignores aliases.
 func NamesColumn(sql string) bool { return copiedColumnName.MatchString(sql) }

@@ -33,6 +33,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	cipherconfig "github.com/sjawhar/envoy/internal/cipher/config"
 	"github.com/sjawhar/envoy/internal/cipher/identity"
+	identityboot "github.com/sjawhar/envoy/internal/cipher/identity/boot"
 	"github.com/sjawhar/envoy/internal/cipher/natscallout"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
@@ -320,7 +321,7 @@ func startMovedAloneHub(t *testing.T, admission movedAloneAdmission) *movedAlone
 		}
 		return path
 	}
-	services, err := cipherconfig.ParseNATSServices("listener/" + privateRigMachine + "/*=" + movedAloneAccount)
+	services, err := cipherconfig.ParseNATSServices("listener/"+privateRigMachine+"/*="+movedAloneAccount, identityboot.Settings{})
 	if err != nil {
 		t.Fatalf("read the auth service's listener entry: %v", err)
 	}

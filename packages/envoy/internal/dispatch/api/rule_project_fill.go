@@ -10,7 +10,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// ruleProjectFillLease names the lease each pass of INFRA-7591's fill of the copied projects runs
+// ruleProjectFillLease names the lease each pass of the copied-project fill runs
 // under (store.FillRuleProjects, plan section 6): one process of a roll makes a pass, since two
 // would each walk every row of R1's class behind the other's commits, and a pass that holds its
 // batches' locks beside another's would only meet its refusals. Lower case and hyphenated, saying
@@ -29,7 +29,7 @@ const ruleProjectFillRetry = time.Minute
 
 // RunRuleProjectFill runs the pass this start of Dispatch owes R1's copies under
 // ruleProjectFillLease, and then watches the switch for as long as ctx lasts. The boot starts it
-// in the background (cmd/dispatch/main.go), so neither the pass nor the watch holds the process's
+// in the background (cmd/dispatch/startup_store_loops.go), so neither the pass nor the watch holds the process's
 // readiness or its start.
 //
 // The pass is store.FillRuleProjects': a full pass where no full pass has ended since the copies
@@ -65,8 +65,7 @@ func runRuleProjectFillOn(ctx context.Context, c clock.Clock, database *store.St
 	if log == nil {
 		log = slog.Default()
 	}
-	pass := leasedFill{
-		lease: ruleProjectFillLease,
+	pass := fillLoop{
 		// A pass that finds a build without the copies may still serve answers
 		// ErrRuleProjectFleetNotOneBuild (waits): the loop gives the lease back and tries again at
 		// the retry, so the wait holds no lease.
@@ -86,7 +85,7 @@ func runRuleProjectFillOn(ctx context.Context, c clock.Clock, database *store.St
 		doneFailedLine: "dispatch: reading the rule project fill's record failed",
 		goneLine:       "dispatch: the rule project fill has no record to read, so this process will not fill the copied projects again",
 	}
-	runLeasedFill(ctx, c, leases, pass)
+	runLeasedFill(ctx, c, leases, ruleProjectFillLease, pass)
 	full := pass
 	// A full pass the watcher starts is done once the switch reads no full pass owed, whichever
 	// process ended it.
@@ -113,6 +112,6 @@ func runRuleProjectFillOn(ctx context.Context, c clock.Clock, database *store.St
 			log.Info("dispatch: the rule project fill saw an earlier build turn the copies off",
 				"generation", st.Generation, "arrived_commit", st.ArrivedCommit, "commit", fill.Commit)
 		}
-		runLeasedFill(ctx, c, leases, full)
+		runLeasedFill(ctx, c, leases, ruleProjectFillLease, full)
 	}
 }

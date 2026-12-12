@@ -3,9 +3,11 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -18,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -135,9 +138,10 @@ func newFakeListener(t *testing.T, interests map[string][]string, sessions []map
 			if state.refuseList != nil && state.refuseList(w, r.URL.Path) {
 				return
 			}
+			// The real listener lists its interests in session id order (store.Registry.ListMatching).
 			rows := make([]map[string]any, 0, len(state.interests))
-			for id, topics := range state.interests {
-				row := map[string]any{"session_id": id, "topics": topics, "updated_at": 1700000000000}
+			for _, id := range slices.Sorted(maps.Keys(state.interests)) {
+				row := map[string]any{"session_id": id, "topics": state.interests[id], "updated_at": 1700000000000}
 				if lastSeen, ok := state.lastSeen[id]; ok {
 					row["last_seen"] = lastSeen
 				}
@@ -162,7 +166,7 @@ func newFakeListener(t *testing.T, interests map[string][]string, sessions []map
 		WriteJSON(w, http.StatusOK, state.sessions)
 	})
 	server := httptest.NewServer(mux)
-	t.Cleanup(server.Close)
+	testcleanup.Add(t, server.Close)
 	return server.URL, state
 }
 
@@ -184,11 +188,7 @@ func newSubscribersHandler(t *testing.T, database *store.Store, envoyURL string)
 	documentService := docs.New(docs.Deps{
 		Store: database, Events: broker, Origins: testOrigins, Settle: 20 * time.Millisecond,
 	})
-	t.Cleanup(func() {
-		if err := documentService.Shutdown(context.Background()); err != nil {
-			t.Errorf("shutdown document service: %v", err)
-		}
-	})
+	shutDownAtEnd(t, documentService)
 	stores := testDeps(t, database)
 	deps, err := NewDeps(DepsInput{
 		Store:       stores.Store,
@@ -204,7 +204,7 @@ func newSubscribersHandler(t *testing.T, database *store.Store, envoyURL string)
 		t.Fatalf("new API dependencies: %v", err)
 	}
 	mux := http.NewServeMux()
-	t.Cleanup(Register(mux, t.Context(), deps).Wait)
+	testcleanup.Add(t, Register(mux, t.Context(), deps).Wait)
 	return mux
 }
 

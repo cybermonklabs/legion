@@ -1,0 +1,66 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "closed_to_developer_boxes": {
+      "type": "boolean"
+    },
+    "holder": {
+      "type": "boolean"
+    },
+    "member_kind": {
+      "enum": [
+        "full",
+        "restricted",
+        "none"
+      ],
+      "type": "string"
+    },
+    "owner": {
+      "type": "string"
+    },
+    "person": {
+      "type": "string"
+    },
+    "project": {
+      "type": "string"
+    },
+    "slack_channels": {
+      "items": {
+        "type": "string"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "slack_channels_changed_at": {
+      "format": "date-time",
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "visibility": {
+      "enum": [
+        "public",
+        "private"
+      ],
+      "type": "string"
+    },
+    "visible": {
+      "type": "boolean"
+    }
+  },
+  "required": [
+    "project",
+    "visibility",
+    "owner",
+    "person",
+    "member_kind",
+    "visible",
+    "slack_channels",
+    "slack_channels_changed_at",
+    "closed_to_developer_boxes"
+  ],
+  "type": "object"
+}

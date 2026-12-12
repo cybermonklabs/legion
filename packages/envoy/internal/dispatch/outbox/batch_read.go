@@ -43,6 +43,13 @@ type pendingEvent struct {
 	// key the batch orders its sends by keep S. The read comes after the event's write, so an
 	// event that commits after the closing state begins is never sent in the public form.
 	private string
+	// sourceProject is internal source metadata of an issue-less conversation message.
+	// It controls admission and transport without changing the event's public owner or bytes.
+	sourceProject string
+	// maskIssueNames reports whether any project is private or any member is limited.
+	// It is read beside the event, so the public issue-mask path adds no statement.
+	// Role forwards reuse it for their holder checks.
+	maskIssueNames bool
 	// candidates are the owner's events that are due and that the batch's choice of owners found
 	// (readBatch), and windowSize how many of the owner's events the batch read before it kept the
 	// first batchSize due ones: a candidate a window read whole does not hold is one past it.
@@ -162,7 +169,7 @@ var readBatchSQL = `
 	       e.published_destinations, e.refused_destinations, coalesce(ar.slug, ''), coalesce(i.route, ai.route),
 	       coalesce(case when i.claimed_by ->> 'kind' = 'session' then i.claimed_by ->> 'id' end, ''),
 	       coalesce(e.issue_key, e.artifact_id::text, e.project_key), r.due, r.next_attempt_at, r.candidates,
-	       r.window_size, coalesce(` + privateProjectSQL + `, '')
+	       r.window_size, coalesce(` + privateProjectSQL + `, ''), ` + access.AnySightMayWithholdSQL() + `, coalesce(source_message.source_project, '')
 	from ranked r
 	cross join lateral (select * from events where id = r.id limit 1) e
 	left join issues i on i.key = e.issue_key
@@ -173,12 +180,14 @@ var readBatchSQL = `
 	order by r.first, r.id
 `
 
-// eventProjectJoinSQL joins projects p, on its primary key, to the project of an event e as every
-// reader of the log reads it, coalesce(e.project_key, i.project_key, ar.project_key), over the
-// event's issue i and its document ar: an issue's or a document's event has no project_key of its
-// own. Each read that sends an event or a copy of it joins it (readBatchSQL, fallbackEventsQuery,
-// expiryPrivateProjectsQuery), each before privateProjectSQL reads p.
-const eventProjectJoinSQL = `projects p on p.key = coalesce(e.project_key, i.project_key, ar.project_key)`
+// eventProjectJoinSQL joins an event's project, including the internal source project of a
+// conversation-only message. The message lookup is keyed and gated to issue-less message events.
+// It does not change event.Project or add a project-topic copy for a conversation.
+const eventProjectJoinSQL = `messages source_message
+	on e.issue_key is null and e.artifact_id is null and e.project_key is null
+		and e.type like 'message.%'
+		and source_message.id = public.dispatch_uuid_of(coalesce(e.payload->>'message_id', e.payload->>'id'))
+	left join projects p on p.key = coalesce(e.project_key, i.project_key, ar.project_key, source_message.source_project)`
 
 // privateProjectSQL is p's key when that project is closing or private
 // (access.ClosedToDeveloperBoxesSQL), and null otherwise, which each read turns into "": the project
@@ -239,6 +248,8 @@ func readRows(ctx context.Context, deps Deps, inFlight []string) (pending []pend
 			&item.candidates,
 			&item.windowSize,
 			&item.private,
+			&item.maskIssueNames,
+			&item.sourceProject,
 		); err != nil {
 			// pgx scans positionally and treats a failure as fatal to the cursor, so this row ends
 			// the batch and rows.Err() below repeats the same error. e.id and the owner's last_seq

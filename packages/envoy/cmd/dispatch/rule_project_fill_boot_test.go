@@ -10,7 +10,7 @@ import (
 
 // TestTheBootStartsTheRuleProjectFill (plan section 12, the fill's row; section 6, "Where" and "The
 // pass at each start"): the boot takes the lease rule-project-fill and runs the pass this start
-// owes INFRA-7591's copied projects in the background (api.RunRuleProjectFill). On a database no
+// owes the copied projects in the background (api.RunRuleProjectFill). On a database no
 // full pass has reached, it is the full pass, which turns writing on, walks every table and turns
 // reading on. On a database whose copies act, it is the pass at start, and the process answers
 // ready on /healthz while that pass holds a batch open, here a batch a table lock refuses until

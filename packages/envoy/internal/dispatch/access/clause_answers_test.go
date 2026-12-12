@@ -8,10 +8,10 @@ import (
 )
 
 // viewerSettings are the settings the request pool's settings statement sends at the start of each
-// viewer-scoped transaction (plan D2), which the reader functions read.
+// viewer-scoped transaction, which the reader functions read.
 var viewerSettings = []string{"dispatch.viewer_sees", "dispatch.viewer_person", "dispatch.viewer_open", "dispatch.viewer_session", "dispatch.viewer_private", "dispatch.viewer_credential"}
 
-// viewerReaders are plan D2's readers of the viewer settings, each as a statement that answers true
+// viewerReaders are the readers of the viewer settings, each as a statement that answers true
 // when the reader answers its fail-closed default, and false or NULL otherwise: no project seen,
 // not open, no person, no session, a deployment read as one that holds a private project (which
 // takes no fast path), no caller (which the going rule matches to no author), and not the request
@@ -36,7 +36,7 @@ var viewerReaders = map[string]string{
 // "no recipient the viewer may not see" (`not exists (... where not SessionClause(...))`) then
 // admits a row whose recipient the viewer may not see. Each case is read twice, as the clause and
 // as its negation, and both must be a boolean. The readers of the viewer settings, which every
-// policy and owner-run function reads the viewer through (plan D2), each answer their fail-closed
+// policy and owner-run function reads the viewer through, each answer their fail-closed
 // default, never a NULL where a boolean is read, with each setting unset and with each setting the
 // empty string.
 func TestEveryClauseAnswersTrueOrFalseNeverNull(t *testing.T) {
@@ -83,8 +83,8 @@ func TestEveryClauseAnswersTrueOrFalseNeverNull(t *testing.T) {
 	// issue whose node was never stated, and one on an issue nobody holds; a document row that
 	// names neither a project nor a session; and the two project rows the SessionSeesProjectClause
 	// cases read, one with no key or visibility and one private that no access list names.
-	const rows = ` from (select null::text as issue_key, '00000000-0000-4000-8000-000000000001'::uuid as id) message_row,
-		(select 'NOPE-1'::text as issue_key, '00000000-0000-4000-8000-000000000002'::uuid as id) missing_issue_row,
+	const rows = ` from (select null::text as issue_key, '00000000-0000-4000-8000-000000000001'::uuid as id, null::text as source_project) message_row,
+		(select 'NOPE-1'::text as issue_key, '00000000-0000-4000-8000-000000000002'::uuid as id, null::text as source_project) missing_issue_row,
 		(select null::text as project_key, null::text as session_id) document_row,
 		(select null::text as key, null::text as owner, null::text as visibility) no_project_row,
 		(select 'NOPE'::text as key, null::text as owner, 'private'::text as visibility) private_project_row`

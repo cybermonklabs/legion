@@ -16,10 +16,15 @@ import {
   requestApproval,
   withOpenedAsk,
 } from "./api";
-import { drawnField, firstLine, lastLine, readAtHostWidth } from "./ask-header-reader";
+import {
+  drawnField,
+  expectNarrowCard,
+  firstLine,
+  lastLine,
+  readAtHostWidth,
+} from "./ask-header-reader";
 import {
   ANSWERED_BLOCK,
-  ASK_BODY_STACKED,
   ASK_BODY_WIDE,
   asker,
   CARD_HEADER,
@@ -40,9 +45,12 @@ import { asUser } from "./users";
  * header row of both files reads with and no row) a sweep reads each of its widths with: the Inbox
  * card at 1280 px, the margin card beside a 1280 px document, the Inbox card on an iPhone 13, a
  * closed issue's answered block at 1280, 1024, 768 and 390 px, and the same block in the Inbox's
- * narrowest reading pane. Each holds there the seven assertions that file's head names, and what
- * that width draws: the layout the row's width picks, the line each part stands on, and the
- * block's height against `main`'s. The one row that reads no header, "on a phone the empty
+ * narrowest reading pane. Each holds there the shared geometry checks that file's head names.
+ * Card readings also hold its ordered groups, with a single-line asker/session group and time
+ * on that group's line or its single next line. Where `Drawn.kindAboveQuestion` is set, they
+ * also check the kind/question/bullet guard. Each row holds what that width draws: the layout
+ * the row's width picks, the line each part stands on, and the block's height against `main`'s.
+ * The one row that reads no header, "on a phone the empty
  * Request changes reason box and the empty answer box are each two of their lines tall", reads
  * the content height of the empty reason box and of the empty answer box on an iPhone 13, against
  * two of each box's lines. What the rows of both files share is `e2e/ask-header-rows.ts`'s.
@@ -83,7 +91,7 @@ async function blockLayout(header: Locator) {
   };
 }
 
-/** What the block header's two layouts hold wherever they are drawn: none of the seven failures,
+/** What the block header's two layouts hold wherever they are drawn: no shared geometry failure,
  *  the time clear of the copy control and both inside the header, the control on the label's
  *  line. */
 const BLOCK_HEADER_DRAWN = {
@@ -239,7 +247,9 @@ const ledger: FakeSession = {
 };
 
 /** Two anchored asks on one issue's spec: the short-titled planner's, waiting on the reader, and
- *  the long-titled session's, whose turn the reader's question handed back to it. */
+ *  the long-titled session's, whose turn the reader's question handed back to it. Each carries the
+ *  name its row's messages call it by, and the words of its turn line: none on the reader's own
+ *  turn, since the card says whose turn it is only where the turn is not the reader's. */
 async function seedTurns() {
   await setLiveSessions([shortPlanner, ledger]);
   await createProject({ key: "CORE", name: "Core" });
@@ -271,19 +281,37 @@ async function seedTurns() {
   return {
     issue,
     turns: [
-      { ask: yours, asker: shortPlanner, turn: "Waiting on you" },
-      { ask: theirs, asker: ledger, turn: `Waiting on ${ledger.title}` },
+      { ask: yours, asker: shortPlanner, name: "the reader's turn", turn: null },
+      {
+        ask: theirs,
+        asker: ledger,
+        name: `${ledger.title}'s turn`,
+        turn: `Waiting on ${ledger.title}`,
+      },
     ],
   };
 }
 
-/** An ask card's first line at the width its host draws it, read as every sweep reads it: the
- *  width of its ask body, the one condition that picks its layout (`CardAskHeader`: the line
- *  above the question's words at every width, its time in its long form from `ASK_BODY_WIDE`
- *  and its short form below it), the viewport's width, which does not pick it and which a row
- *  reads only to say which reader it stands for, whether the copy control shares the label's
- *  line, and whether the asker's name is drawn whole. The line's end and who asked are read by
- *  their own marks, so a row that lost either says which. */
+/** Fails unless `card`, its header drawn, draws the turn line of `ask` that `turn` says: none
+ *  where it is null, the reader's own turn, else one that reads `turn`. */
+async function expectTurnLine(
+  card: Locator,
+  { ask, name, turn }: { ask: { id: string }; name: string; turn: string | null }
+): Promise<void> {
+  const line = card.getByTestId(`turn-${ask.id}`);
+  if (turn !== null) {
+    await expect(line, `${name}: the card's turn line`).toContainText(turn);
+    return;
+  }
+  await expect(card.locator("[data-ask-header]").first()).toBeVisible();
+  await expect(line, `${name}: the card draws a turn line on the reader's own turn`).toHaveCount(0);
+}
+
+/** An ask card's header at the width its host draws it, read as every sweep reads it: the body
+ *  width that picks its layout, the viewport's width, whether the copy control shares the
+ *  label's line, and whether the asker's name is drawn whole. Below `ASK_BODY_WIDE`, the label
+ *  and copy control stand on the first line and provenance on the second, with a one-line name.
+ *  The time uses its long form from that width and its short form below it. */
 async function cardLine(card: Locator, name: string) {
   await expect(card.locator("[data-ask-header] [data-copy-ref] button")).toBeVisible();
   const viewport = card.page().viewportSize();
@@ -297,6 +325,9 @@ async function cardLine(card: Locator, name: string) {
   const asker = drawnField(reading, "name");
   if (reading.row === null) {
     throw new Error(`the card draws no first line's end: ${reading.failures.join("; ")}`);
+  }
+  if (reading.width < ASK_BODY_WIDE) {
+    expectNarrowCard(reading, name);
   }
   return {
     askerWhole: asker.drawn >= asker.whole - 0.5,
@@ -315,15 +346,15 @@ test("the Inbox card's copy control is on the label's line at the end of its fir
   try {
     const page = await alice.newPage();
     await page.goto("/");
-    for (const { ask, asker: author, turn } of turns) {
+    for (const entry of turns) {
+      const { ask, asker: author, name } = entry;
       const card = await askCard(page, ask.id);
-      await expect(card.getByTestId(`turn-${ask.id}`)).toContainText(turn);
+      await expectTurnLine(card, entry);
       const line = await cardLine(card, `${author.title} · ${author.session_id}`);
-      expect(line.failures, `${turn}: the Inbox card's header at its own width`).toEqual([]);
-      // The reading pane at 1280 px draws an ask body under `ASK_BODY_WIDE`, the first line above
-      // the question's words; the copy control keeps the label's line there as at every width the
-      // sweeps read (`ask-header-sweep.e2e.ts`).
-      expect(line.copyOnLabelLine, `${turn}: the copy control is on the label's line`).toBe(true);
+      expect(line.failures, `${name}: the Inbox card's header at its own width`).toEqual([]);
+      // The reading pane at 1280 px draws a narrow, two-line header above the question; the
+      // copy control keeps the label's first line at every width the sweeps read.
+      expect(line.copyOnLabelLine, `${name}: the copy control is on the label's line`).toBe(true);
     }
   } finally {
     await alice.close();
@@ -339,19 +370,20 @@ test("the margin card's copy control is on the label's line, above the question'
     const page = await alice.newPage();
     await page.goto(`/issues/${issue.key}`);
     await page.getByRole("tab", { name: "Spec" }).click();
-    for (const { ask, asker: author, turn } of turns) {
+    for (const entry of turns) {
+      const { ask, asker: author, name } = entry;
       const card = marginCard(page, ask.id);
-      await expect(card.getByTestId(`turn-${ask.id}`)).toContainText(turn);
+      await expectTurnLine(card, entry);
       const line = await cardLine(card, `${author.title} · ${author.session_id}`);
-      expect(line.failures, `${turn}: the margin card's header at its own width`).toEqual([]);
-      // The margin: an ask body under `ASK_BODY_WIDE`, the first line above the question's words.
+      expect(line.failures, `${name}: the margin card's header at its own width`).toEqual([]);
+      // The margin: an ask body under `ASK_BODY_WIDE`, with provenance on the second line.
       // The viewport check does not pick that layout; it says this row reads the margin as a
       // desktop reader does, at `md` or wider.
-      expect(line.viewport, `${turn}: the viewport is md or wider`).toBeGreaterThanOrEqual(768);
-      expect(line.body, `${turn}: the margin card's body is under 32rem`).toBeLessThan(
+      expect(line.viewport, `${name}: the viewport is md or wider`).toBeGreaterThanOrEqual(768);
+      expect(line.body, `${name}: the margin card's body is under 32rem`).toBeLessThan(
         ASK_BODY_WIDE
       );
-      expect(line.copyOnLabelLine, `${turn}: the copy control is on the label's line`).toBe(true);
+      expect(line.copyOnLabelLine, `${name}: the copy control is on the label's line`).toBe(true);
     }
   } finally {
     await alice.close();
@@ -380,36 +412,36 @@ test("on a phone the Inbox card's copy control is on the label's line above the 
   try {
     const page = await alice.newPage();
     await page.goto("/");
-    for (const { ask, asker: author, turn } of turns) {
+    for (const entry of turns) {
+      const { ask, asker: author, name } = entry;
       const card = await askCard(page, ask.id);
-      await expect(card.getByTestId(`turn-${ask.id}`)).toContainText(turn);
+      await expectTurnLine(card, entry);
       const title = `${author.title} · ${author.session_id}`;
       const line = await cardLine(card, title);
-      expect(line.failures, `${turn}: the phone card's header at its own width`).toEqual([]);
-      // A phone: an ask body under `ASK_BODY_STACKED`, the first line above the question's
-      // words, where each of the line's parts takes a line of its own before it gives up width.
-      // The viewport check does not pick that layout; it says this row reads the card as a phone
-      // does, under `md`, where the copy control and the live link are 44 px touch boxes.
-      expect(line.viewport, `${turn}: the viewport is under md`).toBeLessThan(768);
-      expect(line.body, `${turn}: the phone card's body is under 20rem`).toBeLessThan(
-        ASK_BODY_STACKED
+      expect(line.failures, `${name}: the phone card's header at its own width`).toEqual([]);
+      // A phone: an ask body under `ASK_BODY_WIDE`, with kind/state/copy on the first line and
+      // provenance on the second. The viewport check identifies a phone, under `md`, where the
+      // copy control and the live link are 44 px touch boxes.
+      expect(line.viewport, `${name}: the viewport is under md`).toBeLessThan(768);
+      expect(line.body, `${name}: the phone card's body is under 32rem`).toBeLessThan(
+        ASK_BODY_WIDE
       );
-      expect(line.copyOnLabelLine, `${turn}: the copy control is on the label's line`).toBe(true);
+      expect(line.copyOnLabelLine, `${name}: the copy control is on the label's line`).toBe(true);
       await expect(card.locator(`[data-ask-header] [title="${title}"]`)).toHaveText(author.title);
       // A name that fits its line is drawn whole. The agent's own title does not fit a phone's
       // line beside the live link and the time, so it truncates there whatever the copy control
       // does, and its tooltip holds it whole.
       if (author === ledger) continue;
-      expect(line.askerWhole, `${turn}: the asker's name is not cut short`).toBe(true);
+      expect(line.askerWhole, `${name}: the asker's name is not cut short`).toBe(true);
     }
     // The answer box draws two of its lines, its placeholder's two at a phone's width: the touch
     // floor's 44 px (`web/src/styles.css`) is one line, which cut the placeholder mid-line.
-    for (const { ask, turn } of turns) {
+    for (const { ask, name } of turns) {
       const box = await textBox((await askCard(page, ask.id)).locator("[data-ask-answer]"));
-      expect(box.line, `${turn}: the answer box has no line height in px`).toBeGreaterThan(0);
+      expect(box.line, `${name}: the answer box has no line height in px`).toBeGreaterThan(0);
       expect(
         box.content,
-        `${turn}: the answer box is under two of its lines tall`
+        `${name}: the answer box is under two of its lines tall`
       ).toBeGreaterThanOrEqual(2 * box.line - 0.5);
     }
   } finally {

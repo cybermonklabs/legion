@@ -29,12 +29,12 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/files"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
-	"github.com/sjawhar/envoy/internal/dispatch/processes"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
@@ -176,9 +176,16 @@ const issueUploadRoute = http.MethodPost + " /api/v1/issues/{key}/artifacts"
 // stored answer, a first upload still running, one that committed and lost its answer - goes on to
 // that layer whatever the issue's state now: an upload that landed before the issue closed is
 // replayed its 201, and one still running is told KEY_IN_FLIGHT, unspooled, until the first
-// answers.
+// answers. A request whose run withinGoingRun refused and left to its key (goingRunRefused) goes on
+// to that layer before anything here is looked at, so the layer answers it from the key alone, and
+// a key that stops answering between the two looks is answered the run's refusal here as on every
+// other route.
 func (s *server) refuseUploadToAClosedIssue(handler http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
+		if _, refused := r.Context().Value(goingRunRefusedKey{}).(goingRunRefused); refused {
+			handler(w, r)
+			return
+		}
 		requestKey, keyed, err := requestKeyHeader(r)
 		if keyed && err != nil {
 			handler(w, r)
@@ -207,12 +214,8 @@ func (s *server) refuseUploadToAClosedIssue(handler http.HandlerFunc) http.Handl
 		// key holds, and a check that failed is answered with its own error.
 		var ownerRefusal *apiError
 		if keyed && errors.As(refusal, &ownerRefusal) && ownerRefusal.statusFor(r) < http.StatusInternalServerError {
-			answers, err := s.requestKeyAnswersItself(r.Context(), requestKeyLogin(actor, human), requestKey)
-			if err != nil {
-				// As the keyed layer answers its own failed lookup: under the key, which nothing has
-				// claimed, so the client asks again under it.
-				w.Header().Set(contracts.IdempotencyKeyHeader, requestKey)
-				s.writeHandlerError(w, r, err)
+			answers, failed := s.lookUpRequestKeyAnswers(r.Context(), w, r, requestKeyLogin(actor, human), requestKey)
+			if failed {
 				return
 			}
 			if answers {
@@ -231,17 +234,57 @@ type artifactUploadResponse struct {
 	Version  model.Version  `json:"version"`
 }
 
-// uploadAnswer is the body an upload answers, built on q - the upload's own transaction - once
-// every write of the upload is made and before it commits (storeArtifact), given the artifact and
-// the version as the upload wrote them: /api/v1's (answerUploadV1) or /api/v2's
-// (uploadArtifactV2). An error it returns rolls the upload back and is answered in place of the
-// body.
+// uploadAnswer builds the body from the artifact and version: /api/v1's answerUploadV1 or
+// /api/v2's answerUploadV2. On the first attempt q is the upload's transaction, after its
+// writes and before it commits, so an error rolls the upload back.
 type uploadAnswer func(ctx context.Context, q queryer, artifact model.Artifact, version model.Version) (any, error)
 
 // answerUploadV1 is the body the /api/v1 uploads answer: the artifact with the versions the
 // upload read it with, and the version it wrote. It reads nothing.
 func answerUploadV1(_ context.Context, _ queryer, artifact model.Artifact, version model.Version) (any, error) {
-	return artifactUploadResponse{Artifact: artifact, Version: version}, nil
+	return uploadBodyV1(artifact, version), nil
+}
+
+func uploadBodyV1(artifact model.Artifact, version model.Version) artifactUploadResponse {
+	return artifactUploadResponse{Artifact: artifact, Version: version}
+}
+
+// uploadRecovery identifies the version the keyed upload committed.
+type uploadRecovery struct {
+	ArtifactID string `json:"artifact_id"`
+	Version    int    `json:"version"`
+}
+
+// replayUpload reads the upload's committed artifact and version without writing another version.
+// replayKeptOrRecovered replays a kept answer before reaching here; only that answer carries write
+// advice.
+func (s *server) replayUpload(buildBody func(context.Context, *http.Request, model.Artifact, model.Version) (any, error)) func(w http.ResponseWriter, r *http.Request, point uploadRecovery, stored []byte) {
+	return func(w http.ResponseWriter, r *http.Request, point uploadRecovery, _ []byte) {
+		ctx, pool := r.Context(), s.deps.Store.Pool
+		artifact, err := s.loadArtifact(ctx, pool, point.ArtifactID)
+		if err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+		// loadArtifact reads versions in number order (artifactVersionsStatement).
+		index, found := slices.BinarySearchFunc(artifact.Versions, point.Version, func(v model.Version, number int) int {
+			return cmp.Compare(v.Number, number)
+		})
+		if !found {
+			err := pgx.ErrNoRows
+			if requestAPIVersion(r) == apiV2 {
+				err = errorf(apicode.VersionNotFound, "%s has no version %d", artifact.Name, point.Version)
+			}
+			s.writeHandlerError(w, r, err)
+			return
+		}
+		body, err := buildBody(ctx, r, artifact, artifact.Versions[index])
+		if err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+		WriteJSON(w, http.StatusCreated, body)
+	}
 }
 
 // errMarkdownDocumentTooLarge is the refusal of text longer than maxDocumentMarkdownBytes that an
@@ -331,6 +374,11 @@ func (s *server) storeUpload(w http.ResponseWriter, r *http.Request, input artif
 	if !ok {
 		return
 	}
+	// The summary is free text, stored with line feeds alone (pmdoc.LineFeeds), as every free text
+	// a write stores is. The name is an identifier, trimmed and stored as before: each reader of
+	// the upload warned of one that holds a lone carriage return before it trimmed the name
+	// (warnOfALoneCR).
+	input.summary = pmdoc.LineFeeds(input.summary)
 	if input.name == "" {
 		writeError(w, r, apicode.InvalidArtifact, "artifact name is required")
 		return
@@ -414,6 +462,7 @@ func (s *server) jsonArtifactUpload(w http.ResponseWriter, r *http.Request) (art
 		return artifactUploadInput{}, false
 	}
 	logUndeclaredMembers(r, &body, read.Bytes())
+	warnOfALoneCR(r, "name", body.Name)
 	input, err := jsonUploadInput(body)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -529,7 +578,9 @@ func (s *server) multipartArtifactUpload(w http.ResponseWriter, r *http.Request)
 	if !read {
 		return artifactUploadInput{}, false
 	}
-	name := strings.TrimSpace(r.FormValue("name"))
+	sentName := r.FormValue("name")
+	warnOfALoneCR(r, "name", sentName)
+	name := strings.TrimSpace(sentName)
 	file, header, err := r.FormFile("file")
 	if len(r.MultipartForm.Value["content"]) > 0 {
 		if err == nil {
@@ -699,7 +750,7 @@ func (s *server) writeUploadNoTokenError(w http.ResponseWriter, r *http.Request,
 // from its row (fleetServesFilesFromRows, read here in the read phase through db).
 func (s *server) queueFileVersion(
 	ctx context.Context,
-	db processes.Querier,
+	db store.Queryer,
 	ledger *docs.Ledger,
 	artifactID string,
 	input artifactUploadInput,
@@ -762,6 +813,17 @@ func newestFileVersion(ctx context.Context, q queryer, kind, artifactID string) 
 	return versions[0], nil
 }
 
+// personScoped reports whether a bearer's document write is the person's own, its credential
+// holding the person scope, so the write's context is marked as theirs (docs.WithPersonScope): an
+// agent's write may not drop or retype an answered ask's block (docs.ErrAnsweredAskKept), and a
+// person's may. A browser's actor is the person already, so only a bearer's credential is read,
+// whose recorded actor, the session it names, cannot say. It is read before the write's
+// transaction opens: resolving a personal token reads the pool, which a request holding the
+// transaction's connection may not (store.Pool's guard).
+func (s *server) personScoped(r *http.Request, actor model.Actor) bool {
+	return actor.Kind != "user" && s.callerHoldsScope(r, model.ScopePerson)
+}
+
 func (s *server) storeArtifact(
 	w http.ResponseWriter,
 	r *http.Request,
@@ -780,406 +842,434 @@ func (s *server) storeArtifact(
 	if !s.putUploadedFile(w, r, writer, kind, sha, input, target) {
 		return
 	}
-	tx, err := s.begin(r.Context())
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
-	defer tx.Rollback(r.Context())
-	// The upload runs in two phases (write_queue.go): every lock, read and the document work run
-	// here, holding no transaction id, and each write - the artifact, the document's, the version,
-	// the event - is queued at the point it is made, for Commit to run back to back.
-	documentCtx, ledger := s.deps.Docs.Join(r.Context(), tx)
-	defer ledger.Discard()
-	var issueStatus *string
-	var project, session *string
-	switch {
-	case target.Session != "":
-		session = &target.Session
-		if err := lockAgentArtifacts(r.Context(), tx, target.Session); err != nil {
-			s.writeHandlerError(w, r, err)
-			return
+	personScoped := kind == "doc" && s.personScoped(r, actor)
+	s.retryWrite(w, r, "store artifact", func(r *http.Request, tx pgx.Tx) {
+		var err error
+		defer tx.Rollback(r.Context())
+		// The upload runs in two phases (write_queue.go): every lock, read and the document work run
+		// here, holding no transaction id, and each write - the artifact, the document's, the version,
+		// the event - is queued at the point it is made, for Commit to run back to back.
+		documentCtx, ledger := s.deps.Docs.Join(r.Context(), tx)
+		defer ledger.Discard()
+		if personScoped {
+			documentCtx = docs.WithPersonScope(documentCtx)
 		}
-	case target.IssueKey != nil:
-		issueStatus, err = s.requireOpenOwnerStatus(r.Context(), tx, issueOwner(*target.IssueKey))
-		if err != nil {
-			s.writeHandlerError(w, r, err)
-			return
-		}
-		if err := tx.QueryRow(r.Context(), `select project_key from issues where key = $1`, *target.IssueKey).Scan(&project); err != nil {
-			s.writeHandlerError(w, r, err)
-			return
-		}
-	default:
-		loaded, err := s.loadProject(r.Context(), tx, target.Project)
-		if err != nil {
-			s.writeHandlerError(w, r, err)
-			return
-		}
-		project = &loaded.Key
-		if err := docs.LockProjectArtifacts(r.Context(), tx, loaded.Key); err != nil {
-			s.writeHandlerError(w, r, err)
-			return
-		}
-	}
-	var artifact model.Artifact
-	// created is an upload that made its artifact, and converted one that made a file or an image
-	// at a role's slug that role's document (below): neither artifact has a document state yet.
-	var created, converted bool
-	// The node of a document this upload creates, which docs.QueueNewArtifact writes before its
-	// row, in the project of the issue or the project that owns it, or between the parties of the
-	// conversation that does, and which this route states under the event it appends, or at the
-	// sentinel where its owner records none (artifactTarget.ownsEvents). A ref_key past the
-	// store's address bound is no node of it (graphstore.AddressFits), as every writer of the
-	// store leaves such an address out.
-	var documentNode graphstore.Uncaused
-	artifact, err = s.findArtifactByNameOrSlug(r.Context(), tx, target, input.name)
-	if errors.Is(err, pgx.ErrNoRows) {
-		created = true
-		if refusal := newArtifactNameRefusal(input.name); refusal != nil {
-			s.writeHandlerError(w, r, refusal)
-			return
-		}
-		slug, err := s.nextArtifactSlug(r.Context(), tx, target, input.name)
-		if err != nil {
-			s.writeHandlerError(w, r, err)
-			return
-		}
-		if err := refuseFileUnderRoleName(r.Context(), tx, writer, target, kind, input.name, nil, slug); err != nil {
-			s.writeHandlerError(w, r, err)
-			return
-		}
-		if refusal := newArtifactKeyRefusal(target, slug); refusal != nil {
-			s.writeHandlerError(w, r, refusal)
-			return
-		}
-		// The role the insert below writes, which the minted slug decides. A create with no
-		// content takes none of the documents Dispatch makes itself, so every spelling of the
-		// name that gives one of their slugs is refused.
-		role := documentRole(target, kind, slug)
-		if input.blank && role != nil {
-			s.writeHandlerError(w, r, createRoleNameRefusal(input.name, slug, *role))
-			return
-		}
-		artifact, documentNode, err = docs.QueueNewArtifact(r.Context(), ledger, docs.NewArtifact{
-			IssueKey: target.IssueKey, Project: project, Session: session, RefPrefix: target.refPrefix(),
-			Slug: slug, Name: input.name, Kind: kind, Role: role, CreatedBy: actor,
-		})
-		if err != nil {
-			s.writeHandlerError(w, r, err)
-			return
-		}
-	} else if err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	} else if err := refuseFileUnderRoleName(r.Context(), tx, writer, target, kind, input.name, &artifact, ""); err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	} else if artifact.Kind != kind {
-		// A Markdown upload under the name of an issue's role document that an earlier upload
-		// stored as a file or an image - before fileUnderRoleNameRefusal, or from a client that
-		// typed the upload by its path - makes it that document, as its next version: the reader
-		// that finds the document by its slug already reads it as the plan, the Verification
-		// document or the decisions document. One
-		// statement sets both columns, since artifacts_role_is_an_issue_document holds a role to
-		// a document. The file's versions keep their rows, and a reader of a version decides
-		// by what that version stores (serveArtifactVersion). Every other change of kind is
-		// refused: a document never becomes a file, an artifact at any other slug keeps its kind,
-		// and a write with no content makes no document of one that exists.
-		role := documentRole(target, kind, artifact.Slug)
-		if role == nil || input.blank {
-			s.writeHandlerError(w, r, artifactKindMismatch(input.name, artifact, kind))
-			return
-		}
-		// The update is a write: queued here, ahead of the
-		// version's, and run in the write phase, so the read phase - the seed's parse and render
-		// among it - holds no transaction id. The read phase reads the new kind and role off the
-		// row in hand, as it reads the role repair's below.
-		if err := queueExec(ledger, `update artifacts set kind = 'doc', role = $2 where id = $1 and kind <> 'doc'`, artifact.ID, *role); err != nil {
-			s.writeHandlerError(w, r, err)
-			return
-		}
-		artifact.Kind, artifact.Role = kind, *role
-		converted = true
-	} else if input.blank {
-		s.writeHandlerError(w, r, blankWriteToADocumentThatExists(input.name, artifact))
-		return
-	}
-	// A document the release before this one created during the rolling deploy carries no role:
-	// migration 20261102110000 backfills the rows that existed when it ran, and that release
-	// writes none of its own. Until the role is set the document is invisible to every reader
-	// that looks for an issue's Verification or plan document by it, so the next version written
-	// under the row repairs it from the same slug that would have set it. The slug is unique
-	// within the owner, so at most one row per issue can take either role and the partial unique
-	// index artifacts_issue_role holds. The repair is a write like every other this route makes:
-	// it is queued here and runs in the write phase, and the row in hand carries the role from
-	// here on, so the reads that follow it in this transaction read the role it writes.
-	if !created && artifact.Role == "" {
-		if role := documentRole(target, artifact.Kind, artifact.Slug); role != nil {
-			if err := queueExec(ledger, `
-				update artifacts set role = $2 where id = $1 and role is null
-			`, artifact.ID, *role); err != nil {
+		var issueStatus *string
+		var project, session *string
+		switch {
+		case target.Session != "":
+			session = &target.Session
+			if err := lockAgentArtifacts(r.Context(), tx, target.Session); err != nil {
 				s.writeHandlerError(w, r, err)
 				return
 			}
-			artifact.Role = *role
+		case target.IssueKey != nil:
+			issueStatus, err = s.requireOpenOwnerStatus(r.Context(), tx, issueOwner(*target.IssueKey))
+			if err != nil {
+				s.writeHandlerError(w, r, err)
+				return
+			}
+			if err := tx.QueryRow(r.Context(), `select project_key from issues where key = $1`, *target.IssueKey).Scan(&project); err != nil {
+				s.writeHandlerError(w, r, err)
+				return
+			}
+		default:
+			loaded, err := s.loadProject(r.Context(), tx, target.Project)
+			if err != nil {
+				s.writeHandlerError(w, r, err)
+				return
+			}
+			project = &loaded.Key
+			if err := docs.LockProjectArtifacts(r.Context(), tx, loaded.Key); err != nil {
+				s.writeHandlerError(w, r, err)
+				return
+			}
 		}
-	}
-	// The check of who writes an issue's spec or Verification document, on the row as this upload
-	// leaves it - a new one with the role its slug gave it, an older one with its role repaired -
-	// before the first document call, so an upload that would change nothing is refused too. It
-	// judges a file as well as a document: a file row whose slug is verification-md, which takes no
-	// role, is the issue's Verification document by that slug (specWriterDocumentName). Where a
-	// file store holds files, the same check answered a file first, before its object was written
-	// (refuseUploadBeforeItsObject); this one decides, under the owner's lock.
-	if target.IssueKey != nil {
-		if err := refuseSpecWriterOfDocument(r.Context(), tx, writer, artifact); err != nil {
+		var artifact model.Artifact
+		// created is an upload that made its artifact, and converted one that made a file or an image
+		// at a role's slug that role's document (below): neither artifact has a document state yet.
+		var created, converted bool
+		// The node of a document this upload creates, which docs.QueueNewArtifact writes before its
+		// row, in the project of the issue or the project that owns it, or between the parties of the
+		// conversation that does, and which this route states under the event it appends, or at the
+		// sentinel where its owner records none (artifactTarget.ownsEvents). A ref_key past the
+		// store's address bound is no node of it (graphstore.AddressFits), as every writer of the
+		// store leaves such an address out.
+		var documentNode graphstore.Uncaused
+		artifact, err = s.findArtifactByNameOrSlug(r.Context(), tx, target, input.name)
+		if errors.Is(err, pgx.ErrNoRows) {
+			created = true
+			if refusal := newArtifactNameRefusal(input.name); refusal != nil {
+				s.writeHandlerError(w, r, refusal)
+				return
+			}
+			if refusal := decisionsAreNodes(target, input.name); refusal != nil {
+				s.writeHandlerError(w, r, refusal)
+				return
+			}
+			slug, err := s.nextArtifactSlug(r.Context(), tx, target, input.name)
+			if err != nil {
+				s.writeHandlerError(w, r, err)
+				return
+			}
+			if err := refuseFileUnderRoleName(r.Context(), tx, writer, target, kind, input.name, nil, slug); err != nil {
+				s.writeHandlerError(w, r, err)
+				return
+			}
+			if refusal := newArtifactKeyRefusal(target, slug); refusal != nil {
+				s.writeHandlerError(w, r, refusal)
+				return
+			}
+			// The role the insert below writes, which the minted slug decides. A create with no
+			// content takes none of the documents Dispatch makes itself, so every spelling of the
+			// name that gives one of their slugs is refused.
+			role := documentRole(target, kind, slug)
+			if input.blank && role != nil {
+				s.writeHandlerError(w, r, createRoleNameRefusal(input.name, slug, *role))
+				return
+			}
+			artifact, documentNode, err = docs.QueueNewArtifact(r.Context(), ledger, docs.NewArtifact{
+				IssueKey: target.IssueKey, Project: project, Session: session, RefPrefix: target.refPrefix(),
+				Slug: slug, Name: input.name, Kind: kind, Role: role, CreatedBy: actor,
+			})
+			if err != nil {
+				s.writeHandlerError(w, r, err)
+				return
+			}
+		} else if err != nil {
 			s.writeHandlerError(w, r, err)
 			return
-		}
-	}
-	// A project artifact's owner is the artifact itself, and until here this transaction has not
-	// taken its lock: the issue branch above locks its issue, but this one only read its project.
-	// For a document the document service takes that lock itself, before the room, when the write
-	// below joins the document (docs' joinLiveWrite, lockArtifactOwner), so it is not this line that
-	// keeps the upload from running room -> owner against a settlement's owner -> room. A file is
-	// written by this route alone, with no document service call, and this line is the one lock it
-	// takes before its version's insert; without it the upload would meet the owner's lock only in
-	// its event's append, after that insert, holding a transaction id.
-	if target.IssueKey == nil && target.Session == "" && !created {
-		if err := s.requireOpenOwner(r.Context(), tx, ownerForArtifact(artifact)); err != nil {
+		} else if err := refuseFileUnderRoleName(r.Context(), tx, writer, target, kind, input.name, &artifact, ""); err != nil {
 			s.writeHandlerError(w, r, err)
 			return
+		} else if artifact.Retired {
+			s.writeHandlerError(w, r, readRetiredDocumentRefusal(r.Context(), tx, artifact, input.name))
+			return
+		} else if artifact.Kind != kind {
+			// A Markdown upload under the name of an issue's role document that an earlier upload
+			// stored as a file or an image - before fileUnderRoleNameRefusal, or from a client that
+			// typed the upload by its path - makes it that document, as its next version: the reader
+			// that finds the document by its slug already reads it as the plan or the Verification
+			// document. One statement sets both columns, since artifacts_role_is_an_issue_document
+			// holds a role to a document. The file's versions keep their rows, and a reader of a
+			// version decides by what that version stores (serveArtifactVersion). Every other change
+			// of kind is refused: a document never becomes a file, an artifact at any other slug keeps
+			// its kind, and a write with no content makes no document of one that exists.
+			role := documentRole(target, kind, artifact.Slug)
+			if role == nil || input.blank {
+				s.writeHandlerError(w, r, artifactKindMismatch(input.name, artifact, kind))
+				return
+			}
+			// The update is a write: queued here, ahead of the
+			// version's, and run in the write phase, so the read phase - the seed's parse and render
+			// among it - holds no transaction id. The read phase reads the new kind and role off the
+			// row in hand, as it reads the role repair's below.
+			if err := queueExec(ledger, `update artifacts set kind = 'doc', role = $2 where id = $1 and kind <> 'doc'`, artifact.ID, *role); err != nil {
+				s.writeHandlerError(w, r, err)
+				return
+			}
+			artifact.Kind, artifact.Role = kind, *role
+			converted = true
+		} else if input.blank {
+			s.writeHandlerError(w, r, blankWriteToADocumentThatExists(input.name, artifact))
+			return
 		}
-	}
+		// A document the release before this one created during the rolling deploy carries no role:
+		// migration 20261102110000 backfills the rows that existed when it ran, and that release
+		// writes none of its own. Until the role is set the document is invisible to every reader
+		// that looks for an issue's Verification or plan document by it, so the next version written
+		// under the row repairs it from the same slug that would have set it. The slug is unique
+		// within the owner, so at most one row per issue can take either role and the partial unique
+		// index artifacts_issue_role holds. The repair is a write like every other this route makes:
+		// it is queued here and runs in the write phase, and the row in hand carries the role from
+		// here on, so the reads that follow it in this transaction read the role it writes.
+		if !created && artifact.Role == "" {
+			if role := documentRole(target, artifact.Kind, artifact.Slug); role != nil {
+				if err := queueExec(ledger, `
+				update artifacts set role = $2 where id = $1 and role is null
+			`, artifact.ID, *role); err != nil {
+					s.writeHandlerError(w, r, err)
+					return
+				}
+				artifact.Role = *role
+			}
+		}
+		// The check of who writes an issue's spec or Verification document, on the row as this upload
+		// leaves it - a new one with the role its slug gave it, an older one with its role repaired -
+		// before the first document call, so an upload that would change nothing is refused too. It
+		// judges a file as well as a document: a file row whose slug is verification-md, which takes no
+		// role, is the issue's Verification document by that slug (specWriterDocumentName). Where a
+		// file store holds files, the same check answered a file first, before its object was written
+		// (refuseUploadBeforeItsObject); this one decides, under the owner's lock.
+		if target.IssueKey != nil {
+			if err := refuseSpecWriterOfDocument(r.Context(), tx, writer, artifact); err != nil {
+				s.writeHandlerError(w, r, err)
+				return
+			}
+		}
+		// A project artifact's owner is the artifact itself, and until here this transaction has not
+		// taken its lock: the issue branch above locks its issue, but this one only read its project.
+		// For a document the document service takes that lock itself, before the room, when the write
+		// below joins the document (docs' joinLiveWrite, lockArtifactOwner), so it is not this line that
+		// keeps the upload from running room -> owner against a settlement's owner -> room. A file is
+		// written by this route alone, with no document service call, and this line is the one lock it
+		// takes before its version's insert; without it the upload would meet the owner's lock only in
+		// its event's append, after that insert, holding a transaction id.
+		if target.IssueKey == nil && target.Session == "" && !created {
+			if err := s.requireOpenOwner(r.Context(), tx, ownerForArtifact(artifact)); err != nil {
+				s.writeHandlerError(w, r, err)
+				return
+			}
+			// The find above read the row before this lock, and a retirement takes it too
+			// (docs.RetireDocument): one committed since is read here, under it. An issue's upload
+			// finds its document under its issue's lock already, which is the lock a retirement of
+			// that document takes, and an agent's conversation holds no document.
+			if err := refuseRetiredUnderOwnerLock(r.Context(), tx, artifact, input.name); err != nil {
+				s.writeHandlerError(w, r, err)
+				return
+			}
+		}
 
-	var version model.Version
-	var documentSummary *string
-	if input.summary != "" {
-		documentSummary = &input.summary
-	}
-	var documentMarkdown string
-	// documentReadBack is the rendering this write stored, read back by its own parse (docs'
-	// Ledger.ReadBackOf), which the task count and the advice's blocks read in place of parsing
-	// the same markdown again (docs.RecordWrittenTaskProgress, documentBlocksFor).
-	var documentReadBack *pmdoc.Node
-	var documentChanges model.ReferenceChanges
-	// indexedBlocks is what the block index stated in the node and tuple store, which waits for
-	// the event this upload queues below: that event is the cause every node and tuple of the
-	// pass carries, and no tuple may be updated once appended.
-	var indexedBlocks graphstore.Uncaused
-	// A first upload under a name the owner holds nothing under replaces nothing, so a token names
-	// a version that is not there: the caller read something this owner does not hold, or another
-	// writer has taken the name since. The caller believed its write was conditional, so it is
-	// refused rather than taken, as a token is where the artifact has none (uploadNoTokenRefusal).
-	// This is the one statement of that rule, a document's and a file's alike; a file's upload is
-	// held to it before its object is written too (refuseUploadBeforeItsObject).
-	if (created || converted) && input.precondition != nil {
-		s.writeUploadNoTokenError(w, r, input.name)
-		return
-	}
-	if kind == "doc" {
-		// An upload over a document that already exists replaces every word of it, so it names
-		// the token of the version it is replacing, which the write checks on the tree it reads
-		// under its own lock (docs.Service.ReplaceText). One that names none is taken unchecked, as
-		// it was before #3000, and counted once it commits (noteUnguardedReplacement): the refusal
-		// of a missing token comes back once every deployed client sends one (INFRA-4980). A
-		// repair - a live tree outside the Proof schema, which has no token for anyone to name -
-		// names none by design. A role file converted above has no live document tree to replace,
-		// so its text is seeded, as a new document's is.
-		written, err := docs.WriteDocumentText(documentCtx, s.deps.Docs, artifact.ID, string(input.content), actor, documentSummary, created || converted, input.precondition)
-		if err != nil {
-			// The document service knows the tree a token missed and nothing of this route's
-			// own; the refusal the client reads is worded where the two meet. Nothing is
-			// written: every write of this upload was queued, and Commit never runs.
-			s.writeUploadDocumentError(w, r, tx, err, input.name, artifact.ID)
+		var version model.Version
+		var documentSummary *string
+		if input.summary != "" {
+			documentSummary = &input.summary
+		}
+		var documentMarkdown string
+		// documentReadBack is the rendering this write stored, read back by its own parse (docs'
+		// Ledger.ReadBackOf), which the task count and the advice's blocks read in place of parsing
+		// the same markdown again (docs.RecordWrittenTaskProgress, documentBlocksFor).
+		var documentReadBack *pmdoc.Node
+		var documentChanges model.ReferenceChanges
+		// indexedBlocks is what the block index stated in the node and tuple store, which waits for
+		// the event this upload queues below: that event is the cause every node and tuple of the
+		// pass carries, and no tuple may be updated once appended.
+		var indexedBlocks graphstore.Uncaused
+		// A first upload under a name the owner holds nothing under replaces nothing, so a token names
+		// a version that is not there: the caller read something this owner does not hold, or another
+		// writer has taken the name since. The caller believed its write was conditional, so it is
+		// refused rather than taken, as a token is where the artifact has none (uploadNoTokenRefusal).
+		// This is the one statement of that rule, a document's and a file's alike; a file's upload is
+		// held to it before its object is written too (refuseUploadBeforeItsObject).
+		if (created || converted) && input.precondition != nil {
+			s.writeUploadNoTokenError(w, r, input.name)
 			return
 		}
-		documentMarkdown, version, documentReadBack, documentChanges, indexedBlocks = written.Markdown, written.Version, written.ReadBack, written.Changes, written.Blocks
-	} else {
-		// An upload over a file or an image that already exists names the token of the version
-		// it is replacing, as a document's does, checked here under the owner's lock against the
-		// newest of the versions this transaction loaded with the artifact under that lock (none,
-		// for a row with no version, has no token); one that names none is taken unchecked and
-		// counted once it commits, as a document's is. A first upload reaches here naming none,
-		// since one naming a token was refused above, so refuseFileBase passes it.
-		var standing model.Version
-		if count := len(artifact.Versions); count > 0 {
-			standing = artifact.Versions[count-1]
-		}
-		if s.refuseFileBase(w, r, kind, input.name, input.precondition, standing) {
-			return
-		}
-		version, err = s.queueFileVersion(r.Context(), tx, ledger, artifact.ID, input, sha, documentSummary, actor)
-		if err != nil {
-			s.writeHandlerError(w, r, err)
-			return
-		}
-	}
-	var diff *string
-	if !created && kind == "doc" {
-		// This route writes its version itself rather than through the document service, so its
-		// open approval request follows that version just as every other version write does. An
-		// upload is no settlement's version, so the request moves to its agent whatever text it
-		// stores (docs.MoveApprovalAsk). The move's writes and its event are queued after the
-		// version's; Commit publishes the event before this route publishes its own.
-		if err := docs.MoveApprovalAsk(
-			documentCtx, tx, s.deps.Events, artifact.ID, version, documentMarkdown, actor, false, s.deps.Origins,
-		); err != nil {
-			s.writeHandlerError(w, r, err)
-			return
-		}
-		// It carries the document's newest approval as every version the document service writes
-		// does (docs.carryApproval): when its text is the approved text again, or when every
-		// difference from it is a carry case - the server-owned ask attributes an upload drops -
-		// and its ask blocks agree with their nodes, unless its text breaks the form of The Spec
-		// (carryBreaksForm). It runs where the route's other document work runs, so the open
-		// approval request and the ask rows it reads are as this transaction's own queued writes
-		// leave them, its own writes join the queue, and its events reach the ledger beside the
-		// move's.
-		if err := docs.CarryUploadedApproval(
-			documentCtx, tx, s.deps.Events, s.deps.SpecForm.carryBreaksForm, artifact.ID, version.Number, documentMarkdown, documentReadBack, s.deps.Origins,
-		); err != nil {
-			s.writeHandlerError(w, r, err)
-			return
-		}
-		diff, err = s.namedVersionDiff(r.Context(), tx, ledger, artifact.ID, version)
-		if err != nil {
-			s.writeHandlerError(w, r, err)
-			return
-		}
-	}
-	// An uploaded document's body cites nodes whose rows carry a backlink count, exactly as a
-	// message or comment body does, so both payload shapes name what the upload moved.
-	eventType := "artifact.version"
-	payload := docs.ArtifactVersionEventPayload(artifact.ID, artifact.Name, version, diff, documentChanges)
-	if created {
-		eventType = "artifact.created"
-		artifact.Versions = []model.Version{version}
-		payload = docs.ArtifactCreatedEventPayload(artifact, documentChanges)
-	}
-	var published []*model.Event
-	// The cause the block index's facts carry: the event this upload queues, named as the id
-	// sequence left it right after its insert, or the sentinel where its owner records none of
-	// its own (an agent's workspace document).
-	blockCause := graphstore.NoEvent
-	if target.ownsEvents() {
-		stampKind := ""
 		if kind == "doc" {
-			stampKind = "artifact"
-		}
-		event, err := s.queueStampedEvent(ledger, ownerForArtifact(artifact).event(eventType, actor, payload), stampKind, artifact.ID)
-		if err != nil {
-			s.writeHandlerError(w, r, err)
-			return
-		}
-		blockCause = graphstore.LatestEvent
-		published = append(published, event)
-	}
-	if err := ledger.Queue(func(b *store.WriteBatch) error {
-		graphstore.QueueCaused(b, indexedBlocks, blockCause)
-		return nil
-	}); err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
-	if err := ledger.Queue(func(b *store.WriteBatch) error {
-		graphstore.QueueCaused(b, documentNode, blockCause)
-		return nil
-	}); err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
-	// The approval this upload's own version superseded, read in its read phase as the edit route
-	// reads it: an upload to an existing document always writes a version, so a replacement of an
-	// approved spec closes its design gate as an edit does, unless the restore above carried the
-	// approval to it. A new document has no review of its own to supersede.
-	var superseded *supersededApproval
-	var moved *movedApprovalRequest
-	if kind == "doc" && !created {
-		// This handler serves the project upload and the upload of each version as well, so the
-		// route both reads below name is the one the request came in on: a read that failed is
-		// logged where it ran.
-		route := routeName(r.Context())
-		superseded = s.supersededApprovalAdvice(
-			r.Context(), tx, ledger, route, artifactIssueKey(artifact), artifact.ID, version.Number,
-		)
-		// The open approval request this upload's own version took back from the person it was
-		// waiting on, read off the ledger the move above and the restore's carry are queued on,
-		// so a carry that answered the request reports nothing. A new document carries no
-		// request either.
-		moved = s.movedApprovalRequestAdvice(
-			r.Context(), tx, ledger, route, artifactIssueKey(artifact), artifact.ID,
-		)
-	}
-	var advice *writeAdvice
-	if target.IssueKey != nil && issueStatus != nil {
-		advice = s.writeAdvice(
-			r.Context(), tx, routeName(r.Context()), *target.IssueKey, actor, adviceAsks{}, *issueStatus, "", false,
-		)
-	}
-	// The answer is built on this transaction once the upload's writes are made and before they
-	// commit, between the write phase and the commit (docs.Ledger.CommitReading), and not after the
-	// commit: a read it makes that fails then rolls the upload back, so its 500 is true of what is
-	// stored. A request under an Idempotency-Key that committed nothing leaves its key released
-	// (keyedWrites, releaseRequestKey), and a retry under it stores the version afresh; a read after
-	// the commit would answer 500 for a version that holds, its key marked committed in the commit
-	// itself (markRequestKeyCommitted), so the retry would hear 409 KEY_COMMITTED and never the
-	// answer, and a retry with no key would store the version again. The answer is written only
-	// once the commit holds, and the key keeps what the handler wrote once it returns
-	// (settleRequestKey), so the body a key keeps is the one this commit made.
-	var responsePayload any
-	if err := ledger.CommitReading(r.Context(), func(ctx context.Context, tx pgx.Tx) (err error) {
-		responsePayload, err = answer(ctx, tx, artifact, version)
-		return err
-	}); err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
-	if input.filePicker && target.Session != "" {
-		accesslog.NoteFilePickerUpload(r.Context(), artifact.ID, version.Number)
-	}
-	// A conversion seeds a live tree instead of replacing either kind of content unchecked.
-	if !created && !converted && input.precondition == nil {
-		if kind == "doc" {
-			s.noteUnguardedReplacement(artifact)
+			// An upload over a document that already exists replaces every word of it, so it names
+			// the token of the version it is replacing, which the write checks on the tree it reads
+			// under its own lock (docs.Service.ReplaceText). One that names none is taken unchecked, as
+			// it was before #3000, and counted once it commits (noteUnguardedReplacement): the refusal
+			// of a missing token comes back once every deployed client sends one (INFRA-4980). A
+			// repair - a live tree outside the Proof schema, which has no token for anyone to name -
+			// names none by design. A role file converted above has no live document tree to replace,
+			// so its text is seeded, as a new document's is.
+			written, err := docs.WriteDocumentText(documentCtx, s.deps.Docs, artifact.ID, string(input.content), actor, documentSummary, created || converted, input.precondition)
+			if err != nil {
+				// The document service knows the tree a token missed and nothing of this route's
+				// own; the refusal the client reads is worded where the two meet. Nothing is
+				// written: every write of this upload was queued, and Commit never runs.
+				s.writeUploadDocumentError(w, r, tx, err, input.name, artifact.ID)
+				return
+			}
+			documentMarkdown, version, documentReadBack, documentChanges, indexedBlocks = written.Markdown, written.Version, written.ReadBack, written.Changes, written.Blocks
 		} else {
-			s.noteUnguardedFileReplacement(artifact)
+			// An upload over a file or an image that already exists names the token of the version
+			// it is replacing, as a document's does, checked here under the owner's lock against the
+			// newest of the versions this transaction loaded with the artifact under that lock (none,
+			// for a row with no version, has no token); one that names none is taken unchecked and
+			// counted once it commits, as a document's is. A first upload reaches here naming none,
+			// since one naming a token was refused above, so refuseFileBase passes it.
+			var standing model.Version
+			if count := len(artifact.Versions); count > 0 {
+				standing = artifact.Versions[count-1]
+			}
+			if s.refuseFileBase(w, r, kind, input.name, input.precondition, standing) {
+				return
+			}
+			version, err = s.queueFileVersion(r.Context(), tx, ledger, artifact.ID, input, sha, documentSummary, actor)
+			if err != nil {
+				s.writeHandlerError(w, r, err)
+				return
+			}
 		}
-	}
-	if kind == "doc" {
-		// The seeded or replaced text was written inside this transaction, which suppresses
-		// the live settlement the edits path relies on; queue the closer now so the
-		// document's ask blocks are indexed and its block ids repaired.
-		s.deps.Docs.ScheduleSettlement(artifact.ID)
-	}
-	s.publish(r.Context(), appendedEvents(published...)...)
-	var blocks *documentBlocks
-	if kind == "doc" {
-		blocks = documentBlocksFor(documentReadBack, documentMarkdown)
-	}
-	if advice != nil {
-		advice.documentBlocks = blocks
-		advice.SupersededApproval = superseded
-		advice.MovedApprovalRequest = moved
-	}
-	// An issue document whose bounded issue-advice read failed leaves advice nil, and the three
-	// document reports with nothing to ride on: they are about the document alone, so they go
-	// out on their own shape here rather than being dropped with the issue state that failed,
-	// which is what withAdvice would do with a nil *writeAdvice. The edit route answers the
-	// same way. A write with nothing at all to report still answers the bare payload, so no
-	// reader is handed an empty advice envelope.
-	if target.IssueKey != nil && advice != nil {
-		WriteJSON(w, http.StatusCreated, withAdvice(responsePayload, advice))
-	} else if blocks != nil || superseded != nil || moved != nil {
-		WriteJSON(w, http.StatusCreated, withRawAdvice(responsePayload, documentWriteAdvice{
-			documentBlocks: blocks, SupersededApproval: superseded, MovedApprovalRequest: moved,
-		}))
-	} else {
-		WriteJSON(w, http.StatusCreated, responsePayload)
-	}
+		if err := ledger.Queue(func(b *store.WriteBatch) error {
+			return queueRequestKeyRecovery(r.Context(), b, uploadRecovery{ArtifactID: artifact.ID, Version: version.Number})
+		}); err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+		var diff *string
+		if !created && kind == "doc" {
+			// This route writes its version itself rather than through the document service, so its
+			// open approval request follows that version just as every other version write does. An
+			// upload is no settlement's version, so the request moves to its agent whatever text it
+			// stores (docs.MoveApprovalAsk). The move's writes and its event are queued after the
+			// version's; Commit publishes the event before this route publishes its own.
+			if err := docs.MoveApprovalAsk(
+				documentCtx, tx, s.deps.Events, artifact.ID, version, documentMarkdown, actor, false, s.deps.Origins,
+			); err != nil {
+				s.writeHandlerError(w, r, err)
+				return
+			}
+			// It carries the document's newest approval as every version the document service writes
+			// does (docs.carryApproval): when its text is the approved text again, or when every
+			// difference from it is a carry case - the readings of its decisions and answered asks, and
+			// the server-owned ask attributes an upload drops - and its ask blocks agree with their
+			// nodes, unless its text breaks the form of The Spec (carryBreaksForm). It runs where the
+			// route's other document work runs, so the open approval request and the ask rows it reads
+			// are as this transaction's own queued writes leave them, its own writes join the queue,
+			// and its events reach the ledger beside the move's.
+			if err := docs.CarryUploadedApproval(
+				documentCtx, tx, s.deps.Events, s.deps.SpecForm.carryBreaksForm, artifact.ID, version.Number, documentMarkdown, documentReadBack, s.deps.Origins,
+			); err != nil {
+				s.writeHandlerError(w, r, err)
+				return
+			}
+			diff, err = s.namedVersionDiff(r.Context(), tx, ledger, artifact.ID, version)
+			if err != nil {
+				s.writeHandlerError(w, r, err)
+				return
+			}
+		}
+		// An uploaded document's body cites nodes whose rows carry a backlink count, exactly as a
+		// message or comment body does, so both payload shapes name what the upload moved.
+		eventType := "artifact.version"
+		payload := docs.ArtifactVersionEventPayload(artifact.ID, artifact.Name, version, diff, documentChanges)
+		if created {
+			eventType = "artifact.created"
+			artifact.Versions = []model.Version{version}
+			payload = docs.ArtifactCreatedEventPayload(artifact, documentChanges)
+		}
+		var published []*model.Event
+		// The cause the block index's facts carry: the event this upload queues, named as the id
+		// sequence left it right after its insert, or the sentinel where its owner records none of
+		// its own (an agent's workspace document).
+		blockCause := graphstore.NoEvent
+		if target.ownsEvents() {
+			stampKind := ""
+			if kind == "doc" {
+				stampKind = "artifact"
+			}
+			event, err := s.queueStampedEvent(ledger, ownerForArtifact(artifact).event(eventType, actor, payload), stampKind, artifact.ID)
+			if err != nil {
+				s.writeHandlerError(w, r, err)
+				return
+			}
+			blockCause = graphstore.LatestEvent
+			published = append(published, event)
+		}
+		if err := ledger.Queue(func(b *store.WriteBatch) error {
+			graphstore.QueueCaused(b, indexedBlocks, blockCause)
+			return nil
+		}); err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+		if err := ledger.Queue(func(b *store.WriteBatch) error {
+			graphstore.QueueCaused(b, documentNode, blockCause)
+			return nil
+		}); err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+		// The approval this upload's own version superseded, read in its read phase as the edit route
+		// reads it: an upload to an existing document always writes a version, so a replacement of an
+		// approved spec closes its design gate as an edit does, unless the restore above carried the
+		// approval to it. A new document has no review of its own to supersede.
+		var superseded *supersededApproval
+		var moved *movedApprovalRequest
+		if kind == "doc" && !created {
+			// This handler serves the project upload and the upload of each version as well, so the
+			// route both reads below name is the one the request came in on: a read that failed is
+			// logged where it ran.
+			route := routeName(r.Context())
+			superseded = s.supersededApprovalAdvice(
+				r.Context(), tx, ledger, route, artifactIssueKey(artifact), artifact.ID, version.Number,
+			)
+			// The open approval request this upload's own version took back from the person it was
+			// waiting on, read off the ledger the move above and the restore's carry are queued on,
+			// so a carry that answered the request reports nothing. A new document carries no
+			// request either.
+			moved = s.movedApprovalRequestAdvice(
+				r.Context(), tx, ledger, route, artifactIssueKey(artifact), artifact.ID,
+			)
+		}
+		var advice *writeAdvice
+		if target.IssueKey != nil && issueStatus != nil {
+			advice = s.writeAdvice(
+				r.Context(), tx, routeName(r.Context()), *target.IssueKey, actor, adviceAsks{}, *issueStatus, "", false,
+			)
+		}
+		// The answer is built on this transaction once the upload's writes are made and before they
+		// commit, between the write phase and the commit (docs.Ledger.CommitReading), and not after the
+		// commit: a read it makes that fails then rolls the upload back, so its 500 is true of what is
+		// stored. A request under an Idempotency-Key that committed nothing leaves its key released
+		// (keyedWrites, releaseRequestKey), and a retry under it stores the version afresh. After
+		// the commit, a keyed retry would instead read the version from its recovery point; a
+		// retry with no key would store another version. The answer is written only once the
+		// commit holds, and the key keeps what the handler wrote once it returns (settleRequestKey).
+		var responsePayload any
+		if err := ledger.CommitReading(r.Context(), func(ctx context.Context, tx pgx.Tx) (err error) {
+			responsePayload, err = answer(ctx, tx, artifact, version)
+			return err
+		}); err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+		if input.filePicker && target.Session != "" {
+			accesslog.NoteFilePickerUpload(r.Context(), artifact.ID, version.Number)
+		}
+		// A conversion seeds a live tree instead of replacing either kind of content unchecked.
+		if !created && !converted && input.precondition == nil {
+			if kind == "doc" {
+				s.noteUnguardedReplacement(artifact)
+			} else {
+				s.noteUnguardedFileReplacement(artifact)
+			}
+		}
+		if kind == "doc" {
+			// The seeded or replaced text was written inside this transaction, which suppresses
+			// the live settlement the edits path relies on; queue the closer now so the
+			// document's ask blocks are indexed and its block ids repaired.
+			s.deps.Docs.ScheduleSettlement(artifact.ID)
+		}
+		s.publish(r.Context(), appendedEvents(published...)...)
+		var blocks *documentBlocks
+		if kind == "doc" {
+			blocks = documentBlocksFor(documentReadBack, documentMarkdown)
+		}
+		if advice != nil {
+			advice.documentBlocks = blocks
+			advice.SupersededApproval = superseded
+			advice.MovedApprovalRequest = moved
+		}
+		// An issue document whose bounded issue-advice read failed leaves advice nil, and the three
+		// document reports with nothing to ride on: they are about the document alone, so they go
+		// out on their own shape here rather than being dropped with the issue state that failed,
+		// which is what withAdvice would do with a nil *writeAdvice. The edit route answers the
+		// same way. A write with nothing at all to report still answers the bare payload, so no
+		// reader is handed an empty advice envelope.
+		if target.IssueKey != nil && advice != nil {
+			WriteJSON(w, http.StatusCreated, withAdvice(responsePayload, advice))
+		} else if blocks != nil || superseded != nil || moved != nil {
+			WriteJSON(w, http.StatusCreated, withRawAdvice(responsePayload, documentWriteAdvice{
+				documentBlocks: blocks, SupersededApproval: superseded, MovedApprovalRequest: moved,
+			}))
+		} else {
+			WriteJSON(w, http.StatusCreated, responsePayload)
+		}
+	})
 }
 
+// getArtifact answers the read of one artifact on its four routes: by id, an issue's or a
+// project's document by its slug or filename, and an agent's conversation's file by its slug. A
+// retired document (model.Artifact.Retired, which docs.ArtifactColumns reads from
+// artifact_retirements, and at a cut from that table's shadow at the cut) answers as any other,
+// with Dispatch-Document-Retired (contracts.DispatchDocumentRetiredHeader) beside its body: the
+// body keeps the shape every client of a release before reads strictly, and no list of its owner's
+// documents names it, so the header is how a reader that named it learns it is retired. A
+// refusal at a cut drops the header with the rest of the answer's (refusedAnswerHeaders).
 func (s *server) getArtifact(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) {
 		return
@@ -1197,6 +1287,9 @@ func (s *server) getArtifact(w http.ResponseWriter, r *http.Request) {
 	read.shape(reader)
 	reader.resolve()
 	approvalAtTheCut(r.Context(), artifact.Approval, "")
+	if artifact.Retired {
+		w.Header().Set(contracts.DispatchDocumentRetiredHeader, contracts.DispatchDocumentRetiredValue)
+	}
 	WriteJSON(w, http.StatusOK, read)
 }
 
@@ -1218,8 +1311,8 @@ type artifactText struct {
 	Markdown string          `json:"markdown"`
 	// MarkdownTree is the ProseMirror tree Markdown is shown as, present only for a caller that
 	// sent `Dispatch-Trees: 1`.
-	MarkdownTree model.DisplayTree `json:"markdown_tree,omitempty"`
-	Token        string            `json:"token"`
+	MarkdownTree displaymodel.DisplayTree `json:"markdown_tree,omitempty"`
+	Token        string                   `json:"token"`
 	// Version is the newest version whose stored markdown is Markdown, read after the markdown by
 	// that markdown (versionOfText), so a review naming it approves the text this read answered,
 	// and Unsettled is false. Unsettled is true when Markdown equals no stored version's markdown:
@@ -1445,7 +1538,7 @@ func (s *server) getArtifactBlockPath(w http.ResponseWriter, r *http.Request) {
 // getArtifactBlocks adds a table's descendant-cell counts before it serves the
 // table block. The anchors spell the block's document as text in their jsonb, which the partial
 // comments_/asks_anchor_block_id_idx indexes key and which no condition under row security keeps
-// an index for, so they are found by dispatch_document_block_anchors (plan D6, form F2, migration
+// an index for, so they are found by dispatch_document_block_anchors (form F2, migration
 // 20261129182417), given the id of the document the statement reads under row security, and each
 // is read by its id under row security.
 func (s *server) blockReferences(ctx context.Context, artifactID string) (map[string]model.BlockReferences, error) {
@@ -1503,7 +1596,7 @@ type artifactVersionText struct {
 	Markdown string `json:"markdown"`
 	// MarkdownTree is the ProseMirror tree Markdown is shown as, present only for a caller that
 	// sent `Dispatch-Trees: 1`.
-	MarkdownTree model.DisplayTree `json:"markdown_tree,omitempty"`
+	MarkdownTree displaymodel.DisplayTree `json:"markdown_tree,omitempty"`
 	model.Version
 	Blocks *[]model.ArtifactBlock `json:"blocks,omitempty"`
 }
@@ -1614,17 +1707,18 @@ func (s *server) serveArtifactVersion(w http.ResponseWriter, r *http.Request, ar
 		if download {
 			// The download is the Markdown file itself, not the JSON that wraps it: the text the
 			// JSON's `markdown` field holds, with no display tree read. /api/v2 tags it with the
-			// entity-tag of that text and its file name (versionETag) and answers a reader who holds
-			// that tag 304; /api/v1 sends no ETag and reads no If-None-Match so its answers do not
-			// change.
+			// entity-tag of that text, its file name and its type (versionETag) and answers a reader
+			// who holds that tag 304; /api/v1 sends no ETag and reads no If-None-Match so its answers
+			// do not change.
+			const answerType = "text/markdown; charset=utf-8"
 			if requestAPIVersion(r) == apiV2 {
-				tag := versionETag(markdown, filename)
+				tag := versionETag(markdown, filename, answerType)
 				if versionNotModified(w, r, tag, downloadCacheControl) {
 					return
 				}
 				w.Header().Set("ETag", tag)
 			}
-			w.Header().Set("Content-Type", "text/markdown; charset=utf-8")
+			w.Header().Set("Content-Type", answerType)
 			w.Header().Set("Content-Disposition", attachmentDisposition(filename))
 			w.Header().Set("Cache-Control", downloadCacheControl)
 			w.Header().Set("Content-Length", strconv.Itoa(len(markdown)))
@@ -1681,32 +1775,43 @@ func (s *server) serveArtifactVersion(w http.ResponseWriter, r *http.Request, ar
 	s.serveFileVersion(w, r, artifact.ID, filename, number, download, content, contentType, sha, size)
 }
 
-// versionsMarkdown is the stored markdown of each of numbers that the document has, by number, in
-// one read; a number the document has no version of has no entry. The change set reads named
-// versions' own text here (twoVersionsMarkdown); the decisions of each named version read it with
-// its renderer version (storedDecisionsQuery).
-func (s *server) versionsMarkdown(ctx context.Context, artifactID string, numbers []int) (map[int]string, error) {
+// storedVersion is what one version of a document stores, as the change set and the footnote read
+// read it: its Markdown, nil for a version that stores none, and whether the version stores a
+// file's bytes instead, in its row or by its hash in the file store, which a document holds from
+// before a Markdown upload made the file or the image it was that document (storeArtifact). A
+// version that stores neither has no type its row records.
+type storedVersion struct {
+	markdown *string
+	file     bool
+}
+
+// versionsMarkdown is what each of numbers that the document has stores, by number, in one read
+// (storedVersion); a number the document has no version of has no entry. It reads whether a
+// version holds bytes or a hash and never the bytes, which are a whole file's. The change set
+// reads its two versions here (twoVersionsMarkdown), and the footnote read the version a pin names
+// (documentMarkdownAt).
+func (s *server) versionsMarkdown(ctx context.Context, artifactID string, numbers []int) (map[int]storedVersion, error) {
 	rows, err := s.deps.Store.Pool.Query(ctx, `
-		select number, coalesce(markdown, '') from artifact_versions
+		select number, markdown, content is not null or sha256 is not null from artifact_versions
 		where artifact_id = $1::uuid and number = any($2::int[])
 	`, artifactID, numbers)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	markdown := make(map[int]string, len(numbers))
+	stored := make(map[int]storedVersion, len(numbers))
 	for rows.Next() {
 		var number int
-		var text string
-		if err := rows.Scan(&number, &text); err != nil {
+		var version storedVersion
+		if err := rows.Scan(&number, &version.markdown, &version.file); err != nil {
 			return nil, err
 		}
-		markdown[number] = text
+		stored[number] = version
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
-	return markdown, nil
+	return stored, nil
 }
 
 // deref is the string a nullable column holds, or "".
@@ -1775,7 +1880,8 @@ func (s *server) nameVersion(w http.ResponseWriter, r *http.Request, input creat
 	if !ok {
 		return
 	}
-	summary := strings.TrimSpace(input.Summary)
+	// Stored with line feeds alone (pmdoc.LineFeeds), as every text a write stores is.
+	summary := strings.TrimSpace(pmdoc.LineFeeds(input.Summary))
 	if summary == "" {
 		writeError(w, r, apicode.InvalidVersion, "named versions require a summary")
 		return
@@ -1786,57 +1892,54 @@ func (s *server) nameVersion(w http.ResponseWriter, r *http.Request, input creat
 	}
 	// Read before the transaction opens (specWriterOf), for the check below.
 	writer := s.specWriterOf(r, actor)
-	tx, err := s.begin(r.Context())
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
-	defer tx.Rollback(r.Context())
-	artifact, err := s.loadArtifactForRequest(r.Context(), tx, r)
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
-	successorValue(r, "id", artifact.ID)
-	eventOwner := ownerForArtifact(artifact)
-	if err := s.requireOpenOwner(r.Context(), tx, eventOwner); err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
-	if artifact.Kind != "doc" {
-		writeError(w, r, apicode.NotDocument, "artifact is not a document")
-		return
-	}
-	// The check of who writes an issue's spec or Verification document, under the owner's lock and
-	// before the document call, so a named version that would change nothing is refused too.
-	if err := refuseSpecWriterOfDocument(r.Context(), tx, writer, artifact); err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
-	documentCtx, ledger := s.deps.Docs.Join(r.Context(), tx)
-	defer ledger.Discard()
-	named, err := s.deps.Docs.NamedVersion(documentCtx, artifact.ID, summary, actor)
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
-	version := named.Version
-	diff, err := s.namedVersionDiff(r.Context(), tx, ledger, artifact.ID, version)
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
-	event, err := s.commitArtifactVersionEvent(ledger, eventOwner, actor, artifact.ID, artifact.Name, named, diff)
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
-	if err := ledger.Commit(r.Context()); err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
-	s.publish(r.Context(), *event)
-	WriteJSON(w, http.StatusCreated, version)
+	s.retryWrite(w, r, "name document version", func(r *http.Request, tx pgx.Tx) {
+		defer tx.Rollback(r.Context())
+		artifact, err := s.loadArtifactForRequest(r.Context(), tx, r)
+		if err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+		successorValue(r, "id", artifact.ID)
+		eventOwner := ownerForArtifact(artifact)
+		if err := s.requireOpenOwner(r.Context(), tx, eventOwner); err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+		if artifact.Kind != "doc" {
+			writeError(w, r, apicode.NotDocument, "artifact is not a document")
+			return
+		}
+		// The check of who writes an issue's spec or Verification document, under the owner's lock and
+		// before the document call, so a named version that would change nothing is refused too.
+		if err := refuseSpecWriterOfDocument(r.Context(), tx, writer, artifact); err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+		documentCtx, ledger := s.deps.Docs.Join(r.Context(), tx)
+		defer ledger.Discard()
+		named, err := s.deps.Docs.NamedVersion(documentCtx, artifact.ID, summary, actor)
+		if err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+		version := named.Version
+		diff, err := s.namedVersionDiff(r.Context(), tx, ledger, artifact.ID, version)
+		if err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+		event, err := s.commitArtifactVersionEvent(ledger, eventOwner, actor, artifact.ID, artifact.Name, named, diff)
+		if err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+		if err := ledger.Commit(r.Context()); err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+		s.publish(r.Context(), *event)
+		WriteJSON(w, http.StatusCreated, version)
+	})
 }
 
 // editArtifactInput is the body of POST /api/v1/artifacts/{id}/edits and its issue and project
@@ -1941,6 +2044,13 @@ type editArtifactResponse struct {
 	// moved, in document order, and a line for each one it removed or emptied. It is empty for a
 	// batch that left the document as it was.
 	Written string `json:"written"`
+	// UnguardedBlocks is, for an edit under a block guard, each typed block a replace's with of
+	// blocks rewrote in place under its own id that the guard did not name, with the token the
+	// edit read it at (docs.EditOutcome.UnguardedBlocks): the guard did not name them, and a named
+	// block that holds one may still cover it; naming them in it refuses the edit when one
+	// changed. It is absent where there is none. A block the edit would remove that the guard does
+	// not cover refuses it instead (editPreconditionError.UnguardedBlocks).
+	UnguardedBlocks []model.EditBlockPrecondition `json:"unguarded_blocks,omitempty"`
 }
 
 func (s *server) editArtifact(w http.ResponseWriter, r *http.Request) {
@@ -1970,6 +2080,7 @@ func (s *server) applyEdits(w http.ResponseWriter, r *http.Request, input editAr
 	if !ok {
 		return
 	}
+	personScoped := s.personScoped(r, actor)
 	artifact, err := s.loadArtifactForRequest(r.Context(), s.deps.Store.Pool, r)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -1980,8 +2091,12 @@ func (s *server) applyEdits(w http.ResponseWriter, r *http.Request, input editAr
 		writeError(w, r, apicode.NotDocument, "artifact is not a document")
 		return
 	}
+	if artifact.Retired {
+		s.writeHandlerError(w, r, readRetiredDocumentRefusal(r.Context(), s.deps.Store.Pool, artifact, artifact.Name))
+		return
+	}
 	// release ends the conditional edit gate once: right after the commit, which is all a later
-	// conditional edit of this document waits on, so the checks of this edit's new decision blocks
+	// conditional edit of this document waits on, so the checks of this edit's new ask blocks
 	// never hold it; on every earlier return, here.
 	release := func() {}
 	if input.Precondition != nil {
@@ -1999,141 +2114,153 @@ func (s *server) applyEdits(w http.ResponseWriter, r *http.Request, input editAr
 	if _, held := specWriterDocumentName(artifact); held {
 		writer = s.specWriterOf(r, actor)
 	}
-	tx, err := s.begin(r.Context())
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
-	defer tx.Rollback(r.Context())
-	eventOwner := ownerForArtifact(artifact)
-	status, err := s.requireOpenOwnerStatus(r.Context(), tx, eventOwner)
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
-	// The check of who writes an issue's spec or Verification document, under the owner's lock and
-	// before ApplyOps, so an edit that would change nothing is refused too.
-	if err := refuseSpecWriterOfDocument(r.Context(), tx, writer, artifact); err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
-	documentCtx, ledger := s.deps.Docs.Join(r.Context(), tx)
-	defer ledger.Discard()
-	edit, err := s.deps.Docs.ApplyOps(documentCtx, artifact.ID, input.Ops, actor, input.Precondition)
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
-	var written *docs.VersionResult
-	var published []*model.Event
-	// A batch that left the document as it was names no version, however deliberate its summary,
-	// so edits that change nothing never pile up byte-identical versions.
-	if edit.Changed {
-		summary := strings.TrimSpace(input.Summary)
-		if summary != "" {
-			namedVersion, err := s.deps.Docs.NamedVersion(documentCtx, artifact.ID, summary, actor)
-			if err != nil {
-				s.writeHandlerError(w, r, err)
-				return
-			}
-			written = &namedVersion
-		} else {
-			snapshot, err := s.deps.Docs.SnapshotVersion(documentCtx, artifact.ID, actor)
-			if err != nil {
-				s.writeHandlerError(w, r, err)
-				return
-			}
-			if snapshot.Wrote {
-				written = &snapshot
-			}
+	s.retryWrite(w, r, "apply document edits", func(r *http.Request, tx pgx.Tx) {
+		defer tx.Rollback(r.Context())
+		eventOwner := ownerForArtifact(artifact)
+		status, err := s.requireOpenOwnerStatus(r.Context(), tx, eventOwner)
+		if err != nil {
+			s.writeHandlerError(w, r, err)
+			return
 		}
-		if written != nil {
-			var diff *string
-			if written.Version.Named {
-				diff, err = s.namedVersionDiff(r.Context(), tx, ledger, artifact.ID, written.Version)
+		// The test of artifact.Retired above ran before this lock, and the decisions step's retirement
+		// takes it too (docs.RetireDocument): one committed since is read here, under the lock this
+		// edit's version write holds to its commit, and refused as that test refuses it.
+		if err := refuseRetiredUnderOwnerLock(r.Context(), tx, artifact, artifact.Name); err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+		// The check of who writes an issue's spec or Verification document, under the owner's lock and
+		// before ApplyOps, so an edit that would change nothing is refused too.
+		if err := refuseSpecWriterOfDocument(r.Context(), tx, writer, artifact); err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+		documentCtx, ledger := s.deps.Docs.Join(r.Context(), tx)
+		defer ledger.Discard()
+		if personScoped {
+			documentCtx = docs.WithPersonScope(documentCtx)
+		}
+		edit, err := s.deps.Docs.ApplyOps(documentCtx, artifact.ID, input.Ops, actor, input.Precondition)
+		if err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+		var written *docs.VersionResult
+		var published []*model.Event
+		// A batch that left the document as it was names no version, however deliberate its summary,
+		// so edits that change nothing never pile up byte-identical versions.
+		if edit.Changed {
+			// Stored with line feeds alone, as a named version's summary is (nameVersion).
+			summary := strings.TrimSpace(pmdoc.LineFeeds(input.Summary))
+			if summary != "" {
+				namedVersion, err := s.deps.Docs.NamedVersion(documentCtx, artifact.ID, summary, actor)
 				if err != nil {
 					s.writeHandlerError(w, r, err)
 					return
 				}
+				written = &namedVersion
+			} else {
+				snapshot, err := s.deps.Docs.SnapshotVersion(documentCtx, artifact.ID, actor)
+				if err != nil {
+					s.writeHandlerError(w, r, err)
+					return
+				}
+				if snapshot.Wrote {
+					written = &snapshot
+				}
 			}
-			event, err := s.commitArtifactVersionEvent(ledger, eventOwner, actor, artifact.ID, artifact.Name, *written, diff)
-			if err != nil {
-				s.writeHandlerError(w, r, err)
-				return
+			if written != nil {
+				var diff *string
+				if written.Version.Named {
+					diff, err = s.namedVersionDiff(r.Context(), tx, ledger, artifact.ID, written.Version)
+					if err != nil {
+						s.writeHandlerError(w, r, err)
+						return
+					}
+				}
+				event, err := s.commitArtifactVersionEvent(ledger, eventOwner, actor, artifact.ID, artifact.Name, *written, diff)
+				if err != nil {
+					s.writeHandlerError(w, r, err)
+					return
+				}
+				published = append(published, event)
 			}
-			published = append(published, event)
 		}
-	}
-	// The approval this edit's own version superseded, read in the edit's read phase, where that
-	// version and any carry it made are queued: a person's approval of a spec is Legion's design
-	// gate, and the writer is the only one who learns in time that this write closed it.
-	var superseded *supersededApproval
-	var moved *movedApprovalRequest
-	if written != nil {
-		superseded = s.supersededApprovalAdvice(
-			r.Context(), tx, ledger, routeName(r.Context()), artifactIssueKey(artifact), artifact.ID, written.Version.Number,
-		)
-		// The open approval request this edit's own version took back from the person it was
-		// waiting on, read off the ledger that version's move (docs.MoveApprovalAsk) and any
-		// carry are queued on: an edit that stored no version moved nothing, and one whose carry
-		// answered the request leaves it with the person and reports nothing.
-		moved = s.movedApprovalRequestAdvice(
-			r.Context(), tx, ledger, routeName(r.Context()), artifactIssueKey(artifact), artifact.ID,
-		)
-	}
-	// An edit hears about the asks of this issue a person declined to answer only where it added
-	// an ask block, which is the write R6 asks the reminder for: "an edit of one of the issue's
-	// documents that adds an ask block". Every other edit puts no question to anyone and runs no
-	// such read.
-	var advice *writeAdvice
-	if artifact.IssueKey != nil && status != nil {
-		advice = s.writeAdvice(
-			r.Context(), tx, routeName(r.Context()), *artifact.IssueKey, actor, adviceAsks{}, *status, "", len(edit.AddedAskBlocks) > 0,
-		)
-	}
-	if err := ledger.Commit(r.Context()); err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
-	release()
-	var version *model.Version
-	if written != nil {
-		version = &written.Version
-	}
-	if edit.Applied > 0 {
-		s.deps.Docs.ScheduleSettlement(artifact.ID)
-	}
-	s.publish(r.Context(), appendedEvents(published...)...)
-	unchanged := edit.Unchanged
-	if unchanged == nil {
-		unchanged = []int{}
-	}
-	responsePayload := editArtifactResponse{
-		Applied:      edit.Applied,
-		Changed:      edit.Changed,
-		LostOps:      lostOps(ledger, artifact.ID),
-		Token:        edit.Token,
-		UnchangedOps: unchanged,
-		Version:      version,
-		Written:      edit.Written,
-	}
-	// The ask blocks the edit added, read from the documents the batch was applied to: whether an
-	// operation's markdown makes a block depends on where it lands and on the parser's reading of
-	// code and containers, which a caller's own reading of that markdown would only approximate.
-	blocks := &editBlocks{
-		DecisionBlocksAdded: len(edit.AddedAskBlocks),
-		DecisionBlockChecks: s.decisionBlockChecks(r.Context(), artifact, edit.AddedAskBlocks, actor),
-	}
-	if artifact.IssueKey == nil || advice == nil {
-		WriteJSON(w, http.StatusOK, withRawAdvice(responsePayload, documentWriteAdvice{
-			editBlocks: blocks, SupersededApproval: superseded, MovedApprovalRequest: moved,
-		}))
-		return
-	}
-	advice.editBlocks = blocks
-	advice.SupersededApproval = superseded
-	advice.MovedApprovalRequest = moved
-	WriteJSON(w, http.StatusOK, withAdvice(responsePayload, advice))
+		// The approval this edit's own version superseded, read in the edit's read phase, where that
+		// version and any carry it made are queued: a person's approval of a spec is Legion's design
+		// gate, and the writer is the only one who learns in time that this write closed it.
+		var superseded *supersededApproval
+		var moved *movedApprovalRequest
+		if written != nil {
+			superseded = s.supersededApprovalAdvice(
+				r.Context(), tx, ledger, routeName(r.Context()), artifactIssueKey(artifact), artifact.ID, written.Version.Number,
+			)
+			// The open approval request this edit's own version took back from the person it was
+			// waiting on, read off the ledger that version's move (docs.MoveApprovalAsk) and any
+			// carry are queued on: an edit that stored no version moved nothing, and one whose carry
+			// answered the request leaves it with the person and reports nothing.
+			moved = s.movedApprovalRequestAdvice(
+				r.Context(), tx, ledger, routeName(r.Context()), artifactIssueKey(artifact), artifact.ID,
+			)
+		}
+		// An edit hears about the asks of this issue a person declined to answer only where it added
+		// an ask block, which is the write R6 asks the reminder for: "an edit of one of the issue's
+		// documents that adds an ask block". Every other edit puts no question to anyone and runs no
+		// such read.
+		var advice *writeAdvice
+		if artifact.IssueKey != nil && status != nil {
+			advice = s.writeAdvice(
+				r.Context(), tx, routeName(r.Context()), *artifact.IssueKey, actor, adviceAsks{}, *status, "", len(edit.AddedAskBlocks) > 0,
+			)
+		}
+		if err := ledger.Commit(r.Context()); err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+		release()
+		var version *model.Version
+		if written != nil {
+			version = &written.Version
+		}
+		if edit.Applied > 0 {
+			s.deps.Docs.ScheduleSettlement(artifact.ID)
+		}
+		s.publish(r.Context(), appendedEvents(published...)...)
+		unchanged := edit.Unchanged
+		if unchanged == nil {
+			unchanged = []int{}
+		}
+		responsePayload := editArtifactResponse{
+			Applied:         edit.Applied,
+			Changed:         edit.Changed,
+			LostOps:         lostOps(ledger, artifact.ID),
+			Token:           edit.Token,
+			UnchangedOps:    unchanged,
+			Version:         version,
+			Written:         edit.Written,
+			UnguardedBlocks: edit.UnguardedBlocks,
+		}
+		// The ask blocks the edit added, read from the documents the batch was applied to: whether an
+		// operation's markdown makes a block depends on where it lands and on the parser's reading of
+		// code and containers, which a caller's own reading of that markdown would only approximate.
+		// Resolve the live caller inside the checks' shared allowance. callerViewer preserves the
+		// access-log identity and returns the original caller-resolution error.
+		blocks := &editBlocks{
+			DecisionBlocksAdded: len(edit.AddedAskBlocks),
+			DecisionBlockChecks: s.decisionBlockChecks(r.Context(), artifact, edit.AddedAskBlocks, actor,
+				func(ctx context.Context) (model.Viewer, error) { return s.callerViewer(r.WithContext(ctx)) }),
+		}
+		if artifact.IssueKey == nil || advice == nil {
+			WriteJSON(w, http.StatusOK, withRawAdvice(responsePayload, documentWriteAdvice{
+				editBlocks: blocks, SupersededApproval: superseded, MovedApprovalRequest: moved,
+			}))
+			return
+		}
+		advice.editBlocks = blocks
+		advice.SupersededApproval = superseded
+		advice.MovedApprovalRequest = moved
+		WriteJSON(w, http.StatusOK, withAdvice(responsePayload, advice))
+	})
 }
 
 // artifactIssueKey is the issue a document belongs to, or the empty string for a project
@@ -2168,10 +2295,11 @@ func participantsOrEmpty(participants []model.Actor) []model.Actor {
 // issueArtifactsStatement lists an issue's artifacts, $1 the issue key, in the order every
 // reader of the issue shows them; collectArtifacts reads its rows. The issue read queues it in
 // a batch with its other reads (getIssue), so the statement and the scan live apart from the
-// sequential loader that every other route calls.
+// sequential loader that every other route calls. A retired document is in no list of its
+// issue's documents (docs.RetireDocument), and its own address and id still read it.
 const issueArtifactsStatement = `
 		select ` + docs.ArtifactColumns + `
-		from artifacts where issue_key = $1 order by created_at, id
+		from artifacts where issue_key = $1 and not exists (select 1 from artifact_retirements r where r.artifact_id = artifacts.id) order by created_at, id
 	`
 
 func (s *server) loadArtifacts(ctx context.Context, q queryer, issueKey string) ([]model.Artifact, error) {
@@ -2385,17 +2513,21 @@ func isArtifactNotFound(err error) bool {
 	return errors.As(err, &apiErr) && apiErr.code == apicode.ArtifactNotFound
 }
 
+// loadDocumentReferences lists the documents of target, an issue or a project, in the order
+// their owner's reads show them: the list a document reference by filename is matched in, and the
+// one its refusal hints from. A retired document is in no such list, though its slug still reads
+// it (resolveDocumentReference).
 func (s *server) loadDocumentReferences(ctx context.Context, q queryer, target artifactTarget) ([]model.Artifact, error) {
 	query := `
 		select ` + docs.ArtifactColumns + `
-		from artifacts where issue_key = $1 and kind = 'doc' order by created_at, id`
+		from artifacts where issue_key = $1 and kind = 'doc' and not exists (select 1 from artifact_retirements r where r.artifact_id = artifacts.id) order by created_at, id`
 	value := target.Project
 	if target.IssueKey != nil {
 		value = *target.IssueKey
 	} else {
 		query = `
 			select ` + docs.ArtifactColumns + `
-			from artifacts where project_key = $1 and issue_key is null and kind = 'doc' order by created_at, id`
+			from artifacts where project_key = $1 and issue_key is null and kind = 'doc' and not exists (select 1 from artifact_retirements r where r.artifact_id = artifacts.id) order by created_at, id`
 	}
 	rows, err := q.Query(ctx, query, value)
 	if err != nil {
@@ -2827,11 +2959,13 @@ func documentRole(target artifactTarget, kind, slug string) *string {
 // an issue's documents alone - documentRole gives none to any other, and the constraint
 // artifacts_role_is_an_issue_document (migration 20261102110000_artifact_document_roles) holds the
 // column to them - so a project document whose slug is a role's, a project's plan.md, plays no
-// role and is a plain document. It is documentRolePredicate's answer about one row, so every
-// reader — the queries that find a document by its role and the routes that judge the document in
-// hand — agrees about the same row.
+// role and is a plain document. A retired document plays none either: its retirement cleared its
+// role (docs.RetireDocument), and its slug, which stays, gives it none back. It is
+// documentRolePredicate's answer about one row, so every reader — the queries that find a document
+// by its role and the routes that judge the document in hand — agrees about the same row.
 func documentPlays(artifact model.Artifact, role string) bool {
-	return artifact.Role == role || (artifact.Role == "" && artifact.IssueKey != nil && artifact.Slug == model.RoleDocumentSlugs[role])
+	return artifact.Role == role ||
+		(artifact.Role == "" && !artifact.Retired && artifact.IssueKey != nil && artifact.Slug == model.RoleDocumentSlugs[role])
 }
 
 // documentRoleOf is the part a document plays: the role of model.RoleDocumentSlugs that
@@ -2862,26 +2996,107 @@ func isSpecDocument(artifact model.Artifact) bool {
 
 // documentRolePredicate holds the artifacts row of the table aliased `alias` to the issue's
 // document of one role: the role itself, or, for an issue's row a rolling deploy left with no
-// role, the slug a document of that name carries. A project document never plays a role
-// (documentPlays), whatever its slug. `alias` is empty where the query names no alias.
+// role, the slug a document of that name carries, unless the document is retired, whose slug
+// plays no role (documentPlays). A project document never plays a role, whatever its slug.
+// `alias` is empty where the query names no alias.
 func documentRolePredicate(alias, role string) string {
+	table := "artifacts"
 	if alias != "" {
+		table = alias
 		alias += "."
 	}
-	return `(` + alias + `role = '` + role + `' or (` + alias + `role is null and ` + alias + `issue_key is not null and ` +
-		alias + `slug = '` + model.RoleDocumentSlugs[role] + `'))`
+	return `(` + alias + `role = '` + role + `' or (` + alias + `role is null and not exists (select 1 from artifact_retirements r where r.artifact_id = ` + table + `.id) and ` +
+		alias + `issue_key is not null and ` + alias + `slug = '` + model.RoleDocumentSlugs[role] + `'))`
 }
 
 // verificationRolePredicate is documentRolePredicate for the Verification document of a query
 // that names no alias, since the queries that hold a row to it are written as string literals.
 var verificationRolePredicate = documentRolePredicate("", model.ArtifactRoleVerification)
 
-// aliasedVerificationRole, aliasedPlanRole and aliasedDecisionsRole are the same predicate for a
-// query whose artifacts table is aliased `a`: the issue read, the coverage read and the check
-// resolver all join it that way.
+// aliasedVerificationRole and aliasedPlanRole are the same predicate for a query whose artifacts
+// table is aliased `a`: the issue read, the coverage read and the check resolver all join it that
+// way.
 var aliasedVerificationRole = documentRolePredicate("a", model.ArtifactRoleVerification)
 var aliasedPlanRole = documentRolePredicate("a", model.ArtifactRolePlan)
-var aliasedDecisionsRole = documentRolePredicate("a", model.ArtifactRoleDecisions)
+
+// decisionsAreNodes is the 409 refusing an upload or a create named name, on an issue, whose slug
+// is the slug of a decisions document, and any write of new text to an issue's decisions document
+// once it is retired (retiredDocumentRefusal): a decision is a
+// `decision` block of the spec, and a document of that name would be stored where nothing reads
+// it. The refusal stays: a route keeps a thing it stops taking declared and refuses it by name.
+// It reads the name and not the issue, so a document of any other name is taken. An upload that
+// finds an issue's decisions document that still stands is that document's next version, which
+// the decisions step converts, and is never refused.
+func decisionsAreNodes(target artifactTarget, name string) error {
+	if target.IssueKey == nil || model.ArtifactSlug(name) != refs.RetiredDecisionsSlug {
+		return nil
+	}
+	return errorf(apicode.DecisionsAreNodes,
+		"%q names a decisions document, and decisions are nodes now: write each decision as a `decision` block in the `## Decisions` part of the issue's spec (dispatch://%s/spec), with shaped, from_ask and uncertainty as it needs",
+		name, *target.IssueKey)
+}
+
+// retiredDocumentRefusal is the 409 refusing a write of new text to artifact, a retired document
+// (docs.RetireDocument): an upload or a create under name, its name or its slug, an edit by its id
+// or its slug, and a live write the document service refused (docs.RetiredDocumentError), whose
+// name is the document's own. An issue's decisions document - one whose slug, or the name the
+// write gives, is a decisions document's - is refused as a new document of that name is
+// (decisionsAreNodes), since DOCUMENT_RETIRED's advice to write a document of another name would
+// lead its caller to decisions-2.md; any other is DOCUMENT_RETIRED (documentRetiredRefusal),
+// which names the address of the document's latest saved version. latest reads that version's
+// number, and is called only for DOCUMENT_RETIRED.
+func retiredDocumentRefusal(artifact model.Artifact, name string, latest func() (int, error)) error {
+	target := artifactTarget{IssueKey: artifact.IssueKey}
+	for _, held := range []string{name, artifact.Slug} {
+		if refusal := decisionsAreNodes(target, held); refusal != nil {
+			return refusal
+		}
+	}
+	number, err := latest()
+	if err != nil {
+		return err
+	}
+	return documentRetiredRefusal(artifact, number)
+}
+
+// readRetiredDocumentRefusal is retiredDocumentRefusal for artifact, a document its row reads
+// retired, named name by a write of new text, with the number of its latest saved version read in
+// q (settledVersionNumber).
+func readRetiredDocumentRefusal(ctx context.Context, q queryer, artifact model.Artifact, name string) error {
+	return retiredDocumentRefusal(artifact, name, func() (int, error) {
+		return settledVersionNumber(ctx, q, artifact.ID)
+	})
+}
+
+// refuseRetiredUnderOwnerLock is retiredDocumentRefusal's answer for artifact, named name by a
+// write of new text, where its row reads retired in tx, and nil where it does not. tx holds the lock
+// of the document's owner, which docs.RetireDocument takes before it writes artifact_retirements
+// (lockArtifactOwner) and which the write holds to its commit, so a retirement either committed
+// before this read and is read here, or waits for the write to end. A write's first test of the row
+// (model.Artifact.Retired) runs before that lock and spares the work for a document retired before
+// the request came; this read is the one that decides.
+func refuseRetiredUnderOwnerLock(ctx context.Context, tx pgx.Tx, artifact model.Artifact, name string) error {
+	var retired bool
+	if err := tx.QueryRow(ctx, `select exists (select 1 from artifact_retirements r where r.artifact_id = $1)`, artifact.ID).Scan(&retired); err != nil {
+		return fmt.Errorf("read whether the document is retired: %w", err)
+	}
+	if !retired {
+		return nil
+	}
+	return readRetiredDocumentRefusal(ctx, tx, artifact, name)
+}
+
+// documentRetiredRefusal is the 409 refusing a write of new text to artifact, a retired document
+// that is no decisions document (retiredDocumentRefusal). The document is in no list of its
+// issue's or its project's documents, so text written into it would be stored where no reader
+// looks for it. Its versions stay readable, each at GET /api/v1/artifacts/{id}/versions/{number},
+// and the refusal names that address for latest, its latest saved version: a retired document
+// takes no new version, and no read is served at the bare /versions.
+func documentRetiredRefusal(artifact model.Artifact, latest int) error {
+	return errorf(apicode.DocumentRetired,
+		"%s (%s, %s) was retired: it takes no new text and is in no list of its documents, though its versions stay readable, the latest at /api/v1/artifacts/%s/versions/%d; write a document of another name",
+		artifact.Name, artifact.Slug, artifact.ID, artifact.ID, latest)
+}
 
 // artifactKindMismatch is the 400 refusing an upload under name, of kind, as the next version of
 // artifact, the one the name or slug finds, whose kind is another.
@@ -2917,10 +3132,10 @@ func createRoleNameRefusal(name, slug, role string) error {
 // the documents that play a role there (model.RoleDocumentSlugs): found, the artifact the name or
 // the slug finds, plays one (documentRoleOf), or, where the name finds none, minted, the slug a
 // new artifact takes (nextArtifactSlug), is a role's. Such a document holds Markdown, and a file
-// stored there would read as the issue's plan, Verification document or decisions document to
-// the readers that find it by its slug while holding no text any of them reads. A project's or
-// a session's artifact plays no role (documentPlays), and a slug the owner already holds mints
-// another (plan-md-2), which plays none either, so both answer nil, as a document upload does.
+// stored there would read as the issue's plan or Verification document to the readers that find
+// it by its slug while holding no text either of them reads. A project's or a session's artifact
+// plays no role (documentPlays), and a slug the owner already holds mints another (plan-md-2),
+// which plays none either, so both answer nil, as a document upload does.
 // The places that refuse an upload ask it, behind the writer check (refuseFileUnderRoleName),
 // before they compare kinds (refuseUploadBeforeItsObject, storeArtifact), so a file under the name
 // of a role document that is already a document reads this refusal and not ARTIFACT_KIND_MISMATCH.

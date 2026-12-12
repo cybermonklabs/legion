@@ -160,8 +160,9 @@ const (
 	relaySocketFlushWait = 5 * time.Second
 	// relaySocketCheckWait bounds one ask of the broker.
 	relaySocketCheckWait = 10 * time.Second
-	// relaySocketCloseGrace is how long a socket the server closed waits for its client's close
-	// frame before it drops the connection, so the close frame is read before the connection ends.
+	// relaySocketCloseGrace is how long a socket the server closed waits for its close frame to be
+	// written and its client's answer before it drops the connection, so the close frame is read
+	// before the connection ends.
 	relaySocketCloseGrace = time.Second
 	// relaySocketPongFloor is the least the reader waits for a frame or a pong before it takes
 	// the client for gone, whatever relaySocketCheckEvery a test gives it.
@@ -383,8 +384,9 @@ func (s *relaySockets) attach(socket *relaySocket, conn *websocket.Conn) bool {
 
 // stop closes every open socket with 1012, so each client opens it again at once on another
 // replica, refuses every upgrade after it 503, and then closes the sockets' own NATS connection.
-// It returns once each close frame is written, or its connection dropped for a client that reads
-// nothing, within relaySocketCloseGrace (end). It is safe to call more than once.
+// It waits for each close frame to be written or its connection to be dropped (end).
+// Each socket's close-write grace starts after its unsubscribes, drop and logging.
+// It is safe to call more than once.
 func (s *relaySockets) stop() {
 	if s == nil {
 		return
@@ -898,10 +900,9 @@ func (socket *relaySocket) endNATS(step string, err error) {
 // end ends the socket once: it forwards nothing more, drops every subscription and the frames it
 // held and had not begun to write (drop; the pump settles the one it is writing once its write
 // returns).
-// With code 0 - a read or a write that failed - it drops the connection at once. Otherwise it
-// writes the close frame of code and drops the connection once the client has answered it or
-// relaySocketCloseGrace has passed since end began, so a close and a stop are bounded by the grace
-// whatever the client reads.
+// With code 0 - a read or a write that failed - it then drops the connection. Otherwise, after the
+// unsubscribes, drop and logging, the close frame's write and the client's answer share
+// relaySockets.closeGrace from then, whatever the client reads.
 func (socket *relaySocket) end(code int, reason string) {
 	socket.endOnce.Do(func() {
 		socket.ended.Store(true)

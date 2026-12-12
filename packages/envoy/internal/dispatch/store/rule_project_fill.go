@@ -20,7 +20,7 @@ import (
 )
 
 // ErrRuleProjectFillGone is the fill's record, rule_project_fill and the switch's two rows
-// (migrations 20261206171400 and 20261206171402), not being there to read: a row absent, or a
+// (migrations 20261212195000 and 20261212195002), not being there to read: a row absent, or a
 // table absent from the database. Every read of the record answers it wrapped around Postgres's
 // own error (progressRowGone), so the loop that runs the fill (api.RunRuleProjectFill) stops for
 // good rather than trying again for the life of the process, as the other fills' loops do.
@@ -123,6 +123,10 @@ func ruleProjectCopied(lookup string, sources ...ruleProjectSource) ruleProjectF
 	return ruleProjectFillTable{copies: []ruleProjectCopy{{"rule_project", lookup}}, sources: sources}
 }
 
+func ruleProjectSourced(lookup, source string, sources ...ruleProjectSource) ruleProjectFillTable {
+	return ruleProjectFillTable{copies: []ruleProjectCopy{{"rule_project", lookup}, {"source_rule_project", source}}, sources: sources}
+}
+
 // ofIssue, ofDocument, ofAsk, ofComment, ofMessage, ofCheckResult, ofEvent and ofGoingRequest are
 // the tables whose rule reads one parent by one column (plan section 1's groups I, D, K, C, MC, CR,
 // EC and GR's children): the parent's lookup, and the parent the batch locks.
@@ -143,11 +147,13 @@ func ofComment(column string) ruleProjectFillTable {
 }
 
 func ofMessage(column string) ruleProjectFillTable {
-	return ruleProjectCopied("public.dispatch_rule_project_of_message(l."+column+")", keyedBy("messages", "id", "l."+column))
+	return ruleProjectSourced("public.dispatch_rule_project_of_message(l."+column+")",
+		"public.dispatch_rule_project_of_message_party(l."+column+")", keyedBy("messages", "id", "l."+column))
 }
 
 func ofEvent(column string) ruleProjectFillTable {
-	return ruleProjectCopied("public.dispatch_rule_project_of_event(l."+column+")", keyedBy("events", "id", "l."+column))
+	return ruleProjectSourced("public.dispatch_rule_project_of_event(l."+column+")",
+		"public.dispatch_rule_project_of_event_source(l."+column+")", keyedBy("events", "id", "l."+column))
 }
 
 func ofGoingRequest(column string) ruleProjectFillTable {
@@ -160,13 +166,13 @@ var ofIssueOrDocument = ruleProjectCopied("public.dispatch_rule_project_of_issue
 	keyedBy("artifacts", "id", "case when l.issue_key is null then l.artifact_id end"))
 
 // graphNodeOf names the graph node a tuple's end reads, as dispatch_rule_project_of_node does:
-// the end itself for the six kinds whose node holds a project, the owning item's node for an item
-// block, no node for any other kind (a component reads its id's prefix and no node).
+// the end itself for project-bearing kinds, the owning item's node for an item block, and
+// no node for a component or a native result.
 func graphNodeOf(kind, id string) []string {
 	return []string{
-		"case when " + kind + " in ('issue', 'artifact', 'ask', 'comment', 'message', 'block') then " + kind +
+		"case when " + kind + " in ('issue', 'artifact', 'ask', 'comment', 'message', 'block', 'lens', 'risk', 'constraint', 'interaction') then " + kind +
 			" when " + kind + " in ('ask_block', 'comment_block', 'message_block') then split_part(split_part(" + id + ", '#', 1), '/', 1) end",
-		"case when " + kind + " in ('issue', 'artifact', 'ask', 'comment', 'message', 'block') then " + id +
+		"case when " + kind + " in ('issue', 'artifact', 'ask', 'comment', 'message', 'block', 'lens', 'risk', 'constraint', 'interaction') then " + id +
 			" when " + kind + " in ('ask_block', 'comment_block', 'message_block') then split_part(split_part(" + id + ", '#', 1), '/', 2) end",
 	}
 }
@@ -174,20 +180,22 @@ func graphNodeOf(kind, id string) []string {
 // ruleProjectFillTables is each table of R1's class (plan section 1) as the fill sets it: each
 // copy and the lookup of P2 its rule reads, mirroring the per-row arm of the table's #6138 policy,
 // and the sources whose rows the batch locks before its first write. The fill's record,
-// rule_project_fill, holds one row for each of them (migration 20261206171400), and a pass
+// rule_project_fill, holds one row for each of them (migration 20261212195000), and a pass
 // refuses to start where the two differ (ruleProjectFillPlanOf).
 var ruleProjectFillTables = map[string]ruleProjectFillTable{
 	// I: one issue.
-	"check_results":           ofIssue("issue_key"),
-	"design_gates":            ofIssue("issue"),
-	"embedding_issue_sources": ofIssue("key"),
-	"handoffs":                ofIssue("issue_key"),
-	"issue_components":        ofIssue("issue_key"),
-	"issue_external_links":    ofIssue("issue_key"),
-	"issue_role_holders":      ofIssue("issue_key"),
-	"issue_sessions":          ofIssue("issue_key"),
-	"search_coverage_issues":  ofIssue("key"),
-	"user_issue_state":        ofIssue("issue_key"),
+	"check_results":              ofIssue("issue_key"),
+	"design_gates":               ofIssue("issue"),
+	"embedding_issue_sources":    ofIssue("key"),
+	"handoffs":                   ofIssue("issue_key"),
+	"issue_components":           ofIssue("issue_key"),
+	"issue_external_links":       ofIssue("issue_key"),
+	"issue_role_holders":         ofIssue("issue_key"),
+	"issue_role_session_holders": ofIssue("issue_key"),
+	"issue_sessions":             ofIssue("issue_key"),
+	"search_coverage_issues":     ofIssue("key"),
+	"search_text_versions_spec":  ofIssue("id"),
+	"user_issue_state":           ofIssue("issue_key"),
 	// L: two issues.
 	"issue_links": {
 		copies: []ruleProjectCopy{
@@ -197,15 +205,23 @@ var ruleProjectFillTables = map[string]ruleProjectFillTable{
 		sources: []ruleProjectSource{keyedBy("issues", "key", "l.issue_key", "l.target_key")},
 	},
 	// O: an issue or a document.
-	"asks":               ofIssueOrDocument,
-	"comments":           ofIssueOrDocument,
-	"comment_watermarks": ofIssueOrDocument,
+	"asks":                     ofIssueOrDocument,
+	"comments":                 ofIssueOrDocument,
+	"comment_watermarks":       ofIssueOrDocument,
+	"question_owner_revisions": ofIssueOrDocument,
+	"definitions": ruleProjectCopied(
+		"case when l.ask_id is not null then public.dispatch_rule_project_of_ask(l.ask_id) else public.dispatch_rule_project_of_document(l.artifact_id) end",
+		keyedBy("asks", "id", "l.ask_id"),
+		keyedBy("artifacts", "id", "case when l.ask_id is null then l.artifact_id end")),
 	// A: documents.
 	"artifacts": ruleProjectCopied("public.dispatch_rule_project_of_artifact(l.issue_key, l.project_key)",
 		keyedBy("issues", "key", "l.issue_key")),
 	// D: through a document.
 	"artifact_reviews":            ofDocument("artifact_id"),
 	"artifact_versions":           ofDocument("artifact_id"),
+	"artifact_retirements":        ofDocument("artifact_id"),
+	"question_document_revisions": ofDocument("artifact_id"),
+	"question_version_revisions":  ofDocument("artifact_id"),
 	"block_refs":                  ofDocument("artifact_id"),
 	"decision_keeps":              ofDocument("artifact_id"),
 	"doc_ask_block_authors":       ofDocument("artifact_id"),
@@ -232,6 +248,7 @@ var ruleProjectFillTables = map[string]ruleProjectFillTable{
 	"ask_blocks":      ofAsk("ask_id"),
 	"ask_followers":   ofAsk("ask_id"),
 	"user_ask_snooze": ofAsk("ask_id"),
+	"ask_rewrites":    ofAsk("ask_id"),
 	// C: through a comment.
 	"comment_block_refs":      ofComment("comment_id"),
 	"comment_block_state":     ofComment("comment_id"),
@@ -248,51 +265,91 @@ var ruleProjectFillTables = map[string]ruleProjectFillTable{
 	"message_block_state":         ofMessage("message_id"),
 	"message_blocks":              ofMessage("message_id"),
 	"message_deliveries":          ofMessage("message_id"),
+	"message_send_request_keys":   ofMessage("message_id"),
 	"user_agent_thread_dismissed": ofMessage("message_id"),
 	// PB: a comment's or a message's body history.
-	"post_body_history": ruleProjectCopied(
+	"post_body_history": ruleProjectSourced(
 		"case when l.comment_id is not null then public.dispatch_rule_project_of_comment(l.comment_id) else public.dispatch_rule_project_of_message(l.message_id) end",
+		"case when l.comment_id is null then public.dispatch_rule_project_of_message_party(l.message_id) end",
 		keyedBy("comments", "id", "l.comment_id"),
 		keyedBy("messages", "id", "case when l.comment_id is null then l.message_id end")),
+	"kept_delivery_expiries": ruleProjectSourced(
+		"case when l.post_kind = 'comment' then public.dispatch_rule_project_of_comment(l.post_id) else public.dispatch_rule_project_of_message(l.post_id) end",
+		"case when l.post_kind = 'message' then public.dispatch_rule_project_of_message_party(l.post_id) end",
+		keyedBy("comments", "id", "case when l.post_kind = 'comment' then l.post_id end"),
+		keyedBy("messages", "id", "case when l.post_kind = 'message' then l.post_id end")),
 	// CR: a check result's retraction.
 	"check_result_retractions": ruleProjectCopied("public.dispatch_rule_project_of_check_result(l.result_id)",
 		keyedBy("check_results", "id", "l.result_id")),
 	// E: events, their owner's project.
-	"events": ruleProjectCopied("public.dispatch_rule_project_of_event_row(l.project_key, l.issue_key, l.artifact_id)",
+	"events": ruleProjectSourced("public.dispatch_rule_project_of_event_row(l.project_key, l.issue_key, l.artifact_id, l.type, l.payload)",
+		"public.dispatch_rule_project_of_event_source_row(l.project_key, l.issue_key, l.artifact_id, l.type, l.payload)",
 		keyedBy("issues", "key", "case when l.project_key is null then l.issue_key end"),
-		keyedBy("artifacts", "id", "case when l.project_key is null and l.issue_key is null then l.artifact_id end")),
+		keyedBy("artifacts", "id", "case when l.project_key is null and l.issue_key is null then coalesce(l.artifact_id, case when l.type = 'references.published' then public.dispatch_uuid_of(l.payload->>'artifact_id') end) end"),
+		keyedBy("messages", "id", "case when l.project_key is null and l.issue_key is null and l.artifact_id is null and l.type like 'message.%' then public.dispatch_uuid_of(coalesce(l.payload->>'message_id', l.payload->>'id')) end")),
 	// EC: through an event.
 	"outbox_role_copy_expiries":     ofEvent("event_id"),
 	"outbox_role_undelivered_notes": ofEvent("event_id"),
 	"project_access_changes":        ofEvent("event_id"),
+	"event_write_ids":               ofEvent("event_id"),
 	// GR: going requests and their children.
-	"going_requests": ruleProjectCopied("public.dispatch_rule_project_of_project(l.project)",
-		keyedBy("projects", "key", "nullif(l.project, '')")),
 	"going_events":        ofGoingRequest("request_id"),
 	"going_request_posts": ofGoingRequest("request_id"),
 	// EW: an embedding window's owner, by its kind.
-	"embedding_window_states": ruleProjectCopied("public.dispatch_rule_project_of_embedding_window(l.kind, l.owner_key)",
+	"embedding_window_states": ruleProjectSourced("public.dispatch_rule_project_of_embedding_window(l.kind, l.owner_key)",
+		"public.dispatch_rule_project_of_window_source(l.kind, l.owner_key)",
 		keyedBy("artifacts", "id", "case when l.kind = 'document_block' then public.dispatch_uuid_of(l.owner_key) end"),
 		keyedBy("comments", "id", "case when l.kind = 'comment_block' then public.dispatch_uuid_of(split_part(l.owner_key, '/', 2)) end"),
 		keyedBy("messages", "id", "case when l.kind = 'message_block' then public.dispatch_uuid_of(split_part(l.owner_key, '/', 2)) end"),
 		keyedBy("asks", "id", "case when l.kind = 'ask_part' then public.dispatch_uuid_of(split_part(l.owner_key, '/', 2)) end")),
+	"graph_nodes": {
+		copies: []ruleProjectCopy{
+			{"rule_project", "case when l.kind = 'result' then public.dispatch_rule_project_of_check_result(public.dispatch_uuid_of(l.id)) when l.kind in ('ask_block','comment_block','message_block') then public.dispatch_rule_project_of_node(l.kind,l.id) end"},
+			{"check_rule_project", "public.dispatch_rule_project_of_node_check(l.kind, l.id)"},
+			{"source_rule_project", "case when l.kind = 'message' and l.project_key is null and l.parties is not null then public.dispatch_rule_project_of_message_source(public.dispatch_uuid_of(l.id)) when l.kind = 'message_block' then public.dispatch_rule_project_of_node_source(l.kind,l.id) end"},
+		},
+		sources: []ruleProjectSource{
+			keyedBy("check_results", "id", "case when l.kind = 'result' then public.dispatch_uuid_of(l.id) end"),
+			keyedBy("messages", "id", "case when l.kind = 'message' and l.project_key is null and l.parties is not null then public.dispatch_uuid_of(l.id) when l.kind = 'message_block' then public.dispatch_uuid_of(split_part(split_part(l.id, '#', 1), '/', 2)) end"),
+			{table: "graph_nodes", keys: []string{"kind", "id"}, rows: [][]string{{
+				"case when l.kind in ('ask_block','comment_block','message_block') then split_part(split_part(l.id, '#', 1), '/', 1) end",
+				"case when l.kind in ('ask_block','comment_block','message_block') then split_part(split_part(l.id, '#', 1), '/', 2) end",
+			}}},
+		},
+	},
 	// GT: graph tuples, each end's node.
 	"graph_tuples": {
 		copies: []ruleProjectCopy{
 			{"from_rule_project", "public.dispatch_rule_project_of_node(l.from_kind, l.from_id)"},
 			{"to_rule_project", "public.dispatch_rule_project_of_node(l.to_kind, l.to_id)"},
+			{"from_check_rule_project", "public.dispatch_rule_project_of_node_check(l.from_kind, l.from_id)"},
+			{"to_check_rule_project", "public.dispatch_rule_project_of_node_check(l.to_kind, l.to_id)"},
+			{"from_source_rule_project", "public.dispatch_rule_project_of_node_source(l.from_kind, l.from_id)"},
+			{"to_source_rule_project", "public.dispatch_rule_project_of_node_source(l.to_kind, l.to_id)"},
 		},
-		sources: []ruleProjectSource{{table: "graph_nodes", keys: []string{"kind", "id"},
-			rows: [][]string{graphNodeOf("l.from_kind", "l.from_id"), graphNodeOf("l.to_kind", "l.to_id")}}},
+		sources: []ruleProjectSource{
+			{table: "graph_nodes", keys: []string{"kind", "id"},
+				rows: [][]string{graphNodeOf("l.from_kind", "l.from_id"), graphNodeOf("l.to_kind", "l.to_id")}},
+			keyedBy("check_results", "id",
+				"case when l.from_kind = 'result' then public.dispatch_uuid_of(l.from_id) end",
+				"case when l.to_kind = 'result' then public.dispatch_uuid_of(l.to_id) end"),
+			keyedBy("messages", "id",
+				"case l.from_kind when 'message' then public.dispatch_uuid_of(l.from_id) when 'message_block' then public.dispatch_uuid_of(split_part(split_part(l.from_id, '#', 1), '/', 2)) end",
+				"case l.to_kind when 'message' then public.dispatch_uuid_of(l.to_id) when 'message_block' then public.dispatch_uuid_of(split_part(split_part(l.to_id, '#', 1), '/', 2)) end"),
+		},
 	},
 	// R: references, each end as dispatch_ref_visible reads it.
 	"refs": {
 		copies: []ruleProjectCopy{
 			{"from_rule_project", "public.dispatch_rule_project_of_ref_end(true, l.from_kind, l.from_id)"},
 			{"to_rule_project", "public.dispatch_rule_project_of_ref_end(false, l.to_kind, l.to_id)"},
+			{"from_source_rule_project", "public.dispatch_rule_project_of_ref_source(true, l.from_kind, l.from_id)"},
+			{"to_source_rule_project", "public.dispatch_rule_project_of_ref_source(false, l.to_kind, l.to_id)"},
+			{"to_check_rule_project", "public.dispatch_rule_project_of_node_check(l.to_kind, l.to_id)"},
 		},
 		sources: []ruleProjectSource{
 			keyedBy("issues", "key", "case when l.to_kind = 'issue' then l.to_id end"),
+			keyedBy("check_results", "id", "case when l.to_kind = 'result' then public.dispatch_uuid_of(l.to_id) end"),
 			keyedBy("artifacts", "id", "case when l.from_kind = 'artifact' then public.dispatch_uuid_of(l.from_id) end"),
 			keyedBy("artifacts", "ref_key", "case when l.to_kind = 'artifact' then l.to_id end"),
 			keyedBy("asks", "id",
@@ -331,10 +388,11 @@ var ruleProjectFillTables = map[string]ruleProjectFillTable{
 			"case when l.from_kind = 'issue' then l.from_id end", "case when l.to_kind = 'issue' then l.to_id end")},
 	},
 	// Q: mixed queues, the arm that applies.
-	"search_term_queue": ruleProjectCopied(
+	"search_term_queue": ruleProjectSourced(
 		"case when l.issue_key is not null then public.dispatch_rule_project_of_issue(l.issue_key) "+
 			"when l.artifact_id is not null then public.dispatch_rule_project_of_document(l.artifact_id) "+
 			"when l.kind = 'message' then public.dispatch_rule_project_of_message(l.item_id) end",
+		"case when l.issue_key is null and l.artifact_id is null and l.kind = 'message' then public.dispatch_rule_project_of_message_party(l.item_id) end",
 		keyedBy("issues", "key", "l.issue_key"),
 		keyedBy("artifacts", "id", "case when l.issue_key is null then l.artifact_id end"),
 		keyedBy("messages", "id", "case when l.issue_key is null and l.artifact_id is null and l.kind = 'message' then l.item_id end")),
@@ -385,9 +443,15 @@ var ruleProjectWalks = map[string][]ruleProjectSegment{
 		{filter: "l.issue_key is not null", keys: []ruleProjectWalkKey{{"l.issue_key", "text"}}},
 		{filter: "l.artifact_id is not null", keys: []ruleProjectWalkKey{{"l.artifact_id", "uuid"}}},
 	},
-	"doc_ask_block_authors": {{keys: []ruleProjectWalkKey{{"l.artifact_id", "uuid"}, {"public.block_id_key(l.block_id)", "bytea"}}}},
-	"going_events":          {{keys: []ruleProjectWalkKey{{"l.request_id", "uuid"}, {"l.sequence", "integer"}}}},
-	"going_request_posts":   {{keys: []ruleProjectWalkKey{{"l.request_id", "uuid"}, {"l.ctid", "tid"}}}},
+	"doc_ask_block_authors":       {{keys: []ruleProjectWalkKey{{"l.artifact_id", "uuid"}, {"public.block_id_key(l.block_id)", "bytea"}}}},
+	"going_events":                {{keys: []ruleProjectWalkKey{{"l.request_id", "uuid"}, {"l.sequence", "integer"}}}},
+	"going_request_posts":         {{keys: []ruleProjectWalkKey{{"l.request_id", "uuid"}, {"l.ctid", "tid"}}}},
+	"question_document_revisions": {{keys: []ruleProjectWalkKey{{"l.artifact_id", "uuid"}, {"l.xid", "xid8"}, {"l.ctid", "tid"}}}},
+	"question_version_revisions":  {{keys: []ruleProjectWalkKey{{"l.artifact_id", "uuid"}, {"l.number", "integer"}, {"l.xid", "xid8"}, {"l.ctid", "tid"}}}},
+	"question_owner_revisions": {
+		{filter: "l.issue_key is not null", keys: []ruleProjectWalkKey{{"l.issue_key", "text"}, {"l.xid", "xid8"}, {"l.ctid", "tid"}}},
+		{filter: "l.artifact_id is not null", keys: []ruleProjectWalkKey{{"l.artifact_id", "uuid"}, {"l.xid", "xid8"}, {"l.ctid", "tid"}}},
+	},
 }
 
 // ruleProjectCatalogReads are the catalog tables a batch's statements read with no row lock
@@ -403,7 +467,7 @@ var ruleProjectCatalogReads = map[string][]string{
 var ruleProjectLookupCall = regexp.MustCompile(`\bdispatch_rule_project_of_[a-z0-9_]+`)
 
 // ruleProjectCopyColumns are the names of the copy columns of R1's class (plan section 1).
-var ruleProjectCopyColumns = map[string]bool{"rule_project": true, "target_rule_project": true, "from_rule_project": true, "to_rule_project": true}
+var ruleProjectCopyColumns = map[string]bool{"rule_project": true, "target_rule_project": true, "from_rule_project": true, "to_rule_project": true, "check_rule_project": true, "from_check_rule_project": true, "to_check_rule_project": true, "source_rule_project": true, "from_source_rule_project": true, "to_source_rule_project": true}
 
 // ruleProjectPlanTable is one table of the class as a pass walks it: its copies and sources, its
 // walk, whether another table's lookup reads its copy (so its own rows are locked `for update`, as
@@ -449,7 +513,7 @@ func ruleProjectFillPlanOf(ctx context.Context, q interface {
 		return nil, fmt.Errorf("read the tables of the rule project fill's record: %w", progressRowGone(ErrRuleProjectFillGone, err))
 	}
 	if want := slices.Sorted(maps.Keys(ruleProjectFillTables)); !slices.Equal(recorded, want) {
-		return nil, fmt.Errorf("the rule project fill's record holds the tables %v and the fill sets %v: each table of R1's class holds one row of rule_project_fill (migration 20261206171400) and one entry of store.ruleProjectFillTables", recorded, want)
+		return nil, fmt.Errorf("the rule project fill's record holds the tables %v and the fill sets %v: each table of R1's class holds one row of rule_project_fill (migration 20261212195000) and one entry of store.ruleProjectFillTables", recorded, want)
 	}
 	named := map[string]bool{}
 	for table, spec := range ruleProjectFillTables {
@@ -550,7 +614,7 @@ func ruleProjectFillPlanOf(ctx context.Context, q interface {
 		for _, copied := range spec.copies {
 			for _, lookup := range ruleProjectLookupCall.FindAllString(copied.lookup, -1) {
 				if lookupTables[lookup] == nil {
-					return nil, fmt.Errorf("%s's copy %s calls %s, which reads no table in the catalog: the lookups of migration 20261206171405 are missing", name, copied.column, lookup)
+					return nil, fmt.Errorf("%s's copy %s calls %s, which reads no table in the catalog: the lookups of migration 20261212195005 are missing", name, copied.column, lookup)
 				}
 				for read := range lookupTables[lookup] {
 					// dispatch_rule_project_reading reads rule_project_reading with no row lock; every

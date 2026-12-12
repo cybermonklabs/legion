@@ -613,7 +613,7 @@ func TestEnrollPodWaitsOutA503sRetryAfter(t *testing.T) {
 			t.Fatalf("%s holds %q, want the line stderr printed, %q", enrollmentErrorFile, recorded, stderr)
 		}
 		for _, words := range []string{
-			"could not enrol: the broker could not check the pod's token, because its issuer's key set could not be read",
+			"could not enrol: the broker could not check the pod's token, because its issuer's discovery document or key set could not be read",
 			"HTTP 503 ISSUER_UNAVAILABLE",
 			"tried for 1m55s, and the wait of 5s the broker asked for runs past the 2m0s",
 		} {

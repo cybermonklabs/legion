@@ -8,7 +8,7 @@ import (
 )
 
 // RuleProjectGateNamespace and RuleProjectGateKey are the two keys of R1's gate ("RPRJ", 0;
-// INFRA-7591, plan P13), a transaction advisory lock that migration 20261206171403's arrival
+// copied-project gate), a transaction advisory lock that migration 20261212195003's arrival
 // triggers take exclusively, at an earlier build's dashboard publish and its registration, and that
 // every path of this change that keeps a copy tries shared, never waiting, before it acts (its
 // trigger functions, graphstore's repair and the ordered refs statements, through
@@ -33,7 +33,7 @@ type rowQuerier interface {
 
 // selectEarlierRuleProjectProcess is the registry's half of the fleet read of an earlier build for
 // R1's copies: a server_processes row at rule_project_writer 0, the column's default, which only a
-// build before this change writes (migration 20261206171401), whose heartbeat is within $1 seconds
+// build before this change writes (migration 20261212195001), whose heartbeat is within $1 seconds
 // of the database's now().
 const selectEarlierRuleProjectProcess = `
 	select exists (
@@ -42,7 +42,7 @@ const selectEarlierRuleProjectProcess = `
 			and heartbeat_at > now() - make_interval(secs => $1))`
 
 // selectEarlierRuleProjectWriter is the whole fleet read: the registry's half, or the mark the last
-// arrival of an earlier build stamped (rule_project_earlier_mark, migration 20261206171402) younger
+// arrival of an earlier build stamped (rule_project_earlier_mark, migration 20261212195002) younger
 // than $2 seconds, which covers an earlier build's boot from its dashboard publish to its
 // registration, as the owner lock's fleet read (public.owner_lock_fleet_read) covers it.
 const selectEarlierRuleProjectWriter = `

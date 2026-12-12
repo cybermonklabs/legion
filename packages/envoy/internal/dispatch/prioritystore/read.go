@@ -8,6 +8,9 @@ import (
 	"strconv"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // tupleColumns is what every tuple read answers, in the order scanTuples takes them.
@@ -73,9 +76,43 @@ func AdvancesMemberWalk(children string, depthCap int) string {
 const AdvancesLiveJoin = `priority_nodes live on live.kind = '` + KindPriority + `' and live.id = cu.to_id
 			and live.state = '` + StateLive + `'`
 
+// AdvancesWalk climbs each subject's parent chain, at most depthCap links.
+// The caller defines issues and subjects before this recursive term.
+func AdvancesWalk(depthCap int) string {
+	return `advances_chain as (
+		select s.key as start, s.key as issue_key, 0 as depth
+		from subjects s
+		union all
+		select c.start, p.parent_key, c.depth + 1
+		from advances_chain c join issues p on p.key = c.issue_key
+		where p.parent_key is not null and c.depth < ` + strconv.Itoa(depthCap) + `
+	)`
+}
+
+// AdvancesLiveAtCut joins the priority a relation names (cu.to_id) to the one live at the cut, in
+// place of AdvancesLiveJoin, for a read at a cut. It reads the term PrioritiesLiveAtCut, which the
+// statement defines before it.
+const AdvancesLiveAtCut = `priorities_live_at_cut live on live.id = cu.to_id`
+
+// PrioritiesLiveAtCut is the term priorities_live_at_cut: each priority that was live at the cut,
+// for a read at a cut. priority_nodes keeps only the state that a priority has now, so a priority
+// deleted or restored after the cut would read in its present state. The state of a priority is
+// its newest state tuple (Create, SetState), and the shadow of priority_tuples holds the tuples at
+// the cut.
+const PrioritiesLiveAtCut = `priorities_live_at_cut as (
+		select stated.id from (
+			select distinct on (t.from_id) t.from_id as id, t.to_id as state
+			from priority_tuples t
+			where t.from_kind = '` + KindPriority + `' and t.kind = '` + AttributeState + `'
+				and t.to_kind = '` + KindValue + `'
+			order by t.from_id, t.seq desc
+		) stated
+		where stated.state = '` + StateLive + `'
+	)`
+
 // AdvancesChainOf is advances_chain read from chain, a refs.IssueChainTerm the statement
 // defines before it that climbs every link, rather than walked: each of its rows, with the
-// issue's key as issue_key, which are the rows api.issueAdvancesWalk makes for every subject and
+// issue's key as issue_key, which are the rows AdvancesWalk makes for every subject and
 // parent an issue carries. The walk also keeps a key no issue carries, since it reads no row for
 // a subject and none for a parent before it steps to it, and chain, which reads both, does not:
 // the listing's subjects are its rows' keys, but for the null key `api.listed` names beside an empty
@@ -99,9 +136,9 @@ func AdvancesChainOf(chain string) string {
 }
 
 // AdvancesTermsJoining writes api.issueAdvancesTerms over chain, the term advances_chain
-// (api.issueAdvancesWalk, or AdvancesChainOf a walk the statement shares), with live, the join
+// (AdvancesWalk, or AdvancesChainOf a walk the statement shares), with live, the join
 // of the priority that a relation names (cu.to_id) to a live priority, aliased live
-// (AdvancesLiveJoin, api.issueAdvancesLiveAtCut).
+// (AdvancesLiveJoin, AdvancesLiveAtCut).
 func AdvancesTermsJoining(chain, live string) string {
 	return chain + `, advances_current as (
 		` + AdvancesTupleRead(`, t.seq, t.asserted`, `and t.from_id in (select issue_key from advances_chain)`) + `
@@ -131,7 +168,7 @@ func AdvancesTermsJoining(chain, live string) string {
 // kind alone implies neither partial predicate, so the planner can take neither index and reads
 // the whole log. The column is `not null`, so the two legs are every row the one arm answered
 // and no row twice.
-func History(ctx context.Context, q Queryer, fromKind, fromID, kind string) ([]Tuple, error) {
+func History(ctx context.Context, q store.Queryer, fromKind, fromID, kind string) ([]Tuple, error) {
 	rows, err := q.Query(ctx, `
 		select `+tupleColumns+` from (
 			select `+tupleColumns+`
@@ -153,7 +190,7 @@ func History(ctx context.Context, q Queryer, fromKind, fromID, kind string) ([]T
 // Read answers one priority's node row, the projection of its tuples, and whether the store holds
 // it. It answers a node whose state is StateGone too: a caller that serves the page of a priority
 // somebody deleted reads the row and says so.
-func Read(ctx context.Context, q Queryer, id string) (Node, bool, error) {
+func Read(ctx context.Context, q store.Queryer, id string) (Node, bool, error) {
 	node, err := scanNode(q.QueryRow(ctx, `
 		select `+nodeColumns+`
 		from priority_nodes
@@ -196,7 +233,7 @@ func ReadForWrite(ctx context.Context, tx pgx.Tx, id string) (Node, error) {
 // binds, so it costs the priorities the store holds and nothing else. The id breaks a tie,
 // because nothing makes a rank unique. The order is the key's own byte order, which is what
 // rankKey (rank.go) names and why.
-func List(ctx context.Context, q Queryer) ([]Node, error) {
+func List(ctx context.Context, q store.Queryer) ([]Node, error) {
 	rows, err := q.Query(ctx, `
 		select `+nodeColumns+`
 		from priority_nodes
@@ -232,7 +269,7 @@ func List(ctx context.Context, q Queryer) ([]Node, error) {
 // the other excludes it and takes priority_tuples_current. The column is `not null`, so the two
 // are every row out of the node and no row twice. The third leg binds to_kind to KindPriority,
 // which implies the inbound index's own predicate.
-func Timeline(ctx context.Context, q Queryer, id string) ([]Tuple, error) {
+func Timeline(ctx context.Context, q store.Queryer, id string) ([]Tuple, error) {
 	rows, err := q.Query(ctx, `
 		select `+tupleColumns+` from (
 			select `+tupleColumns+`
@@ -263,7 +300,7 @@ func scanNode(row pgx.Row) (Node, error) {
 		&attributes, &node.MadeAt, &madeBy, &node.SourceEvent); err != nil {
 		return Node{}, err
 	}
-	if err := json.Unmarshal(attributes, &node.Attributes); err != nil {
+	if err := graphstore.DecodeAttributes(attributes, &node.Attributes); err != nil {
 		return Node{}, fmt.Errorf("decode attributes of priority %s: %w", node.ID, err)
 	}
 	if err := json.Unmarshal(madeBy, &node.MadeBy); err != nil {

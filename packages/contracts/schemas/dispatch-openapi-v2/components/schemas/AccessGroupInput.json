@@ -1,0 +1,20 @@
+{
+  "properties": {
+    "members": {
+      "items": {
+        "type": "string"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "owner": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "members"
+  ],
+  "type": "object"
+}

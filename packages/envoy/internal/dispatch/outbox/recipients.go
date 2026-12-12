@@ -7,6 +7,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // documentCreditsSQL is the body of a CTE that lists, for each row of a relation
@@ -140,7 +141,7 @@ type threadRecipient struct {
 // issue a session claims (addAuthorRoutes), by the rule takesClaimantRoute states. People are left
 // out, since a person has no Envoy topic. A comment that has no row has no entry. The actor and the
 // sessions the reply's mentions reach are skipped by the caller too.
-func loadCommentRecipients(ctx context.Context, db queryer, commentIDs []string) (map[string][]threadRecipient, error) {
+func loadCommentRecipients(ctx context.Context, db store.Queryer, commentIDs []string) (map[string][]threadRecipient, error) {
 	if len(commentIDs) == 0 {
 		return map[string][]threadRecipient{}, nil
 	}
@@ -167,7 +168,7 @@ const primaryDocumentAuthorsQuery = `
 // document of each issue of issueKeys credits (documentCreditsSQL), keyed by the issue's key: its
 // creator first, then each version's authors, each once. People, and session credits with no id,
 // are left out (sessionCreditSQL). An issue with no primary document, or with no row, has no entry.
-func loadPrimaryDocumentAuthors(ctx context.Context, db queryer, issueKeys []string) (map[string][]string, error) {
+func loadPrimaryDocumentAuthors(ctx context.Context, db store.Queryer, issueKeys []string) (map[string][]string, error) {
 	if len(issueKeys) == 0 {
 		return map[string][]string{}, nil
 	}
@@ -177,7 +178,7 @@ func loadPrimaryDocumentAuthors(ctx context.Context, db queryer, issueKeys []str
 // loadKeyedSessions runs query, one statement for a whole batch whose every row is a key and a
 // session id, and returns each key's sessions in the order of its rows. what names the load in its
 // error.
-func loadKeyedSessions(ctx context.Context, db queryer, what, query string, args ...any) (map[string][]string, error) {
+func loadKeyedSessions(ctx context.Context, db store.Queryer, what, query string, args ...any) (map[string][]string, error) {
 	rows, err := db.Query(ctx, query, args...)
 	if err != nil {
 		return nil, fmt.Errorf("%s: %w", what, err)
@@ -197,7 +198,7 @@ func loadKeyedSessions(ctx context.Context, db queryer, what, query string, args
 // every row is a key, a session id and whether the read found that session in the thread, and
 // returns each key's recipients in the order of its rows. The other two recipient reads carry no
 // such mark and run through loadKeyedSessions. what names the load in its error.
-func loadThreadRecipients(ctx context.Context, db queryer, what, query string, args ...any) (map[string][]threadRecipient, error) {
+func loadThreadRecipients(ctx context.Context, db store.Queryer, what, query string, args ...any) (map[string][]threadRecipient, error) {
 	rows, err := db.Query(ctx, query, args...)
 	if err != nil {
 		return nil, fmt.Errorf("%s: %w", what, err)

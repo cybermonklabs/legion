@@ -1,0 +1,27 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "email": {
+      "type": "string"
+    },
+    "member_kind": {
+      "enum": [
+        "full",
+        "limited"
+      ],
+      "type": "string"
+    },
+    "signed_in": {
+      "type": "boolean"
+    },
+    "write_recipients": {
+      "$ref": "#/components/schemas/WriteRecipients"
+    }
+  },
+  "required": [
+    "email",
+    "member_kind",
+    "signed_in"
+  ],
+  "type": "object"
+}

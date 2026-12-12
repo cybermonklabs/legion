@@ -142,7 +142,7 @@ func Publish(ctx context.Context, pool *store.Pool, distDir, commit string) (Pub
 	// (store.OwnerLockProtocol, migration 20261115200014_owner_lock_legacy_gate), and this build's
 	// rule project writer, so it does not take R1's gate and turn the copied projects off as an
 	// earlier build's publish does (processes.RuleProjectWriter, migration
-	// 20261206171403_rule_project_arrivals).
+	// 20261212195003_rule_project_arrivals).
 	if _, err := tx.Exec(ctx, `
 		insert into dashboard_builds (build, entry, commit, owner_lock_protocol, rule_project_writer) values ($1, $2, $3, $4, $5)
 		on conflict (build) do update set last_started_at = now()`, build, entry, commit, store.OwnerLockProtocol, processes.RuleProjectWriter); err != nil {

@@ -55,7 +55,7 @@ func (g *Guard) readParent(ctx context.Context, req PushRequest, slug string) (p
 	}
 	ids, byBranch := advertisedIDs(out)
 	var missing []string
-	p.not, missing, err = g.commitTips(ctx, req.Dir, ids, fetchesNothing)
+	p.not, _, missing, err = g.commitTips(ctx, req.Dir, ids, fetchesNothing)
 	if err != nil {
 		p.readErr = fmt.Errorf("git cat-file of the parent's advertised tips: %w", err)
 		return p
@@ -79,7 +79,7 @@ func (g *Guard) readParent(ctx context.Context, req PushRequest, slug string) (p
 		return p
 	}
 	env := g.parentObjects(p.scratch)
-	not, _, err := g.commitTips(ctx, req.Dir, missing, env)
+	not, _, _, err := g.commitTips(ctx, req.Dir, missing, env)
 	if err != nil {
 		p.readErr = fmt.Errorf("git cat-file of the parent's fetched tips: %w", err)
 		return p
@@ -96,11 +96,12 @@ func (g *Guard) readParent(ctx context.Context, req PushRequest, slug string) (p
 func (g *Guard) publicParentURL(ctx context.Context, slug string) (string, error) {
 	ctx, cancel := context.WithTimeout(ctx, programbound.Of(&heldReadBound))
 	defer cancel()
-	token, err := g.ghToken(ctx, slug)
+	source := TokenOf(g.base())
+	token, err := g.ghToken(ctx, slug, source)
 	if err != nil {
 		return "", fmt.Errorf("the token for the fork lookup could not be read: %w", err)
 	}
-	response, err := g.CurlGet(ctx, "repos/"+slug, token, TokenOf(g.base()))
+	response, err := g.CurlGet(ctx, "repos/"+slug, token, source)
 	if err != nil {
 		return "", fmt.Errorf("the fork lookup through curl: %w", err)
 	}

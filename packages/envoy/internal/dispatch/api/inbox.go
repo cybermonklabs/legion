@@ -7,7 +7,11 @@ import (
 	"strings"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
@@ -30,10 +34,10 @@ type inboxDocument struct {
 // fetch per ask. `answers` is empty on an Inbox row, which is an open ask; the issue ask list
 // fills it for the answered asks on the page.
 type askThread struct {
-	Replies   []shapedComment           `json:"replies"`
-	Edits     []askEditRead             `json:"edits"`
-	Answers   []model.AskAnswerWithTree `json:"answers"`
-	Followers []model.AskFollower       `json:"followers"`
+	Replies   []shapedComment                  `json:"replies"`
+	Edits     []askEditRead                    `json:"edits"`
+	Answers   []displaymodel.AskAnswerWithTree `json:"answers"`
+	Followers []model.AskFollower              `json:"followers"`
 	askReach
 }
 
@@ -64,6 +68,8 @@ type inboxAsk struct {
 	ResolvedPriority *int                `json:"resolved_priority"`
 	PriorityFrom     *string             `json:"priority_from"`
 	LastReply        *model.AskLastReply `json:"last_reply"`
+	// A project document's ask has no issue and no gate.
+	ApprovalGate []model.ApprovalGateLine `json:"approval_gate,omitempty"`
 	// SnoozedUntil is the caller's own snooze on this row, null when they have not snoozed it.
 	// It is surfaced, never filtered: the row stays in everyone's inbox including its snoozer's,
 	// who folds it away while this moment is still ahead and sees it again once it passes.
@@ -119,9 +125,9 @@ func (s *server) listInbox(w http.ResponseWriter, r *http.Request) {
 	// bare, never inside an expression such as `waiting_on = 'agent'`, so the rule runs once a row.
 	//
 	// ?assignee= filters on the person the ask waits on (askedOfPersonExpression), not on the
-	// issue's assignee: an ask handed to somebody is in that person's list and out of the
-	// assignee's, and an ask on an issue nobody holds is in the list of the person its project
-	// defaults to. askReadFrom joins all three tables that expression reads - the ask's issue as
+	// issue's assignee: an ask with an explicit recipient is in that person's list, while an ask
+	// with no explicit recipient on an unassigned issue follows the project default.
+	// askReadFrom joins all three tables that expression reads - the ask's issue as
 	// i, its own document as ar and their project as p - so this read joins none of them itself
 	// and reads the document's columns off the shared join. `unassigned` is left standing for
 	// the caller that sends it: every question reaches a person now, so it answers nothing.
@@ -214,11 +220,25 @@ func (s *server) listInbox(w http.ResponseWriter, r *http.Request) {
 	}
 	askPointers := make([]*model.Ask, len(asks))
 	askIDs := make([]string, len(asks))
+	var issueKeys []string
 	for index := range asks {
 		askPointers[index] = &asks[index].Ask
 		askIDs[index] = asks[index].ID
+		if issue := asks[index].Issue; issue != nil {
+			issueKeys = append(issueKeys, issue.Key)
+		}
 	}
-	if err := loadAskDetails(r.Context(), s.deps.Store.Pool, caller, askPointers); err != nil {
+	// Read gates for the same issues the Inbox listed, in its ask-details batch.
+	batch := &pgx.Batch{}
+	applyAskDetails := queueAskReadDetails(r.Context(), batch, caller, askPointers)
+	gates := queueApprovalGates(r.Context(), batch, issueKeys)
+	if batch.Len() != 0 {
+		if err := s.deps.Store.Pool.SendBatch(r.Context(), batch).Close(); err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+	}
+	if err := applyAskDetails(); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
@@ -231,7 +251,14 @@ func (s *server) listInbox(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
+	gated := 0
 	for index := range asks {
+		if issue := asks[index].Issue; issue != nil {
+			asks[index].ApprovalGate = gates[issue.Key]
+		}
+		if len(asks[index].ApprovalGate) > 0 {
+			gated++
+		}
 		asks[index].Thread = threads[asks[index].ID]
 		// The row's shape is taken once the ask is final: attachAskReadFields has just written
 		// the part ids of its options and of its answer into the row these fields stand in
@@ -243,5 +270,8 @@ func (s *server) listInbox(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
+	accesslog.NoteInboxGated(r.Context(), gated)
+	// The route answers open asks alone, and no ask is a comment, so none quotes document text.
+	accesslog.NoteInboxQuoted(r.Context(), 0)
 	WriteJSON(w, http.StatusOK, asks)
 }

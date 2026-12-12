@@ -8,6 +8,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
@@ -101,5 +102,93 @@ func TestRewritingAnApprovalAskWithNoLedgerIsRefusedAndRewordsNothing(t *testing
 	if stored != question || version != 1 || editedAt != nil {
 		t.Fatalf("the approval request after the refused rewording = %q at version %d, edited at %v; want %q at version 1, never edited",
 			stored, version, editedAt, question)
+	}
+}
+
+// A queued restore is still closed in storage. Merge it with ordinary open candidates before
+// choosing the newest row, but keep document membership, kind and the caller's RLS on both sets.
+func TestOpenApprovalAskAmongMergesOnlyVisibleMatchingRestores(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	document := createDocument(t, database, "# Target")
+	other := createDocument(t, database, "# Other")
+	ctx := context.Background()
+	if _, err := database.Pool.Exec(ctx, `
+		insert into projects (key, name, default_assignee, visibility) values ('HIDDEN', 'Hidden', 'alice', 'private');
+		insert into issues (key, project_key, number, title, created_by, rank)
+		values ('HIDDEN-1', 'HIDDEN', 1, 'Hidden', '{"kind":"user","id":"alice"}', 'U')
+	`); err != nil {
+		t.Fatalf("create the hidden approval owner: %v", err)
+	}
+	const (
+		openID       = "00000000-0000-4000-8000-000000000001"
+		olderID      = "00000000-0000-4000-8000-000000000002"
+		newerID      = "00000000-0000-4000-8000-000000000003"
+		tiedID       = "00000000-0000-4000-8000-000000000004"
+		unrelatedID  = "00000000-0000-4000-8000-000000000005"
+		hiddenOpen   = "00000000-0000-4000-8000-000000000006"
+		hiddenClosed = "00000000-0000-4000-8000-000000000007"
+		unqueuedID   = "00000000-0000-4000-8000-000000000008"
+	)
+	for _, row := range []struct {
+		id, owner, document, state string
+		hour                       int
+	}{
+		{openID, "DOC-1", document, "open", 2},
+		{olderID, "DOC-1", document, "resolved", 1},
+		{newerID, "DOC-1", document, "resolved", 3},
+		{tiedID, "DOC-1", document, "resolved", 3},
+		{unrelatedID, "DOC-1", other, "resolved", 4},
+		{hiddenOpen, "HIDDEN-1", document, "open", 5},
+		{hiddenClosed, "HIDDEN-1", document, "resolved", 6},
+		{unqueuedID, "DOC-1", document, "resolved", 7},
+	} {
+		approval, err := EncodeApproval(&model.AskApproval{Documents: []model.AskApprovalDocument{
+			{ArtifactID: row.document, Name: "document.md", Version: 1, RequestedVersion: 1},
+		}})
+		if err != nil {
+			t.Fatalf("encode the approval: %v", err)
+		}
+		if _, err := database.Pool.Exec(ctx, `
+			insert into asks (id, issue_key, author, question, kind, approval, state, resolution, created_at)
+			values ($1, $2, '{"kind":"session","id":"planner"}', 'Approve document.md?', 'approval', $3, $4,
+			        case when $4 = 'open' then null else '{"kind":"withdrawn","reason":"closed","actor":{"kind":"user","id":"alice"},"at":"2026-01-01T00:00:00Z"}'::jsonb end,
+			        '2026-01-01T00:00:00Z'::timestamptz + $5 * interval '1 hour')
+		`, row.id, row.owner, approval, row.state, row.hour); err != nil {
+			t.Fatalf("insert approval %s: %v", row.id, err)
+		}
+	}
+	tx, err := storetest.Request(t, database).Pool.Begin(store.WithViewer(ctx, model.Viewer{Sees: []string{"DOC"}, AnyPrivate: true}))
+	if err != nil {
+		t.Fatalf("begin the approval request transaction: %v", err)
+	}
+	defer tx.Rollback(ctx)
+	for _, test := range []struct {
+		name     string
+		restored []string
+		want     string
+	}{
+		{"ordinary open", nil, openID},
+		{"open newer than restore", []string{olderID, unrelatedID, hiddenClosed}, openID},
+		{"restore newer than open", []string{newerID, unrelatedID, hiddenClosed}, newerID},
+		{"id breaks creation tie", []string{newerID, tiedID, unrelatedID, hiddenClosed}, tiedID},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			ask, err := openApprovalAskAmong(ctx, tx, []string{document}, test.restored)
+			if err != nil || ask == nil {
+				t.Fatalf("read the newest approval: %v, %v", ask, err)
+			}
+			if ask.ID != test.want || ask.State != "open" || ask.Answer != nil || ask.Resolution != nil ||
+				ask.Author != (model.Actor{Kind: "session", ID: "planner"}) {
+				t.Fatalf("newest approval = %+v, want %s projected open with its author unchanged", ask, test.want)
+			}
+		})
+	}
+	if ask, err := openApprovalAskAmong(ctx, tx, []string{"00000000-0000-4000-8000-000000000099"}, []string{newerID, unrelatedID, hiddenClosed}); err != nil || ask != nil {
+		t.Fatalf("unmatched document = %v, %v, want nil, nil", ask, err)
+	}
+	var state string
+	if err := tx.QueryRow(ctx, `select state from asks where id = $1`, newerID).Scan(&state); err != nil || state != "resolved" {
+		t.Fatalf("queued restore in storage = %q, %v, want still resolved", state, err)
 	}
 }

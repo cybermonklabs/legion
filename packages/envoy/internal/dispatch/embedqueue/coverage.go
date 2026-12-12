@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -93,6 +94,9 @@ var issueItems = issueRows + " where not " + nothingToEmbed("s.text")
 // settling and the identity steps alone (coverPass), and it is counted in the report from its
 // own rows (windowEmbedded, windowUnembedded).
 var windowCoverageKinds = []string{"document_block", "comment_block", "message_block", "ask_part"}
+
+// WindowCoverageKinds is the set of window kinds the coverage pass counts separately.
+func WindowCoverageKinds() []string { return slices.Clone(windowCoverageKinds) }
 
 // windowItems is the test a row of embeddings meets to be an item of a window kind the report
 // counts: a row of a window kind (windowCoverageKinds), since a window exists only while the
@@ -825,6 +829,9 @@ var notIndexedPositions = func() map[string]int {
 // from pg_stat_user_tables over a weekday hour of the agents' peak load.
 const coverageDeltaBound = 100000
 
+// CoverageDeltaBound returns the most unfolded delta rows the search coverage report reads.
+func CoverageDeltaBound() int { return coverageDeltaBound }
+
 // ErrCoverageNotFilled is what Coverage answers while no fill of the coverage counts has ended
 // since the migration that made the counts by project (search_coverage_project_filled holds no
 // row): the counts loop fills them in the background after the server listens (RunCounts), and
@@ -941,7 +948,8 @@ const coverageRollbackTimeout = 2 * time.Second
 
 // ErrCoverageTimedOut is what Coverage answers, wrapped around Postgres's own error, when Postgres
 // ended the coverage statement at its bound (coverageStatementTimeout) while the caller still
-// waited for it: nothing was counted, and a later call may answer.
+// waited for it: the statement did not finish, so the counts are unknown, and a later call may
+// answer.
 var ErrCoverageTimedOut = errors.New("the coverage statement ran past its statement_timeout")
 
 // CoverageStatementTimeout is the bound Coverage holds its statement to, as Go writes a duration
@@ -1071,7 +1079,7 @@ func planCoverage(ctx context.Context, tx pgx.Tx) error {
 // searchCoverage) its transaction runs as dispatch_app under the caller's viewer, so the counts
 // by project, whose row security passes a project's rows to its viewers alone and the rows of no
 // project to an open viewer alone, sum the items of the projects that viewer sees, and the oldest
-// lacking ages are of items it may read (plan departure 16, INFRA-6168). On the system store (the
+// lacking ages are of items it may read. On the system store (the
 // boot pass) it counts every project.
 //
 // It reads in a read-only transaction whose statement runs under coverageStatementTimeout, and a

@@ -622,7 +622,7 @@ func settleReceipt(t *testing.T, database *store.Store, eventType, field, id str
 func requireSessionStatedUnder(t *testing.T, database *store.Store, session string, receipt int64) {
 	t.Helper()
 	ctx := context.Background()
-	node, held, err := graphstore.ReadNode(ctx, database.Pool, graphstore.KindSession, session)
+	node, held, err := graphstore.ReadNode[graphstore.NoAttributes](ctx, database.Pool, graphstore.KindSession, session)
 	if err != nil || !held {
 		t.Fatalf("the store holds a node of %s after the settle: %t (err %v), want the one the settle made", session, held, err)
 	}

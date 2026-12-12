@@ -10,6 +10,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -101,7 +102,7 @@ func (r *IssueAskRepair) add(other IssueAskRepair) {
 // beside them.
 //
 // It is the server's own work, so it marks ctx as such (store.WithSystemWork): the request store's
-// statements under it run on the system pool whatever context its caller hands it (plan D3).
+// statements under it run on the system pool whatever context its caller hands it.
 func RepairIssueAsks(ctx context.Context, deps Deps, markedSince *time.Time) (IssueAskRepair, error) {
 	ctx = store.WithSystemWork(ctx)
 	s := &server{deps: deps}
@@ -134,7 +135,7 @@ func RepairIssueAsks(ctx context.Context, deps Deps, markedSince *time.Time) (Is
 // documents owe a settlement) and never sees these.
 //
 // It is the server's own work, so it marks ctx as such (store.WithSystemWork): the request store's
-// statements under it run on the system pool whatever context its caller hands it (plan D3).
+// statements under it run on the system pool whatever context its caller hands it.
 func RunIssueAskRepair(ctx context.Context, deps Deps, leases duty.Leases) {
 	ctx = store.WithSystemWork(ctx)
 	s := &server{deps: deps}
@@ -152,14 +153,14 @@ func RunIssueAskRepair(ctx context.Context, deps Deps, leases duty.Leases) {
 // the issues it did not repair; or markedSince and retry as they were, when it could not list its
 // candidates.
 func (s *server) repairIssueAsksOnTick(ctx context.Context, markedSince *time.Time, retry []string) (*time.Time, []string) {
-	passCtx, cancel := context.WithTimeout(ctx, issueAskRepairTimeout)
+	passCtx, cancel := s.clock().WithTimeout(ctx, issueAskRepairTimeout)
 	defer cancel()
 	repair, began, unrepaired, err := s.repairIssueAsks(passCtx, markedSince, retry)
 	if repair.Changed() {
 		slog.Info("dispatch: repaired the asks of closed and reopened issues", repair.LogArgs()...)
 	}
 	if err != nil && ctx.Err() == nil {
-		slog.Error("dispatch: repair the asks of closed and reopened issues", append(repair.LogArgs(), "error", err)...)
+		slog.Error("dispatch: repair the asks of closed and reopened issues", append(repair.LogArgs(), "error", docs.LoggedFault(err))...)
 	}
 	if began.IsZero() {
 		return markedSince, retry
@@ -167,6 +168,17 @@ func (s *server) repairIssueAsksOnTick(ctx context.Context, markedSince *time.Ti
 	since := began.Add(-IssueAskRepairInterval)
 	return &since, unrepaired
 }
+
+// closedIssueHoldingOpenAsk is the SQL predicate, on issues i, that holds for a closed issue one
+// of whose asks is open: an issue whose asks RepairIssueAsks withdraws, as a close withdraws them.
+const closedIssueHoldingOpenAsk = `i.closed_at is not null
+	and exists (select 1 from asks a where a.issue_key = i.key and a.state = 'open')`
+
+// openIssueHoldingWithdrawnAsk is the SQL predicate, on issues i, that holds for an open issue one
+// of whose asks a close withdrew (withdrawnAsk): an issue whose asks RepairIssueAsks restores, as a
+// reopen restores them.
+const openIssueHoldingWithdrawnAsk = `i.closed_at is null
+	and exists (select 1 from asks a where a.issue_key = i.key and ` + withdrawnAsk + `)`
 
 // issueAskRepairCandidates lists the issues a repair may have work on, read without locks: each
 // is decided again under its row. The withdrawals and restorations come first, so a pass cut
@@ -178,15 +190,10 @@ const issueAskRepairCandidates = `
 	select statement_timestamp(), array(
 		select key from (
 			select i.key, 0 as pass from issues i
-			where i.closed_at is not null
-				and exists (select 1 from asks a where a.issue_key = i.key and a.state = 'open')
+			where ` + closedIssueHoldingOpenAsk + `
 			union all
 			select i.key, 0 from issues i
-			where i.closed_at is null
-				and exists (
-					select 1 from asks a
-					where a.issue_key = i.key and ` + withdrawnAsk + `
-				)
+			where ` + openIssueHoldingWithdrawnAsk + `
 			union all
 			select i.key, 1 from issues i
 			where i.closed_at is not null
@@ -200,6 +207,29 @@ const issueAskRepairCandidates = `
 		order by min(pass), key
 	)
 `
+
+// issueAsksOwed counts the issues of each kind issueAskRepairCandidates lists for a withdrawal or
+// a restoration, by the same predicates: the closed issues holding an open ask, then the open
+// issues holding a withdrawn one.
+const issueAsksOwed = `
+	select (select count(*) from issues i where ` + closedIssueHoldingOpenAsk + `),
+	       (select count(*) from issues i where ` + openIssueHoldingWithdrawnAsk + `)
+`
+
+// IssueAsksOwed is the probe of whether RepairIssueAsks has an ask to withdraw or restore: it
+// counts, in one statement on database.Pool, the closed issues holding an open ask, whose asks a
+// repair withdraws, and the open issues holding a withdrawn ask, whose asks it restores. It is
+// built from the predicates the repair's candidates are listed by (issueAskRepairCandidates), so
+// it counts the issues the repair would withdraw or restore the asks of, and no other; the closed
+// issues whose documents owe a settlement, which the repair sweeps, are not part of it.
+// cmd/dispatch-seed's settle step asks it, so a seeded data set holds no issue a server's repair
+// would act on, or would log and leave where no issue.closed event names its closer.
+func IssueAsksOwed(ctx context.Context, database *store.Store) (closedWithOpen, openWithWithdrawn int, err error) {
+	if err = database.Pool.QueryRow(ctx, issueAsksOwed).Scan(&closedWithOpen, &openWithWithdrawn); err != nil {
+		return 0, 0, fmt.Errorf("count the issues whose asks a repair would withdraw or restore: %w", err)
+	}
+	return closedWithOpen, openWithWithdrawn, nil
+}
 
 // repairIssueAsks is RepairIssueAsks, sweeping only the closed issues whose documents were marked
 // owing a settlement after markedSince, or every one when it is nil, and the closed issues of
@@ -227,7 +257,7 @@ func (s *server) repairIssueAsks(ctx context.Context, markedSince *time.Time, re
 		}
 		repair, err := s.repairIssueAsksOf(ctx, issueKey)
 		if err != nil {
-			slog.Error("dispatch: repair the asks of an issue", "issue", issueKey, "error", err)
+			slog.Error("dispatch: repair the asks of an issue", "issue", issueKey, "error", docs.LoggedError(err))
 			failures = append(failures, fmt.Errorf("%s: %w", issueKey, err))
 			unrepaired = append(unrepaired, issueKey)
 			continue
@@ -243,26 +273,27 @@ func (s *server) repairIssueAsks(ctx context.Context, markedSince *time.Time, re
 // repairIssueAsksOf repairs issueKey's asks (RepairIssueAsks) in a transaction of its own, which
 // it commits through the document ledger before publishing the events it appended.
 func (s *server) repairIssueAsksOf(ctx context.Context, issueKey string) (IssueAskRepair, error) {
-	var repair IssueAskRepair
-	tx, err := s.begin(ctx)
+	pool, err := s.readyPool()
 	if err != nil {
-		return repair, err
+		return IssueAskRepair{}, err
 	}
-	defer tx.Rollback(ctx)
-	// Every read and the document work run first, holding no transaction id; the asks' rows, their
-	// events and the document writes are queued on the ledger and run as one batch at its commit,
-	// in the order made (INFRA-636), as the close and the reopen this stands in for run them.
-	documentCtx, ledger := s.deps.Docs.Join(ctx, tx)
-	defer ledger.Discard()
-	var closed, owesSettlement bool
-	var open, withdrawn int
-	// The issue's owner lock, then its read in a statement of its own (store.LockOwnerAndRead).
-	if err := store.LockOwnerAndRead(ctx, tx, store.IssueOwner(issueKey), `
+	return retryWriteResult(ctx, pool, "repair issue asks", func(tx pgx.Tx) (IssueAskRepair, error) {
+		var repair IssueAskRepair
+		defer tx.Rollback(ctx)
+		// Every read and the document work run first, holding no transaction id; the asks' rows, their
+		// events and the document writes are queued on the ledger and run as one batch at its commit,
+		// in the order made (INFRA-636), as the close and the reopen this stands in for run them.
+		documentCtx, ledger := s.deps.Docs.Join(ctx, tx)
+		defer ledger.Discard()
+		var closed, owesSettlement bool
+		var open, withdrawn int
+		// The issue's owner lock, then its read in a statement of its own (store.LockOwnerAndRead).
+		if err := store.LockOwnerAndRead(ctx, tx, store.IssueOwner(issueKey), `
 		select closed_at is not null from issues where key = $1
 	`, []any{issueKey}, &closed); err != nil {
-		return repair, fmt.Errorf("lock the issue: %w", err)
-	}
-	if err := tx.QueryRow(ctx, `
+			return repair, fmt.Errorf("lock the issue: %w", err)
+		}
+		if err := tx.QueryRow(ctx, `
 		select
 			count(*) filter (where a.state = 'open'),
 			count(*) filter (where `+withdrawnAsk+`),
@@ -272,85 +303,86 @@ func (s *server) repairIssueAsksOf(ctx context.Context, issueKey string) (IssueA
 			)
 		from asks a where a.issue_key = $1
 	`, issueKey).Scan(&open, &withdrawn, &owesSettlement); err != nil {
-		return repair, fmt.Errorf("read the issue's asks: %w", err)
-	}
-	var events []*model.Event
-	switch {
-	case closed && (open > 0 || owesSettlement):
-		closer, found, err := latestIssueEventActor(ctx, tx, `
+			return repair, fmt.Errorf("read the issue's asks: %w", err)
+		}
+		var events []*model.Event
+		switch {
+		case closed && (open > 0 || owesSettlement):
+			closer, found, err := latestIssueEventActor(ctx, tx, `
 			select actor from events where issue_key = $1 and type = 'issue.closed' order by seq desc limit 1
 		`, issueKey)
-		if err != nil {
-			return repair, fmt.Errorf("read the issue's closer: %w", err)
-		}
-		if !found {
-			slog.Warn("dispatch: leave the asks of a closed issue with no issue.closed event as they are",
-				"issue", issueKey, "open_asks", open, "owes_settlement", owesSettlement)
-			return repair, nil
-		}
-		// The open asks are withdrawn as a close withdraws them, and the documents get the close's
-		// final sweep (sweepClosedIssueAsks) in the same write: the open asks' blocks and copies
-		// written resolved, while their rows still read open, beside the resolved and answered block
-		// asks' blocks and copies from their rows as they stand, and every unindexed block marked
-		// resolved. Every document write comes before the first event, and each withdrawal is
-		// planned after them, as a close plans it (planWithdrawal).
-		openAsks, withdrawing, err := s.readOpenIssueAsks(documentCtx, tx, issueKey)
-		if err != nil {
-			return repair, err
-		}
-		unindexed, err := s.sweepIssueAskBlocksTx(documentCtx, tx, issueKey, nil, withdrawing, closer)
-		if err != nil {
-			return repair, err
-		}
-		// kept for one release: roll-window-attributes
-		repair.Swept = len(unindexed)
-		planned, err := planWithdrawal(documentCtx, tx, issueKey, openAsks, closer)
-		if err != nil {
-			return repair, err
-		}
-		var asks []model.Ask
-		asks, events, err = s.recordWithdrawnAsksTx(ledger, issueKey, planned, closer)
-		if err != nil {
-			return repair, err
-		}
-		repair.Withdrawn = len(asks)
-	case !closed && withdrawn > 0:
-		reopener, found, err := latestIssueEventActor(ctx, tx, `
+			if err != nil {
+				return repair, fmt.Errorf("read the issue's closer: %w", err)
+			}
+			if !found {
+				slog.Warn("dispatch: leave the asks of a closed issue with no issue.closed event as they are",
+					"issue", issueKey, "open_asks", open, "owes_settlement", owesSettlement)
+				return repair, nil
+			}
+			// The open asks are withdrawn as a close withdraws them, and the documents get the close's
+			// final sweep (sweepClosedIssueAsks) in the same write: the open asks' blocks and copies
+			// written resolved, while their rows still read open, beside the resolved and answered block
+			// asks' blocks and copies from their rows as they stand, and every unindexed block marked
+			// resolved. Every document write comes before the first event, and each withdrawal is
+			// planned after them, as a close plans it (planWithdrawal).
+			openAsks, withdrawing, err := s.readOpenIssueAsks(documentCtx, tx, issueKey)
+			if err != nil {
+				return repair, err
+			}
+			unindexed, err := s.sweepIssueAskBlocksTx(documentCtx, tx, issueKey, nil, withdrawing, closer)
+			if err != nil {
+				return repair, err
+			}
+			// kept for one release: roll-window-attributes
+			repair.Swept = len(unindexed)
+			planned, err := planWithdrawal(documentCtx, tx, issueKey, openAsks, closer)
+			if err != nil {
+				return repair, err
+			}
+			var asks []model.Ask
+			asks, events, err = s.recordWithdrawnAsksTx(ledger, issueKey, planned, closer)
+			if err != nil {
+				return repair, err
+			}
+			repair.Withdrawn = len(asks)
+		case !closed && withdrawn > 0:
+			reopener, found, err := latestIssueEventActor(ctx, tx, `
 			select e.actor from events e
 			where e.issue_key = $1 and e.type = 'issue.updated' and e.payload->>'status' is distinct from 'done'
 				and e.seq > (select max(c.seq) from events c where c.issue_key = $1 and c.type = 'issue.closed')
 			order by e.seq limit 1
 		`, issueKey)
-		if err != nil {
-			return repair, fmt.Errorf("read the issue's reopener: %w", err)
-		}
-		if !found {
-			slog.Warn("dispatch: leave the withdrawn asks of an open issue with no event reopening it as they are",
-				"issue", issueKey, "withdrawn_asks", withdrawn)
+			if err != nil {
+				return repair, fmt.Errorf("read the issue's reopener: %w", err)
+			}
+			if !found {
+				slog.Warn("dispatch: leave the withdrawn asks of an open issue with no event reopening it as they are",
+					"issue", issueKey, "withdrawn_asks", withdrawn)
+				return repair, nil
+			}
+			// A withdrawn approval request whose text breaks the form of The Spec is left resolved,
+			// as a reopen leaves it (prepareRestoration), and counted apart.
+			restore, err := s.prepareRestoration(documentCtx, tx, issueKey, reopener)
+			if err != nil {
+				return repair, err
+			}
+			if events, err = s.recordRestoredAsksTx(documentCtx, ledger, issueKey, restore, reopener); err != nil {
+				return repair, err
+			}
+			repair.Restored = len(restore.restored)
+			repair.LeftResolved = len(restore.leftResolved)
+		default:
 			return repair, nil
 		}
-		// A withdrawn approval request whose text breaks the form of The Spec is left resolved,
-		// as a reopen leaves it (prepareRestoration), and counted apart.
-		restore, err := s.prepareRestoration(documentCtx, tx, issueKey, reopener)
-		if err != nil {
-			return repair, err
+		if err := ledger.Commit(ctx); err != nil {
+			return IssueAskRepair{}, err
 		}
-		if events, err = s.recordRestoredAsksTx(documentCtx, ledger, issueKey, restore, reopener); err != nil {
-			return repair, err
+		s.publish(ctx, appendedEvents(events...)...)
+		if repair.Changed() {
+			slog.Info("dispatch: repaired the asks of an issue", append([]any{"issue", issueKey}, repair.LogArgs()...)...)
 		}
-		repair.Restored = len(restore.restored)
-		repair.LeftResolved = len(restore.leftResolved)
-	default:
 		return repair, nil
-	}
-	if err := ledger.Commit(ctx); err != nil {
-		return IssueAskRepair{}, err
-	}
-	s.publish(ctx, appendedEvents(events...)...)
-	if repair.Changed() {
-		slog.Info("dispatch: repaired the asks of an issue", append([]any{"issue", issueKey}, repair.LogArgs()...)...)
-	}
-	return repair, nil
+	})
 }
 
 // latestIssueEventActor reads the actor of the event query selects for issueKey, exactly as the

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -11,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/reearth/ygo/crdt"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -355,7 +357,7 @@ func TestAnAskInTheRoomBeforeASettlementsTakeKeepsItsAuthor(t *testing.T) {
 // through the room's own (possibly stale) contentMarkdown bookkeeping.
 func currentLiveMarkdown(t *testing.T, service *Service, artifactID string) string {
 	t.Helper()
-	tree, err := service.liveTree(artifactID, service.srv.GetDoc(artifactID))
+	tree, err := service.liveTree(service.srv.GetDoc(artifactID))
 	if err != nil {
 		t.Fatalf("read live tree: %v", err)
 	}
@@ -368,8 +370,8 @@ func currentLiveMarkdown(t *testing.T, service *Service, artifactID string) stri
 
 // holdObserver runs write on a goroutine of its own and returns once its mutation has reached the
 // room - and its update observer has reached hook, one of the observer's test hooks, held there -
-// so write is in the live document but not yet reflected in the room's rendered replica or its
-// ask-block bookkeeping. release lets the held observer go on and returns once write has finished.
+// so write is in the live document but not yet delivered to the room's ask-block bookkeeping.
+// release lets the held observer go on and returns once write has finished.
 func holdObserver(t *testing.T, service *Service, artifactID string, hook *func(room string), write func() error) (release func()) {
 	t.Helper()
 	held := make(chan struct{})
@@ -389,6 +391,7 @@ func holdObserver(t *testing.T, service *Service, artifactID string, hook *func(
 	select {
 	case <-held:
 	case <-time.After(5 * time.Second):
+		logHeldWriteDiagnostics(t, service, artifactID)
 		t.Fatal("the held write never reached its observer hook")
 	}
 	return func() {
@@ -400,13 +403,45 @@ func holdObserver(t *testing.T, service *Service, artifactID string, hook *func(
 				t.Fatalf("held write: %v", err)
 			}
 		case <-time.After(10 * time.Second):
+			logHeldWriteDiagnostics(t, service, artifactID)
 			t.Fatal("the held write never finished applying")
 		}
 	}
 }
 
+// logHeldWriteDiagnostics records complete stacks and existing pool figures without opening connections.
+func logHeldWriteDiagnostics(t *testing.T, service *Service, artifactID string) {
+	t.Helper()
+	buffer := make([]byte, 1<<20)
+	for {
+		n := runtime.Stack(buffer, true)
+		if n < len(buffer) {
+			t.Logf("held write room=%s goroutines:\n%s", artifactID, buffer[:n])
+			break
+		}
+		buffer = make([]byte, 2*len(buffer))
+	}
+	logPool := func(name string, stat *pgxpool.Stat) {
+		if stat == nil {
+			t.Logf("held write room=%s pool=%s unopened", artifactID, name)
+			return
+		}
+		t.Logf("held write room=%s pool=%s max=%d figures=%+v",
+			artifactID, name, stat.MaxConns(), poolFigures(stat))
+	}
+	if service.store != nil && service.store.Pool != nil {
+		logPool("shared", service.store.Pool.Stat())
+		rooms, appends := service.store.Pool.RoomPoolStats()
+		logPool("rooms", rooms)
+		logPool("room-appends", appends)
+	}
+	if service.request != nil && service.request.Pool != nil {
+		logPool("request", service.request.Pool.Stat())
+	}
+}
+
 // A service write (ReplaceText, distinct from ApplyOps below) is held at its own update observer -
-// its publish is in the room, but the room's rendered replica has not caught up to it yet. A
+// its publish is in the room, but the room's update observer has not delivered it yet. A
 // browser's edit then lands and is observed immediately: that observer's catch-up absorbs the
 // still-unobserved service write's change too, which a render keyed on whichever observer's own
 // origin happens to run first would misattribute to the browser (round 5's regression). Each
@@ -509,7 +544,7 @@ func appendBlockWithCraftedID(t *testing.T, markdown, id string) func(*pmdoc.Nod
 		t.Fatalf("parse appended block: %v", err)
 	}
 	pmdoc.EnsureBlockIDs(parsed)
-	parsed.Children[len(parsed.Children)-1].Attrs[pmdoc.BlockIDAttr] = id
+	parsed.Children[len(parsed.Children)-1].Attrs.BlockID = pmdoc.Some(id)
 	return func(tree *pmdoc.Node) *pmdoc.Node {
 		tree.Children = append(tree.Children, parsed.Children...)
 		return tree

@@ -255,10 +255,14 @@ func TestAnEmptyListingStillWritesTheRunRow(t *testing.T) {
 // lock is held while the jobs write starts and waits for it, then the run write starts and waits
 // behind it, and then the lock is let go: in the opposite order the jobs write would hold the
 // change log's lock while it waits for the row the run write holds, and Postgres refuses one of
-// them as a deadlock (40P01).
+// them as a deadlock (40P01). Each write runs on a connection of its own, and each wait watches
+// that write's backend (storetest.WaitForQueuedBehind), so no other backend queued behind the gate
+// ends either wait, a write that answers before it queued fails at once, and the run write starts
+// only once the jobs write has queued.
 func TestAJobsWriteAndARunWriteOfOneRunNeverDeadlock(t *testing.T) {
 	t.Parallel()
-	pool, ctx := deliveryTestPool(t)
+	pool, _ := deliveryTestPool(t)
+	ctx := testwait.Context(t)
 	started := time.Date(2026, 9, 3, 12, 0, 0, 0, time.UTC)
 	run := changeTestRun(803, DeliveryRunKindDeploy, started, started)
 	if err := UpsertRun(ctx, pool, run); err != nil {
@@ -281,19 +285,25 @@ func TestAJobsWriteAndARunWriteOfOneRunNeverDeadlock(t *testing.T) {
 	if _, err := gate.Exec(ctx, `select pg_advisory_xact_lock(6900, 0)`); err != nil {
 		t.Fatalf("take the change log's lock: %v", err)
 	}
+	jobsPool, jobsPID := oneConnectionPool(t, pool)
 	jobsDone := make(chan error, 1)
-	go func() { jobsDone <- UpsertRunJobs(ctx, pool, "acme/widgets", 803, jobs, true) }()
-	storetest.WaitForLockWaiters(t, gate, 1)
+	go func() { jobsDone <- UpsertRunJobs(ctx, jobsPool, "acme/widgets", 803, jobs, true) }()
+	if err, early := storetest.WaitForQueuedBehind(t, gate, jobsPID, jobsDone); early {
+		t.Fatalf("the jobs write answered (%v) before it queued behind the change log's lock this test holds", err)
+	}
+	runPool, runPID := oneConnectionPool(t, pool)
 	runDone := make(chan error, 1)
-	go func() { runDone <- UpsertRun(ctx, pool, run) }()
-	storetest.WaitForLockWaiters(t, gate, 2)
+	go func() { runDone <- UpsertRun(ctx, runPool, run) }()
+	if err, early := storetest.WaitForQueuedBehind(t, gate, runPID, runDone); early {
+		t.Fatalf("the run write answered (%v) before it queued behind the waiting jobs write", err)
+	}
 	if err := gate.Commit(ctx); err != nil {
 		t.Fatalf("release the change log's lock: %v", err)
 	}
-	if err := testwait.Receive(t, "the jobs write to finish", jobsDone); err != nil {
+	if err := testwait.Receive(t, "UpsertRunJobs to return once the gate committed", jobsDone); err != nil {
 		t.Errorf("UpsertRunJobs: %v", err)
 	}
-	if err := testwait.Receive(t, "the run write to finish", runDone); err != nil {
+	if err := testwait.Receive(t, "UpsertRun to return once the gate committed", runDone); err != nil {
 		t.Errorf("UpsertRun: %v", err)
 	}
 	stored, err := ListRunJobs(ctx, pool, "acme/widgets", 803)
@@ -314,6 +324,7 @@ func TestAJobsWriteAndARunWriteOfOneRunNeverDeadlock(t *testing.T) {
 // during its first job's update. The other write lists the jobs in reverse order but waits
 // behind the first on the run row. Both writes must finish once the first can continue.
 func TestTwoJobsWritesOfOneRunListingItsJobsInOppositeOrdersNeverDeadlock(t *testing.T) {
+	t.Parallel()
 	shared, ctx := deliveryTestPool(t)
 	pool := wideTestPool(t, shared)
 	started := time.Date(2026, 9, 3, 12, 0, 0, 0, time.UTC)

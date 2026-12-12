@@ -122,7 +122,7 @@ func (s *server) loadAnchorArtifact(ctx context.Context, tx pgx.Tx, owner owner,
 // issueAnchorArtifactQuery is loadAnchorArtifact's read of the document of issue $1 that the anchor
 // names as $2: matched by its uuid column itself against $2 read as a canonical uuid, or by its
 // slug. Compared as text, the uuid's cast calls uuid_out, which is not leakproof, so under row
-// security that test could not be made as the index is read (form F1, plan D6).
+// security that test could not be made as the index is read (form F1).
 var issueAnchorArtifactQuery = `
 	select ` + docs.ArtifactColumns + `
 	from artifacts
@@ -161,6 +161,6 @@ func (s *server) anchorBlock(ctx context.Context, anchor *model.Anchor) (model.A
 	}
 	// The field names the code by the name both versions give a document code and INTERNAL.
 	slog.Warn("dispatch: answer a comment or ask read without its anchor's block position",
-		"artifact", anchor.ArtifactID, "block", *anchor.BlockID, "anchor_block_error", code.V1Name(), "error", err)
+		"artifact", anchor.ArtifactID, "block", *anchor.BlockID, "anchor_block_error", code.V1Name(), "error", docs.LoggedError(err))
 	return model.AnchorPosition{AnchorBlockError: code.V1Name()}, nil
 }

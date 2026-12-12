@@ -102,7 +102,7 @@ type roomLoad struct {
 	// once it loads (onLoadDocument). rendered is what a document socket's admission made of the
 	// state the load took (takePreload, admissionRendering): the tree it read from it and what it
 	// rendered of that tree, which the room's load takes rather than reading and rendering the
-	// room again (takeLoaded) and hands the room's replica (keepReplica); zero when the load read
+	// room again (takeLoaded) and keeps as its first rendering (keepRendering); zero when the load read
 	// the store itself.
 	size     int
 	rendered admissionRendering
@@ -193,12 +193,18 @@ func (load *roomLoad) start() *roomInstance {
 // the room itself, on the instance that has to take it in: the resident one, or the one the load
 // under way is about to leave behind (roomLoad). A document this process holds no room or load
 // for takes nothing: the room that loads next reads the version from the store.
-func (s *Service) tookResidentVersion(room string, version persistence.Version) {
+// The checkpoint follows the instance actually credited: a load can begin after the ledger's
+// first checkpoint and before this transfer.
+func (s *Service) tookResidentVersion(room string, version persistence.Version, saved *ledgerCursorCheckpoint) {
 	if loading, ok := s.roomLoads.Load(room); ok {
-		loading.(*roomLoad).took(version)
+		load := loading.(*roomLoad)
+		saved.keepLoad(load)
+		load.took(version)
 	}
 	if live := s.srv.GetDoc(room); live != nil {
-		advanceRoomCursor(s.cursorOf(live), version)
+		cursor := s.cursorOf(live)
+		saved.keepCursor(cursor)
+		advanceRoomCursor(cursor, version)
 	}
 }
 

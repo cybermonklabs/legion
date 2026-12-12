@@ -1,7 +1,6 @@
 package secrets_test
 
 import (
-	"bytes"
 	"context"
 	"fmt"
 	"log/slog"
@@ -27,7 +26,7 @@ func TestGiveBackRevokesEveryTokenOfAReleasedValue(t *testing.T) {
 	}
 	for _, refused := range []bool{false, true} {
 		t.Run(fmt.Sprintf("GitHub refusing the revokes: %t", refused), func(t *testing.T) {
-			var logged bytes.Buffer
+			var logged logtest.Buffer
 			logtest.SetDefault(t, slog.NewTextHandler(&logged, nil))
 			github := newBreakingGitHub(t, false)
 			retry, _, _ := testRetry(atTheBottom)

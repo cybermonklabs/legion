@@ -340,7 +340,7 @@ func TestASessionOfAHiddenProjectNamedInTheBodyAnswersAsMissing(t *testing.T) {
 			runStart := time.Now()
 			// File alice's fixture issues on HIDA while every project is still public and settle
 			// their specs together; each caller's own writes then run after HIDE is made private.
-			sweep.preseedIssues(t, 182)
+			sweep.preseedIssues(t, 202)
 
 			if side.private {
 				makeRLSPrivate(t, database, sweep.served.deps.Events, private)
@@ -377,7 +377,7 @@ func TestASessionOfAHiddenProjectNamedInTheBodyAnswersAsMissing(t *testing.T) {
 						if between != nil {
 							between()
 						}
-						return request, sweep.send(t, row.route, tourRequest{Path: request.path, Query: request.query, Body: request.sent(t, session), As: tourBearer(token)}, "")
+						return request, sweep.send(t, row.route, tourRequest{Path: request.path, Query: request.query, Header: request.header, Body: request.sent(t, session), As: tourBearer(token)}, "")
 					}
 					if row.missing != "" {
 						var groupsBefore string

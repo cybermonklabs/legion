@@ -1,0 +1,43 @@
+{
+  "properties": {
+    "attributes": {
+      "items": {
+        "$ref": "#/components/schemas/BlockAttributeValue"
+      },
+      "type": "array"
+    },
+    "embedding": {
+      "type": "string"
+    },
+    "from": {
+      "type": "integer"
+    },
+    "id": {
+      "type": "string"
+    },
+    "references": {
+      "$ref": "#/components/schemas/BlockReferences"
+    },
+    "table": {
+      "$ref": "#/components/schemas/BlockTable"
+    },
+    "to": {
+      "type": "integer"
+    },
+    "token": {
+      "type": "string"
+    },
+    "type": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "id",
+    "type",
+    "from",
+    "to",
+    "token",
+    "references"
+  ],
+  "type": "object"
+}

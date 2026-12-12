@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/pglisten"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -77,7 +78,7 @@ func runDocumentRoomSyncDialing(
 		defer running.Done()
 		hub.Run(ctx)
 	}()
-	t.Cleanup(func() {
+	testcleanup.Add(t, func() {
 		cancel()
 		testwait.Returns(t, "the document service's room sync and its listener hub to stop", running.Wait)
 	})
@@ -99,20 +100,20 @@ func TestClosingAnIssueClosesItsRoomsFromItsCommit(t *testing.T) {
 			Identity: headerIdentity(database),
 			Settle:   pastTheRun,
 		})
-		t.Cleanup(func() { _ = docstest.Shutdown(t, context.Background(), documentService) })
+		testcleanup.Add(t, func() { _ = docstest.Shutdown(t, context.Background(), documentService) })
 		return documentService
 	})
 	runDocumentRoomSync(t, database, documentService)
 	issue := createInteractionIssue(t, handler, "TEST", "Closing issue", "A spec")
 	documentServer := httptest.NewServer(http.HandlerFunc(documentService.ServeHTTP))
-	t.Cleanup(documentServer.Close)
+	testcleanup.Add(t, documentServer.Close)
 	headers := http.Header{"X-Dispatch-User": []string{"alice"}}
 	wsURL := "ws" + strings.TrimPrefix(documentServer.URL, "http") + "/ws/doc/" + issue.PrimaryArtifactID
 	connection, wsResponse, err := dialLive(t, gws.DefaultDialer, wsURL, headers)
 	if err != nil {
 		t.Fatalf("connect live document: response=%#v err=%v", wsResponse, err)
 	}
-	t.Cleanup(func() { _ = connection.Close() })
+	testcleanup.Add(t, func() { _ = connection.Close() })
 
 	body, err := json.Marshal(map[string]string{"status": "done"})
 	if err != nil {
@@ -171,7 +172,7 @@ func TestAKeystrokeWaitingOnASlowClosesDocumentLockIsStored(t *testing.T) {
 	var documentService *docs.Service
 	handler, database := newInteractionHandler(t, func(database *store.Store) docs.API {
 		documentService = docs.New(docs.Deps{Store: database, Identity: headerIdentity(database), Clock: settles})
-		t.Cleanup(func() { _ = docstest.Shutdown(t, testwait.Context(t), documentService) })
+		testcleanup.Add(t, func() { _ = docstest.Shutdown(t, testwait.Context(t), documentService) })
 		wrapper.API = documentService
 		return wrapper
 	})
@@ -184,7 +185,7 @@ func TestAKeystrokeWaitingOnASlowClosesDocumentLockIsStored(t *testing.T) {
 	// The browser's room is on another process, which hears the close from its commit.
 	second := storetest.SecondProcess(t, database)
 	other := docs.New(docs.Deps{Store: second, Request: storetest.Request(t, second), Identity: headerIdentity(second), Settle: pastTheRun, CloseMargin: margin})
-	t.Cleanup(func() { _ = docstest.Shutdown(t, context.Background(), other) })
+	testcleanup.Add(t, func() { _ = docstest.Shutdown(t, context.Background(), other) })
 	runDocumentRoomSync(t, second, other)
 	peer := connectBrowserPeer(t, other, issue.PrimaryArtifactID)
 	wrapper.insert = func() {

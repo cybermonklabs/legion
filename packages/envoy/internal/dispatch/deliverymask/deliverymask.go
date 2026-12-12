@@ -42,6 +42,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -51,8 +52,9 @@ import (
 // listener's send words its own 404 the same way (cmd/listener/api.go). The api's
 // sendResolvedDelivery records it bare for a target that names no session, and the api's
 // retryableDeliveryFailure, a mention's session pin (resolveMentionTarget) and Dispatch's own
-// queueing (mayQueueForUnknownSession) read it.
-const NoLiveSessionPrefix = "no live session"
+// queueing (mayQueueForUnknownSession) read it. It is contracts.NoLiveSession, the words the
+// listener and Dispatch spell once.
+const NoLiveSessionPrefix = contracts.NoLiveSession
 
 // ProjectWithheldPrefix begins the failure a delivery records instead of its send to a session that
 // does not see the delivery's project (WithheldText).
@@ -503,7 +505,7 @@ func MaskPayload(
 	if !rewritten {
 		return nil, false, false, nil
 	}
-	encoded, err := canonicalObject(keys)
+	encoded, err := CanonicalObject(keys)
 	if err != nil {
 		return nil, false, false, fmt.Errorf("encode %s %d: %w", eventType, eventID, err)
 	}
@@ -583,8 +585,9 @@ func members(object []byte) ([]member, error) {
 	return found, nil
 }
 
-// canonicalObject is the object of keys' members in Canonical form.
-func canonicalObject(keys map[string]json.RawMessage) (json.RawMessage, error) {
+// CanonicalObject writes keys as an object in Canonical form.
+// Values must contain valid JSON, as values decoded from a payload or written by json.Marshal do.
+func CanonicalObject(keys map[string]json.RawMessage) (json.RawMessage, error) {
 	found := make([]member, 0, len(keys))
 	for key, value := range keys {
 		found = append(found, member{key: key, value: value})

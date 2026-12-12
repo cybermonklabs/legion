@@ -1,0 +1,13 @@
+kind: Fixed
+body: |-
+  Dispatch's two Markdown writers, the editor's and the headless one, write a link whose text is
+  its own address as an autolink with the address exactly as it is. They used to escape a
+  backslash that punctuation or the closing `>` follows, which no reader reads inside `<…>`, so
+  `https://x.y/a\` was saved as `<https://x.y/a\\>`, a link to another address, and every later
+  save added more backslashes; a priority's description, which is saved from the editor, changed
+  the address its author wrote. In a table cell, such a link whose address holds `|` is now
+  written as a bracketed link, as Go writes it, since the pipe used to end the cell. Which links
+  are written as autolinks, and every other link's bytes, stay as they were.
+time: 2026-12-11T07:04:17Z
+custom:
+  Issue: LINUX-3516

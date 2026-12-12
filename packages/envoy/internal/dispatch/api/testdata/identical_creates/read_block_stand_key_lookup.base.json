@@ -1,0 +1,110 @@
+[
+  {
+    "Plan": {
+      "Node Type": "Nested Loop",
+      "Parallel Aware": false,
+      "Async Capable": false,
+      "Join Type": "Left",
+      "Disabled": false,
+      "Output": ["(v.artifact_id IS NOT NULL)", "v.version", "v.store_version", "(v.store_owed_at IS NOT NULL)", "COALESCE(v.store_owed_rule, 1)", "(InitPlan 4).col1"],
+      "Inner Unique": false,
+      "Plans": [
+        {
+          "Node Type": "Result",
+          "Parent Relationship": "InitPlan",
+          "Subplan Name": "InitPlan 4",
+          "Parallel Aware": false,
+          "Async Capable": false,
+          "Disabled": false,
+          "Output": ["(InitPlan 3).col1"],
+          "Plans": [
+            {
+              "Node Type": "Result",
+              "Parent Relationship": "InitPlan",
+              "Subplan Name": "InitPlan 1",
+              "Parallel Aware": false,
+              "Async Capable": false,
+              "Disabled": false,
+              "Output": ["(CURRENT_USER <> 'dispatch_app'::name)"]
+            },
+            {
+              "Node Type": "Result",
+              "Parent Relationship": "InitPlan",
+              "Subplan Name": "InitPlan 2",
+              "Parallel Aware": false,
+              "Async Capable": false,
+              "Disabled": false,
+              "Output": ["(COALESCE((NULLIF(current_setting('dispatch.viewer_open'::text, true), ''::text))::boolean, false) AND (NOT COALESCE((NULLIF(current_setting('dispatch.viewer_private'::text, true), ''::text))::boolean, true)))"]
+            },
+            {
+              "Node Type": "Limit",
+              "Parent Relationship": "InitPlan",
+              "Subplan Name": "InitPlan 3",
+              "Parallel Aware": false,
+              "Async Capable": false,
+              "Disabled": false,
+              "Output": ["i.version"],
+              "Plans": [
+                {
+                  "Node Type": "Index Only Scan",
+                  "Parent Relationship": "Outer",
+                  "Parallel Aware": false,
+                  "Async Capable": false,
+                  "Scan Direction": "Backward",
+                  "Index Name": "document_indexed_versions_pkey",
+                  "Relation Name": "document_indexed_versions",
+                  "Schema": "public",
+                  "Alias": "i",
+                  "Disabled": false,
+                  "Output": ["i.version"],
+                  "Index Cond": "(i.artifact_id = $1)",
+                  "Filter": "((InitPlan 1).col1 OR (InitPlan 2).col1 OR dispatch_artifact_visible(i.artifact_id))"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "Node Type": "Result",
+          "Parent Relationship": "InitPlan",
+          "Subplan Name": "InitPlan 5",
+          "Parallel Aware": false,
+          "Async Capable": false,
+          "Disabled": false,
+          "Output": ["(CURRENT_USER <> 'dispatch_app'::name)"]
+        },
+        {
+          "Node Type": "Result",
+          "Parent Relationship": "InitPlan",
+          "Subplan Name": "InitPlan 6",
+          "Parallel Aware": false,
+          "Async Capable": false,
+          "Disabled": false,
+          "Output": ["(COALESCE((NULLIF(current_setting('dispatch.viewer_open'::text, true), ''::text))::boolean, false) AND (NOT COALESCE((NULLIF(current_setting('dispatch.viewer_private'::text, true), ''::text))::boolean, true)))"]
+        },
+        {
+          "Node Type": "Result",
+          "Parent Relationship": "Outer",
+          "Parallel Aware": false,
+          "Async Capable": false,
+          "Disabled": false
+        },
+        {
+          "Node Type": "Index Scan",
+          "Parent Relationship": "Inner",
+          "Parallel Aware": false,
+          "Async Capable": false,
+          "Scan Direction": "Forward",
+          "Index Name": "document_block_versions_pkey",
+          "Relation Name": "document_block_versions",
+          "Schema": "public",
+          "Alias": "v",
+          "Disabled": false,
+          "Output": ["v.artifact_id", "v.version", "v.store_version", "v.store_owed_at", "v.store_owed_rule"],
+          "Index Cond": "(v.artifact_id = $1)",
+          "Filter": "((InitPlan 5).col1 OR (InitPlan 6).col1 OR dispatch_artifact_visible(v.artifact_id))"
+        }
+      ]
+    }
+  }
+]

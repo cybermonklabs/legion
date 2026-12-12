@@ -48,7 +48,7 @@ var ownerRowTables = []string{"issues", "artifacts", "projects"}
 // close's second read then sees the new child. It takes no lock in the read phase and replaces no
 // advisory lock. Every other declaration and function of ownerlock.go is under the rule.
 //
-// The fill of INFRA-7591's copied projects is the last site: its batch statements
+// The fill of the copied projects is the last site: its batch statements
 // (store.ruleProjectFillBatch, the statements of store.FillRuleProjects' batches), which take an
 // artifacts row `for update nowait` where another lookup reads its copy and an issue row `for key
 // share nowait` as a source of the batch's rows (plan section 6, "Order"; section 12's owner-row

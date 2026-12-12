@@ -174,7 +174,7 @@ func TestListingsShowTheFaultModule(t *testing.T) {
 	}
 }
 
-func TestDerivedReadsCoverTheFaultModule(t *testing.T) {
+func TestValidationInputsCoverTheFaultModule(t *testing.T) {
 	f := newFixture(t)
 	dir := "packages/example/model"
 	f.model["dir"] = dir
@@ -190,11 +190,7 @@ func TestDerivedReadsCoverTheFaultModule(t *testing.T) {
 	if !slices.Contains(checked, module) {
 		t.Fatalf("validation did not read %s: %v", module, checked)
 	}
-	reads, err := DerivedReads(t.Context(), f.root)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !slices.Contains(strings.Split(reads, "\n"), dir+"/**") {
-		t.Fatalf("no read covers %s:\n%s", module, reads)
+	if inputs := validationInputs(t, f.root); !slices.Contains(inputs, dir) {
+		t.Fatalf("no input covers %s: %v", module, inputs)
 	}
 }

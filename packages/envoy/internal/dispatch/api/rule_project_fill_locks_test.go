@@ -18,7 +18,7 @@ import (
 )
 
 // fillBatchLockReader is TestACopiedProjectNeverOutlivesItsSource/every_fill_batch_locks_its_tables_first's
-// reading of a batch of the fill of INFRA-7591's copied projects (plan section 6, "Order"; section
+// reading of a batch of the copied-project fill (plan section 6, "Order"; section
 // 12 reads it "by the SQL of each table's batch"): from the SQL of each statement the batch sends,
 // by PostgreSQL's own parser, and from the body of each function of schema public those statements
 // call, following every call down, SQL-standard, SQL-string and PL/pgSQL bodies alike, it reads

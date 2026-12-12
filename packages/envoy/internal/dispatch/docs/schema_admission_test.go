@@ -69,7 +69,7 @@ func rowWait(t *testing.T) time.Duration {
 // wait in a test where no such build waits. The rule project writer is the row's build's too:
 // processes.RuleProjectWriter for this build and every build after it, and 0, the column's default,
 // for a build before R1's copied projects, whose insert turns the copies off (migration
-// 20261206171403_rule_project_arrivals).
+// 20261212195003_rule_project_arrivals).
 func fleetProcess(t *testing.T, service *Service, version, creatable, ownerLockProtocol, ruleProjectWriter int, age time.Duration) {
 	t.Helper()
 	if _, err := service.store.Pool.Exec(context.Background(), `

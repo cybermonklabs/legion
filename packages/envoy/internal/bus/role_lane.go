@@ -152,7 +152,8 @@ func (c *Client) subscribePrivateRoleLane(queue string, handler nats.MsgHandler,
 
 // openRoleLane connects a role-lane client and subscribes it in queue (ConnectRoleLane). A refusal
 // of that very subscription wraps errRoleLaneRefused; any other error the connection recorded by
-// the flush is returned as it is. The client is closed on every error.
+// the flush is returned as it is. The flush waits up to the client's request wait, nats.go's 10 s
+// for a client that set none (flushWithinRequestWait). The client is closed on every error.
 func openRoleLane(urls []string, queue string, handler nats.MsgHandler, options []ConnectOption) (*Client, error) {
 	client, err := Connect(urls, append([]ConnectOption{WithName("envoy-role-lane")}, options...)...)
 	if err != nil {
@@ -171,9 +172,9 @@ func openRoleLane(urls []string, queue string, handler nats.MsgHandler, options 
 		client.Close()
 		return nil, fmt.Errorf("subscribe: %w", err)
 	}
-	if err := client.Conn.Flush(); err != nil {
+	if err := client.flushWithinRequestWait(client.Conn, fmt.Sprintf("the role lane's subscription to %s in queue group %q", subject, queue)); err != nil {
 		client.Close()
-		return nil, fmt.Errorf("flush: %w", err)
+		return nil, err
 	}
 	if after := client.Conn.LastError(); !sameError(after, before) {
 		client.Close()

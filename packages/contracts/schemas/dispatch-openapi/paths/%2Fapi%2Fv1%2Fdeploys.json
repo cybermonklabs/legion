@@ -1,0 +1,104 @@
+{
+  "get": {
+    "description": "Read each program's current deploy in ?repo=owner/repo, ordered by program, with its source, writer and known or unknown workflow run attempt, and the generation, image_digest and config_fingerprint its sender gave, each absent where it gave none.\n\ndispatch deploys reads {repo, deploys}, with one current row per program in program order. Each row gives the build, deploy time, source, writer and URL. Delivery rows also give the run ID and the actual run attempt, or an unknown attempt. This route keeps no history and answers the present only. It refuses as_of with 400 AS_OF_NOT_SERVED, and a read-only token that carries a cut with 403 AS_OF_TOKEN_NOT_SERVED.",
+    "operationId": "getApiV1Deploys",
+    "parameters": [
+      {
+        "name": "repo",
+        "in": "query",
+        "schema": {
+          "type": "string"
+        }
+      },
+      {
+        "name": "session",
+        "in": "query",
+        "description": "the session the caller's credential acts for, where that credential proved none; a credential that proved a session is refused a parameter naming another (403 ACTOR_SESSION_MISMATCH)",
+        "schema": {
+          "type": "string"
+        }
+      }
+    ],
+    "responses": {
+      "default": {
+        "description": "A refusal: its code and its message, which every refusal this route does not give a richer body writes (writeError).",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/ErrorBody"
+            }
+          }
+        }
+      },
+      "200": {
+        "description": "OK",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/DeploysResponse"
+            }
+          }
+        }
+      }
+    },
+    "x-auth": "any"
+  },
+  "post": {
+    "description": "Record a program's deployed build {repo, program, commit, deployed_at?, url?, generation?, image_digest?, config_fingerprint?}; 201 carries the new deploy and its credential-resolved writer, 200 the unchanged current build, or the stored deploy of a generation named again, 400 DEPLOY_INPUT or DEPLOY_COMMIT_UNKNOWN, 409 DEPLOY_NOT_NEWEST. A deploy that names a generation (1 or more) is keyed by its program and its generation: a new generation is a new deploy whatever its commit, and one below the program's newest, or deployed before the program's current deploy, is 409. image_digest is sha256: and 64 lowercase hexadecimal characters, config_fingerprint 1 to 128 characters. A project-scoped credential cannot write a deployment-wide fact.\n\nUse dispatch deploy or send {repo, program, commit, deployed_at?, url?, generation?, image_digest?, config_fingerprint?} directly to this route. generation is an integer of 1 or more; each of the three is optional, and a value that breaks its rule is 400 DEPLOY_INPUT.\n\nUse owner/repo for repo. Dispatch converts it to lowercase and applies known repository renames.\n\nprogram must match ^[a-z0-9-]{1,64}$. commit must have 40 lowercase hexadecimal characters.\n\nIf deployed_at is absent, Dispatch uses the server clock. A time more than five minutes ahead gives 400 DEPLOY_INPUT.\n\nDispatch gives 400 DEPLOY_COMMIT_UNKNOWN only when GitHub proves the repository lacks the commit. A failed GitHub read does not prove absence.\n\nrecorded_by comes from the credential, not the request body. An unbound personal token records its proved account and the token ID, name and scopes in act. A credential that proves a nonempty session keeps that session as the writer. This field records audit attribution and does not grant person scope.\n\nA new deploy gives 201 {deploy}. A deploy with no generation keeps the rule of the senders deployed before generations: a repeat of the current commit gives 200 {deploy} with the unchanged row, and a different build older than the current deploy gives 409 DEPLOY_NOT_NEWEST. A deploy with a generation is keyed by its repository, program and generation: the same generation again gives 200 with the stored row, a generation below the program's newest gives 409 DEPLOY_NOT_NEWEST, a new generation whose time precedes the program's current deploy gives 409 DEPLOY_NOT_NEWEST too, and any other generation records a new deploy whatever its commit, so a roll of the same build with a new config opens a new observation window. The record takes the advisory lock of its repository and program alone and no issue-owner lock.\n\nThe delivery timeline records program delivery after the configured production job succeeds, from the intake and the reconcile, under that same lock. The workflow run's conclusion alone does not establish job success.\n\nEvery new deploy this route records owes one deploy.recorded event per affected open issue, a config-only roll at a new generation included. A deploy the delivery timeline records owes them when its commit is not its program's current deploy's, except in the repository's first such pass, which records every earlier deploy run at once (delivery.RecordProductionDeploys). The deploy fan-out worker appends them after the record commits, in batches of 50 issues, each batch under those issues' owner locks. Recipients include the recording issue and check owner of each unretracted stored live result in that repository for this program or no named program. The payload is {repo, program, commit, deployed_at, source}. It does not give a check verdict.",
+    "operationId": "postApiV1Deploys",
+    "parameters": [
+      {
+        "name": "session",
+        "in": "query",
+        "description": "the session the caller's credential acts for, where that credential proved none; a credential that proved a session is refused a parameter naming another (403 ACTOR_SESSION_MISMATCH)",
+        "schema": {
+          "type": "string"
+        }
+      }
+    ],
+    "requestBody": {
+      "content": {
+        "application/json": {
+          "schema": {
+            "$ref": "#/components/schemas/DeployInput"
+          }
+        }
+      },
+      "required": true
+    },
+    "responses": {
+      "default": {
+        "description": "A refusal: its code and its message, which every refusal this route does not give a richer body writes (writeError).",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/ErrorBody"
+            }
+          }
+        }
+      },
+      "200": {
+        "description": "OK",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/DeployResponse"
+            }
+          }
+        }
+      },
+      "201": {
+        "description": "Created",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/DeployResponse"
+            }
+          }
+        }
+      }
+    },
+    "x-auth": "any",
+    "x-write-scope": "deployment"
+  }
+}

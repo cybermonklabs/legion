@@ -13,9 +13,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// TestTheCoverageCountsAreKeptByProject holds plan D4's search coverage counters (class PC,
-// departure 16, INFRA-6168) on the counts loop's side. Each row is a subtest on a database of its
-// own.
+// TestTheCoverageCountsAreKeptByProject holds the search coverage counters (class PC,
+// store.RowSecurityProjectCounters) on the counts loop's side. Each row is a subtest on a
+// database of its own.
 func TestTheCoverageCountsAreKeptByProject(t *testing.T) {
 	t.Parallel()
 	// A state row holding PRIV, as the coverage migration leaves it (and as the refresh writes it),

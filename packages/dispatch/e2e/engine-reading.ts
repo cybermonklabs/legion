@@ -1,7 +1,9 @@
 // Run with bun, not by Playwright: Node can't load the proof editor's TypeScript dependencies
 // from node_modules. Reads markdown on stdin and prints the headless engine's reading of it, the
 // `DocumentReading` the pmdoc fixture table stores for every corpus file: each table's rows, as
-// the text of their cells, and each paragraph's text with the text of the marks drawn in it.
+// the text of their cells, and each paragraph's text with the text of the marks drawn in it. With
+// the argument `document` it prints the parsed document instead, as `ProseMirrorNode.toJSON()`
+// writes it: the `pm_json` that table stores.
 import { readFileSync } from "node:fs";
 
 import { createHeadlessProof } from "@legion/proof-editor/headless";
@@ -15,12 +17,16 @@ const blockSchema = JSON.parse(
   )
 );
 const engine = await createHeadlessProof({ blockSchema });
-// The reading is the serialized document's DOM, so this command brings a document of its own. It
-// is also the global one, because the commonmark preset's inline `html` node draws itself from
-// `globalThis.document` rather than from the document the serializer hands its `toDOM`.
-const window = new Window();
-const document = window.document as unknown as Document;
-Object.assign(globalThis, { document });
-const reading = readDocument(engine.parseMarkdown(readFileSync(0, "utf8")), document);
-process.stdout.write(JSON.stringify(reading));
-await window.happyDOM.close();
+const doc = engine.parseMarkdown(readFileSync(0, "utf8"));
+if (process.argv[2] === "document") {
+  process.stdout.write(JSON.stringify(doc.toJSON()));
+} else {
+  // The reading is the serialized document's DOM, so this command brings a document of its own.
+  // It is also the global one, because the commonmark preset's inline `html` node draws itself
+  // from `globalThis.document` rather than from the document the serializer hands its `toDOM`.
+  const window = new Window();
+  const document = window.document as unknown as Document;
+  Object.assign(globalThis, { document });
+  process.stdout.write(JSON.stringify(readDocument(doc, document)));
+  await window.happyDOM.close();
+}

@@ -24,6 +24,7 @@ import (
 	pg "github.com/pganalyze/pg_query_go/v6"
 	"google.golang.org/protobuf/reflect/protoreflect"
 
+	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -160,7 +161,7 @@ func noStatementRequestsNowait(t *testing.T, _ *ruleProjectInventory) {
 // registration trigger is bounded. No batch of this change keeps a lock_timeout (spec v82). A
 // constant that holds the setting is listed through each function that uses it.
 var projectLockTimeoutSites = map[string]string{
-	"cmd/dispatch/main.go searchFillTableHoldsRow":                                                                   "the boot check's read of the search fill table bounds its ACCESS SHARE wait",
+	"cmd/dispatch/startup_database.go searchFillTableHoldsRow":                                                       "the boot check's read of the search fill table bounds its ACCESS SHARE wait",
 	"internal/cipher/enroll/serving.go Beat":                                                                         "the secrets broker's heartbeat bounds its waits on its own tables",
 	"internal/cipher/requests/machine_state.go approvalLanded":                                                       "the broker's wait for a landed approval, bounded at half the run's time left (landedWait)",
 	"internal/dispatch/api/artifact_removal.go removeArtifact":                                                       "5s: bounds the removal after the owner's lock (the base's removeArtifact contract)",
@@ -168,9 +169,8 @@ var projectLockTimeoutSites = map[string]string{
 	"internal/dispatch/docs/service.go lockSettlementCursor":                                                         "100ms: a settlement's wait for the room's cursor, short against ShutdownDrainBudget",
 	"internal/dispatch/store/repo_rename_pass.go rewriteRepoRenameLine":                                              "5s: a head line is retried at the next pass",
 	"internal/dispatch/textversions/fill.go batch":                                                                   "5s: the text-version fill's own cursor and plain reads (batchBoundsQuery)",
-	"internal/pgmigrate/census.go readLockBound":                                                                     "the migration census sets lock_timeout in a savepoint to compare it with deadlock_timeout",
 	"internal/dispatch/store/migrations/20261115200014_owner_lock_legacy_gate.up.sql owner_lock_legacy_registration": "the base's registration trigger bounds its wait for the owner lock gate at 5s",
-	"internal/dispatch/store/migrations/20261206171403_rule_project_arrivals.up.sql rule_project_registration":       "the registration's arrival trigger bounds its wait for R1's gate at 5s, as the owner lock's does (section 6, Arrivals)",
+	"internal/dispatch/store/migrations/20261212195003_rule_project_arrivals.up.sql rule_project_registration":       "the registration's arrival trigger bounds its wait for R1's gate at 5s, as the owner lock's does (section 6, Arrivals)",
 }
 var lockTimeoutSetting = regexp.MustCompile(`(?i)\bset\s+(?:local\s+|session\s+)?lock_timeout\b|\bset_config\s*\(\s*'lock_timeout'`)
 var lockTimeoutStart = regexp.MustCompile(`(?i)^\s*set\s+(?:local\s+|session\s+)?lock_timeout\s*(?:=|to)\s`)
@@ -521,8 +521,8 @@ var copyReaderReasons = map[string]string{
 func requestSQLConstants(t *testing.T, graph *lockGraph) map[string]string {
 	t.Helper()
 	builders := map[string]func(string) string{
-		"api.askNodeStateOf": askNodeStateOf,
-		"api.askOpenOf":      askOpenOf,
+		"asks.NodeStateOf": asks.NodeStateOf,
+		"api.askOpenOf":    askOpenOf,
 	}
 	seeds := map[string]string{}
 	for _, source := range graph.sources {
@@ -542,10 +542,14 @@ func requestSQLConstants(t *testing.T, graph *lockGraph) map[string]string {
 			return true
 		})
 	}
-	// At this head these are package-level SQL variables, not functions. R4 permits their
-	// priority_members.inherited reads only under storedListing. Mark that field's provenance
-	// inside these two values alone; never exempt a whole caller or a copied column.
-	for _, name := range []string{"issueAdvancesTermsStored", "issueAdvancesFilterTermsStored"} {
+	// At this head these are package-level SQL variables, not functions. R4 permits
+	// priority_members.inherited reads only under fast-path viewers who see every row of
+	// priority_members: storedListing (issueAdvancesTermsStored, issueAdvancesFilterTermsStored)
+	// and fast-path stored-fields priorities reads (priorityStoredFieldTerms, priorityStoredOriginTerms;
+	// off-fast-path readPriorities sends priorityReadProjectsQuery/prioritySummaryProjectsQuery without
+	// inherited). Mark that field's provenance inside these four values alone; never exempt a whole
+	// caller or a copied column.
+	for _, name := range []string{"issueAdvancesTermsStored", "issueAdvancesFilterTermsStored", "priorityStoredFieldTerms", "priorityStoredOriginTerms"} {
 		key := "api." + name
 		value, held := graph.constants[key]
 		if !held {
@@ -1227,6 +1231,7 @@ var projectArmReviews = map[string]projectArmReview{
 	"asks.queueFollow":                          {"session only", "Follow as owner; PlannedFollow.Queue as request", false, false},
 	"asks.queueActorFollowerNode":               {"session only", "Follow as owner", false, true},
 	"docs.settlementReconciliation.claimCopies": {"none (claims only)", "caller's role", false, false},
+	"docs.issueRestore.writeFacts":              {"person nodes without project or parties; restored tuples and claims", "system-only decisions restore", false, true},
 	"graphcensus.writeRoleBatch":                {"role/page without project", "system pool", false, true},
 	"graphcensus.writeSessionBatch":             {"session without project", "system pool", false, true},
 	"graphstore.QueueAuthored":                  {"person/session without project", "selected by actor", false, false},
@@ -1412,10 +1417,11 @@ func graphNodeProblems(s sourcetest.Statement) []string {
 		return []string{s.Site() + ": graph_nodes writer outside graphstore is not reviewed"}
 	}
 	reviewed := map[string]string{
-		"internal/dispatch/graphstore/arms.go nodeArm":               "node INSERT arm; generated caused and uncaused forms are checked below",
-		"internal/dispatch/graphstore/write.go queueNodes":           "node insert and null-to-project fill; its ordered batch is checked below",
-		"internal/dispatch/graphstore/scope.go FillScopes":           "null-scope fill; its lock and repair are checked below",
-		"internal/dispatch/graphstore/write.go queueAppendStatement": "source_event only, never a copied dependency",
+		"internal/dispatch/graphstore/arms.go nodeArm":                          "node INSERT arm; generated caused and uncaused forms are checked below",
+		"internal/dispatch/graphstore/write.go queueNodes":                      "node insert and null-to-project fill; its ordered batch is checked below",
+		"internal/dispatch/graphstore/scope.go FillScopes":                      "null-scope fill; its lock and repair are checked below",
+		"internal/dispatch/graphstore/write.go queueAppendStatement":            "source_event only, never a copied dependency",
+		"internal/dispatch/graphstore/project_repair.go blockNodeProjectRepair": "owner-run item-block copy repair after its owner node's insert/fill",
 	}
 	if reviewed[s.Site()] == "" {
 		return []string{s.Site() + ": unreviewed graph_nodes writer"}
@@ -1780,6 +1786,17 @@ func (w *clearedLockWalk) expression(fn *lockFunction, node ast.Node, held bool)
 			}
 		}
 		switch name {
+		case "api.server.queueFileVersion":
+			// Only the file/image branch calls this writer; artifactRowIsUntouched
+			// refuses those kinds before removal can delete their versions.
+			return false
+		case "refs.readSourceUnderOwner":
+			// The unlocked branch is a direct message. Its refs have from_kind
+			// message, never the artifact source ForgetDocument clears.
+			held = true
+			return false
+		}
+		switch name {
 		// lockedOwnerRead returns the reader an owner check calls at once, which takes the owner's
 		// lock before its read (store.LockOwnerAndRead, api/owner.go): the lock is held from the
 		// check on, though the graph cannot follow a call through the returned function value.
@@ -1789,7 +1806,7 @@ func (w *clearedLockWalk) expression(fn *lockFunction, node ast.Node, held bool)
 		// live document's owner lock through applyLive (docs.Service.ReplaceText); its SeedText
 		// writes a document the calling transaction created, which no other transaction, the
 		// removal's included, can read before it commits (docs.WriteDocumentText's created).
-		case "store.LockOwner", "store.LockOwners", "store.LockOwnersShared", "store.TryLockOwners", "store.LockOwnerAndRead", "api.lockedOwnerRead", "docs.Service.joinLiveWrite", "docs.API.ReplaceText", "docs.API.SeedText", "docs.LockDocumentRoom", "docs.lockDocumentRoom":
+		case "store.LockOwner", "store.LockOwners", "store.LockOwnersShared", "store.TryLockOwners", "store.LockOwnerAndRead", "api.lockedOwnerRead", "docs.Service.joinLiveWrite", "docs.API.ReplaceText", "docs.API.SeedText", "docs.LockDocumentRoom", "docs.lockDocumentRoom", "store.lockDocumentSearchRooms":
 			held = true
 			return false
 		}
@@ -2065,6 +2082,11 @@ func writeRouteProblems(mounted []string, drives map[string]bool, reasons map[st
 	return p
 }
 func TestCopiedProjectsAnswerAsTheRowRules(t *testing.T) {
+	testRuleProjectEndToEndAnswers(t)
+	testRuleProjectMixedAnswers(t)
+	testRuleProjectOwnerAnswers(t)
+	t.Run("a_removal_leaves_the_bases_rows", testCopiedProjectRemovalRows)
+	t.Run("a_recompute_route_sends_the_bases_statements", priorityProjectRecomputeRouteStatements)
 	t.Run("every_write_route_has_a_drive", func(t *testing.T) {
 		served := &server{}
 		var mounted []string

@@ -52,7 +52,7 @@ func TestAParentHoldsAtMostOneReference(t *testing.T) {
 	for _, item := range strings.Split(two.Value, " ") {
 		items = append(items, item)
 	}
-	tree.Children[0].Attrs["parent"] = items
+	tree.Children[0].Attrs.Block["parent"] = items
 	if err := tree.Validate(); err == nil || !strings.Contains(err.Error(), two.Problem) {
 		t.Errorf("a tree's plan task under two blocks = %v, want it refused: %s", err, two.Problem)
 	}

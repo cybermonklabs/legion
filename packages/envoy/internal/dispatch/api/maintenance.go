@@ -27,11 +27,11 @@ const maintenanceLease = "suggestion-outcomes"
 
 // RunMaintenanceSweep deletes every Idempotency-Key past its window (sweepRequestKeys) and every
 // spent DPoP proof past its acceptance window (store.DPoPProofs.Sweep), ends every answer run
-// past its window that stored no terminal event and deletes every run past its TTL
-// (sweepGoingRequests), deletes the oldest search records past their 90 days with their opened
-// hits, at most 1,000 a pass (sweepSearchRecords), and then sends every delivery a process that
-// died left owed (resumeDeliveries, the server's resumeOwedDeliveries). resumeDeliveries is nil
-// where nothing delivers. It stops when ctx is done.
+// past its window that stored no terminal event, states gone every run past the hour and removes
+// its rows (sweepGoingRequests), deletes the oldest search records past their 90 days with their
+// opened hits, at most 1,000 a pass (sweepSearchRecords), and then sends every delivery a process
+// that died left owed (resumeDeliveries, the server's resumeOwedDeliveries). resumeDeliveries is
+// nil where nothing delivers. It stops when ctx is done.
 //
 // It is a timer and not a woken loop (duty.RunWoken), the shape every other sweep of this server
 // took, because no commit announces any of its work: a key and a proof record pass their windows
@@ -53,8 +53,7 @@ const maintenanceLease = "suggestion-outcomes"
 // logged and the others still run.
 //
 // It is the server's own work, so it marks ctx as such (store.WithSystemWork), and the request
-// store's statements under it run on the system pool whatever context its caller hands it (plan
-// D3).
+// store's statements under it run on the system pool whatever context its caller hands it.
 func RunMaintenanceSweep(
 	ctx context.Context, pool *store.Pool, interval time.Duration, leases duty.Leases,
 	resumeDeliveries func(context.Context) error,

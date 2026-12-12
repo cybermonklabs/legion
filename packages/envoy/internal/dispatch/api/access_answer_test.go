@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testport"
 )
 
@@ -127,7 +128,7 @@ func TestAccessAnswerForServiceIdentities(t *testing.T) {
 		}
 		server.Listener = ln
 		server.Start()
-		t.Cleanup(server.Close)
+		testcleanup.Add(t, server.Close)
 		account := ciphertoken.NewAccountToken("TEST_ACCOUNT_TOKEN_FILE", accountTokenFile(t, broker))
 		client := projectaccess.New(server.URL, account, server.Client())
 		project, err := client.Access(t.Context(), rlsHush, rlsGrouped)

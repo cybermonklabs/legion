@@ -18,7 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/sourcetest"
 )
 
-// ownerReadRule is one rule of plan D5's list: a read or write that must see what the request's
+// ownerReadRule is one rule of ownerReadRules: a read or write that must see what the request's
 // caller cannot, so it reads through store.AsOwner on the request's own transaction, or through
 // store.AsOwnerIn on what it is handed, or queues its writes in an owner section of the request's
 // write phase (store.QueueAsOwner). functions are the functions ("<package directory under the
@@ -29,7 +29,7 @@ type ownerReadRule struct {
 	functions []string
 }
 
-// ownerReadRules is plan D5's list of every caller of store.AsOwner, store.AsOwnerIn and
+// ownerReadRules is the list of every caller of store.AsOwner, store.AsOwnerIn and
 // store.QueueAsOwner.
 var ownerReadRules = []ownerReadRule{
 	{"the cycle and depth rules: the issue's ancestors", []string{"internal/dispatch/refs IssueAncestors"}},
@@ -61,19 +61,31 @@ var ownerReadRules = []ownerReadRule{
 	{"the project a proven session acted in, recorded by the append of its event (session_projects): an event can carry a proven session other than the request's own (a restored plan version's carried plan review), whose rows the writer may not see, so the not-exists read and the insert run as the owner inside the write phase; the statement returns no row the request reads", []string{"internal/dispatch/events queueSessionProject"}},
 	{"the document removal's refusal over citations and what points at the document", []string{"internal/dispatch/api artifactIsUntouched", "internal/dispatch/refs DocumentIsCited"}},
 	{"a child's event on a parent the caller does not see (child.status on its parent, child.removed on its old parent; a hidden new parent is refused as a missing key, so child.added never reaches one): the hidden parent's bookkeeping of the caller's own write, appended as the owner, answered and published nowhere", []string{"internal/dispatch/api server.queueParentEvent", "internal/dispatch/api server.appendAsOwnerAfterWrites"}},
-	{"the priority inheritance's descent: every issue under a written issue that takes its priority from it, in any project, so a write that moves what the issue passes down reaches each of them, seen or not (dispatch://INFRA-6168/comment/41bdf384-7261-4e01-bc2f-8334ff604990)", []string{"internal/dispatch/refs readIssueDescendantRows"}},
-	{"the issue.updated a priority move appends on a descendant the caller does not see: the descendant read as the owner and its event appended as the owner, the hidden issue's bookkeeping of the caller's own write, answered and published nowhere (dispatch://INFRA-6168/comment/41bdf384-7261-4e01-bc2f-8334ff604990)", []string{"internal/dispatch/api server.queueInheritedPriorityEvents", "internal/dispatch/api server.appendAsOwnerAfterWrites"}},
-	{"the p0 checks' read of the priority an issue resolves to (J2 of dispatch://INFRA-5793): the walk reads the chain whole, as the walks that decide whether a write makes work P0 do, so a new child under a public child of a private P0 root still needs p0; a key whose project the caller does not see answers as a missing one, and a refusal names no more than it names on main", []string{"internal/dispatch/api readIssuePriorityStanding"}},
+	{"the priority inheritance's descent: every issue under a written issue that takes its priority from it, in any project, so a write that moves what the issue passes down reaches each of them, seen or not", []string{"internal/dispatch/refs readIssueDescendantRows"}},
+	{"the issue.updated a priority move appends on each issue under the written one that takes its priority from it: each such issue read as the owner, keyed by the descent from the written issue, since its payload is the record of the write (server.ownerIssueRead), with one read under the viewer of which of them it sees; and the event of a descendant the caller does not see appended as the owner, the hidden issue's bookkeeping of the caller's own write, answered and published nowhere", []string{"internal/dispatch/api server.queueInheritedPriorityEvents", "internal/dispatch/api server.appendAsOwnerAfterWrites"}},
+	{"the record of an issue write: " +
+		"the request's transaction reads its issue by key as the owner before and after the write. " +
+		"It also counts the issue's changed edges and its new spec's reference changes as the owner. " +
+		"The spec's source comes from the pending document of the issue this transaction creates. " +
+		"The event log stores these reads for issue.created, issue.updated and issue.closed. " +
+		"Each reader's feed masks its copy, and the write's answer keeps the writer's read. " +
+		"An open viewer with no private project reuses its own reads and adds no statement", []string{
+		"internal/dispatch/api server.ownerIssueRead", "internal/dispatch/api issueEdgeChanges", "internal/dispatch/docs countVersionChanges",
+	}},
+	{"the p0 checks' read of the priority an issue resolves to: the walk reads the chain whole, as the walks that decide whether a write makes work P0 do, so a new child under a public child of a private P0 root still needs p0; a key whose project the caller does not see answers as a missing one, and a refusal names no more than it names on main", []string{"internal/dispatch/api readIssuePriorityStanding"}},
 	{"a session's sight of an issue's project, judged in a message's transaction where the session is known only there, a person's reply inheriting its thread's session target: the session's ties and the listener record, read as the server and never under the writer's row security (403 SESSION_OUTSIDE_PROJECT)", []string{"internal/dispatch/api server.refuseSessionOutsideProjectIn"}},
 	{"the graph node of a session the caller's own write names (a follower, a message's or a mention's recipient), which the caller may not see while a project is private: bookkeeping of the caller's write, answered and published nowhere", []string{
 		"internal/dispatch/asks Follow",
 		"internal/dispatch/api server.appendEventStating",
 	}},
 	{"the reference rows a write derives from its own text - its citations' insert and delete, their stamp with its event, their excerpts recorded by the record rule with the document's excerpt freshness (reference_excerpt_freshness) the record reads and moves and the document's owed row (reference_excerpt_owed) the record deletes, the owe of the document's excerpts whole (its owed row, with its pg_notify where the document holds a mention row), their excerpt clear (the lock of the document's mention rows in key order, then their owe with its pg_notify), and a removed document's delete - written as the owner inside the request's transaction, since refs' policy passes a row only where the viewer sees both ends: a write never fails because of what its text cites, and a citation edited out leaves no row behind for the cited object's viewers; no row a statement returns is read, and the writer reads its references, the document's freshness and its owed row (refs.ExcerptsMoved) through the policies", []string{
-		"internal/dispatch/refs Replacement.Queue", "internal/dispatch/refs queueStamp", "internal/dispatch/refs QueueRecordExcerpts", "internal/dispatch/refs OweExcerpts", "internal/dispatch/refs ClearExcerpts", "internal/dispatch/refs ForgetDocument",
+		"internal/dispatch/refs Replacement.queue", "internal/dispatch/refs queueStamp", "internal/dispatch/refs QueueRecordExcerpts", "internal/dispatch/refs OweExcerpts", "internal/dispatch/refs ClearExcerpts", "internal/dispatch/refs ForgetDocument",
 	}},
 	{"the bare-key existence read of a write's text (refs.Reader.Issues -> resolveIssueExistenceAsOwner): read as the owner on every path so a bare issue key derives the same reference rows on a request transaction as on ReindexOwed and RebuildAll, matching the dispatch:// form; CountedChanges stays under the request role and refs' policy hides any row whose far end the viewer cannot see, so the write's answer and later reads are identical for a hidden key and a nonexistent key", []string{"internal/dispatch/refs resolveIssueExistenceAsOwner"}},
 	{"the tuples of a block's mentions and pointers a write derives from its own text (graphstore.UncausedTuple.Cited), asserted or retracted, appended as the owner in a statement of their own inside the request's write phase, the write's other facts staying under the request role, since graph_tuples' policy refuses a tuple to a node the writer does not see or no row holds; and the retraction of a stale document's links its version no longer holds (graphstore.UnheldLinks), which reads them itself in the statement that retracts them; neither returns a row the request reads", []string{"internal/dispatch/graphstore queueAppend"}},
+	{"a graph node's insert or project fill locks its existing dependent item blocks and repairs only the copied projects of its existing tuples and item-block nodes as the owner even on the all-public fast path: a far end or orphaned item block may be hidden from the node's writer, and no row or count reaches the request", []string{
+		"internal/dispatch/graphstore queueScopedGraphNodesLock", "internal/dispatch/graphstore queueTupleProjectRepair", "internal/dispatch/graphstore FillScopes",
+	}},
 	{"the facts a write states of the party it is made in the name of (graphstore.UncausedTuple.ToActor), written as the owner inside the request's write phase, the write's other facts and its rows staying under the request role: the person who answered an ask a settle writes, that person's node, written, stated and moved onto the settle's cause, and the answered_by and decided_by tuples to them, asserted or retracted, since an answer is given in its person's name, who need not be the writer - the approval carry answers an open approval request in its approver's name inside the upload of whoever restored the approved text; and the session the route's actor check accepted, which a shared-token request names in its body and no viewer but its own sees while a project is private (access.SessionClause): its node and its owner's where a credential proved one, the authored_by and alias_of of what its write makes (graphstore.PlanAuthored, graphstore.QueueAuthored), and its follow of an ask it writes in, its node and its followed_by, asserted or retracted (asks' followsAsActor); graph_nodes' and graph_tuples' policies refuse a party the writer does not see; the ends are the row the same transaction writes and the accepted actor or the person of the answer the settle writes or of the one its node holds, and no statement returns a row the request reads", []string{
 		"internal/dispatch/graphstore QueueNodes", "internal/dispatch/graphstore queueAppend", "internal/dispatch/graphstore QueueAuthored",
 		"internal/dispatch/asks queueActorFollowerNode", "internal/dispatch/asks queueFollowedBy",
@@ -93,7 +105,7 @@ var ownerReadRules = []ownerReadRule{
 	{"the one test an owner section keyed on a session the request only claims takes before it runs (store.ClaimedSessionHidden over store.ClaimedSessionHiddenSQL, the text events_session_title's body holds too): whether a session_projects pair of the session the route's actor check accepted, which a shared-token or personal-token request names in its body, names a project the viewer does not see (dispatch_sees_project); session_projects' policy hides those very pairs from the request role, and where the test holds a group write that adds, removes or tests that session as a member, or whose title rule reads its title, answers 404 and reads none of its rows (delivery.ErrSessionHidden); it reads that one session's pairs and returns one boolean, the viewer's own session (a broker token's) is never hidden, and a write of an open viewer while no project is private sends nothing", []string{
 		"internal/dispatch/store ClaimedSessionHidden",
 	}},
-	{"the project.created event of the project a create makes (createProjectFrom): the create's own record of its own write, whose project the request made, which the viewer's list, read before the project existed, does not name, so events' policy refused a limited member, whose viewer is never open, the event of her own new project and her create answered 404; it appends that one event as the owner, the project's row having passed projects' arm of a project its writer owns, and every other statement of the create runs under the request role", []string{
+	{"the new project's delivery-rank setting and project.created event (createProjectFrom): the request's viewer was resolved before that project existed and does not name it, so a limited member's new setting and event would fail their project policies; the create inserts that one project_rank_orders row and appends that one event as owner, in the create's transaction, after the project's row passed projects' own-owner policy; the answer reads the inserted setting and every other statement stays under the request role", []string{
 		"internal/dispatch/api server.createProjectFrom",
 	}},
 	{"the search records route's reader rule (searchRecordSeenSQL): the page of search_records, the check of its after and the opened hits of the page's records, whose rule reads the projects the reader does not see - a private project a record's filters name, and every project of the deployment for a record whose search named more projects than it keeps - which the policy of projects hides from the request role, while the policy of search_records passes a record to the request role only for the viewer who made it; each statement binds the request's viewer and returns only the records that rule passes for it, and the opened hits only of those records", []string{
@@ -117,9 +129,12 @@ var ownerReadRules = []ownerReadRule{
 	{"a stop's record of the stopped session's withdrawal of a message the stopper does not read (server.recordWithdrawals): the session is the authority on its own queue, so its withdrawal is stored as it made it - the owner locks of the issues of every message it named that has an attempt to the session and the locks of those messages' rows, then, for each named message the stopper does not read, the latest attempt to the session read and marked withdrawn, and that message's message.withdrawn appended in its own project with the stop's actor naming no session, so it records no session of the stopper's as one that acted there - since the policies hide those rows from the stopper's own transaction and his stop would leave the attempt delivered; every statement is keyed only by the ids the session named and the session the caller may stop, which a session the caller does not see never reaches (createAgentInterrupt answers it 409 first, hiddenDeliverySessions); the stop's answer names and counts none of those messages, and the events policy judges every read of their receipts", []string{
 		"internal/dispatch/api server.recordWithdrawals",
 	}},
+	{"the keyed definition side-question reply: read one definition as owner to find its source, intended writer and deadline; judge that source under the caller's own viewer (definitionSourceSeen), and write only that writer's first answer with source admission repeated in the owner update; keyed replay checks the source and reauthorizes the intended writer through requireActor, since request keys can be shared by sessions of one person, while person-owned definition reads stay under the request role", []string{
+		"internal/dispatch/api server.answerDefinitionFrame", "internal/dispatch/api server.replayDefinitionAnswer",
+	}},
 }
 
-// TestOwnerReadsAreTheListedRules (plan D5, R3): every call of store.AsOwner, store.AsOwnerIn or
+// TestOwnerReadsAreTheListedRules: every call of store.AsOwner, store.AsOwnerIn or
 // store.QueueAsOwner in the module's non-test Go files is made by a function a rule of
 // ownerReadRules names, and every rule of the list has one of its functions make it. A caller the
 // list does not name fails, since a read or write as the owner the list does not hold is one
@@ -136,7 +151,7 @@ func TestOwnerReadsAreTheListedRules(t *testing.T) {
 	}
 	for _, caller := range slices.Sorted(maps.Keys(callers)) {
 		if !named[caller] {
-			t.Errorf("%s calls store.AsOwner, store.AsOwnerIn or store.QueueAsOwner (%s), and no rule of plan D5's list names it", caller, strings.Join(callers[caller], ", "))
+			t.Errorf("%s calls store.AsOwner, store.AsOwnerIn or store.QueueAsOwner (%s), and no rule of ownerReadRules names it", caller, strings.Join(callers[caller], ", "))
 		}
 	}
 	for _, rule := range ownerReadRules {
@@ -173,7 +188,7 @@ func asOwnerCallers(t *testing.T, root string) map[string][]string {
 		if err != nil {
 			return err
 		}
-		if bytes.Contains(content, []byte("AsOwner(")) || bytes.Contains(content, []byte("AsOwnerIn(")) {
+		if bytes.Contains(content, []byte("AsOwner(")) || bytes.Contains(content, []byte("AsOwnerIn(")) || bytes.Contains(content, []byte("QueueSwitchedToOwner(")) {
 			dirs[filepath.Dir(path)] = true
 		}
 		return nil
@@ -218,7 +233,9 @@ func asOwnerCallers(t *testing.T, root string) map[string][]string {
 // callsAsOwner reports whether fun, the function a call names, is store.AsOwner, store.AsOwnerIn
 // or store.QueueAsOwner: the selector, or the bare name inside package store.
 func callsAsOwner(fun ast.Expr, pkg string) bool {
-	owner := func(name string) bool { return name == "AsOwner" || name == "AsOwnerIn" || name == "QueueAsOwner" }
+	owner := func(name string) bool {
+		return name == "AsOwner" || name == "AsOwnerIn" || name == "QueueAsOwner" || name == "QueueSwitchedToOwner"
+	}
 	switch fun := fun.(type) {
 	case *ast.SelectorExpr:
 		ident, ok := fun.X.(*ast.Ident)

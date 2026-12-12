@@ -15,7 +15,7 @@ import (
 // A field that names an issue the server checked or derived - an issue's parent, a blocked_by
 // entry, its ancestors, the issue its priority comes from, a reference a write moved - names no
 // issue its reader does not see, in any answer: each such field reads as it would if that issue
-// did not exist (spec R3). A missing issue is never named there, since the server refuses a key no
+// did not exist. A missing issue is never named there, since the server refuses a key no
 // issue holds, so a key such a field names tells its reader that the issue exists. Free text a
 // person writes, a body, may name any key, and is answered as it was written.
 //
@@ -27,6 +27,19 @@ import (
 //
 // The stored rows and the stored event payloads keep the true keys: a mask is applied to what one
 // reader is answered and to nothing else, and a reader who sees the issue reads the key.
+
+// maskPool is the pool a mask reads through, the store's, or nil on a server with no store, as on
+// a route table a test builds. A mask sends a statement only after it checks the viewer and the
+// keys it must read, and it sends none for a viewer that sees every project or for no key, so a
+// server with no store answers every mask that needs no read. s.deps.Store.Pool as a mask's
+// argument would dereference the missing store before those checks. A mask that must read on a
+// server with no store fails at its first statement, on the nil pool.
+func (s *server) maskPool() *store.Pool {
+	if s.deps.Store == nil {
+		return nil
+	}
+	return s.deps.Store.Pool
+}
 
 // referenceSight is which of the issues, asks and documents one answer names the request's
 // viewer does not see. Its zero value hides nothing.

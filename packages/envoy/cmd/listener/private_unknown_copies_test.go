@@ -269,12 +269,15 @@ func TestACopyReadInOneFormWaitsForTheViewToTellItsProject(t *testing.T) {
 		release := rig.failClosed(t)
 		before := rig.lastSeq(t)
 		ctx := testwait.Context(t)
-		raiseKeptRoleWake(ctx, rig.harness.config, role, 1)
+		// The route kept the message with no keep time, on the role's default lane, which the wake
+		// reads from the stream's first message on.
+		waiting := []keptLaneWait{{lane: keptLane{role: role}, from: 1}}
+		raiseKeptRoleWake(ctx, rig.harness.config, role, waiting)
 		if subjects := rig.subjectsOf(t, before, func(item contracts.Envelope) bool { return strings.Contains(item.Payload, payload) }); len(subjects) != 0 {
 			t.Fatalf("the sweep's wake of %s is stored on %v while the view cannot tell %s, want none raised", role, subjects, unsureProject)
 		}
 		answerAgain(t, rig, release, projectPublic)
-		raiseKeptRoleWake(ctx, rig.harness.config, role, 1)
+		raiseKeptRoleWake(ctx, rig.harness.config, role, waiting)
 		requireWakeStoredOnce(t, rig, before, "the sweep's wake of a role of "+unsureProject+" once the view answers", payload, bus.LegionWakeTopic)
 	})
 
@@ -405,7 +408,8 @@ func TestACopyReadInOneFormWaitsForTheViewToTellItsProject(t *testing.T) {
 		// UNSURE's owner makes it public while the view cannot tell.
 		rig.awaitApplied(t, rig.deleteKey(t, unsureProject))
 		before := rig.lastSeq(t)
-		runTakenRoleDrain(rig.harness.config, role)
+		ctx := testwait.Context(t)
+		runTakenRoleDrain(ctx, rig.harness.config, role)
 		heir.requireNoFrame(t, event, unsureQuiet)
 		if copied := onAgentSubject(t, rig, before, successor, func(message privateRigStored) bool { return message.item.EventID == event }); len(copied) != 0 {
 			t.Fatalf("the replaced session's send is copied to %v while the view cannot tell %s, want nothing of it on %s's agent subject in either form", subjectsOf(copied), unsureProject, successor)

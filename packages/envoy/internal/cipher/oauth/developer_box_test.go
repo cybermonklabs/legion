@@ -17,6 +17,7 @@ import (
 // The same box can still trade for another project. A trade that waits to store a token until
 // its project answer is too old must ask again and refuse if the project is now closed.
 func TestNoDevboxTokenListsAPrivateProject(t *testing.T) {
+	t.Parallel()
 	const closedRefusal = "The token names the project PRIV, which is private or turning private, and a developer box gets no token of such a project: work on it in a session of the project's own namespace."
 	access := newFakeAccess()
 	f := newSignInFixtureWith(t, func(c *oauth.Config) { c.Exchange.Projects = access })

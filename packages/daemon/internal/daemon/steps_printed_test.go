@@ -26,13 +26,15 @@ type stepsPrinted struct {
 // attempt <a> <agent|-> <model|-> <started_at|-> <ended_at|running> <result|running> set
 // <set model|-> answered <answers>`. The model is the one that answered last, and the answers
 // are `running`, `unknown`, `none`, or each model that answered as `<model>=<calls>(<share>%)`.
-// The commits of the run and the check a fix fixes may follow (runLine); it holds the 16 words.
+// The role profile of its agent's launch, the commits of the run and the check a fix fixes may
+// follow (runLine); it holds the 16 words and the profile, "" where the line names none.
 type stepLine struct {
 	text                                 string
 	task, kind, role, typ                string
 	step, attempt                        int
 	agent, model, started, ended, result string
 	setModel, answered                   string
+	profile                              string
 }
 
 // parseSteps reads the output of `dispatch steps --issue key` for an issue in no experiment's
@@ -54,7 +56,7 @@ func parseSteps(key, out string) (stepsPrinted, error) {
 		if fields := strings.Fields(text); len(fields) > 2 && fields[0] == "task" && fields[2] == "needs" {
 			continue
 		}
-		fields, ok := runFields(text)
+		fields, profile, ok := runFields(text)
 		if !ok {
 			return printed, fmt.Errorf("the line %q is no run", text)
 		}
@@ -69,7 +71,7 @@ func parseSteps(key, out string) (stepsPrinted, error) {
 		printed.lines = append(printed.lines, stepLine{
 			text: text, task: fields[0], step: step, kind: fields[2], role: fields[3], typ: fields[4], attempt: attempt,
 			agent: fields[7], model: fields[8], started: fields[9], ended: fields[10], result: fields[11],
-			setModel: fields[13], answered: fields[15],
+			setModel: fields[13], answered: fields[15], profile: profile,
 		})
 	}
 	if len(printed.lines) != printed.steps {
@@ -116,8 +118,8 @@ func holdsTen(printed stepsPrinted) error {
 // holdsLines says whether lines hold each run of want, of the task default, ended (its end a
 // moment, printedMoment) with its result, with an agent, and each of kind step with the model that
 // answered it last. Each holds the set model and the answers the walk's stand-ins leave it
-// (printedModels). With exact, they hold no other run. The error names the first run that is
-// missing or wrong as lineName spells it.
+// (printedModels), and the role profile its agent's launch ran (printedProfiles). With exact, they
+// hold no other run. The error names the first run that is missing or wrong as lineName spells it.
 func holdsLines(lines []stepLine, want []stepWant, exact bool) error {
 	for _, w := range want {
 		got, name, typ := findLine(lines, w), lineName(w), printedType(w)
@@ -133,12 +135,28 @@ func holdsLines(lines []stepLine, want []stepWant, exact bool) error {
 			return fmt.Errorf("%s prints %q: want the model %s", name, got.text, stepRecordsModel)
 		case got.setModel != setModel || got.answered != answered:
 			return fmt.Errorf("%s prints %q: want set %s answered %s", name, got.text, setModel, answered)
+		case !slices.Contains(printedProfiles(w), got.profile):
+			return fmt.Errorf("%s prints %q: want profile %s, the profile of its agent's launch", name, got.text, stepRecordsProfile)
 		}
 	}
 	if exact && len(lines) != len(want) {
 		return fmt.Errorf("%d lines of runs, want %d", len(lines), len(want))
 	}
 	return nil
+}
+
+// stepRecordsProfile is the role catalog every new launch records, with no project setting.
+const stepRecordsProfile = "rebuilt"
+
+// printedProfiles is each profile `dispatch steps` may print for w (stepLine.profile, "" for none):
+// that of its agent's launch, stepRecordsProfile. The merge's merger can still be starting when
+// GitHub's merge ends the run, before the write that records its launch adds the launch's row, and
+// a run no launch row stands for names none, so its line may print none.
+func printedProfiles(w stepWant) []string {
+	if w.kind == "merge" {
+		return []string{"", stepRecordsProfile}
+	}
+	return []string{stepRecordsProfile}
 }
 
 // printedMoment is whether s, a column of `dispatch steps`, is a moment as Dispatch writes one
@@ -189,8 +207,9 @@ func lineName(w stepWant) string {
 
 // walkPrinted is what `dispatch steps --issue SR-1` prints of the walk's ten runs (stepRecordsTen).
 // Each run ended at a moment with its result. Its set model and its answers are as the walk's
-// stand-ins leave them (printedModels). Each line is the words edit returns of the line's run and
-// of its 16 words.
+// stand-ins leave them (printedModels), and each but the merge names the profile of its agent's
+// launch (printedProfiles). Each line is the words edit returns of the line's run: its 16 words,
+// then those of its profile.
 func walkPrinted(edit func(w stepWant, words []string) []string) string {
 	lines := []string{"SR-1: 10 steps in 1 tasks"}
 	for _, w := range stepRecordsTen {
@@ -201,6 +220,9 @@ func walkPrinted(edit func(w stepWant, words []string) []string) string {
 		setModel, answered := printedModels(w)
 		words := []string{"default", strconv.Itoa(w.step), w.kind, w.role, printedType(w), "attempt", strconv.Itoa(w.attempt), "agent-" + w.role,
 			model, "2026-11-20T09:00:00Z", "2026-11-20T09:40:00.123456Z", w.result, "set", setModel, "answered", answered}
+		if w.kind != "merge" {
+			words = append(words, "profile", stepRecordsProfile)
+		}
 		lines = append(lines, strings.Join(edit(w, words), " "))
 	}
 	return strings.Join(lines, "\n") + "\n"
@@ -290,6 +312,63 @@ func TestTheDriverReadsEachRunsSetModelAndAnswers(t *testing.T) {
 	}
 }
 
+// The driver's check of each run's role profile, which `dispatch steps` prints after the answers
+// and before the commits (runLine). Each step and the retro print the profile of their agent's
+// launch, legacy on the walk, and the merge prints legacy or none, its merger perhaps still
+// starting. The ten lines as the walk leaves them pass, and so do they with the commits after the
+// profile and with the merge naming legacy. Each control prints one run's profile otherwise, and
+// wants the error that names that run; a line whose profile has no word, two words, or comes after
+// its commits is no run at all, and the parse names it.
+func TestTheDriverReadsEachRunsProfile(t *testing.T) {
+	t.Parallel()
+	at := func(kind string, step, attempt int, edit func(words []string) []string) string {
+		return walkPrinted(func(w stepWant, words []string) []string {
+			if w.kind == kind && w.step == step && w.attempt == attempt {
+				return edit(words)
+			}
+			return words
+		})
+	}
+	for _, control := range []struct{ name, out string }{
+		{"the walk's ten lines", walkPrinted(func(_ stepWant, words []string) []string { return words })},
+		{"the commits after the profile", walkPrinted(func(_ stepWant, words []string) []string { return append(words, "at", "a1b2c3d4e5..-") })},
+		{"the merge naming the profile of its merger's launch", at("merge", 0, 1, func(words []string) []string { return append(words, "profile", "rebuilt") })},
+	} {
+		parsed, err := parseSteps("SR-1", control.out)
+		if err != nil {
+			t.Fatalf("control: %s: parse: %v", control.name, err)
+		}
+		if err := holdsTen(parsed); err != nil {
+			t.Errorf("control: %s read as %v, want the walk's ten", control.name, err)
+		}
+		if got := findLine(parsed.lines, stepRecordsTen[1]).profile; got != stepRecordsProfile {
+			t.Errorf("control: %s: the line of %s names the profile %q, want %s", control.name, lineName(stepRecordsTen[1]), got, stepRecordsProfile)
+		}
+	}
+	for _, wrong := range []struct {
+		name, out, why string
+	}{
+		{"a review that names no profile", at("step", 4, 1, func(words []string) []string { return words[:16] }), "4 step reviewer review attempt 1"},
+		{"a test on the legacy roles", at("step", 3, 1, func(words []string) []string { return append(words[:16], "profile", "legacy") }), "3 step tester testing attempt 1"},
+		{"the retro naming no profile", at("retro", 0, 1, func(words []string) []string { return words[:16] }), "0 retro implementer - attempt 1"},
+	} {
+		parsed, err := parseSteps("SR-1", wrong.out)
+		if err != nil {
+			t.Fatalf("%s: parse: %v", wrong.name, err)
+		}
+		if err := holdsTen(parsed); err == nil || !strings.Contains(err.Error(), wrong.why) || !strings.Contains(err.Error(), "want profile rebuilt") {
+			t.Errorf("control: %s read as %v, want an error naming %q and the profile it wants", wrong.name, err, wrong.why)
+		}
+	}
+	for _, tail := range [][]string{{"profile"}, {"profile", "legacy", "rebuilt"}, {"at", "a1b2c3d4e5..-", "profile", "legacy"}} {
+		out := at("step", 2, 1, func(words []string) []string { return append(words[:16], tail...) })
+		line := strings.Split(out, "\n")[2]
+		if parsed, err := parseSteps("SR-1", out); err == nil || !strings.Contains(err.Error(), fmt.Sprintf("the line %q is no run", line)) {
+			t.Errorf("the ten lines with implementing's first run ending %q parsed as %+v, %v; want an error naming %q", strings.Join(tail, " "), parsed, err, line)
+		}
+	}
+}
+
 // variantPlace reads each run below the Experiment line as `dispatch steps` prints it: 16 words
 // that end `set <set model> answered <answers>`. The walk's ten runs below the line pass.
 // The same runs in the 12 words of the command before the set model are no runs, and the place
@@ -339,5 +418,82 @@ func TestVariantPlacePassesOverTheLineOfAPlansTask(t *testing.T) {
 				t.Fatalf("variantPlace of\n%s= %v, want it to hold: %v", row.printed, err, row.ok)
 			}
 		})
+	}
+}
+
+// holdsProfileRuns is the a-launch-profile proof's read of its two planning runs.
+func holdsProfileRuns(lines []stepLine) error {
+	var runs []stepLine
+	for _, line := range lines {
+		if line.kind == "step" && line.step == 1 {
+			runs = append(runs, line)
+		}
+	}
+	if len(runs) != 2 {
+		return fmt.Errorf("planning has %d runs, want two actual profile runs", len(runs))
+	}
+	for _, want := range []struct {
+		attempt                  int
+		profile, result, answers string
+	}{{1, "legacy", "stopped", stepRecordsModel + "=1(100%)"}, {2, "rebuilt", "passed", stepRecordsModel + "=2(100%)"}} {
+		got := findLine(runs, stepWant{kind: "step", step: 1, attempt: want.attempt})
+		if got.task != "default" || got.role != "planner" || got.profile != want.profile || got.result != want.result ||
+			!printedMoment(got.ended) || got.answered != want.answers {
+			return fmt.Errorf("planning attempt %d prints %q: want profile %s, result %s and answers %s",
+				want.attempt, got.text, want.profile, want.result, want.answers)
+		}
+	}
+	return nil
+}
+
+// holdsRebuiltProfileRun reads the one planning run made by current rebuilt-only launches.
+func holdsRebuiltProfileRun(lines []stepLine) error {
+	var runs []stepLine
+	for _, line := range lines {
+		if line.kind == "step" && line.step == 1 {
+			runs = append(runs, line)
+		}
+	}
+	if len(runs) != 1 {
+		return fmt.Errorf("planning has %d runs, want one rebuilt run", len(runs))
+	}
+	got := runs[0]
+	if got.task != "default" || got.role != "planner" || got.attempt != 1 || got.profile != "rebuilt" ||
+		got.result != "passed" || !printedMoment(got.ended) || got.answered != stepRecordsModel+"=3(100%)" {
+		return fmt.Errorf("planning prints %q: want one passed rebuilt run with three answers", got.text)
+	}
+	return nil
+}
+
+func TestParseStepsKeepsActualRunProfiles(t *testing.T) {
+	t.Parallel()
+	first := "default 1 step planner planning attempt 1 agent-planner - 2026-12-06T09:00:00Z 2026-12-06T09:10:00Z stopped set stand-in/model answered stand-in/model=1(100%) profile legacy"
+	second := "default 1 step planner planning attempt 2 agent-planner stand-in/model 2026-12-06T09:10:00Z 2026-12-06T09:20:00Z passed set stand-in/model answered stand-in/model=2(100%) profile rebuilt at a1b2c3d4e5..-"
+	read := func(a, b string) (stepsPrinted, error) {
+		return parseSteps("SR-1", "SR-1: 2 steps in 1 tasks\n"+a+"\n"+b+"\n")
+	}
+	parsed, err := read(first, second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := holdsProfileRuns(parsed.lines); err != nil {
+		t.Fatal(err)
+	}
+	for _, pair := range [][2]string{
+		{strings.Replace(first, "profile legacy", "profile rebuilt", 1), second},
+		{first, strings.Replace(second, "profile rebuilt", "profile legacy", 1)},
+	} {
+		got, err := read(pair[0], pair[1])
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := holdsProfileRuns(got.lines); err == nil {
+			t.Error("a run relabeled with the other launch's profile passed")
+		}
+	}
+	for _, tail := range []string{" profile", " profile rebuilt profile legacy", " at a1b2c3d4e5..- profile rebuilt"} {
+		if _, err := read(first, strings.Split(second, " profile ")[0]+tail); err == nil {
+			t.Errorf("malformed profile tail %q passed parseSteps", tail)
+		}
 	}
 }

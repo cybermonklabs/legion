@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/session"
 	envoystore "github.com/sjawhar/envoy/internal/store"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -530,7 +531,7 @@ func aMentionQueuedOn(t *testing.T, route string, options testServerOptions) que
 		}
 	}
 	reached, release := state.stall("s1")
-	t.Cleanup(release)
+	testcleanup.Add(t, release)
 	sending := postMentionOfS1(t, handler, issue.Key, "first")
 	<-reached
 	queued := postMentionOfS1(t, handler, issue.Key, "second")

@@ -1,0 +1,60 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "appauth",
+    srcs = [
+        "appauth.go",
+        "credential.go",
+        "exchange.go",
+        "identity.go",
+        "installation.go",
+        "jwt.go",
+        "permissions.go",
+        "tokencommand.go",
+    ],
+    importpath = "github.com/sjawhar/legion/daemon/internal/appauth",
+    visibility = ["//packages/daemon:__subpackages__"],
+    deps = [
+        "//packages/daemon/internal/claim",
+        "//packages/daemon/internal/config",
+        "//packages/daemon/internal/ghconfig",
+        "//packages/daemon/internal/ghrepo",
+        "//packages/daemon/internal/githubrest",
+        "//packages/daemon/internal/procgroup",
+        "//packages/daemon/internal/runtime",
+        "//packages/envoy/githubrate",
+        "//packages/envoy/httpoutage",
+    ],
+)
+
+go_test(
+    name = "appauth_test",
+    srcs = [
+        "appauth_test.go",
+        "bundle_directory_test.go",
+        "bundle_reach_test.go",
+        "credential_test.go",
+        "deployment_doc_test.go",
+        "installation_test.go",
+        "lease_settles_test.go",
+        "list_installations_test.go",
+        "tokencommand_test.go",
+    ],
+    data = [
+        "//:docs/deployment.md",  # keep
+    ],
+    embed = [":appauth"],
+    deps = [
+        "//packages/daemon/internal/claim",
+        "//packages/daemon/internal/config",
+        "//packages/daemon/internal/envlisting",
+        "//packages/daemon/internal/ghconfig",
+        "//packages/daemon/internal/ghrepo",
+        "//packages/daemon/internal/githubrest",
+        "//packages/daemon/internal/githubtest",
+        "//packages/daemon/internal/runtime",
+        "//packages/daemon/internal/testwait",
+        "//packages/envoy/githubrate",
+        "@in_gopkg_yaml_v3//:yaml_v3",
+    ],
+)

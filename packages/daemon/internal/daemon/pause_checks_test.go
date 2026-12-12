@@ -146,8 +146,16 @@ func TestPauseHoldsEveryStart(t *testing.T) {
 		}
 	}
 
-	// A's turn ends, and its process stops although its session reported background work.
+	// A's turn ends, and its process stops although its session reported background work. The boot
+	// found A's planning task confirmed with no result recorded, so its confirmation is in doubt, and
+	// the pause's stop waits for the task's own result rather than stopping A at its turn's end, as
+	// D's stop waits for its prompt's result below.
 	r.handle(A, supervise.StreamTurnEnd{Claim: A})
+	if a := r.claim(A); a.State != supervise.StateIdle || a.Pending == nil || a.Pending.ID != planning.ID {
+		t.Fatalf("A after its turn's end = %s holding %+v, want idle holding %s until its result comes",
+			a.State, a.Pending, planning.ID)
+	}
+	r.handle(A, supervise.StreamPromptResult{Claim: A, DeliveryID: planning.ID, AgentInvoked: true})
 	if a := r.awaitState(A, supervise.StateSuspended, "A stops when its turn ends"); !a.Released() {
 		t.Fatalf("A after its turn is suspended by %s, want released", a.SuspendedBy)
 	}
@@ -637,8 +645,15 @@ func TestPauseHoldsAcrossRestart(t *testing.T) {
 		t.Fatalf("H's start is not among the rows the pause holds after the restart: %+v", state.Paused.Held)
 	}
 
-	// G, in its turn across the restart, stops when that turn ends.
+	// G, in its turn across the restart, stops when that turn ends. The restarted daemon found G's
+	// task confirmed with no result recorded, so its confirmation is in doubt, and the pause's stop
+	// waits for the task's own result rather than stopping G at its turn's end.
 	r.handle(G, supervise.StreamTurnEnd{Claim: G})
+	if c := r.claim(G); c.State != supervise.StateIdle || c.Pending == nil || c.Pending.ID != "outbox:201" {
+		t.Fatalf("G after its turn's end = %s holding %+v, want idle holding outbox:201 until its result comes",
+			c.State, c.Pending)
+	}
+	r.handle(G, supervise.StreamPromptResult{Claim: G, DeliveryID: "outbox:201", AgentInvoked: true})
 	if c := r.awaitState(G, supervise.StateSuspended, "G stops when its turn ends after the restart"); !c.Released() {
 		t.Fatalf("G after its turn is suspended by %s, want released", c.SuspendedBy)
 	}

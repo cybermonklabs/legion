@@ -8,15 +8,15 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/deliverymask"
+	"github.com/sjawhar/envoy/internal/dispatch/eventmask"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// What a copy of an event carries of a delivery to a session its readers may not see: the form of
-// a delivery to a session id that does not exist (package deliverymask), for each session the
-// copy's readers may not learn of, in a delivery receipt and in the mentions and attempts of every
-// comment.*, suggestion.* and message.* payload. With no private project and no limited member
-// every copy carries what it carried before, and the outbox reads one statement for it and nothing
-// more (mayHide): once for each batch, fallback pass and handover whose copies name a session other
-// than their own reader.
+// What a copy carries of a session its readers may not see: the missing-session forms of its
+// deliveries, actors and acts, with hidden sessions absent from role-holder lists (deliverymask).
+// With no private project and no limited member every copy carries what it carried before, and
+// the outbox reads one statement for it and nothing more (mayHide): once for each batch, fallback
+// pass and handover whose copies name a session other than their own reader.
 //
 // Who reads a copy is its subject's (deliverymask.Reader), and which sessions that reader may not
 // learn of is deliverymask.Readers' rule, which the api's own frames are masked by too.
@@ -41,7 +41,7 @@ func subjectReader(subject, project string) deliverymask.Reader {
 	if session, ok := strings.CutPrefix(subject, contracts.AgentTopicPrefix); ok && session != "" {
 		return deliverymask.SessionReader(session)
 	}
-	return deliverymask.SharedReader(project)
+	return deliverymask.TopicReader(project)
 }
 
 // forwardReader is the reader of a role route's copy: the holder a forward reaches with a copy of
@@ -64,9 +64,9 @@ func destinationReader(subject string, forward *roleForward, project string) del
 	return subjectReader(subject, project)
 }
 
-// copyMasks answers what each copy carries (envelopeFor), reading who may see what once for each
-// reader and session of one pass: a batch, a fallback pass, a handover. Its reads go to the
-// outbox's own store, as the server's work.
+// copyMasks reads and applies the delivery, actor and issue masks for one pass.
+// A pass is a batch, fallback pass, expiry pass or handover.
+// All reads use the outbox's own store as the server's work.
 type copyMasks struct {
 	deps Deps
 	// readers reads which sessions a reader may not learn of (deliverymask.Readers), for the
@@ -74,11 +74,16 @@ type copyMasks struct {
 	// session (mayHide), read once; nil until read.
 	readers *deliverymask.Readers
 	hides   *bool
-	// hidden is, by reader, the sessions the reader may not learn of, read for every session the
-	// pass named (prepare); judged holds the pairs read.
+	// hidden and judged cache session verdicts by reader with Topic cleared (sessionMaskReader).
 	hidden map[deliverymask.Reader]map[string]bool
 	judged map[deliverymask.Reader]map[string]bool
 	facts  map[deliverymask.MessageAttempt]deliverymask.MessageFacts
+	// issueScope holds the pass's issue references, or nil when no issue mask is needed.
+	// issueSight reuses the pass's session-sight verdicts.
+	// issueHidden caches reference sight by reader, with Topic kept. It is allocated on first use.
+	issueScope  *issueCopyScope
+	issueSight  func(string, string) (bool, error)
+	issueHidden map[deliverymask.Reader]eventmask.Hidden
 }
 
 func newCopyMasks(deps Deps) *copyMasks {
@@ -100,10 +105,11 @@ type maskedCopy struct {
 	reader deliverymask.Reader
 }
 
-// envelopeEvent is what a copy's envelope carries of its event: its id, type and payload.
+// envelopeEvent is what the copy masks read of an event, not a replacement for its envelope.
 type envelopeEvent struct {
 	ID      int64           `json:"id"`
 	Type    string          `json:"type"`
+	Actor   model.Actor     `json:"actor"`
 	Payload json.RawMessage `json:"payload"`
 }
 
@@ -116,16 +122,24 @@ func readEnvelopeEvent(item contracts.Envelope) (envelopeEvent, bool) {
 	return event, true
 }
 
-// prepare reads, for every copy of copies, which sessions its event names that its reader may not
-// learn of, and the facts a hidden message attempt's form is read from, in a statement or two for
-// each reader rather than one for each copy. A copy whose event names no session but its own
-// reader reads nothing, since a session always sees itself, and nothing is read once mayHide has
-// answered that no reader may be hidden anything. A pair is judged only once every read of the
-// call has answered, so a read that fails leaves it for a later call to read again. Its reads hold
-// the outbox's gate from the first to the last (lanes.statement), as readLookups does, so no other
-// batch's statement runs between two of them: none of prepare's callers holds the gate, which is
-// not reentrant, and a pass with no lanes, the fallback pass among them, takes none.
+// sessionMaskReader clears Topic for the session-mask caches.
+// Topic changes only issue-reference sight, so topics and kept lanes share session verdicts.
+func sessionMaskReader(reader deliverymask.Reader) deliverymask.Reader {
+	reader.Topic = false
+	return reader
+}
+
+// prepare first reads each copy reader's issue sight through prepareIssues.
+// Each reader's statements hold the gate separately.
+// It then reads hidden sessions and message facts, together under the gate (lanes.statement).
+// These reads cover all copies at once, rather than reading once per copy.
+// A session always sees itself. An all-public pass with no limited member needs no further read.
+// Pairs are marked judged only after every read succeeds, so failed reads can be retried.
+// Callers hold no gate, which is not reentrant. A pass with no lanes takes no gate.
 func (m *copyMasks) prepare(ctx context.Context, copies []maskedCopy) error {
+	if err := m.prepareIssues(ctx, copies); err != nil {
+		return err
+	}
 	if m.hides != nil && !*m.hides {
 		return nil
 	}
@@ -139,10 +153,17 @@ func (m *copyMasks) prepare(ctx context.Context, copies []maskedCopy) error {
 		}
 		types[index] = event.Type
 		posted[index] = deliverymask.ReadPosted(event.Type, event.Payload)
-		for _, session := range posted[index].Sessions() {
+		reader := sessionMaskReader(copy.reader)
+		named := deliverymask.AppendActorSessions(posted[index].Sessions(), event.Actor)
+		actors, err := deliverymask.PayloadActorSessions(event.Type, event.Payload)
+		if err != nil {
+			return fmt.Errorf("read the actor sessions of event %d: %w", event.ID, err)
+		}
+		named = append(named, actors...)
+		for _, session := range named {
 			// A session always sees itself, and a shared reader's session is "", which names none.
-			if session != "" && session != copy.reader.Session && !m.judged[copy.reader][session] {
-				wanted[copy.reader] = append(wanted[copy.reader], session)
+			if session != "" && session != reader.Session && !m.judged[reader][session] {
+				wanted[reader] = append(wanted[reader], session)
 			}
 		}
 	}
@@ -172,7 +193,7 @@ func (m *copyMasks) prepare(ctx context.Context, copies []maskedCopy) error {
 		}
 		attempts := []deliverymask.MessageAttempt{}
 		for index, copy := range copies {
-			for _, attempt := range posted[index].HiddenAttempts(types[index], m.hidden[copy.reader]) {
+			for _, attempt := range posted[index].HiddenAttempts(types[index], m.hidden[sessionMaskReader(copy.reader)]) {
 				if _, read := m.facts[attempt]; !read {
 					attempts = append(attempts, attempt)
 				}
@@ -206,42 +227,88 @@ func (m *copyMasks) envelopeFor(ctx context.Context, item contracts.Envelope, re
 	return masked, skip, err
 }
 
-// mask is item as reader reads it by what prepare read: item itself where its event names no
-// session reader may not learn of, else item with its event's payload masked
-// (deliverymask.MaskPayload) in place, where rewritten is true. skip is a copy that is none at
-// all, a message.accepted of a hidden session, which is a guard (the file's comment).
+// mask applies the verdicts that prepare read.
+// It returns unchanged copies without decoding them when no mask applies.
+// Delivery and issue masks run before the shared actor reduction.
+// Replacements keep every other event and envelope member, including SourceSession.
+// rewritten includes header-only actor changes. Shared markers stay at handover.
+// skip removes a hidden session's message.accepted, or a hidden issue's child or result event.
 func (m *copyMasks) mask(item contracts.Envelope, reader deliverymask.Reader) (masked contracts.Envelope, skip, rewritten bool, err error) {
-	hidden := m.hidden[reader]
-	if len(hidden) == 0 {
+	sessions := m.hidden[sessionMaskReader(reader)]
+	issues := m.masksIssues(item, reader)
+	if len(sessions) == 0 && !issues {
 		return item, false, false, nil
 	}
 	event, ok := readEnvelopeEvent(item)
 	if !ok {
 		return item, false, false, nil
 	}
-	found := deliverymask.ReadPosted(event.Type, event.Payload)
-	payload, rewritten, drop, err := deliverymask.MaskPayload(event.Type, event.ID, event.Payload, found, hidden, m.facts, queues)
-	if err != nil || drop || !rewritten {
-		return item, drop, false, err
+	payload := event.Payload
+	if len(sessions) > 0 {
+		found := deliverymask.ReadPosted(event.Type, payload)
+		maskedPayload, changed, drop, maskErr := deliverymask.MaskPayload(event.Type, event.ID, payload, found, sessions, m.facts, queues)
+		if maskErr != nil || drop {
+			return item, drop, false, maskErr
+		}
+		if changed {
+			payload, rewritten = maskedPayload, true
+		}
 	}
-	// Every copy's payload is the stored one decoded into a Go value and encoded again (readRows,
-	// loadFallbackEvents, envelope), which lists each object's keys in byte order at every depth, so
-	// the masked payload is put in that form too, and takes the place of the envelope's own while
-	// every other member of the envelope keeps its bytes and its place: a masked copy lists its keys
-	// as any other copy does.
-	var value any
-	if err := json.Unmarshal(payload, &value); err != nil {
-		return item, false, false, fmt.Errorf("decode the masked payload of event %d: %w", event.ID, err)
+	if issues {
+		event.Payload = payload
+		issuePayload, changed, drop, maskErr := m.maskIssues(event, reader, rewritten)
+		if maskErr != nil || drop {
+			return item, drop, false, maskErr
+		}
+		if changed {
+			payload, rewritten = issuePayload, true
+		}
 	}
-	encoded, err := json.Marshal(value)
-	if err != nil {
-		return item, false, false, fmt.Errorf("encode the masked payload of event %d: %w", event.ID, err)
+	if len(sessions) > 0 {
+		actors, changed, maskErr := deliverymask.MaskPayloadActorCopy(event.Type, payload, sessions, reader.Shared)
+		if maskErr != nil {
+			return item, false, false, maskErr
+		}
+		if changed {
+			payload, rewritten = actors, true
+		}
 	}
-	envelope, err := deliverymask.ReplaceMember([]byte(item.Payload), "payload", encoded)
-	if err != nil {
-		return item, false, false, fmt.Errorf("put the masked payload in the envelope of event %d: %w", event.ID, err)
+	actor, actorReduced := deliverymask.ReduceActor(sessions, event.Actor)
+	if !rewritten && !actorReduced {
+		return item, false, false, nil
 	}
-	item.Payload = string(envelope)
+	encodedEvent := []byte(item.Payload)
+	if rewritten {
+		// The stored payload was decoded into a Go value before envelope encoded it.
+		// Give a rewritten payload that same byte-order encoding, without re-encoding the
+		// rest of the event: quiet, trees and fields from a later writer must stay.
+		var value any
+		if err := json.Unmarshal(payload, &value); err != nil {
+			return item, false, false, fmt.Errorf("decode the masked payload of event %d: %w", event.ID, err)
+		}
+		encoded, err := json.Marshal(value)
+		if err != nil {
+			return item, false, false, fmt.Errorf("encode the masked payload of event %d: %w", event.ID, err)
+		}
+		encodedEvent, err = deliverymask.ReplaceMember(encodedEvent, "payload", encoded)
+		if err != nil {
+			return item, false, false, fmt.Errorf("put the masked payload in the envelope of event %d: %w", event.ID, err)
+		}
+	}
+	if actorReduced {
+		encoded, err := json.Marshal(actor)
+		if err != nil {
+			return item, false, false, fmt.Errorf("encode the masked actor of event %d: %w", event.ID, err)
+		}
+		encodedEvent, err = deliverymask.ReplaceMember(encodedEvent, "actor", encoded)
+		if err == nil && reader.Shared {
+			encodedEvent, err = deliverymask.MarkWithheld(encodedEvent, "actor")
+		}
+		if err != nil {
+			return item, false, false, fmt.Errorf("put the masked actor in the envelope of event %d: %w", event.ID, err)
+		}
+	}
+	item.Payload = string(encodedEvent)
 	return item, false, true, nil
 }
 
@@ -256,15 +323,21 @@ func maskChains(ctx context.Context, deps Deps, chains []*chain) error {
 	var sends []*chainSend
 	for _, c := range chains {
 		for _, send := range c.sends {
+			if masks.issueScope == nil {
+				masks.issueScope = send.event.issueScope
+			}
 			reader := destinationReader(send.dest.subject, send.dest.forward, send.event.event.Project)
 			copies = append(copies, maskedCopy{item: send.event.item, reader: reader})
 			sends = append(sends, send)
 		}
 	}
+	if masks.issueScope != nil {
+		masks.issueSight = batchCopySight(chains)
+	}
 	if err := masks.prepare(ctx, copies); err != nil {
 		return fmt.Errorf("judge what each copy of the batch carries: %w", err)
 	}
-	if masks.hides == nil || !*masks.hides {
+	if masks.issueScope == nil && (masks.hides == nil || !*masks.hides) {
 		return nil
 	}
 	for index, send := range sends {

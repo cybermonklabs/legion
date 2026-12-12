@@ -1,7 +1,6 @@
 package api
 
 //ci:reads packages/envoy/**/*.go !**/*_test.go `packages/envoy/internal/dispatch/sourcetest/source.go#ScanModuleSources` parses the module's non-test Go sources for the row-project inventories
-//ci:reads packages/envoy/internal/dispatch/store/migrations/* ruleProjectBaseVersion reads the migrations' names to find #6138's role migration, the base of `TestEachRowHoldsTheProjectItsRuleReads` and `TestAPrivateProjectAddsNoCallForEachRow`
 
 import (
 	"context"
@@ -11,7 +10,6 @@ import (
 	"go/parser"
 	"go/token"
 	"maps"
-	"os"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -28,59 +26,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// The inventories of INFRA-7591 (plan section 11, T1), written before any migration of the change and
-// failing until T2 to T5 build what they read: each reads the class of R1 from the catalog of the
-// base, a database this tree's runner migrated through #6138's newest migration, and what the change
-// adds from the catalog of the head, a database this tree's runner migrated whole.
-
-// ruleProjectRoleMigration is how these tests find the base: the name every version of #6138's role
-// migration ends with (20261202234111, 20261203163700, 20261203222853 and 20261205112700 so far).
-// #6138 gives that migration a new version at its heads, and every migration of INFRA-7591 sorts
-// after it (plan section 0 and section 10), so the base is read by this name and never by a version
-// a forward merge can move. store's ruleProjectBase reads it the same way.
-const ruleProjectRoleMigration = "_dispatch_app_role.up.sql"
-
-// ruleProjectBaseVersion is the version of the newest embedded migration whose name ends with
-// ruleProjectRoleMigration: the newest migration below this change's first one, which a database
-// of the release before stands at.
-func ruleProjectBaseVersion(t *testing.T) int {
-	t.Helper()
-	entries, err := os.ReadDir("../store/migrations")
-	if err != nil {
-		t.Fatalf("read the migrations directory: %v", err)
-	}
-	base := 0
-	for _, entry := range entries {
-		if !strings.HasSuffix(entry.Name(), ruleProjectRoleMigration) {
-			continue
-		}
-		digits, _, _ := strings.Cut(entry.Name(), "_")
-		version, err := strconv.Atoi(digits)
-		if err != nil {
-			t.Fatalf("%s: %v", entry.Name(), err)
-		}
-		base = max(base, version)
-	}
-	if base == 0 {
-		t.Fatalf("no migration's name ends with %s: #6138's role migration is the base INFRA-7591's migrations sort after (plan section 10)", ruleProjectRoleMigration)
-	}
-	return base
-}
-
-// openRuleProjectBase is a store this tree's runner migrated through ruleProjectBaseVersion and no
-// further: the base's catalog, which section 1 reads the class from.
+// The baseline is an explicit migration set so a final role migration cannot hide feature DDL.
 func openRuleProjectBase(t *testing.T) *store.Store {
 	t.Helper()
-	base := ruleProjectBaseVersion(t)
-	return storetest.OpenFrom(t, fmt.Sprintf("this tree's runner through %d (the base of INFRA-7591's copies)", base), func(databaseURL string) error {
-		ctx := context.Background()
-		database, err := store.Open(ctx, databaseURL)
-		if err != nil {
-			return fmt.Errorf("open the database: %w", err)
-		}
-		defer database.Pool.Close()
-		return database.MigrateThrough(ctx, base)
-	})
+	return storetest.OpenRuleProjectBase(t)
 }
 
 // policyFunctionKind is one kind of section 2's map of the functions a policy calls.
@@ -142,6 +91,7 @@ var policyFunctionKinds = map[string]policyFunctionKind{
 	"dispatch_issue_or_repo_visible":     kindParentProject,
 	"dispatch_pull_request_visible":      kindParentProject,
 	"dispatch_going_request_visible":     kindParentProject,
+	"dispatch_result_missing_visible":    kindParentProject,
 
 	"dispatch_repo_visible":                 kindOtherRule,
 	"dispatch_session_visible":              kindOtherRule,
@@ -149,6 +99,13 @@ var policyFunctionKinds = map[string]policyFunctionKind{
 	"dispatch_search_record_visible":        kindOtherRule,
 	"dispatch_search_record_id_visible":     kindOtherRule,
 	"dispatch_search_record_made_by_viewer": kindOtherRule,
+	"dispatch_message_visible":              kindOtherRule,
+	"dispatch_message_party_visible":        kindOtherRule,
+	"dispatch_node_party_visible":           kindOtherRule,
+	"dispatch_party_visible":                kindOtherRule,
+	"dispatch_session_content_visible":      kindOtherRule,
+	"dispatch_event_session_visible":        kindOtherRule,
+	"dispatch_uuid_of":                      kindOtherRule,
 }
 
 // policyFunctionKindOf is name's kind in section 2's map, and whether the map holds it.
@@ -172,11 +129,12 @@ var leftOutOfTheClass = map[string]struct {
 	"session_projects":        {false, "the session rule, dispatch_session_visible, which section 2 maps as another rule (section 16)"},
 }
 
-// ownProjectColumnTables are the tables of the class whose rule reads a column of the base as the
-// row's own project, exactly the set spec v12's R1 names: no column of this change and no P4 trigger.
+// ownProjectColumnTables retain their base-owned project column. A node's separate copies hold
+// only the additional message and result inputs that its current base rule reads elsewhere.
 var ownProjectColumnTables = map[string]string{
-	"graph_nodes": "its rule reads graph_nodes.project_key, a column of the base, as the node's own project for the six kinds (spec v12's R1); section 5 rule 4's writers and P12 keep it, held by every_arm_call_is_reviewed and every_graph_nodes_write_keeps_its_tuples_copies",
-	"embeddings":  "its rule reads embeddings.project_key, a column of the base, as dispatch_embedding_visible reads it (spec v12's R1; departure 6: this change writes no label)",
+	"graph_nodes":    "project_key remains the base-owned project for native node kinds; rule_project and check_rule_project hold only the externally read message/result conditions",
+	"embeddings":     "its rule reads embeddings.project_key, a column of the base, as dispatch_embedding_visible reads it (spec v12's R1; departure 6: this change writes no label)",
+	"going_requests": "the current base applies the project rule directly to its own nonempty project string and reads no parent; its children lock and copy that column",
 }
 
 // catalogPolicy is one policy of schema public: its table, name, command, whether it is permissive
@@ -598,6 +556,18 @@ var ruleProjectSourceInventories = map[string]func(*testing.T, *ruleProjectInven
 func TestEachRowHoldsTheProjectItsRuleReads(t *testing.T) {
 	t.Parallel()
 	inventory := openRuleProjectInventory(t)
+	testRuleProjectGoWriters(t)
+	t.Run("every_table_holds_a_row_with_and_without_a_project", func(t *testing.T) {
+		corpus := newRuleProjectCorpus(t)
+		database := corpus.database(t)
+		for _, result := range ruleProjectProducerResults(t, database) {
+			var copies []string
+			if err := database.Pool.QueryRow(t.Context(), `select dispatch_rule_project_columns($1)`, result.Table).Scan(&copies); err != nil {
+				t.Fatal(err)
+			}
+			t.Logf("%s: producer=%s copies=%v projects=%v project_free=%d reason=%s", result.Table, result.Producer, copies, result.Rows, result.ProjectFreeRows, result.ProjectFreeReason)
+		}
+	})
 	t.Run("every_table_of_the_class_holds_its_copy", func(t *testing.T) {
 		t.Parallel()
 		everyTableOfTheClassHoldsItsCopy(t, inventory)
@@ -703,6 +673,12 @@ func everyTableOfTheClassHoldsItsCopy(t *testing.T, inventory *ruleProjectInvent
 		copies, _ := inventory.copyColumns(t, table)
 		_, own := ownProjectColumnTables[table]
 		children := inventory.childTriggers(table, copies)
+		if table == "graph_nodes" {
+			if !slices.Equal(copies, []string{"rule_project", "check_rule_project", "source_rule_project"}) {
+				t.Errorf("graph_nodes copies %v, want only the external primary/check/source conditions", copies)
+			}
+			own = false
+		}
 		switch {
 		case own && len(copies) > 0:
 			ownWithCopy = append(ownWithCopy, fmt.Sprintf("%s (%s)", table, strings.Join(copies, ", ")))
@@ -862,8 +838,8 @@ func requireLookups(t *testing.T, lookups map[string]catalogFunction) bool {
 	return true
 }
 
-// mentions reports whether text names word as a whole word, in any case.
-func mentions(text, word string) bool {
+// projectMentionsWord reports whether text names word as a whole word, in any case.
+func projectMentionsWord(text, word string) bool {
 	text, word = strings.ToLower(text), strings.ToLower(word)
 	wordByte := func(b byte) bool { return b == '_' || '0' <= b && b <= '9' || 'a' <= b && b <= 'z' }
 	for start := 0; start < len(text); {
@@ -1440,7 +1416,7 @@ func (s sqlTokens) readsFrom(table string) bool {
 func (s sqlTokens) namesOrQuotes(word string) bool {
 	return slices.ContainsFunc(s, func(token sqlToken) bool {
 		if token.str {
-			return mentions(token.text, word)
+			return projectMentionsWord(token.text, word)
 		}
 		return token.text == word
 	})
@@ -1776,7 +1752,7 @@ func nothingOfOursWaitsWhileWritingIsOff(t *testing.T, inventory *ruleProjectInv
 
 // sectionOneCopies are the names of the copies section 1 gives the tables of the class, which the
 // negative controls of every_copy_reader_has_its_base_branch read before the head lists any.
-var sectionOneCopies = map[string]bool{"rule_project": true, "target_rule_project": true, "from_rule_project": true, "to_rule_project": true}
+var sectionOneCopies = map[string]bool{"rule_project": true, "target_rule_project": true, "from_rule_project": true, "to_rule_project": true, "check_rule_project": true, "from_check_rule_project": true, "to_check_rule_project": true, "source_rule_project": true, "from_source_rule_project": true, "to_source_rule_project": true}
 
 // sqlStatement matches text that reads as SQL rather than a word of Go, such as a struct tag or a
 // log key that names a column.
@@ -1878,7 +1854,7 @@ func copyReadersWithoutBaseBranch(sources []sourcetest.Source, constants map[str
 		}
 		graphstore := strings.Contains(path, "/internal/dispatch/graphstore/")
 		for _, located := range rawStatements(source.File, constants) {
-			if !sqlStatement.MatchString(located.Statement) || !slices.ContainsFunc(names, func(name string) bool { return mentions(located.Statement, name) }) {
+			if !sqlStatement.MatchString(located.Statement) || !slices.ContainsFunc(names, func(name string) bool { return projectMentionsWord(located.Statement, name) }) {
 				continue
 			}
 			statements, err := sqlStatementsOf(located.Statement)
@@ -2179,7 +2155,7 @@ func copiesTurnedOff(sources []sourcetest.Source, constants map[string]string) [
 			continue
 		}
 		for _, located := range rawStatements(source.File, constants) {
-			if !mentions(located.Statement, "rule_project_earlier_mark") && !mentions(located.Statement, "rule_project_reading") {
+			if !projectMentionsWord(located.Statement, "rule_project_earlier_mark") && !projectMentionsWord(located.Statement, "rule_project_reading") {
 				continue
 			}
 			statements, err := sqlStatementsOf(located.Statement)
@@ -2258,17 +2234,27 @@ func onlyTheArrivalsTurnTheCopiesOff(t *testing.T, inventory *ruleProjectInvento
 // ownerFunctionsOfACopiedRow is section 9's list of the F3 functions: the owner functions whose
 // per-row test a migration of this change writes in the copy form.
 var ownerFunctionsOfACopiedRow = []string{
-	"dispatch_ask_matches", "dispatch_comment_matches", "dispatch_document_matches", "dispatch_issue_message_matches",
-	"dispatch_open_approval_asks", "dispatch_person_answer_events", "dispatch_person_ask_replies", "dispatch_person_direct_roots",
-	"dispatch_person_words_to", "dispatch_person_words_to_at_cut", "dispatch_session_last_event", "dispatch_pull_request_head_of",
-	"dispatch_pull_request_heads_at_commit", "dispatch_pull_request_heads_merged_from", "dispatch_issue_links_at_url",
+	"dispatch_ask_matches", "dispatch_comment_matches", "dispatch_decision_actor_relations",
+	"dispatch_document_matches", "dispatch_document_version_event", "dispatch_issue_links_at_url",
+	"dispatch_issue_message_matches", "dispatch_issues_naming_blocker", "dispatch_issues_naming_parent",
+	"dispatch_open_approval_asks", "dispatch_person_answer_events", "dispatch_person_ask_replies",
+	"dispatch_person_direct_roots", "dispatch_person_words_to", "dispatch_person_words_to_at_cut",
+	"dispatch_post_created_event", "dispatch_pull_request_head_of", "dispatch_pull_request_heads_at_commit",
+	"dispatch_pull_request_heads_in_repo", "dispatch_pull_request_heads_merged_from",
+	"dispatch_session_failed_deliveries", "dispatch_session_failed_deliveries_at_cut", "dispatch_session_last_event",
 }
 
 // ownerFunctionsOutsideTheClass are owner functions of the same form whose tables are outside the
-// class, which the list leaves out (section 12's R3 row).
+// class or that are internal policy helpers rather than standalone owner readers (section 12's R3 row).
 var ownerFunctionsOutsideTheClass = map[string]string{
 	"dispatch_issue_matches":        "it reads issues, a table of class P, outside R1's class",
 	"dispatch_text_version_matches": "it reads search_text_versions, a table of class P, outside R1's class",
+}
+
+// basePolicySubhelpers are security-definer base visibility helpers called inside other policy
+// functions (so pg_depend of pg_policy does not list them directly), not standalone F3 owner reads.
+var basePolicySubhelpers = map[string]string{
+	"dispatch_message_source_visible": "called inside dispatch_message_row_visible, dispatch_node_visible and dispatch_event_row_visible as a policy helper",
 }
 
 // TestAPrivateProjectAddsNoCallForEachRow (c-one-comparison): with one project private, no read of
@@ -2276,6 +2262,7 @@ var ownerFunctionsOutsideTheClass = map[string]string{
 // subtests are T6's; this one is T1's.
 func TestAPrivateProjectAddsNoCallForEachRow(t *testing.T) {
 	t.Parallel()
+	testRuleProjectPolicyCalls(t)
 	t.Run("every_owner_function_of_a_copied_row_is_listed", func(t *testing.T) {
 		t.Parallel()
 		everyOwnerFunctionOfACopiedRowIsListed(t, openRuleProjectInventory(t))
@@ -2313,6 +2300,9 @@ func everyOwnerFunctionOfACopiedRowIsListed(t *testing.T, inventory *ruleProject
 	readsAClassTable := regexp.MustCompile(`(?i)\b(?:from|join)\s+(?:public\.)?(?:` + strings.Join(tables, "|") + `)\b`)
 	selected := map[string]bool{}
 	for _, function := range inventory.base.functions {
+		if _, subhelper := basePolicySubhelpers[function.name]; subhelper {
+			continue
+		}
 		if function.definer && !calledByAPolicy[function.name] && readsAClassTable.MatchString(function.source) && callsARule.MatchString(function.source) {
 			selected[function.name] = true
 		}
@@ -2336,7 +2326,7 @@ func everyOwnerFunctionOfACopiedRowIsListed(t *testing.T, inventory *ruleProject
 	}
 	for _, name := range ownerFunctionsOfACopiedRow {
 		function, ok := inventory.head.function(name)
-		if !ok || !mentions(function.source, "dispatch_viewer_projects") {
+		if !ok || !projectMentionsWord(function.source, "dispatch_viewer_projects") {
 			t.Errorf("%s at the head does not read dispatch_viewer_projects() in its per-row test, the copy form section 9's migration (5) writes for each function of the list", name)
 		}
 	}

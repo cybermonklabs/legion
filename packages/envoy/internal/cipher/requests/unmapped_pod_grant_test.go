@@ -85,16 +85,12 @@ func TestAnUnmappedPersonsPodNamesNoOperatorOnItsGrant(t *testing.T) {
 	requireRevokedBy(t, m, grantID, dave.person)
 }
 
-// TestAnUnmappedPersonsPodsFormerPersonEndsAGrantTheySeeOnlyAsAnyoneMay: the revoke's transaction
-// reads the operator the person rule reads (operatorOf), so a former person of a person's pod
-// that BROKER_POD_OPERATORS no longer maps is not its grant's operator there either. dave's pod
-// enrolls while the setting maps it to dave, and BROKER_EXCHANGE_ACCOUNTS maps the same account to
-// the public project TEAM, so once the setting drops the account the pod names TEAM and every
-// grant it gets is one dave may see. The pod asks for DEEL_API_KEY, which the fixture's operator
-// approves. dave lists the grant, but his revoke is refused NOT_APPROVER, as anyone's who neither
-// approved it nor is its operator, and the grant stays live with nothing withheld from the pod. Its
-// approver still ends it.
-func TestAnUnmappedPersonsPodsFormerPersonEndsAGrantTheySeeOnlyAsAnyoneMay(t *testing.T) {
+// TestAnUnmappedPersonsPodsFormerPersonNeitherListsNorRevokesAnothersGrant: the public project
+// TEAM does not hide the grant from dave, but the pod no longer acts for him and he did not approve
+// it, so his list omits it. Revocation by id still reads operatorOf in its transaction: dave's
+// revoke is refused ErrNotApprover, leaving the grant live and withholding nothing. Its approver
+// still lists and ends it.
+func TestAnUnmappedPersonsPodsFormerPersonNeitherListsNorRevokesAnothersGrant(t *testing.T) {
 	t.Parallel()
 	m, _, _, _ := newProjectFixture(t, proxyrules.Rules{}, publicTeam)
 	dave := personPod{person: "dave@example.com", service: "person-dave", account: "system:serviceaccount:people:dave"}
@@ -117,8 +113,11 @@ func TestAnUnmappedPersonsPodsFormerPersonEndsAGrantTheySeeOnlyAsAnyoneMay(t *te
 	}
 	grantID := dec.GrantID
 	grants, err := m.GrantsForApprover(t.Context(), dave.person)
-	if err != nil || !slices.ContainsFunc(grants, func(g ApproverGrant) bool { return g.GrantID == grantID }) {
-		t.Fatalf("GrantsForApprover(%s) = %+v, %v; want the grant of TEAM he may see, so the row reaches the transaction", dave.person, grants, err)
+	if err != nil || len(grants) != 0 {
+		t.Fatalf("GrantsForApprover(%s) = %+v, %v; want no grant, including another person's approved grant %s on the formerly mapped pod", dave.person, grants, err, grantID)
+	}
+	if listed := approverGrants(t, m, fixtureOperator); !slices.Equal(listed, []string{grantID}) {
+		t.Fatalf("GrantsForApprover(%s) = %v; want only the grant %s they approved on the formerly mapped pod", fixtureOperator, listed, grantID)
 	}
 	if err := m.RevokeByApprover(t.Context(), grantID, dave.person, record.HumanActor(dave.person)); !errors.Is(err, ErrNotApprover) {
 		t.Errorf("dave's revoke of grant %s, which he may see but neither approved nor holds as operator = %v; want ErrNotApprover", grantID, err)
@@ -134,16 +133,12 @@ func TestAnUnmappedPersonsPodsFormerPersonEndsAGrantTheySeeOnlyAsAnyoneMay(t *te
 	requireRevokedBy(t, m, grantID, fixtureOperator)
 }
 
-// TestAPodsAutomaticGrantIsOnThePageOfWhoeverMaySeeIt: a grant a pod took without asking names
-// no approver, so it is on a person's Live grants because of whom the pod acts for. A pod that
-// acts for no person, a service's or a person's pod BROKER_POD_OPERATORS no longer maps, has its
-// grant listed to every signed-in person the person rule shows it to (GrantsForApprover's everyone
-// arm), so a private project's grant is on its people's pages and nobody else's, the unmapped pod's
-// former person among the others. A mapped person's pod acts for its person, so its grant is on
-// that person's page alone. Each pod names its project through its BROKER_EXCHANGE_ACCOUNTS entry.
-// The people asked are dave (the pod's person), sami and carol (PRIV's list), alice (PRIV's owner)
-// and mallory (on neither project).
-func TestAPodsAutomaticGrantIsOnThePageOfWhoeverMaySeeIt(t *testing.T) {
+// TestAPodsAutomaticGrantIsListedOnlyToItsCurrentPerson: an automatic grant names no approver,
+// so only a current-session relationship lists it. A service pod and a formerly mapped person's
+// pod act for nobody and appear on nobody's list, even for members of their private project.
+// A mapped person's pod appears only on its person's list. Each pod names its project through
+// BROKER_EXCHANGE_ACCOUNTS.
+func TestAPodsAutomaticGrantIsListedOnlyToItsCurrentPerson(t *testing.T) {
 	t.Parallel()
 	const dave = "dave@example.com"
 	everyone := []string{dave, fixtureOperator, insider, otherPerson, outsider}
@@ -154,8 +149,8 @@ func TestAPodsAutomaticGrantIsOnThePageOfWhoeverMaySeeIt(t *testing.T) {
 		mapped          bool
 		wantListedTo    []string
 	}{
-		{name: "a service's pod, of PRIV", pod: "service", project: privProject, secret: "PRIV_KEY", wantListedTo: []string{fixtureOperator, insider, otherPerson}},
-		{name: "an unmapped person's pod, of PRIV", pod: "person", project: privProject, secret: "PRIV_KEY", wantListedTo: []string{fixtureOperator, insider, otherPerson}},
+		{name: "a service's pod, of PRIV", pod: "service", project: privProject, secret: "PRIV_KEY"},
+		{name: "an unmapped person's pod, of PRIV", pod: "person", project: privProject, secret: "PRIV_KEY"},
 		{name: "a mapped person's pod, of public TEAM", pod: "person", project: teamProject, secret: "SLACK_TOKEN", mapped: true, wantListedTo: []string{dave}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
@@ -183,18 +178,14 @@ func TestAPodsAutomaticGrantIsOnThePageOfWhoeverMaySeeIt(t *testing.T) {
 				pod, key = newServiceEnrollment(t, m.Store, fixtureService, fixtureSubject, "pod-svc-"+c.secret)
 			}
 			_, grantID := grantOf(t, m, pod, key, "use the pod's secret", c.secret)
-			var listedTo []string
 			for _, who := range everyone {
-				grants, err := m.GrantsForApprover(t.Context(), who)
-				if err != nil {
-					t.Fatalf("GrantsForApprover(%s): %v", who, err)
+				var want []string
+				if slices.Contains(c.wantListedTo, who) {
+					want = []string{grantID}
 				}
-				if slices.ContainsFunc(grants, func(g ApproverGrant) bool { return g.GrantID == grantID }) {
-					listedTo = append(listedTo, who)
+				if listed := approverGrants(t, m, who); !slices.Equal(listed, want) {
+					t.Errorf("GrantsForApprover(%s) = %v; want %v for %s grant %s", who, listed, want, c.secret, grantID)
 				}
-			}
-			if !slices.Equal(listedTo, c.wantListedTo) {
-				t.Errorf("the live %s grant %s is on the Live grants of %v; want %v", c.secret, grantID, listedTo, c.wantListedTo)
 			}
 		})
 	}

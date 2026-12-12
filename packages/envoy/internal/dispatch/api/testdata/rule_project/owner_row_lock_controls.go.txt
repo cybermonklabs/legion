@@ -1,4 +1,4 @@
-// The negative controls of TestNoForUpdateOnOwnerTables' entry for the fill of INFRA-7591's copied
+// The negative controls of TestNoForUpdateOnOwnerTables' entry for the copied-project fill
 // projects (plan section 12's owner-row lock guard), read as the fill's own file
 // (internal/dispatch/store/rule_project_fill.go): ruleProjectFillBatch takes an issues row for key
 // share with nowait, which the entry admits, and the same lock with the modifier taken out, which

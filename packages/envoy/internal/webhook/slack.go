@@ -83,7 +83,7 @@ func SlackHandler(secret string, publisher SlackPublisher, bodies *BodyBudget, c
 			w.WriteHeader(http.StatusOK)
 			return
 		}
-		ctx, cancel := context.WithTimeout(r.Context(), waits.slackAnswer)
+		ctx, cancel := waits.slackAnswerClock.WithTimeout(r.Context(), waits.slackAnswer)
 		defer cancel()
 		body, release, err := bodies.readBody(ctx, w, r, r.Body, slackMaxBody, waits.slackRoom)
 		defer release()

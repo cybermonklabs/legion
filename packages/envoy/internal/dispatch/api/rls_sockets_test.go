@@ -1,10 +1,9 @@
 package api
 
-// rls_sockets_test.go holds the rows of the state table of the sockets of plan.md (INFRA-6168,
-// "The state table of the sockets") that run with no private project and no limited member: the
-// live socket's events, agent and delivery views and the document socket each send what main
-// sends (spec R5). The rows with a private project or a limited member are INFRA-6668's. Each row
-// builds a world of its own (newSocketWorld) on the fixture of rls_world_test.go.
+// rls_sockets_test.go holds the socket rows that run with no private project and no limited
+// member: the live socket's events, agent and delivery views and the document socket each send
+// what main sends. Each row builds a world of its own (newSocketWorld) on the fixture of
+// rls_world_test.go.
 
 import (
 	"context"
@@ -30,6 +29,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -68,6 +68,8 @@ type socketWorldOptions struct {
 	public bool
 	// requestTracer sees every statement of the request store (rlsServerConfig.requestTracer).
 	requestTracer pgx.QueryTracer
+	// agentStream replaces the in-memory relay for a row that holds or records a session's answer.
+	agentStream agentstream.Source
 }
 
 // socketWorld is one row's server, on a listener of its own, and the issue and document of each
@@ -99,8 +101,12 @@ func newSocketWorld(t *testing.T, options socketWorldOptions) *socketWorld {
 		projects = []string{rlsOpen, rlsHush, rlsVeil, rlsList}
 	}
 	stream := agentstream.NewMemory()
+	source := options.agentStream
+	if source == nil {
+		source = stream
+	}
 	server := newRLSServer(t, database, rlsServerConfig{
-		streamHeartbeat: socketHeartbeat, liveSocketClock: clocktest.Held(), agentStream: stream, requestTracer: options.requestTracer,
+		streamHeartbeat: socketHeartbeat, liveSocketClock: clocktest.Held(), agentStream: source, requestTracer: options.requestTracer,
 	})
 	url, held := serveSockets(t, server)
 	world := &socketWorld{rlsServer: server, url: url, held: held, stream: stream, issue: map[string]string{}, spec: map[string]string{}}
@@ -131,14 +137,14 @@ func serveSockets(t *testing.T, server *rlsServer) (string, *heldWrites) {
 	listener := httptest.NewUnstartedServer(server.handler)
 	listener.Listener = held.listen(listener.Listener)
 	listener.Start()
-	t.Cleanup(listener.Close)
+	testcleanup.Add(t, listener.Close)
 	return "ws://" + strings.TrimPrefix(listener.URL, "http://"), held
 }
 
 // dial opens login's live socket and reads it.
 func (w *socketWorld) dial(t *testing.T, login string) *socketClient {
 	t.Helper()
-	return openLiveSocketAt(t, gws.DefaultDialer, w.url+liveSocketPattern, asUser(login)).servedBy(w.database).read()
+	return openLiveSocketAt(t, gws.DefaultDialer, w.url+liveSocketPattern+"?web_build=dev", asUser(login)).servedBy(w.database).read()
 }
 
 // sessionActsIn records that session acted in project, as an act its own credential proved
@@ -163,8 +169,8 @@ func (w *socketWorld) sessionActsIn(t *testing.T, session, project string) {
 	}
 }
 
-// viewerStatements counts the statements recorder saw that set a viewer's settings (plan D2,
-// store.ViewerSettingsStatement): the first statement of every read and write the request
+// viewerStatements counts the statements recorder saw that set a viewer's settings
+// (store.ViewerSettingsStatement): the first statement of every read and write the request
 // pool runs under a viewer.
 func viewerStatements(recorder *storetest.StatementRecorder) int {
 	count := 0
@@ -264,9 +270,9 @@ func (w *socketWorld) upsertIssuePR(t *testing.T, n int, project string, merged 
 	upsertPR(t, w.database, pr)
 }
 
-// TestSocketsSendWhatMainSendsWithNoPrivateProject (spec R5): with no private project and no
-// limited member every socket behaves as on main: the live socket's event feed (L7), the document
-// socket (D7), the agent view (A3) and the delivery view (V3).
+// TestSocketsSendWhatMainSendsWithNoPrivateProject: with no private project and no
+// limited member every socket behaves as on main: the live socket's event feed (socketRowL7), the
+// document socket (socketRowD7), the agent view (socketRowA3) and the delivery view (socketRowV3).
 func TestSocketsSendWhatMainSendsWithNoPrivateProject(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -282,7 +288,7 @@ func TestSocketsSendWhatMainSendsWithNoPrivateProject(t *testing.T) {
 	}
 }
 
-// L7: with no private project and no limited member, bob's feed on the server production builds
+// socketRowL7: with no private project and no limited member, bob's feed on the server production builds
 // sends, frame for frame, what the baseline server (main's behaviour, storetest.RequestAsOwner)
 // sends, and relays every event with no read of the request store under his viewer: the events
 // are written straight to the log, so the request store runs nothing else meanwhile, and the
@@ -294,7 +300,7 @@ func socketRowL7(t *testing.T) {
 	baselineURL, _ := serveSockets(t, baseline)
 	clients := []*socketClient{
 		w.dial(t, rlsMember),
-		openLiveSocketAt(t, gws.DefaultDialer, baselineURL+liveSocketPattern, asUser(rlsMember)).servedBy(w.database).read(),
+		openLiveSocketAt(t, gws.DefaultDialer, baselineURL+liveSocketPattern+"?web_build=dev", asUser(rlsMember)).servedBy(w.database).read(),
 	}
 	for _, client := range clients {
 		subscribeEvents(t, client, "e", nil)
@@ -342,7 +348,7 @@ func requireAgentView(t *testing.T, client *socketClient, sub, session string) {
 	}
 }
 
-// D7: with no private project and no limited member, bob is admitted to the room of rlsOpen's
+// socketRowD7: with no private project and no limited member, bob is admitted to the room of rlsOpen's
 // spec; access changes are announced and heartbeats pass. His socket stays open, and the request
 // store reads nothing under a viewer meanwhile: no room is read again.
 func socketRowD7(t *testing.T) {
@@ -360,7 +366,7 @@ func socketRowD7(t *testing.T) {
 	}
 }
 
-// A3: with no private project, bob watches a session that acted in rlsOpen: the responder, the
+// socketRowA3: with no private project, bob watches a session that acted in rlsOpen: the responder, the
 // replay and the next frame it publishes, as on main; and from his subscribe to that frame the
 // request store reads nothing under his viewer, as main reads nothing there: no check of the
 // session before its replay or before a batch of its frames.
@@ -382,7 +388,7 @@ func socketRowA3(t *testing.T) {
 	}
 }
 
-// V3: with no private project and no limited member, alice and bob subscribe the same timeline:
+// socketRowV3: with no private project and no limited member, alice and bob subscribe the same timeline:
 // the hub holds one view for both, and each is sent the GET route's body.
 func socketRowV3(t *testing.T) {
 	w := newSocketWorld(t, socketWorldOptions{public: true})

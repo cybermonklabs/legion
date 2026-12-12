@@ -80,16 +80,24 @@ type legionHandoff struct {
 	agents          *legionAgentRegistry
 	logger          *logging.Logger
 	privateProjects *privateProjects
+	// clock bounds the hand-off's own reads; the stores' waits take their own options.
+	// A nil clock uses clock.Real, as in production.
+	clock clock.Clock
 }
 
-// newLegionHandoff is the hand-off main.go builds over its stores, its logger and view, the view
-// of envoy_private_projects its delivery configuration holds. A nil view is refused here, where
-// the hand-off is built.
+// newLegionHandoff requires the delivery configuration's private-project view.
 func newLegionHandoff(client *bus.Client, registry *store.Registry, sessions *session.SessionRegistry, agents *legionAgentRegistry, logger *logging.Logger, view *privateProjects) *legionHandoff {
 	if view == nil {
 		panic("listener: a Legion hand-off was built without the view of envoy_private_projects")
 	}
 	return &legionHandoff{client: client, registry: registry, sessions: sessions, agents: agents, logger: logger, privateProjects: view}
+}
+
+func (h *legionHandoff) clk() clock.Clock {
+	if h.clock == nil {
+		return clock.Real()
+	}
+	return h.clock
 }
 
 // legionHandedOff is a hand-off handOffToLegion published: the body, the subject it was published
@@ -192,7 +200,7 @@ func (h *legionHandoff) handOffToLegion(ctx context.Context, target legionHandof
 	// bucket leader's, as every read that takes something from a session on a miss is
 	// (liveSessionEntry): a copy that has not applied a registration made a moment ago would hand a
 	// live session's message to its daemon.
-	_, _, err = liveSessionEntry(ctx, clock.Real(), h.sessions, agent.SessionID, roleHolderReadTimeout, notGone, h.sessions.RefreshFromLeader)
+	_, _, err = liveSessionEntry(ctx, h.clk(), h.sessions, agent.SessionID, roleHolderReadBound(), notGone, h.sessions.RefreshFromLeader)
 	switch {
 	case errors.Is(err, nats.ErrKeyNotFound):
 	case err != nil:
@@ -210,6 +218,8 @@ func (h *legionHandoff) handOffToLegion(ctx context.Context, target legionHandof
 		Envelope:      target.envelope,
 	}}
 	if target.stampSender {
+		// legionHandoff holds no clock of its own, so this read is bounded on the real clock, as
+		// its session read and its publish are.
 		handoff.Envelope.Sender = senderStamp(ctx, clock.Real(), h.registry, h.sessions, handoff.Envelope.SourceSession)
 	}
 	data, err := json.Marshal(handoff.LegionHandoff)
@@ -402,7 +412,7 @@ func (h *legionHandoff) answeringAgent(ctx context.Context, target legionHandoff
 	}
 	if target.roleToken != "" {
 		project, _ := legionagents.RoleTokenParts(target.roleToken)
-		readCtx, cancel := context.WithTimeout(ctx, legionagents.ReadTimeout)
+		readCtx, cancel := clock.WithShownTimeout(h.clk(), ctx, legionRegistryReadBound())
 		answers, err := legionProjectAnswers(readCtx, agents, project)
 		cancel()
 		if err != nil || !answers {
@@ -411,7 +421,7 @@ func (h *legionHandoff) answeringAgent(ctx context.Context, target legionHandoff
 		if target.confirmMiss != nil && !target.confirmMiss() {
 			return nil, nil
 		}
-		readCtx, cancel = context.WithTimeout(ctx, legionagents.ReadTimeout)
+		readCtx, cancel = clock.WithShownTimeout(h.clk(), ctx, legionRegistryReadBound())
 		defer cancel()
 		held, err := agents.ByRoleToken(readCtx, target.roleToken)
 		if err != nil || len(held) == 0 {
@@ -426,7 +436,7 @@ func (h *legionHandoff) answeringAgent(ctx context.Context, target legionHandoff
 		}
 		return &held[0].LegionAgentEntry, nil
 	}
-	ctx, cancel := context.WithTimeout(ctx, legionagents.ReadTimeout)
+	ctx, cancel := clock.WithShownTimeout(h.clk(), ctx, legionRegistryReadBound())
 	defer cancel()
 	agent, err := agents.Get(ctx, target.session)
 	if errors.Is(err, legionagents.ErrNotFound) || errors.Is(err, legionagents.ErrInvalid) {
@@ -441,13 +451,85 @@ func (h *legionHandoff) answeringAgent(ctx context.Context, target legionHandoff
 	return &agent.LegionAgentEntry, nil
 }
 
+// handsOffSession is the handoff field of a registry lookup's 404 for sessionID
+// (listenerwire.NoLiveSessionRefusal.Handoff): whether a send to that session, which the lookup
+// found in state, would now be handed to its Legion daemon rather than refused. It is the send's
+// own test (handOffToLegion) with no message to judge: a hand-off service, which main wires on no
+// edge listener, a session gone from envoy_sessions, which one within the gone horizon is not
+// (notGone: its messages are stored for it, and it is never handed off), and the registry's entry
+// for the session whose project last said it answers (answeringAgent). It reads nothing for a
+// session that is not gone, and a registry whose bucket is not open answers false, as it answers
+// the send. A registry it cannot read answers false too, logged at WARN with the session as the
+// send's hand-off logs it, so the lookup answers as it did before the field and never with an
+// error of the registry's.
+func (h *legionHandoff) handsOffSession(ctx context.Context, sessionID string, state session.State) bool {
+	target := legionHandoffTarget{session: sessionID}
+	if notGone(state) || !h.mayHandOff(target) {
+		return false
+	}
+	agent, err := h.answeringAgent(ctx, target)
+	if err != nil {
+		h.logger.Warn("listener could not read the legion agent registry for a session lookup's handoff; answering it false",
+			slog.String("session_id", sessionID), slog.String("error", err.Error()))
+		return false
+	}
+	return agent != nil
+}
+
+// roleAnswers is the answering field of GET /v1/roles/<role>'s 404 (listenerwire.RoleRefusal.
+// Answering): whether role is a Legion workflow role's token (legionagents.ValidateRoleToken, as
+// mayHandOff holds a role send's) whose project last said that its daemon answers
+// (legionProjectAnswers), the flag a role send's hand-off reads before anything else
+// (answeringAgent), under the same bound. It is the project's flag, so a role the registry holds
+// no session of answers it too. A listener with no hand-off service, which main wires on no edge
+// listener, answers false and reads nothing, and so does one whose registry bucket is not open. A
+// flag it cannot read answers false, logged at WARN with the role token, so the lookup answers as
+// it did before the field and never with an error of the registry's.
+func (h *legionHandoff) roleAnswers(ctx context.Context, role string) bool {
+	if h == nil || legionagents.ValidateRoleToken(role) != nil {
+		return false
+	}
+	agents := h.agents.store()
+	if agents == nil {
+		return false
+	}
+	project, _ := legionagents.RoleTokenParts(role)
+	readCtx, cancel := clock.WithShownTimeout(h.clk(), ctx, legionRegistryReadBound())
+	defer cancel()
+	answers, err := legionProjectAnswers(readCtx, agents, project)
+	if err != nil {
+		h.logger.Warn("listener could not read the legion project's answering record for a role lookup's answering; answering it false",
+			slog.String("role_token", role), slog.String("error", err.Error()))
+		return false
+	}
+	return answers
+}
+
+// legionRegistryReadBound bounds each read of the Legion agent registry a hand-off makes
+// (answeringAgent), and the answering record's read of a role lookup (roleAnswers):
+// legionagents.ReadTimeout, or storeRequestWait in a test build that set
+// storeRequestWaitBuild (storeRequestWaitOr), the wait that build gives the registry's own reads.
+func legionRegistryReadBound() time.Duration {
+	return storeRequestWaitOr(legionagents.ReadTimeout)
+}
+
 // legionHandoffGiveUpWindow is the bound main.go gives one hand-off the agent-subject delivery's
-// decision makes (listenerDeliveryHandlerConfig.handoffGiveUpWindow): its registry reads and its
-// publish, retries of an id still in process included. A publish takes milliseconds and each send
-// is bounded by the bus's own publish bound, so a window well inside the consumer's ack wait
-// (consumerAckWait) leaves the NAK room to ask for the redelivery before the server would send the
-// message again by itself.
+// decision makes (listenerDeliveryHandlerConfig.handoffGiveUpWindow, legionHandoffWindow): its
+// registry reads and its publish, retries of an id still in process included. A publish takes
+// milliseconds and each send is bounded by the bus's own publish bound, so a window well inside the
+// consumer's ack wait (consumerAckWait) leaves the NAK room to ask for the redelivery before the
+// server would send the message again by itself.
 const legionHandoffGiveUpWindow = 10 * time.Second
+
+// legionHandoffWindow is the hand-off's window this binary runs with: legionHandoffGiveUpWindow,
+// or at least publishAckWait in a test build that set publishAckWaitBuild, whose stored publishes
+// wait that long for their acknowledgement, so the window still covers its publish. The alone rigs
+// set an hour (aloneProcessWindow), past every guard that runs their rows, envoy-go-race's
+// 30-minute -timeout for cmd/listener, and inside their durable's two-hour ack wait
+// (consumerAckWaitBuild), as the window must stay inside the ack wait.
+func legionHandoffWindow() time.Duration {
+	return max(legionHandoffGiveUpWindow, publishAckWait())
+}
 
 // legionHandedOffDeliveryStatus is the delivery_status of a message handed to a stopped Legion
 // agent's daemon instead of delivered: the label the agent subject's hand-off counts under

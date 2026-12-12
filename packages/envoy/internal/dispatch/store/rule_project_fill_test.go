@@ -13,7 +13,7 @@ import (
 )
 
 // TestTheFillsProgressIsTheOwnersAlone (plan section 12, the row of the fill's progress): the
-// record of the fill of INFRA-7591's copied projects, rule_project_fill, whose cursor can name a
+// record of the copied-project fill, rule_project_fill, whose cursor can name a
 // private issue's key, is the owner's alone. As dispatch_app, under each viewer below, a read of
 // it answers no row, an insert is refused by the owner-only policy's with check, and an update and
 // a delete change no row, while the cursor names a private issue's key; as the owner the same read

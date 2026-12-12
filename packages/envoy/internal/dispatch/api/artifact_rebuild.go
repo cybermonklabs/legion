@@ -5,6 +5,8 @@ import (
 	"errors"
 	"net/http"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -26,15 +28,16 @@ type rebuildArtifactInput struct {
 // written into its seed (docs.Service.RebuildDocument), so a block whose ask the close withdrew
 // reads resolved once the rebuild commits, not open as the latest version saved it.
 //
-// One rebuild needs no person: an upload of a whole document whose live state would pass the
-// decode cap rebuilds the document's history from the upload itself, under any credential that may
-// upload (docs.Service.ReplaceText, rebuildUpload). Without it, a document rewritten many times
-// refuses its next version because of the items its earlier versions deleted, whatever its size.
-// That rebuild deletes no word the upload keeps, keeps every saved version, block id, anchor and
-// margin record, and is refused in the cases holdRoomForRebuild names, where a room of the
-// document may be open; that function also names the cases it does not cover. It runs with no
-// person asking for it. That rests on an assumption, not on a person's answer: a document that
-// refuses its next version because of its own history is taken as a bug the rebuild fixes.
+// Two kinds of write may rebuild without a person: an upload of a whole document whose live state
+// would pass the decode cap (docs.Service.ReplaceText, rebuildUpload), under any credential that
+// may upload, and the decisions step's own writes (docs' applyDecisionsStep), through the same
+// rebuild. Without it, a document rewritten many times refuses its next version because of the
+// items its earlier versions deleted, whatever its size. That rebuild deletes no word the write
+// keeps, keeps every saved version, block id, anchor and margin record, and is refused in the cases
+// holdRoomForRebuild names, where a room of the document may be open; that function also names the
+// cases it does not cover. It runs with no person asking for it. That rests on an assumption, not
+// on a person's answer: a document that refuses its next version because of its own history is
+// taken as a bug the rebuild fixes.
 func (s *server) rebuildArtifact(w http.ResponseWriter, r *http.Request) {
 	actor, ok := s.actingPerson(w, r)
 	if !ok {
@@ -61,42 +64,39 @@ func (s *server) rebuildDocument(w http.ResponseWriter, r *http.Request, actor m
 		writeError(w, r, apicode.NotDocument, "artifact is not a document")
 		return
 	}
-	tx, err := s.begin(r.Context())
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
-	defer tx.Rollback(r.Context())
-	documentCtx, ledger := s.deps.Docs.Join(r.Context(), tx)
-	defer ledger.Discard()
-	report, written, err := s.deps.Docs.RebuildDocument(documentCtx, artifact.ID, input.Markdown, actor)
-	if errors.Is(err, docs.ErrDocumentLive) {
-		writeError(w, r, apicode.DocumentLive, err.Error())
-		return
-	}
-	if errors.Is(err, docs.ErrDocumentLoads) {
-		writeError(w, r, apicode.DocumentLoads, err.Error())
-		return
-	}
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
-	var published []*model.Event
-	if written.Wrote {
-		event, err := s.commitArtifactVersionEvent(ledger, ownerForArtifact(artifact), actor, artifact.ID, artifact.Name, written, nil)
+	s.retryWrite(w, r, "rebuild document", func(r *http.Request, tx pgx.Tx) {
+		defer tx.Rollback(r.Context())
+		documentCtx, ledger := s.deps.Docs.Join(r.Context(), tx)
+		defer ledger.Discard()
+		report, written, err := s.deps.Docs.RebuildDocument(documentCtx, artifact.ID, input.Markdown, actor)
+		if errors.Is(err, docs.ErrDocumentLive) {
+			writeError(w, r, apicode.DocumentLive, err.Error())
+			return
+		}
+		if errors.Is(err, docs.ErrDocumentLoads) {
+			writeError(w, r, apicode.DocumentLoads, err.Error())
+			return
+		}
 		if err != nil {
 			s.writeHandlerError(w, r, err)
 			return
 		}
-		published = append(published, event)
-	}
-	if err := ledger.Commit(r.Context()); err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
-	s.publish(r.Context(), appendedEvents(published...)...)
-	WriteJSON(w, http.StatusOK, report)
+		var published []*model.Event
+		if written.Wrote {
+			event, err := s.commitArtifactVersionEvent(ledger, ownerForArtifact(artifact), actor, artifact.ID, artifact.Name, written, nil)
+			if err != nil {
+				s.writeHandlerError(w, r, err)
+				return
+			}
+			published = append(published, event)
+		}
+		if err := ledger.Commit(r.Context()); err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+		s.publish(r.Context(), appendedEvents(published...)...)
+		WriteJSON(w, http.StatusOK, report)
+	})
 }
 
 func (s *server) injectArtifactSchemaFailure(w http.ResponseWriter, r *http.Request) {
@@ -107,6 +107,13 @@ func (s *server) injectArtifactSchemaFailure(w http.ResponseWriter, r *http.Requ
 // (docs.InjectUnknownElementForTest), so a browser test opens a document holding newer content.
 func (s *server) injectArtifactNewerContent(w http.ResponseWriter, r *http.Request) {
 	s.injectArtifactForTest(w, r, s.deps.Docs.InjectUnknownElementForTest)
+}
+
+// injectArtifactEmptiedTask appends to the document, with no editor, a task item whose first
+// paragraph is empty and holds a list (docs.InjectEmptiedTaskForTest), so a browser test opens a
+// document whose stored tree already holds one.
+func (s *server) injectArtifactEmptiedTask(w http.ResponseWriter, r *http.Request) {
+	s.injectArtifactForTest(w, r, s.deps.Docs.InjectEmptiedTaskForTest)
 }
 
 // injectArtifactForTest runs a docs test hook on the request's document and answers 204.

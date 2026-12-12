@@ -1,0 +1,95 @@
+[
+  {
+    "Plan": {
+      "Node Type": "Nested Loop",
+      "Parallel Aware": false,
+      "Async Capable": false,
+      "Join Type": "Left",
+      "Disabled": false,
+      "Output": ["(v.artifact_id IS NOT NULL)", "v.version", "v.store_version", "(v.store_owed_at IS NOT NULL)", "COALESCE(v.store_owed_rule, 1)", "(InitPlan 3).col1"],
+      "Inner Unique": false,
+      "Plans": [
+        {
+          "Node Type": "Aggregate",
+          "Strategy": "Plain",
+          "Partial Mode": "Simple",
+          "Parent Relationship": "InitPlan",
+          "Subplan Name": "InitPlan 3",
+          "Parallel Aware": false,
+          "Async Capable": false,
+          "Disabled": false,
+          "Output": ["max(i.version)"],
+          "Plans": [
+            {
+              "Node Type": "Result",
+              "Parent Relationship": "InitPlan",
+              "Subplan Name": "InitPlan 1",
+              "Parallel Aware": false,
+              "Async Capable": false,
+              "Disabled": false,
+              "Output": ["(CURRENT_USER <> 'dispatch_app'::name)"]
+            },
+            {
+              "Node Type": "Result",
+              "Parent Relationship": "InitPlan",
+              "Subplan Name": "InitPlan 2",
+              "Parallel Aware": false,
+              "Async Capable": false,
+              "Disabled": false,
+              "Output": ["(COALESCE((NULLIF(current_setting('dispatch.viewer_open'::text, true), ''::text))::boolean, false) AND (NOT COALESCE((NULLIF(current_setting('dispatch.viewer_private'::text, true), ''::text))::boolean, true)))"]
+            },
+            {
+              "Node Type": "Seq Scan",
+              "Parent Relationship": "Outer",
+              "Parallel Aware": false,
+              "Async Capable": false,
+              "Relation Name": "document_indexed_versions",
+              "Schema": "public",
+              "Alias": "i",
+              "Disabled": false,
+              "Output": ["i.artifact_id", "i.version"],
+              "Filter": "(((InitPlan 1).col1 OR (InitPlan 2).col1 OR dispatch_artifact_visible(i.artifact_id)) AND (i.artifact_id = '00000000-0000-4000-8000-000000000001'::uuid))"
+            }
+          ]
+        },
+        {
+          "Node Type": "Result",
+          "Parent Relationship": "InitPlan",
+          "Subplan Name": "InitPlan 4",
+          "Parallel Aware": false,
+          "Async Capable": false,
+          "Disabled": false,
+          "Output": ["(CURRENT_USER <> 'dispatch_app'::name)"]
+        },
+        {
+          "Node Type": "Result",
+          "Parent Relationship": "InitPlan",
+          "Subplan Name": "InitPlan 5",
+          "Parallel Aware": false,
+          "Async Capable": false,
+          "Disabled": false,
+          "Output": ["(COALESCE((NULLIF(current_setting('dispatch.viewer_open'::text, true), ''::text))::boolean, false) AND (NOT COALESCE((NULLIF(current_setting('dispatch.viewer_private'::text, true), ''::text))::boolean, true)))"]
+        },
+        {
+          "Node Type": "Result",
+          "Parent Relationship": "Outer",
+          "Parallel Aware": false,
+          "Async Capable": false,
+          "Disabled": false
+        },
+        {
+          "Node Type": "Seq Scan",
+          "Parent Relationship": "Inner",
+          "Parallel Aware": false,
+          "Async Capable": false,
+          "Relation Name": "document_block_versions",
+          "Schema": "public",
+          "Alias": "v",
+          "Disabled": false,
+          "Output": ["v.artifact_id", "v.version", "v.store_version", "v.store_owed_at", "v.store_owed_rule"],
+          "Filter": "(((InitPlan 4).col1 OR (InitPlan 5).col1 OR dispatch_artifact_visible(v.artifact_id)) AND (v.artifact_id = '00000000-0000-4000-8000-000000000001'::uuid))"
+        }
+      ]
+    }
+  }
+]

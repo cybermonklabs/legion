@@ -11,12 +11,12 @@ import (
 
 // tableRowSecurity is what the catalog holds of one table's row security: whether it is enabled
 // and forced, whether a policy named viewer is on it, and whether that policy is for all commands,
-// to public and permissive, as plan D4 writes every policy.
+// to public and permissive, as the row-security migrations write every policy.
 type tableRowSecurity struct {
 	enabled, forced, viewer, forAllToPublic bool
 }
 
-// TestEveryTableIsClassedForRowSecurity (plan D4, R2): every table of schema public in a freshly
+// TestEveryTableIsClassedForRowSecurity: every table of schema public in a freshly
 // migrated database is in exactly one class of RowSecurityClasses and every name there is a table;
 // each table of the classes P to R-repo has row security enabled and not forced (the owner, the
 // old build and the read login meet no policy), with its policy named viewer, for all commands and
@@ -83,6 +83,7 @@ func TestEveryTableIsClassedForRowSecurity(t *testing.T) {
 		RowSecurityGoingRequests, RowSecurityCheckResults, RowSecurityEmbeddings, RowSecurityBroadcasts, RowSecuritySessions,
 		RowSecurityListenerAnswer, RowSecurityRepositories, RowSecurityProjectCounters, RowSecuritySearchRecords,
 		RowSecurityThroughSearchRecord, RowSecurityFastPath, RowSecurityOwnerOnly, RowSecurityNoPrivilege, RowSecurityNone,
+		RowSecurityPriorityProjects,
 	} {
 		known[class] = true
 	}
@@ -149,10 +150,164 @@ func TestEveryTableIsClassedForRowSecurity(t *testing.T) {
 			t.Errorf("%d %s: %s", len(problem.names), problem.says, strings.Join(problem.names, ", "))
 		}
 	}
+	t.Run("priority_members_has_only_its_two_policies", func(t *testing.T) {
+		tx, err := store.Pool.Begin(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer tx.Rollback(ctx)
+		if _, err := tx.Exec(ctx, `create temporary table priority_policy_expected (rule_projects text[]);
+			create policy viewer on priority_policy_expected for all to public
+				using ((select not dispatch_request_role()) or (select dispatch_viewer_open() and not dispatch_viewer_private()))
+				with check ((select not dispatch_request_role()) or (select dispatch_viewer_open() and not dispatch_viewer_private()));
+			create policy viewer_project on priority_policy_expected for select to public
+				using ((select dispatch_viewer_open()) and cardinality(rule_projects) > 0
+					and (select dispatch_viewer_project_keys()) @> rule_projects)`); err != nil {
+			t.Fatal(err)
+		}
+		var equal bool
+		if err := tx.QueryRow(ctx, `with policies as (
+			select polrelid, polname, polcmd, polpermissive, polroles,
+				pg_get_expr(polqual, polrelid) as qual, pg_get_expr(polwithcheck, polrelid) as checked
+			from pg_policy where polrelid in ('public.priority_members'::regclass, 'pg_temp.priority_policy_expected'::regclass)
+		)
+		select not exists (
+			(select polname, polcmd, polpermissive, polroles, qual, checked from policies where polrelid = 'public.priority_members'::regclass
+			 except select polname, polcmd, polpermissive, polroles, qual, checked from policies where polrelid = 'pg_temp.priority_policy_expected'::regclass)
+			union all
+			(select polname, polcmd, polpermissive, polroles, qual, checked from policies where polrelid = 'pg_temp.priority_policy_expected'::regclass
+			 except select polname, polcmd, polpermissive, polroles, qual, checked from policies where polrelid = 'public.priority_members'::regclass)
+		)`).Scan(&equal); err != nil {
+			t.Fatal(err)
+		}
+		if !equal {
+			t.Error("priority_members policies differ from fast-path ALL plus open, nonempty, contained-project SELECT")
+		}
+	})
+	t.Run("copied_project_policy_set", func(t *testing.T) {
+		tx, err := store.Pool.Begin(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer tx.Rollback(ctx)
+		if _, err := tx.Exec(ctx, `create temporary table link_policy_expected (x int);
+			create policy viewer_project on link_policy_expected for all to public
+				using ((select dispatch_viewer_projects()) is not null)
+				with check ((select dispatch_viewer_projects()) is not null)`); err != nil {
+			t.Fatal(err)
+		}
+		var linkOnlyQual string
+		if err := tx.QueryRow(ctx, `select pg_get_expr(polqual, polrelid)
+			from pg_policy
+			where polrelid = 'pg_temp.link_policy_expected'::regclass and polname = 'viewer_project'`).Scan(&linkOnlyQual); err != nil {
+			t.Fatal(err)
+		}
+		linkTables := map[string]bool{
+			"issue_links":                    true,
+			"graph_tuples":                   true,
+			"refs":                           true,
+			"priority_tuples":                true,
+			"pull_request_attribution_moves": true,
+		}
+		copied := map[string]bool{"embeddings": true, "going_requests": true}
+		fillRows, err := store.Pool.Query(ctx, `select table_name from public.rule_project_fill`)
+		if err != nil {
+			t.Fatalf("read rule_project_fill tables: %v", err)
+		}
+		for fillRows.Next() {
+			var name string
+			if err := fillRows.Scan(&name); err != nil {
+				t.Fatal(err)
+			}
+			copied[name] = true
+		}
+		fillRows.Close()
+		if err := fillRows.Err(); err != nil {
+			t.Fatal(err)
+		}
+		type policySpec struct {
+			name, cmd, qual, check string
+			permissive, toPublic   bool
+		}
+		byTable := map[string]map[string]policySpec{}
+		polRows, err := store.Pool.Query(ctx, `
+			select c.relname::text, p.polname::text, p.polcmd::text, p.polpermissive,
+				p.polroles = array[0::oid], coalesce(pg_get_expr(p.polqual, p.polrelid), ''),
+				coalesce(pg_get_expr(p.polwithcheck, p.polrelid), '')
+			from pg_policy p
+			join pg_class c on c.oid = p.polrelid
+			where c.relnamespace = 'public'::regnamespace`)
+		if err != nil {
+			t.Fatalf("read pg_policy: %v", err)
+		}
+		for polRows.Next() {
+			var table string
+			var spec policySpec
+			if err := polRows.Scan(&table, &spec.name, &spec.cmd, &spec.permissive, &spec.toPublic, &spec.qual, &spec.check); err != nil {
+				t.Fatal(err)
+			}
+			if byTable[table] == nil {
+				byTable[table] = map[string]policySpec{}
+			}
+			byTable[table][spec.name] = spec
+		}
+		polRows.Close()
+		if err := polRows.Err(); err != nil {
+			t.Fatal(err)
+		}
+		for _, table := range slices.Sorted(maps.Keys(RowSecurityClasses)) {
+			classed := RowSecurityClasses[table]
+			if classed.Class == RowSecurityNone || classed.Class == RowSecurityNoPrivilege {
+				if len(byTable[table]) != 0 {
+					t.Errorf("%s (class %s) holds policies %v, want none", table, classed.Class, slices.Sorted(maps.Keys(byTable[table])))
+				}
+				continue
+			}
+			policies := byTable[table]
+			names := slices.Sorted(maps.Keys(policies))
+			switch {
+			case copied[table]:
+				want := []string{"viewer", "viewer_project", "viewer_project_gate"}
+				if !slices.Equal(names, want) {
+					t.Errorf("%s holds policies %v, want %v", table, names, want)
+					continue
+				}
+				gate := policies["viewer_project_gate"]
+				if gate.permissive || gate.cmd != "*" || !gate.toPublic || gate.qual != gate.check {
+					t.Errorf("%s viewer_project_gate: permissive=%t cmd=%q toPublic=%t equal=%t", table, gate.permissive, gate.cmd, gate.toPublic, gate.qual == gate.check)
+				}
+				held := policies["viewer_project"]
+				if !held.permissive || held.cmd != "*" || !held.toPublic || held.qual != held.check {
+					t.Errorf("%s viewer_project: permissive=%t cmd=%q toPublic=%t equal=%t", table, held.permissive, held.cmd, held.toPublic, held.qual == held.check)
+				}
+				isLinkOnly := held.qual == linkOnlyQual
+				if linkTables[table] && !isLinkOnly {
+					t.Errorf("link table %s viewer_project is %s, want %s", table, held.qual, linkOnlyQual)
+				}
+				if !linkTables[table] && isLinkOnly {
+					t.Errorf("non-link table %s viewer_project has link-only qual %s", table, held.qual)
+				}
+			case table == "projects":
+				want := []string{"own_project", "viewer"}
+				if !slices.Equal(names, want) {
+					t.Errorf("projects holds policies %v, want %v", names, want)
+				}
+			case table == "priority_members":
+				want := []string{"viewer", "viewer_project"}
+				if !slices.Equal(names, want) {
+					t.Errorf("priority_members holds policies %v, want %v", names, want)
+				}
+			default:
+				if !slices.Equal(names, []string{"viewer"}) {
+					t.Errorf("%s (class %s) holds policies %v, want viewer alone", table, classed.Class, names)
+				}
+			}
+		}
+	})
 
-	// Each view reads its base tables under its caller's row security: graph_edges (plan D4) and
+	// Each view reads its base tables under its caller's row security: graph_edges and
 	// graph_edge_links, the arms of graph_edges whose edge kind is a column, which the keyed edge
-	// reads take in its place (departure 17).
+	// reads take in its place.
 	for _, view := range []string{"graph_edges", "graph_edge_links"} {
 		t.Run(view+"_is_security_invoker", func(t *testing.T) {
 			var kind string
@@ -181,30 +336,91 @@ type functionSecurity struct {
 }
 
 // invoker is a function that runs as its caller: its reads and writes meet the caller's row
-// security, and a trigger's writes stay within the row the request wrote (plan D5).
+// security, and a trigger's writes stay within the row the request wrote.
 var invoker = functionSecurity{}
 
-// definer is a function that runs as its owner, for reason, with search_path pinned (plan D5).
+// definer is a function that runs as its owner, for reason, with search_path pinned.
 func definer(reason string) functionSecurity { return functionSecurity{definer: true, reason: reason} }
 
+// reviewedOwnerRunSettings pins owner-run functions to the catalog and application schema,
+// so a request's search_path cannot substitute a table or function of another schema.
+var reviewedOwnerRunSettings = []string{"search_path=pg_catalog, public"}
+
 // reviewedFunctionSecurity is each function of schema public, by name, and how it runs under the
-// request role, as a person reviewed it (plan D5): definer with the reason it must read or write
+// request role, as a person reviewed it: definer with the reason it must read or write
 // what the caller cannot, or invoker. A function a migration adds fails
 // TestEveryTriggerAndFunctionDeclaresHowItRunsUnderTheRequestRole until it is reviewed here.
 var reviewedFunctionSecurity = map[string]functionSecurity{
-	// Plan D5's owner-run functions: each is called by a policy, or is a trigger function that
+	"dispatch_bm25_sql":          invoker,
+	"dispatch_bm25_candidates":   definer("the present search's BM25 body/title/newest discovery and cached-text/name rescoring read owner-only search_items; the typed owner-only renderer applies the existing item-policy functions and graph author reservation before every depth/few-name limit, and returns only list, kind, id, rank and written_at, the cached timestamp main uses for document metadata and tie order; request statements re-read original items by primary key"),
+	"dispatch_bm25_matches":      definer("the present search's capped total reads owner-only search_items through search_items_search; the same typed renderer applies existing item-policy functions, live-owner filters and graph author reservation before the count limit, and returns only matching kind/id keys, never text, name or written_at"),
+	"dispatch_bm25_item_matches": definer("the present search's meaning-condition and unmatched-fused probes read owner-only search_items by its kind/id primary key, apply the existing item-policy function and return keys alone, never text, name or written_at; their caller already reads those items under row security"),
+	// A send's claim needs deployment facts, not the sender's or recipient's filtered rows.
+	"dispatch_delivery_frame_limits": definer("each API delivery try reads whether any project is private and any project or limited member can require a frame mask, beside its existing claim statement; the sender's viewer may see neither, so both probes run as the owner, write nothing and return an explicit read failure for the sender's existing retry"),
+
+	// Main's moved-address walk and decisions-document read run under their caller's policies.
+	"moved_to_reach":      invoker,
+	"block_moved_to":      invoker,
+	"decisions_documents": invoker,
+	// Argument-only parsing; a same-document approval walk under the invoker's row security;
+	// and assignment to NEW alone. None needs owner privileges.
+	"artifact_review_named_version":    invoker,
+	"artifact_review_carried_version":  invoker,
+	"artifact_reviews_carries_version": invoker,
+	// main's fill of a copied approval's carries_version (20261210180602), each run as its
+	// invoker. asks_approved_review_identity_readable is SQL over its argument alone and reads no
+	// table. The trigger function reads artifact_reviews only for an approval request whose
+	// approval.approved is an object without the key carries_version: every write of this build
+	// names it, null included (model.AskApprovalApproved through docs.EncodeApproval: the insert
+	// of api's openApprovalAsk and the updates of api's handBackApprovalAsk and docs'
+	// rewriteApprovalAsk), so only an older release's write and the migration's own backfill
+	// reach that read, both as the owner, which bypasses row security. Were a request's write to
+	// reach it, the reviews it reads are those of approval.artifact_id, the document the request
+	// was opened on, which belongs to the ask's own issue, or is the ask's own document: their
+	// policy (dispatch_artifact_visible, through dispatch_artifact_row_visible) is then the rule
+	// of the ask's own policy (dispatch_issue_or_document_visible), which that write passes, so it
+	// sees every review the copy can name.
+	"asks_approved_review_identity_readable":  invoker,
+	"asks_normalize_approved_carries_version": invoker,
+	// The relay reads only the deleted sources; insert triggers owe their transition rows.
+	// Their queues are class N and none needs owner privileges.
+	"refs_decisions_forms_relay":                           invoker,
+	"refs_decisions_forms_owe_inserted_block_refs":         invoker,
+	"refs_decisions_forms_owe_inserted_comment_block_refs": invoker,
+	"refs_decisions_forms_owe_inserted_message_block_refs": invoker,
+	"refs_decisions_forms_owe_inserted_ask_block_refs":     invoker,
+	// main's relays of refs_forms_owed into refs_store_forms_owed (20261206140100) and
+	// refs_result_forms_owed (20261211023100) read only the deleted sources and write those class N
+	// queues, as the decisions relay does.
+	"refs_store_forms_relay":              invoker,
+	"refs_result_forms_relay":             invoker,
+	"dispatch_pull_request_heads_in_repo": definer("ReadWindow's open heads by lower(repo), through the expression index: returns only primary keys passing the head's policy, for the request-role read to probe"),
+	"dispatch_document_version_event":     definer("decisionread's event of a visible document version, found through the JSON expression index as owner; checks the document policy and returns an event id alone"),
+	"dispatch_post_created_event":         definer("keyed post recovery's audience: reads only the named post's creation events through the JSON expression indexes, applies the existing event rule to each candidate, and returns one id alone, which the request re-reads by primary key under row security"),
+	"dispatch_decision_actor_relations":   definer("only the newest standing decided_by/authored_by actor kind/id of a source passing its project/party policy and canonical author reservation under the authenticated request viewer; reads no target-node detail"),
+	"dispatch_graph_author":               invoker,
+	// Main's mirror of issue_role_holders by session (20261203183106) writes the session set's row
+	// of the row its invoker wrote, under issue_role_session_holders' policy, which is that row's
+	// rule (20261206113005).
+	"role_holders_mirror": invoker,
+	// The owner lookups of main's reads through deploys_repository_deployed, events_issue_parent
+	// and events_issue_blocked_by (20261206113007, 20261206113010).
+	"dispatch_repository_first_deploy": definer("delivery's pullRequestShipColumns: the first deploy of the repository of a deploy its caller read under row security, through deploys_repository_deployed by lower(repo), which the request role cannot read by; every deploy of that repository passes the read deploy's rule, and it writes nothing and answers one time"),
+	"dispatch_issues_naming_parent":    definer("an issue's children at a cut (asof.IssuesNamingParent): reads events_issue_parent by ->> and the cut, which the request role cannot read by, applies events' own policy to each event, and answers issue keys alone, which the statement reads under row security"),
+	"dispatch_issues_naming_blocker":   definer("the issues an issue blocks at a cut (asof.IssuesNamingBlocker): reads events_issue_blocked_by by -> containment and the cut, which the request role cannot read by, applies events' own policy to each event, and answers issue keys alone, which the statement reads under row security"),
+	// The owner-run functions: each is called by a policy, or is a trigger function that
 	// reads or writes rows of another scope.
 	"session_clause_visible":                definer("SessionClause, which policies call, asks it: it reads a session's pairs, its listener record and the private projects, which the caller reads under row security, and no policy may recurse"),
 	"session_content_visible":               definer("SessionContentClause and PartyClause, which policies call, ask it: it reads a session's pairs, ties, reached projects and listener record, which the caller reads under row security"),
 	"dispatch_sees_project":                 definer("every policy but projects' asks it: it probes projects by its primary key as the owner, so no policy reads projects under row security and none recurses (D4)"),
-	"dispatch_going_request_visible":        definer("going_requests' policy asks it: a question about a project passes the project rule, and one about every project ('') or about a key no project holds passes only its own author, the viewer's caller (dispatch_viewer_credential) compared as model.Actor.SameCredential compares it; it reads projects as the owner to tell the two apart, so no policy reads projects under row security"),
+	"dispatch_going_request_visible":        definer("going_requests' policy asks it: every non-empty project key passes the project rule, whether or not a project holds it; only a question about every project ('') passes by its own author, the viewer's caller (dispatch_viewer_credential) compared as model.Actor.SameCredential compares it; dispatch_sees_project reads projects as the owner, so no policy reads projects under row security"),
 	"dispatch_repo_visible":                 definer("the repository rule of class R-repo and the GitHub proxy: it reads which issues of every project resolve to a repository, and answers only whether the viewer may read it (D11)"),
 	"record_project_made_private":           definer("the trigger of a switch to private: it writes session_reached_projects for every session whose listener list names the project, rows of sessions the writer does not see"),
 	"sync_route_roster_session_projects":    definer("route_roster's trigger: it rewrites the projection of every session's listed projects and records reached projects, rows of sessions the writer does not see"),
 	"projects_session_projects_swept":       definer("projects' trigger (projects_session_projects_swept): it sweeps the session_projects pairs of every session for the project, rows of sessions the writer does not see"),
 	"user_threads_record":                   definer("the user_threads bump (0095_user_threads.up.sql:73-77): a reply moves replied_at on every other participant's row of the thread, rows of other logins"),
-	"events_session_title":                  definer("events' constraint trigger, deferred to the commit (20261117100015, replaced by 20261202060310, 20261203094538 and 20261203200909): it upserts the session_titles row of the session the event's actor names, with the title that actor's origin carries, a row no viewer but the session's own passes while a project is private (dispatch_session_visible), so a write of a session that a shared-token request names in its body could not commit; it writes that one row, the session's own record of its own write, reads no other and returns nothing, and session_titles' policy judges every read as before; first it asks store.ClaimedSessionHiddenSQL of the event's actor, reading the fill's marker (session_projects_filled), that session's session_projects pairs and its listener record (route_roster_session_projects), which the caller need not see, and writes nothing for a claimed session that the session rule hides from the request's viewer by a tie to a project that viewer does not see, or while that tie cannot be known, whose title is a row the request may not move (TestTheSessionTitleTriggerIsTheBodyGoRenders)"),
-	"dispatch_node_visible":                 definer("graph_nodes' policy, and graph_tuples' through dispatch_tuple_end_visible: a node's rule by its kind reads its item's node, a role's held_by tuples and a session's pairs, so no policy reads graph_tuples or graph_nodes under row security and none recurses"),
+	"events_session_title":                  definer("events' constraint trigger, deferred to the commit (20261117100015, replaced by 20261202060310, 20261203094538, 20261203200909, 20261206010101 and 20261206095646): it upserts the session_titles row of the session the event's actor names, with the title that actor's origin carries, a row no viewer but the session's own passes while a project is private (dispatch_session_visible), so a write of a session that a shared-token request names in its body could not commit; it writes that one row, the session's own record of its own write, reads no other and returns nothing, and session_titles' policy judges every read as before; first it takes priority_members_lock_shared, as the issue-field triggers take it, so it holds no session's title row while it waits for that lock (store.sessionTitleFunctionBody); then it asks store.ClaimedSessionHiddenSQL of the event's actor, reading the fill's marker (session_projects_filled), that session's session_projects pairs and its listener record (route_roster_session_projects), which the caller need not see, and writes nothing for a claimed session that the session rule hides from the request's viewer by a tie to a project that viewer does not see, or while that tie cannot be known, whose title is a row the request may not move (TestTheSessionTitleTriggerIsTheBodyGoRenders)"),
+	"dispatch_node_visible":                 definer("graph_nodes' policy, and graph_tuples' through dispatch_tuple_end_visible: a node's rule by its kind reads its item's node, a recorded result's own issue and check issue from check_results by uuid, a role's held_by tuples and a session's pairs, so no policy reads graph_tuples, graph_nodes or check_results under row security and none recurses"),
 	"dispatch_tuple_end_visible":            definer("graph_tuples' policy: it reads the node an end of the tuple names as the owner, then judges it by dispatch_node_visible"),
 	"dispatch_broadcast_visible":            definer("broadcasts' policy: access.BroadcastClause reads the broadcast and every copy of it, and a copy to a session the viewer may not read must refuse the broadcast, not be skipped under row security; a policy of broadcasts may not read broadcasts again"),
 	"dispatch_workflow_node_visible":        definer("workflow_nodes' policy: it reads the node's part_of tuple, whose policy reads workflow_nodes, so the node's issue is resolved as the owner"),
@@ -223,9 +439,10 @@ var reviewedFunctionSecurity = map[string]functionSecurity{
 	"dispatch_pull_request_visible":         definer("the rule of a pull request for a row that holds no issue column, which pull_request_texts' and pull_request_reads_owed's policies ask: it reads the pull request's stored head row by its primary key as the owner and answers that row's own rule (dispatch_issue_or_repo_visible), or the repository rule where no head row is stored, so no policy reads pull_request_heads under row security"),
 	"dispatch_comment_visible":              definer("a row that belongs to a comment: reads the comment by id as the owner and asks dispatch_issue_or_document_visible, the rule comments' own policy asks"),
 	"dispatch_ask_visible":                  definer("a row that belongs to an ask: reads the ask by id as the owner and asks dispatch_issue_or_document_visible, the rule asks' own policy asks"),
-	"dispatch_message_row_visible":          definer("the one rule of a message, messages' policy: a message on an issue by dispatch_issue_visible, one on no issue by dispatch_message_visible"),
+	"dispatch_message_row_visible":          definer("the one rule of a message, messages' policy: a message on an issue by dispatch_issue_visible, one on no issue by dispatch_message_visible and dispatch_message_source_visible"),
 	"dispatch_message_id_visible":           definer("a row that belongs to a message: reads the message by id as the owner and asks dispatch_message_row_visible, the rule messages' own policy asks"),
-	"dispatch_event_row_visible":            definer("the one rule of an event, events' policy: by its project, its issue (dispatch_issue_visible), its document (dispatch_artifact_visible), open for a priority's or a group's write, else by dispatch_session_content_visible of the session it is addressed to"),
+	"dispatch_message_source_visible":       definer("a message on no issue that carries a project's text: reads the message's source_project by its primary key as the owner, so no policy reads messages under row security to reach it, and asks dispatch_sees_project of it; messages' rule, a message node's and a message event's ask it beside the conversation's"),
+	"dispatch_event_row_visible":            definer("the one rule of an event, events' policy: by its project, its issue (dispatch_issue_visible), its document (dispatch_artifact_visible), open for a priority's or a group's write, an ownerless references.published by dispatch_artifact_visible of its payload's artifact_id through dispatch_uuid_of, else by dispatch_session_content_visible of the session it is addressed to, and a message's event by dispatch_message_source_visible of the message it names as well"),
 	"dispatch_event_visible":                definer("a row that belongs to an event: reads the event by id as the owner and asks dispatch_event_row_visible, the rule events' own policy asks"),
 	"dispatch_check_result_visible":         definer("check_result_retractions' policy: reads the check result by id as the owner and asks dispatch_issue_visible of its issue, the rule check_results' own policy asks"),
 	"dispatch_priority_tuple_visible":       definer("priority_tuples' policy: applies the priority-tuple rule over both ends as the owner without inlining issues' policy into issue and priority listings"),
@@ -242,7 +459,7 @@ var reviewedFunctionSecurity = map[string]functionSecurity{
 	// settings alone.
 	"dispatch_search_record_maker_is_viewer": invoker,
 
-	// Plan D6's candidate functions (form F3, 20261129015910): each reads a GIN index that row
+	// The candidate functions (form F3, 20261129015910): each reads a GIN index that row
 	// security takes from the request role, a condition that is not leakproof, so it runs as its
 	// owner, applies its table's policy itself through the rule function that policy calls, and
 	// answers keys alone, which the statement reads under row security.
@@ -255,8 +472,12 @@ var reviewedFunctionSecurity = map[string]functionSecurity{
 	"dispatch_open_approval_asks":     definer("the open approval requests naming a document: jsonb_exists_any (?|) is not leakproof, so only the owner reads asks_open_approval_documents; it answers the ids of the requests asks' policy passes (dispatch_issue_or_document_visible), which the statement reads by key under row security"),
 	"dispatch_person_words_to":        definer("a session's answers: arraycontains (@>) and the predicate's ->> are not leakproof, so only the owner reads events_person_words_destinations; it answers the ids of the events events' policy passes (dispatch_event_row_visible), which the statement reads by key under row security"),
 	"dispatch_person_words_to_at_cut": definer("a session's answers at a past time: dispatch_person_words_to's read bounded by the cut too, which the events shadow cannot give a function that reads public.events; it answers the ids of the events events' policy passes (dispatch_event_row_visible), which the statement reads by key under row security"),
+	// The candidate reads of the failed receipts that main's command outcomes list (form F3,
+	// 20261207104620), through main's events_session_failed_message_deliveries (20261203222218).
+	"dispatch_session_failed_deliveries":        definer("a session's answers with command outcomes (sessionanswers' failedReceiptEvents): the actor's ->> and the predicate's ->> are not leakproof, so only the owner reads events_session_failed_message_deliveries by the session and the window's start; it answers the ids of the failed deliveries the session reported that events' policy passes (dispatch_event_row_visible), which the statement reads by key under row security"),
+	"dispatch_session_failed_deliveries_at_cut": definer("a session's answers with command outcomes at a past time: dispatch_session_failed_deliveries' read bounded by the cut too, which the events shadow cannot give a function that reads public.events; it answers the ids of the events events' policy passes (dispatch_event_row_visible), which the statement reads by key under row security"),
 
-	// Plan D6's owner lookups by visible keys (form F2, 20261129015910, 20261129152640,
+	// The owner lookups by visible keys (form F2, 20261129015910, 20261129152640,
 	// 20261129165558 and 20261129170856): each is given only keys of rows the caller read under row
 	// security, applies no rule, and answers keys alone, which the statement reads under row
 	// security.
@@ -264,27 +485,33 @@ var reviewedFunctionSecurity = map[string]functionSecurity{
 	"dispatch_ask_edit_events":            definer("an ask node's last editor (refs.loadAskNodes): the payload id's ->> is not leakproof, so only the owner reads events_ask_payload_id; it is given the id of an ask the caller read under row security, and answers the ids of that ask's ask.edited events, which the statement reads by key under row security"),
 	"dispatch_block_refs_by_source":       definer("heldByABlock's probe of block_refs: the document's uuid cast to text, which block_refs_to_source keys, calls uuid_out, which is not leakproof, so only the owner reads that index by all three columns; it is given the target and the from_id of a mention edge the caller read under row security, and answers the primary keys of that document's links to the target, which the probe reads by block_refs_pkey under row security"),
 	"dispatch_document_anchored_asks":     definer("graph_edges' anchored_to arm from an ask and the count of a document's anchored asks (refs' backlinkArms): the anchor's ->> and its cast are not leakproof, so only the owner reads asks_anchor_artifact; it is given the id of a document the caller read under row security, and answers the ids of the asks anchored to it, which the arm reads by key under row security"),
-	"dispatch_document_anchored_comments": definer("graph_edges' anchored_to arm from a comment and the count of a document's anchored comments (refs' backlinkArms): the anchor's ->> and its cast are not leakproof, so only the owner reads comments_anchor_artifact; it is given the id of a document the caller read under row security, and answers the ids of the comments anchored to it, which the arm reads by key under row security"),
+	"dispatch_document_anchored_comments": definer("graph_edges' anchored_to arm, refs' backlinkArms and docs' anchor reads: the anchor's ->> and cast are not leakproof, so only the owner reads comments_anchor_artifact; it is given a document id the caller read under row security, and answers ids alone, which each statement re-reads by primary key under row security"),
+
+	// Docs keys an ask by its anchor target, not its optional block document.
+	"dispatch_document_anchor_target_asks": definer("docs' anchor reads: the anchor's extraction, regex and cast are not leakproof, so only the owner reads asks_anchor_artifact_id; it is given a document id the caller holds under its owner's lock, applies no new visibility rule, and answers only ids of asks whose anchor names it, which each statement re-reads by primary key under row security with its original text and mark filters"),
 
 	// The asks' opening events at the present (form F2, 20261203222830): it is given only the ids of
 	// asks the caller read under row security, applies no rule, and answers an id of each such ask's
 	// own events.
 	"dispatch_ask_opened_event_ids": definer("every read of an ask at the present resolves its opening event (events.OpenedEventIDs): the payload id's ->> is not leakproof, so only the owner reads events_ask_payload_id; it is given the ids of the asks the caller read under row security, and answers the lowest id of each such ask's events of that index's types, the ask's opening event"),
 
-	// The api readers' lookups (plan D6 groups D and E, 20261129182417). Each F2 one is given a key
+	// The api readers' lookups (20261129182417). Each F2 one is given a key
 	// of a row the caller read under row security and answers the keys of that row's indexed rows;
 	// each F3 one applies the table's own rule function to every row it answers. The statement
 	// reads every row they answer by key under row security.
 	"dispatch_issue_backlog_move":     definer("the priorities read's backlog fault and the issue listing's ?moved=true (api's backlogMoveLateral): events_backlog_moves's predicate is not leakproof; it is given the key of an issue the caller read under row security, and answers that issue's newest move into a parked status with its actor"),
 	"dispatch_document_block_anchors": definer("a document's block reference counts (api's blockReferences): the anchors spell the block's document as text, which only the owner reads through asks_anchor_block_id_idx and comments_anchor_block_id_idx; it is given the id of a document the caller read under row security, and answers the kind and id of each comment and ask anchored to its blocks"),
 	"dispatch_session_asks":           definer("the agents list's open ask counts (api's agentOpenAskCounts), the open asks of an author session (api's listOpenAsks) and the ask list's author_session filter (api's listAsksV2): it is given the sessions the request names, keeps those the caller sees (dispatch_session_visible), and answers the ids of their asks through asks_session_author_created_at_id_idx, which the statement reads by key under row security"),
-	"dispatch_owner_windows":          definer("a document's or an item's block states and the windows a write of its windows drops (refs' BlockEmbeddingStates, windowsStatement): split_part is not leakproof, so only the owner reads embeddings_window_owner; it is given the address of a document or an item the caller read or writes under row security, and answers the ids of its windows of one kind, which the statement reads or deletes by key under row security"),
+	"dispatch_owner_windows":          definer("a document's or an item's block states, the windows a write of its windows drops (refs' BlockEmbeddingStates, windowsStatement), and a present search's own-window counts and nearest-window probes (api's searchOwnWindowLeg): split_part is not leakproof, so only the owner reads embeddings_window_owner; it is given the address of a document or an item the caller read or writes under row security, and answers the ids of its windows of one kind, which the statement reads or deletes by key under row security; search applies covered-block visibility before its count limit"),
 	"dispatch_session_last_event":     definer("the agents list's last activity and the known sessions (api's agentLastActivityQuery, knownSessionsStatement): it reads events_session_actor_created_at_idx as the owner and answers the newest event of the session that events' own rule function passes (F3)"),
 	"dispatch_person_answer_events":   definer("a person's answers (api's readMyAnswers): it reads events_ask_answered_by_user as the owner by the canonical login, and answers the ask.answered events that events' own rule function passes (F3)"),
 	"dispatch_person_ask_replies":     definer("a person's answers (api's readMyAnswers): it reads comments_ask_replies_by_user as the owner by the canonical login, and answers the replies that comments' own rule function passes (F3)"),
 	"dispatch_person_direct_roots":    definer("a person's Agent replies (api's unreadDirectRepliesCTE, myAgentRootFilter's reads): it reads messages_direct_roots as the owner by the lower-cased login, of one session or of every one, and answers the roots that messages' own rule function passes (F3)"),
 
-	// The results path's lookups (plan D6 group G, 20261129182417). Each reads its index by a
+	// The owner lookup of a session write's advice count (form F2, 20261210105051).
+	"dispatch_session_writes_since_person": definer("a session write's advice count (api's sessionWritesSinceHumanQuery): the session's id keys main's events_issue_session_writes as actor->>'id', which is not leakproof, so only the owner walks it and events_issue_person_events; it is given the key of the issue the write read under row security and the caller's own session, applies no rule, and answers at most 100 ids of that issue's events, which the statement counts by key under row security"),
+
+	// The results path's lookups (20261129182417). Each reads its index by a
 	// comparison without case (lower, not leakproof) as the owner, applies the table's own policy
 	// to every row, and answers keys alone, which the statement reads again under row security; a
 	// read-only caller's read lays the heads its request learned from GitHub beside them.
@@ -293,13 +520,14 @@ var reviewedFunctionSecurity = map[string]functionSecurity{
 	"dispatch_pull_request_heads_merged_from": definer("delivery's LandingOf: it is given a repository and a branch of a merge the caller read, reads pull_request_heads_merged_head_ref by the repository compared without case and the branch, and answers the keys of the merged heads pull_request_heads' policy passes"),
 	"dispatch_issue_links_at_url":             definer("delivery's attributionCandidates: it is given the spellings of a pull request's URL, or of a GitHub issue its text cites, reads issue_external_links_url_lower, and answers the URLs of the links issue_external_links' policy passes, which the statement reads by URL under row security"),
 
-	// The reads at a past time (plan D6, "Reads at a past time", 20261129182417): each shadow reads
+	// The reads at a past time (20261129182417): each shadow reads
 	// its present rows under row security and each row's events at the cut through a function
 	// given that row's values alone (form F2), which reads the event log as the owner: the
 	// payload's ->> keys of the partial indexes events_ask_state, events_comment_state,
 	// events_message_state, events_ask_follower and events_artifact_renamed are not leakproof, and
 	// a read of events by its owner under row security runs the events rule for each event. Each
-	// answers only what the row's own events say of that row.
+	// event lookup answers only what the row's own events say of that row; the rank setting lookup
+	// reads the visible project's present-row fallback under the setting's project rule.
 	"dispatch_issue_state_at":               definer("the issues shadow and the shadows of an issue's links and attachment: it is given the key of an issue the caller read under row security and a cut, and answers that issue's newest whole-issue event at the cut (events_issue_state)"),
 	"dispatch_issue_claim_at":               definer("the issues shadow's claim: it is given the key of an issue the caller read under row security and a cut, and answers that issue's newest claim event at the cut (events_issue_claim)"),
 	"dispatch_issue_changed_at":             definer("the issues shadow's updated_at: it is given the key of an issue the caller read under row security and a cut, and answers the latest created_at of that issue's events at the cut (events_issue_activity, events_issue_state)"),
@@ -307,32 +535,33 @@ var reviewedFunctionSecurity = map[string]functionSecurity{
 	"dispatch_project_issues_created_after": definer("the projects shadow's next_number: it is given the key of a project the caller read under row security and a cut, and answers how many of that project's issues were created after the cut"),
 	"dispatch_project_last_seq_at":          definer("the projects shadow's last_seq: it is given the key of a project the caller read under row security and a cut, and answers the newest seq of that project's own events at the cut"),
 	"dispatch_project_default_assignee_at":  definer("the projects shadow's default assignee: it is given the key of a project the caller read under row security and a cut, and answers that project's newest default assignee at the cut and whether a later one exists (events_project_setting)"),
-	"dispatch_project_settings_at":          definer("the projects shadow's gated steps, default repository and proven sessions: it is given the key of a project the caller read under row security and two times, and answers that project's newest project.created or project.updated payloads at the cut and whether a later one exists (events_project_setting)"),
+	"dispatch_project_settings_at":          definer("the projects shadow's gated steps, default repository and proven sessions, and the project_rank_orders shadow's rows and rank_order: it is given the key of a project the caller read under row security and two times, and answers that project's newest project.created or project.updated payloads at the cut and whether a later one exists (events_project_setting)"),
+	"dispatch_project_rank_order":           definer("the project_rank_orders shadow's present-row fallback: it is given the bare text key of a project the caller read under row security and reads only that project's setting through project_rank_orders_pkey; it applies the setting's own project rule, including the caller-role and all-public fast paths, since projects' own_project policy can pass a newly created project before the viewer lists it; PUBLIC cannot execute it, and dispatch_app needs its direct shadow call"),
 	"dispatch_ask_state_at":                 definer("the asks shadow and the statements of an ask's wording and anchor at a cut: it is given the id of an ask the caller read under row security and a cut, and answers that ask's newest state event at the cut (events_ask_state)"),
 	"dispatch_ask_state_after":              definer("the statements of an ask's wording and anchor at a cut: it is given the id of an ask the caller read under row security and a cut, and answers that ask's first state event after the cut (events_ask_state)"),
 	"dispatch_ask_handed_back_at":           definer("the asks shadow's handed_back_reply_id: it is given the id of an ask the caller read under row security and a cut, and answers the id of that ask's newest hand-back at the cut (events_ask_state)"),
 	"dispatch_ask_opened_by_session_at":     definer("the ask_followers shadow: it is given the id of an ask the caller read under row security and a cut, and answers the session that opened it, if a session did, at the cut (events_ask_state)"),
 	"dispatch_ask_follows_at":               definer("the ask_followers shadow: it is given the id of an ask the caller read under row security and a cut, and answers that ask's follows and unfollows at the cut (events_ask_follower)"),
 	"dispatch_ask_events_at":                definer("the reads at a cut built on asof.AskEventsAtCut (an ask's edits and answers, the asks' opening events, a copied ask's history, a session's answers): it is given the id of an ask the caller read under row security and a cut, and answers that ask's state events at the cut (events_ask_state)"),
-	"dispatch_ask_unchanged_after":          definer("a meaning search's test at a cut of a window's ask (asof.AskUnchangedAfter): it is given the id of an ask the caller read under row security and a cut, and answers whether every state event of that ask began at or before the cut (events_ask_state)"),
 	"dispatch_comment_created_at":           definer("the shadows of comments, asks, ask followers and comment deliveries: it is given the id of a comment the caller read under row security, or of the reply a delivery the caller read names, and a cut, and answers that comment's creating event at the cut (events_comment_state)"),
 	"dispatch_comment_state_at":             definer("the comments shadow and the statements of a comment's body and anchor at a cut: it is given the id of a comment the caller read under row security and a cut, and answers that comment's newest state event at the cut (events_comment_state)"),
 	"dispatch_comment_state_after":          definer("the statements of a comment's anchor at a cut: it is given the id of a comment the caller read under row security and a cut, and answers that comment's first state event after the cut (events_comment_state)"),
 	"dispatch_comment_rewrite_after":        definer("the comments shadow's body and the statement of a comment's body at a cut: it is given the id of a comment the caller read under row security and a cut, and answers that comment's first edit or delete after the cut (events_comment_state)"),
 	"dispatch_comment_rewrites_at":          definer("the comments shadow's body and a comment's history at a cut: it is given the id of a comment the caller read under row security, a cut and the time post_body_history began (which the caller reads, so no migration names schema_migrations), and answers how many of that comment's edits and deletes since that time are at the cut (events_comment_state)"),
-	"dispatch_comment_unchanged_after":      definer("a meaning search's test at a cut of a window's comment (asof.CommentUnchangedAfter): it is given the id of a comment the caller read under row security and a cut, and answers whether every state event of that comment began at or before the cut and one of them creates it (events_comment_state)"),
+	"dispatch_comment_unchanged_after":      definer("a meaning search's test at a cut of a window's comment (asof.CommentCreatedAndUnchanged): it is given the id of a comment the caller read under row security and a cut, and answers whether every state event of that comment began at or before the cut and one of them creates it (events_comment_state)"),
 	"dispatch_message_state_at":             definer("the messages shadow: it is given the id of a message the caller read under row security and a cut, and answers that message's newest state event at the cut (events_message_state)"),
 	"dispatch_message_rewrite_after":        definer("the messages shadow's body: it is given the id of a message the caller read under row security and a cut, and answers that message's first edit or delete after the cut (events_message_state)"),
 	"dispatch_message_rewrites_at":          definer("the messages shadow's body and a message's history at a cut: it is given the id of a message the caller read under row security, a cut and the time post_body_history began (which the caller reads, so no migration names schema_migrations), and answers how many of that message's edits and deletes since that time are at the cut (events_message_state)"),
-	"dispatch_message_unchanged_after":      definer("a meaning search's test at a cut of a window's message (asof.MessageUnchangedAfter): it is given the id of a message the caller read under row security and a cut, and answers whether every state event of that message began at or before the cut (events_message_state)"),
 	"dispatch_text_version_later_at":        definer("a keyword search's test at a cut of a version its words match (store.TextVersions.Holds): it is given the kind, id and event_seq of a version of search_text_versions the caller read under row security and a cut, and answers a later version of that version's item begun by the cut (search_text_versions_item_start, which holds no project_key, the column the table's policy reads); the search reads one bit of it, whether a later version exists, which may come from a version of a project the caller does not see: it only drops the older version from the search, as it does for a caller who sees every project, and reads nothing of the later version"),
 	"dispatch_comment_delivery_at":          definer("the comment_deliveries shadow: it is given the comment, target and attempt of a delivery the caller read under row security, the owner of that delivery's comment and a cut, and answers that attempt's newest receipt at the cut"),
 	"dispatch_message_delivery_at":          definer("the message_deliveries shadow: it is given the message and attempt of a delivery the caller read under row security, that message's issue and a cut, and answers that attempt's newest receipt at the cut"),
 	"dispatch_artifact_renamed_after":       definer("the artifacts shadow's name: it is given the id of a document the caller read under row security and a cut, and answers the name that document's first rename after the cut replaced (events_artifact_renamed)"),
 	"dispatch_artifact_last_seq_at":         definer("the artifacts shadow's last_seq: it is given the id of a document the caller read under row security and a cut, and answers the newest seq of that document's own events at the cut"),
+	"dispatch_artifact_first_retirement":    definer("the artifacts shadow's role before its first retirement: it is given the id and issue_key of a document the caller read under row security and answers the role recorded by that document's first document.retired event on its owner"),
+	"dispatch_artifact_retirement_at":       definer("the artifact_retirements shadow: it is given the id and issue_key of a document and its retirement the caller read under row security and a cut, and answers the time and payload of that document's newest document.retired event at the cut on its owner"),
 
-	// The search coverage counts' functions (20261124011834, replaced by 20261128230939, plan
-	// departure 16). The refresh and the three that write delta rows run inside a request's write
+	// The search coverage counts' functions (20261124011834, replaced by 20261128230939).
+	// The refresh and the three that write delta rows run inside a request's write
 	// and write deployment-wide rows of every project, so they run as their owner.
 	"search_coverage_issue_refresh":    definer("an issue's coverage state is computed from every input of the issue (its title, its primary document's latest version, its embeddings row and recorded source) and written to search_coverage_issues whatever the writer sees: it runs inside a request's write of any of those inputs, as dispatch_app"),
 	"search_coverage_issue_classes":    definer("search_coverage_issues' trigger: it writes the old and the new class of an issue as delta rows of search_coverage_project_deltas under the issue's project, rows of a deployment-wide count whatever the writer's viewer passes"),
@@ -352,7 +581,7 @@ var reviewedFunctionSecurity = map[string]functionSecurity{
 	// invoker is the owner that truncates.
 	"search_coverage_truncated": invoker,
 
-	// Plan D2's readers of the viewer settings: each reads only its own setting.
+	// The readers of the viewer settings: each reads only its own setting.
 	"dispatch_viewer_sees":       invoker,
 	"dispatch_viewer_open":       invoker,
 	"dispatch_viewer_person":     invoker,
@@ -370,7 +599,7 @@ var reviewedFunctionSecurity = map[string]functionSecurity{
 	"dispatch_canonical_login":        invoker,
 	"dispatch_caller_reads_every_row": invoker,
 
-	// Every other function on main, each run as its invoker (plan D5): a trigger function's writes
+	// Every other function on main, each run as its invoker: a trigger function's writes
 	// stay within the row the request wrote, and a helper reads what its caller may read.
 	"artifact_review_content_sha256_insert":   invoker,
 	"artifact_review_content_sha256_update":   invoker,
@@ -462,8 +691,8 @@ var reviewedFunctionSecurity = map[string]functionSecurity{
 	// GitHub's reads of a pull request (20261130131122 to 20261130131134), each run as its
 	// invoker.
 	//
-	// attribution_database_refusal reads pg_database alone (the migration's guard and its census
-	// call it), attribution_keys is a function of its arguments alone, and attribution_reading
+	// attribution_database_refusal reads pg_database alone (the migration's guard calls it),
+	// attribution_keys is a function of its arguments alone, and attribution_reading
 	// reads pg_proc alone: none reads a table of schema public, so none reads what its caller
 	// cannot.
 	"attribution_database_refusal": invoker,
@@ -514,16 +743,33 @@ var reviewedFunctionSecurity = map[string]functionSecurity{
 	// role including a request write as dispatch_app.
 	"document_search_items_queue": invoker,
 	"issues_search_items_queue":   invoker,
+	// main's 20261203165018 gives this function the owner bump of a message as well: it calls
+	// question_owner_bump with its own row's issue keys alone, which dispatch_app may call
+	// (20261211150005_dispatch_app_role) and which runs as its owner.
 	"messages_search_items_queue": invoker,
 	"search_items_queue_by_id":    invoker,
 
-	// main's stored priority membership (20261203101732, 20261203101733), whose writer
-	// 20261203101735 replaces: priority_members_lock takes an advisory transaction lock alone, and
-	// the two trigger functions only call priority_members_recompute, so each runs as its invoker.
+	// The stored priority membership, fields and rank writers run as the owner (20261206095646).
+	// The lock helpers write no table. The two invoker trigger functions only call the owner-run recompute.
 	"issues_priority_members_recompute":          invoker,
 	"priority_members_lock":                      invoker,
-	"priority_members_recompute":                 definer("the deferred constraint triggers on issues (issues_priority_members_insert, issues_priority_members_parent) and on priority_tuples (priority_tuples_priority_members) call it at the commit of each write, a request's among them, and as its invoker its walk and its climb along issues.parent_key read issues, and its seeds priority_tuples, under row security, so for a writer who does not see an ancestor issue it rewrote the target's rows without the membership that ancestor gives; it reads every issue and tuple as the owner (20261203101735), writes only priority_members and returns nothing"),
+	"priority_members_recompute":                 definer("the deferred issue and priority-tuple triggers and membership fill call it. It reads every issue and tuple, including hidden ancestors, writes membership with all current-base fields and chain copies, and appends its root debt in the same transaction; it returns void"),
 	"priority_tuples_priority_members_recompute": invoker,
+	"priority_members_mark_exclusive":            invoker, // It only marks the transaction's advisory lock mode with set_config.
+	"priority_members_lock_shared":               invoker, // It only takes the advisory transaction lock, shared or exclusive.
+	"priority_members_trigger_lock":              invoker, // It checks the isolation level and takes the advisory transaction lock.
+	"issues_priority_members_delete":             definer("the deferred issue-delete trigger deletes the old issue's member rows. The fast-path policy can hide those rows from the writer. It writes only that issue's rows and returns nothing (20261206095646)"),
+	"issues_priority_members_fields":             definer("the deferred issue-fields trigger updates the written issue's member rows. The fast-path policy can hide those rows from the writer. It writes only that issue's project, status, close and claim fields and returns nothing (20261206095646)"),
+	"issues_priority_members_pair":               definer("the deferred newest-event trigger updates the written issue's member rows. The fast-path policy can hide those rows from the writer. It writes only that issue's last_seq and newest-event pair and returns nothing (20261206095646)"),
+	"issues_priority_members_rank":               definer("the deferred rank trigger (20261206095643) updates the written issue's member rows. The fast-path policy can hide those rows from the writer. It writes only that issue's rank and returns nothing (20261206095646)"),
+	"priority_members_key_same":                  invoker,
+	"priority_members_chain_projects":            invoker,
+	"priority_members_owe":                       definer("appends a bounded inline issue key, or null for every key, to owner-only debt; reads no content and returns void"),
+	"issues_priority_members_owe":                definer("the issue source triggers record only owed keys, including old keys and the all-rows truncate sentinel; no member or chain is read"),
+	"priority_tuples_priority_members_owe":       definer("tuple source updates, deletes and truncates record only owed issue keys; no member or chain is read"),
+	"priority_members_copy":                      definer("only Dispatch-marked upkeep reads all issues and tuples to derive the copy; every ordinary insert clears it and every ordinary update preserves OLD"),
+	"priority_members_copy_key":                  definer("a key-naming ordinary update clears the copy using headers alone; no chain is read"),
+	"priority_members_owed":                      definer("after real ordinary inserts and key changes, records debt in the writer's own transaction and returns no project"),
 
 	// The writers of issue_sessions (20261204124951), which 20261204124955 replaces as security
 	// definer. events' constraint triggers on insert, update and delete run three of them, deferred
@@ -548,51 +794,172 @@ var reviewedFunctionSecurity = map[string]functionSecurity{
 	"issues_issue_resolved":           definer("the deferred constraint triggers on issues (issues_issue_resolved_insert, issues_issue_resolved_update), at the commit: it calls issue_resolved_recompute for the inserted or updated issue row's own key, a row the writer was allowed to write, and reads no table itself, so the recompute it calls runs as the owner whatever the writer sees; it returns nothing"),
 	"issue_components_issue_resolved": definer("the deferred constraint triggers on issue_components (issue_components_issue_resolved, issue_components_issue_resolved_moved), at the commit: it calls issue_resolved_recompute for the inserted, deleted or moved attachment row's own issue keys, a row the writer was allowed to write, and reads no table itself, so the recompute it calls runs as the owner whatever the writer sees; it returns nothing"),
 
-	// INFRA-7591's switch of R1's copied projects (20261206171403): the arrival triggers on
-	// dashboard_builds and server_processes and the trigger at the last graceful deregistration.
-	// Each writes rule_project_earlier_mark and rule_project_reading, the owner's alone (class OW,
-	// whose viewer passes no row to dispatch_app), and takes R1's gate; only the owner, the boot of a
-	// process on the system pool, writes either table, but the review keeps the switch the owner's
-	// whatever role fires them.
-	"rule_project_arrival":             definer("dashboard_builds' trigger for a publish of a build before R1's copies (rule_project_writer 0): it takes R1's gate exclusively and stamps rule_project_earlier_mark and rule_project_reading, rows the request role neither reads nor writes (class OW), and writes no other row; it returns the row unchanged"),
-	"rule_project_registration":        definer("server_processes' trigger for a registration of a build before R1's copies (rule_project_writer 0): it takes R1's gate exclusively under a 5 second lock_timeout and stamps rule_project_earlier_mark and rule_project_reading, rows the request role neither reads nor writes (class OW), and writes no other row; it returns the row unchanged"),
-	"rule_project_last_deregistration": definer("server_processes' trigger at a deletion of a row of this build (rule_project_writer 1): it counts the live rows at 1 and, where none is left, takes R1's gate exclusively and turns writing and reading off in rule_project_earlier_mark and rule_project_reading, rows the request role neither reads nor writes (class OW); it writes no other row"),
-
-	// INFRA-7591's readers of the switch and the viewer's projects (20261206171405). Each reads the
-	// owner-only switch tables or projects as the owner and answers no row: whether the copies are
-	// read or written, and the viewer's own set of projects.
-	"dispatch_rule_project_reading": definer("the lookups, dispatch_viewer_projects and the copy readers ask it, under the request role among others: it reads reading from rule_project_reading, a row the request role cannot read (class OW), and answers that boolean alone"),
-	"dispatch_rule_project_writing": definer("graphstore's repair and the ordered refs statements ask it, the second under the request role: it reads writing from rule_project_earlier_mark, a row the request role cannot read (class OW), tries R1's gate shared and locks the mark's row for key share or for share, and answers that boolean alone; it writes no table"),
-	"dispatch_viewer_project_keys":  definer("priority_members' policy and the copy readers ask it: it answers the keys dispatch_sees_project answers true for, the viewer's own keys and, for an open viewer, every public project, reading projects as the owner so no policy recurses through projects'"),
-	"dispatch_viewer_projects":      definer("each policy of R1's class asks it once for each scan: it answers dispatch_viewer_project_keys while dispatch_rule_project_reading answers true, and null otherwise"),
-	// dispatch_rule_project_refuse raises 40001 and reads nothing; dispatch_rule_project_columns
-	// answers a literal list of a table's columns of this change and reads nothing.
-	"dispatch_rule_project_refuse":  invoker,
-	"dispatch_rule_project_columns": invoker,
-	// The lookups of R1's copies (20261206171405), each run as its invoker: a lookup answers a
-	// project key, not a yes or no, so run by dispatch_app it reads under row security and answers
-	// nothing about a row the viewer cannot see; only this change's trigger functions and its fill
-	// call one, as the owner.
-	"dispatch_rule_project_of_artifact":            invoker,
-	"dispatch_rule_project_of_ask":                 invoker,
-	"dispatch_rule_project_of_block_node":          invoker,
-	"dispatch_rule_project_of_check_result":        invoker,
-	"dispatch_rule_project_of_comment":             invoker,
-	"dispatch_rule_project_of_document":            invoker,
-	"dispatch_rule_project_of_document_by_ref_key": invoker,
-	"dispatch_rule_project_of_embedding_window":    invoker,
-	"dispatch_rule_project_of_event":               invoker,
-	"dispatch_rule_project_of_event_row":           invoker,
-	"dispatch_rule_project_of_going_request":       invoker,
-	"dispatch_rule_project_of_issue":               invoker,
-	"dispatch_rule_project_of_issue_or_document":   invoker,
-	"dispatch_rule_project_of_message":             invoker,
-	"dispatch_rule_project_of_node":                invoker,
-	"dispatch_rule_project_of_project":             invoker,
-	"dispatch_rule_project_of_pull_request":        invoker,
-	"dispatch_rule_project_of_ref_end":             invoker,
-	"dispatch_rule_project_of_workflow_node":       invoker,
-	"dispatch_rule_project_of_workflow_tuple":      invoker,
+	"rule_project_arrival":                             definer("dashboard_builds' trigger for a publish before copied projects: it takes the gate exclusively and stamps the owner-only rule_project_earlier_mark and rule_project_reading; it returns the row unchanged"),
+	"rule_project_registration":                        definer("server_processes' trigger for an earlier registration: it takes the gate exclusively under a 5 second lock_timeout and stamps the owner-only rule_project_earlier_mark and rule_project_reading; it returns the row unchanged"),
+	"rule_project_last_deregistration":                 definer("server_processes' deletion trigger: it counts live copied-project writers and, when none remains, takes the gate exclusively and turns writing and reading off in the owner-only switch tables"),
+	"dispatch_rule_project_reading":                    definer("the lookups and copy readers read the owner-only reading switch through it; it returns only that boolean"),
+	"dispatch_rule_project_writing":                    definer("the copy writers read the owner-only writing switch through it; it tries the gate shared and locks the mark for key share or for share, returns only that boolean and writes no table"),
+	"dispatch_viewer_project_keys":                     definer("it returns only the viewer's project keys and, for an open viewer, every public project's key, reading projects as owner to avoid policy recursion"),
+	"dispatch_viewer_projects":                         definer("each copied-project policy reads it once per scan: it returns dispatch_viewer_project_keys while reading is on, and null otherwise"),
+	"dispatch_rule_project_refuse":                     invoker,
+	"dispatch_rule_project_columns":                    invoker,
+	"dispatch_rule_project_of_artifact":                invoker,
+	"dispatch_rule_project_of_ask":                     invoker,
+	"dispatch_rule_project_of_block_node":              invoker,
+	"dispatch_rule_project_of_check_result":            invoker,
+	"dispatch_rule_project_of_comment":                 invoker,
+	"dispatch_rule_project_of_document":                invoker,
+	"dispatch_rule_project_of_document_by_ref_key":     invoker,
+	"dispatch_rule_project_of_embedding_window":        invoker,
+	"dispatch_rule_project_of_event":                   invoker,
+	"dispatch_rule_project_of_event_row":               invoker,
+	"dispatch_rule_project_of_going_request":           invoker,
+	"dispatch_rule_project_of_issue":                   invoker,
+	"dispatch_rule_project_of_issue_or_document":       invoker,
+	"dispatch_rule_project_of_message":                 invoker,
+	"dispatch_rule_project_of_node":                    invoker,
+	"dispatch_rule_project_of_pull_request":            invoker,
+	"dispatch_rule_project_of_ref_end":                 invoker,
+	"dispatch_rule_project_of_workflow_node":           invoker,
+	"dispatch_rule_project_of_workflow_tuple":          invoker,
+	"dispatch_rule_project_of_message_source":          invoker,
+	"dispatch_rule_project_of_message_party":           invoker,
+	"dispatch_rule_project_of_node_check":              invoker,
+	"dispatch_rule_project_of_node_source":             invoker,
+	"dispatch_rule_project_of_ref_source":              invoker,
+	"dispatch_rule_project_of_event_source_row":        invoker,
+	"dispatch_rule_project_of_event_source":            invoker,
+	"dispatch_rule_project_of_window_source":           invoker,
+	"dispatch_rule_project_copy_plan":                  invoker,
+	"dispatch_rule_project_row_key":                    invoker,
+	"dispatch_rule_project_keys":                       invoker,
+	"dispatch_rule_project_own_copy_update":            definer("base invoker trigger guards call it under dispatch_app to check whether the current transaction's owner-only fill or upkeep marker recorded a copy-only update for the given row; it is stable, reads only rule_project_fill and rule_project_own_updates, writes nothing, and returns only that boolean"),
+	"dispatch_rule_project_edges":                      invoker,
+	"dispatch_rule_project_cascade_plan":               invoker,
+	"dispatch_rule_project_repair":                     invoker,
+	"dispatch_rule_project_lock_source":                definer("the source's BEFORE UPDATE trigger upgrades only a changed followed row to FOR UPDATE, so another writer's locking lookup skips it rather than copying its old scope; it returns that same NEW row"),
+	"dispatch_rule_project_refuse_isolation":           definer("source-write triggers read the owner-only copies switch and refuse source deletes, changes and truncates above READ COMMITTED while upkeep acts; they return no additional data"),
+	"graph_nodes_refuse_project_move":                  definer("the node's bounded BEFORE trigger reads the owner-only switch and refuses removal or a change of the identity or an already set project while upkeep acts; it writes no row"),
+	"graph_nodes_refuse_truncate":                      definer("the bounded statement trigger reads the owner-only switch and refuses graph-node truncation while upkeep acts; it writes no row"),
+	"dispatch_rule_project_workflow":                   definer("workflow BEFORE triggers check the owner-only switch and trusted upkeep markers, serialize new nodes and part_of writes before their first lookup, and refuse ordinary workflow writes above READ COMMITTED; copy-only fill updates take no workflow advisory lock"),
+	"pull_request_texts_rule_project_keep":             definer("the later BEFORE UPDATE trigger reads trusted upkeep markers and restores only the seven derived values of a marked copy-only update, preserving the unchanged attribution_reading identity; every ordinary write keeps the base behavior"),
+	"dispatch_rule_project_source":                     definer("source AFTER triggers repair only dependent copied-project columns as owner, including rows hidden from the source writer, using source-row transition tables or the old and new followed keys; fill transactions are recognized through their owner-only filling_xact record"),
+	"dispatch_viewer_has_a_party":                      invoker,
+	"dispatch_message_party_visible":                   definer("copied-project policies and owner readers check conversation party visibility for a message carrying source_project without re-looking up the held project; stable, reads only messages and party rules, returns boolean"),
+	"dispatch_node_party_visible":                      definer("copied-project policies check conversation party visibility for a message_block node's owner without re-looking up the held source project; stable, reads only graph_nodes and party rules, returns boolean"),
+	"dispatch_result_missing_visible":                  definer("copied-project policies fall back to the base result rule only for the missing project copy of a check_results row; stable, reads only check_results and issue rules, returns boolean"),
+	"dispatch_event_session_visible":                   definer("copied-project policies check session content visibility for an ownerless message event carrying source_project without re-looking up the held project; stable, reads only events and session rules, returns boolean"),
+	"dispatch_block_address_visible":                   definer("copied-project reference policies evaluate block-address matches against the statement-cached viewer projects set, falling back to party rules only for session documents; stable, reads only document_blocks and artifacts, returns boolean"),
+	"dispatch_ref_from_visible":                        definer("copied-project reference gate evaluates only the from-end of a refs row whose from copy is empty; stable, returns boolean"),
+	"dispatch_ref_to_visible":                          definer("copied-project reference gate evaluates only the to-end of a refs row whose to copy is empty, using the statement-cached viewer projects set; stable, returns boolean"),
+	"dispatch_bm25_item_matches_for_projects":          definer("correlated BM25 item matcher taking the caller's statement-cached viewer projects set so one outer InitPlan serves every candidate row while falling back to base rules when copies are off or empty; stable, returns matching item key alone"),
+	"artifact_retirements_rule_project_copy":           definer("the table's BEFORE INSERT/UPDATE trigger derives only its copied-project columns from canonical locking lookups as owner, including sources hidden from the writer; request-role copy-only writes retain OLD, and writing-off paths read no source and take no upkeep lock"),
+	"artifact_reviews_rule_project_copy":               definer("the table's BEFORE INSERT/UPDATE trigger derives only its copied-project columns from canonical locking lookups as owner, including sources hidden from the writer; request-role copy-only writes retain OLD, and writing-off paths read no source and take no upkeep lock"),
+	"artifact_versions_rule_project_copy":              definer("the table's BEFORE INSERT/UPDATE trigger derives only its copied-project columns from canonical locking lookups as owner, including sources hidden from the writer; request-role copy-only writes retain OLD, and writing-off paths read no source and take no upkeep lock"),
+	"artifacts_rule_project_copy":                      definer("the table's BEFORE INSERT/UPDATE trigger derives only its copied-project columns from canonical locking lookups as owner, including sources hidden from the writer; request-role copy-only writes retain OLD, and writing-off paths read no source and take no upkeep lock"),
+	"ask_block_refs_rule_project_copy":                 definer("the table's BEFORE INSERT/UPDATE trigger derives only its copied-project columns from canonical locking lookups as owner, including sources hidden from the writer; request-role copy-only writes retain OLD, and writing-off paths read no source and take no upkeep lock"),
+	"ask_block_state_rule_project_copy":                definer("the table's BEFORE INSERT/UPDATE trigger derives only its copied-project columns from canonical locking lookups as owner, including sources hidden from the writer; request-role copy-only writes retain OLD, and writing-off paths read no source and take no upkeep lock"),
+	"ask_block_texts_rule_project_copy":                definer("the table's BEFORE INSERT/UPDATE trigger derives only its copied-project columns from canonical locking lookups as owner, including sources hidden from the writer; request-role copy-only writes retain OLD, and writing-off paths read no source and take no upkeep lock"),
+	"ask_blocks_rule_project_copy":                     definer("the table's BEFORE INSERT/UPDATE trigger derives only its copied-project columns from canonical locking lookups as owner, including sources hidden from the writer; request-role copy-only writes retain OLD, and writing-off paths read no source and take no upkeep lock"),
+	"ask_followers_rule_project_copy":                  definer("the table's BEFORE INSERT/UPDATE trigger derives only its copied-project columns from canonical locking lookups as owner, including sources hidden from the writer; request-role copy-only writes retain OLD, and writing-off paths read no source and take no upkeep lock"),
+	"ask_rewrites_rule_project_copy":                   definer("the table's BEFORE INSERT/UPDATE trigger derives only its copied-project columns from canonical locking lookups as owner, including sources hidden from the writer; request-role copy-only writes retain OLD, and writing-off paths read no source and take no upkeep lock"),
+	"asks_rule_project_copy":                           definer("the table's BEFORE INSERT/UPDATE trigger derives only its copied-project columns from canonical locking lookups as owner, including sources hidden from the writer; request-role copy-only writes retain OLD, and writing-off paths read no source and take no upkeep lock"),
+	"block_refs_rule_project_copy":                     definer("the table's BEFORE INSERT/UPDATE trigger derives only its copied-project columns from canonical locking lookups as owner, including sources hidden from the writer; request-role copy-only writes retain OLD, and writing-off paths read no source and take no upkeep lock"),
+	"check_result_retractions_rule_project_copy":       definer("the table's BEFORE INSERT/UPDATE trigger derives only its copied-project columns from canonical locking lookups as owner, including sources hidden from the writer; request-role copy-only writes retain OLD, and writing-off paths read no source and take no upkeep lock"),
+	"check_results_rule_project_copy":                  definer("the table's BEFORE INSERT/UPDATE trigger derives only its copied-project columns from canonical locking lookups as owner, including sources hidden from the writer; request-role copy-only writes retain OLD, and writing-off paths read no source and take no upkeep lock"),
+	"comment_block_refs_rule_project_copy":             definer("the table's BEFORE INSERT/UPDATE trigger derives only its copied-project columns from canonical locking lookups as owner, including sources hidden from the writer; request-role copy-only writes retain OLD, and writing-off paths read no source and take no upkeep lock"),
+	"comment_block_state_rule_project_copy":            definer("the table's BEFORE INSERT/UPDATE trigger derives only its copied-project columns from canonical locking lookups as owner, including sources hidden from the writer; request-role copy-only writes retain OLD, and writing-off paths read no source and take no upkeep lock"),
+	"comment_block_texts_rule_project_copy":            definer("the table's BEFORE INSERT/UPDATE trigger derives only its copied-project columns from canonical locking lookups as owner, including sources hidden from the writer; request-role copy-only writes retain OLD, and writing-off paths read no source and take no upkeep lock"),
+	"comment_blocks_rule_project_copy":                 definer("the table's BEFORE INSERT/UPDATE trigger derives only its copied-project columns from canonical locking lookups as owner, including sources hidden from the writer; request-role copy-only writes retain OLD, and writing-off paths read no source and take no upkeep lock"),
+	"comment_deliveries_rule_project_copy":             definer("the table's BEFORE INSERT/UPDATE trigger derives only its copied-project columns from canonical locking lookups as owner, including sources hidden from the writer; request-role copy-only writes retain OLD, and writing-off paths read no source and take no upkeep lock"),
+	"comment_fallback_copies_rule_project_copy":        definer("the table's BEFORE INSERT/UPDATE trigger derives only its copied-project columns from canonical locking lookups as owner, including sources hidden from the writer; request-role copy-only writes retain OLD, and writing-off paths read no source and take no upkeep lock"),
+	"comment_mentions_rule_project_copy":               definer("the table's BEFORE INSERT/UPDATE trigger derives only its copied-project columns from canonical locking lookups as owner, including sources hidden from the writer; request-role copy-only writes retain OLD, and writing-off paths read no source and take no upkeep lock"),
+	"comment_thread_follows_rule_project_copy":         definer("the table's BEFORE INSERT/UPDATE trigger derives only its copied-project columns from canonical locking lookups as owner, including sources hidden from the writer; request-role copy-only writes retain OLD, and writing-off paths read no source and take no upkeep lock"),
+	"comment_watermarks_rule_project_copy":             definer("the table's BEFORE INSERT/UPDATE trigger derives only its copied-project columns from canonical locking lookups as owner, including sources hidden from the writer; request-role copy-only writes retain OLD, and writing-off paths read no source and take no upkeep lock"),
+	"comments_rule_project_copy":                       definer("the table's BEFORE INSERT/UPDATE trigger derives only its copied-project columns from canonical locking lookups as owner, including sources hidden from the writer; request-role copy-only writes retain OLD, and writing-off paths read no source and take no upkeep lock"),
+	"decision_keeps_rule_project_copy":                 definer("the table's BEFORE INSERT/UPDATE trigger derives only its copied-project columns from canonical locking lookups as owner, including sources hidden from the writer; request-role copy-only writes retain OLD, and writing-off paths read no source and take no upkeep lock"),
+	"definitions_rule_project_copy":                    definer("the table's BEFORE INSERT/UPDATE trigger derives only its copied-project columns from canonical locking lookups as owner, including sources hidden from the writer; request-role copy-only writes retain OLD, and writing-off paths read no source and take no upkeep lock"),
+	"delivery_pull_requests_rule_project_copy":         definer("the table's BEFORE INSERT/UPDATE trigger derives only its copied-project columns from canonical locking lookups as owner, including sources hidden from the writer; request-role copy-only writes retain OLD, and writing-off paths read no source and take no upkeep lock"),
+	"design_gates_rule_project_copy":                   definer("the table's BEFORE INSERT/UPDATE trigger derives only its copied-project columns from canonical locking lookups as owner, including sources hidden from the writer; request-role copy-only writes retain OLD, and writing-off paths read no source and take no upkeep lock"),
+	"doc_ask_block_authors_rule_project_copy":          definer("the table's BEFORE INSERT/UPDATE trigger derives only its copied-project columns from canonical locking lookups as owner, including sources hidden from the writer; request-role copy-only writes retain OLD, and writing-off paths read no source and take no upkeep lock"),
+	"doc_checkpoints_rule_project_copy":                definer("the table's BEFORE INSERT/UPDATE trigger derives only its copied-project columns from canonical locking lookups as owner, including sources hidden from the writer; request-role copy-only writes retain OLD, and writing-off paths read no source and take no upkeep lock"),
+	"doc_closed_edit_sources_rule_project_copy":        definer("the table's BEFORE INSERT/UPDATE trigger derives only its copied-project columns from canonical locking lookups as owner, including sources hidden from the writer; request-role copy-only writes retain OLD, and writing-off paths read no source and take no upkeep lock"),
+	"doc_conditional_edit_queue_rule_project_copy":     definer("the table's BEFORE INSERT/UPDATE trigger derives only its copied-project columns from canonical locking lookups as owner, including sources hidden from the writer; request-role copy-only writes retain OLD, and writing-off paths read no source and take no upkeep lock"),
+	"doc_pending_authors_rule_project_copy":            definer("the table's BEFORE INSERT/UPDATE trigger derives only its copied-project columns from canonical locking lookups as owner, including sources hidden from the writer; request-role copy-only writes retain OLD, and writing-off paths read no source and take no upkeep lock"),
+	"doc_retired_clients_rule_project_copy":            definer("the table's BEFORE INSERT/UPDATE trigger derives only its copied-project columns from canonical locking lookups as owner, including sources hidden from the writer; request-role copy-only writes retain OLD, and writing-off paths read no source and take no upkeep lock"),
+	"doc_snapshots_rule_project_copy":                  definer("the table's BEFORE INSERT/UPDATE trigger derives only its copied-project columns from canonical locking lookups as owner, including sources hidden from the writer; request-role copy-only writes retain OLD, and writing-off paths read no source and take no upkeep lock"),
+	"doc_updates_rule_project_copy":                    definer("the table's BEFORE INSERT/UPDATE trigger derives only its copied-project columns from canonical locking lookups as owner, including sources hidden from the writer; request-role copy-only writes retain OLD, and writing-off paths read no source and take no upkeep lock"),
+	"document_block_texts_rule_project_copy":           definer("the table's BEFORE INSERT/UPDATE trigger derives only its copied-project columns from canonical locking lookups as owner, including sources hidden from the writer; request-role copy-only writes retain OLD, and writing-off paths read no source and take no upkeep lock"),
+	"document_block_versions_rule_project_copy":        definer("the table's BEFORE INSERT/UPDATE trigger derives only its copied-project columns from canonical locking lookups as owner, including sources hidden from the writer; request-role copy-only writes retain OLD, and writing-off paths read no source and take no upkeep lock"),
+	"document_blocks_rule_project_copy":                definer("the table's BEFORE INSERT/UPDATE trigger derives only its copied-project columns from canonical locking lookups as owner, including sources hidden from the writer; request-role copy-only writes retain OLD, and writing-off paths read no source and take no upkeep lock"),
+	"document_edit_notices_rule_project_copy":          definer("the table's BEFORE INSERT/UPDATE trigger derives only its copied-project columns from canonical locking lookups as owner, including sources hidden from the writer; request-role copy-only writes retain OLD, and writing-off paths read no source and take no upkeep lock"),
+	"document_indexed_versions_rule_project_copy":      definer("the table's BEFORE INSERT/UPDATE trigger derives only its copied-project columns from canonical locking lookups as owner, including sources hidden from the writer; request-role copy-only writes retain OLD, and writing-off paths read no source and take no upkeep lock"),
+	"document_search_rule_project_copy":                definer("the table's BEFORE INSERT/UPDATE trigger derives only its copied-project columns from canonical locking lookups as owner, including sources hidden from the writer; request-role copy-only writes retain OLD, and writing-off paths read no source and take no upkeep lock"),
+	"embedding_issue_sources_rule_project_copy":        definer("the table's BEFORE INSERT/UPDATE trigger derives only its copied-project columns from canonical locking lookups as owner, including sources hidden from the writer; request-role copy-only writes retain OLD, and writing-off paths read no source and take no upkeep lock"),
+	"embedding_window_states_rule_project_copy":        definer("the table's BEFORE INSERT/UPDATE trigger derives only its copied-project columns from canonical locking lookups as owner, including sources hidden from the writer; request-role copy-only writes retain OLD, and writing-off paths read no source and take no upkeep lock"),
+	"event_write_ids_rule_project_copy":                definer("the table's BEFORE INSERT/UPDATE trigger derives only its copied-project columns from canonical locking lookups as owner, including sources hidden from the writer; request-role copy-only writes retain OLD, and writing-off paths read no source and take no upkeep lock"),
+	"events_rule_project_copy":                         definer("the table's BEFORE INSERT/UPDATE trigger derives only its copied-project columns from canonical locking lookups as owner, including sources hidden from the writer; request-role copy-only writes retain OLD, and writing-off paths read no source and take no upkeep lock"),
+	"going_events_rule_project_copy":                   definer("the table's BEFORE INSERT/UPDATE trigger derives only its copied-project columns from canonical locking lookups as owner, including sources hidden from the writer; request-role copy-only writes retain OLD, and writing-off paths read no source and take no upkeep lock"),
+	"going_request_posts_rule_project_copy":            definer("the table's BEFORE INSERT/UPDATE trigger derives only its copied-project columns from canonical locking lookups as owner, including sources hidden from the writer; request-role copy-only writes retain OLD, and writing-off paths read no source and take no upkeep lock"),
+	"graph_nodes_rule_project_copy":                    definer("the table's BEFORE INSERT/UPDATE trigger derives only its copied-project columns from canonical locking lookups as owner, including sources hidden from the writer; request-role copy-only writes retain OLD, and writing-off paths read no source and take no upkeep lock"),
+	"graph_tuples_rule_project_copy":                   definer("the table's BEFORE INSERT/UPDATE trigger derives only its copied-project columns from canonical locking lookups as owner, including sources hidden from the writer; request-role copy-only writes retain OLD, and writing-off paths read no source and take no upkeep lock"),
+	"handoffs_rule_project_copy":                       definer("the table's BEFORE INSERT/UPDATE trigger derives only its copied-project columns from canonical locking lookups as owner, including sources hidden from the writer; request-role copy-only writes retain OLD, and writing-off paths read no source and take no upkeep lock"),
+	"issue_components_rule_project_copy":               definer("the table's BEFORE INSERT/UPDATE trigger derives only its copied-project columns from canonical locking lookups as owner, including sources hidden from the writer; request-role copy-only writes retain OLD, and writing-off paths read no source and take no upkeep lock"),
+	"issue_external_links_rule_project_copy":           definer("the table's BEFORE INSERT/UPDATE trigger derives only its copied-project columns from canonical locking lookups as owner, including sources hidden from the writer; request-role copy-only writes retain OLD, and writing-off paths read no source and take no upkeep lock"),
+	"issue_links_rule_project_copy":                    definer("the table's BEFORE INSERT/UPDATE trigger derives only its copied-project columns from canonical locking lookups as owner, including sources hidden from the writer; request-role copy-only writes retain OLD, and writing-off paths read no source and take no upkeep lock"),
+	"issue_role_holders_rule_project_copy":             definer("the table's BEFORE INSERT/UPDATE trigger derives only its copied-project columns from canonical locking lookups as owner, including sources hidden from the writer; request-role copy-only writes retain OLD, and writing-off paths read no source and take no upkeep lock"),
+	"issue_role_session_holders_rule_project_copy":     definer("the table's BEFORE INSERT/UPDATE trigger derives only its copied-project columns from canonical locking lookups as owner, including sources hidden from the writer; request-role copy-only writes retain OLD, and writing-off paths read no source and take no upkeep lock"),
+	"issue_sessions_rule_project_copy":                 definer("the table's BEFORE INSERT/UPDATE trigger derives only its copied-project columns from canonical locking lookups as owner, including sources hidden from the writer; request-role copy-only writes retain OLD, and writing-off paths read no source and take no upkeep lock"),
+	"kept_delivery_expiries_rule_project_copy":         definer("the table's BEFORE INSERT/UPDATE trigger derives only its copied-project columns from canonical locking lookups as owner, including sources hidden from the writer; request-role copy-only writes retain OLD, and writing-off paths read no source and take no upkeep lock"),
+	"message_block_refs_rule_project_copy":             definer("the table's BEFORE INSERT/UPDATE trigger derives only its copied-project columns from canonical locking lookups as owner, including sources hidden from the writer; request-role copy-only writes retain OLD, and writing-off paths read no source and take no upkeep lock"),
+	"message_block_state_rule_project_copy":            definer("the table's BEFORE INSERT/UPDATE trigger derives only its copied-project columns from canonical locking lookups as owner, including sources hidden from the writer; request-role copy-only writes retain OLD, and writing-off paths read no source and take no upkeep lock"),
+	"message_blocks_rule_project_copy":                 definer("the table's BEFORE INSERT/UPDATE trigger derives only its copied-project columns from canonical locking lookups as owner, including sources hidden from the writer; request-role copy-only writes retain OLD, and writing-off paths read no source and take no upkeep lock"),
+	"message_deliveries_rule_project_copy":             definer("the table's BEFORE INSERT/UPDATE trigger derives only its copied-project columns from canonical locking lookups as owner, including sources hidden from the writer; request-role copy-only writes retain OLD, and writing-off paths read no source and take no upkeep lock"),
+	"message_send_request_keys_rule_project_copy":      definer("the table's BEFORE INSERT/UPDATE trigger derives only its copied-project columns from canonical locking lookups as owner, including sources hidden from the writer; request-role copy-only writes retain OLD, and writing-off paths read no source and take no upkeep lock"),
+	"messages_rule_project_copy":                       definer("the table's BEFORE INSERT/UPDATE trigger derives only its copied-project columns from canonical locking lookups as owner, including sources hidden from the writer; request-role copy-only writes retain OLD, and writing-off paths read no source and take no upkeep lock"),
+	"outbox_role_copy_expiries_rule_project_copy":      definer("the table's BEFORE INSERT/UPDATE trigger derives only its copied-project columns from canonical locking lookups as owner, including sources hidden from the writer; request-role copy-only writes retain OLD, and writing-off paths read no source and take no upkeep lock"),
+	"outbox_role_undelivered_notes_rule_project_copy":  definer("the table's BEFORE INSERT/UPDATE trigger derives only its copied-project columns from canonical locking lookups as owner, including sources hidden from the writer; request-role copy-only writes retain OLD, and writing-off paths read no source and take no upkeep lock"),
+	"post_body_history_rule_project_copy":              definer("the table's BEFORE INSERT/UPDATE trigger derives only its copied-project columns from canonical locking lookups as owner, including sources hidden from the writer; request-role copy-only writes retain OLD, and writing-off paths read no source and take no upkeep lock"),
+	"priority_tuples_rule_project_copy":                definer("the table's BEFORE INSERT/UPDATE trigger derives only its copied-project columns from canonical locking lookups as owner, including sources hidden from the writer; request-role copy-only writes retain OLD, and writing-off paths read no source and take no upkeep lock"),
+	"project_access_changes_rule_project_copy":         definer("the table's BEFORE INSERT/UPDATE trigger derives only its copied-project columns from canonical locking lookups as owner, including sources hidden from the writer; request-role copy-only writes retain OLD, and writing-off paths read no source and take no upkeep lock"),
+	"pull_request_attribution_moves_rule_project_copy": definer("the table's BEFORE INSERT/UPDATE trigger derives only its copied-project columns from canonical locking lookups as owner, including sources hidden from the writer; request-role copy-only writes retain OLD, and writing-off paths read no source and take no upkeep lock"),
+	"pull_request_heads_rule_project_copy":             definer("the table's BEFORE INSERT/UPDATE trigger derives only its copied-project columns from canonical locking lookups as owner, including sources hidden from the writer; request-role copy-only writes retain OLD, and writing-off paths read no source and take no upkeep lock"),
+	"pull_request_reads_owed_rule_project_copy":        definer("the table's BEFORE INSERT/UPDATE trigger derives only its copied-project columns from canonical locking lookups as owner, including sources hidden from the writer; request-role copy-only writes retain OLD, and writing-off paths read no source and take no upkeep lock"),
+	"pull_request_texts_rule_project_copy":             definer("the table's BEFORE INSERT/UPDATE trigger derives only its copied-project columns from canonical locking lookups as owner, including sources hidden from the writer; request-role copy-only writes retain OLD, and writing-off paths read no source and take no upkeep lock"),
+	"question_document_revisions_rule_project_copy":    definer("the table's BEFORE INSERT/UPDATE trigger derives only its copied-project columns from canonical locking lookups as owner, including sources hidden from the writer; request-role copy-only writes retain OLD, and writing-off paths read no source and take no upkeep lock"),
+	"question_owner_revisions_rule_project_copy":       definer("the table's BEFORE INSERT/UPDATE trigger derives only its copied-project columns from canonical locking lookups as owner, including sources hidden from the writer; request-role copy-only writes retain OLD, and writing-off paths read no source and take no upkeep lock"),
+	"question_version_revisions_rule_project_copy":     definer("the table's BEFORE INSERT/UPDATE trigger derives only its copied-project columns from canonical locking lookups as owner, including sources hidden from the writer; request-role copy-only writes retain OLD, and writing-off paths read no source and take no upkeep lock"),
+	"reference_excerpt_freshness_rule_project_copy":    definer("the table's BEFORE INSERT/UPDATE trigger derives only its copied-project columns from canonical locking lookups as owner, including sources hidden from the writer; request-role copy-only writes retain OLD, and writing-off paths read no source and take no upkeep lock"),
+	"reference_excerpt_owed_rule_project_copy":         definer("the table's BEFORE INSERT/UPDATE trigger derives only its copied-project columns from canonical locking lookups as owner, including sources hidden from the writer; request-role copy-only writes retain OLD, and writing-off paths read no source and take no upkeep lock"),
+	"refs_rule_project_copy":                           definer("the table's BEFORE INSERT/UPDATE trigger derives only its copied-project columns from canonical locking lookups as owner, including sources hidden from the writer; request-role copy-only writes retain OLD, and writing-off paths read no source and take no upkeep lock"),
+	"search_coverage_issues_rule_project_copy":         definer("the table's BEFORE INSERT/UPDATE trigger derives only its copied-project columns from canonical locking lookups as owner, including sources hidden from the writer; request-role copy-only writes retain OLD, and writing-off paths read no source and take no upkeep lock"),
+	"search_term_queue_rule_project_copy":              definer("the table's BEFORE INSERT/UPDATE trigger derives only its copied-project columns from canonical locking lookups as owner, including sources hidden from the writer; request-role copy-only writes retain OLD, and writing-off paths read no source and take no upkeep lock"),
+	"search_text_versions_spec_rule_project_copy":      definer("the table's BEFORE INSERT/UPDATE trigger derives only its copied-project columns from canonical locking lookups as owner, including sources hidden from the writer; request-role copy-only writes retain OLD, and writing-off paths read no source and take no upkeep lock"),
+	"user_agent_thread_dismissed_rule_project_copy":    definer("the table's BEFORE INSERT/UPDATE trigger derives only its copied-project columns from canonical locking lookups as owner, including sources hidden from the writer; request-role copy-only writes retain OLD, and writing-off paths read no source and take no upkeep lock"),
+	"user_ask_snooze_rule_project_copy":                definer("the table's BEFORE INSERT/UPDATE trigger derives only its copied-project columns from canonical locking lookups as owner, including sources hidden from the writer; request-role copy-only writes retain OLD, and writing-off paths read no source and take no upkeep lock"),
+	"user_document_reads_rule_project_copy":            definer("the table's BEFORE INSERT/UPDATE trigger derives only its copied-project columns from canonical locking lookups as owner, including sources hidden from the writer; request-role copy-only writes retain OLD, and writing-off paths read no source and take no upkeep lock"),
+	"user_issue_state_rule_project_copy":               definer("the table's BEFORE INSERT/UPDATE trigger derives only its copied-project columns from canonical locking lookups as owner, including sources hidden from the writer; request-role copy-only writes retain OLD, and writing-off paths read no source and take no upkeep lock"),
+	"workflow_nodes_rule_project_copy":                 definer("the table's BEFORE INSERT/UPDATE trigger derives only its copied-project columns from canonical locking lookups as owner, including sources hidden from the writer; request-role copy-only writes retain OLD, and writing-off paths read no source and take no upkeep lock"),
+	"workflow_tuples_rule_project_copy":                definer("the table's BEFORE INSERT/UPDATE trigger derives only its copied-project columns from canonical locking lookups as owner, including sources hidden from the writer; request-role copy-only writes retain OLD, and writing-off paths read no source and take no upkeep lock"),
+	"write_suggestions_rule_project_copy":              definer("the table's BEFORE INSERT/UPDATE trigger derives only its copied-project columns from canonical locking lookups as owner, including sources hidden from the writer; request-role copy-only writes retain OLD, and writing-off paths read no source and take no upkeep lock"),
+	// The question map's kept revisions (20261203165018), whose four bumps and ten trigger
+	// functions 20261206023403 replaces as security definer. A request's write fires the triggers,
+	// and as their invoker each bump read, deleted and inserted the rows of its key under the
+	// writer's row security, and the graph trigger functions read the rows that name the keys a write
+	// moves under it too.
+	"question_document_bump":               definer("the question map's trigger functions call it for each document a write names, a request's write among them, and as its invoker it read no row of a document the writer does not see, so it summed that key's rows as none and wrote a revision below the one it replaced, or its insert met the policy's WITH CHECK; it reads and writes only the rows of the document it is given, as the owner, at most 17 of each (20261206023403), and returns nothing"),
+	"question_owner_bump":                  definer("the question map's trigger functions call it for each owner, an issue or a document no issue owns, a write names, a request's write among them, and as its invoker it read no row of an owner the writer does not see, so it summed that key's rows as none and wrote a revision below the one it replaced, or its insert met the policy's WITH CHECK; it reads and writes only the rows of the owner it is given, as the owner, at most 17 of each (20261206023403), and returns nothing"),
+	"question_project_bump":                definer("the triggers of projects and project_access call it for each project a write names, a request's write among them, and as its invoker it read no row of a project the writer does not see, such as one whose access list the write takes the writer off, so it summed that key's rows as none and wrote a revision below the one it replaced, or its insert met the policy's WITH CHECK; it reads and writes only the rows of the project it is given, as the owner, at most 17 of each (20261206023403), and returns nothing"),
+	"question_version_bump":                definer("the trigger of artifact_versions calls it for each version slot a write leaves or takes, a request's write among them, and as its invoker it read no row of a document the writer does not see, so it summed that key's rows as none and wrote a stamp below the one it replaced, or its insert met the policy's WITH CHECK; it reads and writes only the rows of the version it is given, as the owner, at most 17 of each (20261206023403), and returns nothing"),
+	"artifact_versions_question_revisions": definer("artifact_versions' two triggers (artifact_versions_question_revisions_written, artifact_versions_question_revisions_changed): it calls question_document_bump and question_version_bump with the old and new row's own artifact_id and number, a row the writer was allowed to write, and reads no table itself, so the bumps it calls write as the owner; it returns nothing"),
+	"artifacts_question_revisions":         definer("artifacts' three triggers (artifacts_question_revisions_inserted, artifacts_question_revisions_changed, artifacts_question_revisions_deleted): it calls question_document_bump and question_owner_bump with the old and new row's own id and issue_key, a row the writer was allowed to write, and reads no table itself, so the bumps it calls write as the owner; it returns nothing"),
+	"asks_question_revisions":              definer("asks' two triggers (asks_question_revisions_written, asks_question_revisions_changed): it calls question_document_bump and question_owner_bump with the old and new row's own documents (its block's, its anchor's, its owner's) and issue_key, a row the writer was allowed to write, and reads no table itself, so the bumps it calls write as the owner; it returns nothing"),
+	"comments_question_revisions":          definer("comments' two triggers (comments_question_revisions_changed, comments_question_revisions_deleted): it calls question_owner_bump with the old and new row's own issue_key and artifact_id, a row the writer was allowed to write, and reads no table itself, so the bump it calls writes as the owner; it returns nothing"),
+	"document_blocks_question_revisions":   definer("document_blocks' three triggers (document_blocks_question_revisions_inserted, document_blocks_question_revisions_changed, document_blocks_question_revisions_deleted): it calls question_document_bump with the old and new row's own artifact_id, a row the writer was allowed to write, and reads no table itself, so the bump it calls writes as the owner; it returns nothing"),
+	"graph_nodes_question_revisions":       definer("graph_nodes' three triggers (graph_nodes_question_revisions_inserted, graph_nodes_question_revisions_changed, graph_nodes_question_revisions_deleted): for each side of the written node it reads, by a key at most one row holds (the node's kind and id, which the writer was allowed to write), the artifact, ask, comment or message the node stands for, which as its invoker it read under the writer's row security, and calls question_document_bump and question_owner_bump with that row's keys; it reads every such row as the owner and returns nothing"),
+	"graph_tuples_question_revisions":      definer("graph_tuples' three triggers (graph_tuples_question_revisions_inserted, graph_tuples_question_revisions_changed, graph_tuples_question_revisions_deleted): it reads the document_blocks rows that hold the copy tuple's from node, the old and new row's own from_kind and from_id, which as its invoker it read under the writer's row security, so a document a raw rename left holding that address in a project the writer does not see kept its revision, and calls question_document_bump for each; it reads those rows as the owner and returns nothing"),
+	"project_access_question_revisions":    definer("project_access' two triggers (project_access_question_revisions_written, project_access_question_revisions_changed): it calls question_project_bump with the old and new row's own project_key, a row the writer was allowed to write, and reads no table itself, so the bump it calls writes as the owner whatever the write leaves the writer seeing; it returns nothing"),
+	"projects_question_revisions":          definer("projects' trigger (projects_question_revisions_changed), after a change of a project's owner or visibility: it calls question_project_bump with the old and new row's own key, a row the writer was allowed to write, and reads no table itself, so the bump it calls writes as the owner whatever the write leaves the writer seeing; it returns nothing"),
 }
 
 // heldFunction is one function of schema public as the catalog holds it.
@@ -602,7 +969,7 @@ type heldFunction struct {
 	settings  []string
 }
 
-// TestEveryTriggerAndFunctionDeclaresHowItRunsUnderTheRequestRole (plan D5): every function of
+// TestEveryTriggerAndFunctionDeclaresHowItRunsUnderTheRequestRole: every function of
 // schema public a freshly migrated database holds (pg_proc, no extension's member) is on the
 // reviewed list, runs as the list says (prosecdef), and, where it runs as its owner, pins
 // search_path to pg_catalog, public (proconfig), so a caller's search_path cannot hand it another
@@ -719,8 +1086,8 @@ func readsOnly(answers string) string {
 }
 
 // reviewedPublicCalls is each function of schema public that runs as its owner (security
-// definer), is no trigger function and that PUBLIC may call (EXECUTE), by name, with its reason
-// (plan rd-function-execute). Postgres gives PUBLIC EXECUTE on each function a migration makes, so
+// definer), is no trigger function and that PUBLIC may call (EXECUTE), by name, with its reason.
+// Postgres gives PUBLIC EXECUTE on each function a migration makes, so
 // every role may call such a function as its owner, the read login among them, which holds SELECT
 // alone. Each function here keeps that grant for two reasons:
 //   - It writes no table. It is not volatile (each is stable), which
@@ -730,16 +1097,19 @@ func readsOnly(answers string) string {
 //     but dispatch_app (dispatch_request_role, 20261128165628_row_security_functions;
 //     dispatch_caller_reads_every_row, 20261129015910_search_candidates), so the read login reads
 //     every row of each table these functions read, and every column but people.refresh_token and
-//     agent_tokens.token_hash, which none of them reads. A table a release makes it reads once the
-//     CronJob that gives its grants runs after the deploy.
+//     agent_tokens.token_hash, which none of them reads. Default privileges give the read login
+//     SELECT on every column of a new table as soon as its owner makes it, until grants maintenance
+//     removes SELECT on any withheld columns.
 //
 // The rules that the policies call are here, since the read login runs every policy, and so are
 // the owner's lookups that dispatch_app calls. A function that runs as its owner and writes a
-// table loses PUBLIC's EXECUTE in 20261205112700_dispatch_app_role instead (ownerRunWriters in
+// table loses PUBLIC's EXECUTE in 20261211150005_dispatch_app_role instead (ownerRunWriters in
 // request_pool_test.go calls each), and dispatch_app is granted EXECUTE on it only where a
 // function that runs as its invoker calls it under the request role.
 var reviewedPublicCalls = map[string]string{
-	// The rules of the policies (plan D4, D5): each answers one boolean.
+	"dispatch_delivery_frame_limits": readsOnly("whether any project is private and whether a private project or a limited member can require masking, or an explicit read failure; it reads only projects.visibility and people.member_kind"),
+
+	// The rules of the policies: each answers one boolean.
 	"session_clause_visible":             readsOnly("whether the viewer passes access.SessionClause for a session, from the session's pairs, its listener record and the private projects"),
 	"session_content_visible":            readsOnly("whether the viewer passes access.SessionContentClause for a session, from the session's pairs, ties, reached projects and listener record"),
 	"dispatch_sees_project":              readsOnly("whether the viewer sees a project, from that project's key and visibility"),
@@ -750,7 +1120,7 @@ var reviewedPublicCalls = map[string]string{
 	"dispatch_session_content_visible":   readsOnly("whether the viewer passes the rule of a session's content"),
 	"dispatch_party_visible":             readsOnly("whether the viewer passes the rule of a conversation's parties"),
 	"dispatch_role_visible":              readsOnly("whether the viewer passes a role's rule, from its held_by tuples and their holders"),
-	"dispatch_node_visible":              readsOnly("whether the viewer passes a graph node's rule, from the node's item, a role's held_by tuples, a session's pairs and a person's member_kind"),
+	"dispatch_node_visible":              readsOnly("whether the viewer passes a graph node's rule, from the node's item, a recorded result's own issue and check issue, a role's held_by tuples, a session's pairs and a person's member_kind"),
 	"dispatch_tuple_end_visible":         readsOnly("whether the viewer passes the rule of the node an end of a tuple names"),
 	"dispatch_broadcast_visible":         readsOnly("whether the viewer passes a broadcast's rule, from the broadcast and its copies"),
 	"dispatch_workflow_node_visible":     readsOnly("whether the viewer passes a workflow node's rule, from its part_of tuple and its issue"),
@@ -758,6 +1128,7 @@ var reviewedPublicCalls = map[string]string{
 	"dispatch_message_visible":           readsOnly("whether the viewer is a party of the conversation of a message on no issue, from the message's node and its thread root"),
 	"dispatch_message_row_visible":       readsOnly("whether the viewer passes a message's rule"),
 	"dispatch_message_id_visible":        readsOnly("whether the viewer passes the rule of the message of an id"),
+	"dispatch_message_source_visible":    readsOnly("whether the viewer sees the project whose text the message of an id carries, from that message's source_project"),
 	"dispatch_issue_visible":             readsOnly("whether the viewer sees an issue, from its project"),
 	"dispatch_artifact_row_visible":      readsOnly("whether the viewer passes a document's rule"),
 	"dispatch_artifact_visible":          readsOnly("whether the viewer passes the rule of the document of an id"),
@@ -766,7 +1137,7 @@ var reviewedPublicCalls = map[string]string{
 	"dispatch_pull_request_visible":      readsOnly("whether the viewer passes a pull request's rule, from its stored head row or its repository"),
 	"dispatch_comment_visible":           readsOnly("whether the viewer passes the rule of the comment of an id"),
 	"dispatch_ask_visible":               readsOnly("whether the viewer passes the rule of the ask of an id"),
-	"dispatch_event_row_visible":         readsOnly("whether the viewer passes an event's rule"),
+	"dispatch_event_row_visible":         readsOnly("whether the viewer passes an event's rule, including an ownerless references.published through the document its payload names"),
 	"dispatch_event_visible":             readsOnly("whether the viewer passes the rule of the event of an id"),
 	"dispatch_check_result_visible":      readsOnly("whether the viewer passes the rule of the check result of an id"),
 	"dispatch_priority_tuple_visible":    readsOnly("whether the viewer passes a priority tuple's rule, from both its ends"),
@@ -776,14 +1147,14 @@ var reviewedPublicCalls = map[string]string{
 	"dispatch_search_record_visible":     readsOnly("whether the viewer passes a search record's rule, from the projects its filters name and the projects of the deployment"),
 	"dispatch_search_record_id_visible":  readsOnly("whether the viewer passes the rule of the search record of an id"),
 
-	// INFRA-7591's viewer's projects and the switch's reading (20261206171405): each is stable and
-	// answers one value. The read login passes the first arm of the owner-only policy of
-	// rule_project_reading, so it reads that row itself.
-	"dispatch_viewer_project_keys":  readsOnly("the keys of the projects the viewer sees, from the viewer's settings and the projects' keys and visibility"),
-	"dispatch_viewer_projects":      readsOnly("dispatch_viewer_project_keys while R1's copies are read, from rule_project_reading, and null otherwise"),
-	"dispatch_rule_project_reading": readsOnly("whether R1's copies are read, from the one row of rule_project_reading"),
+	"dispatch_viewer_project_keys":  readsOnly("the keys of the projects the viewer sees, from its settings and projects' keys and visibility"),
+	"dispatch_viewer_projects":      readsOnly("dispatch_viewer_project_keys while copied projects are read, from rule_project_reading, and null otherwise"),
+	"dispatch_rule_project_reading": readsOnly("whether copied projects are read, from rule_project_reading's one row"),
+	// The candidate functions (form F3): each answers keys of rows its table's policy passes.
+	"dispatch_bm25_candidates":   readsOnly("only list, kind, id, rank and written_at of the items passing their canonical policy and graph author reservation before every limit; written_at preserves main's cached document metadata and tie order, while cached text and name never leave the owner query"),
+	"dispatch_bm25_matches":      readsOnly("only the kind/id keys of matching visible items, bounded by the typed total cap plus one, never text, name or written_at"),
+	"dispatch_bm25_item_matches": readsOnly("only the kind/id of the visible item whose words meet the supplied conditions, never text, name or written_at"),
 
-	// Plan D6's candidate functions (form F3): each answers keys of rows its table's policy passes.
 	"dispatch_issue_matches":          readsOnly("the keys of the issues whose words match a query, of the projects the viewer sees"),
 	"dispatch_comment_matches":        readsOnly("the ids of the comments whose words match a query and that comments' policy passes"),
 	"dispatch_ask_matches":            readsOnly("the ids of the asks whose words match a query and that asks' policy passes"),
@@ -793,8 +1164,12 @@ var reviewedPublicCalls = map[string]string{
 	"dispatch_open_approval_asks":     readsOnly("the ids of the open approval requests that name a document and that asks' policy passes"),
 	"dispatch_person_words_to":        readsOnly("the ids of a session's answers that events' policy passes"),
 	"dispatch_person_words_to_at_cut": readsOnly("the ids of a session's answers at a cut that events' policy passes"),
+	// The candidate reads of the failed receipts that main's command outcomes list (form F3,
+	// 20261207104620).
+	"dispatch_session_failed_deliveries":        readsOnly("the ids of the failed message deliveries a session reported since a time that events' policy passes"),
+	"dispatch_session_failed_deliveries_at_cut": readsOnly("the ids of the failed message deliveries a session reported since a time and by a cut that events' policy passes"),
 
-	// Plan D6's owner lookups by visible keys (form F2): each answers keys of the rows that
+	// The owner lookups by visible keys (form F2): each answers keys of the rows that
 	// belong to the keys it is given.
 	"dispatch_ask_answered_events":        readsOnly("the ids of the ask.answered events of the asks it is given"),
 	"dispatch_ask_edit_events":            readsOnly("the ids of the ask.edited events of an ask"),
@@ -803,7 +1178,19 @@ var reviewedPublicCalls = map[string]string{
 	"dispatch_document_anchored_asks":     readsOnly("the ids of the asks anchored to a document"),
 	"dispatch_document_anchored_comments": readsOnly("the ids of the comments anchored to a document"),
 
-	// The api readers' lookups (plan D6 groups D and E).
+	"dispatch_document_anchor_target_asks": readsOnly("the ids of asks whose anchor targets a document, regardless of their block document"),
+
+	"dispatch_pull_request_heads_in_repo": readsOnly("primary keys of open heads of a repository, each passing its head's issue-or-repository rule"),
+	"dispatch_document_version_event":     readsOnly("the id of the event of a visible document version, with its document's policy checked"),
+	"dispatch_post_created_event":         readsOnly("one creation-event id of a named post, only where the existing event policy passes it"),
+	"dispatch_decision_actor_relations":   readsOnly("opaque actor relation ids of a visible source node, never a session's title or other detail"),
+	// The lookups of main's reads through deploys_repository_deployed, events_issue_parent and
+	// events_issue_blocked_by (20261206113007, 20261206113010).
+	"dispatch_repository_first_deploy": readsOnly("the first deployed_at of a repository's deploys"),
+	"dispatch_issues_naming_parent":    readsOnly("the keys of the issues whose whole-issue events at or before a cut name a parent, each event passing events' policy"),
+	"dispatch_issues_naming_blocker":   readsOnly("the keys of the issues whose whole-issue events at or before a cut name a target in blocked_by, each event passing events' policy"),
+
+	// The api readers' lookups.
 	"dispatch_issue_backlog_move":     readsOnly("the time and actor of an issue's newest move into a parked status, from its events"),
 	"dispatch_document_block_anchors": readsOnly("the kind and id of each comment and ask anchored to a document's blocks"),
 	"dispatch_session_asks":           readsOnly("the ids of the asks of the sessions it is given that the viewer sees"),
@@ -813,13 +1200,16 @@ var reviewedPublicCalls = map[string]string{
 	"dispatch_person_ask_replies":     readsOnly("the ids of a person's replies to asks that comments' policy passes"),
 	"dispatch_person_direct_roots":    readsOnly("the ids of the roots of a person's direct conversations that messages' policy passes"),
 
-	// The results path's lookups (plan D6 group G).
+	// The owner lookup of a session write's advice count.
+	"dispatch_session_writes_since_person": readsOnly("the ids of up to 100 of a session's messages, comments and asks on an issue since the issue's newest event by a person"),
+
+	// The results path's lookups.
 	"dispatch_pull_request_heads_at_commit":   readsOnly("the repository and number of each stored head at a commit that pull_request_heads' policy passes"),
 	"dispatch_pull_request_head_of":           readsOnly("the repository and number of a pull request's stored head where pull_request_heads' policy passes it"),
 	"dispatch_pull_request_heads_merged_from": readsOnly("the repository and number of each merged head of a branch that pull_request_heads' policy passes"),
 	"dispatch_issue_links_at_url":             readsOnly("the URLs of the external links at the spellings it is given that issue_external_links' policy passes"),
 
-	// The reads at a past time (plan D6): each answers what a row's own events say of that row at
+	// The reads at a past time: each answers what a row's own events say of that row at
 	// a cut.
 	"dispatch_issue_state_at":               readsOnly("the seq, time and payload of an issue's newest whole-issue event at a cut"),
 	"dispatch_issue_claim_at":               readsOnly("the seq and claim of an issue's newest claim event at a cut"),
@@ -835,7 +1225,6 @@ var reviewedPublicCalls = map[string]string{
 	"dispatch_ask_opened_by_session_at":     readsOnly("the session that opened an ask, if a session did, with that event's id and time, at a cut"),
 	"dispatch_ask_follows_at":               readsOnly("an ask's follows and unfollows at a cut"),
 	"dispatch_ask_events_at":                readsOnly("the id, type, time, payload and actor of each of an ask's state events at a cut"),
-	"dispatch_ask_unchanged_after":          readsOnly("whether every state event of an ask began at or before a cut"),
 	"dispatch_comment_created_at":           readsOnly("the id, time and payload of a comment's creating event at a cut"),
 	"dispatch_comment_state_at":             readsOnly("the id and payload of a comment's newest state event at a cut"),
 	"dispatch_comment_state_after":          readsOnly("the type and payload of a comment's first state event after a cut"),
@@ -845,15 +1234,27 @@ var reviewedPublicCalls = map[string]string{
 	"dispatch_message_state_at":             readsOnly("the id and payload of a message's newest state event at a cut"),
 	"dispatch_message_rewrite_after":        readsOnly("the id and time of a message's first edit or delete after a cut"),
 	"dispatch_message_rewrites_at":          readsOnly("how many of a message's edits and deletes since a time are at a cut"),
-	"dispatch_message_unchanged_after":      readsOnly("whether every state event of a message began at or before a cut"),
 	"dispatch_text_version_later_at":        readsOnly("the event_seq of a later version of a version's item begun by a cut"),
-	"dispatch_comment_delivery_at":          readsOnly("the id and payload of a comment delivery attempt's newest receipt at a cut"),
-	"dispatch_message_delivery_at":          readsOnly("the id and payload of a message delivery attempt's newest receipt at a cut"),
-	"dispatch_artifact_renamed_after":       readsOnly("the name that a document's first rename after a cut replaced"),
-	"dispatch_artifact_last_seq_at":         readsOnly("the newest seq of a document's own events at a cut"),
+
+	// Copied-project read-only helpers and correlated owner readers.
+	"dispatch_rule_project_own_copy_update":   readsOnly("whether the current transaction recorded a copy-only fill or upkeep marker for the named table and row key, from rule_project_fill and rule_project_own_updates"),
+	"dispatch_message_party_visible":          readsOnly("whether the viewer satisfies conversation party visibility for the named message"),
+	"dispatch_node_party_visible":             readsOnly("whether the viewer satisfies conversation party visibility for the named message_block owner node"),
+	"dispatch_result_missing_visible":         readsOnly("whether the viewer sees the missing check_results issue when one result copy is empty"),
+	"dispatch_event_session_visible":          readsOnly("whether the viewer satisfies session content visibility for the named ownerless event"),
+	"dispatch_block_address_visible":          readsOnly("whether the viewer sees any document holding the named block address, using the statement-cached viewer projects set"),
+	"dispatch_ref_from_visible":               readsOnly("whether the viewer sees the from-end of a refs row whose from copy is empty"),
+	"dispatch_ref_to_visible":                 readsOnly("whether the viewer sees the to-end of a refs row whose to copy is empty, using the statement-cached viewer projects set"),
+	"dispatch_bm25_item_matches_for_projects": readsOnly("the kind and id of the matching search_items row that passes copied-project or base visibility using the caller's statement-cached viewer projects set"),
+	"dispatch_comment_delivery_at":            readsOnly("the id and payload of a comment delivery attempt's newest receipt at a cut"),
+	"dispatch_message_delivery_at":            readsOnly("the id and payload of a message delivery attempt's newest receipt at a cut"),
+	"dispatch_artifact_renamed_after":         readsOnly("the name that a document's first rename after a cut replaced"),
+	"dispatch_artifact_last_seq_at":           readsOnly("the newest seq of a document's own events at a cut"),
+	"dispatch_artifact_first_retirement":      readsOnly("the role recorded by a document's first retirement event on its owner"),
+	"dispatch_artifact_retirement_at":         readsOnly("the time and payload of a document's newest retirement event at a cut on its owner"),
 }
 
-// TestEveryOwnerRunFunctionThatPublicMayCallWritesNoTable (plan rd-function-execute): every
+// TestEveryOwnerRunFunctionThatPublicMayCallWritesNoTable: every
 // function of schema public a freshly migrated database holds (pg_proc, no extension's member)
 // that runs as its owner (prosecdef), is no trigger function and that PUBLIC may call
 // (has_function_privilege) is on reviewedPublicCalls and is not volatile, so Postgres runs its
@@ -918,7 +1319,7 @@ func TestEveryOwnerRunFunctionThatPublicMayCallWritesNoTable(t *testing.T) {
 	}
 }
 
-// TestTheConversationRulesFailClosedAndFoldTheStoredLogin (plan D2, D4): dispatch_party_visible
+// TestTheConversationRulesFailClosedAndFoldTheStoredLogin: dispatch_party_visible
 // answers false for a party list that holds a NULL party, as for any party the viewer does not
 // see, with no viewer setting at all (every reader at its fail-closed default) and for an open
 // viewer of a deployment that holds a private project; and dispatch_broadcast_visible folds the
@@ -990,4 +1391,38 @@ func TestTheConversationRulesFailClosedAndFoldTheStoredLogin(t *testing.T) {
 			t.Errorf("liam, a limited member who did not send it, reads lena's broadcast")
 		}
 	})
+}
+
+// The request role receives only the reviewed candidate interface, not its renderer or the
+// cached searchable columns. written_at is the cached document timestamp, not a live substitute.
+func TestBM25CandidateInterfaceKeepsTheProjectionPrivate(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	database := openMigratedTestStore(t, latestVersion)
+	const inputs = "(text,text[],text,text,text,timestamptz,timestamptz,jsonb,text,text[],integer,integer)"
+	const candidate = "public.dispatch_bm25_candidates" + inputs
+	const renderer = "public.dispatch_bm25_sql(text,text[],text,text,text,timestamptz,timestamptz,jsonb,text,text[],integer,integer,boolean)"
+	var names []string
+	var stable, definer bool
+	if err := database.Pool.QueryRow(ctx, `
+		select proargnames[pronargs + 1:array_length(proargnames, 1)], provolatile = 's', prosecdef
+		from pg_proc where oid = $1::regprocedure`, candidate).Scan(&names, &stable, &definer); err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{"list", "kind", "id", "rank", "written_at"}; !slices.Equal(names, want) || !stable || !definer {
+		t.Errorf("candidate outputs %v, stable=%t, definer=%t; want only %v from a stable owner read",
+			names, stable, definer, want)
+	}
+	var tableRead, rendererCall, candidateCall bool
+	if err := database.Pool.QueryRow(ctx, `
+		select has_table_privilege('dispatch_app', 'public.search_items', 'SELECT'),
+		       has_function_privilege('dispatch_app', $1, 'EXECUTE'),
+		       has_function_privilege('dispatch_app', $2, 'EXECUTE')`,
+		renderer, candidate).Scan(&tableRead, &rendererCall, &candidateCall); err != nil {
+		t.Fatal(err)
+	}
+	if tableRead || rendererCall || !candidateCall {
+		t.Errorf("request grants: table read=%t, renderer call=%t, candidate call=%t; want false, false, true",
+			tableRead, rendererCall, candidateCall)
+	}
 }
