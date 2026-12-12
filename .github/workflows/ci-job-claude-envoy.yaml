@@ -71,11 +71,11 @@ jobs:
           cache-region: ${{ secrets.LEGION_CACHE_REGION }}
           cache-role: ${{ secrets.LEGION_CACHE_WRITER_ROLE }}
       # The lint, the typecheck, the release's build and check (scripts/verify-build.sh: nothing
-      # commits dist/ or legion/, and release.yaml's claude_envoy_build builds them), and the tests
-      # (LEGION_E2E, the target's own env) and the release's two packs (tests/pack-check.sh: the
-      # Claude Code plugin with this tree's legion.daemonApiVersion, and the Codex plugin), each
-      # over the build it makes and checks in its own copy first; all on Bazel's own Bun and
-      # install.
+      # commits dist/ or legion/, and release.yaml's claude_envoy_build builds them), the tests
+      # (bun_test, with LEGION_E2E in its own env, and bun_test_open_asks) and the release's two
+      # packs (tests/pack-check.sh: the Claude Code plugin with this tree's legion.daemonApiVersion,
+      # and the Codex plugin); bun_test and the packs each run over the build they make and check in
+      # their own copy first; all on Bazel's own Bun and install.
       - name: Run the reached Claude Envoy plugin targets with Bazel
         uses: ./.github/actions/bazel-test
         with:
