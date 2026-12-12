@@ -1045,12 +1045,16 @@ func (s *SessionConsumers) ProbeConsumerCalls(ctx context.Context) error {
 
 // consumerListPage is one page of the consumer list ($JS.API.CONSUMER.LIST): the fields of
 // nats-server v2.15.1's JSApiConsumerListResponse (server/jetstream_api.go:905-911) a reader of
-// the pages takes. The server reports each position of a page in one of three fields: Consumers,
-// the records it answered; Missing, the names whose record it could not read; and Offline, name to
-// the reason the server reports that consumer offline, whose names are in Missing too. A consumer
-// all of whose peers are offline is in two of them: the clustered server puts a stand-in record in
-// Consumers, with the consumer's config, created time and cluster but an empty name, and the
-// consumer's name in Missing (server/jetstream_cluster.go:12091-12100).
+// the pages takes. Consumers holds the records the server answered; Missing the names of consumers
+// it holds and could not answer; and Offline, name to reason, the consumers it reports offline,
+// whose names are in Missing too. A clustered server reports each position of its page in those
+// fields. For a consumer all of whose peers are offline it puts a stand-in record in Consumers,
+// with the consumer's config, created time and cluster but an empty name, beside the consumer's
+// name in Missing (server/jetstream_cluster.go:12091-12100), and a consumer whose own answer and an
+// offline answer both reach it is in Consumers and in Offline and Missing (12125-12135). A single
+// server reports an offline consumer in Offline and Missing and an answered one in Consumers, and
+// reports a consumer that closed between its listing and its info in no field
+// (server/jetstream_api.go:5523-5538, server/consumer.go:3546-3548).
 type consumerListPage struct {
 	Total     int                       `json:"total"`
 	Consumers []*jetstream.ConsumerInfo `json:"consumers"`
@@ -1073,12 +1077,15 @@ func (s *SessionConsumers) listConsumerPage(ctx context.Context, offset int) (co
 }
 
 // ListSessionConsumers reads every session consumer the stream holds, by session id, with the
-// paged consumer list ($JS.API.CONSUMER.LIST; nats-server v2.15.1 answers up to 256 positions a
-// page, JSApiListLimit), so a listener that starts relaying every session at once reads them in a
-// few requests rather than one info each (KeepListed). A consumer the server could not read, one a
-// page reports missing or offline (eachListedConsumer), is not listed: a relay restarts such a
-// session's consumer with its own read (RestartAtFloor), and the listener's sweep reaches it on a
-// later pass. A list the NATS user may not make is ErrConsumerNotGranted.
+// paged consumer list ($JS.API.CONSUMER.LIST; nats-server v2.15.1 answers up to 256 consumers a
+// page, JSApiListLimit, which a single server counts in answered records alone, beside the offline
+// names it passed before the 256th), so a listener that starts relaying every session at once
+// reads them in a few requests rather than one info each (KeepListed). A consumer a page reports
+// missing or offline (eachListedConsumer) is not listed: a relay restarts such a session's consumer
+// with its own read (RestartAtFloor), and the listener's sweep reaches it only at a pass whose list
+// the server answers it in, which never comes for a consumer a server reports offline for a config
+// it does not support (server/jetstream.go:1354-1367). A list the NATS user may not make is
+// ErrConsumerNotGranted.
 func (s *SessionConsumers) ListSessionConsumers(ctx context.Context) (map[string]*jetstream.ConsumerInfo, error) {
 	if s.fresh != nil {
 		return s.freshList(ctx)
@@ -1105,9 +1112,12 @@ func (s *SessionConsumers) ListSessionConsumers(ctx context.Context) (map[string
 // Offline together, and the next page is asked at the offset past them. A page whose positions are
 // all missing therefore moves the read on to the consumers after it rather than ending it, and a
 // stand-in counts one position, its name in Missing, not a second for its record. The read ends
-// once the offset reaches the list's total, or at a page that names no consumer at all, as a page
-// past the end of a list that lost consumers between two pages does while its total still counts
-// them. A list the NATS user may not make is ErrConsumerNotGranted (consumerRequest).
+// once the offset reaches the list's total, which is how it ends at the page past a list's end (a
+// clustered server's empty page reports a total of 0, server/jetstream_cluster.go:12049-12053, and
+// a single server clamps the offset to the total it reports, server/jetstream_api.go:5517-5520), or
+// at a page that names no consumer at all, which a single server answers when every consumer of the
+// page closed between its listing and their info, while its total still counts them. A list the
+// NATS user may not make is ErrConsumerNotGranted (consumerRequest).
 func (s *SessionConsumers) eachListedConsumer(ctx context.Context, each func(*jetstream.ConsumerInfo)) error {
 	positions := map[string]struct{}{}
 	for offset := 0; ; {

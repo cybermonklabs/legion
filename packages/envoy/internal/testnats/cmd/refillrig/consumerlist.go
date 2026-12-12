@@ -101,7 +101,8 @@ func runStale(args []string) error {
 			return fmt.Errorf("-pad %d is below set %s's %d consumers: each starts inside the pad", *pad, set.name, set.count)
 		}
 	}
-	// A rig command, run by hand until it ends: it runs under no context of its own.
+	// The pad and every create are bounded at 5 minutes together, far past the seconds they take,
+	// so a server that stops answering ends the command rather than holding the script.
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 	defer cancel()
 	padSubject, padFirst, err := publishPad(ctx, *url, *pad)
