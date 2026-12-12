@@ -11,6 +11,8 @@ import { type PageWords, usePageWords } from "../../components/tooltips";
 import { pageStateText } from "../../theme/classes";
 import { askResolutionBadge } from "./actor";
 import { type AgentRegistry, type AgentState, useAgentRegistry } from "./agent-registry";
+import { isPlainClick, opensInThisTab } from "./picture-lightbox";
+import { relativeTimeLabel } from "./relative-time";
 import {
   AGENT_SPAN_CLASS,
   type AgentRef,
@@ -24,8 +26,6 @@ import {
   SessionAgentName,
   STATE_WORDS,
 } from "./SessionName";
-import { isPlainClick, opensInThisTab } from "./picture-lightbox";
-import { relativeTimeLabel } from "./relative-time";
 import { Timestamp } from "./Timestamp";
 import { AgentWorkspaceNavigation, openStandaloneAgentPath } from "./WorkspaceLink";
 
@@ -371,7 +371,9 @@ export function useAgentPerson(
     containerDataAttributes: { "data-agent-name": actor.id, "data-agent-state": state },
     attribution:
       attribution === "" ? undefined : { text: attribution, dataAttributes: page?.authorText },
-    status: live ? agentLiveStatusValue(state === "not-running" ? "not_running" : state) : undefined,
+    status: live
+      ? agentLiveStatusValue(state === "not-running" ? "not_running" : state)
+      : undefined,
     statusDescription: live
       ? `${stateWords.labels[state]}${seen === undefined ? "" : `${stateWords.seen}${seen}`}${stateWords.notes[state]}`
       : undefined,
@@ -383,7 +385,8 @@ export function useAgentPerson(
         !isPlainClick(event.nativeEvent) ||
         !opensInThisTab(anchor) ||
         anchor.origin !== window.location.origin
-      ) return;
+      )
+        return;
       if (openStandaloneAgentPath(workspace, anchor, anchor.pathname, anchor.search, anchor.hash)) {
         event.preventDefault();
         return;
@@ -450,7 +453,6 @@ export function AgentParts({
   text?: (part: string, index: number) => ReactNode;
 }): ReactNode {
   return parts.map((part, index) => (
-    // biome-ignore lint/suspicious/noArrayIndexKey: the parts are one fixed sentence, in order.
     <Fragment key={index}>
       {typeof part === "string" ? (
         text === undefined ? (

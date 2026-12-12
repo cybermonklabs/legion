@@ -175,7 +175,6 @@ function DecisionBlocks({
       <div
         className={`border-l-2 pl-2 ${decisionUnsureAccent}`}
         data-testid="decision-unsure"
-        // biome-ignore lint/suspicious/noArrayIndexKey: the tree's blocks have no id of their own
         key={index}
       >
         <MarkdownBody
@@ -188,7 +187,6 @@ function DecisionBlocks({
       </div>
     ) : (
       <MarkdownBody
-        // biome-ignore lint/suspicious/noArrayIndexKey: the tree's blocks have no id of their own
         key={index}
         markdown={block.text}
         referenceText={block.references}

@@ -101,8 +101,7 @@ test("a ready Dashboard draws ask text and controls in every reveal and update c
       tabStop: label?.tabIndex,
       answer: body !== null && body.querySelector("[data-ask-answer]") !== null,
       actions:
-        body !== null &&
-        within(body).queryByRole("button", { exact: true, name: "More actions" }) !== null,
+        body !== null && within(body).queryByRole("button", { name: "More actions" }) !== null,
     });
   }
   function DashboardReveal(): ReactNode {
@@ -190,7 +189,7 @@ const NEUTRAL_SURFACE_LOOKS: SurfaceLooks = {
   chip: {
     colours: { resting: "", warning: "", neutral: "", blocking: "", high: "", low: "", med: "" },
     pillShape: "",
-    composer: { shape: "", control: "", on: {}, off: {} },
+    composer: { shape: "", control: "" },
   },
   copyButton: { look: "", copied: "", failed: "" },
   multiSelect: {

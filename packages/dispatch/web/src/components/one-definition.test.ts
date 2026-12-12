@@ -13,10 +13,7 @@ import { designApp } from "../../scripts/design-app";
 import { DISPATCH_CONTROL } from "./dispatch-controls";
 
 const FEATURE_FILES = controlFiles(designApp);
-const { refusals, codeRefusals, codeOf, SHARED_MARKS } = createDefinitionCheck(
-  designApp,
-  addressMarksOf
-);
+const { refusals, codeRefusals, codeOf, SHARED_MARKS } = createDefinitionCheck(addressMarksOf);
 
 /** The queries joined by hand that are requests to an API rather than addresses of the app, each
  *  excepted as its one expression. */

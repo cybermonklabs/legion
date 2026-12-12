@@ -402,6 +402,7 @@ test.each([
   'wide ? "10px" : measured',
   "rect.bottom + 4",
   "y - 8",
+  // biome-ignore lint/suspicious/noTemplateCurlyInString: the fixture is source text, whose template literal this is.
   "`${rect.bottom + 4}px`",
   "-8",
   "`10px`",
@@ -420,6 +421,7 @@ test("measured viewport height, selection positions, and unit suffixes remain ru
       "  top: rect.top,",
       "  left: selection[0],",
       "  padding: measurePadding(),",
+      // biome-ignore lint/suspicious/noTemplateCurlyInString: the fixture is source text, whose template literal this is.
       "  gap: `${gap}px`,",
       "  margin: offset,",
       "}} />;",
@@ -573,6 +575,7 @@ test("class attributes, templates, cn, clsx, and class-building branches share t
       'const padding = wide ? "p-5" : "p-4";',
       'const appearance = cn("text-red-500", enabled && "gap-5");',
       'const shape = clsx({ "rounded-md": active });',
+      // biome-ignore lint/suspicious/noTemplateCurlyInString: the fixture is source text, whose template literal this is.
       'export const Box = () => <div class="m-10" className={`${padding} ${appearance} ${shape} bg-white`} />;',
     ].join("\n"),
   });
@@ -1153,8 +1156,11 @@ describe("control marks moved from one-definition", () => {
 
   test.each([
     'className="inline-flex rounded-full border px-2"',
+    // biome-ignore lint/suspicious/noTemplateCurlyInString: the fixture is source text, whose template literal this is.
     "className={`inline-flex rounded-full border ${tone}`}",
+    // biome-ignore lint/suspicious/noTemplateCurlyInString: the fixture is source text, whose template literals these are.
     'className={`inline-flex border ${on ? `rounded-full ${tone}` : ""}`}',
+    // biome-ignore lint/suspicious/noTemplateCurlyInString: the fixture is source text, whose template literals these are.
     "className={`${on ? `px-2` : `px-3`} rounded-full border`}",
   ])("a hand-written chip using %s is counted", (className) => {
     const result = census({

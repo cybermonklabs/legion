@@ -228,11 +228,7 @@ export function KeyHints({ keys }: { keys: readonly string[] }): ReactNode {
         <span className="flex items-center gap-1" key={chord}>
           {alternative === 0 ? null : <span className={`type-meta ${textMutedOnSurface}`}>or</span>}
           {keyTokens(chord).map((token, position) => (
-            <kbd
-              className={kbdClass}
-              // biome-ignore lint/suspicious/noArrayIndexKey: a chord can repeat a key (g g), and its place tells the two apart.
-              key={`${position}:${token}`}
-            >
+            <kbd className={kbdClass} key={`${position}:${token}`}>
               {token}
             </kbd>
           ))}

@@ -78,7 +78,6 @@ export function ColumnFilter<TData>({
           <FieldControl
             aria-label={`Filter ${name}`}
             className="m-1"
-            // biome-ignore lint/a11y/noAutofocus: the panel opens to type a filter
             autoFocus
             onChange={(event) => column.setFilterValue(event.target.value || undefined)}
             placeholder={`${name} contains…`}

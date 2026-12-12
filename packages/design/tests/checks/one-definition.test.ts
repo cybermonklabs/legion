@@ -8,7 +8,7 @@ import { stripComments } from "../../src/checks/strip-comments";
 import { flexRender } from "../../src/components/DataTable";
 import { packageApp } from "./package-app";
 
-const { refusals, codeRefusals } = createDefinitionCheck(packageApp);
+const { refusals, codeRefusals } = createDefinitionCheck();
 
 describe("no page builds a control or an address of its own", () => {
   const files = [

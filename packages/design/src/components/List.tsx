@@ -106,7 +106,6 @@ export function List<Value extends string = string>({
       }}
     >
       {items.map((item) => (
-        // biome-ignore lint/a11y/useKeyWithClickEvents: parent listbox owns keyboard activation per APG.
         <ListOption
           key={item.value}
           ref={(row) => {

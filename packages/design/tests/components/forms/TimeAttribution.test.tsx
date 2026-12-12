@@ -17,7 +17,7 @@ const tooltipFreeLooks: SurfaceLooks = {
   chip: {
     colours: { resting: "", warning: "", neutral: "", blocking: "", high: "", low: "", med: "" },
     pillShape: "",
-    composer: { shape: "", control: "", on: {}, off: {} },
+    composer: { shape: "", control: "" },
   },
   copyButton: { look: "", copied: "", failed: "" },
   multiSelect: {

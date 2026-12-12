@@ -54,10 +54,9 @@ export function markScan(
   return { lines, stale };
 }
 
-/** The one-definition check of `app`. `appMarksOf` gives the marks of the app's own that a file
- *  earns beside the shared ones, by the file's path under its source root; none by default. */
+/** The one-definition check. `appMarksOf` gives the app's own marks that a file earns beside
+ *  the shared ones, by the file's path under its source root; none by default. */
 export function createDefinitionCheck(
-  app: DesignApp,
   appMarksOf: (relativePath: string) => readonly Mark[] = () => []
 ) {
   /** The marks no page the check reads may carry. */
@@ -199,7 +198,7 @@ export function controlFiles(app: DesignApp): (readonly [string, string])[] {
   );
 }
 export function checkOneDefinition(app: DesignApp): Finding[] {
-  const checker = createDefinitionCheck(app);
+  const checker = createDefinitionCheck();
   const files = controlFiles(app);
   const findings: Finding[] = [
     ...minimumFinding(
