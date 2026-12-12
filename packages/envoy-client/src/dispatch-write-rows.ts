@@ -162,6 +162,14 @@ const documentComment = {
 /** A suggestion as `suggestCommand` reads it: its id alone. */
 const suggestion = writeObject({ id: commentFields.id });
 
+/** A comment as `commentOwnerResult` reads it after a write on that one comment: its id and its
+ *  owner, the issue or the document. */
+const commentOwner = writeObject({
+  id: commentFields.id,
+  issue_key: commentFields.issue_key,
+  artifact_id: commentFields.artifact_id,
+});
+
 /** One architecture source as `architectureSyncLines` reads it; the payload's declaration is the
  *  route's form. */
 const {
@@ -400,17 +408,12 @@ export const WRITE_ROWS = {
   artifactComment: writeObject(documentComment),
   suggest: suggestion,
   artifactSuggest: suggestion,
-  resolveComment: writeObject({
-    id: commentFields.id,
-    issue_key: commentFields.issue_key,
-    artifact_id: commentFields.artifact_id,
-  }),
-  /** `editCommentCommand` reads what `resolveCommentCommand` reads of its answer. */
-  editComment: writeObject({
-    id: commentFields.id,
-    issue_key: commentFields.issue_key,
-    artifact_id: commentFields.artifact_id,
-  }),
+  resolveComment: commentOwner,
+  reopenComment: commentOwner,
+  /** `acceptSuggestionCommand` also reads `lost`, which it says nothing of where it is absent. */
+  acceptSuggestion: commentOwner.extend({ lost: z.boolean().nullish() }),
+  rejectSuggestion: commentOwner,
+  editComment: commentOwner,
   message: writeObject({ id: messageFields.id, advice }),
   /** `editMessageCommand` reads the id and the issue, which it refuses when null. */
   editMessage: writeObject({ id: messageFields.id, issue_key: messageFields.issue_key }),
@@ -447,6 +450,12 @@ export const WRITE_ROWS = {
   }),
   /** No caller of `nameArtifactVersion` reads its answer: any object Dispatch answers is the row. */
   nameArtifactVersion: writeObject({}),
+  /** `artifactRenameCommand` names the document by its id, its slug and its new name. */
+  renameArtifact: writeObject({
+    id: artifactFields.id,
+    slug: artifactFields.slug,
+    name: artifactFields.name,
+  }),
   writeHandoff: writeObject({
     id: z.string(),
     issue_key: z.string(),

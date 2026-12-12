@@ -249,7 +249,6 @@ A `named` job's token sets `Actor.Project`, so the project check below judges it
 A `public` job's token names no one project, so the project check holds it to none: it writes wherever Dispatch's own rules let a token that names no project write, a write that belongs to the deployment included.
 The private projects of its list limit no write at this release.
 It holds no OAuth scope, so every route whose `scopes` name `person` or `approve` refuses it `403 OAUTH_SCOPE_REQUIRED` at its scope gate.
-With `DISPATCH_LEGION_STATUS_SCOPE` on, a job's token, `named` or `public`, holds neither `person` nor `legion-status`, so Dispatch refuses it a Legion issue's status write, the removal of its `legion` label and the move after which it is no longer a Legion issue, with `403 LEGION_STATUS_SCOPE_REQUIRED`, as it refuses every credential that holds neither (below).
 The sign-in check below lets it write, and Dispatch records each write under the token's session, for its service, and under no person.
 `GET /api/v1/whoami` answers it with `owner` null, `service` its identity, `session` its session, `scopes` `[]`, `project` its one project for a `named` token and null for a `public` one, and `project_scope` `named` or `public`, which tells it from a machine's token, whose `project_scope` is `person` and whose every write the sign-in check refuses.
 `GET /api/v2/me` answers `person` null where whoami answers `owner` null.
@@ -259,11 +258,8 @@ The Envoy listener and the NATS auth service take both shapes too, through the s
 A Legion daemon's own broker token holds the OAuth scope `legion-status` and no other.
 The broker grants that scope only to the token of an account entry whose fixed session is `legion-daemon:<PROJECT>` of the entry's own project, and Dispatch reads it only on a token scoped to one project.
 No other credential holds it: a personal token cannot (`400 TOKEN_SCOPES_INPUT`), and no credential holds it beside `person`.
-With `DISPATCH_LEGION_STATUS_SCOPE` on, a write of a Legion issue's status, the removal of its `legion` label, and a move after which it is no longer a Legion issue need `legion-status` or `person` (`/api/v1/issues/{key}` (PATCH) and `/api/v1/issues/{key}/status-change` (POST) in the [HTTP API v1 reference](https://cybermonklabs.github.io/legion/dispatch/reference/api-v1/)).
-The daemon passes with its own broker token.
-The shared token, a personal token without `person`, a project's other broker tokens, a job's token and a pod's Kubernetes token hold neither scope, so with the setting on Dispatch refuses them these writes, whatever session the request body names, but for one.
-An architect of an issue above writes a Legion issue's status `done`, `backlog`, `icebox` or `triage` once its claim is ready: its broker token proves its session, and the daemon's own token has published that session as the architect of an issue above the Legion issue, of the Legion issue's own project, before the call and after it (`internal/dispatch/api/legion_status_scope.go`).
-With `include_children` it writes `backlog`, `icebox` or `triage` only, with `unlink_children` or `include_parent` nothing, and its removal of the `legion` label and its move out from under every labelled issue stay refused.
+Dispatch reads it as the proof of the daemon's own token: on that token the daemon of an issue's project writes the issue's step records, their ratings and experiments, its plans and its role holders (`isIssueDaemon`, `internal/dispatch/api/issue_role_holders.go`), and a broker token that proves the daemon's session and holds no `legion-status` writes none of them.
+A Legion issue's status, its `legion` label and its parent are written by every credential that may write the project, as any other issue's are.
 
 A credential that names one project writes every project's objects that a credential naming no project may write.
 The one exception is a private project that the credential does not name.
@@ -5063,11 +5059,12 @@ A new table: the foreign key holds `issues` in `SHARE ROW EXCLUSIVE` for the mig
 
 Migration `20261125002856_issue_role_holders_daemon_proven` adds `issue_role_holders.daemon_proven`, `boolean not null default false`: whether the credential that wrote a pair held `legion-status` and proved a daemon's session, which only a daemon's own broker token does.
 That session is `legion-daemon:<project>` of the issue's project, or `legion-daemon:<P>` of another project's daemon whose token names `P`.
-`PUT /api/v1/issues/{key}/role-holders` writes it on each pair that a publication stores, a pair that it keeps unchanged included, with `DISPATCH_LEGION_STATUS_SCOPE` on or off (see the [HTTP API v1 reference](https://cybermonklabs.github.io/legion/dispatch/reference/api-v1/)).
-A row stored before the migration reads unmarked (`false`), and the next publication of its issue from the daemon's own token marks it.
-With `DISPATCH_LEGION_STATUS_SCOPE` on, R26 lets the write of a Legion issue's status by the architect that owns the issue through only where a marked pair names that architect.
+Before the release that stopped judging a Legion issue's writer by its role and its scope, `PUT /api/v1/issues/{key}/role-holders` wrote it on each pair that a publication stored, a pair that it kept unchanged included, with `DISPATCH_LEGION_STATUS_SCOPE` on or off.
+In those releases a row stored before the migration read unmarked (`false`), and the next publication of its issue from the daemon's own token marked it.
+With `DISPATCH_LEGION_STATUS_SCOPE` on, R26 let the write of a Legion issue's status by the architect that owned the issue through only where a marked pair named that architect.
 The constant default rewrites no row, so the ALTER holds `issue_role_holders` `ACCESS EXCLUSIVE` for the catalog write alone.
 The previous release neither reads nor writes the column: a pair that its publication inserts takes the default, unmarked.
+From the release that stopped judging a Legion issue's writer by its role and its scope, the role-holder route neither writes nor reads the column, so a pair it inserts takes the default, and a later release drops it.
 
 Migration `20261203183106_issue_role_holders_by_session` is the expanding half of an expand-then-contract change, so it drops, renames and narrows nothing.
 `issue_role_holders` keeps its primary key on `(issue_key, role)`, its unique index on `(issue_key, session)` and its columns, as the previous release has them, and that release reads and writes it unchanged.
@@ -5086,9 +5083,9 @@ The `role-holder-set` and `/api/v1` routes, which the previous release serves wi
 From the reader release on, `GET /api/v1/issues/{key}/role-holders`, `GET /api/v2/issues/{key}/role-holder-set` and each publication's previous event fold read `issue_role_session_holders` rather than `issue_role_holders`.
 Both v2 routes compare the whole by-session set for a no-op and derive their answer from it.
 A publication of only a fold that hides a second session removes that session.
-A republication of the complete set that passes the existing proof, project-mark and pair-provenance checks writes nothing only while `issue_role_holders` holds the fold of that set.
+A republication of the complete set that passes the existing proof check writes nothing only while `issue_role_holders` holds the fold of that set.
 If a previous-release write left the legacy copy out of step with the by-session set, republication writes both tables to repair the copy.
-The current architect status-write exception (`owningArchitectSQL`) and the `daemon_proven` probe still read that copy.
+Servers of earlier releases still read that copy while a release rolls out.
 The reader release adds no migration, and keeps application dual writes, the transaction marker, the mirror trigger and its function, both table schemas and the old primary key unchanged.
 The contracting release carries a later migration:
 once every running Dispatch server runs the reader release and the authorization-reader cleanup release, and every daemon that publishes role holders runs the expansion release or a later one, it ends the dual write, drops the `role_holders_mirror` trigger and its function, and drops `issue_role_holders`' own primary key.
@@ -5105,12 +5102,13 @@ A boot that finds the row runs no fix, also after the setting was off for a time
 A new table: nothing existing is read, locked or rewritten, and the previous release neither reads nor writes it.
 
 Migration `20261120204136_spec_writer_guard` adds `projects.proven_sessions`, `boolean not null default false`, the project's proven-sessions setting (`PUT` and `DELETE` for `/api/v1/projects/{key}/proven-sessions` in the [HTTP API v1 reference](https://cybermonklabs.github.io/legion/dispatch/reference/api-v1/)), and creates `project_role_holder_marks`, one row for each project whose role holders Dispatch has taken a publication of (`PUT /api/v1/issues/{key}/role-holders`).
-The check of who writes the spec and the Verification document of an issue that Legion runs reads both (`403 DOCUMENT_WRITER_NOT_ARCHITECT`, Document errors below): it holds only the issues of a marked project, and the setting decides whether an architect's session must be proven.
-The role-holder route writes the project's row of `project_role_holder_marks` in the publication's transaction, and nothing deletes it; the migration marks each project that already has a row in `issue_role_holders`, as its next publication would.
+Before the release that stopped judging a Legion issue's writer by its role and its scope, the check of who writes the spec and the Verification document of an issue that Legion runs read both (`403 DOCUMENT_WRITER_NOT_ARCHITECT`): it held only the issues of a marked project, and the setting decided whether an architect's session had to be proven.
+In those releases the role-holder route wrote the project's row of `project_role_holder_marks` in the publication's transaction, and nothing deleted it; the migration marks each project that already has a row in `issue_role_holders`, as its next publication in those releases would.
 The mark is a table of its own and not a column of `projects`: a write of a `projects` row from the role-holder route would take that row's lock under the issue's owner lock, while an issue create takes the project's owner lock and then waits for that row to number the issue, the order that deadlocked (`internal/dispatch/api/project_gated_steps.go`).
 The setting is off by default, so every project keeps the behaviour it has until a `PUT` turns it on, and a project the previous release inserts, naming its own columns alone, reads as off.
 A column with a constant default writes the catalog alone and rewrites no row; the `ALTER` holds `projects` `ACCESS EXCLUSIVE`, and the foreign key its `SHARE ROW EXCLUSIVE`, until the migration commits, the fill included.
 The previous release neither reads nor writes either.
+From the release that stopped judging a Legion issue's writer by its role and its scope, no route writes or reads `project_role_holder_marks`, and a later release drops it; `projects.proven_sessions` stays, read by the role-holder publication, the results route and the P0 check of a new child.
 
 Migration `20261121043859_request_key_steps` creates `request_key_steps`, one row for each committed step of a keyed status change (`POST /api/v1/issues/{key}/status-change`), in the order the steps committed.
 A row holds the step's entry as the route answers it, its issue included, so a repeat of the call answers each issue as its step's write answered it, rather than as it stands then.
@@ -7792,35 +7790,6 @@ The [reference reads](../../internal/dispatch/api/references.go) check that the 
 - `400 INVALID_CI_CHECK`
 
   See `internal/dispatch/api/apicode/codes.go` (`InvalidCICheck`) and `internal/dispatch/docs/ci_check.go` for the check-block rules, write refusals, and browser settlement behavior.
-
-- `403 DOCUMENT_WRITER_NOT_ARCHITECT`
-
-  On an issue Legion runs, a version of the issue's spec (its primary document) or of its Verification document is written only by a person, by an architect of the issue, or by an architect of an issue above it (`internal/dispatch/api/spec_writer.go`).
-  A person is a request whose credential holds the `person` scope, a person at a browser among them, or Dispatch's own system writer.
-  An architect is the session of an `architect` row of the role holders on the issue's parent chain (`PUT /api/v1/issues/{key}/role-holders`).
-  The chain climbs only to a parent of the issue's own project, so it ends at the first ancestor of another project, as at a root.
-  Legion runs an issue when it or an issue of its own project above it carries the label `legion`, in any case.
-  Each route that writes such a version refuses every other writer with this code, before it stores anything or appends an event, and the server logs one line for each refusal:
-  an upload, an edit or a named version of the document, a file uploaded to the issue under the name `verification.md` among them;
-  the reword, the retraction or the resolution of a block ask in it;
-  a create under a parent, which writes the new issue's spec;
-  and a close and a reopen, which write the asks in the spec, a move under a parent, which changes who can write it, and a `labels` or `parent` write that takes the issue out of Legion, after which any session can write it (`PATCH /api/v1/issues/{key}`, `POST /api/v1/issues/{key}/status-change`).
-  A create and a move are judged on the issue as the write leaves it, with the architects of the new parent's chain.
-  Under a parent of another project, the issue is judged as a root, which the check does not judge.
-  Every move under a parent is also judged, wherever the new parent is, as it stands, on the chain of each issue of the moved subtree that Legion runs before the move: the issue's own chain when Legion runs it, and else the chain of each issue under it that carries the label `legion` and that it reaches through parents of its own project.
-  So when the moved subtree holds such an issue, only a person, or an architect at or above each of those issues that is also at or above the new parent when the new parent's check judges the move, can make it, and the refusal names the first issue whose chain refuses the writer.
-  An architect that took the label off its own tree, or moved its own issue out to the root, cannot then move another tree's issue under it to get the right to write it.
-  The session of the project's Legion daemon, `legion-daemon:<project>`, passes a close, a reopen and a write that takes an issue out of Legion too, but it passes neither check of a move.
-  While the project's `proven_sessions` is on (`PUT` and `DELETE` for [`/api/v1/projects/{key}/proven-sessions`](https://cybermonklabs.github.io/legion/dispatch/reference/api-v1/)), an architect's session and the daemon's pass only on a credential that proves that session, a broker token of it.
-  The message names the session, the write and the issue, who can make the write, the role the session holds on the issue and each architect session Dispatch records on the chain, and it ends:
-
-  - The refusal of a move under a parent, and of a write that takes the issue out of Legion (an unlink by `unlink_children` among them), ends ``A suggestion or a comment cannot carry this write: ask one of the writers this message names, a person by `dispatch ask`.``
-
-  - The refusal of a document write, a create, a close or a reopen ends `Propose the change with a suggestion or a comment.`
-
-  A refusal for proof names the project instead, says that the request's credential does not prove the session, and ends with neither sentence.
-  The check holds the issues of a project only once Dispatch has taken a role-holder publication for an issue of that project, which marks it (`project_role_holder_marks`), so nothing changes for a project until its daemon publishes its first role holders.
-  A create under no parent is not checked, nor is an anchored comment, ask or suggestion: such a write adds only its writer's mark around words others wrote, and a comment or a suggestion is how a worker proposes a change to the architect.
 
 - `409 ANSWERED_ASK_KEPT`
 

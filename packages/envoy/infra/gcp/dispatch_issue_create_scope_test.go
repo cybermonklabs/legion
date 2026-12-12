@@ -7,7 +7,7 @@ import (
 )
 
 // The default-off input must leave existing pods unchanged. When enabled it reaches only the
-// app, in every mode that runs Dispatch, beside the existing permission switches.
+// app, in every mode that runs Dispatch, beside the existing permission switch.
 func TestTheIssueCreateScopeInputRendersTheSetting(t *testing.T) {
 	t.Parallel()
 	for _, mode := range dispatchSwitchModes {
@@ -16,22 +16,21 @@ func TestTheIssueCreateScopeInputRendersTheSetting(t *testing.T) {
 			enabled bool
 		}{
 			{"alone", false},
-			{"beside existing permission switches", true},
+			{"beside the parent-status rule", true},
 		} {
 			t.Run(mode.name+" "+existing.name, func(t *testing.T) {
 				args := mode.args()
-				args.ParentStatusRule, args.LegionStatusScope = existing.enabled, existing.enabled
+				args.ParentStatusRule = existing.enabled
 				unset, err := runDispatch(t, args, true)
 				require.NoError(t, err)
 				unsetEnv := appEnv(t, unset)
 				require.NotContains(t, unsetEnv, "DISPATCH_ISSUE_CREATE_SCOPE")
 				if existing.enabled {
 					require.Equal(t, "on", unsetEnv["DISPATCH_PARENT_STATUS_RULE"])
-					require.Equal(t, "on", unsetEnv["DISPATCH_LEGION_STATUS_SCOPE"])
 				}
 
 				args = mode.args()
-				args.ParentStatusRule, args.LegionStatusScope = existing.enabled, existing.enabled
+				args.ParentStatusRule = existing.enabled
 				args.IssueCreateScope = true
 				m, err := runDispatch(t, args, true)
 				require.NoError(t, err)

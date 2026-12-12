@@ -128,7 +128,7 @@
     }
   },
   "post": {
-    "description": "Name a document's current version, a bearer naming its session in actor: a new named version of the live document, and artifact.version appended. Answers 201 the version. 400 INVALID_VERSION for a blank summary, 400 NOT_DOCUMENT, 409 ISSUE_CLOSED, 404 ARTIFACT_NOT_FOUND. On an issue Legion runs, a named version of its spec or Verification document by a session that is no person and no architect of the issue or of an issue above it is 403 DOCUMENT_WRITER_NOT_ARCHITECT.",
+    "description": "Name a document's current version, a bearer naming its session in actor: a new named version of the live document, and artifact.version appended. Answers 201 the version. 400 INVALID_VERSION for a blank summary, 400 NOT_DOCUMENT, 409 ISSUE_CLOSED, 404 ARTIFACT_NOT_FOUND.",
     "operationId": "postApiV2ArtifactsByIdVersions",
     "parameters": [
       {
@@ -211,7 +211,6 @@
       "BROKER_TOKEN_RATE_LIMITED": 429,
       "BROKER_UNAVAILABLE": 503,
       "DOCUMENT_UNLOADABLE": 409,
-      "DOCUMENT_WRITER_NOT_ARCHITECT": 403,
       "DOC_NEWER_CONTENT": 409,
       "DOC_SCHEMA": 409,
       "DOC_SERVICE_UNAVAILABLE": 503,

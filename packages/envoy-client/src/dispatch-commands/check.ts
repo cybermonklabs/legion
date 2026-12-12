@@ -58,6 +58,9 @@ const issueFreeTools: Readonly<Record<string, true>> = {
   dispatch_resolve_ask: true,
   dispatch_answer: true,
   dispatch_resolve_comment: true,
+  dispatch_reopen_comment: true,
+  dispatch_accept_suggestion: true,
+  dispatch_reject_suggestion: true,
   dispatch_edit_comment: true,
   dispatch_delete_comment: true,
   dispatch_edit_message: true,
@@ -145,9 +148,9 @@ const ownerStandInIssue = "OWNER-1";
  * answers with its router's no-route 404, whatever its age, and that 404 is this release's own
  * tell for a server without the correction routes (dispatch://INFRA-1523). No reading of that
  * answer separates the two, so the id is refused here, before anything is sent, for dispatch
- * resolve-comment, dispatch follow, dispatch unfollow and dispatch followers as much as for the
- * two corrections, since all six read this argument the same way. The rule is the server's own: a
- * whole uuid, or a prefix of at least eight hex characters.
+ * resolve-comment, reopen-comment, accept-suggestion, reject-suggestion, follow, unfollow and
+ * followers as much as for the two corrections, since all nine read this argument the same way.
+ * The rule is the server's own: a whole uuid, or a prefix of at least eight hex characters.
  */
 function commentArgumentProblem(comment: string | undefined): string | undefined {
   if (comment === undefined) return undefined;
@@ -194,6 +197,9 @@ function argumentProblems(tool: string, args: ToolArguments): string[] {
     }
     case "dispatch_followers":
     case "dispatch_resolve_comment":
+    case "dispatch_reopen_comment":
+    case "dispatch_accept_suggestion":
+    case "dispatch_reject_suggestion":
     case "dispatch_edit_comment":
     case "dispatch_delete_comment": {
       const comment = commentArgumentProblem(optionalString(args, "comment"));

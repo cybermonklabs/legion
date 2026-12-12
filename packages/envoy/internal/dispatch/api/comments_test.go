@@ -249,6 +249,9 @@ func countCommentRows(t *testing.T, handler http.Handler, issueKey string) int {
 	return len(comments)
 }
 
+// A reopen clears a thread's resolution and projects its mark open again, and its comment.reopened
+// event records the writer: the session the shared token names, or the person of a browser. The
+// shared token naming no writer is refused, and a reply is not reopened on its own.
 func TestReopenCommentClearsResolutionAndReprojects(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
@@ -256,33 +259,51 @@ func TestReopenCommentClearsResolutionAndReprojects(t *testing.T) {
 	root := createThreadComment(t, handler, issue.Key, map[string]any{
 		"body": "resolve this", "anchor": map[string]any{"artifact": "spec", "quote": "before"}, "actor": sessionActor(),
 	}, "")
+	resolve := func(t *testing.T) {
+		t.Helper()
+		resolved := dispatchRequest(t, handler, http.MethodPost, "/api/v1/comments/"+root.ID+"/resolve", nil, "alice")
+		if resolved.Code != http.StatusOK {
+			t.Fatalf("resolve comment: status=%d body=%s", resolved.Code, resolved.Body.String())
+		}
+		if projection := loadMarkProjection(t, database, issue.PrimaryArtifactID, root.ID); projection["resolved"] != true {
+			t.Fatalf("resolved mark projection = %#v, want resolved", projection)
+		}
+	}
+	requireReopened := func(t *testing.T, writer string) {
+		t.Helper()
+		stored := readThreadComment(t, handler, root.ID)
+		if stored.Resolved || stored.ResolvedBy != nil || stored.ResolvedAt != nil {
+			t.Fatalf("reopened comment = %#v, want unresolved without resolution metadata", stored)
+		}
+		if projection := loadMarkProjection(t, database, issue.PrimaryArtifactID, root.ID); projection["resolved"] != false {
+			t.Fatalf("reopened mark projection = %#v, want unresolved", projection)
+		}
+		reopened := eventWriters(t, handler, issue.Key, "comment.reopened")
+		if len(reopened) == 0 || reopened[len(reopened)-1] != writer {
+			t.Fatalf("the comment.reopened events record %v, want the newest by %s", reopened, writer)
+		}
+	}
 
-	resolved := dispatchRequest(t, handler, http.MethodPost, "/api/v1/comments/"+root.ID+"/resolve", nil, "alice")
-	if resolved.Code != http.StatusOK {
-		t.Fatalf("resolve comment: status=%d body=%s", resolved.Code, resolved.Body.String())
+	resolve(t)
+	unnamed := sessionRequest(t, handler, http.MethodPost, "/api/v1/comments/"+root.ID+"/reopen", map[string]any{})
+	if code, _ := refusalOf(t, unnamed); unnamed.Code != http.StatusBadRequest || code != "ACTOR_KIND" {
+		t.Fatalf("the shared token's reopen naming no writer: status=%d body=%s, want 400 ACTOR_KIND", unnamed.Code, unnamed.Body.String())
 	}
-	if projection := loadMarkProjection(t, database, issue.PrimaryArtifactID, root.ID); projection["resolved"] != true {
-		t.Fatalf("resolved mark projection = %#v, want resolved", projection)
+	if stored := readThreadComment(t, handler, root.ID); !stored.Resolved {
+		t.Fatalf("the comment after the refused reopen = %#v, want it resolved still", stored)
 	}
+	shared := sessionRequest(t, handler, http.MethodPost, "/api/v1/comments/"+root.ID+"/reopen", map[string]any{"actor": sessionActor()})
+	if shared.Code != http.StatusOK {
+		t.Fatalf("the shared token's reopen naming its session: status=%d body=%s", shared.Code, shared.Body.String())
+	}
+	requireReopened(t, "session/"+sessionActor()["id"].(string))
 
-	forbidden := sessionRequest(t, handler, http.MethodPost, "/api/v1/comments/"+root.ID+"/reopen", map[string]any{"actor": sessionActor()})
-	if forbidden.Code != http.StatusForbidden || !strings.Contains(forbidden.Body.String(), `"code":"`+apicode.OAuthScopeRequired.V1Name()+`"`) {
-		t.Fatalf("the shared token's reopen: status=%d body=%s, want 403 %s", forbidden.Code, forbidden.Body.String(), apicode.OAuthScopeRequired.V1Name())
-	}
+	resolve(t)
 	reopened := dispatchRequest(t, handler, http.MethodPost, "/api/v1/comments/"+root.ID+"/reopen", nil, "bob")
 	if reopened.Code != http.StatusOK {
 		t.Fatalf("reopen comment: status=%d body=%s", reopened.Code, reopened.Body.String())
 	}
-	stored := readThreadComment(t, handler, root.ID)
-	if stored.Resolved || stored.ResolvedBy != nil || stored.ResolvedAt != nil {
-		t.Fatalf("reopened comment = %#v, want unresolved without resolution metadata", stored)
-	}
-	if projection := loadMarkProjection(t, database, issue.PrimaryArtifactID, root.ID); projection["resolved"] != false {
-		t.Fatalf("reopened mark projection = %#v, want unresolved", projection)
-	}
-	if !strings.Contains(strings.Join(commentEventTypes(t, handler, issue.Key), ","), "comment.reopened") {
-		t.Fatalf("event log is missing comment.reopened")
-	}
+	requireReopened(t, "user/bob")
 
 	reply := createThreadComment(t, handler, issue.Key, map[string]any{"body": "reply", "reply_to": root.ID}, "alice")
 	invalid := dispatchRequest(t, handler, http.MethodPost, "/api/v1/comments/"+reply.ID+"/reopen", nil, "bob")
@@ -685,6 +706,21 @@ func TestCreateCommentRejectsReplySuggestions(t *testing.T) {
 	}
 }
 
+// requireNotAuthor fails t unless response is 403 NOT_AUTHOR whose message names both writers the
+// author check compared: the author Dispatch records of the post, and the writer the request
+// writes as, each as the refusal names a writer (`person <login>`, `session <id>`).
+func requireNotAuthor(t *testing.T, what string, response *httptest.ResponseRecorder, post, verb, author, writer string) {
+	t.Helper()
+	want := "only the " + post + " author may " + verb + " it: Dispatch records " + author +
+		" as its author, and this request writes as " + writer
+	if code, text := refusalOf(t, response); response.Code != http.StatusForbidden || code != apicode.NotAuthor.V1Name() || text != want {
+		t.Fatalf("%s: status=%d body=%s, want 403 %s %q", what, response.Code, response.Body.String(), apicode.NotAuthor.V1Name(), want)
+	}
+}
+
+// A comment is edited by its author alone: another person, a session that names itself, and a
+// second session of the one shared credential are each refused 403 NOT_AUTHOR naming the author
+// and themselves.
 func TestEditCommentIsAuthorOnly(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
@@ -709,17 +745,14 @@ func TestEditCommentIsAuthorOnly(t *testing.T) {
 	}
 
 	other := dispatchRequest(t, handler, http.MethodPatch, "/api/v1/comments/"+comment.ID, map[string]string{"body": "bob edit"}, "bob")
-	if other.Code != http.StatusForbidden || !strings.Contains(other.Body.String(), `"code":"NOT_AUTHOR"`) {
-		t.Fatalf("edit by another user: status=%d body=%s", other.Code, other.Body.String())
-	}
+	requireNotAuthor(t, "edit by another user", other, "comment", "edit", "person alice", "person bob")
 	// The route names no person scope since INFRA-1523, so a session reaches it: one that is
 	// not the author is refused for that, and not for what its credential is.
 	bearer := sessionRequest(t, handler, http.MethodPatch, "/api/v1/comments/"+comment.ID, map[string]any{
 		"body": "agent edit", "actor": sessionActor(),
 	})
-	if bearer.Code != http.StatusForbidden || !strings.Contains(bearer.Body.String(), `"code":"`+apicode.NotAuthor.V1Name()+`"`) {
-		t.Fatalf("a session edits a person's comment: status=%d body=%s, want 403 %s", bearer.Code, bearer.Body.String(), apicode.NotAuthor.V1Name())
-	}
+	requireNotAuthor(t, "a session edits a person's comment", bearer, "comment", "edit",
+		"person alice", "session session-0123456789abcdef")
 	stored := readThreadComment(t, handler, comment.ID)
 	if stored.Body != "after edit" {
 		t.Fatalf("comment after rejected edits = %q, want %q", stored.Body, "after edit")
@@ -742,9 +775,8 @@ func TestEditCommentIsAuthorOnly(t *testing.T) {
 	second := sessionRequest(t, handler, http.MethodPatch, "/api/v1/comments/"+agents.ID, map[string]any{
 		"body": "another session's edit", "actor": map[string]any{"kind": "session", "id": "session-fedcba9876543210"},
 	})
-	if second.Code != http.StatusForbidden || !strings.Contains(second.Body.String(), `"code":"NOT_AUTHOR"`) {
-		t.Fatalf("a second session edits it: status=%d body=%s, want 403 NOT_AUTHOR", second.Code, second.Body.String())
-	}
+	requireNotAuthor(t, "a second session edits it", second, "comment", "edit",
+		"session session-0123456789abcdef", "session session-fedcba9876543210")
 	if held := readThreadComment(t, handler, agents.ID); held.Body != "the session's second body" {
 		t.Fatalf("the session's comment after the refused edit = %q, want its own second body", held.Body)
 	}

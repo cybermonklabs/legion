@@ -38,6 +38,4 @@ body: |-
   `403 PROJECT_SCOPE`, a write of the deployment's is still refused `403 PROJECT_SCOPE_DEPLOYMENT`,
   and the session and person checks stay. The Legion daemon of another project, whose broker token
   proves its session `legion-daemon:<P>`, now writes the step records, step ratings, plans and role
-  holders of an issue. With `DISPATCH_LEGION_STATUS_SCOPE` on, such a daemon's token, which holds
-  `legion-status`, publishes an issue's role holders, and each pair it stores is marked
-  `daemon_proven`.
+  holders of an issue.

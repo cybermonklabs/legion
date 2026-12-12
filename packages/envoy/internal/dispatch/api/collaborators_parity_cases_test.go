@@ -205,8 +205,8 @@ var collaboratorsParityCases = []collaboratorsParityCase{
 // the set appends one issue.role_holders_changed event as the issue's daemon
 // (legionDaemonSessionOf), at the publication's time, whose payload is issueRoleHoldersChange; one
 // that names the set already stored appends none (sameRoleHolders). The last set is left in
-// issue_role_holders, each pair with its time and daemon_proven false, and the project carries the
-// mark of a project whose daemon publishes (project_role_holder_marks).
+// issue_role_holders, each pair with its time; a publication records nothing of its credential on
+// a pair and marks no project, so nothing else is written.
 func seedCollaboratorsParityCase(t *testing.T, c collaboratorsParityCase, options testServerOptions) (http.Handler, string) {
 	t.Helper()
 	handler, database, _ := newTestServer(t, options)
@@ -255,16 +255,9 @@ func seedCollaboratorsParityCase(t *testing.T, c collaboratorsParityCase, option
 	ctx := context.Background()
 	for _, pair := range stored {
 		if _, err := database.Pool.Exec(ctx, `
-			insert into issue_role_holders (issue_key, role, session, recorded_at, daemon_proven) values ($1, $2, $3, $4, false)
+			insert into issue_role_holders (issue_key, role, session, recorded_at) values ($1, $2, $3, $4)
 		`, key, pair.Role, pair.Session, pair.RecordedAt); err != nil {
 			t.Fatalf("store %s's %s %s: %v", key, pair.Role, pair.Session, err)
-		}
-	}
-	if len(c.publications) > 0 {
-		if _, err := database.Pool.Exec(ctx, `
-			insert into project_role_holder_marks (project_key, marked_at) values ($1, $2) on conflict do nothing
-		`, legionProjectOf(key), c.publications[0].at); err != nil {
-			t.Fatalf("mark project %s as one whose daemon publishes: %v", legionProjectOf(key), err)
 		}
 	}
 	return handler, key

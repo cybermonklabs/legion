@@ -2361,9 +2361,9 @@ answers) reads as any other. At a cut before the retirement the document is in i
 and reads as it stood then.
 
 For issue documents, every other command resolves among the documents the issue lists, as before:
-`doc-edit`, `request-approval`, `review`, `plan-approve`, `spec-form`, comments, suggestions, asks, and `readDocumentBlocks`.
+`doc-edit`, `artifact-rename`, `request-approval`, `review`, `plan-approve`, `spec-form`, comments, suggestions, asks, and `readDocumentBlocks`.
 These callers refuse a retired issue document's slug or id as one the issue does not hold.
-Project documents still use the existing slug route, which can resolve a retired document and let Dispatch refuse the write.
+Project documents still use the existing slug route, which can resolve a retired document: Dispatch then refuses the write, but takes a rename (`artifact-rename`) of a retired project document found by its slug, since a rename writes no new text.
 An upload under a retired document's name also reaches Dispatch, which refuses it.
 
 ### `dispatch proxy`
@@ -2648,10 +2648,9 @@ sends `POST /api/v1/issues/{key}/status-change` (`DispatchClient.changeIssueStat
 the PATCH. The three flags go with `--status` alone, with `--reason` beside `done`, which is
 posted first as for every close, and with `--expected-sequence` beside any other status, which
 the status change route reads as the PATCH does. The schema refuses them beside any other field,
-`--include-children` beside `--unlink-children`, and `--include-children` with `--status done`,
-before anything is sent (exit 2). Only a person who is signed in at a browser can close the open
-issues under an issue together with it, and the command presents a token: that person does it on
-the issue's page in Dispatch (Close issue, then Move them with it). The answer names each issue
+and `--include-children` beside `--unlink-children`, before anything is sent (exit 2).
+`--include-children` with `--status done` closes the open issues under the issue together with
+it, from any credential that may write the project. The answer names each issue
 the call changed with its status after the call, so the command reads before it writes: the
 issue's own read names its children, with `--include-children` it reads the project's issues too,
 and with `--include-parent` alone it reads each issue above the issue, one parent at a time. It
@@ -2748,6 +2747,21 @@ answers that request and records the same verdict on every document the request 
 the version the request names. The output names the state, the version and the actor that
 Dispatch recorded, and says when the review also answered an open request. A refusal starts with
 Dispatch's code.
+
+`dispatch artifact-rename --issue <KEY> --artifact <document> --name <name>` (or `--project
+<KEY>` in place of `--issue`) corrects a document's name: it resolves the document among the
+documents its owner lists, as a document write does, and sends `PATCH /api/v1/artifacts/{id}`
+with `{name, actor}` (`DispatchClient.renameArtifact`). The document keeps its slug, its
+`dispatch://` reference and the part it plays, and the output names the old name, the new one
+and the slug. `dispatch
+reopen-comment --comment <comment>`, `dispatch accept-suggestion --comment <comment>` and
+`dispatch reject-suggestion --comment <comment>` read `--comment` as `dispatch resolve-comment`
+reads it and send `POST /api/v1/comments/{id}/reopen`, `/accept` and `/reject` with `{actor}`
+(`reopenComment`, `acceptSuggestion`, `rejectSuggestion`). An accept's output also says when its
+answer's `lost` reports that the live document no longer holds the accepted text, or could not
+tell. Dispatch takes each of the four from any credential that may write the owner, and records
+the session as its writer. None of them posts text, so AskGate reviews none of them. A
+refusal starts with Dispatch's code.
 
 `dispatch answer --ask <id> [--option <label>]... [--text-file <path>] --edited-at <time|null>`
 answers an open ask in the name of the person the credential names: what that person's answer on

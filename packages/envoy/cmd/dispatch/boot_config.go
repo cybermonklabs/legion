@@ -281,12 +281,6 @@ type bootConfig struct {
 	// by the broker client on each call, never here: a projected token rotates.
 	AgentSecretsURL       string
 	AgentSecretsTokenFile string
-	// LegionStatusScope is DISPATCH_LEGION_STATUS_SCOPE=on. It turns on the refusal of three
-	// writes of a Legion issue from a credential that holds neither the person scope nor
-	// legion-status: a write of its status, the removal of its legion label, and a move that
-	// leaves it under no labelled issue, but for the status write of the architect of an issue
-	// above (api's legion_status_scope.go). Unset or off, it is false (api.Deps.LegionStatusScope).
-	LegionStatusScope bool
 	// IssueCreateScope is DISPATCH_ISSUE_CREATE_SCOPE=on. Unset or off leaves issue creation
 	// unchanged; on requires person or issue-create (api.Deps.IssueCreateScope).
 	IssueCreateScope bool

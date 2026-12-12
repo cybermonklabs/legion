@@ -27,7 +27,7 @@ import { parsedText } from "./replay-document-reads";
 import { type HeldDocument, RunMemory } from "./replay-memory";
 import { hex, isJson, type Json, tokenOf } from "./replay-values";
 import { ReplayWrites } from "./replay-writes";
-import type { ParserDeclarations } from "./scored-runs-contracts";
+import type { ApprovalPath, ParserDeclarations } from "./scored-runs-contracts";
 import { PARSER_BUILD, rowWithLimit } from "./test-limit";
 import { Refused, refusal } from "./write-route";
 
@@ -81,6 +81,13 @@ function reads(fields: Json = {}, extra: readonly CapturedRead[] = []): Captured
     }),
     ...extra,
   ];
+}
+
+/** The marks a write that reaches Dispatch's spec-writer check carries: spec-writer where `build`
+ *  declares that check (refuseSpecWriter), none where it declares none, as this repository's
+ *  Dispatch does. */
+function specWriterMark(build: DispatchBlocks = parser): ApprovalPath[] {
+  return build.declares.specWriter ? ["spec-writer"] : [];
 }
 
 function replay(capture = reads(), build = parser): ReplayWrites {
@@ -309,9 +316,9 @@ for (const input of [
     expect(answer.status).toBe(200);
     if ("status" in input)
       expect([answer.body.status, answer.body.closed_at]).toEqual(["todo", null]);
-    expect("approvalPaths" in answer.outcome && answer.outcome.approvalPaths).toEqual([
-      "spec-writer",
-    ]);
+    expect("approvalPaths" in answer.outcome ? answer.outcome.approvalPaths : []).toEqual(
+      specWriterMark()
+    );
   });
 }
 
@@ -555,7 +562,7 @@ for (const [role, build] of [
         );
         refusedByDispatch(answer);
         expect("approvalPaths" in answer.outcome ? answer.outcome.approvalPaths : []).toEqual(
-          role === "verification" ? ["spec-writer"] : []
+          role === "verification" ? specWriterMark(await build()) : []
         );
         expect(writes.memory.read(issuePath, new URLSearchParams())).toBeUndefined();
       }, PARSER_BUILD)
@@ -573,7 +580,7 @@ for (const [role, build] of [
         );
         refusedByDispatch(answer);
         expect("approvalPaths" in answer.outcome ? answer.outcome.approvalPaths : []).toEqual(
-          role === "verification" ? ["spec-writer"] : []
+          role === "verification" ? specWriterMark(await build()) : []
         );
         expect(writes.memory.read(issuePath, new URLSearchParams())).toBeUndefined();
       }, PARSER_BUILD)
@@ -620,7 +627,7 @@ for (const [role, build] of [
         });
         expect(answer.body.version).toMatchObject({ number: held ? 2 : 1 });
         expect("approvalPaths" in answer.outcome ? answer.outcome.approvalPaths : []).toEqual(
-          role === "verification" ? ["spec-writer"] : []
+          role === "verification" ? specWriterMark(await build()) : []
         );
       }
     }, PARSER_BUILD)
@@ -734,9 +741,9 @@ test("a new file-role refusal precedes the missing-document-token refusal", asyn
   input.set("precondition", JSON.stringify({ document: `sha256:${"a".repeat(64)}` }));
   const answer = await send(replay(), "POST", `${issuePath}/artifacts`, input);
   refusedByDispatch(answer);
-  expect("approvalPaths" in answer.outcome && answer.outcome.approvalPaths).toEqual([
-    "spec-writer",
-  ]);
+  expect("approvalPaths" in answer.outcome ? answer.outcome.approvalPaths : []).toEqual(
+    specWriterMark()
+  );
 });
 
 test("approval path marks recognize open approval asks captured only in events", async () => {
@@ -772,7 +779,7 @@ test("approval path marks recognize open approval asks captured only in events",
   expect(uploaded.status).toBe(201);
   expect("approvalPaths" in uploaded.outcome && uploaded.outcome.approvalPaths).toEqual([
     "version-under-request",
-    "spec-writer",
+    ...specWriterMark(),
   ]);
   for (const newer of [
     capturedAnswer(`${issuePath}/events?before=200`, [
