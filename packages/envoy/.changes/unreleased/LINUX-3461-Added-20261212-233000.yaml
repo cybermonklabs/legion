@@ -1,0 +1,10 @@
+kind: Added
+body: |-
+  Dispatch serves `POST /api/v2/body-checks` to check a delayed comment or message with the same
+  body rules as the posting routes, and `POST /api/v2/markdown-writes` to validate a client's
+  ProseMirror tree and answer its Markdown. Both computations require authentication and store
+  nothing. The display-tree test hook, available at both API versions only when test hooks are
+  enabled, reads a body's soft breaks as spaces or line breaks and answers a tree for empty input.
+time: 2026-12-12T23:30:00Z
+custom:
+    Issue: LINUX-3461

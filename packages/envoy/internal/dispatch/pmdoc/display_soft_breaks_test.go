@@ -77,10 +77,10 @@ func TestDisplayJSONWithSoftBreaksAsLinesBreaksEveryLineOfText(t *testing.T) {
 func firstBlockReading(t *testing.T, tree []byte) []string {
 	t.Helper()
 	type node struct {
-		Type    string `json:"type"`
-		Text    string `json:"text"`
+		Type    string                  `json:"type"`
+		Text    string                  `json:"text"`
 		Marks   []struct{ Type string } `json:"marks"`
-		Content []node `json:"content"`
+		Content []node                  `json:"content"`
 	}
 	var doc node
 	if err := json.Unmarshal(tree, &doc); err != nil || len(doc.Content) == 0 {

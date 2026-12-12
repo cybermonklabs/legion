@@ -1454,7 +1454,7 @@ func parseInlineMarks(parent ast.Node, source []byte, initial []Mark, footnotes 
 					soft = !hard
 				}
 			}
-			children = appendTextPiece(children, parseTextValue(current, raw, active), active)
+			children = appendParsedText(children, current, raw, active)
 			if hard {
 				children = append(children, &Node{Type: "hardbreak", Attrs: Attrs{Core: HardbreakAttrs{IsInline: Some(false)}}})
 			}
@@ -1464,12 +1464,14 @@ func parseInlineMarks(parent ast.Node, source []byte, initial []Mark, footnotes 
 				// image's alt text keeps its line feed, which that parser reads as written.
 				if insideImage(current) {
 					children = appendTextPiece(children, "\n", active)
+				} else if softBreaksAsLines(current, active) {
+					children = append(children, lineBreak())
 				} else {
 					children = appendTextPiece(children, " ", active)
 				}
 			}
 		case *ast.String:
-			children = appendTextPiece(children, parseTextValue(current, current.Value, active), active)
+			children = appendParsedText(children, current, current.Value, active)
 		case *ast.Emphasis:
 			var marks []Mark
 			if current.Level >= 2 {
@@ -1581,15 +1583,13 @@ func parseInlineMarks(parent ast.Node, source []byte, initial []Mark, footnotes 
 	return joinTexts(children), ended, nil
 }
 
-// parseTextValue is the text value of node, under marks, as the browser editor reads it:
-// code as written, and other text decoded (decodeMarkdownText) with each line feed it holds a
-// space, as that editor's import reads every line feed in text (remarkSoftBreakAsSpace in
-// packages/proof-editor/src/dispatch-soft-breaks.ts), a decoded `&#10;` included. An image's alt
-// text keeps its line feeds: that import reads the alt as an attribute, as written.
-func parseTextValue(node ast.Node, value []byte, marks []Mark) string {
+// Line endings in code and image alt text belong to their values. Other decoded line feeds are
+// soft breaks too, including a character reference's, so the display read's line option must see
+// them before the default reading turns them into spaces.
+func appendParsedText(nodes []*Node, node ast.Node, value []byte, marks []Mark) []*Node {
 	for _, mark := range marks {
 		if mark.Type == "inlineCode" {
-			return string(value)
+			return appendTextPiece(nodes, string(value), marks)
 		}
 	}
 	// A raw text outside code is an autolink put back as the text it showed, inside a
@@ -1597,13 +1597,24 @@ func parseTextValue(node ast.Node, value []byte, marks []Mark) string {
 	// as written, as it showed linked and as the engine shows it; the transform's comes back
 	// decoded, as its label was.
 	if text, ok := node.(*ast.Text); ok && text.IsRaw() {
-		return string(value)
+		return appendTextPiece(nodes, string(value), marks)
 	}
 	decoded := decodeMarkdownText(value)
 	if strings.IndexByte(decoded, '\n') < 0 || insideImage(node) {
-		return decoded
+		return appendTextPiece(nodes, decoded, marks)
 	}
-	return strings.ReplaceAll(decoded, "\n", " ")
+	if !softBreaksAsLines(node, marks) {
+		return appendTextPiece(nodes, strings.ReplaceAll(decoded, "\n", " "), marks)
+	}
+	for {
+		line, rest, more := strings.Cut(decoded, "\n")
+		nodes = appendTextPiece(nodes, line, marks)
+		if !more {
+			return nodes
+		}
+		nodes = append(nodes, lineBreak())
+		decoded = rest
+	}
 }
 
 func appendInline(target *[]*Node, nodes []*Node) {

@@ -55,7 +55,7 @@ func literalAutolink(link *ast.AutoLink, source []byte) bool {
 // unlinkedText is the text link showed, over its label's bytes in the source. The transform's
 // autolink (decodedLabelAttr) showed its label decoded, and comes back as a text, which is read
 // decoded; the tokenizer's showed its source as written, and comes back as a raw text, which is
-// read as written (parseTextValue), as it showed linked and as the engine shows it.
+// read as written (appendParsedText), as it showed linked and as the engine shows it.
 func unlinkedText(link *ast.AutoLink, source []byte) *ast.Text {
 	segment := gmtext.NewSegment(link.Pos(), link.Pos()+len(link.Label(source)))
 	if _, decoded := link.AttributeString(decodedLabelAttr); decoded {

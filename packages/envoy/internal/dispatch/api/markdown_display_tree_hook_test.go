@@ -7,6 +7,9 @@ import (
 	"testing"
 )
 
+// The live view's browser check calls the hook at either version's path, so both aliases answer
+// the server's reading in each mode, a tree for empty input rather than none, refuse a mode they
+// do not read, and require a credential.
 func TestTheDisplayTreeHookReadsBothModesAndEmptyInputAtBothAliases(t *testing.T) {
 	t.Parallel()
 	handler, _ := newTestHandlerWithTestHooks(t)
@@ -25,7 +28,9 @@ func TestTheDisplayTreeHookReadsBothModesAndEmptyInputAtBothAliases(t *testing.T
 					if response.Code != http.StatusOK {
 						t.Fatalf("the hook = %d %s, want 200", response.Code, response.Body.String())
 					}
-					answer := decodeBody[struct{ Tree json.RawMessage `json:"tree"` }](t, response)
+					answer := decodeBody[struct {
+						Tree json.RawMessage `json:"tree"`
+					}](t, response)
 					var got, want any
 					if err := json.Unmarshal(answer.Tree, &got); err != nil {
 						t.Fatalf("decode the hook's tree: %v", err)
@@ -50,6 +55,8 @@ func TestTheDisplayTreeHookReadsBothModesAndEmptyInputAtBothAliases(t *testing.T
 	}
 }
 
+// The hook reads no stored record but is still a test hook: a server without test hooks mounts
+// neither alias.
 func TestTheDisplayTreeHookIsAbsentWithoutTestHooksAtBothAliases(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
