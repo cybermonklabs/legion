@@ -1374,9 +1374,7 @@ func (p *Pool) begin(ctx context.Context, options pgx.TxOptions) (pgx.Tx, error)
 		return nil, err
 	}
 	release := hold(ctx)
-	beforeCommit, _ := ctx.Value(beforeCommitKey{}).(BeforeCommit)
-	writeStep, _ := ctx.Value(beforeRequestWriteCommitKey{}).(BeforeCommit)
-	beforeCommit = chainBeforeCommit(writeStep, beforeCommit)
+	beforeCommit := beforeCommitOf(ctx)
 	if release != nil || beforeCommit != nil {
 		tx = &trackedTx{Tx: tx, release: release, beforeCommit: beforeCommit}
 	}
@@ -1392,6 +1390,14 @@ type BeforeCommit func(ctx context.Context, tx pgx.Tx) error
 
 type beforeCommitKey struct{}
 type beforeRequestWriteCommitKey struct{}
+
+// beforeCommitOf is the step begin installs on a transaction opened under ctx: its request-write
+// steps, in installation order, then its ordinary steps, in installation order.
+func beforeCommitOf(ctx context.Context) BeforeCommit {
+	ordinary, _ := ctx.Value(beforeCommitKey{}).(BeforeCommit)
+	requestWrite, _ := ctx.Value(beforeRequestWriteCommitKey{}).(BeforeCommit)
+	return chainBeforeCommit(requestWrite, ordinary)
+}
 
 func chainBeforeCommit(first, then BeforeCommit) BeforeCommit {
 	if first == nil {

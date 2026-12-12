@@ -717,7 +717,9 @@ func TestWithBeforeCommitKeepsTheStepAlreadyOnTheContext(t *testing.T) {
 	}
 }
 
-func TestRequestWriteCommitStepsChainAndCanBeRemoved(t *testing.T) {
+// begin composes request-write steps, in installation order, before ordinary steps.
+// WithoutRequestWriteCommit removes only the request-write steps; WithoutBeforeCommit removes both.
+func TestBeforeCommitOfOrdersRequestWriteStepsFirst(t *testing.T) {
 	t.Parallel()
 	var ran []string
 	step := func(name string) BeforeCommit {
@@ -729,22 +731,14 @@ func TestRequestWriteCommitStepsChainAndCanBeRemoved(t *testing.T) {
 	ctx := WithBeforeCommit(context.Background(), step("ordinary"))
 	ctx = WithBeforeRequestWriteCommit(ctx, step("first"))
 	ctx = WithBeforeRequestWriteCommit(ctx, step("second"))
-	write, _ := ctx.Value(beforeRequestWriteCommitKey{}).(BeforeCommit)
-	if err := write(context.Background(), nil); err != nil || !slices.Equal(ran, []string{"first", "second"}) {
-		t.Fatalf("request-write steps ran %q with error %v, want first then second", ran, err)
+	if err := beforeCommitOf(ctx)(context.Background(), nil); err != nil || !slices.Equal(ran, []string{"first", "second", "ordinary"}) {
+		t.Fatalf("composed steps ran %q with error %v, want first, second, ordinary", ran, err)
 	}
-	without := WithoutRequestWriteCommit(ctx)
-	if got, _ := without.Value(beforeRequestWriteCommitKey{}).(BeforeCommit); got != nil {
-		t.Fatal("request-write step was not removed")
+	ran = nil
+	if err := beforeCommitOf(WithoutRequestWriteCommit(ctx))(context.Background(), nil); err != nil || !slices.Equal(ran, []string{"ordinary"}) {
+		t.Fatalf("steps without request-write ran %q with error %v, want ordinary alone", ran, err)
 	}
-	if got, _ := without.Value(beforeCommitKey{}).(BeforeCommit); got == nil {
-		t.Fatal("ordinary step was removed with request-write step")
-	}
-	without = WithoutBeforeCommit(ctx)
-	if got, _ := without.Value(beforeRequestWriteCommitKey{}).(BeforeCommit); got != nil {
-		t.Fatal("WithoutBeforeCommit kept the request-write step")
-	}
-	if got, _ := without.Value(beforeCommitKey{}).(BeforeCommit); got != nil {
-		t.Fatal("WithoutBeforeCommit kept the ordinary step")
+	if beforeCommitOf(WithoutBeforeCommit(ctx)) != nil {
+		t.Fatal("WithoutBeforeCommit left a composed step")
 	}
 }
