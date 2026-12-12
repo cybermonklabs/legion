@@ -12,31 +12,64 @@ A prepared workflow is not an executed proof: standing use requires its merge in
 | --- | --- | --- |
 | `kept-go-v9` | Unchanged `kept.py` version 9, embedded here | Implemented for executed base/head Go reports. |
 | `race-api-976` | Unchanged `go_legs.py` and `go_legs_groups.py` at `976cd88e15921d426577d38402f347fe4b63d36b`, embedded here | Implemented for the exact-head API model, three groups and parallelism eight. |
+| `ci-reading-v18` | `ci-reading.py` version 18, its issue keys written `ACME-<n>`, embedded here | Implemented for one merge-relative window, as below. |
+| `ci-reading-v23` | `ci-reading.py` version 23, its issue keys written `ACME-<n>`, embedded here | Implemented for one merge-relative window, with the train lines the private adapter reduces, as below. |
 
 Run `ci-test-results profiles` to print the implemented profiles and exact reader hashes.
-The executable embeds only the unchanged public kept and race sources, not a second implementation of their algorithms.
+The executable embeds only the public kept and race sources unchanged, and the two readings changed only in their issue keys, not a second implementation of their algorithms.
 
 | Asset | SHA256 |
 | --- | --- |
 | `kept.py` v9 | `8288496517dc353422c6d76309cd7c72ffb098e0c096dc76192c402c8dc1ed1c` |
 | `go_legs.py` | `c85b13b768a97a2634e817ef8cfeeb39313595a164bc8a0f9180705fa8fbce25` |
 | `go_legs_groups.py` | `c84060a4658139cf49ccefb53c9da2e6f87acab82ea5062ec722c5d1915dcbb3` |
+| `ci-reading.py` v18 copy | `9e93e81949b295d04398b78540c9fc4418fa98959cb382d0ba97d63146f93007`, from version 18 at `d44a0e8e17d4aa443c112013744253fd5d1236f73be04951705db959010262d5` |
+| `ci-reading.py` v23 copy | `3421405fa3096871173f62d92d9d137a9b1e49b8ef1ad451e4dd3df0a5559e75`, from version 23 at `172515a541f9d06235275bf624fd7989c357b8fcdd21f716e781f01e1fb0577d` |
 
 This workflow reads only public GitHub inputs of this repository with its own job token, `actions: read` and `contents: read`.
 It reaches no Dispatch, broker or private network, and its permissions carry no `id-token`.
 A public run's artifacts are readable by anyone who can read the repository.
 The manifest author must keep Dispatch keys and links out of submitted manifests and inputs, because this tool does not scan input text for them.
 
-The merge-queue window readings (`ci-reading.py` versions 18, 23 and 25) print private Dispatch links; versions 23 and 25 also read merge-train comments from Dispatch.
-They are not run, embedded or published here, and no other reader or captured count substitutes for them.
-Their run-log and test-result artifact inputs could be computed here as a Dispatch-key-free derived summary, and the private Dispatch correlation and report publication stay on the private Dispatch side.
-This provider has no such derived-summary schema, and no private-side adapter has been bound to this provider's output.
-Defining both, with the reader hashes and window bounds unchanged, is an open integration gap, not a supported profile.
-
 The stateful callout package, the Bun legacy-plus-Bazel reader and the provenance, fault and GCP computations are not profiles of this provider.
 Each needs its own accepted reviewed source pin and input contract before it can be bound here.
 The available public Bun reader candidate supports legacy reports, Bazel `test.xml`, nested names and target-relative resolution, but it needs a complete reader store and source checkout and does not itself reject cached results.
 This command does not claim that the consumer's reviewed-pin criterion is satisfied.
+
+The merge-queue window readings run here only as described in "Window readings" below: a public reading in Actions that reads no Dispatch, and a private adapter in the issue pod that adds what only Dispatch holds.
+Version 25 is not bound, and no other reader or captured count substitutes for a version that is not.
+
+### Window readings
+
+Use `profile: "ci-reading-v18"` or `"ci-reading-v23"`, `options: {}`, a `binding` with only `consumer` and `population`, and `reading`.
+`reading` holds exactly one merge-relative window: `end` and `days`, or `start` and `merges`, each time in UTC seconds.
+The provider runs the embedded copy of that version over the window, with those window arguments and every other option at the reader's default, under the job's own token.
+Each embedded copy is the Dispatch version of `ci-reading.py` with one mechanical change: each issue key of this deployment's projects reads `ACME-<n>`, so the repository holds no such key.
+`report.txt` is the copy's own report.
+`reading.json` keeps it with the exit status and the state (`complete`, `stopped` at exit 3, `pending` at exit 4, else `failed`), the window the report's first line names, the reading's run time in seconds, and the pull requests merged into `main` in that window.
+Before anything is kept, a scan refuses the reading when a printed line holds an issue key, a hostname or a session id that the copy's own source does not spell.
+
+Version 23 reads the merge train's lines from the train issue's Dispatch comments.
+The public run reads no Dispatch: a manifest may bind `reading.train_lines`, a file of this repository at the manifest's commit, with its `path`, `sha256` and `bytes`, which the private adapter wrote.
+It holds only lines of exactly `READY #<n> <sha> <time>`, `STACKED #<n> <sha> <time>` and `WITHDRAW #<n> <time>`.
+The provider refuses it unless every line has one of those forms and no line holds an issue key, a Dispatch link, a hostname or a session id.
+The provider seeds the copy's Dispatch cache with it at the path that the copy's `TRAIN_ISSUE` names.
+
+In the issue pod:
+
+- `record` runs the Dispatch version itself, the capture `original` with the exact bytes `dispatch doc-read` gives, live over the manifest's window.
+  It first requires the recorded hash of that version, and that the transform, with this deployment's projects read from Dispatch, gives the embedded copy byte for byte.
+  It records every gh call, and the Dispatch read when no train lines are bound, under a frozen clock into `--session`, and writes `keys.json`, each `ACME-<n>` with the key it stands for.
+
+- `diagnose` replays that session with the embedded copy.
+  Given `original` and `keys` as captures too, it also replays the Dispatch version and requires the same exit and the same report once the copy's keys are mapped back; `reading.json` names the result as `differential`.
+
+- `train-lines --issue <key> --comments <file> --output <file> --left-out <file>` reduces the train's comments, as `dispatch api` gives them, to the public file, and records each comment it leaves out with its link and the reason.
+
+- `reading-report --summary <reading.json> --keys <keys.json> --concurrent <file> --output <file>` maps the copy's keys back and adds the consumer's concurrent CI changes, one `#<pull request> <issue key>` a line, each of which must have merged into `main` in the window.
+  With `--left-out` it adds the train lines left out, and with `--post-issue <key>` it posts the report as a comment on the consumer's issue.
+
+Any other version is supported only once it is bound and qualified the same way.
 
 ## Submit an immutable invocation
 

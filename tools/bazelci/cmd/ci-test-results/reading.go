@@ -469,7 +469,8 @@ func runReading(ctx context.Context, mode string, m *proofManifest, capturesPath
 		script = original
 		frozen := time.Now().UTC().Format("2006-01-02T15:04:05Z")
 		summary.Clock = frozen
-		env = append(os.Environ(), "CI_READING_NOW="+frozen, "CI_READING_RECORDING="+sessionPath, "CI_READING_RECORD_STATE="+filepath.Join(scratch, "record"))
+		// The pod's gh runs only as the first gh on PATH, so the recorded call gets the pod's PATH back.
+		env = append(os.Environ(), "CI_READING_NOW="+frozen, "CI_READING_RECORDING="+sessionPath, "CI_READING_RECORD_STATE="+filepath.Join(scratch, "record"), "CI_READING_REAL_PATH="+os.Getenv("PATH"))
 		tools := []string{"gh"}
 		if trainLines == nil {
 			tools = append(tools, "dispatch")
@@ -818,6 +819,7 @@ func record(tool string, argv []string) int {
 	var stdout, stderr bytes.Buffer
 	cmd := exec.Command(real, argv...)
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, &stdout, &stderr
+	cmd.Env = append(os.Environ(), "PATH="+os.Getenv("CI_READING_REAL_PATH"))
 	exit := 0
 	var exitErr *exec.ExitError
 	switch err := cmd.Run(); {
