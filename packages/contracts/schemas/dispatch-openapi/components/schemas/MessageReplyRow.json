@@ -1,0 +1,10 @@
+{
+  "anyOf": [
+    {
+      "$ref": "#/components/schemas/MessageWithTrees"
+    },
+    {
+      "$ref": "#/components/schemas/MessageHead"
+    }
+  ]
+}

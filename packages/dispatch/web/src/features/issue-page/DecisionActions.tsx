@@ -11,7 +11,7 @@ import {
 } from "react";
 
 import { api } from "../../api/client";
-import type { Artifact, DecisionEntry, DisplayTree, IssueDecisions } from "../../api/types";
+import type { DecisionEntry, DisplayTree } from "../../api/types";
 import { heldPress } from "../../components/held-press";
 import { useTooltips } from "../../components/tooltips";
 import {
@@ -31,6 +31,7 @@ import {
   textSecondaryOnCanvas,
 } from "../../theme/shell-classes";
 import { MentionField, type MentionFieldHandle } from "../conversation/MentionField";
+import { decisionChangesQuery } from "../dashboard/useWaitingItems";
 import {
   anchorBlock,
   anchorQuote,
@@ -38,7 +39,6 @@ import {
   changeWordsOf,
   changeWrite,
   decisionBlockId,
-  keptDecisions,
 } from "../decision-card/change-anchor";
 import {
   fieldAfterChangeError,
@@ -46,7 +46,8 @@ import {
   useChangeSend,
   writeKeptWords,
 } from "../decision-card/useChangeSend";
-import { issueDecisionsQuery } from "../doc/spec-marks";
+import { issueDecisionsOutlineQuery, landKeep } from "../doc/spec-marks";
+import { wordsHeld } from "../issue/decision-entries";
 import { useDecisionHeadingWords } from "../issue/decision-heading";
 import { usePlainHeadline } from "../refs/plain-text";
 import { EVENT_FRESH } from "../refs/reference-target";
@@ -57,6 +58,7 @@ import { DISCARD_LABEL } from "../writes/write-words";
 import { useNoteOwnAct } from "./own-act";
 import { authorText, pageChrome } from "./page-structure";
 import { ANSWER_LINES, CONTROL_LABELS } from "./page-words";
+import type { PageDocument } from "./slot-props";
 
 /** One control a row of the tree draws of its own: Keep and Change on a decision. */
 export type RowAction = "change" | "keep";
@@ -157,9 +159,9 @@ export function ChangeDraftsProvider({ children }: { children: ReactNode }): Rea
  * `POST /artifacts/{id}/blocks/{block}/keep` carrying the sum of the text this node drew, so a
  * decision the agent changed since is refused rather than agreed with, and Change is a comment
  * anchored to the words of the decision's first block (`anchorQuote`). They are read from the
- * entries of the decisions read the tree is already built from (`["decisions", <key>]`), so the
- * node makes no read of its own. A decision whose entry names no block (`decisionBlockId`) takes
- * neither.
+ * entries of the decisions read the tree is already built from (`issueDecisionsOutlineQuery`), so
+ * the node makes no read of its own; an agent's decision is whole in it. A decision whose entry
+ * names no block (`decisionBlockId`) takes neither.
  */
 export function DecisionActions({
   document,
@@ -170,7 +172,7 @@ export function DecisionActions({
   /** The document this node's `decision` block stands in - the spec, or another document of the
    *  issue - which the Keep writes against and the Change is anchored in; `undefined` for a
    *  decision whose document the issue read does not carry. */
-  document: Artifact | undefined;
+  document: PageDocument | undefined;
   isClosed: boolean;
   /** The node's own `dispatch://` address, which is the decision's own (`DecisionEntry.ref`). */
   nodeReference: string | undefined;
@@ -179,8 +181,13 @@ export function DecisionActions({
   tabStops?: boolean;
 }): ReactNode {
   const issueKey = document?.issue_key ?? "";
-  const decisions = useQuery({ ...issueDecisionsQuery(issueKey, issueKey !== ""), ...EVENT_FRESH });
-  const decision = (decisions.data?.entries ?? []).find((row) => row.ref === nodeReference);
+  const decisions = useQuery({
+    ...issueDecisionsOutlineQuery(issueKey, issueKey !== ""),
+    ...EVENT_FRESH,
+  });
+  const decision = (decisions.data?.entries ?? []).find(
+    (row): row is DecisionEntry => row.ref === nodeReference && wordsHeld(row)
+  );
   const blockId = decision === undefined ? undefined : decisionBlockId(decision);
   if (decision === undefined || blockId === undefined || document === undefined || isClosed) {
     return null;
@@ -246,15 +253,7 @@ function DecisionControls({
     onSuccess: (kept) => {
       // The tree notes the node before the answer is drawn (`own-act.ts`).
       noteOwnAct(decision.ref);
-      const decisionsKey = issueDecisionsQuery(issueKey, true).queryKey;
-      if (kept === null) {
-        void queryClient.invalidateQueries({ exact: true, queryKey: decisionsKey });
-        return;
-      }
-      // The Keep is of the text this node showed, which the server took (`keptDecisions`).
-      queryClient.setQueryData<IssueDecisions>(decisionsKey, (view) =>
-        keptDecisions(view, kept, decision)
-      );
+      landKeep(queryClient, issueKey, kept, decision);
     },
   });
   // The decision's one Change write: a comment of the issue, anchored to the decision's own
@@ -274,9 +273,16 @@ function DecisionControls({
     ...changeWrite(issueKey, documentId, decision.ref),
     // The change is a comment of the issue's, and the comments read is what tells the page a
     // decision was changed (`decision-review.ts`): read again, so the decision says so, leaves
-    // the review list and draws the change under it as soon as the comment lands.
+    // the review list and draws the change under it as soon as the comment lands. Both reads
+    // that hold it: the issue's whole comments, which Conversation reads, and the document's own
+    // (`comments?artifact=<id>`), which the Decisions view and the header's list read their
+    // Changes from; each is read again only where a view observes it.
     onSuccess: () => {
       void queryClient.invalidateQueries({ exact: true, queryKey: ["comments", issueKey] });
+      void queryClient.invalidateQueries({
+        exact: true,
+        queryKey: decisionChangesQuery(issueKey, documentId).queryKey,
+      });
     },
     // A send that ends without landing puts its words in the field (`fieldAfterChangeError`) and
     // in the draft, and opens the form, which says so, once: the form keeps them while it is

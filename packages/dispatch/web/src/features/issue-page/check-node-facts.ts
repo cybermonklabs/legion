@@ -1,4 +1,4 @@
-import { derivedResult } from "@legion/contracts";
+import { derivedResult, type NarrowedCheckBlock, type StandingResult } from "@legion/contracts";
 
 import type { CheckBlock, CheckResult } from "../../api/types";
 import { resultRoleWords } from "./check-facts";
@@ -41,30 +41,30 @@ import { speaksForTheCheckNow } from "./statement-rules";
  *  drawn as a recorded one is, under the check. Where that read derived none, the body says why in
  *  the server's own words (`ci.detail`), whatever other result the check holds, such as one
  *  derived at another head. A block that carries `ci_check` and holds a recorded result is no
- *  check CI proves, and the server gives it no `ci`: it reads as the ordinary check it is. */
-export function checkFacts(check: CheckBlock): NodeFact[] {
+ *  check CI proves, and the server gives it no `ci`: it reads as the ordinary check it is.
+ *  A check read without its words (`NarrowedCheckBlock.words_omitted`) holds no `run` and no
+ *  `negative_control`, and draws neither, since a blank one would say the check names none. */
+export function checkFacts(check: CheckBlock | NarrowedCheckBlock): NodeFact[] {
   const when: Readonly<Record<string, string>> = CHECK_WHEN_WORDS;
   const facts: NodeFact[] = [
     { draw: "word", name: "when", value: when[check.when] ?? "" },
     { draw: "text", name: "surface", value: check.surface },
-    { draw: "command", name: "run", value: check.run },
   ];
+  if (check.run !== undefined) facts.push({ draw: "command", name: "run", value: check.run });
   if (check.ci !== undefined) {
     facts.push({ draw: "text", name: "ci_check", value: check.ci.run });
     if (derivedResult(check.ci, check.results ?? []) === undefined) {
       facts.push({ draw: "text", name: "ci_unproved", value: check.ci.detail });
     }
   }
-  facts.push({ draw: "text", name: "negative_control", value: check.negative_control });
+  if (check.negative_control !== undefined) {
+    facts.push({ draw: "text", name: "negative_control", value: check.negative_control });
+  }
   return facts;
 }
 
-/** What one recorded result says of itself: its verdict, whether it still speaks for the work,
- *  why it counts for nothing where the server says it does (`not_counted`), who ran it where and
- *  how, the commit it ran at, what it counted, and its screenshots. The result's own `observed`
- *  is the node's text and is no fact of its own. The role is drawn always, in words where the
- *  recording session held none (`resultRoleWords`). */
-export function resultFacts(result: CheckResult): NodeFact[] {
+/** The verdict and standing fields shared by whole and standing-only results. */
+function resultStandingFacts(result: CheckResult | StandingResult): NodeFact[] {
   // "Up to date" means two things: the result speaks for its check now, against the words it
   // proved and counted by the server (`statement-rules.ts`'s `speaksForTheCheckNow`), and it is
   // at the commit the work stands at. One that no longer speaks for its check is out of date
@@ -85,6 +85,16 @@ export function resultFacts(result: CheckResult): NodeFact[] {
   // does not run, which no reading of the page counts (`statement-rules.ts`'s `standingResults`).
   const notCounted = result.not_counted ?? "";
   if (notCounted !== "") facts.push({ draw: "text", name: "not_counted", value: notCounted });
+  return facts;
+}
+
+/** What one recorded result says of itself: its verdict, whether it still speaks for the work,
+ *  why it counts for nothing where the server says it does (`not_counted`), who ran it where and
+ *  how, the commit it ran at, what it counted, and its screenshots. The result's own `observed`
+ *  is the node's text and is no fact of its own. The role is drawn always, in words where the
+ *  recording session held none (`resultRoleWords`). */
+export function resultFacts(result: CheckResult): NodeFact[] {
+  const facts = resultStandingFacts(result);
   facts.push({ draw: "text", name: "role", value: resultRoleWords(result) });
   if (result.surface !== "") facts.push({ draw: "text", name: "surface", value: result.surface });
   if (result.run !== "") facts.push({ draw: "command", name: "run", value: result.run });
@@ -104,5 +114,16 @@ export function resultFacts(result: CheckResult): NodeFact[] {
   for (const screenshot of result.screenshots ?? []) {
     facts.push({ draw: "picture", name: "screenshot", value: screenshot });
   }
+  return facts;
+}
+
+/** What a result read with its standing fields alone says of itself (`StandingResult`,
+ *  its verdict, whether it still speaks for the work, why it counts for nothing (`not_counted`),
+ *  and the commit it ran at, each by `resultFacts`' rule. Who ran it, how, what it counted and saw
+ *  are no part of that read, so none is drawn until a read of the whole result holds them. */
+export function standingResultFacts(result: StandingResult): NodeFact[] {
+  const facts = resultStandingFacts(result);
+  if (result.commit_sha !== "")
+    facts.push({ draw: "text", name: "commit", value: result.commit_sha });
   return facts;
 }

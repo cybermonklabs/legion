@@ -1,9 +1,10 @@
-import { keepPreviousData, useQuery } from "@tanstack/react-query";
-import { useMemo, useRef } from "react";
+import { keepPreviousData, useQueries, useQuery } from "@tanstack/react-query";
+import { useEffect, useMemo, useRef, useState } from "react";
 
 import { referenceTargetsQuery } from "../../api/queries";
-import type { IssueDetails } from "../../api/types";
+import type { DisplayTree, ReferenceTarget } from "../../api/types";
 import { addAskedReference, citedReferences } from "../issue-page/row-references";
+import type { PageIssue } from "../issue-page/slot-props";
 import { chipNaming, NO_TARGET_NAMING, treeContext } from "../issue-page/target-naming";
 import { type PublishedReferences, usePublishReferenceNames } from "../refs/reference-names";
 import { EVENT_FRESH } from "../refs/reference-target";
@@ -25,6 +26,8 @@ export interface DashboardNames {
   /** The stored excerpt the read names `reference`'s target by, a typed block's directive left
    *  out (`treeContext`'s `excerptOf`), and `""` until the read answers for it. */
   readonly excerptOf: (reference: string) => string;
+  /** The server's reading beside that excerpt, for a statement's first line. */
+  readonly treeOf: (reference: string) => DisplayTree | undefined;
   /** What Dashboard publishes, which its own subtree reads in the render that draws it
    *  (`PublishedReferenceNames`), so a text drawn in the commit that publishes a reference waits
    *  on this read for it and reads it no other way. */
@@ -51,7 +54,7 @@ const NO_REFERENCES: readonly string[] = [];
  * read.
  */
 export function useDashboardNames(
-  issue: IssueDetails | undefined,
+  issue: PageIssue | undefined,
   { references, settled, texts }: DashboardNameSources
 ): DashboardNames {
   const cited = useMemo(() => {
@@ -71,6 +74,46 @@ export function useDashboardNames(
     ...EVENT_FRESH,
     placeholderData: keepPreviousData,
   }).data?.targets;
+  return usePublishedNames(issue, cited, targets);
+}
+
+/**
+ * The names of what an act of the reader drew: `drawn` is every
+ * address the page draws that its first load did not name - the entries of a tile as it opens,
+ * and its next twenty at the press under it (`ProgressTiles.tsx`). Each draw that brings
+ * addresses no earlier one asked for reads them in a batch of its own, under that batch's key
+ * (`referenceTargetsQuery`), so an act reads the names of its own rows and never those a read
+ * before it holds; a batch read once is kept, so a list closed and opened again draws its names
+ * from the cache and reads nothing. The names are published beside the page's own
+ * (`useDashboardNames`), which every surface under the store draws them from
+ * (`useKnownReferences`).
+ */
+export function useActNames(issue: PageIssue | undefined, drawn: readonly string[]): void {
+  const [batches, setBatches] = useState<readonly (readonly string[])[]>([]);
+  // In an effect, after the draw that brings them: a set written while this renders would tell
+  // the components that read it to render again, which React refuses.
+  useEffect(() => {
+    setBatches((held) => {
+      const asked = new Set(held.flat());
+      const fresh = [...new Set(drawn)].filter((reference) => !asked.has(reference)).sort();
+      return fresh.length === 0 ? held : [...held, fresh];
+    });
+  }, [drawn]);
+  const targets = useQueries({
+    combine: (answers) => answers.flatMap((answer) => answer.data?.targets ?? []),
+    queries: batches.map((refs) => ({ ...referenceTargetsQuery(refs), ...EVENT_FRESH })),
+  });
+  const cited = useMemo(() => [...new Set(batches.flat())].sort(), [batches]);
+  usePublishedNames(issue, cited, batches.length === 0 ? undefined : targets);
+}
+
+/** `targets`, the answers of the reads that named `cited`, as Dashboard publishes them, and
+ *  every reference asked for published from the first render that holds it, answered or not. */
+function usePublishedNames(
+  issue: PageIssue | undefined,
+  cited: readonly string[],
+  targets: readonly ReferenceTarget[] | undefined
+): DashboardNames {
   // Each answered target named by its chip, as the page names it (`targetNaming`), with the
   // status the read answered for each issue, from the one context the excerpts are read from too.
   const naming = useMemo(() => {
@@ -86,6 +129,7 @@ export function useDashboardNames(
   return useMemo(
     () => ({
       excerptOf: (reference: string) => naming?.context.excerptOf(reference) ?? "",
+      treeOf: (reference: string) => naming?.context.treeOf(reference),
       published,
     }),
     [naming, published]

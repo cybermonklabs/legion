@@ -5,6 +5,7 @@
  * it (`issueLook`, `answeredLooks`), and each such cache with a look put over it (`shownOn`). It
  * keeps nothing: what is live, what Dispatch last answered and when are `issue-field-writes.ts`'s.
  */
+import type { IssueBriefDetail } from "@legion/contracts";
 import type { QueryClient, QueryKey } from "@tanstack/react-query";
 
 import { isPages } from "../../api/corrected-post";
@@ -218,17 +219,18 @@ function listedIssue(client: QueryClient, issueKey: string): IssueSummary | unde
 }
 
 /** How `field` of `issueKey` shows in the client's caches now - its detail, else its row of a
- *  list of issues, else an Inbox row of it - or undefined where none holds the issue. */
+ *  list of issues, else an Inbox row of it, with its brief read (`issueBriefQuery`) used only
+ *  where none of those carries the field. Undefined where none does. */
 export function cachedLook(
   client: QueryClient,
   { field, issueKey }: IssueFieldPick
 ): Look | undefined {
   const issue =
     client.getQueryData<IssueDetails>(["issue", issueKey]) ?? listedIssue(client, issueKey);
-  return lookOf(
-    field,
-    issue,
-    inboxRows(client).filter((row) => row.issue_key === issueKey)
+  const rows = inboxRows(client).filter((row) => row.issue_key === issueKey);
+  return (
+    lookOf(field, issue, rows) ??
+    lookOf(field, client.getQueryData<IssueBriefDetail>(["issue", issueKey, "brief"]), rows)
   );
 }
 
@@ -333,11 +335,14 @@ function defaultAssignee(client: QueryClient, issueKey: string): string | undefi
     ?.find((entry) => entry.project === project)?.assignee;
 }
 
-/** Which of the caches a pick shows on the query under `queryKey` is: an issue's detail, a list
- *  of issues (`issueLists`), or the Inbox; undefined for any other. */
+/** Which of the caches a pick shows on the query under `queryKey` is: an issue's detail, or its
+ *  brief read, which carries every field a pick changes as the detail does (`issueBriefQuery`);
+ *  a list of issues (`issueLists`); or the Inbox; undefined for any
+ *  other. */
 export function cacheOf(queryKey: QueryKey): "detail" | "inbox" | "list" | undefined {
   const [head, second] = queryKey;
   if (head === "issue" && queryKey.length === 2) return "detail";
+  if (head === "issue" && queryKey.length === 3 && queryKey[2] === "brief") return "detail";
   if (head === "issues" && issueLists.includes(second)) return "list";
   return head === inboxKey[0] ? "inbox" : undefined;
 }

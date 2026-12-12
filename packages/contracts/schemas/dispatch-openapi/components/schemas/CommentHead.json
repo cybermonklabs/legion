@@ -1,0 +1,61 @@
+{
+  "properties": {
+    "answers": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "ask_id": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "author": {
+      "$ref": "#/components/schemas/Actor"
+    },
+    "created_at": {
+      "format": "date-time",
+      "type": "string"
+    },
+    "deleted_at": {
+      "format": "date-time",
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "id": {
+      "type": "string"
+    },
+    "issue_key": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "reply_to": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "words_omitted": {
+      "const": true,
+      "type": "boolean"
+    }
+  },
+  "required": [
+    "id",
+    "issue_key",
+    "author",
+    "reply_to",
+    "answers",
+    "ask_id",
+    "created_at",
+    "deleted_at",
+    "words_omitted"
+  ],
+  "type": "object"
+}

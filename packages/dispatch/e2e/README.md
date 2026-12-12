@@ -92,7 +92,8 @@ Beside the fake broker, a one-process run that can reach `e2e/broker-approval.e2
 starts the real secrets broker and its dev OIDC issuer (`e2e/run-broker.sh`), which builds
 them unless `DISPATCH_E2E_BROKER_BIN_DIR` names the directory of their prebuilt binaries. A
 Playwright run whose file filters all miss that spec, or whose every `--project` is a wall-clock,
-bus or stub project, starts neither, so a run of `e2e/rich-list-tab.e2e.ts` alone builds no
+first-load timing, bus or stub project, starts neither, so a run of `e2e/rich-list-tab.e2e.ts`
+alone builds no
 broker. The runner decides once, from its own command line, and hands the answer to its workers
 and listeners as `DISPATCH_E2E_REAL_BROKER` (`e2e/harness-real-broker.ts`). A start with no
 `playwright test` command line, such as `e2e/harness-up.ts` or `bun run dispatch:local`, starts
@@ -638,6 +639,35 @@ Run the placement spec alone against an already-built dashboard and real stack:
 bunx playwright test --config e2e/playwright.config.ts --project=chromium-alone --workers=1 e2e/block-places.e2e.ts
 ```
 
+`e2e/issue-page-first-load.e2e.ts` runs separately in the non-default
+`chromium-first-load-timing` project, outside CI and `bun run e2e:clock`.
+Its timing rows create Desktop Chrome 1440x900 CPU2 and iPhone13 390x844 CPU4 contexts themselves.
+Run it with `bun run e2e -- --project=chromium-first-load-timing e2e/issue-page-first-load.e2e.ts --workers=1`.
+The project records no trace, since Playwright's trace snapshotter serializes the DOM on the page's main thread around each action and assertion.
+Each timed act waits in the page on the instrument's own record of its declared paints (`waitForActPainted`, `e2e/act-timing.ts`) before its Playwright assertions run, so the harness adds no main-thread work beyond the instrument's observers inside the window the act is timed over.
+Read-only acts share one seeded issue but create a fresh browser context and page for every row.
+Acts that seed extra records, post replies or replace the live-session registry keep their own seed.
+The untimed request inventories, absence checks and functional rows run in `e2e/issue-page-first-load-reads.e2e.ts`, in the ordinary `chromium` and `iphone` projects.
+Those rows use 1440×900 and 390×844 respectively, and check every moved read against one settled load of each of the seven views.
+Every act-caused read, including a chained read, must start within 200 ms of the original event.
+The `act-timing` attachment records `ms` and `fromEventMs` from that event, plus `fromParentMs` from the last parent answer for chained reads.
+The parent-response clock is diagnostic only and never changes the pass/fail bound.
+Reply from Conversation and Details history sends no moved read, so those acts record timings without enforcing the 200 ms clock.
+They still require trusted input, drawn reply content and the exact act-caused request inventory.
+Reply from Threads still reads `/api/v1/agents` and remains bounded.
+The citation-name unfold seeds the issue's read mark before navigation so scrolling cannot start an unrelated read-mark refresh during the act.
+
+The held-post Reply rows forbid reads caused by the press, not independent history refreshes.
+`act-read-attribution` retains every recorded GET, its timer provenance and its classification.
+A path that the history read earlier is not proof that a later request is independent.
+The proof must establish the schedule before Reply, compare it with a no-Reply window, and reject a Reply-triggered restart of the same query.
+Unknown provenance fails the row.
+Details opening permits one complete six-timer `useCatchUp` group registered on mount.
+Its first `/steps` read remains act-caused and must start within 200 ms of the click.
+Only subsequent reads with that group's intact timer provenance are independent; an extra direct read, an incomplete group or a second group fails.
+An attributed row reads its timing record and its fetch provenance in one page turn after network quiet, so both judge the same requests.
+The page's timers and first-load request accounting stay unchanged.
+
 The Inbox's separate timing row measures its Dismissed view:
 `e2e/inbox-dismissed-timing.e2e.ts` measures the median time to the first drawn row with 5,000 dismissed
 threads: at most 1.25 times the median with 250, from eleven loads of each.
@@ -850,13 +880,12 @@ start nothing. That module says why each question is asked and why the third tra
 workers in an environment variable.
 
 `clockFile`:
-A command that names a wall-clock spec file as a filter while naming no project
-(`clockFileOnCommandLine`, e2e/configurations.ts). The three wall-clock projects
-(`clockProjectNames`, e2e/configurations.ts) are out of the default selection, so no run that
-names no project holds a row of the file such a command named, whatever Playwright then does
-with the rest of the line - for example, answer "No tests found", or run the whole default
-selection, which is what a filter dropped after a `--` leaves (e2e/configurations.ts). No such
-answer names a cure; this says the command that does run the file. Throwing as this module
+A command that names a CI wall-clock spec file as a filter while naming no project, or first-load timing without its own project
+(`clockFileOnCommandLine`, e2e/configurations.ts).
+The three CI wall-clock projects (`clockProjectNames`) and the on-demand first-load project (`firstLoadTimingProjectNames`) are out of the default selection, so no bare run holds their rows.
+Playwright may then answer "No tests found" or run the whole default selection if it drops a filter after `--` (e2e/configurations.ts).
+Neither answer names a cure.
+The refusal prints the command that does run the file. Throwing as this module
 evaluates is what puts the message on standard error and the run's status above zero, and
 Playwright prints a config error with a stack after it, so the first line is the command and
 nothing else.
@@ -1439,6 +1468,8 @@ engine the timed halves are claimed for (the untimed halves of those checks stay
 and `iphone`, in `agent-view-cost.e2e.ts` and `agents-window.e2e.ts`).
 `agent-workspace-budget.e2e.ts` also runs only in `chromium-alone`. It times a sleeping
 conversation's wake after exercising the pane and subscription budget.
+The separate `firstLoadTimingProjects` group owns `issue-page-first-load.e2e.ts`; it is not a CI clock file.
+The request inventories, absence checks and functional rows in `issue-page-first-load-reads.e2e.ts` remain in `chromium` and `iphone`.
 `selection-in-view-cost.e2e.ts` runs only in `chromium-alone` too, the one engine whose task time
 it reads (the CDP `TaskDuration` metric).
 `block-places.e2e.ts` also runs only in `chromium-alone`, since it profiles placement work with CDP.
@@ -1454,6 +1485,15 @@ the reporting around them does: a row whose claim is a wall-clock time has nothi
 from a second attempt, because a threshold that a regression misses half the time would fail
 the first attempt, pass the retry, be reported `flaky`, and leave the run green where it
 should be red. `multiprocessProjects` (the paragraph of `multiprocessProjects`) sets the same value on a different argument.
+
+`firstLoadTimingProjects`:
+`chromium-first-load-timing` runs only `issue-page-first-load.e2e.ts`, including its explicit Desktop Chrome 1440x900 CPU2 and iPhone13 390x844 CPU4 variants.
+`firstLoadTimingSpecNames` and `firstLoadTimingSpecPattern` (`e2e/configurations.ts`) supply its `testMatch` and the parallel projects' `testIgnore`.
+It sets `default: false`, `workers: 1`, `retries: 0`, `trace: "off"` and no dependencies.
+It records no trace, unlike the global `trace` setting below, because the trace snapshotter runs on the page's main thread inside the act window its rows time.
+It is outside CI and `bun run e2e:clock`, which keeps the seven CI clock specs (`clockSpecNames`) in the existing three projects.
+Run it explicitly with `bun run e2e -- --project=chromium-first-load-timing e2e/issue-page-first-load.e2e.ts --workers=1`.
+The bare-file refusal prints that command rather than selecting a CI clock project.
 
 `busProjects`:
 The project whose stack runs a bus (`busProjectNames`, e2e/configurations.ts): the rows whose

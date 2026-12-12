@@ -1,0 +1,17 @@
+{
+  "properties": {
+    "entries": {
+      "items": {
+        "$ref": "#/components/schemas/DecisionEntryRow"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    }
+  },
+  "required": [
+    "entries"
+  ],
+  "type": "object"
+}

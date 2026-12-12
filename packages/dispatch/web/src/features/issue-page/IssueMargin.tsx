@@ -2,9 +2,9 @@ import { type QueryClient, type QueryKey, useQuery, useQueryClient } from "@tans
 import { type ReactNode, type RefCallback, useEffect, useId, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 
-import { api, apiErrorMessage } from "../../api/client";
+import { apiErrorMessage } from "../../api/client";
 import { type ReferenceTargetsAnswer, referenceTargetsQuery } from "../../api/queries";
-import type { Artifact, IssueDetails, UserState } from "../../api/types";
+import type { UserState } from "../../api/types";
 import { StatusGlyph } from "../../components/StatusGlyph";
 import { statusGlyph, statusTone } from "../../components/status-glyph";
 import {
@@ -69,6 +69,7 @@ import {
 } from "./details-leaves";
 import { DetailsFocusedNode, DetailsHistory, DetailsPeople } from "./details-more";
 import { blockedByControlName, referencedByControlName } from "./details-names";
+import { issueBlockingQuery } from "./details-reads";
 import { detailsEditor, detailsOpener } from "./details-rows";
 import { IssueAddMenu } from "./IssueAddMenu";
 import { IssueClaimControl } from "./IssueClaimControl";
@@ -86,6 +87,7 @@ import {
   PROGRESS_NOUNS,
 } from "./page-words";
 import { ROW_LINK } from "./row-references";
+import type { PageDocument, PageIssue } from "./slot-props";
 import { firstUsable } from "./usable-control";
 import { useIssueBlockedBy } from "./useIssueBlockedBy";
 import type { IssueHeaderWrites } from "./useIssueHeaderWrites";
@@ -230,7 +232,7 @@ export function IssueMarginPanel({
   writes,
 }: {
   /** The issue's primary document, whose approval the Approval row draws. */
-  documentArtifact: Artifact | undefined;
+  documentArtifact: PageDocument | undefined;
   /** The Details drawer's `aside` the panel is placed in (`slots/details.tsx`), which a control
    *  elsewhere on the page sends its request for a row to, and which Add watches in the panel's
    *  place (`IssueAddMenu`); `null` while the panel is in none. */
@@ -238,7 +240,7 @@ export function IssueMarginPanel({
   /** The editor open in its row - the parent's or the route's - or `null`. */
   editingField: IssueField | null;
   isClosed: boolean;
-  issue: IssueDetails;
+  issue: PageIssue;
   onEditingField: (field: IssueField | null) => void;
   /** The reader's own state of every issue, whose pins the panel lists. */
   state: UserState | undefined;
@@ -359,12 +361,7 @@ export function IssueMarginPanel({
   // what they are called: the rename of one of them moves no `blocked_by`, and the panel the
   // server names for it (`references_changed`) is read again by its exact key, which is not this
   // one, so the title an edge carries here would stay the old one.
-  const blocking = useQuery({
-    enabled: readingDevelopment,
-    queryFn: () => api.getReferences(issueReference, { kind: "blocked_by" }),
-    queryKey: ["references", "to", issueReference, "blocked_by"],
-    ...EVENT_FRESH,
-  });
+  const blocking = useQuery({ ...issueBlockingQuery(issue.key), enabled: readingDevelopment });
   const waiting = (blocking.data?.edges ?? []).flatMap((edge) =>
     edge.kind !== "blocked_by" || edge.node.issue_key === undefined ? [] : [edge.node.issue_key]
   );
@@ -979,31 +976,39 @@ export function IssueMarginPanel({
               data-testid="issue-files"
               ref={filePages.list}
             >
-              {artifacts.slice(0, filePages.drawn).map((artifact) => (
-                <li key={artifact.id}>
-                  <Link
-                    className={`grid w-full grid-cols-[16px_minmax(0,1fr)_auto] items-baseline gap-2 rounded-md p-1 text-sm ${pageInkText} ${pageRowHoverBg}`}
-                    to={buildIssuePath({ key: issue.key, kind: "artifact", slug: artifact.slug })}
-                  >
-                    <span aria-hidden="true" className={pageQuietText}>
-                      {artifact.kind === "image" ? SQUARE_IN_SQUARE : LINED_SQUARE}
-                    </span>
-                    <span className="min-w-0 [overflow-wrap:anywhere]" {...authorText}>
-                      {artifact.name}
-                    </span>
-                    <span className={`text-xs whitespace-nowrap ${pageQuietText}`} {...pageChrome}>
-                      {artifact.kind === "doc"
-                        ? FILE_WORDS.doc
-                        : artifact.kind === "image"
-                          ? FILE_WORDS.image
-                          : FILE_WORDS.file}
-                      {artifact.versions === null || artifact.versions.length === 0 ? null : (
-                        <span {...authorText}> v{artifact.versions.length}</span>
-                      )}
-                    </span>
-                  </Link>
-                </li>
-              ))}
+              {artifacts.slice(0, filePages.drawn).map((artifact) => {
+                // How many versions the artifact holds, as the issue read the page made says it:
+                // the brief read's `version_count`, which counts them all where its `versions`
+                // holds the newest alone (a file's and a picture's its number alone), and the
+                // length of the list a whole read holds, which carries no count.
+                const versions = artifact.version_count ?? artifact.versions?.length ?? 0;
+                return (
+                  <li key={artifact.id}>
+                    <Link
+                      className={`grid w-full grid-cols-[16px_minmax(0,1fr)_auto] items-baseline gap-2 rounded-md p-1 text-sm ${pageInkText} ${pageRowHoverBg}`}
+                      to={buildIssuePath({ key: issue.key, kind: "artifact", slug: artifact.slug })}
+                    >
+                      <span aria-hidden="true" className={pageQuietText}>
+                        {artifact.kind === "image" ? SQUARE_IN_SQUARE : LINED_SQUARE}
+                      </span>
+                      <span className="min-w-0 [overflow-wrap:anywhere]" {...authorText}>
+                        {artifact.name}
+                      </span>
+                      <span
+                        className={`text-xs whitespace-nowrap ${pageQuietText}`}
+                        {...pageChrome}
+                      >
+                        {artifact.kind === "doc"
+                          ? FILE_WORDS.doc
+                          : artifact.kind === "image"
+                            ? FILE_WORDS.image
+                            : FILE_WORDS.file}
+                        {versions === 0 ? null : <span {...authorText}> v{versions}</span>}
+                      </span>
+                    </Link>
+                  </li>
+                );
+              })}
             </ul>
           )}
           {filePages.more(artifacts.length)}

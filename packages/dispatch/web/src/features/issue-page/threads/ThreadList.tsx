@@ -4,6 +4,7 @@ import {
   useInfiniteQuery,
   useQueries,
   useQuery,
+  useQueryClient,
 } from "@tanstack/react-query";
 import {
   type ReactNode,
@@ -16,8 +17,9 @@ import {
 } from "react";
 
 import { isNotOfferedYet } from "../../../api/client";
-import { userStateQuery, whoAmIQuery } from "../../../api/queries";
-import type { IssueDetails, MyRepliesResponse, MyReplyRow } from "../../../api/types";
+import { myRepliesOwnerQuery, userStateQuery, whoAmIQuery } from "../../../api/queries";
+import type { MyRepliesResponse, MyReplyRow } from "../../../api/types";
+import { isHuman } from "../../../hooks/useIsHuman";
 import { focusVisibleRing, pageLineBorder, pageMutedText } from "../../../theme/shell-classes";
 import { threadQuery } from "../../dashboard/ThreadItem";
 import { dashboardRepliesQuery, isDaemon } from "../../dashboard/useWaitingItems";
@@ -27,20 +29,22 @@ import { EVENT_FRESH } from "../../refs/reference-target";
 import { agentRoleWord } from "../agent-role";
 import { pageChrome } from "../page-structure";
 import { ANSWER_LINES, EMPTY_STATE_LINES, THREADS_WORDS } from "../page-words";
+import type { PageIssue } from "../slot-props";
 import { FailedReadLine } from "../slots/failed-read-line";
 import { ShowNext } from "./ShowNext";
 import { FIRST_CHOICE, type ThreadChoice, ThreadChoices } from "./ThreadChoices";
 import { ThreadRow } from "./ThreadRow";
+import { wholeThreadRead } from "./thread-lookup";
 import { type MarkReads, recordMark } from "./thread-marks";
 import { mergeThreads, type ThreadPage } from "./thread-merge";
 import {
-  askThreadsQuery,
-  commentThreadsQuery,
-  messageThreadsQuery,
+  askThreadHeadsQuery,
+  commentThreadHeadsQuery,
+  messageThreadHeadsQuery,
   THREADS_PAGE,
-  threadEventsQuery,
+  threadEventMarksQuery,
 } from "./thread-reads";
-import { type ThreadRecord, type ThreadSource, threadRecords } from "./thread-records";
+import { heldInPart, type ThreadRecord, type ThreadSource, threadRecords } from "./thread-records";
 import { type RowNames, threadRow } from "./thread-row";
 
 /**
@@ -369,8 +373,14 @@ export interface ThreadLists {
  * Every choice draws its rows only once R7's reads have answered as well - the reader's login,
  * the reader's unread threads, the reader's state and the issue's events - so each row is drawn
  * with its mark, and none gains one later as a read lands.
+ *
+ * Each page is read with the words of the replies that join their parent's record left out
+ * (`replies=heads`), and the events with their marks alone
+ * (`fields=marks`): the rows, their marks and the record a reply with a quote begins draw
+ * from these, and a record a page holds in part reads its thread whole as it opens
+ * (`thread-lookup.ts`).
  */
-export function useThreadLists(issue: IssueDetails): ThreadLists {
+export function useThreadLists(issue: PageIssue): ThreadLists {
   const { key, project } = issue;
   const [choice, setChoice] = useState<ThreadChoice>(FIRST_CHOICE);
   const [opened, setOpened] = useState<ReadonlySet<ThreadChoice>>(() => new Set([FIRST_CHOICE]));
@@ -380,12 +390,12 @@ export function useThreadLists(issue: IssueDetails): ThreadLists {
   const login = viewer.data?.login;
   const replies = useQuery({ ...dashboardRepliesQuery(key), ...EVENT_FRESH });
   const state = useQuery({ ...userStateQuery(), ...EVENT_FRESH });
-  const events = useInfiniteQuery({ ...threadEventsQuery(key), ...EVENT_FRESH });
+  const events = useInfiniteQuery({ ...threadEventMarksQuery(key), ...EVENT_FRESH });
 
   const all = [
-    routeRead("comments", useInfiniteQuery(commentThreadsQuery(key))),
-    routeRead("messages", useInfiniteQuery(messageThreadsQuery(key, "in"))),
-    routeRead("asks", useInfiniteQuery(askThreadsQuery(key))),
+    routeRead("comments", useInfiniteQuery(commentThreadHeadsQuery(key))),
+    routeRead("messages", useInfiniteQuery(messageThreadHeadsQuery(key, "in"))),
+    routeRead("asks", useInfiniteQuery(askThreadHeadsQuery(key))),
   ];
   // Mine's keys name the reader's login, and with none they would be All's own, so its reads
   // stand off until the login has answered.
@@ -393,19 +403,22 @@ export function useThreadLists(issue: IssueDetails): ThreadLists {
   const mine = [
     routeRead(
       "mine-comments",
-      useInfiniteQuery({ ...commentThreadsQuery(key, login), enabled: mineOn })
+      useInfiniteQuery({ ...commentThreadHeadsQuery(key, login), enabled: mineOn })
     ),
     routeRead(
       "mine-messages",
-      useInfiniteQuery({ ...messageThreadsQuery(key, "in", login), enabled: mineOn })
+      useInfiniteQuery({ ...messageThreadHeadsQuery(key, "in", login), enabled: mineOn })
     ),
-    routeRead("mine-asks", useInfiniteQuery({ ...askThreadsQuery(key, login), enabled: mineOn })),
+    routeRead(
+      "mine-asks",
+      useInfiniteQuery({ ...askThreadHeadsQuery(key, login), enabled: mineOn })
+    ),
   ];
   const agentsOn = opened.has("agents");
   const agents = [
     routeRead(
       "agents",
-      useInfiniteQuery({ ...messageThreadsQuery(key, "none"), enabled: agentsOn })
+      useInfiniteQuery({ ...messageThreadHeadsQuery(key, "none"), enabled: agentsOn })
     ),
   ];
 
@@ -522,13 +535,14 @@ export function ThreadList({
   lists,
   onNewThread,
 }: {
-  readonly issue: IssueDetails;
+  readonly issue: PageIssue;
   readonly lists: ThreadLists;
   /** Opens New thread in the main column (R10). */
   readonly onNewThread: () => void;
 }): ReactNode {
   const { choice, choose, marks, showNext, view } = lists;
   const names = useRowNames(issue.project);
+  const queryClient = useQueryClient();
   return (
     <div className="flex min-w-0 flex-col gap-3" data-thread-list="">
       <ThreadChoices choice={choice} onChoose={choose} />
@@ -560,6 +574,20 @@ export function ThreadList({
               issueKey={issue.key}
               key={record.id}
               mark={recordMark(record, marks)}
+              onOpen={() => {
+                if (heldInPart(record)) {
+                  void queryClient.prefetchQuery({
+                    ...wholeThreadRead(issue.key, record),
+                    ...EVENT_FRESH,
+                  });
+                }
+                if (isHuman(queryClient.getQueryData(whoAmIQuery().queryKey))) {
+                  void queryClient.prefetchQuery({
+                    ...myRepliesOwnerQuery({ issue: issue.key }),
+                    ...EVENT_FRESH,
+                  });
+                }
+              }}
               record={record}
               text={threadRow(record, names)}
             />

@@ -1,9 +1,28 @@
 import { DESIGN_GATE_STEPS } from "@legion/contracts/legion-roles";
 
+import { isDocument } from "../../api/issue-cache";
 import type { ArtifactWithTrees, IssueDetails } from "../../api/types";
 
 /** A design-gate step this build draws: the steps a deployment gates. */
 type DesignGateStep = (typeof DESIGN_GATE_STEPS)[number];
+
+/** The document a design-gate step reviews, as the entry draws and links it: the fields the
+ *  steps read of it, so an issue read that lists its artifacts without their authors - the new
+ *  issue page's brief read - names the step's document as the whole read does. */
+export type StepDocument = Pick<
+  ArtifactWithTrees,
+  "approval" | "id" | "issue_key" | "name" | "project" | "slug"
+>;
+
+/** The issue's gate lines and artifact fields each step reads, from either the whole or brief read. */
+type GatedIssue = Pick<IssueDetails, "approval_gate"> & {
+  readonly artifacts:
+    | readonly (
+        | (StepDocument & Pick<ArtifactWithTrees, "kind">)
+        | Pick<ArtifactWithTrees, "id" | "kind">
+      )[]
+    | null;
+};
 
 /** What the page calls the document each design-gate step reviews: Dispatch's own name for that
  *  document, so a reader is told which document waits rather than the enumeration's word for the
@@ -20,7 +39,7 @@ export const STEP_LABELS: Record<DesignGateStep, string> = {
 export interface StepEntry {
   step: DesignGateStep;
   label: string;
-  document: ArtifactWithTrees | undefined;
+  document: StepDocument | undefined;
 }
 
 /**
@@ -31,15 +50,16 @@ export interface StepEntry {
  * A step word this build does not draw is left out rather than drawn without a name: a Dispatch
  * newer than this build may gate another step.
  */
-export function gatedStepEntries(issue: IssueDetails | undefined): StepEntry[] {
+export function gatedStepEntries(issue: GatedIssue | undefined): StepEntry[] {
   if (issue?.approval_gate === undefined) return [];
   const entries: StepEntry[] = [];
   for (const { artifact_id, step } of issue.approval_gate) {
     if (step === undefined || !isDesignGateStep(step)) continue;
-    const document =
+    const artifact =
       artifact_id === null
         ? undefined
         : issue.artifacts?.find((artifact) => artifact.id === artifact_id);
+    const document = artifact !== undefined && isDocument(artifact) ? artifact : undefined;
     entries.push({ document, label: STEP_LABELS[step], step });
   }
   return entries;

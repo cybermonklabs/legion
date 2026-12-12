@@ -1,9 +1,11 @@
 import { beforeAll, expect, test } from "bun:test";
+import type { IssueAskRow, IssueDecisionsOutline, NarrowedCheckResults } from "@legion/contracts";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { render, renderHook, waitFor } from "@testing-library/react";
 import { createElement, type ReactElement, type ReactNode } from "react";
 
 import { countEngineParses } from "../../__tests__/display-trees";
+import { firstLoadRecord } from "../../__tests__/first-load-fixtures";
 import type {
   Artifact,
   ArtifactBlock,
@@ -36,13 +38,17 @@ import { usePlainHeadline } from "../refs/plain-text";
 import { ReferenceNamesProvider } from "../refs/reference-names";
 import { parseNodeReference } from "../refs/routes";
 import { wordsOf } from "../refs/tree-fragment";
+import { shaped } from "./decisions-filter/decisions-fixtures";
+import { decisionsParts } from "./decisions-filter/decisions-parts";
 import { chipName, drawnLine, FIRST_LINE_LIMIT, firstLineOf } from "./first-line";
 import { historyItem } from "./issue-address";
 import {
   buildIssueTree,
+  type IssueTreeReads,
   lineWordsRaw,
   type NodeChip,
   nodeWords,
+  sharedIssueTree,
   type TreeNode,
 } from "./issue-tree";
 import { useNodeLine } from "./node-line";
@@ -158,6 +164,33 @@ function issueDetails(artifacts: readonly Artifact[]): IssueDetails {
     updated_at: "2026-11-05T00:00:00Z",
   };
 }
+
+test("shared trees return changed issue titles, comment bodies and the reader's waiting questions", () => {
+  const issue = issueDetails([]);
+  const post = comment("c-refresh", "2026-11-05T01:00:00Z");
+  const ask = question("q-refresh", { waiting_on: "human", waiting_on_person: "alice" });
+  const reads: IssueTreeReads = {
+    asks: [ask],
+    comments: [post],
+    issue,
+    viewer: "alice",
+  };
+  const tree = sharedIssueTree(reads);
+  expect(tree.text).toBe(issue.title);
+  expect(nodeOf(tree, post.id)?.text).toBe(post.body);
+  expect(nodeOf(tree, ask.id)?.waiting).toBe(true);
+
+  const retitled = sharedIssueTree({ ...reads, issue: { ...issue, title: "Changed title" } });
+  expect(retitled.text).toBe("Changed title");
+  const edited = sharedIssueTree({
+    ...reads,
+    comments: [{ ...post, body: "Changed comment body." }],
+  });
+  expect(nodeOf(edited, post.id)?.text).toBe("Changed comment body.");
+  const otherReader = sharedIssueTree({ ...reads, viewer: "bob" });
+  expect(nodeOf(otherReader, ask.id)?.waiting).toBe(false);
+  expect(nodeOf(sharedIssueTree(reads), ask.id)?.waiting).toBe(true);
+});
 
 /** One block of a document, with whatever `block[]` pointers the case needs. */
 function block(
@@ -1818,6 +1851,87 @@ test("a block whose text cites a document carries a chip that opens it", () => {
   expect(chipsOf("r3")).toEqual([]);
 });
 
+// A narrowed results read under `Dispatch-Trees: 1` sends a check's words once, as its reading
+// (`text_tree`) and no `text`, and the page reads the check's text back from that reading as the
+// server writes it (`tree-fragment.ts`'s `blockWordsOf`). So the check's node holds the text the
+// whole read sends, and draws the same document chips in the same order: the document its text
+// cites by a bare address first, then the one a link cites, whose target the text leaves out and
+// the block's source and its reading hold - whether or not the batched reference read names the
+// block, whose stored source the node would otherwise be named by.
+test("a check read with its reading and no text holds the text and the chips of the whole read", () => {
+  const spec = artifact("artifact-spec", SPEC, "spec.md", true);
+  const checks = artifact("artifact-verification", VERIFICATION, "verification.md");
+  const notes = artifact("artifact-notes", "notes-md", "notes.md");
+  const plan = artifact("artifact-plan", "plan-md", "plan.md");
+  const planRef = `dispatch://${KEY}/artifact/plan-md`;
+  const notesRef = `dispatch://${KEY}/artifact/notes-md`;
+  // The server's reading of `Read [the plan](<plan>) after <notes>.`, in the shape Go writes
+  // (`refs/__fixtures__/display-trees.json`), and the words it writes as the check's text, the
+  // link's target left out (`api/results.go`'s `blockWords`).
+  const reading: DisplayTree = {
+    content: [
+      {
+        content: [
+          { text: "Read ", type: "text" },
+          { marks: [{ attrs: { href: planRef }, type: "link" }], text: "the plan", type: "text" },
+          { text: ` after ${notesRef}.`, type: "text" },
+        ],
+        type: "paragraph",
+      },
+    ],
+    type: "doc",
+  };
+  const stored = `Read the plan after ${notesRef}.`;
+  const whole = checkedResults([
+    { blockId: "c1", payload: { text: stored, text_tree: reading }, results: [] },
+  ]);
+  // The narrowed read with the check's words and its results whole, as `narrowCheck` writes it:
+  // no `text` beside the tree, and the results as an array however many the check holds.
+  const narrowed: NarrowedCheckResults = {
+    ...whole,
+    checks: (whole.checks ?? []).map(({ results, text: _text, ...check }) => ({
+      ...check,
+      results: results ?? [],
+    })),
+  };
+  const issue: IssueDetails = {
+    ...issueDetails([spec, checks, notes, plan]),
+    plan_artifact_id: plan.id,
+    verification_artifact_id: checks.id,
+  };
+  const referenceRead: Pick<IssueTreeReads, "documents" | "targets"> = {
+    documents: [{ artifactId: checks.id, blocks: [block("c1", "check")] }],
+    targets: [
+      {
+        gone: false,
+        kind: "block",
+        name: `:::check{#c1}\nRead [the plan](${planRef}) after ${notesRef}.\n:::`,
+        ref: `dispatch://${KEY}/artifact/${VERIFICATION}#b-c1`,
+        text_tree: reading,
+      },
+    ],
+  };
+  const drawn = (results: IssueTreeReads["results"], named: boolean) => {
+    const root = buildIssueTree({ issue, results, ...(named ? referenceRead : {}) });
+    const node = nodeOf(root, blockNodeId(VERIFICATION, "c1"));
+    return {
+      chips: (node?.chips ?? []).map((chip) => ({ name: nameOf(chip), ref: chip.ref })),
+      text: node?.text,
+      words: node === undefined ? undefined : nodeWords(node),
+    };
+  };
+
+  for (const named of [false, true]) {
+    const base = drawn(whole, named);
+    expect(base.text, `named ${named}`).toBe(stored);
+    expect(base.chips, `named ${named}`).toEqual([
+      { name: NODE_TYPE_NAMES.document, ref: notesRef },
+      { name: PRESET_NAMES.plan, ref: planRef },
+    ]);
+    expect(drawn(narrowed, named), `named ${named}`).toEqual(base);
+  }
+});
+
 // Which document plays which part is the id the issue read names for it, or
 // nothing, as the tree reads each part's blocks (`primarySpec`, `roleDocument`). An issue read
 // that names no spec (`""`) leaves a document's own `primary` flag no say, and a decisions
@@ -2127,12 +2241,7 @@ test("a person's decision is the answered ask's own node, which carries what it 
       requirement("r-shaped", "The requirement the person's decision claims."),
       requirement("r1", "The requirement the question in the spec raised."),
     ]),
-    decisions: {
-      decisions: [],
-      document: null,
-      entries: [...entries, entryOf(settling)],
-      open_questions: [],
-    },
+    decisions: { entries: [...entries, entryOf(settling)] },
     documents: [
       {
         artifactId: spec.id,
@@ -3009,12 +3118,7 @@ test("a Change is drawn under its decision, which then waits on its agent", () =
         requirements,
         spec_artifact_id: "98141a74-a34b-4cc1-b58c-57b6de4ed1f4",
       },
-      decisions: {
-        decisions: [],
-        document: null,
-        entries: [entryOf(reviewed, spec)],
-        open_questions: [],
-      },
+      decisions: { entries: [entryOf(reviewed, spec)] },
       documents: [{ artifactId: spec.id, blocks }],
       issue,
       viewer: "implementer",
@@ -4359,4 +4463,143 @@ test("a result node holds the server's reading of its observed text where the re
   const stored = nodeOf(root, "res-stored");
   expect(stored?.tree).toBeUndefined();
   expect(stored === undefined ? "" : nodeLineOf(stored)).toBe("Stored words only.");
+});
+
+/** The body of the first-load record `name` (`first-load-fixtures.ts`): the real handler's answer
+ *  to the read of `FLD-1` the record names, under its option or with none. */
+function firstLoad<Body>(name: string): Body {
+  return firstLoadRecord<Body>(name).body;
+}
+
+/** The results record `name` with its check `k-moved` failing at its basis: the seed's check
+ *  whose words moved under both its results, read with its pass taken out and its fail recorded
+ *  against its words now. The same change on every shape of the read, since each carries every
+ *  result's standing fields, so the seed holds a failing check in each. */
+function withFailingCheck(name: string): NonNullable<IssueTreeReads["results"]> {
+  const answer = structuredClone(firstLoad<{ checks: unknown[] | null }>(name));
+  for (const check of (answer.checks ?? []) as {
+    block_id: string;
+    results?: { check_words_moved?: boolean; verdict: string }[] | null;
+  }[]) {
+    if (check.block_id !== "k-moved") continue;
+    check.results = (check.results ?? [])
+      .filter((result) => result.verdict === "fail")
+      .map((result) => ({ ...result, check_words_moved: false }));
+  }
+  return answer as never;
+}
+
+// Each view reads the tree's reads in the shape its first
+// draw needs, and the view row counts over that tree on every view. The narrowed answers are the
+// real handlers' (`testdata/first_load`), over one seeded issue whose checks pass, stand
+// retracted and out of date - and here one fails at its basis (`withFailingCheck`) - and whose
+// decision waits on the reader's review for a statement the coverage holds: built from each
+// view's shapes, the tree gives the four filter signals the whole reads give, the failing flag
+// and the review flag among them.
+test("the view row's four signals over each view's narrowed reads are those of the whole reads", () => {
+  // Each record seeds a database of its own, so the open asks one record's issue read names are
+  // another record's ids: the issue's open asks are left out, as every asks read holds each open
+  // ask, whole or without its words.
+  const issue: IssueDetails = { ...firstLoad<IssueDetails>("issue"), open_asks: [] };
+  // The decision is a `decision` block of the seed's notes document, as the decisions read
+  // answers it: an entry of the store (`entries`), which is all the tree reads of that read.
+  const notes = (issue.artifacts ?? []).find((artifact) => artifact.slug === "notes-md");
+  if (notes === undefined) throw new Error("the seeded issue holds no notes-md");
+  const made = {
+    ...decision("d-one", "The decision.", []),
+    links: [shaped(`dispatch://${issue.key}/spec#b-r-one`)],
+    ref: `dispatch://${issue.key}/artifact/notes-md#b-d-one`,
+    waiting_review: true,
+  };
+  const decisions: IssueDecisions = {
+    decisions: [],
+    document: null,
+    entries: [entryOf(made, notes)],
+    open_questions: [],
+  };
+  // The turns are left out of every shape: each record's seed numbers its rows from one in each
+  // table, so a comment's or a message's id is an ask's of another record, and its node would
+  // stand in the ask's place. No filter signal counts a turn: the comments count only through
+  // the Changes of a decision, which the seed holds none of.
+  const whole: IssueTreeReads = {
+    asks: firstLoad("asks"),
+    coverage: firstLoad("coverage"),
+    decisions,
+    issue,
+    results: withFailingCheck("results"),
+    viewer: "alice",
+  };
+  const signals = filterSignals(buildIssueTree(whole), "");
+  expect(signals.verification.flag, "the whole reads hold no failing check").toEqual({
+    count: 1,
+    word: "failing",
+  });
+  expect(signals.decisions.flag, "the whole reads hold no decision to review").toEqual({
+    count: 1,
+    word: "to_review",
+  });
+  // Each view's shapes (`VIEW_READS`).
+  const counts: IssueTreeReads = {
+    ...whole,
+    asks: firstLoad("asks.words-none"),
+    coverage: firstLoad("coverage.words-none"),
+    results: withFailingCheck("results.standing.check-words-none"),
+  };
+  const shapes: Readonly<Record<string, IssueTreeReads>> = {
+    conversation: { ...whole, results: withFailingCheck("results.standing") },
+    "dashboard, plan and threads": counts,
+    decisions: { ...counts, asks: whole.asks },
+    spec: { ...counts, asks: whole.asks, coverage: whole.coverage },
+    verification: {
+      ...counts,
+      coverage: whole.coverage,
+      results: withFailingCheck("results.drawn"),
+    },
+  };
+  for (const [view, reads] of Object.entries(shapes)) {
+    expect(
+      filterSignals(buildIssueTree(reads), ""),
+      `${view}'s reads give other signals than the whole reads`
+    ).toEqual(signals);
+  }
+});
+
+test("wordless decisions entries preserve asks-backed question, answer and decline rows", () => {
+  const issue: IssueDetails = { ...firstLoad<IssueDetails>("issue"), open_asks: [] };
+  const whole = firstLoad<IssueDecisions>("decisions");
+  const outline = firstLoad<IssueDecisionsOutline>("decisions.outline");
+  // Records normalize random ids separately. Join the asks to the entries by the unique question
+  // the unchanged seed wrote, not by another recording's normalized uuid.
+  const asks = firstLoad<IssueAskRow[]>("asks").map((ask) => {
+    const entry = whole.entries?.find((entry) => entry.question === ask.question);
+    if (entry === undefined) throw new Error(`No recorded entry for ${ask.question}`);
+    return { ...ask, id: entry.node.id };
+  });
+  const fullTree = buildIssueTree({ issue, asks, decisions: whole, viewer: "alice" });
+  const root = buildIssueTree({ issue, asks, decisions: outline, viewer: "alice" });
+  expect(root).toEqual(fullTree);
+  expect(outline.entries).toHaveLength(3);
+  expect(outline.entries?.every((entry) => "words_omitted" in entry)).toBe(true);
+  const questions = nodesInOrder(root).filter((node) => node.type === "ask");
+  expect(questions.map((node) => node.text).sort()).toEqual(
+    ["Is one mark enough?", "Should the summary read be cut too?", "Which day do we ship?"].sort()
+  );
+  expect(questions.find((node) => node.text === "Which day do we ship?")?.answer?.selected).toEqual(
+    ["Monday"]
+  );
+  expect(questions.find((node) => node.text === "Is one mark enough?")?.question).toBe(true);
+  const input = {
+    issueKey: issue.key,
+    asks,
+    root,
+    reader: "alice",
+    nodeIdOf: treeContext({ issue }).nodeIdOf,
+  };
+  const parts = decisionsParts({ ...input, decisions: outline });
+  expect(parts).toEqual(decisionsParts({ ...input, decisions: whole }));
+  expect(
+    [...parts.yours, ...parts.others].some(
+      (entry) => entry.kind === "ask" && entry.declined?.note === "Not in this part."
+    )
+  ).toBe(true);
 });

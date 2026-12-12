@@ -15,7 +15,7 @@ export function oneOrMany(named: readonly unknown[]): "many" | "one" {
 type DeliveryReply = Pick<ReplyTarget, "parentKind" | "thread"> | null;
 type DeliveryOption = Pick<MentionOption, "capabilities" | "target" | "title">;
 
-function effectiveTargetsOf(
+export function effectiveTargetsOf(
   owner: ComposerOwner,
   replyTo: DeliveryReply,
   parties: Pick<DraftParties, "targets">

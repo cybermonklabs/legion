@@ -72,18 +72,21 @@ function installResizeObserver() {
  * cut when it was made, in the list of the frame it was made in. Every box lays out where `box`
  * says, by default a 600 px box right under the view, where a row is near and wholly outside the
  * view; `observer` false draws the rows in a browser with no intersection observer, and `fonts`
- * stands for the page's font set.
+ * stands for the page's font set. `text` gives each row's words, or leaves them out until
+ * `redraw` draws them.
  */
 function drawRows({
   box = () => new DOMRect(0, window.innerHeight, 600, 600),
   fonts,
   observer = true,
   readMs = 0,
+  text = () => WORDS,
 }: {
   box?: (element: HTMLElement) => DOMRect;
   fonts?: EventTarget;
   observer?: boolean;
   readMs?: number;
+  text?: (at: number) => string | undefined;
 } = {}) {
   const near = installIntersectionObserver();
   restores.push(near.restore);
@@ -131,18 +134,27 @@ function drawRows({
     return this instanceof HTMLElement ? box(this) : new DOMRect();
   });
   restores.push(() => boxes.mockRestore());
-  const view = render(
+  const rowsOf = (text: (at: number) => string | undefined) => (
     <ol>
-      {Array.from({ length: ROWS }, (_unused, at) => (
-        // biome-ignore lint/suspicious/noArrayIndexKey: the rows never move.
-        <li data-node-row="" key={at}>
-          <CutWords className="" whole={false}>
-            <p>{WORDS}</p>
-          </CutWords>
-        </li>
-      ))}
+      {Array.from({ length: ROWS }, (_unused, at) => {
+        const drawn = text(at);
+        return (
+          // biome-ignore lint/suspicious/noArrayIndexKey: the rows never move.
+          <li data-node-row="" key={at}>
+            <CutWords
+              className=""
+              drawnFrom={drawn}
+              whole={false}
+              wordsOmitted={drawn === undefined}
+            >
+              <p>{drawn}</p>
+            </CutWords>
+          </li>
+        );
+      })}
     </ol>
   );
+  const view = render(rowsOf(text));
   restores.push(() => view.unmount());
   const words = [...view.container.querySelectorAll<HTMLElement>("[data-node-words]")];
   /** Runs the next frame the page asked for; its reads go in a list of their own. */
@@ -155,7 +167,17 @@ function drawRows({
   /** Whether the row `words` holds is drawn cut. */
   const cut = (element: Element | undefined) =>
     element?.parentElement?.querySelector("[data-node-more]") != null;
-  return { cut, cutWhenRead, frames, near, resize, runFrame, view, words };
+  return {
+    cut,
+    cutWhenRead,
+    frames,
+    near,
+    redraw: (text: (at: number) => string | undefined) => view.rerender(rowsOf(text)),
+    resize,
+    runFrame,
+    view,
+    words,
+  };
 }
 
 // When many rows mount, the words of the ones near the viewport are measured in one batch, a
@@ -574,6 +596,41 @@ test("the rows in view as they mount are cut before the page is painted, every r
     drawn.cutWhenRead.flat(),
     "a row in view was read other than once, or a read came after a cut"
   ).toEqual([0, 0, 0]);
+});
+
+// A row measured with its words left out can be far behind an address's landing when the words
+// arrive. Its redraw must queue a stale measurement beyond the band. An ordinary far redraw
+// keeps today's cut, and the formerly wordless row does too once it was measured with words.
+test("words left out of an in-view measurement are measured after a far redraw, but words already measured are not", async () => {
+  let top = 0;
+  const drawn = drawRows({
+    box: () => new DOMRect(0, top, 600, 600),
+    text: (at) => (at === 0 ? undefined : "Words already drawn."),
+  });
+  await act(async () => {});
+  expect(drawn.cutWhenRead.flat()).toHaveLength(ROWS);
+  expect(drawn.cut(drawn.words[0]), "a row whose words were left out was cut").toBe(false);
+  expect(drawn.cut(drawn.words[1]), "the short control row was cut").toBe(false);
+
+  top = -5000;
+  expect(top + 600).toBeLessThan(-window.innerHeight);
+  act(() => {
+    for (const element of drawn.words) drawn.near.hide(element);
+  });
+  await act(async () => {
+    drawn.redraw((at) => (at < 2 ? WORDS : "Words already drawn."));
+  });
+  expect(drawn.cut(drawn.words[0]), "the words were cut outside the batch").toBe(false);
+  expect(drawn.frames, "the words' arrival asked for no batch").toHaveLength(1);
+  drawn.runFrame();
+  expect(drawn.cutWhenRead.at(-1), "the batch remeasured the control row too").toHaveLength(1);
+  expect(drawn.cut(drawn.words[0]), "the words that arrived far away stayed whole").toBe(true);
+  expect(drawn.cut(drawn.words[1]), "a far redraw of words already measured was cut").toBe(false);
+
+  await act(async () => {
+    drawn.redraw((at) => (at < 2 ? `${WORDS} Other words.` : "Words already drawn."));
+  });
+  expect(drawn.frames, "the omitted-words mark survived a measurement with words").toEqual([]);
 });
 
 // The typeface's arrival marks stale every row whose cut was measured on the fallback face. A

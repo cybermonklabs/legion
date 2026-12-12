@@ -345,9 +345,9 @@ describe("which processes start the pair", () => {
     startsBoth
   );
 
-  // `bun run e2e:clock`, `bun run e2e:bus` and `bun run e2e:stub`.
+  // `bun run e2e:clock`, `bun run e2e:bus`, `bun run e2e:stub` and the first-load timing project.
   rowOverLines(
-    "a run of the wall-clock, bus or stub projects alone starts neither",
+    "a run of the wall-clock, first-load timing, bus or stub projects alone starts neither",
     [
       playwrightArgv(
         "--project=chromium-alone",
@@ -356,6 +356,8 @@ describe("which processes start the pair", () => {
         "--workers=1"
       ),
       playwrightArgv("--project=chromium-bus"),
+      playwrightArgv("--project=chromium-first-load-timing", "--workers=1"),
+      playwrightArgv("--project=stub", "--project=stub-phone"),
       playwrightArgv("--project=stub", "--project=stub-phone", "--project=stub-layout"),
     ],
     startsNeither

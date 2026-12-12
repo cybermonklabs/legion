@@ -10,8 +10,6 @@ import {
   useState,
 } from "react";
 import { Link } from "react-router-dom";
-
-import type { Artifact } from "../../api/types";
 import { useCopyFeedback } from "../../hooks/useCopyFeedback";
 import {
   pageFailedText,
@@ -75,6 +73,7 @@ import {
   nodeStateWord,
 } from "./page-words";
 import { RowText, useOutOfTabOrder } from "./RowText";
+import type { PageDocument } from "./slot-props";
 import { titleReading } from "./statement-rules";
 
 /**
@@ -122,6 +121,7 @@ export function NodeRow({
   answerer,
   author,
   body,
+  busy = false,
   context,
   current,
   document,
@@ -156,6 +156,10 @@ export function NodeRow({
   /** Whether this row draws its body: it has the focus, the reader pinned it open, or the cycle
    *  key opens every body. */
   body: boolean;
+  /** Whether a read the reader's act sent for the row's own words is out (`aria-busy`, and a
+   *  quieter look): a result whose check's results are read whole (`IssueTree.tsx`). False
+   *  unless the view passes it. */
+  busy?: boolean;
   /** Whether the view draws this row only as the ancestor of a match: the row is faint and
    *  marked, and the arrow keys reach it as they reach any other row (R2). */
   context: boolean;
@@ -167,7 +171,7 @@ export function NodeRow({
    *  Keep and Change are writes on the document its `decision` block stands in, the spec or
    *  another of the issue's (R7). Undefined for a node that is no block of a document of this
    *  issue. */
-  document?: Artifact;
+  document?: PageDocument;
   /** Whether the row carries `data-editable`, for a view that lets the reader edit its words in
    *  place and draws such a row its own way: part I's outline passes it, and its styles draw the
    *  cue that the row takes typing (decision 323); nothing in part G reads it. False unless the
@@ -247,17 +251,17 @@ export function NodeRow({
     (node.type === "ask"
       ? node.state === "answered" && !node.waiting
       : author.kind !== "person" && node.type !== "issue" && node.type !== "child_issue");
-  // What `RowText` draws the words from: a later read that brings other words - a statement's,
-  // which its document's blocks draw before the coverage read brings them - draws them cut, and
-  // one that brings the same words in new objects leaves the row as it stands (`useClamp`).
-  const clamp = useClamp(words, cuttable, node.tree ?? node.text);
+  // A statement can be drawn while the narrowed coverage read leaves its words out. Remember
+  // that omission: when the batched names read brings the words, even a row the item's landing
+  // scrolled far away needs a fresh measurement (`useClamp`).
+  const clamp = useClamp(words, cuttable, node.tree ?? node.text, node.wordsOmitted === true);
   // A reference in the words takes its name after they are first drawn - the page's batched
   // read answers last, and a party's own read after it - and its words can run longer or shorter
   // than the words written: the row measures its cut again, as for words of another value
   // (`useClamp`), so no word is cut short of the room or drawn past it (issue page decision 350).
   const redrawn = useCallback(() => {
     const element = words.current;
-    if (cuttable && element !== null) clampRedrawn(element);
+    if (cuttable && element !== null) clampRedrawn(element, true);
   }, [cuttable]);
   const [opened, setOpened] = useState(false);
   const clamped = clamp !== undefined && !opened && !body;
@@ -295,12 +299,13 @@ export function NodeRow({
   const more = clamp !== undefined && !body;
   return (
     <div
+      aria-busy={busy || undefined}
       // The conversation's current point (R12), named by the screen reader's own words for the
       // current location. It is no control: it takes no focus and answers no press.
       aria-current={current === "here" ? CURRENT_POINT : undefined}
       aria-expanded={expanded}
       aria-level={level}
-      className="relative min-w-0 pl-[calc(var(--row-depth)*23px)] outline-none max-[761px]:pl-[calc(var(--row-depth)*17px)]"
+      className="relative min-w-0 pl-[calc(var(--row-depth)*23px)] outline-none aria-busy:opacity-50 max-[761px]:pl-[calc(var(--row-depth)*17px)]"
       data-current-point={current}
       data-editable={editable ? "" : undefined}
       data-folded-count={folded}
@@ -1357,7 +1362,6 @@ function NodeReference({
           ? chipName(target, text.text)
           : "";
   const words = ambiguous ? chip.ref : (word ?? name);
-  if (!gone && words === "") return reads;
   const href = chip.gone || target === undefined ? undefined : referenceHref(target);
   // A target's name is its author's words, but for the page's own in it: the deleted line's
   // opening and the edited mark, marked as the page's chrome (INFRA-1523, R3).
@@ -1396,33 +1400,43 @@ function NodeReference({
   // The page's word for a document is the page's, and a target's own words are its author's.
   const marks = word === undefined ? authorText : pageChrome;
   return (
-    <span className="min-w-0 [overflow-wrap:anywhere]" data-node-chip="">
+    <>
       {reads}
-      {label === undefined ? null : <span {...pageChrome}>{label} </span>}
-      {/* A sentence about the target, so a colon sets it apart from the target's own words. */}
-      {chip.stale === true ? <span {...pageChrome}>{CONTROL_LABELS.target_stale}: </span> : null}
-      {gone ? (
-        <span {...pageChrome}>{CONTROL_LABELS.target_gone}</span>
-      ) : href === undefined ? (
-        // An address as written may run longer than the line, so it alone may wrap.
-        <span className={ambiguous ? undefined : "whitespace-nowrap"} data-chip-name="" {...marks}>
-          {shown}
+      {!gone && words === "" ? null : (
+        <span className="min-w-0 [overflow-wrap:anywhere]" data-node-chip="">
+          {label === undefined ? null : <span {...pageChrome}>{label} </span>}
+          {/* A sentence about the target, so a colon sets it apart from the target's own words. */}
+          {chip.stale === true ? (
+            <span {...pageChrome}>{CONTROL_LABELS.target_stale}: </span>
+          ) : null}
+          {gone ? (
+            <span {...pageChrome}>{CONTROL_LABELS.target_gone}</span>
+          ) : href === undefined ? (
+            // An address as written may run longer than the line, so it alone may wrap.
+            <span
+              className={ambiguous ? undefined : "whitespace-nowrap"}
+              data-chip-name=""
+              {...marks}
+            >
+              {shown}
+            </span>
+          ) : (
+            // Out of the tab order, as every other control inside a row is, unless `tabStops` holds:
+            // the tree is one tab stop and the row's own keys reach what it holds: `f` steps to a
+            // chip, and Enter on it follows the link (R9, WCAG 2.1.1, `useTreeKeymap.ts`).
+            <Link
+              className={`dispatch-inline-link font-medium whitespace-nowrap underline decoration-page-bullet underline-offset-[3px] ${pageMutedText}`}
+              data-chip-name=""
+              tabIndex={tabStops ? undefined : -1}
+              to={href}
+              {...marks}
+            >
+              {shown}
+            </Link>
+          )}
         </span>
-      ) : (
-        // Out of the tab order, as every other control inside a row is, unless `tabStops` holds:
-        // the tree is one tab stop and the row's own keys reach what it holds: `f` steps to a
-        // chip, and Enter on it follows the link (R9, WCAG 2.1.1, `useTreeKeymap.ts`).
-        <Link
-          className={`dispatch-inline-link font-medium whitespace-nowrap underline decoration-page-bullet underline-offset-[3px] ${pageMutedText}`}
-          data-chip-name=""
-          tabIndex={tabStops ? undefined : -1}
-          to={href}
-          {...marks}
-        >
-          {shown}
-        </Link>
       )}
-    </span>
+    </>
   );
 }
 
@@ -1445,7 +1459,7 @@ function NodeBody({
   tabStops,
 }: {
   author: { readonly kind: AuthorKind; readonly name: string };
-  document?: Artifact;
+  document?: PageDocument;
   isClosed: boolean;
   node: TreeNode;
   onPin: () => void;
@@ -1611,21 +1625,32 @@ export function MoreWords({
  * a row drawn from them draws nothing new, so it keeps its length. A caller that cannot say what
  * its words are drawn from passes nothing. Undefined where the words are drawn whole, or not
  * measured yet; a row the reader scrolled away from keeps the cut it last had, save one measured
- * on the fallback face, which is measured again once the typeface arrives.
+ * on the fallback face, one measured with its own words left out (`wordsOmitted`) that now draws
+ * them, or one whose reference takes another name. Those stale measurements are taken again in
+ * the next batch wherever the row is laid out.
  */
 export function useClamp(
   words: RefObject<HTMLElement | null>,
   cuttable: boolean,
-  drawnFrom?: unknown
+  drawnFrom?: unknown,
+  wordsOmitted = false
 ): Clamp | undefined {
   const [clamp, setClamp] = useState<Clamp | undefined>(undefined);
+  const omitted = useRef(wordsOmitted);
+  useLayoutEffect(() => {
+    omitted.current = wordsOmitted;
+  }, [wordsOmitted]);
   useLayoutEffect(() => {
     const element = words.current;
     if (!cuttable || element === null) {
       setClamp(undefined);
       return;
     }
-    return watchClamp(element, (next) => setClamp((held) => (sameClamp(held, next) ? held : next)));
+    return watchClamp(
+      element,
+      (next) => setClamp((held) => (sameClamp(held, next) ? held : next)),
+      () => omitted.current
+    );
   }, [cuttable, words]);
   // After the watch above: in a commit that watches the words anew, the measurer has not
   // measured them yet, and leaves them to the mount's own pass.

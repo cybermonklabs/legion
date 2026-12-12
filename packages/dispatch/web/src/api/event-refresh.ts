@@ -1,3 +1,4 @@
+import type { IssueBriefDetail } from "@legion/contracts";
 import { ISSUE_KEY_PATTERN } from "@legion/contracts/dispatch-block-ref";
 import { isIdPrefix } from "@legion/contracts/dispatch-text-rules";
 import { PROJECT_KEY_PATTERN } from "@legion/contracts/dispatch-tools-constants";
@@ -213,6 +214,7 @@ function cachedIssueDocumentIds(issue: string, client: QueryClient | undefined):
   return [
     ...(client?.getQueryData<IssueReferenceSummary>(["issue-summary", issue])?.documents ?? []),
     ...(client?.getQueryData<IssueDetails>(["issue", issue])?.artifacts ?? []),
+    ...(client?.getQueryData<IssueBriefDetail>(["issue", issue, "brief"])?.artifacts ?? []),
     ...(client?.getQueryData<Artifact[]>(["artifacts", issue]) ?? []),
   ].map((document) => document.id);
 }
@@ -250,6 +252,24 @@ function pinnedRow(key: string): RefreshTarget {
     queryKey: pinnedKey,
     when: (data) => rowsOf<IssueSummary>(data).some((issue) => issue.key === key),
   };
+}
+
+/** The brief read of issue `key` (`issueBriefQuery`): its detail with each document's newest
+ *  version alone and each file's and picture's identity alone, which moves wherever the detail
+ *  moves, so every rule that names the detail by its exact key (`["issue", key]`) names this read
+ *  beside it. A rule that names the issue's reads by a prefix (`["issue"]`) reaches it already. */
+function briefRead(key: string): RefreshTarget {
+  return { exact: true, queryKey: ["issue", key, "brief"] };
+}
+
+/** The Decisions read of issue `key` in both its shapes, each by its exact key: the whole read
+ *  today's page holds (`issueDecisionsQuery`, `["decisions", key]`) and the outline the new issue
+ *  page holds (`issueDecisionsOutlineQuery`), which moves wherever the whole read moves. */
+function decisionsReads(key: string): RefreshTarget[] {
+  return [
+    { exact: true, queryKey: ["decisions", key] },
+    { exact: true, queryKey: ["decisions", key, { outline: true }] },
+  ];
 }
 
 /**
@@ -994,6 +1014,7 @@ function issueWriteTargets(
   } else {
     for (const ancestor of ancestors) {
       targets.push({ exact: true, queryKey: ["issue", ancestor] });
+      targets.push(briefRead(ancestor));
     }
     targets.push(...issueMapTargets(ancestors, key));
   }
@@ -1627,6 +1648,7 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
   const targets: RefreshTarget[] = [
     // The issue's own detail; a read under it (`["issue", key, "references"]`) has its own rule.
     { exact: true, queryKey: ["issue", key] },
+    briefRead(key),
     { queryKey: ["events", key] },
     // Every event an issue owns moves its `last_seq`, which a project list's unread dot reads.
     { queryKey: project === undefined ? ["issues", "project"] : ["issues", "project", project] },
@@ -1655,7 +1677,7 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
   if (event.type === "decision.kept") {
     // A Keep moves one decision's row of the issue's Decisions view and nothing else: it writes
     // no document version, no ask and no issue field.
-    targets.push({ exact: true, queryKey: ["decisions", key] });
+    targets.push(...decisionsReads(key));
     return targets;
   }
 
@@ -1717,9 +1739,12 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
       issueSummaryOf(key, event),
       // A version of the spec moves which requirements it marks and what serves them, and a
       // version of the Verification document moves which checks there are: the two reads hang
-      // under the issue's key but are named here, since every issue target is `exact`.
-      { exact: true, queryKey: ["issue", key, "coverage"] },
-      { exact: true, queryKey: ["issue", key, "results"] }
+      // under the issue's key but are named here, since the issue's own target is `exact`. Each
+      // is named by its prefix, which reaches the narrowed reads beneath it too
+      // (`issueCoverageWithoutWordsQuery`, `issueResultsViewQuery`, `issueCheckResultsQuery`)
+      // and no other read.
+      { queryKey: ["issue", key, "coverage"] },
+      { queryKey: ["issue", key, "results"] }
     );
     if (event.type === "artifact.version") {
       const artifactId = event.payload.artifact_id;
@@ -1729,7 +1754,7 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
       // The Decisions view reads every document of the issue - each one's decision blocks and
       // the spec nodes they shaped - and the event names its document by name alone, so every
       // version of the issue refreshes it. The query exists only while that tab is open.
-      targets.push({ exact: true, queryKey: ["decisions", key] });
+      targets.push(...decisionsReads(key));
     } else {
       // An uploaded document is an `attached_to` edge into its issue.
       targets.push(referencePanel(issueReference));
@@ -1762,7 +1787,7 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
     targets.push(
       { queryKey: ["artifacts", key] },
       { queryKey: ["artifact", event.payload.artifact_id] },
-      { exact: true, queryKey: ["decisions", key] },
+      ...decisionsReads(key),
       issueSummaryOf(key, event),
       referencePanel(issueReference)
     );
@@ -1791,18 +1816,20 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
   // its test pins it.
   //
   // A retraction moves the same two reads: the result stays in both listings and stops counting
-  // as evidence there, so a page that did not refetch would keep showing it as proof.
+  // as evidence there, so a page that did not refetch would keep showing it as proof. Each
+  // results read is named by its prefix, which reaches the narrowed reads beneath it too
+  // (`issueResultsViewQuery`, `issueCheckResultsQuery`).
   if (event.type === "result.recorded" || event.type === "result.retracted") {
-    targets.push({ exact: true, queryKey: ["issue", key, "results"] });
+    targets.push({ queryKey: ["issue", key, "results"] });
     if (event.payload.issue !== key) {
-      targets.push({ exact: true, queryKey: ["issue", event.payload.issue, "results"] });
+      targets.push({ queryKey: ["issue", event.payload.issue, "results"] });
     }
     return targets;
   }
   // Attribution changes arrive at both issues. Deploy events name each affected result owner.
-  // Each receiver refetches only its own verification results.
+  // Each receiver refetches only its own verification results, the narrowed ones among them.
   if (event.type === "issue.pull_request_attribution_changed" || event.type === "deploy.recorded") {
-    targets.push({ exact: true, queryKey: ["issue", key, "results"] });
+    targets.push({ queryKey: ["issue", key, "results"] });
     return targets;
   }
   if (isAskEvent(event)) {
@@ -1818,7 +1845,7 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
     targets.push({ queryKey: ["asks", key] });
     // The view lists the spec's open questions beside the decisions, and a decision's turn is
     // its ask's.
-    targets.push({ exact: true, queryKey: ["decisions", key] });
+    targets.push(...decisionsReads(key));
     if (movesOpenAsks(event)) {
       targets.push({ queryKey: projectsKey }, pinnedRow(key));
     }
@@ -1998,6 +2025,7 @@ function changedReferenceTargets(event: DispatchEvent): RefreshTarget[] {
     if (target.kind === "issue") {
       targets.push(
         { exact: true, queryKey: ["issue", target.id] },
+        briefRead(target.id),
         { exact: true, queryKey: ["issue", target.id, "references"] },
         referencePanel(buildDispatchReference({ key: target.id, kind: "issue" }))
       );
@@ -2248,6 +2276,11 @@ export function correctedPostAddresses(
  * of under any owner (`correctedPostAddresses`), or one written in a form other than
  * `dispatch://` and its owner, which could name anything and so is refreshed for rather than
  * missed. An event on neither an issue nor a project document refreshes every names read.
+ *
+ * A read under `cited=include` also holds a member for each address its blocks cite that its key
+ * does not hold, marked `cited`, and the address each of those echoes is tested as if its key
+ * held it: no other rule would ever move the name of one, since no read's key names it. A read
+ * without the option, or one that holds no answer yet, holds no such member.
  */
 function namesReadsNaming(event: DispatchEvent): RefreshTarget {
   const touched = eventAddresses(event);
@@ -2255,14 +2288,16 @@ function namesReadsNaming(event: DispatchEvent): RefreshTarget {
     return { queryKey: ["reference-targets"] };
   }
   const post = correctedPostAddresses(event);
+  const names = (address: unknown): boolean =>
+    typeof address === "string" &&
+    (!address.startsWith("dispatch://") || touched(address) || post?.(address) === true);
   return {
     queryKey: ["reference-targets"],
-    when: (_data, query) =>
-      rowsOf<unknown>(query.queryKey[1]).some(
-        (address) =>
-          typeof address === "string" &&
-          (!address.startsWith("dispatch://") || touched(address) || post?.(address) === true)
-      ),
+    when: (data, query) =>
+      rowsOf<unknown>(query.queryKey[1]).some(names) ||
+      rowsOf<{ readonly cited?: unknown; readonly ref?: unknown }>(
+        (data as { readonly targets?: unknown } | undefined)?.targets
+      ).some((target) => target.cited === true && names(target.ref)),
   };
 }
 
@@ -2319,11 +2354,11 @@ function namesReadsNaming(event: DispatchEvent): RefreshTarget {
  * The feed is the workspace's (`api/event-feed.ts`): these events arrive for every issue and
  * project document of the workspace, a document's new version above all, and one that can
  * change no address a names read the app holds names costs nothing. One that can change an
- * address a read's key holds - an event of the open issue itself, whose tree holds its
- * addresses, or of an issue or a project document its words cite - costs one read per such
- * query the app holds and renders (one request per batch of its addresses, which no ordinary
- * issue passes), at most two for an open issue page - the tree's own and the one naming what a
- * typed block's words cite (`useIssueTree`) - and marks stale one the app holds and renders not.
+ * address a read's key holds, or one its answer holds cited - an event of the open issue itself,
+ * whose tree holds its addresses, or of an issue or a project document its words cite - costs one
+ * read per such query the app holds and renders (one request per batch of its addresses, which no
+ * ordinary issue passes), for an open issue page the tree's own, which names what its blocks'
+ * words cite too (`useIssueTree`), and marks stale one the app holds and renders not.
  * A project document's event that names the document by its id alone (`projectDocumentSlug`)
  * reaches a read naming any document of its project, since it does not carry the slug its
  * addresses are written with (`eventAddresses`). It refreshes through the same `refreshQueries`

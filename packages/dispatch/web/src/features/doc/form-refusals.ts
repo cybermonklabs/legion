@@ -85,8 +85,10 @@ export function requestVersions(
   return single.version === undefined ? undefined : `${single.artifact_id}@${single.version}`;
 }
 
-/** The key and versions that the document's chip reads for a form refusal. */
-export function approvalRefusalRead(artifact: Artifact): {
+/** The key and versions that the document's chip reads for a form refusal: of the two fields
+ *  either issue read lists a document with, so the new issue page's brief read
+ *  reads the refusal the whole read does. */
+export function approvalRefusalRead(artifact: Pick<Artifact, "approval" | "id">): {
   readonly key: string;
   readonly versions: string | undefined;
 } {

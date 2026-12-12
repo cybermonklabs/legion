@@ -1,6 +1,6 @@
 import { type ReactNode, type RefObject, useLayoutEffect, useRef } from "react";
 
-import type { Artifact, Ask, DispatchEvent } from "../../api/types";
+import type { Ask, DispatchEvent } from "../../api/types";
 import { QueryError } from "../../components/QueryError";
 import { FOOT_COMPOSER_FRAME_BOUND, useFootInset } from "../../hooks/useFootInset";
 import {
@@ -39,6 +39,7 @@ import type { CommentActionFailure } from "./useCommentActionQueue";
 import { useMarginDialogReturn } from "./useMarginDialogReturn";
 import type {
   DecisionMarginItem,
+  MarginArtifact,
   MarginItemAction,
   MarginOwner,
   MarginTab,
@@ -108,7 +109,7 @@ export interface MarginSheetModel {
     foldedAskCount: number;
     threads: Thread[];
     viewerLogin: string;
-    visibleArtifact: Artifact | undefined;
+    visibleArtifact: MarginArtifact | undefined;
   };
   placement: {
     blockPlacements: ReadonlyMap<string, MarkPlacement>;

@@ -1,5 +1,5 @@
 import { parseGitHubAddress } from "@legion/contracts/github-addresses";
-import { useQuery } from "@tanstack/react-query";
+import { type QueryClient, queryOptions, useQuery } from "@tanstack/react-query";
 import type { ReactNode } from "react";
 
 import { api, isGitHubTokenUnavailable } from "../../api/client";
@@ -105,52 +105,33 @@ export function isPullRequestLink(link: ExternalLink): boolean {
   return parseGitHubAddress(link.url)?.kind === "pull";
 }
 
-/**
- * One external link in today's issue header's Details, under Pull requests or Links. A GitHub
- * issue or pull request is shown as its number and title (the repository while the title is
- * unknown — loading, or no GitHub App installation for the repository), never as the raw address,
- * so it fits its row on a phone; the title is truncated and carried in full by the link's tooltip.
- * The link is one group: the number and the title (or the address), then a pull request's state
- * and its checks, which stay beside them.
- *
- * Inside `NoTooltips` (`components/tooltips.tsx`, the new issue page) no link carries a
- * `title`, so what the tooltip said is drawn instead: a GitHub
- * issue or pull request reads as `<owner>/<repo>#<n>` and its title, whole; while the title
- * loads, or when it could not be read, as its whole address; and when Dispatch holds no GitHub
- * token for the repository, as `<owner>/<repo>#<n>` and the sentence saying so. A link with no
- * GitHub reading is its whole address, and an unsafe link says so in words. Every text there
- * wraps with `[overflow-wrap:anywhere]`, not `break-all`, so a line breaks between words where
- * it can and cuts a word only where it cannot. There each colour is one of that page's: a link
- * is its ink with the underline, an unsafe address its quiet words, and the state and the
- * checks its label chips.
- */
-export function GitHubLink({ link }: { link: ExternalLink }): ReactNode {
-  const tooltips = useTooltips();
-  const page = usePageWords();
-  const href = safeExternalHref(link.url);
+/** A link's title and state, shared by its mounted row and the click that opens Details. */
+export function githubLinkQuery(link: ExternalLink) {
   const address = parseGitHubAddress(link.url);
-  const isPullRequest = address?.kind === "pull";
-  const githubReference = useQuery({
+  return queryOptions({
     ...GITHUB,
     enabled: address !== undefined,
     queryKey: ["github-link", link.url],
     queryFn: async () => {
       const response = await api.githubRest(
-        `repos/${address?.owner}/${address?.name}/${isPullRequest ? "pulls" : "issues"}/${address?.number}`
+        `repos/${address?.owner}/${address?.name}/${address?.kind === "pull" ? "pulls" : "issues"}/${address?.number}`
       );
       return (await response.json()) as GitHubReference;
     },
     retry: false,
   });
-  const headSHA = isPullRequest ? githubReference.data?.head?.sha : undefined;
-  const checks = useQuery({
+}
+
+/** A pull request's checks, in the same order and with the same freshness on every caller. */
+export function githubLinkChecksQuery(link: ExternalLink, headSHA: string | undefined) {
+  return queryOptions({
     ...GITHUB,
     enabled: headSHA !== undefined,
     queryKey: ["github-link-checks", link.url, headSHA],
     queryFn: async () => {
+      const address = parseGitHubAddress(link.url);
       const repositoryPath = `repos/${address?.owner}/${address?.name}`;
-      // Check runs first: a workflow run exists before its check runs, so every suite in the
-      // check-run list is in the workflow-run list read after it.
+      // A workflow run exists before its check runs, so read checks before workflows.
       const allCheckRuns = await readEveryPage<CheckRun>(
         `${repositoryPath}/commits/${headSHA}/check-runs`,
         "check_runs"
@@ -176,6 +157,50 @@ export function GitHubLink({ link }: { link: ExternalLink }): ReactNode {
     },
     retry: false,
   });
+}
+
+/** Starts only the reads this visible link mounts, including a pull request's dependent checks:
+ *  its row reads its head's checks whether the pull is open, closed or merged, and so does this. */
+export function prefetchGitHubLink(client: QueryClient, link: ExternalLink): void {
+  const address = parseGitHubAddress(link.url);
+  if (address === undefined) return;
+  void client.fetchQuery(githubLinkQuery(link)).then(
+    (reference) => {
+      const headSHA = address.kind === "pull" ? reference.head?.sha : undefined;
+      if (headSHA !== undefined) void client.prefetchQuery(githubLinkChecksQuery(link, headSHA));
+    },
+    () => {}
+  );
+}
+
+/**
+ * One external link in today's issue header's Details, under Pull requests or Links. A GitHub
+ * issue or pull request is shown as its number and title (the repository while the title is
+ * unknown — loading, or no GitHub App installation for the repository), never as the raw address,
+ * so it fits its row on a phone; the title is truncated and carried in full by the link's tooltip.
+ * The link is one group: the number and the title (or the address), then a pull request's state
+ * and its checks, which stay beside them.
+ *
+ * Inside `NoTooltips` (`components/tooltips.tsx`, the new issue page) no link carries a
+ * `title`, so what the tooltip said is drawn instead: a GitHub
+ * issue or pull request reads as `<owner>/<repo>#<n>` and its title, whole; while the title
+ * loads, or when it could not be read, as its whole address; and when Dispatch holds no GitHub
+ * token for the repository, as `<owner>/<repo>#<n>` and the sentence saying so. A link with no
+ * GitHub reading is its whole address, and an unsafe link says so in words. Every text there
+ * wraps with `[overflow-wrap:anywhere]`, not `break-all`, so a line breaks between words where
+ * it can and cuts a word only where it cannot. There each colour is one of that page's: a link
+ * is its ink with the underline, an unsafe address its quiet words, and the state and the
+ * checks its label chips.
+ */
+export function GitHubLink({ link }: { link: ExternalLink }): ReactNode {
+  const tooltips = useTooltips();
+  const page = usePageWords();
+  const href = safeExternalHref(link.url);
+  const address = parseGitHubAddress(link.url);
+  const isPullRequest = address?.kind === "pull";
+  const githubReference = useQuery(githubLinkQuery(link));
+  const headSHA = isPullRequest ? githubReference.data?.head?.sha : undefined;
+  const checks = useQuery(githubLinkChecksQuery(link, headSHA));
 
   if (href === null) {
     return page === null ? (

@@ -41,6 +41,7 @@ interface Measured {
   readonly clamp: Clamp | undefined;
   readonly element: HTMLElement;
   readonly top: number;
+  readonly wordsOmitted: boolean;
 }
 
 /** The row whose top a slice holds in place, and that top as the slice read it before writing. */
@@ -63,9 +64,15 @@ interface Watched {
   face: number | undefined;
   /** Whether the words stand within `NEAR_BAND` of the viewport. */
   near: boolean;
+  /** Whether the row was last measured with its own words left out. */
+  omitted: boolean;
+  /** Whether a reference took another name after the last measurement. */
+  renamed: boolean;
   readonly report: Report;
   /** The words' box's width when the size observer last saw it. */
   width: number | undefined;
+  /** Whether the row is drawn with its own words left out in the current commit. */
+  readonly wordsOmitted: () => boolean;
 }
 
 /**
@@ -76,12 +83,12 @@ interface Watched {
  * laid the whole outline out again for each row: on a production-size issue that took 7 to 28 s
  * of every draw of the outline after a view change.
  *
- * Where the browser has an `IntersectionObserver`, it measures only the words within one screen
- * of the viewport: the observer says which, and the words' own box confirms it as the slice
- * reads it. Where it has none, every row's words are measured. It measures them again when a
- * block of them changes size, or their box changes width or grows while they are whole (one
+ * Where the browser has an `IntersectionObserver`, it normally measures only the words within
+ * one screen of the viewport: the observer says which, and the words' own box confirms it as the
+ * slice reads it. Where it has none, every row's words are measured. It measures them again when
+ * a block of them changes size, or their box changes width or grows while they are whole (one
  * `ResizeObserver`). Words that come near are measured in the next batch; words that go away
- * keep the cut they last had.
+ * keep the cut they last had, except for stale measurements.
  *
  * The page's typeface arrives after the first frame (`font-display: swap`, one `loadingdone`
  * listener), and words laid out again in it can cross the sixth line where the fallback's did
@@ -104,8 +111,11 @@ interface Watched {
  * words arrived). So the row says when it draws other words (`redrawn`), and a row measured
  * before is measured again as one that mounts: where it stands in view, once the commit's layout
  * effects have run and before the page is painted, so the reader never sees those words whole
- * either. A row never measured is left as it was: one outside the view to the batches, and one
- * in view at the length the reader sees.
+ * either. A row measured with its own words left out is stale once it draws them, and so is a
+ * row whose reference takes another name: outside the view, the next batch measures either
+ * wherever it is laid out, just as for a stale typeface. A row measured with its own words keeps
+ * the usual band rule when it draws other words. A row never measured is left as it was: one
+ * outside the view to the batches, and one in view at the length the reader sees.
  *
  * A long jump into the middle of the page, such as a fast drag of the scrollbar, lands on rows
  * not measured yet, and their cuts the frame after moved the content in view (-1,141 px once in
@@ -186,7 +196,7 @@ class ClampMeasurer {
   /** Measures `element`'s words from the next batch on and tells `report` each new cut, until
    *  the answer is called. Called from the row's layout effect: where the row stands in view, its
    *  cut is measured and drawn before the page is painted (`#measureMounted`). */
-  watch(element: HTMLElement, report: Report): () => void {
+  watch(element: HTMLElement, report: Report, wordsOmitted: () => boolean): () => void {
     // The words' own box is held to the cut while it is drawn, so their growing - a reading that
     // paints after the row, a picture that loads - is seen on the blocks they are drawn in.
     const boxes = [element, ...element.children];
@@ -195,8 +205,11 @@ class ClampMeasurer {
       clamp: undefined,
       face: undefined,
       near: this.#near === undefined,
+      omitted: false,
+      renamed: false,
       report,
       width: undefined,
+      wordsOmitted,
     });
     this.#near?.observe(element);
     for (const box of boxes) {
@@ -209,11 +222,15 @@ class ClampMeasurer {
   }
 
   /** Measures `element`'s words again as they mount (`#measureMounted`), now that the row draws
-   *  other words than it was measured with. Called from the row's layout effect. A row never
-   *  measured keeps what it has: it is due to the mount's pass or to the batches, or it stands
-   *  whole in view, where a cut would shrink what the reader sees. */
-  redrawn(element: HTMLElement): void {
-    if (this.#rows.get(element)?.face === undefined) return;
+   *  other words than it was measured with. A reference taking another name (`renamed`), or a
+   *  row drawing words left out of its last measurement, also makes its measurement stale:
+   *  outside the view, the next batch measures it wherever it is laid out. A row never measured
+   *  keeps what it has: it is due to the mount's pass or to the batches, or it stands whole in
+   *  view, where a cut would shrink what the reader sees. */
+  redrawn(element: HTMLElement, renamed: boolean): void {
+    const watched = this.#rows.get(element);
+    if (watched?.face === undefined) return;
+    watched.renamed ||= renamed;
     this.#measureAsMounted(element);
   }
 
@@ -275,15 +292,28 @@ class ClampMeasurer {
    *  (`redrawn`), measured where they stand in view once that commit's layout effects have all
    *  run, and before the page is painted: every read of them comes first, after the writes of
    *  every layout effect, so the page is laid out for them once; then their cuts are drawn at
-   *  once (`flushSync`). A row outside the view is left to the batches. */
+   *  once (`flushSync`). A row outside the view is left to the batches, with a stale measurement
+   *  put in the next one even where the row is far away. */
   readonly #measureMounted = (): void => {
     const screen = window.innerHeight;
     const read: Measured[] = [];
     for (const element of this.#mounted.splice(0)) {
-      if (!this.#rows.has(element)) continue;
+      const watched = this.#rows.get(element);
+      if (watched === undefined) continue;
       const box = element.getBoundingClientRect();
-      if ((box.width === 0 && box.height === 0) || !inView(element, box, screen)) continue;
-      read.push({ clamp: measureClamp(element, box.top), element, top: box.top });
+      if ((box.width === 0 && box.height === 0) || !inView(element, box, screen)) {
+        if (watched.renamed || (watched.omitted && !watched.wordsOmitted())) {
+          this.#due.add(element);
+          this.#frame ??= window.requestAnimationFrame(this.#measure);
+        }
+        continue;
+      }
+      read.push({
+        clamp: measureClamp(element, box.top),
+        element,
+        top: box.top,
+        wordsOmitted: watched.wordsOmitted(),
+      });
       // Measured on the words it draws now, a row a slice held in view is held no longer.
       this.#held.delete(element);
     }
@@ -314,19 +344,29 @@ class ClampMeasurer {
       taken += 1;
       this.#due.delete(element);
       this.#held.delete(element);
+      const watched = this.#rows.get(element);
+      if (watched === undefined) continue;
       const box = element.getBoundingClientRect();
       // With no observer to say which rows come near as the page scrolls, nothing would queue
-      // a far row again, so every row is measured. A stale row is measured wherever it is laid
-      // out; any other row only within `NEAR_BAND`.
-      const face = this.#rows.get(element)?.face;
-      const stale = face !== undefined && face < this.#faces;
+      // a far row again, so every row is measured. A stale face, words left out of the earlier
+      // measurement, or a reference's new name is measured wherever the row is laid out;
+      // any other row only within `NEAR_BAND`.
+      const stale =
+        (watched.face !== undefined && watched.face < this.#faces) ||
+        watched.renamed ||
+        (watched.omitted && !watched.wordsOmitted());
       const laidOut = box.width > 0 || box.height > 0;
       if (this.#near !== undefined && !(stale ? laidOut : withinBand(box))) continue;
       if (inView(element, box, screen)) {
         this.#held.add(element);
         continue;
       }
-      read.push({ clamp: measureClamp(element, box.top), element, top: box.top });
+      read.push({
+        clamp: measureClamp(element, box.top),
+        element,
+        top: box.top,
+        wordsOmitted: watched.wordsOmitted(),
+      });
     }
     const anchor = this.#anchorOf(read, screen);
     if (anchor === undefined) this.#write(read);
@@ -344,11 +384,13 @@ class ClampMeasurer {
 
   /** Tells each row `read` holds the cut read of it. */
   #write(read: readonly Measured[]): void {
-    for (const { clamp, element } of read) {
+    for (const { clamp, element, wordsOmitted } of read) {
       const watched = this.#rows.get(element);
       if (watched === undefined) continue;
       watched.clamp = clamp;
       watched.face = this.#faces;
+      watched.omitted = wordsOmitted;
+      watched.renamed = false;
       watched.report(clamp);
     }
   }
@@ -368,11 +410,16 @@ class ClampMeasurer {
 let measurer: ClampMeasurer | undefined;
 
 /** Hands `element`'s words to the page's one measurer (`ClampMeasurer`), which tells `report`
- *  each new cut of them until the answer is called. */
-export function watchClamp(element: HTMLElement, report: Report): () => void {
+ *  each new cut of them until the answer is called. `wordsOmitted` says whether the current
+ *  commit draws the row with its own words left out. */
+export function watchClamp(
+  element: HTMLElement,
+  report: Report,
+  wordsOmitted: () => boolean
+): () => void {
   const held = measurer ?? new ClampMeasurer();
   measurer = held;
-  const unwatch = held.watch(element, report);
+  const unwatch = held.watch(element, report, wordsOmitted);
   return () => {
     unwatch();
     if (!held.idle) return;
@@ -382,9 +429,9 @@ export function watchClamp(element: HTMLElement, report: Report): () => void {
 }
 
 /** Tells the page's one measurer that `element`'s words are drawn from other words than it
- *  measured them on (`ClampMeasurer.redrawn`). */
-export function clampRedrawn(element: HTMLElement): void {
-  measurer?.redrawn(element);
+ *  measured them on (`ClampMeasurer.redrawn`), or a reference took another name (`renamed`). */
+export function clampRedrawn(element: HTMLElement, renamed = false): void {
+  measurer?.redrawn(element, renamed);
 }
 
 /** Whether the words' box, as the slice read it, is laid out within `NEAR_BAND` of the viewport.

@@ -1,18 +1,23 @@
-import { useQueries, useQuery } from "@tanstack/react-query";
+import type { IssueCoverageWordsOmitted, NarrowedCheckResults } from "@legion/contracts";
+import { type QueryKey, queryOptions, useQueries, useQuery } from "@tanstack/react-query";
 import { type ReactNode, useMemo, useState } from "react";
 
+import { api } from "../../api/client";
 import { legionIssueQuery } from "../../api/legion-issue";
 import {
   handoffsQuery,
-  issueCoverageQuery,
+  issueBriefQuery,
   issueQuery,
   issueResultsQuery,
   whoAmIQuery,
 } from "../../api/queries";
+import type { IssueCheckResults, IssueCoverage } from "../../api/types";
 import { pageHairBorder, pagePaperBg } from "../../theme/classes";
 import { pageInkText } from "../../theme/shell-classes";
 import { decisionHeading } from "../issue/decision-heading";
 import { NoTooltips } from "../issue-page/NoTooltips";
+import type { PageIssue } from "../issue-page/slot-props";
+import type { ViewRead } from "../issue-page/view-reads";
 import { useWaitingWalk } from "../issue-page/waiting";
 import { PublishedReferenceNames } from "../refs/reference-names";
 import { EVENT_FRESH } from "../refs/reference-target";
@@ -22,7 +27,7 @@ import { PhaseTrack } from "./PhaseTrack";
 import { Tiles } from "./ProgressTiles";
 import { threadQuery } from "./ThreadItem";
 import { useDashboardNames } from "./useDashboardNames";
-import { openAsksQuery, useWaitingItems } from "./useWaitingItems";
+import { openAsksQuery, useWaitingItems, wholeCoverageRead } from "./useWaitingItems";
 import { type DashboardPage, WAITING_STEP, WaitingList } from "./WaitingList";
 
 export interface DashboardTabProps {
@@ -30,6 +35,28 @@ export interface DashboardTabProps {
   /** The page Dashboard is drawn on: today's issue page, as its first tab, or the new page, as
    *  its opening view. */
   readonly page: DashboardPage;
+  /** The reads of the results and the coverage the tiles and the list count: on the new page the
+   *  view's own (`features/issue-page/view-reads.ts`), which on
+   *  Dashboard's address are the results with their standing fields alone and no check's words,
+   *  and the coverage without the requirements' words, so Dashboard sends no read its view does
+   *  not. With none, the whole results and the whole coverage, as on `main`. */
+  readonly reads?: DashboardReads;
+}
+
+/** The results and the coverage as a view reads them, whole or narrowed (`DashboardTabProps`). */
+export interface DashboardReads {
+  readonly coverage: ViewRead<IssueCoverage | IssueCoverageWordsOmitted>;
+  readonly results: ViewRead<IssueCheckResults | NarrowedCheckResults>;
+}
+
+/** The whole results (`issueResultsQuery`, under its key) as a read of `DashboardReads`' shape:
+ *  what Dashboard reads where its page names no read of its own. */
+function wholeResultsRead(key: string): DashboardReads["results"] {
+  const queryKey: QueryKey = issueResultsQuery(key).queryKey;
+  return queryOptions<IssueCheckResults | NarrowedCheckResults>({
+    queryFn: () => api.getIssueResults(key),
+    queryKey,
+  });
 }
 
 /** What the reads of the threads drawn answer, which Dashboard waits on before it asks for the
@@ -58,17 +85,33 @@ function threadReads(
  * export a `lazy` import loads, a chunk of its own that the browser fetches only when the reader
  * opens it.
  */
-export default function DashboardTab({ issueKey, page }: DashboardTabProps): ReactNode {
-  const issue = useQuery({ ...issueQuery(issueKey), ...EVENT_FRESH });
+export default function DashboardTab({ issueKey, page, reads }: DashboardTabProps): ReactNode {
+  // The issue as the page it is drawn on reads it: the new page holds the brief read
+  // and today's page the whole one, so each shares the read its page
+  // already made and neither sends a second.
+  const whole = useQuery({ ...issueQuery(issueKey), ...EVENT_FRESH, enabled: page !== "new" });
+  const brief = useQuery({
+    ...issueBriefQuery(issueKey),
+    ...EVENT_FRESH,
+    enabled: page === "new",
+  });
+  const issue: { data: PageIssue | undefined } = page === "new" ? brief : whole;
   const legion = useQuery(legionIssueQuery(issueKey)).data;
   const handoffs = useQuery({ ...handoffsQuery(issueKey), ...EVENT_FRESH }).data;
   const viewer = useQuery({ ...whoAmIQuery(), ...EVENT_FRESH });
   const asks = useQuery({ ...openAsksQuery(issueKey), ...EVENT_FRESH });
-  const results = useQuery({ ...issueResultsQuery(issueKey), ...EVENT_FRESH });
-  const coverage = useQuery({ ...issueCoverageQuery(issueKey), ...EVENT_FRESH });
+  const results = useQuery({ ...(reads?.results ?? wholeResultsRead(issueKey)), ...EVENT_FRESH });
+  const coverage = useQuery({
+    ...(reads?.coverage ?? wholeCoverageRead(issueKey)),
+    ...EVENT_FRESH,
+  });
   // The list counts and draws once each read its items come from has answered (`loaded`), so no
   // item is drawn that leaves, and no count stands, as a read lands.
-  const { items, loaded } = useWaitingItems(issueKey);
+  const { items, loaded } = useWaitingItems(
+    issueKey,
+    page === "new" ? "brief" : "whole",
+    reads?.coverage
+  );
   const [drawn, setDrawn] = useState(WAITING_STEP);
   // The header's count walks this list, one press after the other: it
   // is told how many items are drawn, to draw the next five when a press goes past the fifth, and
@@ -81,16 +124,38 @@ export default function DashboardTab({ issueKey, page }: DashboardTabProps): Rea
     setDrawn,
     step: WAITING_STEP,
   });
-  const shownThreads = items
-    .slice(0, drawn)
-    .flatMap((item) => (item.kind === "thread" ? [item.row] : []));
+  // The items the list draws, one value for as long as it draws the same, so what the page
+  // reads of them is asked for once and not again at every render.
+  const shown = useMemo(() => items.slice(0, drawn), [drawn, items]);
+  const shownThreads = shown.flatMap((item) => (item.kind === "thread" ? [item.row] : []));
   const threads = useQueries({
     queries: shownThreads.map((row) => threadQuery(issueKey, row)),
     combine: threadReads,
   });
+  // What the page's one batched names read asks for. On the new page
+  // it is what the list draws: the items drawn, whose next five are named at the press that
+  // draws them, and the tiles name the entries they draw as each opens (`names="drawn"`).
+  // Today's page asks for every item and for every entry of every tile at once, as `main` does.
+  const named = page === "new" ? shown : items;
+  const tileEntries = useMemo(
+    () =>
+      page === "new"
+        ? []
+        : [
+            ...(coverage.data?.requirements ?? []).map((statement) => statement.ref),
+            ...(results.data?.checks ?? []).map((check) => check.ref),
+            ...(issue.data?.children ?? []).map((child) =>
+              buildDispatchReference({ key: child.key, kind: "issue" })
+            ),
+            ...(asks.data ?? []).map((ask) =>
+              buildDispatchReference({ id: ask.id, key: issueKey, kind: "ask" })
+            ),
+          ],
+    [asks.data, coverage.data, issue.data, issueKey, page, results.data]
+  );
   const texts = useMemo(
     () => [
-      ...items.flatMap((item) => {
+      ...named.flatMap((item) => {
         switch (item.kind) {
           case "question":
           case "approval":
@@ -109,27 +174,20 @@ export default function DashboardTab({ issueKey, page }: DashboardTabProps): Rea
       }),
       ...threads.texts,
     ],
-    [items, threads.texts]
+    [named, threads.texts]
   );
   const references = useMemo(
     () => [
-      ...items.flatMap((item) =>
+      ...named.flatMap((item) =>
         item.kind === "decision"
           ? (item.decision.shaped ?? []).flatMap((link) =>
               link.to.ref === undefined ? [] : [link.to.ref]
             )
           : []
       ),
-      ...(coverage.data?.requirements ?? []).map((statement) => statement.ref),
-      ...(results.data?.checks ?? []).map((check) => check.ref),
-      ...(issue.data?.children ?? []).map((child) =>
-        buildDispatchReference({ key: child.key, kind: "issue" })
-      ),
-      ...(asks.data ?? []).map((ask) =>
-        buildDispatchReference({ id: ask.id, key: issueKey, kind: "ask" })
-      ),
+      ...tileEntries,
     ],
-    [asks.data, coverage.data, issue.data, issueKey, items, results.data]
+    [named, tileEntries]
   );
   const names = useDashboardNames(issue.data, {
     references,
@@ -158,6 +216,7 @@ export default function DashboardTab({ issueKey, page }: DashboardTabProps): Rea
               asks={asks.data}
               coverage={coverage.data}
               issue={issue.data}
+              names={page === "new" ? "drawn" : "page"}
               results={results.data}
               viewer={viewer.data?.login}
             />

@@ -67,6 +67,8 @@ import { INBOX_NOT_REFRESHED } from "../inbox/inbox-read-back";
 import { useInboxComposerHold, useSendFormRef } from "../inbox/own-send-landing";
 import { useComposerRegistry } from "../margin/margin-context";
 import { type AgentText, useAgentText } from "../refs/AgentName";
+import { useRegistryRows } from "../refs/agent-registry";
+import { partyOfAddress } from "../refs/party-mention";
 import { type MentionOption, mentionOptions } from "../refs/party-options";
 import { type DraftParties, draftParties } from "../refs/party-references";
 import { postDeletion } from "../refs/post-marks";
@@ -102,6 +104,7 @@ import {
 import { ComposerReplyRow } from "./ComposerReplyRow";
 import { ComposerOutlineUploadStatus, ComposerSendState } from "./ComposerSendState";
 import {
+  effectiveTargetsOf,
   oneOrMany,
   resolveOutbound,
   resolveOutboundDelivery,
@@ -1061,12 +1064,15 @@ export function MentionComposer({
   // and a refusal about the old mark says nothing about the new one. A quote anchor (a closed
   // issue's document) has no mark.
   const [kindRefusal, setKindRefusal] = useState<KindRefusal>();
-  const live = useAgents(composerReadsAgents(suppliedAgents, owner), pickerOpen);
-  const agents = suppliedAgents ?? live.agents;
+  // The registry list a pick offers from. The issue page's box at the foot of its outline reads it
+  // when the picker opens and not before; every other host reads it as
+  // it mounts, as on `main`. What the issue page's box sends is decided from its recipients' own
+  // rows (`recipients`, below).
+  const live = useAgents(
+    composerReadsAgents(suppliedAgents, owner) && (outline === undefined || pickerOpen),
+    pickerOpen
+  );
   const text = useAgentText();
-  // Only for the delivery mode each addressed session advertises (`targetOptions`): the rows a
-  // pick offers are the picker's own read (`useRefPicker`).
-  const options = useMemo(() => mentionOptions(agents, text), [agents, text]);
   const compact = inline || edit !== undefined;
   /** Drawn as the issue page's box at the foot of its outline (`OutlineLook`). */
   const outlined = outline !== undefined;
@@ -1359,6 +1365,29 @@ export function MentionComposer({
   const preparedParties = preparedComment?.parties;
   const sendParties = useMemo(() => preparedParties ?? draftParties(body), [body, preparedParties]);
   const preparedBody = preparedComment?.body ?? body;
+  // The delivery mode each addressed session advertises (`targetOptions`). The issue page's box
+  // can address a session or a role before its picker ever opens - a Reply seeds the post's
+  // recipients - so it reads those recipients' rows through the page's named reads
+  // (`useRegistryRows`), which the page shares with the names it draws, and never the whole list
+  // for them: that list is the picker's, read at its opening. Every other host reads the modes
+  // from the list it reads as it mounts.
+  const recipientNames = useMemo(() => {
+    const ids: string[] = [];
+    const roles: string[] = [];
+    for (const target of effectiveTargetsOf(owner, replyTo, sendParties)) {
+      const party = partyOfAddress(target);
+      if (party?.kind === "agent-session") ids.push(party.session);
+      else if (party?.kind === "role") roles.push(party.role);
+    }
+    return { ids, roles };
+  }, [owner, replyTo, sendParties.targets]);
+  const readsRecipients =
+    outlined &&
+    composerReadsAgents(suppliedAgents, owner) &&
+    (recipientNames.ids.length > 0 || recipientNames.roles.length > 0);
+  const recipients = useRegistryRows(false, readsRecipients ? recipientNames : undefined);
+  const agents = suppliedAgents ?? (outlined ? recipients.agents : live.agents);
+  const options = useMemo(() => mentionOptions(agents, text), [agents, text]);
   const { targetOptions, plainMode } = resolvePlainDelivery(owner, replyTo, sendParties, options);
   /** The send as the composer's own state addresses and shapes it (`composeRequest`). */
   const composedRequest = (sentBody = body, sentReplacement = replacement) =>

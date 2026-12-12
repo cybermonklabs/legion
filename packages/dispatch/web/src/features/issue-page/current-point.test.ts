@@ -15,6 +15,8 @@ import type { TreeNode } from "./issue-tree";
 import { type OutlineWriter, OutlineWriterProvider, useOutlineWriter } from "./outline-writer";
 import type { NodeType } from "./page-words";
 import { NARROW_LEVELS, NOTHING_OPENED, type OpenedBranches, treeRows } from "./tree-fold";
+import { issueMessagesOutlineQuery } from "./useIssueTree";
+import { viewOf } from "./view-reads-fixtures";
 
 /**
  * The conversation's current point: the node the reader's next turn answers, and the drawn rows
@@ -393,12 +395,19 @@ function renderPoint(root: TreeNode) {
     defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
   });
   for (const read of ["asks", "comments", "issue-messages"]) client.setQueryData([read, KEY], []);
+  // The messages Conversation's outline draws (`messages?outline=true`), which its writer reads.
+  client.setQueryData(issueMessagesOutlineQuery(KEY).queryKey, []);
   client.setQueryData(["agents"], []);
   const wrapper = ({ children }: { children: ReactNode }) =>
     createElement(
       QueryClientProvider,
       { client },
-      createElement(OutlineWriterProvider, { children, issueKey: KEY, openAsks: [] })
+      createElement(OutlineWriterProvider, {
+        children,
+        issueKey: KEY,
+        openAsks: [],
+        view: viewOf(KEY, "conversation"),
+      })
     );
   const view = renderHook(() => ({ point: useCurrentPoint(root), writer: useOutlineWriter() }), {
     wrapper,

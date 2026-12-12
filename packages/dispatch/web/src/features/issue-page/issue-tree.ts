@@ -1,4 +1,10 @@
 import type {
+  AskWordsOmitted,
+  IssueCoverageWordsOmitted,
+  NarrowedCheckResults,
+} from "@legion/contracts";
+
+import type {
   Actor,
   ArtifactBlock,
   Ask,
@@ -9,17 +15,17 @@ import type {
   IssueCheckResults,
   IssueChild,
   IssueCoverage,
-  IssueDecisions,
-  IssueDetails,
   MessageRead,
   ReferenceTarget,
 } from "../../api/types";
 import { storedReading } from "../decision-card/stored-reading";
+import type { DecisionEntries } from "../issue/decision-entries";
 import type { ReferenceNameReading } from "../refs/reference-names";
 import type { TextSource } from "../refs/text-references";
 import { firstWordedBlock, wordsOf } from "../refs/tree-fragment";
 import { isThreadsOnly } from "./agents-only";
 import type { GapKind, NodeState, NodeType } from "./page-words";
+import type { PageIssue } from "./slot-props";
 import { titleReading } from "./statement-rules";
 import { treeContext } from "./target-naming";
 import { type Draft, treeDrafts } from "./tree-drafts";
@@ -250,7 +256,7 @@ export function parentLineOf(node: TreeNode): ParentLine {
 export interface TreeNode {
   /** The other parents this node is also drawn under (R1, R4); empty for a node drawn once. */
   readonly alsoUnder: readonly NodeChip[];
-  /** A person's answer to this ask, where it has one. */
+  /** A person's answer to this ask, where it has one and its read holds its words. */
   readonly answer?: NodeAnswer;
   /** When the node was made, as the model records it, where it records one: a turn's, an ask's
    *  and a result's creation, a decision's last change, the issue's own creation. A block of a
@@ -371,6 +377,13 @@ export interface TreeNode {
   readonly type: NodeType;
   /** Whether the model marks this decision unsure, which its row says in one word (R9). */
   readonly unsure?: true;
+  /** Whether the read this node comes from left its own words out:
+   *  a check, an ask, a statement or a result as the view's counts read it. Its `text` and
+   *  `tree` are then the batched reference read's, where that read names the node's block, and
+   *  none for an ask or a result; its body holds no fact, option or answer its read did not
+   *  hold, so no view draws words it did not read. Absent on every node whose read held its
+   *  words. */
+  readonly wordsOmitted?: true;
   /** Whether this node waits on the reader: a decision waiting for their review, which is where
    *  Keep and Change are drawn and what the Decisions preset opens on (R7), or an open question
    *  whose turn is the reader's own - it waits on a person, and that person
@@ -418,29 +431,38 @@ export interface DocumentBlocks {
 export type TreeAsk = Omit<Ask, "answer" | "options" | "resolution"> &
   Pick<AskWithTrees, "answer" | "options" | "question_tree" | "resolution">;
 
+/** An ask as a view reads it: whole (`TreeAsk`), or without its words (`AskWordsOmitted`),
+ *  which a view whose first draw holds no ask's words reads for its
+ *  counts. */
+export type ViewAsk = TreeAsk | AskWordsOmitted;
+
 /** The page's reads, as one value. Every field but the issue is optional, because the tree draws
- *  from the reads that have answered rather than waiting for the last of them. */
+ *  from the reads that have answered rather than waiting for the last of them. Each read is in
+ *  the shape the view reads it in (`view-reads.ts`): the asks, the coverage and the results whole
+ *  or narrowed for its first draw, and the comments and messages only where it reads them. */
 export interface IssueTreeReads {
   /** The issue's asks, from the conversation; merged with the issue read's open asks by id. */
-  readonly asks?: readonly TreeAsk[];
-  readonly coverage?: IssueCoverage;
-  /** The decisions read. The tree reads its `entries` and nothing else of it: each agent's
-   *  decision, a `decision` block of any document of the issue, and each answered ask, which is a
-   *  person's decision (`tree-drafts.ts`'s `addDecisions`, `isDecisionEntry`), with who decided
-   *  each agent's decision (`decided_by`), which is the decision's author, and the questions it
-   *  settles (`from_ask`); and the readings every entry lists, which place a reading under the
-   *  node its `part_of` reaches (`addReadingParents`). */
-  readonly decisions?: IssueDecisions;
+  readonly asks?: readonly ViewAsk[];
+  readonly coverage?: IssueCoverage | IssueCoverageWordsOmitted;
+  /** The decisions read, whole or its outline. The tree reads its `entries` and nothing else of
+   *  it: each agent's decision, a `decision` block of any document of the issue, and each answered
+   *  ask, which is a person's decision (`tree-drafts.ts`'s `addDecisions`, `isDecisionEntry`),
+   *  with who decided each agent's decision (`decided_by`), which is the decision's author, and the
+   *  questions it settles (`from_ask`); and the readings every entry lists, which place a reading
+   *  under the node its `part_of` reaches (`addReadingParents`). An ask's words are its node's,
+   *  from the asks read, so an entry the outline answers without them draws as it does whole. */
+  readonly decisions?: DecisionEntries;
   /** The issue's comments, each a node of the tree (`addTurns`), with each body's reading. */
   readonly comments?: readonly (Comment & Pick<CommentWithTrees, "body_tree">)[];
   /** One entry per document of the issue whose blocks the page has read. */
   readonly documents?: readonly DocumentBlocks[];
-  readonly issue: IssueDetails;
+  readonly issue: PageIssue;
   /** The issue's messages with their replies, each a node of the tree (`addTurns`) but those of a
    *  thread only Threads draws (`buildIssueTree`). */
   readonly messages?: readonly MessageRead[];
-  /** Each check of the Verification document with the results recorded against it. */
-  readonly results?: IssueCheckResults;
+  /** Each check of the Verification document with the results recorded against it, whole or
+   *  narrowed (`NarrowedCheckResults`). */
+  readonly results?: IssueCheckResults | NarrowedCheckResults;
   /** What every `dispatch://` address the tree holds points at, in one read. */
   readonly targets?: readonly ReferenceTarget[];
   /** The reader's login, which an open question waits on where its turn is theirs
@@ -567,6 +589,68 @@ export function firstBlockWordsRaw(reading: DisplayTree): string {
   return block === undefined ? "" : wordsOf(block);
 }
 
+const sharedTrees: { readonly reads: IssueTreeReads; readonly tree: TreeNode }[] = [];
+let nextSharedTree = 0;
+
+/** Query answers are immutable. Compare their references, including a slot's array wrappers,
+ * so every slot reading the same answers shares the tree and its drafts. */
+function sameRead(one: unknown, other: unknown): boolean {
+  return (
+    Object.is(one, other) ||
+    (Array.isArray(one) &&
+      Array.isArray(other) &&
+      one.length === other.length &&
+      one.every((value, at) => Object.is(value, other[at])))
+  );
+}
+
+function sameTreeReads(one: IssueTreeReads, other: IssueTreeReads): boolean {
+  const fields = Object.keys(one) as (keyof IssueTreeReads)[];
+  if (fields.length !== Object.keys(other).length) return false;
+  return fields.every((field) => {
+    const before = one[field];
+    const after = other[field];
+    if (sameRead(before, after)) return true;
+    if (field === "documents") {
+      const left = one.documents;
+      const right = other.documents;
+      return (
+        left !== undefined &&
+        right !== undefined &&
+        left.length === right.length &&
+        left.every(
+          (document, at) =>
+            document.artifactId === right[at]?.artifactId &&
+            sameRead(document.blocks, right[at]?.blocks)
+        )
+      );
+    }
+    if (field === "results" && one.results !== undefined && other.results !== undefined) {
+      const left = one.results;
+      const right = other.results;
+      const keys = Object.keys(left) as (keyof typeof left)[];
+      return (
+        keys.length === Object.keys(right).length &&
+        keys.every((key) => sameRead(left[key], right[key]))
+      );
+    }
+    return false;
+  });
+}
+
+/** A bounded cache of the unnamed, first-named and fully named trees shared by page slots.
+ * Only answer references are compared; changed rows always rebuild the pure model. */
+export function sharedIssueTree(reads: IssueTreeReads): TreeNode {
+  for (let back = 1; back <= sharedTrees.length; back += 1) {
+    const held = sharedTrees[(nextSharedTree - back + sharedTrees.length) % sharedTrees.length];
+    if (held !== undefined && sameTreeReads(held.reads, reads)) return held.tree;
+  }
+  const tree = buildIssueTree(reads);
+  sharedTrees[nextSharedTree] = { reads, tree };
+  nextSharedTree = (nextSharedTree + 1) % 8;
+  return tree;
+}
+
 /**
  * The issue's whole tree, from the reads it was given.
  *
@@ -606,7 +690,7 @@ function drawOrder(one: Draft, other: Draft): number {
  * and `bringHome` answers it the same way.
  */
 function assemble(
-  issue: IssueDetails,
+  issue: PageIssue,
   drafts: readonly Draft[],
   chipOf: (reference: string) => NodeChip
 ): TreeNode {
@@ -674,6 +758,7 @@ function assemble(
       ...(draft.tree === undefined ? {} : { tree: draft.tree }),
       type: draft.type,
       ...(draft.unsure === undefined ? {} : { unsure: draft.unsure }),
+      ...(draft.wordsOmitted === undefined ? {} : { wordsOmitted: draft.wordsOmitted }),
       waiting: draft.waiting,
     };
   };

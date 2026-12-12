@@ -10,7 +10,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
+
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
@@ -578,5 +581,98 @@ func TestReferenceTargetsMarkAnEditedPostAndGiveNoWordOfADeletedOne(t *testing.T
 			t.Errorf("after the delete (the blocks alone) %s answered %#v, want it gone with no name", blocks[index], member)
 		}
 		deleteMarked("the blocks alone", blocks[index], member, editedAt[2*index+1], deletedAt[2*index+1])
+	}
+}
+
+// A read under cited=include resolves recorded results in both passes: a result a ref names,
+// then one a requested block cites, followed by a result nobody recorded, answered gone. The
+// requested members stay unmarked, the cited ones are marked, and an unchanged read is 304.
+func TestReferenceTargetsCitedResolveRequestedAndCitedRecordedResults(t *testing.T) {
+	t.Parallel()
+	rig := newReasoningRig(t)
+	var results [2]string
+	for index, check := range []string{rig.check, rig.secondCheck} {
+		recorded := recordResult(t, rig.handler, rig.issue, resultBody(check, "pass", headCommit, nil))
+		if recorded.Code != http.StatusCreated {
+			t.Fatalf("record a result for %s: status=%d body=%s", check, recorded.Code, recorded.Body.String())
+		}
+		results[index] = refs.StoreRef(refs.ResultNodeKind, decodeBody[recordedResult](t, recorded).Result.ID)
+	}
+	missing := refs.StoreRef(refs.ResultNodeKind, uuid.NewString())
+	comment := createReferenceAPIComment(t, rig.handler, rig.issue, results[1]+" "+missing)
+	block := "dispatch://" + rig.issue + "/comment/" + comment.ID + "#b-b1"
+	target := referenceTargetsOf(results[0], block) + "&cited=include"
+	response := listRead(t, rig.handler, target, listReadOptions{trees: true})
+	etag := listETagOf(t, response, "requested and cited recorded results")
+	members := decodeBody[referenceTargetsCited](t, response).Targets
+	if len(members) != 4 {
+		t.Fatalf("the read answered %+v, want the requested result and block, then the cited result and missing result", members)
+	}
+	for index, want := range []struct {
+		ref   string
+		kind  string
+		cited bool
+		gone  bool
+	}{
+		{results[0], refs.ResultNodeKind, false, false},
+		{block, "block", false, false},
+		{results[1], refs.ResultNodeKind, true, false},
+		{missing, refs.ResultNodeKind, true, true},
+	} {
+		if got := members[index]; got.Ref != want.ref || got.Kind != want.kind || got.Cited != want.cited || got.Gone != want.gone {
+			t.Errorf("member %d is %+v, want ref=%s kind=%s cited=%t gone=%t", index, got, want.ref, want.kind, want.cited, want.gone)
+		}
+	}
+	requireNotModified(t, listRead(t, rig.handler, target, listReadOptions{trees: true, etag: etag}), etag, "unchanged requested and cited recorded results")
+}
+
+// Under cited=include an answer carries at most referenceTargetsCitedMax members that its blocks
+// cite. A requirement whose words cite that many addresses no ref names, of issues nobody holds,
+// is answered with each of them after itself, in the order its words write them, each of kind
+// issue, gone and marked cited, and itself unmarked. One whose words cite one more is refused 400
+// CAP_EXCEEDED naming the count and the cap, so no address it cites is dropped in silence.
+func TestReferenceTargetsCitedRefuseAnAnswerPastTheCitedCap(t *testing.T) {
+	t.Parallel()
+	handler, _ := blockIndexHandler(t)
+	createReferenceAPIProject(t, handler, "CORE")
+	cites := func(count int) []string {
+		addresses := make([]string, count)
+		for index := range addresses {
+			addresses[index] = "dispatch://CORE-" + strconv.Itoa(1000+index)
+		}
+		return addresses
+	}
+	atCap, pastCap := cites(referenceTargetsCitedMax), cites(referenceTargetsCitedMax+1)
+	issue := createSpecIssue(t, handler, "CORE",
+		":::requirement{#at-cap}\nIt cites "+strings.Join(atCap, " ")+".\n:::\n\n"+
+			":::requirement{#past-cap}\nIt cites "+strings.Join(pastCap, " ")+".\n:::\n")
+	read := func(block string) *httptest.ResponseRecorder {
+		t.Helper()
+		target := referenceTargetsOf("dispatch://"+issue.Key+"/spec#b-"+block) + "&cited=include"
+		return listRead(t, handler, target, listReadOptions{trees: true})
+	}
+
+	at := read("at-cap")
+	if at.Code != http.StatusOK {
+		t.Fatalf("a block citing %d addresses answered status=%d body=%s, want 200", referenceTargetsCitedMax, at.Code, at.Body.String())
+	}
+	members := decodeBody[referenceTargetsCited](t, at).Targets
+	if len(members) != 1+referenceTargetsCitedMax || members[0].Cited || members[0].Kind != "block" {
+		t.Fatalf("a block citing %d addresses answered %d members, the first %+v: want the block unmarked and then each address",
+			referenceTargetsCitedMax, len(members), members[0])
+	}
+	for index, address := range atCap {
+		if member := members[index+1]; member.Ref != address || !member.Cited || !member.Gone || member.Kind != "issue" {
+			t.Fatalf("cited member %d is %+v, want %s of kind issue, gone and cited", index, member, address)
+		}
+	}
+
+	past := read("past-cap")
+	count := strconv.Itoa(referenceTargetsCitedMax + 1)
+	want := "cite " + count + " addresses no ref names, 1 over the " + strconv.Itoa(referenceTargetsCitedMax)
+	if past.Code != http.StatusBadRequest || !strings.Contains(past.Body.String(), `"code":"CAP_EXCEEDED"`) ||
+		!strings.Contains(past.Body.String(), want) {
+		t.Fatalf("a block citing %s addresses answered status=%d body=%s, want 400 CAP_EXCEEDED naming %q",
+			count, past.Code, past.Body.String(), want)
 	}
 }

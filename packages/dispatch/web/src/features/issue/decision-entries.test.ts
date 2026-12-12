@@ -3,7 +3,12 @@ import { expect, test } from "bun:test";
 import { graphNode } from "../../__tests__/graph-fixture";
 import type { DecisionLink, IssueAskRow, IssueDecisions } from "../../api/types";
 import { decisionBlockId, decisionDocumentId } from "../decision-card/change-anchor";
-import { type DecisionsRead, isDecisionEntry, withEntries } from "./decision-entries";
+import {
+  type DecisionsRead,
+  isDecisionEntry,
+  outlineEntries,
+  withEntries,
+} from "./decision-entries";
 
 const KEY = "CORE-1";
 
@@ -118,4 +123,13 @@ test("a read of the release before is read as entries of its open questions and 
       person
     )
   ).toBe("decisions-id");
+});
+
+test("an outline observer reads a previous server's legacy sections without requiring legacy fields on an outline", () => {
+  const entries = withEntries(before, KEY).entries;
+  expect(outlineEntries(before, KEY)).toEqual({ entries });
+  const outline = { entries };
+  expect(outlineEntries(outline, KEY)).toEqual(outline);
+  expect(Object.keys(outlineEntries(before, KEY))).toEqual(["entries"]);
+  expect(outlineEntries({ ...before, entries }, KEY).entries).toBe(entries);
 });

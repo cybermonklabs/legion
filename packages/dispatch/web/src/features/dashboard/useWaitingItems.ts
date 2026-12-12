@@ -1,31 +1,40 @@
-import { queryOptions, useQueries, useQuery } from "@tanstack/react-query";
+import type { IssueCoverageWordsOmitted } from "@legion/contracts";
+import { type QueryKey, queryOptions, useQueries, useQuery } from "@tanstack/react-query";
 import { useMemo } from "react";
 
 import { api } from "../../api/client";
-import { issueCoverageQuery, issueQuery, myRepliesKey, whoAmIQuery } from "../../api/queries";
+import { type DocumentOf, isDocument } from "../../api/issue-cache";
+import {
+  issueBriefQuery,
+  issueCoverageQuery,
+  issueQuery,
+  myRepliesKey,
+  whoAmIQuery,
+} from "../../api/queries";
 import type {
   AskApprovalDocument,
   Comment,
   DecisionEntry,
   IssueAskRow,
   IssueCoverage,
-  IssueDecisions,
-  IssueDetails,
   MyRepliesResponse,
   MyReplyRow,
 } from "../../api/types";
 import { compareTimestamps, isTimestamp, newestTimeFirst } from "../../lib/timestamps";
 import { decisionBlockId } from "../decision-card/change-anchor";
 import { approvalDocuments } from "../doc/form-refusals";
-import { issueDecisionsQuery } from "../doc/spec-marks";
+import { pageDecisionsQuery } from "../doc/spec-marks";
 import { waitingOnHuman } from "../inbox/BlockedOnYou";
+import { type DecisionEntries, wordsHeld } from "../issue/decision-entries";
 import {
   type ChangeComment,
   changeDocumentIds,
   decisionChanges,
   inReviewList,
 } from "../issue-page/decision-review";
+import type { PageIssue } from "../issue-page/slot-props";
 import { coverageStatements } from "../issue-page/statement-rules";
+import type { ViewRead } from "../issue-page/view-reads";
 import { EVENT_FRESH } from "../refs/reference-target";
 
 /**
@@ -56,9 +65,11 @@ import { EVENT_FRESH } from "../refs/reference-target";
  * item. No read of this `main` gives one, so the hook hands none.
  */
 
-/** The fields of the issue read the rule reads. */
+/** The fields of the issue read the rule reads, in either read's shape (`PageIssue`): the brief
+ *  read the new page holds lists each document with its newest version alone and its
+ *  `version_count`, which is the version a stale approval names. */
 export type WaitingIssue = Pick<
-  IssueDetails,
+  PageIssue,
   "artifacts" | "key" | "primary_artifact_id" | "project" | "verification_artifact_id"
 >;
 
@@ -78,21 +89,30 @@ export interface WaitingReads {
   readonly issue: WaitingIssue | undefined;
   /** The issue's open asks (`asks?state=open`). */
   readonly asks: readonly IssueAskRow[] | undefined;
-  readonly decisions: IssueDecisions | undefined;
+  /** The decisions read, whole or the new issue page's outline (`DecisionEntries`): the rule reads
+   *  no ask's words of it, and an agent's decision is whole in either. */
+  readonly decisions: DecisionEntries | undefined;
   /** The comments of each document a decision a Change can be asked of stands in
    *  (`changeDocumentIds`, `comments?artifact=`), which hold the Changes, undefined until each of
    *  them has answered. No decision is an item until they answer, so no item is drawn that leaves
    *  as they answer. */
   readonly changes: readonly ChangeComment[] | undefined;
-  readonly coverage: IssueCoverage | undefined;
+  /** The coverage read, whole or without the requirements' words (`WaitingCoverage`). */
+  readonly coverage: WaitingCoverage | undefined;
   /** The reader's unread threads of the issue (`me/replies?issue=<KEY>&state=unread`). */
   readonly replies: Pick<MyRepliesResponse, "rows"> | undefined;
   /** The node states a read gives (R9), where one does. */
   readonly nodes?: readonly NodeStateRead[];
 }
 
-/** A document of the issue read. */
-type IssueDocument = NonNullable<IssueDetails["artifacts"]>[number];
+/** The coverage as the rule reads it: whole, or without the requirements' words
+ *  (`coverage?words=none`), since the rule reads each requirement's
+ *  block id alone (`coverageStatements`). */
+export type WaitingCoverage = IssueCoverage | IssueCoverageWordsOmitted;
+
+/** A document of the issue read, in either read's shape (`WaitingIssue`): a stale approval is a
+ *  document's, never a file's or a picture's. */
+type IssueDocument = DocumentOf<NonNullable<WaitingIssue["artifacts"]>[number]>;
 
 /** What every item carries: the id the item is drawn under (an ask's id for a question and an
  *  approval request, the document's id for a stale approval, the decision's block id, the
@@ -141,7 +161,7 @@ function newest(moments: readonly (string | null | undefined)[]): string {
  */
 export function requestedDocument(
   ask: Pick<IssueAskRow, "approval_artifact" | "artifact_id">,
-  issue: Pick<IssueDetails, "artifacts" | "primary_artifact_id">
+  issue: Pick<WaitingIssue, "artifacts" | "primary_artifact_id">
 ): string {
   return (
     ask.artifact_id ??
@@ -206,13 +226,9 @@ export function waitingItems(reads: WaitingReads): readonly WaitingItem[] {
     ...new Set([issue?.primary_artifact_id, issue?.verification_artifact_id]),
   ].flatMap((id) => {
     const document = documents.find((one) => id !== "" && one.id === id);
-    const approval = document?.approval;
-    if (
-      document === undefined ||
-      approval?.state !== "stale" ||
-      approval.by?.id !== viewer ||
-      covered.has(document.id)
-    ) {
+    if (document === undefined || !isDocument(document)) return [];
+    const approval = document.approval;
+    if (approval?.state !== "stale" || approval.by?.id !== viewer || covered.has(document.id)) {
       return [];
     }
     const latest = document.versions?.find((version) => version.number === approval.latest_version);
@@ -234,6 +250,9 @@ export function waitingItems(reads: WaitingReads): readonly WaitingItem[] {
   const isStatement = issue === undefined ? () => false : coverageStatements(issue, reads.coverage);
   const decisions: WaitingItem[] = changesRead
     ? (reads.decisions?.entries ?? []).flatMap((decision) => {
+        // An entry without its words is an ask's, which is no review's: an agent's decision is
+        // whole in either shape of the read.
+        if (!wordsHeld(decision)) return [];
         const block = decisionBlockId(decision) ?? decision.node.id;
         return inReviewList(decision, isStatement, changed.has(decision.ref)) &&
           !overtaken.has(block)
@@ -301,7 +320,14 @@ const dashboardRepliesQuery = (key: string) =>
     queryFn: () => api.listMyReplies({ issue: key, state: "unread" }),
   });
 
-export { dashboardRepliesQuery, isDaemon };
+export { dashboardRepliesQuery, decisionChangesQuery, isDaemon };
+
+/** The whole coverage (`issueCoverageQuery`, under its key) as the rule's read of the coverage
+ *  (`WaitingCoverage`): what `useWaitingItems` reads where its host names no read of its own. */
+export function wholeCoverageRead(key: string): ViewRead<WaitingCoverage> {
+  const queryKey: QueryKey = issueCoverageQuery(key).queryKey;
+  return queryOptions<WaitingCoverage>({ queryFn: () => api.getIssueCoverage(key), queryKey });
+}
 
 /** What waits on the reader, as `useWaitingItems` answers it. */
 export interface WaitingView {
@@ -319,14 +345,46 @@ export interface WaitingView {
  * count of what waits is the length of its items. Each read is kept fresh by the events that name
  * its key, never by its age (`EVENT_FRESH`), so a part that mounts again sends none of them a
  * second time.
+ *
+ * `reads` says which issue read the items come from: `whole` (the default, `main`'s) the issue
+ * with every version of every artifact, and `brief` the new page's read of it, which holds every
+ * field this rule reads. A host passes `brief` only where the page it is drawn on reads the issue
+ * so, and the two then share one read; the decisions then come from the page's outline of them
+ * (`pageDecisionsQuery`), and from the whole read otherwise.
+ *
+ * `coverageRead` is the read of the coverage the items come from: the whole coverage by default,
+ * as on `main`. A host on the new page passes the read its view makes of it
+ * (`features/issue-page/view-reads.ts`), whole where the view reads it whole and without the
+ * requirements' words where it reads that, so the rule sends no coverage read beyond the view's
+ * own.
  */
-export function useWaitingItems(issueKey: string): WaitingView {
+export function useWaitingItems(
+  issueKey: string,
+  reads: "brief" | "whole" = "whole",
+  coverageRead: ViewRead<WaitingCoverage> = wholeCoverageRead(issueKey)
+): WaitingView {
   const whoAmI = useQuery({ ...whoAmIQuery(), ...EVENT_FRESH }).data;
   const viewer = whoAmI?.login;
-  const issue = useQuery({ ...issueQuery(issueKey), ...EVENT_FRESH }).data;
+  // The issue as `reads` says the page holds it. Each read is observed under its own key and
+  // only the page's is sent, so neither host asks for an issue read its page does not make.
+  const whole = useQuery({
+    ...issueQuery(issueKey),
+    ...EVENT_FRESH,
+    enabled: reads === "whole",
+  }).data;
+  const brief = useQuery({
+    ...issueBriefQuery(issueKey),
+    ...EVENT_FRESH,
+    enabled: reads === "brief",
+  }).data;
+  const issue: WaitingIssue | undefined = reads === "brief" ? brief : whole;
   const asks = useQuery({ ...openAsksQuery(issueKey), ...EVENT_FRESH }).data;
-  const decisions = useQuery({ ...issueDecisionsQuery(issueKey, true), ...EVENT_FRESH }).data;
-  // The documents a Change of one of the decisions can be anchored in, whose comments hold them.
+  const decisions = useQuery({
+    ...pageDecisionsQuery(issueKey, true, reads === "brief"),
+    ...EVENT_FRESH,
+  }).data;
+  // The documents a Change of one of the decisions can be anchored in, whose comments hold them:
+  // each document's own comments (`comments?artifact=<id>`), never the issue's whole list.
   const changeDocuments = useMemo(
     () => (issue === undefined ? [] : [...changeDocumentIds(issue, decisions)]),
     [decisions, issue]
@@ -338,7 +396,7 @@ export function useWaitingItems(issueKey: string): WaitingView {
       ...EVENT_FRESH,
     })),
   });
-  const coverage = useQuery({ ...issueCoverageQuery(issueKey), ...EVENT_FRESH }).data;
+  const coverage = useQuery({ ...coverageRead, ...EVENT_FRESH }).data;
   const replies = useQuery({ ...dashboardRepliesQuery(issueKey), ...EVENT_FRESH }).data;
   const loaded =
     whoAmI !== undefined &&

@@ -1,3 +1,5 @@
+import type { CheckResultRow } from "@legion/contracts";
+
 import type { CheckBlock } from "../../../api/types";
 import { isCheck, isStatement, type TreeNode } from "../issue-tree";
 import type { CheckState, StatementState } from "../page-words";
@@ -54,6 +56,17 @@ import {
 
 /** The three, in the order the head counts them. */
 export const STATEMENT_STATES: readonly StatementState[] = ["met", "not_met", "unknown"];
+
+/** A check from the results read, whole (`CheckBlock`) or narrowed for a view's first draw
+ *  (`NarrowedCheckBlock`).
+ *  It keeps its address, the server's answer and each result whole or with only its standing
+ *  fields (`CheckResultRow`).
+ *  Its subject and timing (`subject`, `when`) determine whether the server's answer is read
+ *  against its program's current deploy. */
+export type ReadCheck = Pick<CheckBlock, "ref" | "subject" | "when"> & {
+  readonly pass_stands?: CheckBlock["pass_stands"];
+  readonly results?: readonly CheckResultRow[] | null;
+};
 
 /** One check of a statement, as the body draws it. */
 export interface CheckReading {
@@ -127,7 +140,7 @@ export function verificationReading({
   checks,
   view,
 }: {
-  readonly checks: readonly CheckBlock[];
+  readonly checks: readonly ReadCheck[];
   readonly view: TreeNode;
 }): VerificationReading {
   const commit = namedCommit(checks);
@@ -172,7 +185,7 @@ export interface StatementStanding {
  */
 export function statementStandings(
   root: TreeNode,
-  checks: readonly CheckBlock[]
+  checks: readonly ReadCheck[]
 ): ReadonlyMap<string, StatementStanding> {
   const read = checkReader(checks, namedCommit(checks));
   const standings = new Map<string, StatementStanding>();
@@ -203,7 +216,7 @@ export function statementCounts(
  *  is tied to its block by its own address, which the tree carries (`tree-drafts.ts` writes
  *  `check.ref` into the node's `reference`). */
 function checkReader(
-  checks: readonly CheckBlock[],
+  checks: readonly ReadCheck[],
   commit: string | undefined
 ): (node: TreeNode) => CheckReading {
   const blocks = new Map(
@@ -224,7 +237,7 @@ function checkReader(
  */
 function checkReading(
   node: TreeNode,
-  block: CheckBlock | undefined,
+  block: ReadCheck | undefined,
   commit: string | undefined
 ): CheckReading {
   if (block === undefined) return { atBasis: false, earlier: [], node };

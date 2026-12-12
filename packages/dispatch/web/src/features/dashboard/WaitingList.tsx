@@ -1,7 +1,7 @@
 import { type FocusEvent, type ReactNode, useMemo } from "react";
 
-import { primarySpec } from "../../api/issue-cache";
-import type { DecisionEntry, DisplayTree, IssueAskRow, IssueDetails } from "../../api/types";
+import { isDocument, primarySpec } from "../../api/issue-cache";
+import type { DecisionEntry, DisplayTree, IssueAskRow } from "../../api/types";
 import { pageHairBorder } from "../../theme/classes";
 import {
   pageInkText,
@@ -31,6 +31,7 @@ import {
   PRESET_NAMES,
 } from "../issue-page/page-words";
 import { RowText } from "../issue-page/RowText";
+import type { PageIssue } from "../issue-page/slot-props";
 import { buildDispatchReference } from "../refs/routes";
 import { type TextSource, textSourceOf } from "../refs/text-references";
 import { DashboardAskBody } from "./DashboardAskBody";
@@ -106,7 +107,7 @@ function StaleItem({
   issue,
 }: {
   document: Extract<WaitingItem, { kind: "stale" }>["document"];
-  issue: IssueDetails;
+  issue: PageIssue;
 }): ReactNode {
   return (
     <div className="flex flex-wrap items-center gap-2">
@@ -151,14 +152,15 @@ function DecisionItem({
   decision,
   issue,
   names,
-  palette,
+  page,
 }: {
   decision: DecisionEntry;
-  issue: IssueDetails;
+  issue: PageIssue;
   names: DashboardNames;
-  palette: CardPalette;
+  page: DashboardPage;
 }): ReactNode {
   const documentId = decisionDocumentId(issue, decision);
+  const spec = primarySpec(issue);
   const source = textSourceOf("artifact", documentId, issue.key);
   const { reads, tree: headingTree, words: name } = useDecisionHeadingWords(decision, source);
   // The card is made from the entry alone, and the statements' names are put in after, so a new
@@ -167,8 +169,12 @@ function DecisionItem({
   // or what Dashboard cites changes.
   const card = useMemo(() => fromEntry(decision), [decision]);
   const shown = useMemo(
-    () => withStatementTexts(card, (reference) => ({ text: names.excerptOf(reference) })),
-    [card, names]
+    () =>
+      withStatementTexts(card, (reference) => ({
+        text: names.excerptOf(reference),
+        ...(page === "new" ? { text_tree: names.treeOf(reference) } : {}),
+      })),
+    [card, names, page]
   );
   // The heading's reading as the card's heading draws it, made again only for a new reading:
   // a new copy paints the heading again and replaces its nodes.
@@ -181,8 +187,8 @@ function DecisionItem({
       words: name,
     },
     marks: textMarks,
-    palette,
-    paths: cardPaths(issue.key, primarySpec(issue)),
+    palette: PALETTES[page],
+    paths: cardPaths(issue.key, spec !== undefined && isDocument(spec) ? spec : undefined),
     renderText: (text) => (
       <WaitingDecisionText
         name={decision.question === null ? shown.heading : undefined}
@@ -231,7 +237,7 @@ function ItemBody({
   page,
   viewer,
 }: {
-  issue: IssueDetails;
+  issue: PageIssue;
   item: WaitingItem;
   names: DashboardNames;
   page: DashboardPage;
@@ -244,14 +250,7 @@ function ItemBody({
     case "stale":
       return <StaleItem document={item.document} issue={issue} />;
     case "decision":
-      return (
-        <DecisionItem
-          decision={item.decision}
-          issue={issue}
-          names={names}
-          palette={PALETTES[page]}
-        />
-      );
+      return <DecisionItem decision={item.decision} issue={issue} names={names} page={page} />;
     case "thread":
       return (
         <ThreadItem
@@ -283,7 +282,7 @@ export function WaitingList({
 }: {
   drawn: number;
   /** The issue, once its read has answered. */
-  issue: IssueDetails | undefined;
+  issue: PageIssue | undefined;
   /** R4's items, newest first, once the reads they come from have answered. */
   items: readonly WaitingItem[] | undefined;
   names: DashboardNames;

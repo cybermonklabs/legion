@@ -1,8 +1,8 @@
-import type { Artifact } from "../../../api/types";
 import { parseNodeReference } from "../../refs/routes";
 import { documentOfNode } from "../issue-artifacts";
 import type { NodeChip, TreeNode } from "../issue-tree";
 import { BLOCK_ATTRIBUTE_LABELS } from "../page-words";
+import type { PageArtifact } from "../slot-props";
 import { blockNodeId } from "../statement-rules";
 
 /**
@@ -102,7 +102,7 @@ function neededId(task: TreeNode, chip: NodeChip): string | undefined {
  */
 export function taskDocumentIds(
   tasks: readonly TreeNode[],
-  artifacts: ReadonlyMap<string, Artifact>
+  artifacts: ReadonlyMap<string, PageArtifact>
 ): readonly string[] {
   return [
     ...new Set(
@@ -129,7 +129,7 @@ export function taskDocumentIds(
  */
 export function writtenOrder(
   tasks: readonly TreeNode[],
-  artifacts: ReadonlyMap<string, Artifact>,
+  artifacts: ReadonlyMap<string, PageArtifact>,
   written: ReadonlyMap<string, readonly string[]>
 ): readonly TreeNode[] {
   const places = new Map<string, number>();

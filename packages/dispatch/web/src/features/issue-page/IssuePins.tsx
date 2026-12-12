@@ -1,5 +1,11 @@
-import { type InfiniteData, useQuery, useQueryClient } from "@tanstack/react-query";
-import { type ReactNode, useLayoutEffect, useRef } from "react";
+import {
+  hashKey,
+  type InfiniteData,
+  notifyManager,
+  useQuery,
+  useQueryClient,
+} from "@tanstack/react-query";
+import { type ReactNode, useCallback, useLayoutEffect, useRef, useSyncExternalStore } from "react";
 import { Link } from "react-router-dom";
 
 import { api } from "../../api/client";
@@ -26,6 +32,7 @@ import { EVENT_FRESH } from "../refs/reference-target";
 import { textSourceKind, textSourceOf } from "../refs/text-references";
 import { useListPages } from "./details-leaves";
 import { historyLogKey } from "./history-log";
+import { useMarginDrawer } from "./margin-slot";
 import { DeletedLine, lineOrKindWord, useNodeLine } from "./node-line";
 import { authorText, pageChrome } from "./page-structure";
 import { CONTROL_LABELS, NODE_TYPE_NAMES } from "./page-words";
@@ -47,11 +54,15 @@ import { issueCommentsQuery, issueMessagesQuery } from "./useIssueTree";
  * (the asks' in `api/queries.ts`, the comments' and the messages' in `useIssueTree.ts`) and
  * with its options (`EVENT_FRESH`: kept fresh by events, never read again
  * by its age, and by a window focus only while its last read failed), so it shares the outline's
- * answer and is read again only when the outline's is. A pinned line of the history that the
- * history's own pages do not hold - an event that writes a post, which the history's read leaves
- * out, or one older than the pages read so far - is read by its id once those pages have
- * answered (`fetchPinnedEvents`), as the margin's Pinned tab reads it. A record's line is its
- * one line, as the outline draws a node's (`PinLine`), drawn whole, wrapping rather than cut.
+ * answer and is read again only when the outline's is. They are read only while Details is
+ * open, where the history reads the same three whole as it opens (`IssueHistory.tsx`), so a pin
+ * draws its words from the history's answers with no second request, and a view's first load,
+ * with Details shut, sends none of them. A pinned line of the
+ * history that the history's own pages do not hold - an event that writes a post, which the
+ * history's read leaves out, or one older than the pages read so far - is read by its id once
+ * those pages have answered (`fetchPinnedEvents`), as the margin's Pinned tab reads it. A
+ * record's line is its one line, as the outline draws a node's (`PinLine`), drawn whole,
+ * wrapping rather than cut.
  * Where a read has not answered, has failed, or holds no words for a pin - a handoff - the pin is
  * drawn by the page's word for its kind and never by its id. Until the reader's own state has
  * answered, which pins there are is not known: the section draws its heading alone, and says
@@ -80,24 +91,39 @@ export function IssuePins({
   const queryClient = useQueryClient();
   const pins = pinnedConversations([...(dismissed ?? [])]);
   const eventPins = pinnedEventIds([...(dismissed ?? [])]);
-  const reading = pins.length > 0;
+  // Details is open: where it is a column of the page rather than a drawer, wherever it is drawn.
+  const drawer = useMarginDrawer();
+  const reading = pins.length > 0 && (drawer === undefined || drawer.open);
   const asks = useQuery({ ...issueAsksQuery(issueKey), ...EVENT_FRESH, enabled: reading });
   const comments = useQuery({ ...issueCommentsQuery(issueKey), ...EVENT_FRESH, enabled: reading });
   const messages = useQuery({ ...issueMessagesQuery(issueKey), ...EVENT_FRESH, enabled: reading });
-  // The history's own filtered log, under its key (`IssueHistory.tsx`), which the history under
-  // this list reads: watched here and never asked for, so a pinned line it holds is drawn from
-  // its pages with no extra read.
-  const log = useQuery<InfiniteData<DispatchEvent[]>>({
-    enabled: false,
-    queryKey: historyLogKey(issueKey),
-  });
-  const logEvents = eventPins.length === 0 ? [] : (log.data?.pages.flat() ?? []);
+  // Watch the history's cached pages without creating a query observer: Pins never fetches this
+  // log or changes its owner's query function and merge options (`IssueHistory.tsx`). Use the
+  // cache-only subscription of `useAddressFallback`, filtered by key as in `useInboxReads`.
+  // Observer notifications can run during another component's render; only cache changes matter.
+  const subscribe = useCallback(
+    (onChange: () => void) => {
+      const hash = hashKey(historyLogKey(issueKey));
+      const changed = notifyManager.batchCalls(onChange);
+      return queryClient.getQueryCache().subscribe((event) => {
+        if (event.query.queryHash !== hash) return;
+        if (event.type === "added" || event.type === "updated" || event.type === "removed") {
+          changed();
+        }
+      });
+    },
+    [issueKey, queryClient]
+  );
+  const log = useSyncExternalStore(subscribe, () =>
+    queryClient.getQueryData<InfiniteData<DispatchEvent[]>>(historyLogKey(issueKey))
+  );
+  const logEvents = eventPins.length === 0 ? [] : (log?.pages.flat() ?? []);
   // Any pinned event not in the history's pages - a post-write event pinned on the Activity tab,
   // which the history's filtered read leaves out, or an event older than the pages read so far -
   // is read by id once the history's pages are in, under the same shape the margin's Pinned tab
   // uses (`fetchPinnedEvents`), so every pinned line keeps its text and its post's marks.
   const missingEventPins =
-    log.data === undefined
+    log === undefined
       ? []
       : eventPins.filter((eventId) => !logEvents.some((one) => String(one.id) === eventId));
   const fetchedEventPins = useQuery({

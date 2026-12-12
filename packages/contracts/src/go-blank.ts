@@ -18,9 +18,10 @@
  * Dispatch server's blank content; a rating's `planReason` (`./legion-api.ts`, and the `legion`
  * tool's `plan_reason` in `packages/pi-shared/src/legion-phase-ops.ts`), against the daemon's;
  * the `dispatch` command's refusal of a flag value that is only white space
- * (`packages/envoy-client/src/dispatch-command.ts`) and the patterns
- * `packages/envoy-client/src/go-space.ts` builds from its source; and `goTrimSpace` below. It
- * trims a role's name as the Envoy listener trims a claim's, in
+ * (`packages/envoy-client/src/dispatch-command.ts`); the patterns
+ * `packages/envoy-client/src/go-space.ts` and
+ * `packages/dispatch/web/src/features/refs/tree-fragment.ts` build from its character class;
+ * and `goTrimSpace` below. It trims a role's name as the Envoy listener trims a claim's, in
  * `packages/pi-envoy/extensions/envoy.ts`'s session-role read and the Envoy plugin's
  * `listenerRoleName` (`packages/pi-envoy/src/listener-role-name.ts`).
  *
@@ -39,6 +40,21 @@
  */
 export const goBlankPattern =
   /^[\t\n\v\f\r \u0085\u00A0\u1680\u2000-\u200A\u2028\u2029\u202F\u205F\u3000]*$/u;
+
+/** Go's `unicode.IsSpace` set as the contents of a character class, read from `goBlankPattern`
+ * so the set is written out once. Its comment names the characters and their tests. */
+export const GO_SPACE_CLASS = goSpaceClass();
+
+/** The character class of `goBlankPattern`, which is written `^[…]*$`. */
+function goSpaceClass(): string {
+  const set = /^\^\[(.+)\]\*\$$/u.exec(goBlankPattern.source)?.[1];
+  if (set === undefined) {
+    throw new Error(
+      `goBlankPattern (@legion/contracts/go-blank) is no longer one character class: ${goBlankPattern.source}`
+    );
+  }
+  return set;
+}
 
 /** The two characters on which `String.prototype.trim` and Go's `strings.TrimSpace` differ:
  * U+0085, blank to Go and content to `trim`, and U+FEFF, content to Go and blank to `trim`. */

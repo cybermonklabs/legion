@@ -25,6 +25,7 @@ import { MemoryRouter, type NavigateFunction, useNavigate } from "react-router-d
 import { commentDeliveryFields } from "../../__tests__/comment-fixture";
 import { displayTree } from "../../__tests__/display-trees";
 import { onFakeClock, tick } from "../../__tests__/fake-clock";
+import { firstLoadRecord } from "../../__tests__/first-load-fixtures";
 import {
   type IntersectionControl,
   installIntersectionObserver,
@@ -37,6 +38,11 @@ import { ApiError, api } from "../../api/client";
 import type { EventPages } from "../../api/event-feed";
 import { eventRefreshTargets } from "../../api/event-refresh";
 import { liveSocketFor } from "../../api/live-socket";
+import {
+  issueAsksQuery,
+  issueAsksWithoutWordsQuery,
+  issueResultsViewQuery,
+} from "../../api/queries";
 import { DispatchQueryClient, queryRetry, queryRetryDelay } from "../../api/query-client";
 import { refreshQueries } from "../../api/query-refresh";
 import type {
@@ -57,12 +63,13 @@ import { useLeavingWatch } from "../../hooks/useFocusHandOff";
 import { linkText, pageInkText } from "../../theme/shell-classes";
 import { dateKey, dayLabel } from "../activity/activity-model";
 import * as readersPlace from "../doc/readers-place";
-import { pinnedItemMarker } from "../issue/pins";
+import { conversationItemId, eventItemId, pinnedItemMarker } from "../issue/pins";
 import { DESKTOP_WIDTH, PHONE_WIDTH, stubViewport } from "../margin/margin-fixture";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { buildIssuePath } from "../refs/page-routes";
 import { type PublishedReferences, ReferenceNamesProvider } from "../refs/reference-names";
 import { buildDispatchReference } from "../refs/routes";
+import { wordsOf } from "../refs/tree-fragment";
 import { defaultRuns, stepRecord } from "../steps/step-record-fixture";
 import { emulateChromiumFocusFixup } from "./chromium-focus-fixup";
 import { measureNearWords } from "./clamp-fixtures";
@@ -73,16 +80,18 @@ import { historyLogKey } from "./history-log";
 import { arriveInHistoryLog } from "./history-log-fixture";
 import { HISTORY_EXCLUDED_TYPES } from "./history-model";
 import { IssueHistory } from "./IssueHistory";
+import { IssuePins } from "./IssuePins";
 import { FOOT_BOX_ATTRIBUTE, FOOT_BOX_TEST_ID } from "./identity-block";
 import { presetPath } from "./issue-address";
 import { type MarginDrawer, MarginSlotProvider, useMarginDrawer } from "./margin-slot";
 import { type OutlineWriter, OutlineWriterProvider, useOutlineWriter } from "./outline-writer";
 import { AUTHOR_TEXT_ATTRIBUTE, PAGE_CHROME_ATTRIBUTE } from "./page-structure";
-import { ANSWER_LINES, CONTROL_LABELS } from "./page-words";
+import { ANSWER_LINES, CONTROL_LABELS, STATE_LINES } from "./page-words";
 import { Publisher, publishedNames } from "./projection-fixture";
 import { FollowingReaderActsProvider } from "./reader-acts";
 import { failRefreshOverHeld } from "./refresh-over-held-fixture";
 import { PAGE_SIZE, SHOW_MORE, showMoreName } from "./show-more-fixture";
+import { viewOf } from "./view-reads-fixtures";
 
 const KEY = "CORE-1";
 
@@ -499,7 +508,11 @@ test("a turn's Reply sets the writer to reply to that turn", async () => {
     unmount = render(
       <MemoryRouter>
         <QueryClientProvider client={queryClient}>
-          <OutlineWriterProvider issueKey={KEY} openAsks={issue.open_asks}>
+          <OutlineWriterProvider
+            issueKey={KEY}
+            openAsks={issue.open_asks}
+            view={viewOf(KEY, "conversation")}
+          >
             <Probe />
             {history}
           </OutlineWriterProvider>
@@ -745,7 +758,11 @@ function drawHistory(
     writer === undefined ? (
       drawn
     ) : (
-      <OutlineWriterProvider issueKey={KEY} openAsks={issue.open_asks}>
+      <OutlineWriterProvider
+        issueKey={KEY}
+        openAsks={issue.open_asks}
+        view={viewOf(KEY, "conversation")}
+      >
         <WriterProbe held={writer} />
         {drawn}
       </OutlineWriterProvider>
@@ -3701,7 +3718,11 @@ test("a turn its author edited reads edited after its author, and a turn its aut
     unmount = render(
       <MemoryRouter>
         <QueryClientProvider client={queryClient}>
-          <OutlineWriterProvider issueKey={KEY} openAsks={issue.open_asks}>
+          <OutlineWriterProvider
+            issueKey={KEY}
+            openAsks={issue.open_asks}
+            view={viewOf(KEY, "conversation")}
+          >
             <HeldHistory
               activityFollowing={undefined}
               issue={issue}
@@ -5999,4 +6020,466 @@ describe("an address lands as its table says", () => {
       page.restore();
     }
   });
+});
+
+/** The question the Details opening cases' history names a block by, which the reader pinned:
+ *  the history's repaired block's line draws its words, from the whole asks alone. */
+const PINNED_ASK = {
+  answer: null,
+  block_id: "3d6b8f2a-1c4e-4a7b-9e5d-0f2c4a6b8d10",
+  id: "4e7c9a1b-2d3f-4b8c-a6e0-1f3d5b7c9e21",
+  issue_key: KEY,
+  kind: "question",
+  question: "Which layout reads best on a phone?",
+  state: "open",
+};
+
+/** The question as a view that reads the asks without their words holds it (`asks?words=none`),
+ *  which names no words of it. */
+const PINNED_ASK_WITHOUT_WORDS = {
+  answer: null,
+  block_id: PINNED_ASK.block_id,
+  id: PINNED_ASK.id,
+  issue_key: KEY,
+  kind: PINNED_ASK.kind,
+  state: PINNED_ASK.state,
+  words_omitted: true,
+};
+
+/** The block of the check whose refusal the history draws, which names it by its words. */
+const REFUSED_CHECK = "5f8d0b3c-2e4a-4c9d-8b1f-3a5c7e9f1b42";
+
+/** The refused check's words alone, with no result, as `results?check=<block id>&results=none`
+ *  answers them: the first-load record's answer (`testdata/first_load`, the real handler's own),
+ *  its check as this issue's. Under `Dispatch-Trees: 1` the answer carries the check's words as
+ *  their reading alone (`text_tree`). */
+const REFUSED_CHECK_WORDS = (() => {
+  const answer = firstLoadRecord<{
+    readonly checks: readonly { readonly text_tree: DisplayTree }[];
+  }>("results.check.none").body;
+  return {
+    ...answer,
+    checks: answer.checks.map((check) => ({
+      ...check,
+      artifact_id: "artifact-verification",
+      block_id: REFUSED_CHECK,
+      ref: buildDispatchReference({
+        block: { id: REFUSED_CHECK },
+        key: KEY,
+        kind: "artifact",
+        slug: "verification-md",
+      }),
+    })),
+    issue: KEY,
+  };
+})();
+
+/** The check's words, which the history names its refused block by: the words of the reading
+ *  the record sends, whose one paragraph the block's line is projected from. */
+const CHECK_WORDS = (() => {
+  const reading = REFUSED_CHECK_WORDS.checks[0]?.text_tree;
+  const words = reading === undefined ? "" : wordsOf(reading);
+  if (words === "") throw new Error("the record's refused check holds no words to draw");
+  return words;
+})();
+
+/** The message the reader pinned, a person's, which no line of the history draws. */
+const PINNED_MESSAGE: MessageRead = {
+  message: {
+    ...agentMessage("m-pinned", 120).message,
+    author: { id: "alice", kind: "user" },
+    body: "Hold the deploy until Friday.",
+  },
+  replies: [],
+};
+
+/** The reader's pins of the opening cases: the question and the message. */
+const OPENING_PINS = [
+  pinnedItemMarker(conversationItemId("ask", PINNED_ASK.id)),
+  pinnedItemMarker(conversationItemId("message", PINNED_MESSAGE.message.id)),
+];
+
+/** The log of the opening cases: the question's block repaired, and the check refused, dated
+ *  by the case's own clock (`NOON`). */
+function openingLog(): DispatchEvent[] {
+  return [
+    {
+      ...claim(2),
+      payload: {
+        block_id: REFUSED_CHECK,
+        block_type: "check",
+        disturbed_by: { id: "alice", kind: "user" },
+        reason: "its ci_check names no job",
+        version: 2,
+      },
+      type: "block.invalid",
+    } as DispatchEvent,
+    {
+      ...claim(1),
+      payload: {
+        block_id: PINNED_ASK.block_id,
+        disturbed_by: { id: "alice", kind: "user" },
+        version: 3,
+      },
+      type: "block.repaired",
+    } as DispatchEvent,
+  ];
+}
+
+/** Where the opening cases hold Details' drawer: whether it is open, and what opens it. */
+interface OpeningHold {
+  open?: (open: boolean) => void;
+}
+
+/** Details as the page draws it beside a view (`DetailsHistory`, with Pinned above it), in its
+ *  drawer, which starts shut: the reader's opening of it is the act. */
+function DetailsShut({ hold }: { readonly hold: OpeningHold }): ReactNode {
+  const [open, setOpen] = useState(false);
+  hold.open = setOpen;
+  const drawer: MarginDrawer = {
+    closedByReader: () => false,
+    open,
+    setOpen,
+    setPage: () => undefined,
+  };
+  return (
+    <FollowingReaderActsProvider>
+      <MarginSlotProvider drawer={drawer}>
+        <IssuePins dismissed={OPENING_PINS} issueKey={KEY} />
+        <DetailsHistory
+          issue={{ artifacts: [], key: KEY, last_seq: 5, open_asks: [] } as unknown as IssueDetails}
+          state={{ [KEY]: { dismissed: OPENING_PINS, last_read_seq: 5, pinned: false, seq: 0 } }}
+        />
+      </MarginSlotProvider>
+    </FollowingReaderActsProvider>
+  );
+}
+
+/** The spies of the reads Details' opening sends (`openingReads`), and of the whole results read,
+ *  which it never sends. */
+interface OpeningReads {
+  readonly asks: Mock<typeof api.listIssueAsks>;
+  readonly check: Mock<typeof api.getNarrowedIssueResults>;
+  readonly comments: Mock<typeof api.listComments>;
+  readonly events: Mock<typeof api.getIssueEvents>;
+  readonly messages: Mock<typeof api.listIssueMessages>;
+  readonly results: Mock<typeof api.getIssueResults>;
+}
+
+/** A read a case holds until it answers it: the answer's promise, and what settles it. */
+interface HeldRead {
+  readonly promise: Promise<never>;
+  readonly reject: (reason: unknown) => void;
+  readonly resolve: (answer: never) => void;
+}
+
+/** Each read Details' opening sends that a case answers, held until it does. */
+interface OpeningAnswers {
+  readonly asks: HeldRead;
+  readonly check: HeldRead;
+  readonly comments: HeldRead;
+  readonly messages: HeldRead;
+}
+
+/** The reads Details' opening sends, each held until the case
+ *  answers it (`held`), spied (`reads`); the log answers `openingLog`. `restore` puts them back. */
+function openingReads(): {
+  readonly held: OpeningAnswers;
+  readonly reads: OpeningReads;
+  readonly restore: () => void;
+} {
+  const held: OpeningAnswers = {
+    asks: Promise.withResolvers<never>(),
+    check: Promise.withResolvers<never>(),
+    comments: Promise.withResolvers<never>(),
+    messages: Promise.withResolvers<never>(),
+  };
+  const reads: OpeningReads = {
+    asks: spyOn(api, "listIssueAsks").mockImplementation(() => held.asks.promise),
+    check: spyOn(api, "getNarrowedIssueResults").mockImplementation(() => held.check.promise),
+    comments: spyOn(api, "listComments").mockImplementation(() => held.comments.promise),
+    events: spyOn(api, "getIssueEvents").mockResolvedValue(openingLog()),
+    messages: spyOn(api, "listIssueMessages").mockImplementation(() => held.messages.promise),
+    results: spyOn(api, "getIssueResults").mockRejectedValue(new Error("a result body was read")),
+  };
+  return {
+    held,
+    reads,
+    restore: () => {
+      for (const read of Object.values(reads)) read.mockRestore();
+    },
+  };
+}
+
+/** The arguments of each call of each read Details' opening sends, as `openingReads` spies
+ *  them. */
+function openingCalls(
+  reads: OpeningReads
+): Record<"asks" | "check" | "comments" | "messages" | "results", readonly (readonly unknown[])[]> {
+  return {
+    asks: reads.asks.mock.calls,
+    check: reads.check.mock.calls,
+    comments: reads.comments.mock.calls,
+    messages: reads.messages.mock.calls,
+    results: reads.results.mock.calls,
+  };
+}
+
+/** What the history and Pinned draw from the answers Details' opening read: the history-only
+ *  thread, the question's words and the refused check's in the history's block lines, and each
+ *  pin's words. */
+function openingDrawn() {
+  const history = document.querySelector<HTMLElement>('[data-testid="issue-history"]');
+  const links = [...(history?.querySelectorAll("a") ?? [])].map((link) => link.textContent);
+  const pin = (kind: "ask" | "message", id: string) =>
+    document.querySelector(`[data-pin="${conversationItemId(kind, id)}"]`)?.textContent ?? null;
+  return {
+    askWords: links.includes(PINNED_ASK.question),
+    busy: history?.getAttribute("aria-busy") ?? null,
+    checkWords: links.includes(CHECK_WORDS),
+    historyThread: history?.querySelector('[data-history-item="m-daemon"]') != null,
+    pinnedAsk: pin("ask", PINNED_ASK.id),
+    pinnedMessage: pin("message", PINNED_MESSAGE.message.id),
+  };
+}
+
+// Details shut, on a view that read no whole comments or
+// messages (Spec), or no whole asks and only standing results (Plan), with a pinned ask and a
+// pinned message, opening Details reads busy at once and sends at once each read the
+// history needs that the view does not hold - the whole comments and messages, from Plan the
+// whole asks too, and the refused check's words alone (`results?check=<block id>&results=none`),
+// never a result body - and from the answers draws the thread only the history holds, the
+// question's words, the refused check's words and each pin's own words; Pinned takes the same
+// answers, so no read is sent twice, and a close and an open again draw from the cache.
+for (const view of ["spec", "plan"] as const) {
+  test(`Details opened on ${view === "spec" ? "Spec" : "Plan"} reads what its history and its pins draw that the view does not hold, once`, async () => {
+    await warmMarkdownRenderer();
+    const { held, reads, restore } = openingReads();
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
+    });
+    queryClient.setQueryData(["agents"], []);
+    // What the view's own first load holds (`VIEW_READS`): Spec the asks whole, Plan the asks
+    // without their words and the results with their standing fields alone.
+    if (view === "spec") {
+      queryClient.setQueryData(issueAsksQuery(KEY).queryKey, [PINNED_ASK] as never);
+    } else {
+      queryClient.setQueryData(issueAsksWithoutWordsQuery(KEY).queryKey, [
+        PINNED_ASK_WITHOUT_WORDS,
+      ] as never);
+      queryClient.setQueryData(
+        issueResultsViewQuery(KEY, { checkWords: "none", results: "standing" }).queryKey,
+        { checks: [], issue: KEY, verification_artifact_id: "" } as never
+      );
+    }
+    const hold: OpeningHold = {};
+    const page = render(
+      <MemoryRouter initialEntries={[presetPath(KEY, view)]}>
+        <QueryClientProvider client={queryClient}>
+          <DetailsShut hold={hold} />
+        </QueryClientProvider>
+      </MemoryRouter>
+    );
+    try {
+      await settle();
+      expect(openingCalls(reads), "Details shut read the history's threads").toEqual({
+        asks: [],
+        check: [],
+        comments: [],
+        messages: [],
+        results: [],
+      });
+
+      act(() => hold.open?.(true));
+      await waitFor(() => expect(openingDrawn().busy).toBe("true"), { timeout: 200 });
+      const sent = {
+        asks: view === "spec" ? [] : [[KEY, "all"]],
+        check: [[KEY, { check: REFUSED_CHECK, results: "none" }]],
+        comments: [[KEY]],
+        messages: [[KEY]],
+        results: [],
+      };
+      await waitFor(() => expect(openingCalls(reads)).toEqual(sent), { timeout: 200 });
+
+      await act(async () => {
+        held.asks.resolve([PINNED_ASK] as never);
+        held.check.resolve(REFUSED_CHECK_WORDS as never);
+        held.comments.resolve([] as never);
+        held.messages.resolve([agentMessage("m-daemon", 60), PINNED_MESSAGE] as never);
+      });
+      const drawn = {
+        askWords: true,
+        busy: null,
+        checkWords: true,
+        historyThread: true,
+        pinnedAsk: PINNED_ASK.question,
+        pinnedMessage: PINNED_MESSAGE.message.body,
+      };
+      await waitFor(() => expect(openingDrawn()).toEqual(drawn), { timeout: 200 });
+      await settle();
+      expect(openingCalls(reads), "a read Details' opening sent was sent again").toEqual(sent);
+
+      act(() => hold.open?.(false));
+      act(() => hold.open?.(true));
+      await waitFor(() => expect(openingDrawn()).toEqual(drawn));
+      await settle();
+      expect(openingCalls(reads), "Details opened again read what the cache held").toEqual(sent);
+    } finally {
+      page.unmount();
+      queryClient.clear();
+      restore();
+    }
+  });
+}
+
+// The act table's failed read at Details' opening: the history says which read failed, under its
+// heading, with a Retry that takes the focus where it is nowhere else, as the answer to the
+// opening, and asks that read alone again; the thread it holds is drawn once it answers, and the
+// line goes. The reads that answered are not sent again.
+test("a read Details' opening sent that fails draws its line with Retry, which takes the focus and reads it alone again", async () => {
+  await warmMarkdownRenderer();
+  const { held, reads, restore } = openingReads();
+  const queryClient = new QueryClient({
+    defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
+  });
+  queryClient.setQueryData(["agents"], []);
+  queryClient.setQueryData(issueAsksQuery(KEY).queryKey, [PINNED_ASK] as never);
+  const hold: OpeningHold = {};
+  const page = render(
+    <MemoryRouter initialEntries={[presetPath(KEY, "spec")]}>
+      <QueryClientProvider client={queryClient}>
+        <DetailsShut hold={hold} />
+      </QueryClientProvider>
+    </MemoryRouter>
+  );
+  try {
+    act(() => hold.open?.(true));
+    await waitFor(() => expect(reads.messages).toHaveBeenCalledTimes(1));
+    await act(async () => {
+      held.check.resolve(REFUSED_CHECK_WORDS as never);
+      held.comments.resolve([] as never);
+      held.messages.reject(new Error("the messages are down"));
+    });
+    const line = await waitFor(() => {
+      const found = document.querySelector<HTMLElement>('[data-history-read="messages"]');
+      if (found === null) throw new Error("the failed messages read drew no line");
+      return found;
+    });
+    expect(within(line).getByRole("alert").textContent).toBe(STATE_LINES.messages_unreadable);
+    const retry = within(line).getByRole("button", { name: CONTROL_LABELS.retry });
+    await waitFor(() => expect(document.activeElement).toBe(retry));
+    expect(openingDrawn().historyThread).toBe(false);
+
+    const again = Promise.withResolvers<never>();
+    reads.messages.mockImplementation(() => again.promise);
+    await userEvent.click(retry);
+    await waitFor(() => expect(reads.messages).toHaveBeenCalledTimes(2));
+    // A thread newer than the entries the history drew while the read stood failed, so it is
+    // drawn above them: an older one stands under Show more, as the history holds its place.
+    await act(async () => again.resolve([agentMessage("m-daemon", 5)] as never));
+    await waitFor(() => expect(openingDrawn().historyThread).toBe(true));
+    expect(document.querySelector('[data-history-read="messages"]')).toBeNull();
+    expect(reads.comments, "the Retry read the comments again").toHaveBeenCalledTimes(1);
+    expect(reads.check, "the Retry read the check again").toHaveBeenCalledTimes(1);
+  } finally {
+    page.unmount();
+    queryClient.clear();
+    restore();
+  }
+});
+
+/** Where `PinnedBeside` holds what pins more of the reader's lines. */
+interface HeldPins {
+  pin?: (dismissed: string[]) => void;
+}
+
+/** Pinned with the reader's pins in its own state, the history's line of event 1 to start with:
+ *  `held.pin` sets them, which draws Pinned again and nothing beside it. */
+function PinnedBeside({ held }: { readonly held: HeldPins }): ReactNode {
+  const [dismissed, setDismissed] = useState(() => [pinnedItemMarker(eventItemId({ id: 1 }))]);
+  held.pin = setDismissed;
+  return <IssuePins dismissed={dismissed} issueKey={KEY} />;
+}
+
+// Pinned subscribes to the history's cached pages without setting the shared query's options.
+// Its lines update when those pages arrive, with no read by id. While a refetch is out, a render
+// of Pinned alone must not replace the owner's query function or merge: an event newer than the
+// refetch's answer stays in both the history and Pinned.
+test("a pinned line the history's pages hold is drawn from them with no read of its own, and a refetch landing after Pinned drew again keeps an event its read predates", async () => {
+  let readLog = async (): Promise<DispatchEvent[]> => [claim(2), claim(1)];
+  const { restore: restoreReads } = stubHistoryReads(async (_key, options) =>
+    options?.ids === undefined ? readLog() : []
+  );
+  // The refetch is held out until the case lets it land.
+  const refetched = Promise.withResolvers<DispatchEvent[]>();
+  const queryClient = new QueryClient({
+    defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
+  });
+  queryClient.setQueryData(["agents"], []);
+  const held: HeldPins = {};
+  const pinnedLine = (id: number) =>
+    document.querySelector(`[data-pin="${eventItemId({ id })}"] [data-node-words]`);
+  const page = render(
+    <MemoryRouter>
+      <QueryClientProvider client={queryClient}>
+        <PinnedBeside held={held} />
+        <HeldHistory
+          activityFollowing={undefined}
+          issue={{ artifacts: [], key: KEY } as unknown as IssueDetails}
+          item={undefined}
+          state={{ [KEY]: { dismissed: [], last_read_seq: 99, pinned: false, seq: 0 } }}
+          visitMark={99}
+        />
+      </QueryClientProvider>
+    </MemoryRouter>
+  );
+
+  try {
+    await waitFor(() =>
+      expect(pinnedLine(1), "Pinned did not draw its line from the history's pages").not.toBeNull()
+    );
+    act(() => {
+      arriveInHistoryLog(queryClient, KEY, claim(3));
+    });
+    await waitFor(() => expect(document.querySelector('[data-event-seq="3"]')).not.toBeNull());
+
+    readLog = () => refetched.promise;
+    act(() => {
+      void queryClient.invalidateQueries({ queryKey: ["events", KEY] });
+    });
+    await waitFor(() =>
+      expect(queryClient.getQueryState(HISTORY_LOG)?.fetchStatus).toBe("fetching")
+    );
+    // While the refetch is out the reader pins the event that arrived: Pinned alone draws again.
+    act(() => {
+      held.pin?.([1, 3].map((id) => pinnedItemMarker(eventItemId({ id }))));
+    });
+    expect(
+      pinnedLine(3),
+      "Pinned did not draw the arrived event's line from the history's pages"
+    ).not.toBeNull();
+
+    await act(async () => refetched.resolve([claim(2), claim(1)]));
+    await waitFor(() => expect(queryClient.getQueryState(HISTORY_LOG)?.fetchStatus).toBe("idle"));
+    expect(
+      document.querySelector('[data-event-seq="3"]'),
+      "the refetch whose read predates the event took it back from the history"
+    ).not.toBeNull();
+    expect(
+      pinnedLine(3),
+      "the refetch took the pinned event's line back from Pinned"
+    ).not.toBeNull();
+    const firstPage = { exclude_types: HISTORY_EXCLUDED_TYPES, limit: 200, order: "desc" };
+    expect(
+      (api.getIssueEvents as unknown as Mock<typeof api.getIssueEvents>).mock.calls.map(
+        ([, options]) => options
+      ),
+      "the log was read other than by the history's first read and its refetch, or Pinned read a line by its id"
+    ).toEqual([firstPage, firstPage]);
+  } finally {
+    refetched.resolve([]);
+    page.unmount();
+    queryClient.clear();
+    restoreReads();
+  }
 });

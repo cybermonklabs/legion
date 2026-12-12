@@ -11,8 +11,9 @@
  *   two-process mode, so its own dev OIDC issuer and this one never run together;
  * - a `playwright test` command line whose positional filters all miss the spec's path starts
  *   neither, such as a run of `e2e/rich-list-tab.e2e.ts` alone (`filesOnCommandLine`,
- *   `e2e/configurations.ts`), and so does a line whose every `--project` is a wall-clock, bus or
- *   stub project (`clockProjectNames`, `busProjectNames`, `stubProjectNames`), since none of those
+ *   `e2e/configurations.ts`), and so does a line whose every `--project` is a wall-clock,
+ *   first-load timing, bus or stub project (`clockProjectNames`, `firstLoadTimingProjectNames`,
+ *   `busProjectNames`, `stubProjectNames`), since none of those
  *   selects the spec. A line that names no file, a filter that matches the spec's path
  *   (`broker-approval`, `approval`, `e2e/`, `e2e/broker-approval.e2e.ts:118`), a `*` project and a
  *   user-interface session, which offers every file and project, each start both.
@@ -49,6 +50,7 @@ import {
   clockProjectNames,
   type FileSelection,
   filesOnCommandLine,
+  firstLoadTimingProjectNames,
   projectsOnCommandLine,
   stubProjectNames,
 } from "./configurations";
@@ -66,6 +68,7 @@ const brokerSpec = fileURLToPath(new URL("./broker-approval.e2e.ts", import.meta
  *  the spec, as it can reach any project. */
 const projectsWithoutTheSpec: readonly string[] = [
   ...clockProjectNames,
+  ...firstLoadTimingProjectNames,
   ...busProjectNames,
   ...stubProjectNames,
 ];

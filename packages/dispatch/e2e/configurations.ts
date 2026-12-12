@@ -305,7 +305,7 @@ export function projectsOnCommandLine(argv: readonly string[]): string[] {
   return named;
 }
 
-/** The projects whose rows are read from the wall clock: that a card's draw holds the main thread
+/** The CI projects whose rows are read from the wall clock: that a card's draw holds the main thread
  *  for less than a second, measured through `e2e/main-thread-hold.ts`, what the agent surfaces
  *  cost in time, measured by `agent-workspace-timing.e2e.ts` and `agent-workspace-budget.e2e.ts`,
  *  what another reader's typing costs a reader who holds a selection, measured by
@@ -347,6 +347,18 @@ export const clockSpecNames: readonly string[] = [
  *  `.e2e.ts` suffix is part of it, since `heavy-bodies.ts` and `heavy-bodies-page.ts` are
  *  modules those specs import and no project may select them as test files. */
 export const clockSpecPattern = new RegExp(`(${clockSpecNames.join("|")})\\.e2e\\.ts`);
+
+const clockStemPattern = new RegExp(`(?:${clockSpecNames.join("|")})(?=\\.|:|$)`);
+
+/** First-load act timings run on demand, never in the CI wall-clock lane. */
+export const firstLoadTimingProjectNames: readonly string[] = ["chromium-first-load-timing"];
+export const firstLoadTimingSpecNames: readonly string[] = ["issue-page-first-load"];
+export const firstLoadTimingSpecPattern = new RegExp(
+  `(${firstLoadTimingSpecNames.join("|")})\\.e2e\\.ts`
+);
+const firstLoadTimingStemPattern = new RegExp(
+  `(?:${firstLoadTimingSpecNames.join("|")})(?=\\.|:|$)`
+);
 
 /** The projects whose stack runs a bus: a JetStream server of its own (`natsd`, started by
  *  e2e/harness-bus.ts), which the stack's Dispatch server publishes its events through and its
@@ -404,11 +416,11 @@ export function busRunOf(projects: readonly string[]): boolean {
   return true;
 }
 
-/** The wall-clock spec file a Playwright command names as a positional filter while naming no
- *  project, or `undefined` for every other command line. The configuration throws on an answer:
- *  the three wall-clock projects are out of the default selection, so no run that names no
- *  project holds a row of the file such a command named, whatever Playwright then does with the
- *  rest of the line - for example, answer "No tests found", or run the whole default selection,
+/** The timing spec file a Playwright command names without selecting its project, or `undefined`.
+ *  The CI clock files require any explicit project; first-load timing requires its own project.
+ *  Both kinds are out of the default selection, so no bare run holds their rows, whatever
+ *  Playwright then does with the rest of the line - for example, answer "No tests found", or run
+ *  the whole default selection,
  *  which is what a filter dropped after a `--` leaves (the post-dash drop below). No such answer
  *  names a cure.
  *
@@ -505,8 +517,8 @@ export function busRunOf(projects: readonly string[]): boolean {
  *  reading at all.
  *
  *  The project question is `projectsOnCommandLine`'s, so `--project` is read once in this
- *  module; the scan meets it as an option whose values `valuesTakenAt` steps over, which is all
- *  it needs of a flag whose values, when it has any, have already answered this function above.
+ *  module. The scan steps over its values, then checks whether a positional timing file lacks
+ *  the project selection it needs.
  *  The rule the reader follows is Playwright's own parser's: it answers the token that parser
  *  reads as a positional filter, and nothing else - with one exception, the post-dash drop
  *  above, where such a token reaches the runner as no filter and the reader refuses a command
@@ -517,12 +529,16 @@ export function busRunOf(projects: readonly string[]): boolean {
 export function clockFileOnCommandLine(argv: readonly string[]): string | undefined {
   const command = argv.indexOf("test");
   if (command === -1) return undefined;
-  if (projectsOnCommandLine(argv).length > 0) return undefined;
+  const projects = projectsOnCommandLine(argv);
   // The scan reads the whole line before this answers, so a `--ui` written after a wall-clock
   // file the line names still wins. A lone `-` is a positional to the scan, and holds no name.
   const tokens = commandLineTokens(argv, command + 1);
   if (tokens.userInterface) return undefined;
-  const namesAClockFile = (word: string) => clockSpecNames.some((name) => word.includes(name));
+  // A CI clock file needs any project named, and the first-load timing file its own project.
+  const firstLoadNamed = firstLoadTimingProjectNames.some((name) => projects.includes(name));
+  const namesAClockFile = (word: string) =>
+    (projects.length === 0 && clockStemPattern.test(word)) ||
+    (!firstLoadNamed && firstLoadTimingStemPattern.test(word));
   const named = tokens.beforeSeparator.find(namesAClockFile);
   if (named !== undefined || tokens.afterSeparator.length === 0) return named;
   // Keep the refusal for every filter before the separator, even one the post-dash drop takes.

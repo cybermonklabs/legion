@@ -26,6 +26,8 @@ import {
   useOutlineWriter,
 } from "./outline-writer";
 import { publishedTree } from "./projection-fixture";
+import { issueMessagesOutlineQuery } from "./useIssueTree";
+import { viewOf } from "./view-reads-fixtures";
 
 /**
  * A statement as a target of the page's writer: `r` on a focused
@@ -103,6 +105,8 @@ function renderPage(
   client.setQueryData(["whoami"], { kind: "user", login: "alice" });
   client.setQueryData(["asks", KEY], asks);
   for (const read of ["comments", "issue-messages"]) client.setQueryData([read, KEY], []);
+  // The messages Conversation's outline draws (`messages?outline=true`), which its writer reads.
+  client.setQueryData(issueMessagesOutlineQuery(KEY).queryKey, []);
   client.setQueryData(["agents"], []);
   const held: { writer?: OutlineWriter } = {};
   const view = render(
@@ -110,7 +114,7 @@ function renderPage(
       <QueryClientProvider client={client}>
         <KeymapProvider>
           <MarginProvider>
-            <OutlineWriterProvider issueKey={KEY} openAsks={[]}>
+            <OutlineWriterProvider issueKey={KEY} openAsks={[]} view={viewOf(KEY, "conversation")}>
               <IssueScope />
               <PageBody held={held} root={root} />
             </OutlineWriterProvider>

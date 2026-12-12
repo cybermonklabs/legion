@@ -1,4 +1,5 @@
 import { isCheck, type TreeNode } from "./issue-tree";
+import { everythingOpened } from "./tree-keys";
 
 /**
  * How much of the issue's tree is drawn. Pure, over the model `issue-tree.ts` builds, so the
@@ -39,6 +40,13 @@ export const DRAWN_LEVELS = 3;
 
 /** How many levels below the node it is rooted at the outline draws below 1024 px (R16). */
 export const NARROW_LEVELS = 1;
+
+/** The widths the tree is read one node at a time at, one level below the node it is on: below
+ *  1024 px, where three levels of indent and a row's own words do not fit together. It is
+ *  the exact negation of the width the Contents pane is drawn from (`contents-frame.tsx`'s
+ *  `CONTENTS_PANE_QUERY`), so no width - a zoomed browser, a fractional device-pixel ratio -
+ *  draws the pane beside a tree read one node at a time, or neither. */
+export const ZOOMED_TREE_QUERY = "not all and (min-width: 64rem)";
 
 /** What the reader has done to the fold by hand: the branches they unfolded, the branches they
  *  folded shut, and the deeper branches they opened in place. */
@@ -249,6 +257,46 @@ export function treeRows(
   };
   walk(root, 1, above);
   return rows;
+}
+
+/**
+ * `opened` with the chain down to a node held open (`IssueTree`): each branch of `held` unfolded
+ * and taken out of the reader's folds, and each of `path` opened past the drawn levels too, so
+ * the node is a row of its own at any depth. For an address's node, `held` is `path` but for the
+ * branches the reader folded since the address was followed; a key or the page's opening that
+ * goes to a node holds its whole path.
+ */
+export function withPathOpen(
+  opened: OpenedBranches,
+  held: readonly string[],
+  path: readonly string[]
+): OpenedBranches {
+  return {
+    branches: new Set([...opened.branches, ...held]),
+    closed:
+      held.length === 0 || opened.closed.size === 0
+        ? opened.closed
+        : new Set([...opened.closed].filter((id) => !held.includes(id))),
+    deeper: new Set([...opened.deeper, ...path]),
+  };
+}
+
+/**
+ * What an outline draws open on its first draw, before the reader opens or folds anything
+ * (`IssueTree`): under a filter every branch of the view (`everythingOpened`), with no filter on
+ * none but what the frontier opens (`NOTHING_OPENED`), and over either the chain `path` down to
+ * the node the address names held open (`withPathOpen`). The rows that draw are `treeRows` over
+ * the view's root with it, the same at every width before the reader acts: below 1024 px the
+ * outline draws one level under its root, which on that draw opens nothing the frontier and the
+ * path do not, and its zoom to the address's parent draws a part of those rows.
+ */
+export function firstFold(
+  root: TreeNode,
+  path: readonly string[],
+  filtering: boolean
+): OpenedBranches {
+  const opened = filtering ? everythingOpened(root) : NOTHING_OPENED;
+  return path.length === 0 ? opened : withPathOpen(opened, path, path);
 }
 
 /** The nodes above the one the outline is rooted at, outermost first: the breadcrumb a reader

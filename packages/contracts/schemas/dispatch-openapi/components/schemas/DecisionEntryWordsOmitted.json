@@ -1,0 +1,189 @@
+{
+  "properties": {
+    "answer_state": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "answered_at": {
+      "format": "date-time",
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "answered_by": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "changed_at": {
+      "format": "date-time",
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "changed_version": {
+      "type": "integer"
+    },
+    "decided_by": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/DecisionDecider"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "declined": {
+      "type": "boolean"
+    },
+    "document": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/DecisionEntryDocument"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "from_ask": {
+      "items": {
+        "type": "string"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "kept": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/DecisionKeep"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "kept_by": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "kept_text_sum": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "kind": {
+      "type": "string"
+    },
+    "multiple": {
+      "type": [
+        "null",
+        "boolean"
+      ]
+    },
+    "node": {
+      "$ref": "#/components/schemas/DecisionEntryNode"
+    },
+    "readings": {
+      "items": {
+        "$ref": "#/components/schemas/DecisionReading"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "ref": {
+      "type": "string"
+    },
+    "replaced": {
+      "type": "boolean"
+    },
+    "shaped": {
+      "items": {
+        "$ref": "#/components/schemas/DecisionLink"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "state": {
+      "enum": [
+        "live",
+        "gone",
+        "proposed",
+        "settled",
+        "overtaken"
+      ],
+      "type": "string"
+    },
+    "text_sha256": {
+      "type": "string"
+    },
+    "uncertainty": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "uncertainty_reason": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "urgency": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "waiting_review": {
+      "type": "boolean"
+    },
+    "words_omitted": {
+      "const": true,
+      "type": "boolean"
+    }
+  },
+  "required": [
+    "node",
+    "ref",
+    "document",
+    "kind",
+    "text_sha256",
+    "urgency",
+    "multiple",
+    "answer_state",
+    "answered_by",
+    "answered_at",
+    "declined",
+    "uncertainty",
+    "uncertainty_reason",
+    "decided_by",
+    "kept_by",
+    "kept_text_sum",
+    "replaced",
+    "kept",
+    "waiting_review",
+    "changed_version",
+    "changed_at",
+    "shaped",
+    "from_ask",
+    "readings",
+    "words_omitted"
+  ],
+  "type": "object"
+}

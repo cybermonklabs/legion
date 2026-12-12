@@ -44,6 +44,10 @@ export interface DisplayMenuProps {
    *  its name - and in **More**'s item's look where **More** holds it (`role`). A menu outside
    *  any bar is given none and keeps `PanelTrigger`'s own look. */
   readonly appearance?: PanelTriggerAppearance;
+  /** Whether the trigger reads busy (`aria-busy`, `PanelTrigger`'s `busy`): the new issue page's
+   *  view chooser while the reads of the view a press turned on are out.
+   *  Off, the default, the trigger carries no busy mark. */
+  readonly busy?: boolean;
   /** Whether the menu is one pick that a choice ends, as a menu button's menu is: it opens with
    *  the focus on the choice that is taken, Enter on a choice presses it, as Space on the taken
    *  one does, and a choice, a press on the choice that is taken or a press on the trigger closes
@@ -182,6 +186,7 @@ function Choice({
  */
 export function DisplayMenu({
   appearance,
+  busy,
   closeOnChoice = false,
   label,
   onOpenChange,
@@ -202,6 +207,7 @@ export function DisplayMenu({
     <PanelTrigger
       align={role === undefined ? "left" : "right"}
       appearance={triggerAppearance}
+      busy={busy}
       control={CONTROL.displayMenu}
       label={trigger ?? label}
       onOpenChange={onOpenChange}

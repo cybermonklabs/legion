@@ -20,12 +20,12 @@ func (s *server) listArtifactAsks(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	state, err := parseAskListState(r)
+	state, err := parseAskListState(r.URL.Query())
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	asks, _, err := s.queryOwnerAsks(r.Context(), s.deps.Store.Pool, who, owner, state)
+	asks, _, err := s.queryOwnerAsks(r.Context(), s.deps.Store.Pool, who, owner, state, true)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -64,7 +64,7 @@ func (s *server) listArtifactComments(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	s.answerCommentList(w, r, owner, "", r.PathValue("id"))
+	s.answerCommentList(w, r, r.URL.Query(), owner, "", r.PathValue("id"))
 }
 
 func (s *server) createArtifactComment(w http.ResponseWriter, r *http.Request) {
@@ -87,7 +87,7 @@ func (s *server) listArtifactEvents(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	options, err := parseEventListOptions(r)
+	options, err := parseEventListOptions(r.URL.Query())
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return

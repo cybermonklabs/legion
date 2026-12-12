@@ -1,9 +1,9 @@
 import type { QueryObserverResult } from "@tanstack/react-query";
 
 import { primarySpec, roleDocument } from "../../api/issue-cache";
-import type { IssueDetails } from "../../api/types";
 import { standsFailed } from "../refs/reference-target";
 import { STATE_LINES } from "./page-words";
+import type { PageIssue } from "./slot-props";
 
 /** One line drawn over the tree with a Retry. A source read has one while it stands failed
  *  (`standsFailed`); the names share one while `IssueTreeView.namesFailure` stands. */
@@ -18,7 +18,8 @@ export interface FailedRead {
   readonly key: string;
   /** The line's words (`STATE_LINES`). */
   readonly message: string;
-  /** Whether the read places rows: every source read does, but the names do not. */
+  /** Whether the read places rows: every source read does, but the names and a check's own
+   *  results read an act of the reader's sent (`CHECK_RESULTS_LINE`) do not. */
   readonly placesRows: boolean;
   /** Asks this source read alone again; the names line asks every names read without an answer
    *  under its current set, including a first read of a new set. */
@@ -72,10 +73,17 @@ export const SOURCE_LINES = {
 } as const satisfies Readonly<Record<string, ReadLine>>;
 
 /** The key the line of a read rows come from is drawn under (`FailedRead.key`). */
-export type ReadKey = (typeof SOURCE_LINES)[keyof typeof SOURCE_LINES]["key"] | `blocks:${string}`;
+export type ReadKey =
+  | (typeof SOURCE_LINES)[keyof typeof SOURCE_LINES]["key"]
+  | `blocks:${string}`
+  | `${typeof CHECK_RESULTS_LINE}${string}`;
 
 /** The key the line of the blocks read of the document `id` is drawn under. */
 export const blocksKey = (id: string): ReadKey => `blocks:${id}`;
+
+/** What the key of the line of a check's own results read begins with, which an act of the
+ *  reader's sent (`act-reads.tsx`): the check's block id follows it. */
+export const CHECK_RESULTS_LINE = "results:";
 
 /** The line of each read that stands failed, in the order given, each with the line it is
  *  paired with. Read the failure count only without held data (`standsFailed`), and Retry's
@@ -102,7 +110,7 @@ export function failedLines(
 
 /** Names a document's failed blocks read by the first part it plays: spec, plan, Verification.
  *  No decisions document plays a part (`treeDocumentIds`). */
-export function blocksUnreadable(issue: IssueDetails, id: string): string {
+export function blocksUnreadable(issue: PageIssue, id: string): string {
   if (primarySpec(issue)?.id === id) return STATE_LINES.spec_unreadable;
   if (roleDocument(issue, "plan")?.id === id) return STATE_LINES.plan_unreadable;
   return STATE_LINES.verification_unreadable;

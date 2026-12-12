@@ -1,0 +1,10 @@
+{
+  "anyOf": [
+    {
+      "$ref": "#/components/schemas/DecisionEntry"
+    },
+    {
+      "$ref": "#/components/schemas/DecisionEntryWordsOmitted"
+    }
+  ]
+}

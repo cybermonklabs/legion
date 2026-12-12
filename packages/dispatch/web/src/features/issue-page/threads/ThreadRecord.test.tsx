@@ -1,8 +1,14 @@
 import { afterEach, beforeAll, describe, expect, jest, spyOn, test } from "bun:test";
-import type { CommentThreadPage, MessageThreadPage } from "@legion/contracts";
+import type {
+  CommentHead,
+  CommentThreadHeadsPage,
+  CommentThreadPage,
+  MessageThreadPage,
+} from "@legion/contracts";
 import { QueryObserver } from "@tanstack/react-query";
 import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { http } from "msw";
 
 import { correction, EDITED_AT, expectReadKept } from "../../../__tests__/correction-feed";
 import {
@@ -19,6 +25,7 @@ import {
   installIntersectionObserver,
 } from "../../../__tests__/intersection-observer";
 import { keyedAttempt } from "../../../__tests__/keyed-attempt";
+import { answerRequests } from "../../../__tests__/network";
 import { answerThreadReads } from "../../../__tests__/send-answers";
 import { api } from "../../../api/client";
 import { DispatchQueryClient } from "../../../api/query-client";
@@ -42,7 +49,7 @@ import commentsInBody from "./fixtures/comments-in.json";
 import commentsInBeforeBody from "./fixtures/comments-in-before.json";
 import messageCreatedBody from "./fixtures/message-created.json";
 import messagesInBody from "./fixtures/messages-in.json";
-import { commentThreadsQuery } from "./thread-reads";
+import { commentThreadHeadsQuery } from "./thread-reads";
 import { answerThreads, drawThreads, KEY, stubWindow, threadsAt } from "./threads-view-fixture";
 
 /**
@@ -80,6 +87,35 @@ function newestOf(thread: (typeof COMMENTS)[number]): string {
   return [thread.comment, ...(thread.replies ?? [])]
     .map((post) => post.created_at)
     .reduce((newest, at) => (compareTimestamps(at, newest) > 0 ? at : newest));
+}
+
+/** A reply's head, without the words its whole-thread read supplies. */
+function replyHead(reply: CommentWithTrees): CommentHead {
+  return {
+    answers: reply.answers,
+    ask_id: reply.ask_id,
+    author: reply.author,
+    created_at: reply.created_at,
+    deleted_at: reply.deleted_at,
+    id: reply.id,
+    issue_key: reply.issue_key,
+    reply_to: reply.reply_to,
+    words_omitted: true,
+  };
+}
+
+/** `page` as the server answers it under `replies=heads`, the shape of
+ *  `testdata/first_load/comments-threads.replies-heads.json`: every reply of these threads
+ *  joins its parent's record - none quotes a parent on no text - so each comes as its head, its
+ *  words left out, and each record of the page is held in part. */
+function pageWithHeads(page: CommentThreadPage): CommentThreadHeadsPage {
+  return {
+    ...page,
+    threads: (page.threads ?? []).map((row) => ({
+      ...row,
+      replies: (row.replies ?? []).map(replyHead),
+    })),
+  };
 }
 
 const opened = () => document.querySelector("[data-thread-record]");
@@ -252,7 +288,9 @@ describe("the read mark (R9)", () => {
         id: "new-reply",
       };
       act(() => {
-        drawn.client.setQueryData(commentThreadsQuery(KEY).queryKey, (data) =>
+        // The key Threads reads its comment pages under (`replies=heads`),
+        // where a live write lands with the reply whole.
+        drawn.client.setQueryData(commentThreadHeadsQuery(KEY).queryKey, (data) =>
           data === undefined
             ? data
             : {
@@ -531,13 +569,13 @@ describe("the boxes and the send (R9, R11)", () => {
     }
   });
 
-  test("a thread edit's held comments read survives the viewer's edit event and keeps the saved body and edit mark", async () => {
+  test("a root edit rereads its whole thread, and its held comments read survives the viewer's edit event and keeps the saved body and edit mark", async () => {
     const window = stubWindow(1440);
     answerThreads();
     const user = userEvent.setup();
     const body = "The daemon has its own row.";
-    const first = Promise.withResolvers<CommentThreadPage>();
-    const landing = Promise.withResolvers<CommentThreadPage>();
+    const first = Promise.withResolvers<CommentThreadHeadsPage>();
+    const landing = Promise.withResolvers<CommentThreadHeadsPage>();
     const answer = {
       ...commentsInBody,
       threads: COMMENTS.map((row) =>
@@ -554,8 +592,8 @@ describe("the boxes and the send (R9, R11)", () => {
           : row
       ),
     };
-    const comments = spyOn(api, "listCommentThreads").mockResolvedValue(
-      commentsInBody as unknown as CommentThreadPage
+    const comments = spyOn(api, "listCommentThreadHeads").mockResolvedValue(
+      pageWithHeads(commentsInBody as unknown as CommentThreadPage)
     );
     const save = spyOn(api, "saveCommentBody").mockResolvedValue({
       blocks: [],
@@ -563,13 +601,25 @@ describe("the boxes and the send (R9, R11)", () => {
       id: REMARK.comment.id,
       indexed: false,
     });
+    // A record the heads page holds in part reads its thread whole as it opens; the server
+    // answers the comment as it stands, with the saved body and edit mark once the save landed.
+    answerRequests(
+      http.get("/api/v1/comments/:id", ({ params }) => {
+        if (params.id !== REMARK.comment.id) return new Response(null, { status: 404 });
+        const comment =
+          save.mock.calls.length === 0
+            ? REMARK.comment
+            : { ...REMARK.comment, body, edited_at: EDITED_AT };
+        return Response.json({ comment, replies: REMARK.replies ?? [] });
+      })
+    );
     const client = signedInAsReader(
       new DispatchQueryClient({
         defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
       })
     );
     const drawn = drawThreads(threadsAt(REMARK.comment.id), { client });
-    const key = commentThreadsQuery(KEY).queryKey;
+    const key = commentThreadHeadsQuery(KEY).queryKey;
     const post = () =>
       client
         .getQueryData(key)
@@ -581,7 +631,7 @@ describe("the boxes and the send (R9, R11)", () => {
       comments
         .mockImplementationOnce(() => first.promise)
         .mockImplementationOnce(() => landing.promise)
-        .mockResolvedValue(marked);
+        .mockResolvedValue(pageWithHeads(marked));
       await user.click(
         within(entry(REMARK.comment.id) as HTMLElement).getByRole("button", {
           name: CONTROL_LABELS.edit,
@@ -604,7 +654,7 @@ describe("the boxes and the send (R9, R11)", () => {
       expect(comments).toHaveBeenCalledTimes(before + 1);
       expect(post()?.edited_at).toBe(EDITED_AT);
 
-      await act(async () => first.resolve(answer));
+      await act(async () => first.resolve(pageWithHeads(answer)));
       await waitFor(() => expect(comments).toHaveBeenCalledTimes(before + 2));
       await waitFor(() =>
         expect(
@@ -615,15 +665,15 @@ describe("the boxes and the send (R9, R11)", () => {
       );
       await waitFor(() => expect(entry(REMARK.comment.id)).toHaveTextContent(body));
       expect(post()).toMatchObject({ body, edited_at: EDITED_AT });
-      await act(async () => landing.resolve(marked));
+      await act(async () => landing.resolve(pageWithHeads(marked)));
       await waitFor(() => expect(client.isFetching()).toBe(0));
       expect(comments).toHaveBeenCalledTimes(before + 2);
       expect(entry(REMARK.comment.id)).toHaveTextContent(body);
       expect(post()).toMatchObject({ body, edited_at: EDITED_AT });
     } finally {
       await act(async () => {
-        first.resolve(answer);
-        landing.resolve(marked);
+        first.resolve(pageWithHeads(answer));
+        landing.resolve(pageWithHeads(marked));
         drawn.done();
       });
       comments.mockRestore();
@@ -632,6 +682,108 @@ describe("the boxes and the send (R9, R11)", () => {
       window.restore();
     }
   });
+
+  for (const kind of ["comment", "ask"] as const) {
+    test(`a saved reply in a partial ${kind} record shows its new body before any edit event`, async () => {
+      const window = stubWindow(1440);
+      const ask = SETTLED;
+      const original = kind === "comment" ? REMARK.replies?.[0] : ask?.thread.replies[1];
+      if (ask === undefined || original === undefined) throw new Error("the thread has no reply");
+      const reply = { ...original, author: REMARK.comment.author } as CommentWithTrees;
+      const root = kind === "comment" ? REMARK.comment.id : ask.id;
+      answerThreads(
+        kind === "comment"
+          ? {
+              comments: () =>
+                pageWithHeads({
+                  ...commentsInBody,
+                  threads: COMMENTS.map((row) =>
+                    row.comment.id === root ? { ...row, replies: [reply] } : row
+                  ),
+                }),
+            }
+          : {
+              asks: () => ({
+                ...asksThreadBody,
+                threads: asksThreadBody.threads.map((row) =>
+                  row.id === root
+                    ? { ...row, thread: { ...row.thread, replies: [replyHead(reply)] } }
+                    : row
+                ),
+              }),
+            }
+      );
+      const body = "The saved reply is visible before its edit event.";
+      const saved = { ...reply, body, edited_at: EDITED_AT };
+      const save = spyOn(api, "saveCommentBody").mockResolvedValue({
+        blocks: [],
+        body,
+        id: reply.id,
+        indexed: false,
+      });
+      const read = spyOn(api, "getCommentBody").mockResolvedValue({
+        answer: { blocks: [], body: reply.body, id: reply.id, indexed: false },
+        etag: '"0"',
+      });
+      let wholeReads = 0;
+      answerRequests(
+        http.get(`/api/v1/${kind === "comment" ? "comments" : "asks"}/:id`, ({ params }) => {
+          if (params.id !== root) return new Response(null, { status: 404 });
+          wholeReads += 1;
+          const replies = [save.mock.calls.length === 0 ? reply : saved];
+          return Response.json(
+            kind === "comment"
+              ? { comment: REMARK.comment, replies }
+              : { ...ask.thread, ask, replies }
+          );
+        })
+      );
+      const client = signedInAsReader(
+        new DispatchQueryClient({
+          defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
+        })
+      );
+      const drawn = drawThreads(threadsAt(root), { client });
+      const user = userEvent.setup();
+      try {
+        await waitFor(() => expect(entry(reply.id)).toHaveTextContent(reply.body));
+        await waitFor(() => expect(client.isFetching()).toBe(0));
+        expect(wholeReads).toBe(1);
+        await user.click(
+          within(entry(reply.id) as HTMLElement).getByRole("button", {
+            name: CONTROL_LABELS.edit,
+          })
+        );
+        const field = within(entry(reply.id) as HTMLElement).getByRole("textbox", {
+          name: "Edit comment",
+        });
+        await user.clear(field);
+        await user.paste(body);
+        await user.click(
+          within(entry(reply.id) as HTMLElement).getByRole("button", { name: "Save" })
+        );
+        await waitFor(() =>
+          expect(
+            within(entry(reply.id) as HTMLElement).queryByRole("textbox", {
+              name: "Edit comment",
+            })
+          ).toBeNull()
+        );
+        await waitFor(() => expect(entry(reply.id)).toHaveTextContent(body));
+        // Opening, the host's save refresh, and the intentionally separate landing refresh.
+        await waitFor(() => expect(wholeReads).toBe(3));
+        await waitFor(() => expect(client.isFetching()).toBe(0));
+        expect(save).toHaveBeenCalledTimes(1);
+        expect(entry(reply.id)).toHaveTextContent(body);
+      } finally {
+        drawn.done();
+        save.mockRestore();
+        read.mockRestore();
+        client.clear();
+        window.restore();
+      }
+    });
+  }
 
   test("a reply under an ask refreshes its pages, and an edit waits for its comments read through the viewer's edit event before refreshing asks", async () => {
     const window = stubWindow(1440);
@@ -763,6 +915,110 @@ describe("the boxes and the send (R9, R11)", () => {
       edit.mockRestore();
       read.mockRestore();
       client.clear();
+      window.restore();
+    }
+  });
+
+  // Reply at its three places: the page offers Reply only on a
+  // post a view or an earlier act read, and an opened record holds its posts whole from the
+  // thread pages it was drawn from, so Reply opens its box under the entry with the post it
+  // holds, a comment's and a message's alike, and sends no read. The record is today's, drawn
+  // from today's thread pages: t7's pages that leave a reply's words out change how a record
+  // opens, and this press stays as it is.
+  test("Reply in an opened record opens its box with the post it holds and sends no read", async () => {
+    const window = stubWindow(1440);
+    const sent = answerThreads();
+    const user = userEvent.setup();
+    const [planner] = REMARK.replies ?? [];
+    const root = FIRST_MESSAGE?.message;
+    try {
+      for (const [record, post] of [
+        [REMARK.comment.id, planner?.id ?? ""],
+        [root?.id ?? "", root?.id ?? ""],
+      ] as const) {
+        const drawn = drawThreads(threadsAt(record));
+        try {
+          await waitFor(() => expect(entry(post)).toBeDefined());
+          await waitFor(() => expect(drawn.client.isFetching()).toBe(0));
+          const before = { ...sent };
+          const request = spyOn(globalThis, "fetch");
+          try {
+            await user.click(
+              within(entry(post) as HTMLElement).getByRole("button", {
+                name: CONTROL_LABELS.reply,
+              })
+            );
+            expect(box(post), `the Reply of ${post} opened no box under it`).toBeDefined();
+            expect(replyField(post)).toBeDefined();
+            await act(async () => Bun.sleep(20));
+            expect(request, `the Reply of ${post} sent a request`).not.toHaveBeenCalled();
+            expect(sent, `the Reply of ${post} read a thread page again`).toEqual(before);
+          } finally {
+            request.mockRestore();
+          }
+        } finally {
+          drawn.done();
+        }
+      }
+    } finally {
+      window.restore();
+    }
+  });
+
+  // A record a page holds in part - its replies'
+  // words left out under `replies=heads` - opens with its root and the busy mark, sends its
+  // thread's whole read then, and draws its replies' words from that answer. The Reply under a
+  // reply so read opens its box with the post it holds and sends nothing more.
+  test("a record held in part reads its thread whole as it opens, and Reply then sends no read", async () => {
+    const window = stubWindow(1440);
+    const user = userEvent.setup();
+    const [planner] = REMARK.replies ?? [];
+    const post = planner?.id ?? "";
+    const whole = Promise.withResolvers<void>();
+    let threadReads = 0;
+    const sent = answerThreads({ comments: () => pageWithHeads(commentsInBody as never) });
+    answerRequests(
+      http.get("/api/v1/comments/:id", async ({ params }) => {
+        if (params.id !== REMARK.comment.id) return new Response(null, { status: 404 });
+        threadReads += 1;
+        await whole.promise;
+        return Response.json({ comment: REMARK.comment, replies: REMARK.replies ?? [] });
+      })
+    );
+    const drawn = drawThreads(threadsAt(REMARK.comment.id));
+    try {
+      // The record opens with its root alone, busy, and its thread is read whole then.
+      await waitFor(() => expect(entry(REMARK.comment.id)).toBeDefined());
+      expect(opened(), "the record held in part draws no busy mark").toHaveAttribute(
+        "aria-busy",
+        "true"
+      );
+      expect(entry(post), "a reply whose words the page left out was drawn").toBeUndefined();
+      await waitFor(() => expect(threadReads, "the thread's whole read was not sent").toBe(1));
+      await act(async () => whole.resolve());
+      // The words arrive with that answer, and the record is busy no more.
+      await waitFor(() => expect(entry(post)).toBeDefined());
+      expect(entry(post)?.textContent).toContain(planner?.body ?? "");
+      expect(opened()).not.toHaveAttribute("aria-busy");
+      await waitFor(() => expect(drawn.client.isFetching()).toBe(0));
+      const before = { ...sent };
+      const request = spyOn(globalThis, "fetch");
+      try {
+        await user.click(
+          within(entry(post) as HTMLElement).getByRole("button", { name: CONTROL_LABELS.reply })
+        );
+        expect(box(post), "the Reply of a reply read whole opened no box under it").toBeDefined();
+        expect(replyField(post)).toBeDefined();
+        await act(async () => Bun.sleep(20));
+        expect(request, "the Reply sent a request").not.toHaveBeenCalled();
+        expect(threadReads, "the Reply read the thread again").toBe(1);
+        expect(sent, "the Reply read a thread page again").toEqual(before);
+      } finally {
+        request.mockRestore();
+      }
+    } finally {
+      whole.resolve();
+      drawn.done();
       window.restore();
     }
   });

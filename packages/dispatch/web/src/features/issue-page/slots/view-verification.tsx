@@ -3,15 +3,15 @@ import { type ReactNode, useMemo } from "react";
 import { useLocation } from "react-router-dom";
 
 import { primarySpec } from "../../../api/issue-cache";
-import { artifactBlocksQuery, issueCoverageQuery, issueResultsQuery } from "../../../api/queries";
-import type { CheckBlock } from "../../../api/types";
+import { artifactBlocksQuery } from "../../../api/queries";
 import { EVENT_FRESH, standsFailed } from "../../refs/reference-target";
 import { useAddressTarget } from "../address-target";
 import { issueAddress } from "../issue-address";
 import { NoTooltips } from "../NoTooltips";
 import { useOutlineReads } from "../outline-reads";
 import { presetView } from "../presets";
-import { blocksKey } from "../tree-read-state";
+import { blocksKey, CHECK_RESULTS_LINE } from "../tree-read-state";
+import type { ReadCheck } from "../verification-filter/statement-state";
 import {
   type FailedRead,
   queryTyped,
@@ -19,6 +19,7 @@ import {
   type VerificationRead,
   type VerificationReads,
 } from "../verification-filter/VerificationFilterBody";
+import { readsAddress, type ViewQueries } from "../view-reads";
 import { useTellsAddressDrawn } from "./refused-reads";
 import type { ViewSlotProps } from "./stage";
 
@@ -40,8 +41,15 @@ export function ViewVerificationSlot({
   // (`published`), so none of them reads a reference the page asks for; and the outline's names
   // line while those reads stand failed (`names`), which the body draws over its tree, since
   // every reference its rows draw waits on those names.
-  const { failed, names, published, readsSettled, root } = useOutlineReads(issue);
-  const { checks, documentId, reads } = useVerificationReads(issue.key);
+  const {
+    failed,
+    names,
+    published,
+    readsSettled,
+    root,
+    view: viewReads,
+  } = useOutlineReads(issue, readsAddress(address, route, search));
+  const { checks, documentId, reads } = useVerificationReads(viewReads);
   // The address's own node is resolved against the whole tree and then kept by the view, so an
   // address that names a node the view holds no row for still draws it, as the outline resolves
   // it (`useAddressTarget`).
@@ -62,6 +70,12 @@ export function ViewVerificationSlot({
   const whole = useMemo(
     () => (typed ? presetView(root, "verification", "", named).root : undefined),
     [named, root, typed]
+  );
+  // The line of each check's own results read an act of the reader's sent that stands failed,
+  // which the body draws over its tree beside its own: its line of earlier results sends one.
+  const checkLines = useMemo(
+    () => failed.filter((line) => line.key.startsWith(CHECK_RESULTS_LINE)),
+    [failed]
   );
   // Whether the view draws a row of the node the address names, which the stage is told by the
   // rule for refused reads (`useTellsAddressDrawn`). The view draws a line of its own for the
@@ -89,6 +103,7 @@ export function ViewVerificationSlot({
           // body's landing reads: a reader who acted keeps the page as they left it.
           {...(acts === undefined ? {} : { addressActs: acts })}
           {...(tells ? { addressed } : {})}
+          checkLines={checkLines}
           checks={checks}
           context={view.context}
           namesLine={names}
@@ -109,10 +124,13 @@ export function ViewVerificationSlot({
  * `reads` of `VerificationFilterBody`): the coverage read, the results read with the issue's
  * checks, and the blocks read of the Verification document, and how the three stand. They are
  * the slot's own observers, apart from `useIssueTree`'s of the same keys, so what they fetch is
- * read by their own options alone.
+ * read by their own options alone. The coverage and the results are read as the view reads them
+ * (`view`, `view-reads.ts`): the coverage without words and each check's drawn result whole
+ * (`results=drawn`), the results whole under a words filter, so the view sends no read its tree
+ * does not.
  */
-export function useVerificationReads(issueKey: string): {
-  checks: readonly CheckBlock[];
+export function useVerificationReads(view: Pick<ViewQueries, "coverage" | "results">): {
+  checks: readonly ReadCheck[];
   /** The document whose blocks are read: none where the results read holds no check. */
   documentId: string | undefined;
   reads: VerificationReads;
@@ -124,8 +142,8 @@ export function useVerificationReads(issueKey: string): {
   // (held until an event refreshes their key; the window's focus asks again only a read in
   // error), as `useIssueTree`'s own observers of the same keys do, so no observer reads them
   // again by age and the view's reads cannot drift from the tree's.
-  const coverage = useQuery({ ...issueCoverageQuery(issueKey), ...EVENT_FRESH });
-  const results = useQuery({ ...issueResultsQuery(issueKey), ...EVENT_FRESH });
+  const coverage = useQuery({ ...view.coverage, ...EVENT_FRESH });
+  const results = useQuery({ ...view.results, ...EVENT_FRESH });
   const checks = useMemo(() => results.data?.checks ?? [], [results.data]);
   // The blocks read of the Verification document too: a check learns the statements it serves
   // from its block's `serves` pointer, which only that read carries (`tree-drafts.ts`). Drawn

@@ -22,6 +22,13 @@ type routeAnswer struct {
 	// routeShape's are for the success answer: nil for an answer that carries none.
 	Advice      any
 	OtherAdvice []any
+	// Narrowed is an answer at the success status that a query option asks for in place of
+	// Response: Response's shape with what the option leaves out left out, and a mark of it
+	// (narrowed_reads.go). A body can match both, as an empty list does, so the status answers
+	// anyOf its shapes rather than oneOf, and the emitter marks the narrowed arm
+	// (openAPINarrowedArm), which the contracts' TypeScript leaves out of the operation's answer
+	// type, so a reader that sends no option reads the type it always read.
+	Narrowed bool
 }
 
 // routeShape is what one route takes and answers, in Go types an OpenAPI document is reflected
@@ -139,6 +146,10 @@ type asOfQuery struct {
 type issueReadQuery struct {
 	// AsOf is the cut the route answers as of (asOfQuery).
 	AsOf string `query:"as_of"`
+	// Artifacts, brief, answers each document with its newest version alone and version_count, and
+	// each file and picture with its identity, name, kind, newest version's number and
+	// version_count alone.
+	Artifacts string `query:"artifacts" enum:"brief"`
 	// ReferencedByCount, `none`, reads no count of the issue's backlinks, and the answer's
 	// referenced_by_count is null (issueReadCountsBacklinks); absent, the read counts them. Any
 	// other value, an empty one or a repeat is 400 INVALID_QUERY.
@@ -232,6 +243,37 @@ type issueResultsQuery struct {
 	// AsOf is the cut the route answers as of (asOfQuery). With At it is 400 AS_OF_NOT_SERVED:
 	// At reads GitHub now, and a read at a cut reads nothing from GitHub.
 	AsOf string `query:"as_of"`
+	// Results is which results the read answers whole (resultsOptions): drawn, each check's
+	// drawn result, every other standing-only; standing, none of them; none, no result at all.
+	// Absent answers every result whole.
+	Results string `query:"results" enum:"drawn,standing,none"`
+	// CheckWords, none, answers each check without its words, marked words_omitted.
+	CheckWords string `query:"check_words" enum:"none"`
+	// Check is the block id of the one check the read answers.
+	Check string `query:"check"`
+}
+
+// agentsQuery is GET /api/v1/agents's query: the sessions and the roles it keeps the rows of
+// (namedSessions), 1 to contracts.KnownSessionsMax values in all; with neither, every session.
+type agentsQuery struct {
+	// ID is one session id whose row the list keeps, repeated.
+	ID []string `query:"id"`
+	// Role is one role whose holders' rows the list keeps, repeated.
+	Role []string `query:"role"`
+}
+
+// issueCoverageQuery is GET /api/v1/issues/{key}/coverage's query.
+type issueCoverageQuery struct {
+	// Words, none, answers each requirement without its text and text_tree, marked
+	// words_omitted.
+	Words string `query:"words" enum:"none"`
+}
+
+// issueDecisionsQuery is GET /api/v1/issues/{key}/decisions's query.
+type issueDecisionsQuery struct {
+	// Outline, true, answers the entries alone, each ask's entry that shaped no spec node and holds
+	// no reading without its words, marked words_omitted.
+	Outline string `query:"outline" enum:"true"`
 }
 
 // deliveryPipelineQuery is GET /api/v1/delivery/pipeline's and GET /api/v2/delivery/pipeline's
@@ -319,8 +361,8 @@ type issueResolveQuery struct {
 	AsOf string `query:"as_of"`
 }
 
-// eventListQuery is the query GET /api/v1/issues/{key}/events and GET /api/v1/artifacts/{id}/events
-// share: one page of an event log.
+// eventListQuery is GET /api/v1/artifacts/{id}/events's query, one page of an event log:
+// GET /api/v1/issues/{key}/events takes the same keys and its own (issueEventListQuery).
 type eventListQuery struct {
 	// After reads the events above this position in the owner's event sequence (an event's seq),
 	// oldest first, 0 to 2147483647; it combines with neither Before nor order=desc.
@@ -340,6 +382,31 @@ type eventListQuery struct {
 	ExcludeTypes string `query:"exclude_types"`
 	// AsOf is the cut the route answers as of (asOfQuery).
 	AsOf string `query:"as_of"`
+}
+
+// issueEventListQuery is GET /api/v1/issues/{key}/events's query: eventListQuery's keys, written
+// out (searchResultsRouteQuery says why), and the issue feed's fields.
+type issueEventListQuery struct {
+	// After reads the events above this position in the issue's event sequence (an event's seq),
+	// oldest first, 0 to 2147483647; it combines with neither Before nor order=desc.
+	After int `query:"after"`
+	// Before reads the events below this position in the issue's event sequence, 0 to
+	// 2147483647.
+	Before int `query:"before"`
+	// IDs reads exactly these event ids, comma-separated.
+	IDs string `query:"ids"`
+	// Order is asc or desc.
+	Order string `query:"order"`
+	// Limit is how many events the page holds.
+	Limit int `query:"limit"`
+	// ExcludeTypes leaves these event types out of the page, comma-separated: at most 50 of the
+	// types Dispatch writes, before limit counts the page. Blank leaves out none; an unknown type
+	// or an empty item in the list is 400 INVALID_QUERY.
+	ExcludeTypes string `query:"exclude_types"`
+	// AsOf is the cut the route answers as of (asOfQuery).
+	AsOf string `query:"as_of"`
+	// Fields, marks, answers each event with its marks alone (eventFeedMark).
+	Fields string `query:"fields" enum:"marks"`
 }
 
 // eventLogQuery is GET /api/v1/events/log's query: one page of the whole event log, which is
@@ -370,6 +437,10 @@ type referenceTargetsQuery struct {
 	// resolved in the scope the reference names, and a prefix two or more items carry
 	// answers that member gone with ambiguous: true, and every other member is answered.
 	Ref []string `query:"ref"`
+	// Cited, include, answers after those members one member for each address the text trees of
+	// the block members cite that no ref names, marked cited (referenceTargetsCited), at most
+	// referenceTargetsCitedMax of them; it takes Dispatch-Trees: 1.
+	Cited string `query:"cited" enum:"include"`
 }
 
 // referencesQuery is GET /api/v1/references's query: the edges of one node.
@@ -598,6 +669,11 @@ type issueAsksQuery struct {
 	// AsOf is the cut the route answers as of (asOfQuery). With Order it is 400
 	// AS_OF_NOT_SERVED: a page of threads is answered at the present only (refuseThreadPageAtCut).
 	AsOf string `query:"as_of"`
+	// Replies, heads, answers a page with its threads (order=activity and thread=1) with each
+	// reply that joins its parent's record as its head.
+	Replies string `query:"replies" enum:"heads"`
+	// Words, none, answers the list, with no page and no thread, without the asks' words.
+	Words string `query:"words" enum:"none"`
 }
 
 // artifactAsksQuery is GET /api/v1/artifacts/{id}/asks's query.
@@ -697,6 +773,8 @@ type issueCommentsQuery struct {
 	// AsOf is the cut the route answers as of (asOfQuery). With Order it is 400
 	// AS_OF_NOT_SERVED: a page of threads is answered at the present only (refuseThreadPageAtCut).
 	AsOf string `query:"as_of"`
+	// Replies, heads, answers a page with each reply that joins its parent's record as its head.
+	Replies string `query:"replies" enum:"heads"`
 }
 
 // issueMessagesQuery is GET /api/v1/issues/{key}/messages's query.
@@ -715,6 +793,11 @@ type issueMessagesQuery struct {
 	// AsOf is the cut the route answers as of (asOfQuery). With Order it is 400
 	// AS_OF_NOT_SERVED: a page of threads is answered at the present only (refuseThreadPageAtCut).
 	AsOf string `query:"as_of"`
+	// Replies, heads, answers a page with each reply that joins its parent's record as its head.
+	Replies string `query:"replies" enum:"heads"`
+	// Outline, true, answers, unpaged, the threads an issue's outline draws: those a person wrote
+	// in, whose root the issue project's Legion daemon did not write.
+	Outline string `query:"outline" enum:"true"`
 }
 
 // credentialApproverQuery is the query GET /api/v1/credential-requests and

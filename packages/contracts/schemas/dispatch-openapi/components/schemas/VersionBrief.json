@@ -1,0 +1,39 @@
+{
+  "properties": {
+    "created_at": {
+      "format": "date-time",
+      "type": "string"
+    },
+    "mime": {
+      "type": "string"
+    },
+    "named": {
+      "type": "boolean"
+    },
+    "number": {
+      "type": "integer"
+    },
+    "sha256": {
+      "type": "string"
+    },
+    "size": {
+      "type": "integer"
+    },
+    "summary": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "token": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "number",
+    "named",
+    "summary",
+    "created_at"
+  ],
+  "type": "object"
+}

@@ -47,6 +47,28 @@ Every attempt of one press sends that one token, because the idempotency key cov
 A first upload of a name replaces no version and names no token, and neither does a document whose tree is outside the Proof schema: it renders no markdown and so has no token, and an upload is how it is repaired.
 Any other failure of that read ends the upload and says so, rather than uploading with no token: the page does not know what it would be replacing.
 
+### New issue page reads
+
+The new issue page starts each view's missing reads in the view control's click handler.
+Conversation also starts its marks-only event head there.
+The owner's replies are prefetched only when the initial view mounts a thread read mark for a signed-in person.
+Conversation follows its retained Focus branch and wide or narrow fold, including the opening row's body; Decisions draws its marks without that fold.
+Details starts its history, whole threads and steps when opened; Development's backlinks and visible GitHub links wait for that section to be open too.
+The history's refused-check words and each pull request's checks follow their first answer without waiting for React to mount the dependent rows.
+A partial Threads record starts its whole thread read on the row's click.
+Saving a comment edit in Threads rereads each open whole comment or ask thread containing that comment, so the record shows the saved text without waiting for the live edit event.
+Other comment editors keep their existing comment-list refresh after saving.
+A check reads deferred result bodies only when its unfold draws result rows, not when a phone draws only the counted line.
+
+Title-only agent readers share one QueryCache listener per client and stable snapshots for the whole list and merged named rows.
+They create no query observers or polling registrations.
+Under a reference-read hold (`ReferenceReadsHeld`), such a reader reads the snapshot as it renders and adds no listener to it until the hold ends.
+On the new issue page, cached named rows override whole-list titles even when the whole read answered later.
+A named answer that omits a session leaves its whole-list title available to these title-only readers.
+Other surfaces take titles from the whole list alone, even after a new-page visit leaves named answers cached.
+Issue-page slots share a bounded cache of trees built from unchanged query answer references.
+Dashboard passes each named statement's server reading beside its excerpt, so revealing more waiting decisions does not parse that statement's markdown again.
+
 ## Document editing
 
 Move a paragraph, heading or list item with Cmd+Shift+Up/Down on macOS.

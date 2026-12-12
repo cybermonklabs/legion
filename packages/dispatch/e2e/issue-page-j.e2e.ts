@@ -2575,10 +2575,14 @@ test("a press on Decisions before the counts arrive opens Decisions, and no cont
 }) => {
   test.setTimeout(120_000);
   await phase(browser, seedWholeIssue, async (page, seeded) => {
-    const countPaths = new Set(
-      ["coverage", "decisions", "results"].map((read) => `/api/v1/issues/${seeded.key}/${read}`)
-    );
-    const countRead = (url: URL): boolean => countPaths.has(url.pathname);
+    const countPaths = new Set([
+      `/api/v1/issues/${seeded.key}/coverage`,
+      `/api/v1/issues/${seeded.key}/coverage?words=none`,
+      `/api/v1/issues/${seeded.key}/decisions?outline=true`,
+      `/api/v1/issues/${seeded.key}/results?results=standing`,
+      `/api/v1/issues/${seeded.key}/results?check_words=none&results=standing`,
+    ]);
+    const countRead = (url: URL): boolean => countPaths.has(`${url.pathname}${url.search}`);
     /** Holds every read the counts come from, from now until the call it hands back. */
     const holdCounts = async (): Promise<() => void> => {
       const held = Promise.withResolvers<void>();
@@ -2824,7 +2828,7 @@ test("the Outline sheet list makes no unnamed Tab stop @firefox", async ({ brows
 
 // WebKit: the "A focused control taken away" clause reads the Spec-to-body replacement after
 // parent removal; see the module doc of `web/src/components/focus-place.ts`.
-// SLOW(>=2s): holds the empty issue's comments read through Details and a live parent removal.
+// SLOW(>=2s): holds the addressed comment read through Details and a live parent removal.
 test("a late Spec absent line after a reader act and a live focus loss keeps focus on the body and scrolls nothing @webkit", async ({
   browser,
 }) => {
@@ -2837,9 +2841,10 @@ test("a late Spec absent line after a reader act and a live focus loss keeps foc
     const page = await reader.newPage();
     await page.setViewportSize(DESKTOP);
     const comments = Promise.withResolvers<void>();
+    const missing = "00000000-0000-0000-0000-000000000000";
     let held = 0;
     await page.route(
-      (url) => url.pathname === `/api/v1/issues/${issue.key}/comments`,
+      (url) => url.pathname === `/api/v1/comments/${missing}`,
       async (route) => {
         held += 1;
         await comments.promise;
@@ -2847,10 +2852,7 @@ test("a late Spec absent line after a reader act and a live focus loss keeps foc
       }
     );
     const traffic = watchApiRequests(page);
-    await gotoIssue(
-      page,
-      `${presetPath(issue.key, "spec")}?comment=00000000-0000-0000-0000-000000000000`
-    );
+    await gotoIssue(page, `${presetPath(issue.key, "spec")}?comment=${missing}`);
     await expect.poll(() => held).toBeGreaterThan(0);
     const view = issuePage(page).locator("[data-spec-body]");
     await expect(view).toBeAttached();

@@ -1,17 +1,18 @@
-import { useQuery } from "@tanstack/react-query";
+import { useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   type ReactNode,
   type RefObject,
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
 } from "react";
 import { useNavigate } from "react-router-dom";
 
-import { whoAmIQuery } from "../../api/queries";
-import type { Artifact, DisplayTree } from "../../api/types";
+import { issueCheckResultsQuery, whoAmIQuery } from "../../api/queries";
+import type { DisplayTree } from "../../api/types";
 import { abortOnReaderAct, focusForFollowing } from "../../components/reader-acts";
 import { textMutedOnCanvas } from "../../theme/classes";
 import { EditedMark } from "../refs/PostMarks";
@@ -21,6 +22,7 @@ import { PublishedReferenceNames, type PublishedReferences } from "../refs/refer
 import { EVENT_FRESH } from "../refs/reference-target";
 import { focusIsLoose, focusOnDocument } from "../shell/roving";
 import { useMediaQuery } from "../shell/useDialog";
+import { useActReads } from "./act-reads";
 import { pointMarks } from "./current-point";
 import { ChangeDraftsProvider } from "./DecisionActions";
 import { type FocusedNode, useSetFocusedNode } from "./focused-node";
@@ -48,6 +50,7 @@ import { editNote, NoteOwnAct, noteAfterDraw, type OwnAct } from "./own-act";
 import { authorText, pageChrome } from "./page-structure";
 import { CONTROL_LABELS, nodeStateWord } from "./page-words";
 import { type Press, trackPress, usePressFocus } from "./press-focus";
+import type { PageArtifact } from "./slot-props";
 import { FailedReadLine } from "./slots/failed-read-line";
 import { useFollowing } from "./slots/following";
 import { CYCLE_STATES, EVERYTHING, TreeRows } from "./TreeRows";
@@ -67,10 +70,13 @@ import {
   type OpenedBranches,
   pathTo,
   treeRows,
+  withPathOpen,
+  ZOOMED_TREE_QUERY,
   zoomBreadcrumb,
 } from "./tree-fold";
 import { everythingOpened, nodesInOrder, rowKeyOf } from "./tree-keys";
-import { type FailedRead, NO_FAILED_READS } from "./tree-read-state";
+import { CHECK_RESULTS_LINE, type FailedRead, NO_FAILED_READS } from "./tree-read-state";
+import { nodeReferences } from "./useIssueTree";
 import { type OnEditing, useNodeEditing } from "./useNodeEditing";
 import { moveToRow, useTreeKeymap } from "./useTreeKeymap";
 
@@ -128,6 +134,7 @@ export function IssueTree({
   holdsEscape,
   isClosed,
   landingReport,
+  landingYields = false,
   onEditing,
   point,
   published,
@@ -152,7 +159,7 @@ export function IssueTree({
   addressKey?: string;
   /** Each artifact of the issue by its slug, which is how a node names the document it is or
    *  belongs to (`issue-artifacts.ts`). */
-  artifacts: ReadonlyMap<string, Artifact>;
+  artifacts: ReadonlyMap<string, PageArtifact>;
   /** The ids of the rows the view draws as context, faint and marked. */
   context: ReadonlySet<string>;
   /** What the page says where the preset's query matched nothing under the issue, drawn only
@@ -183,6 +190,11 @@ export function IssueTree({
    *  the address names is in the history in Details, where the outline draws no row for that
    *  turn and `reveal` is the chain to its nearest drawn ancestor (`slots/body.tsx`). */
   landingReport?: string;
+  /** Whether Details takes the focus from this landing: the address names a turn of Details'
+   *  history and Details is shut as the landing starts. The lazily loaded margin can arrive
+   *  later (`MarginColumn.tsx`), so this landing waits for Details' Close without moving the
+   *  focus or page. Read as each landing starts. */
+  landingYields?: boolean;
   /** The document the reader is editing a node of here, so the page draws that document's one
    *  editor rather than leaving the row with nothing to put a caret in, and hands that editor to
    *  the row; `undefined` whenever the reader is editing nothing. */
@@ -396,14 +408,16 @@ export function IssueTree({
           closed,
           heldPath.map((above) => above.id)
         );
+  // The same fold the names read takes the first draw's rows from (`useIssueTree`'s
+  // `drawnNodes`, over `firstFold`).
   const shown: OpenedBranches =
     heldPath.length === 0
       ? filtered
-      : {
-          branches: new Set([...filtered.branches, ...heldPath.map((above) => above.id)]),
-          closed: openPath(filtered.closed),
-          deeper: new Set([...filtered.deeper, ...path.map((above) => above.id)]),
-        };
+      : withPathOpen(
+          filtered,
+          heldPath.map((above) => above.id),
+          path.map((above) => above.id)
+        );
   // The fold is seeded with the path the breadcrumb holds, so a row is keyed by its path from
   // the issue whether or not the reader has zoomed: a body they pinned, the row they are
   // editing and the tree's one tab stop are held by that key, and a zoom either way leaves
@@ -434,6 +448,69 @@ export function IssueTree({
   // The rows that carry the conversation's current point (R12). `rows` is a new list at every
   // render, so there is nothing to memoise this on.
   const points = pointMarks(rows, point);
+  // What the reader's acts draw that the view's first load did not read (`act-reads.tsx`).
+  // The first draw's rows are the ones the page named (`useIssueTree`'s
+  // `drawnNodes`, over this fold's first state), so the page's own opening and landings draw no
+  // row it did not; from the reader's first unfold, deeper opening, zoom, cycle or key that
+  // takes them to a node on, each draw says the addresses its rows need that the page asks for
+  // nowhere yet (`published.asked`), and the block of each check whose result rows it draws with
+  // their words left out (`TreeNode.wordsOmitted`), and the page reads those (`useIssueTree`). At
+  // 390 px an unfold of a branch below the drawn levels draws one counted line and no row of
+  // its nodes, so it reads nothing; the press on that line draws them, and reads their names and
+  // their checks' results then.
+  const acts = useActReads();
+  const queryClient = useQueryClient();
+  // Project the fold the press will draw before scheduling React. A counted line on a phone
+  // is not a result row, and therefore must not start a check's read.
+  const prefetchChecks = (fold: OpenedBranches) => {
+    const checks = new Set<string>();
+    for (const row of treeRows(rooted, fold, rootedAbove, zoomed ? NARROW_LEVELS : DRAWN_LEVELS)) {
+      if (row.kind !== "node") continue;
+      const check = resultCheckOf(row.node, row.trail);
+      if (check !== undefined && !acts.checks.includes(check)) checks.add(check);
+    }
+    for (const check of checks) {
+      void queryClient.prefetchQuery({
+        ...issueCheckResultsQuery(root.id, { check }),
+        ...EVENT_FRESH,
+      });
+    }
+  };
+  const readerDrew = useRef(false);
+  const asked = published.asked;
+  const drew = acts.drew;
+  useLayoutEffect(() => {
+    if (!readerDrew.current) return;
+    const nodes = rows.flatMap((row) => (row.kind === "node" ? [row] : []));
+    const names = nodeReferences(
+      nodes.map((row) => row.node),
+      []
+    ).filter((reference) => !asked.has(reference));
+    const checks = nodes.flatMap((row) => {
+      const check = resultCheckOf(row.node, row.trail);
+      return check === undefined ? [] : [check];
+    });
+    if (names.length > 0 || checks.length > 0) drew({ checks, names });
+  });
+  // The result rows whose words a check's read an act sent is out for, which draw the busy mark
+  // (`NodeRow`'s `busy`) until it answers: by their check's read, observed and never sent here.
+  const checksOut = useQueries({
+    combine: (answers) =>
+      answers.flatMap((answer, index) =>
+        answer.data === undefined && answer.isFetching ? [acts.checks[index] ?? ""] : []
+      ),
+    queries: acts.checks.map((check) => ({
+      ...issueCheckResultsQuery(root.id, { check }),
+      enabled: false,
+    })),
+  });
+  const busyRows = new Set(
+    rows.flatMap((row) => {
+      if (row.kind !== "node") return [];
+      const check = resultCheckOf(row.node, row.trail);
+      return check !== undefined && checksOut.includes(check) ? [rowKeyOf(row)] : [];
+    })
+  );
 
   // A row the page takes the reader to of its own accord - the node an address names, the open
   // question the page opens on - takes the focus while the outline's other reads are still
@@ -501,47 +578,66 @@ export function IssueTree({
   // set and not as the absence of an opened one: the fold draws the reasoning and the path to
   // an open question of its own accord, so a reader folding one of those shut has nothing to
   // delete and their Fold would do nothing (`tree-fold.ts`'s `closed`).
-  const unfold = useCallback(
-    (id: string, open: boolean) => {
-      setOpened((held) => {
-        const branches = new Set(held.branches);
-        const closed = new Set(held.closed);
-        if (open) {
-          branches.add(id);
-          closed.delete(id);
-        } else {
-          branches.delete(id);
-          closed.add(id);
-        }
-        return { branches, closed, deeper: held.deeper };
-      });
-      // A fold of a branch the address's path holds open lets that branch, and the path below
-      // it, go of the hold for this following, so the fold is drawn.
-      const { ids, landing } = pathHold.current;
-      const at = open ? -1 : ids.indexOf(id);
-      if (at !== -1) {
-        setReleased((held) => ({
-          ids: new Set([...(held.landing === landing ? held.ids : []), ...ids.slice(at)]),
-          landing,
-        }));
+  const unfold = (id: string, open: boolean) => {
+    if (open) {
+      prefetchChecks(
+        cycle === EVERYTHING
+          ? {
+              ...everythingOpened(rooted),
+              closed: withoutIds(openPath(foldedInEverything), [id]),
+            }
+          : {
+              ...shown,
+              branches: new Set(shown.branches).add(id),
+              closed: withoutIds(shown.closed, [id]),
+            }
+      );
+    }
+    // An unfold draws rows the first load may not have named (`readerDrew`).
+    if (open) readerDrew.current = true;
+    setOpened((held) => {
+      const branches = new Set(held.branches);
+      const closed = new Set(held.closed);
+      if (open) {
+        branches.add(id);
+        closed.delete(id);
+      } else {
+        branches.delete(id);
+        closed.add(id);
       }
-      if (cycle !== EVERYTHING) return;
-      setFoldedInEverything((held) => {
-        const next = new Set(held);
-        if (open) next.delete(id);
-        else next.add(id);
-        return next;
-      });
-    },
-    [cycle]
-  );
-  const openDeeper = useCallback((id: string) => {
+      return { branches, closed, deeper: held.deeper };
+    });
+    // A fold of a branch the address's path holds open lets that branch, and the path below
+    // it, go of the hold for this following, so the fold is drawn.
+    const { ids, landing } = pathHold.current;
+    const at = open ? -1 : ids.indexOf(id);
+    if (at !== -1) {
+      setReleased((held) => ({
+        ids: new Set([...(held.landing === landing ? held.ids : []), ...ids.slice(at)]),
+        landing,
+      }));
+    }
+    if (cycle !== EVERYTHING) return;
+    setFoldedInEverything((held) => {
+      const next = new Set(held);
+      if (open) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  };
+  const openDeeper = (id: string) => {
+    prefetchChecks(
+      cycle === EVERYTHING
+        ? { ...everythingOpened(rooted), closed: openPath(foldedInEverything) }
+        : { ...shown, deeper: new Set(shown.deeper).add(id) }
+    );
+    readerDrew.current = true;
     setOpened((held) => ({
       branches: held.branches,
       closed: held.closed,
       deeper: new Set(held.deeper).add(id),
     }));
-  }, []);
+  };
   const pin = useCallback((row: string) => {
     setPinned((held) => {
       const next = new Set(held);
@@ -564,6 +660,7 @@ export function IssueTree({
   const rootId = root.id;
   const zoomTo = useCallback(
     (id: string) => {
+      readerDrew.current = true;
       setZoom(id);
       const lined = id !== rootId;
       const row = focusedRowIn(body.current);
@@ -712,6 +809,8 @@ export function IssueTree({
   // an ask made for the tree as it stood before.
   useEffect(() => {
     if (request === undefined || !takeRequest(request)) return;
+    // A press in the Contents list, which may draw rows the first load did not name.
+    readerDrew.current = true;
     if (request.focusBranch && request.id !== undefined) {
       setZoom(request.id);
       setWanted({ id: request.id });
@@ -727,6 +826,14 @@ export function IssueTree({
     () => pathToTarget(root, { id: root.id, kind: "children" })?.at(-1)?.id,
     [root]
   );
+  // A key that takes the reader to a node, which may draw rows the first load did not name.
+  const revealByKey = useCallback(
+    (id: string) => {
+      readerDrew.current = true;
+      goToNode(id);
+    },
+    [goToNode]
+  );
   useTreeKeymap({
     container: body,
     editing: editing !== undefined,
@@ -740,6 +847,7 @@ export function IssueTree({
       ? {}
       : {
           onChildren: () => {
+            readerDrew.current = true;
             reach(firstChild);
             navigate(buildIssuePath({ key: root.id, kind: "children" }));
           },
@@ -747,6 +855,7 @@ export function IssueTree({
     // The folds made in the last state are the reader's own folds already (`unfold`), which the
     // state the key goes to draws, so the set of them starts empty at each press.
     onCycle: () => {
+      readerDrew.current = true;
       setCycle((held) => (held + 1) % CYCLE_STATES);
       setFoldedInEverything(NO_FOLDS);
     },
@@ -756,7 +865,7 @@ export function IssueTree({
     onOpenDeeper: openDeeper,
     onPin: pin,
     onReport: reportHere,
-    onReveal: goToNode,
+    onReveal: revealByKey,
     onZoom: zoomTo,
     oneNodeAtATime: zoomed,
     readsHeld,
@@ -805,12 +914,13 @@ export function IssueTree({
   // was put off by a frame at each render. The issue itself is no row: an address lands on it for
   // a turn of a thread the history holds (`agents-only.ts`) whose nearest drawn ancestor is the
   // issue (`slots/body.tsx`), and the row it lands on is then the tree's tab stop, where the tree
-  // says what has no row of its own. What the landing says (`landingReport`) is said at the row
-  // once it holds the focus: the focus moving there lets go of what was said before. The page's
-  // own opening on its first row or its question (below) keeps its own rule.
-  const taken = useRef<{ readonly acts: AbortController; readonly key: string } | undefined>(
-    undefined
-  );
+  // says what has no row of its own; where Details takes the focus (`landingYields`), the landing
+  // moves nothing. What the landing says (`landingReport`) is said at the row once it holds the
+  // focus: the focus moving there lets go of what was said before. The page's own opening on its
+  // first row or its question (below) keeps its own rule.
+  const taken = useRef<
+    { readonly acts: AbortController; readonly key: string; readonly yields: boolean } | undefined
+  >(undefined);
   useEffect(() => () => taken.current?.acts.abort(), []);
   const landingAsked = useRef<
     { readonly row: HTMLElement; readonly signal: AbortSignal } | undefined
@@ -820,7 +930,7 @@ export function IssueTree({
     if (landingKey === undefined || targetId === undefined || !focusReveal) return;
     const held = taken.current?.key === landingKey ? taken.current : undefined;
     const loose = focusIsLoose(body.current);
-    if (held !== undefined && (held.acts.signal.aborted || !loose)) return;
+    if (held !== undefined && (held.acts.signal.aborted || held.yields || !loose)) return;
     const selector =
       targetId === rootId
         ? tabStop === undefined
@@ -837,10 +947,15 @@ export function IssueTree({
       if (acted?.signal.aborted === true) {
         // The landing ends as it starts: the reader has acted since the following, and the page
         // stays as they left it.
-        taken.current = { acts: acted, key: landingKey };
+        taken.current = { acts: acted, key: landingKey, yields: false };
         return;
       }
-      taken.current = { acts: abortOnReaderAct(), key: landingKey };
+      if (landingYields) {
+        // Latched for the rest of this landing: Details opening in a later commit starts none.
+        taken.current = { acts: new AbortController(), key: landingKey, yields: true };
+        return;
+      }
+      taken.current = { acts: abortOnReaderAct(), key: landingKey, yields: false };
     }
     // The landing on this row still waits for its frame.
     const asked = landingAsked.current;
@@ -855,6 +970,7 @@ export function IssueTree({
     focusReveal,
     landingKey,
     landingReport,
+    landingYields,
     reportHere,
     rootId,
     rows,
@@ -1260,6 +1376,23 @@ export function IssueTree({
     };
   }, [landing]);
 
+  // A check's results an act sent that failed (`CHECK_RESULTS_LINE`): its line's Retry, over the
+  // tree, takes the focus once for each failure it says (`FailedRead.failure`), as the answer to
+  // the reader's act, and keeps it while the read runs again.
+  const focusedFailures = useRef(new Map<string, number>());
+  const actFailure = failedReads
+    .flatMap((read, index) =>
+      read.key.startsWith(CHECK_RESULTS_LINE)
+        ? [{ failure: read.failure, index, key: read.key }]
+        : []
+    )
+    .find((read) => read.failure > (focusedFailures.current.get(read.key) ?? 0));
+  useEffect(() => {
+    if (actFailure === undefined) return;
+    focusedFailures.current.set(actFailure.key, actFailure.failure);
+    lines.current?.querySelectorAll<HTMLElement>(FAILED_READ_RETRY)[actFailure.index]?.focus();
+  }, [actFailure]);
+
   const outline = (
     <div className="mb-3 flex min-w-0 flex-col">
       {/* Over the tree and never in it: an alert inside the tree would break its structure of
@@ -1355,11 +1488,14 @@ export function IssueTree({
       <div
         aria-label={CONTROL_LABELS.tree}
         className="flex min-w-0 flex-col"
+        // Chords leave an unsettled outline's opening to choose its question before taking focus.
+        data-opening={!readsSettled && rootRow && targetId === undefined ? "pending" : undefined}
         onBlur={releaseFocus}
         // A press in the tree, whose focus the row takes once the press is over (`press`).
         onMouseDown={press.onMouseDown}
         ref={body}
         role="tree"
+        tabIndex={-1}
       >
         {/* A decision's Change and the words typed in it outlive its row's body, which closes
             as the focus leaves the row and opens again as it comes back: the drafts are the
@@ -1367,6 +1503,7 @@ export function IssueTree({
         <ChangeDraftsProvider>
           <TreeRows
             artifacts={artifacts}
+            busy={busyRows}
             context={context}
             cycle={cycle}
             editing={editing}
@@ -1412,6 +1549,17 @@ export function IssueTree({
 
 /** No branch folded in the cycle's last state: the state it starts in each time. */
 const NO_FOLDS: ReadonlySet<string> = new Set();
+
+/** The block id of the check whose result `node` is, by its row's `trail` - the check's row is
+ *  the one above it, whose id is `<slug>#b-<block id>` (`statement-rules.ts`'s `blockNodeId`) -
+ *  where `node` is a result whose read left its words out (`TreeNode.wordsOmitted`), which only
+ *  that check's own read brings (`act-reads.tsx`); undefined for every other row. */
+function resultCheckOf(node: TreeNode, trail: readonly string[]): string | undefined {
+  if (node.type !== "result" || node.wordsOmitted !== true) return undefined;
+  const check = trail.at(-1) ?? "";
+  const cut = check.indexOf("#b-");
+  return cut === -1 || cut + 3 === check.length ? undefined : check.slice(cut + 3);
+}
 
 /**
  * The events of the reader's keys and presses, which the tree counts to tell whether the reader
@@ -1732,13 +1880,6 @@ export function useReleaseFocus({
     [editing, letGo]
   );
 }
-
-/** The widths the tree is read one node at a time at, one level below the node it is on: below
- *  1024 px, where three levels of indent and a row's own words do not fit together. It is
- *  the exact negation of the width the Contents pane is drawn from (`contents-frame.tsx`'s
- *  `CONTENTS_PANE_QUERY`), so no width - a zoomed browser, a fractional device-pixel ratio -
- *  draws the pane beside a tree read one node at a time, or neither. */
-export const ZOOMED_TREE_QUERY = "not all and (min-width: 64rem)";
 
 /** One ask the Contents list makes of the outline (`outline-request.tsx`): the node to go to,
  *  where there is one, and whether Focus branch is on as it asks. `seq` is one past the last

@@ -5,7 +5,7 @@ import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from 
 import { useNavigate } from "react-router-dom";
 
 import { ambiguousItems } from "../../api/client";
-import type { Ask, Comment, IssueDetails, MessageRead } from "../../api/types";
+import type { Ask, Comment, MessageRead } from "../../api/types";
 import {
   type ItemLanding,
   type ItemRoute,
@@ -17,6 +17,7 @@ import { askQuery, commentQuery, messageQuery, referencesQuery } from "../refs/r
 import { prefixReference } from "../refs/text-references";
 import { type AddressTarget, historyItem, type IssueAddress, pathToTarget } from "./issue-address";
 import type { TreeNode } from "./issue-tree";
+import type { PageIssue } from "./slot-props";
 import { useFollowing } from "./slots/following";
 import { type EntryFocus, messageRecord } from "./threads/thread-address";
 
@@ -309,7 +310,7 @@ export function useAddressFallback({
   search,
 }: {
   readonly address: Pick<IssueAddress, "document" | "documentItem" | "target">;
-  readonly issue: IssueDetails;
+  readonly issue: PageIssue;
   readonly reads: ConversationReads;
   readonly readsHeld: boolean;
   readonly reveal: readonly TreeNode[] | undefined;

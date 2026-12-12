@@ -933,7 +933,7 @@ func (s *server) getIssueCoverageV2(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	trees := s.readDisplayTrees(r.Context(), wantsDisplayTrees(r))
-	coverage, err := s.issueCoverage(r.Context(), s.deps.Store.Pool, s.requestReader(r), key, trees)
+	coverage, err := s.issueCoverage(r.Context(), s.deps.Store.Pool, s.requestReader(r), key, true, trees)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -1103,7 +1103,7 @@ func (s *server) listIssueChecksV2(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	trees := s.readDisplayTrees(r.Context(), wantsDisplayTrees(r))
-	read, reader, err := s.readIssueChecks(r.Context(), key, query.At, trees)
+	read, reader, err := s.readIssueChecks(r.Context(), key, query.At, trees, checkReadNarrowing{})
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return

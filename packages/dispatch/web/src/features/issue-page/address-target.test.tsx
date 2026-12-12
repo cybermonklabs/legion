@@ -100,8 +100,8 @@ function Page({ held }: { readonly held: Held }): ReactNode {
 
 /**
  * The stage at `/messages/<id>` at 1440 px, the outline read from `conversation`, every read of
- * Threads answered, and R12's lookups answered: the message route with the thread between agents,
- * the other two with their `404`.
+ * Threads answered, and R12's lookups answered: the message route with that message's thread
+ * from `conversation`, the other two with their `404`.
  */
 function drawMessage(
   id: string,
@@ -117,9 +117,15 @@ function drawMessage(
   answerRequests(
     http.get("/api/v1/asks/:id", () => Response.json(ask404Body, { status: 404 })),
     http.get("/api/v1/comments/:id", () => Response.json(comment404Body, { status: 404 })),
-    http.get("/api/v1/messages/:id", () =>
-      Response.json({ message: BETWEEN_AGENTS.message, replies: BETWEEN_AGENTS.replies })
-    ),
+    http.get("/api/v1/messages/:id", async ({ params }) => {
+      const id = String(params.id);
+      const thread = (await conversation).find(
+        ({ message, replies }) => message.id === id || replies?.some((reply) => reply.id === id)
+      );
+      return thread === undefined
+        ? Response.json({ code: "NOT_FOUND", error: "No such message" }, { status: 404 })
+        : Response.json(thread);
+    }),
     http.get("/api/v1/issues/:key/messages", ({ request }) =>
       new URL(request.url).searchParams.get("person") === "none" ? Response.json(agents) : undefined
     )

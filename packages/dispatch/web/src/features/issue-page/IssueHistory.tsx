@@ -1,15 +1,13 @@
-import {
-  replaceEqualDeep,
-  useInfiniteQuery,
-  useQuery,
-  useQueryClient,
-} from "@tanstack/react-query";
+import { useInfiniteQuery, useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 
-import { api } from "../../api/client";
-import { type EventPages, mergeEventPages } from "../../api/event-feed";
-import { handoffsQuery, issueResultsQuery, issueStepsQuery } from "../../api/queries";
-import type { IssueDetails, UserState } from "../../api/types";
+import {
+  handoffsQuery,
+  issueAsksQuery,
+  issueCheckResultsQuery,
+  issueStepsQuery,
+} from "../../api/queries";
+import type { UserState } from "../../api/types";
 import { abortOnReaderAct } from "../../components/reader-acts";
 import { useLeavingWatch } from "../../hooks/useFocusHandOff";
 import { compareTimestamps } from "../../lib/timestamps";
@@ -35,11 +33,10 @@ import {
   useHistoryLanding,
   useHistoryLandings,
 } from "./history-landing";
-import { historyLogKey, issueUnreadBoundaryQuery } from "./history-log";
+import { historyLogQuery, issueUnreadBoundaryQuery } from "./history-log";
 import {
   addressedPlace,
   buildHistory,
-  HISTORY_EXCLUDED_TYPES,
   HISTORY_PAGE,
   historyBlocks,
   historyDownTo,
@@ -48,13 +45,13 @@ import {
 } from "./history-model";
 import { comparePlaces, type HistoryPlace } from "./history-place";
 import { HistoryTasks } from "./history-tasks";
+import { DETAILS_ATTRIBUTE } from "./margin-slot";
 import { useOutlineWriter } from "./outline-writer";
 import { authorText, pageChrome } from "./page-structure";
-import { ANSWER_LINES, CONTROL_LABELS } from "./page-words";
+import { ANSWER_LINES, CONTROL_LABELS, STATE_LINES } from "./page-words";
 import { scrollingAncestor } from "./scroll-box";
-
-/** How many events a page of the log holds, as the server answers it. */
-const PAGE = 200;
+import type { PageIssue } from "./slot-props";
+import { issueCommentsQuery, issueMessagesQuery } from "./useIssueTree";
 
 /** A day's line, the prototype's `.hdl`: 12 px on 18 px at weight 600 in the muted grey, 5 px
  *  above and below, its words as written. */
@@ -132,7 +129,7 @@ export function IssueHistory({
   /** The handoffs the reader folded on the issue's page, which `DetailsHistory` holds
    *  (`useHandoffFold`), so a fold outlives this list. */
   fold: HandoffFold;
-  issue: IssueDetails;
+  issue: PageIssue;
   /** The turn the address names, which the list marks, draws and brings into view once for each
    *  following of that address. */
   item: AddressedTurn | undefined;
@@ -150,26 +147,7 @@ export function IssueHistory({
   // The history's own filtered read of the log, leaving out the post-write event types it never
   // draws (`HISTORY_EXCLUDED_TYPES`), under its own key so it never shares Activity's unfiltered
   // cache. `eventRefreshTargets` invalidates `["events", issueKey]`, which covers this key too.
-  const log = useInfiniteQuery({
-    initialPageParam: null as number | null,
-    queryKey: historyLogKey(issueKey),
-    queryFn: ({ pageParam }) =>
-      api.getIssueEvents(
-        issueKey,
-        pageParam === null
-          ? { exclude_types: HISTORY_EXCLUDED_TYPES, limit: PAGE, order: "desc" }
-          : { before: pageParam, exclude_types: HISTORY_EXCLUDED_TYPES, limit: PAGE }
-      ),
-    // A page can hold more than the server's 200 once a read of this key's own log sits above a
-    // full response (mergeEventPages); it is still a full page with older events beneath it.
-    getNextPageParam: (page) => (page.length >= PAGE ? page.at(-1)?.seq : undefined),
-    // A refetch whose read predates an event held in page 0 must not take that event back.
-    structuralSharing: (current, incoming) =>
-      replaceEqualDeep(
-        current,
-        mergeEventPages(current as EventPages | undefined, incoming as EventPages)
-      ),
-  });
+  const log = useInfiniteQuery(historyLogQuery(issueKey));
   // The first event of the whole log past the reader's read mark, shared with the Conversation
   // tab under its key: every thread carries `seq` 0, since the filtered log leaves out the events
   // that write a post, so its first turn's `created_at` against this moment tells whether the
@@ -179,25 +157,24 @@ export function IssueHistory({
     enabled: visitMark > 0 && issue.last_seq > visitMark,
   });
   const unreadFrom = unreadBoundary.data?.[0]?.created_at;
-  // The outline's own reads, under its keys, so the threads cost no request of their own: never
-  // stale here, since the outline's own reads and every invalidation keep them current, so an
-  // open of Details reads the cache however long ago the outline read it. The asks tell a reply
-  // under a question, the outline's, from one under an approval request.
+  // The issue's threads the history draws, read whole as Details opens, under the keys the
+  // outline reads them by (`useIssueTree.ts`), so a view that read them whole - Conversation the
+  // comments, Spec and Decisions the asks - costs this none, and an open of Details reads the
+  // cache however long ago the view read it: never stale here, since the view's own reads and
+  // every invalidation keep them current. No view reads the whole messages list, which holds
+  // the threads the history draws and the outline leaves out, and only Conversation the whole
+  // comments, so the opening of Details is the act that reads them.
+  // The asks tell a reply under a question, the outline's, from one under an approval
+  // request.
   const comments = useQuery({
-    queryFn: () => api.listComments(issueKey),
-    queryKey: ["comments", issueKey],
+    ...issueCommentsQuery(issueKey),
     staleTime: Number.POSITIVE_INFINITY,
   });
   const messages = useQuery({
-    queryFn: () => api.listIssueMessages(issueKey),
-    queryKey: ["issue-messages", issueKey],
+    ...issueMessagesQuery(issueKey),
     staleTime: Number.POSITIVE_INFINITY,
   });
-  const asks = useQuery({
-    queryFn: () => api.listIssueAsks(issueKey, "all"),
-    queryKey: ["asks", issueKey],
-    staleTime: Number.POSITIVE_INFINITY,
-  });
+  const asks = useQuery({ ...issueAsksQuery(issueKey), staleTime: Number.POSITIVE_INFINITY });
   // The runs of the issue's steps, each one entry, read as the Steps tab reads them: through its
   // catch-up while Details is open (`useCatchUp`), and through Retry, never on their own - the
   // query is never enabled and has no retry policy, so the catch-up's read is the one request
@@ -214,19 +191,40 @@ export function IssueHistory({
   const handoffs = useQuery(handoffsQuery(issueKey));
   const issueState = stateForIssue(state, issueKey);
   const events = useMemo(() => log.data?.pages.flat() ?? [], [log.data]);
-  // Whether the log holds a refused check's line, the one line that names a check's block.
-  const refusesCheck = events.some(
-    (event) => event.type === "block.invalid" && event.payload.block_type === "check"
+  // The blocks of the checks the log's refused-check lines name, the one line that names a
+  // check's block.
+  const refusedChecks = useMemo(
+    () => [
+      ...new Set(
+        events.flatMap((event) =>
+          event.type === "block.invalid" && event.payload.block_type === "check"
+            ? [event.payload.block_id]
+            : []
+        )
+      ),
+    ],
+    [events]
   );
-  // The outline's own read of the issue's checks, under its key and with its options
-  // (`useIssueTree.ts`), so the cache answers it wherever the outline has read it: a refused
-  // check's line names the check's block by the check's words instead of its id
-  // (`historyBlocks`). A history that holds no such line sends no read of it.
-  const results = useQuery({
-    ...issueResultsQuery(issueKey),
-    ...EVENT_FRESH,
-    enabled: refusesCheck,
+  // Each such check's words alone, with no result (`results?check=<block id>&results=none`),
+  // as the history reads a check's words and nothing else
+  // (`historyBlocks`): a refused check's line names the check's block by its words instead of
+  // its id. Under the per-check key with its result mode, so Verification's whole read of the
+  // same check never shares this answer. A history that holds no such line sends none of it.
+  const refused = useQueries({
+    combine: (answers) => ({
+      checks: answers.flatMap((answer) => answer.data?.checks ?? []),
+      held: answers.every((answer) => answer.data !== undefined),
+      reads: answers,
+    }),
+    queries: refusedChecks.map((check) => ({
+      ...issueCheckResultsQuery(issueKey, { check, results: "none" }),
+      ...EVENT_FRESH,
+    })),
   });
+  // The failure each of those reads' lines last gave the focus for, by the line's key, and the
+  // box the lines stand in (`threadLines`, below).
+  const saidFailures = useRef(new Map<string, number>());
+  const threadLinesBox = useRef<HTMLDivElement | null>(null);
   // When the oldest event read so far was made, while older pages remain: a thread that began
   // before it waits for its page (`HistoryInput.loadedFrom`).
   const older = log.hasNextPage;
@@ -252,13 +250,13 @@ export function IssueHistory({
     // The outline's own ask input (`tree-drafts.ts`), so no turn is in both or neither.
     const everyAsk = issueAsks(issue.open_asks, asks.data);
     // The blocks are known once every read they come from has answered: the asks read, and the
-    // results read where a line names a check's block. A read that failed before it answered
-    // holds no answer, so until it does no line says that a block is gone.
-    const answered = asks.data !== undefined && (!refusesCheck || results.data !== undefined);
+    // read of each check a line names the block of. A read that failed before it answered holds
+    // no answer, so until it does no line says that a block is gone.
+    const answered = asks.data !== undefined && refused.held;
     return buildHistory({
       artifacts: issue.artifacts ?? [],
       asks: everyAsk,
-      blocks: answered ? historyBlocks(issueKey, everyAsk, results.data?.checks ?? []) : undefined,
+      blocks: answered ? historyBlocks(issueKey, everyAsk, refused.checks) : undefined,
       comments: comments.data,
       events,
       handoffs: handoffs.data,
@@ -283,8 +281,8 @@ export function IssueHistory({
     kept,
     loadedFrom,
     messages.data,
-    refusesCheck,
-    results.data,
+    refused.checks,
+    refused.held,
     runs.data,
     today,
     unreadFrom,
@@ -780,9 +778,42 @@ export function IssueHistory({
   ) : null;
   // Show more reads busy while the history reads older pages for the next entries it draws.
   const readsPage = short && !stopped;
+  // Each read of what the history draws beside its log that stands failed (`standsFailed`): the
+  // comments, the messages and the asks Details' opening read, and each refused check's words,
+  // each with a Retry that asks that read alone again, under the heading, as the log's own line
+  // stands. A line's Retry takes the focus once for each
+  // failure it says, where the focus is in Details or nowhere, as the answer to the opening.
+  const threadLines = [
+    { key: "comments", message: STATE_LINES.comments_unreadable, read: comments },
+    { key: "messages", message: STATE_LINES.messages_unreadable, read: messages },
+    { key: "asks", message: STATE_LINES.asks_unreadable, read: asks },
+    ...refused.reads.map((read, index) => ({
+      key: `check:${refusedChecks[index] ?? ""}`,
+      message: STATE_LINES.results_unreadable,
+      read,
+    })),
+  ].filter(({ read }) => standsFailed(read));
+  const threadFailure = threadLines.find(
+    ({ key, read }) => read.errorUpdateCount > (saidFailures.current.get(key) ?? 0)
+  );
+  // biome-ignore lint/correctness/useExhaustiveDependencies: `threadFailure` is new on each render; its key and count are what the effect acts on
+  useEffect(() => {
+    if (threadFailure === undefined) return;
+    saidFailures.current.set(threadFailure.key, threadFailure.read.errorUpdateCount);
+    const active = document.activeElement;
+    const details = threadLinesBox.current?.closest(`aside[${DETAILS_ATTRIBUTE}]`);
+    if (active !== null && active !== document.body && details?.contains(active) !== true) return;
+    threadLinesBox.current
+      ?.querySelector<HTMLElement>(`[data-history-read="${threadFailure.key}"] button`)
+      ?.focus();
+  }, [threadFailure?.key, threadFailure?.read.errorUpdateCount]);
+  // The history reads busy while a read it draws from is out (`settled`): the threads Details'
+  // opening read come in after its log, and its loading line stands until the log answers.
+  const busy = !settled || refused.reads.some((read) => read.isPending);
 
   return (
     <section
+      aria-busy={busy || undefined}
       aria-label={CONTROL_LABELS.history}
       className="flex min-w-0 flex-col gap-1 outline-none"
       data-testid="issue-history"
@@ -798,6 +829,21 @@ export function IssueHistory({
         {CONTROL_LABELS.history}
       </h2>
       {nextPageFailed ? null : failed}
+      {threadLines.length === 0 ? null : (
+        <div className="flex min-w-0 flex-col gap-1" ref={threadLinesBox}>
+          {threadLines.map(({ key, message, read }) => (
+            <div data-history-read={key} key={key}>
+              <DetailsErrorLine
+                error={read.error}
+                failure={read.errorUpdateCount}
+                message={message}
+                onRetry={() => void read.refetch({ cancelRefetch: false })}
+                retrying={read.isFetching}
+              />
+            </div>
+          ))}
+        </div>
+      )}
       <HistoryTasks
         handoffId={addressedHandoff?.id}
         handoffs={handoffs}

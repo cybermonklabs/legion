@@ -8,15 +8,21 @@ import type { MarginOwner } from "./useMarginItems";
 
 /**
  * Every anchored ask on the visible artifact. Document-owned asks arrive from the artifact
- * endpoint; issue-owned asks retain the single per-issue history query.
+ * endpoint; issue-owned asks retain the single per-issue history query. `reads` sends that query:
+ * true by default, as on every page; false observes it unsent, drawing whatever answer the cache
+ * holds (the new issue page's shut Details, `useMarginSheet`).
  */
-export function useAnsweredAsks(owner: MarginOwner | undefined, artifactID: string | undefined) {
+export function useAnsweredAsks(
+  owner: MarginOwner | undefined,
+  artifactID: string | undefined,
+  reads = true
+) {
   const freshness = useNewIssuePageFreshness();
   // The issue's rows carry more fields than the artifact's, and AskWithTrees declares the
   // optional write_recipients of a write's answer, so neither list type is the other's subtype
   // and the query's data type is named here as the type both lists are assignable to.
   const query = useQuery<AskWithTrees[]>({
-    enabled: owner !== undefined,
+    enabled: owner !== undefined && reads,
     queryFn: () => {
       if (owner === undefined) {
         throw new Error("Answered asks require a margin owner.");

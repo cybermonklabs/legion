@@ -109,6 +109,13 @@ func (s *server) loadInboxAskFollowers(ctx context.Context, q queryer, askIDs []
 // transaction, because the reach read ends with a listener call (loadAskReaches). The replies'
 // blocks are read for who.
 func (s *server) loadAskThreads(ctx context.Context, who model.Actor, askIDs []string, reader *displayTreeReader) (map[string]askThread, error) {
+	return s.loadAskThreadsWith(ctx, who, askIDs, reader, nil)
+}
+
+// loadAskThreadsWith is loadAskThreads that hydrates and shapes only the replies whole names
+// after their visible reply blocks are read (nil keeps every reply). The other replies are
+// answered as heads, so neither their side metadata nor their text trees are read.
+func (s *server) loadAskThreadsWith(ctx context.Context, who model.Actor, askIDs []string, reader *displayTreeReader, whole func(askID string, replies []model.Comment) map[string]bool) (map[string]askThread, error) {
 	threads := make(map[string]askThread, len(askIDs))
 	for _, askID := range askIDs {
 		threads[askID] = askThread{
@@ -123,9 +130,26 @@ func (s *server) loadAskThreads(ctx context.Context, who model.Actor, askIDs []s
 	}
 
 	q := s.deps.Store.Pool
-	replies, err := s.loadInboxAskReplyChains(ctx, q, who, askIDs)
+	replies, err := s.loadInboxAskReplyChains(ctx, q, who, askIDs, whole == nil)
 	if err != nil {
 		return nil, err
+	}
+	var wholes map[string]map[string]bool
+	if whole != nil {
+		wholes = make(map[string]map[string]bool, len(askIDs))
+		var kept []*model.Comment
+		for _, askID := range askIDs {
+			chain := replies[askID]
+			wholes[askID] = whole(askID, chain)
+			for index := range chain {
+				if wholes[askID][chain[index].ID] {
+					kept = append(kept, &chain[index])
+				}
+			}
+		}
+		if err := s.hydrateCommentMetadata(ctx, q, kept); err != nil {
+			return nil, err
+		}
 	}
 	edits, err := s.loadAskEditsByAsk(ctx, q, askIDs)
 	if err != nil {
@@ -143,7 +167,18 @@ func (s *server) loadAskThreads(ctx context.Context, who model.Actor, askIDs []s
 	// request that asked for them, so the replies' and the rewordings' texts ride in that one
 	// read of the table and what it did not hold is stored back once.
 	for askID, thread := range threads {
-		thread.Replies = shapedComments(replies[askID], reader)
+		if whole == nil {
+			thread.Replies = shapedComments(replies[askID], reader)
+		} else {
+			kept := wholes[askID]
+			thread.Replies = make([]shapedComment, len(replies[askID]))
+			for index, reply := range replies[askID] {
+				thread.Replies[index].Comment = reply
+				if kept[reply.ID] {
+					thread.Replies[index].shape(reader)
+				}
+			}
+		}
 		thread.Edits = askEditReads(edits[askID], reader)
 		thread.Followers = followers[askID]
 		thread.askReach = reaches[askID]
@@ -224,8 +259,9 @@ func scanAskReaches(ctx context.Context, q queryer, askIDs []string) (map[string
 }
 
 // loadInboxAskReplyChains groups inboxAskReplyChainsQuery's rows by the ask each belongs to,
-// preserving the query's order within a thread, each reply's block read for who.
-func (s *server) loadInboxAskReplyChains(ctx context.Context, q queryer, who model.Actor, askIDs []string) (map[string][]model.Comment, error) {
+// preserving the query's order within a thread. Heads pages defer mentions and deliveries
+// (details=false), but always hydrate the same reply blocks for who before classification.
+func (s *server) loadInboxAskReplyChains(ctx context.Context, q queryer, who model.Actor, askIDs []string, details bool) (map[string][]model.Comment, error) {
 	replies := make(map[string][]model.Comment, len(askIDs))
 	for _, askID := range askIDs {
 		replies[askID] = []model.Comment{}
@@ -255,7 +291,12 @@ func (s *server) loadInboxAskReplyChains(ctx context.Context, q queryer, who mod
 	for index := range comments {
 		unhydrated[index] = comments[index].comment
 	}
-	hydrated, err := s.hydrateCommentSideTables(ctx, q, who, unhydrated)
+	hydrated := unhydrated
+	if details {
+		hydrated, err = s.hydrateCommentSideTables(ctx, q, who, unhydrated)
+	} else {
+		err = hydrateCommentReplyBlocks(ctx, q, who, commentPointers(unhydrated)...)
+	}
 	if err != nil {
 		return nil, fmt.Errorf("hydrate inbox ask replies: %w", err)
 	}

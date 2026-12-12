@@ -251,22 +251,25 @@ const PX_PER_REM = 16;
 const WIDTH_CLAUSE = /^\(\s*(?:(min|max)-width\s*:|width\s*(<=?|>=?))\s*(\d*\.?\d+)(px|rem)\s*\)$/;
 
 /** Whether a viewport `widthPx` wide, for a reader at whose default font a `rem` is `remPx`
- *  pixels, matches `query`, which holds when every clause it joins with `and` holds. A bound
- *  holds at its own edge, as a browser's does, and so `<=` and `>=` do; `<` and `>` do not. A
- *  clause of any other kind throws, naming the query, because a guessed answer would let a row
- *  pass on a layout that no real screen draws. */
+ *  pixels, matches `query`: width clauses joined with `and`, optionally preceded by `not all and`
+ *  to negate the whole conjunction. A bound holds at its own edge, as a browser's does, and so
+ *  `<=` and `>=` do; `<` and `>` do not. A clause of any other kind throws, naming the query,
+ *  because a guessed answer would let a row pass on a layout that no real screen draws. */
 function viewportMatches(widthPx: number, remPx: number, query: string): boolean {
-  return query.split(/\s+and\s+/i).every((clause) => {
+  const negation = /^\s*not\s+all\s+and\s+/i.exec(query);
+  const widthQuery = negation === null ? query : query.slice(negation[0].length);
+  const matches = widthQuery.split(/\s+and\s+/i).reduce((matches, clause) => {
     const match = WIDTH_CLAUSE.exec(clause.trim());
     if (match === null) throw new Error(`stubViewport cannot read the media query "${query}"`);
     const [, bound, range, value, unit] = match;
     const px = Number(value) * (unit === "rem" ? remPx : 1);
     const operator = range ?? (bound === "min" ? ">=" : "<=");
-    if (operator === "<") return widthPx < px;
-    if (operator === "<=") return widthPx <= px;
-    if (operator === ">") return widthPx > px;
-    return widthPx >= px;
-  });
+    if (operator === "<") return matches && widthPx < px;
+    if (operator === "<=") return matches && widthPx <= px;
+    if (operator === ">") return matches && widthPx > px;
+    return matches && widthPx >= px;
+  }, true);
+  return negation === null ? matches : !matches;
 }
 
 /** Answers each media query as a real viewport `widthPx` wide does, until the restore it returns

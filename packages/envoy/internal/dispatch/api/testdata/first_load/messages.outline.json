@@ -1,0 +1,266 @@
+{
+  "request": "GET /api/v1/issues/FLD-1/messages?outline=true",
+  "as": "alice, signed in",
+  "headers": {"Dispatch-Trees": "1"},
+  "status": 200,
+  "etag": null,
+  "body": [
+    {
+      "message": {
+        "id": "00000000-0000-4000-8000-000000000001",
+        "issue_key": "FLD-1",
+        "author": {
+          "kind": "user",
+          "id": "alice",
+          "proven": true
+        },
+        "body": "One.\n\nTwo.",
+        "target": null,
+        "in_reply_to": null,
+        "broadcast_id": null,
+        "created_at": "2000-01-01T00:00:01Z",
+        "edited_at": null,
+        "deleted_at": null,
+        "deleted_by": null,
+        "deliveries": [],
+        "body_tree": {
+          "type": "doc",
+          "content": [
+            {
+              "type": "paragraph",
+              "content": [
+                {
+                  "type": "text",
+                  "text": "One."
+                }
+              ]
+            },
+            {
+              "type": "paragraph",
+              "content": [
+                {
+                  "type": "text",
+                  "text": "Two."
+                }
+              ]
+            }
+          ]
+        },
+        "reply_block": null
+      },
+      "replies": [
+        {
+          "id": "00000000-0000-4000-8000-000000000002",
+          "issue_key": "FLD-1",
+          "author": {
+            "kind": "session",
+            "id": "ses-implementer"
+          },
+          "body": "An agent's answer to one and two.",
+          "target": null,
+          "in_reply_to": "00000000-0000-4000-8000-000000000001",
+          "broadcast_id": null,
+          "created_at": "2000-01-01T00:00:02Z",
+          "edited_at": null,
+          "deleted_at": null,
+          "deleted_by": null,
+          "deliveries": [],
+          "body_tree": {
+            "type": "doc",
+            "content": [
+              {
+                "type": "paragraph",
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "An agent's answer to one and two."
+                  }
+                ]
+              }
+            ]
+          },
+          "reply_block": null
+        },
+        {
+          "id": "00000000-0000-4000-8000-000000000003",
+          "issue_key": "FLD-1",
+          "author": {
+            "kind": "user",
+            "id": "bob",
+            "proven": true
+          },
+          "body": "Quoting two, and adding three.",
+          "target": null,
+          "in_reply_to": "00000000-0000-4000-8000-000000000001",
+          "broadcast_id": null,
+          "created_at": "2000-01-01T00:00:03Z",
+          "edited_at": null,
+          "deleted_at": null,
+          "deleted_by": null,
+          "deliveries": [],
+          "body_tree": {
+            "type": "doc",
+            "content": [
+              {
+                "type": "paragraph",
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "Quoting two, and adding three."
+                  }
+                ]
+              }
+            ]
+          },
+          "reply_block": {
+            "node": "message/00000000-0000-4000-8000-000000000001#b2",
+            "ref": "dispatch://FLD-1/message/00000000-0000-4000-8000-000000000001#b-b2",
+            "block_id": "b2",
+            "text": "Two.",
+            "removed": false,
+            "quote": "Two",
+            "occurrence": 0,
+            "text_tree": {
+              "type": "doc",
+              "content": [
+                {
+                  "type": "paragraph",
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "Two."
+                    }
+                  ]
+                }
+              ]
+            }
+          }
+        },
+        {
+          "id": "00000000-0000-4000-8000-000000000004",
+          "issue_key": "FLD-1",
+          "author": {
+            "kind": "user",
+            "id": "alice",
+            "proven": true
+          },
+          "body": "Quoting the quote, which is on text already.",
+          "target": null,
+          "in_reply_to": "00000000-0000-4000-8000-000000000003",
+          "broadcast_id": null,
+          "created_at": "2000-01-01T00:00:04Z",
+          "edited_at": null,
+          "deleted_at": null,
+          "deleted_by": null,
+          "deliveries": [],
+          "body_tree": {
+            "type": "doc",
+            "content": [
+              {
+                "type": "paragraph",
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "Quoting the quote, which is on text already."
+                  }
+                ]
+              }
+            ]
+          },
+          "reply_block": {
+            "node": "message/00000000-0000-4000-8000-000000000003#b1",
+            "ref": "dispatch://FLD-1/message/00000000-0000-4000-8000-000000000003#b-b1",
+            "block_id": "b1",
+            "text": "Quoting two, and adding three.",
+            "removed": false,
+            "quote": "Quoting two",
+            "occurrence": 0,
+            "text_tree": {
+              "type": "doc",
+              "content": [
+                {
+                  "type": "paragraph",
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "Quoting two, and adding three."
+                    }
+                  ]
+                }
+              ]
+            }
+          }
+        }
+      ]
+    },
+    {
+      "message": {
+        "id": "00000000-0000-4000-8000-000000000005",
+        "issue_key": "FLD-1",
+        "author": {
+          "kind": "session",
+          "id": "session-0123456789abcdef"
+        },
+        "body": "A note from the agent.",
+        "target": null,
+        "in_reply_to": null,
+        "broadcast_id": null,
+        "created_at": "2000-01-01T00:00:05Z",
+        "edited_at": null,
+        "deleted_at": null,
+        "deleted_by": null,
+        "deliveries": [],
+        "body_tree": {
+          "type": "doc",
+          "content": [
+            {
+              "type": "paragraph",
+              "content": [
+                {
+                  "type": "text",
+                  "text": "A note from the agent."
+                }
+              ]
+            }
+          ]
+        },
+        "reply_block": null
+      },
+      "replies": [
+        {
+          "id": "00000000-0000-4000-8000-000000000006",
+          "issue_key": "FLD-1",
+          "author": {
+            "kind": "user",
+            "id": "alice",
+            "proven": true
+          },
+          "body": "A person answers the note.",
+          "target": null,
+          "in_reply_to": "00000000-0000-4000-8000-000000000005",
+          "broadcast_id": null,
+          "created_at": "2000-01-01T00:00:06Z",
+          "edited_at": null,
+          "deleted_at": null,
+          "deleted_by": null,
+          "deliveries": [],
+          "body_tree": {
+            "type": "doc",
+            "content": [
+              {
+                "type": "paragraph",
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "A person answers the note."
+                  }
+                ]
+              }
+            ]
+          },
+          "reply_block": null
+        }
+      ]
+    }
+  ]
+}

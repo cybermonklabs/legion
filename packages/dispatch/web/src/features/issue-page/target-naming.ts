@@ -1,5 +1,5 @@
 import { artifactAtAddress, primarySpec, roleDocument } from "../../api/issue-cache";
-import type { Artifact, DisplayTree, IssueDetails, ReferenceTarget } from "../../api/types";
+import type { Artifact, DisplayTree, ReferenceTarget } from "../../api/types";
 import { blockWords } from "../decision-card/block-words";
 import { storedReading } from "../decision-card/stored-reading";
 import { type AgentText, actorLabelText } from "../refs/AgentName";
@@ -10,6 +10,7 @@ import { buildDispatchReference, issueOrDocumentTitle, parseNodeReference } from
 import { firstWordedBlock } from "../refs/tree-fragment";
 import type { IssueTreeReads, NodeChip } from "./issue-tree";
 import { NODE_TYPE_NAMES, NODE_TYPES, type NodeType, PRESET_NAMES } from "./page-words";
+import type { PageIssue } from "./slot-props";
 import { blockNodeId, nodeIdOf, titleReading } from "./statement-rules";
 
 /**
@@ -370,7 +371,7 @@ export function chipNaming(chips: Iterable<NodeChip>): Omit<PublishedReferences,
  * nothing titles is published by that word as well.
  */
 export function documentReading(
-  issue: IssueDetails,
+  issue: PageIssue,
   own: Pick<Artifact, "id"> | undefined,
   title: string | undefined
 ): ReferenceNameReading {
@@ -400,7 +401,7 @@ export function documentReading(
  * a decision is a `decision` block of the spec or of another document, and a decisions document
  * an earlier release stored is named by the page's word for a document too.
  */
-function documentWord(issue: IssueDetails, document: Pick<Artifact, "id"> | undefined): string {
+function documentWord(issue: PageIssue, document: Pick<Artifact, "id"> | undefined): string {
   if (document === undefined) return NODE_TYPE_NAMES.document;
   if (document.id === primarySpec(issue)?.id) return PRESET_NAMES.spec;
   for (const role of ["plan", "verification"] as const) {

@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/url"
 	"slices"
 	"strconv"
 	"strings"
@@ -24,15 +25,18 @@ import (
 
 // listComments answers an issue's comment list, scoped by ?artifact= to the comments anchored
 // in one of its documents. Under order=activity it answers threads, and the artifact scope
-// applies to the root so the page keeps its replies.
+// applies to the root so the page keeps its replies; replies=heads
+// answers that page with each reply that joins its parent's record as its head
+// (readCommentThreadHeadsPage), under a validator and a kept answer of its own.
 func (s *server) listComments(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) {
 		return
 	}
+	query := r.URL.Query()
 	s.answerCommentList(
-		w, r,
+		w, r, query,
 		issueOwner(r.PathValue("key")),
-		strings.TrimSpace(r.URL.Query().Get("artifact")),
+		strings.TrimSpace(query.Get("artifact")),
 		r.PathValue("key"),
 	)
 }
@@ -80,15 +84,21 @@ func (s *server) listComments(w http.ResponseWriter, r *http.Request) {
 // it goes out under an ETag over the cut and its own bytes, kept under no key
 // (writePastListAnswer). An issue's list at a cut answers no page of threads
 // (refuseThreadPageAtCut).
-func (s *server) answerCommentList(w http.ResponseWriter, r *http.Request, owner owner, artifactFilter, name string) {
+func (s *server) answerCommentList(w http.ResponseWriter, r *http.Request, query url.Values, owner owner, artifactFilter, name string) {
 	var page *threadPage
+	heads := false
 	if owner.IssueKey != nil {
 		// Only the issue route accepts paging parameters, and only at the present.
 		if refuseThreadPageAtCut(w, r) {
 			return
 		}
 		var err error
-		page, err = parseThreadPage(r.URL.Query(), "in")
+		page, err = parseThreadPage(query, "in")
+		if err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+		heads, err = parseRepliesHeads(query, page != nil, "order=activity")
 		if err != nil {
 			s.writeHandlerError(w, r, err)
 			return
@@ -104,7 +114,7 @@ func (s *server) answerCommentList(w http.ResponseWriter, r *http.Request, owner
 			s.writeHandlerError(w, r, err)
 			return
 		}
-		etag := s.commentListETag(owner, artifactFilter, basis, trees, page)
+		etag := s.commentListETag(owner, artifactFilter, basis, trees, page, heads)
 		if answerNotModified(w, r, etag) {
 			return
 		}
@@ -130,6 +140,8 @@ func (s *server) answerCommentList(w http.ResponseWriter, r *http.Request, owner
 			reads = shapedComments(comments, reader)
 			reader.resolve()
 		}
+	} else if heads {
+		reads, err = s.readCommentThreadHeadsPage(r.Context(), *owner.IssueKey, artifactFilter, *page, trees)
 	} else {
 		reads, err = s.readCommentThreadPage(r.Context(), *owner.IssueKey, artifactFilter, *page, trees)
 	}
@@ -199,8 +211,9 @@ func (s *server) readCommentListBasis(ctx context.Context, owner owner) (comment
 // part, then the hash of them. Unlike the feed's, it names its owner, so two lists standing at
 // one count never share a validator. An issue's key alone does not name it, since a new issue
 // takes the key of one gone (answerCommentList), so its created_at is written beside the key as
-// eventFeedETag writes it.
-func (s *server) commentListETag(owner owner, artifactFilter string, basis commentListBasis, trees bool, page *threadPage) string {
+// eventFeedETag writes it. A page under replies=heads hashes that option too, which no other read
+// does, so every other validator is the one it was.
+func (s *server) commentListETag(owner owner, artifactFilter string, basis commentListBasis, trees bool, page *threadPage, heads bool) string {
 	hash := sha256.New()
 	_, _ = fmt.Fprintf(hash, "issue=%s\ncreated=%d\nartifact=%s\nfilter=%s\nwatermark=%d\nlast_seq=%d\n",
 		deref(owner.IssueKey), basis.createdAt.UnixMicro(), deref(owner.ArtifactID), artifactFilter, basis.watermark, basis.lastSeq)
@@ -211,6 +224,9 @@ func (s *server) commentListETag(owner owner, artifactFilter string, basis comme
 		}
 		_, _ = fmt.Fprintf(hash, "order=activity\nlimit=%d\nbefore=%q\nauthor=%q\nperson=%q\n",
 			page.limit, before, page.author, page.person)
+	}
+	if heads {
+		_, _ = fmt.Fprintf(hash, "replies=heads\n")
 	}
 	return s.listETag(hash, trees)
 }
@@ -647,32 +663,48 @@ func scanComment(row pgx.Row, extra ...any) (model.Comment, error) {
 	return comment, nil
 }
 
-// hydrateCommentSideTables reads a page's mentions and delivery attempts in one statement,
-// then loads the blocks its replies answer for who.
+// commentPointers addresses each comment in place for batched hydration.
+func commentPointers(comments []model.Comment) []*model.Comment {
+	pointers := make([]*model.Comment, len(comments))
+	for index := range comments {
+		pointers[index] = &comments[index]
+	}
+	return pointers
+}
+
+// hydrateCommentSideTables reads all mentions, deliveries and visible reply blocks. Detail,
+// default and write responses retain this full hydration.
 func (s *server) hydrateCommentSideTables(ctx context.Context, q queryer, who model.Actor, comments []model.Comment) ([]model.Comment, error) {
+	pointers := commentPointers(comments)
+	if err := s.hydrateCommentMetadata(ctx, q, pointers); err != nil {
+		return nil, err
+	}
+	if err := hydrateCommentReplyBlocks(ctx, q, who, pointers...); err != nil {
+		return nil, err
+	}
+	return comments, nil
+}
+
+// hydrateCommentMetadata reads mentions and delivery attempts only for the supplied comments.
+// Heads pages call it after visible reply blocks have decided which replies stay whole.
+func (s *server) hydrateCommentMetadata(ctx context.Context, q queryer, comments []*model.Comment) error {
 	if len(comments) == 0 {
-		return comments, nil
+		return nil
 	}
 	ids := make([]string, len(comments))
-	replies := make([]*model.Comment, len(comments))
-	for index := range comments {
-		ids[index] = comments[index].ID
-		replies[index] = &comments[index]
+	for index, comment := range comments {
+		ids[index] = comment.ID
 	}
 	rows, err := q.Query(ctx, commentSideTablesQuery, ids)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	sides, err := scanCommentSideTables(rows)
 	rows.Close()
 	if err != nil {
-		return nil, err
+		return err
 	}
-	if err := hydrateCommentReplyBlocks(ctx, q, who, replies...); err != nil {
-		return nil, err
-	}
-	for index := range comments {
-		comment := &comments[index]
+	for _, comment := range comments {
 		side := sides[comment.ID]
 		comment.Mentions, comment.Deliveries = side.mentions, side.deliveries
 		if comment.Mentions == nil {
@@ -682,7 +714,7 @@ func (s *server) hydrateCommentSideTables(ctx context.Context, q queryer, who mo
 			comment.Deliveries = []model.CommentDelivery{}
 		}
 	}
-	return comments, nil
+	return nil
 }
 
 // hydrateWrittenComment is the comment a write answers, with the side tables GET

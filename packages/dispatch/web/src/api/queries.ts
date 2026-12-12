@@ -1,3 +1,4 @@
+import type { CitedReferenceTarget } from "@legion/contracts";
 import { INBOX_THREAD_KINDS } from "@legion/contracts/dispatch-api-constants";
 
 import {
@@ -15,9 +16,11 @@ import { compareTimestamps, isTimestamp } from "../lib/timestamps";
 
 import {
   api,
+  type IssueResultsOptions,
   isGitHubTokenUnavailable,
   REFERENCE_TARGETS_MAX,
   REFERENCE_TARGETS_MAX_QUERY_CHARS,
+  type ReferenceTargetsOptions,
 } from "./client";
 import { ISSUE_PAGE_ROWS } from "./issue-pages";
 import { liveSocketFor } from "./live-socket";
@@ -30,7 +33,6 @@ import type {
   IssueDetails,
   LegionIssueResponse,
   MyRepliesResponse,
-  ReferenceTarget,
 } from "./types";
 
 /** The signed-in principal (`/auth/whoami`). One key shared by every surface that reads it; it
@@ -104,6 +106,20 @@ export const issueQuery = (key: string | undefined) =>
       olderIssue(next, cached) ? cached : replaceEqualDeep(cached, next),
   });
 
+/** The issue as the new issue page reads it (`GET /api/v1/issues/{key}?artifacts=brief`):
+ *  each artifact with its newest version alone and `version_count`.
+ *  Its key is its own, beside the whole read's and never it, so no reader of the whole read draws
+ *  a brief answer; each refresh of the whole read refreshes it too (`api/event-refresh.ts`), and
+ *  every write of the whole read writes it (`mergeIssue`, `useIssueComponents`). An answer older
+ *  than the cached issue is dropped, by `issueQuery`'s rule. */
+export const issueBriefQuery = (key: string) =>
+  queryOptions({
+    queryKey: ["issue", key, "brief"],
+    queryFn: () => api.getIssueBrief(key),
+    structuralSharing: (cached: unknown, next: unknown) =>
+      olderIssue(next, cached) ? cached : replaceEqualDeep(cached, next),
+  });
+
 /** What each requirement of the issue's spec lacks (`GET /api/v1/issues/{key}/coverage`), which
  *  the Spec tab draws on each requirement's own block of the live spec
  *  (`features/doc/requirement-marks.tsx`). It hangs under the issue's own key for the reader's
@@ -115,6 +131,16 @@ export const issueCoverageQuery = (key: string) =>
     queryFn: () => api.getIssueCoverage(key),
   });
 
+/** The coverage without the requirements' words (`GET /api/v1/issues/{key}/coverage?words=none`),
+ *  which a view row's counts read: each requirement marked
+ *  `words_omitted`. Beneath the whole read's key, and refreshed by every event that refreshes it
+ *  (`api/event-refresh.ts`). */
+export const issueCoverageWithoutWordsQuery = (key: string) =>
+  queryOptions({
+    queryKey: ["issue", key, "coverage", { words: "none" }],
+    queryFn: () => api.getIssueCoverageWithoutWords(key),
+  });
+
 /** The checks of the issue's Verification document and the results recorded against them
  *  (`GET /api/v1/issues/{key}/results`), which the Verification tab draws. Under the issue's key
  *  for the same reason as the coverage. */
@@ -122,6 +148,59 @@ export const issueResultsQuery = (key: string) =>
   queryOptions({
     queryKey: ["issue", key, "results"],
     queryFn: () => api.getIssueResults(key),
+  });
+
+/** The issue's results narrowed for a view's first draw: which results
+ *  each check carries whole (`results`, the route's `results`) and whether each keeps its words
+ *  (`checkWords`, the route's `check_words`), under a key that names both, beneath the whole
+ *  read's key, so every event that refreshes the whole read refreshes it (`api/event-refresh.ts`)
+ *  and no reader of the whole read draws it. */
+export const issueResultsViewQuery = <
+  const V extends {
+    readonly results?: IssueResultsOptions["results"];
+    readonly checkWords?: IssueResultsOptions["check_words"];
+  },
+>(
+  key: string,
+  view: V
+) =>
+  queryOptions({
+    queryKey: ["issue", key, "results", { checkWords: view.checkWords, results: view.results }],
+    queryFn: () =>
+      api.getNarrowedIssueResults<{
+        readonly check_words: V["checkWords"];
+        readonly results: V["results"];
+      }>(key, { check_words: view.checkWords, results: view.results }),
+  });
+
+/** One check of the issue's results (`GET /api/v1/issues/{key}/results?check=<block id>`):
+ *  its results whole, or, under `results: "none"`, its words alone.
+ *  The key names the result mode beside the check, so Details' words-alone read of a refused
+ *  check and Verification's whole read of the same check never share an answer. */
+export const issueCheckResultsQuery = <
+  const C extends { readonly check: string; readonly results?: "none" },
+>(
+  key: string,
+  check: C
+) =>
+  queryOptions({
+    queryKey: ["issue", key, "results", { check: check.check, results: check.results }],
+    queryFn: () =>
+      api.getNarrowedIssueResults<{ readonly check: string; readonly results: C["results"] }>(key, {
+        check: check.check,
+        results: check.results,
+      }),
+  });
+
+/** The issue's newest event with its marks alone
+ *  (`GET /api/v1/issues/{key}/events?limit=1&order=desc&fields=marks`),
+ *  whose `seq` is the head the read mark reads (`features/issue-page/IssueReadMark.tsx`): beside the
+ *  whole head read (`["events", key, "head"]`) and never it, beneath the log's key, which every
+ *  event of the issue refreshes (`api/event-refresh.ts`). */
+export const issueHeadMarkQuery = (key: string) =>
+  queryOptions({
+    queryKey: ["events", key, "head", { fields: "marks" }],
+    queryFn: () => api.getIssueEventMarks(key, { limit: 1, order: "desc" }),
   });
 
 /** Everyone who worked one issue, running or not (`GET /api/v1/issues/{key}/collaborators`).
@@ -162,6 +241,17 @@ export const issueAsksQuery = (key: string) =>
   queryOptions({
     queryKey: ["asks", key],
     queryFn: () => api.listIssueAsks(key, "all"),
+  });
+
+/** The issue's asks without their words (`listIssueAsksWithoutWords` with `all`):
+ *  each ask's kind, state, block and the marks of its answer and its
+ *  options, which a view row's counts read. Beneath the whole read's key, so every rule that
+ *  refreshes `["asks", key]` refreshes it, and never that key, so no reader of the whole read
+ *  draws an answer without words. */
+export const issueAsksWithoutWordsQuery = (key: string) =>
+  queryOptions({
+    queryKey: ["asks", key, { words: "none" }],
+    queryFn: () => api.listIssueAsksWithoutWords(key, "all"),
   });
 
 /** Each version of each phase handoff of one issue, without its body
@@ -214,9 +304,11 @@ function referenceTargetBatches(named: readonly string[]): string[][] {
   return batches;
 }
 
-/** What a names read (`referenceTargetsQuery`) holds: one member per address it names. */
+/** What a names read (`referenceTargetsQuery`) holds: one member per address it names, and under
+ *  `cited: "include"` one more for each address their blocks cite that it names not, marked
+ *  `cited` (`CitedReferenceTarget`); a read without the option holds no mark. */
 export interface ReferenceTargetsAnswer {
-  readonly targets: readonly ReferenceTarget[];
+  readonly targets: readonly CitedReferenceTarget[];
 }
 
 /** What the `dispatch://` references a page names point at (`GET /api/v1/reference-targets`): a
@@ -233,15 +325,27 @@ export interface ReferenceTargetsAnswer {
  *  for the request line (`REFERENCE_TARGETS_MAX_QUERY_CHARS`), which a full batch of comment or
  *  message addresses passes. A set inside both bounds is one request. The batches are built
  *  when the query runs, not when its options are made.
- */
-export const referenceTargetsQuery = (refs: readonly string[]) => {
+ *
+ *  With `options` (`cited: "include"`) each batch also answers what its blocks cite, and the key
+ *  names the option after the set, so such a read never shares an answer with a read of the same
+ *  set without it, and every rule that refreshes a names read by its prefix and its set
+ *  (`["reference-targets", <addresses>]`) refreshes it too. */
+export const referenceTargetsQuery = (
+  refs: readonly string[],
+  options?: ReferenceTargetsOptions
+) => {
   const named = [...new Set(refs)].sort();
   return queryOptions({
     enabled: named.length > 0,
-    queryKey: ["reference-targets", named],
+    queryKey:
+      options === undefined ? ["reference-targets", named] : ["reference-targets", named, options],
     queryFn: async (): Promise<ReferenceTargetsAnswer> => {
       const answers = await Promise.all(
-        referenceTargetBatches(named).map((batch) => api.getReferenceTargets(batch))
+        referenceTargetBatches(named).map((batch) =>
+          options === undefined
+            ? api.getReferenceTargets(batch)
+            : api.getReferenceTargets(batch, options)
+        )
       );
       return { targets: answers.flatMap((answer) => answer.targets ?? []) };
     },

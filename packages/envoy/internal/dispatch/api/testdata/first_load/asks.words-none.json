@@ -1,0 +1,71 @@
+{
+  "request": "GET /api/v1/issues/FLD-1/asks?state=all&words=none",
+  "as": "alice, signed in",
+  "headers": {"Dispatch-Trees": "1"},
+  "status": 200,
+  "etag": null,
+  "body": [
+    {
+      "id": "00000000-0000-4000-8000-000000000001",
+      "issue_key": "FLD-1",
+      "kind": "question",
+      "state": "answered",
+      "block_id": null,
+      "options": [
+        {
+          "id": "b2"
+        },
+        {
+          "id": "b3"
+        }
+      ],
+      "answer": {
+        "id": "b4",
+        "selected": [
+          "Monday"
+        ]
+      },
+      "created_at": "2000-01-01T00:00:01Z",
+      "words_omitted": true
+    },
+    {
+      "id": "00000000-0000-4000-8000-000000000002",
+      "issue_key": "FLD-1",
+      "kind": "question",
+      "state": "open",
+      "block_id": null,
+      "options": [
+        {
+          "id": "b2"
+        },
+        {
+          "id": "b3"
+        }
+      ],
+      "answer": null,
+      "created_at": "2000-01-01T00:00:02Z",
+      "words_omitted": true
+    },
+    {
+      "id": "00000000-0000-4000-8000-000000000003",
+      "issue_key": "FLD-1",
+      "kind": "question",
+      "state": "resolved",
+      "block_id": null,
+      "options": [
+        {
+          "id": "b2"
+        },
+        {
+          "id": "b3"
+        }
+      ],
+      "answer": null,
+      "resolution": {
+        "kind": "declined"
+      },
+      "created_at": "2000-01-01T00:00:03Z",
+      "words_omitted": true
+    }
+  ]
+}

@@ -9,19 +9,27 @@ import {
 } from "@tanstack/react-query";
 import { act, renderHook, waitFor } from "@testing-library/react";
 import { createElement, type ReactNode } from "react";
+import { MemoryRouter } from "react-router-dom";
 
 import { correction, correctionFeed, DELETION, EDITED_AT } from "../../__tests__/correction-feed";
 import { displayTree } from "../../__tests__/display-trees";
 import { graphNode, graphNodeFields } from "../../__tests__/graph-fixture";
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
-import { ApiError, api } from "../../api/client";
+import { plannerAgent } from "../../__tests__/search-fixture";
+import { ApiError, api, NetworkError } from "../../api/client";
 import { useEventFeed } from "../../api/event-feed";
 import { artifactAtAddress } from "../../api/issue-cache";
-import { whoAmIQuery } from "../../api/queries";
+import { issueBriefQuery, issueQuery, whoAmIQuery } from "../../api/queries";
 import { queryRetry } from "../../api/query-client";
-import type { Agent, GraphReferences, IssueReferenceSummary } from "../../api/types";
+import type { Agent, GraphReferences, IssueDetails, IssueReferenceSummary } from "../../api/types";
+import { MarginSlotProvider } from "../issue-page/margin-slot";
+import { briefIssue } from "../issue-page/view-reads-fixtures";
 import { refocus } from "../issue-page/window-focus-fixture";
-import { comment as commentFixture } from "../margin/margin-fixture";
+import {
+  comment as commentFixture,
+  issue as marginIssue,
+  specArtifact,
+} from "../margin/margin-fixture";
 import { agentsQuery } from "./agent-registry";
 import { warmMarkdownRenderer } from "./markdown-engine";
 import {
@@ -35,6 +43,7 @@ import {
   useReferenceTarget,
   watchPicturePath,
 } from "./reference-target";
+import { RecordIssue } from "./role-holders";
 import type { DispatchReferenceRoute } from "./routes";
 import { useTextReferences } from "./useTextReferences";
 
@@ -885,7 +894,8 @@ test("watchPicturePath answers undefined at once for a reference to no artifact"
 
 /** Renders `useReferenceTarget` for `route` over `queryClient`, which the test has seeded. */
 function renderTarget(queryClient: QueryClient, route: Parameters<typeof useReferenceTarget>[0]) {
-  return renderHook(() => useReferenceTarget(route, { text: false }), {
+  return renderHook(({ route }) => useReferenceTarget(route, { text: false }), {
+    initialProps: { route },
     wrapper: ({ children }: { children: ReactNode }) =>
       createElement(QueryClientProvider, { client: queryClient }, children),
   });
@@ -996,4 +1006,431 @@ test("a session the registry lists reads as its title trimmed, one it lists unti
     title: undefined,
   });
   expect(listAgents).not.toHaveBeenCalled();
+});
+
+const REGISTRY_REFERENCES = [
+  [
+    "session",
+    { kind: "agent-session", session: "11111111-1111-4111-8111-111111111111" },
+    "Planner",
+  ],
+  ["role", { kind: "role", role: "planner" }, "planner"],
+] as const;
+const REGISTRY_OBSERVER_STARTS = [["remount"], ["late enable"], ["re-enable"]] as const;
+
+// The whole registry keeps the reference's existing observer policy: a cached 404 is an
+// answer, but a transient failure can recover. Enabling the read later must create the same
+// observer as mounting it enabled (`useReferenceQuery`), not bypass its retry-on-mount rule.
+for (const [kind, route, title] of REGISTRY_REFERENCES) {
+  test.each(REGISTRY_OBSERVER_STARTS)(
+    `a ${kind} reference keeps a cached registry 404 on %s`,
+    async (start) => {
+      const listAgents = spyOn(api, "listAgents").mockRejectedValue(
+        new ApiError(404, { code: "NOT_FOUND", error: "no registry" })
+      );
+      restore = () => listAgents.mockRestore();
+      const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+      await client.fetchQuery(agentsQuery()).catch(() => {});
+      expect(listAgents).toHaveBeenCalledTimes(1);
+      // If a mount asks again, its answer would now name the target instead of keeping the
+      // unresolved reference the cached failure leaves.
+      listAgents.mockResolvedValue([
+        plannerAgent({ session_id: "11111111-1111-4111-8111-111111111111" }),
+      ]);
+      let view = renderTarget(client, start === "late enable" ? undefined : route);
+      try {
+        if (start === "remount") {
+          view.unmount();
+          view = renderTarget(client, route);
+        } else {
+          if (start === "re-enable") view.rerender({ route: undefined });
+          view.rerender({ route });
+        }
+        expect(listAgents).toHaveBeenCalledTimes(1);
+        expect(client.getQueryState(agentsQuery().queryKey)?.fetchStatus).toBe("idle");
+        expect(view.result.current.title).toBeUndefined();
+        expect(view.result.current.known).toBe(false);
+        expect(view.result.current.missing).toBe(false);
+      } finally {
+        view.unmount();
+        client.clear();
+      }
+    }
+  );
+
+  for (const [failure, error] of [
+    ["503", new ApiError(503, { code: "UNAVAILABLE", error: "listener down" })],
+    ["network", new NetworkError("/api/v1/agents", new Error("connection dropped"))],
+  ] as const) {
+    test.each(REGISTRY_OBSERVER_STARTS)(
+      `a ${kind} reference recovers a transient registry ${failure} failure on %s`,
+      async (start) => {
+        const listAgents = spyOn(api, "listAgents").mockRejectedValue(error);
+        restore = () => listAgents.mockRestore();
+        const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+        await client.fetchQuery(agentsQuery()).catch(() => {});
+        let view = renderTarget(client, start === "late enable" ? undefined : route);
+        try {
+          if (start !== "late enable") {
+            await waitFor(() => expect(client.isFetching()).toBe(0));
+            expect(listAgents).toHaveBeenCalledTimes(2);
+            view.rerender({ route: undefined });
+          }
+          const failedReads = listAgents.mock.calls.length;
+          expect(view.result.current.title).toBeUndefined();
+          expect(view.result.current.missing).toBe(false);
+          listAgents.mockResolvedValue([
+            plannerAgent({ session_id: "11111111-1111-4111-8111-111111111111" }),
+          ]);
+          if (start === "remount") {
+            view.unmount();
+            view = renderTarget(client, route);
+          } else {
+            view.rerender({ route });
+          }
+          await waitFor(() => expect(view.result.current.title).toBe(title));
+          expect(view.result.current.missing).toBe(false);
+          expect(listAgents).toHaveBeenCalledTimes(failedReads + 1);
+        } finally {
+          view.unmount();
+          client.clear();
+        }
+      }
+    );
+  }
+}
+
+// The new page names its own documents from its brief issue read. Today's page retains the
+// summary request even when a whole issue is cached.
+test.each(["doc", "image", "file"] as const)(
+  "a %s of an issue the new page holds is named from its minimal held fields, with no summary read",
+  async (kind) => {
+    const reads = spyReads();
+    const route: DispatchReferenceRoute = { key: "CORE-1", kind: "artifact", slug: "design" };
+    const whole: IssueDetails = {
+      ...marginIssue,
+      artifacts: [
+        {
+          ...specArtifact,
+          id: "doc-1",
+          kind,
+          name: "design.md",
+          primary: kind === "doc",
+          slug: "design",
+          versions: [1, 3].map((number) => ({
+            authors: null,
+            created_at: "2026-09-09T00:00:00Z",
+            named: false,
+            number,
+            summary: null,
+          })),
+        },
+      ],
+      status: "in_progress",
+      title: "Design decision",
+    };
+    // What the brief read answers of it: a document's newest version alone, a file's or a
+    // picture's newest version number alone.
+    const held = briefIssue(whole);
+    const drawer = {
+      closedByReader: () => false,
+      open: false,
+      page: undefined,
+      setOpen: () => {},
+      setPage: () => {},
+    };
+    const briefClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    briefClient.setQueryData(issueBriefQuery("CORE-1").queryKey, held);
+    const onNewPage = ({ children }: { children: ReactNode }) =>
+      createElement(
+        MemoryRouter,
+        { initialEntries: ["/issues/CORE-1/plan"] },
+        createElement(
+          QueryClientProvider,
+          { client: briefClient },
+          createElement(MarginSlotProvider, { children, drawer, drawsSlot: true })
+        )
+      );
+    const newPage = renderHook(() => useReferenceTarget(route, { text: false }), {
+      wrapper: onNewPage,
+    });
+    await waitFor(() => expect(newPage.result.current.title).toBe("design.md"));
+    expect(newPage.result.current.missing).toBe(false);
+    // The held read's kind and newest version say what the reference draws: a picture's bytes
+    // route at version 3, and no picture for a document or another file.
+    expect(newPage.result.current.picture).toBe(
+      kind === "image" ? "/api/v1/issues/CORE-1/artifacts/design/versions/3" : undefined
+    );
+    newPage.unmount();
+    expect(
+      reads.getIssueSummary,
+      "the new page read the summary of its own document"
+    ).not.toHaveBeenCalled();
+    // Off the new page the same reference reads the summary, the issue read held or not.
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    queryClient.setQueryData(issueQuery("CORE-1").queryKey, whole);
+    const wrapper = ({ children }: { children: ReactNode }) =>
+      createElement(QueryClientProvider, { client: queryClient }, children);
+    const view = renderHook(() => useReferenceTarget(route, { text: false }), { wrapper });
+    await waitFor(() => expect(view.result.current.title).toBe("design.md"));
+    expect(reads.getIssueSummary).toHaveBeenCalledTimes(1);
+    view.unmount();
+  }
+);
+
+// On the new issue page a reference to a role reads the holders of the
+// roles the page names (`GET /api/v1/agents?role=…`), not the whole registry, and the role is
+// known because a session that answer holds takes it.
+test("on the new issue page a role reference reads its holder from the page's read by role", async () => {
+  const reviewer: Agent = {
+    capabilities: ["aside"],
+    dir: "/workspaces/legion",
+    host: "build-host",
+    last_activity: null,
+    last_seen: Date.now(),
+    machine_id: "build-host",
+    open_asks: 0,
+    roles: ["reviewer"],
+    session_id: "33333333-3333-4333-8333-333333333333",
+    state: "running",
+    title: "Reviewer",
+  };
+  const listAgents = spyOn(api, "listAgents").mockResolvedValue([reviewer]);
+  restore = () => listAgents.mockRestore();
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const drawer = {
+    closedByReader: () => false,
+    open: false,
+    page: undefined,
+    setOpen: () => {},
+    setPage: () => {},
+  };
+  const wrapper = ({ children }: { children: ReactNode }) =>
+    createElement(
+      QueryClientProvider,
+      { client: queryClient },
+      createElement(MarginSlotProvider, { children, drawer, drawsSlot: true })
+    );
+  const view = renderHook(
+    () => useReferenceTarget({ kind: "role", role: "reviewer" }, { text: false }),
+    { wrapper }
+  );
+  await waitFor(() => expect(view.result.current.title).toBe("reviewer"));
+  expect(view.result.current.missing).toBe(false);
+  expect(listAgents).toHaveBeenCalledTimes(1);
+  expect(listAgents.mock.calls[0]?.[0]).toEqual({ id: [], role: ["reviewer"] });
+  view.unmount();
+});
+
+test.each(["session", "role"] as const)(
+  "a later named %s waits for its own scope rather than an older batch's answer",
+  async (kind) => {
+    const first = plannerAgent({ session_id: "11111111-1111-4111-8111-111111111111" });
+    const second = plannerAgent({
+      roles: ["reviewer"],
+      session_id: "22222222-2222-4222-8222-222222222222",
+      title: "Reviewer",
+    });
+    const answer = Promise.withResolvers<Agent[]>();
+    const listAgents = spyOn(api, "listAgents")
+      .mockResolvedValueOnce([first])
+      .mockReturnValue(answer.promise);
+    const known = spyOn(api, "getKnownSessions").mockResolvedValue({ sessions: [] });
+    const collaborators = spyOn(api, "getIssueCollaborators").mockResolvedValue({
+      agents: [],
+      issue_key: "CORE-1",
+      legion_registry: "ok",
+      people: [],
+    } as never);
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const drawer = {
+      closedByReader: () => false,
+      open: false,
+      setOpen: () => {},
+      setPage: () => {},
+    };
+    const wrapper = ({ children }: { children: ReactNode }) =>
+      createElement(
+        QueryClientProvider,
+        { client },
+        createElement(MarginSlotProvider, {
+          drawer,
+          children: createElement(RecordIssue.Provider, { value: "CORE-1" }, children),
+        })
+      );
+    const pending: boolean[] = [];
+    const route: DispatchReferenceRoute =
+      kind === "session"
+        ? { kind: "agent-session", session: second.session_id }
+        : { kind: "role", role: "reviewer" };
+    const view = renderHook(
+      ({ later }) => {
+        const old = useReferenceTarget(
+          { kind: "agent-session", session: first.session_id },
+          { text: false }
+        );
+        const added = useReferenceTarget(later ? route : undefined, { text: false });
+        if (later) pending.push(added.missing);
+        return { added, old };
+      },
+      { initialProps: { later: false }, wrapper }
+    );
+    try {
+      await waitFor(() => expect(view.result.current.old.title).toBe(first.title));
+      view.rerender({ later: true });
+      await waitFor(() => expect(listAgents).toHaveBeenCalledTimes(2));
+      expect(
+        known,
+        "a listed session was sent to the known-session fallback"
+      ).not.toHaveBeenCalled();
+      expect(
+        collaborators,
+        "a held role was sent to the stopped-role fallback"
+      ).not.toHaveBeenCalled();
+      expect(pending).not.toContain(true);
+      await act(async () => answer.resolve([second]));
+      await waitFor(() =>
+        expect(view.result.current.added.title).toBe(kind === "role" ? "reviewer" : "Reviewer")
+      );
+      expect(view.result.current.added.missing).toBe(false);
+      expect(known).not.toHaveBeenCalled();
+      expect(collaborators).not.toHaveBeenCalled();
+    } finally {
+      view.unmount();
+      client.clear();
+      listAgents.mockRestore();
+      known.mockRestore();
+      collaborators.mockRestore();
+    }
+  }
+);
+
+test("the current new page's refreshed brief facts outrank an inactive whole issue, while another issue still reads its summary", async () => {
+  const reads = spyReads();
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const old = {
+    artifacts: [
+      {
+        id: "doc-1",
+        kind: "doc",
+        name: "Old design",
+        primary: true,
+        slug: "design",
+        versions: [{ number: 1 }],
+      },
+    ],
+    key: "CORE-1",
+    project: "CORE",
+    status: "todo",
+    title: "Old issue",
+  };
+  client.setQueryData(issueQuery("CORE-1").queryKey, old as never);
+  client.setQueryData(issueBriefQuery("CORE-1").queryKey, {
+    ...old,
+    status: "done",
+    title: "New issue",
+    artifacts: [{ ...old.artifacts[0], name: "New design", versions: [{ number: 3 }] }],
+  } as never);
+  client.setQueryData(issueBriefQuery("CORE-2").queryKey, {
+    ...old,
+    key: "CORE-2",
+    title: "Old other issue",
+  } as never);
+  reads.getIssueSummary.mockImplementation(async (key) => ({
+    documents: [],
+    key,
+    project: "CORE",
+    status: "in_progress",
+    title: "Fresh other issue",
+  }));
+  const drawer = {
+    closedByReader: () => false,
+    open: false,
+    setOpen: () => {},
+    setPage: () => {},
+  };
+  const wrapper = ({ children }: { children: ReactNode }) =>
+    createElement(
+      MemoryRouter,
+      { initialEntries: ["/issues/CORE-1/plan"] },
+      createElement(
+        QueryClientProvider,
+        { client },
+        createElement(MarginSlotProvider, { drawer, children })
+      )
+    );
+  const view = renderHook(
+    () => ({
+      issue: useReferenceTarget({ key: "CORE-1", kind: "issue" }, { text: false }),
+      document: useReferenceTarget(
+        { key: "CORE-1", kind: "artifact", slug: "design" },
+        { text: false }
+      ),
+      other: useReferenceTarget({ key: "CORE-2", kind: "issue" }, { text: false }),
+    }),
+    { wrapper }
+  );
+  try {
+    await waitFor(() => expect(view.result.current.other.title).toBe("Fresh other issue"), {
+      timeout: 2_000,
+    });
+    expect(view.result.current.issue).toMatchObject({ title: "New issue", status: "done" });
+    expect(view.result.current.document.title).toBe("New design");
+    expect(reads.getIssueSummary.mock.calls).toEqual([["CORE-2"]]);
+    await act(async () =>
+      client.setQueryData(issueBriefQuery("CORE-1").queryKey, {
+        ...old,
+        status: "in_progress",
+        title: "Remote rename",
+        artifacts: [],
+      } as never)
+    );
+    await waitFor(() => expect(view.result.current.issue.title).toBe("Remote rename"));
+    expect(view.result.current.document.missing).toBe(true);
+    expect(reads.getIssueSummary.mock.calls).toEqual([["CORE-2"]]);
+  } finally {
+    view.unmount();
+    client.clear();
+  }
+});
+
+test("a successful role-only omission removes an old whole-list holder instead of keeping the role running", async () => {
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  client.setQueryData(agentsQuery().queryKey, [plannerAgent({ roles: ["reviewer"] })]);
+  const listAgents = spyOn(api, "listAgents").mockResolvedValue([]);
+  const collaborators = spyOn(api, "getIssueCollaborators").mockResolvedValue({
+    agents: [],
+    issue_key: "CORE-1",
+    legion_registry: "ok",
+    people: [],
+  } as never);
+  const wrapper = ({ children }: { children: ReactNode }) =>
+    createElement(
+      QueryClientProvider,
+      { client },
+      createElement(MarginSlotProvider, {
+        drawer: {
+          closedByReader: () => false,
+          open: false,
+          setOpen: () => {},
+          setPage: () => {},
+        },
+        children: createElement(RecordIssue.Provider, { value: "CORE-1" }, children),
+      })
+    );
+  const view = renderHook(
+    () => useReferenceTarget({ kind: "role", role: "reviewer" }, { text: false }),
+    { wrapper }
+  );
+  try {
+    await waitFor(() => expect(view.result.current.missing).toBe(true));
+    expect(view.result.current.title).toBeUndefined();
+    expect(listAgents.mock.calls).toEqual([[{ id: [], role: ["reviewer"] }]]);
+    expect(collaborators).toHaveBeenCalledTimes(1);
+  } finally {
+    view.unmount();
+    client.clear();
+    listAgents.mockRestore();
+    collaborators.mockRestore();
+  }
 });

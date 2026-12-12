@@ -158,6 +158,7 @@ go_library(
         "message_queue_publish.go",
         "messages.go",
         "mounted_paths.go",
+        "narrowed_reads.go",
         "near_copy_checks.go",
         "new_issue_settings.go",
         "node_address.go",
@@ -1174,6 +1175,8 @@ go_test(
         "file_upload_project_refusals_test.go",
         "file_upload_refusals_test.go",
         "files_test.go",
+        "first_load_options_test.go",
+        "first_load_schemas_test.go",
         "forward_merges_error_redaction_test.go",
         "forward_merges_test.go",
         "github_app_installation_test.go",
@@ -2225,6 +2228,17 @@ filegroup(
         "testdata/text-refusals.json",
         "testdata/visual-shot-reads.json",
     ],
+    visibility = ["//packages/dispatch:__pkg__"],
+)
+
+# The first-load answers the Bun tests of //packages/dispatch read by relative path:
+# firstLoadRecord (web/src/__tests__/first-load-fixtures.ts) and
+# goResponseFixture (e2e/__tests__/stub-recordings.test.ts). Kept out of reads_dispatch because
+# the browser legs' :e2e_data uses that group but reads none of these fixtures.
+# keep
+filegroup(
+    name = "reads_dispatch_first_load",
+    srcs = glob(["testdata/first_load/*.json"]),
     visibility = ["//packages/dispatch:__pkg__"],
 )
 

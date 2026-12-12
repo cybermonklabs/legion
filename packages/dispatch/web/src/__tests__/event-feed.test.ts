@@ -1,11 +1,14 @@
 import { beforeAll, expect, spyOn, test } from "bun:test";
-import { QueryClient, QueryClientProvider, type QueryKey } from "@tanstack/react-query";
+import type { EventFeedMark, ReferenceTargetsCited } from "@legion/contracts";
+import { QueryClient, QueryClientProvider, type QueryKey, useQuery } from "@tanstack/react-query";
 import { act, renderHook, waitFor } from "@testing-library/react";
 import { createElement, type ReactNode } from "react";
 
 import { api } from "../api/client";
 import { subscribeReload } from "../api/event-compatibility";
 import {
+  type EventPages,
+  eventFeedMark,
   markAskThreadsSeededByAnInFlightInbox,
   mergeEventPages,
   prependEventToLog,
@@ -21,7 +24,16 @@ import {
   askThreadQuery,
   inboxQuery,
   inboxThreadsQuery,
+  issueAsksQuery,
+  issueAsksWithoutWordsQuery,
+  issueBriefQuery,
+  issueCheckResultsQuery,
+  issueCoverageQuery,
+  issueCoverageWithoutWordsQuery,
+  issueHeadMarkQuery,
   issueQuery,
+  issueResultsQuery,
+  issueResultsViewQuery,
   issueStepsQuery,
   listingFirstPageQuery,
   myRepliesCountQuery,
@@ -32,22 +44,38 @@ import {
   projectDefaultAssigneesQuery,
   projectIssuesQuery,
   projectsQuery,
+  referenceTargetsQuery,
   userStateQuery,
 } from "../api/queries";
 import { refreshQueries } from "../api/query-refresh";
 import type { Ask, AskRead, DispatchEvent, EventType, InboxRow } from "../api/types";
+import { issueDecisionsOutlineQuery, issueDecisionsQuery } from "../features/doc/spec-marks";
 import { hasPendingAskThreadInvalidation } from "../features/inbox/ask-thread-freshness";
 import { issueAsk } from "../features/inbox/inbox-fixture";
 import { useAskAnswerForm } from "../features/inbox/useAskAnswerForm";
+import {
+  askThreadHeadsQuery,
+  askThreadsQuery,
+  commentThreadHeadsQuery,
+  commentThreadsQuery,
+  messageThreadHeadsQuery,
+  messageThreadsQuery,
+  threadEventMarksQuery,
+  threadEventsQuery,
+} from "../features/issue-page/threads/thread-reads";
+import { issueMessagesOutlineQuery, issueMessagesQuery } from "../features/issue-page/useIssueTree";
+import { agentsQuery, namedAgentsQuery } from "../features/refs/agent-registry";
 import { warmMarkdownRenderer } from "../features/refs/markdown-engine";
 import {
   askQuery,
   blockQuery,
   commentQuery,
   documentSummaryQuery,
+  EVENT_FRESH,
   issueSummaryQuery,
   messageQuery,
 } from "../features/refs/reference-target";
+import { FIRST_LOAD_ISSUE, firstLoadRecord } from "./first-load-fixtures";
 
 // The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
 // random order, so the file loads the engine before its first row, whichever row that is.
@@ -1966,6 +1994,7 @@ test("a recorded result refreshes the results of the check's issue and of the re
   });
   expect(eventRefreshTargets(own, "alice").map((target) => target.queryKey)).toEqual([
     ["issue", "CORE-1"],
+    ["issue", "CORE-1", "brief"],
     ["events", "CORE-1"],
     ["issues", "project", "CORE"],
     ["issue", "CORE-1", "results"],
@@ -1980,6 +2009,7 @@ test("a recorded result refreshes the results of the check's issue and of the re
   });
   expect(eventRefreshTargets(child, "alice").map((target) => target.queryKey)).toEqual([
     ["issue", "CORE-1"],
+    ["issue", "CORE-1", "brief"],
     ["events", "CORE-1"],
     ["issues", "project", "CORE"],
     ["issue", "CORE-1", "results"],
@@ -1997,6 +2027,7 @@ test("a recorded deploy refreshes the receiving issue's verification results", (
   });
   expect(eventRefreshTargets(incoming, "alice").map((target) => target.queryKey)).toEqual([
     ["issue", "CORE-1"],
+    ["issue", "CORE-1", "brief"],
     ["events", "CORE-1"],
     ["issues", "project", "CORE"],
     ["issue", "CORE-1", "results"],
@@ -2007,6 +2038,8 @@ test("closing a pull request does not refresh verification results", () => {
   const targets = eventRefreshTargets(eventsByType["issue.pull_request_closed"], "alice");
   expect(targets).toEqual([
     { exact: true, queryKey: ["issue", "CORE-1"] },
+    // The new issue page's brief issue read moves with the issue read.
+    { exact: true, queryKey: ["issue", "CORE-1", "brief"] },
     { queryKey: ["events", "CORE-1"] },
     { queryKey: ["issues", "project", "CORE"] },
   ]);
@@ -2025,6 +2058,7 @@ test("a retracted result refreshes the results of the check's issue and of the r
   });
   expect(eventRefreshTargets(retracted, "alice").map((target) => target.queryKey)).toEqual([
     ["issue", "CORE-1"],
+    ["issue", "CORE-1", "brief"],
     ["events", "CORE-1"],
     ["issues", "project", "CORE"],
     ["issue", "CORE-1", "results"],
@@ -2639,5 +2673,364 @@ test("a claim that moves while the Inbox is in flight sends that issue's later c
   } finally {
     for (const card of cards) card.unmount();
     getInbox.mockRestore();
+  }
+});
+
+// The narrowed reads of the issue page's first load each stand under a key
+// of their own beside their whole read, and every event that refreshes the whole read refreshes
+// them (`api/event-refresh.ts`), so a view drawn from one is as current as one drawn from the other.
+
+/** One whole read a first-load option narrows, under its builder's key, and the narrowed reads of
+ *  it under theirs. */
+interface NarrowedRead {
+  readonly whole: QueryKey;
+  readonly narrowed: readonly QueryKey[];
+}
+
+/** The results reads of `key`: the whole read, and each narrowed read a view or an act sends. */
+function narrowedResults(key: string): NarrowedRead {
+  return {
+    narrowed: [
+      issueResultsViewQuery(key, { results: "drawn" }).queryKey,
+      issueResultsViewQuery(key, { results: "standing" }).queryKey,
+      issueResultsViewQuery(key, { checkWords: "none", results: "standing" }).queryKey,
+      issueCheckResultsQuery(key, { check: "k1" }).queryKey,
+      issueCheckResultsQuery(key, { check: "k1", results: "none" }).queryKey,
+    ],
+    whole: issueResultsQuery(key).queryKey,
+  };
+}
+
+/** Each whole read the first load narrows, and its narrowed reads: CORE-1's, the brief read of its
+ *  parent CORE-0 and of CORE-9 too, and CORE-9's results, since CORE-9 records results against a
+ *  check of CORE-1. */
+const NARROWED_READS: readonly NarrowedRead[] = [
+  { narrowed: [issueBriefQuery("CORE-1").queryKey], whole: issueQuery("CORE-1").queryKey },
+  { narrowed: [issueBriefQuery("CORE-0").queryKey], whole: issueQuery("CORE-0").queryKey },
+  { narrowed: [issueBriefQuery("CORE-9").queryKey], whole: issueQuery("CORE-9").queryKey },
+  narrowedResults("CORE-1"),
+  narrowedResults("CORE-9"),
+  {
+    narrowed: [issueDecisionsOutlineQuery("CORE-1", true).queryKey],
+    whole: issueDecisionsQuery("CORE-1", true).queryKey,
+  },
+  {
+    narrowed: [issueCoverageWithoutWordsQuery("CORE-1").queryKey],
+    whole: issueCoverageQuery("CORE-1").queryKey,
+  },
+  {
+    narrowed: [namedAgentsQuery(["planner"], ["reviewer"]).queryKey],
+    whole: agentsQuery().queryKey,
+  },
+  {
+    narrowed: [issueMessagesOutlineQuery("CORE-1").queryKey],
+    whole: issueMessagesQuery("CORE-1").queryKey,
+  },
+  {
+    narrowed: [issueAsksWithoutWordsQuery("CORE-1").queryKey],
+    whole: issueAsksQuery("CORE-1").queryKey,
+  },
+  { narrowed: [issueHeadMarkQuery("CORE-1").queryKey], whole: ["events", "CORE-1", "head"] },
+  {
+    narrowed: [threadEventMarksQuery("CORE-1").queryKey],
+    whole: threadEventsQuery("CORE-1").queryKey,
+  },
+  {
+    narrowed: [commentThreadHeadsQuery("CORE-1").queryKey],
+    whole: commentThreadsQuery("CORE-1").queryKey,
+  },
+  {
+    narrowed: [messageThreadHeadsQuery("CORE-1", "in").queryKey],
+    whole: messageThreadsQuery("CORE-1", "in").queryKey,
+  },
+  {
+    narrowed: [messageThreadHeadsQuery("CORE-1", "none").queryKey],
+    whole: messageThreadsQuery("CORE-1", "none").queryKey,
+  },
+  {
+    narrowed: [askThreadHeadsQuery("CORE-1").queryKey],
+    whole: askThreadsQuery("CORE-1").queryKey,
+  },
+];
+
+/** Whether `event`, signed in as alice, refreshes each read of `NARROWED_READS`, each held with
+ *  the same answer as every other, so a rule that reads an answer judges a narrowed read as it
+ *  judges its whole one. */
+function refreshedNarrowed(incoming: DispatchEvent): (key: QueryKey) => boolean {
+  const client = new QueryClient();
+  for (const { narrowed, whole } of NARROWED_READS) {
+    for (const key of [whole, ...narrowed]) {
+      client.setQueryData(key, { loaded: true });
+    }
+  }
+  refreshQueries(client, eventRefreshTargets(incoming, "alice"));
+  return (key) => client.getQueryState(key)?.isInvalidated === true;
+}
+
+test.each(Object.entries(eventsByType))(
+  "%s refreshes each narrowed read of the first load where it refreshes its whole read, and nowhere else",
+  (_type, incoming) => {
+    const refreshed = refreshedNarrowed(incoming);
+    const apart = NARROWED_READS.flatMap(({ narrowed, whole }) =>
+      narrowed
+        .filter((key) => refreshed(key) !== refreshed(whole))
+        .map((key) => ({ narrowed: key, refreshed: refreshed(key), whole }))
+    );
+    expect(apart).toEqual([]);
+  }
+);
+
+/** A recorded or retracted result of check k1 of CORE-1, recorded by CORE-9. */
+function resultOfCore9(type: "result.recorded" | "result.retracted"): DispatchEvent {
+  return event(type, {
+    check_block_id: "k1",
+    check_issue: "CORE-1",
+    commit_sha: "1111111111111111111111111111111111111111",
+    issue: "CORE-9",
+    ...(type === "result.recorded"
+      ? { role: "tester", verdict: "pass" }
+      : { reason: "The run was against the wrong commit." }),
+  });
+}
+
+const narrowedRefreshes: readonly (readonly [string, DispatchEvent, readonly QueryKey[]])[] = [
+  [
+    "a recorded result refreshes the narrowed results of the check's issue and of the recording issue, and the brief read",
+    resultOfCore9("result.recorded"),
+    [
+      ...narrowedResults("CORE-1").narrowed,
+      ...narrowedResults("CORE-9").narrowed,
+      issueBriefQuery("CORE-1").queryKey,
+    ],
+  ],
+  [
+    "a retracted result refreshes the narrowed results of the check's issue and of the recording issue, and the brief read",
+    resultOfCore9("result.retracted"),
+    [
+      ...narrowedResults("CORE-1").narrowed,
+      ...narrowedResults("CORE-9").narrowed,
+      issueBriefQuery("CORE-1").queryKey,
+    ],
+  ],
+  [
+    "a document's new version refreshes the brief read, the coverage without words and the narrowed results",
+    event("artifact.version", { artifact_id: "artifact-3", name: "Verification" }),
+    [
+      issueBriefQuery("CORE-1").queryKey,
+      issueCoverageWithoutWordsQuery("CORE-1").queryKey,
+      ...narrowedResults("CORE-1").narrowed,
+    ],
+  ],
+  [
+    "a reply on an ask refreshes the comment and ask pages under replies=heads and the asks without words",
+    event("comment.created", {
+      anchor: null,
+      answers: "comment-1",
+      ask_id: "ask-1",
+      id: "comment-2",
+      reply_to: "comment-1",
+    }),
+    [
+      commentThreadHeadsQuery("CORE-1").queryKey,
+      askThreadHeadsQuery("CORE-1").queryKey,
+      issueAsksWithoutWordsQuery("CORE-1").queryKey,
+      issueBriefQuery("CORE-1").queryKey,
+    ],
+  ],
+  [
+    "a reply to a message refreshes the message pages under replies=heads and the outline's messages",
+    event("message.answered", { id: "message-2", in_reply_to: "message-1" }),
+    [
+      messageThreadHeadsQuery("CORE-1", "in").queryKey,
+      messageThreadHeadsQuery("CORE-1", "none").queryKey,
+      issueMessagesOutlineQuery("CORE-1").queryKey,
+      issueBriefQuery("CORE-1").queryKey,
+    ],
+  ],
+  [
+    "a change of the sessions holding the issue's roles refreshes its brief read",
+    event("issue.role_holders_changed", {
+      holders: [{ recorded_at: "2026-11-25T18:06:17Z", role: "architect", session: "session-b" }],
+      key: "CORE-1",
+      previous_holders: [],
+    }),
+    [issueBriefQuery("CORE-1").queryKey],
+  ],
+  [
+    "a retitle refreshes the brief read of the issue and of each ancestor",
+    event("issue.updated", issue({ ancestors: ["CORE-0"], changed: ["title"] })),
+    [issueBriefQuery("CORE-1").queryKey, issueBriefQuery("CORE-0").queryKey],
+  ],
+  [
+    "a write that moves another issue's backlinks refreshes that issue's brief read",
+    event("comment.created", {
+      anchor: null,
+      id: "comment-3",
+      references_changed: [{ id: "CORE-9", kind: "issue" }],
+    }),
+    [issueBriefQuery("CORE-9").queryKey],
+  ],
+];
+
+test.each(narrowedRefreshes)("%s", (_name, incoming, keys) => {
+  const refreshed = refreshedNarrowed(incoming);
+  expect(keys.filter((key) => !refreshed(key))).toEqual([]);
+});
+
+// The registry of sessions is read on the shell poller's cadence, and no event of the feed
+// refreshes it (the rows above, whole or named alike); a refresh of the registry by its key reaches
+// the named sessions' read, which stands beneath it.
+test("a refresh of the agent registry by its key reaches the named sessions' read", async () => {
+  const client = new QueryClient();
+  const named = namedAgentsQuery(["planner"], ["reviewer"]).queryKey;
+  client.setQueryData(agentsQuery().queryKey, []);
+  client.setQueryData(named, []);
+  await client.invalidateQueries({ queryKey: agentsQuery().queryKey });
+  expect(client.getQueryState(named)?.isInvalidated).toBe(true);
+});
+
+/** `incoming`, an event of CORE-1, cut to its marks as the feed's `fields=marks` answers it. */
+const markOf = (incoming: DispatchEvent): EventFeedMark => eventFeedMark(incoming, "CORE-1");
+
+// The server's own answers to the read mark's head read, whole and under `fields=marks`, both of
+// one event: that event cut to its marks here is the one the marks read answers.
+test("an event cut to its marks is what the feed answers under fields=marks", () => {
+  const whole = firstLoadRecord<DispatchEvent[]>("events-head").body;
+  const marks = firstLoadRecord<EventFeedMark[]>("events-head.fields-marks").body;
+  expect(whole).toHaveLength(1);
+  expect(whole.map((one) => eventFeedMark(one, FIRST_LOAD_ISSUE))).toEqual(marks);
+});
+
+test("a feed event prepends a newer event, cut to its marks, to the loaded page of marks", () => {
+  const client = new QueryClient();
+  const marksKey = threadEventMarksQuery("CORE-1").queryKey;
+  const older = event("message.created", { id: "message-7" }, { id: 7, seq: 7 });
+  const newer = event("message.created", { body: "Ship it", id: "message-8" }, { id: 8, seq: 8 });
+  client.setQueryData(["events", "CORE-1"], { pageParams: [null], pages: [[older]] });
+  client.setQueryData(marksKey, { pageParams: [null], pages: [[markOf(older)]] });
+  prependEventToLog(client, newer);
+  const marks = () => client.getQueryData<EventPages<EventFeedMark>>(marksKey)?.pages[0];
+  expect(marks()).toEqual([
+    {
+      actor: { id: "planner", kind: "session" },
+      artifact_id: null,
+      created_at: "2026-10-26T00:00:00Z",
+      id: 8,
+      issue_key: "CORE-1",
+      payload: { id: "message-8" },
+      project: "CORE",
+      seq: 8,
+      type: "message.created",
+    },
+    markOf(older),
+  ]);
+  expect(client.getQueryData<EventPages>(["events", "CORE-1"])?.pages[0]).toEqual([newer, older]);
+  // An event the page's head is already past is in it.
+  prependEventToLog(client, older);
+  expect(marks()).toEqual([markOf(newer), markOf(older)]);
+});
+
+test("a page of marks that predates streamed events keeps them in front of it", () => {
+  const seq = (n: number) => markOf(event("message.created", { id: `m${n}` }, { id: n, seq: n }));
+  expect(
+    mergeEventPages(
+      { pageParams: [null], pages: [[seq(9), seq(8), seq(7)]] },
+      { pageParams: [null], pages: [[seq(7), seq(6)]] }
+    )
+  ).toEqual({ pageParams: [null], pages: [[seq(9), seq(8), seq(7), seq(6)]] });
+  // A response at or beyond the cached head is the newer truth and replaces the page whole.
+  const moved = { ...seq(9), type: "message.edited" };
+  expect(
+    mergeEventPages(
+      { pageParams: [null], pages: [[seq(9), seq(8)]] },
+      { pageParams: [null], pages: [[moved, seq(8), seq(7)]] }
+    )
+  ).toEqual({ pageParams: [null], pages: [[moved, seq(8), seq(7)]] });
+  expect(mergeEventPages(undefined, { pageParams: [null], pages: [[seq(7)]] })).toEqual({
+    pageParams: [null],
+    pages: [[seq(7)]],
+  });
+});
+
+// A refetch already out when the feed prepends an event was read before it: its answer lands over
+// the page and leaves the event in front of it, on the log of marks as on the whole log.
+test("an answer read before a streamed event leaves the event in front, on the log of marks as on the whole log", async () => {
+  const older = event("message.created", { id: "message-7" }, { id: 7, seq: 7 });
+  const newer = event("message.created", { id: "message-8" }, { id: 8, seq: 8 });
+  const wholeAnswer = Promise.withResolvers<DispatchEvent[]>();
+  const marksAnswer = Promise.withResolvers<EventFeedMark[]>();
+  const getIssueEvents = spyOn(api, "getIssueEvents").mockImplementation(() => wholeAnswer.promise);
+  const getIssueEventMarks = spyOn(api, "getIssueEventMarks").mockImplementation(
+    () => marksAnswer.promise
+  );
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const wholeKey = threadEventsQuery("CORE-1").queryKey;
+  const marksKey = threadEventMarksQuery("CORE-1").queryKey;
+  try {
+    client.setQueryData(wholeKey, { pageParams: [null], pages: [[older]] });
+    client.setQueryData(marksKey, { pageParams: [null], pages: [[markOf(older)]] });
+    const reads = Promise.all([
+      client.fetchInfiniteQuery({ ...threadEventsQuery("CORE-1"), staleTime: 0 }),
+      client.fetchInfiniteQuery({ ...threadEventMarksQuery("CORE-1"), staleTime: 0 }),
+    ]);
+    await waitFor(() => expect(getIssueEvents).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(getIssueEventMarks).toHaveBeenCalledTimes(1));
+    prependEventToLog(client, newer);
+    wholeAnswer.resolve([older]);
+    marksAnswer.resolve([markOf(older)]);
+    await reads;
+    expect(client.getQueryData<EventPages>(wholeKey)?.pages[0]).toEqual([newer, older]);
+    expect(client.getQueryData<EventPages<EventFeedMark>>(marksKey)?.pages[0]).toEqual([
+      markOf(newer),
+      markOf(older),
+    ]);
+  } finally {
+    getIssueEvents.mockRestore();
+    getIssueEventMarks.mockRestore();
+  }
+});
+
+// A names read under cited=include holds, after the members its key names, one for each address
+// their blocks' words cite, marked cited. An event on an issue that only such a member names -
+// CORE-9, which a plan task of CORE-1 cites and no address of the read's key names - refreshes the
+// read that holds it, so the name drawn for the citation moves, and no second names read is sent.
+test("an event on an issue only a cited member names refreshes the names read that holds it", async () => {
+  const task = "dispatch://CORE-1/artifact/plan-md#b-t1";
+  const cited = "dispatch://CORE-9";
+  const answer = (title: string): ReferenceTargetsCited => ({
+    targets: [
+      { gone: false, kind: "block", name: `Ship once ${cited} lands.`, ref: task },
+      { cited: true, gone: false, kind: "issue", name: title, ref: cited, status: "in_progress" },
+    ],
+  });
+  const getReferenceTargets = spyOn(api, "getReferenceTargets")
+    .mockResolvedValueOnce(answer("Land the importer"))
+    .mockResolvedValueOnce(answer("Land the new importer"));
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const wrapper = ({ children }: { children: ReactNode }) =>
+    createElement(QueryClientProvider, { client }, children);
+  const names = renderHook(
+    () => useQuery({ ...referenceTargetsQuery([task], { cited: "include" }), ...EVENT_FRESH }),
+    { wrapper }
+  );
+  const drawn = () =>
+    names.result.current.data?.targets.find((target) => target.ref === cited)?.name;
+  try {
+    await waitFor(() => expect(drawn()).toBe("Land the importer"));
+    const retitled = event(
+      "issue.updated",
+      issue({ changed: ["title"], key: "CORE-9", parent: null, title: "Land the new importer" }),
+      { issue_key: "CORE-9" }
+    );
+    refreshQueries(client, eventRefreshTargets(retitled, "alice"));
+    // The scheduler holds a refresh back until a second after the read's last fetch began.
+    await waitFor(() => expect(drawn()).toBe("Land the new importer"), { timeout: 3000 });
+    expect(getReferenceTargets.mock.calls).toEqual([
+      [[task], { cited: "include" }],
+      [[task], { cited: "include" }],
+    ]);
+  } finally {
+    names.unmount();
+    getReferenceTargets.mockRestore();
   }
 });

@@ -72,6 +72,7 @@ export function ThreadRow({
   href,
   issueKey,
   mark,
+  onOpen,
   record,
   text,
 }: {
@@ -81,6 +82,8 @@ export function ThreadRow({
   readonly issueKey: string;
   /** The count of new writes (`recordMark`), or undefined for a row with no counted write. */
   readonly mark: string | undefined;
+  /** Starts the reads of this record in the same click that follows its address. */
+  readonly onOpen?: () => void;
   readonly record: ThreadRecord;
   /** What the row says of its record (`threadRow`). */
   readonly text: RowText;
@@ -91,6 +94,18 @@ export function ThreadRow({
           1280 px, the flex box the floor makes every link (`styles.css`). */}
       <Link
         className={`flex w-full min-w-0 rounded-md px-2 py-2 ${pageRowHoverBg} ${focusVisibleRing}`}
+        onClick={(event) => {
+          if (
+            !event.defaultPrevented &&
+            event.button === 0 &&
+            !event.altKey &&
+            !event.ctrlKey &&
+            !event.metaKey &&
+            !event.shiftKey
+          ) {
+            onOpen?.();
+          }
+        }}
         to={href}
       >
         <span className="flex min-w-0 flex-1 flex-col gap-0.5">

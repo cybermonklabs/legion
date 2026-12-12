@@ -1,21 +1,30 @@
 import { afterEach, beforeEach, expect, spyOn, test } from "bun:test";
+import type { IssueCoverageWordsOmitted } from "@legion/contracts";
 import { QueryClient } from "@tanstack/react-query";
 import { act, cleanup, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { type ReactNode, useState } from "react";
 import type { NavigateFunction } from "react-router-dom";
 
+import { appQueryClient } from "../../../__tests__/app-query-client";
 import { nextFrame } from "../../../__tests__/frames";
 import { api } from "../../../api/client";
 import type { ArtifactBlock, Ask, Comment, IssueDetails } from "../../../api/types";
-import { KEY } from "../../decision-card/decision-fixture";
-import { artifact, issueDetails, SPEC_SLUG, specRef } from "../decisions-filter/decisions-fixtures";
+import { decision, KEY } from "../../decision-card/decision-fixture";
+import {
+  artifact,
+  decisionsRead,
+  issueDetails,
+  SPEC_SLUG,
+  shaped,
+  specRef,
+} from "../decisions-filter/decisions-fixtures";
 import { presetPath } from "../issue-address";
 import { framesByHand, TWO_THREADS } from "../outline-fixtures";
 import { STATE_LINES } from "../page-words";
 import { blockNodeId } from "../statement-rules";
 import { nodeRowSelectorOf } from "../tree-focus";
-import { check, VERIFICATION_SLUG } from "../verification-filter/verification-fixtures";
+import { check, result, VERIFICATION_SLUG } from "../verification-filter/verification-fixtures";
 import {
   AddressedStage,
   AppProviders,
@@ -99,7 +108,7 @@ const BLOCKS: Readonly<Record<string, readonly ArtifactBlock[]>> = {
  *  so the `afterEach` that restores those restores it. `looseCheck` leaves the check at the
  *  issue level, where its own node id is also its row id. */
 function answerVerificationReads({ looseCheck = false }: { looseCheck?: boolean } = {}): void {
-  spyOn(api, "getIssueCoverage").mockResolvedValue({
+  const coverage = {
     gaps: [],
     has_plan: true,
     issue: KEY,
@@ -114,7 +123,9 @@ function answerVerificationReads({ looseCheck = false }: { looseCheck?: boolean 
       },
     ],
     spec_artifact_id: "artifact-spec",
-  });
+  };
+  spyOn(api, "getIssueCoverage").mockResolvedValue(coverage);
+  spyOn(api, "getIssueCoverageWithoutWords").mockResolvedValue(coverage as never);
   spyOn(api, "getArtifactBlocks").mockImplementation(async (id: string) =>
     looseCheck && id === VERIFICATION_DOCUMENT.id
       ? [typedBlock(CHECK, "check")]
@@ -220,6 +231,62 @@ for (const [name, preset, body] of PLAN_AND_SPEC) {
     }
   });
 }
+
+test("a missing comment under Verification draws Comment not found with focus and unmounts the verification body", async () => {
+  answerVerificationReads();
+  spyOn(api, "getNarrowedIssueResults").mockResolvedValue({
+    checks: [check({ block_id: CHECK, results: [result({ id: "drawn-result" })] })],
+    issue: KEY,
+    verification_artifact_id: VERIFICATION_DOCUMENT.id,
+  } as never);
+  const read = commentGone();
+  const client = appQueryClient();
+  try {
+    const view = drawStage(`?comment=${GONE_COMMENT}`, {
+      client,
+      issue: verifiedIssue(),
+      preset: "verification",
+    });
+    await goneLineTakesFocus(view, "the missing comment under Verification");
+    expect(view.container.querySelector("[data-verification-body]")).toBeNull();
+    await nextFrame();
+    expect(view.getByRole("heading", { name: "Comment not found" })).toHaveFocus();
+  } finally {
+    cleanup();
+    client.clear();
+    read.mockRestore();
+  }
+});
+
+test("Spec batches an ask cited by a shaping decision's drawn column instead of reading the ask individually", async () => {
+  answerVerificationReads();
+  const ask = "11111111-2222-4333-8444-555555555555";
+  const reference = `dispatch://${KEY}/ask/${ask}`;
+  spyOn(api, "getIssueDecisionsOutline").mockResolvedValue(
+    decisionsRead([
+      decision("shaping", {
+        links: [shaped(specRef(STATEMENT))],
+        text: `:::decision{#shaping}\nDecided in ${reference}.\n:::\n`,
+      }),
+    ])
+  );
+  const names = spyOn(api, "getReferenceTargets").mockResolvedValue({ targets: [] });
+  const ownAsk = spyOn(api, "getAsk").mockImplementation(async () => {
+    throw new Error("The drawn decision's citation must use the batched names");
+  });
+  try {
+    const view = drawStage("", { issue: verifiedIssue(), preset: "spec" });
+    await waitFor(() =>
+      expect(view.container.querySelector("[data-spec-body]")?.textContent).toContain("Decided in")
+    );
+    await waitFor(() => expect(names.mock.calls.flatMap(([refs]) => refs)).toContain(reference));
+    expect(ownAsk).not.toHaveBeenCalled();
+  } finally {
+    cleanup();
+    names.mockRestore();
+    ownAsk.mockRestore();
+  }
+});
 
 // A comment the tree holds is no task either, so the Plan view draws no row for it, where the
 // Verification view draws it as a row of its own: the stage draws the outline in the Plan view's
@@ -399,13 +466,15 @@ test("the results read holding no check and the Verification document's blocks r
 });
 
 // The Plan view draws a line for the plan's blocks and the spec's alone, so with the comments
-// read refused a comment named on its address lands on nothing there: the stage draws the outline
-// in the view's place, which says the comments could not be loaded, with the focus on its Retry.
-// The Spec view draws no line for the comments read either, so a comment named on its address
-// lands the same way.
+// read refused - the spec's, which the decision's entry names and each view but Conversation
+// reads for its Changes (`VIEW_READS`) - a comment named on its address lands on nothing there:
+// the stage draws the outline in the view's place, which says the comments could not be loaded,
+// with the focus on its Retry. The Spec view draws no line for the comments read either, so a
+// comment named on its address lands the same way.
 for (const [name, preset, body] of PLAN_AND_SPEC) {
   test(`the comments read refused, a comment named on the ${name} view's address draws the outline in its place, with the comments' line and the focus on its Retry`, async () => {
     answerVerificationReads();
+    spyOn(api, "getIssueDecisionsOutline").mockResolvedValue(decisionsRead([decision("d1")]));
     spyOn(api, "listComments").mockRejectedValue(REFUSED);
     const view = drawStage("?comment=head-b", { issue: verifiedIssue(), preset });
     await retryTakesFocus(
@@ -642,7 +711,7 @@ const APPROVAL: Ask & { readonly last_reply: null } = {
 // focus on the first. Where the Spec view's slot drew nothing, the address drew a blank stage.
 test("an approval request marked on the Spec view's address draws the view, with its statements and the focus on the first", async () => {
   answerVerificationReads();
-  spyOn(api, "getIssueCoverage").mockResolvedValue({
+  const coverage = {
     gaps: [],
     has_plan: true,
     issue: KEY,
@@ -655,7 +724,9 @@ test("an approval request marked on the Spec view's address draws the view, with
       text: `The page draws ${block}.`,
     })),
     spec_artifact_id: "artifact-spec",
-  });
+  };
+  spyOn(api, "getIssueCoverage").mockResolvedValue(coverage);
+  spyOn(api, "getIssueCoverageWithoutWords").mockResolvedValue(coverage as never);
   spyOn(api, "getArtifactBlocks").mockImplementation(async (id: string) =>
     id === "artifact-spec"
       ? [typedBlock(STATEMENT, "requirement"), typedBlock(SECOND_STATEMENT, "requirement")]
@@ -683,8 +754,8 @@ test("an approval request marked on the Spec view's address draws the view, with
 
 test("a Spec address whose absent line arrives after the reader's act and a live loss keeps focus on the body", async () => {
   answerVerificationReads();
-  const comments = Promise.withResolvers<Comment[]>();
-  spyOn(api, "listComments").mockReturnValue(comments.promise);
+  const coverage = Promise.withResolvers<IssueCoverageWordsOmitted>();
+  spyOn(api, "getIssueCoverageWithoutWords").mockReturnValue(coverage.promise);
   const view = drawStage("#b-no-such-block", {
     issue: { ...issueDetails(), artifacts: [], primary_artifact_id: "" },
     preset: "spec",
@@ -700,7 +771,15 @@ test("a Spec address whose absent line arrives after the reader's act and a live
     expect(control).toHaveFocus();
     act(() => control.remove());
     expect(document.activeElement).toBe(document.body);
-    await act(async () => comments.resolve([]));
+    await act(async () =>
+      coverage.resolve({
+        gaps: [],
+        has_plan: false,
+        issue: KEY,
+        requirements: [],
+        spec_artifact_id: "",
+      })
+    );
     await waitFor(() =>
       expect(view.getByRole("heading", { name: "No row for this block" })).toBeDefined()
     );

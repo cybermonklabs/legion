@@ -10,7 +10,7 @@ import {
   isCapExceeded,
   isSpecFormRefusal,
 } from "../../api/client";
-import type { Artifact, ArtifactApproval } from "../../api/types";
+import type { ArtifactApproval, ArtifactWithTrees } from "../../api/types";
 import { heldPress } from "../../components/held-press";
 import { approvalPillClassName } from "../../components/Pill";
 import { QueryError } from "../../components/QueryError";
@@ -427,6 +427,15 @@ function ActionsGroup({
   );
 }
 
+/** The document the chip draws an approval of and writes a review on: the fields it reads of an
+ *  artifact as either issue read lists it, so a host holding an issue read without its
+ *  artifacts' authors - the new issue page's brief read - draws the
+ *  chip the whole read draws. */
+export type ReviewedDocument = Pick<
+  ArtifactWithTrees,
+  "approval" | "id" | "issue_key" | "name" | "project" | "slug"
+>;
+
 export interface ApprovalChipProps {
   /** The words naming the document Approve and Request changes review ("the spec"), for a host
    *  whose line carries more than one document's actions: `ApprovalSteps` passes it where
@@ -442,7 +451,7 @@ export interface ApprovalChipProps {
    *  (`inbox/ApprovalRequestReview.tsx`), so its chip passes false and keeps Request changes
    *  alone. Every other host draws both, the default. */
   approve?: boolean;
-  artifact: Artifact;
+  artifact: ReviewedDocument;
   /** `header`: shown on the document header, with an approval-state chip.
    * `list` (default): shown in a compact list row. */
   variant?: "header" | "list";
@@ -478,7 +487,7 @@ export interface ApprovalChipProps {
  *  Approve, where and for which version it was pressed (`pressOn`), which a refusal of the form
  *  gives its focus back to. */
 interface DocumentReview {
-  readonly artifact: Artifact;
+  readonly artifact: ReviewedDocument;
   readonly input: CreateArtifactReviewInput;
   readonly refusalKey: string;
   readonly at?: FormRefusalPress;

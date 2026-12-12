@@ -113,12 +113,22 @@ export function textBelowHeading(
   };
 }
 
+/** The issue's spec as a card links into it: the fields `documentItemPath` writes its address
+ *  from, so a host holding an issue read that lists its artifacts without their authors - the
+ *  new issue page's brief read - links a statement as a host of the
+ *  whole read does. */
+type CardSpec = Pick<
+  Artifact,
+  "issue_key" | "kind" | "primary" | "project" | "session_id" | "slug"
+>;
+
 /** The path that opens the issue's spec at `blockId`: through the spec's own document route when
  *  the issue's documents are loaded (`spec`), as every in-app block link is built, and else by
- *  the block's fragment on the issue's spec. */
+ *  the block's fragment on the issue's spec. `spec` is the document in whatever shape the host's
+ *  issue read lists it (`CardSpec`). */
 export function specBlockPath(
   issueKey: string,
-  spec: Artifact | undefined,
+  spec: CardSpec | undefined,
   blockId: string
 ): string {
   return spec === undefined
@@ -130,8 +140,9 @@ export function specBlockPath(
  *  and a statement it shaped to its block: a block of another of the issue's documents, a plan's
  *  task among them (`decisionread` answers a `shaped` target in any document of the issue), by
  *  its own address, never the spec at that document's block id, and a block of the spec by
- *  `specBlockPath`. */
-export function cardPaths(issueKey: string, spec: Artifact | undefined): CardPaths {
+ *  `specBlockPath`. `spec` is the document in whatever shape the host's issue read lists it
+ *  (`CardSpec`). */
+export function cardPaths(issueKey: string, spec: CardSpec | undefined): CardPaths {
   return {
     ask: (id) => buildIssuePath({ id, key: issueKey, kind: "ask" }),
     statement: (link) => {

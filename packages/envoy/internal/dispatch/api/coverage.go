@@ -49,9 +49,18 @@ const (
 // What each requirement of the issue's spec lacks. An issue with no spec, or a spec that marks
 // no requirements, answers no requirements and the single gap line. A caller that sent
 // `Dispatch-Trees: 1` is given each requirement's whole content as its text_tree.
+//
+// ?words=none answers issueCoverageWordsOmitted: each requirement
+// without its text and text_tree, reading neither. Any other value is 400
+// INVALID_QUERY.
 func (s *server) getIssueCoverage(w http.ResponseWriter, r *http.Request) {
 	who, ok := s.actingReader(w, r)
 	if !ok {
+		return
+	}
+	words, err := queryOption("words", r.URL.Query()["words"], "none")
+	if err != nil {
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	issueKey := r.PathValue("key")
@@ -59,14 +68,55 @@ func (s *server) getIssueCoverage(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	trees := s.readDisplayTrees(r.Context(), wantsDisplayTrees(r))
-	coverage, err := s.issueCoverage(r.Context(), s.deps.Store.Pool, who, issueKey, trees)
+	trees := s.readDisplayTrees(r.Context(), wantsDisplayTrees(r) && words == "")
+	coverage, err := s.issueCoverage(r.Context(), s.deps.Store.Pool, who, issueKey, words == "", trees)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
 	trees.resolve()
+	if words != "" {
+		WriteJSON(w, http.StatusOK, coverageWithoutWords(coverage))
+		return
+	}
 	WriteJSON(w, http.StatusOK, coverage)
+}
+
+// issueCoverageWordsOmitted is what GET /api/v1/issues/{key}/coverage answers under words=none:
+// displaymodel.IssueCoverage with each requirement requirementWordsOmitted.
+type issueCoverageWordsOmitted struct {
+	Issue          string                    `json:"issue"`
+	SpecArtifactID string                    `json:"spec_artifact_id"`
+	HasPlan        bool                      `json:"has_plan"`
+	Requirements   []requirementWordsOmitted `json:"requirements"`
+	Gaps           []string                  `json:"gaps"`
+}
+
+// requirementWordsOmitted is a requirement under words=none: displaymodel.RequirementCoverage without
+// its text and text_tree, and words_omitted: true.
+type requirementWordsOmitted struct {
+	BlockID      string   `json:"block_id"`
+	Ref          string   `json:"ref"`
+	State        string   `json:"state,omitempty" enum:"live,gone,proposed,settled,overtaken"`
+	Checks       int      `json:"checks"`
+	PlanTasks    int      `json:"plan_tasks"`
+	Gaps         []string `json:"gaps"`
+	WordsOmitted bool     `json:"words_omitted" const:"true"`
+}
+
+// coverageWithoutWords is coverage as words=none answers it.
+func coverageWithoutWords(coverage displaymodel.IssueCoverage) issueCoverageWordsOmitted {
+	narrowed := issueCoverageWordsOmitted{
+		Issue: coverage.Issue, SpecArtifactID: coverage.SpecArtifactID, HasPlan: coverage.HasPlan,
+		Requirements: make([]requirementWordsOmitted, len(coverage.Requirements)), Gaps: coverage.Gaps,
+	}
+	for index, requirement := range coverage.Requirements {
+		narrowed.Requirements[index] = requirementWordsOmitted{
+			BlockID: requirement.BlockID, Ref: requirement.Ref, State: requirement.State, Checks: requirement.Checks,
+			PlanTasks: requirement.PlanTasks, Gaps: requirement.Gaps, WordsOmitted: true,
+		}
+	}
+	return narrowed
 }
 
 // issueCoverage reads the issue's requirements and what serves each, for who: an issue below it
@@ -86,7 +136,7 @@ func (s *server) getIssueCoverage(w http.ResponseWriter, r *http.Request) {
 // calls that the document defines outside it, which is the rule GET /api/v1/reference-targets
 // reads the same block's tree by (registerBlockTree), and the caller resolves it. The rows are
 // filled in place, so each registered pointer is into the answer itself.
-func (s *server) issueCoverage(ctx context.Context, q queryer, who model.Actor, issueKey string, trees *displayTreeReader) (displaymodel.IssueCoverage, error) {
+func (s *server) issueCoverage(ctx context.Context, q queryer, who model.Actor, issueKey string, words bool, trees *displayTreeReader) (displaymodel.IssueCoverage, error) {
 	coverage := displaymodel.IssueCoverage{Issue: issueKey, Requirements: []displaymodel.RequirementCoverage{}, Gaps: []string{}}
 	var specRefKey string
 	err := q.QueryRow(ctx, `
@@ -101,7 +151,7 @@ func (s *server) issueCoverage(ctx context.Context, q queryer, who model.Actor, 
 		coverage.Gaps = []string{noRequirementsGap}
 		return coverage, nil
 	}
-	requirements, err := s.requirementBlocksIn(ctx, coverage.SpecArtifactID, trees)
+	requirements, err := s.requirementBlocksIn(ctx, coverage.SpecArtifactID, words, trees)
 	if err != nil {
 		return displaymodel.IssueCoverage{}, err
 	}
@@ -210,19 +260,23 @@ func missingCheckGaps(coverage displaymodel.IssueCoverage) []string {
 	return gaps
 }
 
-// requirementBlocksIn is every `requirement` block of one document, in document order, with its
-// words, read live out of the document's markdown (typedBlocksIn). trees is the request's own
-// reader, nil for a caller that asked for no tree: each requirement registers with it, as its
-// text_tree, the markdown typedBlocksIn hands over from the block's stored text with the
+// requirementBlocksIn is every requirement block in document order. words explicitly selects
+// its text; a nil tree reader alone still permits words, as other coverage consumers need.
+// trees is the request's own reader, nil for a caller that asked for no tree: each requirement
+// registers with it the markdown typedBlocksIn hands over from the block's stored text with the
 // footnotes the block calls that the document defines outside it (registerBlockTree), so a
 // requirement answers here the tree the batched reference read answers for it. It registers once
 // the slice has stopped growing, since what is registered is a pointer into the row, and the
 // caller fills in the rest of each row in place.
-func (s *server) requirementBlocksIn(ctx context.Context, artifactID string, trees *displayTreeReader) ([]displaymodel.RequirementCoverage, error) {
+func (s *server) requirementBlocksIn(ctx context.Context, artifactID string, words bool, trees *displayTreeReader) ([]displaymodel.RequirementCoverage, error) {
 	var requirements []displaymodel.RequirementCoverage
 	var typedTrees []typedBlockTree
 	err := s.typedBlocksIn(ctx, artifactID, "requirement", trees != nil, func(node *pmdoc.Node, id string, tree typedBlockTree) {
-		requirements = append(requirements, displaymodel.RequirementCoverage{BlockID: id, Text: blockWords(node)})
+		requirement := displaymodel.RequirementCoverage{BlockID: id}
+		if words {
+			requirement.Text = blockWords(node)
+		}
+		requirements = append(requirements, requirement)
 		if trees != nil {
 			typedTrees = append(typedTrees, tree)
 		}
@@ -461,7 +515,7 @@ func (s *server) approvalCoverage(ctx context.Context, q queryer, who model.Acto
 	if !isSpecDocument(artifact) {
 		return []string{}, false, nil
 	}
-	coverage, err := s.issueCoverage(ctx, q, who, *artifact.IssueKey, nil)
+	coverage, err := s.issueCoverage(ctx, q, who, *artifact.IssueKey, true, nil)
 	if err != nil {
 		slog.Warn("dispatch: read the coverage an approval request reports", "artifact", artifact.ID, "error", docs.LoggedError(err))
 		return []string{}, true, nil
