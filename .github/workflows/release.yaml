@@ -1100,6 +1100,14 @@ jobs:
           "$GITHUB_WORKSPACE/.github/scripts/release-push.sh" release-section "$TAG" '## Changelog' \
             "$RUNNER_TEMP/legion-notes/release-notes.md"
 
+      # The Codex scan continues on error so claude_envoy_names stays green for the Claude publish;
+      # this step, after every package's steps, fails the run for the unpublished Codex release.
+      - name: "codex-envoy: Fail the run when its scan did not pass"
+        if: ${{ !cancelled() && needs.claude_envoy_names.result == 'success' && needs.claude_envoy_names.outputs.codex_scan != 'success' }}
+        run: |
+          echo "::error::claude_envoy_names' Codex scan did not pass, so codex-envoy was not published"
+          exit 1
+
   # why: .github/ci-notes/release.md#what-the-worker-image-build-is-given-and-what-it-pushes
   worker_image:
     needs: legion_build
