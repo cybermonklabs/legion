@@ -21,17 +21,19 @@
 #     edited-migrations-base.sh fetched, and a checkout whose base differs, or a fetch that fails,
 #     refused by name;
 #   - prepare's publication of @bun_checkout; its `go mod download` in tools for a part under
-#     //tools and for no other; its second Postgres, started where a test of the part inherits
-#     DISPATCH_PG_STAT_DATABASE_URL and not otherwise, refused when a setting is not the one asked
-#     for, and added to the service step's services; its smoke images, built where a test of the
-#     part inherits ENVOY_SMOKE_IMAGE or ENVOY_SMOKE_HELD_PORT_IMAGE and not otherwise, the
-#     held-port image on the listener image, a failed build refused by name, and each variable
-#     passed to the ordinary run; gh_read_test's real Runner.Worker case, run where the part holds
-#     that target and not otherwise, a failure refused by name; the PostgreSQL 18 client, installed
-#     where the part holds api_group2_test and not otherwise, a failed install refused by name; the
-#     contract-order stamp, where a target of the part links it and not otherwise: HEAD's history
-#     fetched with origin/main left alone, the two options in the frozen runtime.bazelrc, and a
-#     failed fetch refused by name; and the usage errors.
+#     //tools and for no other; its list of the part's Go tests, a go_test and a wrapper whose data
+#     holds a ci-inner go_test, never a shell harness or the inner; its second Postgres, started
+#     where a test of the part inherits DISPATCH_PG_STAT_DATABASE_URL and not otherwise, refused
+#     when a setting is not the one asked for, and added to the service step's services; its smoke
+#     images, built where a test of the part inherits ENVOY_SMOKE_IMAGE or
+#     ENVOY_SMOKE_HELD_PORT_IMAGE and not otherwise, the held-port image on the listener image, a
+#     failed build refused by name, and each variable passed to the ordinary run; gh_read_test's
+#     real Runner.Worker case, run where the part holds that target and not otherwise, a failure
+#     refused by name; the PostgreSQL 18 client, installed where the part holds api_group2_test and
+#     not otherwise, a failed install refused by name; the contract-order stamp, where a target of
+#     the part links it and not otherwise: HEAD's history fetched with origin/main left alone, the
+#     two options in the frozen runtime.bazelrc, and a failed fetch refused by name; and the usage
+#     errors.
 #
 # Bazel, Docker, Git and Go are stand-ins, written below, on PATH ahead of everything else; jq,
 # sha256sum and the rest are the machine's. The checkout the script runs in is written here under
@@ -113,12 +115,14 @@ JSON
 #         $STUB_VERDICTS/<the BEP's BuildStarted uuid>.json;
 #   run //tools/bazelci/cmd/bazel-cache -- daily ...
 #         prints `same <label>` for each --target and exits $STUB_DAILY_EXIT (0 by default);
-#   query --query_file=FILE
+#   query --query_file=FILE --output=label
 #         logs the query and answers from the `<word> <label> [<answer>]` lines of
 #         $STUB_INHERITS: for each line whose word the query asks about (`\b<word>\b`) and whose
 #         label the query's set names, it prints the answer, the label where the line gives none.
 #         A word is a variable the tests inherit, or STABLE_DAEMON_CONTRACT_ORDER, whose answer
-#         is the target that links it (a wrapper's inner).
+#         is the target that links it (a wrapper's inner);
+#   query --query_file=FILE --output=streamed_jsonproto ...
+#         logs the query and prints $STUB_GRAPH, the rules as Bazel prints them, where set.
 cat > "$work/bin/bazel" <<'STUB'
 #!/usr/bin/env bash
 set -euo pipefail
@@ -198,6 +202,12 @@ case "$command" in
     done
     query=$(< "$file")
     printf 'query %s\n' "$query" >> "$STUB_LOG"
+    case " $* " in
+      *" --output=streamed_jsonproto "*)
+        [ -z "${STUB_GRAPH:-}" ] || cat "$STUB_GRAPH"
+        exit 0
+        ;;
+    esac
     while read -r word label answer; do
       case "$query" in
         *"\\b$word\\b"*) if grep -qF "\"$label\"" <<<"$query"; then echo "${answer:-$label}"; fi ;;
@@ -266,7 +276,7 @@ new_case() {
   temp=$(mktemp -d "$work/temp.XXXXXX")
   mkdir -p "$temp/ci-targets/parts"
   unset STUB_ORDINARY_BEP STUB_FRESH_BEP STUB_ORDINARY_EXIT STUB_FRESH_EXIT STUB_DAILY_EXIT \
-    STUB_INHERITS STUB_FAILING_BUILD STUB_FAILING_SCRIPT STUB_PRELOAD STUB_GIT_FETCH_EXIT CI_LEG_FRESH \
+    STUB_INHERITS STUB_GRAPH STUB_FAILING_BUILD STUB_FAILING_SCRIPT STUB_PRELOAD STUB_GIT_FETCH_EXIT CI_LEG_FRESH \
     CI_LEG_SERVICES_JSON LEGION_RUN_FUZZ_ITERS LEGION_KEPT_PROPERTY_RUNS
   event=pull_request
   ref=refs/pull/7/merge
@@ -693,7 +703,7 @@ select_leg test-arm64 1 '["//:pass_test", "//:reports_test"]' '[]' '.legs["test-
 export STUB_INHERITS=$inherits_all
 leg prepare test-arm64 1
 check "exits 0" "$(is "$status" 0)"
-check "publishes through Bazel, then asks which of the part's tests inherit each variable and which targets link the contract order, and runs no other Bazel command" \
+check "publishes through Bazel, then asks which of the part's tests inherit each variable, which targets link the contract order and which tests are Go tests, and runs no other Bazel command" \
   "$(is "$calls" "run --config=ci //bazel/tools:publish_bun_checkout
 query --query_file=$temp/ci-leg-part.query --output=label
 query attr(env_inherit, \"\\bDISPATCH_PG_STAT_DATABASE_URL\\b\", set(\"//:pass_test\" \"//:reports_test\"))
@@ -702,7 +712,10 @@ query attr(env_inherit, \"\\bENVOY_SMOKE_IMAGE\\b\", set(\"//:pass_test\" \"//:r
 query --query_file=$temp/ci-leg-part.query --output=label
 query attr(env_inherit, \"\\bENVOY_SMOKE_HELD_PORT_IMAGE\\b\", set(\"//:pass_test\" \"//:reports_test\"))
 query --query_file=$temp/ci-leg-part.query --output=label
-query attr(x_defs, \"\\bSTABLE_DAEMON_CONTRACT_ORDER\\b\", deps(set(\"//:pass_test\" \"//:reports_test\"), 1))")"
+query attr(x_defs, \"\\bSTABLE_DAEMON_CONTRACT_ORDER\\b\", deps(set(\"//:pass_test\" \"//:reports_test\"), 1))
+query --query_file=$temp/ci-leg-part.query --output=streamed_jsonproto --noproto:rule_inputs_and_outputs --noproto:locations --proto:output_rule_attrs=data,tags
+query let p = set(\"//:pass_test\" \"//:reports_test\") in kind(\"(go|sh)_test rule\", \$p) + attr(tags, \"\\bci-inner\\b\", kind(\"^go_test rule\$\", labels(data, \$p)))")"
+check "lists no Go test of a part that holds none" "$(is "$(test -f "$temp/leg/go-tests" && wc -c < "$temp/leg/go-tests" | tr -d ' ')" 0)"
 check "runs no Docker command" "$(is "$docker_calls" "")"
 check "records no second Postgres" "$(is "$(test -e "$temp/leg/pg-stat-statements" && echo yes || echo no)" no)"
 check "records no image" "$(is "$(test -e "$temp/leg/images" && echo yes || echo no)" no)"
@@ -710,6 +723,29 @@ check "downloads no Go module for a part with no label under //tools" "$(is "$go
 check "runs neither the Runner.Worker case nor the client's install" "$(is "$script_calls" "")"
 check "fetches no history, and writes no stamp option or record" \
   "$(is "$git_calls $(test -e "$temp/runtime.bazelrc.d/stamp.bazelrc" && echo option) $(test -e "$temp/leg/stamp" && echo record)" "  ")"
+
+new_case "prepare lists the part's Go tests: a go_test and a wrapper whose data holds a ci-inner go_test"
+select_leg test-arm64 1 '["//pkg:harness_test", "//pkg:plain_test", "//pkg:wrapped_test"]' '[]' '.legs["test-arm64"]["1"].bun_checkout = true'
+# The rules as the query prints them: a plain go_test, a Go wrapper (an sh_test whose data holds its
+# inner, a go_test tagged ci-inner and manual), the inner, and a shell harness, an sh_test whose
+# data holds no Go test.
+rule() {
+  jq -nc --arg name "$1" --arg class "$2" --argjson tags "$3" --argjson data "$4" \
+    '{type: "RULE", rule: {name: $name, ruleClass: $class, attribute: [
+      {name: "tags", stringListValue: $tags}, {name: "data", stringListValue: $data}]}}'
+}
+{
+  rule //pkg:harness_test sh_test '[]' '["//pkg:harness.test.sh", "//bazel/sh:harness.sh"]'
+  rule //pkg:plain_test go_test '[]' '["//pkg:all_files", "//:bazel_pins"]'
+  rule //pkg:wrapped_test sh_test '["deadline:900"]' '["//pkg:wrapped_test_inner", "//pkg:all_files", "//:bazel_pins"]'
+  rule //pkg:wrapped_test_inner go_test '["ci-inner", "manual"]' '["//pkg:all_files", "//:bazel_pins"]'
+} > "$temp/graph.jsonl"
+export STUB_GRAPH=$temp/graph.jsonl
+leg prepare test-arm64 1
+check "exits 0" "$(is "$status" 0)"
+check "lists the go_test and the wrapper, never the harness or the inner" \
+  "$(is "$(cat "$temp/leg/go-tests")" "//pkg:plain_test
+//pkg:wrapped_test")"
 
 new_case "prepare downloads the workspace's Go modules in tools for a part with a label under //tools"
 select_leg test-arm64 1 '["//:pass_test", "//tools/moves/registry:registry_test"]' '[]' '.legs["test-arm64"]["1"].bun_checkout = true'

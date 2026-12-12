@@ -75,10 +75,12 @@
 #             bazel/go/contract-order-status.sh reads (origin/main stays the change base), and
 #             runtime.bazelrc.d/stamp.bazelrc, two lines, `test:ci --stamp=true` and
 #             `test:ci --workspace_status_command=bazel/go/contract-order-status.sh`, which the
-#             service step adds to runtime.bazelrc, recorded with those targets in leg/stamp; and,
-#             in a test-x86_64 or test-browser leg, dispatch-e2e-prepare.sh over the part, which
-#             prepares only what the part's Playwright tests read and uses the node_modules
-#             already there.
+#             service step adds to runtime.bazelrc, recorded with those targets in leg/stamp;
+#             leg/go-tests, the part's Go tests, one label a line (go_tests: each go_test, and
+#             each wrapper whose data holds a ci-inner go_test), whose executed results the
+#             evidence step converts to test2json events; and, in a test-x86_64 or test-browser
+#             leg, dispatch-e2e-prepare.sh over the part, which prepares only what the part's
+#             Playwright tests read and uses the node_modules already there.
 #   service   Writes $RUNNER_TEMP/runtime.bazelrc once, after the leg's services started, as
 #             `test:ci --test_env=NAME=value` lines (test:ci, since --config=ci expands .bazelrc's
 #             test:ci --test_env=NAME after every plain test line): LEGION_SERVICE_IMAGES and
@@ -99,7 +101,8 @@
 #             unzipped test outputs, and --nocache_test_results where CI_LEG_FRESH is true (a fresh
 #             named-job dispatch). It records Bazel's exit status in leg/ordinary/status and itself
 #             succeeds: the verdict judges the run.
-#   evidence  ci-leg.sh evidence <job> <leg> <ordinary|fresh>: leg-evidence.sh beside this file.
+#   evidence  ci-leg.sh evidence <job> <leg> <ordinary|fresh>: leg-evidence.sh beside this file,
+#             which keeps the run's results, testlogs and its Go tests' test2json events.
 #   daily     The scheduled main run's pair, after the ordinary evidence. It refuses to start when
 #             runtime.bazelrc's SHA-256 is not the one the service step recorded. With an empty daily
 #             set it writes leg/daily/empty, naming the leg and its part, and runs nothing (the
@@ -339,6 +342,9 @@ cmd_prepare() {
   if [ -n "$stamped" ]; then
     stamp_leg "$stamped"
   fi
+  # The part's Go tests, whose executed results the evidence step converts to test2json events.
+  mkdir -p "$legdir"
+  go_tests > "$legdir/go-tests"
   case "$job" in
     test-x86_64 | test-browser) bash "$script_dir/dispatch-e2e-prepare.sh" "$part" ;;
   esac
@@ -376,6 +382,26 @@ query_part() {
 # edit here.
 inheritors() {
   query_part "the part's tests that inherit $1" "attr(env_inherit, \"\\b$1\\b\", $(part_set))"
+}
+
+# go_tests: the part's Go tests, one label a line: each go_test of the part, and each test whose
+# data holds a ci-inner go_test, a wrapper whose test.log is that inner's output (bazel/go/defs.bzl;
+# .github/scripts/go_name_lists.py's rule, which the targets job holds every wrapper to, its args
+# naming that inner). One query reads the part's tests and the ci-inner go_tests in their data, a
+# level deep, so it loads no more of the graph than their packages; a failed query fails the leg.
+go_tests() {
+  local file="$RUNNER_TEMP/ci-leg-part.query" rules
+  printf '%s\n' "let p = $(part_set) in kind(\"(go|sh)_test rule\", \$p) + attr(tags, \"\\bci-inner\\b\", kind(\"^go_test rule\$\", labels(data, \$p)))" > "$file"
+  rules=$(bazel query --query_file="$file" --output=streamed_jsonproto --noproto:rule_inputs_and_outputs \
+    --noproto:locations --proto:output_rule_attrs=data,tags) || fail "the query of the part's Go tests failed"
+  jq -rn '
+    def listed($name): [.attribute[]? | select(.name == $name) | .stringListValue[]?];
+    def inner: listed("tags") | any(.[]; . == "ci-inner");
+    [inputs | select(.type == "RULE") | .rule] as $rules
+    | [$rules[] | select(.ruleClass == "go_test" and inner) | .name] as $inners
+    | $rules[] | select(inner | not)
+    | select(.ruleClass == "go_test" or any(listed("data")[]; . as $item | any($inners[]; . == $item)))
+    | .name' <<<"$rules"
 }
 
 # stamp_leg <targets, one a line>: stamps the leg's test runs with the daemon API's contract order,
