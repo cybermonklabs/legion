@@ -118,10 +118,11 @@ func TestAnArchitectsDoneStandsAHeldMergedChildInVerifying(t *testing.T) {
 // The owning architect's done on a merged child held with its task stopped on a next change
 // (record.OnNextChange) stands it in verifying at that merge as on any generation, and the take ends
 // the change there, as a next change's merge in merging does (changeMerged): the clear that started
-// the change deleted every pull request row that was not open, so the merged #43 is the change's own
-// merge. The child stands in verifying as an entry leaves it, at its generation with no next change
-// open, the reason the change carried is marked merged, the stored wait says the change ended at
-// #43, and the set-back tells its architect that its checks or a person close it.
+// the change deleted every pull request row that was not open, and the change follows no merge of
+// #43 (followedMerge), so the merged #43 is the change's own merge. The child stands in verifying
+// as an entry leaves it, at its generation with no next change open, the reason the change carried
+// is marked merged, the stored wait says the change ended at #43, and the set-back tells its
+// architect that its checks or a person close it.
 //
 // The fault it catches is a held child on a next change that its owning architect's done leaves
 // held, told that no merge of the change is recorded while the change's own merge is (its control:
@@ -157,6 +158,54 @@ func TestAnArchitectsDoneStandsAHeldMergedChildOnItsNextChangeInVerifying(t *tes
 	}
 	if notice := setBack(rig, waitRoot); !strings.Contains(notice.Reason, "so its checks or a person close it") {
 		t.Fatalf("the set-back = %q, want it to say that the child's checks or a person close it", notice.Reason)
+	}
+}
+
+// The owning architect's done on a child held with its task stopped on a next change, whose one
+// merged pull request is the merge the change follows, leaves the child held: the change follows
+// #43 (Issue.NextChangeFollows and NextChangeFollowsRepo), whose row the clear that started the
+// change deleted and whose opened and merge, delivered again, wrote back (followedMerge), so the
+// change has merged no pull request of its own. The change stays open at the child's generation,
+// the reason it carries is not marked merged, the stored wait records no end of it, the child
+// stays held with its task stopped at no act, and the set-back tells its architect that the next
+// change has merged no pull request of its own.
+//
+// The fault it catches is a take of the merge the change follows as the change's own, which ends
+// the change and marks the reasons it carries merged while it merged nothing (its control:
+// stoppedMergeVerifies without its guard of a next change that merged no pull request of its own,
+// under which the change ends at #43).
+func TestAnArchitectsDoneLeavesAHeldChildHeldOnANextChangeThatMergedNothingOfItsOwn(t *testing.T) {
+	t.Parallel()
+	rig := heldChild(t, stoppedBeforeItsFirstStep)
+	child := rig.issue(waitChild)
+	child.NextChange, child.NextChanges = waitGeneration, 1
+	child.NextChangeFollows, child.NextChangeFollowsRepo = waitChildNumber, waitRepo
+	seedIssue(t, rig.pool, child)
+	var carried int64
+	seedRecord(t, rig.pool, func(tx pgx.Tx) error {
+		var err error
+		carried, err = record.NewStore().PutDefect(t.Context(), tx, record.Defect{Issue: waitChild, Generation: waitGeneration - 1,
+			Kind: record.DefectKindDefect, Text: "The page is blank after a save.", Role: claim.RoleArchitect, Head: headTwo, ReportedAt: rig.now,
+			CarriedBy: waitGeneration})
+		return err
+	})
+	rig.mergeChild()
+	architectsDone(rig)
+	if got := rig.issue(waitChild); got.Generation != waitGeneration || got.NextChange != waitGeneration {
+		t.Fatalf("%s stands at generation %d with change %d open, want %d with change %d still open: the change merged nothing of its own",
+			waitChild, got.Generation, got.NextChange, waitGeneration, waitGeneration)
+	}
+	if rows := rig.defectRows(waitChild); len(rows) != 1 || rows[0].id != carried || rows[0].carriedBy != waitGeneration || rows[0].merged ||
+		rows[0].withdrawn {
+		t.Fatalf("the reasons of %s = %+v, want defect %d carried by change %d and not merged", waitChild, rows, carried, waitGeneration)
+	}
+	if ended := rig.stored(waitChild).Ended; ended != nil {
+		t.Fatalf("the stored wait's end = %+v, want none: change %d merged nothing of its own", ended, waitGeneration)
+	}
+	staysHeld(rig, "the done")
+	assertTask(t, tasksOf(t, rig.pool, rig.engine, waitChild), "a", record.TaskStopped, record.TaskPlace{})
+	if notice := setBack(rig, waitRoot); !strings.Contains(notice.Reason, "stays held with its task stopped: its next change has merged no pull request of its own.") {
+		t.Fatalf("the set-back = %q, want it to say that the child stays held while its next change has merged no pull request of its own", notice.Reason)
 	}
 }
 

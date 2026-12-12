@@ -448,26 +448,36 @@ func (e *Engine) changeDue(issue record.Issue, view closeView) (time.Time, bool)
 
 // changeOpenedNoPullRequest says whether the issue's open change has opened no pull request of
 // its own: the record holds none, or the one it holds is the merged pull request the change
-// follows, the same repository (under the configured renames, without case) and the same number
-// (Issue.NextChangeFollowsRepo and NextChangeFollows): a pull request is named by both
-// (dispatch://INFRA-5910 D1), and the merge a change follows can be a linked pull request's in
-// another repository whose number the change's own pull request carries too. The change's start
-// deletes every row that is not open (record.Store.ClearChangeGeneration), so a row the record
-// holds after it is one the change's branch opened, in whatever state. The merge snapshot
-// (Issue.Merge) cannot say which merge the change follows: a person can merge the change's own
-// pull request before the issue reaches merging, and that merge moves the snapshot to it while the
-// change stays open until merging takes the merge (changeMerged). The row read is the pull request
-// of the task that merges (record.Store.MergePullRequestRow), the one task a merge closes: in a
-// plan of several tasks the issue's own branch is the first task's, which never merges.
-// record.PullRequest.Generation is not read: it is the CI settlement's generation, which names no
-// generation of the issue.
+// follows (followedMerge). The change's start deletes every row that is not open
+// (record.Store.ClearChangeGeneration), so any other row the record holds after it is one the
+// change's branch opened, in whatever state. The merge snapshot (Issue.Merge) cannot say which
+// merge the change follows: a person can merge the change's own pull request before the issue
+// reaches merging, and that merge moves the snapshot to it while the change stays open until
+// merging takes the merge (changeMerged). The row read is the pull request of the task that merges
+// (record.Store.MergePullRequestRow), the one task a merge closes: in a plan of several tasks the
+// issue's own branch is the first task's, which never merges. record.PullRequest.Generation is not
+// read: it is the CI settlement's generation, which names no generation of the issue.
 func (e *Engine) changeOpenedNoPullRequest(ctx context.Context, tx pgx.Tx, issue record.Issue) (bool, error) {
 	pr, err := e.store.MergePullRequestRow(ctx, tx, issue.Key)
 	if err != nil || pr == nil {
 		return true, err
 	}
+	return e.followedMerge(issue, pr), nil
+}
+
+// followedMerge says whether pr, a pull request row of issue, is the merged pull request issue's
+// open change follows: the same repository (under the configured renames, without case) and the
+// same number (Issue.NextChangeFollowsRepo and NextChangeFollows). A pull request is named by both
+// (dispatch://INFRA-5910 D1), and the merge a change follows can be a linked pull request's in
+// another repository whose number the change's own pull request carries too. The change's start
+// deletes that merge's row with every row that is not open (record.Store.ClearChangeGeneration),
+// and its opened and its merge delivered again write it back, so such a row is no pull request of
+// the change. It is the one rule of an open change's end with no pull request
+// (changeOpenedNoPullRequest) and of a held child's move on its owning architect's done
+// (stoppedMergeVerifies).
+func (e *Engine) followedMerge(issue record.Issue, pr *record.PullRequest) bool {
 	return pr.State == record.PullRequestMerged && pr.Number == issue.NextChangeFollows &&
-		e.sameRepository(pr.Repo, issue.NextChangeFollowsRepo), nil
+		e.sameRepository(pr.Repo, issue.NextChangeFollowsRepo)
 }
 
 // changeResolved says whether each reason the issue's open change carries is resolved (D7, B08):

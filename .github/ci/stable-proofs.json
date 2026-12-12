@@ -9,6 +9,7 @@
         "//packages/daemon/internal/workflow:workflow_test": [
           "TestAnArchitectsDoneStandsAHeldMergedChildInVerifying",
           "TestAnArchitectsDoneStandsAHeldMergedChildOnItsNextChangeInVerifying",
+          "TestAnArchitectsDoneLeavesAHeldChildHeldOnANextChangeThatMergedNothingOfItsOwn",
           "TestAHeldMergedChildItsArchitectsDoneStoodInVerifyingClosesOnItsChecks",
           "TestAHeldMergedChildItsArchitectsDoneStoodInVerifyingWaitsForACheckWithNoPass",
           "TestTheEchoOfTheDaemonsStatusWritesLeavesAHeldMergedChildItsDoneStoodInVerifyingThere",
