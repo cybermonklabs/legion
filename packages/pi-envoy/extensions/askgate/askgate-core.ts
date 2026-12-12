@@ -3923,6 +3923,18 @@ export function createAskGate(deps: Deps): (pi: Pi) => void {
         if (event.toolName === "bash") {
           const scoped = scopedCommand(event.input.command, deps.fileBacked);
           if (scoped === undefined) return undefined;
+          // The comment goes on before either path, so the marker and acknowledgement see the
+          // command that runs while the agent's record retains the override.
+          let kept = false;
+          if (scoped.rebuttal !== undefined) {
+            const back = keepOverrideVisible(
+              { ...event.input, command: scoped.command },
+              scoped.rebuttal,
+              deps.fileBacked
+            );
+            revised = back.input;
+            kept = back.kept;
+          }
           if (scoped.tool === "dispatch_config") {
             const words = await giveWords(
               scoped.argv,
@@ -3937,13 +3949,7 @@ export function createAskGate(deps: Deps): (pi: Pi) => void {
               "config",
               "block"
             );
-            if (scoped.rebuttal === undefined) return result;
-            const back = keepOverrideVisible(
-              { ...event.input, command: scoped.command },
-              scoped.rebuttal,
-              deps.fileBacked
-            );
-            return { ...result, input: back.input };
+            return revised === undefined ? result : { ...result, input: revised };
           }
           // The lookups behind the call's internal URLs and the scripts its reads run take at most
           // READ_SHARE of the call's deadline, raced from handler entry as the review is. The
@@ -3958,20 +3964,6 @@ export function createAskGate(deps: Deps): (pi: Pi) => void {
           // The surface an override of this call is written on, whether it carries one or not:
           // both refusals say what becomes of one sent on it.
           const override = scoped.readsFile ? FILE_OVERRIDE : COMMAND_OVERRIDE;
-          // Whether the override this call carries stayed on the command the agent reads back,
-          // which the acknowledgement says.
-          let kept = false;
-          if (scoped.rebuttal !== undefined) {
-            // The comment goes on before the review, so the acknowledgement the review renders
-            // says where the override went, and the mint reads the command that finally runs.
-            const back = keepOverrideVisible(
-              { ...event.input, command: scoped.command },
-              scoped.rebuttal,
-              deps.fileBacked
-            );
-            revised = back.input;
-            kept = back.kept;
-          }
           base = { ...identity(event, mode), tool: scoped.tool, path: scoped.label };
           // An upload's mapped dry run may show it is ungated even with no model role. Every
           // other call is already gated, so refuse it before its file reads and its dry run when
