@@ -1001,7 +1001,7 @@ describe("owner_cases_session", () => {
       // PATH and workspace in the pane, the prompt it composed, and for a claim of a task, the
       // agent the claim is of and the text it starts the task's sub-owner with.
       'label_texts() { echo "the composed prompt" >"$R/composed.md"; jq --arg prompt "$R/composed.md" \'{systemPromptFile: $prompt, env: {PATH: .path, LEGION_ISSUE: .claim.issue, LEGION_ROLE: .claim.role, LEGION_WORKSPACE: .workspace}, published: []} + (if .claim.task == null or env.NO_LAUNCH_TASK == "1" then {} else {task: "Write the parts of task \\(.claim.task)."} end) + (if .claim.task == null or env.NO_LAUNCH_AGENT == "1" then {} else {agent: "sub-owner-of-\\(.claim.task)"} end)\' "$2" >"$3"; }',
-      'launch_rpc() { printf "%s\\n" "$rpc_cwd" "$rpc_session" "$@" >"$R/rpc-args"; cp "$R/pane.env" "$R/pane-at-launch"; if [ -f "$rpc_cwd/skills/legion-architect/references/plan.md" ]; then sha256sum <"$rpc_cwd/skills/legion-architect/references/plan.md" | cut -d" " -f1; else echo none; fi >"$R/plan-at-launch"; echo exit=0 >>"$R/out.txt"; }',
+      'launch_rpc() { printf "%s\\n" "$rpc_cwd" "$rpc_session" "$@" >"$R/rpc-args"; cp "$R/pane.env" "$R/pane-at-launch"; if [ -f "$rpc_cwd/packages/daemon/internal/prompts/roles/architect.md" ]; then sha256sum <"$rpc_cwd/packages/daemon/internal/prompts/roles/architect.md" | cut -d" " -f1; else echo none; fi >"$R/owner-text-at-launch"; echo exit=0 >>"$R/out.txt"; }',
       `trap 'stop_tree "\${daemon_pid:-}"' EXIT`,
       'owner_cases_session "$6" "$7"',
     ].join("\n");
@@ -1085,9 +1085,10 @@ describe("owner_cases_session", () => {
         ...(asked ? [`${R}/questions.txt`] : []),
         "",
       ]);
-      // The owner's texts in the checkout are the label's own when the owner starts.
-      expect(read("plan-at-launch").trim()).toBe(
-        sha256(path.join(root, "skills/legion-architect/references/plan.md"))
+      // The owner's texts in the checkout are the label's own when the owner starts: here the
+      // owner's role text, which the rebuilt roles keep among the owner's prompt parts.
+      expect(read("owner-text-at-launch").trim()).toBe(
+        sha256(path.join(root, "packages/daemon/internal/prompts/roles/architect.md"))
       );
     }
   });
@@ -1150,7 +1151,7 @@ describe("owner_cases_session", () => {
       "",
     ]);
     // The owner's session put the owner's texts in the checkout; the sub-owner's puts none.
-    expect(read("plan-at-launch").trim()).toBe("none");
+    expect(read("owner-text-at-launch").trim()).toBe("none");
   });
 
   // Catches: a sub-owner's session that waits to its bound for a notice no code sends, where the
