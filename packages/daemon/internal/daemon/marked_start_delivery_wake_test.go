@@ -370,7 +370,7 @@ func TestADeliveryWakeWaitsForTheMarkedMergerStart(t *testing.T) {
 					t.Fatalf("boot relaunches refused: %v", refused)
 				}
 				launch := &bootRelaunch{token: token, m: m, release: releaseQueued}
-				s.placeRelaunches([]*bootRelaunch{launch})
+				s.placeRelaunches(t.Context(), []*bootRelaunch{launch})
 				err = m.Handle(t.Context(), supervise.RequestSpawn{Claim: token, Place: launch.place, Unfinished: true})
 				if boot.fails && err == nil {
 					t.Fatal("the boot's relaunch of the marked merger succeeded, want its admission to fail")

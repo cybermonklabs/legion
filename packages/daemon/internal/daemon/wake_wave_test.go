@@ -172,6 +172,17 @@ func (c *waveClock) fireNext() bool {
 	return true
 }
 
+// dropTimers ends every timer armed on the clock, as a stopped daemon's timers end with its
+// process: none of them fires into a later move of the clock.
+func (c *waveClock) dropTimers() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	for _, timer := range c.timers {
+		timer.done = true
+	}
+	c.timers = nil
+}
+
 // advanceToLaunch moves the clock on from timer to timer until the runtime has made want
 // launches (advanceUntil), so each launch runs at a turn of the pacer's own.
 func advanceToLaunch(t *testing.T, clock *waveClock, rt *waveRuntime, want int) {
@@ -2396,14 +2407,14 @@ func TestAReadyAndALaterNoticeLeaveThePacedCatchUpWhereTheQueueHoldsIt(t *testin
 	records := record.NewStore()
 	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
 	clock := &waveClock{now: wakeOrigin}
-	// A jitter whose mean is half an interval, as the limiter's contract states (wakepace.New),
-	// and which varies, as assertSpread asks: alternately a quarter and three quarters of an
-	// interval. The pending turn already includes its draw when the later notice reads the
-	// catch-up's estimate, and the eighteen turns ahead of the catch-up draw nine of each, so the
-	// catch-up runs at exactly the due time the notice read (Limiter.Pace), and the notice and the
-	// catch-up are due in the same drain.
+	// A jitter whose mean is half an interval, as the limiter's contract states
+	// (wakepace.NewLimiter), and which varies, as assertSpread asks: alternately a quarter and
+	// three quarters of an interval. The pending turn already includes its draw when the later
+	// notice reads the catch-up's estimate, and the eighteen turns ahead of the catch-up draw nine
+	// of each, so the catch-up runs at exactly the due time the notice read (Limiter.Pace), and the
+	// notice and the catch-up are due in the same drain.
 	draws := 0
-	limiter := wakepace.New(testWakeRate, testWakeBurst, func(interval time.Duration) time.Duration {
+	limiter := wakepace.NewLimiter(testWakeRate, testWakeBurst, func(interval time.Duration) time.Duration {
 		draws++
 		if draws%2 == 0 {
 			return 3 * interval / 4

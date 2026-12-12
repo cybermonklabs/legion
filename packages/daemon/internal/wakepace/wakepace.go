@@ -13,14 +13,17 @@
 // hold — and its float token arithmetic would not reproduce the exact instants this package's
 // tests assert, which is why the daemon paces its wakes here instead.
 //
-// A Pacer puts two queues in front of one Limiter, so that a wake that must not wait behind a
-// restart's backlog — one for a role with an Envoy message waiting, which Envoy keeps for a role
-// only an hour, or the relaunch of a role whose own process died — goes ahead of the rest. The one
-// token bucket keeps the rate: the queues decide only which wake takes each turn it gives, never
-// how many turns a minute there are. A share of one turn in four keeps the other queue moving, so a
-// wave of message wakes slows the rest rather than starving it. A waiting wake holds a place in its
-// queue, not a moment: a moment handed out would live on in its holder's timer or row, and moving
-// a wake ahead of it would cost a write for every wake it passed.
+// A Pacer puts three queues in front of one Limiter. An agent's first start in its issue's run
+// waits in New, which takes every turn while it holds a place, so that no restart and no plugin
+// refresh goes before the agent a run starts. A wake that must not wait behind a restart's backlog
+// — one for a role with an Envoy message waiting, which Envoy keeps for a role only an hour, or
+// the relaunch of a role whose own process died — waits in First, which goes ahead of the rest in
+// Second. The one token bucket keeps the rate: the queues decide only which wake takes each turn it
+// gives, never how many turns a minute there are. A share of one turn in four between First and
+// Second keeps Second moving, so a wave of message wakes slows the rest rather than starving it;
+// a New let-out counts in neither side of that share. A waiting wake holds a place in its queue,
+// not a moment: a moment handed out would live on in its holder's timer or row, and moving a wake
+// ahead of it would cost a write for every wake it passed.
 package wakepace
 
 import (
@@ -48,9 +51,9 @@ type Limiter struct {
 	tat time.Time
 }
 
-// New builds a limiter of rate wakes a minute in bursts of burst, spreading each paced release by
-// jitter, which is handed the interval one wake costs and returns a uniform draw from [0,
-// interval): a jitter's mean is so half an interval, which is what Pace counts a turn at. The
+// NewLimiter builds a limiter of rate wakes a minute in bursts of burst, spreading each paced
+// release by jitter, which is handed the interval one wake costs and returns a uniform draw from
+// [0, interval): a jitter's mean is so half an interval, which is what Pace counts a turn at. The
 // daemon passes math/rand/v2's rand.N[time.Duration], which is such a draw; a caller that wants an
 // exact spacing — a test, mostly — passes nil, which adds nothing.
 //
@@ -58,7 +61,7 @@ type Limiter struct {
 // below 1 is treated as 1. The configuration layer refuses a smaller one by name, and a burst of
 // zero would hold each release a further interval out and so hand the operator half the rate it
 // asked for.
-func New(rate, burst int, jitter func(interval time.Duration) time.Duration) *Limiter {
+func NewLimiter(rate, burst int, jitter func(interval time.Duration) time.Duration) *Limiter {
 	l := &Limiter{burst: max(burst, 1), jitter: jitter}
 	if rate > 0 {
 		l.interval = time.Minute / time.Duration(rate)
@@ -72,8 +75,8 @@ func (l *Limiter) Interval() time.Duration { return l.interval }
 
 // Pace is what one turn of this limiter costs on average: the interval plus the mean of its
 // jitter, which is the spacing a caller should expect between one paced release and the next. A
-// jitter is a uniform draw from [0, interval) (New), whose mean is half an interval, so a limiter
-// with a jitter paces at an interval and a half and one with none at its interval exactly.
+// jitter is a uniform draw from [0, interval) (NewLimiter), whose mean is half an interval, so a
+// limiter with a jitter paces at an interval and a half and one with none at its interval exactly.
 //
 // The pace is that contract, not a mean of the draws made so far: the first wave a fresh limiter
 // paces reads every estimate before the limiter has drawn more than one turn, and a mean of one

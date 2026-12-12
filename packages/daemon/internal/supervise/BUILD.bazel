@@ -94,6 +94,7 @@ go_test(
         "endedwork_test.go",
         "failurecause_test.go",
         "false_death_phase_completion_test.go",
+        "first_start_test.go",
         "freshrun_test.go",
         "gate_test.go",
         "givenentry_test.go",

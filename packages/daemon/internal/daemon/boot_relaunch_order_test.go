@@ -64,12 +64,14 @@ type bootRig struct {
 
 func newBootRig(t *testing.T, n int, store supervise.Store, restored ...supervise.Claim) *bootRig {
 	t.Helper()
-	return newBootRigEdited(t, n, store, nil, restored...)
+	return newBootRigEdited(t, n, store, nil, nil, restored...)
 }
 
 // newBootRigEdited is newBootRig with edit, when not nil, changing its n unfinished launches before
-// the boot restores them.
-func newBootRigEdited(t *testing.T, n int, store supervise.Store, edit func([]supervise.Claim), restored ...supervise.Claim) *bootRig {
+// the boot restores them, and tune, when not nil, setting what else the supervisor's Deps need
+// before the boot restores its machines over them, as the daemon sets them (openSupervision).
+func newBootRigEdited(t *testing.T, n int, store supervise.Store, edit func([]supervise.Claim), tune func(*supervise.Deps),
+	restored ...supervise.Claim) *bootRig {
 	t.Helper()
 	project, _ := claim.ProjectToken("legion")
 	clock := newWaveClock()
@@ -107,9 +109,12 @@ func newBootRigEdited(t *testing.T, n int, store supervise.Store, edit func([]su
 		Timeouts:       supervise.Timeouts{Boot: time.Hour, RegistrationIntervals: 2, RPC: time.Second, Probe: bootRigProbe, Stop: time.Second, LaunchBackoff: time.Millisecond},
 		PluginContract: api.DaemonAPIVersion(),
 		RefreshGate:    supervise.NewRefreshGate(0),
-		WakePace:       wakePaceOf(wakepace.New(testWakeRate, testWakeBurst, nil), clock),
+		WakePace:       wakePaceOf(wakepace.NewLimiter(testWakeRate, testWakeBurst, nil), clock),
 	}
 	r.pacer = r.sup.deps.WakePace.Pacer
+	if tune != nil {
+		tune(&r.sup.deps)
+	}
 	t.Cleanup(r.sup.stop)
 	unfinished, err := r.sup.restore(context.Background(), r.claims)
 	if err != nil {
@@ -223,6 +228,53 @@ func TestABootRelaunchesRecordedDeathsAheadOfTheUnfinishedLaunches(t *testing.T)
 	}
 }
 
+// A restart relaunches an unfinished launch that is a claim's first start in its issue's run — its
+// claim ran no process in the run the record holds — ahead of every restart, a charged death's in
+// the first queue included, whatever its work was owed: the boot reads each launch's class as the
+// gate reads it (supervise.LaunchQueue, dispatch://INFRA-9073/spec#b-r-first-start-first) and
+// places the new queue first. A place a sweep before took for it in the second queue is given up,
+// and it joins the new queue. The restarts follow as before: the death, then the unfinished
+// launches that ran a process in the run, in the order their work was owed.
+//
+// Negative controls: placeRelaunches reading WakeQueue with no run, or placing the new queue last,
+// lets the death and the restart owed longest out before the first start; keeping the place the
+// sweep took leaves the first start behind the death.
+func TestABootRelaunchesAFirstStartAheadOfEveryRestart(t *testing.T) {
+	t.Parallel()
+	const n = 3
+	// claims[0] is owed least and never ran a process in its issue's run 2; the other two did.
+	r := newBootRigEdited(t, n, &outboxClaimStore{}, func(claims []supervise.Claim) {
+		claims[1].ProcessRun, claims[2].ProcessRun = 2, 2
+	}, func(deps *supervise.Deps) {
+		deps.IssueRun = func(context.Context, supervise.Claim) (uint64, error) { return 2, nil }
+	}, recordedDeathOwed(t, time.Now().UTC().Add(-150*time.Second)))
+	dead := n
+	if _, out := r.pacer.Join(wakepace.Second).Let(); !out {
+		t.Fatal("the fresh pacer's first place waits, want it let out at its join")
+	}
+	swept := r.pacer.Join(wakepace.Second)
+	waiting := waitingLaunches(unfinishedOf(r.claims[:n]))
+	waiting[r.claims[0].Token] = swept
+
+	if refused := r.s.launchUnfinished(context.Background(), waiting, r.claims[dead].Token); len(refused) != 0 {
+		t.Fatalf("the relaunch refused %v", refused)
+	}
+
+	r.wantSpawned()
+	r.wantWaitingAt(0, 1)
+	r.wantWaitingAt(dead, 2)
+	r.wantWaitingAt(2, 3)
+	r.wantWaitingAt(1, 4)
+	r.wantNextTurn(5)
+	if !swept.Estimate().IsZero() {
+		t.Fatal("the second-queue place the sweep took for the first start still waits, want it given up")
+	}
+	m, _ := r.sup.Machine(r.claims[0].Token)
+	if held := m.View().WakeWaiting; held == nil || held.Kind != supervise.WakeLaunch {
+		t.Fatalf("the first start holds wake %+v, want its launch waiting", held)
+	}
+}
+
 // A recorded death whose claim holds a suspension is placed in no queue. The death's own report
 // ends that hold as a suspension, and the replay leaves it to that report (supervise's
 // relaunchRecordedDeath), so a place taken for it would be given up again, and one that went
@@ -279,7 +331,7 @@ func TestABootRelaunchOfAClaimHoldingOnlyItsRelaunchNoticeGoesBehindOwedWork(t *
 	const n = 4
 	r := newBootRigEdited(t, n, &outboxClaimStore{}, func(claims []supervise.Claim) {
 		claims[n-1].Pending.ID = "relaunch:the-last-process-ended"
-	})
+	}, nil)
 
 	if refused := r.s.launchUnfinished(context.Background(), waitingLaunches(unfinishedOf(r.claims))); len(refused) != 0 {
 		t.Fatalf("the relaunch refused %v", refused)

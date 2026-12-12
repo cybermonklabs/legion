@@ -1178,7 +1178,7 @@ const parkingBurst = 64
 // pace builds the pacing a rig's machines read (podUpdateRigOptions.wakePace) on the rig's clock.
 func (p *parkingPace) pace(clock supervise.Clock) supervise.WakePace {
 	p.clock = clock
-	p.limiter = wakepace.New(1, parkingBurst, func(time.Duration) time.Duration { return time.Duration(p.spread.Load()) })
+	p.limiter = wakepace.NewLimiter(1, parkingBurst, func(time.Duration) time.Duration { return time.Duration(p.spread.Load()) })
 	pace := wakePaceOf(p.limiter, clock)
 	pace.Rate, pace.Burst = 1, parkingBurst
 	return pace

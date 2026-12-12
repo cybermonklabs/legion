@@ -587,11 +587,13 @@ type RequestSpawn struct {
 	//
 	// The rule the gate holds a carried place to (revive, launchAfter, reserveWake, placeFor),
 	// stated here alone: the gate takes the place up, and a place that still waits is the launch's
-	// place, and it parks on it; one the pacer let out less than one interval (WakePace.Interval)
-	// before the gate reached it is its turn come a little early, and it runs at once; one the
-	// pacer let out an interval or more before is not run at once, and the launch joins its queue
-	// afresh, since every launch the caller posted together that reached its gate that late would
-	// otherwise run in one instant, outside the rate and the burst. The gate logs the last case. A
+	// place, and it parks on it, but for a place that waits outside the new queue while the launch
+	// is a first start (WakeQueue), which is given up as the launch joins the new queue afresh; one
+	// the pacer let out less than one interval (WakePace.Interval) before the gate reached it is its
+	// turn come a little early, and it runs at once; one the pacer let out an interval or more
+	// before is not run at once, and the launch joins its queue afresh, since every launch the
+	// caller posted together that reached its gate that late would otherwise run in one instant,
+	// outside the rate and the burst. The gate logs the first and the last case. A
 	// launch the gate does not reach — refused, or held by a project pause — gives its place up
 	// as its decision ends (Machine.handle), and the turn it would have taken goes to the wake
 	// behind it.

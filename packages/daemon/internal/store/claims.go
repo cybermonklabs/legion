@@ -93,7 +93,7 @@ const claimSelect = `select c.token, c.project, c.tree, c.issue, c.role, c.gener
 	c.completed_phase_session, c.completed_phase_generation, c.completed_phase_name, c.completed_phase_task, c.completed_phase_entry,
 	c.work_revision, c.work_revision_op, c.completed_phase_revision,
 	c.process_ended_at, c.process_ended_generation, c.process_turn_start, c.process_turn_closed_at,
-	c.process_turn_end_before, c.start_owed_since, c.process_ended_incarnation, c.start_owed_generation,
+	c.process_turn_end_before, c.start_owed_since, c.process_ended_incarnation, c.start_owed_generation, c.process_run,
 	coalesce((select l.role_profile from claim_launches l where l.claim = c.token order by l.generation desc limit 1), ''),
 	d.delivery_id, d.task, d.phase, d.generation, d.entry, d.check_look, d.check_opened_at, d.retro_run,
 	d.queued_at, d.delivered_at, d.marked_by, d.confirmed_at, d.interrupted, d.prompted, d.out_of_memory,
@@ -516,7 +516,10 @@ func lockedClaim(ctx context.Context, tx pgx.Tx, c supervise.Claim, state *state
 // stamps above: their moments are the supervisor's verdict and its raise, which no state change
 // the store sees dates (supervise.Claim.ProcessEnded, StartOwedSince). Their one reader beside the
 // claim's own read is the slots reading, which reads the end only beside the launch it is of
-// (record.Store.HolderClaims).
+// (record.Store.HolderClaims). The newest run of the claim's issue it ran a process in
+// (process_run, supervise.Claim.ProcessRun) is the machine's own too, written as it holds it: the
+// machine stamps it and never lowers it, and the wake pacing reads it to tell a first start from a
+// restart.
 //
 // It refuses in Go, before its statement, a row no column of the table can hold, each refusal of
 // the type supervise's rule reads as refused (supervise.RowRefusedError): a uint64 past the bigint
@@ -552,6 +555,7 @@ func upsertClaim(ctx context.Context, tx pgx.Tx, c supervise.Claim) error {
 		{"start's run", c.Start.Generation},
 		{"generation of the process whose end it records", c.ProcessEnded.Generation},
 		{"generation of the start it is owed", c.StartOwedGeneration},
+		{"run it last ran a process in", c.ProcessRun},
 	} {
 		if fit.value > math.MaxInt64 {
 			return refusedRow(supervise.RuleBigintFit, "put claim %s: its %s %d does not fit a bigint", c.Token, fit.what, fit.value)
@@ -664,14 +668,14 @@ func upsertClaim(ctx context.Context, tx pgx.Tx, c supervise.Claim) error {
 		start_phase, start_generation, session_agent, step_suspended, launch_failure_times, readmissions,
 		retired_at_write_mark, stopped_at, starting_since,
 		process_ended_at, process_ended_generation, process_turn_start, process_turn_closed_at, process_turn_end_before,
-		start_owed_since, process_ended_incarnation, start_owed_generation)
+		start_owed_since, process_ended_incarnation, start_owed_generation, process_run)
 		values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, nullif($89::text, ''), $26,
 		$27, $28, $29, $30, $31, $32, $33, $34, $35, $36, $37, $38, $39, $40, $41, $42, $43, $44, $45, $46, $47, $48, $49, $50, $51, $52, $53, $54,
 		$55, $56, $57, $58, $59, $60, $61, $62, $63, $64, $65, $66, $67, $68, $69, $70, $71, $72, $73, $74, $75, $76, $77,
 		case when $11 = 'retired' then nextval('outbox_write_mark_seq') else 0 end,
 		case when $11 in ('suspended', 'retired') then now() end,
 		case when $11 = any($78::text[]) then now() end,
-		$79, $80, $81, $82, $83, $84, $85, $86)
+		$79, $80, $81, $82, $83, $84, $85, $86, $90)
 		on conflict (token) do update set
 		-- The five columns an index of claims reads keep their stored datum where the write sends
 		-- the same value: PostgreSQL makes an update HOT only where each indexed column's stored
@@ -778,6 +782,9 @@ func upsertClaim(ctx context.Context, tx pgx.Tx, c supervise.Claim) error {
 		start_owed_since = excluded.start_owed_since,
 		process_ended_incarnation = excluded.process_ended_incarnation,
 		start_owed_generation = excluded.start_owed_generation,
+		-- The newest run of the claim's issue it ran a process in (supervise.Claim.ProcessRun): the
+		-- claim's own, which its machine stamps and never lowers.
+		process_run = excluded.process_run,
 		-- The four activity columns (activity_at, activity_background, activity_kinds,
 		-- activity_next_reminder_at) and the eight step columns (step_at, turn_started_at,
 		-- step_tool, step_call_id, step_args_bytes, step_args_hash, step_started_at,
@@ -827,6 +834,7 @@ func upsertClaim(ctx context.Context, tx pgx.Tx, c supervise.Claim) error {
 		instant(c.ProcessEnded.At), int64(c.ProcessEnded.Generation), instant(c.ProcessEnded.TurnStart),
 		instant(c.ProcessEnded.TurnClosedAt), instant(c.ProcessEnded.TurnEndBefore), instant(c.StartOwedSince),
 		c.ProcessEnded.Incarnation, int64(c.StartOwedGeneration), c.LaunchProfile, endedSignOff, c.PodSessionRegistered,
+		int64(c.ProcessRun),
 	)
 	if err != nil {
 		return fmt.Errorf("put claim %s: %w", c.Token, err)
@@ -1722,6 +1730,7 @@ func scanClaim(row pgx.Row) (supervise.Claim, error) {
 		processEnded, endedTurn                              *time.Time
 		endedGeneration                                      int64
 		startOwedGeneration                                  int64
+		processRun                                           int64
 		endedTurnClosed, turnBefore                          *time.Time
 		startOwed                                            *time.Time
 	)
@@ -1748,7 +1757,7 @@ func scanClaim(row pgx.Row) (supervise.Claim, error) {
 		&c.CompletedPhase.Session, &completedGeneration, &completedPhase, &c.CompletedPhase.PlanTask, &c.CompletedPhase.Entry,
 		&workRevision, &c.WorkRevisionOp, &completionRevision,
 		&processEnded, &endedGeneration, &endedTurn, &endedTurnClosed, &turnBefore, &startOwed,
-		&c.ProcessEnded.Incarnation, &startOwedGeneration, &c.LaunchProfile,
+		&c.ProcessEnded.Incarnation, &startOwedGeneration, &processRun, &c.LaunchProfile,
 		&deliveryID, &task, &deliveryPhase, &deliveryGeneration, &deliveryEntry, &deliveryCheckLook, &deliveryCheckOpened, &deliveryRetroRun,
 		&queuedAt, &delivered, &markedBy, &confirmed, &interrupted, &prompted, &outOfMemory,
 		&sendFailures, &lastSendFailure, &lastSendError, &kept, &retries, &note, &resume, &news, &carried, &ran,
@@ -1849,6 +1858,9 @@ func scanClaim(row pgx.Row) (supervise.Claim, error) {
 		Incarnation: c.ProcessEnded.Incarnation,
 		TurnStart:   orZero(endedTurn), TurnClosedAt: orZero(endedTurnClosed), TurnEndBefore: orZero(turnBefore)}
 	c.StartOwedSince, c.StartOwedGeneration = orZero(startOwed), uint64(startOwedGeneration)
+	// The newest run of the claim's issue it ran a process in, 0 for none (the migration's header,
+	// 20261212100326_claim_process_run).
+	c.ProcessRun = uint64(processRun)
 	if kinds != "" {
 		c.ActivityKinds = strings.Split(kinds, ",")
 	}

@@ -26,7 +26,7 @@ const registrationWritesPerMinute = 3000
 
 func (c *Client) registrationLimiter() *wakepace.Limiter {
 	c.registrationsOnce.Do(func() {
-		c.registrations = wakepace.New(registrationWritesPerMinute, 1, nil)
+		c.registrations = wakepace.NewLimiter(registrationWritesPerMinute, 1, nil)
 	})
 	return c.registrations
 }

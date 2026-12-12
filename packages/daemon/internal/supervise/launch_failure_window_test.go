@@ -2,7 +2,7 @@ package supervise
 
 // A claim whose launches end before ready
 // launch_failure_limit times within the hour is launched no more in that hour, and takes no turn of
-// either queue of the wake pacing, until the hour has passed or a retry a person or the controller
+// any queue of the wake pacing, until the hour has passed or a retry a person or the controller
 // asks starts its count over, or a person's re-admission of its issue does, once. A launch that
 // reaches ready clears the count. A launch a suspension or the daemon's stop cancels, and an end
 // the charge policy exempts (Charges), adds nothing.
@@ -59,7 +59,7 @@ func failBeforeReady(h *harness) {
 }
 
 // wantWaitingOutTheHour fails unless the claim was asked to start starts times, waits launching
-// with no process and no failure, holds no place in either queue of the pacing, and its view names
+// with no process and no failure, holds no place in any queue of the pacing, and its view names
 // the held launch due at until, the moment the hold ends.
 func wantWaitingOutTheHour(h *harness, starts int, until time.Time) {
 	h.t.Helper()
@@ -73,8 +73,8 @@ func wantWaitingOutTheHour(h *harness, starts int, until time.Time) {
 	if held := h.m.View().WakeWaiting; held == nil || held.Kind != WakeLaunchHeld || !held.At.Equal(until) {
 		h.t.Fatalf("the claim's view names wake %+v, want a %s wake due at %s", held, WakeLaunchHeld, until)
 	}
-	if first, second := h.deps.WakePace.Pacer.Lengths(); first != 0 || second != 0 {
-		h.t.Fatalf("the pacing's queues hold %d and %d places, want none: the claim takes no turn of either", first, second)
+	if newQ, first, second := h.deps.WakePace.Pacer.Lengths(); newQ != 0 || first != 0 || second != 0 {
+		h.t.Fatalf("the pacing's queues hold %d, %d and %d places, want none: the claim takes no turn of any", newQ, first, second)
 	}
 }
 

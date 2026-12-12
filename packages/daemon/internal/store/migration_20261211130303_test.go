@@ -27,12 +27,16 @@ func TestTheWayBackOfPhaseWorkRevision(t *testing.T) {
 }
 
 // The older release cannot judge work revisions. The way back removes every certificate and
-// pending assignment mark before it removes the revision columns.
+// pending assignment mark before it removes the revision columns. The claim is written as the
+// newest release writes it (PutClaim), so the store runs every migration first, and an operator's
+// rollback takes off each later migration, newest first, before it reaches this one.
 func TestTheWayBackOfPhaseWorkRevisionRemovesUnjudgeableEvidence(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	st := emptyStore(t)
-	migrateThrough(t, st, 20261211130303)
+	if _, err := st.Migrate(ctx); err != nil {
+		t.Fatalf("migrate: %v", err)
+	}
 	c := tmuxClaim("legion-LEGION-209-tester")
 	if err := st.PutClaim(ctx, c); err != nil {
 		t.Fatal(err)
@@ -49,10 +53,7 @@ func TestTheWayBackOfPhaseWorkRevisionRemovesUnjudgeableEvidence(t *testing.T) {
 		completed_phase_entry=4, completed_phase_revision=1 where token=$1`, string(c.Token), c.Session); err != nil {
 		t.Fatal(err)
 	}
-	conn := openWayBackConn(t, st)
-	if _, err := conn.run(t, wayBackOf(t, 20261211130303, "phase work revision"), ""); err != nil {
-		t.Fatalf("run the phase work revision's way back: %v", err)
-	}
+	runTheWaysBack(t, openWayBackConn(t, st), 20261211130303-1, 0)
 	var session, name, task, assignment string
 	var generation, entry, assignmentEntry int64
 	err := st.Pool().QueryRow(ctx, `select c.completed_phase_session, c.completed_phase_generation,

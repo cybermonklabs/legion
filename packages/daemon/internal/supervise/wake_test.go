@@ -48,7 +48,7 @@ func pacedDeps(rate int) func(*Deps) {
 	return func(d *Deps) {
 		d.WakePace = WakePace{Rate: rate, Burst: 1}
 		if rate > 0 {
-			limiter := wakepace.New(rate, 1, func(time.Duration) time.Duration { return wakePart })
+			limiter := wakepace.NewLimiter(rate, 1, func(time.Duration) time.Duration { return wakePart })
 			d.WakePace.Pacer, d.WakePace.Interval = NewPacer(limiter, d.Clock), limiter.Interval()
 		}
 	}
@@ -293,7 +293,7 @@ func TestAWakeRunsAtItsTurnWhenTheClockMovesBeforeItsTimerIsArmed(t *testing.T) 
 	const moved = time.Second
 	var h *harness
 	h = pacedHarness(t, wakeRate, func(d *Deps) {
-		limiter, clock := wakepace.New(wakeRate, 1, func(time.Duration) time.Duration { return wakePart }), d.Clock
+		limiter, clock := wakepace.NewLimiter(wakeRate, 1, func(time.Duration) time.Duration { return wakePart }), d.Clock
 		d.WakePace.Pacer = wakepace.NewPacer(limiter, clock.Now, func(at time.Time, f func()) {
 			if at.After(clock.Now()) {
 				h.clock.Advance(moved)

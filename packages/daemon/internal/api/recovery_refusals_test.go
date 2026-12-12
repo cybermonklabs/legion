@@ -185,7 +185,7 @@ func workingUnderAParkedRelaunch(t *testing.T, h *harness, observation runtime.O
 // deps where it is built. The burst is the pace the wake lines name.
 func pacedUntilParked(h *harness) (park func()) {
 	const burst = 64
-	limiter := wakepace.New(1, burst, nil)
+	limiter := wakepace.NewLimiter(1, burst, nil)
 	clock := h.supervisor.deps.Clock
 	pacer := supervise.NewPacer(limiter, clock)
 	h.supervisor.deps.WakePace = supervise.WakePace{Pacer: pacer, Interval: limiter.Interval(), Rate: 1, Burst: burst}

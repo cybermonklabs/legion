@@ -1222,7 +1222,21 @@ What each part is for:
   Anthropic organization refuses the calls over its per-minute uncached-input cap. The rate is a
   ceiling, not the rate a wave keeps: each wake waits its turn and then a random part of up to one
   interval more, so a long wave sustains about two thirds of the rate, which is about 5 a minute at
-  the default of 8. Each paced wake waits in one of two queues. The first holds the wake of a role
+  the default of 8. Each paced wake waits in one of three queues. The new queue holds an agent's
+  first start in its issue's run: the launch of a claim that has run no process since its issue's
+  current run began, which is the root architect's start at admission or re-admission, a child
+  architect's first start, and the first start of each phase worker's claim in the run, a second
+  claim of one role among them. A claim whose process was alive when its issue's run began, or that
+  started one since, has run a process in the run, so each of its later launches is a restart: the
+  resume of a claim the idle release suspended, every relaunch (after a death, a pod replacement, an
+  end from outside the pod, the daemon's boot, the controller's or the operator's restart), and its
+  launch for a later step. A first start the runtime refused before it started a process stays a
+  first start at its next attempt, and a refused restart stays a restart. The daemon keeps on each
+  claim the newest run of its issue in which it knew a process of the claim alive
+  (`claims.process_run`), so a first start keeps its class across a daemon restart and a kept
+  place. A first start waits in the new queue whatever mark its claim carries, and a mark that comes
+  while it waits leaves it there; a stale-plugin relaunch and a catch-up are never first starts. Of
+  the restarts, the first queue holds the wake of a role
   that has an Envoy message waiting, which Envoy keeps for one hour, the relaunch of a role whose
   own process died, and the merger's start after an architect signs off an issue; the second holds
   every other paced wake, a later start of the merger in `merging` (a merge forward, a CI
@@ -1236,27 +1250,32 @@ What each part is for:
   prove it outstanding; where they prove neither that nor its use, the merger's start gets no
   sign-off priority, though a waiting message or a charged death still puts it first, and the log
   names it at Warn (`workflow: the merger's start has no proved sign-off priority: ...`); each boot
-  logs how many such sign-offs stand, zero included. At each turn the pacing
-  lets out the head of the first queue, except that while both hold wakes the turn after three
-  first-queue wakes in a row goes to the second, which so keeps one turn in four. No two wakes go
-  out in one turn, so the queues change the order of a wave and never its rate. An issue's numeric
-  priority gives no wake a preference.
+  logs how many such sign-offs stand, zero included. At each turn the pacing lets out the head of
+  the new queue while it holds a wake. Otherwise it lets out the head of the first queue, except
+  that while the first and the second both hold wakes the turn after three first-queue wakes in a
+  row goes to the second, which so keeps one turn in four of the turns the new queue leaves; a
+  new-queue let-out counts in neither side of that share. No two wakes go out in one turn, so the
+  queues change the order of a wave and never its rate. An issue's numeric priority gives no wake
+  a preference.
 
   When the controller or operator suspends or stops a waiting launch, its machine keeps the queue
   and join sequence. It keeps the original join time and turn. A resume, retry or fresh session
-  returns its next launch before later joins of that queue. A kept first-queue place survives
-  clearing a charged death. A current first-queue reason, including sign-off, promotes a kept
-  second-queue place.
+  returns its next launch before later joins of that queue. A kept new-queue place returns to the
+  new queue. A kept first-queue place survives clearing a charged death. A current first-queue
+  reason, including sign-off, promotes a kept second-queue place.
   A let-out that wins the race with the suspension or stop spends the place.
 
   The place is memory-only and ends at the next let-out or ready agent. A daemon restart restores
-  launches in owed-work order instead. The operator's direct retry of a launch that still waits
+  launches in owed-work order within each queue instead, an agent's first start in the new queue
+  ahead of every relaunch. The operator's direct retry of a launch that still waits
   runs immediately, without a paced turn.
 
-  A first-queue wake runs within `k + 2 + floor(k/3)` turns of its latest entry into that queue.
-  Count from its join, a later message or sign-off mark, or the return of its kept place. The bound holds
-  while it stays there until its let-out. `k` counts first-queue let-outs ahead of it in that
-  interval, including returned kept places. An older kept place can delay a newer one. `joinedAt`
+  A new-queue wake runs once the new-queue wakes that joined before it have run. A first-queue
+  wake runs within `n + k + 2 + floor(k/3)` turns of its latest entry into that queue.
+  Count from its join, a later message or sign-off mark, or the return of a kept place. The bound holds
+  while it stays there until its let-out. `n` counts new-queue let-outs in that interval, and `k`
+  counts first-queue let-outs ahead of it in that interval, including returned kept places. An
+  older kept place can delay a newer one. `joinedAt`
   and `turnsWaited` count from the original join.
 
   The pacing reads no rank. Where shared effective delivery rank orders a queue, the saved
@@ -1264,8 +1283,9 @@ What each part is for:
   rank goes first there.
 
   A launch that begins to wait writes `supervise: this launch waits for its turn in the wake pacing`,
-  with its queue, the turns ahead of it, its due moment and both queues' lengths. The daemon's line
-  `supervise: wake ran` names the `queue` each paced wake came from (`message` or `other`), the
+  with its queue, the turns ahead of it, its due moment and the three queues' lengths (`newQueue`,
+  `messageQueue`, `otherQueue`). The daemon's line
+  `supervise: wake ran` names the `queue` each paced wake came from (`new`, `message` or `other`), the
   turns it waited (`turnsWaited`) and its let-out moment (`letOutAt`). A paced supervisor release
   also names its original join time (`joinedAt`). A restored launch also names `keptPlace`.
   A wake the first queue let out names its current `reason` (`sign-off`, `message` or `death`) when

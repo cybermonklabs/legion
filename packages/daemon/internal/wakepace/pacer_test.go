@@ -105,7 +105,7 @@ func (c *paceClock) waitingTimers() int {
 // every turn falls on an exact interval, over a clock standing at origin.
 func newPacer(perMinute, burst int) (*Pacer, *paceClock) {
 	clock := newPaceClock()
-	return NewPacer(New(perMinute, burst, nil), clock.Now, clock.At), clock
+	return NewPacer(NewLimiter(perMinute, burst, nil), clock.Now, clock.At), clock
 }
 
 // turnAt is the moment k intervals after origin: the k-th turn of a pacer busy from origin on.
@@ -115,9 +115,16 @@ func message(i int) string { return fmt.Sprintf("message %d", i) }
 
 func other(i int) string { return fmt.Sprintf("other %d", i) }
 
-// queueOf is the queue a test's wake of that name joined: First for a message, Second otherwise.
+// firstStart names a test's wake of an agent's first start, which joins New.
+func firstStart(i int) string { return fmt.Sprintf("first start %d", i) }
+
+// queueOf is the queue a test's wake of that name joined: New for a first start, First for a
+// message, Second otherwise.
 func queueOf(name string) Queue {
-	if strings.HasPrefix(name, "message") {
+	switch {
+	case strings.HasPrefix(name, "first start"):
+		return New
+	case strings.HasPrefix(name, "message"):
 		return First
 	}
 	return Second
@@ -529,6 +536,127 @@ func TestMarkMovesAnOtherPlaceToTheBackOfTheMessageQueue(t *testing.T) {
 	}
 }
 
+// Each queue names itself in the daemon's log lines: "new" for New, "message" for First and
+// "other" for Second.
+func TestEachQueueNamesItselfInALogLine(t *testing.T) {
+	t.Parallel()
+	for q, want := range map[Queue]string{New: "new", First: "message", Second: "other", Queue(3): "Queue(3)"} {
+		if got := q.String(); got != want {
+			t.Errorf("Queue(%d).String() = %q, want %q", int(q), got, want)
+		}
+	}
+}
+
+// Three first starts that join behind four waiting messages and four waiting others run before
+// every one of them, in the order they joined, and the share between the message and other
+// queues then runs as it would have without them. Lengths names each queue's places while they
+// wait and none once all are let out. A pacer that put a first start in the message queue runs it
+// behind the messages there, and one that took New's places out of their join order runs them in
+// another.
+func TestFirstStartsGoAheadOfEveryWaitingMessageAndOther(t *testing.T) {
+	t.Parallel()
+	p, clock := newPacer(rate, 1)
+	var log letLog
+	log.join(p, Second, "spent")
+	for i := range 4 {
+		log.join(p, Second, other(i))
+	}
+	for i := range 4 {
+		log.join(p, First, message(i))
+	}
+	for i := range 3 {
+		log.join(p, New, firstStart(i))
+	}
+	if newQ, first, second := p.Lengths(); newQ != 3 || first != 4 || second != 4 {
+		t.Fatalf("Lengths() = %d, %d, %d while they wait, want 3 first starts, 4 messages and 4 others", newQ, first, second)
+	}
+	clock.advance(11 * interval)
+
+	order := []string{
+		firstStart(0), firstStart(1), firstStart(2),
+		message(0), message(1), message(2), other(0),
+		message(3), other(1), other(2), other(3),
+	}
+	want := []entry{out("spent", Second, 0, 0)}
+	for k, name := range order {
+		want = append(want, out(name, queueOf(name), k+1, k+1))
+	}
+	log.check(t, want)
+	if newQ, first, second := p.Lengths(); newQ != 0 || first != 0 || second != 0 {
+		t.Fatalf("Lengths() = %d, %d, %d once every place is let out, want none", newQ, first, second)
+	}
+}
+
+// A first start's let-out leaves the share between the message and other queues where it was: it
+// neither adds to the run of message let-outs in a row nor ends it. After three message let-outs in
+// a row two first starts run, and the turn after them is still the other queue's; after one more
+// message let-out two more first starts run, and the two turns after them are still the message
+// queue's. A pacer that ended the run at a first start's let-out, as an other's let-out ends it,
+// runs a message where the first other runs, and one that added to the run runs an other where the
+// fifth message runs.
+func TestAFirstStartLeavesTheShareWhereItWas(t *testing.T) {
+	t.Parallel()
+	p, clock := newPacer(rate, 1)
+	var log letLog
+	log.join(p, Second, "spent")
+	for i := range 3 {
+		log.join(p, Second, other(i))
+	}
+	for i := range 6 {
+		log.join(p, First, message(i))
+	}
+	clock.advance(3 * interval)
+	log.join(p, New, firstStart(0))
+	log.join(p, New, firstStart(1))
+	clock.advance(4 * interval)
+	log.join(p, New, firstStart(2))
+	log.join(p, New, firstStart(3))
+	clock.advance(6 * interval)
+
+	// The first starts join three and seven turns after origin, so each counts its turns from there.
+	log.check(t, []entry{
+		out("spent", Second, 0, 0),
+		out(message(0), First, 1, 1), out(message(1), First, 2, 2), out(message(2), First, 3, 3),
+		out(firstStart(0), New, 4, 1), out(firstStart(1), New, 5, 2),
+		out(other(0), Second, 6, 6), out(message(3), First, 7, 7),
+		out(firstStart(2), New, 8, 1), out(firstStart(3), New, 9, 2),
+		out(message(4), First, 10, 10), out(message(5), First, 11, 11),
+		out(other(1), Second, 12, 12), out(other(2), Second, 13, 13),
+	})
+}
+
+// A Mark leaves a first start where it is: it answers false, the place stays in New, its estimate
+// does not move, and it runs before the message that joined ahead of it. A Mark that moved any
+// place outside the message queue to the back of it puts the first start behind that message.
+func TestMarkLeavesAFirstStartWhereItIs(t *testing.T) {
+	t.Parallel()
+	p, clock := newPacer(rate, 1)
+	var log letLog
+	log.join(p, Second, "spent")
+	log.join(p, Second, other(0))
+	log.join(p, First, message(0))
+	start := log.join(p, New, firstStart(0))
+	estimate := start.Estimate()
+
+	if start.Mark() {
+		t.Fatalf("Mark of %s, waiting in %s, = true, want false", firstStart(0), New)
+	}
+	if q := start.Queue(); q != New {
+		t.Fatalf("the place Mark left waits in %s, want %s", q, New)
+	}
+	if at := start.Estimate(); !at.Equal(estimate) {
+		t.Errorf("Estimate of %s after its Mark = +%s, want +%s as before it", firstStart(0), at.Sub(origin), estimate.Sub(origin))
+	}
+	clock.advance(3 * interval)
+	log.check(t, []entry{
+		out("spent", Second, 0, 0),
+		out(firstStart(0), New, 1, 1), out(message(0), First, 2, 2), out(other(0), Second, 3, 3),
+	})
+	if start.Mark() {
+		t.Errorf("Mark of %s, let out, = true, want false", firstStart(0))
+	}
+}
+
 // What Estimate says of each waiting place is the moment it is let out when nothing changes, and
 // Before orders places as those moments do, from the start of a run and halfway through it. The
 // first place is a message let out at once, so the share starts one message into its run: an
@@ -689,7 +817,7 @@ func TestALateTurnReleasesEachPlaceOnATimerOfItsOwn(t *testing.T) {
 		}
 		go f()
 	}
-	p := NewPacer(New(rate, 1, nil), func() time.Time { mu.Lock(); defer mu.Unlock(); return now }, at)
+	p := NewPacer(NewLimiter(rate, 1, nil), func() time.Time { mu.Lock(); defer mu.Unlock(); return now }, at)
 	p.Join(Second)
 	a, b := p.Join(Second), p.Join(Second)
 	bReleased, aReleased := make(chan struct{}), make(chan struct{})
@@ -861,7 +989,7 @@ func TestJoinedIsHowAPlaceStoodAtItsJoin(t *testing.T) {
 	}
 
 	now = origin
-	p := NewPacer(New(rate, 1, nil), clock, at)
+	p := NewPacer(NewLimiter(rate, 1, nil), clock, at)
 	if burst := p.Join(Second).Joined(); burst != (Joined{}) {
 		t.Fatalf("the place the burst let out at once joined as %+v, want it not waiting", burst)
 	}
@@ -870,7 +998,7 @@ func TestJoinedIsHowAPlaceStoodAtItsJoin(t *testing.T) {
 	wantJoined("the place behind it", behind.Joined(), 1, origin.Add(2*interval))
 
 	now, inline = origin, true
-	p = NewPacer(New(rate, 1, nil), clock, at)
+	p = NewPacer(NewLimiter(rate, 1, nil), clock, at)
 	p.Join(Second)
 	early := p.Join(Second)
 	let, out := early.Let()

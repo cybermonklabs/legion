@@ -132,9 +132,9 @@ func TestRejoiningAKeptPositionGivesUpItsEarlierWaitingPlace(t *testing.T) {
 	if !earlier.Estimate().IsZero() {
 		t.Fatalf("the replaced place estimates %s, want the zero time", earlier.Estimate())
 	}
-	if first, second := p.Lengths(); first != 0 || second != 2 || !returned.Before(younger) {
-		t.Fatalf("the queues hold %d First and %d Second places, the new return before the younger place %t; want only the new return and the younger place, in that order",
-			first, second, returned.Before(younger))
+	if newQ, first, second := p.Lengths(); newQ != 0 || first != 0 || second != 2 || !returned.Before(younger) {
+		t.Fatalf("the queues hold %d New, %d First and %d Second places, the new return before the younger place %t; want only the new return and the younger place, in that order",
+			newQ, first, second, returned.Before(younger))
 	}
 	earlier.Leave()
 	if position, waiting := earlier.Keep(); waiting || !position.IsZero() {
@@ -179,5 +179,65 @@ func TestAKeptFirstPositionReturnsToFirstWhenRejoiningSecond(t *testing.T) {
 	}
 	if _, out := younger.Let(); out {
 		t.Fatal("the younger First place was let out before the kept First position")
+	}
+}
+
+// An unspent position kept in New returns there whichever queue Rejoin names, ahead of a first
+// start that joined after it and of the message waiting, retaining its original join time.
+//
+// The negative control is Rejoin putting a kept New position in the queue it names, behind the
+// message waiting there or the younger first start.
+func TestAKeptNewPositionReturnsToNewAheadOfLaterFirstStarts(t *testing.T) {
+	t.Parallel()
+	for _, q := range []Queue{Second, First} {
+		p, clock := newPacer(rate, 1)
+		p.Join(Second) // Spend the burst.
+		kept, waiting := p.Join(New).Keep()
+		if !waiting {
+			t.Fatal("a waiting place could not be kept")
+		}
+		waitingMessage := p.Join(First)
+		younger := p.Join(New)
+		returned := kept.Rejoin(q)
+		if returned.Queue() != New || !returned.Before(younger) || !returned.Before(waitingMessage) || !returned.JoinedAt().Equal(origin) {
+			t.Fatalf("rejoined in %s, the returned place waits in %s, joined %s, before the younger first start %t and the message %t; want its kept New position at %s, before both",
+				q, returned.Queue(), returned.JoinedAt(), returned.Before(younger), returned.Before(waitingMessage), origin)
+		}
+		clock.advance(interval)
+		if let, out := returned.Let(); !out || !let.KeptPlace || let.Queue != New || !let.JoinedAt.Equal(origin) || let.Turns != 1 {
+			t.Fatalf("rejoined in %s, the returned place's let-out = %+v, out %t; want its kept New position at %s and one turn", q, let, out, origin)
+		}
+		if _, out := younger.Let(); out {
+			t.Fatalf("rejoined in %s, the younger first start was let out before the kept New position", q)
+		}
+	}
+}
+
+// An unspent position kept in Second or First returns to New when Rejoin names New, the greater of
+// the two queues, at its kept join: ahead of a first start that joined after it and of the message
+// waiting, retaining its original join time.
+//
+// The negative control is Rejoin putting a kept First position back in First whatever it names,
+// which leaves it behind the younger first start.
+func TestAKeptPositionRejoiningNewReturnsToNew(t *testing.T) {
+	t.Parallel()
+	for _, keptIn := range []Queue{Second, First} {
+		p, clock := newPacer(rate, 1)
+		p.Join(Second) // Spend the burst.
+		kept, waiting := p.Join(keptIn).Keep()
+		if !waiting {
+			t.Fatal("a waiting place could not be kept")
+		}
+		waitingMessage := p.Join(First)
+		younger := p.Join(New)
+		returned := kept.Rejoin(New)
+		if returned.Queue() != New || !returned.Before(younger) || !returned.Before(waitingMessage) || !returned.JoinedAt().Equal(origin) {
+			t.Fatalf("kept in %s, the returned place waits in %s, joined %s, before the younger first start %t and the message %t; want New at its kept join %s, before both",
+				keptIn, returned.Queue(), returned.JoinedAt(), returned.Before(younger), returned.Before(waitingMessage), origin)
+		}
+		clock.advance(interval)
+		if let, out := returned.Let(); !out || !let.KeptPlace || let.Queue != New || !let.JoinedAt.Equal(origin) || let.Turns != 1 {
+			t.Fatalf("kept in %s, the returned place's let-out = %+v, out %t; want it let out of New, joined at %s, after one turn", keptIn, let, out, origin)
+		}
 	}
 }

@@ -10935,20 +10935,32 @@ each issue's pod (every role of it alike) and the image probe's.
   nothing is paced then and no bound of this kind holds, which is what the live proofs under `scripts/e2e` set.
   What the pacing holds at any moment is on the state's `wakesWaiting`, which `legion state` prints as its `wakes waiting:` line.
 
-- **The order those wakes go out in** is the daemon's: each paced wake waits in one of two queues in front of that bucket (`Pacer`, `internal/wakepace/pacer.go`).
-  The first queue holds the wake of a role that has an Envoy message waiting, the relaunch of a role whose own process died, and the merger's start after an architect signs off an issue.
+- **The order those wakes go out in** is the daemon's: each paced wake waits in one of three queues in front of that bucket (`Pacer`, `internal/wakepace/pacer.go`).
+  The new queue holds an agent's first start in its issue's run: the launch of a claim, one agent of an issue, that has run no process since its issue's current run began.
+  That is the root architect's start at admission or re-admission, a child architect's first start, and the first start of each phase worker's claim in the run, a second claim of one role among them.
+  A claim whose process was alive when its issue's run began, or that started one since, has run a process in the run, so each of its later launches is a restart: the resume of a claim the idle release suspended, the relaunch after a death, after an update round replaced its pod, after an end from outside the pod, at the daemon's boot and after the controller's or the operator's restart, and its launch for a later step.
+  A first start that the runtime refused before it started a process stays a first start at its next attempt, and a refused restart stays a restart.
+  The daemon keeps on each claim the newest run of its issue in which it knew a process of the claim alive (`claims.process_run`), written at the launch that starts a process, at the first report that finds the process gone and when the daemon lets a live process go, so a first start keeps its class across a daemon restart and across a kept place.
+  A first start waits in the new queue whatever mark its claim carries, and a message or sign-off mark that comes while it waits leaves it there.
+  A stale-plugin relaunch and a catch-up are never first starts.
+  The first queue holds, of the restarts, the wake of a role that has an Envoy message waiting, the relaunch of a role whose own process died, and the merger's start after an architect signs off an issue.
   The relaunch after an end from outside the pod charges no death, so it waits in the second queue, as the relaunch of a role whose pod was replaced under it does.
   The second holds every other paced wake: a resume by rule, the relaunch of a role whose pod was replaced under it, a stale-plugin relaunch, the catch-up that a start writes in place of a launch, and a later start of the merger in `merging`, such as one for a merge forward or a CI settlement.
-  At each turn of the bucket the pacing lets out the wake at the head of the first queue, except that while both queues hold wakes the turn after three first-queue wakes in a row goes to the head of the second, so the second queue keeps one turn in four.
+  At each turn of the bucket the pacing lets out the wake at the head of the new queue while that queue holds one.
+  Otherwise it lets out the head of the first queue, except that while the first and the second both hold wakes the turn after three first-queue wakes in a row goes to the head of the second, so the second queue keeps one turn in four of the turns the new queue leaves.
+  A new-queue let-out counts in neither side of that share.
   No two wakes are let out in one turn, so the queues change the order of a wave and never its rate.
   An issue's numeric priority gives no wake a preference.
   A wake carries a message when its `start` row's wake kind is `role_message`, `agent_message` or `followed_topic`, or when the Envoy listener reports such a wake for its claim while the wake waits, whatever the claim's state.
   The daemon stores that mark on the claim (`claims.message_mark_at`) in the transaction that set it, and the mark stands until the role's next turn, so a restart keeps it and the boot places that claim's relaunch in the first queue.
   Envoy keeps a role's message for one hour, and with one queue a wake that was raised behind a restart's backlog could wait longer than that, so the role came back to nothing (dispatch://INFRA-5682).
 
-  - A first-queue wake runs within `k + 2 + floor(k/3)` turns of its latest entry into that queue.
+  - A new-queue wake runs once the new-queue wakes that joined before it have run.
+
+  - A first-queue wake runs within `n + k + 2 + floor(k/3)` turns of its latest entry into that queue.
     Count from its join, a later message or sign-off mark, or the return of a kept place.
     The bound holds while it stays in that queue until its let-out.
+    `n` counts new-queue let-outs during that interval.
     `k` counts first-queue let-outs ahead of it during that interval, including returned kept places.
     An older kept place can delay a newer one.
     The log's `joinedAt` and `turnsWaited` count from the original join.
@@ -10956,12 +10968,13 @@ each issue's pod (every role of it alike) and the image probe's.
   - When the controller or operator suspends or stops a waiting launch, its machine keeps the launch's queue position.
     It saves the queue, join sequence, original join time and original join turn.
     After a resume, retry or fresh session, the claim's next launch returns before later joins of that queue.
+    A kept new-queue position returns to the new queue.
     A kept first-queue position survives the clearing of a charged death.
     A current first-queue reason, including sign-off, promotes a kept second-queue position.
     A let-out that wins the race with the suspension or stop spends the position.
 
     The kept place is memory-only and ends at the next let-out or ready agent.
-    A daemon restart instead restores launches in the existing order of their owed work.
+    A daemon restart instead restores launches in the existing order of their owed work within each queue, an agent's first start in the new queue ahead of every relaunch.
     An operator's direct retry of a launch that still waits runs immediately, without a paced turn.
 
   - The pacing reads no rank.
@@ -10971,14 +10984,14 @@ each issue's pod (every role of it alike) and the image probe's.
 - **A waiting wake's due time and the lines that explain it** are the pacing's estimate and the daemon's log.
   A waiting wake holds a place in its queue and no moment of its own, so each `dueAt` of `wakesWaiting` is the pacing's estimate, at the read, of the moment it lets that place out, as the queues stand.
   The estimate counts each turn ahead at the limiter's mean spacing (`Limiter.Pace`): the interval plus the mean of the jitter, which is a uniform draw from zero to one interval, so one and a half intervals at a burst of 1, from the first turn of a fresh limiter on; before dispatch://INFRA-8048 it counted the interval alone, so every `dueAt` of a wave was about a third early and each later read named a later moment.
-  A change to the queues can still move it earlier or later, so two reads can name two moments: a wake ahead of it in its own queue that leaves moves it earlier, and a wake that joins the first queue while it waits in the second moves it later.
+  A change to the queues can still move it earlier or later, so two reads can name two moments: a wake ahead of it in its own queue that leaves moves it earlier, and a wake that joins the new queue, or the first queue while it waits in the second, moves it later.
   A returned kept place can also move the estimate.
 
-  - A launch that begins to wait writes `supervise: this launch waits for its turn in the wake pacing`, naming its `queue`, `turnsAhead`, the `due` moment it was given, the `passes` a first-queue join made over waiting second-queue wakes, and both queues' lengths (`messageQueue`, `otherQueue`).
+  - A launch that begins to wait writes `supervise: this launch waits for its turn in the wake pacing`, naming its `queue`, `turnsAhead`, the `due` moment it was given, the `passes` its join made over waiting wakes of the queues behind it, and the three queues' lengths (`newQueue`, `messageQueue`, `otherQueue`).
     A launch that wrote its join line and is dropped rather than run writes `supervise: the launch waiting for its turn in the wake pacing was dropped`, once, with the `due` moment it was given and its `cause`.
     The `cause` is the refusal a turn's lifecycle check met, or else the kind of the event whose decision dropped it, such as `request_suspend`, `request_spawn` or `timer:pause`, or else the name of the locked section that dropped it outside an event, such as `EntryGiven`.
 
-  - The line `supervise: wake ran` names the `queue` that a paced wake came from, `message` for the first and `other` for the second, and `turnsWaited`, the turns the pacing ran from the wake's original join to its let-out.
+  - The line `supervise: wake ran` names the `queue` that a paced wake came from, `new` for the new queue, `message` for the first and `other` for the second, and `turnsWaited`, the turns the pacing ran from the wake's original join to its let-out.
     A wake the first queue let out names its current `reason` (`sign-off`, `message` or `death`) when one stands; a wake of the second queue names none.
     A restored first-queue position whose old reason cleared names no reason.
     Each paced release names `letOutAt`, the let-out moment.
@@ -11002,7 +11015,8 @@ each issue's pod (every role of it alike) and the image probe's.
   - A `catch-up` that waited names the same wait fields, `laterThanDue` counted to the moment the outbox publishes it.
     It names `letOutAt` but no `joinedAt`, since its notice records no join.
 
-- **The merger's start after an architect's sign-off** is the one start of the merger that its sign-off puts in the first queue.
+- **The merger's start after an architect's sign-off** is the one start of the merger that its sign-off puts in the first queue, where that start is a restart.
+  Where the merger's claim has run no process in the issue's run, the start is the merger's first start and waits in the new queue, ahead of the first, with its mark.
   The owner's sign-off is recorded on the acceptance's step (`step_starts.sign_off_generation`), and the task's first move into `merging` at that run's generation takes it, also where GitHub already merged the pull request, so that move's start of the merger, and no later one, is marked.
   The outbox stores that mark on the merger's claim, tied to that start's outbox row and the merger's entry it was of (`claims.sign_off_mark_row`, `claims.sign_off_mark_at`, `claims.sign_off_mark_entry`), before it runs the start.
   The mark stands until the merger's session is ready or takes a turn, until a later start row runs against the claim, or until the marked launch fails, its issue leaves the start or the claim retires; an ended mark keeps its row, so a retry of that row marks nothing.

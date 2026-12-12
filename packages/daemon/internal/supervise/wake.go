@@ -2,12 +2,14 @@ package supervise
 
 // The wake unit: the pacing that holds back the wakes this package causes, so that a restart or a
 // plugin wave starts a project's claims at the rate its operator set rather than all at once
-// (dispatch://INFRA-976). One wake takes a place in one of the pacing's two queues at the gate
+// (dispatch://INFRA-976). One wake takes a place in one of the pacing's three queues at the gate
 // (reserveWake, WakeQueue), waits on the machine until the pacing lets it out (waitOnMachine)
 // and runs then (wakeNow); a request a person is waiting on is let through unpaced (exemptWake).
-// A wake for a role with an Envoy message waiting, and the relaunch of a role whose own process
-// died, wait in the first queue, ahead of a restart's backlog (dispatch://INFRA-5682 R1, R2), and
-// so does the merger's start after the owner's sign-off. A request that reaches a claim a wake
+// An agent's first start in its issue's run waits in the new queue, ahead of every restart and
+// plugin refresh (dispatch://INFRA-9073/spec#b-r-first-start-first). A wake for a role with an
+// Envoy message waiting, and the relaunch of a role whose own process died, wait in the first
+// queue, ahead of a restart's backlog (dispatch://INFRA-5682 R1, R2), and so does the merger's
+// start after the owner's sign-off. A request that reaches a claim a wake
 // parked over no process takes that wake off the machine first, its place kept, and gives it back
 // if it launched nothing (dropWakeFor, reparkWake), an operator's retry no row of the state the
 // gate found decides runs that wake's launch there and then (runDroppedLaunchForRetry), and an
@@ -127,7 +129,7 @@ func StartsProcess(kind WakeKind) bool {
 // how long after its let-out a place its caller took may reach the gate and still run at once,
 // and the rate and the burst are what the line that launch writes says it was held to (wakeRan).
 type WakePace struct {
-	// Pacer is the daemon's two queues in front of its one limiter (wakepace.Pacer): a paced
+	// Pacer is the daemon's three queues in front of its one limiter (wakepace.Pacer): a paced
 	// wake takes a place in the queue its claim's class names (WakeQueue), or back at the
 	// position a suspension or stop kept for the claim's launch (placeFor), and runs when the
 	// pacer lets that place out. A waiting place has drawn no token, so a wake that leaves its
@@ -362,7 +364,7 @@ func (m *Machine) reserveWake(ctx context.Context, exempt bool, carried *wakepac
 	// pacing could have held it: the daemon hands a Pacer only while the operator's rate is above
 	// 0 (the daemon's run).
 	now := m.deps.Clock.Now()
-	place := m.placeFor(carried, now)
+	place := m.placeFor(ctx, carried, now, kind)
 	if let, out := m.bindWake(place); out {
 		m.wakeLetOut(let.At)
 		// A place the burst let out at its join waited nothing, and the launch writes its one
@@ -393,8 +395,8 @@ func (m *Machine) reserveWake(ctx context.Context, exempt bool, carried *wakepac
 // wakeQueued writes the line of a launch that begins to wait in the pacing, and records on the
 // wake the due time the pacing gave it there (wake.dueAtJoin).
 //
-// The line names the queue the wake waits in, how many turns the share rule lets out before it,
-// both queues' lengths and the due time those three make, so a reader of two lines of one wake —
+// The line names the queue the wake waits in, how many turns the turn rule lets out before it,
+// the three queues' lengths and the due time they make, so a reader of two lines of one wake —
 // this one and the one its let-out writes (wakeRan) — has the whole of the wait: what it was told
 // at the join, what it got, and how much of the difference was the wakes that joined ahead of it
 // meanwhile. why names what parked it. The turns ahead and the due time are the pacer's own record
@@ -414,11 +416,11 @@ func (m *Machine) wakeQueued(w *wake, why string) {
 	joined := w.place.Joined()
 	w.dueAtJoin = joined.Due
 	turns := joined.Ahead
-	first, second := m.deps.WakePace.Pacer.Lengths()
+	newQ, first, second := m.deps.WakePace.Pacer.Lengths()
 	m.parkedWake = parkedWake{wake: w, kind: w.kind, queue: w.place.Queue(), due: w.dueAtJoin, joined: w.joined}
 	m.log.Info("supervise: this launch waits for its turn in the wake pacing; "+why,
 		"kind", w.kind, "queue", w.place.Queue().String(), "turnsAhead", turns, "due", w.dueAtJoin,
-		"passes", w.place.Passes(), "messageQueue", first, "otherQueue", second,
+		"passes", w.place.Passes(), "newQueue", newQ, "messageQueue", first, "otherQueue", second,
 		"rate", m.deps.WakePace.Rate, "burst", m.deps.WakePace.Burst)
 }
 

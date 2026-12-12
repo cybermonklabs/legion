@@ -59,7 +59,7 @@ func mostInAnyMinute(releases []time.Time) int {
 // The first wake a limiter is ever asked about runs at once: a daemon that has woken nobody has
 // spent none of its rate.
 func TestFirstReserveReturnsNow(t *testing.T) {
-	if release := New(rate, 1, nil).Reserve(origin); !release.Equal(origin) {
+	if release := NewLimiter(rate, 1, nil).Reserve(origin); !release.Equal(origin) {
 		t.Fatalf("the first Reserve(%s) = %s, want %s", origin, release, origin)
 	}
 }
@@ -67,7 +67,7 @@ func TestFirstReserveReturnsNow(t *testing.T) {
 // A queue saturated at one instant leaves at once and then one interval at a time, and no minute
 // of it holds more than rate+burst wakes.
 func TestSaturatedQueueLeavesOneIntervalApart(t *testing.T) {
-	releases := reserveAll(New(rate, 1, nil), origin, 40)
+	releases := reserveAll(NewLimiter(rate, 1, nil), origin, 40)
 	for i, release := range releases {
 		want := origin.Add(time.Duration(i) * interval)
 		if !release.Equal(want) {
@@ -87,7 +87,7 @@ func TestJitterKeepsEveryGapBetweenOneIntervalAndTwo(t *testing.T) {
 		"half an interval every time": jitterCycle(interval / 2),
 		"a part that varies":          jitterCycle(0, interval/4, interval/2, 3*interval/4, interval-time.Nanosecond),
 	} {
-		releases := reserveAll(New(rate, 1, jitter), origin, 40)
+		releases := reserveAll(NewLimiter(rate, 1, jitter), origin, 40)
 		gaps := make([]time.Duration, 0, len(releases)-1)
 		for i, release := range releases[1:] {
 			gap := release.Sub(releases[i])
@@ -107,7 +107,7 @@ func TestJitterKeepsEveryGapBetweenOneIntervalAndTwo(t *testing.T) {
 // cap the limiter exists to keep.
 func TestNoMinuteHoldsMoreThanRatePlusBurst(t *testing.T) {
 	jitter := jitterCycle(0, interval/3, interval-time.Nanosecond, interval/8, 2*interval/3)
-	releases := reserveAll(New(rate, 1, jitter), origin, 40)
+	releases := reserveAll(NewLimiter(rate, 1, jitter), origin, 40)
 	if most := mostInAnyMinute(releases); most > rate+1 {
 		t.Errorf("a minute of the run held %d releases, want no more than %d", most, rate+1)
 	}
@@ -116,7 +116,7 @@ func TestNoMinuteHoldsMoreThanRatePlusBurst(t *testing.T) {
 // Wakes leave in the order they were reserved, so the queue a caller built is the queue that runs.
 func TestReleasesComeOutInTheOrderReserved(t *testing.T) {
 	jitter := jitterCycle(interval-time.Nanosecond, 0, interval/2, interval/5)
-	releases := reserveAll(New(rate, 1, jitter), origin, 40)
+	releases := reserveAll(NewLimiter(rate, 1, jitter), origin, 40)
 	if !slices.IsSortedFunc(releases, time.Time.Compare) {
 		t.Errorf("the releases came out %v, want them non-decreasing in the order reserved", releases)
 	}
@@ -124,7 +124,7 @@ func TestReleasesComeOutInTheOrderReserved(t *testing.T) {
 
 // A lone wake after an idle minute runs at once: the bucket refilled while nothing woke.
 func TestAWakeAfterAnIdleMinuteRunsAtOnce(t *testing.T) {
-	l := New(rate, 1, nil)
+	l := NewLimiter(rate, 1, nil)
 	releases := reserveAll(l, origin, rate)
 	idle := releases[len(releases)-1].Add(time.Minute)
 	if release := l.Reserve(idle); !release.Equal(idle) {
@@ -134,7 +134,7 @@ func TestAWakeAfterAnIdleMinuteRunsAtOnce(t *testing.T) {
 
 // A rate of zero is the pacing off: every wake runs the moment its caller asks.
 func TestRateZeroPacesNothing(t *testing.T) {
-	for i, release := range reserveAll(New(0, 1, nil), origin, 40) {
+	for i, release := range reserveAll(NewLimiter(0, 1, nil), origin, 40) {
 		if !release.Equal(origin) {
 			t.Fatalf("release %d with the pacing off = %s, want %s", i, release, origin)
 		}
@@ -145,7 +145,7 @@ func TestRateZeroPacesNothing(t *testing.T) {
 // interval between one paced wake and the next.
 func TestBurstLetsItsFirstWakesGoAtOnce(t *testing.T) {
 	const burst = 2
-	for i, release := range reserveAll(New(rate, burst, nil), origin, 40) {
+	for i, release := range reserveAll(NewLimiter(rate, burst, nil), origin, 40) {
 		want := origin.Add(time.Duration(max(i-burst+1, 0)) * interval)
 		if !release.Equal(want) {
 			t.Fatalf("release %d of a burst of %d = %s, want %s", i, burst, release, want)
@@ -166,7 +166,7 @@ func TestBurstLetsItsFirstWakesGoAtOnce(t *testing.T) {
 func TestJitterAtABurstOfTwoKeepsEveryGapBetweenOneIntervalAndTwo(t *testing.T) {
 	const burst = 2
 	parts := []time.Duration{0, interval / 4, interval / 2, 3 * interval / 4, interval - time.Nanosecond}
-	releases := reserveAll(New(rate, burst, jitterCycle(parts...)), origin, 40)
+	releases := reserveAll(NewLimiter(rate, burst, jitterCycle(parts...)), origin, 40)
 
 	// The burst goes out at once and draws no jitter; every release after it is one interval
 	// after the one before it plus the part that release drew, which is the schedule a burst of
@@ -199,7 +199,7 @@ func TestJitterAtABurstOfTwoKeepsEveryGapBetweenOneIntervalAndTwo(t *testing.T) 
 // wall clock the moments were written on.
 func TestReserveReturnsNoMonotonicReading(t *testing.T) {
 	for _, rate := range []int{rate, 0} {
-		l := New(rate, 1, nil)
+		l := NewLimiter(rate, 1, nil)
 		for i := range 3 {
 			release := l.Reserve(time.Now())
 			if release != release.Round(0) {
@@ -214,7 +214,7 @@ func TestReserveReturnsNoMonotonicReading(t *testing.T) {
 // one reaches it.
 func TestBurstBelowOneActsAsOne(t *testing.T) {
 	for _, burst := range []int{0, -1} {
-		for i, release := range reserveAll(New(rate, burst, nil), origin, 40) {
+		for i, release := range reserveAll(NewLimiter(rate, burst, nil), origin, 40) {
 			want := origin.Add(time.Duration(i) * interval)
 			if !release.Equal(want) {
 				t.Fatalf("release %d of a burst of %d = %s, want %s, the schedule of a burst of 1", i, burst, release, want)
@@ -227,7 +227,7 @@ func TestBurstBelowOneActsAsOne(t *testing.T) {
 // its own moment, and the rate kept across all of them.
 func TestConcurrentReservesShareOneSchedule(t *testing.T) {
 	const goroutines, each = 10, 10
-	l := New(rate, 1, nil)
+	l := NewLimiter(rate, 1, nil)
 	releases := make([]time.Time, goroutines*each)
 	var wg sync.WaitGroup
 	for g := range goroutines {

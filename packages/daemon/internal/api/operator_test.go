@@ -129,7 +129,7 @@ func TestTheOperatorsSpawnLaunchesWhileTheWakeQueueIsSpent(t *testing.T) {
 	// joined now waits a minute for its turn: that is the wait a paced spawn would be held for.
 	// The pacer is on the harness's still clock, whose timers never fire, so that turn never
 	// comes and a spawn the pacing held would stay parked.
-	limiter := wakepace.New(1, 1, nil)
+	limiter := wakepace.NewLimiter(1, 1, nil)
 	clock := stillClock{}
 	limiter.Reserve(clock.Now())
 	pacer := supervise.NewPacer(limiter, clock)

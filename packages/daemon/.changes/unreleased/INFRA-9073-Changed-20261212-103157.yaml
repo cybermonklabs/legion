@@ -1,0 +1,16 @@
+kind: Changed
+body: >-
+  The wake pacing gives an agent's first start in its issue's run a queue of its own, `new`, which
+  takes every turn while it holds a wake, so the architect of a root admission has just admitted and
+  the first start of each phase worker's claim no longer wait behind the restarts and plugin
+  refreshes of the fleet. A first start is the launch of a claim that has run no process since its
+  issue's current run began, whatever message, sign-off or death mark it carries; every resume and
+  relaunch of a claim that ran a process in the run is a restart and keeps the first or second
+  queue, whose share and the rate are unchanged. Each claim records the newest run of its issue in
+  which the daemon knew a process of it alive (store migration `20261212100326_claim_process_run`,
+  whose header holds its way back), so a first start keeps its class across a refused launch, a
+  daemon restart and a kept place. The `supervise: wake ran` line names the queue `new`, and the
+  join line names the three queues' lengths (`newQueue`, `messageQueue`, `otherQueue`).
+time: 2026-12-12T10:31:57Z
+custom:
+    Issue: INFRA-9073

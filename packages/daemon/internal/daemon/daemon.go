@@ -188,8 +188,8 @@ type overrides struct {
 	runtime runtimeFactory
 	// clock is the machines' time; nil is the wall clock.
 	clock supervise.Clock
-	// noWakeJitter, when true, builds the wake limiter with no jitter (wakepace.New with nil), so
-	// every paced release falls an exact interval after the one before it and
+	// noWakeJitter, when true, builds the wake limiter with no jitter (wakepace.NewLimiter with
+	// nil), so every paced release falls an exact interval after the one before it and
 	// wakepace.Limiter.Pace counts each turn as one interval; false, in production, keeps the
 	// limiter's random draw. It is a test seam for the booted tests that hold the daemon to a fixed
 	// rate.
@@ -639,15 +639,15 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 	// would let their wakes out on the same instants, and the organization they share would see
 	// both bursts in one minute.
 	//
-	// Every paced wake waits in front of that limiter in the pacer's two queues, on the machines'
-	// own clock (wakepace.NewPacer, plan.clock): a wake for a role with an Envoy message waiting,
-	// or the relaunch of a role whose own process died, goes ahead of a restart's backlog,
-	// and the pacer draws each turn from the limiter, so the rate stays
-	// the daemon's one rate. wakeInterval is what one wake of the limiter costs, which the gate
-	// reads how late a place the boot took may run at once by (supervise.WakePace.Interval). A
-	// rate of zero is the pacing off, and each lane is handed no pacer at all rather than one that
-	// paces nothing, which is how both read the pacing off (workflow.Config.HoldCatchUp,
-	// supervise.WakePace.Pacer).
+	// Every paced wake waits in front of that limiter in the pacer's three queues, on the machines'
+	// own clock (wakepace.NewPacer, plan.clock): an agent's first start in its issue's run goes
+	// ahead of every restart, then a wake for a role with an Envoy message waiting, or the relaunch
+	// of a role whose own process died, goes ahead of a restart's backlog, and the pacer draws each
+	// turn from the limiter, so the rate stays the daemon's one rate. wakeInterval is what one wake
+	// of the limiter costs, which the gate reads how late a place the boot took may run at once by
+	// (supervise.WakePace.Interval). A rate of zero is the pacing off, and each lane is handed no
+	// pacer at all rather than one that paces nothing, which is how both read the pacing off
+	// (workflow.Config.HoldCatchUp, supervise.WakePace.Pacer).
 	var (
 		wakePacer    *wakepace.Pacer
 		wakeInterval time.Duration
@@ -657,7 +657,7 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 		if o.noWakeJitter {
 			jitter = nil
 		}
-		limiter := wakepace.New(cfg.WorkerWakesPerMinute, cfg.WorkerWakeBurst, jitter)
+		limiter := wakepace.NewLimiter(cfg.WorkerWakesPerMinute, cfg.WorkerWakeBurst, jitter)
 		wakeInterval = limiter.Interval()
 		wakePacer = supervise.NewPacer(limiter, plan.clock)
 	}
@@ -745,6 +745,7 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 		// from; Stage 2's supervision runs on claims alone, where every delivery holds and every
 		// tree closes.
 		plan.phaseHolds, plan.rootHears, plan.treeClosable = workflow.phaseHolds, workflow.rootHears, workflow.treeClosable
+		plan.issueRun = workflow.issueRun
 		plan.lookHolds = workflow.lookHolds
 		plan.retroWakeHolds, plan.retroAfterCloseHolds = workflow.retroWakeHolds, workflow.retroAfterCloseHolds
 		plan.phaseRole = workflow.phaseRole
@@ -1759,6 +1760,9 @@ type plan struct {
 	taskText             func(ctx context.Context, c supervise.Claim, d supervise.Delivery) (string, []byte, error)
 	workingCopy          func(ctx context.Context, c supervise.Claim, d supervise.Delivery) (string, []byte, error)
 	treeClosable         func(ctx context.Context, c supervise.Claim) (bool, error)
+	// issueRun is the workflow's answer to the run of a claim's issue that a start of its role
+	// serves (supervise.Deps.IssueRun); nil without a workflow, where no launch is a first start.
+	issueRun func(ctx context.Context, c supervise.Claim) (uint64, error)
 	// phaseRole is the workflow's answer to which role works an issue's current phase, which the
 	// pod start gate puts first among the starts no request raised (supervise.Deps.PhaseRole); nil
 	// without a workflow, where no role is the phase worker.
@@ -2832,7 +2836,7 @@ func pacedCatchUps(ctx context.Context, tx pgx.Tx, records record.Store, project
 // records its boot, and after one with it did, which then stamps that boot (Run).
 //
 // pacer is the daemon's one wake pacer (run builds it, then shares it with the workflow):
-// the two queues every paced launch and catch-up takes a place in, and nil while the operator
+// the three queues every paced launch and catch-up takes a place in, and nil while the operator
 // paces nothing, which is the gate's reading
 // of the pacing off (supervise's reserveWake). interval is that limiter's Interval, and it must
 // come from the same limiter: the gate reads how late a place the boot took may run at once by it
@@ -2920,6 +2924,7 @@ func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, 
 		Secrets:                   p.secretsEnroller,
 		Registrar:                 p.secretsRegistrar,
 		PhaseHolds:                p.phaseHolds,
+		IssueRun:                  p.issueRun,
 		LookHolds:                 p.lookHolds,
 		RetroWakeHolds:            p.retroWakeHolds,
 		RetroAfterCloseHolds:      p.retroAfterCloseHolds,

@@ -17,9 +17,10 @@ import (
 // The boot's relaunch of the launches the previous daemon did not finish: the claims its restore
 // put back to launch_uncertain with no process (supervisor.restore), each released to queued once
 // the boot's orphan reconciliation proves no predecessor runs, and launched again in the order its
-// work was owed — and of the ends that daemon recorded decided, whose relaunches it held in the
-// same pacing (supervise.RecordedDeath): a charged death's ahead of them in the pacing's first
-// queue, and an end from outside the pod's among them in the second.
+// work was owed, an agent's first start in its issue's run ahead of every restart in the pacing's
+// new queue — and of the ends that daemon recorded decided, whose relaunches it held in the same
+// pacing (supervise.RecordedDeath): a charged death's ahead of the other restarts in the pacing's
+// first queue, and an end from outside the pod's among them in the second.
 
 // bootRelaunch is one claim launchUnfinished relaunches: its machine, the place taken for it in
 // the wake pacing (nil for none yet), and how its release ended.
@@ -122,7 +123,7 @@ func (s *supervision) launchUnfinished(ctx context.Context, waiting map[claim.To
 			launches = append(launches, l)
 		}
 	}
-	s.placeRelaunches(launches)
+	s.placeRelaunches(ctx, launches)
 	var launching sync.WaitGroup
 	refused := map[claim.Token]*wakepace.Place{}
 	for _, l := range launches {
@@ -219,35 +220,41 @@ func (s *supervision) recordedDeath(token claim.Token) (*bootRelaunch, bool) {
 }
 
 // placeRelaunches places each of launches whose launch the gate would hold (supervise.PacedLaunch)
-// in the wake pacing's queue its claim's class names (supervise.WakeQueue): the first queue for a
+// in the wake pacing's queue its claim's class names, read as the gate reads it
+// (supervise.LaunchQueue, supervise.WakeQueue): the new queue for a claim's first start in its
+// issue's run, an unfinished launch that never started a process in that run
+// (dispatch://INFRA-9073/spec#b-r-first-start-first), whatever its mark; the first queue for a
 // recorded charged death (dispatch://INFRA-5682 R2), for a claim whose message mark stands (R1)
-// and for a merger whose mark of the owner's sign-off stands, the second for every other, a
-// recorded end from outside the pod among them. Each queue is
-// handed out in the order its claims' work was owed (owedSince, compareOwed): the claim owed
-// longest takes the earliest place. The first queue is placed before the second, and every place
-// is joined (wakepace.Pacer.Join) in the order it is handed out, here, before any launch is
-// posted, so no place depends on which goroutine reaches its gate first. The pass hands out no
-// moment: a place's turn is the pacer's to give. A launch the gate would not hold — the pacing
-// off, a project pause holding it (the pause's gate takes no place), the project controller's —
-// is handed none and launches as its gate decides, and a place a sweep before took for it is
-// given up. So is a launch its claim's machine holds for its failed launches
-// (supervise.LaunchHeldForFailures), an unfinished launch or the replay
-// of a recorded death alike, the replay counted with the charge it makes first where no raise
-// made it: a place joined for it would spend a turn of the pacing that leaving the place does not
-// give back, and its machine holds the launch with no place, arming the hold's end itself.
+// and for a merger whose mark of the owner's sign-off stands; and the second for every other, a
+// recorded end from outside the pod among them. Each queue is handed out in the order its claims'
+// work was owed (owedSince, compareOwed): the claim owed longest takes the earliest place. The new
+// queue is placed first, then the first, then the second, and every place is joined
+// (wakepace.Pacer.Join) in the order it is handed out, here, before any launch is posted, so no
+// place depends on which goroutine reaches its gate first. The pass hands out no moment: a place's
+// turn is the pacer's to give. A launch the gate would not hold — the pacing off, a project pause
+// holding it (the pause's gate takes no place), the project controller's — is handed none and
+// launches as its gate decides, and a place a sweep before took for it is given up. So is a launch
+// its claim's machine holds for its failed launches (supervise.LaunchHeldForFailures), an
+// unfinished launch or the replay of a recorded death alike, the replay counted with the charge it
+// makes first where no raise made it: a place joined for it would spend a turn of the pacing that
+// leaving the place does not give back, and its machine holds the launch with no place, arming the
+// hold's end itself.
 //
 // A claim whose release the store refused keeps the place it was handed for the sweep that retries
 // it, so a refusal that clears costs the claim no place: its place goes back into its queue's pool,
-// and each claim of the retry takes its place in owed order. The pool is what keeps that order when
-// places are let out: a kept place the pacer let out while its claim was refused — a turn spent,
-// since nothing was bound to it — is replaced by a place joined afresh at its queue's back, but the
-// pool sorts the places still waiting ahead of the fresh ones and hands the earliest to the claim
-// owed longest, so the claims owed longest do not launch last, and a place let out long ago is never
-// run at once, which would let every claim a store outage held launch together outside the pace. A
-// refused claim whose place the pacer let out is handed none and joins none while it stays refused,
-// so a refusal that never clears does not take a turn of the pacing at every sweep; its release,
-// when it comes, joins it one.
-func (s *supervision) placeRelaunches(launches []*bootRelaunch) {
+// and each claim of the retry takes its place in owed order. A kept place that still waits is kept
+// or given up by the claim's class now, as the gate would (supervise.KeepCarriedPlace): one in the
+// second queue moves to the first where the first queue's rule names the claim now, and one given
+// up for a claim now classed a first start leaves the claim to join the new queue's pool. The pool
+// is what keeps that order when places are let out: a kept place the pacer let out while its claim
+// was refused — a turn spent, since nothing was bound to it — is replaced by a place joined afresh
+// at its queue's back, but the pool sorts the places still waiting ahead of the fresh ones and
+// hands the earliest to the claim owed longest, so the claims owed longest do not launch last, and
+// a place let out long ago is never run at once, which would let every claim a store outage held
+// launch together outside the pace. A refused claim whose place the pacer let out is handed none,
+// joins none and reads no class while it stays refused, so a refusal that never clears does not
+// take a turn of the pacing at every sweep; its release, when it comes, joins it one.
+func (s *supervision) placeRelaunches(ctx context.Context, launches []*bootRelaunch) {
 	deps := &s.supervisor.deps
 	type owed struct {
 		launch *bootRelaunch
@@ -255,7 +262,7 @@ func (s *supervision) placeRelaunches(launches []*bootRelaunch) {
 	}
 	// Each queue's claims to place, and the places they kept that still wait in it, indexed by
 	// wakepace.Queue.
-	var queues [2]struct {
+	var queues [3]struct {
 		owed []owed
 		kept []*wakepace.Place
 	}
@@ -269,18 +276,18 @@ func (s *supervision) placeRelaunches(launches []*bootRelaunch) {
 			l.place = nil
 			continue
 		}
-		queue := supervise.WakeQueue(&c)
+		var out bool
 		if l.place != nil {
-			if _, out := l.place.Let(); out {
-				if l.release == releaseRefused {
-					continue
-				}
-			} else {
-				// A claim marked since its place was taken waits in the first queue, as the gate
-				// would move its place there (supervise's placeFor).
-				if queue == wakepace.First {
-					l.place.Mark()
-				}
+			_, out = l.place.Let()
+		}
+		if out && l.release == releaseRefused {
+			continue
+		}
+		queue := supervise.LaunchQueue(ctx, deps, &c, supervise.WakeLaunch)
+		if l.place != nil {
+			// A kept place that still waits moves as the gate would move it, or is given up for a
+			// first start's new-queue place (supervise's placeFor).
+			if !out && supervise.KeepCarriedPlace(l.place, queue) {
 				queue = l.place.Queue()
 				queues[queue].kept = append(queues[queue].kept, l.place)
 			}
@@ -288,7 +295,7 @@ func (s *supervision) placeRelaunches(launches []*bootRelaunch) {
 		}
 		queues[queue].owed = append(queues[queue].owed, owed{launch: l, since: owedSince(c)})
 	}
-	for _, queue := range []wakepace.Queue{wakepace.First, wakepace.Second} {
+	for _, queue := range []wakepace.Queue{wakepace.New, wakepace.First, wakepace.Second} {
 		pool, waiting := queues[queue].kept, queues[queue].owed
 		slices.SortStableFunc(pool, func(a, b *wakepace.Place) int {
 			switch {
@@ -375,11 +382,13 @@ func compareOwed(a, b time.Time) int {
 //
 // deaths is the claims whose record says their end is decided (recordedDeaths). They join the first
 // pass, each in the queue its claim's class names: a charged death's in the first, ahead of the
-// unfinished launches, and an end from outside the pod's in the second (placeRelaunches). A
-// recorded death needs no reconciliation, since its claim records the process it replaces, so
-// where the boot's reconciliation failed their pass runs at once all the same, alone, in their own
-// owed order, and the unfinished launches join the second queue at the sweep that reconciles:
-// either way no relaunch that needs no reconciliation waits behind one that may never come.
+// unfinished launches that are restarts, and an end from outside the pod's in the second
+// (placeRelaunches); an unfinished launch that is a first start goes ahead of both, in the new
+// queue. A recorded death needs no reconciliation, since its claim records the process it
+// replaces, so where the boot's reconciliation failed their pass runs at once all the same, alone,
+// in their own owed order, and the unfinished launches join their queues at the sweep that
+// reconciles: either way no relaunch that needs no reconciliation waits behind one that may never
+// come.
 func (s *supervision) relaunchUnfinished(tokens, deaths []claim.Token, reconciled bool) {
 	s.wg.Add(1)
 	go func() {
