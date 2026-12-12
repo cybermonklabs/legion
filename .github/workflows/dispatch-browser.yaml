@@ -572,7 +572,7 @@ jobs:
     if: inputs.lane == 'full' && (inputs.ci-ok-changes == '' || fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')[inputs.job]['verified-github'] != null)
     runs-on: ubuntu-24.04
     # why: .github/ci-notes/dispatch-browser.md#verified-github-budget
-    timeout-minutes: 36 # Estimate: 2 + 2 + 6 + 4 + 2 + 15 min plus 135 + 120 + 2 + 43 s = 36 min.
+    timeout-minutes: 35 # Estimate: 2 + 2 + 6 + 4 + 2 + 14 min plus 135 + 120 + 2 + 43 s = 35 min.
     # why: .github/ci-notes/dispatch-browser.md#verified-github-environment
     env:
       CONFIGURED_GROUP: dispatch-browser/verified-github
@@ -640,7 +640,7 @@ jobs:
       # why: .github/ci-notes/dispatch-browser.md#verified-github-rows
       - name: Browser-test verified GitHub snippets, accounts and shared cache
         if: inputs.ci-ok-changes != ''
-        timeout-minutes: 15 # Estimate: (62 × 10 + 7 × 15 + 33 + 10) s × 1.15 = 883 s -> 15 min.
+        timeout-minutes: 14 # Kept below the 15-min row estimate: 60 rows took at most 262 s.
         uses: ./.github/actions/bazel-test
         env:
           DISPATCH_E2E_PG_CONNECTIONS: ${{ steps.connections.outputs.connections }}
@@ -651,7 +651,7 @@ jobs:
           unit: verified-github
       - name: Browser-test verified GitHub snippets, accounts and shared cache, the target by name
         if: inputs.ci-ok-changes == ''
-        timeout-minutes: 15 # The planned step's budget: the same target and rows.
+        timeout-minutes: 14 # The planned step's budget: the same target and rows.
         env:
           DISPATCH_E2E_PG_CONNECTIONS: ${{ steps.connections.outputs.connections }}
         run: >-

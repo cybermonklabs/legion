@@ -1749,8 +1749,9 @@ on a failure as the two-process job's do ([why](#multiprocess-traces)).
 
 ## Verified GitHub budget
 
-No run of this job has been measured, so every figure below is an estimate, with its basis.
-The rule in this file's head replaces each with the measured maximum of the first green runs.
+Every figure below is an estimate, with its basis, except the three green runs the browser step's
+paragraph names. The rule in this file's head replaces each with the measured maximum of the first
+green runs.
 
 The build step: 217 + 38 + 56 = 311 s, x 1.15 = 358 s -> 6 min. 217 s is a cold build of
 ./cmd/dispatch alone ([binaries budget](#binaries-budget)); 38 s is `go test -c` of ./cmd/dispatch
@@ -1758,8 +1759,9 @@ right after the server's build, measured in a two-CPU build pod on 2026-12-08; 5
 binaries job's longest build step, five commands on a restored cache, for the listener, the
 issuer and natsd.
 
-The browser step: (62 x 10 + 7 x 15 + 33 + 10) s = 768 s, x 1.15 = 883 s -> 15 min. 62 rows:
-UI's 19, ACCOUNT's 22 with its six signed-IAP rows, CACHE's 21, each marked SLOW (2 s or more).
+The browser step's estimate: (62 x 10 + 7 x 15 + 33 + 10) s = 768 s, x 1.15 = 883 s -> 15 min.
+62 rows: UI's 19, ACCOUNT's 22 with its six signed-IAP rows, CACHE's 21, each marked SLOW (2 s or
+more).
 10 s a row is three to five times the 2.0 to 3.6 s that one-process rows of the same harness
 took in a two-CPU build pod on 2026-12-08, since each of these signs a person in through the
 issuer, links through the fake GitHub and reads through two processes; the runner has four CPUs.
@@ -1767,13 +1769,20 @@ issuer, links through the fake GitHub and reads through two processes; the runne
 over the stack's database). 33 s for the two runs' stacks: 13 s, the two-process sign-in step's
 longest whole run, for the first, and 20 s for the second, which also starts natsd, the relay
 and the listener. 10 s for the two `--list` passes before the two runs.
+The step keeps 14 minutes, below that estimate: its three green runs at 60 rows, before the two
+newest signed-IAP rows and the cache row's version-2 steps, took 236, 243 and 262 s (jobs
+150565085239, 150628048161 and 150708364462 of runs 48949913909, 48969201086 and 48996344198).
+No run of the 62 rows is measured, so their fit within 14 minutes is unproved. A higher bound
+follows the rule in this file's head on runs of all the rows, and changes this step's and the
+job's `timeout-minutes`, the executor's `deadline_minutes` in .github/ci/configurations.json and
+this section together.
 
 The steps with a budget: the two dashboard downloads at the two-minute floor, the build at 6,
 the Chromium install at its 4 ([why](#chromium-install)), the connections read at the floor and
-the browser step at 15: 31 min. The steps without one count as the two-process job counts them:
+the browser step at 14: 30 min. The steps without one count as the two-process job counts them:
 135 s for the checkout, Go, the restore, Bun, contracts and the placement, 120 s for the image's
-pull, and that job's 2 s and 43 s for the two Bazel steps: 300 s. 31 min plus 300 s is the job's
-36 minutes.
+pull, and that job's 2 s and 43 s for the two Bazel steps: 300 s. 30 min plus 300 s is the job's
+35 minutes.
 
 ## Verified GitHub environment
 
