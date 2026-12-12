@@ -97,7 +97,7 @@ func hangGuard(ctx context.Context, guard time.Duration) (context.Context, conte
 
 // waitClockKey is the context key of the clock a start's own waits on the cluster arm on
 // (withWaitClock): its hang guard (hangGuard) and the limit of each read of its run of reads
-// (withReadLimit, limitedRead).
+// (WithReadLimit, limitedRead).
 type waitClockKey struct{}
 
 // withWaitClock is ctx carrying c as the clock the waits made under it arm their hang guard and
@@ -417,7 +417,7 @@ func firstReadLimitOf(ctx context.Context) time.Duration {
 // readLimit is the limit of the next read of a stream's state in a run of reads: every read of one
 // bucket's open (EnsureKeyValue), of one ensure of the notification stream (ensureStreamWithConfig)
 // or of one setting of the session bucket's age (SetKeyValueMaxAge), each of which carries its run
-// in its context (withReadLimit), so that a delay one step's reads measured holds for the next
+// in its context (WithReadLimit), so that a delay one step's reads measured holds for the next
 // step's first read and a slow server is not learnt again at every step. The reads of a run are made
 // one after the other, never two at once. A read made under a context that carries no run, such as
 // a keeper pass's, starts a run of its own (readLimitOf). clock is the clock each read's limit is
@@ -428,18 +428,19 @@ type readLimit struct {
 	clock        clock.Clock
 }
 
-// readLimitKey is the context key of the run of reads withReadLimit puts in a context.
+// readLimitKey is the context key of the run of reads WithReadLimit puts in a context.
 type readLimitKey struct{}
 
-// withReadLimit is ctx carrying a new run of reads, starting at ctx's first read limit
+// WithReadLimit is ctx carrying a new run of reads, starting at ctx's first read limit
 // (firstReadLimitOf), whose limits are armed on the clock ctx carries (waitClockOf). Each call makes
-// a new run, so two calls under one parent context never share.
-func withReadLimit(ctx context.Context) context.Context {
+// a new run, so two calls under one parent context never share. A harness that reads on a cadence
+// holds one run for its whole run, so the limit follows the server's answers across reads.
+func WithReadLimit(ctx context.Context) context.Context {
 	first := firstReadLimitOf(ctx)
 	return context.WithValue(ctx, readLimitKey{}, &readLimit{first: first, limit: first, clock: waitClockOf(ctx)})
 }
 
-// readLimitOf is the run of reads ctx carries (withReadLimit), or a new one on the wall clock when
+// readLimitOf is the run of reads ctx carries (WithReadLimit), or a new one on the wall clock when
 // it carries none, as a keeper pass's reads do, whatever clock the pass's hang guard runs on.
 func readLimitOf(ctx context.Context) *readLimit {
 	if run, ok := ctx.Value(readLimitKey{}).(*readLimit); ok {
@@ -550,7 +551,7 @@ func readAgain[T any](ctx context.Context, logger *slog.Logger, request string, 
 // jetstream package arms no wait of its own under a context that carries a deadline, so one lost
 // send under the caller's whole deadline would wait that deadline out. Once ctx ends, the read
 // ends with an error that says how many sends drew no answer (unansweredUntil), beside the value
-// of the last send that returned one. The run of reads is the one ctx carries (withReadLimit), or a
+// of the last send that returned one. The run of reads is the one ctx carries (WithReadLimit), or a
 // new one on the wall clock. An error names request (namedRequest) and wraps the server's own, so
 // errors.Is and errors.As read that through the name.
 func ReadAgain[T any](ctx context.Context, logger *slog.Logger, request string, read func(context.Context) (T, error)) (T, error) {

@@ -1365,7 +1365,7 @@ const (
 func ensureStreamWithConfig(ctx context.Context, logger *slog.Logger, js nats.JetStreamContext, pages consumerNamesPages, cfg *nats.StreamConfig, defaultsAnUnsetCap bool, at streamEnsure) ([]string, error) {
 	ctx, cancel := hangGuard(ctx, startGuardOf(ctx))
 	defer cancel()
-	ctx = withReadLimit(ctx)
+	ctx = WithReadLimit(ctx)
 	limits := readLimitOf(ctx)
 	read, create := Stream+" STREAM.INFO", Stream+" STREAM.CREATE"
 	streamInfo := func() (*nats.StreamInfo, error) { return js.StreamInfo(Stream) }

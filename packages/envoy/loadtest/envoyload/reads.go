@@ -374,11 +374,24 @@ func durationSummary(samples []time.Duration) LatencySummary {
 	return latencySummary(ms)
 }
 
-// ConsumerReadRecord is emitted every ten seconds, including a failed read.
+// ConsumerReadRecord is emitted every ten seconds, including a failed read. DurationMS covers
+// the whole sample, not just its last request.
 type ConsumerReadRecord struct {
-	At     time.Time `json:"at"`
-	Values any       `json:"values"`
-	Error  string    `json:"error,omitempty"`
+	At         time.Time             `json:"at"`
+	Values     any                   `json:"values"`
+	Error      string                `json:"error,omitempty"`
+	StartedAt  time.Time             `json:"started_at,omitzero"`
+	DurationMS *float64              `json:"duration_ms,omitempty"`
+	Requests   []ConsumerReadRequest `json:"requests,omitempty"`
+}
+
+// ConsumerReadRequest is one request of a consumer sample, including its unanswered sends.
+// AnsweredAt is null when no send answered within the sample's bound.
+type ConsumerReadRequest struct {
+	Name       string     `json:"name"`
+	StartedAt  time.Time  `json:"started_at"`
+	Sends      int        `json:"sends"`
+	AnsweredAt *time.Time `json:"answered_at"`
 }
 
 func CollectConsumerReads(ctx context.Context, now func() time.Time, sleep func(context.Context, time.Duration) error, read func(context.Context) (any, error), emit func(ConsumerReadRecord) error) error {

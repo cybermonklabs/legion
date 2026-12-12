@@ -1,6 +1,7 @@
 package envoyload
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -2126,162 +2127,228 @@ func TestASamplerFailureCancelsTheScheduleAndRecordsItsCauseFirst(t *testing.T) 
 	}
 }
 
-// sampledUnit is how one unit of a consumer sample answers (readConsumers): its read of the stream
-// is held until the unit's context ends, as a request the server dropped (holdStream), or
-// answered; then each of pages is one page of consumers by name; then the page after them is held
-// as dropped (holdPage), answered with the server's refusal, or not asked, the list being whole.
-type sampledUnit struct {
-	holdStream bool
-	pages      [][]string
-	holdPage   bool
-	refusal    error
+// sampledReply is one send's answer. A delayed send can answer after its caller abandoned it.
+// Consumer pages keep the server's full limit even on a short page.
+type sampledReply struct {
+	delay   time.Duration
+	names   []string
+	total   int
+	refusal *jetstream.APIError
 }
 
-// sampledJetStream is the jetstream context of a loadWorkload whose consumer samples a row reads,
-// with no server behind it: the units of a sample answer as script says, in the order they begin,
-// and a unit past script holds its read of the stream, as a cluster that answers nothing does.
-// Each unit records the context it was made under, when it began, whether authReloadMu was held
-// then (locked), and, where it held a request, when its context ended.
-type sampledJetStream struct {
-	jetstream.JetStream
-	script []sampledUnit
+// sampledConsumerServer serves a real nats.go connection over an in-memory pipe, so every timer
+// and request stays inside the synctest bubble. script gives each request's successive answers.
+// A request past its script gets no answer. made records actual sends and the reload lock.
+type sampledConsumerServer struct {
+	script map[string][]sampledReply
 	locked func() bool
 	mu     sync.Mutex
 	made   []sampledMade
+	counts map[string]int
 }
 
-// sampledMade is one unit a sample made of a sampledJetStream.
 type sampledMade struct {
-	ctx    context.Context
+	name   string
 	began  time.Time
 	locked bool
-	ended  time.Time
 }
 
-func (js *sampledJetStream) Stream(ctx context.Context, _ string) (jetstream.Stream, error) {
-	js.mu.Lock()
-	n := len(js.made)
-	js.made = append(js.made, sampledMade{ctx: ctx, began: time.Now(), locked: js.locked()})
-	js.mu.Unlock()
-	unit := sampledUnit{holdStream: true}
-	if n < len(js.script) {
-		unit = js.script[n]
+func (s *sampledConsumerServer) InProcessConn() (net.Conn, error) {
+	client, server := net.Pipe()
+	go s.serve(server)
+	return client, nil
+}
+
+// serve implements the NATS handshake and request/reply protocol, as the in-memory key-list
+// stand-in in internal/store/loops_test.go does. Delayed replies do not block later requests.
+func (s *sampledConsumerServer) serve(conn net.Conn) {
+	defer conn.Close()
+	done := make(chan struct{})
+	defer close(done)
+	var writing sync.Mutex
+	if _, err := io.WriteString(conn, `INFO {"server_id":"consumer-sampler","version":"2.10.29","proto":1,"headers":true,"max_payload":1048576}`+"\r\n"); err != nil {
+		return
 	}
-	if unit.holdStream {
-		return nil, js.held(ctx, n)
-	}
-	return sampledStream{js: js, n: n, unit: unit}, nil
-}
-
-// held waits until unit n's context ends, as a request the server dropped is waited for, records
-// when it ended, and returns the context's error, as nats.go returns such a request's.
-func (js *sampledJetStream) held(ctx context.Context, n int) error {
-	<-ctx.Done()
-	js.mu.Lock()
-	js.made[n].ended = time.Now()
-	js.mu.Unlock()
-	return ctx.Err()
-}
-
-// madeUnits is each unit made, read once every other goroutine of the row's bubble is durably
-// blocked or has returned (synctest.Wait), so a unit abandoned at its limit has recorded its end.
-func (js *sampledJetStream) madeUnits() []sampledMade {
-	synctest.Wait()
-	js.mu.Lock()
-	defer js.mu.Unlock()
-	return slices.Clone(js.made)
-}
-
-// sampledStream is the stream unit n of a sampledJetStream read, whose consumers are listed as the
-// unit says.
-type sampledStream struct {
-	jetstream.Stream
-	js   *sampledJetStream
-	n    int
-	unit sampledUnit
-}
-
-// ListConsumers lists the unit's pages as nats.go's lister does (jetstream/stream.go,
-// ListConsumers): from a goroutine of its own, over an unbuffered channel that it closes once the
-// list ends, whole, refused or with its context; it reads the context before each send and not
-// during one. So a reader that stopped before the channel closed would leave that goroutine
-// blocked, which fails the row's bubble as deadlocked.
-func (s sampledStream) ListConsumers(ctx context.Context) jetstream.ConsumerInfoLister {
-	l := &sampledLister{infos: make(chan *jetstream.ConsumerInfo)}
-	go func() {
-		defer close(l.infos)
-		for _, page := range s.unit.pages {
-			for _, name := range page {
-				if err := ctx.Err(); err != nil {
-					l.err = err
-					return
-				}
-				l.infos <- &jetstream.ConsumerInfo{Stream: bus.Stream, Name: name}
+	lines := bufio.NewReader(conn)
+	subscriptions := map[string]string{}
+	for {
+		line, err := lines.ReadString('\n')
+		if err != nil {
+			return
+		}
+		fields := strings.Fields(line)
+		if len(fields) == 0 {
+			continue
+		}
+		switch fields[0] {
+		case "PING":
+			writing.Lock()
+			_, err := io.WriteString(conn, "PONG\r\n")
+			writing.Unlock()
+			if err != nil {
+				return
 			}
+		case "SUB":
+			subscriptions[fields[1]] = fields[len(fields)-1]
+		case "PUB":
+			size, err := strconv.Atoi(fields[len(fields)-1])
+			if err != nil {
+				return
+			}
+			body := make([]byte, size+2)
+			if _, err := io.ReadFull(lines, body); err != nil {
+				return
+			}
+			if len(fields) != 4 {
+				continue
+			}
+			reply := fields[2]
+			var sid string
+			for subject, id := range subscriptions {
+				prefix, wildcard := strings.CutSuffix(subject, ".*")
+				if subject == reply || wildcard && strings.HasPrefix(reply, prefix+".") && !strings.Contains(reply[len(prefix)+1:], ".") {
+					sid = id
+					break
+				}
+			}
+			name, offset := fields[1], 0
+			switch name {
+			case "$JS.API.STREAM.INFO." + bus.Stream:
+				name = "STREAM.INFO"
+			case "$JS.API.CONSUMER.LIST." + bus.Stream:
+				var request struct {
+					Offset *int `json:"offset"`
+				}
+				if err := json.Unmarshal(body[:size], &request); err == nil && request.Offset != nil {
+					offset = *request.Offset
+					name = fmt.Sprintf("CONSUMER.LIST offset %d", offset)
+				}
+			}
+			s.mu.Lock()
+			if s.counts == nil {
+				s.counts = map[string]int{}
+			}
+			n := s.counts[name]
+			s.counts[name]++
+			s.made = append(s.made, sampledMade{name: name, began: time.Now(), locked: s.locked()})
+			s.mu.Unlock()
+			if n >= len(s.script[name]) {
+				continue
+			}
+			answer := s.script[name][n]
+			response := map[string]any{"config": jetstream.StreamConfig{Name: bus.Stream}}
+			if name != "STREAM.INFO" {
+				consumers := make([]*jetstream.ConsumerInfo, 0, len(answer.names))
+				for _, name := range answer.names {
+					consumers = append(consumers, &jetstream.ConsumerInfo{Stream: bus.Stream, Name: name,
+						Config: jetstream.ConsumerConfig{Durable: name}, NumPending: 7})
+				}
+				response = map[string]any{"total": answer.total, "offset": offset, "limit": 256, "consumers": consumers}
+			}
+			if answer.refusal != nil {
+				response["error"] = answer.refusal
+			}
+			data, err := json.Marshal(response)
+			if err != nil {
+				return
+			}
+			go func() {
+				timer := time.NewTimer(answer.delay)
+				defer timer.Stop()
+				select {
+				case <-done:
+					return
+				case <-timer.C:
+				}
+				writing.Lock()
+				defer writing.Unlock()
+				_, _ = fmt.Fprintf(conn, "MSG %s %s %d\r\n%s\r\n", reply, sid, len(data), data)
+			}()
 		}
-		switch {
-		case s.unit.holdPage:
-			l.err = s.js.held(ctx, s.n)
-		case s.unit.refusal != nil:
-			l.err = s.unit.refusal
-		}
-	}()
-	return l
+	}
 }
 
-// sampledLister is a consumer list of a sampledStream.
-type sampledLister struct {
-	infos chan *jetstream.ConsumerInfo
-	err   error
+func (s *sampledConsumerServer) sentRequests() []sampledMade {
+	synctest.Wait()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return slices.Clone(s.made)
 }
 
-func (l *sampledLister) Info() <-chan *jetstream.ConsumerInfo { return l.infos }
-
-func (l *sampledLister) Err() error { return l.err }
-
-// consumerSampler is a loadWorkload whose consumer samples read js and write their consumers line
-// to store, at a cadence of 10 s; js reports whether its authReloadMu is held as each unit begins.
-func consumerSampler(t *testing.T, js *sampledJetStream) (*loadWorkload, memoryStore) {
+// consumerSampler reads through a real connection and records each sample in store. The caller
+// closes its connection before leaving the bubble, including on a failed assertion.
+func consumerSampler(t *testing.T, server *sampledConsumerServer) (*loadWorkload, memoryStore) {
 	t.Helper()
 	store := newMemoryStore()
 	w := newLoadWorkload(&ObserverContext{Recorder: startedRecorder(t, store, "load-consumer-sample", "pod-1", time.Now().UTC(), ExecutorLoad)},
 		WorkloadRuntimeOptions{SampleInterval: 10 * time.Second})
-	w.js = js
-	js.locked = func() bool {
+	server.locked = func() bool {
 		if w.authReloadMu.TryLock() {
 			w.authReloadMu.Unlock()
 			return false
 		}
 		return true
 	}
-	return w, store
-}
-
-// sampledRecord is the consumers line of the one sample a row made: the names of the consumers it
-// holds, in order, and its error.
-func sampledRecord(t *testing.T, store memoryStore) ([]string, string) {
-	t.Helper()
-	data, err := store.ReadObject(context.Background(), "events-0.jsonl", "")
+	conn, err := nats.Connect(nats.DefaultURL, nats.InProcessServer(server), nats.NoReconnect(), nats.Name(t.Name()))
 	if err != nil {
 		t.Fatal(err)
 	}
-	var line struct {
-		Kind  string `json:"kind"`
-		Value struct {
-			Values []struct {
-				Name string `json:"name"`
-			} `json:"values"`
-			Error string `json:"error"`
-		} `json:"value"`
+	w.conn = conn
+	w.js, err = jetstream.New(conn)
+	if err != nil {
+		conn.Close()
+		t.Fatal(err)
 	}
-	if err := json.Unmarshal(data, &line); err != nil || line.Kind != "consumers" {
-		t.Fatalf("events-0.jsonl holds %s (%v), want the sample's one consumers line", data, err)
+	return w, store
+}
+
+type sampledConsumerRecord struct {
+	ConsumerReadRecord
+	Values []*jetstream.ConsumerInfo `json:"values"`
+}
+
+func sampledRecords(t *testing.T, store memoryStore, want int) []sampledConsumerRecord {
+	t.Helper()
+	records := make([]sampledConsumerRecord, 0, want)
+	for part := range want {
+		data, err := store.ReadObject(context.Background(), fmt.Sprintf("events-%d.jsonl", part), "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		var line struct {
+			Kind  string                `json:"kind"`
+			Value sampledConsumerRecord `json:"value"`
+		}
+		if err := json.Unmarshal(data, &line); err != nil || line.Kind != "consumers" {
+			t.Fatalf("consumer event = %s (%v), want a consumers line", data, err)
+		}
+		records = append(records, line.Value)
 	}
+	return records
+}
+
+func sampledNames(record sampledConsumerRecord) []string {
 	names := []string{}
-	for _, value := range line.Value.Values {
+	for _, value := range record.Values {
 		names = append(names, value.Name)
 	}
-	return names, line.Value.Error
+	return names
+}
+
+func requireSampleTiming(t *testing.T, record sampledConsumerRecord, start time.Time, took time.Duration) {
+	t.Helper()
+	if !record.StartedAt.Equal(start) || record.DurationMS == nil || *record.DurationMS != float64(took)/float64(time.Millisecond) || !record.At.Equal(start.Add(took)) {
+		t.Fatalf("sample timing = %v, %v ms, %v; want start %v, whole duration %v and end %v",
+			record.StartedAt, record.DurationMS, record.At, start, took, start.Add(took))
+	}
+	for _, request := range record.Requests {
+		if request.StartedAt.Before(start) || request.StartedAt.After(record.At) || request.Sends < 1 {
+			t.Fatalf("request evidence %+v lies outside its sample or has no send", request)
+		}
+		if request.AnsweredAt != nil && (request.AnsweredAt.Before(request.StartedAt) || request.AnsweredAt.After(record.At)) {
+			t.Fatalf("request evidence %+v has an answer outside its request or sample", request)
+		}
+	}
 }
 
 // requireReloadLockFree fails t when authReloadMu is still held after a sample returned, where an
@@ -2294,124 +2361,290 @@ func requireReloadLockFree(t *testing.T, w *loadWorkload) {
 	w.authReloadMu.Unlock()
 }
 
-// A consumer sample whose first unit is lost after its first page, as a server that drops a
-// request of the list leaves it, abandons that unit at its read limit with its context ended,
-// reads the stream and its consumers again, and records the unit that answered alone: each
-// consumer once, and nothing of the lost unit's page beside them, as one read, not missed. Each
-// unit begins with authReloadMu held, and the lock is free once the sample returns. The row runs
-// in a synctest bubble, whose clock moves to the lost unit's limit once every goroutine waits.
+// A list whose first read of a later page is lost retries that page alone. Earlier complete
+// pages and the answering send appear once; a late answer cannot change the recorded values.
 func TestAConsumerSampleWhoseFirstReadIsLostRecordsTheReadThatAnsweredAlone(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
-		js := &sampledJetStream{script: []sampledUnit{
-			{pages: [][]string{{"load-a", "load-b"}}, holdPage: true},
-			{pages: [][]string{{"load-a", "load-b"}, {"load-c"}}},
+		server := &sampledConsumerServer{script: map[string][]sampledReply{
+			"STREAM.INFO":            {{}},
+			"CONSUMER.LIST offset 0": {{names: []string{"load-a", "load-b"}, total: 3}},
+			"CONSUMER.LIST offset 2": {
+				{delay: time.Second, names: []string{"abandoned"}, total: 3},
+				{names: []string{"load-c"}, total: 3},
+			},
 		}}
-		w, store := consumerSampler(t, js)
+		w, store := consumerSampler(t, server)
+		defer w.conn.Close()
 		ctx, cancel := context.WithTimeout(t.Context(), time.Hour)
 		defer cancel()
 		began := time.Now()
-		if _, err := w.sampleConsumers(ctx, time.Time{}); err != nil {
-			t.Fatalf("a sample whose first unit was lost and whose second answered = %v, want nil", err)
-		}
+		start, err := w.sampleConsumers(ctx, time.Time{})
 		took := time.Since(began)
-		made := js.madeUnits()
-		if len(made) != 2 {
-			t.Fatalf("the sample made %d units, want 2: the lost one and the one that answered", len(made))
-		}
-		lost, read := made[0], made[1]
-		switch {
-		case !errors.Is(lost.ctx.Err(), context.DeadlineExceeded) || lost.ended.IsZero():
-			t.Fatalf("the lost unit's context ended with %v at %v, want it ended at its read limit", lost.ctx.Err(), lost.ended)
-		case read.began.Before(lost.ended):
-			t.Fatalf("the second unit began at %v, before the lost unit's context ended at %v", read.began, lost.ended)
-		case read.ctx.Err() == nil:
-			t.Fatal("the unit that answered has a live context after the sample returned")
-		case !lost.locked || !read.locked:
-			t.Fatalf("authReloadMu was held as the units began: %t, %t; want held for both", lost.locked, read.locked)
-		case took >= bus.RequestTimeout:
-			t.Fatalf("the sample took %v, want less than its bound, bus.RequestTimeout", took)
+		if err != nil || took >= bus.RequestTimeout {
+			t.Fatalf("sample = %v after %v, want success within %v", err, took, bus.RequestTimeout)
 		}
 		requireReloadLockFree(t, w)
-		names, readErr := sampledRecord(t, store)
-		if !slices.Equal(names, []string{"load-a", "load-b", "load-c"}) || readErr != "" {
-			t.Fatalf("the sample recorded %v with error %q, want the answering unit's consumers alone, each once, and no error", names, readErr)
+		time.Sleep(time.Second) // Let the abandoned send answer before reading the recorded evidence.
+		made := server.sentRequests()
+		want := []string{"STREAM.INFO", "CONSUMER.LIST offset 0", "CONSUMER.LIST offset 2", "CONSUMER.LIST offset 2"}
+		if len(made) != len(want) {
+			t.Fatalf("made %+v, want %v: only the lost page is sent again", made, want)
+		}
+		for i, request := range made {
+			if request.name != want[i] || !request.locked {
+				t.Fatalf("send %d = %+v, want %s under authReloadMu", i, request, want[i])
+			}
+		}
+		record := sampledRecords(t, store, 1)[0]
+		requireSampleTiming(t, record, start, took)
+		if names := sampledNames(record); !slices.Equal(names, []string{"load-a", "load-b", "load-c"}) || record.Error != "" {
+			t.Fatalf("sample = %v, %q; want each answering page's consumers once and no abandoned value", names, record.Error)
+		}
+		if len(record.Requests) != 3 || record.Requests[2].Name != "CONSUMER.LIST offset 2" || record.Requests[2].Sends != 2 || record.Requests[2].AnsweredAt == nil {
+			t.Fatalf("requests = %+v, want STREAM.INFO, the first page, and the later page answered in two sends", record.Requests)
 		}
 		if w.consumerReads.Reads != 1 || w.consumerReads.Missed != 0 {
-			t.Fatalf("consumer_reads counts %d reads, %d missed; want 1 read, none missed", w.consumerReads.Reads, w.consumerReads.Missed)
+			t.Fatalf("consumer_reads = %+v, want one read, none missed", w.consumerReads)
 		}
 	})
 }
 
-// A consumer sample whose list the server refuses after a page is one missed read that keeps the
-// server's error and the consumers of that page, and fails the step with that error: an answer of
-// the server's is never read again, though the next unit would have answered.
+// A page's JetStream API error ends the sample at once, without another send, and preserves only
+// earlier complete pages. Consumers accompanying the error are not a completed page.
 func TestAConsumerSampleTheServerRefusesIsAMissWithItsEvidenceAndIsNotReadAgain(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		refusal := &jetstream.APIError{Code: 503, ErrorCode: 10008, Description: "JetStream system temporarily unavailable"}
-		js := &sampledJetStream{script: []sampledUnit{
-			{pages: [][]string{{"load-a"}}, refusal: refusal},
-			{pages: [][]string{{"load-a", "load-b"}}},
+		server := &sampledConsumerServer{script: map[string][]sampledReply{
+			"STREAM.INFO":            {{}},
+			"CONSUMER.LIST offset 0": {{names: []string{"load-a"}, total: 2}},
+			"CONSUMER.LIST offset 1": {
+				{names: []string{"incomplete"}, total: 2, refusal: refusal},
+				{names: []string{"load-b"}, total: 2},
+			},
 		}}
-		w, store := consumerSampler(t, js)
-		_, err := w.sampleConsumers(t.Context(), time.Time{})
-		if !errors.Is(err, refusal) {
-			t.Fatalf("a sample the server refused = %v, want the server's refusal", err)
+		w, store := consumerSampler(t, server)
+		defer w.conn.Close()
+		began := time.Now()
+		start, err := w.sampleConsumers(t.Context(), time.Time{})
+		if !errors.Is(err, refusal) || time.Since(began) != 0 {
+			t.Fatalf("sample = %v after %v, want the server's refusal at once", err, time.Since(began))
 		}
-		if made := js.madeUnits(); len(made) != 1 {
-			t.Fatalf("the sample made %d units, want 1: the server's refusal is an answer", len(made))
+		if made := server.sentRequests(); len(made) != 3 {
+			t.Fatalf("made %+v, want one stream read and two page reads: a server error is an answer", made)
 		}
 		requireReloadLockFree(t, w)
-		names, readErr := sampledRecord(t, store)
-		if !slices.Equal(names, []string{"load-a"}) || !strings.Contains(readErr, refusal.Error()) {
-			t.Fatalf("the sample recorded %v with error %q, want the refused unit's page, [load-a], and the server's error %q", names, readErr, refusal.Error())
+		record := sampledRecords(t, store, 1)[0]
+		requireSampleTiming(t, record, start, 0)
+		if names := sampledNames(record); !slices.Equal(names, []string{"load-a"}) || !strings.Contains(record.Error, refusal.Error()) {
+			t.Fatalf("sample = %v, %q; want [load-a] and %q", names, record.Error, refusal.Error())
+		}
+		if len(record.Requests) != 3 || record.Requests[2].Sends != 1 || record.Requests[2].AnsweredAt == nil {
+			t.Fatalf("requests = %+v, want the refused page answered on its first send", record.Requests)
 		}
 		if w.consumerReads.Reads != 1 || w.consumerReads.Missed != 1 {
-			t.Fatalf("consumer_reads counts %d reads, %d missed; want 1 read, missed", w.consumerReads.Reads, w.consumerReads.Missed)
+			t.Fatalf("consumer_reads = %+v, want one read, missed", w.consumerReads)
 		}
 	})
 }
 
-// A consumer sample no unit of which draws an answer, as from a cluster that answers nothing,
-// ends at its bound, bus.RequestTimeout after it began, though its caller's deadline is an hour
-// away: it reads again within that bound, ends the context of each unit, records one missed read
-// that holds no consumer and the sample's own error, fails the step with that error, and frees
-// authReloadMu. The row runs in a synctest bubble, whose clock moves to each unit's limit, and to
-// the bound, once every goroutine waits.
+// A cluster answering nothing still gets just the sample's ten seconds, not its caller's hour.
+// The sample fails and records its duration, all sends and a null answer time.
 func TestAConsumerSampleNoReadAnswersEndsAtTheRequestTimeoutAsAMiss(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
-		js := &sampledJetStream{}
-		w, store := consumerSampler(t, js)
+		server := &sampledConsumerServer{}
+		w, store := consumerSampler(t, server)
+		defer w.conn.Close()
 		ctx, cancel := context.WithTimeout(t.Context(), time.Hour)
 		defer cancel()
 		began := time.Now()
-		_, err := w.sampleConsumers(ctx, time.Time{})
+		start, err := w.sampleConsumers(ctx, time.Time{})
 		took := time.Since(began)
 		if took != bus.RequestTimeout || !errors.Is(err, context.DeadlineExceeded) || ctx.Err() != nil {
-			t.Fatalf("a sample nothing answered = %v after %v, its caller's context ended with %v; want a deadline after bus.RequestTimeout, %v, the caller's context live",
-				err, took, ctx.Err(), bus.RequestTimeout)
+			t.Fatalf("sample = %v after %v, caller error %v; want its own %v deadline and a live caller", err, took, ctx.Err(), bus.RequestTimeout)
 		}
-		made := js.madeUnits()
+		made := server.sentRequests()
 		if len(made) < 2 {
-			t.Fatalf("the sample made %d units, want it read again within its bound", len(made))
+			t.Fatalf("made %+v, want STREAM.INFO sent again within the bound", made)
 		}
-		for i, unit := range made {
-			if !unit.locked || unit.ctx.Err() == nil || unit.ended.IsZero() || unit.began.Sub(began) >= bus.RequestTimeout {
-				t.Fatalf("unit %d of %d began %v into the sample with authReloadMu held %t, and its context ended with %v at %v; want it begun within the bound under the lock, its context ended",
-					i+1, len(made), unit.began.Sub(began), unit.locked, unit.ctx.Err(), unit.ended)
+		for _, request := range made {
+			if request.name != "STREAM.INFO" || !request.locked || !request.began.Before(began.Add(bus.RequestTimeout)) {
+				t.Fatalf("send = %+v, want STREAM.INFO begun within the bound under authReloadMu", request)
 			}
 		}
 		requireReloadLockFree(t, w)
-		names, readErr := sampledRecord(t, store)
-		if len(names) != 0 || readErr == "" || readErr != err.Error() {
-			t.Fatalf("the sample recorded %v with error %q, want no consumer and the sample's own error %q", names, readErr, err)
+		record := sampledRecords(t, store, 1)[0]
+		requireSampleTiming(t, record, start, took)
+		if len(record.Values) != 0 || record.Error == "" || record.Error != err.Error() {
+			t.Fatalf("sample = %+v, want no consumers and the returned error %q", record, err)
+		}
+		if len(record.Requests) != 1 || record.Requests[0].Sends != len(made) || record.Requests[0].AnsweredAt != nil {
+			t.Fatalf("requests = %+v, want one unanswered request with %d sends", record.Requests, len(made))
 		}
 		if w.consumerReads.Reads != 1 || w.consumerReads.Missed != 1 {
-			t.Fatalf("consumer_reads counts %d reads, %d missed; want 1 read, missed", w.consumerReads.Reads, w.consumerReads.Missed)
+			t.Fatalf("consumer_reads = %+v, want one read, missed", w.consumerReads)
 		}
 	})
+}
+
+// Slow pages share one learned limit across samples, but neither learning nor page-level
+// retries removes the whole-sample bound, including a final read off the cadence.
+func TestConsumerSamplesBoundEachRequestWithinTheWholeSample(t *testing.T) {
+	t.Parallel()
+	t.Run("slow pages teach the next sample", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			const delay = 800 * time.Millisecond // Longer than the initial 630 ms read limit.
+			server := &sampledConsumerServer{script: map[string][]sampledReply{
+				"STREAM.INFO": {{delay: delay}, {delay: delay}, {delay: delay}},
+				"CONSUMER.LIST offset 0": {
+					{delay: delay, names: []string{"load-a", "load-b"}, total: 3},
+					{delay: delay, names: []string{"load-a", "load-b"}, total: 3},
+				},
+				"CONSUMER.LIST offset 2": {
+					{delay: delay, names: []string{"load-c"}, total: 3},
+					{delay: delay, names: []string{"load-c"}, total: 3},
+				},
+			}}
+			w, store := consumerSampler(t, server)
+			defer w.conn.Close()
+			firstCtx, cancelFirst := context.WithCancel(t.Context())
+			first, err := w.sampleConsumers(firstCtx, time.Time{})
+			firstTook := time.Since(first)
+			cancelFirst() // A completed step's context must not cancel the next sample's reads.
+			if err != nil || firstTook >= bus.RequestTimeout {
+				t.Fatalf("first sample = %v after %v, want a complete sample within %v", err, firstTook, bus.RequestTimeout)
+			}
+			second, err := w.sampleConsumers(t.Context(), first)
+			secondTook := time.Since(second)
+			if err != nil || secondTook != 3*delay {
+				t.Fatalf("next sample = %v after %v, want three first-send answers in %v", err, secondTook, 3*delay)
+			}
+			records := sampledRecords(t, store, 2)
+			for i, record := range records {
+				start, took := first, firstTook
+				if i == 1 {
+					start, took = second, secondTook
+				}
+				requireSampleTiming(t, record, start, took)
+				if !slices.Equal(sampledNames(record), []string{"load-a", "load-b", "load-c"}) || record.Error != "" || len(record.Requests) != 3 {
+					t.Fatalf("sample %d = %+v, want all three consumers, three requests and no error", i, record)
+				}
+				for j, request := range record.Requests {
+					want := 1
+					if i == 0 && j == 0 {
+						want = 2
+					}
+					if request.Sends != want || request.AnsweredAt == nil {
+						t.Fatalf("sample %d request %d = %+v, want %d sends and an answer", i, j, request, want)
+					}
+				}
+				for _, consumer := range record.Values {
+					if consumer.Stream != bus.Stream || consumer.Config.Durable != consumer.Name || consumer.NumPending != 7 {
+						t.Fatalf("consumer lost its ConsumerInfo fields: %+v", consumer)
+					}
+				}
+			}
+			if made := server.sentRequests(); len(made) != 7 {
+				t.Fatalf("made %+v, want four sends then three first-send answers", made)
+			}
+			if w.consumerReads.Reads != 2 || w.consumerReads.Missed != 0 || w.consumerReads.MaxGapS == nil || *w.consumerReads.MaxGapS != second.Sub(first).Seconds() {
+				t.Fatalf("consumer_reads = %+v, want two miss-free reads and their actual start-to-start gap %v", w.consumerReads, second.Sub(first))
+			}
+			requireReloadLockFree(t, w)
+		})
+	})
+	for _, ending := range []string{"cancellation", "deadline"} {
+		t.Run("each sample keeps its caller "+ending, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				server := &sampledConsumerServer{script: map[string][]sampledReply{
+					"STREAM.INFO":            {{}},
+					"CONSUMER.LIST offset 0": {{total: 0}},
+				}}
+				w, store := consumerSampler(t, server)
+				defer w.conn.Close()
+				firstCtx, cancelFirst := context.WithCancel(t.Context())
+				_, err := w.sampleConsumers(firstCtx, time.Time{})
+				cancelFirst()
+				if err != nil {
+					t.Fatalf("first sample = %v, want success", err)
+				}
+				const bound = 100 * time.Millisecond
+				ctx, cancel := context.WithCancel(t.Context())
+				defer cancel()
+				wantErr := context.Canceled
+				if ending == "deadline" {
+					var stop context.CancelFunc
+					ctx, stop = context.WithTimeout(ctx, bound)
+					defer stop()
+					wantErr = context.DeadlineExceeded
+				} else {
+					timer := time.AfterFunc(bound, cancel)
+					defer timer.Stop()
+				}
+				start, err := w.sampleConsumers(ctx, time.Time{})
+				took := time.Since(start)
+				if took != bound || !errors.Is(err, wantErr) {
+					t.Fatalf("next sample = %v after %v, want its caller's %v after %v", err, took, wantErr, bound)
+				}
+				record := sampledRecords(t, store, 2)[1]
+				requireSampleTiming(t, record, start, took)
+				if len(record.Requests) != 1 || record.Requests[0].Name != "STREAM.INFO" || record.Requests[0].Sends != 1 || record.Requests[0].AnsweredAt != nil || record.Error != err.Error() {
+					t.Fatalf("next sample = %+v, want one unanswered stream read and its caller's error", record)
+				}
+				for _, request := range server.sentRequests() {
+					if !request.locked {
+						t.Fatalf("send %+v began without authReloadMu held", request)
+					}
+				}
+				if w.consumerReads.Reads != 2 || w.consumerReads.Missed != 1 {
+					t.Fatalf("consumer_reads = %+v, want one hit and one missed read", w.consumerReads)
+				}
+				requireReloadLockFree(t, w)
+			})
+		})
+	}
+	for _, cadence := range []bool{true, false} {
+		t.Run(fmt.Sprintf("unanswered page cadence %t", cadence), func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				server := &sampledConsumerServer{script: map[string][]sampledReply{
+					"STREAM.INFO":            {{}},
+					"CONSUMER.LIST offset 0": {{names: []string{"load-a"}, total: 2}},
+				}}
+				w, store := consumerSampler(t, server)
+				defer w.conn.Close()
+				ctx, cancel := context.WithTimeout(t.Context(), time.Hour)
+				defer cancel()
+				previous := time.Time{}
+				if cadence {
+					previous = time.Now().Add(-10 * time.Second)
+				}
+				start, err := w.sampleConsumers(ctx, previous)
+				took := time.Since(start)
+				if took != bus.RequestTimeout || !errors.Is(err, context.DeadlineExceeded) || ctx.Err() != nil {
+					t.Fatalf("sample = %v after %v, caller error %v; want a miss at the whole-sample %v bound", err, took, ctx.Err(), bus.RequestTimeout)
+				}
+				record := sampledRecords(t, store, 1)[0]
+				requireSampleTiming(t, record, start, took)
+				if !slices.Equal(sampledNames(record), []string{"load-a"}) || record.Error != err.Error() || len(record.Requests) != 3 {
+					t.Fatalf("sample = %+v, want the first page, the timeout and three requests", record)
+				}
+				last := record.Requests[2]
+				made := server.sentRequests()
+				if last.Name != "CONSUMER.LIST offset 1" || last.AnsweredAt != nil || last.Sends < 2 || last.Sends != len(made)-2 {
+					t.Fatalf("last request = %+v, sends = %+v; want the unanswered later page alone retried to the bound", last, made)
+				}
+				if record.Requests[0].Sends != 1 || record.Requests[0].AnsweredAt == nil || record.Requests[1].Sends != 1 || record.Requests[1].AnsweredAt == nil {
+					t.Fatalf("earlier requests = %+v, want each answered once", record.Requests[:2])
+				}
+				if w.consumerReads.Reads != 1 || w.consumerReads.Missed != 1 {
+					t.Fatalf("consumer_reads = %+v, want one read, missed", w.consumerReads)
+				}
+				requireReloadLockFree(t, w)
+			})
+		})
+	}
 }
 
 // workloadHeldStore holds each upload of an event part until release closes; entered closes when

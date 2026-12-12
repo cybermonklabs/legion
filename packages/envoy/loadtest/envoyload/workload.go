@@ -133,6 +133,7 @@ type loadWorkload struct {
 	resources     map[string]*R3Process
 	serverSamples map[string]*serverProcessSample
 	consumerReads R3ConsumerReads
+	consumerLimit context.Context
 	answers       []workloadAnswer
 	answerID      atomic.Uint64
 	answerFile    *os.File
@@ -1275,15 +1276,11 @@ func (w *loadWorkload) processSnapshot() []R3Process {
 // for a read off that cadence: the time between the two starts can raise consumer_reads'
 // max_gap_s. It answers the start of its own read.
 //
-// The read is the stream's STREAM.INFO and every page of its CONSUMER.LIST (readConsumers),
-// bounded as a whole by bus.RequestTimeout whatever ctx's deadline, and made again as one unit
-// while the server leaves a request of it unanswered (bus.ReadAgain): a server can drop such a
-// request and never answer it, and nats.go would wait for its answer until ctx's deadline. It
-// is one read however many units it took. The record holds the consumers of its last unit alone:
-// every one, once, for a read that answered, and those the unit returned beside its error for one
-// that failed. A read the server answers with an error, or that no unit answered within the bound,
-// is missed and fails the step; no answer of the server is read again. authReloadMu is held from
-// before the read's start until the context of each of its units has ended.
+// The read is the stream's STREAM.INFO and every page of its CONSUMER.LIST (readConsumers).
+// Each request is read again on its own while unanswered, under one run-long read limit, inside
+// the whole sample's bus.RequestTimeout bound. Only complete, answered pages enter values.
+// A server error or a sample not complete within the bound is missed and fails the step.
+// authReloadMu is held from before the read's start until its requests' contexts have ended.
 func (w *loadWorkload) sampleConsumers(ctx context.Context, previous time.Time) (time.Time, error) {
 	w.authReloadMu.Lock()
 	start := time.Now()
@@ -1292,13 +1289,23 @@ func (w *loadWorkload) sampleConsumers(ctx context.Context, previous time.Time) 
 			w.consumerReads.MaxGapS = &gap
 		}
 	}
-	readCtx, cancel := context.WithTimeout(ctx, bus.RequestTimeout)
-	values, err := bus.ReadAgain(readCtx, slog.Default(), bus.Stream+" STREAM.INFO and CONSUMER.LIST", w.readConsumers)
+	if w.consumerLimit == nil {
+		w.consumerLimit = bus.WithReadLimit(context.WithoutCancel(ctx))
+	}
+	readCtx, cancel := context.WithTimeout(consumerReadContext{Context: ctx, limits: w.consumerLimit}, bus.RequestTimeout)
+	values, requests, err := w.readConsumers(readCtx)
+	ended := time.Now()
+	duration := ended.Sub(start)
+	if err == nil {
+		err = readCtx.Err()
+		// A ready answer can win a deadline's select; it must not turn a late sample into a hit.
+		if deadline, _ := readCtx.Deadline(); err == nil && (!ended.Before(deadline) || duration >= bus.RequestTimeout) {
+			err = context.DeadlineExceeded
+		}
+	}
+	durationMS := float64(duration) / float64(time.Millisecond)
 	cancel()
 	w.authReloadMu.Unlock()
-	if values == nil {
-		values = []any{}
-	}
 	at := time.Now().UTC()
 	w.consumerReads.Reads++
 	if err != nil {
@@ -1308,29 +1315,123 @@ func (w *loadWorkload) sampleConsumers(ctx context.Context, previous time.Time) 
 		w.consumerReads.FirstAt = &at
 	}
 	w.consumerReads.LastAt = &at
-	record := ConsumerReadRecord{At: at, Values: values}
+	record := ConsumerReadRecord{At: at, Values: values, StartedAt: start.UTC(),
+		DurationMS: &durationMS, Requests: requests}
 	if err != nil {
 		record.Error = err.Error()
 	}
 	return start, errors.Join(err, w.emit(ctx, "consumers", record))
 }
 
-// readConsumers is one unit of sampleConsumers' read, made under ctx: the stream's STREAM.INFO and
-// each page of its CONSUMER.LIST, with the consumers read before an error beside it. The lister is
-// read until it closes, after ctx has ended too: nats.go's lister reads ctx before it sends each
-// consumer on its unbuffered channel and not during the send, so a reader that stopped first would
-// leave it blocked for good.
-func (w *loadWorkload) readConsumers(ctx context.Context) ([]any, error) {
+// consumerReadContext keeps each sample's cancellation, deadline and values while sharing the
+// run of reads created at the first sample. A finished step's context cannot end later samples.
+type consumerReadContext struct {
+	context.Context
+	limits context.Context
+}
+
+func (c consumerReadContext) Value(key any) any {
+	if value := c.Context.Value(key); value != nil {
+		return value
+	}
+	return c.limits.Value(key)
+}
+
+// consumerRequestAnswer carries only the accepted send's answer time out of ReadAgain, so a
+// late answer from an abandoned send cannot change the sample's evidence.
+type consumerRequestAnswer[T any] struct {
+	value T
+	at    time.Time
+}
+
+// readConsumerRequest records the sends of one request and the answer ReadAgain accepted.
+// Sends may finish after their limit, so the count is protected and answer times travel with values.
+func readConsumerRequest[T any](ctx context.Context, name string, read func(context.Context) (T, error)) (T, ConsumerReadRequest, error) {
+	var mu sync.Mutex
+	request := ConsumerReadRequest{Name: name}
+	answer, err := bus.ReadAgain(ctx, slog.Default(), bus.Stream+" "+name, func(sendCtx context.Context) (consumerRequestAnswer[T], error) {
+		if err := sendCtx.Err(); err != nil {
+			return consumerRequestAnswer[T]{}, err
+		}
+		mu.Lock()
+		if request.Sends == 0 {
+			request.StartedAt = time.Now().UTC()
+		}
+		request.Sends++
+		mu.Unlock()
+		value, err := read(sendCtx)
+		result := consumerRequestAnswer[T]{value: value}
+		switch {
+		case errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded), errors.Is(err, nats.ErrTimeout),
+			errors.Is(err, bus.ErrRequestLostWithConnection), errors.Is(err, bus.ErrReconnecting),
+			errors.Is(err, nats.ErrConnectionClosed), errors.Is(err, nats.ErrDisconnected), errors.Is(err, nats.ErrConnectionReconnecting):
+		default:
+			result.at = time.Now().UTC()
+		}
+		return result, err
+	})
+	mu.Lock()
+	record := request
+	mu.Unlock()
+	if !answer.at.IsZero() {
+		record.AnsweredAt = &answer.at
+	}
+	return answer.value, record, err
+}
+
+// readConsumers reads the stream and each consumer-list page independently under ctx's one
+// sample bound. A page that answered is never sent again, even if a later page draws no answer.
+func (w *loadWorkload) readConsumers(ctx context.Context) ([]any, []ConsumerReadRequest, error) {
 	values := []any{}
-	stream, err := w.js.Stream(ctx, bus.Stream)
+	_, request, err := readConsumerRequest(ctx, "STREAM.INFO", func(ctx context.Context) (jetstream.Stream, error) {
+		return w.js.Stream(ctx, bus.Stream)
+	})
+	var requests []ConsumerReadRequest
+	if request.Sends > 0 {
+		requests = append(requests, request)
+	}
 	if err != nil {
-		return values, err
+		return values, requests, err
 	}
-	lister := stream.ListConsumers(ctx)
-	for info := range lister.Info() {
-		values = append(values, info)
+	type consumerPage struct {
+		Total     int                       `json:"total"`
+		Offset    int                       `json:"offset"`
+		Limit     int                       `json:"limit"`
+		Consumers []*jetstream.ConsumerInfo `json:"consumers"`
+		Error     *jetstream.APIError       `json:"error"`
 	}
-	return values, lister.Err()
+	for offset := 0; ; {
+		body := []byte(fmt.Sprintf(`{"offset":%d}`, offset))
+		page, request, err := readConsumerRequest(ctx, fmt.Sprintf("CONSUMER.LIST offset %d", offset), func(ctx context.Context) (consumerPage, error) {
+			var page consumerPage
+			message, err := w.conn.RequestWithContext(ctx, "$JS.API.CONSUMER.LIST."+bus.Stream, body)
+			if err != nil {
+				return page, err
+			}
+			if err := json.Unmarshal(message.Data, &page); err != nil {
+				return page, err
+			}
+			if page.Error != nil {
+				return page, page.Error
+			}
+			return page, nil
+		})
+		if request.Sends > 0 {
+			requests = append(requests, request)
+		}
+		if err != nil {
+			return values, requests, err
+		}
+		for _, info := range page.Consumers {
+			if info != nil {
+				values = append(values, info)
+			}
+		}
+		offset = page.Offset + len(page.Consumers)
+		if offset >= page.Total {
+			return values, requests, nil
+		}
+	}
 }
 
 func (w *loadWorkload) probe(ctx context.Context) error {
