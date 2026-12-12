@@ -41,9 +41,9 @@ import { NO_WINDOW_MODEL } from "../test/no-window-provider";
 // NATS server. A run without both skips, except on GitHub Actions, where the pi-envoy job
 // supplies both.
 // This file needs a `bun test` process of its own (in packages/pi-envoy,
-// `bun test extensions/session-surface-omp.test.ts`): envoy.test.ts's `mock.module("nats", …)`
-// replaces `nats` for the whole process, and a file loaded after it gets the mock's `connect`,
-// which the check below turns into one clear failure.
+// `bun test extensions/session-surface-omp.test.ts`): a file that replaces
+// `@nats-io/transport-node` with `mock.module` replaces it for the whole process, and a file
+// loaded after it gets the mock's `connect`, which the check below turns into one clear failure.
 const omp = process.env.LEGION_TEST_OMP;
 const natsUrl = process.env.LEGION_TEST_NATS_URL;
 const onActions = process.env.GITHUB_ACTIONS === "true";
@@ -67,7 +67,7 @@ beforeAll(async () => {
   try {
     if (typeof probe.getServer !== "function") {
       throw new Error(
-        "`nats` here is envoy.test.ts's mock: run this file in its own process with `bun run test`"
+        "`@nats-io/transport-node` here is another file's mock: run this file in its own process with `bun run test`"
       );
     }
   } finally {

@@ -267,8 +267,8 @@ done
   refuse "the Oh My Pi extension under test is not readable"
 [[ -r "$channel_server" ]] ||
   refuse "the Claude Code channel server (${channel_server}) is not readable"
-[[ -f "${repo_root}/node_modules/nats/package.json" ]] ||
-  refuse "${repo_root}/node_modules has no nats package: run bun install in the checkout"
+[[ -f "${repo_root}/node_modules/@nats-io/transport-node/package.json" ]] ||
+  refuse "${repo_root}/node_modules has no @nats-io/transport-node package: run bun install in the checkout"
 
 # ---- scratch, processes and teardown ----------------------------------------------------------
 work="$(mktemp -d "${TMPDIR:-/tmp}/smoke-role-takeover.XXXXXX")"
