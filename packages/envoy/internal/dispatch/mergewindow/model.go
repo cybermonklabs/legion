@@ -11,6 +11,25 @@ import "time"
 // names it.
 const CheckRunName = "merge-window"
 
+// BotCheckRunName is excluded from required-check readiness in the window and bot.
+// Requiring this check would make readiness circular.
+const BotCheckRunName = "merge-bot"
+
+// The mergeable answers the window keeps of a pull request at its head and base: GitHub's
+// mergeable field as the facts record it (PullRequest.Mergeable).
+const (
+	// MergeableUnknown is no answer for this head and base: GitHub answered UNKNOWN or held no
+	// answer while it computes the merge, its last CONFLICTING or MERGEABLE answer was given at
+	// another head or base, or no read has answered yet. It is the zero value, so a pull request
+	// whose answer was not read is neither mergeable nor conflicting.
+	MergeableUnknown = ""
+	// MergeableYes is GitHub's MERGEABLE at this head and base: its merge adds no conflict.
+	MergeableYes = "MERGEABLE"
+	// MergeableConflicting is GitHub's CONFLICTING at this head and base: its merge conflicts
+	// with its base.
+	MergeableConflicting = "CONFLICTING"
+)
+
 // GitHubCaller is the caller kind of every call the merge window makes to GitHub
 // (githubrate.WithCaller): the reconcile's complete passes and refreshes
 // (delivery.WindowReconcile), and the evaluator's passes, its token mints, the conflict worker's
@@ -35,6 +54,10 @@ const (
 	UnreadQueue         = "queue"          // whether it is in the merge queue
 	UnreadApprovalCheck = "approval_check" // the approval check at the head
 )
+
+// UnreadCarry identifies a derived approval proof that the evaluator could not read.
+// It is a Readiness.Fact, never a stored PullRequest.Unread entry.
+const UnreadCarry = "approval_carry"
 
 // DeliveryRank is a pull request's place in the delivery order: its issue's resolved priority,
 // then the issue's board rank. Known is false while the issue could not be read, and Unread then
@@ -79,8 +102,10 @@ type StackPlace struct {
 // FailedChecks are every failed check name at ChecksHead, PassedChecks every name whose every
 // check run and commit status there passed, and RunningChecks every name with a check run or a
 // status there still running and none failed: delivery derives the three from one view of the
-// head's checks (windowCheckResults), so no name is in two. StackKnown says the stack was read at
-// Head and BaseRef, and Stack nil then means no stack. Unread holds the facts' unread entries.
+// head's checks (windowCheckResults), so no name is in two. SuccessfulChecks holds the names
+// GitHub concluded success, excluding neutral and skipped runs. The merge bot requires these
+// strict successes. StackKnown says the stack was read at Head and BaseRef, and Stack nil then
+// means no stack. Unread holds the facts' unread entries.
 // QueueHead is the head the last queue read found it queued at, "" where no read found it queued:
 // delivery marks UnreadQueue while a queued pull request's QueueHead differs from Head, and a
 // QueueHead that is not "" and differs from Head makes the queue place unread on its own.
@@ -90,10 +115,14 @@ type StackPlace struct {
 // queue move clears the stay. The verdict does not treat an unread place as queued or ready.
 // The evaluator keeps the published run at Head and posts no new one.
 //
-// Conflicting says GitHub's last read answered the pull request CONFLICTING (its mergeable field)
-// at Head and BaseRef: its merge conflicts with its base, so it is not ready by its approval and
-// holds nothing. A read at another head or base says nothing of this pair, a MERGEABLE answer
-// ends it, and an UNKNOWN one leaves it as it was.
+// Mergeable is GitHub's mergeable answer for Head and BaseRef as the last read that answered it
+// gave it: MergeableConflicting, where its merge conflicts with its base, so it is not ready by
+// its approval and holds nothing; MergeableYes, where GitHub answers that it merges; and
+// MergeableUnknown, the zero value, where no read has answered either for this pair, because
+// GitHub answered UNKNOWN or nothing while it computes the merge, because the answer was given
+// at another head or base, or because no read has answered yet. The window refuses a conflicting
+// pull request and asks nothing of the other two; the merge bot takes MergeableYes alone
+// (mergebot.Ready).
 type PullRequest struct {
 	Number                            int
 	Head, FactsHead, HeadRef, BaseRef string
@@ -104,13 +133,14 @@ type PullRequest struct {
 	FailedChecks                      []string
 	PassedChecks                      []string
 	RunningChecks                     []string
+	SuccessfulChecks                  []string
 	ChecksHead                        string
 	Stack                             *StackPlace
 	StackKnown                        bool
 	Rank                              DeliveryRank
 	Unread                            []string
 	QueueStay                         bool
-	Conflicting                       bool
+	Mergeable                         string
 }
 
 // Readiness is Ready's answer: whether the pull request is ready, on what Basis ("queued"; in
@@ -125,10 +155,12 @@ type PullRequest struct {
 // pull request ready on its approval became ready: in review mode the time of the earliest
 // standing approval whose proof makes it ready, in check mode the time the approval check's run
 // completed; zero on the queued basis or where no such time is recorded.
+// Fact identifies an unread fact, and Failed names a required check that did not pass.
 type Readiness struct {
-	Ready                 bool
-	Basis, Unread, Reason string
-	Since                 time.Time
+	Ready                       bool
+	Basis, Unread, Fact, Reason string
+	Failed                      string
+	Since                       time.Time
 }
 
 // QueueEntry is one entry of a repository's merge queue as the reconcile's last read of the

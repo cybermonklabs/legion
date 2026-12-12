@@ -30,4 +30,5 @@ go_test(
         "//packages/contracts:fixtures/project-tokens.json",  # keep
     ],
     embed = [":claim"],
+    tags = ["x86_64"],
 )
