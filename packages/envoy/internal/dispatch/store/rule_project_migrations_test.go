@@ -499,7 +499,8 @@ func TestTheCopiedProjectIndexesKeepUnboundedIssueKeys(t *testing.T) {
 func TestCopiedProjectMigrationsGiveUpBeforeAReadOrWriteCycleDeadlocks(t *testing.T) {
 	// Not parallel: it swaps the default logger (captureLogs, logtest.SetDefault) to read the runner's retry line.
 	for _, row := range []struct {
-		before, through int
+		name, held, next, mode, waiting string
+		before, through                 int
 	}{
 		{"copy columns against a document read", "artifacts", "artifact_versions", "access share", "AccessExclusiveLock", 20261212195003, 20261212195004},
 		{"writer columns against a dashboard read", "dashboard_builds", "server_processes", "access share", "AccessExclusiveLock", 20261212195000, 20261212195001},

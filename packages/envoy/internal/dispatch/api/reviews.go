@@ -745,7 +745,7 @@ func (s *server) requestApproval(w http.ResponseWriter, r *http.Request, input a
 	var result approvalRequestResponse
 	var succeeded bool
 	s.retryWrite(w, r, "request document approval", func(r *http.Request, tx pgx.Tx) {
-		resultStatus, result, succeeded = func() (int, approvalRequestResponse, bool) {
+		resultStatus, result, succeeded = func() (status int, response approvalRequestResponse, ok bool) {
 			defer tx.Rollback(r.Context())
 			// The row this request opens or hands back, the references its question cites and its events
 			// are this route's writes, queued on the ledger in the order it makes them and sent as one
