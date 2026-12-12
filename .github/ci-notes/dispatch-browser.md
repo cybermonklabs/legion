@@ -198,7 +198,7 @@ The shard job reads it for the browser step of its lane, and the jobs only one l
 In a call that passes ci-ok-changes, the shard job's browser step runs the job's own unit whatever the value; in a call that passes none, the value names the leg's target, and a value that names no target fails that step before it starts a row.
 
 `job`: the id of the job that calls this file: dispatch-browser or dispatch-browser-pr of ci.yaml, or dispatch-browser of the nightly.
-GitHub names each job of this file `<that id> / <job>`, or `<outer> / <that id> / <job>` where ci.yaml is itself called (`.github/workflows/large-pr-lanes.yaml#approval`), so the merge job reads only the jobs under it; every artifact name starts with it, so callers that share a run upload and download none of each other's; and the merge job's ci-ok report, where its caller asks for one, names it.
+GitHub names each job of this file `<that id> / <job>`, or `<outer> / <that id> / <job>` where an outer workflow calls ci.yaml, so the merge job reads only the jobs under it; every artifact name starts with it, so callers that share a run upload and download none of each other's; and the merge job's ci-ok report, where its caller asks for one, names it.
 
 `ci-ok-changes`: `.github/workflows/ci.yaml#toJSON(needs.changes)`: end the merge job with ci-ok's report (.github/actions/ci-ok-report), as every job of ci.yaml ends, for the job that calls this file, and the units of that job ci.yaml's first job listed (outputs.bazel_units), which decide the legs that run.
 Empty for the nightly workflow, which reports no check and lists no unit, so every leg of its lane runs its target by name.
