@@ -63,7 +63,7 @@ func newDequeueGitHub(t *testing.T) *dequeueGitHub {
 	g := &dequeueGitHub{pulls: map[int]*dequeuePull{}}
 	g.url = githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("Authorization") == "Bearer "+workflowAppToken+"-read" {
-			if r.Method == http.MethodGet && answerRoleFileRead(w, r.URL.Path) {
+			if answerRoleFileRead(w, r) {
 				return
 			}
 			t.Logf("the GitHub stand-in has no answer for the read token's %s %s", r.Method, r.URL.Path)
@@ -203,13 +203,17 @@ func (g *dequeueGitHub) answered(w http.ResponseWriter, path string) bool {
 	return g.write(w, answer)
 }
 
-// answerRoleFileRead answers a launch's read of its repository's role file (repositoryRoles.fetch), as
-// repositoriesGitHub answers it, and says whether path is one: the commit any repository's main
-// stands at (/git/ref/heads/main), repositoriesGitHubHead; the file at that commit
-// (/contents/.legion/roles/<role>.md), a 404, which is no file; and that commit's tree as an empty
-// tree, a repository with no skills for a controller's read.
-func answerRoleFileRead(w http.ResponseWriter, path string) bool {
-	rest, isRepository := strings.CutPrefix(path, "/repos/")
+// answerRoleFileRead answers r where it is one of a launch's reads of its repository's role file
+// (repositoryRoles.fetch), and says whether it was: a GET of the commit any repository's main
+// stands at (/git/ref/heads/main), repositoriesGitHubHead; of the file at that commit
+// (/contents/.legion/roles/<role>.md), a 404, which is no file; and of that commit's tree
+// (/git/trees/<repositoriesGitHubHead>), an empty tree, a repository with no skills for a
+// controller's read. It writes nothing for any other request, which its caller answers.
+func answerRoleFileRead(w http.ResponseWriter, r *http.Request) bool {
+	if r.Method != http.MethodGet {
+		return false
+	}
+	rest, isRepository := strings.CutPrefix(r.URL.Path, "/repos/")
 	parts := strings.SplitN(rest, "/", 3)
 	if !isRepository || len(parts) != 3 {
 		return false
