@@ -30,6 +30,7 @@ type observedAPI struct {
 	Error          string  `json:"error,omitempty"`
 	CallbackID     uint64  `json:"callback_id,omitempty"`
 	DeliverSubject string  `json:"deliver_subject,omitempty"`
+	Subject        string  `json:"subject,omitempty"`
 	Epoch          uint64  `json:"epoch,omitempty"`
 	AnsweredEpoch  *uint64 `json:"answered_epoch,omitempty"`
 }
