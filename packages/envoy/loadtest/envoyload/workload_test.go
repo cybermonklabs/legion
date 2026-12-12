@@ -751,11 +751,16 @@ func requireOrderedFaultBoundaries(t *testing.T, b faultBoundaries) {
 
 // drop_after_storage on the normal run path: the step plants it through the workload's own fault
 // context (WorkloadRuntimeOptions.Faults is nil), armed before the schedule's clock, so the session
-// driver's admission filter rejects each second of the twelve direct deliveries the stubs relay
-// after the 200 ms ramp, and the settle waits out its one-second bound for them. The stored record
-// is made: every 2, its drops the distinct pairs it rejected, its loss the phase's own lost count of
-// the measured window and lost_share that window's, its boundaries each set and in order, and no
-// rejected frame in the sessions' transcripts. results.json keeps the schema.
+// driver's admission filter rejects each second of the fourteen direct deliveries the stubs relay:
+// the second of the two sent during the 200 ms ramp, and each second of the twelve after it. The
+// settle waits out its one-second bound for them. The stored record is made: every 2, its drops the
+// distinct pairs it rejected, its loss the phase's own lost count of the measured window and
+// lost_share that window's, its boundaries each set and in order, and no rejected frame in the
+// sessions' transcripts. Its evidence names the rejected frames, each with its subject and the
+// storage time its frame carried, and apart from them the lost deliveries the window's count found:
+// the rejected pairs stored in the window are exactly the lost deliveries, each with the same
+// subject and storage time, and the ramp's rejected pair, stored after the arm and before the
+// window, is no lost delivery. results.json keeps the schema.
 func TestDropAfterStorageIsPlantedOnTheNormalRunPath(t *testing.T) {
 	t.Parallel()
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
@@ -771,9 +776,13 @@ func TestDropAfterStorageIsPlantedOnTheNormalRunPath(t *testing.T) {
 	schedule := run.options.Schedule
 	run.options.Schedule = func(profile ResolvedProfile, seed int64, d time.Duration) (Schedule, error) {
 		s, err := schedule(profile, seed, d)
-		// The rig's one-second schedule of three sessions, its messages replaced by twelve direct
-		// sends after the ramp, four to each session, so the filter sees twelve distinct pairs.
-		s.Messages = nil
+		// The rig's one-second schedule of three sessions, its messages replaced by two direct sends
+		// during the ramp, to sessions 0 and 1, and twelve after it, four to each session, so the
+		// filter sees fourteen distinct pairs.
+		s.Messages = []ProfileMessage{
+			{At: 20 * time.Millisecond, Family: "github", Recipients: []ProfileRecipients{{Kind: "session", IDs: []int{0}}}},
+			{At: 60 * time.Millisecond, Family: "github", Recipients: []ProfileRecipients{{Kind: "session", IDs: []int{1}}}},
+		}
 		for i := range 12 {
 			s.Messages = append(s.Messages, ProfileMessage{At: 300*time.Millisecond + time.Duration(i)*50*time.Millisecond, Family: "github",
 				Recipients: []ProfileRecipients{{Kind: "session", IDs: []int{i % 3}}}})
@@ -794,13 +803,62 @@ func TestDropAfterStorageIsPlantedOnTheNormalRunPath(t *testing.T) {
 		t.Errorf("lost_share %s, want the window's %d lost of its %d deliveries", workloadRaw(record.LostShare), counts.Lost, deliveries)
 	}
 	requireOrderedFaultBoundaries(t, record.Boundaries)
+	armedAt, measuredFrom := *record.Boundaries.ArmedAt, *record.Boundaries.MeasuredFrom
 	var rejected []RejectedFrame
 	faultEvidenceOf(t, record.Evidence, "rejected_frames", &rejected)
+	var lost []LostDelivery
+	faultEvidenceOf(t, record.Evidence, "lost_deliveries", &lost)
+	type delivery struct {
+		session string
+		seq     uint64
+	}
+	lostBy := map[delivery]LostDelivery{}
+	for _, l := range lost {
+		lostBy[delivery{l.SessionID, l.StreamSeq}] = l
+	}
+	if len(lost) != counts.Lost || len(lostBy) != len(lost) {
+		t.Errorf("the record names %d lost deliveries, %d of them distinct, want the window's %d lost: %+v", len(lost), len(lostBy), counts.Lost, lost)
+	}
 	pairs := map[framePair]bool{}
+	inWindow, beforeWindow := map[delivery]bool{}, map[delivery]bool{}
 	for _, r := range rejected {
 		pairs[framePair{r.SessionID, r.StreamID, r.StreamSeq}] = true
 		if slices.ContainsFunc(phaseRecord.Frames, func(f FrameTranscript) bool { return f.SessionID == r.SessionID && f.StreamSeq == r.StreamSeq }) {
 			t.Errorf("the rejected frame %+v is in the transcripts", r.FrameIdentity)
+		}
+		// The stubs relay each direct send on its target's agent subject, with the time the stream
+		// stored it.
+		if r.Subject != "notifications.agent."+r.SessionID || r.StoredAt.IsZero() || !r.StoredAt.After(armedAt) {
+			t.Errorf("the rejected frame %+v keeps subject %q and stored_at %v, want its agent subject and a storage time after the arm %v", r.FrameIdentity, r.Subject, r.StoredAt, armedAt)
+		}
+		key := delivery{r.SessionID, r.StreamSeq}
+		if r.StoredAt.Before(measuredFrom) {
+			beforeWindow[key] = true
+			continue
+		}
+		inWindow[key] = true
+		if l, ok := lostBy[key]; !ok || l.Subject != r.Subject || !l.StoredAt.Equal(r.StoredAt) {
+			t.Errorf("the rejected frame %+v, subject %q stored at %v in the window, is no lost delivery of that subject and time: %+v", r.FrameIdentity, r.Subject, r.StoredAt, lost)
+		}
+	}
+	for key, l := range lostBy {
+		if !inWindow[key] {
+			t.Errorf("the lost delivery %+v is no rejected pair of the window", l)
+		}
+	}
+	// The ramp's rejected pair stays the driver's evidence and is no lost delivery: the stream
+	// stored it before each delivery the window lost.
+	if len(beforeWindow) != 1 {
+		t.Errorf("%d rejected pairs were stored before the window's start %v, want the ramp's one: %+v", len(beforeWindow), measuredFrom, rejected)
+	}
+	for key := range beforeWindow {
+		if _, ok := lostBy[key]; ok {
+			t.Errorf("the ramp's rejected pair %+v is a lost delivery", key)
+		}
+		for _, l := range lost {
+			if key.seq >= l.StreamSeq {
+				t.Errorf("the ramp's rejected pair %+v is not stored before the window's lost delivery %+v", key, l)
+			}
 		}
 	}
 	if len(pairs) != record.Dropped {

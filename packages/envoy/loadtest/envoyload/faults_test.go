@@ -52,7 +52,7 @@ func (s *admittingTestSessions) RejectedFrames() []RejectedFrame { return slices
 func (s *admittingTestSessions) deliver(frame FrameTranscript) {
 	identity := FrameIdentity{SessionID: frame.SessionID, StreamID: frame.StreamID, StreamSeq: frame.StreamSeq, Delivered: frame.Delivered, Reply: frame.ReplySubject}
 	if s.admit != nil && !s.admit(identity) {
-		s.rejected = append(s.rejected, RejectedFrame{FrameIdentity: identity, At: s.now()})
+		s.rejected = append(s.rejected, RejectedFrame{FrameIdentity: identity, Subject: frame.Subject, StoredAt: frame.StoredAt, At: s.now()})
 		return
 	}
 	s.frames = append(s.frames, frame)

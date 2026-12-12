@@ -2705,7 +2705,13 @@ func (w *loadWorkload) runStep(ctx context.Context, phase EffectivePhase, index 
 			w.tracker.RecordEligibleRecipients(message.StreamSeq, w.ledger.EligibleRecipients(message).ByKind)
 		}
 		absent := sessions.absentSessions()
-		counts := (DeliveryAccounting{Registrations: registrations}).CountStorageToReceipt(stored, w.ledger, frames, absent)
+		accounting := DeliveryAccounting{Registrations: registrations}
+		// drop_after_storage's record names each delivery this count finds lost, as it counts it;
+		// no other step keeps them.
+		if fault != nil && phase.Fault.Name == "drop_after_storage" {
+			accounting.OnLost = func(lost LostDelivery) { cut.Lost = append(cut.Lost, lost) }
+		}
+		counts := accounting.CountStorageToReceipt(stored, w.ledger, frames, absent)
 		if fault != nil {
 			// The window's boundaries are the schedule's only once its clock started.
 			select {

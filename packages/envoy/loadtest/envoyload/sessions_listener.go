@@ -69,10 +69,15 @@ type FrameIdentity struct {
 	Reply     string `json:"reply_subject"`
 }
 
-// RejectedFrame is one relay frame the admission filter rejected, and when the driver rejected it.
+// RejectedFrame is one relay frame the admission filter rejected: its identity, the subject and
+// storage time its Envoy-Subject and Envoy-Stored-At headers carry (listenerclient.ReadRelayFrame),
+// and when the driver rejected it. A frame that lacks either header, or carries it in a form it
+// cannot be read in, keeps no value for it: an empty subject and no stored_at.
 type RejectedFrame struct {
 	FrameIdentity
-	At time.Time `json:"at"`
+	Subject  string    `json:"subject"`
+	StoredAt time.Time `json:"stored_at,omitzero"`
+	At       time.Time `json:"at"`
 }
 
 // ListenerSessionsConfig is what ListenerSessions needs: how a session connects to NATS, with its
@@ -368,7 +373,7 @@ func (s *ListenerSessions) frameHandler(sess *listenerSession) nats.MsgHandler {
 			identity := FrameIdentity{SessionID: sess.id, StreamID: frame.StreamID, StreamSeq: frame.StreamSeq, Delivered: frame.Delivered, Reply: frame.Reply}
 			if !admit(identity) {
 				sess.mu.Unlock()
-				rejected := RejectedFrame{FrameIdentity: identity, At: s.now()}
+				rejected := RejectedFrame{FrameIdentity: identity, Subject: frame.Subject, StoredAt: frame.StoredAt, At: s.now()}
 				s.mu.Lock()
 				s.rejected = append(s.rejected, rejected)
 				s.mu.Unlock()

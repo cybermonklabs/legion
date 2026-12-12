@@ -312,12 +312,14 @@ type plantedFault interface {
 
 // faultCut is what the step's accounting computed at its comparison cut: the transcripts at the
 // cut (frames and registration answers), the storage-to-receipt counts of the stored messages of
-// the measured window, the sessions intentionally absent, the step's boundaries, and
-// count_at_send's /metrics reads after its window, taken before the transcripts were cut.
+// the measured window, the sessions intentionally absent, the step's boundaries, count_at_send's
+// /metrics reads after its window, taken before the transcripts were cut, and, for
+// drop_after_storage alone, each delivery the same count found lost (DeliveryAccounting.OnLost).
 type faultCut struct {
 	Frames            []FrameTranscript
 	Registrations     []RegistrationTranscript
 	Counts            StorageToReceiptSummary
+	Lost              []LostDelivery
 	Absent            map[string]bool
 	MeasuredFrom      time.Time
 	WorkloadStoppedAt time.Time
@@ -503,8 +505,10 @@ func (f *dropFault) admit(frame FrameIdentity) bool {
 }
 
 // finalize takes lost and lost_share from the accounting of the measured window and dropped from
-// the driver's rejected frames up to the comparison cut. A window with no loss did not show the
-// fault, which is an error.
+// the driver's rejected frames up to the comparison cut. Its evidence keeps both sets apart: the
+// rejected frames as the driver logged them, and the lost deliveries as the window's own count
+// found them, never read from the rejected frames. A window with no loss did not show the fault,
+// which is an error.
 func (f *dropFault) finalize(_ context.Context, cut faultCut) error {
 	f.cutBoundaries(cut)
 	if !f.armed {
@@ -528,6 +532,7 @@ func (f *dropFault) finalize(_ context.Context, cut faultCut) error {
 	f.rec.Fields["dropped"], f.rec.Fields["rejected_attempts"], f.rec.Fields["lost"], f.rec.Fields["lost_share"] = dropped, len(rejected), lost, share
 	f.rec.Fields["fault_seen"] = seen
 	f.e.evidence(&f.rec, "rejected_frames", rejected)
+	f.e.evidence(&f.rec, "lost_deliveries", nonNilSlice(cut.Lost))
 	f.e.evidence(&f.rec, "window_counts", cut.Counts)
 	if !seen {
 		return f.fail(errors.New("drop_after_storage was not observed as a lost stored delivery"))

@@ -606,7 +606,9 @@ func TestTheHarnessCountsAnAnswerGapAndTheNextFrameGapAsOneNotice(t *testing.T) 
 // the same recipient makes it delivered twice and adds no delivery; the deliveries to an
 // intentionally absent recipient count apart, its frames or not; a role-marked forward counts its
 // holder's receipt; a kept copy and a message no one follows add stored and no delivery; and the
-// times from storage to each first receipt give p50, p99 and max by nearest rank.
+// times from storage to each first receipt give p50, p99 and max by nearest rank. The count hands
+// OnLost exactly the deliveries it counts lost, each with its stored message's sequence, subject
+// and storage time, and no absent recipient's.
 func TestTheRunCountsEachMessageFromItsStorageToItsReceipt(t *testing.T) {
 	t.Parallel()
 	const squad = "notifications.team.squad"
@@ -644,6 +646,8 @@ func TestTheRunCountsEachMessageFromItsStorageToItsReceipt(t *testing.T) {
 		{SessionID: "ses_a", At: at(-time.Second), GapAnswer: true, Status: http.StatusOK},
 		{SessionID: "ses_b", At: at(-time.Second), Status: http.StatusOK},
 	}}
+	var lost []LostDelivery
+	accounting.OnLost = func(d LostDelivery) { lost = append(lost, d) }
 	got := accounting.CountStorageToReceipt(stored, ledger, frames, map[string]bool{"ses_absent": true})
 
 	want := StorageToReceiptSummary{Stored: 6, Eligible: 10, Delivered: 5, DeliveredTwice: 1, Lost: 2, Absent: 3, Gaps: 2}
@@ -658,6 +662,15 @@ func TestTheRunCountsEachMessageFromItsStorageToItsReceipt(t *testing.T) {
 	// The first receipts: 10 and 20 ms for 1, 40 and 50 ms for 2, 5 ms for 4.
 	if latency.Count != 5 || latency.P50MS == nil || *latency.P50MS != 20 || latency.P99MS == nil || *latency.P99MS != 50 || latency.MaxMS == nil || *latency.MaxMS != 50 {
 		t.Errorf("storage to receipt is %s, want 5 samples with p50 20, p99 50 and max 50", latencyText(latency))
+	}
+	// Message 3 reached neither ses_a nor ses_b; ses_absent's delivery of it is absent, not lost.
+	slices.SortFunc(lost, func(x, y LostDelivery) int { return strings.Compare(x.SessionID, y.SessionID) })
+	wantLost := []LostDelivery{
+		{SessionID: "ses_a", StreamSeq: 3, Subject: squad, StoredAt: at(2 * time.Second)},
+		{SessionID: "ses_b", StreamSeq: 3, Subject: squad, StoredAt: at(2 * time.Second)},
+	}
+	if !slices.Equal(lost, wantLost) || len(lost) != got.Lost {
+		t.Errorf("the count handed OnLost %+v, want its %d lost deliveries %+v", lost, got.Lost, wantLost)
 	}
 
 	empty := DeliveryAccounting{}.CountStorageToReceipt(nil, NewRecipientLedger(), nil, nil).StorageToReceipt
