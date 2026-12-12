@@ -3,8 +3,10 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
+	"runtime"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -35,7 +37,14 @@ func TestTheListenersStopEndsTheRoleHandoversAndWaitsForThem(t *testing.T) {
 	for _, source := range []string{"kept", "taken", "swept"} {
 		t.Run(source, func(t *testing.T) {
 			t.Parallel()
-			h := newHeldKeptCopies(t, "kept-stop-"+source, "ses_kept_stop_"+source)
+			// The ordering probe's capture is the taken row's acknowledgement clock alone.
+			var capture *claimContextCapture
+			var options []bus.ConnectOption
+			if source == "taken" {
+				capture = &claimContextCapture{Fake: clocktest.New(time.Now())}
+				options = append(options, bus.WithPublishAcknowledgementClock(capture))
+			}
+			h := newHeldKeptCopies(t, "kept-stop-"+source, "ses_kept_stop_"+source, options...)
 			awaiting := make(chan struct{})
 			var began sync.Once
 			h.guards.awaiting = func() { began.Do(func() { close(awaiting) }) }
@@ -48,6 +57,9 @@ func TestTheListenersStopEndsTheRoleHandoversAndWaitsForThem(t *testing.T) {
 					testwait.Receive(t, "the stop to return during cleanup", stopped)
 				}
 			})
+			if capture != nil {
+				capture.arm()
+			}
 			switch source {
 			case "kept":
 				startHandover(h.cfg, h.role, runKeptRoleDrain)
@@ -100,6 +112,23 @@ func TestTheListenersStopEndsTheRoleHandoversAndWaitsForThem(t *testing.T) {
 			default:
 			}
 
+			if capture != nil {
+				// The probe: the stored cursor is the walk's claim of the first copy, exactly one
+				// claim context was captured, and that context has ended with the stop's cancel
+				// before the held forward is released. Nothing here cancels it or moves a clock.
+				claimed, err := h.observer.ReadKeptRoleCursor(h.ctx, h.role)
+				if err != nil {
+					t.Fatalf("read role %s's kept-lane cursor: %v", h.role, err)
+				}
+				if claimed.Cursor.Kept != 0 || claimed.Cursor.Claiming != h.keptFirst.sequence {
+					t.Fatalf("role %s's cursor is %+v while the first forward is held, want the walk's claim of the first copy at %d", h.role, claimed.Cursor, h.keptFirst.sequence)
+				}
+				walk := capture.claim(t)
+				testwait.Receive(t, "the walk's own context to end with the stop's cancel", walk.Done())
+				if err := walk.Err(); !errors.Is(err, context.Canceled) {
+					t.Fatalf("the walk's context ended with %v, want context.Canceled", err)
+				}
+			}
 			h.withheldFirst.Release()
 			select {
 			case <-stopped:
@@ -253,11 +282,11 @@ type heldKeptCopies struct {
 	withheldSecond *testnats.Withheld
 }
 
-func newHeldKeptCopies(t *testing.T, role, holder string) *heldKeptCopies {
+func newHeldKeptCopies(t *testing.T, role, holder string, options ...bus.ConnectOption) *heldKeptCopies {
 	t.Helper()
 	url := testnats.URL(t)
 	proxy := testnats.StartProxy(t, url)
-	harness := newListenerDeliveryHarnessWith(t, setupPublishTestClientOn(t, proxy.URL()), nil)
+	harness := newListenerDeliveryHarnessWith(t, setupPublishTestClientOn(t, proxy.URL(), options...), nil)
 	h := &heldKeptCopies{
 		harness:      harness,
 		cfg:          harness.config,
@@ -375,4 +404,58 @@ type handoverFinishesOnDone struct {
 func (c *handoverFinishesOnDone) Done() <-chan struct{} {
 	c.once.Do(c.finish)
 	return c.Context.Done()
+}
+
+// claimContextCapture is the ordering probe's acknowledgement clock for the listener's client: a
+// fresh clocktest.Fake, as heldClient gives every client, whose WithTimeout, once armed, also
+// keeps the parent context of each publish that the walk's write of its claim makes. That write is
+// walkKeptRole's direct call of roleKeepLaneCursor.write; the walk's confirm and end write through
+// functions of their own, and a takeover pass's publishes come through neither. Every bound is the
+// Fake's own.
+type claimContextCapture struct {
+	*clocktest.Fake
+	armed  atomic.Bool
+	mu     sync.Mutex
+	claims []context.Context
+}
+
+func (c *claimContextCapture) arm() { c.armed.Store(true) }
+
+func (c *claimContextCapture) WithTimeout(parent context.Context, d time.Duration) (context.Context, context.CancelFunc) {
+	if c.armed.Load() && claimWriteCaller() {
+		c.mu.Lock()
+		c.claims = append(c.claims, parent)
+		c.mu.Unlock()
+	}
+	return c.Fake.WithTimeout(parent, d)
+}
+
+// claim is the one claim context the capture kept, and fails t unless it kept exactly one.
+func (c *claimContextCapture) claim(t *testing.T) context.Context {
+	t.Helper()
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if len(c.claims) != 1 {
+		t.Fatalf("the probe captured %d contexts of the walk's claim write, want exactly 1", len(c.claims))
+	}
+	return c.claims[0]
+}
+
+// claimWriteCaller reports whether the publish its caller bounds was made by
+// roleKeepLaneCursor.write called directly from walkKeptRole. Under go test, package main's
+// functions carry the package's import path, not "main".
+func claimWriteCaller() bool {
+	pcs := make([]uintptr, 64)
+	frames := runtime.CallersFrames(pcs[:runtime.Callers(3, pcs)])
+	previous := ""
+	for {
+		frame, more := frames.Next()
+		if previous == "github.com/sjawhar/envoy/cmd/listener.(*roleKeepLaneCursor).write" && frame.Function == "github.com/sjawhar/envoy/cmd/listener.walkKeptRole" {
+			return true
+		}
+		previous = frame.Function
+		if !more {
+			return false
+		}
+	}
 }
