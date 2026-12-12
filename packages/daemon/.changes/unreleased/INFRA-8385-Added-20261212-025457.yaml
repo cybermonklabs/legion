@@ -1,0 +1,15 @@
+kind: Added
+body: |-
+  `internal/engine`, the keyed engine every daemon write will run on: `Engine.Submit` runs a task
+  once it heads the queue of each of its keys, one task per key at a time in the order of
+  submission, at most `Workers` (8) at once and at most `QueueBound` (1,024) waiting or running; a
+  Submit past the bound waits holding nothing, and one whose context ends leaves no place behind.
+  Each fact type has one owner and a repeat policy (`intake.FactOwners`, checked against every
+  fact type at boot), and the engine refuses a fact no owner answers for. `Engine.Resync`
+  reconciles each live key on a period, and `Engine.Series` and `TakePeaks` export the busy
+  workers, the keys run on two workers (always 0), the queued tasks and the tree commits in
+  flight. The store gains the `messages` table (20261212020413) and the lock registry the
+  two-key `engine` lock (namespace 1208003). Nothing in production submits a task yet.
+time: 2026-12-12T02:54:57Z
+custom:
+    Issue: INFRA-8385
