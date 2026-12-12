@@ -199,7 +199,7 @@ const stateWithRepositoriesAt152 = LegionStateResponse.extend({ repositories: re
 const CLAIM_SECRET = fixtureSecret("claim");
 
 /** Every fixture the Go golden test writes, with the schema that must accept it. A new fixture
- * with no entry here fails the first test rather than going unchecked. */
+ * with no entry here fails its row of the drift gate rather than going unchecked. */
 const schemas: Record<string, z.ZodType> = {
   // Written by internal/daemon's TestTheStateFixturesAreTheDaemonsCompositionOfTheirSeeds: the
   // state route's body for a caller at this contract, over the daemon's own state source of a
@@ -561,12 +561,16 @@ function droppedFromState(state: unknown): string | undefined {
 // and the parse still succeeds. Every key of a Go-written file has a line in its schema exactly
 // when the parse equals the file by value, so that equality is the gate. By value and not by
 // text: a stripping object rebuilds a value's keys in its shape's order, so a key-order
-// comparison of the state goldens would be red before any drift.
-test("every Go-written fixture parses to a value equal to the file", () => {
-  const names = readdirSync(fixtureDir).filter((name) => name.endsWith(".json"));
-  expect(names.length).toBeGreaterThan(0);
+// comparison of the state goldens would be red before any drift. Each fixture is a row of its
+// own, so a drift reports every fixture it reaches, not only the first the directory lists.
+const goWrittenFixtures = readdirSync(fixtureDir).filter((name) => name.endsWith(".json"));
 
-  for (const name of names) {
+test("every Go-written fixture parses to a value equal to the file", () => {
+  expect(goWrittenFixtures.length).toBeGreaterThan(0);
+});
+
+for (const name of goWrittenFixtures) {
+  test(`every Go-written fixture parses to a value equal to the file: ${name}`, () => {
     const schema = schemas[name];
     expect(schema, `${name} has no schema in legion-api.test.ts`).toBeDefined();
     const file = fixture(name);
@@ -575,8 +579,8 @@ test("every Go-written fixture parses to a value equal to the file", () => {
     const dropped = firstDroppedKey(file, parsed?.data);
     expect(dropped, `${name}: the Go field ${dropped} has no line in its schema`).toBeUndefined();
     expect(parsed?.data, `${name} parses to a value the file does not equal`).toEqual(file);
-  }
-});
+  });
+}
 
 test("the state fixture preserves each served task", () => {
   const state = fixture("state-tasks.json");
