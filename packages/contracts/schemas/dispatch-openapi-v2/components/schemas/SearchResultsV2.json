@@ -23,7 +23,7 @@
       "type": "integer"
     },
     "query": {
-      "$ref": "#/components/schemas/SearchQueryReadingV2"
+      "$ref": "#/components/schemas/SearchQueryReading"
     },
     "reachable": {
       "type": "integer"

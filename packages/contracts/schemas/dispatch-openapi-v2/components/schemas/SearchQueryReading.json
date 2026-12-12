@@ -15,7 +15,8 @@
     }
   },
   "required": [
-    "operators"
+    "operators",
+    "broadened"
   ],
   "type": "object"
 }
