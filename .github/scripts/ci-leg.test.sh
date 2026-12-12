@@ -4,23 +4,27 @@
 #     no record fails, so a validated empty part is told apart from missing selection evidence;
 #   - a missing, malformed or incomplete manifest, a manifest of another run, attempt or head, one
 #     with no entry for the leg or a malformed one, an entry that differs from the part file, a
-#     missing part file, a daily set outside the part, and a non-empty part whose ordinary run left
-#     no BEP each fail, naming the reason;
+#     missing part file, a daily set outside the part, a missing or malformed change base, and a
+#     non-empty part whose ordinary run left no BEP each fail, naming the reason;
 #   - the service step's runtime.bazelrc: its lines, its further lines and their refusals, its
 #     freeze and its recorded SHA-256;
-#   - the ordinary run's command line, the fuzz and property variables reaching Bazel from the
-#     step's environment, a failed run recorded while the step succeeds, and a fresh dispatch;
+#   - the ordinary run's command line, the fuzz and property variables, the change base
+#     (LEGION_BASE_SHA) and the event reaching Bazel's client environment, a failed run recorded
+#     while the step succeeds, and a fresh dispatch;
 #   - the leg verdict reads the reader's judgment, not its exit status: the FLAKY control, Bazel's
 #     captured flaky shape (attempt 1 FAILED, attempt 2 PASSED, overallStatus FLAKY, Bazel's exit
 #     SUCCESS), fails it;
 #   - the scheduled daily pair: one fresh run and one comparator call over the whole set, an empty
 #     set's record, a refused changed runtime.bazelrc, a comparator difference, and a pair owed and
 #     never run;
-#   - prepare's publication of @bun_checkout, and the usage errors.
+#   - prepare's publication of @bun_checkout; its second Postgres, started where a test of the part
+#     inherits DISPATCH_PG_STAT_DATABASE_URL and not otherwise, refused when a setting is not the
+#     one asked for, and added to the service step's services; and the usage errors.
 #
-# Only Bazel is a stand-in, written below, on PATH ahead of everything else; jq, sha256sum and the
-# rest are the machine's. The checkout the script runs in is written here under $TMPDIR (mktemp -d
-# honours it): its two scripts beside a ci.yaml, ci-images.yaml and ci-tools.yaml of fixed text.
+# Bazel and Docker are stand-ins, written below, on PATH ahead of everything else; jq, sha256sum
+# and the rest are the machine's. The checkout the script runs in is written here under $TMPDIR
+# (mktemp -d honours it): its two scripts beside a ci.yaml, ci-images.yaml and ci-tools.yaml of
+# fixed text.
 # The stand-in answers `bazel-cache verdict` with the real reader when the harness has one: the
 # harness_test target passes the built //tools/bazelci/cmd/bazel-cache in CI_LEG_TEST_BAZEL_CACHE,
 # so under Bazel the FLAKY control is the real reader's judgment of the captured shape. Run directly,
@@ -46,6 +50,7 @@ has() { grep -qxF -- "$2" <<<"$1" && echo true || echo false; }
 count() { grep -cF -- "$2" <<<"$1" || true; }
 
 head_sha=0123456789abcdef0123456789abcdef01234567
+base_sha=89abcdef0123456789abcdef0123456789abcdef
 root="$work/root"
 mkdir -p "$root/.github/scripts" "$root/.github/workflows"
 cp "$script_dir/ci-leg.sh" "$script_dir/leg-evidence.sh" "$root/.github/scripts/"
@@ -79,7 +84,8 @@ cat > "$work/verdicts/$flaky_uuid.json" <<'JSON'
 JSON
 
 # The stand-in Bazel. It logs each call's arguments to $STUB_LOG, one line each, and after a test
-# command the fuzz and property variables of its environment, and answers:
+# command the fuzz and property variables, LEGION_BASE_SHA and GITHUB_EVENT_NAME of its environment,
+# and answers:
 #   test  copies $STUB_ORDINARY_BEP or $STUB_FRESH_BEP, chosen by the directory of
 #         --build_event_json_file, to that file when set, and exits $STUB_ORDINARY_EXIT or
 #         $STUB_FRESH_EXIT (0 by default);
@@ -90,7 +96,10 @@ JSON
 #         runs $STUB_READER where the harness has the real reader, else prints
 #         $STUB_VERDICTS/<the BEP's BuildStarted uuid>.json;
 #   run //tools/bazelci/cmd/bazel-cache -- daily ...
-#         prints `same <label>` for each --target and exits $STUB_DAILY_EXIT (0 by default).
+#         prints `same <label>` for each --target and exits $STUB_DAILY_EXIT (0 by default);
+#   query --query_file=FILE
+#         logs the query and prints each label of $STUB_PG_STAT_TESTS, the tests that inherit
+#         DISPATCH_PG_STAT_DATABASE_URL, that the query's set names.
 cat > "$work/bin/bazel" <<'STUB'
 #!/usr/bin/env bash
 set -euo pipefail
@@ -104,8 +113,9 @@ case "$command" in
     for argument in "$@"; do
       case "$argument" in --build_event_json_file=*) bep=${argument#*=} ;; esac
     done
-    printf 'env LEGION_RUN_FUZZ_ITERS=%s LEGION_KEPT_PROPERTY_RUNS=%s\n' \
-      "${LEGION_RUN_FUZZ_ITERS-unset}" "${LEGION_KEPT_PROPERTY_RUNS-unset}" >> "$STUB_LOG"
+    printf 'env LEGION_RUN_FUZZ_ITERS=%s LEGION_KEPT_PROPERTY_RUNS=%s LEGION_BASE_SHA=%s GITHUB_EVENT_NAME=%s\n' \
+      "${LEGION_RUN_FUZZ_ITERS-unset}" "${LEGION_KEPT_PROPERTY_RUNS-unset}" "${LEGION_BASE_SHA-unset}" \
+      "${GITHUB_EVENT_NAME-unset}" >> "$STUB_LOG"
     case "$bep" in
       */ordinary/bep.json) source=${STUB_ORDINARY_BEP:-} status=${STUB_ORDINARY_EXIT:-0} ;;
       */fresh/bep.json) source=${STUB_FRESH_BEP:-} status=${STUB_FRESH_EXIT:-0} ;;
@@ -153,10 +163,34 @@ case "$command" in
       *) echo "stand-in bazel: no answer for run $target" >&2; exit 2 ;;
     esac
     ;;
+  query)
+    file=
+    for argument in "$@"; do
+      case "$argument" in --query_file=*) file=${argument#*=} ;; esac
+    done
+    printf 'query %s\n' "$(< "$file")" >> "$STUB_LOG"
+    for label in ${STUB_PG_STAT_TESTS:-}; do
+      if grep -qF "\"$label\"" "$file"; then echo "$label"; fi
+    done
+    ;;
   *) echo "stand-in bazel: no answer for $command" >&2; exit 2 ;;
 esac
 STUB
-chmod +x "$work/bin/bazel"
+# The stand-in Docker: logs each call to $STUB_DOCKER_LOG and answers the second Postgres's start,
+# its readiness and its two settings, shared_preload_libraries from $STUB_PRELOAD where set.
+cat > "$work/bin/docker" <<'STUB'
+#!/usr/bin/env bash
+set -euo pipefail
+printf '%s\n' "$*" >> "$STUB_DOCKER_LOG"
+case "$*" in
+  "run -d --name pg-stat-statements "*) echo 0123456789ab ;;
+  "exec pg-stat-statements pg_isready "*) ;;
+  *"show shared_preload_libraries") echo "${STUB_PRELOAD:-pg_stat_statements,pg_textsearch}" ;;
+  *"show pg_textsearch.compress_segments") echo off ;;
+  *) echo "stand-in docker: no answer for $*" >&2; exit 2 ;;
+esac
+STUB
+chmod +x "$work/bin/bazel" "$work/bin/docker"
 
 # new_case <what it tests>: a fresh runner temporary directory, $temp, holding the targets
 # artifact's directory, a pull-request event, and no stand-in setting left from the case before.
@@ -165,14 +199,15 @@ new_case() {
   temp=$(mktemp -d "$work/temp.XXXXXX")
   mkdir -p "$temp/ci-targets/parts"
   unset STUB_ORDINARY_BEP STUB_FRESH_BEP STUB_ORDINARY_EXIT STUB_FRESH_EXIT STUB_DAILY_EXIT \
-    CI_LEG_FRESH CI_LEG_SERVICES_JSON LEGION_RUN_FUZZ_ITERS LEGION_KEPT_PROPERTY_RUNS
+    STUB_PG_STAT_TESTS STUB_PRELOAD CI_LEG_FRESH CI_LEG_SERVICES_JSON LEGION_RUN_FUZZ_ITERS \
+    LEGION_KEPT_PROPERTY_RUNS
   event=pull_request
   ref=refs/pull/7/merge
 }
 
 # select_leg <job> <leg> <labels JSON> [<daily JSON>] [<jq edit of the manifest>]: the targets
 # artifact of this run: selection.json, with that leg's entry and an empty leg 9 of the same job,
-# and the leg's part file, its labels one a line.
+# the leg's part file, its labels one a line, and base.txt.
 select_leg() {
   local job=$1 leg=$2 labels=$3 daily=${4:-[]} edit=${5:-.}
   jq -n --arg head "$head_sha" --arg job "$job" --arg leg "$leg" --argjson labels "$labels" --argjson daily "$daily" '
@@ -182,18 +217,21 @@ select_leg() {
        "9": {labels: [], bun_checkout: false, playwright: false, machine_watch: false, daily: []}}}}' |
     jq "$edit" > "$temp/ci-targets/selection.json"
   jq -r '.[]' <<<"$labels" > "$temp/ci-targets/parts/$job-$leg.txt"
+  printf '%s\n' "$base_sha" > "$temp/ci-targets/base.txt"
 }
 
-# leg <argument>...: runs ci-leg.sh as run 4711 attempt 2 of $head_sha, with the stand-in Bazel;
-# stdout in $out, stderr in $err, exit status in $status, Bazel's calls so far in $calls.
+# leg <argument>...: runs ci-leg.sh as run 4711 attempt 2 of $head_sha, with the stand-ins; stdout
+# in $out, stderr in $err, exit status in $status, Bazel's calls so far in $calls, Docker's in
+# $docker_calls.
 leg() {
   status=0
   out=$(env RUNNER_TEMP="$temp" GITHUB_RUN_ID=4711 GITHUB_RUN_ATTEMPT=2 GITHUB_SHA="$head_sha" \
     GITHUB_EVENT_NAME="$event" GITHUB_REF="$ref" PATH="$work/bin:$PATH" STUB_LOG="$temp/bazel.log" \
-    STUB_VERDICTS="$work/verdicts" STUB_READER="$reader" \
+    STUB_DOCKER_LOG="$temp/docker.log" STUB_VERDICTS="$work/verdicts" STUB_READER="$reader" \
     bash "$root/.github/scripts/ci-leg.sh" "$@" 2> "$work/err") || status=$?
   err=$(< "$work/err")
   calls=$(cat "$temp/bazel.log" 2> /dev/null || true)
+  docker_calls=$(cat "$temp/docker.log" 2> /dev/null || true)
 }
 
 manifest_sha() {
@@ -302,6 +340,15 @@ refused "a stray daily label" "the daily set of test-arm64 leg 1 names labels it
 select_leg test-arm64 1 '["//:pass_test"]' '["//:pass_test", "//:pass_test"]'
 refused "a daily label twice" "the daily set of test-arm64 leg 1 names a label twice"
 
+new_case "a missing or malformed change base fails by name"
+select_leg test-arm64 1 '[]'
+rm "$temp/ci-targets/base.txt"
+refused "no base.txt" "no change base: $temp/ci-targets/base.txt is missing"
+printf 'main\n' > "$temp/ci-targets/base.txt"
+refused "a branch name for a commit" "malformed change base: $temp/ci-targets/base.txt holds \"main\", not one 40-hex commit id"
+: > "$temp/ci-targets/base.txt"
+refused "an empty base.txt" "malformed change base: $temp/ci-targets/base.txt holds \"\""
+
 new_case "a non-empty part whose ordinary run left no BEP fails by name"
 select_leg test-arm64 1 '["//:pass_test"]'
 leg validate test-arm64 1
@@ -376,8 +423,8 @@ check "exits 0" "$(is "$status" 0)"
 check "records Bazel's exit status" "$(is "$(cat "$temp/leg/ordinary/status")" 0)"
 check "runs bazel test over the part with the frozen file and its BEP in the leg" \
   "$(has "$calls" "--bazelrc=$temp/runtime.bazelrc test --config=ci --build_event_json_file=$temp/leg/ordinary/bep.json --nobuild_event_json_file_path_conversion --nozip_undeclared_test_outputs --target_pattern_file=$temp/ci-targets/parts/test-arm64-1.txt")"
-check "Bazel's client environment holds the step's fuzz and property values" \
-  "$(has "$calls" "env LEGION_RUN_FUZZ_ITERS=2000 LEGION_KEPT_PROPERTY_RUNS=8")"
+check "Bazel's client environment holds the step's fuzz and property values, the change base and the event" \
+  "$(has "$calls" "env LEGION_RUN_FUZZ_ITERS=2000 LEGION_KEPT_PROPERTY_RUNS=8 LEGION_BASE_SHA=$base_sha GITHUB_EVENT_NAME=pull_request")"
 leg evidence test-arm64 1 ordinary
 check "evidence exits 0" "$(is "$status" 0)"
 check "evidence writes the ordinary run's test-results.jsonl" "$(is "$(wc -l < "$temp/leg/ordinary/test-results.jsonl" | tr -d ' ')" 3)"
@@ -457,8 +504,8 @@ check "writes the set" "$(is "$(cat "$temp/leg/daily/set.txt")" "//:pass_test
 check "the fresh run reads the frozen file and no cached result, and writes its own BEP" \
   "$(has "$calls" "--bazelrc=$temp/runtime.bazelrc test --config=ci --nocache_test_results --noremote_accept_cached --noremote_upload_local_results --build_event_json_file=$temp/leg/fresh/bep.json --nobuild_event_json_file_path_conversion --nozip_undeclared_test_outputs --target_pattern_file=$temp/leg/daily/set.txt")"
 check "one fresh run" "$(is "$(count "$calls" "--build_event_json_file=$temp/leg/fresh/bep.json")" 1)"
-check "the fresh run's environment holds the step's empty fuzz and property values" \
-  "$(is "$(count "$calls" "env LEGION_RUN_FUZZ_ITERS= LEGION_KEPT_PROPERTY_RUNS=")" 2)"
+check "the fresh run's environment holds the step's empty fuzz and property values, the base and the event" \
+  "$(is "$(count "$calls" "env LEGION_RUN_FUZZ_ITERS= LEGION_KEPT_PROPERTY_RUNS= LEGION_BASE_SHA=$base_sha GITHUB_EVENT_NAME=schedule")" 2)"
 check "records the fresh run's status" "$(is "$(cat "$temp/leg/fresh/status")" 0)"
 check "keeps the fresh run's evidence" "$(is "$(wc -l < "$temp/leg/fresh/test-results.jsonl" | tr -d ' ')" 3)"
 check "one comparator call, a --target for each label of the set" \
@@ -522,11 +569,44 @@ check "the fresh run and the comparator ran" \
 
 # ------------------------------------------------------------------------- prepare and usage
 
-new_case "prepare publishes @bun_checkout for a part that holds a bun_checkout test"
-select_leg test-arm64 1 '["//:pass_test"]' '[]' '.legs["test-arm64"]["1"].bun_checkout = true'
+pg_stat_test=//packages/envoy/internal/dispatch/api:api_pg_stat_test
+
+new_case "prepare publishes @bun_checkout, and starts no second Postgres for a part whose tests do not inherit DISPATCH_PG_STAT_DATABASE_URL"
+select_leg test-arm64 1 '["//:pass_test", "//:reports_test"]' '[]' '.legs["test-arm64"]["1"].bun_checkout = true'
+export STUB_PG_STAT_TESTS=$pg_stat_test
 leg prepare test-arm64 1
 check "exits 0" "$(is "$status" 0)"
-check "publishes through Bazel, and runs no other Bazel command" "$(is "$calls" "run --config=ci //bazel/tools:publish_bun_checkout")"
+check "publishes through Bazel, then asks which of the part's tests inherit the variable, and runs no other Bazel command" \
+  "$(is "$calls" "run --config=ci //bazel/tools:publish_bun_checkout
+query --query_file=$temp/ci-leg-pg-stat.query --output=label
+query attr(env_inherit, \"\\bDISPATCH_PG_STAT_DATABASE_URL\\b\", set(\"//:pass_test\" \"//:reports_test\"))")"
+check "runs no Docker command" "$(is "$docker_calls" "")"
+check "records no second Postgres" "$(is "$(test -e "$temp/leg/pg-stat-statements" && echo yes || echo no)" no)"
+
+new_case "prepare starts the second Postgres where a test of the part inherits DISPATCH_PG_STAT_DATABASE_URL, and the service step identifies it"
+select_leg test-arm64 1 "[\"//:pass_test\", \"$pg_stat_test\"]" '[]' '.legs["test-arm64"]["1"].bun_checkout = true'
+export STUB_PG_STAT_TESTS=$pg_stat_test CI_LEG_SERVICES_JSON='{"postgres":{"id":"c0ffee"}}'
+leg prepare test-arm64 1
+check "exits 0" "$(is "$status" 0)"
+check "says which test it starts it for" "$(has "$out" "  $pg_stat_test")"
+check "starts it as the envoy-go job did, waits for it, and reads back its two settings" \
+  "$(is "$docker_calls" "run -d --name pg-stat-statements -e POSTGRES_PASSWORD=ci -p 5433:5432 ghcr.io/cybermonklabs/legion/ci@sha256:64a2ade09b1bf637379a33e12fac971605d4ff6e0e3a7eba02ef3006c855b215 -c shared_preload_libraries=pg_stat_statements,pg_textsearch -c pg_textsearch.compress_segments=off -c max_connections=200
+exec pg-stat-statements pg_isready -q -U postgres -h 127.0.0.1
+exec pg-stat-statements psql -U postgres -h 127.0.0.1 -Atc show shared_preload_libraries
+exec pg-stat-statements psql -U postgres -h 127.0.0.1 -Atc show pg_textsearch.compress_segments")"
+check "records the tests it started it for" "$(is "$(cat "$temp/leg/pg-stat-statements")" "$pg_stat_test")"
+leg service test-arm64 1
+check "the service step exits 0" "$(is "$status" 0)"
+check "the service step adds the container to the job's services" \
+  "$(contains "$calls" "services --services-json {\"postgres\":{\"id\":\"c0ffee\"},\"pg-stat-statements\":{\"id\":\"pg-stat-statements\"}} --images-json")"
+
+new_case "prepare fails the leg when the second Postgres does not hold a setting asked for"
+select_leg test-arm64 1 "[\"$pg_stat_test\"]" '[]' '.legs["test-arm64"]["1"].bun_checkout = true'
+export STUB_PG_STAT_TESTS=$pg_stat_test STUB_PRELOAD=pg_stat_statements
+leg prepare test-arm64 1
+check "exits 1" "$(is "$status" 1)"
+check "names the setting" "$(contains "$err" "the Postgres on port 5433 preloads \"pg_stat_statements\", not pg_stat_statements,pg_textsearch")"
+check "records no second Postgres" "$(is "$(test -e "$temp/leg/pg-stat-statements" && echo yes || echo no)" no)"
 
 new_case "a job, leg or argument count it does not know is a usage error"
 select_leg test-arm64 1 '[]'
