@@ -4128,6 +4128,78 @@ for (const [name, helper, call, refused] of [
     rowLimit("short")
   );
 
+// A generator or async helper the source fixes by name is read like any other: a `yield` or
+// `await` of status words stands in no accepted position. A generator that yields plain text
+// passes.
+for (const [name, helper, call, refused] of [
+  [
+    "status words a generator helper yields, drawn privately by a view, fail",
+    "export function* words(status: string) { yield statusLabel(status as never); }",
+    "[...words(column.status)]",
+    true,
+  ],
+  [
+    "status words an exported object's generator method yields, drawn privately by a view, fail",
+    "export const h = { *words(status: string) { yield statusLabel(status as never); } };",
+    "[...h.words(column.status)]",
+    true,
+  ],
+  [
+    "status words an async helper returns, drawn privately by a view, fail",
+    "export async function words(status: string) { return statusLabel(status as never); }",
+    "words(column.status)",
+    true,
+  ],
+  [
+    "status words an exported object's async method returns, drawn privately by a view, fail",
+    "export const h = { async words(status: string) { return statusLabel(status as never); } };",
+    "h.words(column.status)",
+    true,
+  ],
+  [
+    "status words an exported class's async static method returns, drawn privately by a view, fail",
+    "export class H { static async words(status: string) { return statusLabel(status as never); } }",
+    "H.words(column.status)",
+    true,
+  ],
+  [
+    "plain words a generator helper yields, drawn by a view, pass",
+    'export function* words(status: string) { yield status ? "set" : "unset"; }',
+    "[...words(column.status)]",
+    false,
+  ],
+] as const)
+  test(
+    name,
+    async () => {
+      const built = fixture();
+      const board = "features/project/IssueBoard.tsx";
+      built.table.inventory = [{ file: board, parts: ["status"] }];
+      built.files["features/project/words.ts"] =
+        `import { statusLabel } from "./board-model";\n${helper}\n`;
+      const others = viewOf(built.table, "board").expected.filter((part) => part !== "status");
+      const callee = call.replace(/^\[\.\.\./, "");
+      const taken = callee.slice(0, callee.search(/[.(]/));
+      built.files[board] =
+        imports(built.table, board, others) +
+        `import { StatusPill } from "../../components/list/status";\nimport { ${taken} } from "./words";\n` +
+        `export const ColumnHead = ({ column }) => <header><StatusPill>{column.status}</StatusPill><span>{${call}}</span></header>;\n`;
+      const result = await census(treeOf(built));
+      if (refused) {
+        expect(result.code, result.output).toBe(1);
+        expect(result.hits, result.output).toEqual([
+          expect.stringMatching(
+            /^hit features\/project\/IssueBoard\.tsx:\d+: outside-the-set status: status words drawn in <span>$/
+          ),
+        ]);
+      } else {
+        expect(result.hits, result.output).toEqual([]);
+        expect(result.code, result.output).toBe(0);
+      }
+    },
+    rowLimit("short")
+  );
+
 // A view takes a part through `require(...)` only where `require` is the runtime's; a function of
 // the file named `require` loads nothing, so the view still misses the part.
 for (const [name, declaration, refused] of [
