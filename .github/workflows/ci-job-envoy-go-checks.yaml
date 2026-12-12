@@ -58,10 +58,10 @@ jobs:
     # ubuntu-24.04, the runner these script tests ran on when they shared a job with the pack step,
     # which needed it; that step is envoy-go-build's now.
     runs-on: ubuntu-24.04
-    # The setup below (Bun, the workspace install, Go and the go-envoy restore) is the one these
-    # tests ran under in that job, kept whole so that no test loses a tool it reads. Their steps took
-    # 15.8 min at the median and 21.4 at most over 695 pull-request runs of 2026-11-22; 30 minutes
-    # for them, and the CPU record's 3 (its start's 1 and its report's 2), make 33.
+    # The setup below (Bun, the workspace install and Go) holds every tool these tests read, and no
+    # Go cache, since none of them reads one. Their steps took 15.8 min at the median and 21.4 at
+    # most over 695 pull-request runs of 2026-11-22; 30 minutes for them, and the CPU record's 3
+    # (its start's 1 and its report's 2), make 33.
     timeout-minutes: 33
     env:
       JOB_TIMEOUT_MINUTES: 33 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
@@ -79,14 +79,10 @@ jobs:
           go-download-base-url: https://go.dev/dl
           token: ''
           cache: false
-      # why: .github/ci-notes/ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names
-      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            ~/go/pkg/mod
-            ~/.cache/go-build
-          key: go-envoy-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}
-          restore-keys: ${{ format('go-envoy-{0}-{1}-', runner.os, runner.arch) }}
+      # No Go cache restore: the harnesses that name go put a stand-in go on PATH, and the unit
+      # holds no go_test, so the host go runs only setup-bazel's `go env`, and the cluster harness
+      # only asks whether go is on PATH; it reads no module and no build cache
+      # (.github/ci-notes/ci-caches.md#the-go-families-their-readers-and-their-runners).
       # why: .github/ci-notes/ci.md#the-cpu-time-of-each-envoy-go-test-binary
       - name: Record the runner's facts and start its CPU sample
         continue-on-error: true
