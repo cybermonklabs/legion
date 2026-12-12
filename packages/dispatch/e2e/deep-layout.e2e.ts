@@ -970,10 +970,12 @@ async function checkAsk(
 // again at the base, and two of them read once more under a gate the row puts on the page.
 test(ASK_TITLE, async ({ browser }, testInfo) => {
   const asks = askDocuments();
-  // Each step ends at its own deadline (`DEADLINES`, `ENGINE_MS`); this budget is their sum for
-  // each document, with room for the seeds and the page.
+  // Each step ends at its own deadline (`DEADLINES`, `ENGINE_MS`); this budget includes their sum
+  // for each document and the extra gates-removed reading, with room for the seeds and the page.
   const reads = DEADLINES.layout + 2 * DEADLINES.levels;
-  test.setTimeout(asks.length * (ENGINE_MS + DEADLINES.draw + reads + DEADLINES.base) + 60_000);
+  test.setTimeout(
+    asks.length * (ENGINE_MS + DEADLINES.draw + reads + DEADLINES.base) + DEADLINES.layout + 60_000
+  );
   const [corpusQuestion] = shapeOf(fixture("ask").pm_json).blocks;
   const base = baseSource();
   await seedProject();
