@@ -194,8 +194,8 @@ func rewriteRepoRenameLine(ctx context.Context, pool *Pool, line repoRenameLine,
 	if _, err := tx.Exec(ctx, repoRenameLockTimeout); err != nil {
 		return 0, 0, fmt.Errorf("set the lock timeout: %w", err)
 	}
-	if _, err := tx.Exec(ctx, `select pg_advisory_xact_lock($1, 0)`, repoRenameLockNamespace); err != nil {
-		return 0, 0, fmt.Errorf("take the pass's lock: %w", err)
+	if err := lockRepoRenamePass(ctx, tx); err != nil {
+		return 0, 0, err
 	}
 	var held []string
 	holding := map[string]bool{}
@@ -222,12 +222,8 @@ func rewriteRepoRenameLine(ctx context.Context, pool *Pool, line repoRenameLine,
 	}
 	// Lock every pair's rows before the first write. A trigger for an earlier pair must not
 	// take the change log's lock ahead of a later pair's rows.
-	if line.lockRows != nil {
-		for _, statement := range line.lockRows(renames) {
-			if _, err := tx.Exec(ctx, statement, args()...); err != nil {
-				return 0, 0, fmt.Errorf("lock the delivery rows before rewriting them: %w", err)
-			}
-		}
+	if err := lockRepoRenameRows(ctx, tx, line, renames, args()...); err != nil {
+		return 0, 0, err
 	}
 	type written struct {
 		field string
@@ -309,6 +305,33 @@ func rewriteRepoRenameLine(ctx context.Context, pool *Pool, line repoRenameLine,
 		slog.Info("dispatch: rewrote a renamed repository's old name", "field", w.field, "from", w.From, "to", w.To, "rows", w.rows)
 	}
 	return rows, int64(len(deletions)), nil
+}
+
+// lockRepoRenamePass takes, in tx, the advisory lock each line of the pass takes
+// (repoRenameLockNamespace), a wait that lifts the session's default statement_timeout and keeps
+// any bound the transaction set of its own (ExecLockWait): the line's lock_timeout
+// (repoRenameLockTimeout) ends it, as it ends every lock the line waits for.
+func lockRepoRenamePass(ctx context.Context, tx pgx.Tx) error {
+	if err := ExecLockWait(ctx, tx, `select pg_advisory_xact_lock($1, 0)`, repoRenameLockNamespace); err != nil {
+		return fmt.Errorf("take the pass's lock: %w", err)
+	}
+	return nil
+}
+
+// lockRepoRenameRows runs line's row locks over every pair of renames (lockRows) in tx with args,
+// the keys of the rows the line holds: statements whose only work is to take their rows' locks,
+// each waiting as lockRepoRenamePass waits, under the line's lock_timeout. A line with none runs
+// nothing.
+func lockRepoRenameRows(ctx context.Context, tx pgx.Tx, line repoRenameLine, renames []repoRename, args ...any) error {
+	if line.lockRows == nil {
+		return nil
+	}
+	for _, statement := range line.lockRows(renames) {
+		if err := ExecLockWait(ctx, tx, statement, args...); err != nil {
+			return fmt.Errorf("lock the delivery rows before rewriting them: %w", err)
+		}
+	}
+	return nil
 }
 
 // returnedKeys runs a statement that returns one key for each row it locked, wrote or deleted, as

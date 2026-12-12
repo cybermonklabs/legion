@@ -10,6 +10,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
 
 // How the corpus the two speed tests are measured over is built, and what is in it. It is a file
@@ -208,7 +209,7 @@ func seedSpeedCorpus(t *testing.T) speedCorpusShape {
 	// A deployment-sized corpus needs deployment planner statistics. Fresh COPY-loaded tables
 	// otherwise retain reltuples=-1 until an unrelated autovacuum happens to analyze them,
 	// changing the relation plan (and the ratio) independently of the code being measured.
-	if _, err := database.Pool.Exec(context.Background(), "ANALYZE projects, issues, events, priority_nodes, priority_tuples"); err != nil {
+	if err := testdb.ExecSetupMaintenance(context.Background(), database.Pool, "ANALYZE projects, issues, events, priority_nodes, priority_tuples"); err != nil {
 		t.Fatalf("analyze the speed corpus: %v", err)
 	}
 	assertSpeedCorpus(t, database)
@@ -293,7 +294,7 @@ func requirePriorityMembersRead(t testing.TB, s *server, members, fields bool, o
 // made from them, are the same on every run.
 func settleSpeedCorpus(t *testing.T, database *store.Store) {
 	t.Helper()
-	if _, err := database.Pool.Exec(context.Background(), "vacuum (analyze)"); err != nil {
+	if err := testdb.ExecSetupMaintenance(context.Background(), database.Pool, "vacuum (analyze)"); err != nil {
 		t.Fatalf("vacuum and analyze the corpus: %v", err)
 	}
 }

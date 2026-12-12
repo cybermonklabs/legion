@@ -138,9 +138,11 @@ func getSessionGroup(ctx context.Context, q store.Queryer, id string) (SessionGr
 //
 // It is the first thing each group write does in its transaction, before its reads; the change
 // log's lock comes after every read, with the writes (writeSessionGroup). No other transaction
-// takes this lock, so none can hold the change log's lock and wait for it.
+// takes this lock, so none can hold the change log's lock and wait for it. The wait lifts the
+// session's default statement_timeout while keeping any bound the transaction set of its own
+// (store.ExecLockWait), since the group write ahead holds the lock to its commit.
 func lockSessionGroups(ctx context.Context, tx pgx.Tx) error {
-	if _, err := tx.Exec(ctx, `select pg_advisory_xact_lock(hashtext('delivery-session-groups'))`); err != nil {
+	if err := store.ExecLockWait(ctx, tx, `select pg_advisory_xact_lock(hashtext('delivery-session-groups'))`); err != nil {
 		return fmt.Errorf("lock session groups: %w", err)
 	}
 	return nil

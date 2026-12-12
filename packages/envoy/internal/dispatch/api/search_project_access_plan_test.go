@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
 
 // planCorpusGrowingTables are the tables of the plan corpus that grow with the data: a statement
@@ -111,7 +112,10 @@ func seedPlanCorpus(t *testing.T, f projectAccessFixture) {
 			select '%s', %s, %s, i.project_key, e.id, %d, e.created_at, %s, 'row', x.search from %s join events e on e.issue_key = %s and e.seq = %d
 			 where i.number between 2 and 601 on conflict do nothing`, row.kind, id, owner, row.seq, body, from, owner, row.seq))
 	}
-	seedExec(t, f.database, "vacuum and analyze the plan corpus", "vacuum analyze")
+	// This corpus maintenance precedes the measured requests.
+	if err := testdb.ExecSetupMaintenance(context.Background(), f.database.Pool, `vacuum analyze`); err != nil {
+		t.Fatalf("seed vacuum and analyze the plan corpus: %v", err)
+	}
 }
 
 // planCorpusStatement is one statement the plan check reads, with the arguments its caller binds.

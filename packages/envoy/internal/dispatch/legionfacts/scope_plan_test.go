@@ -8,9 +8,13 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/dispatch/benchtime"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/explaintest"
+	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
 
 // legionProjectsMainQuery is main's legionProjects statement at 6fe28d84be, frozen verbatim as
@@ -268,13 +272,17 @@ func TestLegionProjectsQueryReadsEveryGrowingTableThroughAnIndex(t *testing.T) {
 	}
 	// 200,000 observations spread over 3 of the 60 projects (100 distinct issues per project so the
 	// legion_observations_current trigger maintains 300 current rows while history holds 200,000).
-	if _, err := pool.Exec(ctx, `
-		insert into legion_observations (project, issue_key, field, value, observed_at)
-		select project, project || '-' || (1 + (n % 100)), 'status', '"working"'::jsonb,
-		       $1::timestamptz - make_interval(secs => n)
-		from generate_series(1, 200000) as n,
-		     lateral (select (array['P02', 'P03', 'P04'])[1 + (n % 3)] as project) p
-	`, now); err != nil {
+	// Only this bulk seed disables statement_timeout. The reads under test keep the role's default.
+	if err := storetest.WithoutStatementTimeout(ctx, pool, func(tx pgx.Tx) error {
+		_, err := tx.Exec(ctx, `
+			insert into legion_observations (project, issue_key, field, value, observed_at)
+			select project, project || '-' || (1 + (n % 100)), 'status', '"working"'::jsonb,
+			       $1::timestamptz - make_interval(secs => n)
+			from generate_series(1, 200000) as n,
+			     lateral (select (array['P02', 'P03', 'P04'])[1 + (n % 3)] as project) p
+		`, now)
+		return err
+	}); err != nil {
 		t.Fatalf("seed legion_observations: %v", err)
 	}
 	if _, err := pool.Exec(ctx, `
@@ -292,7 +300,7 @@ func TestLegionProjectsQueryReadsEveryGrowingTableThroughAnIndex(t *testing.T) {
 	`, now, build); err != nil {
 		t.Fatalf("seed issue_facts_computed: %v", err)
 	}
-	if _, err := pool.Exec(ctx, `
+	if err := testdb.ExecSetupMaintenance(ctx, pool, `
 		analyze projects;
 		analyze issue_facts_computed;
 		analyze legion_settings;

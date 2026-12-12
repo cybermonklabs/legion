@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/explaintest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
 
 // blockIndexService is a document service whose settle delay is an hour, so no timer settles a
@@ -1758,7 +1759,9 @@ func TestRetirementReachesEachWholeTextRowThroughItsPrimaryKey(t *testing.T) {
 				}
 				want[group.name] = group.rows
 			}
-			exec(`analyze embeddings`)
+			if err := testdb.ExecSetupMaintenance(ctx, database.Pool, `analyze embeddings`); err != nil {
+				t.Fatalf("seed the embeddings: %v", err)
+			}
 
 			// The walk's own read, asked for more keys than the fixture can answer with. An
 			// owner holding two windows takes one place in it, so the keys are the rows that
@@ -1922,7 +1925,9 @@ func TestRetirementSpendsOneBudgetAcrossTheKindsAndKeepsEveryKindsCursor(t *test
 	seed(documents, "stale", documentStale, "md5('an older text')")
 	seed(comments, "ready", commentReady, "md5(e.id)")
 	seed(comments, "stale", commentStale, "md5('an older text')")
-	exec(`analyze embeddings`)
+	if err := testdb.ExecSetupMaintenance(ctx, database.Pool, `analyze embeddings`); err != nil {
+		t.Fatalf("seed the embeddings: %v", err)
+	}
 
 	// left is how many whole-text rows of this kind each group has left.
 	left := func(owner wholeTextOwner) map[string]int {

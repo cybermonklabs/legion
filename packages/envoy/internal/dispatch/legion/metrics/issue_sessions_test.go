@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/explaintest"
+	"github.com/sjawhar/envoy/internal/testpg/testdb"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -1318,7 +1319,9 @@ func TestTheFillReadsEventsByItsKey(t *testing.T) {
 		       '{}'::jsonb, false, $1::timestamptz + (i * 100 + s) * interval '1 second'
 		  from generate_series(1, $2::int) as i, generate_series(1, $3::int) as s`, after(1), issues, perIssue)
 	oweTheFill(t, ctx, db.Pool, true)
-	mustExec(t, ctx, db.Pool, "analyze events", `analyze events`)
+	if err := testdb.ExecSetupMaintenance(ctx, db.Pool, `analyze events`); err != nil {
+		t.Fatalf("analyze events: %v", err)
+	}
 	db.IssueSessionsFillRows = rows
 	recorded := recordFill(t, ctx, db)
 

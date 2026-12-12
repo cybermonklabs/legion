@@ -54,13 +54,17 @@ func TestExpertPressStatementCounts(t *testing.T) {
 	// supertag_check.go), and the Send writes its request key to a table of its own
 	// (message_send_request_keys). The answer, by the person it records as answering, also
 	// dismisses that person's own reply thread (ownReplyDismissal).
+	// These request budgets include the timeout save/set/restore statements used by their backlink
+	// reads, lock waits and graph appends. The operations remain batched, so those statements increase
+	// these totals without adding client calls.
+	const timeoutBookkeepingStatements = 3
 	rig.wantStatements = map[string]int{
-		"cookie-get-ask":        11,
-		"bearer-get-ask":        9,
+		"cookie-get-ask":        11 + timeoutBookkeepingStatements,
+		"bearer-get-ask":        9 + timeoutBookkeepingStatements,
 		expertPressColdComments: 5,
-		"cookie-post-answer":    40,
-		"cookie-post-comment":   36,
-		expertPressSendName:     37,
+		"cookie-post-answer":    40 + 4*timeoutBookkeepingStatements,
+		"cookie-post-comment":   36 + 4*timeoutBookkeepingStatements,
+		expertPressSendName:     37 + 2*timeoutBookkeepingStatements,
 	}
 	reads, writes := smallExpertPressCases(issueKey, askID)
 	for _, cases := range [][]expertPressCase{reads, writes} {

@@ -34,6 +34,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/explaintest"
+	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
 
 // cutReadsCounts is the corpus TestASearchAtACutReadsNoMoreBlocksPerArmThanThePresent reads, in
@@ -323,7 +324,7 @@ func TestASearchAtACutReadsEachChangedIssueOnceForAllItsWindows(t *testing.T) {
 	if _, err := database.Pool.Exec(ctx, `update public.issues set updated_at = $1`, cut.Time().Add(time.Minute)); err != nil {
 		t.Fatalf("set every issue's updated_at after the cut: %v", err)
 	}
-	if _, err := database.Pool.Exec(ctx, "vacuum analyze public.issues"); err != nil {
+	if err := testdb.ExecSetupMaintenance(ctx, database.Pool, "vacuum analyze public.issues"); err != nil {
 		t.Fatalf("vacuum public.issues: %v", err)
 	}
 	t.Logf("the project searched, %s, holds %d issues and these windows: %s", project, issues, cutReadsWindowCounts(t, database, project))
@@ -776,7 +777,7 @@ func newCutReadsCorpus(t *testing.T, counts asOfSyntheticCounts, ties bool) cutR
 	// The meaning statements also read tables inherited from the template or written while
 	// deriving the corpus. Settle their visibility maps after the last write, before counting
 	// blocks: a later vacuum can otherwise remove an index-only scan's heap fetches.
-	if _, err := database.Pool.Exec(ctx, "vacuum analyze"); err != nil {
+	if err := testdb.ExecSetupMaintenance(ctx, database.Pool, "vacuum analyze"); err != nil {
 		t.Fatalf("vacuum the corpus database: %v", err)
 	}
 	return cutReadsCorpus{database: database, cut: cut, project: project, issues: issues}

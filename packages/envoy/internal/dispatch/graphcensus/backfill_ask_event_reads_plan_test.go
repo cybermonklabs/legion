@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/explaintest"
+	"github.com/sjawhar/envoy/internal/testpg/testdb"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -258,13 +259,11 @@ func seedAskEventPlan(t *testing.T, database *store.Store) (opened, settled map[
 			t.Fatalf("record the %s events: %v", stage.eventType, err)
 		}
 	}
-	for _, step := range []string{
-		`alter table events set (autovacuum_enabled = false)`,
-		`analyze events, asks, issues, artifacts, graph_nodes`,
-	} {
-		if _, err := pool.Exec(ctx, step); err != nil {
-			t.Fatalf("%s: %v", step, err)
-		}
+	if _, err := pool.Exec(ctx, `alter table events set (autovacuum_enabled = false)`); err != nil {
+		t.Fatalf("alter table events set (autovacuum_enabled = false): %v", err)
+	}
+	if err := testdb.ExecSetupMaintenance(ctx, pool, `analyze events, asks, issues, artifacts, graph_nodes`); err != nil {
+		t.Fatalf("analyze events, asks, issues, artifacts, graph_nodes: %v", err)
 	}
 	return opened, settled, indexed
 }

@@ -5,22 +5,24 @@ package legionfacts
 // history and legiontest.WriteOneTreeCases' cases: every issue_facts and issue_filings row after
 // its whole read and after its narrow pass (TestAPassWritesMainsFactsAndFilings), and every
 // statement its narrow pass sent, each occurrence of it (TestAPassKeepsMainsOtherStatements). It
-// is recorded in a copy of that commit, not in a workspace, into which only this file,
-// legion/legiontest/legiontest.go as fa1a7917 holds it, and the eight statements of
+// is recorded in a copy of that commit, not in a workspace, into which only this file as 4a18e3d0
+// holds it, legion/legiontest/legiontest.go as fa1a7917 holds it, and the eight statements of
 // ../legion/metrics/testdata/main-6fe28d84/ (main's own text of the reads this head rewrote,
 // rewrittenReads) are copied, so no production file of 6fe28d84 changes:
 //
 //	d=$(mktemp -d "$TMPDIR/main-6fe28d84.XXXXXX") && git archive 6fe28d84 | tar -x -C "$d"
 //	git show fa1a7917:packages/envoy/internal/dispatch/legion/legiontest/legiontest.go >"$d/packages/envoy/internal/dispatch/legion/legiontest/legiontest.go"
-//	cp packages/envoy/internal/dispatch/legionfacts/main_pass_oracle_test.go "$d/packages/envoy/internal/dispatch/legionfacts/"
+//	git show 4a18e3d0:packages/envoy/internal/dispatch/legionfacts/main_pass_oracle_test.go >"$d/packages/envoy/internal/dispatch/legionfacts/main_pass_oracle_test.go"
 //	mkdir -p "$d/packages/envoy/internal/dispatch/legion/metrics/testdata/main-6fe28d84"
 //	cp packages/envoy/internal/dispatch/legion/metrics/testdata/main-6fe28d84/*.sql "$d/packages/envoy/internal/dispatch/legion/metrics/testdata/main-6fe28d84/"
 //	(cd "$d/packages/envoy" && DISPATCH_TEST_DATABASE_URL="$LEGION_TEST_PG_DSN" LEGIONFACTS_RECORD_MAIN_PASS=1 GOWORK=off \
 //		go test -count=1 -run '^(TestAPassWritesMainsFactsAndFilings|TestAPassKeepsMainsOtherStatements)$' ./internal/dispatch/legionfacts/)
 //
-// run from the root of a workspace of this head, and the file that wrote under
-// "$d/packages/envoy/internal/dispatch/legionfacts/testdata/" copied here. Two recordings write the
-// same bytes.
+// run from the root of a checkout with main's history, and the file that wrote under
+// "$d/packages/envoy/internal/dispatch/legionfacts/testdata/" copied here. This file is copied as
+// 4a18e3d0 holds it because this head's version names store's statement-timeout helpers
+// (TestAPassKeepsMainsOtherStatements), which 6fe28d84 lacks; its recording half is the same.
+// Two recordings write the same bytes.
 //
 // Two statements of the file are not 6fe28d84's: it holds legionProjects' read (scope.go's
 // legionProjectsQuery) and the server registry's read (processes.Live) as this head sends them,
@@ -32,6 +34,7 @@ package legionfacts
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -48,6 +51,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/legion/legiontest"
 	"github.com/sjawhar/envoy/internal/dispatch/legion/metrics"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
@@ -422,17 +426,35 @@ func requireOneRow(t *testing.T, run *consumer, what, statement string, args ...
 	}
 }
 
+// passStatementRecorder records individual queries and every statement returned by a batch.
+// ExecLockWait sends the cursor lock and its setting statements in one batch.
+type passStatementRecorder struct {
+	storetest.StatementRecorder
+}
+
+func (r *passStatementRecorder) TraceBatchStart(ctx context.Context, _ *pgx.Conn, _ pgx.TraceBatchStartData) context.Context {
+	return ctx
+}
+
+func (r *passStatementRecorder) TraceBatchQuery(ctx context.Context, conn *pgx.Conn, data pgx.TraceBatchQueryData) {
+	r.TraceQueryStart(ctx, conn, pgx.TraceQueryStartData{SQL: data.SQL})
+}
+
+func (r *passStatementRecorder) TraceBatchEnd(context.Context, *pgx.Conn, pgx.TraceBatchEndData) {}
+
 // TestAPassKeepsMainsOtherStatements (R1, the other reads of a pass keep main's statements): the
 // narrow pass on SeedOneTree's history with WriteOneTreeCases' cases, on a traced pool
 // (storetest.Traced), sends every statement main's narrow pass sent at 6fe28d84, as often as main
 // sent it, but the eight rewritten reads (rewrittenReads), whose text it sends in place of main's,
-// and no other. Each statement is normalized (normalizedSQL). Each rewritten read must be sent in
-// this head's text as many times as mainPassFile holds main's text of it, and in main's text never
-// (rewrittenDifference); a file that holds no statement of one of them is no recording of every
-// statement main's pass sent, and fails the test rather than be counted. The rest, what the pass
-// sent less this head's eight texts and the file's statements less main's eight, must be equal as
-// multisets. A recording writes every statement main's pass sent, and fails unless main's pass
-// sent each of the eight exactly as its file holds it.
+// plus SaveStatementTimeout, LiftDefaultStatementTimeout and RestoreStatementTimeout, which
+// ExecLockWait sends around the cursor lock in one batch, and no other. Each statement is
+// normalized (normalizedSQL). Each rewritten read must be sent in this head's text as many times
+// as mainPassFile holds main's text of it, and in main's text never (rewrittenDifference); a file
+// that holds no statement of one of them is no recording of every statement main's pass sent, and
+// fails the test rather than be counted. The rest, what the pass sent less this head's eight
+// texts and the file's statements less main's eight with those three settings added, must be
+// equal as multisets. A recording writes every statement main's pass sent, and fails unless
+// main's pass sent each of the eight exactly as its file holds it.
 //
 // Its controls must each make the comparison fail: the recorded rest with one token of one of its
 // statements changed, and, for each rewritten read, the pass's statements with one more of it.
@@ -447,7 +469,7 @@ func TestAPassKeepsMainsOtherStatements(t *testing.T) {
 	}
 	run, cases := newOneTree(t)
 	run.pass(t)
-	recorder := &storetest.StatementRecorder{}
+	recorder := &passStatementRecorder{}
 	run.deps.Pool = storetest.Traced(t, run.database.Pool, recorder, nil)
 	narrowPass(t, run, cases)
 	sent := recorder.Statements()
@@ -482,14 +504,19 @@ func TestAPassKeepsMainsOtherStatements(t *testing.T) {
 	}
 	rest := statementsWithout(normalized, heads)
 	want := statementsWithout(recorded, taken)
+	if len(want) == 0 {
+		t.Fatalf("%s holds no statement besides the rewritten reads, so the control has none to change", mainPassFile)
+	}
+	want = append(want,
+		normalizedSQL(store.SaveStatementTimeout),
+		normalizedSQL(store.LiftDefaultStatementTimeout),
+		normalizedSQL(store.RestoreStatementTimeout),
+	)
 	if difference := statementsDifference(rest, want); difference != "" {
 		t.Errorf("besides the rewritten reads, the narrow pass sends statements main's narrow pass did not, or not as often (%s):\n%s",
 			mainPassFile, difference)
 	}
 
-	if len(want) == 0 {
-		t.Fatalf("%s holds no statement besides the rewritten reads, so the control has none to change", mainPassFile)
-	}
 	perturbed := slices.Clone(want)
 	tokens := strings.Fields(perturbed[0])
 	tokens[len(tokens)-1] += "_perturbed"

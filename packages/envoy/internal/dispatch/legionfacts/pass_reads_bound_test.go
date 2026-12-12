@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 	"github.com/sjawhar/envoy/internal/explaintest"
+	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
 
 // baseObservationsStatement is metrics' readObservations statement at fa1a7917 of
@@ -629,7 +630,9 @@ func TestEachGrowingTableReadOfAPassStaysWithinItsBound(t *testing.T) {
 	if changed := run.pass(t); len(changed) == 0 {
 		t.Fatalf("the whole read of every project changed no row")
 	}
-	run.exec(t, "analyze the database", `analyze`)
+	if err := testdb.ExecSetupMaintenance(t.Context(), run.database.Pool, `analyze`); err != nil {
+		t.Fatalf("analyze the database: %v", err)
+	}
 
 	// The narrow page: the open child's implementer writes under its title, and the root's
 	// architect under a title that names the implemented child.

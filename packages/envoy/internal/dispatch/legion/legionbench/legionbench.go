@@ -181,8 +181,8 @@ func Load(ctx context.Context, database *store.Store, spec Spec, logf func(forma
 		return nil, err
 	}
 	// Autovacuum would analyze the loaded tables in its own time; the measurements read plans,
-	// so the statistics a long-running store holds are taken now.
-	if _, err := pool.Exec(ctx, `analyze`); err != nil {
+	// so the statistics a long-running store holds are taken now (analyzeLoaded).
+	if err := analyzeLoaded(ctx, pool); err != nil {
 		return nil, fmt.Errorf("analyze the loaded tables: %w", err)
 	}
 	step("analyze")
@@ -195,6 +195,27 @@ func Load(ctx context.Context, database *store.Store, spec Spec, logf func(forma
 			counts["issue_facts"], counts["issue_facts_computed"])
 	}
 	return counts, nil
+}
+
+// analyzeLoaded analyzes every loaded table on a session of its own with statement_timeout off,
+// then closes that session with a fresh 5 s bound, as dispatch-seed's vacuum does: an analyze of
+// the whole loaded history can pass the default statement_timeout of the server's role
+// (store.RoleStatementTimeout), and no pooled connection keeps the override. ctx still cancels it.
+func analyzeLoaded(ctx context.Context, pool *store.Pool) error {
+	connection, err := pool.Dedicated(ctx, "legionbench-analyze")
+	if err != nil {
+		return err
+	}
+	defer func() {
+		closeCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_ = connection.Close(closeCtx)
+	}()
+	if _, err := connection.Exec(ctx, `set statement_timeout = 0`); err != nil {
+		return err
+	}
+	_, err = connection.Exec(ctx, `analyze`)
+	return err
 }
 
 // checkEmpty refuses a database that holds a project, an issue or a delivery row: the load's

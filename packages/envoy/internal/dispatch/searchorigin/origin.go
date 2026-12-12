@@ -1,14 +1,16 @@
 // Package searchorigin names where a Dispatch search came from, so the record each search keeps
 // (api's search record) can tell the searches of people and agent sessions from a probe's: the
 // source, which is one of the three search routes or the answerer searching for an answer run;
-// the caller the authentication layer resolved, as the request's access-log line names it
-// (accesslog.Caller); and the client, the User-Agent the request sent. The caller id and the
+// the caller the authentication layer noted on the request (accesslog.Caller), which for a broker
+// token is the writer it acts for, not the session the request's access-log line names; and the
+// client, the User-Agent the request sent. The caller id and the
 // client are text the caller wrote, which HTTP lets hold bytes that are not UTF-8 (Latin-1's é,
 // 0xE9), and a record's text column refuses such bytes, and U+0000, failing its whole insert. So
 // an Origin keeps each as text a column stores, each run of bytes that are not UTF-8, and each
 // U+0000, replaced by U+FFFD (text.StorableReplacement), cut to the line's bound as the line cuts
 // text (accesslog.Clip): at most 256 bytes, and, for text a column already stores, the very cut
-// the line keeps, so the record and the line name one caller and one client.
+// the line keeps, so the record names the line's client, and its caller wherever the line names
+// that caller.
 //
 // An Origin's fields are unexported, so api makes one only through FromRoute or ForAnswerRun, and
 // api's runSearch takes one as a parameter of its own, so a call that names no origin does not
@@ -86,7 +88,8 @@ func FromRoute(r *http.Request, route Route) Origin {
 // ForAnswerRun is the origin of each search an answer run makes: the answerer, for the caller and
 // the client of asking, the request that asked for the run. Call it while asking is served, before
 // the run leaves for a goroutine of its own (api's detached.Go): the caller is read off the
-// request's line (accesslog.Caller), which the context such a run takes (api's detachedFrom) masks.
+// request's recorder (accesslog.Caller), which the context such a run takes (api's detachedFrom)
+// masks.
 func ForAnswerRun(asking *http.Request) Origin {
 	return of(asking, AnswererSource)
 }
@@ -99,7 +102,7 @@ func of(r *http.Request, source string) Origin {
 }
 
 // Caller is the caller of the request ctx serves as a search's origin names it, and so as the
-// search's record names it: the kind the authentication layer noted on the request's line
+// search's record names it: the kind the authentication layer noted on the request
 // (accesslog.Caller), and the id kept as an origin keeps it (keep). A reader that compares its
 // caller with a record's, as api's opened-hit route does, reads it here, so the two are kept
 // alike, an id that is not UTF-8 included.
@@ -137,10 +140,10 @@ func answererOn(ctx context.Context) (Origin, bool) {
 func (o Origin) Source() string { return o.source }
 
 // CallerKind is the kind of the search's caller, one of accesslog's caller kinds (KindUser,
-// KindToken, KindAnonymous and the rest), as the request's line names it.
+// KindToken, KindAnonymous and the rest).
 func (o Origin) CallerKind() string { return o.callerKind }
 
-// CallerID is the search's caller as the request's line names it, kept as an origin keeps text a
+// CallerID is the search's caller, kept as an origin keeps text a
 // caller wrote (keep); "" for the shared token, an anonymous caller and the zero Origin.
 func (o Origin) CallerID() string { return o.callerID }
 

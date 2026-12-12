@@ -14,6 +14,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
 
 // TestANodeWritesProjectCheckReadsItsBatchOnce holds the node write's project check (queueNodes)
@@ -45,7 +46,7 @@ func TestANodeWritesProjectCheckReadsItsBatchOnce(t *testing.T) {
 	if err := pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error { return Write(ctx, tx, people, nil) }); err != nil {
 		t.Fatalf("write %d nodes that name no project: %v", len(people), err)
 	}
-	if _, err := database.Pool.Exec(ctx, `analyze graph_nodes`); err != nil {
+	if err := testdb.ExecSetupMaintenance(ctx, database.Pool, `analyze graph_nodes`); err != nil {
 		t.Fatalf("analyze graph_nodes while no node of it names a project: %v", err)
 	}
 	check := &projectCheckStatement{}

@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/explaintest"
+	"github.com/sjawhar/envoy/internal/testpg/testdb"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -266,7 +267,7 @@ func requireTheNamedJobsReadIsIndexOnly(t *testing.T, ctx context.Context, pool 
 		t.Fatalf("commit synchronously: %v", err)
 	}
 	testwait.Until(t, "every page of delivery_run_jobs all-visible", func() (int, bool) {
-		if _, err := pool.Exec(ctx, `vacuum (freeze) delivery_run_jobs`); err != nil {
+		if err := testdb.ExecSetupMaintenance(ctx, pool, `vacuum (freeze) delivery_run_jobs`); err != nil {
 			t.Fatalf("vacuum delivery_run_jobs: %v", err)
 		}
 		var pages, visible int
@@ -275,7 +276,7 @@ func requireTheNamedJobsReadIsIndexOnly(t *testing.T, ctx context.Context, pool 
 		}
 		return pages - visible, pages > 0 && pages == visible
 	})
-	if _, err := pool.Exec(ctx, `analyze delivery_run_jobs`); err != nil {
+	if err := testdb.ExecSetupMaintenance(ctx, pool, `analyze delivery_run_jobs`); err != nil {
 		t.Fatalf("analyze delivery_run_jobs: %v", err)
 	}
 	plan, raw := explaintest.AnalyzedPlan(t, ctx, pool, runJobsNamedForRunsQuery, "acme/widgets", runs, names)
@@ -356,7 +357,7 @@ func TestTheRunJobsReadsUseTheirIndexesOnEveryPlanAtScale(t *testing.T) {
 			t.Fatalf("seed the runs' jobs: %v", err)
 		}
 	})
-	if _, err := pool.Exec(ctx, `analyze delivery_runs, delivery_run_jobs`); err != nil {
+	if err := testdb.ExecSetupMaintenance(ctx, pool, `analyze delivery_runs, delivery_run_jobs`); err != nil {
 		t.Fatalf("analyze the seeded runs: %v", err)
 	}
 	runs := []int64{19997, 19998, 19999}

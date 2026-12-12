@@ -26,6 +26,15 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
+// BatchQueryer is a store.Queryer that also sends a pipeline, as a pool and a transaction both do:
+// the surface of a read that sends its statement under a statement_timeout of its own, set and
+// given back by statements around it in the statement's own round trip
+// (store.QueueStatementTimeout).
+type BatchQueryer interface {
+	store.Queryer
+	SendBatch(context.Context, *pgx.Batch) pgx.BatchResults
+}
+
 // Target is one end of a reference edge: the kind and durable id `refs` stores.
 type Target struct {
 	Kind string
@@ -900,7 +909,7 @@ func mergePending[Key comparable, Target any](
 // nobody but its author. origins are the server's origins the caller reads with, whose dashboard
 // URLs each source's excerpt is cut around as references, as the graph read cuts them
 // (Query.Origins).
-func ReferencedBy(ctx context.Context, q store.Queryer, who model.Actor, refKey string, origins text.Origins) ([]model.ReferencedBy, error) {
+func ReferencedBy(ctx context.Context, q BatchQueryer, who model.Actor, refKey string, origins text.Origins) ([]model.ReferencedBy, error) {
 	edges, err := resolveEdges(ctx, q, who, Query{
 		Origins: origins, Direction: "in", Kind: "artifact", ID: refKey, Kinds: []string{"mentions"}, WholeDocuments: true,
 	})

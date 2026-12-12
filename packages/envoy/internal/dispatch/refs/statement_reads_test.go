@@ -12,6 +12,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/explaintest"
+	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
 
 // The helpers below read one of this package's statements the way a plan test reads it: as the
@@ -26,7 +27,11 @@ type recordedStatement struct {
 }
 
 // statementRecorder forwards each statement and records it in order, so a test can run the
-// function's own statement again for its rows or its plan.
+// function's own statement again for its rows or its plan. A pipeline's statements are recorded
+// one by one but for the ones that set a statement's statement_timeout and give it back around it
+// (store.QueueStatementTimeout), which are no statement of the function's own to run again; the
+// Queryer it wraps sends the pipeline, as each one a test wraps - a pool, a transaction or a
+// connection - does.
 type statementRecorder struct {
 	store.Queryer
 	statements []recordedStatement
@@ -40,6 +45,21 @@ func (r *statementRecorder) Query(ctx context.Context, sql string, args ...any) 
 func (r *statementRecorder) QueryRow(ctx context.Context, sql string, args ...any) pgx.Row {
 	r.statements = append(r.statements, recordedStatement{sql: sql, args: args})
 	return r.Queryer.QueryRow(ctx, sql, args...)
+}
+
+func (r *statementRecorder) SendBatch(ctx context.Context, batch *pgx.Batch) pgx.BatchResults {
+	for _, queued := range batch.QueuedQueries {
+		if !boundsAStatement(queued.SQL) {
+			r.statements = append(r.statements, recordedStatement{sql: queued.SQL, args: queued.Arguments})
+		}
+	}
+	return r.Queryer.(BatchQueryer).SendBatch(ctx, batch)
+}
+
+// boundsAStatement is whether sql is one of the statements store.QueueStatementTimeout queues
+// around the statement it bounds: the save, the set and the restore of its statement_timeout.
+func boundsAStatement(sql string) bool {
+	return sql == store.SaveStatementTimeout || strings.HasPrefix(sql, "select set_config('statement_timeout', ")
 }
 
 // copyText writes rows into columns of table in one COPY of the text format, on tx's connection,
@@ -141,7 +161,7 @@ func loadFixture(t testing.TB, pool *store.Pool, tables []copyTable, rows map[st
 	if err := tx.Commit(ctx); err != nil {
 		t.Fatalf("commit the fixture: %v", err)
 	}
-	if _, err := pool.Exec(ctx, "analyze "+strings.Join(names, ", ")); err != nil {
+	if err := testdb.ExecSetupMaintenance(ctx, pool, "analyze "+strings.Join(names, ", ")); err != nil {
 		t.Fatalf("analyze the fixture: %v", err)
 	}
 }

@@ -83,20 +83,37 @@ const FirstLockTimeout = 2 * time.Second
 // cancelled once its attempt would take the run past the budget: the build still makes each of its
 // remaining waits (for writers, for older snapshots, and the drop of a leftover), each up to
 // IndexBuildLockTimeout. Nothing stops a build or drop at the Deployment's 600 s progress
-// deadline: the deploy's apply reports a roll whose build or drop runs past it as failed, and the
-// build or drop goes on, up to the app container's startup probe of 30 minutes
-// (packages/envoy/infra/gcp/dispatch_kube.go).
+// deadline: the deploy's apply reports a roll whose build or drop runs past it as failed, and a
+// drop goes on up to its statement_timeout (buildStatementTimeout: the bound the migration
+// declares, else IndexBuildStatementTimeout), a build until it ends (indexBuildSettings). Where
+// that is longer than what is left of the app container's startup probe of 30 minutes
+// (dispatchAppStartupPeriodSeconds × dispatchAppStartupFailures in
+// packages/envoy/infra/gcp/dispatch_kube.go), the probe may end the container first, and the
+// backend runs the statement on: pgx closes the connection and sends no cancel.
 const IndexBuildLockTimeout = 5 * time.Minute
 
 // MigrationStatementTimeout bounds each statement of a transactional migration a runner applies,
 // and of the runner's own statements in that migration's transaction: Pin sets it
 // transaction-local beside lock_timeout, and a migration that needs longer raises its own bound
-// with SET LOCAL statement_timeout, which reviewers and the migration linter can see. A statement
-// in the runner's transaction keeps its locks until that transaction ends, so this stops an
-// unexpected long scan or rewrite from holding a table for an hour while leaving room for ordinary
-// migrations on a busy database. A non-transactional concurrent build or drop gets no statement
-// bound: it can run longer on a large table, and it holds no lock that stops ordinary writes.
+// with SET LOCAL statement_timeout or Migration.StatementTimeout. A statement in the runner's
+// transaction keeps its locks until that transaction ends, so this stops an unexpected long scan
+// or rewrite from holding a table for an hour while leaving room for ordinary migrations on a
+// busy database. A non-transactional concurrent drop uses IndexBuildStatementTimeout instead,
+// unless the migration declares its own bound, and a concurrent build runs with none
+// (indexBuildSettings).
 const MigrationStatementTimeout = 5 * time.Minute
+
+// IndexBuildStatementTimeout is the statement_timeout ExecNonTransactional sets for the session of
+// a concurrent index drop where the migration declares no bound of its own
+// (Migration.StatementTimeout): twice IndexBuildLockTimeout, ten minutes, since a statement's first
+// lock wait alone may take IndexBuildLockTimeout. In Dispatch's database the session would
+// otherwise start at the role's default (store.RoleStatementTimeout), which a statement waiting
+// behind serving pods outlasts. Ten minutes is under Dispatch's startup probe of 30 minutes, so a
+// drop that runs too long fails with its error and migration's name, rather than the kubelet ending
+// a pod whose backend still runs it. A drop that needs longer declares its own bound
+// (-- pgmigrate:statement-timeout). A build, and the drop of its leftover, run with no statement
+// bound (indexBuildSettings): one that ends a build before it commits leaves the index INVALID.
+const IndexBuildStatementTimeout = 2 * IndexBuildLockTimeout
 
 // IndexBuildMaintenanceWorkMem is the maintenance_work_mem a non-transactional migration's
 // concurrent index build runs with (ExecNonTransactional), set for its session alone and given
@@ -322,10 +339,11 @@ func (r *runBudget) spend(d time.Duration) time.Duration {
 // refuses a larger bound first, before anything is sent.
 const maxLockTimeout = math.MaxInt32 * time.Millisecond
 
-// errUnpinnableTimeout is what a Locking whose Timeout or IndexBuildTimeout Postgres cannot take as
-// lock_timeout is refused with (timeoutRefusal), so the package's tests tell that refusal from a
+// errUnpinnableTimeout is what a Locking whose Timeout or IndexBuildTimeout, or a Migration whose
+// StatementTimeout, Postgres cannot take as a millisecond timeout setting is refused with
+// (timeoutRefusal, statementTimeoutRefusal), so the package's tests tell that refusal from a
 // failure of the database.
-var errUnpinnableTimeout = fmt.Errorf("a Locking's Timeout and IndexBuildTimeout are each zero, for LockTimeout and IndexBuildLockTimeout, or a whole number of milliseconds, at least one and at most %d", maxLockTimeout.Milliseconds())
+var errUnpinnableTimeout = fmt.Errorf("a timeout bound is zero, for its default, or a whole number of milliseconds, at least one and at most %d", maxLockTimeout.Milliseconds())
 
 // timeoutRefusal is why Postgres cannot take l's Timeout or l's IndexBuildTimeout as lock_timeout,
 // nil where it can take both: each is zero, which is LockTimeout or IndexBuildLockTimeout, or a
@@ -349,9 +367,22 @@ func (l Locking) timeoutRefusal() error {
 	return fmt.Errorf("%w; its %s is %v: Postgres takes lock_timeout in whole milliseconds, reads 0 as no bound at all and refuses one above %d ms", errUnpinnableTimeout, name, refused, maxLockTimeout.Milliseconds())
 }
 
-// pinnable reports whether a Locking takes d as a Timeout or an IndexBuildTimeout: zero, for the
-// package's default, or a whole number of milliseconds from 1 to 2147483647 (maxLockTimeout),
-// which Postgres takes as lock_timeout exactly.
+// statementTimeoutRefusal is why Postgres cannot take m's StatementTimeout as statement_timeout,
+// nil where it is zero (no declaration) or a whole number of milliseconds from 1 to 2147483647
+// (maxLockTimeout). Exec and ExecNonTransactional return it before pinning the transaction or the
+// session, so a Migration built in Go with a bound Postgres cannot take is refused as Load refuses
+// one in a file (statementTimeoutDeclaration), and never runs under 0ms (no bound) or a rounded
+// bound.
+func (m Migration) statementTimeoutRefusal() error {
+	if pinnable(m.StatementTimeout) {
+		return nil
+	}
+	return fmt.Errorf("%w; its StatementTimeout is %v: Postgres takes statement_timeout in whole milliseconds, reads 0 as no bound at all and refuses one above %d ms", errUnpinnableTimeout, m.StatementTimeout, maxLockTimeout.Milliseconds())
+}
+
+// pinnable reports whether Postgres takes d as a millisecond timeout setting (lock_timeout or
+// statement_timeout): zero, for the default, or a whole number of milliseconds from 1 to
+// 2147483647 (maxLockTimeout), which Postgres takes exactly.
 func pinnable(d time.Duration) bool {
 	return d == 0 || (d > 0 && d <= maxLockTimeout && d%time.Millisecond == 0)
 }
@@ -905,7 +936,11 @@ func (l Locking) pin(ctx context.Context, db execer, local bool) error {
 // next cached query would fail with SQLSTATE 26000 ("prepared statement ... does not exist").
 // DeallocateAll clears pgx's statement and description caches, so the next query prepares again.
 // The pool's AfterConnect (scanTimestampsInUTC in internal/dispatch/store) registers type codecs
-// on the connection and sets nothing on the server, so this reset takes nothing the pool set up.
+// on the connection and sets nothing on the server. The connection's connect hook
+// (recordDefaultStatementTimeout in internal/dispatch/store) records the session's default
+// statement_timeout in dispatch.default_statement_timeout on the server; this reset clears that
+// placeholder, and LiftDefaultStatementTimeout then reads pg_settings for that connection's later
+// lock waits.
 func ResetSession(ctx context.Context, conn *pgx.Conn) error {
 	if _, err := conn.Exec(ctx, "discard all"); err != nil {
 		return fmt.Errorf("discard the session's state: %w", err)
@@ -947,6 +982,14 @@ func Exec(ctx context.Context, tx pgx.Tx, migration Migration, signIn func(conte
 // lock is waiting for the first to finish, which queues no read or write behind it, since nothing
 // but a runner takes that lock.
 //
+// A migration that declares its own statement bound (Migration.StatementTimeout) runs its
+// statements under that bound instead of MigrationStatementTimeout. Exec sets it transaction-local
+// after its first Pin and first lock, around the migration's statements alone. Its second Pin
+// restores MigrationStatementTimeout for the runner's statements after them. All these settings
+// end with tx, leaving the connection's session bound unchanged. A statement that outlasts the
+// bound in force fails the migration with Postgres's SQLSTATE 57014, prefixed with the migration's
+// file name.
+//
 // signIn is the BeforeConnect of the pool tx came from, nil when the pool has none: the watch's
 // own connection signs in as the pool's new connections do. A pool that signs in with a token
 // minted per connection needs it, because tx's connection may have signed in long before (up to
@@ -964,18 +1007,28 @@ func Exec(ctx context.Context, tx pgx.Tx, migration Migration, signIn func(conte
 // *LockTimeoutError whose RunDeadline is true. The holders' diagnoses
 // are not read yet: the error holds them pending, and DiagnoseLockTimeout reads them once tx has
 // rolled back (watchExec says why). Any other error comes back prefixed with the migration's file
-// name, the refusal of a Timeout that Postgres
-// cannot take among them: the first Pin returns it before it sets anything, so Exec runs no
-// statement of the migration and starts no watch under such a Timeout.
+// name, the refusal of a Timeout that Postgres cannot take among them: the first Pin returns it
+// before it sets anything, and a Migration.StatementTimeout that Postgres cannot take
+// (statementTimeoutRefusal) is refused before the first Pin as well, so Exec runs no statement of
+// the migration and starts no watch under either.
 func (l Locking) Exec(ctx context.Context, tx pgx.Tx, migration Migration, signIn func(context.Context, *pgx.ConnConfig) error) error {
 	if migration.NonTransactional || nonTransactionalHeader(migration.SQL) {
 		return fmt.Errorf("migration %s is non-transactional; this transactional runner cannot apply it", migration.Name)
+	}
+	if err := migration.statementTimeoutRefusal(); err != nil {
+		return fmt.Errorf("migration %s: %w", migration.Name, err)
 	}
 	if err := l.Pin(ctx, tx); err != nil {
 		return fmt.Errorf("migration %s: %w", migration.Name, err)
 	}
 	if err := l.takeFirstLocks(ctx, tx, migration, signIn); err != nil {
 		return err
+	}
+	if migration.StatementTimeout > 0 {
+		declared, args := setConfig(true, []setting{{"statement_timeout", millisecondsSetting(migration.StatementTimeout)}})
+		if _, err := tx.Exec(ctx, declared, args...); err != nil {
+			return fmt.Errorf("migration %s: set its declared statement_timeout: %w", migration.Name, err)
+		}
 	}
 	if err := l.execWatched(ctx, tx.Conn(), migration, signIn, nil); err != nil {
 		return err

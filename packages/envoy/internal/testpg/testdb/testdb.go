@@ -238,6 +238,50 @@ func WithoutJIT(name string) string {
 	return "alter database " + pgx.Identifier{name}.Sanitize() + " set jit = off"
 }
 
+// WithRoleStatementTimeout is the statement that gives the role of the login that runs it a
+// default statement_timeout of d, in whole milliseconds, for every session of that role on the
+// database name from then on: Dispatch's migration 20261211205958_role_statement_timeout gives the
+// server's role its default in its own database the same way (store.RoleStatementTimeout). It
+// names the role current_user, so the connection that runs it signs in as the login the test's own
+// sessions use, as an admin connection to the same server does. A copy of a database keeps none of
+// its role settings, so a harness that gives its databases the default runs it on each database it
+// makes, beside WithoutJIT. DatabaseOn does not: a database a test makes there starts with no
+// statement_timeout of its role's, so a test can read what a migration gives it.
+func WithRoleStatementTimeout(name string, d time.Duration) string {
+	return "alter role current_user in database " + name + " set statement_timeout = '" + strconv.FormatInt(d.Milliseconds(), 10) + "ms'"
+}
+
+// ExecSetupMaintenance runs statement, a VACUUM or an ANALYZE that a test's setup runs over the rows
+// it wrote, on a session of its own with statement_timeout off, then closes that session with a
+// fresh 5 s bound, as dispatch-seed's vacuum does. It is for maintenance in a test's setup, never
+// for a statement the test measures: the role's default (WithRoleStatementTimeout, and Dispatch's
+// store.RoleStatementTimeout) bounds every statement a test database's role sends, and a vacuum or
+// an analyze of a large corpus on a loaded runner can pass it. VACUUM runs in no transaction, so a
+// transaction-local statement_timeout cannot lift it. The session is a connection opened from
+// pool's configuration beside the pool, never one of the pool's own, so the caller's pool keeps
+// every connection it has and none of them keeps the override; ctx still cancels the statement.
+// The pool's AfterConnect does not run on that connection, and no VACUUM or ANALYZE reads what it
+// sets. pool is a *pgxpool.Pool or Dispatch's *store.Pool: this package imports no store, so
+// store's own tests call it too.
+func ExecSetupMaintenance(ctx context.Context, pool interface {
+	Config() *pgxpool.Config
+}, statement string) error {
+	connection, err := pgx.ConnectConfig(ctx, pool.Config().ConnConfig)
+	if err != nil {
+		return fmt.Errorf("open a session for %q: %w", statement, err)
+	}
+	defer func() {
+		closeCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_ = connection.Close(closeCtx)
+	}()
+	if _, err := connection.Exec(ctx, `set statement_timeout = 0`); err != nil {
+		return fmt.Errorf("turn the statement_timeout off for %q: %w", statement, err)
+	}
+	_, err = connection.Exec(ctx, statement)
+	return err
+}
+
 // NewDatabaseName is prefix, an underscore and eight random bytes in hex: the name of a database a
 // test, or a harness, makes of its own on a server others share.
 func NewDatabaseName(prefix string) (string, error) {
