@@ -1740,7 +1740,7 @@ End the job in the reporting session, or ask the controller to stop or retry tha
 Before the adoption or start at the branch, the daemon asks the agent whether it is in a turn, such as one that an Envoy message started.
 An agent that answers yes is recorded in a turn, and the end of that turn sends the task.
 A hold for another claim's turn or send that lasts more than 10 minutes is also told to the issue's architect once, in a `worker-stalled` notice, as the log lines below describe.
-A hold for background work gets no such notice; its existing `worker-background-stalled` notice remains controlled by `worker_background_hours`.
+A hold for background work gets no such notice.
 
 **The daemon's log shows what each adoption did.**
 Each line carries the `claim` attribute, whose value is `legion-<project>-<key in lower case>-<role>`, for example `legion-widgets-widgets-12-implementer`.

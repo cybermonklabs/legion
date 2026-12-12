@@ -1006,8 +1006,6 @@ func (r *adoptionProof) makeWorkspaces(work string, issues ...string) {
 	r.run(work, fixturegit.InitBare(origin, "main")...)
 	r.run(work, fixturegit.InitWorkTree(seed, "main")...)
 	writeProofFile(t, filepath.Join(seed, "README.md"), "smoke\n")
-	// The runtime gives each pane a TMPDIR inside its working directory (paneEnvironment), which
-	// no snapshot of the workspace should take in.
 	writeProofFile(t, filepath.Join(seed, ".gitignore"), "/tmp/\n")
 	r.run(seed, "git", "add", "README.md", ".gitignore")
 	r.run(seed, "git", "commit", "--quiet", "-m", "the default branch")

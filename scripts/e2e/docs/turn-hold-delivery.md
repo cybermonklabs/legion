@@ -79,7 +79,7 @@ Each control is one change of the product code in a disposable copy, applied alo
 | control | the one change | check and assertion it must fail at |
 | :--- | :--- | :--- |
 | 5 | `internal/daemon/supervisor.go`'s `claimInTurn` also counts the implementer's pending stale-plugin refresh after its stream turn ended | `stale-plugin-wait-holds-nothing` at `sent-after-end`: the tester waits for the stale relaunch instead of being sent |
-| 6 | `claimInTurn` ignores `StateWorking`, its send-in-flight rule unchanged | `refused-loop-holds` at `sent-in-turn`: the tester's task is sent once the tester is ready, while the implementer's turn, whose request is refused and retried, still runs |
+| 6 | `internal/supervise/machine.go`'s `ClaimView.InTurn`, the rule `claimInTurn` runs, ignores `StateWorking`, its send-in-flight rule unchanged | `refused-loop-holds` at `sent-in-turn`: the tester's task is sent once the tester is ready, while the implementer's turn, whose request is refused and retried, still runs |
 | 7 | `internal/supervise/turnoutcome.go`'s `turnOutcome` calls `turnEnded(m, ctx, ev)` when `r.Refused && !r.Unprompted` | `legacy-refused-report-holds` at `sent-on-report`: the tester's task is sent on the report, before the turn's actual stream end; the check reads the report's answer only after that watch, since such a change moves the claim out of working in a row whose ends name failed alone, and the route answers that decision's error |
 
 ## What stands in, and the evidence

@@ -20,7 +20,7 @@
 // --colocate`), with the pane's workspace added to it by `jj workspace add`, which makes it a git
 // worktree of the clone. The clone's own workspace is the second workspace the driver works in, as
 // another role of the issue works one. The origin's one commit holds a README.md and a .gitignore
-// that leaves out /tmp/, the TMPDIR the runtime gives each pane inside its working directory.
+// that leaves out /tmp/.
 //
 // The four checks, each its own issue of the run's project and each a subtest of its own, so a
 // check that fails ends that check alone and the next one runs (step):
