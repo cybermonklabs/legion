@@ -11,6 +11,7 @@ type WorkerEvent struct {
 	Start      string `json:"start,omitempty"`
 	Resumes    string `json:"resumes,omitempty"`
 	Reason     string `json:"reason,omitempty"`
+	Outcome    string `json:"outcome,omitempty"`
 	Pod        string `json:"pod,omitempty"`
 	Generation uint64 `json:"-"`
 }

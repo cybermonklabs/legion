@@ -2426,6 +2426,7 @@ type WorkerEventItem struct {
 	Start   string `json:"start,omitempty"`
 	Resumes string `json:"resumes,omitempty"`
 	Reason  string `json:"reason,omitempty"`
+	Outcome string `json:"outcome,omitempty"`
 	Pod     string `json:"pod,omitempty"`
 }
 
@@ -2452,6 +2453,11 @@ func (e WorkerEventItem) MarshalJSON() ([]byte, error) {
 			identity
 			Reason string `json:"reason"`
 		}{id, e.Reason})
+	case "prompt_result":
+		return json.Marshal(struct {
+			identity
+			Outcome string `json:"outcome"`
+		}{id, e.Outcome})
 	case "release":
 		return json.Marshal(struct {
 			identity
@@ -4518,6 +4524,10 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 			case "prompt":
 				if event.Reason == "" {
 					return fmt.Errorf("worker prompt requires its reason")
+				}
+			case "prompt_result":
+				if event.Outcome == "" {
+					return fmt.Errorf("worker prompt result requires its outcome")
 				}
 			case "release", "end":
 			default:

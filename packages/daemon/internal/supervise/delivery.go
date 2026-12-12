@@ -2490,7 +2490,7 @@ func (m *Machine) startSend(ctx context.Context, conn runtime.Conn) error {
 		holder = m.current()
 	}
 	prompt, carried := d.message(m.claim)
-	reason := "operator task"
+	reason := "task (reason not recorded)"
 	switch {
 	case d.Reason != "":
 		reason = d.Reason
@@ -2560,6 +2560,18 @@ func (m *Machine) startSend(ctx context.Context, conn runtime.Conn) error {
 			sending, cancel := context.WithTimeout(working, m.deps.Timeouts.RPC)
 			err = conn.Prompt(sending, d.ID, prompt)
 			cancel()
+			if m.deps.WorkerEvent != nil && workerEvent.Issue != "" && workerEvent.Session != "" {
+				result := workerEvent
+				result.Kind, result.Reason, result.Outcome = "prompt_result", "", "sent"
+				if errors.Is(err, runtime.ErrPromptRefused) {
+					result.Outcome = "refused"
+				} else if err != nil {
+					result.Outcome = err.Error()
+				}
+				if resultErr := m.deps.WorkerEvent(working, result); resultErr != nil {
+					m.log.Error("supervise: recording prompt result", "delivery", d.ID, "error", resultErr)
+				}
+			}
 		}
 		var ev Event = PromptAcked{Claim: token, Generation: generation, DeliveryID: d.ID, Started: started}
 		if err != nil {

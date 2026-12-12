@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 func TestEndingAProcessQueuesItsEventWithTheClaimWrite(t *testing.T) {
@@ -193,4 +194,193 @@ func TestRecordedReleaseKeepsSessionForgottenAfterSuspension(t *testing.T) {
 	if len(events) != 1 || events[0].Kind != "release" || events[0].Session != "session-before-forget" {
 		t.Fatalf("release events = %+v; want the session suspended by the release", events)
 	}
+}
+
+// releaseEventFixture leaves a release mark and a ready claim with a session to suspend.
+func releaseEventFixture(t *testing.T) (*Store, supervise.Claim, int64, PodRelease) {
+	t.Helper()
+	ctx := context.Background()
+	s := migratedStore(t)
+	openRunningTree(t, s)
+	c := supervise.Claim{Token: rootToken(claim.RoleImplementer), Project: "legion", Tree: rootIssue,
+		Issue: rootIssue, Role: claim.RoleImplementer, TreeEpoch: 1, Generation: 1,
+		State: supervise.StateReady, Session: "released-session"}
+	if err := s.PutClaim(ctx, c); err != nil {
+		t.Fatal(err)
+	}
+	_, boundary, _ := releaseRoleThroughTheStore(t, s, rootIssue, claim.RoleImplementer)
+	var mark int64
+	if err := s.Pool().QueryRow(ctx, `select id from issue_releases where project = 'legion' and issue = $1`, rootIssue).Scan(&mark); err != nil {
+		t.Fatal(err)
+	}
+	return s, c, boundary, PodRelease{Project: "legion", Issue: rootIssue, Release: mark,
+		Claims: []string{string(c.Token)}, Roles: []string{"implementer"}, PodUID: "pod-1", At: time.Now().UTC()}
+}
+
+// enqueueReleaseEvent uses the real outbox in the release's transaction.
+func enqueueReleaseEvent(ctx context.Context, tx pgx.Tx, item supervise.WorkerEvent) error {
+	payload := record.WorkerEvent{Project: "LEGION", Run: stateRun, At: time.Now(), Events: []record.WorkerEventItem{{
+		Kind: item.Kind, Issue: item.Issue, Role: item.Role, Session: item.Session, Pod: item.Pod,
+	}}}
+	row, err := record.NewOutboxRow("LEGION", payload, time.Now())
+	if err != nil {
+		return err
+	}
+	return record.NewStore().Enqueue(ctx, tx, row)
+}
+
+func assertReleaseEvents(t *testing.T, s *Store, want int) {
+	t.Helper()
+	var total, matching int
+	err := s.Pool().QueryRow(context.Background(), `select count(*), count(*) filter (
+		where payload->'events'->0->>'kind' = 'release'
+		and payload->'events'->0->>'issue' = $1
+		and payload->'events'->0->>'role' = 'implementer'
+		and payload->'events'->0->>'session' = 'released-session'
+		and payload->'events'->0->>'pod' = 'pod-1')
+		from outbox where kind = 'worker_event'`, rootIssue).Scan(&total, &matching)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if total != want || matching != want {
+		t.Fatalf("worker events = %d, matching release events = %d; want %d of each", total, matching, want)
+	}
+}
+
+func suspendReleaseEventClaim(t *testing.T, s *Store, c supervise.Claim, boundary int64) {
+	t.Helper()
+	c.State, c.SuspendedBy = supervise.StateSuspended, supervise.SuspendedByReleased
+	if err := s.PutClaim(context.Background(), c); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.ReleaseSuspendedClaim(context.Background(), "legion", rootIssue, c.Token, boundary); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestReleaseEventQueueFailureRollsBackAndRetryQueuesOnce(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	s, c, boundary, rel := releaseEventFixture(t)
+	fail := true
+	s.PublishWorkerEvents("LEGION", func(ctx context.Context, tx pgx.Tx, item supervise.WorkerEvent) error {
+		if err := enqueueReleaseEvent(ctx, tx, item); err != nil {
+			return err
+		}
+		if fail {
+			return errors.New("failure after enqueue")
+		}
+		return nil
+	}, nil)
+	suspendReleaseEventClaim(t, s, c, boundary)
+	if _, _, err := s.RecordPodRelease(ctx, rel); err == nil {
+		t.Fatal("release record succeeded after the event queue failed")
+	}
+	assertReleaseEvents(t, s, 0)
+	var records int
+	if err := s.Pool().QueryRow(ctx, `select count(*) from pod_releases where issue_release_id = $1`, rel.Release).Scan(&records); err != nil {
+		t.Fatal(err)
+	}
+	if records != 0 {
+		t.Fatalf("release records after failed queue = %d, want zero", records)
+	}
+	fail = false
+	id, wrote, err := s.RecordPodRelease(ctx, rel)
+	if err != nil || !wrote {
+		t.Fatalf("retry = id %d, wrote %t, err %v", id, wrote, err)
+	}
+	again, wrote, err := s.RecordPodRelease(ctx, rel)
+	if err != nil || wrote || again != id {
+		t.Fatalf("duplicate = id %d, wrote %t, err %v; want id %d and no write", again, wrote, err, id)
+	}
+	assertReleaseEvents(t, s, 1)
+}
+
+func TestReleaseEventUsesImplicitlyNamedMark(t *testing.T) {
+	t.Parallel()
+	s, c, boundary, rel := releaseEventFixture(t)
+	s.PublishWorkerEvents("LEGION", enqueueReleaseEvent, nil)
+	suspendReleaseEventClaim(t, s, c, boundary)
+	rel.Release = 0
+	if _, wrote, err := s.RecordPodRelease(context.Background(), rel); err != nil || !wrote {
+		t.Fatalf("record release with implicit mark: wrote %t, err %v", wrote, err)
+	}
+	assertReleaseEvents(t, s, 1)
+}
+
+func TestOldReleaseWithoutSessionSnapshotDoesNotInventAnEvent(t *testing.T) {
+	t.Parallel()
+	s, c, boundary, rel := releaseEventFixture(t)
+	// The old daemon suspended this claim before worker-session snapshots existed.
+	suspendReleaseEventClaim(t, s, c, boundary)
+	s.PublishWorkerEvents("LEGION", enqueueReleaseEvent, nil)
+	if _, wrote, err := s.RecordPodRelease(context.Background(), rel); err != nil || !wrote {
+		t.Fatalf("record old release: wrote %t, err %v", wrote, err)
+	}
+	assertReleaseEvents(t, s, 0)
+}
+
+func TestUnrecordedReleaseDoesNotQueueAnEvent(t *testing.T) {
+	t.Parallel()
+	s, c, boundary, rel := releaseEventFixture(t)
+	s.PublishWorkerEvents("LEGION", enqueueReleaseEvent, nil)
+	suspendReleaseEventClaim(t, s, c, boundary)
+	recorded, err := s.SettleUnrecordedRelease(context.Background(), "legion", rootIssue, rel.Release, time.Now().UTC(), nil)
+	if err != nil || recorded {
+		t.Fatalf("settle unrecorded release: recorded %t, err %v", recorded, err)
+	}
+	var marks, records int
+	err = s.Pool().QueryRow(context.Background(), `select
+		(select count(*) from issue_releases where id = $1),
+		(select count(*) from pod_releases where issue_release_id = $1)`, rel.Release).Scan(&marks, &records)
+	if err != nil || marks != 0 || records != 0 {
+		t.Fatalf("settled release: marks %d, records %d, err %v; want neither", marks, records, err)
+	}
+	assertReleaseEvents(t, s, 0)
+}
+
+func TestConcurrentForgetKeepsTheSuspendedReleaseSession(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	s, c, boundary, rel := releaseEventFixture(t)
+	s.PublishWorkerEvents("LEGION", enqueueReleaseEvent, nil)
+	tx, err := s.Pool().BeginTx(ctx, pgx.TxOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	c.State, c.SuspendedBy = supervise.StateSuspended, supervise.SuspendedByReleased
+	if err := s.PutClaimTx(ctx, tx, c); err != nil {
+		t.Fatal(err)
+	}
+	var holder int32
+	if err := tx.QueryRow(ctx, `select pg_backend_pid()`).Scan(&holder); err != nil {
+		t.Fatal(err)
+	}
+	forget := c
+	forget.Session = ""
+	forgetCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	done := make(chan error, 1)
+	go func() { done <- s.PutClaim(forgetCtx, forget) }()
+	if !testwait.Holds(20*time.Second, 20*time.Millisecond, func() bool { return blockedBy(t, s, holder) }) {
+		t.Fatal("forget did not wait for the suspension's claim lock")
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-done; err != nil {
+		t.Fatalf("forget session: %v", err)
+	}
+	got, found, err := s.ReadClaim(ctx, c.Token)
+	if err != nil || !found || got.Session != "" {
+		t.Fatalf("claim after forget = %+v, found %t, err %v; want no session", got, found, err)
+	}
+	if err := s.ReleaseSuspendedClaim(ctx, "legion", rootIssue, c.Token, boundary); err != nil {
+		t.Fatal(err)
+	}
+	if _, wrote, err := s.RecordPodRelease(ctx, rel); err != nil || !wrote {
+		t.Fatalf("record release after forget: wrote %t, err %v", wrote, err)
+	}
+	assertReleaseEvents(t, s, 1)
 }

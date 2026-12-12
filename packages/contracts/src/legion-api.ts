@@ -2307,6 +2307,7 @@ export const legionWorkerMessage = z.object({
             message: "a resumed launch names its session; a fresh launch resumes none",
           }),
         z.object({ kind: z.literal("prompt"), ...workerIdentity, reason: nonEmptyString }),
+        z.object({ kind: z.literal("prompt_result"), ...workerIdentity, outcome: nonEmptyString }),
         z.object({ kind: z.literal("release"), ...workerIdentity, pod: z.string() }),
         z.object({ kind: z.literal("end"), ...workerIdentity }),
       ])

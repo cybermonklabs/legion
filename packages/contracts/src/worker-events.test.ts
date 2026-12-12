@@ -28,6 +28,13 @@ test("worker events use their own subject and carry each lifecycle kind", () => 
         start: "fresh",
       },
       { kind: "prompt", issue: "LEGION-1", role: "implementer", session: "s1", reason: "start" },
+      {
+        kind: "prompt_result",
+        issue: "LEGION-1",
+        role: "implementer",
+        session: "s1",
+        outcome: "sent",
+      },
       { kind: "release", issue: "LEGION-1", role: "implementer", session: "s1", pod: "pod1" },
       { kind: "end", issue: "LEGION-1", role: "implementer", session: "s1" },
       {

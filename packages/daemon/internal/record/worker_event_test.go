@@ -62,3 +62,27 @@ func TestAReleaseWithAnUnreadPodSaysSoWithoutRefusingTheRelease(t *testing.T) {
 		t.Fatalf("pod = %v, present %t; want an explicitly unread pod", value, ok)
 	}
 }
+
+func TestPromptResultRetainsOutcomeInOutbox(t *testing.T) {
+	now := time.Now()
+	event := WorkerEvent{Project: "LEGION", Run: "run-1", At: now, Events: []WorkerEventItem{{
+		Kind: "prompt_result", Issue: "LEGION-1", Role: "implementer", Session: "session-1", Outcome: "refused",
+	}}}
+	row, err := NewOutboxRow("LEGION", event, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var message struct {
+		Events []map[string]any `json:"events"`
+	}
+	if err := json.Unmarshal(row.Payload, &message); err != nil {
+		t.Fatal(err)
+	}
+	if len(message.Events) != 1 || message.Events[0]["kind"] != "prompt_result" || message.Events[0]["outcome"] != "refused" {
+		t.Fatalf("stored events = %+v", message.Events)
+	}
+	event.Events[0].Outcome = ""
+	if _, err := NewOutboxRow("LEGION", event, now); err == nil {
+		t.Fatal("prompt result without outcome was accepted")
+	}
+}

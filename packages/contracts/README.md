@@ -65,7 +65,10 @@ The payload names the project, daemon run, event time and an array of events.
 Launches name the issue, role, session, requested model selector and daemon release.
 A pod launch also names its worker image; a tmux launch has no image.
 Resumed launches name the session resumed.
-Prompts name their reason, releases name the pod, and ends name the session.
+Each prompt records the decision to send and its reason.
+A separate prompt result records `sent`, `refused`, or the send error after the call returns.
+A prompt without a result has an unknown outcome.
+Releases name the pod, and ends name the session.
 An empty pod name means the runtime could not read its identity.
 
 ## GitHub Topic Hierarchy
