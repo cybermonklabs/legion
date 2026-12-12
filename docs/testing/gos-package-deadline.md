@@ -10,8 +10,8 @@ go test -timeout 20m ./internal/dispatch/api
 
 A Legion issue pod does not run that whole package: the shared issue prompt (`packages/daemon/internal/prompts/roles/pod.md`) says what the pod runs and where the rest goes.
 
-CI runs that package under `-race` in `envoy-go-race-api`, the job that runs it by itself, which gives it 70 minutes (`.github/workflows/ci-job-envoy-go-race-api.yaml`, which holds that job's steps);
-`envoy-go` leaves it out of its unit legs, and `text-checks` runs its nineteen source-guard tests by name.
+CI runs that package under `-race` as three test targets in the `test-arm64` legs, `api_test`, `api_group1_test` and `api_group2_test`, each with a hard deadline of 4,200 seconds (`deadline = 4200` in `packages/envoy/internal/dispatch/api/BUILD.bazel`);
+its source-guard tests run by name as targets of their own in the same legs.
 `docs` runs under `-race` in `envoy-go-race-docs`, which gives it 60.
 A command that runs one of its tests by name (`-run`) needs no deadline of its own.
 Run it alone rather than beside the module's other Postgres-backed packages:
