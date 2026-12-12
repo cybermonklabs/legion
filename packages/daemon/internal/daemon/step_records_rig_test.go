@@ -61,6 +61,12 @@ type stepRecordsRig struct {
 	github           *stepRecordsGitHub
 	issues           []walkIssue
 	claims           map[claim.Token]*stepClaimant
+	// sessions is the session the walk registers each claim it names under the first time it
+	// registers it (workerOf), in place of a random one: the session a rebuilt case's world.json
+	// records that claim registered under at the cut (rigWorldFile.Sessions). workerOf takes a
+	// claim's session out once it registers it, so a fresh session of that claim takes a random
+	// one, as a claim it does not name and a spawn of a new session (attach) do. nil names none.
+	sessions map[claim.Token]string
 	// reviews counts the reviews published, which numbers each.
 	reviews int
 	// waits names the claim of each agent's request that began its wait for the claim's machine
@@ -1353,8 +1359,9 @@ func (r *stepRecordsRig) worker(role claim.Role) *stepClaimant {
 }
 
 // workerOf is role's claimant on issue, an issue of the tree of the walk's issue: the one already
-// registered, or the launch the daemon makes now, registered and ready under a session of its own.
-// Its shim counts the agent's calls (dialCountingShim).
+// registered, or the launch the daemon makes now, registered and ready under a session of its own:
+// the one sessions names for its claim the first time, else a random one. Its shim counts the
+// agent's calls (dialCountingShim).
 func (r *stepRecordsRig) workerOf(issue string, role claim.Role) *stepClaimant {
 	t := r.t
 	t.Helper()
@@ -1367,7 +1374,12 @@ func (r *stepRecordsRig) workerOf(issue string, role claim.Role) *stepClaimant {
 	r.built.mu.Lock()
 	address := r.built.address
 	r.built.mu.Unlock()
-	c := &stepClaimant{r: r, token: token, issue: issue, tree: launch.Tree, role: role, session: "ses_" + string(role) + "_" + randomSuffix(t)[:6], model: stepRecordsModel,
+	session := "ses_" + string(role) + "_" + randomSuffix(t)[:6]
+	if recorded, ok := r.sessions[token]; ok {
+		session = recorded
+		delete(r.sessions, token)
+	}
+	c := &stepClaimant{r: r, token: token, issue: issue, tree: launch.Tree, role: role, session: session, model: stepRecordsModel,
 		setModel: stepRecordsModel, bootToken: launch.BootToken, sh: dialCountingShim(t, address, launch.BootToken), prompts: make(chan shimwire.Prompt, 8)}
 	c.secret = c.register(launch.BootToken)
 	sh, d := c.sh, r.d

@@ -16,6 +16,7 @@ import {
   CaseDispatch,
   CaseEvidence,
   CaseInput,
+  CaseSessions,
   caseIdentity,
   manualPassAt,
   pullBaseProblem,
@@ -74,6 +75,7 @@ const StagedCase = z.strictObject({
         .optional(),
       input: CaseInput.optional(),
       evidence: CaseEvidence.optional(),
+      sessions: CaseSessions.optional(),
     })
     .superRefine((world, context) => {
       if (world.phase !== undefined && world.moment !== "notice")
@@ -334,7 +336,7 @@ async function writeCaseWorld(
 ): Promise<void> {
   const { world, source } = caseIdentity(bundle.id);
   try {
-    const { role, moment, steps, pull, anchors, github, input, evidence } = bundle.world;
+    const { role, moment, steps, pull, anchors, github, input, evidence, sessions } = bundle.world;
     requireCaseEvidence({ id: bundle.id, world, evidence, anchors });
     // Before anything is written: the label daemon must record a stacked case's base pull request
     // before its boot, and refuses a world.json that lacks it (caseBasePull).
@@ -445,6 +447,7 @@ async function writeCaseWorld(
       rootPhase,
       child: child === undefined ? undefined : { issue: child.key, title: child.title },
       mergeForward: world === "merge-defect" ? true : undefined,
+      sessions,
       case: {
         id: bundle.id,
         source,

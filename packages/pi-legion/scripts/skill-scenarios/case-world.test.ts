@@ -1011,6 +1011,51 @@ test("a person-order case carries its evidence and no other case does; a tree-me
   ).toContain("world.role: tree-merge requires architect");
 });
 
+// Catches: a world that gives a session to a role that is no worker role of the issue, or an empty
+// session, built into a world.json whose claim the label daemon would register under it; and a
+// tree-merge case's sessions lost on the way to world.json, or a world.json that names sessions
+// where the case gives none.
+test("a case's world gives sessions to the issue's worker roles alone, and world.json carries them", () => {
+  const tree = {
+    ...bundle,
+    id: "W17-6-example",
+    task: "Issue: DEMO-7. Phase: merging.",
+    world: {
+      ...bundle.world,
+      role: "architect",
+      moment: "tree-merge",
+      evidence: {
+        personOrder: { expect: "merge", holders: ["#3924"], head: "c".repeat(40), jump: true },
+      },
+    },
+  };
+  const withSessions = (sessions: object) => ({ ...tree, world: { ...tree.world, sessions } });
+  for (const [sessions, refusal] of [
+    [
+      { architect: "ses_architect" },
+      "world.sessions names architect, which is no worker role of the issue: only planner, implementer, tester, reviewer, merger",
+    ],
+    [{ reviewer: "" }, "world.sessions gives a role an empty session"],
+  ] as const) {
+    const refused = build(withSessions(sessions));
+    expect({ code: refused.result.exitCode, stderr: refused.result.stderr.toString() }).toEqual({
+      code: 1,
+      stderr: expect.stringContaining(refusal),
+    });
+    expect(existsSync(refused.output)).toBe(false);
+  }
+  const sessions = { reviewer: "01a2371b-c863-7555-ad24-32422e2bffcc" };
+  const given = build(withSessions(sessions));
+  expect({ code: given.result.exitCode, stderr: given.result.stderr.toString() }).toEqual({
+    code: 0,
+    stderr: "",
+  });
+  expect(readForwardWorld(given.output).sessions).toEqual(sessions);
+  const none = build(tree);
+  expect(none.result.exitCode).toBe(0);
+  expect(readForwardWorld(none.output)).not.toHaveProperty("sessions");
+});
+
 test("a retro-closed bundle must capture every ancestor up to the root", () => {
   const parent = "/api/v1/issues/DEMO-5";
   const root = "/api/v1/issues/DEMO-3";

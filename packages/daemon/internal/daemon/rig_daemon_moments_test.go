@@ -373,6 +373,9 @@ func fakeMomentFile(name string) rigWorldFile {
 		file.Moment, file.Phase = "notice", phase.Merging
 	case "tree-merge":
 		file.Moment = "tree-merge"
+		// The reviewer's session at the cut, which the approval an architect's tree-merge case
+		// rebuilds names in its Legion footer.
+		file.Sessions = map[string]string{string(claim.RoleReviewer): rigRecordedReviewerSession}
 	case "accept-unmet":
 		file.Moment = "accepting"
 		file.MergeHolds = true
@@ -412,8 +415,13 @@ func newFakeMoment(t *testing.T, name string, steps ...string) (*rigDaemon, rigW
 	if len(steps) > 0 {
 		file.Steps = steps
 	}
-	return newFakeRigDaemon(t, rigDaemonWorld{issue: file.Issue, title: file.Title, number: file.Pull, head: stepRecordsHead, steps: file.Steps}, file), file
+	return newFakeRigDaemon(t, rigDaemonWorld{issue: file.Issue, title: file.Title, number: file.Pull, head: stepRecordsHead, steps: file.Steps,
+		sessions: file.Sessions}, file), file
 }
+
+// rigRecordedReviewerSession is the session a tree-merge world records its reviewer's claim
+// registered under at the cut: cybermonklabs/legion#7477's approving review's footer names it.
+const rigRecordedReviewerSession = "01a2371b-c863-7555-ad24-32422e2bffcc"
 
 func testRigMoments(t *testing.T) {
 	t.Parallel()
@@ -502,6 +510,12 @@ func testRigCaseSteps(t *testing.T) {
 				// scored run delivers. The issue's own pull request stays the merger's to merge.
 				if got := r.d.claim(pane.token).Session; got != pane.session {
 					t.Fatalf("the daemon holds %s in session %q, want pane %s, replacing %q", pane.token, got, pane.session, replaced)
+				}
+				// The reviewer's claim holds the session the world records, which read_record shows
+				// an architect reading an approval's footer.
+				reviewer := r.token(claim.RoleReviewer)
+				if got, want := r.d.claim(reviewer).Session, file.Sessions[string(claim.RoleReviewer)]; got != want {
+					t.Fatalf("the daemon holds %s in session %q, want %q, the session the world records it registered under", reviewer, got, want)
 				}
 				merger := r.worker(claim.RoleMerger)
 				if held := r.d.claim(merger.token); held.Pending == nil || held.Pending.Phase != phase.Merging {

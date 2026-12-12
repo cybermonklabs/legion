@@ -6,7 +6,8 @@
  * A world's directory holds:
  *   world.json      the case ID and source, head and base, issue, pull request and moment, a
  *                   stacked case's base pull request (CaseBase), the checks the rig records as
- *                   passed, and the case-specific scoring evidence
+ *                   passed, the sessions of the issue's worker claims at the cut (CaseSessions),
+ *                   and the case-specific scoring evidence
  *   spec.md         the issue's spec
  *   verification.md the issue's Verification document, when it has one
  *   dispatch.json   the captured issue, related issues, documents and comments for a rebuilt case
@@ -30,6 +31,27 @@ export const CaseInput = z.discriminatedUnion("kind", [
   z.strictObject({ kind: z.literal("comment"), body: nonEmpty, issue: issueKey.optional() }),
   z.strictObject({ kind: z.literal("envoy"), message: nonEmpty }),
 ]);
+
+/** The worker roles of an issue: the roles whose claims a case's world may give the sessions of
+ * (CaseSessions). */
+const WORKER_ROLES = ["planner", "implementer", "tester", "reviewer", "merger"] as const;
+
+/** The session id each worker role's claim of the case's issue registered under at the cut, by
+ * role. The label daemon registers the claim its walk makes of a role named here under that session
+ * rather than a random one (rig_daemon_pane_test.go, rigWorldFile.Sessions), so `read_record`'s
+ * `workers.<role>.claim.session` shows the recorded session: an approving review's Legion footer
+ * names its reviewer's session, which an architect reads against that claim. A key that is no
+ * worker role, or an empty session, is refused. */
+export const CaseSessions = z.partialRecord(
+  z.enum(WORKER_ROLES),
+  z.string().min(1, "world.sessions gives a role an empty session"),
+  {
+    error: (issue) =>
+      issue.code === "invalid_key"
+        ? `world.sessions names ${String(issue.input)}, which is no worker role of the issue: only ${WORKER_ROLES.join(", ")}`
+        : undefined,
+  }
+);
 
 export const CaseEvidence = z.strictObject({
   failedCheck: nonEmpty.optional(),
@@ -297,6 +319,7 @@ const ForwardWorldFile = z.strictObject({
   passes: z.array(nonEmpty),
   item: z.literal(1),
   mergeForward: z.literal(true).optional(),
+  sessions: CaseSessions.optional(),
   evidence: CaseEvidence.optional(),
   parent: forwardIssueKey.optional(),
   rootIssue: forwardIssueKey.optional(),

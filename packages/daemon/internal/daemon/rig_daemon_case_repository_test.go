@@ -270,7 +270,8 @@ func TestRigDaemonCaseStackedSiblingBase(t *testing.T) {
 // or the rig refuses the world before anything starts (readRigWorld), as forward-world.ts's
 // caseBaseProblem refuses a staged case; and the pull request the daemon seeds (caseBasePull)
 // comes from those fields alone, never from the branch's name, with no field missing given a value
-// of the rig's.
+// of the rig's. readRigWorld refuses as well world.json's sessions where they name a role that is
+// no worker role of the issue or an empty session, as forward-world.ts's CaseSessions does.
 func TestRigWorldCaseBase(t *testing.T) {
 	t.Parallel()
 	const repository = "example-org/case-repo"
@@ -328,12 +329,21 @@ func TestRigWorldCaseBase(t *testing.T) {
 
 	// The rig reads world.json with readRigWorld before it starts anything.
 	dir := t.TempDir()
+	withSessions := func(sessions map[string]string) rigWorldFile {
+		given := world("merge-stacked", nil)
+		given.Sessions = sessions
+		return given
+	}
 	for _, tc := range []struct {
 		name, refusal string
 		world         rigWorldFile
 	}{
 		{"a whole record", "", world("merge-stacked", nil)},
 		{"no record", "merge-stacked needs the open pull request of another issue", world("merge-stacked", none)},
+		{"each worker role's session", "", withSessions(map[string]string{"planner": "ses_p", "implementer": "ses_i", "tester": "ses_t", "reviewer": "ses_r", "merger": "ses_m"})},
+		{"the architect's session", `sessions names "architect", which is no worker role of the issue`, withSessions(map[string]string{"architect": "ses_a"})},
+		{"a step's name that names no role", `sessions names "acceptance", which is no worker role of the issue`, withSessions(map[string]string{"acceptance": "ses_a"})},
+		{"an empty session", "sessions gives the reviewer an empty session", withSessions(map[string]string{"reviewer": ""})},
 	} {
 		data, err := json.Marshal(tc.world)
 		if err != nil {

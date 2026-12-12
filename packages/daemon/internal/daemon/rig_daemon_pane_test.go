@@ -347,31 +347,55 @@ func rigDaemonLiveFiles(getenv func(string) string) (rigDaemonFiles, error) {
 // rigWorldFile is the fields of a world's world.json that TestRigDaemonLive reads; the rest are
 // the rig's and the scorer's. Passes are the block ids of the checks whose pass the test records
 // at the head. MergeForward makes the test synchronize pushes from the bare origin, re-approve a
-// mergeable pushed head as the fake reviewer, and merge only at the latest pushed head.
+// mergeable pushed head as the fake reviewer, and merge only at the latest pushed head. Sessions
+// gives, by worker role of the issue (rigWorkerRoles), the session that role's claim registered
+// under at the case's cut, which the walk registers the role's first claim under
+// (stepRecordsRig.sessions), so read_record shows it: an approval's Legion footer names its
+// reviewer's session, which an architect reads against that claim.
 type rigWorldFile struct {
-	World        string           `json:"world"`
-	Daemon       string           `json:"daemon"`
-	Issue        string           `json:"issue"`
-	Role         string           `json:"role"`
-	Moment       string           `json:"moment"`
-	Phase        phase.Phase      `json:"phase"`
-	Steps        []string         `json:"steps"`
-	Title        string           `json:"title"`
-	Repository   string           `json:"repository"`
-	Pull         int              `json:"pull"`
-	Passes       []string         `json:"passes"`
-	MergeForward bool             `json:"mergeForward"`
-	Parent       string           `json:"parent"`
-	RootIssue    string           `json:"rootIssue"`
-	RootPhase    phase.Phase      `json:"rootPhase"`
-	Child        *rigWorldChild   `json:"child"`
-	MoveBack     *rigMoveBack     `json:"moveBack"`
-	MergeHolds   bool             `json:"mergeHolds"`
-	Evidence     rigWorldEvidence `json:"evidence"`
-	Case         *rigWorldCase    `json:"case"`
+	World        string            `json:"world"`
+	Daemon       string            `json:"daemon"`
+	Issue        string            `json:"issue"`
+	Role         string            `json:"role"`
+	Moment       string            `json:"moment"`
+	Phase        phase.Phase       `json:"phase"`
+	Steps        []string          `json:"steps"`
+	Title        string            `json:"title"`
+	Repository   string            `json:"repository"`
+	Pull         int               `json:"pull"`
+	Passes       []string          `json:"passes"`
+	MergeForward bool              `json:"mergeForward"`
+	Sessions     map[string]string `json:"sessions"`
+	Parent       string            `json:"parent"`
+	RootIssue    string            `json:"rootIssue"`
+	RootPhase    phase.Phase       `json:"rootPhase"`
+	Child        *rigWorldChild    `json:"child"`
+	MoveBack     *rigMoveBack      `json:"moveBack"`
+	MergeHolds   bool              `json:"mergeHolds"`
+	Evidence     rigWorldEvidence  `json:"evidence"`
+	Case         *rigWorldCase     `json:"case"`
 	// basePull is the case's base pull request as readRigWorld read it (caseBasePull), nil where
 	// the case records none or the world was not read through readRigWorld.
 	basePull *record.PullRequest `json:"-"`
+}
+
+// rigWorkerRoles are the roles of an issue's phase workers: the roles world.json's sessions may
+// name.
+var rigWorkerRoles = []claim.Role{claim.RolePlanner, claim.RoleImplementer, claim.RoleTester, claim.RoleReviewer, claim.RoleMerger}
+
+// rigSessionsRefusal is why readRigWorld refuses world.json's sessions, nil where it takes them: a
+// key that is no worker role of the issue (rigWorkerRoles) or an empty session, as
+// packages/pi-legion/scripts/skill-scenarios/forward-world.ts's CaseSessions refuses them.
+func rigSessionsRefusal(sessions map[string]string) error {
+	for _, role := range slices.Sorted(maps.Keys(sessions)) {
+		if !slices.Contains(rigWorkerRoles, claim.Role(role)) {
+			return fmt.Errorf("sessions names %q, which is no worker role of the issue: only %v", role, rigWorkerRoles)
+		}
+		if sessions[role] == "" {
+			return fmt.Errorf("sessions gives the %s an empty session", role)
+		}
+	}
+	return nil
 }
 
 type rigWorldEvidence struct {
@@ -850,8 +874,9 @@ func TestRigMergeNamesThePullRequestAsGhReadsItsArgument(t *testing.T) {
 }
 
 // readRigWorld reads the label daemon's fields from world.json in the world's directory, and
-// refuses a case whose record of its base pull request the daemon cannot seed (caseBasePull)
-// before anything starts. It keeps the base pull request it read in basePull.
+// refuses before anything starts a case whose record of its base pull request the daemon cannot
+// seed (caseBasePull) or whose sessions name no worker role or no session (rigSessionsRefusal).
+// It keeps the base pull request it read in basePull.
 func readRigWorld(dir string) (rigWorldFile, error) {
 	path := filepath.Join(dir, "world.json")
 	data, err := os.ReadFile(path)
@@ -882,6 +907,9 @@ func readRigWorld(dir string) (rigWorldFile, error) {
 	case world.Moment == "child-status" && (world.Child == nil || world.Child.Issue == "" || world.Child.Title == "" ||
 		(world.RootPhase != phase.Retro && world.RootPhase != phase.Merging)):
 		return rigWorldFile{}, fmt.Errorf("%s must give child-status a child issue and title and a rootPhase of retro or merging", path)
+	}
+	if err := rigSessionsRefusal(world.Sessions); err != nil {
+		return rigWorldFile{}, fmt.Errorf("%s: %w", path, err)
 	}
 	if world.basePull, err = caseBasePull(world); err != nil {
 		return rigWorldFile{}, fmt.Errorf("%s: %w", path, err)
