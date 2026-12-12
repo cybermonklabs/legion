@@ -318,6 +318,30 @@ const ISSUE_PATCH_MEMBERS = {
   external_links: { form: "links", copied: true },
 } as const satisfies Record<string, { form: "pointer" | "raw" | "links"; copied: boolean }>;
 
+/** The fields an update names, in issue_patch.go issueFieldsNamed's order: a pointer member
+ *  present and not null, a raw member present even as null. The rank's place, which Dispatch also
+ *  answers where an update writes a rank, is not named: the stand-in moves no rank. */
+function updateFieldsNamed(input: Json): string[] {
+  const pointer = (member: string) => input[member] != null;
+  const raw = (member: string) => Object.hasOwn(input, member);
+  const named: [string, boolean][] = [
+    ["title", pointer("title")],
+    ["status", pointer("status")],
+    ["labels", pointer("labels") || pointer("labels_add")],
+    ["priority", raw("priority")],
+    ["assignee", raw("assignee")],
+    ["route", pointer("route")],
+    ["parent", raw("parent")],
+    ["blocked_by", pointer("blocked_by")],
+    ["advances", pointer("advances")],
+    ["components", raw("components")],
+    ["repo", raw("repo")],
+    ["due_date", raw("due_date")],
+    ["external_links", pointer("external_links")],
+  ];
+  return named.filter(([, writes]) => writes).map(([field]) => field);
+}
+
 /** A closed issue takes only a rank, components, existing links or a reopening status. */
 function refuseClosedUpdate(issue: Json, input: Json, status: string | undefined): void {
   const links = Array.isArray(input.external_links) ? input.external_links : undefined;
@@ -531,6 +555,14 @@ export class ReplayWrites {
       throw refusal(400, "INVALID_STATUS", "status is not in the Legion lifecycle");
     const issue = this.memory.known(key, "update");
     refuseClosedUpdate(issue, input, status);
+    // What the update found (issueUpdated's previous): each field it names as the issue's read
+    // spelled it before the write, with advances_revision beside advances (issueFieldValues).
+    const before = this.memory.issueAnswer(key);
+    const previous: Json = {};
+    for (const field of updateFieldsNamed(input)) {
+      previous[field] = before[field] ?? null;
+      if (field === "advances") previous.advances_revision = before.advances_revision ?? null;
+    }
     const now = this.memory.now();
     const fields: Json = {};
     for (const [member, { copied }] of Object.entries(ISSUE_PATCH_MEMBERS)) {
@@ -555,7 +587,11 @@ export class ReplayWrites {
     markSpecWriter(this.#parser, met);
     this.memory.patchIssue(key, { ...fields, updated_at: now });
     this.memory.countWrite(key);
-    return new Answer(200, { ...this.memory.issueAnswer(key), ...this.memory.advice(key) });
+    return new Answer(200, {
+      ...this.memory.issueAnswer(key),
+      previous,
+      ...this.memory.advice(key),
+    });
   }
 
   #claim(key: string, actor: Json, release: boolean): Answer {
