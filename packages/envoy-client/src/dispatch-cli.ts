@@ -4,7 +4,6 @@ import { fileURLToPath } from "node:url";
 import {
   askgateState,
   bytesDigest,
-  configRequiresMarker,
   consumeMarker,
   type FileDigest,
   fileOperands,
@@ -777,6 +776,7 @@ export async function runDispatchCli(
   // whatever ran the CLI. A session no live process records needs none.
   let uploadBytes: Uint8Array | undefined;
   if (gatedWrite(parsed.tool, parsed.args, io.cwd)) {
+    const configWrite = parsed.tool === "dispatch_config";
     const notCalled = `dispatch ${commandName(parsed.tool)} was not called:`;
     try {
       const gate = askgateState(dir);
@@ -830,12 +830,9 @@ export async function runDispatchCli(
                 ? parsed.args
                 : { ...parsed.args, content: new TextDecoder().decode(uploadBytes) }
             );
-        if (
-          !spent.ok &&
-          (gate.mode === "block" || configRequiresMarker(parsed.tool, parsed.args))
-        ) {
+        if (!spent.ok && (gate.mode === "block" || configWrite)) {
           return refuse(
-            configRequiresMarker(parsed.tool, parsed.args)
+            configWrite
               ? `${notCalled} AskGate is on for this session, and ${spent.why}. ${CONFIG_MARKER_REFUSAL}`
               : spent.changed === undefined
                 ? `${notCalled} AskGate is on for this session, and ${spent.why}. ${LITERAL_FORM} Send the write again in that form, as a bash call of its own.`

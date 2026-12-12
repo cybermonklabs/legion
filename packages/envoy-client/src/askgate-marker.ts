@@ -139,15 +139,6 @@ export function uploadIsDocument(args: Readonly<Record<string, unknown>>, cwd: s
   return MARKDOWN_PATH.test(resolve(cwd, path));
 }
 
-/** Config writes need a literal-call marker even when AskGate is in warn mode. */
-export function configRequiresMarker(
-  tool: string,
-  args: Readonly<Record<string, unknown>>
-): boolean {
-  const { action } = args;
-  return tool === "dispatch_config" && (action === "set" || action === "unset");
-}
-
 /**
  * The one predicate of a gated write, the gate's and the CLI's: `ask`, `message`, `edit-ask`,
  * `answer`, `comment`, the four corrections (`edit-comment`, `delete-comment`, `edit-message`,
@@ -162,7 +153,7 @@ export function gatedWrite(
 ): boolean {
   // `=== true`, so a name on Object's prototype (`constructor`) is no gated tool.
   if (ALWAYS_GATED[tool] === true) return true;
-  if (tool === "dispatch_config") return configRequiresMarker(tool, args);
+  if (tool === "dispatch_config") return args.action === "set" || args.action === "unset";
   const { spec } = args;
   if (tool === "dispatch_issue") return spec !== undefined;
   if (tool === "dispatch_artifact") return uploadIsDocument(args, cwd);
