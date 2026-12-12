@@ -2713,3 +2713,73 @@ go run ./scripts/bus-split replay --base <the old main> --head <the new main> --
 The old main is the split commit's parent, or the new main of the last such merge, since T(H)
 stands in the merge for the new main. Every conflict it prints is resolved by hand in that merge,
 as above, and the pull request body names each such merge.
+
+## consumer-snapshot.sh
+
+Records, before a change to Envoy's bus merges, what is deployed and where each consumer of the production store stands: the store's identity and every consumer of every stream, with its position.
+After the deploy, the same read is compared with this one.
+Each consumer that is not a session's `s-<session>` consumer must stand with the same name and settings, and with a delivered position and an ack floor at or past the snapshot's.
+Session consumers are made and reaped by design, so they are left out of that comparison only, never out of the snapshot.
+
+```bash
+packages/envoy/scripts/consumer-snapshot.sh read --context <kube-context> --out snapshot.json [--token-file <path>] [--inbox-prefix <prefix>]
+packages/envoy/scripts/consumer-snapshot.sh check snapshot.json
+```
+
+`read` writes one new file and never overwrites one.
+The file holds:
+
+- the UTC times the read began and ended (`started_at`, `finished_at`);
+
+- the deployment read (`deployments`): for `envoy` and `dispatch`, each Deployment and StatefulSet with its kind, name and namespace, and the name and image of each container and init container, from `kubectl get deploy,statefulset -n <namespace> -o json`;
+
+- the commit of each `ghcr.io/cybermonklabs/legion/` image that read names (`revisions`).
+  These images are pinned by digest, with no commit in their tag, so `read` takes the commit from the image's own `org.opencontainers.image.revision` label (`packages/envoy/docker/Dockerfile`).
+  It reads the label from GHCR with an anonymous pull token: first the image index at the digest, then its first `linux` manifest, then that manifest's config blob.
+  An image of any other registry keeps its digest alone;
+
+- the NATS read (`nats`): every page of `$JS.API.STREAM.NAMES`, and for each stream listed its `$JS.API.STREAM.INFO` answer and every page of its `$JS.API.CONSUMER.LIST`, session consumers included.
+  Each answer is kept as the server gave it, undecoded, with the `nats` CLI's exit status and its standard error, so a read that the identity's grant refuses is recorded with its refusal.
+
+The NATS read runs in the one-off Job that `legacy-subjects-gate.sh` runs in namespace `envoy`.
+The Job uses the nats-box image that gate pins, and the ServiceAccount, `NATS_URLS` and NATS credential of `envoy/envoy-listener` as it is deployed.
+`--token-file <path>` and `--inbox-prefix <prefix>` mean what they mean for the gate.
+Production's listener presents a projected token, so give `--token-file` the path that the Deployment's `NATS_SERVICE_TOKEN_FILE` names.
+The Job's script is `lib/legacy-subjects-gate-nats.sh` up to that script's first read, so it reads with the same `request` and `next_page` and names the credential as the gate does.
+The snapshot's own reads come after that part.
+`read` makes no write to NATS.
+The only Kubernetes object it changes is that Job, which it deletes after it reads the log, and then it checks that the Job is gone.
+It prints `READ` or `UNREAD` for each part, and exits 0 when it read every part, 1 when the file lacks a part, and 2 on a usage error, which reads nothing.
+It needs kubectl with a context that may read Deployments and StatefulSets in `envoy` and `dispatch`, and may create, read, read the logs of and delete Jobs and pods in `envoy`.
+Where your identity cannot make the NATS read, report the missing grant: the check cannot pass without that read.
+
+`check` passes a file only when it is a whole snapshot:
+
+- both times are present and in order;
+
+- the deployment read names at least one Deployment in each namespace, each item has an image, and each legion image has a 40-hex revision;
+
+- the NATS read's log ends with its last line;
+
+- the stream list is complete by its pages and holds `ENVOY_NOTIFICATIONS`;
+
+- each listed stream has its info answer, or a recorded refusal.
+  The answer holds `created` and its first and last sequence.
+  On `ENVOY_NOTIFICATIONS` it also holds the stream id (`config.metadata` `envoy_stream_id`), which no other stream carries;
+
+- each stream's consumer pages are contiguous by offset, each page beginning at the last item of the page before, and their consumers number the first page's `total`.
+  On `ENVOY_NOTIFICATIONS` that total is above 0;
+
+- each consumer has a name, a filter, an ack policy, a delivered position and an ack floor.
+
+It prints each legion image's revision (`REVISION`), each stream with its id and consumer count (`STREAM`), each refused read (`REFUSED`), which you name in your result for the architect to judge, and each missing part (`INCOMPLETE`).
+Its last line is `COMPLETE` (exit 0) or `INCOMPLETE` (exit 1).
+A file that is no snapshot of this version exits 2.
+
+`consumer-snapshot.test.sh` is the check's negative control.
+It runs `check` on `testdata/consumer-snapshot/snapshot.json`, which must pass.
+Then it runs `check` on four copies of that file, each of which must fail: one with a consumer removed, one with a consumer's ack floor removed, one with the start time removed, and one with a legion image's revision removed.
+`testdata/consumer-snapshot/capture.sh` makes the fixture by running `read` itself.
+The deployment read and the revisions come from production and GHCR.
+For the NATS read, the Job's own script runs against a local nats-server (`internal/testnats/cmd/natsd`) with three streams made by `nats` commands, behind a stand-in kubectl.
+Where the repository does not already hold the name of a Deployment or StatefulSet, the capture replaces that name with a placeholder.
