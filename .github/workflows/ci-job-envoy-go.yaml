@@ -210,7 +210,7 @@ jobs:
   # why: .github/ci-notes/ci.md#why-envoys-go-tests-run-in-legs
   envoy-go-alone:
     name: envoy-go (alone share)
-    if: fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['envoy-go']['alone'] != null
+    if: github.event_name != 'pull_request' && fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['envoy-go']['alone'] != null
     runs-on: ubuntu-24.04-arm
     # Each go test's -timeout must fire before the runner cancels the job, so a hung test prints
     # the dump that names it. The lines run one after another, each under its own 10-minute
@@ -239,26 +239,7 @@ jobs:
       JOB_TIMEOUT_MINUTES: 195 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
       DISPATCH_TEST_DATABASE_URL: postgres://postgres:ci@localhost:5432/postgres?sslmode=disable
       BROKER_TEST_DATABASE_URL: postgres://postgres:ci@localhost:5432/postgres?sslmode=disable
-      BAZEL_UNIT: envoy-go/alone
-      BAZEL_TARGETS: >-
-        //packages/envoy/cmd/cipher:cipher_alone_test
-        //packages/envoy/internal/cipher/secretstore/gcp:gcp_alone_test
-        //packages/envoy/cmd/dispatch:dispatch_alone_test
-        //packages/envoy/internal/dispatch/duty:duty_alone_test
-        //packages/envoy/internal/dispatch/architecture:architecture_alone_test
-        //packages/envoy/internal/dispatch/outbox:outbox_alone_test
-        //packages/envoy/internal/dispatch/embedqueue:embedqueue_alone_test
-        //packages/envoy/internal/dispatch/textversions:textversions_alone_test
-        //packages/envoy/loadtest:loadtest_alone_test
-        //packages/envoy/internal/cistore:cistore_alone_test
-        //packages/envoy/internal/pglisten:pglisten_alone_test
-        //packages/envoy/internal/legionagents:legionagents_alone_test
-        //packages/envoy/internal/dispatch/delivery:delivery_alone_test
-        //packages/envoy/internal/dispatch/store/storetest:storetest_alone_test
-        //packages/envoy/internal/cipher/natscallout:natscallout_alone_test
-        //packages/envoy/internal/dispatch/api:api_alone_test
-        //packages/envoy/internal/dispatch/docs:docs_alone_test
-        //packages/envoy/internal/topology/realhub:realhub_test
+      CONFIGURED_GROUP: envoy-go/alone
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -326,8 +307,6 @@ jobs:
           job: envoy-go
           changes: ${{ inputs.ci-ok-changes }}
           unit: alone
-          go-cpu-exec: .github/scripts/go-cpu-exec.py
-          flags: --test_timeout=600
       # why: .github/ci-notes/ci.md#the-round-trips-of-each-envoy-go-jobs-postgres
       - name: Report the round trips
         if: always()
@@ -359,7 +338,7 @@ jobs:
   # The rest of the plain run the race build cannot make, beside the legs.
   envoy-go-race-impossible:
     name: envoy-go (race-impossible share)
-    if: fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['envoy-go']['race-impossible'] != null
+    if: github.event_name != 'pull_request' && fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['envoy-go']['race-impossible'] != null
     runs-on: ubuntu-24.04-arm
     # why: .github/ci-notes/ci-job-envoy-go.md#why-the-race-impossible-step-and-job-have-these-timeouts
     # 2 setup + 3 Postgres + 12 Bazel + 3 CPU record + 7 round-trip probe = 27 minutes.
@@ -385,12 +364,7 @@ jobs:
       JOB_TIMEOUT_MINUTES: 27 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
       DISPATCH_TEST_DATABASE_URL: postgres://postgres:ci@localhost:5432/postgres?sslmode=disable
       BROKER_TEST_DATABASE_URL: postgres://postgres:ci@localhost:5432/postgres?sslmode=disable
-      BAZEL_UNIT: envoy-go/race-impossible
-      BAZEL_TARGETS: >-
-        //packages/envoy/internal/bus:bus_norace_test
-        //packages/envoy/internal/dispatch/api:api_norace_test
-        //packages/envoy/internal/dispatch/api:api_pg_stat_test
-        //packages/envoy/internal/dispatch/docs:docs_norace_test
+      CONFIGURED_GROUP: envoy-go/race-impossible
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -472,8 +446,6 @@ jobs:
           job: envoy-go
           changes: ${{ inputs.ci-ok-changes }}
           unit: race-impossible
-          go-cpu-exec: .github/scripts/go-cpu-exec.py
-          flags: --test_timeout=480 --test_env=DISPATCH_PG_STAT_DATABASE_URL=postgres://postgres:ci@localhost:5433/postgres?sslmode=disable
       # why: .github/ci-notes/ci.md#the-round-trips-of-each-envoy-go-jobs-postgres
       - name: Report the round trips
         if: always()
@@ -535,17 +507,7 @@ jobs:
       JOB_TIMEOUT_MINUTES: 45 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
       DISPATCH_TEST_DATABASE_URL: postgres://postgres:ci@localhost:5432/postgres?sslmode=disable
       BROKER_TEST_DATABASE_URL: postgres://postgres:ci@localhost:5432/postgres?sslmode=disable
-      BAZEL_UNIT: envoy-go/skips
-      BAZEL_TARGETS: >-
-        //packages/envoy/cmd/cipher:cipher_backend_count_test
-        //packages/envoy/internal/cipher/api:api_backend_count_test
-        //packages/envoy/scripts:database_skips_test
-        //packages/envoy/cmd/dispatch-route-adopt:dispatch-route-adopt_test
-        //packages/envoy:go_vet_modellive_agentloop
-        //packages/envoy:go_vet_moto_cipher
-        //packages/envoy:go_vet_cipher_no_kubernetes
-        //packages/envoy:go_vet_cipher_no_google
-        //packages/envoy:go_vet_cipher_no_github
+      CONFIGURED_GROUP: envoy-go/skips
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -601,8 +563,6 @@ jobs:
           job: envoy-go
           changes: ${{ inputs.ci-ok-changes }}
           unit: skips
-          go-cpu-exec: .github/scripts/go-cpu-exec.py
-          flags: --test_timeout=900
       # Count each reached backend-count test's passes on every store in the registry via
       # backend-count.sh --report over Bazel's GO_TEST_WRAP_TESTV=1 test.log. A result Bazel reused
       # keeps an earlier run's test.log, so only a result this run executed is counted (its
@@ -700,17 +660,8 @@ jobs:
       # The runner VM is discarded after the job, so testcontainers' Ryuk reaper has nothing to
       # clean up, and its image would be one more registry pull a test could fail on.
       TESTCONTAINERS_RYUK_DISABLED: "true"
-      BAZEL_UNIT: envoy-go/natslive
-      BAZEL_TARGETS: >-
-        //packages/envoy/internal/testnats:testnats_test
-        //packages/envoy/internal/bus:bus_test
-        //packages/envoy/internal/cipher/natscallout:natscallout_test
-        //packages/envoy/natsgrant:natsgrant_test
-        //packages/envoy/cmd/listener:listener_test
-      BAZEL_UNIT_2: envoy-go/natslive-plain
-      BAZEL_TARGETS_2: >-
-        //packages/envoy/internal/integration:integration_test
-        //packages/envoy/scripts:callout_check_stack_test
+      CONFIGURED_GROUP: envoy-go/natslive
+      CONFIGURED_GROUP_2: envoy-go/natslive-plain
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -763,18 +714,6 @@ jobs:
             packages/envoy/internal/testnats/nats.go LegacyImage
             packages/envoy/internal/testnats/nats.go VMHubImage
             packages/envoy/internal/tests3/seaweedfs.go Image
-      # Only what the natslive tag adds across the five packages
-      # (.github/ci-notes/ci.md#how-the-changes-job-selects-jobs-and-targets-with-bazel).
-      - name: List the natslive-tagged tests to run
-        id: tagged-tests
-        if: fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['envoy-go']['natslive'] != null
-        run: |
-          f1=$(.github/scripts/go-tagged-tests.sh natslive packages/envoy/internal/testnats)
-          f2=$(.github/scripts/go-tagged-tests.sh natslive packages/envoy/internal/bus)
-          f3=$(.github/scripts/go-tagged-tests.sh natslive packages/envoy/internal/cipher/natscallout)
-          f4=$(.github/scripts/go-tagged-tests.sh natslive packages/envoy/natsgrant)
-          f5=$(.github/scripts/go-tagged-tests.sh natslive packages/envoy/cmd/listener)
-          echo "filter=$f1,$f2,$f3,$f4,$f5" >> "$GITHUB_OUTPUT"
       # why: .github/ci-notes/ci.md#the-round-trips-of-each-envoy-go-jobs-postgres
       - name: Time round trips to the idle service and start the round-trip probe
         timeout-minutes: 5
@@ -790,8 +729,6 @@ jobs:
           job: envoy-go
           changes: ${{ inputs.ci-ok-changes }}
           unit: natslive
-          go-cpu-exec: .github/scripts/go-cpu-exec.py
-          flags: --config=natslive --test_filter=${{ steps.tagged-tests.outputs.filter }} --test_timeout=600 --test_env=TESTCONTAINERS_RYUK_DISABLED
       - name: Integration test envoy and prove the hub behind the NATS auth service
         if: fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['envoy-go']['natslive-plain'] != null
         env:
@@ -802,8 +739,6 @@ jobs:
           job: envoy-go
           changes: ${{ inputs.ci-ok-changes }}
           unit: natslive-plain
-          go-cpu-exec: .github/scripts/go-cpu-exec.py
-          flags: --test_timeout=360
       # why: .github/ci-notes/ci.md#the-round-trips-of-each-envoy-go-jobs-postgres
       - name: Report the round trips
         if: always()
