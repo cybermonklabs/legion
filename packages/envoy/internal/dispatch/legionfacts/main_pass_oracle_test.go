@@ -107,29 +107,35 @@ var rewrittenReads = []rewrittenRead{
 	{"metrics' readObservations", "read_observations.sql",
 		`select issue_key, field, value::text, observed_at from legion_observations where project = $1 and issue_key = any($2) order by issue_key, field, observed_at`},
 	{"workflowstore's IssuesPlans", "issues_plans.sql", normalizedSQL(`
-		select t.seq, t.to_id, n.id, n.attributes, n.made_at,
+		select t.seq, k.key, n.id, n.attributes, n.made_at,
 			case when v.kind = 'tasks' then v.to_id::jsonb end,
 			case when v.kind = 'version' then v.to_id::bigint end,
 			v.at, null::bigint
-		from graph_tuples t join graph_nodes n on n.kind = t.from_kind and n.id = t.from_id
+		from (select distinct unnest($1::text[])) k (key)
+		cross join lateral (select part.seq, part.from_kind, part.from_id from graph_tuples part
+		where part.to_kind = 'issue' and part.to_id = k.key and part.kind = 'part_of'
+			and part.from_kind = 'plan' and part.asserted
+		order by part.from_id) t
+		join graph_nodes n on n.kind = t.from_kind and n.id = t.from_id
 		left join graph_tuples v on v.from_kind = n.kind and v.from_id = n.id
 			and v.kind in ('tasks', 'version') and v.to_kind = 'value' and v.asserted
-		where t.to_kind = 'issue' and t.to_id = any($1) and t.kind = 'part_of'
-			and t.from_kind = 'plan' and t.asserted
 		union all
 		select null, k.key, null, null, null, null, null, null, (select count(*)
-		from graph_tuples part, lateral (select 1 from graph_tuples t
-			where t.from_kind = part.from_kind and t.from_id = part.from_id) tuples
+		from (select part.seq, part.from_kind, part.from_id from graph_tuples part
 		where part.to_kind = 'issue' and part.to_id = k.key and part.kind = 'part_of'
-			and part.from_kind = 'plan' and part.asserted)
+			and part.from_kind = 'plan' and part.asserted
+		order by part.from_id) part, lateral (select 1 from graph_tuples t
+			where t.from_kind = part.from_kind and t.from_id = part.from_id) tuples)
 		from unnest($1::text[]) k (key)
 	`)},
 	{"workflowstore's IssuesSteps", "issues_steps.sql", normalizedSQL(`
-		select t.to_id, n.id, n.attributes, (select count(*) from (select 1 from graph_tuples t where t.from_kind = n.kind and t.from_id = n.id) own)
-		from graph_tuples t
+		select k.key, n.id, n.attributes, (select count(*) from (select 1 from graph_tuples t where t.from_kind = n.kind and t.from_id = n.id) own)
+		from (select distinct unnest($1::text[])) k (key)
+		cross join lateral (select part.seq, part.from_kind, part.from_id from graph_tuples part
+		where part.to_kind = 'issue' and part.to_id = k.key and part.kind = 'part_of'
+			and part.from_kind = 'step' and part.asserted
+		order by part.from_id) t
 		join graph_nodes n on n.kind = t.from_kind and n.id = t.from_id
-		where t.to_kind = 'issue' and t.to_id = any($1) and t.kind = 'part_of'
-			and t.from_kind = 'step' and t.asserted
 	`)},
 	{"legionfacts' sessionIssues", "session_issues.sql", normalizedSQL(`
 		select false as filed, issue.project_key, issue.key, '' as session, '' as role, '' as filer, 0::bigint as id

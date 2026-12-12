@@ -2,6 +2,7 @@ package legionfacts
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -9,14 +10,16 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/legion/legiontest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
 
-// workflowInboundIndex is the index the plans and runs reads of a pass probe an issue's part_of
-// tuples through (workflowstore.IssuesPlans, readSteps and issueTuplesOf): keyed by the issue, the
-// relation and the near end's kind, so a probe reads the part_of tuples of one kind's nodes of the
-// issue alone, where graph_tuples_as_of_in, keyed by the issue and the relation alone, reads every
-// part_of tuple into it and filters the other kind's out row by row.
+// workflowInboundIndex is the index the reads of an issue's plans and runs probe an issue's part_of
+// tuples through (workflowstore's issueParts, which IssuesPlans, readSteps, NewestPlan and
+// issueTuplesOf read by): keyed by the issue, the relation and the near end's kind, so a probe
+// reads the part_of tuples of one kind's nodes of the issue alone, where graph_tuples_as_of_in,
+// keyed by the issue and the relation alone, reads every part_of tuple into it and filters the
+// other kind's out row by row.
 const workflowInboundIndex = "graph_tuples_workflow_inbound"
 
 // TestThePlansAndRunsReadsProbeAnIssueThroughTheWorkflowInboundIndex holds the plans and runs reads
@@ -26,7 +29,11 @@ const workflowInboundIndex = "graph_tuples_workflow_inbound"
 // explained with the arguments it was sent with, under the plan for its values and under the
 // generic plan, both with sequential scans off. Every scan of graph_tuples whose index condition
 // names to_id - each probe of an issue's part_of tuples - must read through
-// graph_tuples_workflow_inbound, and each statement must hold such a probe.
+// graph_tuples_workflow_inbound, and each statement must hold such a probe. No pass sends
+// workflowstore's NewestPlan or IssueRunsRevision, the API's reads of one issue's newest plan and
+// of its runs' revision, so after the pages each reads each of the first tree's three issues on a
+// traced pool, and each statement of graph_tuples it sent is held to the same check under both
+// plans.
 func TestThePlansAndRunsReadsProbeAnIssueThroughTheWorkflowInboundIndex(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -86,36 +93,67 @@ func TestThePlansAndRunsReadsProbeAnIssueThroughTheWorkflowInboundIndex(t *testi
 	}
 	defer connection.Release()
 	explain := &explainer{t: t}
+	// requireProbes holds each statement of the read name, sent where where says, to the check under
+	// each plan.
+	requireProbes := func(name, where string, sent []timedStatement) {
+		if len(sent) == 0 {
+			t.Errorf("%s: %s sent no statement of the read", name, where)
+			return
+		}
+		for _, mode := range planModes {
+			for _, statement := range sent {
+				plan := explain.explain(mode, database.Pool, connection, statement.SQL, statement.Args)
+				var probes []string
+				for _, node := range explaintest.Nodes(t, plan) {
+					if !strings.HasPrefix(node.Index, "graph_tuples") || !strings.Contains(node.IndexCond, "to_id") {
+						continue
+					}
+					probes = append(probes, node.Index)
+					if node.Index != workflowInboundIndex {
+						t.Errorf("%s, %s %s: probes an issue's part_of tuples through %s (%s), want %s, which keys them by the near end's kind:\n%s",
+							name, where, mode.name, node.Index, node.IndexCond, workflowInboundIndex, explaintest.Outline(t, plan))
+					}
+				}
+				if len(probes) == 0 {
+					t.Errorf("%s, %s %s: no scan of graph_tuples probes an issue's part_of tuples by an index condition on to_id:\n%s",
+						name, where, mode.name, explaintest.Outline(t, plan))
+					continue
+				}
+				t.Logf("%s, %s %s: probes an issue's part_of tuples through %v", name, where, mode.name, probes)
+			}
+		}
+	}
 	reads := boundedReads(database.Pool)
 	for _, page := range []tracedPage{narrow, admission} {
 		for _, name := range []string{"plans", "runs"} {
-			sent := sentRead(page, readNamed(t, reads, name))
-			if len(sent) == 0 {
-				t.Errorf("%s: %s sent no statement of the read", name, page.name)
-				continue
+			requireProbes(name, page.name, sentRead(page, readNamed(t, reads, name)))
+		}
+	}
+
+	// NewestPlan and IssueRunsRevision, the API's reads of one issue's newest plan and of its runs'
+	// revision, which no pass sends: each reads each of the first tree's three issues on a traced
+	// pool, and each statement of graph_tuples it sent is held to the same check.
+	tracer := &timedTracer{}
+	traced := storetest.Traced(t, database.Pool, tracer, nil)
+	for _, read := range []struct {
+		name string
+		read func(issue string) error
+	}{{"NewestPlan", func(issue string) error {
+		_, err := workflowstore.NewestPlan(ctx, traced, issue)
+		return err
+	}}, {"IssueRunsRevision", func(issue string) error {
+		_, err := workflowstore.IssueRunsRevision(ctx, traced, issue)
+		return err
+	}}} {
+		for _, issue := range []string{root, implemented, open} {
+			before := len(tracer.Statements())
+			if err := read.read(issue); err != nil {
+				t.Fatalf("%s of %s: %v", read.name, issue, err)
 			}
-			for _, mode := range planModes {
-				for _, statement := range sent {
-					plan := explain.explain(mode, database.Pool, connection, statement.SQL, statement.Args)
-					var probes []string
-					for _, node := range explaintest.Nodes(t, plan) {
-						if !strings.HasPrefix(node.Index, "graph_tuples") || !strings.Contains(node.IndexCond, "to_id") {
-							continue
-						}
-						probes = append(probes, node.Index)
-						if node.Index != workflowInboundIndex {
-							t.Errorf("%s, %s %s: probes an issue's part_of tuples through %s (%s), want %s, which keys them by the near end's kind:\n%s",
-								name, page.name, mode.name, node.Index, node.IndexCond, workflowInboundIndex, explaintest.Outline(t, plan))
-						}
-					}
-					if len(probes) == 0 {
-						t.Errorf("%s, %s %s: no scan of graph_tuples probes an issue's part_of tuples by an index condition on to_id:\n%s",
-							name, page.name, mode.name, explaintest.Outline(t, plan))
-						continue
-					}
-					t.Logf("%s, %s %s: probes an issue's part_of tuples through %v", name, page.name, mode.name, probes)
-				}
-			}
+			sent := slices.DeleteFunc(tracer.Statements()[before:], func(statement timedStatement) bool {
+				return !strings.Contains(compactSQL(statement.SQL), "graph_tuples")
+			})
+			requireProbes(read.name, "the read of "+issue, sent)
 		}
 	}
 }

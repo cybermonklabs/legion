@@ -113,14 +113,13 @@ func readSteps(ctx context.Context, q store.Queryer, keys []string, counted bool
 
 // NewestPlan answers the plan of one issue's newest run: the plan node of the issue of the highest
 // generation, as ProjectPlans picks it (MadePlan.newerThan), nil where the issue has none. It reads
-// the `part_of` tuples into the issue as IssuesSteps does, so it costs the issue's own plans alone.
+// the `part_of` tuples into the issue by the probe IssuesPlans reads them by (issueParts), so it
+// costs the issue's own plans alone.
 func NewestPlan(ctx context.Context, q store.Queryer, issue string) (*Plan, error) {
 	rows, err := q.Query(ctx, `
 		select n.id, n.attributes, n.made_at
-		from graph_tuples t
+		from `+issueParts(KindPlan, "$1")+` t
 		join graph_nodes n on n.kind = t.from_kind and n.id = t.from_id
-		where t.to_kind = '`+KindIssue+`' and t.to_id = $1 and t.kind = '`+RelationPartOf+`'
-			and t.from_kind = '`+KindPlan+`' and t.asserted
 	`, issue)
 	if err != nil {
 		return nil, fmt.Errorf("read the plan of %s: %w", issue, err)
@@ -590,33 +589,35 @@ func RunTuplesOf(issue string) string {
 // issueTuplesOf is the SQL term that counts the tuples of the nodes of kind nodeKind of one issue,
 // the issue whose key the SQL expression issue gives: every value tuple and every relation of each
 // node of that kind that an asserted `part_of` tuple ties to that issue (nodeTuples). It reads the
-// `part_of` tuples of nodes of that kind into the issue through graph_tuples_workflow_inbound, keyed
-// by the issue, the relation and the near end's kind, whose predicate the literal to_kind and
-// nodeKind imply, so it reads the issue's own nodes of that kind and their tuples and nothing else.
+// `part_of` tuples of nodes of that kind into the issue by issueParts' probe of
+// graph_tuples_workflow_inbound, so it reads the issue's own nodes of that kind and their tuples
+// and nothing else.
 func issueTuplesOf(nodeKind, issue string) string {
 	return `(select count(*)
-		from graph_tuples part, lateral (` + nodeTuples("part.from_kind", "part.from_id") + `) tuples
-		where part.to_kind = '` + KindIssue + `' and part.to_id = ` + issue + ` and part.kind = '` + RelationPartOf + `'
-			and part.from_kind = '` + nodeKind + `' and part.asserted)`
+		from ` + issueParts(nodeKind, issue) + ` part, lateral (` + nodeTuples("part.from_kind", "part.from_id") + `) tuples)`
 }
 
 // issueParts is the subquery of the asserted `part_of` tuples of the nodes of kind nodeKind into
-// one issue, the issue whose key the SQL expression issue gives, a column of the statement's keys:
-// each tuple's seq and near end, in the order of the near end's id. Its where names all four
-// leading columns of graph_tuples_workflow_inbound, keyed by the issue, the relation and the near
-// end's kind, whose predicate the literal to_kind and nodeKind imply, so the index reads the
-// issue's `part_of` tuples of that kind and no other child of the issue. Its readers probe it once
-// for each distinct key, so a key their list holds twice answers its tuples once.
+// one issue, the issue whose key the SQL expression issue gives: each tuple's seq and near end, in
+// the order of the near end's id. Each read of this package that finds an issue's plans or runs by
+// their `part_of` tuples reads them by it (IssuesSteps, IssuesPlans, NewestPlan and issueTuplesOf,
+// which PlanTuplesOf, RunTuplesOf and IssueRunsRevision read). Its where names all four leading
+// columns of graph_tuples_workflow_inbound, keyed by the issue, the relation and the near end's
+// kind, whose predicate the literal to_kind and nodeKind imply, so the index reads the issue's
+// `part_of` tuples of that kind and no other child of the issue. IssuesSteps and IssuesPlans probe
+// it once for each distinct key of their list, so a key the list holds twice answers its tuples
+// once.
 //
-// The order is what holds the read to that index. A subquery with an order is not pulled up into
-// the statement, so the planner plans it once for a key it does not know and probes it once for
-// each key, under the plan for the statement's values as under its generic plan; and of the
-// indexes keyed by the issue only graph_tuples_workflow_inbound holds one kind's tuples in that
-// order, where graph_tuples_as_of_in, keyed by the issue, the relation and the moment, reads
-// every `part_of` tuple into the issue and needs a sort of what its filter keeps. Without the
-// order the choice was a tie: a probe of a few rows costs the planner the same through either
-// index, and a read of `to_id = any($1)` over seven issues took graph_tuples_as_of_in under the
-// plan for its values, each index's probe estimated at one row and a cost of 16.87 (measured).
+// The order is what holds the read to that index. Of the indexes keyed by the issue only
+// graph_tuples_workflow_inbound holds one kind's tuples in that order, where
+// graph_tuples_as_of_in, keyed by the issue, the relation and the moment, reads every `part_of`
+// tuple into the issue and needs a sort of what its filter keeps; and a subquery with an order is
+// not pulled up into the statement that reads it, so the planner keeps the order, and where issue
+// is a column of that statement it plans the probe once for a key it does not know, under the plan
+// for the statement's values as under its generic plan. Without the order the choice was a tie: a
+// probe of a few rows costs the planner the same through either index, and a read of
+// `to_id = any($1)` over seven issues took graph_tuples_as_of_in under the plan for its values,
+// each index's probe estimated at one row and a cost of 16.87 (measured).
 func issueParts(nodeKind, issue string) string {
 	return `(select part.seq, part.from_kind, part.from_id from graph_tuples part
 		where part.to_kind = '` + KindIssue + `' and part.to_id = ` + issue + ` and part.kind = '` + RelationPartOf + `'
