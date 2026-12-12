@@ -357,7 +357,8 @@ func monitorGet(url string) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	defer resp.Body.Close()
+	// ReadAll reports incomplete input; closing its read-only body cannot alter the bytes read.
+	defer func() { _ = resp.Body.Close() }()
 	body, err := io.ReadAll(resp.Body)
 	if err != nil {
 		return nil, err
@@ -670,7 +671,11 @@ func refusedRouteLogin(t *testing.T, local string, port int) string {
 	dialer := net.Dialer{LocalAddr: &net.TCPAddr{IP: net.ParseIP(local)}, Timeout: 5 * time.Second}
 	conn, err := dialer.Dial("tcp", net.JoinHostPort("127.0.0.1", strconv.Itoa(port)))
 	require.NoError(t, err)
-	defer conn.Close()
+	defer func() {
+		if err := conn.Close(); err != nil {
+			t.Errorf("close the refused route: %v", err)
+		}
+	}()
 	require.NoError(t, conn.SetDeadline(time.Now().Add(5*time.Second)))
 	reader := bufio.NewReader(conn)
 	info, err := reader.ReadString('\n')
@@ -707,7 +712,11 @@ func requireNoStrayReaches(t *testing.T, name, host string, port int) {
 		t.Logf("a client at %s reaches nothing (%v); %s listens at %s", stray, err, name, own)
 		return
 	}
-	defer conn.Close()
+	defer func() {
+		if err := conn.Close(); err != nil {
+			t.Errorf("close the stray connection: %v", err)
+		}
+	}()
 	awaitAnswers(t, conn)
 	info, err := bufio.NewReader(conn).ReadString('\n')
 	require.NoError(t, err, "the listener at %s sent no whole line, so whether it is %s is unknown", stray, name)
@@ -720,7 +729,11 @@ func firstLine(t *testing.T, address string) string {
 	t.Helper()
 	conn, err := (&net.Dialer{}).DialContext(testwait.Context(t), "tcp", address)
 	require.NoError(t, err)
-	defer conn.Close()
+	defer func() {
+		if err := conn.Close(); err != nil {
+			t.Errorf("close the INFO connection: %v", err)
+		}
+	}()
 	awaitAnswers(t, conn)
 	line, err := bufio.NewReader(conn).ReadString('\n')
 	require.NoError(t, err)
@@ -734,7 +747,11 @@ func strayRouteLogin(t *testing.T, s *stagedServer) {
 	t.Helper()
 	conn, err := net.DialTimeout("tcp", net.JoinHostPort("127.0.0.1", strconv.Itoa(s.route)), 5*time.Second)
 	require.NoError(t, err)
-	defer conn.Close()
+	defer func() {
+		if err := conn.Close(); err != nil {
+			t.Errorf("close the stray route: %v", err)
+		}
+	}()
 	require.NoError(t, conn.SetDeadline(time.Now().Add(5*time.Second)))
 	reader := bufio.NewReader(conn)
 	_, err = reader.ReadString('\n')
@@ -751,7 +768,11 @@ func clientLine(t *testing.T, s *stagedServer, text string) string {
 	t.Helper()
 	conn, err := net.DialTimeout("tcp", net.JoinHostPort(s.host, strconv.Itoa(s.client)), 5*time.Second)
 	require.NoError(t, err)
-	defer conn.Close()
+	defer func() {
+		if err := conn.Close(); err != nil {
+			t.Errorf("close the forged-line client: %v", err)
+		}
+	}()
 	require.NoError(t, conn.SetDeadline(time.Now().Add(5*time.Second)))
 	reader := bufio.NewReader(conn)
 	_, err = reader.ReadString('\n')

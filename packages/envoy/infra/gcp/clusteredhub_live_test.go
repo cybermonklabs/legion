@@ -738,7 +738,6 @@ func startFirstTime(t *testing.T, what string, attempt func() ([]*cmdtest.Proces
 	require.NoError(t, err, "the first start of %s", what)
 }
 
-// awaitReady waits for ready to return nil while p runs, and returns an error once p exits first.
 // Only the test binary's deadline bounds the wait (testwait.Until): a server that a loaded machine
 // starts late costs the test time, not its result.
 func awaitReady(t *testing.T, name string, p *cmdtest.Process, ready func(*cmdtest.Process) error) error {
@@ -780,7 +779,8 @@ func getJSON(url string, into any) error {
 	if err != nil {
 		return err
 	}
-	defer resp.Body.Close()
+	// Decoding or the status reports the read's result; closing its read-only body cannot alter it.
+	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusOK {
 		return fmt.Errorf("GET %s: %s", url, resp.Status)
 	}
@@ -866,12 +866,12 @@ func (s *hubServer) authorizedUser(t *testing.T, conn *natsgo.Conn) string {
 // count is how often the server's output holds text.
 func (s *hubServer) count(text string) int { return strings.Count(s.proc.Output.String(), text) }
 
-// within calls check until it returns nil, and returns how long that took; a check that never
-// returns nil fails the test with its last error when every wait of this binary gives up.
+// Only the binary's deadline bounds a fact; a loaded machine can delay it without changing it.
 func within(t *testing.T, what string, check func() error) time.Duration {
 	t.Helper()
 	start := time.Now()
-	testwait.Until(t, what, func() (error, bool) {
+	// Until returns only when check succeeds; earlier errors are its failure diagnostic.
+	_ = testwait.Until(t, what, func() (error, bool) {
 		err := check()
 		return err, err == nil
 	})
@@ -984,7 +984,8 @@ func scrape(port int) ([]promSeries, error) {
 	if err != nil {
 		return nil, err
 	}
-	defer resp.Body.Close()
+	// ReadAll reports incomplete input; closing its read-only body cannot alter the bytes read.
+	defer func() { _ = resp.Body.Close() }()
 	body, err := io.ReadAll(resp.Body)
 	if err != nil {
 		return nil, err
@@ -1058,8 +1059,6 @@ func seriesNames(series []promSeries) []string {
 	return names
 }
 
-// awaitLastSeqs waits for the exporters on ports to report want last_seq series of stream, each
-// value, and returns them.
 func awaitLastSeqs(t *testing.T, ports []int, stream string, want int, value float64) map[string]float64 {
 	t.Helper()
 	var got map[string]float64
@@ -1353,14 +1352,8 @@ func TestClusteredNatsHubCluster(t *testing.T) {
 	require.NoError(t, err)
 	var acked, retries atomic.Int64
 	published := make(chan error, 1)
-	// The publisher publishes messages 1 to pauseAt and waits for each acknowledgement. It then
-	// sends message pauseAt+1 without waiting for its acknowledgement and closes outstanding, and
-	// holds there until resume, which the test closes once the stream's leader has been killed. So
-	// at the kill one publish is outstanding (unanswered, or stored and its answer not yet read),
-	// as a producer's is when its leader dies mid-run, however long the steps before the kill take.
-	// After resume it publishes that message again with the same MsgId, as a producer that saw no
-	// acknowledgement does, and the stream's duplicate window must keep it once: the case the
-	// exactly-once check below guards.
+	// Holding a publish across the kill proves the leader dies mid-run regardless of scheduling.
+	// Reusing its MsgId after the kill exercises deduplication when its first answer was lost.
 	outstanding, resume := make(chan struct{}), make(chan struct{})
 	const pauseAt = 200
 	var firstAnswer atomic.Value
@@ -1460,12 +1453,8 @@ func TestClusteredNatsHubCluster(t *testing.T) {
 	t.Logf("(b) SIGKILL to %s, which led %s's Raft group %s, at %s",
 		killed.name, r3, group, killedAt.Format("2006/01/02 15:04:05.000000"))
 	atKill := acked.Load()
-	// The leader dies mid-run: the publisher holds message pauseAt+1 outstanding, with pauseAt of
-	// the run's messages acknowledged and the rest still to publish.
 	require.EqualValues(t, pauseAt, atKill, "the leader dies mid-run: the publisher is held at message %d, with %d of %d acknowledged, while its leader is killed",
 		pauseAt+1, atKill, messages)
-	// Every message after this one is published into the outage and the elections that follow,
-	// whatever either costs on the day; message pauseAt+1 is published again first.
 	close(resume)
 	for _, s := range survivors {
 		l, _, err := s.metaCluster()
@@ -1477,18 +1466,8 @@ func TestClusteredNatsHubCluster(t *testing.T) {
 		t.Logf("(b) %s names the JetStream meta leader %q, read %s after the kill", s.name, l, since)
 	}
 	var newLeader string
-	// nats-server v2.15.1's Raft waits a random 4-9 s without the leader's heartbeat before a
-	// follower campaigns (server/raft.go, minElectionTimeoutDefault and maxElectionTimeoutDefault).
-	// A candidate writes its term and its vote for itself to disk before it sends its vote request
-	// (requestVote, writeTermVote). When the other survivor's timer fires inside that window, both
-	// are candidates in one term, each refuses the other (processVoteRequest), and the group waits
-	// for a second draw: a split vote. Measured: 13 of 12,482 runs of this phase in a scratch
-	// harness took a second round, every one a split vote, one of them at 15.40 s; CI run
-	// 43462859890 failed this wait at 15 s with the same signature. One
-	// round is at most 9 s plus 0.8 s (maxCampaignTimeoutDefault), the campaign of a survivor that
-	// refused a candidate with a shorter log. This wait sits through every round the election
-	// takes, and so does the publisher, which retries each message until this binary runs out of
-	// time.
+	// A split vote starts another random 4-9 s election round (nats-server server/raft.go).
+	// Neither the election nor the publisher should fail because several rounds were needed.
 	within(t, "a new stream leader after the SIGKILL", func() error {
 		l, err := streamLeader()
 		if err != nil {

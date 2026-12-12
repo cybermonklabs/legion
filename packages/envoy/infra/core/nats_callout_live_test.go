@@ -120,7 +120,8 @@ func (r *calloutRig) startOn(t *testing.T, config string, answerDelay time.Durat
 func connectWhenUp(t *testing.T, server, seed string, options ...natsgo.Option) *natsgo.Conn {
 	t.Helper()
 	var conn *natsgo.Conn
-	testwait.Until(t, fmt.Sprintf("the NATS server at %s to accept the seed's user", server), func() (error, bool) {
+	// Until returns only after the dial succeeds; any earlier error is its failure diagnostic.
+	_ = testwait.Until(t, fmt.Sprintf("the NATS server at %s to accept the seed's user", server), func() (error, bool) {
 		var err error
 		conn, err = testnats.ConnectSeed(t, server, seed, options...)
 		return err, err == nil
