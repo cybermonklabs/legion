@@ -13,6 +13,7 @@ import (
 	"strconv"
 	"time"
 
+	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 )
 
@@ -215,15 +216,18 @@ func minutesBetween(a, b time.Time) float64 {
 	return float64(b.Sub(a)) / float64(time.Minute)
 }
 
-// concluded is a run that concluded success or failure: the run-success denominator. A cancelled
+// concluded is a run in the pass or fail class: the run-success denominator. A cancelled
 // run is not a deploy attempt (dora.ts:61-63).
 func concluded(run Run) bool {
-	return run.Conclusion != nil &&
-		(*run.Conclusion == delivery.DeliveryRunConclusionSuccess || *run.Conclusion == delivery.DeliveryRunConclusionFailure)
+	if run.Conclusion == nil {
+		return false
+	}
+	class := cievidence.Conclusion(*run.Conclusion).Class()
+	return class == cievidence.ClassPass || class == cievidence.ClassFail
 }
 
 func cancelled(run Run) bool {
-	return run.Conclusion != nil && *run.Conclusion == delivery.DeliveryRunConclusionCancelled
+	return run.Conclusion != nil && cievidence.Conclusion(*run.Conclusion).Class() == cievidence.ClassCancelled
 }
 
 func Midnight(t time.Time) time.Time {
