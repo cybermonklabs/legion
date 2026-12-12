@@ -618,7 +618,7 @@ gate_facts() {
   PYTHONDONTWRITEBYTECODE=1 python3 - "$script_dir" "$script_dir/../workflows" "$1" "$2" "$3" <<'PY'
 import json, pathlib, re, sys, yaml
 sys.path.insert(0, sys.argv.pop(1))
-from ci_ok_classes import pull_request_held_back
+from ci_ok_classes import _needs, pull_request_held_back
 from workflow_expressions import Evaluator, resolved_matrix
 from workflow_conditions import condition_text, enclosed, top_level_conjuncts
 root, caller, legs, removed = pathlib.Path(sys.argv[1]).resolve(), *sys.argv[2:]
@@ -648,9 +648,7 @@ PLANNED = re.compile(r"!cancelled\(\) && needs\.([\w-]+)\.outputs\.([\w-]+) == '
 CI_UNIT_RESULT = "./.github/actions/ci-unit-result"
 def proof_job(job, condition):
     match = PLANNED.fullmatch(condition)
-    needs = job.get("needs")
-    needs = [needs] if isinstance(needs, str) else list(needs or [])
-    if not match or needs != [match[1]] or not isinstance(called.get(match[1]), dict) or units(job):
+    if not match or _needs(job) != [match[1]] or not isinstance(called.get(match[1]), dict) or units(job):
         return False
     proofs = [(step.get("with") or {}).get("proof") for step in job.get("steps") or []
               if isinstance(step, dict) and step.get("uses") == CI_UNIT_RESULT]
