@@ -234,6 +234,9 @@ func readPriorityPageAnswer(t *testing.T, handler http.Handler, target string) d
 // cursor of a row in the lifecycle and two of rows outside it, whose status's place is
 // issueStatusOutsidePlace on the page and null in the listing's text.
 //
+// The complete listing is compared with that same general statement before and after the writes,
+// for the three priorities with and without open, so the shared builder must not truncate it.
+//
 // Negative control: priorityPageQuery ordering the page by `m.created_at` before the rank, which no
 // row of the corpus ties, answers its pages in another order than the listing's, and the test fails
 // naming the first page whose bytes part.
@@ -242,14 +245,14 @@ func TestAPriorityPageAnswersAsTheGeneralListing(t *testing.T) {
 	ctx := context.Background()
 	corpus := seedListCorpus(t)
 	t.Log(corpus.String())
-	pageTrace, generalTrace := &speedTrace{}, &speedTrace{}
+	pageTrace := &speedTrace{}
 	pages, _, _, _ := newRegisteredTestServer(t, testServerOptions{store: corpus.database, tracer: pageTrace, identity: headerIdentity(corpus.database)})
-	general, _, _, generalServer := newRegisteredTestServer(t, testServerOptions{store: corpus.database, tracer: generalTrace, identity: headerIdentity(corpus.database)})
-	generalServer.priorityPageOff = true
+	general, generalTrace := newGeneralListingServer(t, corpus.database)
 	both := priorityPageServers{pages: pages, pageTrace: pageTrace, general: general, generalTrace: generalTrace}
 
 	for _, priority := range corpus.priorities[:3] {
 		for _, open := range []bool{false, true} {
+			both.compareWhole(t, priority, open)
 			for _, limit := range []int{50, priorityPageRows} {
 				both.compareEveryPage(t, priority, open, limit)
 			}
@@ -305,18 +308,18 @@ func TestAPriorityPageAnswersAsTheGeneralListing(t *testing.T) {
 	}
 	t.Logf("after %s's rank moved, %s closed and %s reopened in one transaction", moved, closed, reopened)
 	for _, open := range []bool{false, true} {
+		both.compareWhole(t, largest, open)
 		for _, limit := range []int{50, priorityPageRows} {
 			both.compareEveryPage(t, largest, open, limit)
 		}
 	}
 
 	third := corpus.priorities[2]
-	if tag, err := corpus.database.Pool.Exec(ctx, `
-		update issues set status = 'archived'
-		where key in (select m.issue_key from priority_members m where m.priority_id = $1 order by m.issue_key limit 3)`, third); err != nil || tag.RowsAffected() != 3 {
-		t.Fatalf("move three of %s's members outside the lifecycle: %d rows (%v)", third, tag.RowsAffected(), err)
-	}
+	archivePriorityMembers(t, corpus.database, third, false)
 	both.compareTheTail(t, third, 4)
+	for _, open := range []bool{false, true} {
+		both.compareWhole(t, third, open)
+	}
 }
 
 // priorityPageServers are the two servers a page of one priority's issues is compared on: pages,
@@ -325,6 +328,26 @@ func TestAPriorityPageAnswersAsTheGeneralListing(t *testing.T) {
 type priorityPageServers struct {
 	pages, general          http.Handler
 	pageTrace, generalTrace *speedTrace
+}
+
+// compareWhole holds the complete indexed listing to the independent general statement, with
+// the same byte and order comparison the merge-base checks use and no page cut on either side.
+func (s priorityPageServers) compareWhole(t *testing.T, priority string, open bool) {
+	t.Helper()
+	target := fmt.Sprintf("/api/v1/issues?advances=%s&open=%t", priority, open)
+	response, sent := listingRequest(t, s.pages, s.pageTrace, target)
+	oracle, general := listingRequest(t, s.general, s.generalTrace, target)
+	if sent.sql != priorityPageTexts.stored.unpaged && sent.sql != priorityPageTexts.resolved.unpaged {
+		t.Fatalf("%s sent a statement that is not the complete indexed listing", target)
+	}
+	if general.sql != listingTextsV1.stored.unpaged && general.sql != listingTextsV1.resolved.unpaged {
+		t.Fatalf("%s sent a statement that is not the complete general listing", target)
+	}
+	got, want := answerOf(t, response.Body.Bytes(), false), answerOf(t, oracle.Body.Bytes(), false)
+	if want.total == 0 {
+		t.Fatalf("%s answers no issue, so its complete-listing comparison proves nothing", target)
+	}
+	holdToAnswer(t, target, "the indexed listing's answer", "the general statement's", got, want)
 }
 
 // pageOf reads target of pages, holds the statement it sent to the page's own, and answers it.

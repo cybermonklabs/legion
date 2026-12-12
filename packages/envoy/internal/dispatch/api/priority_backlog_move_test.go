@@ -593,7 +593,7 @@ func backlogMoveAnswers(t *testing.T, database *store.Store, priorities, setup [
 		if err := listed.Scan(row.targets()...); err != nil {
 			t.Fatalf("read a row of the listing: %v", err)
 		}
-		issue, err := row.resolve()
+		issue, err := row.resolveWith(nil)
 		if err != nil {
 			t.Fatalf("resolve a row of the listing: %v", err)
 		}

@@ -204,6 +204,9 @@ func (s *server) startAskRewrite(ctx context.Context, person model.Actor, id str
 		return askRewriteStart{}, project, true, err
 	}
 	s.publish(ctx, event)
+	// The run sends the asking session its side question and appends the rewrite's events after
+	// this answer (runAskRewrite), so the answer cannot name who the write reaches.
+	partialWriteRecipients(ctx)
 	s.detached.Go(func() { s.runAskRewrite(s.postContext(), run) })
 	return askRewriteStart{askID: ask.ID, started: true, rewrite: rewrite}, project, true, nil
 }

@@ -610,13 +610,16 @@ var storedTextReads = map[string]storedTextRead{
 	// the other direction, the items the document cites, whose rows carry none.
 	"GET /api/v2/artifacts/{id}/references": {also: []string{"/api/v2/artifacts/$spec/references"},
 		why: "the drive reads direction=out, whose rows are cited items and carry no excerpt"},
-	// A page of one priority's issues, advances=<id> with a limit and no other filter, is answered
-	// by a statement and a handler of its own (listPriorityPage) once priority_members is filled,
-	// which newStoredTextWorld's fills are, and the drive reads the listing of a project. The
-	// target names the priority alone: read as it asks, it is the listing of that priority's
-	// issues, and its limit variant (shapeVariants) is the page.
+	// A listing of one priority's issues, advances=<id> with no other filter, is answered by a
+	// statement and a read of its own (readPriorityPage) once priority_members is filled, which
+	// newStoredTextWorld's fills are, and the drive reads the listing of a project. The v1 target
+	// names the priority alone: read as it asks, it is the listing of that priority's issues, and
+	// its limit variant (shapeVariants) is the page. GET /api/v2/issues answers a page whatever its
+	// query, so its one target is that priority's page of 50.
 	"GET /api/v1/issues": {also: []string{"/api/v1/issues?advances=$priority"},
-		why: "the drive reads the listing of a project, and a page of one priority's issues is answered by a handler of its own"},
+		why: "the drive reads the listing of a project, and a listing of one priority's issues is answered by a read of its own"},
+	"GET /api/v2/issues": {also: []string{"/api/v2/issues?advances=$priority&limit=50"},
+		why: "the drive reads the listing of a project, and a page of one priority's issues is answered by a read of its own"},
 	// The lenses the seed writes stand on the spec, and the drive reads the lenses on the issue,
 	// which holds none. The read answers a lens whole only where on names the lens itself, so
 	// each of the two is read too: the trade-off with its finding and the pre-mortem with its risk.
@@ -660,10 +663,10 @@ func routeNamed(name string) (apiRoute, bool) {
 // bare list to a request naming neither limit nor offset and the page wrapper to one that names
 // either (issue_page.go, and the route's own Also answer).
 // A row this test never reads is a row of the same shape as the rows it reads, from the same
-// handler. The one filter that hands its rows to a handler of their own is `advances` naming one
-// priority with `limit` on GET /api/v1/issues (listPriorityPage, once priority_members is
-// filled), so a target of the route names that priority (storedTextReads), and its limit variant
-// reads the page.
+// handler. The one filter that hands its rows to a read of their own is `advances` naming one
+// priority on GET /api/v1/issues and GET /api/v2/issues (readPriorityPage, once priority_members
+// is filled), so a target of each route names that priority (storedTextReads), and the v1 route's
+// limit variant reads the page.
 
 // variantKeys are the query keys whose values change which fields an answer holds.
 var variantKeys = []string{"include", "order", "thread", "blocks"}

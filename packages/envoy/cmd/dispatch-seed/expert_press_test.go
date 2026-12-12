@@ -169,7 +169,7 @@ func TestExpertPressSeedProfile(t *testing.T) {
 		typical, busy := open[(len(open)-1)/2], open[len(open)-1]
 		want := fmt.Sprintf("\n  %-32s %s=%d, %s=%d\n", "issue comments", typical.Key, typical.Rows, busy.Key, busy.Rows)
 		var report bytes.Buffer
-		r.plan, r.out = newPlan(r.sizes), &report
+		r.plan, r.out = newPlan(r.sizes, newLegionPlan(r.sizes)), &report
 		if err := r.reportExpertPressSubjects(ctx); err != nil {
 			t.Fatal(err)
 		}
@@ -197,7 +197,8 @@ func TestExpertPressAsksHoldTheirReferenceBudgetAtEveryScale(t *testing.T) {
 		{scale: 0.001, standalone: 11, references: 10, widest: 1},
 		{scale: 0.0025, standalone: 27, references: 25, widest: 1},
 	} {
-		plan := newPlan(newExpertPressSizes(row.scale))
+		s := newExpertPressSizes(row.scale)
+		plan := newPlan(s, newLegionPlan(s))
 		held, standalone, widest := 0, 0, 0
 		for index, ask := range plan.asks {
 			var blockID *string
