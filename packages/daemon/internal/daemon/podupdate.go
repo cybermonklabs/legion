@@ -3154,7 +3154,7 @@ func (s *supervision) bootIssuePodDrift(ctx context.Context, reader runtime.Issu
 		return nil, err
 	}
 	reasons = reasons.Union(slotReasons...)
-	plans := readPodPlanRoles(ctx, s.planRole, s.roleCommits, issue, waiting)
+	plans := s.readPodPlanRoles(ctx, issue, waiting)
 	reasons = reasons.Union(s.waitingStartDrift(issue, pod, waiting, plans)...)
 	merged, err := s.mergedHeadsDrift(ctx, issue, pod)
 	if err != nil {
@@ -4576,7 +4576,7 @@ func (s *supervision) groupDrift(ctx context.Context, issue string, group []supe
 		return podDrift{reading: podUnread}
 	}
 	reasons = reasons.Union(slotReasons...)
-	plans := readPodPlanRoles(ctx, s.planRole, s.roleCommits, issue, waiting)
+	plans := s.readPodPlanRoles(ctx, issue, waiting)
 	if err := plans.err(); err != nil && ctx.Err() == nil {
 		s.log.Warn("supervise: read whether this issue's plan defines the role of a start that waits on its pod; this sweep reads no reason of that start, opens no round over drift that does not break and ends no round found open at the boot, and the next sweep reads the plan again",
 			"issue", issue, "error", err)
@@ -4729,9 +4729,10 @@ type podPlanRoles struct {
 	unread map[claim.Role]bool
 	// reviews is each role of a waiting start that reviews a recorded head on the issue, by the
 	// definition the issue's plan in force gives it, else the deployment's or Legion's
-	// (stepplan.RoleCommits.ReviewsRecordedHead): a start of such a role waits on a pod whose
-	// role-init prepares no recorded review commits for it (waitReasons). A role whose read failed
-	// is not in it, and gives no such reason; its failure is in errs.
+	// (stepplan.Deployment.ReviewsRecordedHead), asked only where the issue's live pod lacks the
+	// role-init that prepares that role's recorded review commits: a start of such a role waits on
+	// that pod (waitReasons). A role whose read failed is not in it, and gives no such reason; its
+	// failure is in errs.
 	reviews map[claim.Role]bool
 	// errs is each failed read's error, in the order the roles were read.
 	errs []error
@@ -4755,24 +4756,50 @@ func (p podPlanRoles) err() error {
 	return errors.Join(p.errs...)
 }
 
-// readPodPlanRoles reads, through read (the daemon's one reader of a role of a plan, so a nil read
-// reads none: planRoleReader.of), whether the plan in force of issue defines the role of each start
-// of waiting that runs in the slot of another name (record.WaitingStart.Slot), each role once. A
-// start named for its role needs no read: its slot is its role. It reads too, through commits (the
-// daemon's roleCommits; nil reads the built-in roles alone), whether the role of each start of
-// waiting reviews a recorded head on issue, each role once, which reads no plan for a role of
-// Legion's.
-func readPodPlanRoles(ctx context.Context, read planRoleReader, commits stepplan.RoleCommits, issue string, waiting []record.WaitingStart) podPlanRoles {
+// readPodPlanRoles reads the role of the plan in force of issue (s.planRole, the daemon's one reader
+// of a role of a plan, so a nil read reads none: planRoleReader.of) of each start of waiting where
+// an answer needs it, each role at most once whatever it is read for: whether the plan defines the
+// role of a start that runs in the slot of another name (record.WaitingStart.Slot) — a start named
+// for its role needs no read, its slot being its role — and whether the role of a start is a review
+// role on issue (s.roles's rule with the plan's role of the name), asked only where the
+// runtime says the issue's live pod lacks the role-init that prepares that role's recorded review
+// commits (runtime.IssuePodReviewCommits, a read of the informers alone): a pod that has it, and a
+// runtime with no issue pods, give no review role's start a reason, so nothing is read for one.
+func (s *supervision) readPodPlanRoles(ctx context.Context, issue string, waiting []record.WaitingStart) podPlanRoles {
 	plans := podPlanRoles{planned: map[claim.Role]bool{}, unread: map[claim.Role]bool{}, reviews: map[claim.Role]bool{}}
+	podReviews, _ := s.runtime.(runtime.IssuePodReviewCommits)
+	type planRead struct {
+		planned *stepplan.PlanRole
+		err     error
+	}
+	reads := map[claim.Role]planRead{}
+	readOf := func(role claim.Role) planRead {
+		if read, done := reads[role]; done {
+			return read
+		}
+		var read planRead
+		row, found, err := s.planRole.of(ctx, issue, role)
+		switch {
+		case err != nil:
+			read.err = err
+		case found:
+			defined := row.PlanRole()
+			read.planned = &defined
+		}
+		reads[role] = read
+		return read
+	}
 	judged := map[claim.Role]bool{}
 	for _, w := range waiting {
-		if !judged[w.Role] {
+		if podReviews != nil && !judged[w.Role] {
 			judged[w.Role] = true
-			reviews, err := commits.ReviewsRecordedHead(ctx, issue, w.Role)
-			if err != nil {
-				plans.errs = append(plans.errs, fmt.Errorf("read whether the role %s reviews a recorded head on %s: %w", w.Role, issue, err))
-			} else if reviews {
-				plans.reviews[w.Role] = true
+			if _, _, lacks := podReviews.PodLacksReviewCommits(issue, w.Role); lacks {
+				read := readOf(w.Role)
+				if read.err != nil {
+					plans.errs = append(plans.errs, fmt.Errorf("read whether the role %s reviews a recorded head on %s: %w", w.Role, issue, read.err))
+				} else if s.roles.ReviewsRecordedHead(w.Role, read.planned) {
+					plans.reviews[w.Role] = true
+				}
 			}
 		}
 		if !runtime.OtherSlot(w.Slot, w.Role) {
@@ -4781,13 +4808,13 @@ func readPodPlanRoles(ctx context.Context, read planRoleReader, commits stepplan
 		if _, asked := plans.planned[w.Role]; asked || plans.unread[w.Role] {
 			continue
 		}
-		_, planned, err := read.of(ctx, issue, w.Role)
-		if err != nil {
+		read := readOf(w.Role)
+		if read.err != nil {
 			plans.unread[w.Role] = true
-			plans.errs = append(plans.errs, fmt.Errorf("read whether the plan of %s defines the role %s: %w", issue, w.Role, err))
+			plans.errs = append(plans.errs, fmt.Errorf("read whether the plan of %s defines the role %s: %w", issue, w.Role, read.err))
 			continue
 		}
-		plans.planned[w.Role] = planned
+		plans.planned[w.Role] = read.planned != nil
 	}
 	return plans
 }

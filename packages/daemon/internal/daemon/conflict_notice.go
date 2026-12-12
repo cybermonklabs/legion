@@ -3,6 +3,7 @@ package daemon
 import (
 	"context"
 	"errors"
+	"fmt"
 
 	"github.com/jackc/pgx/v5"
 
@@ -38,10 +39,16 @@ func (r *outbox) conflictRoleMessage(ctx context.Context, row record.OutboxRow, 
 		r.log.Info("outbox conflict notice finished undelivered: the workflow no longer owes it", attributes...)
 		return nil
 	}
+	// Whether the role is a review role on the issue is read once for the attempt, by the daemon's
+	// reader (supervise.Deps.RoleCommits), and the delivery takes that answer (heldMessage.reviews).
+	reviews, err := r.supervisor.deps.RoleCommits.ReviewsRecordedHead(ctx, row.Issue, role)
+	if err != nil {
+		return fmt.Errorf("the conflict notice for %s: read whether its %s reviews a recorded head: %w", row.Issue, role, err)
+	}
 	return r.deliverHeld(ctx, row, heldMessage{issue: *issue, phase: issue.Phase, token: token, role: role,
 		what: "the conflict notice for " + row.Issue, message: record.ConflictNotice(pr), attributes: attributes,
 		claimEnded: "outbox conflict notice finished undelivered: the role's claim has failed or retired",
-		delivered:  "outbox conflict notice delivered",
+		delivered:  "outbox conflict notice delivered", reviews: reviews,
 		end: func(ctx context.Context, delivered bool, told uint64) error {
 			return store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
 				if err := intake.SerializeFacts(ctx, tx); err != nil {

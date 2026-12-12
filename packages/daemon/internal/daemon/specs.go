@@ -183,12 +183,14 @@ type specs struct {
 	// workflow, whose launches work no repository.
 	hostWorkspaces  bool
 	ensureWorkspace func(ctx context.Context, issue string, repo ghrepo.Repository, defaultBranch string) error
-	// roleCommits says whether a claim's role commits in its phase on its issue (roleCommits): a
+	// deployment is the deployment's roles (config.Config.Deployment), by which a launch reads
+	// whether a claim's role commits in its phase on its issue (plan.Deployment.CommitsInPhase) with
+	// the role of the issue's plan its one resolution read (resolveClaimRole, claimRole.planned): a
 	// review role — the reviewer, or a role of type review the deployment or the issue's plan
 	// defines, the plan's definition deciding where both define the name — is given the commits it
 	// reviews (reviewCommits) and, on the daemon's host, its review environment
-	// (reviewerEnvironment). Nil reads the built-in roles alone.
-	roleCommits stepplan.RoleCommits
+	// (reviewerEnvironment). The zero value reads the built-in roles alone.
+	deployment stepplan.Deployment
 	// prepareReview fills the issue workspace's shared object store with the two commits a tmux
 	// review role's launch reads, base and head, where it lacks them (outbox.ensureReviewObjects,
 	// through the workflow); nil for a daemon with no workflow. reviewGit is the compiled Git
@@ -358,20 +360,22 @@ func (s specs) workerSpawnSpec(ctx context.Context, c supervise.Claim) (runtime.
 	if err != nil {
 		return runtime.SpawnSpec{}, err
 	}
-	reviews, err := s.roleCommits.ReviewsRecordedHead(ctx, c.Issue, c.Role)
-	if err != nil {
-		return runtime.SpawnSpec{}, fmt.Errorf("whether %s reviews a recorded head: %w", c.Token, err)
-	}
+	// Whether the role commits in its phase, and so whether it reviews a recorded head, is read from
+	// that one resolution, and the spec carries the answer to every later reader of this launch
+	// (runtime.SpawnSpec.PhaseCommits).
+	commits := s.deployment.CommitsInPhase(c.Role, resolved.planned)
+	reviews := stepplan.ReviewWorker(c.Role, commits)
 	// A role the deployment or the claim's issue's plan defines runs the model its definition gives
 	// it; Legion's roles name none and run the profile's own (runtime.SpawnSpec.Model). A role the
 	// plan defines runs on Oh My Pi and takes none of the settings the deployment keys by its name
 	// (runtime.SpawnSpec.PlanRole).
 	spec := runtime.SpawnSpec{
-		Env:      map[string]string{},
-		Secrets:  maps.Clone(s.secrets),
-		Model:    resolved.def.Model,
-		Backend:  runtime.Backend(resolved.def.Backend),
-		PlanRole: resolved.source == stepplan.SourcePlan,
+		Env:          map[string]string{},
+		Secrets:      maps.Clone(s.secrets),
+		Model:        resolved.def.Model,
+		Backend:      runtime.Backend(resolved.def.Backend),
+		PlanRole:     resolved.source == stepplan.SourcePlan,
+		PhaseCommits: runtime.PhaseCommits{Known: true, Commits: commits},
 	}
 	// One read of the record, for the repository the launch works, its default branch and the
 	// correction the next task names beside it (addressingFragment): the three are of one row,

@@ -2057,7 +2057,10 @@ func (p plan) appOwners(runtimeName string) func(app appauth.AppRole, role claim
 // listener the stream listener, address the one every agent's shim dials (shimAddress), tokens the
 // workflow's App tokens and repository the workflow's repository of an issue (issueRepository;
 // both nil without a workflow), roleApps the boot's one reader of a claim's App (roleApps), which
-// the runtime's gh credential and its walks read, st the store the runtime reads, and cached the
+// the runtime's gh credential and its walks read, commits the boot's one reader of whether a
+// role commits in its phase on an issue (roleCommits), which the Sandbox runtime reads for a
+// launch whose spec carries no answer and for the drift of a process it did not launch, st the
+// store the runtime reads, and cached the
 // repositories the Sandbox runtime keeps a repository cache of: the repositories of the project's
 // live issue records and of the launches since their last read (workflowRuntime.cacheRepositories;
 // none without a workflow). The rename rule every role's gh bundle resolves a configured pair by,
@@ -2065,7 +2068,7 @@ func (p plan) appOwners(runtimeName string) func(app appauth.AppRole, role claim
 // repository state's own and is given to the factory where it is built. openSupervision hands it
 // the plan the workflow completed, so no factory reads a field the workflow sets after prepare.
 type runtimeFactory func(ctx context.Context, listener *stream.Listener, address string, tokens appauth.Source, roleApps appauth.RoleApps,
-	repository func(context.Context, string) (ghrepo.Repository, string, error), st *store.Store, cached func() []ghrepo.Repository) (runtime.Runtime, error)
+	commits stepplan.RoleCommits, repository func(context.Context, string) (ghrepo.Repository, string, error), st *store.Store, cached func() []ghrepo.Repository) (runtime.Runtime, error)
 
 // writeOnIssue posts one message on the issue, with the document it links when it links one,
 // through the outbox's Dispatch message row that the plan's enqueue writes, and answers whether
@@ -2435,7 +2438,7 @@ func launchMergedHeads(rt runtime.Runtime, st *store.Store, project string) func
 func tmuxRuntime(cfg config.Config, project string, launchers map[runtime.Backend]tmux.Launcher, providerEnvDir, dispatchTokenFile, gh string, served func(ghrepo.Repository) bool, installed *appauth.Installed, left *appauth.LeftOut,
 	log *slog.Logger) runtimeFactory {
 	return func(ctx context.Context, listener *stream.Listener, streamAddress string, tokens appauth.Source, roleApps appauth.RoleApps,
-		repository func(context.Context, string) (ghrepo.Repository, string, error), st *store.Store, _ func() []ghrepo.Repository) (runtime.Runtime, error) {
+		_ stepplan.RoleCommits, repository func(context.Context, string) (ghrepo.Repository, string, error), st *store.Store, _ func() []ghrepo.Repository) (runtime.Runtime, error) {
 		opts := tmuxOptions(cfg, project, launchers, providerEnvDir, dispatchTokenFile, log)
 		opts.StreamAddress, opts.Conns = streamAddress, listener
 		if tokens != nil {
@@ -2609,14 +2612,14 @@ type supervision struct {
 	backends roleBackend
 	// planRole is the reader of a role an issue's plan defines that run builds (planRoleOf), which
 	// the stall backstop reads for a role the deployment gives a bound of its own (stallBackstopOf)
-	// and the pod-update walk for a start that waits in a slot of another name (readPodPlanRoles);
-	// nil in a supervision a test builds by hand reads no plan.
+	// and the pod-update walk for a start that waits on its pod (readPodPlanRoles); nil in a
+	// supervision a test builds by hand reads no plan.
 	planRole planRoleReader
-	// roleCommits is the daemon's reader of whether a role commits in its phase on an issue
-	// (roleCommits, over planRole), by which the pod-update walk reads whether a waiting start is a
-	// review role (readPodPlanRoles); nil in a supervision a test builds by hand reads the built-in
-	// roles alone.
-	roleCommits stepplan.RoleCommits
+	// roles is the deployment's roles (config.Config.Deployment), by which the pod-update walk reads
+	// whether a waiting start's role is a review role on its issue, with the role of the issue's
+	// plan it read through planRole (readPodPlanRoles, stepplan.Deployment.ReviewsRecordedHead); the
+	// zero value, in a supervision a test builds by hand, reads the built-in roles alone.
+	roles stepplan.Deployment
 	// afterRefreshAdmit is a test's seam between Admit and supervisor.post in
 	// refreshStalePlugins, run for each admitted claim with no lock held; nil runs nothing. A
 	// test sets it on the supervision it builds by hand, and no production path sets it.
@@ -2974,7 +2977,11 @@ func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, 
 		// A daemon with no workflow has no records to read, so it keeps no repository cache.
 		cached = func() []ghrepo.Repository { return nil }
 	}
-	rt, err := p.newRuntime(supervising, listener, dial, apps, claimApps, p.repository, st, cached)
+	// The one reader of whether a role commits in its phase on an issue, and so whether it reviews
+	// a recorded head (roleCommits), over planRole as every other reader of a role of a plan is:
+	// the runtime and the machines' deps share it.
+	commits := roleCommits(cfg.Deployment(), planRole)
+	rt, err := p.newRuntime(supervising, listener, dial, apps, claimApps, commits, p.repository, st, cached)
 	if err != nil {
 		cancel()
 		endDrain()
@@ -2984,10 +2991,8 @@ func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, 
 	// counted here (sessionStopsInFlight).
 	var sessionStops sessionStopsInFlight
 	// The launch's one resolution of a claim's role (resolveClaimRole), the stall backstop and a
-	// role's harness (roleBackends) read the plan through planRole alike, and so does every reader
-	// of whether a role commits in its phase or reviews a recorded head (roleCommits).
+	// role's harness (roleBackends) read the plan through planRole alike.
 	backends := roleBackends(cfg.BackendFor, planRole)
-	commits := roleCommits(cfg.Deployment(), planRole)
 	sup.deps = supervise.Deps{
 		Runtime:                   rt,
 		Conns:                     listener,
@@ -3072,7 +3077,7 @@ func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, 
 	stopping, beginStop := context.WithCancel(context.Background())
 	// The part the state route reads is newSupervision's, which the state fixtures build theirs
 	// with too; the rest is what runs the claims.
-	supervisionOf := newSupervision(cfg, log, p, rt, sup, claims, reports, commits)
+	supervisionOf := newSupervision(cfg, log, p, rt, sup, claims, reports)
 	supervisionOf.stream, supervisionOf.tokens, supervisionOf.reportStore, supervisionOf.pauses = listener, tokens, st, pauses
 	supervisionOf.alerts = alerts
 	supervisionOf.refreshGate = refreshGate
@@ -3105,7 +3110,7 @@ func launchSpecs(cfg config.Config, p *plan, log *slog.Logger, hostWorkspaces bo
 		stateDir: cfg.StateDir, project: p.project, instructions: p.instructions, copies: p.instructionsCopies, planGuidance: p.planGuidance, secrets: p.secrets, prompts: p.prompts,
 		roleOf:          cfg.RoleOf,
 		rolePromptFiles: cfg.RolePromptFiles,
-		roleCommits:     roleCommits(cfg.Deployment(), planRole),
+		deployment:      cfg.Deployment(),
 		models:          cfg.ListedModels(), planRole: planRole,
 		identity: p.identityAs, knownIdentity: p.knownIdentity, repository: p.launchRepository, owner: p.owner, log: log,
 		appOwners: p.appOwners(cfg.Runtime.Name), deployed: p.deploymentApps,
@@ -3123,19 +3128,19 @@ func launchSpecs(cfg config.Config, p *plan, log *slog.Logger, hostWorkspaces bo
 // newSupervision is the supervision the boot builds over sup, whose machines hold claims: the
 // daemon's configuration, logger and plan, the runtime rt and its repository caches
 // (repositoryCachesOf), the supervisor, the claims and their sessions' stored capability reports
-// (reportsOfClaims), and commits, the reader of whether a role commits in its phase on an issue
-// (roleCommits), which the pod waits of a review role read (reviewRolePods, readPodPlanRoles). The
+// (reportsOfClaims), and the deployment's roles (config.Config.Deployment), by which the pod-update
+// walk reads whether a waiting start is a review role (readPodPlanRoles). The
 // state route reads nothing else the boot gives a supervision
 // (stateSource); the image probe's report comes after, from run. openSupervision builds the
 // daemon's supervision with it and adds what runs the claims, the refresh gate among them, and the
 // state fixtures build theirs with it (TestTheStateFixturesAreTheDaemonsCompositionOfTheirSeeds),
 // so a field set here reaches the fixtures as it reaches the daemon's state.
 func newSupervision(cfg config.Config, log *slog.Logger, p plan, rt runtime.Runtime, sup *supervisor, claims []supervise.Claim,
-	reports []capabilities.Report, commits stepplan.RoleCommits) *supervision {
+	reports []capabilities.Report) *supervision {
 	return &supervision{
 		cfg: cfg, log: log, plan: p, runtime: rt, supervisor: sup, claims: claims,
 		reports: reportsOfClaims(reports, claims), cacheStatuses: repositoryCachesOf(rt),
-		roleCommits: commits, reviewRolePods: newReviewRolePods(rt, sandboxContracts(), commits, log),
+		roles: cfg.Deployment(), reviewRolePods: newReviewRolePods(rt, sandboxContracts(), log),
 	}
 }
 

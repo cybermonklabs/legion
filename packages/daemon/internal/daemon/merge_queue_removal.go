@@ -12,7 +12,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
-	stepplan "github.com/sjawhar/legion/daemon/internal/plan" // the package's own `plan` type holds the bare name
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -158,10 +157,16 @@ func (r *outbox) mergeQueueRemoval(ctx context.Context, row record.OutboxRow, pa
 		r.log.Info("outbox merge-queue removal finished undelivered: the issue left merging at that head", append(attributes, "why", left)...)
 		return nil
 	}
+	// Whether the merger is a review role on the issue is read once for the attempt, by the
+	// daemon's reader (supervise.Deps.RoleCommits), which reads no plan for a role of Legion's.
+	reviews, err := r.supervisor.deps.RoleCommits.ReviewsRecordedHead(ctx, row.Issue, claim.RoleMerger)
+	if err != nil {
+		return fmt.Errorf("the merge-queue removal of %s: read whether its merger reviews a recorded head: %w", row.Issue, err)
+	}
 	return r.deliverHeld(ctx, row, heldMessage{issue: issue, phase: issue.Phase, token: token, role: claim.RoleMerger,
 		what: "the merge-queue removal of " + row.Issue, message: payload.Message(row.Issue, pr.Repo), attributes: attributes,
 		claimEnded: "outbox merge-queue removal finished undelivered: the merger's claim has failed or retired",
-		delivered:  "outbox merge-queue removal delivered to the merger"})
+		delivered:  "outbox merge-queue removal delivered to the merger", reviews: reviews})
 }
 
 // heldMessage is one message a row delivers to a role of its issue and holds until a session of
@@ -180,7 +185,9 @@ func (r *outbox) mergeQueueRemoval(ctx context.Context, row record.OutboxRow, pa
 // unconfirmed recipient can still be told. A nil end leaves the row's end to its settle.
 // A held message tells no launch below sentLaunch, the launch the row was sent at
 // (record.MergeForwardMessage.SentLaunch). The row ends undelivered there and logs toldAlready.
-// Zero sets no minimum.
+// Zero sets no minimum. reviews is whether role is a review role on the issue, which the caller
+// read once for this attempt (supervise.Deps.RoleCommits; mergeForwardMessage composes its text by
+// it), so the delivery reads no role's definition.
 type heldMessage struct {
 	issue               record.Issue
 	phase               phase.Phase
@@ -195,6 +202,7 @@ type heldMessage struct {
 	creditUnnamedHolder bool
 	sentLaunch          uint64
 	toldAlready         string
+	reviews             bool
 }
 
 // deliverHeld publishes m's message to the Envoy topic of m's role, and to nothing else, and holds
@@ -221,12 +229,11 @@ type heldMessage struct {
 // such a role is neither woken nor told, and the row waits, since a role the gate holds may not
 // know the gate closed, and woken by this message it would work against the gate. A role whose
 // session holds it is told at once, gate or none, and m.delivered is logged. A review role — the
-// reviewer, or a role of type review the deployment or the issue's plan defines, read for m's issue
-// (supervise.Deps.RoleCommits, plan.RoleCommits.ReviewsRecordedHead) — is told
+// reviewer, or a role of type review the deployment or the issue's plan defines, as the caller read
+// it for the attempt (m.reviews) — is told
 // nothing by a process launched for a head other than the one its record holds now: the row waits
 // while its machine starts it again, on its session, for the record's head
-// (reviewerAtRecordedHead, supervise's ReviewHeadHolds). A read of whether it is one that fails
-// leaves the row to its next attempt. The three
+// (reviewerAtRecordedHead, supervise's ReviewHeadHolds). The three
 // other answers of the confirmed publish route keep the ordinary retry, as they do for a hook
 // prompt: a holder that did not confirm in time (notify.ErrNotDelivered), one that does not
 // advertise the delivery mode (notify.ErrRefusedByHolder), and a forward the listener's own NATS
@@ -261,7 +268,7 @@ func (r *outbox) deliverHeld(ctx context.Context, row record.OutboxRow, m heldMe
 	}
 	var reviewWait error
 	if r.supervisor != nil && r.supervisor.deps.DeliveryWaits != nil {
-		reviewWait = r.supervisor.deps.DeliveryWaits(ctx, held.Claim)
+		reviewWait = r.supervisor.deps.DeliveryWaits(ctx, held.Claim, m.reviews)
 		if reviewWait != nil && !held.Released() {
 			return reviewWait
 		}
@@ -313,15 +320,7 @@ func (r *outbox) deliverHeld(ctx context.Context, row record.OutboxRow, m heldMe
 		r.log.Info(m.toldAlready, append(m.attributes, "launch", launch.Generation, "sentLaunch", m.sentLaunch)...)
 		return nil
 	}
-	var commits stepplan.RoleCommits
-	if r.supervisor != nil {
-		commits = r.supervisor.deps.RoleCommits
-	}
-	reviews, err := commits.ReviewsRecordedHead(ctx, m.issue.Key, m.role)
-	if err != nil {
-		return fmt.Errorf("%s: read whether its %s reviews a recorded head: %w", m.what, m.role, err)
-	}
-	if reviews {
+	if m.reviews {
 		if err := r.reviewerAtRecordedHead(ctx, m); err != nil {
 			return err
 		}

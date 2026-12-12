@@ -169,7 +169,7 @@ func TestAReviewersTurnInMergingRelaunchesAtTheIssuesNewHead(t *testing.T) {
 	pool := isolatedOutboxPool(t)
 	token := seedMergingReviewer(t, pool, first)
 	ctx := context.Background()
-	github := reviewCommitsServer(t, second, base)
+	github := reviewBasesServer(t, base, openOn(86, "legion/CAPTURE-1", second))
 	w := readRuntime(pool, github, quietLogger())
 	composer, err := prompts.New(t.TempDir())
 	if err != nil {
@@ -292,18 +292,54 @@ func TestHeldLandedMessagesWaitForCustomReviewRoleHeads(t *testing.T) {
 	}
 }
 
+// planRolesFixture is a deployment and the daemon's reader of a role of a plan (planRoleReader) for
+// a test of a role an issue's plan defines: the deployment defines Legion's roles and each role of
+// deployed, of its type, and the plan of issue defines each role of planned, of its type, which no
+// other issue's plan defines. Where unread is not nil and holds an error, every read fails with it.
+func planRolesFixture(issue string, deployed, planned map[claim.Role]stepplan.Type, unread *error) (stepplan.Deployment, planRoleReader) {
+	deployment := stepplan.Deployment{Roles: stepplan.BuiltinRoles()}
+	for role, typ := range deployed {
+		deployment.Roles[string(role)] = stepplan.RoleDef{Name: string(role), Type: typ}
+	}
+	return deployment, func(_ context.Context, asked string, role claim.Role) (record.PlanRole, bool, error) {
+		if unread != nil && *unread != nil {
+			return record.PlanRole{}, false, *unread
+		}
+		typ, defined := planned[role]
+		if asked != issue || !defined {
+			return record.PlanRole{}, false, nil
+		}
+		return record.PlanRole{Issue: issue, Role: string(role), Type: typ, Prompt: "# " + string(role)}, true, nil
+	}
+}
+
 // planCriticCommits is the daemon's reader of whether a role commits in its phase (roleCommits)
 // over a deployment that defines critic of the type deployed and the plan of LEGION-208, which
-// defines critic of the type planned.
+// defines critic of the type planned (planRolesFixture).
 func planCriticCommits(deployed, planned stepplan.Type) stepplan.RoleCommits {
-	deployment := stepplan.Deployment{Roles: stepplan.BuiltinRoles()}
-	deployment.Roles["critic"] = stepplan.RoleDef{Name: "critic", Type: deployed}
-	return roleCommits(deployment, planRoleOn("LEGION-208", record.PlanRole{Role: "critic", Type: planned, Prompt: "# Critic"}))
+	return roleCommits(planRolesFixture("LEGION-208", map[claim.Role]stepplan.Type{"critic": deployed}, map[claim.Role]stepplan.Type{"critic": planned}, nil))
+}
+
+// reviewsOf is whether role is a review role on issue by the reader sup's machines read
+// (supervise.Deps.RoleCommits; no supervisor reads Legion's built-in roles), which every caller of
+// deliverHeld reads once for its attempt (heldMessage.reviews).
+func reviewsOf(t *testing.T, sup *supervisor, issue string, role claim.Role) bool {
+	t.Helper()
+	var commits stepplan.RoleCommits
+	if sup != nil {
+		commits = sup.deps.RoleCommits
+	}
+	reviews, err := commits.ReviewsRecordedHead(t.Context(), issue, role)
+	if err != nil {
+		t.Fatalf("read whether the %s of %s reviews a recorded head: %v", role, issue, err)
+	}
+	return reviews
 }
 
 // A message the daemon holds for a role the issue's plan defines is fenced by the plan's type,
-// read for the message's issue (supervise.Deps.RoleCommits): the plan's critic of type review over
-// the deployment's critic of type testing is held as a review role is, its process at the old head
+// which the caller reads for the message's issue through the daemon's reader
+// (supervise.Deps.RoleCommits, heldMessage.reviews): the plan's critic of type review over the
+// deployment's critic of type testing is held as a review role is, its process at the old head
 // started again at the record's head before the row publishes, and the plan's critic of type
 // testing over the deployment's critic of type review is told at once, its process left as it is.
 func TestAMessageHeldForAPlanReviewRoleWaitsForAProcessAtTheRecordedHead(t *testing.T) {
@@ -332,7 +368,7 @@ func TestAMessageHeldForAPlanReviewRoleWaitsForAProcessAtTheRecordedHead(t *test
 		row := mustOutboxRow(t, "LEGION-208", payload, time.Now())
 		held := heldMessage{issue: record.Issue{Key: "LEGION-208", Tree: "LEGION-208", Repo: "acme/widgets", Phase: phase.Step}, token: token,
 			role: "critic", what: "the merge-forward landed message of LEGION-208", message: "go on at sha-2", attributes: []any{"row", row.ID},
-			claimEnded: "ended", delivered: "delivered"}
+			claimEnded: "ended", delivered: "delivered", reviews: reviewsOf(t, sup, "LEGION-208", "critic")}
 		err = runner.deliverHeld(ctx, row, held)
 		machine.Wait()
 		if err != nil {
@@ -389,7 +425,7 @@ func testHeldReviewMessageAtHead(t *testing.T, role claim.Role, commits stepplan
 	issue := record.Issue{Key: "LEGION-208", Tree: "LEGION-208", Repo: "acme/widgets", Phase: at}
 	held := heldMessage{issue: issue, token: token, role: role, what: "the merge-forward landed message of LEGION-208",
 		message: "read what changed since sha-1 and go on at sha-2", attributes: []any{"row", row.ID},
-		claimEnded: "ended", delivered: "delivered"}
+		claimEnded: "ended", delivered: "delivered", reviews: reviewsOf(t, sup, "LEGION-208", role)}
 	attempt := func() error {
 		t.Helper()
 		err := runner.deliverHeld(ctx, row, held)

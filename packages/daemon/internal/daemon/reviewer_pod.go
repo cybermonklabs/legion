@@ -14,14 +14,12 @@ package daemon
 
 import (
 	"context"
-	"fmt"
 	"log/slog"
 	"maps"
 	"slices"
 	"sync"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	stepplan "github.com/sjawhar/legion/daemon/internal/plan" // the package's own `plan` type holds the bare name
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -37,17 +35,14 @@ type reviewRolePods struct {
 	// at ((*sandbox.Runtime).IssuePodContract), nil under a runtime that runs no issue pods.
 	pods      func(issue string) (sandbox.PodContract, bool)
 	contracts sandbox.Contracts
-	// commits says whether a role commits in its phase on an issue (roleCommits), by which the
-	// review roles are read (plan.RoleCommits.ReviewsRecordedHead).
-	commits stepplan.RoleCommits
-	log     *slog.Logger
+	log       *slog.Logger
 
 	mu      sync.Mutex
 	waiting map[string]string
 }
 
-func newReviewRolePods(rt runtime.Runtime, contracts sandbox.Contracts, commits stepplan.RoleCommits, log *slog.Logger) *reviewRolePods {
-	p := &reviewRolePods{contracts: contracts, commits: commits, log: log, waiting: map[string]string{}}
+func newReviewRolePods(rt runtime.Runtime, contracts sandbox.Contracts, log *slog.Logger) *reviewRolePods {
+	p := &reviewRolePods{contracts: contracts, log: log, waiting: map[string]string{}}
 	if sandboxRuntime, ok := rt.(*sandbox.Runtime); ok {
 		p.pods = sandboxRuntime.IssuePodContract
 	}
@@ -56,23 +51,20 @@ func newReviewRolePods(rt runtime.Runtime, contracts sandbox.Contracts, commits 
 
 // waits holds new tasks and held messages for a review role whose live pod's role-init prepares
 // no recorded review commits (supervise.Deps.DeliveryWaits, outbox.deliverHeld): the reviewer
-// never, and a role of type review the deployment or c's issue's plan defines. Whether c's role is
-// one is read only where the pod lacks the capability, so a pod at or above it, no live pod and a
-// runtime with no issue pods read nothing; a read that fails is the error, which holds the delivery
-// as the wait does. The plugin's contract does not exempt it. With no live pod, the next launch
-// creates one at this daemon's contract, so nothing waits. A delivery that does not wait clears the
-// issue's recorded pod wait: its pod is one the role-init of which prepares the commits of every
-// role, or there is none.
-func (p *reviewRolePods) waits(ctx context.Context, c supervise.Claim) error {
+// never, and a role of type review the deployment or c's issue's plan defines. reviews is the
+// caller's answer to whether c's role is one (supervise's sendPending reads it from the claim's
+// machine, deliverHeld from the outbox's one read of the attempt), so this reads no role's
+// definition. The plugin's contract does not exempt it. With no live pod, the next launch creates
+// one at this daemon's contract, so nothing waits. A delivery whose pod holds the capability, or
+// that has no live pod, clears the issue's recorded pod wait: its pod is one the role-init of which
+// prepares the commits of every role, or there is none. A delivery of a role that is no review role
+// in a pod that lacks the capability leaves that wait to the issue's review roles.
+func (p *reviewRolePods) waits(_ context.Context, c supervise.Claim, reviews bool) error {
 	if p == nil || c.Role == claim.RoleReviewer || p.pods == nil || c.Issue == "" {
 		return nil
 	}
 	if pod, live := p.pods(c.Issue); live {
 		if reason, lacks := p.contracts.ReviewRolesGap(pod, c.Role); lacks {
-			reviews, err := p.commits.ReviewsRecordedHead(ctx, c.Issue, c.Role)
-			if err != nil {
-				return fmt.Errorf("read whether the %s of %s reviews a recorded head: %w", c.Role, c.Issue, err)
-			}
 			if !reviews {
 				return nil
 			}
@@ -101,7 +93,7 @@ func (p *reviewRolePods) note(issue string, pod sandbox.PodContract) {
 	if !pod.Present {
 		recorded = "none"
 	}
-	p.log.Info("supervise: the issue pod is replaced before a deployment review role starts, because its role-init prepares no recorded review commits for that role",
+	p.log.Info("supervise: the issue pod is replaced before a review role the deployment or the issue's plan defines starts, because its role-init prepares no recorded review commits for that role",
 		"issue", issue, "pod", pod.Pod, "contract", recorded, "reviewRoles", p.contracts.ReviewRoles)
 }
 

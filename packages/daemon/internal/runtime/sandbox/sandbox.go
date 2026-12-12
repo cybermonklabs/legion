@@ -259,6 +259,13 @@ type Runtime struct {
 	// with the watch's record when the process is let go or the claim's next launch begins
 	// (forget, forgetIf). Memory only; a restarted daemon answers none.
 	sessions map[claim.Token]launchedSession
+	// reviewRoles is, by claim, what the runtime keeps of the claim's latest launch for its pod's
+	// drift: whether each role the drift asked about is a review role on the claim's issue
+	// (keepReviewRole, launchReviewRole). The launch writes its own role's answer (relaunch), and a
+	// drift of a process this runtime did not launch, as after a restart, reads and writes one. It
+	// holds one entry for each claim: the claim's next launch replaces it (relaunch's forget, then
+	// its own answer), and its release drops it (Release's forget). Memory only.
+	reviewRoles map[claim.Token]keptReview
 	// dispatchTokenClaims is, by claim, the incarnation of its live generation whose start carried
 	// DISPATCH_TOKEN in its Files (DispatchTokens' LiveLaunches): set when a launch's start is sent,
 	// from that launch's own decision (launchedDispatchToken), and at each observation of a live
@@ -581,6 +588,7 @@ func configureProber(opts Options) (*Runtime, error) {
 		changed: make(chan struct{}), watch: map[claim.Token]runtime.Locator{}, podTurns: map[string]chan struct{}{}, stranded: map[string]string{},
 		intendedEnds: map[string]intendedEnd{}, endReadings: map[string]endReading{},
 		taken: map[string]sandboxTaken{}, sessions: map[claim.Token]launchedSession{}, dispatchTokenClaims: map[claim.Token]string{},
+		reviewRoles: map[claim.Token]keptReview{},
 		slotFences:  map[slotKey]*slotFence{},
 		cacheConfig: opts.RepositoryCache, cacheRepositories: opts.CacheRepositories, gitBaseURL: opts.GitBaseURL, gitCA: slices.Clone(opts.GitCA),
 		cacheDial: (&net.Dialer{}).DialContext, occupiedCaches: map[string]bool{}, cacheBearers: map[string]string{},
@@ -1353,6 +1361,24 @@ func (r *Runtime) reviewRole(ctx context.Context, issue string, role claim.Role)
 		return false, fmt.Errorf("read whether %s reviews a recorded head on %s: %w", role, issue, err)
 	}
 	return reviews, nil
+}
+
+// answeredSpec is spec carrying the launch's one answer of whether its role commits in its phase
+// on its issue (runtime.SpawnSpec.PhaseCommits): the spec's own where its builder gave one, else
+// read here once (Options.RoleCommits). The daemon's builder answers for every worker's launch
+// (internal/daemon's workerSpawnSpec); the project controller's launch (controllerSpawnSpec) is
+// the one that reaches here with none, and its read asks no store, since the controller is a name
+// of Legion's, which no plan defines. A read that fails is the error, naming the claim.
+func (r *Runtime) answeredSpec(ctx context.Context, spec runtime.SpawnSpec) (runtime.SpawnSpec, error) {
+	if spec.PhaseCommits.Known {
+		return spec, nil
+	}
+	commits, err := r.roleCommits.InPhase(ctx, spec.Issue, spec.Role)
+	if err != nil {
+		return spec, fmt.Errorf("launch %s: read whether %s commits in its phase on %s: %w", spec.Claim, spec.Role, spec.Issue, err)
+	}
+	spec.PhaseCommits = runtime.PhaseCommits{Known: true, Commits: commits}
+	return spec, nil
 }
 
 var _ runtime.WorkspaceWorkReader = (*Runtime)(nil)

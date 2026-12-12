@@ -1507,18 +1507,15 @@ func mergedForwardRefusal(issue record.Issue, role claim.Role, reported phase.Ph
 // claim of the worker on the asked role's step, one agent on both steps (oneAgent), that merge is
 // the completing agent's own to make, and no hold told it to wait (holdStartedWorker holds no such
 // worker): the fence tells it to make the merge (mergedForwardFence.Own) in place of the wait.
-// Whether role is a review role is read, for a refusal alone, by the engine's deployment as the
-// issue reads it (deploymentOf): the reviewer, and a role of type review the deployment or the
-// plan in force defines, the plan's type deciding for a name both define.
-func (e *Engine) mergedForwardRefusalOf(ctx context.Context, tx pgx.Tx, issue record.Issue, role claim.Role, reported phase.Phase, commit string,
-	pr *record.PullRequest) (mergedForwardFence, bool, error) {
+// Whether role is a review role is read, for a refusal alone, by deployment, the engine's as the
+// issue's walk reads it (Walk.deployment), which the caller holds: the reviewer, and a role of type
+// review the deployment or the plan in force defines, the plan's type deciding for a name both
+// define.
+func (e *Engine) mergedForwardRefusalOf(ctx context.Context, tx pgx.Tx, issue record.Issue, deployment plan.Deployment, role claim.Role, reported phase.Phase,
+	commit string, pr *record.PullRequest) (mergedForwardFence, bool, error) {
 	fence, fenced := mergedForwardRefusal(issue, role, reported, commit, pr)
 	if !fenced {
 		return fence, false, nil
-	}
-	deployment, err := deploymentOf(ctx, e.store, tx, issue, e.cfg.Deployment)
-	if err != nil {
-		return mergedForwardFence{}, false, err
 	}
 	fence.Reviews = deployment.ReviewsRecordedHead(role, nil)
 	if !fence.Wait {

@@ -218,7 +218,7 @@ func prepareSandbox(cfg config.Config, o overrides, reads sandboxReads, p *plan)
 	opts.RoundPodEnds = p.launchRounds.ends
 	opts.LaunchTakes = p.launchRounds.takes
 	opts.LaunchTook = p.launchRounds.took
-	p.newRuntime = sandboxRuntime(reads.client, opts, cfg.Deployment(), p.repositories.servesRepository, p.repositories.serving, cfg.RepositoryRenames, p.installed, p.left, o.githubAPI,
+	p.newRuntime = sandboxRuntime(reads.client, opts, p.repositories.servesRepository, p.repositories.serving, cfg.RepositoryRenames, p.installed, p.left, o.githubAPI,
 		p.memoryGuardKills, p.volumeReports, nil)
 	p.clusterCheck = boot.clusterCheck
 	p.claimsCheck = func(ctx context.Context, st *store.Store) error {
@@ -697,23 +697,20 @@ func requirements(key string, reservation config.Reservation) (corev1.ResourceRe
 // leakCheckBuilt is nil in production. A test passes it to receive the leak-check reader the
 // factory built and put into opts.LeakCheck, so the test checks that reader and not one it built
 // itself (controllerSweepKindRuntime).
-//
-// deployment is the deployment's roles (config.Config.Deployment), over which the runtime reads
-// whether a role commits in its phase on an issue (opts.RoleCommits, roleCommits), the plan's role
-// of the name read from st, the store the factory is handed.
-func sandboxRuntime(rc *rest.Config, opts sandbox.Options, deployment stepplan.Deployment, served func(ghrepo.Repository) bool,
+func sandboxRuntime(rc *rest.Config, opts sandbox.Options, served func(ghrepo.Repository) bool,
 	serving func(ghrepo.Repository) ghrepo.Repository, renames ghrepo.Renames, installed *appauth.Installed, left *appauth.LeftOut, githubAPI string, kills *memoryGuardKills,
 	reports *volumeTrimReports, leakCheckBuilt func(sandbox.LeakCheckReader)) runtimeFactory {
 	return func(ctx context.Context, listener *stream.Listener, address string, apps appauth.Source, roleApps appauth.RoleApps,
-		_ func(context.Context, string) (ghrepo.Repository, string, error), st *store.Store, cached func() []ghrepo.Repository) (runtime.Runtime, error) {
+		commits stepplan.RoleCommits, _ func(context.Context, string) (ghrepo.Repository, string, error), st *store.Store, cached func() []ghrepo.Repository) (runtime.Runtime, error) {
 		opts.Conns, opts.StreamURL, opts.Store, opts.CacheRepositories = listener, address, st, cached
 		// The boot's one reader of a role's App, which the credential and each walk's memo of
 		// bundles read alike: the deployment's roles, and a role of an issue's plan from the store.
 		opts.RoleApps = roleApps
 		// Whether a role commits in its phase on its issue, and so whether it is a review role told
-		// its recorded commits and held to the pods that prepare them, read as every reader of the
-		// daemon's reads it: the deployment's roles and the role of the issue's plan from st.
-		opts.RoleCommits = roleCommits(deployment, planRoleOf(st))
+		// its recorded commits and held to the pods that prepare them: the boot's one reader of it,
+		// which the machines read too, for a launch whose spec carries no answer and for the drift
+		// of a process this runtime did not launch.
+		opts.RoleCommits = commits
 		// Each role's start in a pod whose Sandbox owns the issue's kept volume records that pod
 		// with its volume, which the issue's update round reads, and no role starts there until
 		// it is recorded.

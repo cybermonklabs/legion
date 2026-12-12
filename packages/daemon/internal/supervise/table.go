@@ -3601,19 +3601,8 @@ func registrationDeadline(m *Machine, ctx context.Context, _ Event) error {
 func noTurn(m *Machine, ctx context.Context, _ Event) error {
 	if id, held := m.heldPrompt(); held {
 		m.answeredBusy = ""
-		// The claim's role's answer was read by the send that held this prompt, for this launch
-		// (roleCommits). Where the store does not answer, no question is asked of the agent: the
-		// send below holds the task on that same read, and the next decision asks again.
-		if p := m.claim.Pending; p != nil {
-			if commits, err := m.roleCommits(ctx); err != nil {
-				m.log.Warn("supervise: the store did not answer whether this claim's role commits in its phase; the agent is not asked whether it is in a turn of its own", "delivery", p.ID, "error", err)
-			} else if m.adopts(*p, commits) {
-				if conn, ok := m.deps.Conns.Conn(m.claim.Token); ok {
-					if streaming, _ := m.streaming(ctx, conn); streaming {
-						return m.recordAgentTurn(ctx, adoptionOutstandingTurnLog)
-					}
-				}
-			}
+		if m.adoptingPromptStreams(ctx) {
+			return m.recordAgentTurn(ctx, adoptionOutstandingTurnLog)
 		}
 		m.answered(id)
 		m.log.Warn("supervise: the prompt the handoff held started no turn; its task goes again under its id once nothing holds it, charged nothing",
@@ -3627,6 +3616,34 @@ func noTurn(m *Machine, ctx context.Context, _ Event) error {
 	m.log.Warn("supervise: acknowledged, and no turn started within the wait", "wait", m.deps.Timeouts.RPC,
 		"delivery", pendingID(m.claim.Pending), "outcome", string(outcome))
 	return m.promptFailed(ctx, outcome, read)
+}
+
+// adoptingPromptStreams is whether the agent of a claim whose held prompt started no turn says it
+// is streaming (noTurn): only for a pending phase task that adopts the working copy (adopts), by
+// the claim's role's answer the send that held the prompt read for this launch and the task's entry
+// (roleCommits), and
+// only where the claim has a connection to ask on. Where the store does not answer, the agent is
+// not asked: the send noTurn makes next holds the task on that same read, and the next decision
+// asks again.
+func (m *Machine) adoptingPromptStreams(ctx context.Context) bool {
+	p := m.claim.Pending
+	if p == nil {
+		return false
+	}
+	commits, err := m.roleCommits(ctx)
+	if err != nil {
+		m.log.Warn("supervise: the store did not answer whether this claim's role commits in its phase; the agent is not asked whether it is in a turn of its own", "delivery", p.ID, "error", err)
+		return false
+	}
+	if !m.adopts(*p, commits) {
+		return false
+	}
+	conn, ok := m.deps.Conns.Conn(m.claim.Token)
+	if !ok {
+		return false
+	}
+	streaming, _ := m.streaming(ctx, conn)
+	return streaming
 }
 
 // spawn launches a queued claim, in the place its caller took for it when it carries one

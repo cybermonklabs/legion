@@ -399,6 +399,7 @@ var rebuildFields = map[string]string{
 	"reviewRaising":          built,
 	"reviewRaisedFor":        built,
 	"reviewRefused":          built,
+	"committing":             "kept: the answer of the launch of the generation it names and of the phase entry it was read for, which the row records the process of where it names that generation; at another generation or entry it is read again (roleCommits)",
 	"refusedEarlierRelease":  built,
 	"outstanding":            built,
 	"answeredBusy":           built,

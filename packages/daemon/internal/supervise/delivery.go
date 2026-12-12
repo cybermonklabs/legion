@@ -1264,21 +1264,22 @@ func (m *Machine) sendPending(ctx context.Context) error {
 	if m.staleRefusesClaim(ctx) {
 		return nil
 	}
-	// Nor is a claim whose task the daemon holds back for a reason the claim does not record
-	// (Deps.DeliveryWaits): a review role the deployment or the issue's plan defines whose process
-	// runs in a pod whose role-init prepares no recorded review commits for it is handed its task
-	// in the pod that replaces it, once its process runs there and is ready.
-	if m.deps.DeliveryWaits != nil && m.deps.DeliveryWaits(ctx, m.claim) != nil {
-		return nil
-	}
 	// The definition of the claim's role on its issue (roleCommits) decides the rest of the send:
-	// whether its process reviews a recorded head (reviewHeadHolds), and whether its phase task
-	// adopts the working copy (adopts) or is one the question a restart left never takes
-	// (askFirstNeverTakes). A store that does not answer holds the task too, and the next decision
-	// asks again.
+	// whether the daemon holds its task for its pod (Deps.DeliveryWaits), whether its process
+	// reviews a recorded head (reviewHeadHolds), and whether its phase task adopts the working copy
+	// (adopts) or is one the question a restart left never takes (askFirstNeverTakes). A store that
+	// does not answer holds the task too, and the next decision asks again.
 	commits, err := m.roleCommits(ctx)
 	if err != nil {
 		m.log.Warn("supervise: the store did not answer whether this claim's role commits in its phase; the task waits", "delivery", p.ID, "error", err)
+		return nil
+	}
+	// Nor is a claim whose task the daemon holds back for a reason the claim does not record
+	// (Deps.DeliveryWaits), told whether the claim's role is a review role on its issue: a review
+	// role the deployment or the issue's plan defines whose process runs in a pod whose role-init
+	// prepares no recorded review commits for it is handed its task in the pod that replaces it,
+	// once its process runs there and is ready.
+	if m.deps.DeliveryWaits != nil && m.deps.DeliveryWaits(ctx, m.claim, plan.ReviewWorker(m.claim.Role, commits)) != nil {
 		return nil
 	}
 	// Nor is a reviewer handed anything by a process launched for a head other than the one its
@@ -2622,24 +2623,41 @@ func (m *Machine) currentWorkingCopy(ctx context.Context) error {
 }
 
 // rolePhase is the claim's role's answer to Deps.RoleCommits for one launch generation of the
-// claim (roleCommits): whether it commits in its phase, and whether it was read at all.
+// claim and one phase entry of its pending task (roleCommits): whether it commits in its phase, and
+// whether it was read at all.
 type rolePhase struct {
 	generation uint64
+	entry      int64
 	commits    bool
 	read       bool
+}
+
+// roleEntry is the phase entry of the claim's pending task (Delivery.Entry), 0 where it has none:
+// what, beside the launch, a role's definition can change across. A later version of the plan
+// changes no role that a running task's steps name (plan.RunningChange), so the type of a plan's
+// role changes only once its task stopped, and the task's next start raises a new entry of the
+// role's step; that start goes to the process the claim already runs, which no launch replaces.
+func (m *Machine) roleEntry() int64 {
+	if p := m.claim.Pending; p != nil {
+		return p.Entry
+	}
+	return 0
 }
 
 // roleCommits is whether the claim's role commits to its issue's shared working copy in its phase
 // (Deps.RoleCommits, plan.RoleCommits.InPhase): by the definition of the role the issue's plan in
 // force gives it, else the deployment's or Legion's. It is read once for the launch the claim
-// names (Claim.Generation) and kept for it (Machine.committing): the launch that starts a process
-// reads it as it builds the spec (spawnSpec), and a process a restart adopted is read at the first
-// decision that asks. So a process is judged by the definition its launch was built by — a review
-// role's launch was given a recorded head — until a launch replaces it, and the store is asked once
-// for each launch rather than at each send; Legion's roles read nothing. A read that fails is the
-// error, and keeps nothing, so the next decision reads again.
+// names (Claim.Generation) and the phase entry of its pending task (roleEntry), and kept for them
+// (Machine.committing): the launch that starts a process keeps the answer its spec carries
+// (runtime.SpawnSpec.PhaseCommits), or reads it as it builds the spec where the builder gave none
+// (spawnSpec), and a process a restart adopted, or a task of a later entry, is read at the first
+// decision that asks. So a phase task is judged by the definition in force when its entry was
+// raised, which is the one its launch was built by until the plan changes the role, and the store
+// is asked once for each launch and entry rather than at each send; Legion's roles read nothing. A
+// read that fails is the error, and keeps nothing, so the next decision reads again.
 func (m *Machine) roleCommits(ctx context.Context) (bool, error) {
-	if kept := m.committing; kept.read && kept.generation == m.claim.Generation {
+	entry := m.roleEntry()
+	if kept := m.committing; kept.read && kept.generation == m.claim.Generation && kept.entry == entry {
 		return kept.commits, nil
 	}
 	reading, cancel := m.bounded(ctx)
@@ -2648,7 +2666,7 @@ func (m *Machine) roleCommits(ctx context.Context) (bool, error) {
 	if err != nil {
 		return false, fmt.Errorf("whether the %s commits in its phase on %s: %w", m.claim.Role, m.claim.Issue, err)
 	}
-	m.committing = rolePhase{generation: m.claim.Generation, commits: commits, read: true}
+	m.committing = rolePhase{generation: m.claim.Generation, entry: entry, commits: commits, read: true}
 	return commits, nil
 }
 
@@ -2671,7 +2689,7 @@ func (m *Machine) reviewsRecordedHead(ctx context.Context) (bool, error) {
 // message another role sent, a notice, a reminder, an operator's own task, the controller's start
 // — because the role is not about to commit for a phase, and the working copy is the issue's
 // rather than this claim's: an adoption made for a prompt that writes no phase commit only takes
-// the workspace from whichever role is working in it (dispatch://INFRA-714). A daemon with no
+// the workspace from whichever role is working in it. A daemon with no
 // GitHub Apps adopts nothing. The controller has no checkout, and a review role (the reviewer, or
 // a role of type review the deployment or the issue's plan defines) reads evidence without
 // writing a phase commit to the issue's workspace.

@@ -24,7 +24,7 @@ import (
 // The implementer case runs alone.
 // Each joined case resumes the later step of tester+reviewer or reviewer+tester.
 // The plan-critic case resumes the step after the join of a role of type review the issue's plan
-// defines and the deployment does not, which the plan's role row keeps a role of the issue (E2).
+// defines and the deployment does not, whose start carries its step's agent as every role's does.
 // The request keeps the join's leading phase, which the outbox's phase fence checks.
 // After execution, a claim that holds the intended agent must retain SessionAgent and ses-held.
 // That case adds one Resume call and no Spawn call.

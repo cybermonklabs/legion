@@ -271,16 +271,18 @@ func (r *Runtime) Resume(ctx context.Context, prev *runtime.Locator, spec runtim
 // takes no disk and is handed nothing.
 func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runtime.SpawnSpec) (runtime.Locator, error) {
 	ctx = launching(ctx)
+	spec, err := r.answeredSpec(ctx, spec)
+	if err != nil {
+		return runtime.Locator{}, err
+	}
 	l, err := r.prepare(spec)
 	if err != nil {
 		return runtime.Locator{}, err
 	}
-	// Whether the role reviews a recorded head is read once for the launch, by the definition its
-	// issue gives the role, the plan's among them (Runtime.reviewRole).
-	if l.reviewRole, err = r.reviewRole(ctx, spec.Issue, spec.Role); err != nil {
-		return runtime.Locator{}, fmt.Errorf("launch %s: %w", spec.Claim, err)
-	}
 	r.forget(spec.Claim)
+	// The drift of the pod this launch's process runs in reads the launch's answer for its role
+	// (reviewRolesDrift), with no read of its own.
+	r.keepReviewRole(launchAt{claim: spec.Claim, generation: spec.Generation}, spec.Role, l.reviewRole)
 	release, err := r.lockPod(ctx, l.name)
 	if err != nil {
 		return runtime.Locator{}, fmt.Errorf("launch %s: take its pod's launch turn: %w", spec.Claim, err)

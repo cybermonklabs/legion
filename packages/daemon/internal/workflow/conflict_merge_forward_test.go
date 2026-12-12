@@ -593,7 +593,11 @@ func TestAClaimThatAlsoWorksTheAskedRolesStepIsNeverHeldForItsOwnMerge(t *testin
 				if err := engine.holdStartedWorker(ctx, tx, issue, &pr, nil); err != nil {
 					return err
 				}
-				fence, fenced, err := engine.mergedForwardRefusalOf(ctx, tx, issue, claim.RolePlanner, phase.Planning, conflictHead, &pr)
+				first, err := firstScope(ctx, tx, engine, issue)
+				if err != nil {
+					return err
+				}
+				fence, fenced, err := engine.mergedForwardRefusalOf(ctx, tx, issue, first.walk.deployment(engine.cfg.Deployment), claim.RolePlanner, phase.Planning, conflictHead, &pr)
 				if err != nil {
 					return err
 				}

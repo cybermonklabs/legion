@@ -1179,7 +1179,12 @@ func (k Known) Validate() error {
 // MergedHeads are the final heads of the issue's merged pull requests at launch.
 // A runtime.PodWorkspaceReader receives them before replacing the issue pod, so its
 // workspace-taken notice does not count merged heads as work taken by the replacement.
-// Other runtimes carry none.
+// Other runtimes carry none. PhaseCommits is the launch's one answer to whether Role commits in
+// its phase on Issue, which also says whether Role is a review role given ReviewHead and
+// ReviewBase (plan.ReviewWorker). Every later reader of the same launch takes it from the spec and
+// does not read it again: supervise's Machine.spawnSpec and the Sandbox runtime's relaunch.
+// internal/daemon's specs sets it for each worker's launch. A builder that leaves it unknown,
+// such as a test's fake, makes each of those readers read it itself.
 type SpawnSpec struct {
 	Claim             claim.Token
 	Project           string
@@ -1207,6 +1212,14 @@ type SpawnSpec struct {
 	Model             string
 	MergedHeads       []string
 	PlanRole          bool
+	PhaseCommits      PhaseCommits
+}
+
+// PhaseCommits is a launch's answer to whether its role commits to its issue's shared working copy
+// in its phase (plan.RoleCommits): Commits, where Known. The zero value is no answer.
+type PhaseCommits struct {
+	Known   bool
+	Commits bool
 }
 
 // OhMyPiDefaultModel is `@default`, Oh My Pi's own name for its `default` model role: the model an

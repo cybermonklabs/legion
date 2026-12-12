@@ -35,19 +35,19 @@ func TestAJoinBesideARoleOfThePlanIsRefusedForEachCause(t *testing.T) {
 		critic      PlanRole
 		want        []Refusal
 	}{
-		{name: "V1 a join of a role of the plan", steps: "implementer tester+critic acceptance:owner", critic: critic(""), want: []Refusal{
+		{name: "a join of a role of the plan", steps: "implementer tester+critic acceptance:owner", critic: critic(""), want: []Refusal{
 			{Task: "change", Reason: "task change runs the steps tester+critic together, at steps 2 to 3." + notYet},
 			{Task: "change", Reason: "task change runs the steps tester+critic together, at steps 2 to 3, and this release runs together the steps of the tester and the reviewer alone." + notYet},
 		}},
-		{name: "V2 one key on two steps of a join beside a role of the plan", steps: "implementer tester:a+reviewer:a critic acceptance:owner", critic: critic(""), want: []Refusal{
+		{name: "one key on two steps of a join beside a role of the plan", steps: "implementer tester:a+reviewer:a critic acceptance:owner", critic: critic(""), want: []Refusal{
 			{Task: "change", Reason: "task change runs the steps tester:a+reviewer:a together, at steps 2 to 3." + notYet},
 			{Task: "change", Reason: "task change runs the steps tester:a+reviewer:a together, and 2 of them name the key a: the steps of one key are one agent, which does one step at a time."},
 		}},
-		{name: "V3 a key on a role of the plan of another model beside a join", steps: "implementer:a tester+reviewer critic:a acceptance:owner", critic: critic("m-two"), want: []Refusal{
+		{name: "a key on a role of the plan of another model beside a join", steps: "implementer:a tester+reviewer critic:a acceptance:owner", critic: critic("m-two"), want: []Refusal{
 			{Task: "change", Reason: "task change runs the steps tester+reviewer together, at steps 2 to 3." + notYet},
 			{Task: "change", Reason: "the key a names one agent for implementer at step 1 of task change and critic at step 4 of task change, whose roles run on two models (the default model, m-two); one agent runs on one model."},
 		}},
-		{name: "V3 the owner on a role of the plan of another model beside a join", steps: "implementer tester+reviewer critic:owner", critic: critic("m-two"), want: []Refusal{
+		{name: "the owner on a role of the plan of another model beside a join", steps: "implementer tester+reviewer critic:owner", critic: critic("m-two"), want: []Refusal{
 			{Task: "change", Reason: "task change runs the steps tester+reviewer together, at steps 2 to 3." + notYet},
 			{Task: "change", Reason: "step 4 of task change names critic:owner, whose model m-two is not the owner's (the default model); the owner runs on its own model."},
 		}},

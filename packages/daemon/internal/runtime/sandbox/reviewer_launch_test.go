@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
@@ -386,8 +387,10 @@ func TestPlanReviewRolesAreToldTheirRecordedCommits(t *testing.T) {
 // recorded below that capability is refused with the rule's one reason, and the pod's drift read
 // for it gives that reason, so the pod's update round replaces the pod. The plan's role of type
 // testing over the deployment's review role of its name starts in that same pod, and its drift
-// gives no such reason. A drift read whose read of the plan fails is an error, never a pod read as
-// whole.
+// gives no such reason. A drift read by the issue whose read of the plan fails is an error, never a
+// pod read as whole. The drift of a claim's own process reads the answer its launch recorded, so a
+// store that no longer answers changes nothing of it; a runtime that did not launch the process,
+// as after a restart, reads the answer once and keeps it for that launch.
 func TestAPlanReviewRoleWaitsForTheReviewCommitsCapability(t *testing.T) {
 	t.Parallel()
 	contracts := Contracts{Daemon: 250, Floor: 230, FirstFloor: 219, ReviewRoles: 245}
@@ -413,7 +416,7 @@ func TestAPlanReviewRoleWaitsForTheReviewCommitsCapability(t *testing.T) {
 	loc := g.spawn(workerSpec(t))
 	r := restartedOver(t, g, loc, options)
 	holdContract(t, g, r, loc.Sandbox.Name, "240")
-	start := func(role claim.Role) error {
+	start := func(role claim.Role) (runtime.Locator, error) {
 		token, err := claim.NewToken(testProject, testTree, role)
 		if err != nil {
 			t.Fatal(err)
@@ -421,10 +424,9 @@ func TestAPlanReviewRoleWaitsForTheReviewCommitsCapability(t *testing.T) {
 		g.launcher(token)
 		spec := testSpec(t, token, role, testTree)
 		spec.PlanRole = true
-		_, err = r.Spawn(g.ctx, spec)
-		return err
+		return r.Spawn(g.ctx, spec)
 	}
-	err := start("critic")
+	_, err := start("critic")
 	var wait *runtime.AwaitingPodRound
 	const reason = "review role critic needs a pod whose role-init prepares its recorded review commits (contract 245), and its pod was made at contract 240"
 	if !errors.As(err, &wait) || !strings.Contains(err.Error(), reason) {
@@ -437,11 +439,67 @@ func TestAPlanReviewRoleWaitsForTheReviewCommitsCapability(t *testing.T) {
 	if slices.ContainsFunc(drift, func(d runtime.DriftReason) bool { return strings.Contains(d.Text, "review role prober") }) {
 		t.Errorf("the pod's drift = %+v, want no review commits reason for the plan's prober of type testing", drift)
 	}
-	if err := start("prober"); err != nil {
-		t.Errorf("the plan's prober of type testing over the deployment's review role started = %v, want it started in the kept pod", err)
+	probing, err := start("prober")
+	if err != nil {
+		t.Fatalf("the plan's prober of type testing over the deployment's review role started = %v, want it started in the kept pod", err)
 	}
 	failing.Store(true)
 	if drift, err := r.IssuePodDrift(g.ctx, testTree, loc.Sandbox.PodUID, []claim.Role{"critic"}); !errors.Is(err, unread) {
 		t.Errorf("the pod's drift with the plan unread = %+v, %v, want the read's error %v", drift, err, unread)
+	}
+	noReviewReason := func(what string, drift runtime.DriftReasons, err error) {
+		t.Helper()
+		if err != nil || slices.ContainsFunc(drift, func(d runtime.DriftReason) bool { return strings.Contains(d.Text, "review role prober") }) {
+			t.Errorf("%s = %+v, %v, want no error and no review commits reason for the plan's prober of type testing", what, drift, err)
+		}
+	}
+	drift, err = r.PodDrift(g.ctx, runtime.Known{Claim: probing.Claim, Locator: &probing})
+	noReviewReason("the prober's drift with the plan unread, read by the runtime that launched it", drift, err)
+	failing.Store(false)
+	adopting := secondRuntime(t, g, options)()
+	noReviewReason("the prober's drift read by a restarted runtime", driftReasonsOf(t, g, adopting, probing), nil)
+	failing.Store(true)
+	drift, err = adopting.PodDrift(g.ctx, runtime.Known{Claim: probing.Claim, Locator: &probing})
+	noReviewReason("the prober's drift with the plan unread, read again by the restarted runtime", drift, err)
+}
+
+// A review role's start frame carries its recorded commits (LEGION_REVIEW_HEAD,
+// LEGION_REVIEW_BASE), so prepare counts them in the frame it measures before anything of the
+// pod is touched, by the launch's one answer of whether the role reviews
+// (runtime.SpawnSpec.PhaseCommits): a role that commits in its phase, told neither commit, launches
+// with a prompt that brings its frame to shimwire.MaxFrameBytes to the byte, and the same spec of a
+// role of type review, told both, is refused as a runtime.PromptTooLarge.
+func TestAReviewRolesRecordedCommitsCountInItsStartFrame(t *testing.T) {
+	t.Parallel()
+	r, err := configure(testOptions())
+	if err != nil {
+		t.Fatal(err)
+	}
+	const head, base = "0123456789abcdef0123456789abcdef01234567", "89abcdef0123456789abcdef0123456789abcdef"
+	token, err := claim.NewToken(testProject, testTree, "critic")
+	if err != nil {
+		t.Fatal(err)
+	}
+	writer := testSpec(t, token, "critic", testTree)
+	writer.PlanRole, writer.ReviewHead, writer.ReviewBase = true, head, base
+	writer.PhaseCommits = runtime.PhaseCommits{Known: true, Commits: true}
+	small, err := r.prepare(writer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	frame, err := shimwire.FrameLen(launcherCommand(small, r))
+	if err != nil {
+		t.Fatal(err)
+	}
+	writer.Prompt.Addressing += strings.Repeat("x", shimwire.MaxFrameBytes-frame)
+	if _, err := r.prepare(writer); err != nil {
+		t.Fatalf("prepare of the critic that commits in its phase, its start frame %d bytes: %v, want it launched", shimwire.MaxFrameBytes, err)
+	}
+	reviewer := writer
+	reviewer.PhaseCommits = runtime.PhaseCommits{Known: true, Commits: false}
+	_, err = r.prepare(reviewer)
+	var refused *runtime.PromptTooLarge
+	if !errors.As(err, &refused) || refused.Frame <= shimwire.MaxFrameBytes {
+		t.Fatalf("prepare of the critic of type review with the same prompt: %v, want a PromptTooLarge whose frame counts its recorded commits", err)
 	}
 }

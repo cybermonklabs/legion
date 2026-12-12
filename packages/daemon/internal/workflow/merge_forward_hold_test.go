@@ -543,7 +543,12 @@ func TestAMergedForwardRefusalUsesTheDeploymentsReviewPolicy(t *testing.T) {
 			pr.HeadSHA = forwardHead
 			engine := withDeployment(readsAfter(7 * time.Minute))
 			applyInTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
-				fence, refused, err := engine.mergedForwardRefusalOf(ctx, tx, issue, tc.role, phase.Step, conflictHead, &pr)
+				s, err := firstScope(ctx, tx, engine, issue)
+				if err != nil {
+					return err
+				}
+				deployment := s.walk.deployment(engine.cfg.Deployment)
+				fence, refused, err := engine.mergedForwardRefusalOf(ctx, tx, issue, deployment, tc.role, phase.Step, conflictHead, &pr)
 				if err != nil {
 					return err
 				}
@@ -552,7 +557,7 @@ func TestAMergedForwardRefusalUsesTheDeploymentsReviewPolicy(t *testing.T) {
 					t.Errorf("%s's completion fence = %+v, refused %t; want a refusal of %s at %s with Reviews=%t and no open-merge wait",
 						tc.role, fence, refused, conflictHead, forwardHead, tc.reviews)
 				}
-				if fence, refused, err := engine.mergedForwardRefusalOf(ctx, tx, issue, tc.role, phase.Step, forwardHead, &pr); err != nil {
+				if fence, refused, err := engine.mergedForwardRefusalOf(ctx, tx, issue, deployment, tc.role, phase.Step, forwardHead, &pr); err != nil {
 					return err
 				} else if refused || fence != (mergedForwardFence{}) {
 					t.Errorf("%s's completion at the new head = %+v, refused %t; want no refusal", tc.role, fence, refused)

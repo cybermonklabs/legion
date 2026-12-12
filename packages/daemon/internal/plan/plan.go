@@ -387,7 +387,6 @@ func (d Deployment) CommitsInPhase(role claim.Role, planned *PlanRole) bool {
 	return role != claim.RoleReviewer
 }
 
-// ReviewsRecordedHead is ReviewWorker of role over CommitsInPhase with planned.
 func (d Deployment) ReviewsRecordedHead(role claim.Role, planned *PlanRole) bool {
 	return ReviewWorker(role, d.CommitsInPhase(role, planned))
 }

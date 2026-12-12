@@ -1541,10 +1541,12 @@ type Deps struct {
 	// deployment or the issue's plan defines works only in an issue pod whose role-init prepares
 	// its recorded review commits, so a task for one whose process runs in a pod that lacks it
 	// waits for the pod that replaces it (internal/daemon's reviewRolePods, whose wait names the pod
-	// and the capability). The task stays pending and charged nothing, and the next decision asks
-	// again (sendPending). A message the daemon holds for such a role waits on it too
-	// (internal/daemon's deliverHeld). nil holds no delivery back.
-	DeliveryWaits func(ctx context.Context, c Claim) error
+	// and the capability). reviews is the caller's answer to whether c's role is a review role on
+	// its issue (plan.ReviewWorker over the claim's roleCommits), so the wait reads no role's
+	// definition. The task stays pending and charged nothing, and the next decision asks again
+	// (sendPending). A message the daemon holds for such a role waits on it too (internal/daemon's
+	// deliverHeld). nil holds no delivery back.
+	DeliveryWaits func(ctx context.Context, c Claim, reviews bool) error
 	// ReviewHead is the head of the pull request a review claim reviews as the daemon's record holds
 	// it now, "" where it records none (internal/daemon's workflowRuntime.reviewHead): that of the
 	// task of the step the claim's agent runs as role, or the issue's pull request when the agent
@@ -2256,8 +2258,10 @@ type Machine struct {
 	reviewRaising   bool
 	reviewRaisedFor reviewAt
 	reviewRefused   string
-	// committing is the claim's role's answer to Deps.RoleCommits for the launch it was read for
-	// (roleCommits): memory only, so a machine a restart rebuilt reads it again.
+	// committing is the claim's role's answer to Deps.RoleCommits for the launch and the pending
+	// task's phase entry it was given for or read for (roleCommits): memory only, so a machine a
+	// restart rebuilt reads it again. A rebuild after a refused write keeps it: its generation and
+	// entry fence it to the launch and the entry it answers.
 	committing rolePhase
 	// refusedEarlierRelease is the generation at which the fence refused the registration of a
 	// process an earlier release started, for a claim that records a session and no file
@@ -5679,8 +5683,13 @@ func (m *Machine) spawnSpec(ctx context.Context, token string, byAgent bool) (ru
 	// It reaches the store with the write that records the process the launch started (launchNow);
 	// a try that never starts leaves the head of a generation no process runs at, which no send
 	// reads, since a send reads it only of the process the claim records (reviewHeadHolds). Whether
-	// the claim's role reviews a recorded head is read for this launch's generation, so the process
-	// it starts is judged by the definition of its role the launch was built by (roleCommits).
+	// the claim's role reviews a recorded head is the launch's own answer where the builder gave one
+	// (runtime.SpawnSpec.PhaseCommits), kept for this launch's generation and its pending task's
+	// entry as a read of it is, so the process it starts is judged by the definition of its role the
+	// launch was built by (roleCommits); a builder that gave none has it read here.
+	if spec.PhaseCommits.Known {
+		m.committing = rolePhase{generation: m.claim.Generation, entry: m.roleEntry(), commits: spec.PhaseCommits.Commits, read: true}
+	}
 	reviews, err := m.reviewsRecordedHead(ctx)
 	if err != nil {
 		return runtime.SpawnSpec{}, fmt.Errorf("build the launch of %s: %w", m.claim.Token, err)
