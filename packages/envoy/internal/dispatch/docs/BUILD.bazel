@@ -262,6 +262,7 @@ go_test(
         "edit_stored_text_test.go",
         "edits_test.go",
         "emptied_task_test.go",
+        "escaped_marker_example_test.go",
         "excerpt_writes_test.go",
         "first_sync_frames_test.go",
         "flush_test.go",

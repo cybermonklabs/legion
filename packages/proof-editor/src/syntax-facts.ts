@@ -84,6 +84,18 @@ export interface SpanFacts {
   readonly end: number;
 }
 
+export interface InlineSourceFact extends SpanFacts {
+  readonly type: string;
+  readonly marker?: string;
+  readonly open?: boolean;
+  readonly close?: boolean;
+  readonly kind?: string;
+  readonly image?: boolean;
+  readonly labelEnd?: number;
+  readonly closed?: boolean;
+  readonly defined?: boolean;
+}
+
 /** Where a container directive's fence lines stand: each from its first colon to the end of its
  *  line's content (the opening line's name, label, attributes and the whitespace after them
  *  included, the line ending not); `closing` where a fence of its own closes it. `contentStarts`
@@ -128,7 +140,7 @@ export interface DirectiveAttributesFacts extends SpanFacts {
  *  `inlineCode`, where each run of its characters that micromark reads as one token (a line of a
  *  code block's code, a code span's characters up to a line ending or backticks) and that starts
  *  with spaces or tabs starts, in order, and how, and on the `root` `quotePrefixes`, every block
- *  quote prefix of the text in order. */
+ *  quote prefix of the text in order, and `escapes`, the backslash of every character escape. */
 export interface SyntaxFacts {
   readonly resource?: ResourceFacts;
   readonly fence?: FenceFacts;
@@ -147,6 +159,9 @@ export interface SyntaxFacts {
   readonly quotePrefixes?: readonly QuotePrefixFacts[];
   readonly valueStarts?: readonly number[];
   readonly valueLeads?: readonly ValueLeadFacts[];
+  /** Where each character escape's backslash stands, on the root, in parse order. */
+  readonly escapes?: readonly number[];
+  readonly inlineSource?: readonly InlineSourceFact[];
 }
 
 /** How a run of a code block's or a code span's characters starts, beside its place in
@@ -186,6 +201,7 @@ interface Pending {
   markerEnd?: number;
   quoteMarkerEnd?: number;
   quotePrefixes?: QuotePrefixFacts[];
+  escapes?: number[];
   codeSpanOpenerEnd?: number;
   fenceLine?: SpanFacts;
   footnoteCallStart?: number;
@@ -376,6 +392,16 @@ const enter: Record<string, FactHandler> = {
 
 /** The handlers that record the facts, by the token type each one exits. */
 const exit: Record<string, FactHandler> = {
+  // A character escape's backslash, onto the root, so a reader of a text's source tells an
+  // escaped delimiter from one the parse left as text.
+  characterEscape(token) {
+    const held = pending(this);
+    if (held.escapes === undefined) {
+      held.escapes = [];
+      record(this.stack[0], { escapes: held.escapes });
+    }
+    held.escapes.push(token.start.offset);
+  },
   // A label's `[` and its `]`, the last before the resource that follows being the `]`.
   labelMarker(token) {
     pending(this).labelEnd = token.start.offset;
@@ -573,8 +599,38 @@ const exit: Record<string, FactHandler> = {
 export function remarkSyntaxFacts(this: Processor): void {
   const data = this.data();
   recordExtensionContentStarts(data.micromarkExtensions ?? []);
-  if (!data.fromMarkdownExtensions) data.fromMarkdownExtensions = [];
-  data.fromMarkdownExtensions.push({ enter, exit } as NonNullable<
-    typeof data.fromMarkdownExtensions
-  >[number]);
+  let inlineSource: InlineSourceFact[] | undefined;
+  const parser = this.parser;
+  if (parser === undefined) throw new Error("syntax facts require the Markdown parser");
+  this.parser = (document, file) => {
+    const previous = inlineSource;
+    inlineSource = [];
+    try {
+      return parser(document, file);
+    } finally {
+      inlineSource = previous;
+    }
+  };
+  data.micromarkExtensions ??= [];
+  data.micromarkExtensions.push({
+    inlineSourceFact: {
+      null: [
+        (type: string, fact: Omit<InlineSourceFact, "type">) => {
+          inlineSource?.push({ type, ...fact });
+        },
+      ],
+    },
+  } as NonNullable<typeof data.micromarkExtensions>[number]);
+  data.fromMarkdownExtensions ??= [];
+  data.fromMarkdownExtensions.push({
+    enter,
+    exit,
+    transforms: [
+      (tree: FactNode) => {
+        if (inlineSource !== undefined && inlineSource.length > 0) {
+          record(tree, { inlineSource });
+        }
+      },
+    ],
+  } as NonNullable<typeof data.fromMarkdownExtensions>[number]);
 }

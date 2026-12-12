@@ -254,6 +254,103 @@ func TestAKeepIsTwoAppendsOnTheDecisionNodeThatDecisionKeepsProjects(t *testing.
 		http.StatusNotFound, "TARGET_NOT_FOUND")
 }
 
+// earlierChoices is a decisions document byte for byte as the renderer before this build's stored
+// it: a bullet list marked `-`, a table whose cells hold no padding, and literal text `[^zz]`
+// unescaped beside a call of the note 1 the document defines. earlierKeeps is each decision's text
+// as that build's block index recorded it, and its words as that build summed them for a Keep.
+const earlierChoices = ":::decision{#d-list replaced=\"false\"}\nWe choose the list.\n\n- Alpha.\n- Beta.\n:::\n\n" +
+	":::decision{#d-table replaced=\"false\"}\nWe choose the table.\n\n| Key | Value |\n| --- | --- |\n| a | bb |\n:::\n\n" +
+	":::decision{#d-note replaced=\"false\"}\nWe choose the note[^1] over the file[^zz].\n:::\n\n[^1]: The note.\n"
+
+var earlierKeeps = []struct{ block, text, words string }{
+	{"d-list", ":::decision{#d-list replaced=\"false\"}\nWe choose the list.\n\n- Alpha.\n- Beta.\n:::",
+		":::decision{#d-list replaced=\"false\"}\nWe choose the list.\n\n- Alpha.\n- Beta.\n:::\n"},
+	{"d-table", ":::decision{#d-table replaced=\"false\"}\nWe choose the table.\n\n| Key | Value |\n| --- | --- |\n| a | bb |\n:::",
+		":::decision{#d-table replaced=\"false\"}\nWe choose the table.\n\n| Key | Value |\n| --- | --- |\n| a | bb |\n:::\n"},
+	{"d-note", ":::decision{#d-note replaced=\"false\"}\nWe choose the note[^1] over the file[^zz].\n:::",
+		":::decision{#d-note replaced=\"false\"}\nWe choose the note[^1] over the file[^zz].\n:::\n"},
+}
+
+// A Keep the renderer before this build's took holds the sum of that renderer's spelling of the
+// decision's words, where this build spells the same tree otherwise: the bullet marker, the
+// table's padding, the escape of literal text shaped like a call. Each decision so kept reads as
+// kept, its Keep's sum as stored, and the decision's call of the note its document defines is
+// written as a call. Once a decision's words change after the Keep, it waits for review again,
+// and the others stay kept.
+func TestADecisionKeptInAnEarlierRenderersSpellingReadsAsKept(t *testing.T) {
+	t.Parallel()
+	handler, database, _, s := newRegisteredTestServer(t, testServerOptions{})
+	ctx := context.Background()
+	createReferenceAPIProject(t, handler, "CORE")
+	issue := createSpecIssue(t, handler, "CORE", "A spec.\n")
+	requireAgentWrite(t, "the agent's decisions", sessionRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/artifacts", map[string]any{
+		"name": "choices.md", "content": earlierChoices, "actor": sessionActor(),
+	}), http.StatusCreated)
+	awaitSettledDocuments(t, database)
+	choices := readDecisionDocument(t, database, issue.Key, "choices-md")
+	seedExec(t, database, "version 1 as the earlier renderer stored it",
+		`update artifact_versions set markdown = $2 where artifact_id = $1::uuid and number = 1`, choices.id, earlierChoices)
+	for _, earlier := range earlierKeeps {
+		seedExec(t, database, earlier.block+"'s text as the earlier renderer's index recorded it",
+			`update document_block_texts set text = $3 where artifact_id = $1::uuid and block_id = $2 and version = 1`,
+			choices.id, earlier.block, earlier.text)
+	}
+	read := func(block string) displaymodel.Decision {
+		t.Helper()
+		document, err := s.loadArtifact(ctx, database.Pool, choices.id)
+		if err != nil {
+			t.Fatalf("load choices.md: %v", err)
+		}
+		decision, found, err := s.readDecisionNode(ctx, database.Pool, model.Actor{Kind: "user", ID: "alice"}, document, block)
+		if err != nil || !found {
+			t.Fatalf("read the decision %s: found %t, %v", block, found, err)
+		}
+		return decision
+	}
+	requireKept := func(block, keptSum, sum string) {
+		t.Helper()
+		if got := read(block); got.WaitingReview || got.Kept == nil || got.Kept.TextSHA256 != keptSum || got.TextSHA256 != sum {
+			t.Errorf("%s = %+v (kept %+v), want kept with the sum %s as stored, its own sum %s, waiting for no review",
+				block, got, got.Kept, keptSum, sum)
+		}
+	}
+
+	sums := map[string]string{}
+	for _, earlier := range earlierKeeps {
+		before := read(earlier.block)
+		if before.Text == earlier.words {
+			t.Fatalf("this build reads %s's words as the earlier renderer spelled them, %q; the row needs another spelling", earlier.block, before.Text)
+		}
+		kept := dispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+choices.id+"/blocks/"+earlier.block+"/keep",
+			map[string]any{"text_sha256": before.TextSHA256}, "alice")
+		if kept.Code != http.StatusOK {
+			t.Fatalf("alice keeps %s: status=%d body=%s", earlier.block, kept.Code, kept.Body.String())
+		}
+		// The Keep as the earlier build took it: the sum of its own spelling of the words.
+		earlierSum := decisionread.TextSum(earlier.words)
+		seedExec(t, database, earlier.block+"'s kept_text_sum as the earlier build summed it", `
+			update graph_tuples set to_id = $2
+			where seq = (select max(seq) from graph_tuples where from_kind = $3 and from_id = $1 and kind = $4)`,
+			choices.address(earlier.block), earlierSum, refs.BlockNodeKind, refs.ValueKeptTextSum)
+		seedExec(t, database, earlier.block+"'s decision_keeps row as the earlier build wrote it",
+			`update decision_keeps set text_sha256 = $3 where artifact_id = $1::uuid and block_id = $2`, choices.id, earlier.block, earlierSum)
+		sums[earlier.block] = before.TextSHA256
+		requireKept(earlier.block, earlierSum, before.TextSHA256)
+	}
+	if note := read("d-note"); !strings.Contains(note.Text, "the note[^1] over") {
+		t.Errorf("d-note reads the words %q, want its call of the note 1 written `[^1]`, as its document defines the note", note.Text)
+	}
+
+	agentEdit(t, handler, choices.id, latestVersion(t, database, choices.id).Number+1, replaceOp("We choose the list.", "We choose another list."))
+	awaitSettledDocuments(t, database)
+	if changed := read("d-list"); !changed.WaitingReview || changed.Kept == nil || changed.Kept.TextSHA256 != decisionread.TextSum(earlierKeeps[0].words) {
+		t.Errorf("d-list after its words changed = %+v (kept %+v), want waiting for review, its Keep as stored", changed, changed.Kept)
+	}
+	for _, earlier := range earlierKeeps[1:] {
+		requireKept(earlier.block, decisionread.TextSum(earlier.words), sums[earlier.block])
+	}
+}
+
 // holdAgentVersionEvents makes every artifact.version event the agent of sessionActor appends wait
 // on the advisory key 1150019, which the test's own transaction takes: the agent's write of a
 // document of an issue holds the issue's owner lock from before its event to its commit, so it

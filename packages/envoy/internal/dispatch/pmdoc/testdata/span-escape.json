@@ -57,6 +57,58 @@
   ],
   "cases": [
     {
+      "name": "carriage-return",
+      "character": "\r",
+      "before": "Alpha ",
+      "marked": "Zed\rMore",
+      "after": "Bravo",
+      "control": "literal",
+      "unmarkedReading": [
+        {
+          "text": "Alpha Zed\rMoreBravo"
+        }
+      ],
+      "reading": [
+        {
+          "text": "Alpha "
+        },
+        {
+          "text": "Zed\rMore",
+          "marked": true
+        },
+        {
+          "text": "Bravo"
+        }
+      ],
+      "unmarked": "Alpha Zed&#xD;MoreBravo\n",
+      "rows": [
+        {
+          "mark": "proofAuthored",
+          "markdown": "Alpha <span data-proof=\"authored\" data-by=\"human:alice\">Zed&#xD;More</span>Bravo\n"
+        },
+        {
+          "mark": "proofFlagged",
+          "markdown": "Alpha <span data-proof=\"flagged\" data-id=\"f1\" data-by=\"human:alice\">Zed&#xD;More</span>Bravo\n"
+        },
+        {
+          "mark": "proofApproved",
+          "markdown": "Alpha <span data-proof=\"approved\" data-id=\"p1\" data-by=\"human:alice\">Zed&#xD;More</span>Bravo\n"
+        },
+        {
+          "mark": "proofComment",
+          "markdown": "Alpha <span data-proof=\"comment\" data-id=\"c1\" data-by=\"human:alice\">Zed&#xD;More</span>Bravo\n"
+        },
+        {
+          "mark": "proofSuggestion",
+          "markdown": "Alpha <span data-proof=\"suggestion\" data-id=\"s1\" data-by=\"human:alice\" data-kind=\"replace\">Zed&#xD;More</span>Bravo\n"
+        },
+        {
+          "mark": "dispatchAsk",
+          "markdown": "Alpha <span data-dispatch=\"ask\" data-id=\"a1\" data-by=\"human:alice\">Zed&#xD;More</span>Bravo\n"
+        }
+      ]
+    },
+    {
       "name": "star",
       "character": "*",
       "before": "Alpha ",
@@ -2651,6 +2703,202 @@
     }
   ],
   "comparisonFixtures": [
+    {
+      "name": "span-escape-carriage-return",
+      "pm_json": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "paragraph",
+            "attrs": {
+              "blockId": "b-000001"
+            },
+            "content": [
+              {
+                "type": "text",
+                "text": "Alpha Zed\rMoreBravo"
+              }
+            ]
+          },
+          {
+            "type": "paragraph",
+            "attrs": {
+              "blockId": "b-000002"
+            },
+            "content": [
+              {
+                "type": "text",
+                "text": "Alpha "
+              },
+              {
+                "type": "text",
+                "marks": [
+                  {
+                    "type": "proofAuthored",
+                    "attrs": {
+                      "by": "human:alice",
+                      "id": null
+                    }
+                  }
+                ],
+                "text": "Zed\rMore"
+              },
+              {
+                "type": "text",
+                "text": "Bravo"
+              }
+            ]
+          },
+          {
+            "type": "paragraph",
+            "attrs": {
+              "blockId": "b-000003"
+            },
+            "content": [
+              {
+                "type": "text",
+                "text": "Alpha "
+              },
+              {
+                "type": "text",
+                "marks": [
+                  {
+                    "type": "proofFlagged",
+                    "attrs": {
+                      "id": "f1",
+                      "by": "human:alice"
+                    }
+                  }
+                ],
+                "text": "Zed\rMore"
+              },
+              {
+                "type": "text",
+                "text": "Bravo"
+              }
+            ]
+          },
+          {
+            "type": "paragraph",
+            "attrs": {
+              "blockId": "b-000004"
+            },
+            "content": [
+              {
+                "type": "text",
+                "text": "Alpha "
+              },
+              {
+                "type": "text",
+                "marks": [
+                  {
+                    "type": "proofApproved",
+                    "attrs": {
+                      "id": "p1",
+                      "by": "human:alice"
+                    }
+                  }
+                ],
+                "text": "Zed\rMore"
+              },
+              {
+                "type": "text",
+                "text": "Bravo"
+              }
+            ]
+          },
+          {
+            "type": "paragraph",
+            "attrs": {
+              "blockId": "b-000005"
+            },
+            "content": [
+              {
+                "type": "text",
+                "text": "Alpha "
+              },
+              {
+                "type": "text",
+                "marks": [
+                  {
+                    "type": "proofComment",
+                    "attrs": {
+                      "id": "c1",
+                      "by": "human:alice"
+                    }
+                  }
+                ],
+                "text": "Zed\rMore"
+              },
+              {
+                "type": "text",
+                "text": "Bravo"
+              }
+            ]
+          },
+          {
+            "type": "paragraph",
+            "attrs": {
+              "blockId": "b-000006"
+            },
+            "content": [
+              {
+                "type": "text",
+                "text": "Alpha "
+              },
+              {
+                "type": "text",
+                "marks": [
+                  {
+                    "type": "proofSuggestion",
+                    "attrs": {
+                      "id": "s1",
+                      "by": "human:alice",
+                      "kind": "replace"
+                    }
+                  }
+                ],
+                "text": "Zed\rMore"
+              },
+              {
+                "type": "text",
+                "text": "Bravo"
+              }
+            ]
+          },
+          {
+            "type": "paragraph",
+            "attrs": {
+              "blockId": "b-000007"
+            },
+            "content": [
+              {
+                "type": "text",
+                "text": "Alpha "
+              },
+              {
+                "type": "text",
+                "marks": [
+                  {
+                    "type": "dispatchAsk",
+                    "attrs": {
+                      "id": "a1",
+                      "by": "human:alice"
+                    }
+                  }
+                ],
+                "text": "Zed\rMore"
+              },
+              {
+                "type": "text",
+                "text": "Bravo"
+              }
+            ]
+          }
+        ]
+      },
+      "rendered_by_milkdown": "Alpha Zed&#xD;MoreBravo\n\nAlpha <span data-proof=\"authored\" data-by=\"human:alice\">Zed&#xD;More</span>Bravo\n\nAlpha <span data-proof=\"flagged\" data-id=\"f1\" data-by=\"human:alice\">Zed&#xD;More</span>Bravo\n\nAlpha <span data-proof=\"approved\" data-id=\"p1\" data-by=\"human:alice\">Zed&#xD;More</span>Bravo\n\nAlpha <span data-proof=\"comment\" data-id=\"c1\" data-by=\"human:alice\">Zed&#xD;More</span>Bravo\n\nAlpha <span data-proof=\"suggestion\" data-id=\"s1\" data-by=\"human:alice\" data-kind=\"replace\">Zed&#xD;More</span>Bravo\n\nAlpha <span data-dispatch=\"ask\" data-id=\"a1\" data-by=\"human:alice\">Zed&#xD;More</span>Bravo\n"
+    },
     {
       "name": "span-escape-star",
       "pm_json": {

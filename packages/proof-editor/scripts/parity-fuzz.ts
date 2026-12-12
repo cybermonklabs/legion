@@ -112,6 +112,9 @@ const packages = [
       { file: "lib/list.js", marker: "markdownLineEnding" },
       { file: "lib/list.js", marker: "elementCount" },
       { file: "lib/hard-break-escape.js", marker: "elementCount" },
+      { file: "lib/attention.js", marker: "inlineSourceFact" },
+      { file: "lib/code-text.js", marker: "inlineSourceFact" },
+      { file: "lib/label-end.js", marker: "inlineSourceFact" },
     ],
   },
   {

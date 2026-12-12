@@ -565,3 +565,33 @@ test("table code-pipe findings use the document's table, row and column", async 
   ).toEqual([{ table: 0, row: 1, column: 0, code: "a|b" }]);
   answered(host.call({ op: "tableCodePipes", doc: { type: "unknown-node" } }), "error");
 });
+
+test("a strict read refuses the first opener past the block bound on a paragraph's later line", async () => {
+  const host = createEngineHost(serverBlockSchema);
+  await host.ready;
+  const lines = (levels: number, line: (depth: number) => string) =>
+    Array.from({ length: levels }, (_, index) => line(index + 1)).join("\n");
+  const lists = (levels: number) => lines(levels, (depth) => `${"  ".repeat(depth - 1)}- a`);
+  const quotes = (levels: number) => lines(levels, (depth) => `${"> ".repeat(depth)}a`);
+  const callouts = (blocks: number) => {
+    const prefix = "> ".repeat(blocks - 32);
+    const opening = Array.from({ length: 32 }, () => `${prefix}:::callout{kind="note"}`);
+    const closing = Array.from({ length: 32 }, () => `${prefix}:::`);
+    return [...opening, `${prefix}a`, ...closing].join("\n");
+  };
+  for (const [name, within, past, line] of [
+    ["lists one per line", lists(50), lists(51), 51],
+    ["quotes one per line", quotes(100), quotes(101), 101],
+    ["callouts inside quotes", callouts(100), callouts(101), 32],
+  ] as const) {
+    answered(host.call({ op: "read", markdown: within, policy: strict }), "doc");
+    expect(
+      answered(host.call({ op: "read", markdown: past, policy: strict }), "refusal").refusal,
+      name
+    ).toEqual({
+      message: `line ${line}: a block opens past the block bound`,
+      line,
+      kind: "nesting",
+    });
+  }
+});

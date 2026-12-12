@@ -13,16 +13,20 @@ import { useLocation, useNavigate } from "react-router-dom";
 import { dispatchOrigins } from "../../api/origins";
 import type { DisplayTree } from "../../api/types";
 import { KEPT_SCROLLER, observeScrollers, type RowFocus } from "../../components/scroll-box-names";
+import { closedDirective } from "../doc/document-blocks";
 import { useAgentText } from "../refs/AgentName";
 import { registerCopiedReferences } from "../refs/copy-references";
+import { loadedEngine } from "../refs/engine-state";
 import { MarkdownBody } from "../refs/MarkdownBody";
 import { TextAskCard } from "../refs/markdown-cards";
+import type { MarkdownEngine } from "../refs/markdown-engine";
 import { useLoadedEngine } from "../refs/parsed-references";
 import { isPlainClick, opensInThisTab } from "../refs/picture-lightbox";
 import { useReferenceNames } from "../refs/plain-text";
 import { WordedLinksMarked } from "../refs/RefLink";
 import { useKnownReferences } from "../refs/reference-names";
 import { issueOfRoute, parseNodeReference } from "../refs/routes";
+import { type SyntaxNode, syntaxRoot, walkSyntax } from "../refs/syntax-tree";
 import type { TextSource } from "../refs/text-references";
 import { wordsOf } from "../refs/tree-fragment";
 import { AgentWorkspaceNavigation, openStandaloneAgentPath } from "../refs/WorkspaceLink";
@@ -121,21 +125,36 @@ export function RowText({
    *  text, markup, and links than the `markdown` fallback. */
   tree?: DisplayTree;
 }): ReactNode {
-  const { engine, failed } = useLoadedEngine(tree === undefined);
+  // What the reading's words cite, read from the reading itself: a block's stored text is an
+  // excerpt, or plain words with its link targets left out (`TreeNode.text`).
+  const treeWords = useMemo(() => (tree === undefined ? undefined : wordsOf(tree)), [tree]);
+  // A reading that paints a colon line needs the parse to tell a typed block's source line from
+  // words (`drawnDirectiveLines`).
+  const { engine, failed } = useLoadedEngine(treeWords?.includes(":::") ?? true);
   const parsed = useMemo(() => {
     if (tree !== undefined) return undefined;
     if (engine === undefined) return failed ? titleReading(markdown) : undefined;
     return (engine.parse(markdown)?.toJSON() as DisplayTree | undefined) ?? titleReading(markdown);
   }, [engine, failed, markdown, tree]);
   const reading = tree ?? parsed;
-  return reading === undefined ? null : (
+  const words = useMemo(
+    () => treeWords ?? (parsed === undefined ? undefined : wordsOf(parsed)),
+    [parsed, treeWords]
+  );
+  // Such a reading is drawn once the parser can say which of its lines are source, so none shows
+  // meanwhile, or as it is where the parser's load failed.
+  if (reading === undefined || words === undefined) return null;
+  if (engine === undefined && !failed && words.includes(":::")) return null;
+  return (
     <DrawnText
+      engine={engine}
       focused={focused}
       markdown={markdown}
       onRedrawn={onRedrawn}
       source={source}
       tabStops={tabStops}
       tree={reading}
+      words={words}
     />
   );
 }
@@ -264,43 +283,109 @@ const ROW_CHIP = "data-row-chip";
 /** The mark the deleted line carries wherever it is drawn (`DeletedBody`, `RefLink`). */
 const POST_DELETED = "data-post-deleted";
 
-/** A typed block's source line in a node's words: its opening `:::requirement{#r1}`, or its
- *  closing `:::`. It is markup and no word of the node (part G's R4, the tester's F20): a
- *  decision's text holds the lines of a typed block inside its own `decision` block, and both
- *  its stored text and its reading carry them as they stand. */
-const DIRECTIVE_LINE = /^[ \t]*:{3,}(?:[a-z_][^\n]*)?[ \t]*$\n?/gmu;
+/** A line ending as the parser ends lines, which `split` keeps. */
+const LINE_ENDING = /(\r\n|\r|\n)/u;
 
-/** `text` without a typed block's source lines, and with no blank line left where one stood:
- *  the rule every view that draws a node's words leaves those lines out by (decision 94). The
- *  pattern stays in this file, since its `g` flag carries `lastIndex` from one `test` or `exec`
- *  to the next; `replace` starts from the beginning each time. */
-export function withoutDirectiveLines(text: string): string {
-  return text.includes(":::") ? text.replace(DIRECTIVE_LINE, "") : text;
+/** `text` without the opening and closing lines of each typed block the one parser reads in it,
+ *  and with no blank line left where one stood: the rule every view that draws a node's words
+ *  leaves those lines out by (decision 94). The parse takes no typed-block step, so every
+ *  container directive stays one, typed or not (`MarkdownEngine.syntax`), and a colon line in
+ *  code, or one no block opens or closes, stays. `text` as it is where `engine` has not loaded,
+ *  or refuses it. */
+export function withoutDirectiveLines(text: string, engine = loadedEngine()): string {
+  const tree = text.includes(":::")
+    ? engine?.syntax(text, undefined, undefined, "none")
+    : undefined;
+  if (tree === undefined) return text;
+  const lines = new Set<number>();
+  walkSyntax(syntaxRoot(tree), (node) => {
+    const at = node.type === "containerDirective" ? node.position : undefined;
+    if (at !== undefined) {
+      lines.add(at.start.line);
+      if (closedDirective(node)) lines.add(at.end.line);
+    }
+    return true;
+  });
+  if (lines.size === 0) return text;
+  const pieces = text.split(LINE_ENDING);
+  let kept = "";
+  for (let at = 0; at < pieces.length; at += 2) {
+    if (!lines.has(at / 2 + 1)) kept += `${pieces[at]}${pieces[at + 1] ?? ""}`;
+  }
+  return kept;
 }
 
-/** Takes a typed block's source lines out of the words a reading painted into `root`, as the
- *  row's link pass edits them (`linkRowReferences`): every text outside code, and a paragraph
- *  that held nothing else is drawn as none. Run again after every paint; it finds nothing to do
- *  twice. */
-function dropDirectiveLines(root: HTMLElement): void {
-  const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
-  const texts: Text[] = [];
-  for (let node = walker.nextNode(); node !== null; node = walker.nextNode()) {
-    if (
-      node instanceof Text &&
-      node.data.includes(":::") &&
-      node.parentElement?.closest("code, pre") == null
-    ) {
-      texts.push(node);
+/** The end of the line `from` stands on in `source`: its `\r` or `\n`, or the end of `source`. */
+function lineEnd(source: string, from: number): number {
+  let end = from;
+  while (end < source.length && source[end] !== "\n" && source[end] !== "\r") end += 1;
+  return end;
+}
+
+/** The colons of the closing fence that ends at `end` of `source`. */
+function closingColons(source: string, end: number): string {
+  let last = end;
+  while (last > 0 && source[last - 1] !== ":") last -= 1;
+  let first = last;
+  while (first > 0 && source[first - 1] === ":") first -= 1;
+  return source.slice(first, last);
+}
+
+/**
+ * The lines a reading of `markdown` draws for the typed blocks it does not keep, in document
+ * order: the read-only parse draws such a container directive as its opening line, its content
+ * and, where a fence closes it, the fence's colons, each line a paragraph of its own
+ * (`typed-block-drawing.ts`'s `drawDirective`). The directives `markdown` holds are read from its
+ * syntax with no typed-block step, and the typed blocks among them from the syntax of the parse
+ * that draws it.
+ */
+function drawnDirectiveLines(engine: MarkdownEngine, markdown: string): string[] {
+  const every = engine.syntax(markdown, undefined, undefined, "none");
+  const read = engine.syntax(markdown);
+  if (every === undefined || read === undefined) return [];
+  const typed = new Set<number | undefined>();
+  walkSyntax(syntaxRoot(read), (node) => {
+    if (node.type === "containerDirective") typed.add(node.position?.start.offset);
+    return true;
+  });
+  const source = markdown.startsWith("\ufeff") ? markdown.slice(1) : markdown;
+  const lines: string[] = [];
+  const visit = (node: SyntaxNode): void => {
+    for (const child of node.children ?? []) {
+      const start = child.type === "containerDirective" ? child.position?.start.offset : undefined;
+      const end = child.position?.end.offset;
+      if (start === undefined || end === undefined || typed.has(start)) {
+        visit(child);
+        continue;
+      }
+      lines.push(source.slice(start, lineEnd(source, start)));
+      visit(child);
+      if (closedDirective(child)) lines.push(closingColons(source, end));
     }
-  }
-  for (const text of texts) {
-    const kept = withoutDirectiveLines(text.data);
-    if (kept === text.data) continue;
-    text.data = kept;
-    const block = text.parentElement?.closest("p");
-    if (block instanceof HTMLElement && (block.textContent ?? "").trim() === "")
-      block.hidden = true;
+  };
+  visit(syntaxRoot(every));
+  return lines;
+}
+
+/** The mark a paragraph of a painted reading carries once the row has taken it out as a typed
+ *  block's source line: the line it held, which a pass after a repaint matches again. */
+const SOURCE_LINE = "data-source-line";
+
+/** Takes `lines`, the source lines a reading drew for its typed blocks (`drawnDirectiveLines`),
+ *  out of the words it painted into `root`: each paragraph that holds the next of them, in
+ *  document order, is emptied and drawn as none. Run again after every paint; it finds nothing
+ *  to do twice. */
+function dropDirectiveLines(root: HTMLElement, lines: readonly string[]): void {
+  let next = 0;
+  for (const paragraph of root.querySelectorAll("p")) {
+    if (next === lines.length) return;
+    const held = paragraph.getAttribute(SOURCE_LINE) ?? paragraph.textContent;
+    if (held !== lines[next]) continue;
+    next += 1;
+    if (paragraph.hasAttribute(SOURCE_LINE)) continue;
+    paragraph.setAttribute(SOURCE_LINE, held);
+    paragraph.textContent = "";
+    paragraph.hidden = true;
   }
 }
 
@@ -410,24 +495,30 @@ function rowFocusOf(focused: boolean | undefined): RowFocus | undefined {
  *  reference's link once its target answers, a picture once it loads - as they arrive. A
  *  reference to a corrected post carries its mark (`RowText`). */
 function DrawnText({
+  engine,
   focused,
   markdown,
   onRedrawn,
   source,
   tabStops,
   tree,
+  words,
 }: {
+  engine: MarkdownEngine | undefined;
   focused: boolean | undefined;
   markdown: string;
   onRedrawn: (() => void) | undefined;
   source: TextSource | undefined;
   tabStops: boolean;
   tree: DisplayTree;
+  words: string;
 }): ReactNode {
   const box = useRef<HTMLDivElement>(null);
-  // What the reading's words cite, read from the reading itself: a block's stored text is an
-  // excerpt, or plain words with its link targets left out (`TreeNode.text`).
-  const words = useMemo(() => wordsOf(tree), [tree]);
+  const directiveLines = useMemo(
+    () =>
+      engine === undefined || !words.includes(":::") ? [] : drawnDirectiveLines(engine, markdown),
+    [engine, markdown, words]
+  );
   const issue = source?.issue;
   const rowNames = useRowNames(words, issue);
   // After every paint of the reading, and again when the references take their names. The
@@ -436,7 +527,7 @@ function DrawnText({
   const link = useCallback(() => {
     const element = box.current;
     if (element === null) return;
-    dropDirectiveLines(element);
+    dropDirectiveLines(element, directiveLines);
     // A link whose words carry a mark is drawn as one anchor (decision 407).
     joinSplitLinks(element);
     linkRowReferences(element, rowNames, issue);
@@ -456,7 +547,7 @@ function DrawnText({
       }
       if (tabStops) anchor.removeAttribute("tabindex");
     }
-  }, [issue, rowNames, tabStops]);
+  }, [directiveLines, issue, rowNames, tabStops]);
   useLayoutEffect(link, [link]);
   // The references the row's pass drew go to the page's one copy handler, read from the words at
   // the copy (`drawnRowReferences`), so a copy writes each one's address in place of its name.

@@ -285,6 +285,7 @@ export const quotedListSpacingJoin: Join = (left, right, parent, state) => {
     !scope.definition &&
     parent.type === "listItem" &&
     left.type === "footnoteDefinition" &&
+    endsInParagraph(lastChild(left as Block)) &&
     !opensAfterParagraph(right as Block)
   ) {
     return parent.spread === true ? 2 : 1;

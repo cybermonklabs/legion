@@ -55,6 +55,7 @@ import {
   blocksAround,
   directivesAround,
   maxBlockNesting,
+  recordBlockNestingRefusal,
   recordContinued,
   recordDirectivesAround,
 } from "./block-nesting.js";
@@ -579,7 +580,6 @@ function tokenizeDirectiveContainerStart(
     depth = directivesAround(self) + 1;
     if (depth > maxDirectiveNesting) return nok(code);
     blocks = blocksAround(self) + 1;
-    if (blocks > maxBlockNesting) return nok(code);
     opener = effects.enter("directiveContainer", { _container: true });
     effects.enter("directiveContainerFence");
     effects.enter("directiveContainerSequence");
@@ -613,6 +613,10 @@ function tokenizeDirectiveContainerStart(
 
   function openAfter(code: Code): State | undefined {
     if (code !== null && !markdownLineEnding(code)) return nok(code);
+    if (blocks > maxBlockNesting) {
+      recordBlockNestingRefusal(self, opener.start.offset);
+      return nok(code);
+    }
     effects.exit("directiveContainerFence");
     const block: DirectiveBlock = {
       fenceSize: sizeOpen,

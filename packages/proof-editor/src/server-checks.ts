@@ -34,7 +34,9 @@
 
 import type { NodeType, Node as ProseMirrorNode } from "@milkdown/prose/model";
 import { htmlBlockNames, htmlRawNames } from "micromark-util-html-tag-name";
+import type { ParseContext } from "micromark-util-types";
 import type { Processor } from "unified";
+import { blockNestingRefusal } from "./block-nesting.js";
 import { type BlockSchema, typedBlockRefusal, unsupportedDirectiveReason } from "./block-schema.js";
 import { afterElementWeight, elementCountExtension } from "./element-stop.js";
 import { firstRefusedParagraphLine, TYPED_BLOCK_OPENING } from "./paragraph-lines.js";
@@ -97,21 +99,9 @@ const BLOCK_CONTAINERS: Record<string, true> = {
   containerDirective: true,
 };
 
-/** How many blocks a document may open inside one another (`maxBlockNesting`). */
-const MAX_BLOCK_NESTING = 100;
-
 /** How many inline marks a textblock may open inside one another: `maxInlineNesting` in
  *  packages/envoy/internal/dispatch/pmdoc/nesting.go. */
 const MAX_INLINE_NESTING = 100;
-
-/** The mdast blocks the document service counts toward the block bound. */
-const COUNTED_CONTAINERS: Record<string, true> = {
-  blockquote: true,
-  list: true,
-  listItem: true,
-  footnoteDefinition: true,
-  containerDirective: true,
-};
 
 /** The mdast inline nodes the document service counts toward the inline bound. */
 const INLINE_MARKS: Record<string, true> = {
@@ -148,10 +138,6 @@ const COUNTED_INLINE_TOKENS: Record<string, true> = {
 /** The mdast blocks that hold inline content. */
 const TEXTBLOCKS: Record<string, true> = { paragraph: true, heading: true, tableCell: true };
 
-/** A paragraph's text a quote opener (`>`, one level) or a list opener (a bullet or an ordered
- *  marker, the list and its item, two levels) begins, as `./block-nesting` counts them. */
-const LIST_OPENER = /^(?:[-*+]|\d{1,9}[.)])(?:[ \t]|$)/;
-
 function lineAt(source: string, offset: number): number {
   return source.slice(0, offset).split(/\r?\n|\r/).length;
 }
@@ -165,14 +151,25 @@ function inlineDepth(node: BlockNode): number {
 }
 
 /**
- * The document service's nesting bounds, which it refuses and the editor reads otherwise: a
- * textblock whose inline marks nest past `MAX_INLINE_NESTING`, and a quote or list opener that
- * `./block-nesting` read as text because it would stand past `MAX_BLOCK_NESTING` blocks, so the
- * reading the bound changed is refused rather than stored. The refusal names the line of the
- * opener or the textblock.
+ * The document service's nesting bounds, which it refuses and the editor reads otherwise: an
+ * opener the parse refused past `maxBlockNesting` (./block-nesting.ts), and then a textblock whose
+ * inline marks nest past `MAX_INLINE_NESTING`. The refusal names the line of the opener or the
+ * textblock.
  */
-function refuseNesting(tree: BlockNode, source: string, pastInlineBound: WeakSet<object>): void {
-  const visit = (node: BlockNode, blocks: number): void => {
+function refuseNesting(
+  tree: BlockNode,
+  source: string,
+  pastInlineBound: WeakSet<object>,
+  parser: ParseContext | undefined
+): void {
+  const refusedAt = parser === undefined ? undefined : blockNestingRefusal(parser);
+  if (refusedAt !== undefined) {
+    throw readRefusal(
+      `line ${lineAt(source, refusedAt)}: a block opens past the block bound`,
+      "nesting"
+    );
+  }
+  const visit = (node: BlockNode): void => {
     for (const child of node.children ?? []) {
       const at = child.position?.start?.offset;
       if (TEXTBLOCKS[child.type] === true) {
@@ -182,22 +179,12 @@ function refuseNesting(tree: BlockNode, source: string, pastInlineBound: WeakSet
             "inlineNesting"
           );
         }
-        if (child.type === "paragraph" && at !== undefined) {
-          const text = source.slice(at);
-          const opens = text.startsWith(">") ? 1 : LIST_OPENER.test(text) ? 2 : 0;
-          if (opens > 0 && blocks + opens > MAX_BLOCK_NESTING) {
-            throw readRefusal(
-              `line ${lineAt(source, at)}: a block opens past the block bound`,
-              "nesting"
-            );
-          }
-        }
         continue;
       }
-      visit(child, blocks + (COUNTED_CONTAINERS[child.type] === true ? 1 : 0));
+      visit(child);
     }
   };
-  visit(tree, 0);
+  visit(tree);
 }
 
 /** A footnote label as the service compares two: its whitespace runs one space, case folded. */
@@ -255,8 +242,12 @@ function refuseLabelMatches(tree: BlockNode): void {
  * millions of events or making recursive transforms walk the full depth before the refusal. The
  * element budget is weighed by `ReadTrace.enterRoot` after the nesting refusal.
  */
-function capInlineNesting(processor: Processor): WeakSet<object> {
+function capInlineNesting(processor: Processor): {
+  pastInlineBound: WeakSet<object>;
+  parses: WeakMap<object, ParseContext>;
+} {
   const pastInlineBound = new WeakSet<object>();
+  const parses = new WeakMap<object, ParseContext>();
   const data = processor.data();
   // `attentionNestingCap` is a hook read by the patched attention resolver.
   const syntax = data as { micromarkExtensions?: unknown[] };
@@ -273,8 +264,11 @@ function capInlineNesting(processor: Processor): WeakSet<object> {
         pastInlineBound.add(node);
       },
     },
+    parseContext(tree: object, parser: ParseContext): undefined {
+      parses.set(tree, parser);
+    },
   });
-  return pastInlineBound;
+  return { pastInlineBound, parses };
 }
 
 /**
@@ -290,11 +284,11 @@ export function remarkServerRefusals(
   checks: ServerChecks,
   blockSchema: BlockSchema | undefined
 ) {
-  const pastInlineBound = capInlineNesting(processor);
+  const { pastInlineBound, parses } = capInlineNesting(processor);
   const declared = new Set((blockSchema?.types ?? []).map((type) => type.name));
   return (tree: BlockNode, file: { toString(): string }): void => {
     const source = markdownSource(file);
-    refuseNesting(tree, source, pastInlineBound);
+    refuseNesting(tree, source, pastInlineBound, parses.get(tree));
     const bound = typedNestingBoundRefusal(tree, file);
     if (bound !== undefined) throw new Error(bound);
     afterElementWeight(() => {

@@ -248,6 +248,8 @@ type SyntaxFacts struct {
 	Marker     *ListMarkerFacts `json:"marker,omitempty"`
 	Directive  *DirectiveFacts  `json:"directive,omitempty"`
 	Label      *SyntaxSpan      `json:"label,omitempty"`
+	// Escapes is each character escape's backslash, recorded on the root by the tokenizer.
+	Escapes []int `json:"escapes,omitempty"`
 	// CellDelimiters is where each `|` of a table row's line stands that the parser reads as a
 	// delimiter of the row's cells, in order: the header row's and each body row's, none for a row
 	// whose line holds no such `|`. The row's own place is the node's From and To.

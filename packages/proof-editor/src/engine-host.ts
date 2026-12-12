@@ -695,6 +695,8 @@ const SYNTAX_FACTS = [
   "fence",
   "fenceLines",
   "codeSpan",
+  "inlineSource",
+  "escapes",
   "marker",
   "directive",
   "label",
