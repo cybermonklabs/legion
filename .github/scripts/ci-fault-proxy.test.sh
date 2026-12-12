@@ -97,13 +97,13 @@ start_proxy() {
 
 # start_proxy_program <name> <program> <arguments...>: start_proxy, with python3 running that
 # program and its arguments, the proxy's own among them, in place of ci-fault-proxy.py alone. The
-# --port 0 and --port-file it adds go last, where the proxy's parser reads them as it reads them
-# anywhere.
+# --port and --port-file it adds go last, where the proxy's parser reads them as it reads them
+# anywhere. The port is 0, a free one the kernel picks, unless the caller sets start_port.
 start_proxy_program() {
   local name=$1
   shift
   local port_file="$work/$name.port" pid port=""
-  python3 "$@" --port 0 --port-file "$port_file" > "$work/$name.log" 2>&1 &
+  python3 "$@" --port "${start_port:-0}" --port-file "$port_file" > "$work/$name.log" 2>&1 &
   pid=$!
   pids+=("$pid")
   for _ in $(seq 200); do
@@ -616,13 +616,46 @@ echo "case: --bind listens on another address, which is how a docker build reach
 # default 127.0.0.1 does not answer on, so the case proves both halves of the option — the proxy
 # serves where --bind says, and nowhere else. Every Linux kernel routes the whole 127.0.0.0/8 to
 # loopback, so this needs no interface of its own.
-start_proxy bind --mode fail --hosts fetch.invalid --bind 127.0.0.2
+# The kernel picks a port free on the address being bound, and the same port on 127.0.0.1 can be
+# held by any other process of this machine, such as a listener of this script or of another
+# harness, which would answer the check of 127.0.0.1 below. So the port is first bound on
+# 127.0.0.1 by a process of this case with no listener, as the connect cases' refused address is:
+# the kernel answers a connection to it with a reset, and no other process takes it. The proxy
+# is then started on that port of 127.0.0.2.
+cat > "$work/hold-port.py" <<'HOLD'
+import os, signal, socket, sys
+
+held = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+held.bind(("127.0.0.1", 0))
+temporary = sys.argv[1] + ".part"
+with open(temporary, "w", encoding="utf-8") as handle:
+    handle.write(f"{held.getsockname()[1]}\n")
+os.replace(temporary, sys.argv[1])
+signal.pause()
+HOLD
+python3 "$work/hold-port.py" "$work/held.port" > "$work/held.log" 2>&1 &
+pids+=("$!")
+held_port=""
+for _ in $(seq 200); do
+  if [ -s "$work/held.port" ]; then
+    held_port=$(cat "$work/held.port")
+    break
+  fi
+  sleep 0.05
+done
+if [ -z "$held_port" ]; then
+  echo "  FAIL: the port holder did not report a port" >&2
+  cat "$work/held.log" >&2
+  exit 1
+fi
+start_port=$held_port start_proxy bind --mode fail --hosts fetch.invalid --bind 127.0.0.2
+check "the proxy took the port held on 127.0.0.1" "$(is "$proxy_port" "$held_port")"
 run_curl -x "http://127.0.0.2:$proxy_port" -o /dev/null -w '%{http_code}' http://fetch.invalid/tool.tar.gz
 echo "  measured: the proxy on 127.0.0.2:$proxy_port answered $out, curl exit $status"
 check "a request to the bound address is served" "$(is "$out" 504)"
 run_curl --max-time 5 -x "http://127.0.0.1:$proxy_port" -o /dev/null -w '%{http_code}' http://fetch.invalid/tool.tar.gz
 echo "  measured: the same port on 127.0.0.1 gave curl exit $status: $out"
-check "and 127.0.0.1 is not listening, which curl reports as exit 7" "$(is "$status" 7)"
+check "and 127.0.0.1 refuses the same port, which curl reports as exit 7" "$(is "$status" 7)"
 check "the proxy's first line names the address it bound" \
   "$(contains "$(cat "$work/bind.log")" "^ci-fault-proxy: mode=fail bind=127\.0\.0\.2 port=$proxy_port ")"
 
