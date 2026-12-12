@@ -258,9 +258,10 @@ func runResourceCancellation(t *testing.T, r *resourceRig, e *auditEvidence, sel
 	resourceJudge(e, selected, "native-cancellation-observed", "real-broker-shutdown", signalCode == 0 && delivered && deferred && fetchOK && !manifest && clean && (rollback || !last.Present), "the broker's own cancel reaches the server during the active first span FETCH; that FETCH completes or ends in 57014; no output; confirmed ROLLBACK <=5s or a discarded backend; no temporary files", map[string]any{"signal_exit": signalCode, "cancel_delivered": delivered, "deferred_client_write": deferred, "fetch_outcome": fetchOutcome, "rollback_confirmed": rollback, "backend_gone": !last.Present, "clean": clean, "cleanup_ms": time.Since(cancelled).Milliseconds(), "held": held, "manifest": manifest})
 }
 
-// resourceOrphanLossPoint keeps silent loss on a simple-protocol MOVE. A FETCH uses
-// DescribeExec: by its Execute, Parse/Bind can already have made the backend active.
-// MOVE's argument-free Exec sends one Query, which the relay can withhold while the
+// resourceOrphanLossPoint keeps silent loss on a simple-protocol MOVE. A FETCH goes over the
+// extended protocol and the relay steers it at its Execute, after it has forwarded the FETCH's
+// Parse, Bind and Describe: with no Sync after them the backend is active, not idle in its
+// transaction. MOVE's argument-free Exec sends one Query, which the relay can withhold while the
 // backend is still idle after the preceding batch.
 func resourceOrphanLossPoint(loss pgrelay.Loss, sql string, batches int) bool {
 	move := strings.HasPrefix(sql, "move absolute ") && strings.HasSuffix(sql, " in "+auditFillCursor)

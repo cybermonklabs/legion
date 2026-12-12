@@ -21,17 +21,17 @@
  	// audit.SegmentFacts, each a count in the header row.
  	auditProjectionSegments = int(audit.SegmentFacts) + 1
 @@ -617,7 +618,13 @@
- // the operation's native cancellation before the rest of the answer is drained.
+ // that wait. Open refuses a database URL that turns the description cache off.
  func (f *projectionFill) fetchRaw(sql string, each func(int, [][]byte) error) (n int, err error) {
  	f.sent++
--	rows, err := f.tx.Query(f.statements, sql, pgx.QueryExecModeDescribeExec, pgx.QueryResultFormats{pgx.BinaryFormatCode})
+-	rows, err := f.tx.Query(f.statements, sql, pgx.QueryExecModeCacheDescribe, pgx.QueryResultFormats{pgx.BinaryFormatCode})
 +	// Fault: the payload column arrives as text/hex bytea, about twice its bytes on the wire.
 +	formats := make(pgx.QueryResultFormats, auditProjectionColumns)
 +	for i := range formats {
 +		formats[i] = pgx.BinaryFormatCode
 +	}
 +	formats[13] = pgx.TextFormatCode
-+	rows, err := f.tx.Query(f.statements, sql, pgx.QueryExecModeDescribeExec, formats)
++	rows, err := f.tx.Query(f.statements, sql, pgx.QueryExecModeCacheDescribe, formats)
  	if err != nil {
  		return 0, err
  	}

@@ -15,6 +15,9 @@ body: |-
     Each archive create and GET has a 60-second deadline, including streamed response bodies.
     A timeout fails the export round for retry or makes the verifier report UNKNOWN.
     Per-row audit projection fills reuse one bounded, cleared payload buffer.
+    Each projection FETCH costs one round trip once pgx has cached its description on the
+    connection, so the broker refuses to start on a `BROKER_DATABASE_URL` that sets
+    `description_cache_capacity` to 0.
     Safe read/fill identities join projection logs to native source operations without an extra
     query or transaction ID. Reader-resource evidence keeps per-row reads, retries and fill
     counts, the measured scalar's same-fill rewind, and complete-row backend costs.

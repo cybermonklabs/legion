@@ -684,9 +684,16 @@ func (f *projectionFill) fetch(sql string, each func(int, *projectionRow) error)
 // in order, and answers how many rows came. Every complete encoded DataRow is held to
 // maxAuditProjectionRowBytes and every column to its type. An error, each's included, starts
 // the operation's native cancellation before the rest of the answer is drained.
+//
+// It sends the FETCH in pgx's cache-describe mode: the first FETCH of a statement text on a
+// connection describes that text once (Parse, Describe, Sync), and once the description is cached
+// each FETCH costs one round trip, one Parse, Bind, Describe, Execute and Sync, whose
+// RowDescription the column check reads. Each exchange of a fill waits for the broker's CPU, and
+// a large row's fill sends thousands of FETCHes, so a second round trip for each would double
+// that wait. Open refuses a database URL that turns the description cache off.
 func (f *projectionFill) fetchRaw(sql string, each func(int, [][]byte) error) (n int, err error) {
 	f.sent++
-	rows, err := f.tx.Query(f.statements, sql, pgx.QueryExecModeDescribeExec, pgx.QueryResultFormats{pgx.BinaryFormatCode})
+	rows, err := f.tx.Query(f.statements, sql, pgx.QueryExecModeCacheDescribe, pgx.QueryResultFormats{pgx.BinaryFormatCode})
 	if err != nil {
 		return 0, err
 	}

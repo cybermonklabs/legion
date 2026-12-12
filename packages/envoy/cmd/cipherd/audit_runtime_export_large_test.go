@@ -232,8 +232,10 @@ func exportLargeContent(t *testing.T, x *exportRun) {
 	if compareLegacy {
 		reference = legacy.reference(p)
 	}
+	started := time.Now()
 	r.start(0, true, false)
 	delivered := r.await(q.Cursor)
+	exported := time.Since(started)
 	records := exportRecords(t, r.storage)
 	var legacyRow exportArchived
 	found := false
@@ -245,7 +247,7 @@ func exportLargeContent(t *testing.T, x *exportRun) {
 	if found && compareLegacy {
 		complete, n = exportCompareFixture(t, r.storage, legacyRow, legacy, p)
 	}
-	x.judge("legacy-over-128m", "separate-valid-legacy-fixture", delivered && reference.Bytes >= 128<<20 && complete && n == reference.Bytes, "a separately prepared valid >=128-MiB legacy projection equals independent complete reference bytes", map[string]any{"bytes": reference.Bytes, "reconstructed_bytes": n, "content_equal": complete, "delivered": delivered})
+	x.judge("legacy-over-128m", "separate-valid-legacy-fixture", delivered && reference.Bytes >= 128<<20 && complete && n == reference.Bytes, "a separately prepared valid >=128-MiB legacy projection equals independent complete reference bytes", map[string]any{"bytes": reference.Bytes, "reconstructed_bytes": n, "content_equal": complete, "delivered": delivered, "seconds": exported.Seconds()})
 	x.judge("complete-content", "legacy-byte-exact-reference", found && complete && n == reference.Bytes, "all reconstructed bytes, lengths and whole-row SHA-256 match an independent fixture, not the archive's own digest", map[string]any{"found": found, "equal": complete, "bytes": n})
 	if x.selected["sentinel-across-cuts"] {
 		cutEqual := false

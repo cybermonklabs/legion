@@ -91,7 +91,9 @@ const idleInTransactionTimeout = "30s"
 // after its user part, where a password holding an "@" or a "/" leaves part of itself, is refused
 // by DSNSetting alone before anything connects (pgdsn.Refusal), and every failure to parse, open
 // or reach the database is named without the URL's password (pgdsn.ConnectError), since cipherd
-// logs it.
+// logs it. A URL that turns off pgx's statement description cache (description_cache_capacity=0)
+// is refused before anything connects too: the audit projection's FETCH needs that cache
+// (projectionFill.fetchRaw).
 func Open(ctx context.Context, databaseURL string, opts ...Option) (*Store, error) {
 	if err := pgdsn.Refusal(DSNSetting, databaseURL); err != nil {
 		return nil, err
@@ -102,6 +104,13 @@ func Open(ctx context.Context, databaseURL string, opts ...Option) (*Store, erro
 	}
 	for _, opt := range opts {
 		opt(config)
+	}
+	// pgx refuses a cache-describe statement on a connection with no description cache. The
+	// listener and work pools copy this configuration, so the check holds for every pool.
+	if capacity := config.ConnConfig.DescriptionCacheCapacity; capacity < 1 {
+		return nil, fmt.Errorf("%s cannot be used: it sets description_cache_capacity to %d, which turns off pgx's cache of"+
+			" statement descriptions; the audit projection sends each FETCH from that cache in one round trip, which pgx"+
+			" refuses without it; leave description_cache_capacity unset or set it above 0", DSNSetting, capacity)
 	}
 	// A URL override wins. Config copies for LISTEN, work and migration watches keep it.
 	if _, set := config.ConnConfig.RuntimeParams["idle_in_transaction_session_timeout"]; !set {
