@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store/storetext"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
 const maxInt64 = uint64(^uint64(0) >> 1)
@@ -197,6 +198,9 @@ func (s *Postgres) Issue(ctx context.Context, tx pgx.Tx, key string) (*Issue, er
 var issuesSQL builtSQL = "select " + issueColumns + " from issues order by key"
 
 func (s *Postgres) Issues(ctx context.Context, tx pgx.Tx) ([]Issue, error) {
+	if err := treelock.ProjectRead(ctx); err != nil {
+		return nil, err
+	}
 	issues, err := queryIssues(ctx, tx, string(issuesSQL))
 	if err != nil {
 		return nil, fmt.Errorf("list issues: %w", err)
@@ -217,6 +221,9 @@ var liveIssuesSQL builtSQL = "select " + issueColumns + ` from issues
 // which admission's cap bounds, and never with the done records a project keeps for good; the
 // last comes through the slots, which the cap bounds too.
 func (s *Postgres) LiveIssues(ctx context.Context, tx pgx.Tx, project string) ([]Issue, error) {
+	if err := treelock.ProjectRead(ctx); err != nil {
+		return nil, err
+	}
 	issues, err := queryIssues(ctx, tx, string(liveIssuesSQL), project)
 	if err != nil {
 		return nil, fmt.Errorf("list the live issues of project %s: %w", project, err)
@@ -287,6 +294,9 @@ var queuedRootsUnderSQL builtSQL = "select " + issueColumns + ` from issues
 		order by key`
 
 func (s *Postgres) QueuedRootsUnder(ctx context.Context, tx pgx.Tx, key string) ([]Issue, error) {
+	if err := treelock.ProjectRead(ctx); err != nil {
+		return nil, err
+	}
 	issues, err := queryIssues(ctx, tx, string(queuedRootsUnderSQL), key)
 	if err != nil {
 		return nil, fmt.Errorf("list the queued roots whose chain holds %s: %w", key, err)
@@ -325,6 +335,9 @@ var slottedIssuesSQL builtSQL = `select ` + issueColumns + ` from issues
 // column scanIssue scans: the slots join is a derived table whose columns are renamed, so no
 // column of issueColumns is ambiguous.
 func (s *Postgres) SlottedIssues(ctx context.Context, tx pgx.Tx, project string) ([]Issue, error) {
+	if err := treelock.ProjectRead(ctx); err != nil {
+		return nil, err
+	}
 	rows, err := tx.Query(ctx, string(slottedIssuesSQL), project)
 	if err != nil {
 		return nil, fmt.Errorf("list the slotted issues of project %s: %w", project, err)
@@ -701,6 +714,9 @@ func (s *Postgres) MarkTreeStalledTold(ctx context.Context, tx pgx.Tx, root stri
 var unfilledIssuesSQL builtSQL = "select " + issueColumns + " from issues where project = $1 and (repo = '' or default_branch = '') order by key"
 
 func (s *Postgres) UnfilledIssues(ctx context.Context, tx pgx.Tx, project string) ([]Issue, error) {
+	if err := treelock.ProjectRead(ctx); err != nil {
+		return nil, err
+	}
 	issues, err := queryIssues(ctx, tx, string(unfilledIssuesSQL), project)
 	if err != nil {
 		return nil, fmt.Errorf("list the issues of %s with no repository: %w", project, err)
@@ -711,6 +727,9 @@ func (s *Postgres) UnfilledIssues(ctx context.Context, tx pgx.Tx, project string
 var unnamedIssuesSQL builtSQL = "select " + issueColumns + " from issues where project = $1 and repo <> '' and github_repo = '' order by key"
 
 func (s *Postgres) UnnamedIssues(ctx context.Context, tx pgx.Tx, project string) ([]Issue, error) {
+	if err := treelock.ProjectRead(ctx); err != nil {
+		return nil, err
+	}
 	issues, err := queryIssues(ctx, tx, string(unnamedIssuesSQL), project)
 	if err != nil {
 		return nil, fmt.Errorf("list the issues of %s with no GitHub spelling of their repository: %w", project, err)
@@ -782,6 +801,9 @@ type handedOffRow struct {
 // HandedOffWithoutOpenOrMergedPullRequest is Store.HandedOffWithoutOpenOrMergedPullRequest
 // (handedOffSQL). The implementer's row now is the first of its rows in phaseRowNowOrder.
 func (s *Postgres) HandedOffWithoutOpenOrMergedPullRequest(ctx context.Context, tx pgx.Tx, project string) ([]HandedOff, error) {
+	if err := treelock.ProjectRead(ctx); err != nil {
+		return nil, err
+	}
 	const what = "in implementing with a recorded handoff and no open or merged pull request"
 	rows, err := tx.Query(ctx, string(handedOffSQL), project)
 	if err != nil {
@@ -1479,6 +1501,9 @@ const listedPhaseColumns = `issue, role, claim, handoff_commit, pass, handoff_re
 // rows whose issue is a record of project, as Assignments does, and reads no row of another
 // project's issue.
 func (s *Postgres) AllPhases(ctx context.Context, tx pgx.Tx, project string) (map[string][]PhaseRow, error) {
+	if err := treelock.ProjectRead(ctx); err != nil {
+		return nil, err
+	}
 	rows, err := tx.Query(ctx, `select `+listedPhaseColumns+` from phases
 		where issue in (select key from issues where project = $1) order by issue, role, step_task, step_place`, project)
 	if err != nil {
@@ -2258,6 +2283,9 @@ func PullRequestRecorded(ctx context.Context, tx pgx.Tx, repo string, number int
 // OpenPullRequests is every open pull request of the Dispatch project's issues, by issue key, with
 // none of what each remembers of its settled heads (PullRequest.SettledHeads).
 func (s *Postgres) OpenPullRequests(ctx context.Context, tx pgx.Tx, project string) ([]PullRequest, error) {
+	if err := treelock.ProjectRead(ctx); err != nil {
+		return nil, err
+	}
 	describe := fmt.Sprintf("list the open pull requests of %s", project)
 	rows, err := tx.Query(ctx, "select "+pullRequestColumns+` from pull_requests where state = $1 and issue in (select key from issues where project = $2)
 		order by issue, branch, number`, PullRequestOpen, project)
@@ -2273,6 +2301,9 @@ func (s *Postgres) OpenPullRequests(ctx context.Context, tx pgx.Tx, project stri
 // 20261204192929). It reads none of what each pull request remembers of its settled heads
 // (PullRequest.SettledHeads).
 func (s *Postgres) OpenPullRequestsOnBase(ctx context.Context, tx pgx.Tx, repo, base string) ([]PullRequest, error) {
+	if err := treelock.ProjectRead(ctx); err != nil {
+		return nil, err
+	}
 	if base == "" {
 		return nil, nil
 	}
@@ -2553,6 +2584,9 @@ func (s *Postgres) ClearStackedCheckWaits(ctx context.Context, tx pgx.Tx, issue 
 }
 
 func (s *Postgres) StackedCheckWaits(ctx context.Context, tx pgx.Tx, project, repo, branch string) ([]StackedCheckWait, error) {
+	if err := treelock.ProjectRead(ctx); err != nil {
+		return nil, err
+	}
 	rows, err := tx.Query(ctx, `select pr.issue, pr.branch, pr.stacked_check_after from pull_requests pr
 		join issues i on i.key = pr.issue
 		where i.project = $1 and lower(pr.repo) = lower($2) and pr.stacked_check_base = $3 and pr.stacked_check_base <> ''
@@ -2666,6 +2700,9 @@ func (s *Postgres) SessionOfTree(ctx context.Context, tx pgx.Tx, tree, session s
 // neither does a hold whose claim's row is gone: a hold outlives its claim's row, with no foreign
 // key between them.
 func (s *Postgres) SessionClaim(ctx context.Context, tx pgx.Tx, project, session string) (SessionClaim, bool, error) {
+	if err := treelock.ProjectRead(ctx); err != nil {
+		return SessionClaim{}, false, err
+	}
 	if session == "" {
 		return SessionClaim{}, false, nil
 	}
@@ -2773,6 +2810,9 @@ func (s *Postgres) ProjectClaims(ctx context.Context, tx pgx.Tx, project string,
 // common table both arms read: the claims arm joins it, and the starts arm tests it, so a start
 // that names a claim with no row probes no claim a second time.
 func (s *Postgres) HolderClaims(ctx context.Context, tx pgx.Tx, project string) ([]HolderClaim, error) {
+	if err := treelock.ProjectRead(ctx); err != nil {
+		return nil, err
+	}
 	return holderClaims(ctx, tx, holderClaimsStatement("o.issue in (select issue from slots)", "c.issue in (select issue from slots)"),
 		project, string(OutboxKindSupervise), supervise.GoneStates())
 }
@@ -3056,6 +3096,9 @@ func (s *Postgres) TellArchitectsStalled(ctx context.Context, tx pgx.Tx, stalls 
 
 // ArchitectStallsUntold says, in one statement, whether any of stalls holds no mark yet.
 func (s *Postgres) ArchitectStallsUntold(ctx context.Context, tx pgx.Tx, stalls []ArchitectStall) (bool, error) {
+	if err := treelock.ProjectRead(ctx); err != nil {
+		return false, err
+	}
 	if len(stalls) == 0 {
 		return false, nil
 	}
@@ -3161,6 +3204,9 @@ func (s *Postgres) MoveKeptClaims(ctx context.Context, tx pgx.Tx, from, to int64
 }
 
 func (s *Postgres) ReleaseKeptClaims(ctx context.Context, tx pgx.Tx, row int64) ([]string, error) {
+	if err := treelock.ProjectRead(ctx); err != nil {
+		return nil, err
+	}
 	trees, err := releasedTrees(ctx, tx, `with decisions as (
 		update parked_decisions set claimed_by = null where claimed_by = $1 returning issue
 	), approvals as (
@@ -3176,6 +3222,9 @@ func (s *Postgres) ReleaseKeptClaims(ctx context.Context, tx pgx.Tx, row int64) 
 
 func (s *Postgres) ReleaseHeldDecisions(ctx context.Context, tx pgx.Tx, token claim.Token, delivery string,
 	marks []DecisionMark) ([]string, error) {
+	if err := treelock.ProjectRead(ctx); err != nil {
+		return nil, err
+	}
 	if len(marks) == 0 {
 		return nil, nil
 	}
@@ -3204,6 +3253,9 @@ func (s *Postgres) ReleaseHeldApproval(ctx context.Context, tx pgx.Tx, token cla
 }
 
 func (s *Postgres) HeldKeptRefs(ctx context.Context, tx pgx.Tx, token claim.Token, delivery string) ([]string, error) {
+	if err := treelock.ProjectRead(ctx); err != nil {
+		return nil, err
+	}
 	rows, err := tx.Query(ctx, `select ref from parked_decisions where held_by_claim = $1 and held_by_delivery = $2`,
 		string(token), delivery)
 	if err != nil {
@@ -4438,6 +4490,9 @@ func (s *Postgres) Gates(ctx context.Context, tx pgx.Tx, issues []string) (map[s
 // with. The status read is dispatch_status, what Dispatch last showed (DoneStatus), rather than
 // status, which is what the daemon means by the issue.
 func (s *Postgres) GatedIssues(ctx context.Context, tx pgx.Tx, project string) ([]string, error) {
+	if err := treelock.ProjectRead(ctx); err != nil {
+		return nil, err
+	}
 	rows, err := tx.Query(ctx, `select key from issues
 		where project = $1 and dispatch_status <> 'done'
 		and exists (select 1 from design_gates where design_gates.issue = issues.key)
@@ -4466,6 +4521,9 @@ func (s *Postgres) GatesForArtifact(ctx context.Context, tx pgx.Tx, artifactID s
 // whose basis an earlier release moved still names the document in basis_artifact_id, but reads
 // back with no basis (basisAsWritten), so it is no step on that document and is left out.
 func (s *Postgres) GatesForBasisArtifact(ctx context.Context, tx pgx.Tx, artifactID string) ([]DesignGate, error) {
+	if err := treelock.ProjectRead(ctx); err != nil {
+		return nil, err
+	}
 	gates, err := gatesWhere(ctx, tx, "basis_artifact_id = $1", artifactID, "on the ancestor's document "+artifactID)
 	if err != nil {
 		return nil, err
@@ -4476,6 +4534,9 @@ func (s *Postgres) GatesForBasisArtifact(ctx context.Context, tx pgx.Tx, artifac
 // GatesByPendingAsk is every gate pending on ask, the ancestor's open approval request, of every
 // tree, in issue and then step order.
 func (s *Postgres) GatesByPendingAsk(ctx context.Context, tx pgx.Tx, ask string) ([]DesignGate, error) {
+	if err := treelock.ProjectRead(ctx); err != nil {
+		return nil, err
+	}
 	return gatesWhere(ctx, tx, "basis_pending_ask = $1", ask, "pending on request "+ask)
 }
 
@@ -4487,6 +4548,9 @@ func (s *Postgres) GatesByPendingAsk(ctx context.Context, tx pgx.Tx, ask string)
 // back with no basis (basisAsWritten) and is left out. A done issue is left out as GatedIssues
 // leaves it out: its steps are read by nothing.
 func (s *Postgres) GatesOnBasisOfOtherProjects(ctx context.Context, tx pgx.Tx, project string) ([]DesignGate, error) {
+	if err := treelock.ProjectRead(ctx); err != nil {
+		return nil, err
+	}
 	gates, err := gatesWhere(ctx, tx, `basis_issue is not null and split_part(basis_issue, '-', 1) <> $1
 		and issue in (select key from issues where project = $1 and dispatch_status <> 'done')`, project, "of project "+project+" on a basis of another project")
 	if err != nil {
@@ -4500,6 +4564,9 @@ func (s *Postgres) GatesOnBasisOfOtherProjects(ctx context.Context, tx pgx.Tx, p
 // seed with no step, written before a deployment named steps, reads the spec step
 // (DesignStep.OrSpec).
 func (s *Postgres) QueuedSeedSteps(ctx context.Context, tx pgx.Tx, project string) (map[SeedStep]struct{}, error) {
+	if err := treelock.ProjectRead(ctx); err != nil {
+		return nil, err
+	}
 	rows, err := tx.Query(ctx, `select distinct issue, kind, coalesce(nullif(payload->>'step', ''), $3) from outbox
 		where kind = any($2) and split_part(issue, '-', 1) = $1`,
 		project, []string{string(OutboxKindGateSeed), string(OutboxKindPendingBasisSeed)}, string(DesignStepSpec))
@@ -4529,6 +4596,9 @@ func (s *Postgres) QueuedSeedSteps(ctx context.Context, tx pgx.Tx, project strin
 // names its ancestor in basis_issue, but reads back with no basis (basisAsWritten), and so rests
 // on nothing.
 func (s *Postgres) GatesRestingOn(ctx context.Context, tx pgx.Tx, ancestors ...string) ([]DesignGate, error) {
+	if err := treelock.ProjectRead(ctx); err != nil {
+		return nil, err
+	}
 	gates, err := gatesWhere(ctx, tx, "rests_on && $1::text[] or basis_issue = any($1)", ancestors, "resting on "+strings.Join(ancestors, ", "))
 	if err != nil {
 		return nil, err
@@ -4953,6 +5023,9 @@ func (s *Postgres) AssignmentsFor(ctx context.Context, tx pgx.Tx, issues []strin
 // another's rows. The state's projection asks this rather than AssignmentsFor over every issue it
 // has in hand: the join selects the same rows and costs no parameter the size of the table.
 func (s *Postgres) Assignments(ctx context.Context, tx pgx.Tx, project string) (map[string][]Assignment, error) {
+	if err := treelock.ProjectRead(ctx); err != nil {
+		return nil, err
+	}
 	rows, err := tx.Query(ctx, `select `+assignmentColumns+` from experiment_assignments
 		join issues on issues.key = experiment_assignments.issue_key
 		where issues.project = $1
@@ -5060,6 +5133,9 @@ func nullableText(text string) any {
 // on another issue while it keeps the slot, where the pass marked one (Slot.WaitsSince, the row of
 // slot_waits that goes with the slot's).
 func (s *Postgres) Slots(ctx context.Context, tx pgx.Tx) ([]Slot, error) {
+	if err := treelock.ProjectRead(ctx); err != nil {
+		return nil, err
+	}
 	rows, err := tx.Query(ctx, `select slots.issue, slots.index, slots.admitted_at, slot_waits.since from slots
 		left join slot_waits on slot_waits.issue = slots.issue order by slots.index, slots.issue`)
 	if err != nil {
@@ -5344,6 +5420,9 @@ func (s *Postgres) ControllerSession(ctx context.Context, tx pgx.Tx, project str
 // them. It is the same read every way, with the issue, the role and the claim as more terms that
 // an empty string leaves out, so a project-wide wake's answer is what it always was.
 func (s *Postgres) ControllerNoticePending(ctx context.Context, tx pgx.Tx, project string, kind NoticeKind, issue string, role claim.Role, token claim.Token) (bool, error) {
+	if err := treelock.ProjectRead(ctx); err != nil {
+		return false, err
+	}
 	var pending bool
 	if err := tx.QueryRow(ctx, `select exists (select 1 from outbox
 		where kind = $1 and split_part(issue, '-', 1) = $2 and payload->>'kind' = $3
@@ -5554,6 +5633,9 @@ type RoleHolder struct {
 // or of one no claim holds. The names are the supervise package's one rule, read here rather than
 // spelled again in SQL, and the holds of an issue's few claims are read in one statement.
 func (s *Postgres) RoleHolders(ctx context.Context, tx pgx.Tx, issue string) ([]RoleHolder, error) {
+	if err := treelock.ProjectRead(ctx); err != nil {
+		return nil, err
+	}
 	type candidate struct {
 		token, project, file string
 		holder               RoleHolder
@@ -5673,6 +5755,9 @@ func SessionHeld(ctx context.Context, tx pgx.Tx, project string, token claim.Tok
 // a claim the idle release suspended under a release that left it out of the set among them, and
 // the recent ones because that release ended claims and published none of those ends.
 func (s *Postgres) RecentClaimIssues(ctx context.Context, tx pgx.Tx, dispatchProject string, since time.Time) ([]string, error) {
+	if err := treelock.ProjectRead(ctx); err != nil {
+		return nil, err
+	}
 	rows, err := tx.Query(ctx, `select distinct issue from claims
 		where starts_with(issue, $1 || '-')
 			and (updated_at >= $2 or (state, suspended_by) in (select * from unnest($3::text[], $4::text[])))
@@ -5966,6 +6051,9 @@ func (s *Postgres) EnqueueStart(ctx context.Context, tx pgx.Tx, row OutboxRow) e
 // now can ask for. The lane that wrote the lease and the rows' other readers compare against the
 // daemon's clock, which the deployment keeps on the same time.
 func (s *Postgres) OwedStarts(ctx context.Context, tx pgx.Tx, project string) ([]OwedStart, error) {
+	if err := treelock.ProjectRead(ctx); err != nil {
+		return nil, err
+	}
 	rows, err := tx.Query(ctx, `select issue, created_at, id, write_mark, coalesce(payload->>'role', ''),
 			coalesce(payload->>'phase', ''), coalesce((payload->>'generation')::bigint, 0), lease_token
 		from outbox where kind = $1 and split_part(issue, '-', 1) = $2
@@ -6187,6 +6275,9 @@ func kindNames(kinds []OutboxKind) []string {
 // one probe for each queued row, so a lane that drains its backlog one message at a time spends a
 // number of probes that grows with the square of that backlog.
 func (s *Postgres) DueRows(ctx context.Context, tx pgx.Tx, project, issue string, kinds []OutboxKind, now time.Time) ([]OutboxRow, error) {
+	if err := treelock.ProjectRead(ctx); err != nil {
+		return nil, err
+	}
 	var statement builtSQL
 	var args []any
 	switch {
@@ -6435,6 +6526,9 @@ func (s *Postgres) OutboxWaiting(ctx context.Context, tx pgx.Tx, issue string, k
 // in the seconds before this daemon's check found that daemon holding the project — is left out:
 // this daemon has no executor for it either, and a daemon of the release that wrote it runs it.
 func (s *Postgres) UnfinishedLanes(ctx context.Context, tx pgx.Tx, project string) ([]LaneKey, error) {
+	if err := treelock.ProjectRead(ctx); err != nil {
+		return nil, err
+	}
 	rows, err := tx.Query(ctx, `select distinct issue, kind from outbox where split_part(issue, '-', 1) = $1`, project)
 	if err != nil {
 		return nil, fmt.Errorf("list the unfinished outbox lanes of %s: %w", project, err)
@@ -6514,6 +6608,9 @@ func (s *Postgres) HeldRows(ctx context.Context, tx pgx.Tx, project, issue strin
 // adopt the branch (internal/daemon's startsWaitingForPod). A name no role need have
 // (`implementer-2`) is the slot of a start a second agent of a role brings up.
 func (s *Postgres) StartsWaitingForPodSince(ctx context.Context, tx pgx.Tx, project string) (map[string][]WaitingStart, error) {
+	if err := treelock.ProjectRead(ctx); err != nil {
+		return nil, err
+	}
 	token, err := claim.ProjectToken(project)
 	if err != nil {
 		return nil, fmt.Errorf("read when the starts of %s that wait for their pod began to wait: %w", project, err)
@@ -6576,6 +6673,9 @@ var heldRowsSQL builtSQL = `select ` + outboxColumns + `, (select min(running.id
 // due; a row a lane leased before the pause runs to its end and is not listed. project is the
 // Dispatch key.
 func (s *Postgres) PauseHeldRows(ctx context.Context, tx pgx.Tx, project string, now time.Time) ([]PauseHeldRow, error) {
+	if err := treelock.ProjectRead(ctx); err != nil {
+		return nil, err
+	}
 	return pauseHeldRows(ctx, tx, string(pauseHeldRowsSQL), project, now)
 }
 
@@ -6588,6 +6688,9 @@ func (s *Postgres) PauseHeldRows(ctx context.Context, tx pgx.Tx, project string,
 // until that commit, and its rule holds every such row. A restart while the project is paused
 // changes nothing of it, since the marks are written by the resume alone.
 func (s *Postgres) MarkPauseHeldRows(ctx context.Context, tx pgx.Tx, project string, pause int64, now time.Time) ([]PauseHeldRow, error) {
+	if err := treelock.ProjectRead(ctx); err != nil {
+		return nil, err
+	}
 	return pauseHeldRows(ctx, tx, string(markPauseHeldRowsSQL), project, now, pause)
 }
 
@@ -6678,6 +6781,9 @@ func pauseHeldClaim(project string, row OutboxRow, role string, named claim.Toke
 }
 
 func (s *Postgres) WaitingNotices(ctx context.Context, tx pgx.Tx, project string, now time.Time) ([]OutboxRow, error) {
+	if err := treelock.ProjectRead(ctx); err != nil {
+		return nil, err
+	}
 	rows, err := tx.Query(ctx, `select `+outboxColumns+` from outbox
 		where kind = $1 and next_at > $2 and split_part(issue, '-', 1) = $3 order by id`, string(OutboxKindNotice), now, project)
 	if err != nil {
@@ -7396,6 +7502,9 @@ func readRoleClaims(ctx context.Context, tx pgx.Tx, tokens []string, found func(
 // expires and the rerun finishes it. Oldest first: the order one issue's statuses run in
 // (outboxInOrder).
 func (s *Postgres) PendingStatusWrites(ctx context.Context, tx pgx.Tx, project string) ([]OutboxRow, error) {
+	if err := treelock.ProjectRead(ctx); err != nil {
+		return nil, err
+	}
 	rows, err := tx.Query(ctx, `select `+outboxColumns+` from outbox
 		where kind = $1 and split_part(issue, '-', 1) = $2 order by id`, string(OutboxKindDispatchStatus), project)
 	if err != nil {
