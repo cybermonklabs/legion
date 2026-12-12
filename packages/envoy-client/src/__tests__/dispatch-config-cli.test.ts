@@ -196,6 +196,22 @@ describe("dispatch config through the CLI", () => {
     });
   });
 
+  test("a reordered config write reports its single problem once", async () => {
+    const result = await run(
+      "config",
+      "--project",
+      "CORE",
+      "set",
+      "delivery-rank-order",
+      "priority_first"
+    );
+    const message = result.stdout + result.stderr;
+    expect(result.code).toBe(2);
+    expect(message.match(/Use dispatch config set <setting> <value> --project KEY/g)).toHaveLength(1);
+    expect(message).toContain("1 problem");
+    expect(requests).toEqual([]);
+  });
+
   test.each(["block", "warn"] as const)(
     "refuses an unclassified write in %s mode",
     async (mode) => {

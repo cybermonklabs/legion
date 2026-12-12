@@ -582,6 +582,11 @@ export function parseCommand(
   const args: Record<string, unknown> = {};
   const setBy = new Map<string, string>();
   const problems: string[] = [];
+  let positionalRefused = false;
+  const refusePositional = (reason: string) => {
+    if (!positionalRefused) problems.push(reason);
+    positionalRefused = true;
+  };
   // The flags refused for a bare `-`, each named once however often it is given.
   const bareDashes = new Set<string>();
   let help = false;
@@ -661,7 +666,7 @@ export function parseCommand(
       if (surface.positional !== undefined) {
         const field = surface.positional.fields[positionalIndex];
         if (sawFlag || field === undefined) {
-          problems.push(surface.positional.refusal);
+          refusePositional(surface.positional.refusal);
         } else if (token === "-") {
           bareDashes.add(`<${field}>`);
           problems.push(
@@ -698,7 +703,7 @@ export function parseCommand(
       continue;
     }
     if (surface.positional !== undefined && positionalIndex === 0 && token !== "--help")
-      problems.push(surface.positional.refusal);
+      refusePositional(surface.positional.refusal);
     sawFlag = true;
     const eq = token.indexOf("=");
     const flag = eq === -1 ? token : token.slice(0, eq);
