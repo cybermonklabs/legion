@@ -21,18 +21,20 @@ const (
 // AllFanoutPhases is every FanoutPhase, in its list's order.
 var AllFanoutPhases = []FanoutPhase{FanoutPhaseAcquiring, FanoutPhaseActive}
 
-// FanoutContextStatus is what the context record in force says of a context: registered, so fan-out
-// copies to its mailbox, or retired, so it copies nothing more there. A context with no record in
-// force has no state at all. Generated from FANOUT_CONTEXT_STATUSES.
+// FanoutContextStatus is what the head in force says of a context: registered, so fan-out copies to
+// its mailbox; retired, so it copies nothing more there; or unknown, a head in force that carries a
+// loss mark, so it copies nothing there until a registration ends the loss. A context with no head
+// in force has no state at all. Generated from FANOUT_CONTEXT_STATUSES.
 type FanoutContextStatus string
 
 const (
 	FanoutContextStatusRegistered FanoutContextStatus = "registered"
 	FanoutContextStatusRetired    FanoutContextStatus = "retired"
+	FanoutContextStatusUnknown    FanoutContextStatus = "unknown"
 )
 
 // AllFanoutContextStatuses is every FanoutContextStatus, in its list's order.
-var AllFanoutContextStatuses = []FanoutContextStatus{FanoutContextStatusRegistered, FanoutContextStatusRetired}
+var AllFanoutContextStatuses = []FanoutContextStatus{FanoutContextStatusRegistered, FanoutContextStatusRetired, FanoutContextStatusUnknown}
 
 // FanoutMarkerKinds is every kind of marker fan-out writes into a session mailbox: the frame
 // contract's registration and rebuild_complete markers, and a gap marker of each session gap kind,
@@ -40,8 +42,8 @@ var AllFanoutContextStatuses = []FanoutContextStatus{FanoutContextStatusRegister
 var FanoutMarkerKinds = []string{"registration", "rebuild_complete", "retention", "stream_replaced", "repository_withheld"}
 
 // The bound of each fan-out field. Generated from FANOUT_LIMITS, whose comments say what each
-// bounds. FanoutContextTopicsMax is the catch-up wire's CatchupTopicsMax, and a context state's
-// topic is at most its CatchupTopicMaxBytes: both wait on a person's decision.
+// bounds. FanoutContextTopicsMax is the catch-up wire's CatchupTopicsMax, which waits on a person's
+// decision: the most topic digests a context state's accepted set, and its followed one, hold.
 const (
 	FanoutHolderMaxBytes     = 253
 	FanoutRecoveryIDMaxBytes = 256
@@ -50,8 +52,8 @@ const (
 
 // The encoded maximum of each record. Generated from FANOUT_OWNER_MAX_BYTES and the constants beside
 // it, whose comments give each derivation; fanout_live_test.go measures each. Each counts the
-// record's own fields. FanoutContextStateMaxBytes is held with the context record, whose redesign
-// replaces its topics: nothing is stored at it, and envoy_fanout's largest value does not take it.
+// record's own fields. FanoutContextStateMaxBytes holds topic digests, never a topic's text, and
+// is far below envoy_fanout's largest value, the authority state.
 // FanoutAuthorityStateMaxBytes bounds one project's authority state by its encoding rather than by
 // a count, and the encoder and the decoder refuse a longer one.
 const (
@@ -60,7 +62,7 @@ const (
 	FanoutLivenessMaxBytes       = 290
 	FanoutCheckpointMaxBytes     = 960
 	FanoutNonceMaxBytes          = 74
-	FanoutContextStateMaxBytes   = 2061709
+	FanoutContextStateMaxBytes   = 34605
 	FanoutAuthorityStateMaxBytes = 1047552
 )
 
@@ -203,25 +205,48 @@ type FanoutNonce struct {
 	Unknown FanoutUnknown `json:"-"`
 }
 
-// FanoutContextState is the value of envoy_fanout's key context.<sid>.<ctx>: the context record in
-// force, by its sequence, the status and followed subjects it holds, and the context's absence
-// clock. It holds no follow history: fan-out reads the follow state at an earlier source position
-// from the context records. Compatibility: a field added later is optional; a reader keeps each
-// field it does not know in Unknown and writes it back unchanged after its own fields when it
-// writes the record again, and refuses a record that lacks a required field.
+// FanoutContextState is the value of envoy_fanout's key context.<sid>.<ctx>, which names the
+// context's session and its ctx: the head in force of the context's head key in
+// envoy_context_records as the partition's owner applied it at its own source position (the change
+// in force, the registration's cut, the retirement in force, the digests of the accepted and
+// followed topics and the number of authority parts), the revision and epoch of the newest head the
+// owner read, and the context's absence clock. It holds digests and a count, never a topic's text
+// or the authority's bytes, which the owner reads again from envoy_context_records by them, and no
+// follow history: fan-out reads the follow state at an earlier source position from the head
+// records after it. Compatibility: a field added later is optional; a reader keeps each field it
+// does not know in Unknown and writes it back unchanged after its own fields when it writes the
+// record again, and refuses a record that lacks a required field.
 type FanoutContextState struct {
-	// The sequence in ENVOY_NOTIFICATIONS of the context record in force, through which fan-out reads
-	// the context's scope.
-	RecordSeq uint64 `json:"record_seq"`
-	// What the record in force says of the context.
+	// What the head in force says of the context.
 	Status FanoutContextStatus `json:"status"`
-	// The subjects the record in force follows, each once, in its order, at most
-	// FanoutContextTopicsMax.
-	Topics []string `json:"topics"`
+	// The id of the change in force: a later head whose newest change is this one (a confirmation, a
+	// collection record, or the same head a restore stores again) takes no effect.
+	Change string `json:"change"`
+	// The registration in force's cut, its registration_seq: the sequence in ENVOY_NOTIFICATIONS at
+	// which its commit's sourced head landed.
+	Cut uint64 `json:"cut"`
+	// The sequence in ENVOY_NOTIFICATIONS of the retirement in force, at which it took effect; absent
+	// while no retirement is in force.
+	RetiredSeq *uint64 `json:"retired_seq,omitempty"`
+	// The head key's revision that the newest head the owner read holds, which a retirement request
+	// names.
+	Revision uint64 `json:"revision"`
+	// The epoch of the bucket's source that stored that head: a head of an earlier epoch is a record
+	// from before that restore.
+	Epoch uint64 `json:"epoch"`
+	// The number of the context's authority parts, <ckey>.authority.<n> for each n below it, whose
+	// concatenation hashes to ctx and holds the context's scope, read_only and projects.
+	Parts uint64 `json:"parts"`
+	// The digest of each topic of the registration in force's accepted set, each once and in ascending
+	// order, at most FanoutContextTopicsMax.
+	Accepted []string `json:"accepted"`
+	// The digest of each topic the head in force follows, each once and in ascending order, at most
+	// FanoutContextTopicsMax; the owner reads each one's text from its key <ckey>.topic.<digest>.
+	Follows []string `json:"follows"`
 	// The stored time of the session's last presence record the owner read; absent before any.
 	PresenceAt time.Time `json:"presence_at,omitzero"`
 	// The absence clock: milliseconds of stream time the session has been absent while an owner was
-	// active, paused across owner outages; the context retires at 72 hours.
+	// active, paused across owner outages; at 72 hours the owner requests the context's retirement.
 	AbsenceMs uint64 `json:"absence_ms"`
 	// Unknown is each field the value holds that this release does not know, kept.
 	Unknown FanoutUnknown `json:"-"`
@@ -275,7 +300,7 @@ type FanoutWireType interface {
 // fanoutClosedLists is the words of each closed list a field names.
 var fanoutClosedLists = map[string][]string{
 	"phase":          []string{"acquiring", "active"},
-	"context_status": []string{"registered", "retired"},
+	"context_status": []string{"registered", "retired", "unknown"},
 }
 
 // fanoutHolderPattern is FANOUT_HOLDER_PATTERN of src/envoy-fanout.ts.
@@ -312,9 +337,15 @@ var fanoutShapes = map[string]fanoutShape{
 		{json: "settle_seq", goName: "SettleSeq", kind: fanoutSeq, min: 1},
 	}},
 	"FanoutContextState": {fields: []fanoutField{
-		{json: "record_seq", goName: "RecordSeq", kind: fanoutSeq, min: 1},
 		{json: "status", goName: "Status", kind: fanoutEnum, list: "context_status"},
-		{json: "topics", goName: "Topics", kind: fanoutList, item: &fanoutField{kind: fanoutTopic}, minItems: 0, maxItems: 256},
+		{json: "change", goName: "Change", kind: fanoutRandomID},
+		{json: "cut", goName: "Cut", kind: fanoutSeq, min: 1},
+		{json: "retired_seq", goName: "RetiredSeq", kind: fanoutSeq, min: 1, optional: true},
+		{json: "revision", goName: "Revision", kind: fanoutSeq, min: 1},
+		{json: "epoch", goName: "Epoch", kind: fanoutSeq, min: 1},
+		{json: "parts", goName: "Parts", kind: fanoutSeq, min: 1},
+		{json: "accepted", goName: "Accepted", kind: fanoutList, item: &fanoutField{kind: fanoutDigest}, minItems: 0, maxItems: 256, sorted: true},
+		{json: "follows", goName: "Follows", kind: fanoutList, item: &fanoutField{kind: fanoutDigest}, minItems: 0, maxItems: 256, sorted: true},
 		{json: "presence_at", goName: "PresenceAt", kind: fanoutTime, optional: true},
 		{json: "absence_ms", goName: "AbsenceMs", kind: fanoutSeq, min: 0},
 	}},

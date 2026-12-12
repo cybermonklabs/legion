@@ -18,30 +18,27 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/fanout/protocol"
+	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
 // The backfill's cases, one row each. Session ses_a's context c1, of scope INFRA, registers at
-// sequence 20 with a transfer; the caller then reads the retained sources the hold names and
-// resumes with them. Each row names, in order, the sources its backfill copies (by sequence); every
-// copy comes before the registration's marker, and none of these sources owes a gap marker.
+// sequence 20 with a transfer, accepting the row's followed subjects, which the transfer follows:
+// the registration's head names the transfer's id, start and floor_unknown, and its accepted set.
+// The caller then reads the retained sources the hold names and resumes with them. Each row names,
+// in order, the sources its backfill copies (by sequence); every copy comes before the
+// registration's marker, and none of these sources owes a gap marker.
 func TestTheBackfillPlansEachCase(t *testing.T) {
 	const sid, topic, other = "ses_a", "notifications.team.alpha", "notifications.team.beta"
 	family := func(seq uint64, session string) protocol.Source {
 		return source(seq, agentInput(t, "infra", session), at(int(seq)))
 	}
 	on := func(seq uint64, subject string) protocol.Source { return source(seq, subject, at(int(seq))) }
-	followed := func(subjects ...string) []native.FollowedSubject {
-		out := make([]native.FollowedSubject, len(subjects))
-		for i, s := range subjects {
-			out[i] = native.FollowedSubject{Subject: s, After: 10}
-		}
-		return out
-	}
 	cut := &protocol.Position{StreamID: streamA, Seq: 5}
 	rows := []struct {
 		name     string
-		transfer native.TransferRegistration
+		transfer listenerwire.CatchupHeadTransfer
+		followed []string
 		cut      *protocol.Position
 		firstSeq uint64
 		retained []protocol.Source
@@ -50,7 +47,8 @@ func TestTheBackfillPlansEachCase(t *testing.T) {
 	}{
 		{
 			name:       "the start is exclusive: the source at the start is not copied, the one after it is",
-			transfer:   native.TransferRegistration{Start: 10, Followed: followed(topic)},
+			transfer:   listenerwire.CatchupHeadTransfer{Start: 10},
+			followed:   []string{topic},
 			cut:        cut,
 			firstSeq:   1,
 			retained:   []protocol.Source{on(10, topic), on(11, topic)},
@@ -58,7 +56,8 @@ func TestTheBackfillPlansEachCase(t *testing.T) {
 		},
 		{
 			name:       "a source of a subject outside the followed subjects is not copied",
-			transfer:   native.TransferRegistration{Start: 10, Followed: followed(topic)},
+			transfer:   listenerwire.CatchupHeadTransfer{Start: 10},
+			followed:   []string{topic},
 			cut:        cut,
 			firstSeq:   1,
 			retained:   []protocol.Source{on(11, topic), on(12, other)},
@@ -66,25 +65,26 @@ func TestTheBackfillPlansEachCase(t *testing.T) {
 		},
 		{
 			name:       "the backfill stops before the registration",
-			transfer:   native.TransferRegistration{Start: 10, Followed: followed(topic)},
+			transfer:   listenerwire.CatchupHeadTransfer{Start: 10},
+			followed:   []string{topic},
 			cut:        cut,
 			firstSeq:   1,
 			retained:   []protocol.Source{on(11, topic), on(19, topic), on(21, topic)},
 			wantCopied: []uint64{11, 19},
 		},
 		{
-			name: "each followed subject copies after its own interval's start",
-			transfer: native.TransferRegistration{Start: 10, Followed: []native.FollowedSubject{
-				{Subject: topic, After: 10}, {Subject: other, After: 15},
-			}},
+			name:       "every followed subject copies from the transfer's one start",
+			transfer:   listenerwire.CatchupHeadTransfer{Start: 10},
+			followed:   []string{topic, other},
 			cut:        cut,
 			firstSeq:   1,
-			retained:   []protocol.Source{on(12, other), on(13, topic), on(16, other)},
-			wantCopied: []uint64{13, 16},
+			retained:   []protocol.Source{on(10, other), on(12, other), on(13, topic), on(16, other)},
+			wantCopied: []uint64{12, 13, 16},
 		},
 		{
 			name:       "under floor_unknown the start is the stream's first sequence minus one, so the first retained source is copied",
-			transfer:   native.TransferRegistration{Start: 4, FloorUnknown: true, Followed: []native.FollowedSubject{{Subject: topic, After: 4}}},
+			transfer:   listenerwire.CatchupHeadTransfer{Start: 4, FloorUnknown: true},
+			followed:   []string{topic},
 			cut:        cut,
 			firstSeq:   7,
 			retained:   []protocol.Source{on(7, topic), on(8, topic)},
@@ -92,7 +92,8 @@ func TestTheBackfillPlansEachCase(t *testing.T) {
 		},
 		{
 			name:       "family message before the transfer start: a family message of the session above the cut is copied, in stored order with the transfer's sources",
-			transfer:   native.TransferRegistration{Start: 10, Followed: followed(topic)},
+			transfer:   listenerwire.CatchupHeadTransfer{Start: 10},
+			followed:   []string{topic},
 			cut:        cut,
 			firstSeq:   1,
 			retained:   []protocol.Source{family(8, sid), on(11, topic), family(12, sid)},
@@ -100,7 +101,8 @@ func TestTheBackfillPlansEachCase(t *testing.T) {
 		},
 		{
 			name:       "family message before the transfer start, at or below the cut: not copied",
-			transfer:   native.TransferRegistration{Start: 10, Followed: followed(topic)},
+			transfer:   listenerwire.CatchupHeadTransfer{Start: 10},
+			followed:   []string{topic},
 			cut:        cut,
 			firstSeq:   1,
 			retained:   []protocol.Source{family(5, sid), on(11, topic)},
@@ -108,7 +110,8 @@ func TestTheBackfillPlansEachCase(t *testing.T) {
 		},
 		{
 			name:     "family message before the transfer start, with no cut setting: not copied",
-			transfer: native.TransferRegistration{Start: 10, Followed: followed(topic)},
+			transfer: listenerwire.CatchupHeadTransfer{Start: 10},
+			followed: []string{topic},
 			firstSeq: 1,
 			retained: []protocol.Source{family(8, sid), on(11, topic)},
 			// A family message is copied by the family's rule alone, never by a followed subject.
@@ -116,7 +119,8 @@ func TestTheBackfillPlansEachCase(t *testing.T) {
 		},
 		{
 			name:       "another session's family message is not copied, though a followed subject matches it",
-			transfer:   native.TransferRegistration{Start: 10, Followed: followed("notifications.legion.>", topic)},
+			transfer:   listenerwire.CatchupHeadTransfer{Start: 10},
+			followed:   []string{"notifications.legion.>", topic},
 			cut:        cut,
 			firstSeq:   1,
 			retained:   []protocol.Source{family(8, "ses_b"), family(11, "ses_b"), on(12, topic)},
@@ -124,7 +128,8 @@ func TestTheBackfillPlansEachCase(t *testing.T) {
 		},
 		{
 			name:       "another session's mail, fan-out's own records, Envoy's lanes and the CI lane are never copied, whatever the followed subjects",
-			transfer:   native.TransferRegistration{Start: 10, Followed: followed("notifications.>")},
+			transfer:   listenerwire.CatchupHeadTransfer{Start: 10},
+			followed:   []string{"notifications.>"},
 			cut:        cut,
 			firstSeq:   1,
 			retained:   []protocol.Source{on(11, contracts.AgentSubject("INFRA", "ses_b")), on(12, "notifications.legion.wake"), on(13, "notifications.envoy.kept.role.INFRA.reviewer"), on(14, "notifications.ci.run.1"), on(15, contracts.AgentSubject("INFRA", sid)), on(16, topic)},
@@ -136,11 +141,9 @@ func TestTheBackfillPlansEachCase(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				p := onePartition(t, protocol.Config{AgentInputAfter: row.cut})
 				step(t, p, source(1, "notifications.team.start", at(1)))
-				row.transfer.TransferID = fmt.Sprintf("%032x", 1)
 				transfer := row.transfer
-				reg := step(t, p, contextSource(t, 20, sid, ctxID(1), at(20), protocol.ContextRecord{
-					Kind: protocol.RecordRegistration, Scope: scope("INFRA"), Topics: []string{topic}, Transfer: &transfer,
-				}))
+				transfer.ID = fmt.Sprintf("%032x", 1)
+				reg := step(t, p, newContext(t, sid, ctxID(1), scope("INFRA")).registerAt(20, at(20), &transfer, row.followed...))
 				if reg.Pending == nil || reg.Pending.Kind != protocol.PendingBackfill || reg.Pending.Before != 20 {
 					t.Fatalf("the activating registration holds %+v, want a backfill read before 20", reg.Pending)
 				}
@@ -261,10 +264,8 @@ func TestABackfilledGitHubSourceIsDecidedByTheAuthorityAtItsOwnPosition(t *testi
 				for _, src := range stored {
 					step(t, p, src)
 				}
-				transfer := native.TransferRegistration{TransferID: fmt.Sprintf("%032x", 1), Start: 2, Followed: []native.FollowedSubject{{Subject: githubTopic, After: 2}}}
-				reg := step(t, p, contextSource(t, 20, sid, ctxID(1), at(400), protocol.ContextRecord{
-					Kind: protocol.RecordRegistration, Scope: scope(projectP), Topics: []string{githubTopic}, Transfer: &transfer,
-				}))
+				transfer := listenerwire.CatchupHeadTransfer{ID: fmt.Sprintf("%032x", 1), Start: 2}
+				reg := step(t, p, newContext(t, sid, ctxID(1), scope(projectP)).registerAt(20, at(400), &transfer, githubTopic))
 				if reg.Pending == nil || reg.Pending.Kind != protocol.PendingBackfill {
 					t.Fatalf("the activating registration holds %+v, want a backfill read", reg.Pending)
 				}
@@ -317,8 +318,8 @@ func TestTheBackfillRefusesARetainedReadOutOfOrder(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		const topic = "notifications.team.alpha"
 		p := onePartition(t, protocol.Config{})
-		transfer := native.TransferRegistration{TransferID: fmt.Sprintf("%032x", 1), Start: 10, Followed: []native.FollowedSubject{{Subject: topic, After: 10}}}
-		step(t, p, contextSource(t, 20, "ses_a", ctxID(1), at(20), protocol.ContextRecord{Kind: protocol.RecordRegistration, Scope: scope("INFRA"), Transfer: &transfer}))
+		transfer := listenerwire.CatchupHeadTransfer{ID: fmt.Sprintf("%032x", 1), Start: 10}
+		step(t, p, newContext(t, "ses_a", ctxID(1), scope("INFRA")).registerAt(20, at(20), &transfer, topic))
 		if _, err := p.Resume(protocol.Read{Sources: []protocol.Source{source(12, topic, at(12)), source(11, topic, at(11))}, FirstSeq: 1}); err == nil {
 			t.Fatal("a backfill read out of stored order was taken")
 		}

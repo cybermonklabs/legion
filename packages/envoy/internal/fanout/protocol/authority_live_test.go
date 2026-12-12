@@ -165,9 +165,7 @@ func TestAuthorityFreshnessDecidesEachCase(t *testing.T) {
 				for i, name := range contextNames {
 					seq++
 					names[ctxID(i+1)] = name
-					step(t, p, contextSource(t, seq, "ses_"+name, ctxID(i+1), t0.Add(-time.Hour), protocol.ContextRecord{
-						Kind: protocol.RecordRegistration, Scope: scope(row.scopes[name]...), Topics: []string{githubTopic},
-					}))
+					step(t, p, newContext(t, "ses_"+name, ctxID(i+1), scope(row.scopes[name]...)).registerAt(seq, t0.Add(-time.Hour), nil, githubTopic))
 				}
 				record := func(e authorityEvent) protocol.Source {
 					seq++

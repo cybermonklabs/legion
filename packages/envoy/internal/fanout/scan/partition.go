@@ -38,6 +38,8 @@ type Partition struct {
 	// client makes the leader-answered reads of single subjects on the same connection
 	// (bus.Client.NextBySubject).
 	client *bus.Client
+	// heads is the head-record adapter, reading envoy_context_records through client.
+	heads *store.HeadRecords
 
 	owner     *store.Owner
 	cw        *store.CopyWriter
@@ -103,11 +105,13 @@ type delivery struct {
 }
 
 // heldSource is the source the core holds for a read, the state before the core took it where it
-// may change it, and the backfill executor of a registration's transfer.
+// may change it, and the backfill executor of a registration's transfer; or a head whose reads
+// the head-record adapter could not make yet (head), which the core has not taken.
 type heldSource struct {
 	src      protocol.Source
 	before   *protocol.State
 	backfill *store.Backfill
+	head     bool
 }
 
 // owed is a decided source and the copies and markers it owes, in order: stored of them are
@@ -168,6 +172,7 @@ func activate(ctx context.Context, conn *nats.Conn, cfg Config, partition uint32
 		cfg: cfg, partition: partition, log: cfg.logger().With("partition", partition, "holder", cfg.Holder),
 		clock: cfg.clock(), js: js, client: &bus.Client{Conn: conn}, halt: halt, halted: make(chan struct{}),
 	}
+	p.heads = store.NewHeadRecords(store.LeaderBucket{Client: p.client}, cfg.ContextEpoch)
 	var runs sync.WaitGroup
 	go func() {
 		<-running.Done()
@@ -728,21 +733,34 @@ func changesState(class protocol.Class) bool {
 	return false
 }
 
-// decide gives src, the partition's next source, to the core: a context record's value through
-// the adapter (Config.Contexts), and, where src may change the core's state while an earlier
-// source is unsettled or src may itself be left unsettled, the state before it first, which a
-// checkpoint at the source before it carries. A source the core holds for a read is held until
-// resolve resolves it; every other is queued with the copies and markers it owes.
+// decide gives src, the partition's next source, to the core: a head's value through the
+// head-record adapter (store.HeadRecords), and, where src may change the core's state while an
+// earlier source is unsettled or src may itself be left unsettled, the state before it first,
+// which a checkpoint at the source before it carries. A head whose reads the bucket does not
+// answer yet, and a source the core holds for a read, are held until resolve resolves them; every
+// other is queued with the copies and markers it owes.
 func (p *Partition) decide(ctx context.Context, src protocol.Source) error {
 	cls := protocol.Classify(src.Subject)
 	registration := false
 	if cls.Class == protocol.ClassContextRecord {
-		rec, err := p.cfg.Contexts.Record(src)
-		if err != nil {
-			p.log.Warn("the adapter of context records read no record at a source; the core applies nothing of it", "seq", src.Seq, "subject", src.Subject, "error", err)
-		} else {
-			src.Context = &rec
-			registration = rec.Kind == protocol.RecordRegistration
+		var known *protocol.ContextState
+		if st, ok := p.core.Context(protocol.ContextKey{Session: cls.Session, Context: cls.Context}); ok {
+			known = &st
+		}
+		rec, err := p.heads.Record(ctx, src, known)
+		switch {
+		case errors.Is(err, store.ErrHeadRefused):
+			p.log.Warn("the head-record adapter refused a sourced head; the core applies nothing of it", "seq", src.Seq, "subject", src.Subject, "error", err)
+		case err != nil:
+			if stop := p.stopped(ctx); stop != nil {
+				return stop
+			}
+			p.log.Warn("the head-record adapter could not read what a head needs; the source is held and read again", "seq", src.Seq, "subject", src.Subject, "error", err)
+			p.held = &heldSource{src: src, head: true}
+			return nil
+		case rec != nil:
+			src.Context = rec
+			registration = rec.IsRegistration()
 		}
 	}
 	var before *protocol.State
@@ -793,6 +811,10 @@ func (p *Partition) enqueue(o *owed) {
 // pass record yet, the source stays held, and the next turn reads again.
 func (p *Partition) resolve(ctx context.Context) error {
 	h := p.held
+	if h.head {
+		p.held = nil
+		return p.decide(ctx, h.src)
+	}
 	pending := p.core.Pending()
 	if pending == nil {
 		return errors.New("scan: the core holds no source, though the arm holds one")

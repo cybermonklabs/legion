@@ -92,8 +92,8 @@ func TestTheOwnerReadsThePresenceTailBeforeCheckingAbsence(t *testing.T) {
 	key := protocol.ContextKey{Session: sidA, Context: ctxN(1)}
 	core, err := protocol.New(protocol.Config{Partition: 0, Partitions: partitions, ScopePermits: native.ScopePermits, Visibility: privateProjects{}}, protocol.State{
 		Contexts: map[protocol.ContextKey]protocol.ContextState{key: {
-			Status: listenerwire.FanoutContextStatusRegistered, RecordSeq: 1, LastSeq: 1,
-			Scope: registrationOf().Scope, Absence: protocol.AbsenceLimit - time.Minute,
+			Status: listenerwire.FanoutContextStatusRegistered, Change: newChangeID(), Cut: 1, Revision: 1, Epoch: 1, Parts: 1,
+			Scope: testScope, Absence: protocol.AbsenceLimit - time.Minute,
 		}},
 	})
 	if err != nil {
@@ -122,7 +122,7 @@ func TestTheOwnerReadsThePresenceTailBeforeCheckingAbsence(t *testing.T) {
 			t.Fatalf("absence check %d: %v", i+1, got.err)
 		}
 		for _, write := range got.writes {
-			t.Errorf("absence check %d owes a %s of %s/%s naming %d: the clock counted before the presence tail was read", i+1, write.Kind, write.Session, write.Context, write.NamedSeq)
+			t.Errorf("absence check %d owes a %s of %s/%s naming revision %d: the clock counted before the presence tail was read", i+1, write.Kind, write.Session, write.Context, write.Revision)
 		}
 	}
 	state := core.State()

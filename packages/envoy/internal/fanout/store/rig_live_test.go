@@ -9,6 +9,7 @@ package store_test
 
 import (
 	"errors"
+	"fmt"
 	"slices"
 	"strconv"
 	"testing"
@@ -540,13 +541,18 @@ func (w *world) recreate(t *testing.T, stream string) {
 	testnats.AwaitStreamCopies(t, legacy, stream, w.stores[i].Config().Replicas)
 }
 
-// stateValue is a context state as a state batch stores it.
-func stateValue(t *testing.T, recordSeq uint64) []byte {
+// stateValue is a context state as a state batch stores it, of a registration whose cut is cut.
+func stateValue(t *testing.T, cut uint64) []byte {
 	t.Helper()
 	value, err := listenerwire.EncodeFanout(listenerwire.FanoutContextState{
-		RecordSeq: recordSeq,
-		Status:    listenerwire.FanoutContextStatusRegistered,
-		Topics:    []string{},
+		Status:   listenerwire.FanoutContextStatusRegistered,
+		Change:   fmt.Sprintf("%032x", cut),
+		Cut:      cut,
+		Revision: 1,
+		Epoch:    1,
+		Parts:    1,
+		Accepted: []string{},
+		Follows:  []string{},
 	})
 	if err != nil {
 		t.Fatalf("encode a context state: %v", err)

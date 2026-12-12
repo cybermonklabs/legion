@@ -29,14 +29,13 @@ const (
 
 // fanoutStateMaxValueBytes is FanoutStateBucket's largest value: the largest encoded maximum of the
 // records it stores, listenerwire's FanoutOwnerMaxBytes, FanoutCheckpointMaxBytes,
-// FanoutNonceMaxBytes and FanoutAuthorityStateMaxBytes, each measured by
-// listenerwire/fanout_live_test.go, which is the authority state's. The context state is held with
-// the context record, whose redesign replaces its topics: nothing is stored at
-// FanoutContextStateMaxBytes, which is past the server's max payload, so it takes no part here.
+// FanoutNonceMaxBytes, FanoutContextStateMaxBytes and FanoutAuthorityStateMaxBytes, each measured by
+// listenerwire/fanout_live_test.go, which is the authority state's.
 const fanoutStateMaxValueBytes = max(
 	listenerwire.FanoutOwnerMaxBytes,
 	listenerwire.FanoutCheckpointMaxBytes,
 	listenerwire.FanoutNonceMaxBytes,
+	listenerwire.FanoutContextStateMaxBytes,
 	listenerwire.FanoutAuthorityStateMaxBytes,
 )
 
@@ -157,9 +156,8 @@ func FanoutPersistedKinds() []FanoutPersistedKind {
 			Source: "listenerwire.FanoutCheckpoint at FanoutCheckpointMaxBytes, measured by TestTheLargestFanoutCheckpointEncodesWithinItsStatedBytes; one checkpoint for each partition",
 		},
 		{
-			Store: FanoutStateBucket, Form: "context.<sid>.<ctx>", Count: FanoutPerContext,
-			Unresolved: "the encoded maximum of the context state of spec v15 R6, which holds the digests of a context's accepted and followed topics, ctx, the number of its authority parts, its cut and its retirement sequence, and no topic text: listenerwire.FanoutContextStateMaxBytes is a state that holds topic texts, past the server's max_payload, so it sizes nothing",
-			Source:     "one state for each live context and for each absent context that the 72-hour absence bound keeps (protocol.AbsenceLimit)",
+			Store: FanoutStateBucket, Form: "context.<sid>.<ctx>", Count: FanoutPerContext, MaxBytes: listenerwire.FanoutContextStateMaxBytes,
+			Source: "listenerwire.FanoutContextState at FanoutContextStateMaxBytes, measured by TestTheLargestFanoutContextStateEncodesWithinItsStatedBytes, which holds the digests of a context's accepted and followed topics, the number of its authority parts, its cut and its retirement sequence, and no topic text; one state for each live context and for each absent context that the 72-hour absence bound keeps (protocol.AbsenceLimit)",
 		},
 		{
 			Store: FanoutStateBucket, Form: "authority.<partition>.<project>", Count: FanoutPerProjectOnEachPartition, MaxBytes: listenerwire.FanoutAuthorityStateMaxBytes,

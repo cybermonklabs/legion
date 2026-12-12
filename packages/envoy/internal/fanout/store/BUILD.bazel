@@ -9,6 +9,7 @@ go_library(
         "contender.go",
         "copy.go",
         "fence.go",
+        "heads.go",
         "nonce.go",
         "owner.go",
         "readers.go",

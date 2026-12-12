@@ -48,9 +48,9 @@ var privateWakeLane = "private.*." + contracts.LegionWakeSubject("*")
 //
 //   - ENVOY_NOTIFICATIONS: internal/bus's stream, its subjects (bus.StreamCarriedSubjects), its
 //     72-hour age and duplicate window, discard new and three file copies, with the native control
-//     families the provisioning table's row adds (the copy fences, context, authority and
-//     dead-letter records and the agent-input cut) and the private wake lane, and a stream
-//     identity of its own.
+//     families the provisioning table's row adds (the copy fences, the context heads, the
+//     retirement requests, the authority and dead-letter records and the agent-input cut) and the
+//     private wake lane, and a stream identity of its own.
 //   - ENVOY_MAILBOXES, as topology.MailboxFixedSettings declares it, with a stream identity.
 //   - envoy_fanout and its liveness bucket, as topology.FanoutStateFixedSettings and
 //     topology.FanoutLivenessFixedSettings declare them.
@@ -65,6 +65,7 @@ func declared(options Options) []topology.Store {
 			Subjects: append(bus.StreamCarriedSubjects(),
 				native.CopyFencePrefix+">",
 				native.ContextPrefix+">",
+				native.RetirePrefix+">",
 				native.AuthorityRecordPrefix+">",
 				native.AuthorityPassSubject,
 				native.DeadLetterPrefix+">",
@@ -211,7 +212,9 @@ func (r *Rig) ConnectFanout(t testing.TB, member int, opts ...natsgo.Option) (*n
 // ENVOY_NOTIFICATIONS it reads through by their canonical names. It publishes:
 //
 //   - session copies and markers, and mailbox fences, into ENVOY_MAILBOXES, and copy fences,
-//     context records, authority changes and pass records into ENVOY_NOTIFICATIONS;
+//     retirement requests, authority changes and pass records into ENVOY_NOTIFICATIONS;
+//   - the stored-message reads of envoy_context_records' stream at its leader, by which the
+//     head-record adapter reads a context's authority parts and topic texts;
 //   - its readiness report on the shared wake lane (bus.LegionWakeTopic), and a project's wake on
 //     its public lane, notifications.legion.<token>.wake, and its private one, privateWakeLane;
 //   - deletes of single messages of both streams, by sequence, for the fence versions it replaces,
@@ -234,7 +237,7 @@ func fanoutGrant(durables []string) (publish, subscribe []string) {
 		native.SessionMailboxPrefix + ">",
 		native.MailboxFencePrefix + ">",
 		native.CopyFencePrefix + ">",
-		native.ContextPrefix + ">",
+		native.RetirePrefix + ">",
 		native.AuthorityRecordPrefix + ">",
 		native.AuthorityPassSubject,
 		bus.LegionWakeTopic,
@@ -246,6 +249,7 @@ func fanoutGrant(durables []string) (publish, subscribe []string) {
 		jetStreamAPI + "STREAM.INFO." + mailboxes,
 		jetStreamAPI + "STREAM.MSG.GET." + notifications,
 		jetStreamAPI + "STREAM.MSG.GET." + mailboxes,
+		jetStreamAPI + "STREAM.MSG.GET.KV_" + native.ContextRecordsBucket,
 	}
 	for _, durable := range durables {
 		publish = append(publish,

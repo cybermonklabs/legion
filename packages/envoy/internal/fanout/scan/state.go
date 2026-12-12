@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -15,6 +16,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/fanout/protocol"
+	"github.com/sjawhar/envoy/internal/fanout/store"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/topology"
@@ -61,10 +63,10 @@ type saved struct {
 // readState reads the partition's state as of checkpoint, nil for none, at envoy_fanout's leader:
 // each context of the partition's sessions, each project's authority as the partition applied it,
 // and from the checkpoint the newest pass and the mapped cut; and answers it with the keys as read.
-// A registered context's scope and cut come from the record in force, which the context's record
-// sequence names, read from ENVOY_NOTIFICATIONS' leader through the adapter of context records;
-// a context whose record in force the stream no longer holds, or the adapter cannot read, is left
-// out, as no record speaks for it, and its key is left as it is until a later record of it.
+// Each context's scope and its topics' texts come from envoy_context_records, by the count of its
+// authority parts and its topics' digests its stored value holds, read through the head-record
+// adapter (store.HeadRecords.Resume); a registered context whose reads the bucket does not answer
+// fails the activation, which a later one makes again.
 func (p *Partition) readState(ctx context.Context, checkpoint *listenerwire.FanoutCheckpoint) (protocol.State, saved, error) {
 	state := protocol.State{
 		Contexts:  map[protocol.ContextKey]protocol.ContextState{},
@@ -94,12 +96,9 @@ func (p *Partition) readState(ctx context.Context, checkpoint *listenerwire.Fano
 			return protocol.State{}, saved{}, fmt.Errorf("scan: partition %d's context state %s: %w", p.partition, key, err)
 		}
 		ck := protocol.ContextKey{Session: sid, Context: ctxID}
-		st, ok, err := p.contextState(ctx, ck, value)
+		st, err := p.heads.Resume(ctx, sid, ctxID, value)
 		if err != nil {
-			return protocol.State{}, saved{}, err
-		}
-		if !ok {
-			continue
+			return protocol.State{}, saved{}, fmt.Errorf("scan: partition %d's context %s/%s: %w", p.partition, sid, ctxID, err)
 		}
 		state.Contexts[ck] = st
 		kept.contexts[ck] = value
@@ -124,49 +123,6 @@ func (p *Partition) readState(ctx context.Context, checkpoint *listenerwire.Fano
 		kept.authority[project] = encoded
 	}
 	return state, kept, nil
-}
-
-// contextState is the core's state of key's context from its stored value. A retired context
-// needs nothing more. A registered one takes its scope and cut from the record in force, at the
-// value's record sequence: a registration's cut is its own sequence where it names none. It is
-// false where that record cannot be read.
-func (p *Partition) contextState(ctx context.Context, key protocol.ContextKey, value listenerwire.FanoutContextState) (protocol.ContextState, bool, error) {
-	st := protocol.ContextState{
-		Status:    value.Status,
-		RecordSeq: value.RecordSeq,
-		LastSeq:   value.RecordSeq,
-		Topics:    slices.Clone(value.Topics),
-		Absence:   time.Duration(value.AbsenceMs) * time.Millisecond,
-	}
-	if value.Status != listenerwire.FanoutContextStatusRegistered {
-		return st, true, nil
-	}
-	subject, err := native.ContextSubject(key.Session, key.Context)
-	if err != nil {
-		return protocol.ContextState{}, false, fmt.Errorf("scan: the context subject of %s/%s: %w", key.Session, key.Context, err)
-	}
-	msg, err := p.client.NextBySubject(ctx, bus.Stream, subject, value.RecordSeq)
-	switch {
-	case errors.Is(err, bus.ErrNoMessage) || err == nil && msg.Sequence != value.RecordSeq:
-		p.log.Warn("the stream no longer holds a context's record in force; the context takes nothing until its next record",
-			"session", key.Session, "context", key.Context, "record_seq", value.RecordSeq)
-		return protocol.ContextState{}, false, nil
-	case err != nil:
-		return protocol.ContextState{}, false, fmt.Errorf("scan: read the record in force of %s/%s at %d: %w", key.Session, key.Context, value.RecordSeq, err)
-	}
-	rec, err := p.cfg.Contexts.Record(p.sourceOf(msg.Sequence, msg.Subject, msg.Time, msg.Header, msg.Data))
-	if err != nil {
-		p.log.Warn("the adapter of context records read no record in force for a context; the context takes nothing until its next record",
-			"session", key.Session, "context", key.Context, "record_seq", value.RecordSeq, "error", err)
-		return protocol.ContextState{}, false, nil
-	}
-	st.Scope = rec.Scope
-	st.Scope.Projects = slices.Clone(rec.Scope.Projects)
-	st.Cut = rec.Cut
-	if st.Cut == 0 && rec.Kind == protocol.RecordRegistration {
-		st.Cut = value.RecordSeq
-	}
-	return st, true, nil
 }
 
 // readKeys reads every key of envoy_fanout under prefix that holds a value, by its name after the
@@ -194,28 +150,23 @@ func (p *Partition) readKeys(ctx context.Context, prefix string) (map[string][]b
 }
 
 // changes are the state keys a state batch carrying state writes, each with its encoded value, and
-// the keys as they stand once it commits: each context with a record in force whose record,
-// status or topics changed, or whose presence or absence clock moved stateQuantum or more since
-// it was written, and each project whose authority changed.
+// the keys as they stand once it commits: each context a head put in force whose state changed,
+// or whose presence or absence clock moved stateQuantum or more since it was written, and each
+// project whose authority changed.
 func (p *Partition) changes(state protocol.State) (map[string][]byte, saved, error) {
 	changed := map[string][]byte{}
 	next := saved{contexts: maps.Clone(p.saved.contexts), authority: maps.Clone(p.saved.authority)}
 	for key, st := range state.Contexts {
-		if st.Status != listenerwire.FanoutContextStatusRegistered && st.Status != listenerwire.FanoutContextStatusRetired {
+		value, ok := store.ContextStateValue(st, state.Presence[key.Session])
+		if !ok {
 			continue
 		}
-		value := listenerwire.FanoutContextState{
-			RecordSeq:  st.RecordSeq,
-			Status:     st.Status,
-			Topics:     slices.Clone(st.Topics),
-			PresenceAt: state.Presence[key.Session],
-			AbsenceMs:  uint64(st.Absence / time.Millisecond),
-		}
-		if value.Topics == nil {
-			value.Topics = []string{}
-		}
-		if before, ok := next.contexts[key]; ok && !moved(before, value) {
-			continue
+		if before, ok := next.contexts[key]; ok {
+			// A field a later release wrote is kept and written back unchanged.
+			value.Unknown = before.Unknown
+			if !moved(before, value) {
+				continue
+			}
 		}
 		encoded, err := listenerwire.EncodeFanout(value)
 		if err != nil {
@@ -239,9 +190,14 @@ func (p *Partition) changes(state protocol.State) (map[string][]byte, saved, err
 }
 
 // moved reports whether a context's state now differs from before, as written, enough to write
-// it again: its record, status or topics, or its presence or absence clock by stateQuantum.
+// it again: any field of its head in force or of the newest head read, or its presence or absence
+// clock by stateQuantum.
 func moved(before, now listenerwire.FanoutContextState) bool {
-	if before.RecordSeq != now.RecordSeq || before.Status != now.Status || !slices.Equal(before.Topics, now.Topics) {
+	head := func(v listenerwire.FanoutContextState) listenerwire.FanoutContextState {
+		v.PresenceAt, v.AbsenceMs = time.Time{}, 0
+		return v
+	}
+	if !reflect.DeepEqual(head(before), head(now)) {
 		return true
 	}
 	presence := now.PresenceAt.Sub(before.PresenceAt)

@@ -198,10 +198,7 @@ func TestAcquisitionDecidesEachCase(t *testing.T) {
 		b, _, _ := w.contender(t, 1, config(p, holderB))
 		takeKey(t, b)
 
-		retirement, err := native.ContextSubject(sid(p), "0000000000000000000000000000000000000000000000000000000000000007")
-		if err != nil {
-			t.Fatalf("the context subject: %v", err)
-		}
+		retirement := native.RetirementRequestSubject(p)
 		authority, err := native.RepositoryAuthoritySubject("acme", "widgets")
 		if err != nil {
 			t.Fatalf("the authority subject: %v", err)

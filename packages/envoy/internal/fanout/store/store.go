@@ -78,6 +78,22 @@
 // the rebuild passes the restore boundary (CopyWriter.Rebuild). The core maps the agent-input cut
 // through the same chain (Recovery.Chain).
 //
+// # Context heads
+//
+// A context's state reaches the protocol core only through the head-record adapter (HeadRecords),
+// from the heads of envoy_context_records that the bucket's source stores in ENVOY_NOTIFICATIONS.
+// A message on a head subject is a record only when its Nats-Stream-Source names the bucket's
+// stream through an epoch's consumer and the head key it came from; a delete or purge marker is
+// none. The epoch a head belongs to is the one whose consumer its header names, and the owner
+// knows each epoch up to the one its configuration gives it, 0 read as the first: a head of an
+// epoch it does not know holds its source. A context's scope, read_only and projects come from
+// its authority parts, which carry no approve-only flag, since the context id hashes none, so a
+// context's scope is never approve-only. The state the owner keeps of a context in envoy_fanout
+// (ContextStateValue) holds its topics by digest and its authority by the count of its parts,
+// and no ctx beside the one its key context.<sid>.<ctx> names; a context whose head in force
+// carries a loss mark is kept there with the status unknown, and whether the mark was kept or
+// stale stays in the head records, where the follow state at an earlier position reads it.
+//
 // # Stops
 //
 // A state batch the stream does not commit, a fence write the owner cannot make, a refused

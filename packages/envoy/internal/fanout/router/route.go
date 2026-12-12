@@ -62,8 +62,10 @@ type Router struct {
 	tails    []*tailRouter
 	tailSub  *nats.Subscription
 
-	// follows is each registered context's topics as the router's index holds them.
-	follows map[protocol.ContextKey][]string
+	// heads is the head-record adapter, reading envoy_context_records through client, and
+	// contexts each context's state as the router's index holds it, by the rule in force.
+	heads    *store.HeadRecords
+	contexts map[protocol.ContextKey]protocol.ContextState
 
 	// incoming are the sources taken from deliveries, or read from the stream where a delivery
 	// skipped them, in stream order, that the router has not routed yet; seen is the last sequence
@@ -119,8 +121,9 @@ func ActivateRouter(ctx context.Context, conn *nats.Conn, cfg Config) (*Router, 
 	r := &Router{
 		cfg: cfg, log: cfg.logger().With("router", cfg.Holder), clock: cfg.clock(), conn: conn, js: js, client: &bus.Client{Conn: conn},
 		running: running, halt: halt, halted: make(chan struct{}),
-		follows: map[protocol.ContextKey][]string{}, last: map[uint32]uint64{},
+		contexts: map[protocol.ContextKey]protocol.ContextState{}, last: map[uint32]uint64{},
 	}
+	r.heads = store.NewHeadRecords(store.LeaderBucket{Client: r.client}, cfg.ContextEpoch)
 	var runs sync.WaitGroup
 	go func() {
 		<-running.Done()
@@ -235,13 +238,14 @@ func (r *Router) readCheckpoint(ctx context.Context) (uint64, error) {
 	return checkpoint.SourceSeq, nil
 }
 
-// readFollows fills the index of follows from the context states of envoy_fanout, read at the
+// readFollows fills the index of contexts from the context states of envoy_fanout, read at the
 // stream's leader, each message on context.<sid>.<ctx> in the stream's order, as the owners
-// committed them: each registered context's topics. An owner commits a context's state with a
-// checkpoint at or past its record, and the router's checkpoint passes no record before that
-// owner's does, so the index holds each record at or below the router's checkpoint, and a record
-// above it that an owner applied already, which only names a partition the router routes again
-// to an owner past the source anyway.
+// committed them, each with its scope and its topics' texts read from envoy_context_records
+// (store.HeadRecords.Resume). An owner commits a context's state with a checkpoint at or past its
+// head, and the router's checkpoint passes no head before that owner's does, so the index holds
+// each head at or below the router's checkpoint, and a head above it that an owner applied
+// already, which only names a partition the router routes again to an owner past the source
+// anyway.
 func (r *Router) readFollows(ctx context.Context) error {
 	prefix := stateSubject("context.")
 	for next := uint64(1); ; {
@@ -259,18 +263,18 @@ func (r *Router) readFollows(ctx context.Context) error {
 		}
 		key := protocol.ContextKey{Session: sid, Context: ctxID}
 		if nats.Header(msg.Header).Get(kvOperationHeader) != "" {
-			delete(r.follows, key)
+			delete(r.contexts, key)
 			continue
 		}
 		value, err := listenerwire.DecodeFanout[listenerwire.FanoutContextState](msg.Data)
 		if err != nil {
 			return fmt.Errorf("router: the context state of %s/%s: %w", sid, ctxID, err)
 		}
-		if value.Status == listenerwire.FanoutContextStatusRegistered {
-			r.follows[key] = value.Topics
-		} else {
-			delete(r.follows, key)
+		st, err := r.heads.Resume(ctx, sid, ctxID, value)
+		if err != nil {
+			return fmt.Errorf("router: the context %s/%s: %w", sid, ctxID, err)
 		}
+		r.contexts[key] = st
 	}
 }
 
@@ -564,9 +568,12 @@ func (r *Router) sourceOf(seq uint64, subject string, storedAt time.Time, header
 // route routes src to the owner of each partition it concerns (concerns), in parallel, and
 // returns once each has confirmed its copy step.
 func (r *Router) route(ctx context.Context, src protocol.Source) error {
-	partitions := r.concerns(src)
+	partitions, err := r.concerns(ctx, src)
+	if err != nil {
+		return err
+	}
 	r.stored.Add(1)
-	err := r.each(ctx, partitions, func(ctx context.Context, p uint32) error {
+	err = r.each(ctx, partitions, func(ctx context.Context, p uint32) error {
 		return r.copyTo(ctx, p, src.Seq, r.last[p])
 	})
 	if err != nil {
@@ -582,55 +589,78 @@ func (r *Router) route(ctx context.Context, src protocol.Source) error {
 	return nil
 }
 
-// concerns are the partitions src concerns, in ascending order: a context record's session's,
-// which the index of follows takes first; every partition for an authority change or pass record;
+// concerns are the partitions src concerns, in ascending order: a context head's session's,
+// which the index of contexts takes first; every partition for an authority change or pass record;
 // the session's for direct mail, an agent input or a sender notice; each partition with a
 // registered context whose topics hold a topic's or a repository event's subject; and none for any
 // other source. Whether a context's scope permits a copy, or a cut or the authority withholds it,
 // the owner's core decides.
-func (r *Router) concerns(src protocol.Source) []uint32 {
+func (r *Router) concerns(ctx context.Context, src protocol.Source) ([]uint32, error) {
 	cls := protocol.Classify(src.Subject)
 	switch cls.Class {
 	case protocol.ClassContextRecord:
-		r.follow(src, cls)
-		return []uint32{native.FanoutPartition(cls.Session, r.cfg.Partitions)}
+		if err := r.follow(ctx, src, cls); err != nil {
+			return nil, err
+		}
+		return []uint32{native.FanoutPartition(cls.Session, r.cfg.Partitions)}, nil
 	case protocol.ClassAuthorityChange, protocol.ClassAuthorityPass:
 		all := make([]uint32, r.cfg.Partitions)
 		for p := range all {
 			all[p] = uint32(p)
 		}
-		return all
+		return all, nil
 	case protocol.ClassDirect, protocol.ClassProjectlessDirect, protocol.ClassAgentInput, protocol.ClassSenderNotice:
-		return []uint32{native.FanoutPartition(cls.Session, r.cfg.Partitions)}
+		return []uint32{native.FanoutPartition(cls.Session, r.cfg.Partitions)}, nil
 	case protocol.ClassTopic, protocol.ClassGitHub:
 		var out []uint32
-		for key, topics := range r.follows {
-			if slices.ContainsFunc(topics, func(topic string) bool { return bus.SubjectContains(topic, src.Subject) }) {
+		for key, st := range r.contexts {
+			if st.Status != listenerwire.FanoutContextStatusRegistered {
+				continue
+			}
+			if slices.ContainsFunc(st.Topics, func(topic string) bool { return bus.SubjectContains(topic, src.Subject) }) {
 				out = append(out, native.FanoutPartition(key.Session, r.cfg.Partitions))
 			}
 		}
 		slices.Sort(out)
-		return slices.Compact(out)
+		return slices.Compact(out), nil
 	}
-	return nil
+	return nil, nil
 }
 
-// follow applies src, a context record, to the index of follows, read through the arm's adapter: a
-// registration, follow or unfollow sets its context's topics, and a retirement takes the context
-// out. An owner retirement leaves the context in, since only the owner's core knows whether it
-// takes effect, and a record the adapter cannot read changes nothing, as the core applies nothing
-// of it.
-func (r *Router) follow(src protocol.Source, cls protocol.Classification) {
-	rec, err := r.cfg.Contexts.Record(src)
-	if err != nil {
-		return
-	}
+// follow applies src, a message on a context's head subject, to the index of contexts by the
+// rule in force (protocol.ApplyHead), read through the head-record adapter. A message that is no
+// record, and a head the adapter refuses, change nothing, as the owner's core applies nothing of
+// them; a head whose reads the bucket does not answer yet holds the source, read again each retry
+// interval until it answers or the router stops.
+func (r *Router) follow(ctx context.Context, src protocol.Source, cls protocol.Classification) error {
 	key := protocol.ContextKey{Session: cls.Session, Context: cls.Context}
-	switch rec.Kind {
-	case protocol.RecordRegistration, protocol.RecordFollow, protocol.RecordUnfollow:
-		r.follows[key] = slices.Clone(rec.Topics)
-	case protocol.RecordRetirement:
-		delete(r.follows, key)
+	before, known := r.contexts[key]
+	var current *protocol.ContextState
+	if known {
+		current = &before
+	}
+	for {
+		rec, err := r.heads.Record(ctx, src, current)
+		switch {
+		case errors.Is(err, store.ErrHeadRefused):
+			r.log.Warn("the head-record adapter refused a sourced head; the index applies nothing of it", "seq", src.Seq, "subject", src.Subject, "error", err)
+			return nil
+		case err != nil:
+			if stop := r.stopped(ctx); stop != nil {
+				return stop
+			}
+			r.log.Warn("the head-record adapter could not read what a head needs; the router reads it again", "seq", src.Seq, "subject", src.Subject, "error", err)
+			if err := r.clock.Sleep(ctx, r.cfg.retryEvery()); err != nil {
+				return err
+			}
+			continue
+		case rec == nil:
+			return nil
+		}
+		if st, applied := protocol.ApplyHead(before, known, *rec, src.Seq); known || applied {
+			r.contexts[key] = st
+		}
+		return nil
 	}
 }
 

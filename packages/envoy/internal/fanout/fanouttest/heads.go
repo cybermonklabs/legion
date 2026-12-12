@@ -1,0 +1,403 @@
+//go:build unix
+
+package fanouttest
+
+import (
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"maps"
+	"slices"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+
+	natsgo "github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
+
+	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/fanout/store"
+	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/sjawhar/envoy/listenerwire/native"
+)
+
+// A context's records as the catch-up service writes them into envoy_context_records, and the
+// bucket's source that stores each head in ENVOY_NOTIFICATIONS, so a test hands fan-out its
+// contexts as production does: through heads the source stored, whose Nats-Stream-Source no
+// publisher can forge.
+
+// headsDeliverSubject is where the first epoch's consumer pushes the bucket's heads to the source.
+const headsDeliverSubject = "envoy.fanouttest.context.heads.1"
+
+// Heads writes contexts' records into envoy_context_records as the catch-up service writes them,
+// each head conditional on the revision it read, and waits until the bucket's source has stored
+// each head in ENVOY_NOTIFICATIONS.
+type Heads struct {
+	t      testing.TB
+	kv     jetstream.KeyValue
+	leader *bus.Client
+	// stream is the SHA-256 of ENVOY_NOTIFICATIONS' identity, a registration's registration_stream.
+	stream string
+}
+
+// ContextHeads makes envoy_context_records on the cluster conn reaches, with the copies
+// ENVOY_NOTIFICATIONS keeps, one version of each key and no age limit, and the bucket's source into
+// ENVOY_NOTIFICATIONS as provisioning configures it for the first epoch: the durable consumer
+// store.ContextHeadsConsumer(1) of the bucket's stream, pushed to the source and acknowledged by
+// flow control, from sequence 1, filtered to the head keys and the sync key, and the source's two
+// subject transforms onto the head subjects and the sync subject. It returns a writer of heads on
+// conn. conn's user may ask anything of JetStream's API: the operator. nats.go declares no consumer
+// of a source, so the consumer and the source are made by the API's own requests.
+func ContextHeads(t testing.TB, conn *natsgo.Conn) *Heads {
+	t.Helper()
+	ctx := testnats.Context(t)
+	js, err := jetstream.New(conn)
+	if err != nil {
+		t.Fatalf("open JetStream: %v", err)
+	}
+	notifications, err := js.Stream(ctx, bus.Stream)
+	if err != nil {
+		t.Fatalf("read %s: %v", bus.Stream, err)
+	}
+	info := notifications.CachedInfo()
+	kv, err := js.CreateKeyValue(ctx, jetstream.KeyValueConfig{
+		Bucket: native.ContextRecordsBucket, History: 1, Storage: jetstream.FileStorage, Replicas: info.Config.Replicas,
+	})
+	if err != nil {
+		t.Fatalf("create %s: %v", native.ContextRecordsBucket, err)
+	}
+	consumer := store.ContextHeadsConsumer(1)
+	keys := "$KV." + native.ContextRecordsBucket + "."
+	apiRequest(t, conn, "$JS.API.CONSUMER.DURABLE.CREATE."+store.ContextRecordsStream+"."+consumer, map[string]any{
+		"stream_name": store.ContextRecordsStream,
+		"config": map[string]any{
+			"durable_name":    consumer,
+			"deliver_subject": headsDeliverSubject,
+			"deliver_policy":  "by_start_sequence",
+			"opt_start_seq":   1,
+			"ack_policy":      "flow_control",
+			"flow_control":    true,
+			"idle_heartbeat":  time.Second,
+			"max_ack_pending": 1000,
+			"filter_subjects": []string{keys + native.ContextHeadKeyToken + ".*.*", native.ContextSyncKeySubject},
+		},
+	})
+	var current struct {
+		Config map[string]any `json:"config"`
+	}
+	apiAnswer(t, conn, "$JS.API.STREAM.INFO."+bus.Stream, nil, &current)
+	current.Config["sources"] = []any{map[string]any{
+		"name":     store.ContextRecordsStream,
+		"consumer": map[string]any{"name": consumer, "deliver_subject": headsDeliverSubject},
+		"subject_transforms": []any{
+			map[string]any{"src": keys + native.ContextHeadKeyToken + ".*.*", "dest": native.ContextPrefix + "{{wildcard(1)}}.{{wildcard(2)}}"},
+			map[string]any{"src": native.ContextSyncKeySubject, "dest": native.ContextSyncSubject},
+		},
+	}}
+	apiRequest(t, conn, "$JS.API.STREAM.UPDATE."+bus.Stream, current.Config)
+	sum := sha256.Sum256([]byte(info.Config.Metadata[bus.StreamIDMetadataKey]))
+	return &Heads{t: t, kv: kv, leader: &bus.Client{Conn: conn}, stream: hex.EncodeToString(sum[:])}
+}
+
+// apiRequest sends body to JetStream's API on subject as conn and fails the test on an error
+// answer.
+func apiRequest(t testing.TB, conn *natsgo.Conn, subject string, body any) {
+	t.Helper()
+	var answer struct{}
+	apiAnswer(t, conn, subject, body, &answer)
+}
+
+// apiAnswer sends body, none where nil, to JetStream's API on subject as conn, and decodes its
+// answer into out, failing the test on an error answer.
+func apiAnswer(t testing.TB, conn *natsgo.Conn, subject string, body, out any) {
+	t.Helper()
+	var data []byte
+	if body != nil {
+		var err error
+		if data, err = json.Marshal(body); err != nil {
+			t.Fatalf("encode the request on %s: %v", subject, err)
+		}
+	}
+	msg, err := conn.RequestWithContext(testnats.Context(t), subject, data)
+	if err != nil {
+		t.Fatalf("request %s: %v", subject, err)
+	}
+	var refused struct {
+		Error *struct {
+			Code        int    `json:"code"`
+			Description string `json:"description"`
+		} `json:"error"`
+	}
+	if err := json.Unmarshal(msg.Data, &refused); err != nil {
+		t.Fatalf("decode the answer of %s: %v: %s", subject, err, msg.Data)
+	}
+	if refused.Error != nil {
+		t.Fatalf("%s refused: %d %s", subject, refused.Error.Code, refused.Error.Description)
+	}
+	if err := json.Unmarshal(msg.Data, out); err != nil {
+		t.Fatalf("decode the answer of %s: %v", subject, err)
+	}
+}
+
+// HeadContext is one context of a session as the catch-up service keeps it: its scope, written once
+// as its authority parts, and its head key's newest value and revision.
+type HeadContext struct {
+	h *Heads
+	// SID and Ctx are the context's session and id, the hash of its scope.
+	SID, Ctx string
+	parts    uint64
+	revision uint64
+	head     *listenerwire.CatchupContextHead
+}
+
+// Context is session sid's context of the scope scope, readOnly and projects, whose authority parts
+// it stores at once.
+func (h *Heads) Context(sid, scope string, readOnly bool, projects ...string) *HeadContext {
+	h.t.Helper()
+	projects = slices.Sorted(slices.Values(projects))
+	ctx, err := native.ContextID(sid, scope, readOnly, projects)
+	if err != nil {
+		h.t.Fatalf("the context id of %s: %v", sid, err)
+	}
+	parts, err := listenerwire.EncodeCatchupAuthorityParts(sid, scope, readOnly, projects)
+	if err != nil {
+		h.t.Fatalf("the authority parts of %s/%s: %v", sid, ctx, err)
+	}
+	for n, part := range parts {
+		key, err := native.ContextAuthorityKey(sid, ctx, uint64(n))
+		if err != nil {
+			h.t.Fatalf("the authority key %d of %s/%s: %v", n, sid, ctx, err)
+		}
+		h.put(key, part)
+	}
+	return &HeadContext{h: h, SID: sid, Ctx: ctx, parts: uint64(len(parts))}
+}
+
+func (h *Heads) put(key string, value []byte) {
+	h.t.Helper()
+	if _, err := h.kv.Put(testnats.Context(h.t), key, value); err != nil {
+		h.t.Fatalf("put %s of %s: %v", key, native.ContextRecordsBucket, err)
+	}
+}
+
+// changeID is a change's id: 128 random bits as 32 lowercase hexadecimal characters.
+func changeID(t testing.TB) string {
+	t.Helper()
+	var b [16]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		t.Fatalf("draw a change id: %v", err)
+	}
+	return hex.EncodeToString(b[:])
+}
+
+// digest is topic's digest, after which its text's key is named, storing its text there.
+func (c *HeadContext) digest(topic string) string {
+	c.h.t.Helper()
+	d, err := native.TopicDigest(topic)
+	if err != nil {
+		c.h.t.Fatalf("the digest of %s: %v", topic, err)
+	}
+	text, err := listenerwire.EncodeCatchupTopicText(topic)
+	if err != nil {
+		c.h.t.Fatalf("the text of %s: %v", topic, err)
+	}
+	key, err := native.ContextTopicKey(c.SID, c.Ctx, d)
+	if err != nil {
+		c.h.t.Fatalf("the topic key of %s: %v", topic, err)
+	}
+	c.h.put(key, text)
+	return d
+}
+
+// followed is the set of digests the context's head follows.
+func (c *HeadContext) followed() map[string]bool {
+	out := map[string]bool{}
+	if c.head != nil {
+		for _, d := range c.head.Follows {
+			out[d] = true
+		}
+	}
+	return out
+}
+
+// Register commits a registration of the context accepting topics, as step 2 of the catch-up
+// service commits one, a creation record first where the head key holds no value, then confirms
+// it once its sourced head has landed, as step 2 does before it answers; it returns the sequence
+// the commit's sourced head landed at, the registration's cut.
+func (c *HeadContext) Register(topics ...string) uint64 {
+	c.h.t.Helper()
+	return c.register(nil, topics...)
+}
+
+// RegisterTransfer is Register of a registration that activates transfer.
+func (c *HeadContext) RegisterTransfer(transfer listenerwire.CatchupHeadTransfer, topics ...string) uint64 {
+	c.h.t.Helper()
+	return c.register(&transfer, topics...)
+}
+
+func (c *HeadContext) register(transfer *listenerwire.CatchupHeadTransfer, topics ...string) uint64 {
+	c.h.t.Helper()
+	before := c.followed()
+	accepted := map[string]bool{}
+	for _, topic := range topics {
+		accepted[c.digest(topic)] = true
+	}
+	var touches []listenerwire.CatchupHeadTouch
+	for _, d := range slices.Sorted(maps.Keys(accepted)) {
+		touches = append(touches, listenerwire.CatchupHeadTouch{T: d, F: true, B: before[d]})
+	}
+	for _, d := range slices.Sorted(maps.Keys(before)) {
+		if !accepted[d] {
+			touches = append(touches, listenerwire.CatchupHeadTouch{T: d, F: false, B: true})
+		}
+	}
+	statusBefore := listenerwire.CatchupStatusUnknown
+	if c.head != nil && c.head.Lost == "" {
+		statusBefore = c.head.Status
+	}
+	id := changeID(c.h.t)
+	head := listenerwire.CatchupContextHead{
+		Status: listenerwire.CatchupStatusRegistered, StatusBefore: statusBefore,
+		Registration: listenerwire.CatchupHeadRegistration{
+			ID: id, Accepted: slices.Sorted(maps.Keys(accepted)),
+			Watermark: listenerwire.CatchupHeadWatermark{At: time.Now().UTC()}, Transfer: transfer,
+		},
+		Follows: slices.Sorted(maps.Keys(accepted)),
+		Change:  listenerwire.CatchupHeadChange{ID: id, Kind: listenerwire.CatchupChangeRegistration, Topics: nonNil(touches)},
+		Parts:   c.parts,
+	}
+	if c.head == nil {
+		c.create()
+	}
+	cut := c.Write(head)
+	confirmed := head
+	confirmed.Registration.Seq, confirmed.Registration.Stream = &cut, c.h.stream
+	c.Write(confirmed)
+	return cut
+}
+
+// create stores the creation record in the context's head key, which holds no value, as step 2
+// does before it commits a change there.
+func (c *HeadContext) create() {
+	c.h.t.Helper()
+	key, err := native.ContextHeadKey(c.SID, c.Ctx)
+	if err != nil {
+		c.h.t.Fatalf("the head key of %s/%s: %v", c.SID, c.Ctx, err)
+	}
+	value, err := listenerwire.EncodeCatchup(listenerwire.CatchupContextCreation{Create: true})
+	if err != nil {
+		c.h.t.Fatalf("encode a creation record: %v", err)
+	}
+	revision, err := c.h.kv.Create(testnats.Context(c.h.t), key, value)
+	if err != nil {
+		c.h.t.Fatalf("create the head key of %s/%s: %v", c.SID, c.Ctx, err)
+	}
+	c.revision = revision
+	c.landed(revision)
+}
+
+// Follow commits a follow of topics, and returns the sequence its sourced head landed at.
+func (c *HeadContext) Follow(topics ...string) uint64 {
+	c.h.t.Helper()
+	return c.change(listenerwire.CatchupChangeFollow, true, topics)
+}
+
+// Unfollow commits an unfollow of topics, and returns the sequence its sourced head landed at.
+func (c *HeadContext) Unfollow(topics ...string) uint64 {
+	c.h.t.Helper()
+	return c.change(listenerwire.CatchupChangeUnfollow, false, topics)
+}
+
+func (c *HeadContext) change(kind listenerwire.CatchupContextChangeKind, follow bool, topics []string) uint64 {
+	c.h.t.Helper()
+	before := c.followed()
+	after := maps.Clone(before)
+	var touches []listenerwire.CatchupHeadTouch
+	for _, topic := range topics {
+		d := c.digest(topic)
+		touches = append(touches, listenerwire.CatchupHeadTouch{T: d, F: follow, B: before[d]})
+		if follow {
+			after[d] = true
+		} else {
+			delete(after, d)
+		}
+	}
+	head := *c.head
+	head.StatusBefore = head.Status
+	head.Follows = slices.Sorted(maps.Keys(after))
+	head.Change = listenerwire.CatchupHeadChange{ID: changeID(c.h.t), Kind: kind, Topics: nonNil(touches)}
+	head.Collect = nil
+	return c.Write(head)
+}
+
+// Retire commits the context's retirement, and returns the sequence its sourced head landed at.
+func (c *HeadContext) Retire() uint64 {
+	c.h.t.Helper()
+	head := *c.head
+	head.StatusBefore = head.Status
+	head.Status = listenerwire.CatchupStatusRetired
+	head.Change = listenerwire.CatchupHeadChange{ID: changeID(c.h.t), Kind: listenerwire.CatchupChangeRetirement, Topics: []listenerwire.CatchupHeadTouch{}}
+	head.Collect = nil
+	return c.Write(head)
+}
+
+// Head is the context's head key's newest value as this writer wrote it.
+func (c *HeadContext) Head() listenerwire.CatchupContextHead {
+	return *c.head
+}
+
+// Write writes head into the context's head key, conditional on the revision it wrote last, and
+// returns the sequence at which the bucket's source stored it in ENVOY_NOTIFICATIONS.
+func (c *HeadContext) Write(head listenerwire.CatchupContextHead) uint64 {
+	c.h.t.Helper()
+	key, err := native.ContextHeadKey(c.SID, c.Ctx)
+	if err != nil {
+		c.h.t.Fatalf("the head key of %s/%s: %v", c.SID, c.Ctx, err)
+	}
+	value, err := listenerwire.EncodeCatchup(head)
+	if err != nil {
+		c.h.t.Fatalf("encode the head of %s/%s: %v", c.SID, c.Ctx, err)
+	}
+	revision, err := c.h.kv.Update(testnats.Context(c.h.t), key, value, c.revision)
+	if err != nil {
+		c.h.t.Fatalf("write the head of %s/%s on revision %d: %v", c.SID, c.Ctx, c.revision, err)
+	}
+	c.revision, c.head = revision, &head
+	return c.landed(revision)
+}
+
+// landed waits until ENVOY_NOTIFICATIONS holds the sourced head of the context's head key at
+// revision, read at the stream's leader, and returns its sequence.
+func (c *HeadContext) landed(revision uint64) uint64 {
+	c.h.t.Helper()
+	subject, err := native.ContextSubject(c.SID, c.Ctx)
+	if err != nil {
+		c.h.t.Fatalf("the head subject of %s/%s: %v", c.SID, c.Ctx, err)
+	}
+	want := strconv.FormatUint(revision, 10)
+	return testwait.Until(c.h.t, fmt.Sprintf("the sourced head of %s at revision %d", subject, revision), func() (uint64, bool) {
+		msg, err := c.h.leader.LastBySubject(testnats.Context(c.h.t), bus.Stream, subject)
+		if errors.Is(err, bus.ErrNoMessage) {
+			return 0, false
+		}
+		if err != nil {
+			c.h.t.Fatalf("read %s at the leader: %v", subject, err)
+		}
+		fields := strings.Fields(natsgo.Header(msg.Header).Get("Nats-Stream-Source"))
+		return msg.Sequence, len(fields) > 1 && fields[1] == want
+	})
+}
+
+// nonNil is touches, or an empty list where it holds none, as the codec writes a list.
+func nonNil(touches []listenerwire.CatchupHeadTouch) []listenerwire.CatchupHeadTouch {
+	if touches == nil {
+		return []listenerwire.CatchupHeadTouch{}
+	}
+	return touches
+}

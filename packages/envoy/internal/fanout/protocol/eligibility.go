@@ -7,25 +7,8 @@ import (
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
-// The context record a source on notifications.envoy.context.<sid>.<ctx> holds, as a value of the
-// core's own, and the rule in force.
-
-// RecordKind is the operation that stored a context record.
-type RecordKind string
-
-const (
-	// RecordRegistration registers the context: its record names the cut, scope and accepted topics.
-	RecordRegistration RecordKind = "registration"
-	// RecordFollow and RecordUnfollow change the accepted topics.
-	RecordFollow   RecordKind = "follow"
-	RecordUnfollow RecordKind = "unfollow"
-	// RecordRetirement is catch-up's retirement of the context.
-	RecordRetirement RecordKind = "retirement"
-	// RecordOwnerRetirement is the retirement of an absent context that a fan-out owner requested,
-	// which takes effect only when the record it names comes just before it on the context's
-	// subject.
-	RecordOwnerRetirement RecordKind = "owner_retirement"
-)
+// The core's value of a context: one sourced head of envoy_context_records as the store's
+// head-record adapter read it (ContextRecord), and the state in force it leaves (ContextState).
 
 // Scope is a context's token answer as its context id hashes it: the canonical scope, whether it is
 // read-only or approve-only, and its projects, each once. The core holds no rule of what a scope
@@ -49,43 +32,63 @@ type VisibilityReader interface {
 // project the set in force names.
 type ScopePermits func(scope string, readOnly bool, approveOnly bool, projects []string, originProject string, originSubject string, originVisibility native.ProjectVisibility) bool
 
-// ContextRecord is a context record as the store's adapter reads it from the stored record, for the
-// core: its kind, the cut, scope and accepted topics it holds, the transfer a registration
-// activates, and the record an owner retirement names. A rewrite that repeats the record in force
-// repeats each of them, its cut included. The record's sequence and stored time are those of the
-// Source that carries it.
+// ContextRecord is one record of a context's head subject, notifications.envoy.context.<sid>.<ctx>,
+// as the head-record adapter took it: a value of the context's head key that the bucket's source
+// stored, its epoch and its revision in the bucket, and what the adapter read beside it from the
+// bucket. The record's sequence and stored time are those of the Source that carries it. A message
+// on a head subject that is no record (one the source did not store, a delete or purge marker) is
+// no ContextRecord: the adapter hands the core none.
 type ContextRecord struct {
-	Kind RecordKind
-	// Cut is the sequence of the registration in force: a registration's own sequence, which a
-	// registration may leave 0 to mean its own.
-	Cut uint64
-	// Scope and Topics are the scope and accepted topic set the record holds.
-	Scope  Scope
-	Topics []string
-	// Transfer is the transfer a registration activates: its start, floor_unknown and followed
-	// subjects, copied from the transfer key; nil on every other record.
-	Transfer *native.TransferRegistration
-	// NamedSeq is an owner retirement's named record: the newest record of the context's subject the
-	// owner read.
-	NamedSeq uint64
+	// Epoch is the epoch of the bucket's source that stored the record, the n of its consumer
+	// envoy_context_heads_<n>, and Revision the head key's revision it holds, its sequence in the
+	// bucket's stream. Both come from the record's Nats-Stream-Source header.
+	Epoch, Revision uint64
+	// Head is the head the record holds; nil for a creation record, which never takes effect.
+	Head *listenerwire.CatchupContextHead
+	// Scope is the context's scope, read from its authority parts, whose concatenation hashes to
+	// ctx; nil where the adapter read none, which it does only for a head that copies nothing (a
+	// retirement or a loss mark) and whose parts the bucket does not hold.
+	Scope *Scope
+	// Texts is the text of each topic digest the head names (its followed, accepted and touched
+	// topics), by digest, read from its key <ckey>.topic.<digest>. A followed topic of a head the
+	// context takes copies by always has its text; a touched topic whose key the bucket no longer
+	// holds has none.
+	Texts map[string]string
 }
 
-// StatusUnknown is the status of a context no record in force speaks for.
-const StatusUnknown listenerwire.FanoutContextStatus = ""
+// IsRegistration reports whether the record's head names a registration as its newest change.
+func (r ContextRecord) IsRegistration() bool {
+	return r.Head != nil && r.Head.Change.Kind == listenerwire.CatchupChangeRegistration
+}
 
-// ContextState is one context's eligibility and absence, as the record in force on its subject
-// says.
+// StatusUnknown is the status of a context whose head in force carries a loss mark: it is copied
+// nothing until a registration ends the loss. A context no head speaks for has no state at all.
+const StatusUnknown = listenerwire.FanoutContextStatusUnknown
+
+// ContextState is one context's state, as the head in force on its subject and the newest head the
+// owner read leave it, and its absence clock. The partition's state batch stores it as
+// listenerwire.FanoutContextState, with its topics by digest and its scope by the count of its
+// authority parts; an owner that recovers it reads Scope and Topics again from the bucket.
 type ContextState struct {
-	// Status is what the record in force says: registered, retired, or StatusUnknown with none.
+	// Status is what the head in force says: registered, retired, or StatusUnknown for a head in
+	// force that carries a loss mark.
 	Status listenerwire.FanoutContextStatus
-	// RecordSeq is the sequence of the record in force, and LastSeq that of the newest record of the
-	// context's subject, of any kind, which an owner retirement must name to take effect.
-	RecordSeq uint64
-	LastSeq   uint64
-	// Cut, Scope and Topics are the record in force's.
-	Cut    uint64
-	Scope  Scope
-	Topics []string
+	// Change is the change in force: a later head whose newest change is this one takes no effect.
+	Change string
+	// Cut is the registration in force's cut, its registration_seq; RetiredSeq the sequence the
+	// retirement in force took effect at, 0 while none is.
+	Cut, RetiredSeq uint64
+	// Revision and Epoch are those of the newest head the owner read of the context, the revision a
+	// retirement request names.
+	Revision, Epoch uint64
+	// Parts is the number of the context's authority parts, and Scope what they hold.
+	Parts uint64
+	Scope Scope
+	// Accepted is the digest of each topic of the registration in force's accepted set, and Follows
+	// of each topic the head in force follows, each in ascending order; Topics is the text of each
+	// of Follows, in the same order.
+	Accepted, Follows []string
+	Topics            []string
 	// Absence is the context's absence clock: stream time its session has been absent while an
 	// owner was active, paused across owner outages.
 	Absence time.Duration

@@ -1,0 +1,28 @@
+Control stale-loss-as-kept of fanout-v-eligibility: the follow state at a position before a stale
+loss mark reads the mark as a kept one, so a topic no record between the position and the mark
+touches takes the mark's state rather than an unknown one.
+It must fail TestTheFollowStateAtAnEarlierPositionIsReadFromTheHeadRecordsAfterIt, its rows before a
+stale loss mark:
+  go -C packages/envoy test -tags natslive -count=1 -run '^TestTheFollowStateAtAnEarlierPositionIsReadFromTheHeadRecordsAfterIt$/before_a_stale_loss_mark' ./internal/fanout/protocol/
+
+--- a/packages/envoy/internal/fanout/protocol/heads.go
++++ b/packages/envoy/internal/fanout/protocol/heads.go
+@@ -217,7 +217,8 @@
+ 	switch {
+ 	case len(effective) > 0:
+ 		f.Registered = effective[0].StatusBefore == listenerwire.CatchupStatusRegistered
+-	case mark != nil && mark.Lost == listenerwire.CatchupLostKept:
++	// Control stale-loss-as-kept: a stale loss mark is read as a kept one.
++	case mark != nil:
+ 		f.Registered = mark.Status == listenerwire.CatchupStatusRegistered
+ 	case mark != nil:
+ 		return FollowState{Texts: texts}
+@@ -241,8 +242,6 @@
+ 	}
+ 	var base []string
+ 	switch {
+-	case mark != nil && mark.Lost == listenerwire.CatchupLostStale:
+-		f.UntouchedUnknown = true
+ 	case mark != nil:
+ 		base = mark.Follows
+ 	case known:

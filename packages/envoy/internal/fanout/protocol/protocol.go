@@ -6,13 +6,13 @@
 // gives Tick. Where a decision needs a read it cannot make, it holds the source and names the read
 // (Pending), and its caller gives the read back through Resume.
 //
-// The context record reaches the core as a value of its own, ContextRecord, which the store's
-// adapter fills from the stored record: the core depends on no shape of the stored context record,
-// whose redesign replaces it, and it reads no follow state at an earlier source position. The
-// repository authority change and pass records are listenerwire's
-// CatchupRepositoryAuthorityRecord and CatchupPassRecord, which it decodes itself. What a context's
-// scope permits is the contracts' predicate the core is given (Config.ScopePermits), with each
-// origin project's visibility from the reader it is given; the core holds no scope rule of its own.
+// Context heads reach the core through ContextRecord, projected by the store's adapter from
+// envoy_context_records. FollowStateAt reconstructs a retained position from the head records
+// after it; since the change in force at that position is not among them, the first record of each
+// change after it takes effect, except a collection record and a registration's head whose
+// registration_seq is at or before the position, which repeat the change in force there.
+// Authority records use listenerwire's shared codecs, and every scope decision calls
+// Config.ScopePermits; the core reads no store and keeps no private scope rule.
 package protocol
 
 import (
@@ -58,8 +58,9 @@ type Source struct {
 	StoredAt time.Time
 	Header   map[string][]string
 	Data     []byte
-	// Context is the context record a source on a context subject holds, as the store's adapter
-	// read it; nil on every other subject. Its sequence and stored time are the source's.
+	// Context is the record a source on a context's head subject holds, as the store's head-record
+	// adapter read it; nil on every other subject, and for a message on a head subject that is no
+	// record. Its sequence and stored time are the source's.
 	Context *ContextRecord
 }
 
@@ -126,9 +127,9 @@ type Write struct {
 	Settling bool
 	// Marker is a marker's kind: native.MarkerRegistration or native.GapKindRepositoryWithheld.
 	Marker string
-	// NamedSeq is a retirement request's named record: the newest record of the context's subject
-	// the owner read, which must still come just before the retirement for it to take effect.
-	NamedSeq uint64
+	// Revision is a retirement request's head-key revision, which catch-up must still read before
+	// committing the retirement. Fan-out never commits a retirement itself.
+	Revision uint64
 	// Projects are the projects whose wake lanes a wake goes to, each once and in ascending order.
 	Projects []string
 }
@@ -226,7 +227,10 @@ type Result struct {
 	// Withheld are the contexts a GitHub source was withheld from.
 	Withheld []Withheld
 	// AgentInput is AgentInputBeforeCut or AgentInputMalformed for a family source copied nowhere.
-	AgentInput string
+	// ContextLost are the contexts whose state for this source is unknown. Each entry counts one
+	// context_lost outcome; that context receives no copy.
+	ContextLost []ContextKey
+	AgentInput  string
 	// Pending is set when the source is held: its writes come from Resume.
 	Pending *Pending
 	// Unreadable is why a control record the core could not read applied nothing.
@@ -271,6 +275,8 @@ func (s State) Clone() State {
 	for key, ctx := range s.Contexts {
 		ctx.Scope.Projects = slices.Clone(ctx.Scope.Projects)
 		ctx.Topics = slices.Clone(ctx.Topics)
+		ctx.Accepted = slices.Clone(ctx.Accepted)
+		ctx.Follows = slices.Clone(ctx.Follows)
 		out.Contexts[key] = ctx
 	}
 	out.Presence = maps.Clone(s.Presence)
@@ -357,6 +363,14 @@ func New(cfg Config, state State) (*Partition, error) {
 // State is the partition's state as of its last decided source, a copy the caller may keep.
 func (p *Partition) State() State {
 	return p.state.Clone()
+}
+
+// Context is the state of the context key as of the last decided source, and false where no head
+// has spoken for it: what the head-record adapter reads beside a later head of it (its scope and
+// its topics' texts) need not be read again. The slices it holds are the partition's, read only.
+func (p *Partition) Context(key ContextKey) (ContextState, bool) {
+	st, ok := p.state.Contexts[key]
+	return st, ok
 }
 
 // Pending is the held source's read, or nil when no source is held.

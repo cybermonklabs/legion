@@ -8,12 +8,15 @@ package protocol_test
 
 import (
 	"fmt"
+	"maps"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/fanout/protocol"
+	"github.com/sjawhar/envoy/internal/fanout/store"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
@@ -90,25 +93,247 @@ func source(seq uint64, subject string, storedAt time.Time) protocol.Source {
 	return protocol.Source{StreamID: streamA, Seq: seq, Subject: subject, StoredAt: storedAt}
 }
 
-// contextSource is a context record of session sid's context ctx, stored at seq.
-func contextSource(t *testing.T, seq uint64, sid, ctx string, storedAt time.Time, record protocol.ContextRecord) protocol.Source {
-	t.Helper()
-	subject, err := native.ContextSubject(sid, ctx)
+// contextHeads is one context's heads as the catch-up service commits them, each stored by the
+// bucket's source at the head key's next revision, and handed to the core as the head-record
+// adapter reads it (protocol.ContextRecord): its epoch and revision, the head, the context's scope
+// and the text of each topic the head names. Each source also carries the message the source
+// stores, its Nats-Stream-Source and the head's bytes, which a test may hand the store's adapter
+// in the core's value's place.
+type contextHeads struct {
+	t        *testing.T
+	sid, ctx string
+	sc       protocol.Scope
+	// epoch is the epoch of the source that stores the next head, and revision the head key's
+	// revision the last one holds.
+	epoch, revision uint64
+	head            *listenerwire.CatchupContextHead
+	texts           map[string]string
+	changes         int
+}
+
+// newContext is sid's context ctx of scope sc, no head of which is stored yet.
+func newContext(t *testing.T, sid, ctx string, sc protocol.Scope) *contextHeads {
+	return &contextHeads{t: t, sid: sid, ctx: ctx, sc: sc, epoch: 1, texts: map[string]string{}}
+}
+
+// digest is topic's digest, whose text the bucket holds from then on.
+func (h *contextHeads) digest(topic string) string {
+	h.t.Helper()
+	d, err := native.TopicDigest(topic)
 	if err != nil {
-		t.Fatalf("native.ContextSubject(%q, %q): %v", sid, ctx, err)
+		h.t.Fatalf("native.TopicDigest(%q): %v", topic, err)
+	}
+	h.texts[d] = topic
+	return d
+}
+
+// changeID is the context's next change id.
+func (h *contextHeads) changeID() string {
+	h.changes++
+	return fmt.Sprintf("%032x", h.changes)
+}
+
+// followed is the set of digests the context's newest head follows.
+func (h *contextHeads) followed() map[string]bool {
+	out := map[string]bool{}
+	if h.head != nil {
+		for _, d := range h.head.Follows {
+			out[d] = true
+		}
+	}
+	return out
+}
+
+// sourceHeader is the Nats-Stream-Source the bucket's source in epoch puts on the head of sid's
+// context ctx at revision (nats-server v2.15.1, server/stream.go, genSourceHeader).
+func sourceHeader(t *testing.T, epoch, revision uint64, sid, ctx string) string {
+	t.Helper()
+	origin, err := native.ContextHeadKeySubject(sid, ctx)
+	if err != nil {
+		t.Fatalf("native.ContextHeadKeySubject: %v", err)
+	}
+	keys := "$KV." + native.ContextRecordsBucket + "." + native.ContextHeadKeyToken
+	return store.ContextRecordsStream + ":C=" + store.ConsumerHash(store.ContextHeadsConsumer(epoch)) + " " +
+		strconv.FormatUint(revision, 10) + " " + keys + ".*.*\f" + native.ContextSyncKeySubject + " " +
+		native.ContextPrefix + "{{wildcard(1)}}.{{wildcard(2)}}\f" + native.ContextSyncSubject + " " + origin + " bucket-identity"
+}
+
+// sourced is head, nil for a creation record, as the bucket's source stores it at seq at storedAt,
+// the head key's next revision, and the record the adapter hands the core of it.
+func (h *contextHeads) sourced(seq uint64, storedAt time.Time, head *listenerwire.CatchupContextHead) protocol.Source {
+	h.t.Helper()
+	h.revision++
+	subject, err := native.ContextSubject(h.sid, h.ctx)
+	if err != nil {
+		h.t.Fatalf("native.ContextSubject(%q, %q): %v", h.sid, h.ctx, err)
 	}
 	src := source(seq, subject, storedAt)
-	src.Context = &record
+	src.Header = map[string][]string{"Nats-Stream-Source": {sourceHeader(h.t, h.epoch, h.revision, h.sid, h.ctx)}}
+	rec := protocol.ContextRecord{Epoch: h.epoch, Revision: h.revision}
+	if head == nil {
+		src.Data, err = listenerwire.EncodeCatchup(listenerwire.CatchupContextCreation{Create: true})
+	} else {
+		stored := *head
+		h.head = &stored
+		src.Data, err = listenerwire.EncodeCatchup(stored)
+		sc := h.sc
+		rec.Head, rec.Scope, rec.Texts = &stored, &sc, h.textsOf(stored)
+	}
+	if err != nil {
+		h.t.Fatalf("encode the head at %d: %v", seq, err)
+	}
+	src.Context = &rec
 	return src
 }
 
-// registration is a registration record of sid's context ctx at seq, its own cut, with scope and
+// textsOf is the text of each topic head names that the bucket holds, by digest.
+func (h *contextHeads) textsOf(head listenerwire.CatchupContextHead) map[string]string {
+	texts := map[string]string{}
+	named := slices.Concat(head.Follows, head.Registration.Accepted)
+	for _, touch := range head.Change.Topics {
+		named = append(named, touch.T)
+	}
+	for _, d := range named {
+		if text, ok := h.texts[d]; ok {
+			texts[d] = text
+		}
+	}
+	return texts
+}
+
+// touches is a change's topics: each of topics, which the context follows after it where follow,
+// and each topic it followed before that a registration's accepted set leaves out.
+func (h *contextHeads) touches(topics []string, follow, registration bool) ([]listenerwire.CatchupHeadTouch, []string) {
+	before := h.followed()
+	after := map[string]bool{}
+	if !registration {
+		after = maps.Clone(before)
+	}
+	touches := []listenerwire.CatchupHeadTouch{}
+	for _, topic := range topics {
+		d := h.digest(topic)
+		touches = append(touches, listenerwire.CatchupHeadTouch{T: d, F: follow, B: before[d]})
+		if follow {
+			after[d] = true
+		} else {
+			delete(after, d)
+		}
+	}
+	if registration {
+		for _, d := range slices.Sorted(maps.Keys(before)) {
+			if !after[d] {
+				touches = append(touches, listenerwire.CatchupHeadTouch{T: d, F: false, B: true})
+			}
+		}
+	}
+	return touches, slices.Sorted(maps.Keys(after))
+}
+
+// register is the commit of a registration accepting topics, activating transfer where it is not
+// nil, stored at seq at storedAt.
+func (h *contextHeads) registerAt(seq uint64, storedAt time.Time, transfer *listenerwire.CatchupHeadTransfer, topics ...string) protocol.Source {
+	h.t.Helper()
+	touches, follows := h.touches(topics, true, true)
+	before := listenerwire.CatchupStatusUnknown
+	if h.head != nil && h.head.Lost == "" {
+		before = h.head.Status
+	}
+	id := h.changeID()
+	return h.sourced(seq, storedAt, &listenerwire.CatchupContextHead{
+		Status: listenerwire.CatchupStatusRegistered, StatusBefore: before,
+		Registration: listenerwire.CatchupHeadRegistration{
+			ID: id, Accepted: follows, Watermark: listenerwire.CatchupHeadWatermark{At: storedAt}, Transfer: transfer,
+		},
+		Follows: follows,
+		Change:  listenerwire.CatchupHeadChange{ID: id, Kind: listenerwire.CatchupChangeRegistration, Topics: touches},
+		Parts:   1,
+	})
+}
+
+// register is the commit of a registration accepting topics, stored at seq.
+func (h *contextHeads) register(seq uint64, topics ...string) protocol.Source {
+	h.t.Helper()
+	return h.registerAt(seq, at(int(seq)), nil, topics...)
+}
+
+// change is a commit of kind of topics, following them where follow, stored at seq.
+func (h *contextHeads) change(seq uint64, kind listenerwire.CatchupContextChangeKind, follow bool, topics ...string) protocol.Source {
+	h.t.Helper()
+	touches, follows := h.touches(topics, follow, false)
+	head := *h.head
+	head.StatusBefore, head.Follows, head.Collect = head.Status, follows, nil
+	head.Change = listenerwire.CatchupHeadChange{ID: h.changeID(), Kind: kind, Topics: touches}
+	return h.sourced(seq, at(int(seq)), &head)
+}
+
+// follow is a commit of a follow of topics, stored at seq.
+func (h *contextHeads) follow(seq uint64, topics ...string) protocol.Source {
+	h.t.Helper()
+	return h.change(seq, listenerwire.CatchupChangeFollow, true, topics...)
+}
+
+// unfollow is a commit of an unfollow of topics, stored at seq.
+func (h *contextHeads) unfollow(seq uint64, topics ...string) protocol.Source {
+	h.t.Helper()
+	return h.change(seq, listenerwire.CatchupChangeUnfollow, false, topics...)
+}
+
+// retire is the commit of the context's retirement, stored at seq.
+func (h *contextHeads) retire(seq uint64) protocol.Source {
+	h.t.Helper()
+	head := *h.head
+	head.StatusBefore, head.Status, head.Collect = head.Status, listenerwire.CatchupStatusRetired, nil
+	head.Change = listenerwire.CatchupHeadChange{ID: h.changeID(), Kind: listenerwire.CatchupChangeRetirement, Topics: []listenerwire.CatchupHeadTouch{}}
+	return h.sourced(seq, at(int(seq)), &head)
+}
+
+// confirm is the confirmation of the registration in force, whose commit landed at cut, stored at
+// seq: the same head with the commit's position.
+func (h *contextHeads) confirm(seq, cut uint64) protocol.Source {
+	h.t.Helper()
+	head := *h.head
+	head.Registration.Seq, head.Registration.Stream = &cut, strings.Repeat("5", 64)
+	return h.sourced(seq, at(int(seq)), &head)
+}
+
+// collect is the collection record of the newest head, stored at seq.
+func (h *contextHeads) collect(seq uint64) protocol.Source {
+	h.t.Helper()
+	head := *h.head
+	head.Collect = &listenerwire.CatchupHeadCollect{Keys: 1}
+	return h.sourced(seq, at(int(seq)), &head)
+}
+
+// again is the newest head stored again, at seq, as a restore stores the head key's value again.
+func (h *contextHeads) again(seq uint64) protocol.Source {
+	h.t.Helper()
+	head := *h.head
+	return h.sourced(seq, at(int(seq)), &head)
+}
+
+// lose is the loss mark a restore of the bucket writes, stored at seq: the newest head, or head
+// where it is not nil, with lost set to mark.
+func (h *contextHeads) lose(seq uint64, mark listenerwire.CatchupContextLossMark, head *listenerwire.CatchupContextHead) protocol.Source {
+	h.t.Helper()
+	if head == nil {
+		head = h.head
+	}
+	marked := *head
+	marked.Lost = mark
+	return h.sourced(seq, at(int(seq)), &marked)
+}
+
+// create is the creation record of a head key that holds no value, stored at seq.
+func (h *contextHeads) create(seq uint64) protocol.Source {
+	h.t.Helper()
+	return h.sourced(seq, at(int(seq)), nil)
+}
+
+// registration is the commit of a registration of sid's context ctx at seq, of scope sc, accepting
 // topics.
 func registration(t *testing.T, seq uint64, sid, ctx string, sc protocol.Scope, topics ...string) protocol.Source {
 	t.Helper()
-	return contextSource(t, seq, sid, ctx, at(int(seq)), protocol.ContextRecord{
-		Kind: protocol.RecordRegistration, Scope: sc, Topics: topics,
-	})
+	return newContext(t, sid, ctx, sc).register(seq, topics...)
 }
 
 // step decides src and fails the test on an error.

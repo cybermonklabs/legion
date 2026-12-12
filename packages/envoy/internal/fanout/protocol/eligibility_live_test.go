@@ -1,100 +1,264 @@
 //go:build natslive
 
-// Eligibility: the context record in force, applied at its sequence; direct mail by subject; and
-// the session contexts each copy names.
+// Eligibility: the head in force on a context's head subject, applied at its sequence, as the
+// store's head-record adapter reads it; the follow state at an earlier position; direct mail by
+// subject; and the session contexts each copy names.
 
 package protocol_test
 
 import (
+	"context"
 	"slices"
 	"testing"
 	"testing/synctest"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/fanout/protocol"
+	"github.com/sjawhar/envoy/internal/fanout/store"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
-// The state table "The rule in force", one row each: which record of a context's subject is in
-// force, by the records stored there. A probe on the followed topic after the records shows whether
-// the context takes copies, and the registration markers show which registration applied.
-func TestTheRuleInForceDecidesEachCase(t *testing.T) {
-	const sid, topic = "ses_a", "notifications.team.alpha"
-	ctx := ctxID(1)
-	record := func(kind protocol.RecordKind, topics ...string) protocol.ContextRecord {
-		return protocol.ContextRecord{Kind: kind, Cut: 10, Scope: scope("INFRA"), Topics: topics}
+// memoryBucket is envoy_context_records as a test fills it: each key's value.
+type memoryBucket map[string][]byte
+
+func (b memoryBucket) Value(_ context.Context, key string) ([]byte, bool, error) {
+	value, ok := b[key]
+	return value, ok, nil
+}
+
+// holdContext fills bucket with h's context's authority parts and the text of each topic h named,
+// as the catch-up service stores them.
+func holdContext(t *testing.T, bucket memoryBucket, h *contextHeads) {
+	t.Helper()
+	parts, err := listenerwire.EncodeCatchupAuthorityParts(h.sid, h.sc.Scope, h.sc.ReadOnly, h.sc.Projects)
+	if err != nil {
+		t.Fatalf("the authority parts: %v", err)
 	}
-	registered := record(protocol.RecordRegistration, topic)
-	registered.Cut = 0
+	for n, part := range parts {
+		key, err := native.ContextAuthorityKey(h.sid, h.ctx, uint64(n))
+		if err != nil {
+			t.Fatal(err)
+		}
+		bucket[key] = part
+	}
+	for d, topic := range h.texts {
+		key, err := native.ContextTopicKey(h.sid, h.ctx, d)
+		if err != nil {
+			t.Fatal(err)
+		}
+		text, err := listenerwire.EncodeCatchupTopicText(topic)
+		if err != nil {
+			t.Fatal(err)
+		}
+		bucket[key] = text
+	}
+}
+
+// The state table "The rule in force", one row each: which message of a context's head subject
+// is a record, and which record is in force, each message read by the store's head-record adapter
+// from what the bucket's source stored and the bucket holds, as an owner reads it. A probe on the
+// followed topic after the messages shows whether the context takes copies, and the registration
+// markers show which registrations applied.
+func TestTheRuleInForceDecidesEachCase(t *testing.T) {
+	const sid, topic, beta = "ses_a", "notifications.team.alpha", "notifications.team.beta"
+	sc := scope("INFRA")
+	ctx, err := native.ContextID(sid, sc.Scope, sc.ReadOnly, sc.Projects)
+	if err != nil {
+		t.Fatal(err)
+	}
+	header := func(src protocol.Source, key, value string) protocol.Source {
+		src.Header = map[string][]string{key: {value}}
+		return src
+	}
 	rows := []struct {
-		name    string
-		records []protocol.ContextRecord
-		// want is the status in force, wantCut its cut, wantCopied whether the probe is copied, and
-		// wantMarkers how many registration markers the records owe.
-		want        listenerwire.FanoutContextStatus
-		wantCut     uint64
-		wantTopics  []string
-		wantCopied  bool
-		wantMarkers int
+		name string
+		// epoch is the adapter's current epoch, 1 where 0.
+		epoch uint64
+		// heads are the messages of the head subject, in stored order.
+		heads func(h *contextHeads) []protocol.Source
+		// want is the status in force, StatusNone for a context no record speaks for, wantCopied
+		// whether the probe is copied, wantMarkers how many registration markers the messages owe,
+		// and wantRevision the revision of the newest head read, 0 for none.
+		want         listenerwire.FanoutContextStatus
+		wantCopied   bool
+		wantMarkers  int
+		wantRevision uint64
 	}{
 		{
-			name:    "newest record a registration: in force",
-			records: []protocol.ContextRecord{registered},
-			want:    listenerwire.FanoutContextStatusRegistered, wantCut: 10, wantTopics: []string{topic}, wantCopied: true, wantMarkers: 1,
-		},
-		{
-			name: "newest an owner retirement naming the record just before it: retired",
-			records: []protocol.ContextRecord{
-				registered,
-				record(protocol.RecordFollow, topic, "notifications.team.beta"),
-				{Kind: protocol.RecordOwnerRetirement, NamedSeq: 11},
+			name: "a message whose Nats-Stream-Source names another stream: no record",
+			heads: func(h *contextHeads) []protocol.Source {
+				src := h.register(10, topic)
+				other := "KV_envoy_other_records" + src.Header["Nats-Stream-Source"][0][len(store.ContextRecordsStream):]
+				return []protocol.Source{header(src, "Nats-Stream-Source", other)}
 			},
-			want: listenerwire.FanoutContextStatusRetired, wantCut: 10, wantTopics: []string{topic, "notifications.team.beta"}, wantMarkers: 1,
 		},
 		{
-			name: "newest an owner retirement naming an older record: void, the record before it in force",
-			records: []protocol.ContextRecord{
-				registered,
-				record(protocol.RecordFollow, topic, "notifications.team.beta"),
-				{Kind: protocol.RecordOwnerRetirement, NamedSeq: 10},
+			name: "a message the source did not store, with no Nats-Stream-Source: no record",
+			heads: func(h *contextHeads) []protocol.Source {
+				src := h.register(10, topic)
+				src.Header = nil
+				return []protocol.Source{src}
 			},
-			want: listenerwire.FanoutContextStatusRegistered, wantCut: 10, wantTopics: []string{topic, "notifications.team.beta"}, wantCopied: true, wantMarkers: 1,
 		},
 		{
-			name:    "newest a catch-up retirement: retired",
-			records: []protocol.ContextRecord{registered, record(protocol.RecordRetirement, topic)},
-			want:    listenerwire.FanoutContextStatusRetired, wantCut: 10, wantTopics: []string{topic}, wantMarkers: 1,
+			name: "a delete marker: no record, the registration stays in force",
+			heads: func(h *contextHeads) []protocol.Source {
+				reg := h.register(10, topic)
+				marker := h.again(11)
+				marker.Header["KV-Operation"], marker.Data = []string{"DEL"}, nil
+				return []protocol.Source{reg, marker}
+			},
+			want: listenerwire.FanoutContextStatusRegistered, wantCopied: true, wantMarkers: 1, wantRevision: 1,
 		},
 		{
-			name:    "a rewrite repeating the record in force: unchanged",
-			records: []protocol.ContextRecord{registered, record(protocol.RecordRegistration, topic)},
-			want:    listenerwire.FanoutContextStatusRegistered, wantCut: 10, wantTopics: []string{topic}, wantCopied: true, wantMarkers: 1,
+			name: "a purge marker: no record, the registration stays in force",
+			heads: func(h *contextHeads) []protocol.Source {
+				reg := h.register(10, topic)
+				marker := h.again(11)
+				marker.Header["KV-Operation"], marker.Data = []string{"PURGE"}, nil
+				return []protocol.Source{reg, marker}
+			},
+			want: listenerwire.FanoutContextStatusRegistered, wantCopied: true, wantMarkers: 1, wantRevision: 1,
+		},
+		{
+			name:  "a message that names an earlier epoch: a record from before that restore, which takes no effect after one of a later epoch",
+			epoch: 2,
+			heads: func(h *contextHeads) []protocol.Source {
+				h.epoch = 2
+				reg := h.register(10, topic)
+				h.epoch = 1
+				return []protocol.Source{reg, h.retire(11)}
+			},
+			want: listenerwire.FanoutContextStatusRegistered, wantCopied: true, wantMarkers: 1, wantRevision: 1,
+		},
+		{
+			name:  "a record of an earlier epoch before any of a later one is in force",
+			epoch: 2,
+			heads: func(h *contextHeads) []protocol.Source {
+				return []protocol.Source{h.register(10, topic)}
+			},
+			want: listenerwire.FanoutContextStatusRegistered, wantCopied: true, wantMarkers: 1, wantRevision: 1,
+		},
+		{
+			name: "newest sourced head a registration's commit: in force",
+			heads: func(h *contextHeads) []protocol.Source {
+				return []protocol.Source{h.register(10, topic)}
+			},
+			want: listenerwire.FanoutContextStatusRegistered, wantCopied: true, wantMarkers: 1, wantRevision: 1,
+		},
+		{
+			name: "a confirmation repeats the change in force: no effect, the registration before it stays in force",
+			heads: func(h *contextHeads) []protocol.Source {
+				return []protocol.Source{h.register(10, topic), h.confirm(11, 10)}
+			},
+			want: listenerwire.FanoutContextStatusRegistered, wantCopied: true, wantMarkers: 1, wantRevision: 2,
+		},
+		{
+			name: "a collection record repeats the change in force: no effect",
+			heads: func(h *contextHeads) []protocol.Source {
+				return []protocol.Source{h.register(10, topic), h.collect(11)}
+			},
+			want: listenerwire.FanoutContextStatusRegistered, wantCopied: true, wantMarkers: 1, wantRevision: 2,
+		},
+		{
+			name: "the same head a restore stores again: no effect",
+			heads: func(h *contextHeads) []protocol.Source {
+				return []protocol.Source{h.register(10, topic), h.again(11)}
+			},
+			want: listenerwire.FanoutContextStatusRegistered, wantCopied: true, wantMarkers: 1, wantRevision: 2,
+		},
+		{
+			name: "a creation record: no effect",
+			heads: func(h *contextHeads) []protocol.Source {
+				return []protocol.Source{h.create(9)}
+			},
+		},
+		{
+			name: "a creation record, then a registration's commit: the registration in force",
+			heads: func(h *contextHeads) []protocol.Source {
+				return []protocol.Source{h.create(9), h.register(10, topic)}
+			},
+			want: listenerwire.FanoutContextStatusRegistered, wantCopied: true, wantMarkers: 1, wantRevision: 2,
+		},
+		{
+			name: "a catch-up retirement commit: retired",
+			heads: func(h *contextHeads) []protocol.Source {
+				return []protocol.Source{h.register(10, topic), h.retire(11)}
+			},
+			want: listenerwire.FanoutContextStatusRetired, wantMarkers: 1, wantRevision: 2,
+		},
+		{
+			name: "a head that carries lost: unknown, and nothing is copied from its loss mark's record on",
+			heads: func(h *contextHeads) []protocol.Source {
+				return []protocol.Source{h.register(10, topic), h.lose(11, listenerwire.CatchupLostKept, nil)}
+			},
+			want: protocol.StatusUnknown, wantMarkers: 1, wantRevision: 2,
+		},
+		{
+			name: "a head that carries lost whatever its status, a retirement's: unknown",
+			heads: func(h *contextHeads) []protocol.Source {
+				reg := h.register(10, topic)
+				retired := h.retire(11)
+				return []protocol.Source{reg, retired, h.lose(12, listenerwire.CatchupLostStale, nil)}
+			},
+			want: protocol.StatusUnknown, wantMarkers: 1, wantRevision: 3,
+		},
+		{
+			name: "a later change that keeps the loss mark: still unknown",
+			heads: func(h *contextHeads) []protocol.Source {
+				reg := h.register(10, topic)
+				lost := h.lose(11, listenerwire.CatchupLostStale, nil)
+				return []protocol.Source{reg, lost, h.follow(12, beta)}
+			},
+			want: protocol.StatusUnknown, wantMarkers: 1, wantRevision: 3,
+		},
+		{
+			name: "a registration's commit after a loss mark: in force, and the loss ends",
+			heads: func(h *contextHeads) []protocol.Source {
+				reg := h.register(10, topic)
+				lost := h.lose(11, listenerwire.CatchupLostStale, nil)
+				return []protocol.Source{reg, lost, h.register(12, topic)}
+			},
+			want: listenerwire.FanoutContextStatusRegistered, wantCopied: true, wantMarkers: 2, wantRevision: 3,
 		},
 		{
 			name: "no record: unknown",
-			want: protocol.StatusUnknown,
+			heads: func(*contextHeads) []protocol.Source {
+				return nil
+			},
 		},
 	}
 	for _, row := range rows {
 		t.Run(row.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
+				h := newContext(t, sid, ctx, sc)
+				heads := row.heads(h)
+				bucket := memoryBucket{}
+				holdContext(t, bucket, h)
+				adapter := store.NewHeadRecords(bucket, row.epoch)
 				p := onePartition(t, protocol.Config{})
+				key := protocol.ContextKey{Session: sid, Context: ctx}
 				markers := 0
-				for i, rec := range row.records {
-					seq := uint64(10 + i)
-					result := step(t, p, contextSource(t, seq, sid, ctx, at(int(seq)), rec))
-					if result.Unreadable != nil {
-						t.Fatalf("record %d is unreadable: %v", seq, result.Unreadable)
+				for _, src := range heads {
+					var known *protocol.ContextState
+					if st, ok := p.Context(key); ok {
+						known = &st
 					}
+					rec, err := adapter.Record(t.Context(), src, known)
+					if err != nil {
+						t.Fatalf("the adapter read the message at %d: %v", src.Seq, err)
+					}
+					src.Context = rec
+					result := step(t, p, src)
 					markers += len(writesOf(result.Writes, protocol.WriteMarker))
 				}
-				got := p.State().Contexts[protocol.ContextKey{Session: sid, Context: ctx}]
-				if got.Status != row.want || got.Cut != row.wantCut || !slices.Equal(got.Topics, row.wantTopics) {
-					t.Errorf("in force: status %q, cut %d, topics %q; want %q, %d, %q", got.Status, got.Cut, got.Topics, row.want, row.wantCut, row.wantTopics)
+				got, known := p.Context(key)
+				if got.Status != row.want || got.Revision != row.wantRevision {
+					t.Errorf("in force: status %q at revision %d (known %t); want %q at %d", got.Status, got.Revision, known, row.want, row.wantRevision)
 				}
 				if markers != row.wantMarkers {
-					t.Errorf("the records owe %d registration markers, want %d", markers, row.wantMarkers)
+					t.Errorf("the heads owe %d registration markers, want %d", markers, row.wantMarkers)
 				}
 				probe := step(t, p, source(100, topic, at(100)))
 				if copied := len(writesOf(probe.Writes, protocol.WriteCopy)) == 1; copied != row.wantCopied {
@@ -105,18 +269,189 @@ func TestTheRuleInForceDecidesEachCase(t *testing.T) {
 	}
 }
 
+// The follow state at an earlier position P, one row each, read from the head records stored after
+// P (protocol.Partition.DecideAt): a topic's state at P is the flag "followed just before" of the
+// first record after P that touches it and takes effect, or the state in force where none follows;
+// a confirmation and a collection record take no effect and are skipped; before a loss mark, a
+// topic no record between P and the mark touches has the mark's state when its lost is kept, and is
+// unknown when it is stale; a topic followed at P whose text the bucket does not hold leaves a source
+// that matches no other topic unknown; and a context whose scope nothing holds is unknown at P. A
+// source whose state is unknown for a context is copied nowhere for it and counted context_lost.
+func TestTheFollowStateAtAnEarlierPositionIsReadFromTheHeadRecordsAfterIt(t *testing.T) {
+	const sid = "ses_a"
+	const alpha, beta, gamma, delta = "notifications.team.alpha", "notifications.team.beta", "notifications.team.gamma", "notifications.team.delta"
+	ctx := ctxID(1)
+	key := protocol.ContextKey{Session: sid, Context: ctx}
+	// history is the context's heads: a registration of alpha and beta at 10, its confirmation at
+	// 12, an unfollow of alpha at 20, that head's collection record at 22, and a follow of gamma at
+	// 30.
+	history := func(h *contextHeads) []protocol.Source {
+		return []protocol.Source{h.register(10, alpha, beta), h.confirm(12, 10), h.unfollow(20, alpha), h.collect(22), h.follow(30, gamma)}
+	}
+	rows := []struct {
+		name string
+		// heads are the context's heads, which the partition applies in order; at is P, and
+		// subject the source's there.
+		heads   func(h *contextHeads) []protocol.Source
+		at      uint64
+		subject string
+		// wantCopied is whether the source is copied to the context at P, and wantLost whether it is
+		// counted context_lost for it.
+		wantCopied, wantLost bool
+	}{
+		{name: "a topic unfollowed after P was followed at P", heads: history, at: 15, subject: alpha, wantCopied: true},
+		{name: "a topic first followed after P was not followed at P", heads: history, at: 15, subject: gamma},
+		{name: "a topic no record after P touches has the state in force", heads: history, at: 15, subject: beta, wantCopied: true},
+		{name: "after the unfollow, the topic is not followed", heads: history, at: 25, subject: alpha},
+		{name: "before the registration, the context was not registered", heads: history, at: 5, subject: beta},
+		{name: "a confirmation after P takes no effect and is skipped", heads: history, at: 11, subject: alpha, wantCopied: true},
+		{name: "a collection record after P takes no effect and is skipped", heads: history, at: 21, subject: alpha},
+		{
+			name: "before a kept loss mark, a topic no record between P and it touches has the mark's state",
+			heads: func(h *contextHeads) []protocol.Source {
+				reg := h.register(10, alpha)
+				kept := *h.head
+				kept.Follows = []string{h.digest(alpha), h.digest(beta)}
+				slices.Sort(kept.Follows)
+				return []protocol.Source{reg, h.lose(40, listenerwire.CatchupLostKept, &kept)}
+			},
+			at: 35, subject: beta, wantCopied: true,
+		},
+		{
+			name: "before a stale loss mark, a topic no record between P and it touches is unknown",
+			heads: func(h *contextHeads) []protocol.Source {
+				return []protocol.Source{h.register(10, alpha), h.lose(40, listenerwire.CatchupLostStale, nil)}
+			},
+			at: 35, subject: alpha, wantLost: true,
+		},
+		{
+			name: "before a stale loss mark, a topic a record between P and it touches has that record's before-image",
+			heads: func(h *contextHeads) []protocol.Source {
+				return []protocol.Source{h.register(10, alpha, beta), h.unfollow(30, beta), h.lose(40, listenerwire.CatchupLostStale, nil)}
+			},
+			at: 25, subject: beta, wantCopied: true,
+		},
+		{
+			name: "before a stale loss mark, a source of an untouched topic is unknown though another topic is known",
+			heads: func(h *contextHeads) []protocol.Source {
+				return []protocol.Source{h.register(10, alpha, beta), h.unfollow(30, beta), h.lose(40, listenerwire.CatchupLostStale, nil)}
+			},
+			at: 25, subject: alpha, wantLost: true,
+		},
+		{
+			name: "before a kept loss mark, a source of no topic whose text the bucket holds is unknown when a followed topic has none",
+			heads: func(h *contextHeads) []protocol.Source {
+				reg := h.register(10, beta)
+				kept := *h.head
+				kept.Follows = []string{h.digest(beta), h.digest(delta)}
+				slices.Sort(kept.Follows)
+				delete(h.texts, h.digest(delta))
+				return []protocol.Source{reg, h.lose(40, listenerwire.CatchupLostKept, &kept)}
+			},
+			at: 35, subject: alpha, wantLost: true,
+		},
+		{
+			name: "before a kept loss mark, a source of a followed topic whose text the bucket holds is copied though another has none",
+			heads: func(h *contextHeads) []protocol.Source {
+				reg := h.register(10, beta)
+				kept := *h.head
+				kept.Follows = []string{h.digest(beta), h.digest(delta)}
+				slices.Sort(kept.Follows)
+				delete(h.texts, h.digest(delta))
+				return []protocol.Source{reg, h.lose(40, listenerwire.CatchupLostKept, &kept)}
+			},
+			at: 35, subject: beta, wantCopied: true,
+		},
+		{
+			name: "after a loss mark, before a registration ends it, the context is unknown",
+			heads: func(h *contextHeads) []protocol.Source {
+				return []protocol.Source{h.register(10, alpha), h.lose(40, listenerwire.CatchupLostKept, nil)}
+			},
+			at: 45, subject: alpha, wantLost: true,
+		},
+	}
+	for _, row := range rows {
+		t.Run(row.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				p := onePartition(t, protocol.Config{})
+				heads := row.heads(newContext(t, sid, ctx, scope("INFRA")))
+				var later []protocol.Source
+				for _, src := range heads {
+					step(t, p, src)
+					if src.Seq > row.at {
+						later = append(later, src)
+					}
+				}
+				result, err := p.DecideAt(source(row.at, row.subject, at(int(row.at))), later)
+				if err != nil {
+					t.Fatalf("DecideAt: %v", err)
+				}
+				if copied := len(writesOf(result.Writes, protocol.WriteCopy)) == 1; copied != row.wantCopied {
+					t.Errorf("the source on %s at %d is copied: %t, want %t", row.subject, row.at, copied, row.wantCopied)
+				}
+				if lost := slices.Contains(result.ContextLost, key); lost != row.wantLost {
+					t.Errorf("the source on %s at %d is counted context_lost: %t, want %t", row.subject, row.at, lost, row.wantLost)
+				}
+			})
+		})
+	}
+
+	t.Run("a context whose scope nothing holds is unknown at P, direct mail included", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			p := onePartition(t, protocol.Config{})
+			h := newContext(t, sid, ctx, scope("INFRA"))
+			h.register(10, alpha)
+			mark := h.lose(40, listenerwire.CatchupLostKept, nil)
+			mark.Context.Scope = nil
+			result, err := p.DecideAt(source(35, contracts.AgentSubject("INFRA", sid), at(35)), []protocol.Source{mark})
+			if err != nil {
+				t.Fatalf("DecideAt: %v", err)
+			}
+			if len(result.Writes) != 0 || !slices.Contains(result.ContextLost, key) {
+				t.Errorf("direct mail at 35 owes %+v and counts context_lost for %v, want no copy and the context counted", result.Writes, result.ContextLost)
+			}
+		})
+	})
+
+	t.Run("a copy at P names the contexts of its session the follow state at P copies it to", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			p := onePartition(t, protocol.Config{})
+			first, second, third := newContext(t, sid, ctxID(1), scope("INFRA")), newContext(t, sid, ctxID(2), scope("INFRA")), newContext(t, sid, ctxID(3), scope("INFRA"))
+			step(t, p, first.register(1, alpha))
+			step(t, p, second.register(2, alpha))
+			step(t, p, third.register(3))
+			later := []protocol.Source{third.follow(11, alpha), first.unfollow(12, alpha)}
+			for _, src := range later {
+				step(t, p, src)
+			}
+			result, err := p.DecideAt(source(10, alpha, at(10)), later)
+			if err != nil {
+				t.Fatalf("DecideAt: %v", err)
+			}
+			copies := writesOf(result.Writes, protocol.WriteCopy)
+			if len(copies) != 2 || copies[0].Context != ctxID(1) || copies[1].Context != ctxID(2) {
+				t.Fatalf("the source at 10 is copied to %+v, want the first and second contexts, which followed it then", copies)
+			}
+			for _, w := range copies {
+				if !slices.Equal(w.SessionContexts, []string{ctxID(1), ctxID(2)}) {
+					t.Errorf("the copy to %s names %q, want the first and second contexts", w.Context, w.SessionContexts)
+				}
+			}
+		})
+	})
+}
+
 // A follow applies at its own sequence, with no later source to carry it: the state the owner's
-// batch stores holds it as soon as the record is decided, and the next source on the topic, however
+// batch stores holds it as soon as the head is decided, and the next source on the topic, however
 // long after, is copied.
 func TestAQuietFollowAppliesWithNoLaterTraffic(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		const sid, topic = "ses_a", "notifications.team.alpha"
 		ctx := ctxID(1)
 		p := onePartition(t, protocol.Config{})
-		step(t, p, registration(t, 1, sid, ctx, scope("INFRA")))
-		step(t, p, contextSource(t, 2, sid, ctx, at(2), protocol.ContextRecord{
-			Kind: protocol.RecordFollow, Cut: 1, Scope: scope("INFRA"), Topics: []string{topic},
-		}))
+		h := newContext(t, sid, ctx, scope("INFRA"))
+		step(t, p, h.register(1))
+		step(t, p, h.follow(2, topic))
 		state := p.State()
 		if state.Applied != (protocol.Position{StreamID: streamA, Seq: 2}) {
 			t.Fatalf("the partition applied %+v, want the follow at 2", state.Applied)
@@ -138,25 +473,24 @@ func TestAnUnfollowAndAReFollowLeaveAGapWithNoCopy(t *testing.T) {
 		const sid, topic = "ses_a", "notifications.team.alpha"
 		ctx := ctxID(1)
 		p := onePartition(t, protocol.Config{})
-		follow := func(seq uint64, kind protocol.RecordKind, topics ...string) protocol.Source {
-			return contextSource(t, seq, sid, ctx, at(int(seq)), protocol.ContextRecord{Kind: kind, Cut: 1, Scope: scope("INFRA"), Topics: topics})
-		}
+		h := newContext(t, sid, ctx, scope("INFRA"))
 		steps := []struct {
-			src    protocol.Source
+			src    func() protocol.Source
 			copied bool
 		}{
-			{registration(t, 1, sid, ctx, scope("INFRA"), topic), false},
-			{source(2, topic, at(2)), true},
-			{follow(3, protocol.RecordUnfollow), false},
-			{source(4, topic, at(4)), false},
-			{source(5, topic, at(5)), false},
-			{follow(6, protocol.RecordFollow, topic), false},
-			{source(7, topic, at(7)), true},
+			{func() protocol.Source { return h.register(1, topic) }, false},
+			{func() protocol.Source { return source(2, topic, at(2)) }, true},
+			{func() protocol.Source { return h.unfollow(3, topic) }, false},
+			{func() protocol.Source { return source(4, topic, at(4)) }, false},
+			{func() protocol.Source { return source(5, topic, at(5)) }, false},
+			{func() protocol.Source { return h.follow(6, topic) }, false},
+			{func() protocol.Source { return source(7, topic, at(7)) }, true},
 		}
 		for _, s := range steps {
-			result := step(t, p, s.src)
+			src := s.src()
+			result := step(t, p, src)
 			if copied := len(writesOf(result.Writes, protocol.WriteCopy)) > 0; copied != s.copied {
-				t.Errorf("source %d (%s) is copied: %t, want %t", s.src.Seq, s.src.Subject, copied, s.copied)
+				t.Errorf("source %d (%s) is copied: %t, want %t", src.Seq, src.Subject, copied, s.copied)
 			}
 		}
 	})
@@ -178,8 +512,9 @@ func TestAProjectlessDirectMessageReachesEveryContextOfItsSessionAndNoOther(t *t
 		step(t, p, registration(t, 1, sid, ctxID(1), scope("INFRA")))
 		step(t, p, registration(t, 2, sid, ctxID(2), scope("LEGION"), "notifications.team.>"))
 		step(t, p, registration(t, 3, sid, ctxID(3), scope()))
-		step(t, p, registration(t, 4, sid, ctxID(4), scope("INFRA")))
-		step(t, p, contextSource(t, 5, sid, ctxID(4), at(5), protocol.ContextRecord{Kind: protocol.RecordRetirement, Cut: 4, Scope: scope("INFRA")}))
+		retired := newContext(t, sid, ctxID(4), scope("INFRA"))
+		step(t, p, retired.register(4))
+		step(t, p, retired.retire(5))
 		step(t, p, registration(t, 6, other, ctxID(5), scope("INFRA"), "notifications.agent.>"))
 		step(t, p, registration(t, 7, sid, ctxID(6), protocol.Scope{Scope: native.ProjectScopeReadNone, ReadOnly: true, Projects: []string{"INFRA"}}))
 
@@ -229,10 +564,11 @@ func TestEachCopyCarriesTheSessionContextsItsSourceIsCopiedToAndNoMarkerDoes(t *
 		p := onePartition(t, protocol.Config{})
 		reg := step(t, p, registration(t, 1, "ses_a", ctxID(1), scope("INFRA"), topic))
 		step(t, p, registration(t, 2, "ses_a", ctxID(2), scope("INFRA"), topic))
-		step(t, p, registration(t, 3, "ses_a", ctxID(3), scope("INFRA")))
+		third := newContext(t, "ses_a", ctxID(3), scope("INFRA"))
+		step(t, p, third.register(3))
 		step(t, p, registration(t, 4, "ses_b", ctxID(4), scope("INFRA"), topic))
 		result := step(t, p, source(10, topic, at(10)))
-		step(t, p, contextSource(t, 11, "ses_a", ctxID(3), at(11), protocol.ContextRecord{Kind: protocol.RecordFollow, Cut: 3, Scope: scope("INFRA"), Topics: []string{topic}}))
+		step(t, p, third.follow(11, topic))
 
 		want := map[string][]string{
 			ctxID(1): {ctxID(1), ctxID(2)},

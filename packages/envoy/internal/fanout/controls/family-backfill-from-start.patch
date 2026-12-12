@@ -16,4 +16,4 @@ and TestTheActivationBackfillCopiesAFamilyMessageBeforeTheTransferStart, the bac
 +			if cls.Session != key.Session || src.Seq <= start || !p.aboveCut(src) || !p.permits(st, cls.Project, src.Subject) {
  				continue
  			}
- 		case !backfillFollowed(transfer, start, src):
+ 		case !backfillFollowed(followed, start, src):

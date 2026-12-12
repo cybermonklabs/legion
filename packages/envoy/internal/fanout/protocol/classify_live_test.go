@@ -67,6 +67,7 @@ func TestEachClassificationRowDecidesItsSubjects(t *testing.T) {
 			want    protocol.Classification
 		}{
 			{mustSubject(native.ContextSubject(sid, ctx)), protocol.Classification{Class: protocol.ClassContextRecord, Session: sid, Context: ctx}},
+			{native.ContextSyncSubject, protocol.Classification{Class: protocol.ClassServiceRecord}},
 			{mustSubject(native.RepositoryAuthoritySubject("Acme", "a.b")), protocol.Classification{Class: protocol.ClassAuthorityChange, Key: "acme.a_b"}},
 			{native.AuthorityPassSubject, protocol.Classification{Class: protocol.ClassAuthorityPass}},
 			{native.AgentInputCutSubject, protocol.Classification{Class: protocol.ClassCutBarrier}},

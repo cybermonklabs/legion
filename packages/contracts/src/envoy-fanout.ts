@@ -12,12 +12,12 @@ import {
 } from "./envoy-native-frames";
 import { ENVOY_AUTHORITY_RECORD_PREFIX, isSubjectToken } from "./envoy-native-subjects";
 import {
+  isDigestHex,
   isRandomId,
   isWellFormedText,
   isWholeNumber,
   readNativeJson,
 } from "./envoy-native-text";
-import { goBlankPattern } from "./go-blank";
 import { SUBJECT_MAX_BYTES } from "./subject";
 
 /**
@@ -28,10 +28,10 @@ import { SUBJECT_MAX_BYTES } from "./subject";
  * `packages/envoy/listenerwire/fanout.go` decodes and encodes by, and both languages run the
  * vectors under `packages/envoy/listenerwire/testdata/fanout/`.
  *
- * Fan-out reads and writes the context record, the repository authority change record and the
- * pass record through the catch-up wire's types (`src/envoy-catchup-shapes.ts`) and declares no
- * second copy of them. Its copy and marker headers are the native frame contract's
- * (`src/envoy-native-frames.ts`).
+ * Fan-out reads a context's head, its topic texts and its authority parts, and reads and writes the
+ * repository authority change record and the pass record, through the catch-up wire's types
+ * (`src/envoy-catchup-shapes.ts`, `src/envoy-catchup-codec.ts`) and declares no second copy of
+ * them. Its copy and marker headers are the native frame contract's (`src/envoy-native-frames.ts`).
  *
  * Every record here keeps one compatibility rule: a reader keeps a field it does not know and
  * writes it back unchanged when it writes the record again, after its own fields, in ascending
@@ -46,10 +46,11 @@ import { SUBJECT_MAX_BYTES } from "./subject";
 export const FANOUT_PHASES = ["acquiring", "active"] as const;
 export type FanoutPhase = (typeof FANOUT_PHASES)[number];
 
-/** What the context record in force says of a context: `registered`, so fan-out copies to its
- *  mailbox, or `retired`, so it copies nothing more there. A context with no record in force has
- *  no state at all. */
-export const FANOUT_CONTEXT_STATUSES = ["registered", "retired"] as const;
+/** What the head in force says of a context: `registered`, so fan-out copies to its mailbox;
+ *  `retired`, so it copies nothing more there; or `unknown`, a head in force that carries a loss
+ *  mark (`lost`), so it copies nothing there until a registration ends the loss. A context with no
+ *  head in force has no state at all. */
+export const FANOUT_CONTEXT_STATUSES = ["registered", "retired", "unknown"] as const;
 export type FanoutContextStatus = (typeof FANOUT_CONTEXT_STATUSES)[number];
 
 /**
@@ -92,9 +93,9 @@ export const FANOUT_LIMITS = {
   /** A recovery id, in UTF-8 bytes. The recovery record states no length of its own; this is
    *  fan-out's, and a checkpoint naming a longer one is refused. */
   recovery_id_bytes: 256,
-  /** The followed subjects of a context state: those of the context record in force, at most the
-   *  catch-up wire's topic bound (`CATCHUP_LIMITS.topics`, `CATCHUP_LIMITS.topic_bytes`), which a
-   *  person's decision may still change. */
+  /** The digests of a context state's accepted topics, and of its followed ones: each at most the
+   *  catch-up wire's topic bound (`CATCHUP_LIMITS.topics`), which a person's decision may still
+   *  change. */
   context_topics: CATCHUP_LIMITS.topics,
 } as const;
 
@@ -117,18 +118,18 @@ export const FANOUT_HOLDER_PATTERN = new RegExp(
  *   sequences, a last pass time and a recovery id of FANOUT_LIMITS.recovery_id_bytes bytes each one
  *   JSON writes as two.
  * - FanoutNonce: a 32-character nonce and a settling sequence at its longest.
- * - FanoutContextState: a record sequence, the status `registered`, a presence time, an absence
- *   clock, and FANOUT_LIMITS.context_topics followed subjects of CATCHUP_LIMITS.topic_bytes each,
- *   every byte past `notifications.` one JSON writes as two. It is held with the context record,
- *   whose redesign replaces this state's topics: nothing is stored at it, and `envoy_fanout`'s
- *   largest value does not take it. It is past NATS's 1 MiB max payload.
+ * - FanoutContextState: the status `registered`, a change id, a cut, a retirement sequence, a
+ *   revision, an epoch and a count of authority parts, FANOUT_LIMITS.context_topics accepted and
+ *   as many followed topic digests of 64 characters each, a presence time and an absence clock. It
+ *   holds digests, never a topic's text or the authority's bytes, which an owner reads again from
+ *   `envoy_context_records`.
  */
 export const FANOUT_OWNER_MAX_BYTES = 381;
 export const FANOUT_FENCE_MAX_BYTES = 339;
 export const FANOUT_LIVENESS_MAX_BYTES = 290;
 export const FANOUT_CHECKPOINT_MAX_BYTES = 960;
 export const FANOUT_NONCE_MAX_BYTES = 74;
-export const FANOUT_CONTEXT_STATE_MAX_BYTES = 2061709;
+export const FANOUT_CONTEXT_STATE_MAX_BYTES = 34605;
 
 /**
  * The largest encoded authority state, one project's state on one partition. The state is one KV
@@ -151,10 +152,9 @@ export type FanoutFieldType =
   | { readonly of: "text"; readonly maxBytes: number }
   /** A time in its canonical RFC 3339 text in UTC (`parseCanonicalTime`), not Go's zero time. */
   | { readonly of: "time" }
-  /** A followed subject: under `notifications.`, of at most CATCHUP_LIMITS.topic_bytes, its tokens
-   *  non-empty with `*` and `>` only as whole tokens and `>` only last, and no white space or
-   *  control character (the rule of the context record's topics). */
-  | { readonly of: "topic" }
+  /** A SHA-256 digest as 64 lowercase hexadecimal characters (`isDigestHex`): a topic's digest,
+   *  which names its text's key in `envoy_context_records`. */
+  | { readonly of: "digest" }
   /** A project key (`PROJECT_KEY_PATTERN`). */
   | { readonly of: "project" }
   /** A repository's authority key, `<owner token>.<repo token>`: the two subject tokens its
@@ -359,30 +359,74 @@ export const FANOUT_SHAPES = {
   },
   FanoutContextState: {
     kind: "record",
-    doc: "The value of envoy_fanout's key context.<sid>.<ctx>: the context record in force, by its sequence, the status and followed subjects it holds, and the context's absence clock. It holds no follow history: fan-out reads the follow state at an earlier source position from the context records.",
+    doc: "The value of envoy_fanout's key context.<sid>.<ctx>, which names the context's session and its ctx: the head in force of the context's head key in envoy_context_records as the partition's owner applied it at its own source position (the change in force, the registration's cut, the retirement in force, the digests of the accepted and followed topics and the number of authority parts), the revision and epoch of the newest head the owner read, and the context's absence clock. It holds digests and a count, never a topic's text or the authority's bytes, which the owner reads again from envoy_context_records by them, and no follow history: fan-out reads the follow state at an earlier source position from the head records after it.",
     fields: [
-      {
-        name: "record_seq",
-        go: "RecordSeq",
-        type: seq(1),
-        doc: "The sequence in ENVOY_NOTIFICATIONS of the context record in force, through which fan-out reads the context's scope.",
-      },
       {
         name: "status",
         go: "Status",
         type: { of: "enum", list: "context_status" },
-        doc: "What the record in force says of the context.",
+        doc: "What the head in force says of the context.",
       },
       {
-        name: "topics",
-        go: "Topics",
+        name: "change",
+        go: "Change",
+        type: { of: "random_id" },
+        doc: "The id of the change in force: a later head whose newest change is this one (a confirmation, a collection record, or the same head a restore stores again) takes no effect.",
+      },
+      {
+        name: "cut",
+        go: "Cut",
+        type: seq(1),
+        doc: "The registration in force's cut, its registration_seq: the sequence in ENVOY_NOTIFICATIONS at which its commit's sourced head landed.",
+      },
+      {
+        name: "retired_seq",
+        go: "RetiredSeq",
+        type: seq(1),
+        optional: true,
+        doc: "The sequence in ENVOY_NOTIFICATIONS of the retirement in force, at which it took effect; absent while no retirement is in force.",
+      },
+      {
+        name: "revision",
+        go: "Revision",
+        type: seq(1),
+        doc: "The head key's revision that the newest head the owner read holds, which a retirement request names.",
+      },
+      {
+        name: "epoch",
+        go: "Epoch",
+        type: seq(1),
+        doc: "The epoch of the bucket's source that stored that head: a head of an earlier epoch is a record from before that restore.",
+      },
+      {
+        name: "parts",
+        go: "Parts",
+        type: seq(1),
+        doc: "The number of the context's authority parts, <ckey>.authority.<n> for each n below it, whose concatenation hashes to ctx and holds the context's scope, read_only and projects.",
+      },
+      {
+        name: "accepted",
+        go: "Accepted",
         type: {
           of: "list",
-          item: { of: "topic" },
+          item: { of: "digest" },
           minItems: 0,
           maxItems: FANOUT_LIMITS.context_topics,
+          sorted: true,
         },
-        doc: "The subjects the record in force follows, each once, in its order, at most FanoutContextTopicsMax.",
+        doc: "The digest of each topic of the registration in force's accepted set, each once and in ascending order, at most FanoutContextTopicsMax.",
+      },
+      {
+        name: "follows",
+        go: "Follows",
+        type: {
+          of: "list",
+          item: { of: "digest" },
+          minItems: 0,
+          maxItems: FANOUT_LIMITS.context_topics,
+          sorted: true,
+        },
+        doc: "The digest of each topic the head in force follows, each once and in ascending order, at most FanoutContextTopicsMax; the owner reads each one's text from its key <ckey>.topic.<digest>.",
       },
       {
         name: "presence_at",
@@ -395,7 +439,7 @@ export const FANOUT_SHAPES = {
         name: "absence_ms",
         go: "AbsenceMs",
         type: seq(0),
-        doc: "The absence clock: milliseconds of stream time the session has been absent while an owner was active, paused across owner outages; the context retires at 72 hours.",
+        doc: "The absence clock: milliseconds of stream time the session has been absent while an owner was active, paused across owner outages; at 72 hours the owner requests the context's retirement.",
       },
     ],
   },
@@ -496,9 +540,15 @@ export interface FanoutNonce extends Kept {
 }
 
 export interface FanoutContextState extends Kept {
-  readonly record_seq: number;
   readonly status: FanoutContextStatus;
-  readonly topics: readonly string[];
+  readonly change: string;
+  readonly cut: number;
+  readonly retired_seq?: number;
+  readonly revision: number;
+  readonly epoch: number;
+  readonly parts: number;
+  readonly accepted: readonly string[];
+  readonly follows: readonly string[];
   readonly presence_at?: string;
   readonly absence_ms: number;
 }
@@ -595,28 +645,6 @@ class FanoutRefused extends Error {}
 
 function fail(what: string, reason: string): never {
   throw new FanoutRefused(`${what}: ${reason}`);
-}
-
-/**
- * Whether `subject` is a followed subject: under `notifications.`, of at most
- * CATCHUP_LIMITS.topic_bytes, its tokens non-empty with `*` and `>` only as whole tokens and `>`
- * only last, with no white space as Go's `unicode.IsSpace` reads it or control character. The rule
- * of the context record's topics (`isTopic` of `src/envoy-catchup-codec.ts`), restated here
- * because its module does not export it.
- */
-function isTopic(subject: string): boolean {
-  if (!subject.startsWith("notifications.") || utf8Bytes(subject) > CATCHUP_LIMITS.topic_bytes) {
-    return false;
-  }
-  if (!isWellFormedText(subject) || hasControlCharacter(subject)) return false;
-  if (Array.from(subject).some((character) => goBlankPattern.test(character))) return false;
-  const tokens = subject.split(".");
-  return tokens.every(
-    (token, i) =>
-      token !== "" &&
-      (!token.includes("*") || token === "*") &&
-      (!token.includes(">") || (token === ">" && i === tokens.length - 1))
-  );
 }
 
 /** Whether `key` is a repository's authority key: two subject tokens joined by `.`, whose
@@ -786,8 +814,8 @@ function decodeValue(what: string, type: FanoutFieldType, raw: string): unknown 
         (t) => t !== GO_ZERO_TIME && parseCanonicalTime(t) !== undefined,
         "a canonical RFC 3339 time in UTC"
       );
-    case "topic":
-      return text(isTopic, "a followed subject under notifications.");
+    case "digest":
+      return text(isDigestHex, "a digest of 64 lowercase hexadecimal characters");
     case "project":
       return text((t) => PROJECT_KEY_PATTERN.test(t), "a project key");
     case "authority_key":

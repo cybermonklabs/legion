@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/fanout/store"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
@@ -241,7 +242,7 @@ func TestEachCopyCarriesTheSessionContextsOfItsSourceAndNoMarkerDoes(t *testing.
 	source := w.storedSource(t, w.publish(t, topic, bus.Stream))
 	copies := mailboxWrites(t, core, source)
 	seqs := storeAll(t, cw, source, copies)
-	follow := protocol.ContextRecord{Kind: protocol.RecordFollow, Cut: 0, Scope: registrationOf().Scope, Topics: []string{topic}}
+	follow := followOf(registrationOf(), topic)
 	followSrc := w.contextRecord(t, sidS, c3, follow)
 	markers = append(markers, storeAll(t, cw, followSrc, mailboxWrites(t, core, followSrc))...)
 
@@ -492,14 +493,11 @@ func TestEachAppliedRegistrationAppendsOneRegistrationMarker(t *testing.T) {
 	notifications := w.streamID(t, bus.Stream)
 
 	var registrations []uint64
-	for _, rec := range []protocol.ContextRecord{
-		registrationOf("notifications.team.alpha"),
-		{Kind: protocol.RecordRetirement},
-		registrationOf("notifications.team.alpha"),
-	} {
+	first := registrationOf("notifications.team.alpha")
+	for _, rec := range []protocol.ContextRecord{first, retirementOf(first), registrationOf("notifications.team.alpha")} {
 		src := w.contextRecord(t, sid(p), ctx, rec)
 		writes := mailboxWrites(t, core, src)
-		if rec.Kind == protocol.RecordRetirement {
+		if rec.Head.Status == listenerwire.CatchupStatusRetired {
 			if len(writes) != 0 {
 				t.Fatalf("the retirement at %d owes %d mailbox writes, want none", src.Seq, len(writes))
 			}
@@ -523,9 +521,10 @@ func TestEachAppliedRegistrationAppendsOneRegistrationMarker(t *testing.T) {
 }
 
 // A retried registration writes no second marker. The marker of a registration stored again, by
-// the same owner or by one that takes the partition over and processes the record again, is the
-// marker stored first; and a second registration record, a retried request stored again while the
-// context is registered, owes no marker. The mailbox holds one marker throughout.
+// the same owner or by one that takes the partition over and processes the head again, is the
+// marker stored first; and a later head that repeats the registration's change, as its confirmation
+// or a restore's store of the same head again does, owes no marker. The mailbox holds one marker
+// throughout.
 func TestARetriedRegistrationWritesNoSecondMarker(t *testing.T) {
 	w := startWorld(t)
 	const p = 0
@@ -535,7 +534,8 @@ func TestARetriedRegistrationWritesNoSecondMarker(t *testing.T) {
 	ctx := ctxN(1)
 	mailbox := mailboxOf(t, sid(p), ctx)
 
-	src := w.contextRecord(t, sid(p), ctx, registrationOf("notifications.team.alpha"))
+	registration := registrationOf("notifications.team.alpha")
+	src := w.contextRecord(t, sid(p), ctx, registration)
 	writes := mailboxWrites(t, core, src)
 	if len(writes) != 1 || writes[0].Marker != native.MarkerRegistration {
 		t.Fatalf("the registration owes %+v, want its registration marker", writes)
@@ -544,9 +544,11 @@ func TestARetriedRegistrationWritesNoSecondMarker(t *testing.T) {
 	if again := storeOne(t, cw, writes[0], src); again != seq {
 		t.Fatalf("the marker stored again is at %d, want the one at %d", again, seq)
 	}
-	retried := w.contextRecord(t, sid(p), ctx, registrationOf("notifications.team.alpha"))
+	repeated := registration
+	repeated.Revision = headRevisions.Add(1)
+	retried := w.contextRecord(t, sid(p), ctx, repeated)
 	if writes := mailboxWrites(t, core, retried); len(writes) != 0 {
-		t.Fatalf("a registration stored again while the context is registered owes %+v, want nothing", writes)
+		t.Fatalf("a head repeating the registration in force owes %+v, want nothing", writes)
 	}
 
 	b, _, _ := w.acquire(t, 1, config(p, holderB))

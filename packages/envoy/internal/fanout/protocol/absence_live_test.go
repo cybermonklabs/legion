@@ -16,10 +16,12 @@ import (
 	"github.com/sjawhar/envoy/internal/fanout/protocol"
 )
 
-// absenceRun is a partition an absence row drives, and the retirements its ticks owed.
+// absenceRun is a partition an absence row drives, the context's heads, and the retirement
+// requests its ticks owed.
 type absenceRun struct {
 	t           *testing.T
 	p           *protocol.Partition
+	h           *contextHeads
 	seq         uint64
 	retirements []string
 }
@@ -30,22 +32,30 @@ func hours(h float64) time.Time {
 }
 
 // The absence clock's cases, one row each: session ses_a's context c1 and what the owner reads and
-// ticks. Each row names the retirement requests its ticks owe, by the tick's hour and the record
-// each names.
+// ticks. Each row names the retirement requests its ticks owe, by the tick's hour and the head
+// key's revision each names.
 func TestTheAbsenceClockDecidesEachCase(t *testing.T) {
 	const sid = "ses_a"
 	ctx := ctxID(1)
-	register := func(h float64) func(*absenceRun) {
+	head := func(h float64, next func(r *absenceRun) protocol.Source) func(*absenceRun) {
 		return func(r *absenceRun) {
 			r.seq++
-			step(r.t, r.p, contextSource(r.t, r.seq, sid, ctx, hours(h), protocol.ContextRecord{Kind: protocol.RecordRegistration, Scope: scope("INFRA")}))
+			src := next(r)
+			src.StoredAt = hours(h)
+			step(r.t, r.p, src)
 		}
 	}
-	record := func(h float64, rec protocol.ContextRecord) func(*absenceRun) {
-		return func(r *absenceRun) {
-			r.seq++
-			step(r.t, r.p, contextSource(r.t, r.seq, sid, ctx, hours(h), rec))
-		}
+	register := func(h float64) func(*absenceRun) {
+		return head(h, func(r *absenceRun) protocol.Source { return r.h.register(r.seq) })
+	}
+	follow := func(h float64) func(*absenceRun) {
+		return head(h, func(r *absenceRun) protocol.Source { return r.h.follow(r.seq, "notifications.team.alpha") })
+	}
+	retire := func(h float64) func(*absenceRun) {
+		return head(h, func(r *absenceRun) protocol.Source { return r.h.retire(r.seq) })
+	}
+	confirm := func(h float64) func(*absenceRun) {
+		return head(h, func(r *absenceRun) protocol.Source { return r.h.confirm(r.seq, 1) })
 	}
 	presence := func(h float64) func(*absenceRun) {
 		return func(r *absenceRun) { r.p.Presence(sid, hours(h)) }
@@ -58,7 +68,7 @@ func TestTheAbsenceClockDecidesEachCase(t *testing.T) {
 					r.t.Errorf("a tick owes %+v, want only c1's retirement", w)
 					continue
 				}
-				r.retirements = append(r.retirements, timeAndSeq(h, w.NamedSeq))
+				r.retirements = append(r.retirements, timeAndSeq(h, w.Revision))
 			}
 		}
 	}
@@ -79,7 +89,7 @@ func TestTheAbsenceClockDecidesEachCase(t *testing.T) {
 			ops:  []func(*absenceRun){register(0), presence(0), tail, tick(0), tick(72 - 1.0/3600)},
 		},
 		{
-			name: "72 hours of absence while an owner is active owe one fenced retirement naming the record read",
+			name: "72 hours of absence while an owner is active owe one retirement request naming the head key's revision read",
 			ops:  []func(*absenceRun){register(0), presence(0), tail, tick(0), tick(72), tick(73)},
 			want: []string{timeAndSeq(72, 1)},
 		},
@@ -104,35 +114,37 @@ func TestTheAbsenceClockDecidesEachCase(t *testing.T) {
 			want: []string{timeAndSeq(82, 1)},
 		},
 		{
-			name: "a record stored after the owner read the subject is named by the next retirement",
+			name: "a head stored after the owner read the key moves the revision the next request names",
 			ops: []func(*absenceRun){
-				register(0), presence(0), tail, tick(0), tick(72),
-				record(72.1, protocol.ContextRecord{Kind: protocol.RecordFollow, Cut: 1, Scope: scope("INFRA"), Topics: []string{"notifications.team.alpha"}}),
-				tick(73),
+				register(0), presence(0), tail, tick(0), tick(72), follow(72.1), tick(73),
 			},
 			want: []string{timeAndSeq(72, 1), timeAndSeq(73, 2)},
 		},
 		{
-			name: "an owner retirement that takes effect stops the clock",
+			name: "a head that takes no effect moves the revision too: a confirmation",
 			ops: []func(*absenceRun){
-				register(0), presence(0), tail, tick(0), tick(72),
-				record(72.1, protocol.ContextRecord{Kind: protocol.RecordOwnerRetirement, NamedSeq: 1}),
-				tick(200),
+				register(0), presence(0), tail, tick(0), tick(72), confirm(72.1), tick(73),
+			},
+			want: []string{timeAndSeq(72, 1), timeAndSeq(73, 2)},
+		},
+		{
+			name: "the retirement catch-up commits on the request stops the clock",
+			ops: []func(*absenceRun){
+				register(0), presence(0), tail, tick(0), tick(72), retire(72.1), tick(200),
 			},
 			want: []string{timeAndSeq(72, 1)},
 		},
 		{
 			name: "a retired context owes no retirement",
 			ops: []func(*absenceRun){
-				register(0), record(1, protocol.ContextRecord{Kind: protocol.RecordRetirement, Cut: 1, Scope: scope("INFRA")}),
-				tail, tick(1), tick(200),
+				register(0), retire(1), tail, tick(1), tick(200),
 			},
 		},
 	}
 	for _, row := range rows {
 		t.Run(row.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
-				run := &absenceRun{t: t, p: onePartition(t, protocol.Config{})}
+				run := &absenceRun{t: t, p: onePartition(t, protocol.Config{}), h: newContext(t, sid, ctx, scope("INFRA"))}
 				for _, op := range row.ops {
 					op(run)
 				}

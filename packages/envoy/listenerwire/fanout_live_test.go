@@ -217,18 +217,31 @@ func TestTheLargestFanoutNonceEncodesWithinItsStatedBytes(t *testing.T) {
 	requireFanoutRefused(t, "a nonce one character past its length", nonce)
 }
 
-// The context state with FanoutContextTopicsMax followed subjects of CatchupTopicMaxBytes each, every
-// byte past notifications. one JSON writes as two, a record sequence and an absence clock of
-// JSONSequenceMax, the status registered and a presence time with nine fraction digits encodes to
-// exactly FanoutContextStateMaxBytes. One topic more, and a topic one byte longer, are refused. Its
-// topic bounds are the catch-up wire's, which wait on a person's decision, and the state is held with
-// the context record: nothing is stored at this maximum.
+// The context state with every field at its longest, the status registered, a change id, a cut, a
+// retirement sequence, a revision, an epoch, a count of authority parts and an absence clock of
+// JSONSequenceMax, FanoutContextTopicsMax accepted and as many followed topic digests, and a
+// presence time with nine fraction digits, encodes to exactly FanoutContextStateMaxBytes, which
+// holds no topic's text. One digest more in either set is refused, and so is a digest that is not
+// 64 lowercase hexadecimal characters.
 func TestTheLargestFanoutContextStateEncodesWithinItsStatedBytes(t *testing.T) {
 	t.Parallel()
+	digests := func(n int) []string {
+		out := make([]string, n)
+		for i := range out {
+			out[i] = fmt.Sprintf("%064x", i)
+		}
+		return out
+	}
 	state := listenerwire.FanoutContextState{
-		RecordSeq:  maximalSeq,
 		Status:     listenerwire.FanoutContextStatusRegistered,
-		Topics:     maximalTopics(listenerwire.FanoutContextTopicsMax, listenerwire.CatchupTopicMaxBytes),
+		Change:     strings.Repeat("f", 32),
+		Cut:        maximalSeq,
+		RetiredSeq: &maximalSeq,
+		Revision:   maximalSeq,
+		Epoch:      maximalSeq,
+		Parts:      maximalSeq,
+		Accepted:   digests(listenerwire.FanoutContextTopicsMax),
+		Follows:    digests(listenerwire.FanoutContextTopicsMax),
 		PresenceAt: maximalTime,
 		AbsenceMs:  maximalSeq,
 	}
@@ -237,12 +250,15 @@ func TestTheLargestFanoutContextStateEncodesWithinItsStatedBytes(t *testing.T) {
 	if size != listenerwire.FanoutContextStateMaxBytes {
 		t.Errorf("the largest context state encodes to %d bytes, want FanoutContextStateMaxBytes = %d", size, listenerwire.FanoutContextStateMaxBytes)
 	}
-	overCount := state
-	overCount.Topics = maximalTopics(listenerwire.FanoutContextTopicsMax+1, listenerwire.CatchupTopicMaxBytes)
-	requireFanoutRefused(t, "a context state of one topic past its bound", overCount)
-	overBytes := state
-	overBytes.Topics = maximalTopics(1, listenerwire.CatchupTopicMaxBytes+1)
-	requireFanoutRefused(t, "a context state whose topic is one byte past its bound", overBytes)
+	overAccepted := state
+	overAccepted.Accepted = digests(listenerwire.FanoutContextTopicsMax + 1)
+	requireFanoutRefused(t, "a context state of one accepted digest past its bound", overAccepted)
+	overFollows := state
+	overFollows.Follows = digests(listenerwire.FanoutContextTopicsMax + 1)
+	requireFanoutRefused(t, "a context state of one followed digest past its bound", overFollows)
+	upper := state
+	upper.Follows = []string{strings.Repeat("A", 64)}
+	requireFanoutRefused(t, "a context state whose followed digest is in upper case", upper)
 }
 
 // One project's authority state is bounded by its encoding rather than by a count of keys: a state

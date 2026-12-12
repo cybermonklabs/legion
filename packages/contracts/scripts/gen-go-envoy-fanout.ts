@@ -35,7 +35,7 @@ const LISTS: Record<FanoutClosedListName, { type: string; all: string; doc: stri
   context_status: {
     type: "FanoutContextStatus",
     all: "AllFanoutContextStatuses",
-    doc: "FanoutContextStatus is what the context record in force says of a context: registered, so fan-out copies to its mailbox, or retired, so it copies nothing more there. A context with no record in force has no state at all. Generated from FANOUT_CONTEXT_STATUSES.",
+    doc: "FanoutContextStatus is what the head in force says of a context: registered, so fan-out copies to its mailbox; retired, so it copies nothing more there; or unknown, a head in force that carries a loss mark, so it copies nothing there until a registration ends the loss. A context with no head in force has no state at all. Generated from FANOUT_CONTEXT_STATUSES.",
   },
 };
 
@@ -53,7 +53,7 @@ const KINDS: Record<FanoutFieldType["of"], string> = {
   stream_id: "fanoutStreamID",
   text: "fanoutText",
   time: "fanoutTime",
-  topic: "fanoutTopic",
+  digest: "fanoutDigest",
   project: "fanoutProject",
   authority_key: "fanoutAuthorityKey",
   random_id: "fanoutRandomID",
@@ -247,8 +247,8 @@ ${(Object.keys(LISTS) as FanoutClosedListName[]).map(renderList).join("\n\n")}
 var FanoutMarkerKinds = ${goStrings(FANOUT_MARKER_KINDS)}
 
 // The bound of each fan-out field. Generated from FANOUT_LIMITS, whose comments say what each
-// bounds. FanoutContextTopicsMax is the catch-up wire's CatchupTopicsMax, and a context state's
-// topic is at most its CatchupTopicMaxBytes: both wait on a person's decision.
+// bounds. FanoutContextTopicsMax is the catch-up wire's CatchupTopicsMax, which waits on a person's
+// decision: the most topic digests a context state's accepted set, and its followed one, hold.
 const (
 ${Object.entries(LIMIT_NAMES)
   .map(([key, name]) => `\t${name} = ${FANOUT_LIMITS[key as keyof typeof FANOUT_LIMITS]}`)
@@ -257,8 +257,8 @@ ${Object.entries(LIMIT_NAMES)
 
 // The encoded maximum of each record. Generated from FANOUT_OWNER_MAX_BYTES and the constants beside
 // it, whose comments give each derivation; fanout_live_test.go measures each. Each counts the
-// record's own fields. FanoutContextStateMaxBytes is held with the context record, whose redesign
-// replaces its topics: nothing is stored at it, and envoy_fanout's largest value does not take it.
+// record's own fields. FanoutContextStateMaxBytes holds topic digests, never a topic's text, and
+// is far below envoy_fanout's largest value, the authority state.
 // FanoutAuthorityStateMaxBytes bounds one project's authority state by its encoding rather than by
 // a count, and the encoder and the decoder refuse a longer one.
 const (

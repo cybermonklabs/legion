@@ -26,7 +26,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
-	"github.com/sjawhar/envoy/internal/fanout/protocol"
 	"github.com/sjawhar/envoy/internal/fanout/router"
 	"github.com/sjawhar/envoy/internal/fanout/scan"
 	"github.com/sjawhar/envoy/internal/fanout/store"
@@ -205,9 +204,10 @@ func dial(v values, logger *slog.Logger) (*nats.Conn, error) {
 // armConfig is the owners' configuration of v, which the router arm's router runs with too: its
 // partition count and holder, the soft limits, τ and B_w of both streams, the context cap, the
 // agent-input cut, partition 0's authority writer reading v's projects from Cipher as the
-// projected token the token file holds, the contracts' scope predicate with the private projects
-// bucket's visibility, and the program's adapter of context records; every interval the store's
-// and the arm's own constant.
+// projected token the token file holds, and the contracts' scope predicate with the private
+// projects bucket's visibility; every interval the store's and the arm's own constant. Each owner
+// reads envoy_context_records through the store's head-record adapter, from the first epoch of
+// the bucket's source.
 func armConfig(v values, js jetstream.JetStream, logger *slog.Logger) scan.Config {
 	admission := func(softLimit uint64) softlimit.Settings {
 		return softlimit.Settings{SoftLimit: softLimit, ReadingAge: v.readingAge, WriterBytes: v.writerBytes}
@@ -218,7 +218,6 @@ func armConfig(v values, js jetstream.JetStream, logger *slog.Logger) scan.Confi
 		Mailboxes:       admission(v.mailboxesSoftLimit),
 		Notifications:   admission(v.notificationsSoftLimit),
 		ContextCap:      v.contextCap,
-		Contexts:        heldContextRecords{},
 		ScopePermits:    native.ScopePermits,
 		Visibility:      &privateProjects{js: js},
 		AgentInputAfter: v.agentInputAfter,
@@ -229,18 +228,6 @@ func armConfig(v values, js jetstream.JetStream, logger *slog.Logger) scan.Confi
 		},
 		Logger: logger,
 	}
-}
-
-// errContextRecordHeld is every answer of heldContextRecords.
-var errContextRecordHeld = errors.New("the adapter of stored context records waits on the record's redesign, and no other is bound in this program")
-
-// heldContextRecords is the program's adapter of stored context records while the record's shape
-// is being redesigned: it reads none, so the core applies no context record, and a later version
-// binds the redesigned record's adapter here.
-type heldContextRecords struct{}
-
-func (heldContextRecords) Record(protocol.Source) (protocol.ContextRecord, error) {
-	return protocol.ContextRecord{}, errContextRecordHeld
 }
 
 // visibilityFor is how long privateProjects keeps a project's visibility before it reads it again.

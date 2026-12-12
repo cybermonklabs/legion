@@ -295,8 +295,8 @@ func TestEveryFanoutWriteKindIsAdmittedAsItsClassSays(t *testing.T) {
 			},
 		}
 	}
-	const retirementHeld = "its writer waits for INFRA-8631's RetirementRequestSubject and head-key builder, merged next"
-	const confirmationHeld = "its writer waits for INFRA-8631's head-key builder (h.<sid>.<ctx>), INFRA-8633 spec v15 R6"
+	const retirementHeld = "its writer, which publishes the retirement request the core owes with the head key's revision the owner read, is not written yet"
+	const confirmationHeld = "its writer, which writes the head key again with the registration's position before the owner applies the registration, is not written yet"
 	rows := map[string]classRow{
 		"session copy": {
 			class: softlimit.Ordinary,

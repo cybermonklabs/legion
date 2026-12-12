@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -119,10 +120,10 @@ func (w *world) storedSource(t *testing.T, seq uint64) protocol.Source {
 	}
 }
 
-// contextRecord stores a context record of sid's context ctx in ENVOY_NOTIFICATIONS and returns it
-// as the store's adapter hands it to the core, holding rec. Its stored body is no record's: the
-// adapter that reads the stored record waits on the context record's redesign, so the test fills
-// rec itself.
+// contextRecord stores a message on sid's context ctx's head subject in ENVOY_NOTIFICATIONS and
+// returns it as the head-record adapter hands it to the core, holding rec: these tests drive the
+// core in the arm's place, so they give it the core's own value of a head, and the stored body is
+// a stand-in, which no adapter reads.
 func (w *world) contextRecord(t *testing.T, sid, ctx string, rec protocol.ContextRecord) protocol.Source {
 	t.Helper()
 	subject, err := native.ContextSubject(sid, ctx)
@@ -134,14 +135,93 @@ func (w *world) contextRecord(t *testing.T, sid, ctx string, rec protocol.Contex
 	return src
 }
 
-// registrationOf is a registration record of a context under the scope person of the tests'
-// project, following topics.
-func registrationOf(topics ...string) protocol.ContextRecord {
-	return protocol.ContextRecord{
-		Kind:   protocol.RecordRegistration,
-		Scope:  protocol.Scope{Scope: native.ProjectScopePerson, Projects: []string{project}},
-		Topics: topics,
+// headRevisions numbers the heads these tests hand the core, so each is a newer revision of its
+// head key than the one before it, and each change has an id of its own.
+var headRevisions atomic.Uint64
+
+// testScope is the scope person of the tests' project.
+var testScope = protocol.Scope{Scope: native.ProjectScopePerson, Projects: []string{project}}
+
+// headRecord is head as the head-record adapter hands it to the core: of epoch 1 at the next
+// revision, under testScope, with the text of each topic of topics, by digest.
+func headRecord(head listenerwire.CatchupContextHead, topics ...string) protocol.ContextRecord {
+	texts := map[string]string{}
+	for _, topic := range topics {
+		texts[topicDigest(topic)] = topic
 	}
+	sc := testScope
+	return protocol.ContextRecord{Epoch: 1, Revision: headRevisions.Add(1), Head: &head, Scope: &sc, Texts: texts}
+}
+
+// topicDigest is topic's digest, which the head names it by.
+func topicDigest(topic string) string {
+	d, err := native.TopicDigest(topic)
+	if err != nil {
+		panic(err)
+	}
+	return d
+}
+
+// digestsOf is each of topics' digest, in ascending order.
+func digestsOf(topics ...string) []string {
+	out := []string{}
+	for _, topic := range topics {
+		out = append(out, topicDigest(topic))
+	}
+	slices.Sort(out)
+	return slices.Compact(out)
+}
+
+// newChangeID is a change id no other head of these tests names.
+func newChangeID() string {
+	return fmt.Sprintf("%032x", headRevisions.Add(1))
+}
+
+// registrationOf is the commit of a registration of a context under testScope, accepting topics
+// and following them.
+func registrationOf(topics ...string) protocol.ContextRecord {
+	return registrationWith(nil, topics...)
+}
+
+// registrationWith is registrationOf of a registration that activates transfer, nil for none.
+func registrationWith(transfer *listenerwire.CatchupHeadTransfer, topics ...string) protocol.ContextRecord {
+	id := newChangeID()
+	touches := []listenerwire.CatchupHeadTouch{}
+	for _, d := range digestsOf(topics...) {
+		touches = append(touches, listenerwire.CatchupHeadTouch{T: d, F: true})
+	}
+	return headRecord(listenerwire.CatchupContextHead{
+		Status: listenerwire.CatchupStatusRegistered, StatusBefore: listenerwire.CatchupStatusUnknown,
+		Registration: listenerwire.CatchupHeadRegistration{
+			ID: id, Accepted: digestsOf(topics...), Watermark: listenerwire.CatchupHeadWatermark{At: time.Now().UTC()}, Transfer: transfer,
+		},
+		Follows: digestsOf(topics...),
+		Change:  listenerwire.CatchupHeadChange{ID: id, Kind: listenerwire.CatchupChangeRegistration, Topics: touches},
+		Parts:   1,
+	}, topics...)
+}
+
+// followOf is the commit of a follow of topics by the context whose newest head rec holds,
+// which followed none of them before.
+func followOf(rec protocol.ContextRecord, topics ...string) protocol.ContextRecord {
+	head := *rec.Head
+	followed := append(slices.Clone(head.Follows), digestsOf(topics...)...)
+	slices.Sort(followed)
+	touches := []listenerwire.CatchupHeadTouch{}
+	for _, d := range digestsOf(topics...) {
+		touches = append(touches, listenerwire.CatchupHeadTouch{T: d, F: true})
+	}
+	head.StatusBefore, head.Follows = head.Status, slices.Compact(followed)
+	head.Change = listenerwire.CatchupHeadChange{ID: newChangeID(), Kind: listenerwire.CatchupChangeFollow, Topics: touches}
+	return headRecord(head, topics...)
+}
+
+// retirementOf is the commit of the retirement of the context whose newest head rec holds.
+func retirementOf(rec protocol.ContextRecord) protocol.ContextRecord {
+	head := *rec.Head
+	head.StatusBefore, head.Status = head.Status, listenerwire.CatchupStatusRetired
+	head.Change = listenerwire.CatchupHeadChange{ID: newChangeID(), Kind: listenerwire.CatchupChangeRetirement, Topics: []listenerwire.CatchupHeadTouch{}}
+	return headRecord(head)
 }
 
 // privateProjects is the project visibility reader the tests' cores take: every project private.

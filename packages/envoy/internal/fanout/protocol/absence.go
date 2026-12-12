@@ -7,11 +7,12 @@ import (
 )
 
 // Absence: each registered context's clock counts the stream time its session has had no presence
-// while an owner is active, from the newest presence record the owner read or the context's record's
-// stored time, and only once the owner has read the presence bucket to its tail in its activation.
-// A new activation starts each clock again from its first tick, so an owner outage pauses it. At
-// AbsenceLimit the context owes its owner's fenced retirement request, naming the newest record of
-// the context's subject, which takes effect only when that record still comes just before it.
+// while an owner is active, from the newest presence record the owner read or the context's
+// head's stored time, and only once the owner has read the presence bucket to its tail in its
+// activation. A new activation starts each clock again from its first tick, so an owner outage
+// pauses it. At AbsenceLimit the context owes its owner's retirement request, naming the head
+// key's revision the owner read: the catch-up service commits the retirement only while the head
+// key still holds that revision, and the core decides no retirement itself.
 
 // Presence takes a presence record of session sid, stored at at, which the owner read.
 func (p *Partition) Presence(sid string, at time.Time) {
@@ -50,9 +51,9 @@ func (p *Partition) PresenceTailRead() {
 }
 
 // Tick advances each registered context's absence clock to now on the active-owner stream-time
-// clock, and answers the retirement requests the contexts absent for AbsenceLimit owe: one for each
-// record of the context's subject they name. Before the presence tail is read, a tick counts
-// nothing and moves each clock's mark to now.
+// clock, and answers the retirement requests the contexts absent for AbsenceLimit owe: one for
+// each revision of the context's head key the owner read. Before the presence tail is read, a tick
+// counts nothing and moves each clock's mark to now.
 func (p *Partition) Tick(now time.Time) []Write {
 	var out []Write
 	for _, key := range p.order {
@@ -69,9 +70,9 @@ func (p *Partition) Tick(now time.Time) []Write {
 			st.Absence += now.Sub(mark)
 			p.marks[key] = now
 		}
-		if named, owed := p.owed[key]; st.Absence >= AbsenceLimit && (!owed || named != st.LastSeq) {
-			p.owed[key] = st.LastSeq
-			out = append(out, Write{Kind: WriteRetirement, Session: key.Session, Context: key.Context, NamedSeq: st.LastSeq})
+		if named, owed := p.owed[key]; st.Absence >= AbsenceLimit && (!owed || named != st.Revision) {
+			p.owed[key] = st.Revision
+			out = append(out, Write{Kind: WriteRetirement, Session: key.Session, Context: key.Context, Revision: st.Revision})
 		}
 		p.state.Contexts[key] = st
 	}

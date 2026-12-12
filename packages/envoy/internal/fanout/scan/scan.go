@@ -43,9 +43,15 @@
 //
 // # Context records
 //
-// A context record reaches the core only through the arm's adapter (ContextRecords), which its
-// caller gives it: the stored record's shape waits on its redesign, so no reader of
-// ENVOY_NOTIFICATIONS' context subjects is built here.
+// A context's head reaches the core only through the store's head-record adapter
+// (store.HeadRecords), which each owner reads envoy_context_records through, at the bucket stream's
+// leader on the owner's own connection: a message on a head subject is a record only when the
+// bucket's source stored it, and a head the context takes copies by waits until its authority parts
+// and its topics' texts are read, holding its source as every held read does. An owner recovers
+// each context's state from envoy_fanout, its topics by digest, and reads its scope and texts again
+// from the bucket. The epoch of the bucket's source the adapter knows comes from the arm's
+// configuration (Config.ContextEpoch), 0 being the first epoch, and a head of an epoch past it
+// holds its source.
 package scan
 
 import (
@@ -105,16 +111,6 @@ func ConsumerConfig(partition uint32) jetstream.ConsumerConfig {
 	}
 }
 
-// ContextRecords is the arm's adapter of stored context records: it reads the context record a
-// stored message on notifications.envoy.context.<sid>.<ctx> holds, as the protocol core's own value.
-// The stored record's shape is being redesigned, so the arm reads none itself: its caller gives it
-// the adapter, which a later version fills from the redesigned record.
-type ContextRecords interface {
-	// Record is the record src, a stored message on a context subject, holds. An error is a record
-	// the adapter cannot read: the core applies nothing of it.
-	Record(src protocol.Source) (protocol.ContextRecord, error)
-}
-
 // Config is what a replica's scan arm, and each partition owner it runs, runs with.
 type Config struct {
 	// Partitions is the partition count (native.FanoutPartition), at least 1.
@@ -133,8 +129,10 @@ type Config struct {
 	// Records reads the chains of recovery records, nil for each stream's configuration
 	// (store.WriterConfig.Records).
 	Records store.RecoveryRecords
-	// Contexts is the adapter of stored context records; required.
-	Contexts ContextRecords
+	// ContextEpoch is the epoch of envoy_context_records' source into ENVOY_NOTIFICATIONS, whose
+	// consumer each sourced head names (store.ContextHeadsConsumer): 1 for a bucket never restored,
+	// and 0 is taken as 1.
+	ContextEpoch uint64
 	// ScopePermits is the contracts' scope predicate (native.ScopePermits) and Visibility the
 	// reader of each project's visibility the core asks it with; both required.
 	ScopePermits protocol.ScopePermits
@@ -176,8 +174,6 @@ func (cfg Config) check() error {
 		return errors.New("scan: the arm's configuration names no partition count")
 	case cfg.Holder == "":
 		return errors.New("scan: the arm's configuration names no holder")
-	case cfg.Contexts == nil:
-		return errors.New("scan: the arm's configuration has no adapter of context records")
 	case cfg.ScopePermits == nil || cfg.Visibility == nil:
 		return errors.New("scan: the arm's configuration has no scope predicate or no project visibility reader")
 	case cfg.RetryEvery < 0 || cfg.ContendEvery < 0 || cfg.Batch < 0:

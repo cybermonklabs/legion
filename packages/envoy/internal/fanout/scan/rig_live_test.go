@@ -1,9 +1,10 @@
 //go:build natslive
 
 // The helpers the scan arm's tests share: a rig whose stores fanouttest.Stores made and whose
-// durables the operator made as provisioning does, a stand-in of Cipher, the test's adapter of
-// context records, the sources a test publishes as the test writer and the role-service stand-in,
-// and the reads of what a mailbox and a checkpoint hold, each at the stream's leader.
+// durables the operator made as provisioning does, with envoy_context_records and its source into
+// ENVOY_NOTIFICATIONS, a stand-in of Cipher, the sources a test publishes as the test writer and
+// the role-service stand-in, the heads it commits as the catch-up service does, and the reads of
+// what a mailbox and a checkpoint hold, each at the stream's leader.
 
 package scan_test
 
@@ -27,7 +28,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/wire"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/fanout/fanouttest"
-	"github.com/sjawhar/envoy/internal/fanout/protocol"
 	"github.com/sjawhar/envoy/internal/fanout/scan"
 	"github.com/sjawhar/envoy/internal/fanout/store"
 	"github.com/sjawhar/envoy/internal/softlimit"
@@ -58,17 +58,20 @@ type world struct {
 	operator jetstream.JetStream
 	// leader makes the operator's reads at each stream's leader, on the operator's connection.
 	leader *bus.Client
-	// writer stores the test sources, context records and filler; role is the role-service
-	// stand-in, which publishes sender notices.
+	// writer stores the test sources and filler; role is the role-service stand-in, which
+	// publishes sender notices; heads writes contexts' heads into envoy_context_records as the
+	// catch-up service writes them, which the bucket's source stores in ENVOY_NOTIFICATIONS.
 	writer, role jetstream.JetStream
+	heads        *fanouttest.Heads
 	// notifications is ENVOY_NOTIFICATIONS' identity.
 	notifications string
 	cipher        *cipherStandIn
 }
 
 // startWorld starts a rig of options whose fan-out user reads through the durables of partitions
-// partitions, makes fan-out's stores and each durable as provisioning does (scan.ConsumerConfig),
-// and starts the stand-in of Cipher, answering project with no repository.
+// partitions, makes fan-out's stores, envoy_context_records and its source, and each durable as
+// provisioning does (scan.ConsumerConfig), and starts the stand-in of Cipher, answering project
+// with no repository.
 func startWorld(t *testing.T, partitions uint32, options fanouttest.Options) *world {
 	t.Helper()
 	var durables []string
@@ -78,6 +81,7 @@ func startWorld(t *testing.T, partitions uint32, options fanouttest.Options) *wo
 	rig := fanouttest.StartRig(t, fanouttest.RigConfig{Durables: durables})
 	operatorConn := rig.Connect(t, 0, rig.Operator)
 	fanouttest.Stores(t, operatorConn, options)
+	heads := fanouttest.ContextHeads(t, operatorConn)
 	w := &world{
 		rig:        rig,
 		partitions: partitions,
@@ -86,6 +90,7 @@ func startWorld(t *testing.T, partitions uint32, options fanouttest.Options) *wo
 		writer:     jetStream(t, rig.Connect(t, 2, rig.Writer)),
 		role:       jetStream(t, rig.Connect(t, 1, rig.RoleService)),
 		cipher:     startCipher(t),
+		heads:      heads,
 	}
 	for p := range partitions {
 		if _, err := w.operator.CreateConsumer(testnats.Context(t), bus.Stream, scan.ConsumerConfig(p)); err != nil {
@@ -119,7 +124,6 @@ func (w *world) config(holder string, settings softlimit.Settings) scan.Config {
 		Mailboxes:     settings,
 		Notifications: settings,
 		ContextCap:    contextCap,
-		Contexts:      testRecords{},
 		ScopePermits:  native.ScopePermits,
 		Visibility:    privateProjects{},
 		Authority: store.AuthorityConfig{
@@ -224,30 +228,6 @@ func (w *world) awaitOwned(t *testing.T, arm *scan.Arm, what string) {
 	})
 }
 
-// testRecord is the body the tests store a context record under, which their adapter reads: the
-// stored record's shape waits on its redesign, so the tests give the record the core takes in a
-// body of their own.
-type testRecord struct {
-	Kind   protocol.RecordKind `json:"kind"`
-	Topics []string            `json:"topics"`
-}
-
-// testRecords is the tests' adapter of context records (scan.ContextRecords): a record whose body
-// is a testRecord, under the scope person of the tests' project.
-type testRecords struct{}
-
-func (testRecords) Record(src protocol.Source) (protocol.ContextRecord, error) {
-	var body testRecord
-	if err := json.Unmarshal(src.Data, &body); err != nil || body.Kind == "" {
-		return protocol.ContextRecord{}, fmt.Errorf("the test's context record at %d: %q is no test record", src.Seq, src.Data)
-	}
-	return protocol.ContextRecord{
-		Kind:   body.Kind,
-		Scope:  protocol.Scope{Scope: native.ProjectScopePerson, Projects: []string{project}},
-		Topics: body.Topics,
-	}, nil
-}
-
 // privateProjects is the project visibility reader the arms take: every project private.
 type privateProjects struct{}
 
@@ -314,18 +294,43 @@ func (c *cipherStandIn) awaitReads(t *testing.T, project string, n int) {
 	})
 }
 
-// ctxN is the n-th context id: 64 lowercase hexadecimal characters, the form native.ContextID
-// writes.
+// ctxN names a session's n-th context. A context's id is the hash of its scope
+// (native.ContextID), so the rig gives a session's n-th context the scope person of the project
+// and, past the first, a project of its own (contextProjects), and the helpers that take a context
+// read its id from its number (contextOf).
 func ctxN(n int) string {
-	return fmt.Sprintf("%064x", n)
+	return strconv.Itoa(n)
 }
 
-// mailboxOf is session sid's mailbox in context ctx.
-func mailboxOf(t *testing.T, sid, ctx string) string {
+// contextProjects are the projects of the scope of a session's context named n: the project,
+// and past the first a project of n's own, so the scope permits every test source.
+func contextProjects(t *testing.T, n string) []string {
 	t.Helper()
-	subject, err := native.SessionMailboxSubject(sid, ctx)
+	if n == ctxN(1) {
+		return []string{project}
+	}
+	if _, err := strconv.Atoi(n); err != nil {
+		t.Fatalf("%q names no context of a session", n)
+	}
+	return []string{project, "P" + n}
+}
+
+// contextOf is the id of session sid's context named n.
+func contextOf(t *testing.T, sid, n string) string {
+	t.Helper()
+	ctx, err := native.ContextID(sid, native.ProjectScopePerson, false, contextProjects(t, n))
 	if err != nil {
-		t.Fatalf("the mailbox subject of %s/%s: %v", sid, ctx, err)
+		t.Fatalf("the id of %s's context %s: %v", sid, n, err)
+	}
+	return ctx
+}
+
+// mailboxOf is session sid's mailbox in its context named n.
+func mailboxOf(t *testing.T, sid, n string) string {
+	t.Helper()
+	subject, err := native.SessionMailboxSubject(sid, contextOf(t, sid, n))
+	if err != nil {
+		t.Fatalf("the mailbox subject of %s/%s: %v", sid, n, err)
 	}
 	return subject
 }
@@ -354,19 +359,11 @@ func (w *world) publish(t *testing.T, js jetstream.JetStream, msg *natsgo.Msg) u
 	return ack.Sequence
 }
 
-// register stores, as the test writer, a registration record of sid's context ctx following
-// topics, and returns its sequence.
-func (w *world) register(t *testing.T, sid, ctx string, topics ...string) uint64 {
+// register commits, as the catch-up service does, a registration of sid's context named n
+// following topics, and returns the sequence at which the bucket's source stored its commit.
+func (w *world) register(t *testing.T, sid, n string, topics ...string) uint64 {
 	t.Helper()
-	subject, err := native.ContextSubject(sid, ctx)
-	if err != nil {
-		t.Fatalf("the context subject of %s/%s: %v", sid, ctx, err)
-	}
-	body, err := json.Marshal(testRecord{Kind: protocol.RecordRegistration, Topics: topics})
-	if err != nil {
-		t.Fatalf("encode the test's context record: %v", err)
-	}
-	return w.publish(t, w.writer, &natsgo.Msg{Subject: subject, Data: body})
+	return w.heads.Context(sid, native.ProjectScopePerson, false, contextProjects(t, n)...).Register(topics...)
 }
 
 // topic stores, as the test writer, a source on subject and returns its sequence.
@@ -442,7 +439,7 @@ func (w *world) markers(t *testing.T, sid, ctx string) []string {
 // in that order, and nothing else.
 func (w *world) awaitCopies(t *testing.T, what, sid, ctx string, want ...uint64) {
 	t.Helper()
-	testwait.Until(t, fmt.Sprintf("%s: the copies %v in %s's mailbox in %s", what, want, sid, ctx[len(ctx)-4:]), func() ([]uint64, bool) {
+	testwait.Until(t, fmt.Sprintf("%s: the copies %v in %s's mailbox in its context %s", what, want, sid, ctx), func() ([]uint64, bool) {
 		got := w.copiedSources(t, sid, ctx)
 		return got, slices.Equal(got, want)
 	})

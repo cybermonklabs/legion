@@ -2,7 +2,6 @@ package protocol
 
 import (
 	"cmp"
-	"errors"
 	"fmt"
 	"slices"
 
@@ -87,14 +86,19 @@ func follows(topics []string, subject string) bool {
 	return false
 }
 
-// permits asks the contracts' predicate whether st's scope permits a copy of project and subject,
-// with the project's visibility from the reader; a copy of no project has no visibility to read.
+// permits asks the contracts' predicate whether st's scope permits a copy of project and subject.
 func (p *Partition) permits(st ContextState, project, subject string) bool {
+	return p.permitsScope(st.Scope, project, subject)
+}
+
+// permitsScope asks the contracts' predicate whether scope permits a copy of project and subject,
+// with the project's visibility from the reader; a copy of no project has no visibility to read.
+func (p *Partition) permitsScope(scope Scope, project, subject string) bool {
 	visibility := native.ProjectVisibilityUnknown
 	if project != "" {
 		visibility = p.cfg.Visibility.Visibility(project)
 	}
-	return p.cfg.ScopePermits(st.Scope.Scope, st.Scope.ReadOnly, st.Scope.ApproveOnly, st.Scope.Projects, project, subject, visibility)
+	return p.cfg.ScopePermits(scope.Scope, scope.ReadOnly, scope.ApproveOnly, scope.Projects, project, subject, visibility)
 }
 
 // sessionContexts are the keys of session sid's contexts, in ascending order.
@@ -210,55 +214,27 @@ func (p *Partition) reorder() {
 // registration marker of a registration that applies: a first one, or one again after the context
 // was retired or unknown. A registration that activates a transfer is held for its backfill.
 func (p *Partition) applyContext(src Source, cls Classification, result Result) (Result, error) {
-	rec := src.Context
-	if rec == nil {
-		result.Unreadable = errors.New("protocol: a context record the store's adapter did not read")
-		p.state.Applied = src.Position()
-		return result, nil
-	}
-	if !p.sessionPartition(cls.Session) {
+	if src.Context == nil || !p.sessionPartition(cls.Session) {
 		p.state.Applied = src.Position()
 		return result, nil
 	}
 	key := ContextKey{Session: cls.Session, Context: cls.Context}
-	before := p.state.Contexts[key]
-	st := before
-	switch rec.Kind {
-	case RecordRegistration, RecordFollow, RecordUnfollow:
-		st.Status = listenerwire.FanoutContextStatusRegistered
-		st.RecordSeq = src.Seq
-		st.Cut = rec.Cut
-		if st.Cut == 0 && rec.Kind == RecordRegistration {
-			st.Cut = src.Seq
-		}
-		st.Scope = rec.Scope
-		st.Scope.Projects = slices.Clone(rec.Scope.Projects)
-		st.Topics = slices.Clone(rec.Topics)
-	case RecordRetirement:
-		st.Status = listenerwire.FanoutContextStatusRetired
-		st.RecordSeq = src.Seq
-	case RecordOwnerRetirement:
-		// An owner retirement takes effect only when the record it read is still the newest of the
-		// context's subject; otherwise the record before it stays in force.
-		if before.LastSeq != 0 && rec.NamedSeq == before.LastSeq {
-			st.Status = listenerwire.FanoutContextStatusRetired
-			st.RecordSeq = src.Seq
-		}
-	default:
-		result.Unreadable = fmt.Errorf("protocol: a context record of kind %q", rec.Kind)
+	before, known := p.state.Contexts[key]
+	st, applied := ApplyHead(before, known, *src.Context, src.Seq)
+	if !known && !applied {
 		p.state.Applied = src.Position()
 		return result, nil
 	}
-	st.LastSeq = src.Seq
 	wasRegistered := before.Status == listenerwire.FanoutContextStatusRegistered
-	if rec.Kind == RecordRegistration && !wasRegistered && rec.Transfer != nil {
-		pending := p.backfillPending(src, key, *rec.Transfer)
+	registration := applied && st.Status == listenerwire.FanoutContextStatusRegistered && src.Context.IsRegistration()
+	if registration && !wasRegistered && src.Context.Head.Registration.Transfer != nil {
+		pending := p.backfillPending(src, key, *src.Context.Head.Registration.Transfer)
 		p.held = &held{pending: pending, source: src, cls: cls, key: key, context: st}
 		result.Pending = &pending
 		return result, nil
 	}
 	p.storeContext(key, st, wasRegistered, src)
-	if rec.Kind == RecordRegistration && !wasRegistered {
+	if registration {
 		marker, err := registrationMarker(key, src)
 		if err != nil {
 			return Result{}, err

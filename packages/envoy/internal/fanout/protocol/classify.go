@@ -26,8 +26,8 @@ const (
 	// bucket or liveness bucket, a wake or a readiness report. It is never routed.
 	ClassOwnRecord Class = "own_record"
 	// ClassServiceRecord is another service's record that is no session's mail: a role mailbox's
-	// copy, a dead letter, a transfer key, a role lane, and the listener's own lanes. It is never
-	// routed.
+	// copy, a dead letter, a transfer key, the sync record of envoy_context_records, a role lane, and
+	// the listener's own lanes. It is never routed.
 	ClassServiceRecord Class = "service_record"
 	// ClassCILane is the dedicated CI lane, never copied.
 	ClassCILane Class = "ci_lane"
@@ -111,7 +111,13 @@ var classRows = []classRow{
 	{native.SessionMailboxPrefix + ">", classOnly(ClassOwnRecord)},
 	{native.RoleMailboxPrefix + ">", classOnly(ClassServiceRecord)},
 	{native.MailboxFencePrefix + ">", classOnly(ClassOwnRecord)},
+	// A context's head, and the bucket's sync record, which a reader of envoy_context_records writes
+	// to learn that the bucket's source has passed it: it holds no context's state and is never
+	// routed.
 	{native.ContextPrefix + ">", func(_ string, rest []string) Classification {
+		if len(rest) == 1 && rest[0] == native.ContextSyncToken {
+			return Classification{Class: ClassServiceRecord}
+		}
 		if len(rest) != 2 || !native.ValidNativeSessionID(rest[0]) || !native.ValidContextID(rest[1]) {
 			return unroutable("a context subject is <sid>.<ctx>")
 		}

@@ -8,6 +8,7 @@ package store_test
 
 import (
 	"errors"
+	"fmt"
 	"sync"
 	"testing"
 
@@ -18,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/fanout/protocol"
 	"github.com/sjawhar/envoy/internal/fanout/store"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
@@ -28,12 +30,11 @@ const (
 	otherTopic    = "notifications.team.beta"
 )
 
-// transferRegistration is a registration of the tests' scope that follows backfillTopic and
-// activates transfer.
-func transferRegistration(transfer native.TransferRegistration) protocol.ContextRecord {
-	rec := registrationOf(backfillTopic)
-	rec.Transfer = &transfer
-	return rec
+// transferRegistration is a registration of the tests' scope accepting backfillTopic that
+// activates the transfer of start, under floor_unknown where floorUnknown: the transfer its head
+// names.
+func transferRegistration(start uint64, floorUnknown bool) protocol.ContextRecord {
+	return registrationWith(&listenerwire.CatchupHeadTransfer{ID: fmt.Sprintf("%032x", 1), Start: start, FloorUnknown: floorUnknown}, backfillTopic)
 }
 
 // coreWithCut is a protocol core of one partition, as coreOf, with the agent-input cut cut, nil
@@ -99,9 +100,7 @@ func TestACommittedTransfersBackfillArrivesInOrderBeforeLaterCopies(t *testing.T
 	w.publish(t, otherTopic, bus.Stream)
 	s4 := w.publish(t, backfillTopic, bus.Stream)
 	ctx := ctxN(1)
-	registration := w.contextRecord(t, sid(0), ctx, transferRegistration(native.TransferRegistration{
-		TransferID: "transfer-1", Start: start, Followed: []native.FollowedSubject{{Subject: backfillTopic, After: start}},
-	}))
+	registration := w.contextRecord(t, sid(0), ctx, transferRegistration(start, false))
 	s6 := w.storedSource(t, w.publish(t, backfillTopic, bus.Stream))
 
 	core := coreOf(t)
@@ -130,9 +129,7 @@ func TestUnderFloorUnknownTheFirstRetainedSourceIsCopied(t *testing.T) {
 	owner, _, _ := w.acquire(t, 0, config(0, holderA))
 	cw := writerOf(t, owner, 0)
 	ctx := ctxN(1)
-	registration := w.contextRecord(t, sid(0), ctx, transferRegistration(native.TransferRegistration{
-		TransferID: "transfer-1", FloorUnknown: true, Followed: []native.FollowedSubject{{Subject: backfillTopic}},
-	}))
+	registration := w.contextRecord(t, sid(0), ctx, transferRegistration(0, true))
 
 	backfill(t, owner, coreOf(t), cw, registration)
 	w.requireBackfillLog(t, mailboxOf(t, sid(0), ctx),
@@ -164,9 +161,7 @@ func TestTheBackfillTakesNoStartFromTheClient(t *testing.T) {
 		t.Fatalf("store the client's legacy position: %v", err)
 	}
 	ctx := ctxN(1)
-	registration := w.contextRecord(t, sid(0), ctx, transferRegistration(native.TransferRegistration{
-		TransferID: "transfer-1", Start: start, Followed: []native.FollowedSubject{{Subject: backfillTopic, After: start}},
-	}))
+	registration := w.contextRecord(t, sid(0), ctx, transferRegistration(start, false))
 
 	backfill(t, owner, coreOf(t), cw, registration)
 	w.requireBackfillLog(t, mailboxOf(t, sid(0), ctx),
@@ -197,9 +192,7 @@ func TestTheBackfillReadsNoTransferKey(t *testing.T) {
 	start := w.publish(t, backfillTopic, bus.Stream)
 	s2 := w.publish(t, backfillTopic, bus.Stream)
 	ctx := ctxN(1)
-	registration := w.contextRecord(t, sid(0), ctx, transferRegistration(native.TransferRegistration{
-		TransferID: "transfer-1", Start: start, Followed: []native.FollowedSubject{{Subject: backfillTopic, After: start}},
-	}))
+	registration := w.contextRecord(t, sid(0), ctx, transferRegistration(start, false))
 
 	backfill(t, owner, coreOf(t), cw, registration)
 	w.requireBackfillLog(t, mailboxOf(t, sid(0), ctx), copyAt(notifications, s2), native.MarkerRegistration)
@@ -233,9 +226,7 @@ func TestTheActivationBackfillCopiesAFamilyMessageBeforeTheTransferStart(t *test
 	s2 := w.publish(t, backfillTopic, bus.Stream)
 	f2 := w.publish(t, family, bus.Stream)
 	ctx := ctxN(1)
-	registration := w.contextRecord(t, sid(0), ctx, transferRegistration(native.TransferRegistration{
-		TransferID: "transfer-1", Start: start, Followed: []native.FollowedSubject{{Subject: backfillTopic, After: start}},
-	}))
+	registration := w.contextRecord(t, sid(0), ctx, transferRegistration(start, false))
 
 	backfill(t, owner, coreWithCut(t, &protocol.Position{StreamID: notifications, Seq: atCut}), cw, registration)
 	w.requireBackfillLog(t, mailboxOf(t, sid(0), ctx),

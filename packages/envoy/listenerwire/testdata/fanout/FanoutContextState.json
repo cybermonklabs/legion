@@ -2,66 +2,83 @@
   "type": "FanoutContextState",
   "valid": [
     {
-      "name": "a registered context following two subjects, its session present",
-      "value": "{\"record_seq\":42,\"status\":\"registered\",\"topics\":[\"notifications.github.acme.widget.>\",\"notifications.team.*\"],\"presence_at\":\"2026-12-12T04:00:00.123Z\",\"absence_ms\":0}"
+      "name": "a registered context following two topics, by digest, its session present",
+      "value": "{\"status\":\"registered\",\"change\":\"0123456789abcdef0123456789abcdef\",\"cut\":42,\"revision\":7,\"epoch\":1,\"parts\":1,\"accepted\":[\"1111111111111111111111111111111111111111111111111111111111111111\",\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"],\"follows\":[\"1111111111111111111111111111111111111111111111111111111111111111\",\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"],\"presence_at\":\"2026-12-12T04:00:00.123Z\",\"absence_ms\":0}"
     },
     {
-      "name": "a retired context, with no presence read and its clock at 72 hours",
-      "value": "{\"record_seq\":7,\"status\":\"retired\",\"topics\":[],\"absence_ms\":259200000}"
+      "name": "a retired context with its retirement's sequence, no presence read and its clock at 72 hours",
+      "value": "{\"status\":\"retired\",\"change\":\"fedcba9876543210fedcba9876543210\",\"cut\":42,\"retired_seq\":97,\"revision\":9,\"epoch\":2,\"parts\":3,\"accepted\":[],\"follows\":[],\"absence_ms\":259200000}"
     },
     {
-      "name": "topics kept in the record's order, not sorted",
-      "value": "{\"record_seq\":9,\"status\":\"registered\",\"topics\":[\"notifications.z\",\"notifications.a\"],\"absence_ms\":1500}"
+      "name": "a context whose head in force carries a loss mark",
+      "value": "{\"status\":\"unknown\",\"change\":\"0123456789abcdef0123456789abcdef\",\"cut\":42,\"revision\":12,\"epoch\":2,\"parts\":1,\"accepted\":[\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"],\"follows\":[],\"absence_ms\":1500}"
     },
     {
       "name": "a context state of a later release, whose field this one does not know is kept",
-      "value": "{\"record_seq\":9,\"status\":\"registered\",\"topics\":[],\"absence_ms\":0,\"rewritten_at\":\"2026-12-12T04:00:00Z\"}"
+      "value": "{\"rewritten_at\":\"2026-12-12T04:00:00Z\",\"status\":\"registered\",\"change\":\"0123456789abcdef0123456789abcdef\",\"cut\":42,\"revision\":7,\"epoch\":1,\"parts\":1,\"accepted\":[],\"follows\":[],\"absence_ms\":0}",
+      "encoded": "{\"status\":\"registered\",\"change\":\"0123456789abcdef0123456789abcdef\",\"cut\":42,\"revision\":7,\"epoch\":1,\"parts\":1,\"accepted\":[],\"follows\":[],\"absence_ms\":0,\"rewritten_at\":\"2026-12-12T04:00:00Z\"}"
     }
   ],
   "refused": [
     {
-      "name": "no absence clock",
-      "value": "{\"record_seq\":42,\"status\":\"registered\",\"topics\":[]}"
+      "name": "no change",
+      "value": "{\"status\":\"registered\",\"cut\":42,\"revision\":7,\"epoch\":1,\"parts\":1,\"accepted\":[],\"follows\":[],\"absence_ms\":0}"
     },
     {
-      "name": "a record sequence of 0",
-      "value": "{\"record_seq\":0,\"status\":\"registered\",\"topics\":[],\"absence_ms\":0}"
+      "name": "a change of 31 characters",
+      "value": "{\"status\":\"registered\",\"change\":\"0123456789abcdef0123456789abcde\",\"cut\":42,\"revision\":7,\"epoch\":1,\"parts\":1,\"accepted\":[],\"follows\":[],\"absence_ms\":0}"
+    },
+    {
+      "name": "a cut of 0",
+      "value": "{\"status\":\"registered\",\"change\":\"0123456789abcdef0123456789abcdef\",\"cut\":0,\"revision\":7,\"epoch\":1,\"parts\":1,\"accepted\":[],\"follows\":[],\"absence_ms\":0}"
+    },
+    {
+      "name": "no revision",
+      "value": "{\"status\":\"registered\",\"change\":\"0123456789abcdef0123456789abcdef\",\"cut\":42,\"epoch\":1,\"parts\":1,\"accepted\":[],\"follows\":[],\"absence_ms\":0}"
+    },
+    {
+      "name": "an epoch of 0",
+      "value": "{\"status\":\"registered\",\"change\":\"0123456789abcdef0123456789abcdef\",\"cut\":42,\"revision\":7,\"epoch\":0,\"parts\":1,\"accepted\":[],\"follows\":[],\"absence_ms\":0}"
+    },
+    {
+      "name": "no authority part",
+      "value": "{\"status\":\"registered\",\"change\":\"0123456789abcdef0123456789abcdef\",\"cut\":42,\"revision\":7,\"epoch\":1,\"parts\":0,\"accepted\":[],\"follows\":[],\"absence_ms\":0}"
     },
     {
       "name": "a status outside the closed list",
-      "value": "{\"record_seq\":1,\"status\":\"unknown\",\"topics\":[],\"absence_ms\":0}"
+      "value": "{\"status\":\"lost\",\"change\":\"0123456789abcdef0123456789abcdef\",\"cut\":42,\"revision\":7,\"epoch\":1,\"parts\":1,\"accepted\":[],\"follows\":[],\"absence_ms\":0}"
     },
     {
-      "name": "a topic named twice",
-      "value": "{\"record_seq\":1,\"status\":\"registered\",\"topics\":[\"notifications.a\",\"notifications.a\"],\"absence_ms\":0}"
+      "name": "followed digests out of ascending order",
+      "value": "{\"status\":\"registered\",\"change\":\"0123456789abcdef0123456789abcdef\",\"cut\":42,\"revision\":7,\"epoch\":1,\"parts\":1,\"accepted\":[],\"follows\":[\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"1111111111111111111111111111111111111111111111111111111111111111\"],\"absence_ms\":0}"
     },
     {
-      "name": "a topic outside notifications.",
-      "value": "{\"record_seq\":1,\"status\":\"registered\",\"topics\":[\"envoy.live.session.a\"],\"absence_ms\":0}"
+      "name": "an accepted digest named twice",
+      "value": "{\"status\":\"registered\",\"change\":\"0123456789abcdef0123456789abcdef\",\"cut\":42,\"revision\":7,\"epoch\":1,\"parts\":1,\"accepted\":[\"1111111111111111111111111111111111111111111111111111111111111111\",\"1111111111111111111111111111111111111111111111111111111111111111\"],\"follows\":[],\"absence_ms\":0}"
     },
     {
-      "name": "a topic with > before its last token",
-      "value": "{\"record_seq\":1,\"status\":\"registered\",\"topics\":[\"notifications.>.a\"],\"absence_ms\":0}"
+      "name": "a followed digest in upper case",
+      "value": "{\"status\":\"registered\",\"change\":\"0123456789abcdef0123456789abcdef\",\"cut\":42,\"revision\":7,\"epoch\":1,\"parts\":1,\"accepted\":[],\"follows\":[\"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\"],\"absence_ms\":0}"
     },
     {
-      "name": "a topic with an empty token",
-      "value": "{\"record_seq\":1,\"status\":\"registered\",\"topics\":[\"notifications..a\"],\"absence_ms\":0}"
+      "name": "a followed topic's text where its digest belongs",
+      "value": "{\"status\":\"registered\",\"change\":\"0123456789abcdef0123456789abcdef\",\"cut\":42,\"revision\":7,\"epoch\":1,\"parts\":1,\"accepted\":[],\"follows\":[\"notifications.team.alpha\"],\"absence_ms\":0}"
+    },
+    {
+      "name": "an accepted digest of 63 characters",
+      "value": "{\"status\":\"registered\",\"change\":\"0123456789abcdef0123456789abcdef\",\"cut\":42,\"revision\":7,\"epoch\":1,\"parts\":1,\"accepted\":[\"111111111111111111111111111111111111111111111111111111111111111\"],\"follows\":[],\"absence_ms\":0}"
     },
     {
       "name": "a presence time with an offset rather than in UTC",
-      "value": "{\"record_seq\":1,\"status\":\"registered\",\"topics\":[],\"presence_at\":\"2026-12-12T04:00:00+00:00\",\"absence_ms\":0}"
+      "value": "{\"status\":\"registered\",\"change\":\"0123456789abcdef0123456789abcdef\",\"cut\":42,\"revision\":7,\"epoch\":1,\"parts\":1,\"accepted\":[],\"follows\":[],\"presence_at\":\"2026-12-12T04:00:00+00:00\",\"absence_ms\":0}"
     },
     {
-      "name": "a presence time with a trailing zero in its fraction",
-      "value": "{\"record_seq\":1,\"status\":\"registered\",\"topics\":[],\"presence_at\":\"2026-12-12T04:00:00.100Z\",\"absence_ms\":0}"
+      "name": "no absence clock",
+      "value": "{\"status\":\"registered\",\"change\":\"0123456789abcdef0123456789abcdef\",\"cut\":42,\"revision\":7,\"epoch\":1,\"parts\":1,\"accepted\":[],\"follows\":[]}"
     },
     {
-      "name": "Go's zero time as the presence time",
-      "value": "{\"record_seq\":1,\"status\":\"registered\",\"topics\":[],\"presence_at\":\"0001-01-01T00:00:00Z\",\"absence_ms\":0}"
-    },
-    {
-      "name": "topics that are a string",
-      "value": "{\"record_seq\":1,\"status\":\"registered\",\"topics\":\"notifications.a\",\"absence_ms\":0}"
+      "name": "follows that are a string",
+      "value": "{\"status\":\"registered\",\"change\":\"0123456789abcdef0123456789abcdef\",\"cut\":42,\"revision\":7,\"epoch\":1,\"parts\":1,\"accepted\":[],\"follows\":\"1111111111111111111111111111111111111111111111111111111111111111\",\"absence_ms\":0}"
     }
   ]
 }

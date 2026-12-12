@@ -38,7 +38,7 @@ const (
 	fanoutStreamID
 	fanoutText
 	fanoutTime
-	fanoutTopic
+	fanoutDigest
 	fanoutProject
 	fanoutAuthorityKey
 	fanoutRandomID
@@ -212,8 +212,8 @@ func validFanoutText(field fanoutField, text string) (string, bool) {
 	case fanoutText:
 		return fmt.Sprintf("non-empty text of at most %d bytes with no control character", field.maxBytes),
 			text != "" && len(text) <= field.maxBytes && !strings.ContainsFunc(text, unicode.IsControl)
-	case fanoutTopic:
-		return "a followed subject under notifications.", validCatchupTopic(text)
+	case fanoutDigest:
+		return "a digest of 64 lowercase hexadecimal characters", lowerHex(text, 64)
 	case fanoutProject:
 		return "a project key", catchupProjectKeyPattern.MatchString(text)
 	case fanoutAuthorityKey:

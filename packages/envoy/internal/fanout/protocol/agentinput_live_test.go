@@ -230,11 +230,9 @@ func TestTheAgentInputCutDecidesEachCase(t *testing.T) {
 					}
 					p := onePartition(t, protocol.Config{AgentInputAfter: row.cut, Recovery: chain})
 					names := map[string]string{ctxID(1): "infra", ctxID(2): "legion", ctxID(3): "follower"}
-					step(t, p, contextSource(t, 1, sid, ctxID(1), at(1), protocol.ContextRecord{Kind: protocol.RecordRegistration, Scope: scope("INFRA")}))
-					step(t, p, contextSource(t, 2, sid, ctxID(2), at(2), protocol.ContextRecord{Kind: protocol.RecordRegistration, Scope: scope("LEGION")}))
-					step(t, p, contextSource(t, 3, "ses_b", ctxID(3), at(3), protocol.ContextRecord{
-						Kind: protocol.RecordRegistration, Scope: scope("INFRA"), Topics: []string{"notifications.>", "notifications.legion.>"},
-					}))
+					step(t, p, registration(t, 1, sid, ctxID(1), scope("INFRA")))
+					step(t, p, registration(t, 2, sid, ctxID(2), scope("LEGION")))
+					step(t, p, registration(t, 3, "ses_b", ctxID(3), scope("INFRA"), "notifications.>", "notifications.legion.>"))
 					for _, e := range row.earlier {
 						step(t, p, protocol.Source{StreamID: e.stream, Seq: e.seq, Subject: family, StoredAt: e.at})
 					}
@@ -319,8 +317,9 @@ func TestAnAgentInputMessageReachesEveryPermittedContextOfItsSessionOnly(t *test
 		step(t, p, registration(t, 2, sid, ctxID(1), scope("INFRA")))
 		step(t, p, registration(t, 3, sid, ctxID(2), scope("INFRA", "LEGION")))
 		step(t, p, registration(t, 4, sid, ctxID(3), scope("LEGION")))
-		step(t, p, registration(t, 5, sid, ctxID(4), scope("INFRA")))
-		step(t, p, contextSource(t, 6, sid, ctxID(4), at(6), protocol.ContextRecord{Kind: protocol.RecordRetirement, Cut: 5, Scope: scope("INFRA")}))
+		retired := newContext(t, sid, ctxID(4), scope("INFRA"))
+		step(t, p, retired.register(5))
+		step(t, p, retired.retire(6))
 		step(t, p, registration(t, 7, other, ctxID(5), scope("INFRA")))
 		result := step(t, p, source(10, agentInput(t, "infra", sid), at(10)))
 		if got := copiedTo(result.Writes, names); !slices.Equal(got, []string{sid + "/c1", sid + "/c2"}) {

@@ -24,11 +24,11 @@
 // source, which the owner's copy ids make idempotent. A source concerns: for a data source, the
 // partitions of the contexts it may reach (its session's for direct mail, an agent input or a
 // sender notice; for a topic or a repository's event, each partition with a registered context
-// that follows it, from the router's own index of follows); a context record, its session's
+// that follows it, from the router's own index of contexts); a context's head, its session's
 // partition; an authority change or pass record, every partition; and nothing else. The index
-// takes each context record through the arm's adapter in source order, and starts from the
-// context states the owners committed, so it may name a partition a source does not reach, which
-// the owner's core then copies nothing to, and never leaves out one it reaches.
+// takes each head through the head-record adapter in source order, by the rule in force, and
+// starts from the context states the owners committed, so it may name a partition a source does
+// not reach, which the owner's core then copies nothing to, and never leaves out one it reaches.
 //
 // # A source's two steps
 //
@@ -66,9 +66,9 @@
 //
 // # Context records
 //
-// A context record reaches the router's index and each owner's core only through the arm's
-// adapter (scan.ContextRecords), which its caller gives it: the stored record's shape waits on its
-// redesign, so no reader of ENVOY_NOTIFICATIONS' context subjects is built here.
+// A context's head reaches the router's index and each owner's core only through the store's
+// head-record adapter (store.HeadRecords), which reads envoy_context_records on each one's own
+// connection.
 package router
 
 import (
@@ -144,7 +144,7 @@ const DefaultRouteWait = 2 * time.Second
 type Config struct {
 	// Config is each owner's configuration, as the scan arm's owners run with it; the router takes
 	// from it the partition count, the holder, ENVOY_NOTIFICATIONS' admission, which its copy fence
-	// is admitted through, the adapter of context records, and the intervals.
+	// is admitted through, the epoch of envoy_context_records' source, and the intervals.
 	scan.Config
 	// RouteWait is how long the router waits for an owner's answer to a route before it sends the
 	// route again, and an owner for the router's answer to a tail request; 0 for DefaultRouteWait.
@@ -159,8 +159,6 @@ func (cfg Config) check() error {
 		return errors.New("router: the arm's configuration names no partition count")
 	case cfg.Holder == "":
 		return errors.New("router: the arm's configuration names no holder")
-	case cfg.Contexts == nil:
-		return errors.New("router: the arm's configuration has no adapter of context records")
 	case cfg.RouteWait < 0 || cfg.RetryEvery < 0 || cfg.ContendEvery < 0 || cfg.Batch < 0:
 		return errors.New("router: an interval or the batch of the arm's configuration is negative")
 	}

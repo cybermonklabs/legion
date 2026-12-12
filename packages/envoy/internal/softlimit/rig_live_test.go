@@ -287,10 +287,11 @@ func (w *world) notice(t *testing.T, sid string) protocol.Source {
 	return w.publish(t, w.role, &natsgo.Msg{Subject: bus.KeptTopicPrefix + "session." + project + "." + sid, Data: []byte(`{"kind":"expiry_notice"}`)})
 }
 
-// registration stores, as the test writer, a registration record of sid's context ctx under the
-// scope person of the project, and returns it as the store's adapter hands it to the core. Its
-// stored body is no record's: the adapter that reads the stored record waits on the context
-// record's redesign, so the test fills the record the core takes itself.
+// registration stores, as the test writer, a message on sid's context ctx's head subject and
+// returns it as the head-record adapter hands it to the core: the commit of a registration under
+// the scope person of the project, following nothing. These tests drive the core in the arm's
+// place, so they give it the core's own value of the head, and the stored body is a stand-in,
+// which no adapter reads.
 func (w *world) registration(t *testing.T, sid, ctx string) protocol.Source {
 	t.Helper()
 	subject, err := native.ContextSubject(sid, ctx)
@@ -298,9 +299,18 @@ func (w *world) registration(t *testing.T, sid, ctx string) protocol.Source {
 		t.Fatalf("the context subject of %s/%s: %v", sid, ctx, err)
 	}
 	src := w.publish(t, w.writer, &natsgo.Msg{Subject: subject, Data: []byte(`{"test":"context record"}`)})
+	id := fmt.Sprintf("%032x", src.Seq)
 	src.Context = &protocol.ContextRecord{
-		Kind:  protocol.RecordRegistration,
-		Scope: protocol.Scope{Scope: native.ProjectScopePerson, Projects: []string{project}},
+		Epoch: 1, Revision: src.Seq,
+		Head: &listenerwire.CatchupContextHead{
+			Status: listenerwire.CatchupStatusRegistered, StatusBefore: listenerwire.CatchupStatusUnknown,
+			Registration: listenerwire.CatchupHeadRegistration{ID: id, Accepted: []string{}, Watermark: listenerwire.CatchupHeadWatermark{At: time.Now().UTC()}},
+			Follows:      []string{},
+			Change:       listenerwire.CatchupHeadChange{ID: id, Kind: listenerwire.CatchupChangeRegistration, Topics: []listenerwire.CatchupHeadTouch{}},
+			Parts:        1,
+		},
+		Scope: &protocol.Scope{Scope: native.ProjectScopePerson, Projects: []string{project}},
+		Texts: map[string]string{},
 	}
 	return src
 }

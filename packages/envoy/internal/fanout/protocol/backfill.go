@@ -9,15 +9,16 @@ import (
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
-// The activation backfill of a moved session. Catch-up's registration record copies the transfer's
-// start, floor_unknown and followed subjects from the transfer key, and fan-out reads no transfer
-// record itself. The registration owes every retained source after the exclusive start that matches
-// a followed subject after that subject's own interval start, up to the registration, and every
-// retained agent-input family message of its session above the cut, whatever the start, in stored
-// order, then its registration marker, before any later copy. Under floor_unknown the start is the
-// stream's first sequence minus one, so the first retained source is copied. A backfilled
-// repository's event is decided by the authority in force at its own position, which the core
-// rebuilds from the authority records the stream keeps, under the live path's rule.
+// The activation backfill of a moved session. The registration's head names the transfer it
+// activates (registration.transfer: its id, start and floor_unknown) and its accepted set, the
+// subjects the transfer follows, and fan-out reads no transfer record itself. The registration owes
+// every retained source after the exclusive start that matches a subject of its accepted set, up to
+// the registration, and every retained agent-input family message of its session above the cut,
+// whatever the start, in stored order, then its registration marker, before any later copy. Under
+// floor_unknown the start is the stream's first sequence minus one, so the first retained source
+// is copied. A backfilled repository's event is decided by the authority in force at its own
+// position, which the core rebuilds from the authority records the stream keeps, under the live
+// path's rule.
 
 // backfillItem is one retained source a backfill owes: a copy of origin project, or a repository's
 // event that the authority at its position decides.
@@ -30,8 +31,8 @@ type backfillItem struct {
 
 // backfillPending is the read a registration of key that activates transfer waits for: the
 // retained sources after the lower of the transfer's start and the cut, before the registration,
-// on its followed subjects and its session's agent-input family.
-func (p *Partition) backfillPending(src Source, key ContextKey, transfer native.TransferRegistration) Pending {
+// on the subjects of its accepted set and its session's agent-input family.
+func (p *Partition) backfillPending(src Source, key ContextKey, transfer listenerwire.CatchupHeadTransfer) Pending {
 	after := transfer.Start
 	if transfer.FloorUnknown {
 		after = 0
@@ -41,31 +42,29 @@ func (p *Partition) backfillPending(src Source, key ContextKey, transfer native.
 			after = min(after, cut.Seq)
 		}
 	}
-	subjects := make([]string, 0, len(transfer.Followed)+1)
-	for _, followed := range transfer.Followed {
-		subjects = append(subjects, followed.Subject)
-	}
-	subjects = append(subjects, "notifications.legion.*."+native.AgentInputSegment+"."+native.AgentInputVersion+"."+key.Session+".*")
+	subjects := append(acceptedSubjects(*src.Context), "notifications.legion.*."+native.AgentInputSegment+"."+native.AgentInputVersion+"."+key.Session+".*")
 	return Pending{
 		Kind: PendingBackfill, Source: src.Position(), After: after, Before: src.Seq,
 		Subjects: subjects, Session: key.Session, Context: key.Context,
 	}
 }
 
-// backfillFollowed reports whether a transfer of exclusive start copies src by a followed subject:
-// one holds src's subject, and src is after that subject's interval start, which a subject followed
-// from the transfer's start takes as start.
-func backfillFollowed(transfer native.TransferRegistration, start uint64, src Source) bool {
-	for _, followed := range transfer.Followed {
-		after := followed.After
-		if after <= transfer.Start {
-			after = start
-		}
-		if src.Seq > after && follows([]string{followed.Subject}, src.Subject) {
-			return true
+// acceptedSubjects is the text of each topic of rec's registration's accepted set that rec holds,
+// in the order of the set's digests: the subjects a transfer the registration activates follows.
+func acceptedSubjects(rec ContextRecord) []string {
+	var subjects []string
+	for _, digest := range slices.Sorted(slices.Values(rec.Head.Registration.Accepted)) {
+		if text, ok := rec.Texts[digest]; ok {
+			subjects = append(subjects, text)
 		}
 	}
-	return false
+	return subjects
+}
+
+// backfillFollowed reports whether a backfill of exclusive start copies src by one of followed:
+// src is after the start and a subject of followed holds its subject.
+func backfillFollowed(followed []string, start uint64, src Source) bool {
+	return src.Seq > start && follows(followed, src.Subject)
 }
 
 // resumeBackfill plans the held registration's backfill from the retained sources read for it. A
@@ -76,7 +75,8 @@ func (p *Partition) resumeBackfill(read Read) (Result, error) {
 	if err := inStoredOrder(read.Sources); err != nil {
 		return Result{}, err
 	}
-	transfer := *h.source.Context.Transfer
+	transfer := *h.source.Context.Head.Registration.Transfer
+	followed := acceptedSubjects(*h.source.Context)
 	start := transfer.Start
 	if transfer.FloorUnknown {
 		start = 0
@@ -99,7 +99,7 @@ func (p *Partition) resumeBackfill(read Read) (Result, error) {
 			if cls.Session != key.Session || !p.aboveCut(src) || !p.permits(st, cls.Project, src.Subject) {
 				continue
 			}
-		case !backfillFollowed(transfer, start, src):
+		case !backfillFollowed(followed, start, src):
 			continue
 		case cls.Class == ClassTopic:
 			if !p.permits(st, cls.Project, src.Subject) {
