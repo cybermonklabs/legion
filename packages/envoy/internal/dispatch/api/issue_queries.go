@@ -1932,6 +1932,7 @@ func (r *issueSummaryRow) targets(leading ...any) []any {
 // parent chain the repository walk could not finish (repoScan.resolve).
 func (r *issueSummaryRow) resolveWith(actors actorDecodeCache) (model.IssueSummary, error) {
 	issue := r.issue
+	model.NormalizeIssueDependencies(&issue.BlockedBy, &issue.Needs)
 	var err error
 	if issue.CreatedBy, err = actors.decode(r.createdBy); err != nil {
 		return model.IssueSummary{}, fmt.Errorf("decode issue %s created_by actor: %w", issue.Key, err)
@@ -2636,6 +2637,7 @@ func scanIssueRow(row pgx.Row, extra ...any) (model.Issue, model.IssueProgress, 
 		return model.Issue{}, model.IssueProgress{}, err
 	}
 	issue.Repo, issue.ResolvedRepo = own, resolvedRepo
+	model.NormalizeIssueDependencies(&issue.BlockedBy, &issue.Needs)
 	issue.Advances = advances.resolve()
 	issue.AdvancesRevision = advances.revision
 	issue.Components = components.resolve(issue.Key)

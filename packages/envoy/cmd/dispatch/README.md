@@ -301,11 +301,20 @@ A project key that is empty or is not a project key keeps its `400`, and a crede
 A credential that names one project may ask of any project, and of every project at once.
 Such a credential gets `404 PROJECT_NOT_FOUND` for a private project that it does not name and for a project that does not exist, with one body for both.
 A credential that names no project is answered as before: its question of a project that does not exist is recorded.
-A `blocked_by` target and a parent may each be an issue of any project.
-The issue create and `PATCH /api/v1/issues/{key}` make the same check for the parent and for each `blocked_by` target, before any lock is taken (`foreignDependencyTargets`) and again under the locks (`writeBlockedBy` for a target, and `validateIssueParent` or the create's own read of its parent for the parent).
+A dependency target (`needs` or `blocked_by`) and a parent may each be an issue of any project.
+The issue create and `PATCH /api/v1/issues/{key}` make the same check for the parent and for each dependency target, before any lock is taken (`foreignDependencyTargets`) and again under the locks (`writeBlockedBy` for a target, and `validateIssueParent` or the create's own read of its parent for the parent).
 For a credential that names one project, the first check reads every key in one statement and refuses the first key that no issue holds or that is of a private project the credential does not name, in the order that the reads under the locks ask: the parent, then the targets in key order.
-Such a parent is `400 PARENT_INPUT` and such a target `400 BLOCKED_BY_INPUT`, each with the message of a key that does not exist.
+Such a parent is `400 PARENT_INPUT` and such a target `400 BLOCKED_BY_INPUT` (or `400 NEEDS_INPUT` when a non-null `needs` has different JSON bytes from `blocked_by`), each with the message of a key that does not exist.
 The check comes before a create's near-copy gate and its other checks of the body, and before a `PATCH` settles the documents of an issue it closes, so a key that does not exist and a private key get one answer whatever else the body holds.
+Issue creates and patches accept `needs` and `blocked_by` as names for the same dependency list.
+A non-null `needs` takes precedence over `blocked_by` unless both carry identical JSON bytes.
+A pair with identical JSON bytes is read and refused as `blocked_by`, with `400 BLOCKED_BY_INPUT`, or `400 INVALID_JSON` and the decoder's text for a value that is no array of keys.
+The `dispatch` command sends identical JSON bytes under both names, so its writes keep the `blocked_by` refusals.
+Equal decoded lists with different whitespace or escape bytes select `needs`.
+A null under either name is taken as absent: a null `needs` leaves `blocked_by` to decide, a patch with both null or absent leaves the dependencies as they are, and either null is allowed beside the status-change options of `PATCH /api/v2/issues/{key}`.
+`[]` under either name clears the list.
+Answers and state events carry both members with equal arrays over current `issue_links` storage, retaining `blocked_by` in the event index and as the graph edge kind.
+Both members are served from issue_links; this write path adds no graph_tuples rows or projection columns.
 A result and its retraction are appended to the check's issue, which a parent of another project can put in another project, and which the path does not name.
 The two results routes, `POST /api/v1/issues/{key}/results` and its dry run (`POST /api/v1/issues/{key}/results/dry-run`), leave out each check of a private project that the credential does not name when they resolve the body's `check`.
 So such a check alone is `400 UNKNOWN_CHECK`, the answer for a check that does not exist, and a `409 CHECK_AMBIGUOUS` names no issue of that project.
@@ -2655,6 +2664,11 @@ Through the previous build it adds a decision, a reading and an ask's `shaped` t
 Beside the previous release it holds the stored priority membership (`TestTwoBuildsKeepThePriorityMembersEqualToTheWalk` in `twobuild_priority_members_test.go`): after each write of that release to `priority_tuples` or to an issue's parent, the census of `priority_members` reads no difference from the walk and two processes of this tree, one reading the table and one walking, answer `GET /api/v1/priorities` byte for byte alike, and a boot fill that runs while that release writes leaves the census at zero differences.
 The test does not require the fill's batches to overlap the previous release's writes: it logs how many of those writes landed before the fill could begin, while it ran and after it finished.
 Beside the previous release it holds what each issue resolves by its chain (`TestTwoBuildsKeepTheIssueResolvedEqualToTheWalk` in `twobuild_issue_resolved_test.go`): after each write of that release to an issue's parent, priority or repository or to an issue's component attachment, the census of `issue_resolved` reads no difference from the walks, two processes of this tree, one reading the table and one walking, answer the project's listing byte for byte alike, and that release's own listing answers the same issues; a boot fill that runs while that release writes leaves the census at zero differences.
+Beside the previous release it holds an issue's dependency list in both directions (`TestTwoBuildsKeepADependencyBothWays` in `twobuild_dependencies_test.go`), on issues of one project.
+In `current_server_to_previous_server`, this tree's server takes a PATCH that names one list under both `needs` and `blocked_by`, and the previous release answers the issue with that list in `blocked_by`.
+In `previous_server_to_current_cli`, the previous release takes a PATCH of `blocked_by`; this tree's `dispatch read` of the issue exits 0 on that release's answer, which a release before `needs` sends without `needs`, and the answer `dispatch api` prints holds the list in `blocked_by`.
+In `current_cli_to_previous_server`, this tree's `dispatch issue-update --blocked-by` writes through the previous release, which then answers the issue with the list in `blocked_by`, and the command prints `blocked by <key>` from that release's answer.
+A CLI that sends `needs` alone fails `current_cli_to_previous_server` beside a release before `needs`: that release ignores `needs`, so the issue it stores holds no dependency.
 It also runs the page admission across the earlier build's departure.
 Beside the previous release, a page of this tree is admitted by that release's numbers, and it stays writable throughout when they are this tree's own.
 The first rollout of the fleet's numbers needs a release before the fleet columns, so `build-dispatch-build.sh` builds the first-rollout build as well, with `--commit edb69e0d7588ec037847182e74a04a343a0664c9` (the release tagged `legion-envoy-v30.20.2`), and the test runs it and holds a page of this tree read-only while that build's process is live and writable once that process has left.

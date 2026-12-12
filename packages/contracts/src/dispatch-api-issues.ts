@@ -110,6 +110,8 @@ export const issueFields = {
   parent: z.string().nullable(),
   /** Issue keys this issue waits on, of any project, sorted. */
   blocked_by: z.array(z.string()),
+  /** Equal to blocked_by on this release; absent on an earlier server. */
+  needs: z.array(z.string()).optional(),
   /** Every priority this issue advances: the ones it states itself and, marked `inherited`, the
    *  ones an issue above it states. Absent from a Dispatch older than priorities. */
   advances: z
