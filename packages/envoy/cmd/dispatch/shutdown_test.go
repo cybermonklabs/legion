@@ -670,9 +670,9 @@ func TestShutdownWaitsForDeliveryWorkBeforeClosingThePool(t *testing.T) {
 	}
 }
 
-// A request can start detached work after the initial background wait returned. Shutdown flushes
-// its count after the request answers, then joins that work before deregistering or closing the
-// pool, unless the database stops answering during the join.
+// A request can start detached work after the initial background wait returned. Shutdown runs its
+// after-drain hook once the request answers, and holds deregistration and the pool's close until
+// that hook returns, unless the database stops answering while it runs.
 func TestShutdownFlushesParityAfterHTTPDrainAndJoinsLateDetachedWork(t *testing.T) {
 	t.Parallel()
 	t.Run("healthy drain", func(t *testing.T) {
@@ -724,22 +724,22 @@ func TestShutdownFlushesParityAfterHTTPDrainAndJoinsLateDetachedWork(t *testing.
 		backgroundReturned, joining, joined := make(chan struct{}), make(chan struct{}), make(chan struct{})
 		deregistered, outboxStopped, done := make(chan struct{}), make(chan struct{}), make(chan struct{})
 		stopOutbox := sync.OnceFunc(func() { close(outboxStopped) })
-		var flushes atomic.Int32
+		var drains atomic.Int32
 		hooks := afterDrainHooks{
 			drained: func() {
-				if flushes.Add(1) != 1 {
+				if drains.Add(1) != 1 {
 					t.Error("shutdown ran the after-drain hook more than once")
 					return
 				}
 				select {
 				case <-requestFinished:
 				default:
-					t.Error("parity flushed before the request finished")
+					t.Error("shutdown ran the after-drain hook before the request finished")
 				}
 				select {
 				case <-recorderStarted:
 				default:
-					t.Error("parity flushed before the late recorder started")
+					t.Error("shutdown ran the after-drain hook before the late recorder started")
 				}
 				close(joining)
 				<-recorderDone
@@ -780,8 +780,8 @@ func TestShutdownFlushesParityAfterHTTPDrainAndJoinsLateDetachedWork(t *testing.
 			t.Fatal("the request finished before the initial background wait returned")
 		default:
 		}
-		if count := flushes.Load(); count != 0 {
-			t.Fatalf("parity flushed %d times with the request still held, want none", count)
+		if count := drains.Load(); count != 0 {
+			t.Fatalf("shutdown ran the after-drain hook %d times with the request still held, want none", count)
 		}
 
 		letRequestFinish()
@@ -818,8 +818,8 @@ func TestShutdownFlushesParityAfterHTTPDrainAndJoinsLateDetachedWork(t *testing.
 		stopOutbox()
 		testwait.Receive(t, "shutdown to return after the late work and outbox stopped", done)
 		testwait.Receive(t, "shutdown to deregister after joining the late detached work", deregistered)
-		if count := flushes.Load(); count != 1 {
-			t.Errorf("parity flushed %d times, want once", count)
+		if count := drains.Load(); count != 1 {
+			t.Errorf("shutdown ran the after-drain hook %d times, want once", count)
 		}
 		if _, err := database.Pool.Exec(context.Background(), "select 1"); err == nil {
 			t.Fatal("shutdown left the pool open after the late detached join")
