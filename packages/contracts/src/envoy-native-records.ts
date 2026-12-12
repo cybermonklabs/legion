@@ -22,9 +22,11 @@ import { SUBJECT_MAX_BYTES } from "./subject";
  * object with snake_case names. A decoder here refuses an unknown protocol version, a missing
  * field, a field it does not know and a value past its bound; the Go twins in
  * `packages/envoy/listenerwire/native` (`presence.go`, `position.go`, `transfer.go`) encode the
- * same objects in one fixed field order, and `fixtures/envoy-native/presence.json`,
- * `position.json` and `transfer.json` hold both languages to the same bytes. Every constant here
- * is written into Go by `scripts/gen-go-envoy-native-records.ts`.
+ * same objects in one fixed field order, and the presence and native position encoders here write
+ * the same bytes, for a client that writes its own presence and positions.
+ * `fixtures/envoy-native/presence.json`, `position.json` and `transfer.json` hold both languages
+ * to the same bytes. Every constant here is written into Go by
+ * `scripts/gen-go-envoy-native-records.ts`.
  */
 
 /** The protocol version each record carries; a decoder refuses any other. */
@@ -118,6 +120,26 @@ const CAPABILITY = /^[a-z][a-z0-9-]*$/;
 const GO_ZERO_TIME = "0001-01-01T00:00:00Z";
 
 type Fields = Record<string, unknown>;
+
+/** U+2028 and U+2029, which Go's encoding/json escapes in every string and JSON.stringify writes
+ *  as they are. */
+const LINE_SEPARATORS = /[\u2028\u2029]/g;
+
+/**
+ * `wire`, a record's fields in its Go wire struct's order, as Go's `encodeRecord` (`records.go`)
+ * writes it: encoding/json with HTML escaping off and no trailing newline. JSON.stringify writes
+ * the same text for every value a record holds (the fields in the order they were set, an
+ * undefined one left out, whole numbers in decimal, and each string with `\"`, `\\`, `\b`, `\f`,
+ * `\n`, `\r`, `\t`, every other code point below U+0020 as `\u00xx` in lowercase hexadecimal, and
+ * `<`, `>` and `&` as they are), but for U+2028 and U+2029, which only a string can hold and Go
+ * escapes. A lone surrogate, which has no UTF-8 encoding and which Go refuses, comes out as its
+ * escape, which every decoder here refuses.
+ */
+function encodeRecord(wire: Fields): string {
+  return JSON.stringify(wire).replace(LINE_SEPARATORS, (separator) =>
+    separator === "\u2028" ? "\\u2028" : "\\u2029"
+  );
+}
 
 class RecordReader {
   constructor(
@@ -380,6 +402,46 @@ export function decodeEnvoyPresence(text: string): EnvoyPresence {
   };
 }
 
+/**
+ * Writes `presence` as the bucket stores it: the bytes `native.EncodePresence` writes, in its wire
+ * struct's field order, with `tmux_place` left out when absent and its `layout` when absent or
+ * empty, as Go's `omitempty` leaves them out. It refuses what decodeEnvoyPresence refuses, so no
+ * writer stores a presence a reader cannot read.
+ */
+export function encodeEnvoyPresence(presence: EnvoyPresence): string {
+  const place = presence.tmux_place;
+  const text = encodeRecord({
+    protocol: presence.protocol,
+    session_id: presence.session_id,
+    client_instance_id: presence.client_instance_id,
+    instance_missing: presence.instance_missing,
+    plugin: presence.plugin,
+    plugin_version: presence.plugin_version,
+    machine_id: presence.machine_id,
+    host: presence.host,
+    dir: presence.dir,
+    title: presence.title,
+    capabilities: presence.capabilities,
+    tmux_place:
+      place === undefined
+        ? undefined
+        : {
+            socket: place.socket,
+            server_pid: place.server_pid,
+            session_name: place.session_name,
+            window_id: place.window_id,
+            window_index: place.window_index,
+            window_name: place.window_name,
+            pane_id: place.pane_id,
+            pane_index: place.pane_index,
+            layout: place.layout === "" ? undefined : place.layout,
+            zoomed: place.zoomed,
+          },
+  });
+  decodeEnvoyPresence(text);
+  return text;
+}
+
 /** A session's legacy position: the source stream's identity and the session's source position
  *  on it, which only the listener's durable acknowledgements advance. */
 export interface EnvoyLegacyPosition {
@@ -481,6 +543,31 @@ export function decodeEnvoyNativePosition(text: string): EnvoyNativePosition {
     outcome: outcome as EnvoyPositionOutcome,
     repeats: reader.integer("repeats"),
   };
+}
+
+/**
+ * Writes `position` as the bucket stores it: the bytes `native.EncodeNativePosition` writes, in
+ * its wire struct's field order, with `accounted_at` left out when absent or empty, as Go's
+ * `omitempty` leaves it out. It refuses what decodeEnvoyNativePosition refuses, so no writer
+ * stores a position a reader cannot read.
+ */
+export function encodeEnvoyNativePosition(position: EnvoyNativePosition): string {
+  const text = encodeRecord({
+    protocol: position.protocol,
+    mailbox_stream_id: position.mailbox_stream_id,
+    mailbox_subject: position.mailbox_subject,
+    mailbox_seq: position.mailbox_seq,
+    registration_seq: position.registration_seq,
+    read_seq: position.read_seq,
+    source_stream_id: position.source_stream_id,
+    source_seq: position.source_seq,
+    accounted_seq: position.accounted_seq,
+    accounted_at: position.accounted_at === "" ? undefined : position.accounted_at,
+    outcome: position.outcome,
+    repeats: position.repeats,
+  });
+  decodeEnvoyNativePosition(text);
+  return text;
 }
 
 /** One followed subject of a transfer and its one eligibility interval: the sources after

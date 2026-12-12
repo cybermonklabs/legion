@@ -1,5 +1,5 @@
 {
-  "description": "Session positions (decodeEnvoyLegacyPosition, decodeEnvoyNativePosition, envoyLegacyPositionKey and envoyNativePositionKey in src/envoy-native-records.ts; native.DecodeLegacyPosition, DecodeNativePosition, their encoders, LegacyPositionKey and NativePositionKey in packages/envoy/listenerwire/native). Each valid vector names its key, the exact bytes Go's encoder writes (value) and the record decoded from them. The sequences of each native vector differ from one another, so a decoder that reads one field for another (accounted_seq for mailbox_seq, the mailbox sequence for the read sequence, the read sequence for the source sequence, the registration sequence for either) misses a vector. refused: values both decoders refuse, a client resume hint and a role receipt's sequence among them.",
+  "description": "Session positions (decodeEnvoyLegacyPosition, decodeEnvoyNativePosition, encodeEnvoyNativePosition, envoyLegacyPositionKey and envoyNativePositionKey in src/envoy-native-records.ts; native.DecodeLegacyPosition, DecodeNativePosition, their encoders, LegacyPositionKey and NativePositionKey in packages/envoy/listenerwire/native). Each valid vector names its key, the exact bytes Go's encoder writes (value), which encodeEnvoyNativePosition writes too for a native one, and the record decoded from them. The sequences of each native vector differ from one another, so a decoder that reads one field for another (accounted_seq for mailbox_seq, the mailbox sequence for the read sequence, the read sequence for the source sequence, the registration sequence for either) misses a vector. refused: values both decoders refuse, a client resume hint and a role receipt's sequence among them.",
   "legacy": [
     {
       "name": "a session's legacy position",
@@ -106,6 +106,27 @@
         "accounted_at": "2026-12-11T21:58:03Z",
         "outcome": "transfer",
         "repeats": 9007199254740991
+      }
+    },
+    {
+      "name": "a session id holding a quote, a backslash, < and &, after a refusal",
+      "sid": "ses_\"<&\\",
+      "ctx": "c20b9f433fbd8005ec339bde4e04de0363a672a4750190b6c8e6be7c6ebfbace",
+      "key": "ses_\"<&\\.c20b9f433fbd8005ec339bde4e04de0363a672a4750190b6c8e6be7c6ebfbace",
+      "value": "{\"protocol\":1,\"mailbox_stream_id\":\"m4Hs8vBnYe2cXqRu\",\"mailbox_subject\":\"notifications.envoy.mailbox.session.ses_\\\"<&\\\\.c20b9f433fbd8005ec339bde4e04de0363a672a4750190b6c8e6be7c6ebfbace\",\"mailbox_seq\":17,\"registration_seq\":5,\"read_seq\":16,\"source_stream_id\":\"n7Kd2pQwZr9xLmTa\",\"source_seq\":960,\"accounted_seq\":12,\"accounted_at\":\"2026-12-11T23:01:02.25Z\",\"outcome\":\"refused\",\"repeats\":1}",
+      "record": {
+        "protocol": 1,
+        "mailbox_stream_id": "m4Hs8vBnYe2cXqRu",
+        "mailbox_subject": "notifications.envoy.mailbox.session.ses_\"<&\\.c20b9f433fbd8005ec339bde4e04de0363a672a4750190b6c8e6be7c6ebfbace",
+        "mailbox_seq": 17,
+        "registration_seq": 5,
+        "read_seq": 16,
+        "source_stream_id": "n7Kd2pQwZr9xLmTa",
+        "source_seq": 960,
+        "accounted_seq": 12,
+        "accounted_at": "2026-12-11T23:01:02.25Z",
+        "outcome": "refused",
+        "repeats": 1
       }
     }
   ],
@@ -229,6 +250,16 @@
       "kind": "legacy",
       "name": "a legacy source sequence written 1.187e3",
       "value": "{\"protocol\":1,\"source_stream_id\":\"n7Kd2pQwZr9xLmTa\",\"source_seq\":1.187e3}"
+    },
+    {
+      "kind": "native",
+      "name": "a session id holding a line separator, which is white space",
+      "value": "{\"protocol\":1,\"mailbox_stream_id\":\"m4Hs8vBnYe2cXqRu\",\"mailbox_subject\":\"notifications.envoy.mailbox.session.ses_\\u2028a.c20b9f433fbd8005ec339bde4e04de0363a672a4750190b6c8e6be7c6ebfbace\",\"mailbox_seq\":17,\"registration_seq\":5,\"read_seq\":16,\"source_stream_id\":\"n7Kd2pQwZr9xLmTa\",\"source_seq\":960,\"accounted_seq\":12,\"accounted_at\":\"2026-12-11T23:01:02.25Z\",\"outcome\":\"refused\",\"repeats\":1}"
+    },
+    {
+      "kind": "native",
+      "name": "a session id holding a backspace",
+      "value": "{\"protocol\":1,\"mailbox_stream_id\":\"m4Hs8vBnYe2cXqRu\",\"mailbox_subject\":\"notifications.envoy.mailbox.session.ses_\\ba.c20b9f433fbd8005ec339bde4e04de0363a672a4750190b6c8e6be7c6ebfbace\",\"mailbox_seq\":17,\"registration_seq\":5,\"read_seq\":16,\"source_stream_id\":\"n7Kd2pQwZr9xLmTa\",\"source_seq\":960,\"accounted_seq\":12,\"accounted_at\":\"2026-12-11T23:01:02.25Z\",\"outcome\":\"refused\",\"repeats\":1}"
     }
   ]
 }
