@@ -547,6 +547,7 @@ A receipt is open from the moment the relay counts it, as `received` or as a rec
 The relay keeps the count across its runs, and its end adds the count to `envoy_session_delivery_open_receipts_total` before it drops its record.
 A run end that leaves the relay adds nothing.
 `envoy_session_delivery_open_receipts` is the sum of the open receipts of the listener's relays now.
+`envoy_session_delivery_owed_oldest_seconds` reads the messages that the listener's running relays have sent and not seen completed, so it leaves out every owed message that no running relay has sent, a backlog that a relay has not pulled among them, and the messages left with no relay record once relays end, while no process holds the machine's binding or after the session's record lapses while its consumer stays.
 
 ### What the record holds
 
@@ -584,7 +585,7 @@ A new run of the same relay counts none, so a reconnect to the same listener cou
   Only the process that holds the machine's durable binding starts relays, and a process judges a `binding` move by what it read when it bound.
   Where its bind found another process holding the binding, every relay that gain starts counts, the sessions registered through this process before its bind among them, since `/v1` opens before the bind and the holder relays a registration made through any process of its machine.
   At a process's first bind, where it found no holder, a relay counts when the session's consumer was created before the process started, by the server's clock, or has delivered a message, as read from the consumer before the relay starts or recreates it (`PriorCreated`, `PriorSent`).
-  At a later rebind of the same process, none counts.
+  At a later rebind of the same process whose read found no other holder, none counts.
 
 - `other`: a kind outside the list.
 
@@ -605,17 +606,21 @@ The `machine` count is an estimate in two classes of windows:
 The rate of these errors has not been measured; a reading states the `machine` count as an estimate.
 
 The `binding` count is an estimate, because no listener reads a record of which process last relayed a session: such a record would add a NATS write on the delivery path at each consumer's first relay.
-It is wrong in five windows:
+It is wrong in seven windows:
 
 <!-- binding-move-windows:begin -->
 
 - `live-unseen-relay`: it misses a move whose earlier relay is still live and unseen: a process B finds no holder and reads a consumer that a process A recreated after B's start and has not yet pulled from, while A, whose binding is gone but whose health probe (every 30 seconds) has not yet heard so, resumes pulling beside B; A and B can then both take a receipt for one message, so delivered counts it twice while no move is counted.
 
-- `ended-recreated-undelivered`: it misses a move for a consumer that an ended process recreated after this process started and ended before delivering from.
+- `ended-recreated-undelivered`: it misses a move where another process relayed the session but the session's consumer was created after this process started, the first time or again, by any process, this one included, and had delivered nothing when this process's relay started, as when an ended process created or recreated it and ended before delivering from it.
 
 - `registered-after-holder-seen`: it counts a false move for a session first registered at a process after that process saw another process holding the binding and before its own next bind succeeds: no process relayed that session.
 
-- `second-unbound-process`: it counts a false move for a session that a second process of the machine registered while unbound, having started before this process, when this process binds first: no process relayed that session.
+- `second-unbound-process`: it counts a false move for a session whose consumer was created before this process started by a process that never started its relay, when this process's first bind finds no holder: a second process of the machine that registered it while unbound, having started before this process, or a process that held the binding and stopped before its relay loop started the session's relay; no process relayed that session.
+
+- `holder-never-relayed`: it counts a false move for a session whose relay the holder this process's bind found never started, as when this process relayed the session, lost the binding to that holder, and bound again before the holder's gain reached its relay loop.
+
+- `rebind-unseen-holder`: it misses a move at a rebind of the same process whose read found no holder, where another process relayed the session after this process's last relay of it, or at all where this process never relayed it: a process that held the binding unseen between this process's loss of the binding and that read, or one that relayed the session before this process's first bind, whose gain never started the session's relay.
 
 - `clustered-clock-skew`: on a clustered NATS server, a consumer created within the skew between the stream leader's clock, which stamps the process's start, and the clock that stamps the consumer's creation can fall on either side of that start.
 <!-- binding-move-windows:end -->
@@ -863,7 +868,7 @@ So the records of sessions whose events interleave split by listener, process, r
 A reconnect's new pass writes no record.
 A run canceled before any successful start writes no start and no end, and counts no open receipt.
 
-A bind's branch is `same` where this process held the binding before, otherwise `holder` where the bind's read found another process holding it, and otherwise `none`, a first bind that found no holder.
+A bind's branch is `holder` where the bind's read found another process holding the binding, otherwise `same` where this process held the binding before, and otherwise `none`, a first bind that found no holder.
 The `binding` series and the record take the same judgment.
 The holder fields are what the durable's info answer says: that it is push-bound, its deliver subject and the durable's creation time.
 The answer names no process, and processes that bind one durable share its deliver subject, so the record names no holder process: a reader matches the evidence to a process by its own knowledge, such as the `deliver_subject` another process's bind record names.
