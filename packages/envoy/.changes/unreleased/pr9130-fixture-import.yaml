@@ -14,9 +14,12 @@ body: |-
   stores issue messages and replies under their preassigned UUIDs with source authors and creation
   times at the initial node and row write, from source bodies checked against their digests, as
   historical records: it appends no event, opens no delivery attempt, keeps no recovery point and
-  sends nothing, a targeted root keeping its target with no attempt. Ordinary issue, comment and
-  message creation accept no fixture provenance overrides. All fixture hooks require both test-hook
-  switches.
+  sends nothing, a targeted root keeping its target with no attempt.
+  Imported comment and message reference rows use source creation times from their first insert,
+  so a historical citation cannot count as a later action on a suggestion. Ordinary creation,
+  edits, deletes and delivery replies retain their reference clocks.
+  Ordinary issue, comment and message creation accept no fixture provenance overrides.
+  All fixture hooks require both test-hook switches.
 time: 2026-12-12T04:13:43Z
 custom:
     Issue: pr9130

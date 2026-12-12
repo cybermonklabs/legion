@@ -165,6 +165,84 @@ func TestFixtureCommentImportUsesChosenIdentityAuthorAndTimeBeforeItsFirstWrites
 	}
 }
 
+// Control: let an imported comment's reference insert use the transaction clock. Its historical
+// citation would then resolve a suggestion recorded after the source comment. A historical
+// message stays historical too, while an ordinary comment still acts on the suggestion now.
+func TestFixtureCommentImportKeepsHistoricalCitationsBeforeLaterSuggestions(t *testing.T) {
+	t.Parallel()
+	for version, path := range fixtureCommentPaths {
+		t.Run(path, func(t *testing.T) {
+			handler, database, deps := newTestServer(t, testServerOptions{
+				testHooks: true, documentTestHooks: true, settle: time.Hour,
+			})
+			srv := directServer(deps)
+			issue := createInteractionIssue(t, handler, "COPY", "Historical citations", "The spec.\n")
+			target := createOutcomeIssue(t, handler, "COPY", "The cited destination")
+			body := "See dispatch://" + target + "."
+			comment := fixtureCommentBody(issue.Key, body)
+			message := fixtureMessageBody(issue.Key, body)
+			message.Message.CreatedAt = comment.Comment.CreatedAt.Add(time.Second)
+			// The suggestion belongs to alice, not the copied author bob: an import's ordinary
+			// comment.created event must not resolve it through the unrelated override rule.
+			suggestedAt := seedOutcomeSuggestion(t, database, issue.Key, target, fixtureAlice)
+			if !comment.Comment.CreatedAt.Before(suggestedAt) || !message.Message.CreatedAt.Before(suggestedAt) {
+				t.Fatal("the imported citations must genuinely predate the suggestion")
+			}
+			requireFixtureComment(t, handler, path, comment)
+			requireFixtureMessage(t, handler, fixtureMessagePaths[version], message)
+			if err := sweepSuggestionOutcomes(t, srv); err != nil {
+				t.Fatalf("judge the historical citations: %v", err)
+			}
+			if outcome := readSuggestionOutcome(t, srv, issue.Key, target); outcome.Outcome != "ignored" {
+				t.Fatalf("historical citation outcome = %+v, want ignored", outcome)
+			}
+			for _, item := range []struct {
+				kind, id string
+				at       time.Time
+			}{
+				{"comment", comment.Comment.ID, comment.Comment.CreatedAt},
+				{"message", message.Message.ID, message.Message.CreatedAt},
+			} {
+				var referenceAt time.Time
+				if err := database.Pool.QueryRow(t.Context(), `
+					select created_at from refs
+					 where from_kind = $1 and from_id = $2 and to_kind = 'issue' and to_id = $3
+				`, item.kind, item.id, target).Scan(&referenceAt); err != nil {
+					t.Fatalf("read the imported %s's reference time: %v", item.kind, err)
+				}
+				if !referenceAt.Equal(item.at) {
+					t.Errorf("imported %s reference time = %s, want source time %s", item.kind, referenceAt, item.at)
+				}
+			}
+			// Ordinary references use the transaction clock, not the comment row's later clock read.
+			// Bound that clock by database readings before and after the request.
+			var beforeOrdinary time.Time
+			if err := database.Pool.QueryRow(t.Context(), `select clock_timestamp()`).Scan(&beforeOrdinary); err != nil {
+				t.Fatalf("read the ordinary write's lower clock bound: %v", err)
+			}
+			ordinary := createThreadComment(t, handler, issue.Key, map[string]any{"body": body}, "alice")
+			var referenceAt, afterOrdinary time.Time
+			if err := database.Pool.QueryRow(t.Context(), `
+				select created_at, clock_timestamp() from refs
+				 where from_kind = 'comment' and from_id = $1 and to_kind = 'issue' and to_id = $2
+			`, ordinary.ID, target).Scan(&referenceAt, &afterOrdinary); err != nil {
+				t.Fatalf("read the ordinary comment's reference time: %v", err)
+			}
+			if referenceAt.Before(beforeOrdinary) || referenceAt.After(afterOrdinary) || !referenceAt.After(suggestedAt) {
+				t.Fatalf("ordinary reference time = %s, want within request clock bounds [%s, %s] and after suggestion %s",
+					referenceAt, beforeOrdinary, afterOrdinary, suggestedAt)
+			}
+			if err := sweepSuggestionOutcomes(t, srv); err != nil {
+				t.Fatalf("judge the ordinary citation: %v", err)
+			}
+			if outcome := readSuggestionOutcome(t, srv, issue.Key, target); outcome.Outcome != "acted_on" ||
+				outcome.Detail != "cited from a comment on the source" {
+				t.Fatalf("ordinary citation outcome = %+v, want acted_on by its comment citation", outcome)
+			}
+		})
+	}
+}
+
 // Control: use only already-created ids in DeriveFixtureItemBody, skip its source digest, or
 // derive a document again after creating comments. The document is imported before its target.
 func TestFixtureCommentImportConsumesTheWholeMapWithoutRewritingEarlierDocuments(t *testing.T) {

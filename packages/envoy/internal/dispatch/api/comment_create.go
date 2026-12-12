@@ -1199,7 +1199,11 @@ func (s *server) writeComment(w http.ResponseWriter, r *http.Request, owner owne
 			return
 		}
 	}
-	referenceChanges, err := s.queueCommentReferences(r.Context(), tx, ledger, comment)
+	var referenceInsertedAt *time.Time
+	if fixture != nil {
+		referenceInsertedAt = &fixture.CreatedAt
+	}
+	referenceChanges, err := s.queueCommentReferences(r.Context(), tx, ledger, comment, referenceInsertedAt)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -1342,7 +1346,7 @@ func (s *server) queueIssueComment(
 	if err != nil {
 		return nil, "", err
 	}
-	references, err := s.queueCommentReferences(ctx, tx, ledger, comment)
+	references, err := s.queueCommentReferences(ctx, tx, ledger, comment, nil)
 	if err != nil {
 		return nil, "", err
 	}
@@ -1452,13 +1456,14 @@ func queueCommentRow(
 // references (queueItemReferences), after its row (queueCommentRow), and answers what they move.
 // The row is queued, so the fields that row will hold are handed over. They name the document
 // that its `#id`s resolve against, which no read of the row can answer yet. Its short ids resolve
-// for the comment's author, who writes it.
-func (s *server) queueCommentReferences(ctx context.Context, tx pgx.Tx, ledger *docs.Ledger, comment model.Comment) (model.ReferenceChanges, error) {
+// for the comment's author, who writes it. insertedAt is nil for ordinary creation and the
+// source creation time for a fixture's first reference rows.
+func (s *server) queueCommentReferences(ctx context.Context, tx pgx.Tx, ledger *docs.Ledger, comment model.Comment, insertedAt *time.Time) (model.ReferenceChanges, error) {
 	pending := refs.PendingSource{IssueKey: comment.IssueKey, ArtifactID: comment.ArtifactID, ReplyTo: comment.ReplyTo, AskID: comment.AskID}
 	if comment.Anchor != nil {
 		pending.AnchorArtifactID = &comment.Anchor.ArtifactID
 	}
-	return s.queueItemReferences(ctx, tx, ledger, comment.Author, refs.ItemComment, comment.ID, comment.Body, pending, comment.CreatedAt, true)
+	return s.queueItemReferences(ctx, tx, ledger, comment.Author, refs.ItemComment, comment.ID, comment.Body, pending, comment.CreatedAt, insertedAt, true)
 }
 
 // queueCommentCreated queues the comment.created event of comment on owner, after the comment's

@@ -139,14 +139,15 @@ func (s *server) queueEditedReferences(ctx context.Context, tx pgx.Tx, ledger *d
 
 // queueItemReferences plans the index of the blocks of a comment or an issue message this
 // transaction writes at `at`, as writer, and the mentions each holds, with the reconciliation of
-// the item's own references (planPendingItem), and queues the index's statements and the
+// the item's own references (planItemWrite), and queues the index's statements and the
 // reconciliation's, in that order, in tx's write phase. A direct message (cites false) writes no
 // mention, so its blocks hold none either: its blocks alone are indexed, and it moves nothing.
-// Every read below runs under the ledger the write queues on, whatever context the route passed
-// (docs.Ledger.ReadContext).
-func (s *server) queueItemReferences(ctx context.Context, tx pgx.Tx, ledger *docs.Ledger, writer model.Actor, kind refs.ItemKind, itemID, body string, source refs.PendingSource, at time.Time, cites bool) (model.ReferenceChanges, error) {
+// insertedAt is nil for ordinary writes; only a fixture supplies its source creation time for
+// newly inserted reference rows. Every read below runs under the ledger the write queues on,
+// whatever context the route passed (docs.Ledger.ReadContext).
+func (s *server) queueItemReferences(ctx context.Context, tx pgx.Tx, ledger *docs.Ledger, writer model.Actor, kind refs.ItemKind, itemID, body string, source refs.PendingSource, at time.Time, insertedAt *time.Time, cites bool) (model.ReferenceChanges, error) {
 	ctx = ledger.ReadContext(ctx)
-	changes, write, err := s.planPendingItem(ctx, tx, writer, kind, itemID, body, source, at, cites)
+	changes, write, err := s.planItemWrite(ctx, tx, writer, kind, itemID, body, refs.NewPendingDocument(string(kind), source), at, insertedAt, cites, nil, nil)
 	if err != nil {
 		return model.ReferenceChanges{}, err
 	}
@@ -159,17 +160,14 @@ func (s *server) queueItemReferences(ctx context.Context, tx pgx.Tx, ledger *doc
 // those fields and only for a body that names a question block (refs.NewPendingDocument,
 // refs.PendingDocument), since no read of that row can answer it yet.
 //
-// Every route that writes a comment or an issue message plans through this one call, in one of
-// three shapes: the one whose insert is queued on a ledger and whose index is queued beside it
-// (queueItemReferences), the one whose insert is queued on a batch it runs itself
-// (createStoredMessage), and the two delivery replies, which have not made the insert at all
-// when they plan and run the planned step where they make their write (planCommentReply,
-// planMessageReply).
+// Ordinary message creation and the two delivery replies plan through this call. A comment whose
+// insert is queued on a ledger uses queueItemReferences, which also accepts a fixture's explicit
+// reference insertion time.
 func (s *server) planPendingItem(
 	ctx context.Context, tx pgx.Tx, writer model.Actor, kind refs.ItemKind, itemID, body string,
 	source refs.PendingSource, at time.Time, cites bool,
 ) (model.ReferenceChanges, docs.WriteStep, error) {
-	return s.planItemWrite(ctx, tx, writer, kind, itemID, body, refs.NewPendingDocument(string(kind), source), at, cites, nil, nil)
+	return s.planItemWrite(ctx, tx, writer, kind, itemID, body, refs.NewPendingDocument(string(kind), source), at, nil, cites, nil, nil)
 }
 
 // queueEditedItemReferences is queueItemReferences for an edit of a comment from previous to
@@ -199,7 +197,7 @@ func (s *server) queueEditedItemReferences(ctx context.Context, tx pgx.Tx, ledge
 func (s *server) planEditedItem(
 	ctx context.Context, tx pgx.Tx, writer model.Actor, kind refs.ItemKind, itemID, previous, body string, at time.Time, carried *refs.CarriedEdit,
 ) (model.ReferenceChanges, docs.WriteStep, error) {
-	return s.planItemWrite(ctx, tx, writer, kind, itemID, body, nil, at, true, carried, func(found []text.Ref) []refs.Target {
+	return s.planItemWrite(ctx, tx, writer, kind, itemID, body, nil, at, nil, true, carried, func(found []text.Ref) []refs.Target {
 		return refs.EditedTargets(previous, body, s.deps.Origins, found)
 	})
 }
@@ -234,13 +232,52 @@ func (s *server) planItemWrite(
 	itemID, body string,
 	document *refs.PendingDocument,
 	at time.Time,
+	insertedAt *time.Time,
 	cites bool,
 	carried *refs.CarriedEdit,
 	edited func(found []text.Ref) []refs.Target,
 ) (model.ReferenceChanges, docs.WriteStep, error) {
-	index, err := refs.ReadItemIndex(ctx, tx, kind, itemID)
+	indexing, replacement, moved, err := s.planItemIndexAndReferences(ctx, tx, writer, kind, itemID, body, document, at, insertedAt, cites, carried, edited)
 	if err != nil {
 		return model.ReferenceChanges{}, nil, err
+	}
+	var changes model.ReferenceChanges
+	if cites {
+		changes, err = refs.CountedChanges(ctx, tx, slices.Concat(replacement.Changed(), moved))
+		if err != nil {
+			return model.ReferenceChanges{}, nil, err
+		}
+	}
+	return changes, func(b *store.WriteBatch) error {
+		indexing.Queue(b)
+		if cites {
+			replacement.Queue(b)
+		}
+		return nil
+	}, nil
+}
+
+// planItemIndexAndReferences plans the block index and reference reconciliation shared by
+// ordinary item writes and eventless fixture messages. It leaves event-only target counts to
+// planItemWrite. insertedAt is nil for the ordinary transaction clock; fixture imports explicitly
+// supply their source creation time for reference rows, independently of the block index's at.
+// The returned moved targets are the index's and the edit's; the replacement reports its own.
+func (s *server) planItemIndexAndReferences(
+	ctx context.Context,
+	tx pgx.Tx,
+	writer model.Actor,
+	kind refs.ItemKind,
+	itemID, body string,
+	document *refs.PendingDocument,
+	at time.Time,
+	insertedAt *time.Time,
+	cites bool,
+	carried *refs.CarriedEdit,
+	edited func(found []text.Ref) []refs.Target,
+) (refs.ItemIndexing, refs.Replacement, []refs.Target, error) {
+	index, err := refs.ReadItemIndex(ctx, tx, kind, itemID)
+	if err != nil {
+		return refs.ItemIndexing{}, refs.Replacement{}, nil, err
 	}
 	if edited != nil {
 		// The update that sets edited_at is queued, so the read above does not show it.
@@ -252,28 +289,23 @@ func (s *server) planItemWrite(
 	}
 	indexing, err := refs.PlanItemIndex(index, kind, itemID, body, s.deps.Origins, at, located, carried)
 	if err != nil {
-		return model.ReferenceChanges{}, nil, err
+		return refs.ItemIndexing{}, refs.Replacement{}, nil, err
 	}
 	var replacement refs.Replacement
-	var changes model.ReferenceChanges
+	var moved []refs.Target
 	if cites {
 		found := text.Refs(located)
-		moved := indexing.Moved()
+		moved = indexing.Moved()
 		if edited != nil {
 			moved = slices.Concat(moved, edited(found))
 		}
-		if replacement, changes, err = planFoundReferences(ctx, tx, string(kind), itemID, found, moved); err != nil {
-			return model.ReferenceChanges{}, nil, err
+		replacement, err = refs.PlanReplace(ctx, tx, string(kind), itemID, found, insertedAt)
+		if err != nil {
+			return refs.ItemIndexing{}, refs.Replacement{}, nil, err
 		}
 		replacement = replacement.SettlingForms()
 	}
-	return changes, func(b *store.WriteBatch) error {
-		indexing.Queue(b)
-		if cites {
-			replacement.Queue(b)
-		}
-		return nil
-	}, nil
+	return indexing, replacement, moved, nil
 }
 
 // queueReplacement queues replacement's delete and insert in the transaction's write phase.

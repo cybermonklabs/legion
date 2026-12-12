@@ -246,7 +246,7 @@ func readPreassignedMap(entries []fixtureImportIdentity) (preassignedMap, error)
 // person's reply stores it; no other reply stores one. Then, in one write phase: the message's
 // node, in the issue's project, made by the source's author at the source's time
 // (planMessageNode), before the row that names it; the row, with that id, author and time; its
-// block index and references, dated at that time (planFixtureIndex); and what the node write
+// block index and references, dated at that time (planItemIndexAndReferences); and what the node write
 // stated, at the sentinel, since no event records the import (graphstore.QueueCaused with
 // NoEvent).
 //
@@ -294,7 +294,11 @@ func (s *server) writeFixtureMessage(ctx context.Context, fixture fixtureMessage
 	if err != nil {
 		return model.Message{}, err
 	}
-	indexing, replacement, err := s.planFixtureIndex(ctx, tx, fixture)
+	indexing, replacement, _, err := s.planItemIndexAndReferences(
+		ctx, tx, fixture.Author, refs.ItemMessage, fixture.ID, fixture.Body,
+		refs.NewPendingDocument(string(refs.ItemMessage), refs.PendingSource{IssueKey: issueKey}),
+		fixture.CreatedAt, &fixture.CreatedAt, true, nil, nil,
+	)
 	if err != nil {
 		return model.Message{}, err
 	}
@@ -323,33 +327,6 @@ func (s *server) writeFixtureMessage(ctx context.Context, fixture fixtureMessage
 		return model.Message{}, err
 	}
 	return message, nil
-}
-
-// planFixtureIndex plans the message's block index and its references as an ordinary issue
-// message's first write plans them (planItemWrite, through planPendingItem): its blocks, the
-// mentions they hold read in the scope of the issue the row will name, and the reconciliation of
-// its references, which settles what the source owes the re-index queues. It differs in one date
-// alone: each reference is inserted at the source's creation time rather than the transaction's
-// (refs.PlanReplace's insertedAt), as every block and block mention of the first index is, so no
-// edge the copy holds is dated after the message that states it, and no reader of an edge's age -
-// the graph's edges, a suggestion's outcome - takes the historical message for a new one. It counts
-// no moved targets: they are an event's, and the import appends none.
-func (s *server) planFixtureIndex(ctx context.Context, tx pgx.Tx, fixture fixtureMessageWrite) (refs.ItemIndexing, refs.Replacement, error) {
-	index, err := refs.ReadItemIndex(ctx, tx, refs.ItemMessage, fixture.ID)
-	if err != nil {
-		return refs.ItemIndexing{}, refs.Replacement{}, err
-	}
-	document := refs.NewPendingDocument(string(refs.ItemMessage), refs.PendingSource{IssueKey: &fixture.IssueKey})
-	located := refs.NewReaderInScope(ctx, tx, fixture.Author, string(refs.ItemMessage), fixture.ID, s.deps.Origins, document).Mentions(fixture.Body)
-	indexing, err := refs.PlanItemIndex(index, refs.ItemMessage, fixture.ID, fixture.Body, s.deps.Origins, fixture.CreatedAt, located, nil)
-	if err != nil {
-		return refs.ItemIndexing{}, refs.Replacement{}, err
-	}
-	replacement, err := refs.PlanReplace(ctx, tx, string(refs.ItemMessage), fixture.ID, text.Refs(located), &fixture.CreatedAt)
-	if err != nil {
-		return refs.ItemIndexing{}, refs.Replacement{}, err
-	}
-	return indexing, replacement.SettlingForms(), nil
 }
 
 // validate holds, under the issue's owner lock, the copy's id to one no message row and no

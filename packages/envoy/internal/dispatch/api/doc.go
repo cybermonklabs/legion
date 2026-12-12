@@ -411,6 +411,9 @@
 // The initial node, row, index, references and mark all take the mapped id and source author/time;
 // there is no later identity, creation-time or body patch. An occupied row or graph address, an
 // unorderable historical clock or a dependency mismatch commits nothing.
+// Reference rows use that source creation time on their first insert, so a copied citation that
+// predates a suggestion is not counted as a later action on it. Ordinary creation, edits, deletes
+// and delivery replies retain their existing reference clocks.
 //
 // Both test-hook switches and authentication are required before body decoding. The hook returns
 // 201 with the created comment, source/target identities, allocation/create lists, source and stored
@@ -435,6 +438,7 @@
 // take the mapped id and the source author and time at their first write; there is no later
 // identity, creation-time or body patch. An occupied row or graph address, a retained node, an
 // unorderable historical clock, or a parent of another issue or not yet created commits nothing.
+// Its new reference rows retain the source creation time.
 //
 // The import never sends: it appends no event, opens no delivery attempt, keeps no recovery point
 // for a keyed request and calls no listener, for a targeted root or a body that mentions a session
