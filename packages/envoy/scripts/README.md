@@ -1937,6 +1937,87 @@ removed, which must fail the row that exists to catch it), run as the gate's are
 CI runs it as `//packages/envoy/scripts:listener_retirement_reader_test` in the `envoy-go-checks`
 job.
 
+## onecopy-scenario.sh
+
+Says whether the two writers of a direct message store one copy of it whatever release each runs
+and whichever writes first, and records the exchange they leave on the stream (R4 and R7 of
+dispatch://INFRA-8590/spec, its checks `shared-rules-v-onecopy` and `shared-rules-v-kept`). The
+writers are the listener's send route, `POST /v1/messages/send` as Dispatch calls it (source
+`dispatch`, on Dispatch's principal), and Dispatch's own queued copy of a send that found no live
+session (`queueForUnknownSession` in `internal/dispatch/api`, publishing through a bus client as its
+`AgentPublisher`).
+
+```bash
+packages/envoy/scripts/onecopy-scenario.sh --production-dispatch <commit> [--capture]
+packages/envoy/scripts/onecopy-scenario.sh --capture --tree <commit>
+packages/envoy/scripts/onecopy-scenario.sh --compare <before capture> <after capture>
+```
+
+Each writer runs in a test binary of its own, from a scratch copy of `packages/envoy` that the
+script extracts with `git archive <commit>` (as `build-dispatch-build.sh` does) and into which it
+copies its test file from `testdata/onecopy` (`cmd/listener/onecopy_scenario_test.go` and
+`internal/dispatch/api/onecopy_scenario_test.go`, laid out as the module is; Go and Gazelle skip
+`testdata`). So nothing it runs is in the listener's own test closure, and the tracked tree is never
+written. The Dispatch test calls none of contracts' builders, so it compiles against each build's
+own `AgentSendEnvelope`. Every binary talks to one `nats-server` the script starts
+(`internal/testnats/cmd/natsd`, built from the checkout). Its first binary makes the stream with
+its tree's configuration, the listener's own connection, and registers each row's session through
+that tree's registration route, which makes the session's consumer. Each attempt reads, on a
+connection of its own, every publish on either form of the session's agent subject as the stream
+received it, so the publication id it prints is the `Nats-Msg-Id` on the wire, a duplicate's
+included. The last binary reads the stream whole and changes nothing.
+
+`--production-dispatch <commit>` runs the One copy table of INFRA-8590's plan at the checkout's
+`HEAD`, against the Dispatch build of `<commit>`: the `org.opencontainers.image.revision` of the
+production pin `agent-infra-dispatch:envoyImage` of the deployment repository's
+`dispatch/Pulumi.prod.yaml`, read as `daemon-release-gate.sh` reads a pin's label. A full sha the
+checkout lacks is fetched from `origin`. Each row puts its two attempts to one session
+(`ses_onecopy_<row>`) under one key (`onecopy-<row>`):
+
+| Row | First attempt | Second attempt | Holds when |
+| --- | --- | --- | --- |
+| 1 | the head's listener send naming project `INFRA` | the head's queued copy | one stored copy; every publish under `ForwardMsgID(dedupe key, LegacyAgentSubject(session))`; the first answer a stored send, the second the duplicate verdict |
+| 2 | the head's queued copy | the head's listener send naming `INFRA` | the same |
+| 3 | the production build's queued copy | the head's listener send naming `INFRA` | the same |
+| 4 | the head's listener send naming `INFRA` | the production build's queued copy | the same |
+| 5a (the control) | the control's listener send naming `INFRA` | the production build's queued copy | two stored copies, the listener's under its converted subject: the check the rows make fails, as it must |
+| 5b (the control) | the production build's queued copy | the control's listener send naming `INFRA` | the same two copies |
+
+The control is the head's listener rebuilt with its publication id taken from the subject it stores
+on (a `go test -overlay` of `internal/bus/nats.go`, whose `publicationID` line it replaces once, and
+refuses to run where that line is not there once). Every row and the stream's identity, which no row
+may change, print a line; the verdict is the last: `ONE COPY` (exit 0) when every row holds, and
+`NOT ONE COPY` (exit 1) otherwise, a control that did not store two copies among them.
+
+`--capture --tree <commit>` runs the two legacy rows at `<commit>` alone, `L1` (its listener send
+naming no project, then its queued copy) and `L2` (the other order), and needs them to hold as a
+row of the table does. `--capture` prints, on one line that starts `CAPTURE `, the JSON of every
+attempt's answer and publishes, the stream's identity before and after the rows, every stored
+message's sequence, subject, headers and data, and every consumer's filter and positions. Run it at
+the base and at the head of a change, and give the two JSON documents to `--compare`, which prints
+`EQUAL` (exit 0) when they are equal but for the values a run varies, or a diff and `DIFFERENT`
+(exit 1). The values a run varies are an envelope's `event_id`, `source_event_id`, `trace_id` and
+`issued_at`, an answer's `last_seen` and `envelope_id`, and the stream's identity, each held equal by
+its shape alone: an empty string stays empty, and any other string or a number reads `<varies>`.
+Each stored message's data is compared twice: as the JSON it holds, in its key order, and as its
+bytes with those values of the envelope replaced, so an escape or a space that a decode hides
+differs too. A capture whose stream changed its identity during its own run is refused (exit 1).
+
+A usage error exits 2 and reads and builds nothing. A run builds two or three test binaries of the
+largest packages: run it in a builds Job, not in a shared pod:
+
+```bash
+legion-remote-test.sh --ref <head> --mem 12Gi --sh 'bash packages/envoy/scripts/onecopy-scenario.sh --production-dispatch <commit>'
+legion-remote-test.sh --ref <head> --mem 12Gi --sh 'bash packages/envoy/scripts/onecopy-scenario.sh --capture --tree <base>'
+legion-remote-test.sh --ref <head> --mem 12Gi --sh 'bash packages/envoy/scripts/onecopy-scenario.sh --capture --tree <head>'
+```
+
+`onecopy-scenario.test.sh` holds the argument rules behind a stand-in `go` and `git`, and the
+comparison on the base's and the head's captures under `testdata/onecopy` (its README names the
+runs that printed them): a renamed field, the same JSON in other bytes, a changed header, a changed
+consumer position, an emptied id and a second copy each compare `DIFFERENT`. CI runs it as
+`//packages/envoy/scripts:onecopy_scenario_test` in the `envoy-go-checks` job.
+
 ## Measuring search on a copy of the corpus
 
 Three scripts measure a change to Dispatch search against the real corpus rather than a seeded
