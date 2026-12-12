@@ -105,8 +105,9 @@ type HandoffCompleteResponse struct{}
 // handoffComplete is the completion route: it answers the call (answerCompletion) and writes one
 // line in the daemon's log for that answer, `api: handoff completion answered`, naming the issue,
 // the role and the claim of the grant the call redeemed (empty for a call refused before it
-// redeemed one), the record and the commit the call named, and the status and the refusal code
-// it was answered with. Every return of answerCompletion writes its answer through the one
+// redeemed one), the record and the commit the call named, the status and the refusal code
+// it was answered with, took from arrival to answer, and the next-step worker it queued (started).
+// Every return of answerCompletion writes its answer through the one
 // completionAnswer, so every answer is one line and one call is one line: a client's retry is a
 // line of its own, which is how a reader of the log counts the requests one tool call made. The
 // status is the first one the answer's WriteHeader named, or net/http's 200 when it named none.
@@ -114,11 +115,12 @@ type HandoffCompleteResponse struct{}
 // writer as it writes the refusal (refusalNoter); it is "" for a success and for a refusal that
 // carries none, an undecodable body's (refuseBadBody). Nothing reads the answer's body back.
 func (s *server) handoffComplete(w http.ResponseWriter, r *http.Request) {
+	began := time.Now()
 	answer := &completionAnswer{ResponseWriter: w}
-	grant, req := s.answerCompletion(answer, r)
+	grant, req, started := s.answerCompletion(answer, r)
 	s.log.Info("api: handoff completion answered", "issue", grant.Issue, "role", grant.Role, "claim", grant.Claim,
 		"handoffId", req.HandoffID, "handoffVersion", req.HandoffVersion, "commit", req.Commit,
-		"status", answer.answered(), "code", answer.code)
+		"status", answer.answered(), "code", answer.code, "took", time.Since(began), "started", started)
 }
 
 // completionAnswer is the writer answerCompletion answers through: it keeps the first status
@@ -173,7 +175,7 @@ func (a *completionAnswer) answered() int {
 // serves none. A completion of a done issue, which runs no phase, that names no check and is no
 // retro's report is none of the three: CHECK_LOOK_NOT_SERVED, naming whose report the issue
 // takes (doneNotServed).
-func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant credential.Grant, req HandoffCompleteRequest) {
+func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant credential.Grant, req HandoffCompleteRequest, started claim.Role) {
 	if !s.readBody(w, r, &req, s.redeemIdentityCheck) || !s.requireFailureFields(w, r, field{"grantId", req.GrantID}, field{"summary", req.Summary}) {
 		return
 	}
@@ -527,6 +529,7 @@ func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant
 		s.writeFailure(w, r, result.Refusal.Status, result.Refusal.Code, result.Refusal.Message)
 		return
 	}
+	started = result.Started
 	// The completion is recorded and its transaction committed, so the daemon's read of the pull
 	// request of the task whose step completed judges what this phase left; the hook only queues
 	// that read, which runs on the daemon's own goroutine, so this answer waits for no GitHub call.
@@ -753,10 +756,9 @@ func heldTaskNotCurrent(issue string, current uint64, p phase.Phase, role claim.
 // noRunCompletion is the refusal of a completion the route can attribute to no run: the claim has
 // retired none, and held is heldTaskNotCurrent's answer for the task it is holding — the very
 // reason the fallback that would have taken the run and the entry from that task does not
-// apply. It says what the claim holds, that nothing was recorded, and what the worker does next,
-// which is what skills/legion-worker/SKILL.md tells it for this code: push nothing further, end
-// the turn without completing, tell the architect, and call the same completion in the turn the
-// issue's own task arrives in rather than redoing the work.
+// apply. It says what the claim holds, that nothing was recorded, and what the worker does next:
+// push nothing further, end the turn without completing, tell the architect, and call the same
+// completion in the turn the issue's own task arrives in rather than redoing the work.
 func noRunCompletion(issue string, current uint64, p phase.Phase, held string) string {
 	return fmt.Sprintf("this completion belongs to no run of %s: %s; nothing was recorded. Push nothing further, end this turn without completing and tell the architect; if the daemon queues this claim a generation-%d %s task (none may: this run's phase can be another claim's) and its work and handoff are already done, call the same handoff_complete in that task's turn, and never redo the work or write a second handoff",
 		issue, held, current, p)
@@ -966,8 +968,9 @@ func (s *server) implementationPullRequest(w http.ResponseWriter, r *http.Reques
 				"The evidence is what changed, for a Dispatch document the `Content: sha256:` line that `dispatch doc-read --version <n>` prints, and what you observed in each check you ran. "+
 				"A comment that only repeats this refusal is not the report. "+
 				"A comment that only points to a handoff or another record for the evidence is not the report. "+
+				"In that comment, ask your architect to have a checker that did not make the change, the issue's tester unless it made it, run each carried failed check on that record version and record each with `dispatch result` (the record version, surface, command, observation and negative control), with no `test` handoff and no completion, and then to confirm a standing pass for each in `dispatch results`. "+
 				"Send your architect the comment's link. "+
-				"For that no-PR route, your architect must arrange an independent run and recorded results for the carried failed checks. "+
+				"cybermonklabs/legion's docs/site/src/content/docs/legion/concepts.md, section \"A next change without a pull request\", gives the whole route. "+
 				"Stop without an empty pull request or a completion claim. The previous merge does not authorize this completion.",
 				issue.GitHubRepo, branch)
 		} else {

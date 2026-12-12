@@ -52,6 +52,7 @@ import (
 	"github.com/sjawhar/envoy/internal/intake/pending"
 	"github.com/sjawhar/envoy/internal/intake/processor"
 	"github.com/sjawhar/envoy/internal/intake/proctest"
+	"github.com/sjawhar/envoy/internal/intake/reads"
 	"github.com/sjawhar/envoy/internal/intake/selective"
 	"github.com/sjawhar/envoy/internal/intake/stores"
 	"github.com/sjawhar/envoy/internal/logging"
@@ -3153,12 +3154,32 @@ func memoryProofAccount(t *testing.T, fills []memoryProofReading, decode map[str
 		Name, Kind string
 		Bytes      uint64
 	}
+	// Publishing receipts are uncached: cachedRecord has no receipt pointer or Payload.
+	// On amd64 a mark gains an 8-byte pointer, a 32-byte receipt and 64 digest bytes.
+	// The request stream and three wait flags add sixteen bytes per map slot. Reserve
+	// four slots per head for capacity rounding, load slack and overlapping growth.
+	// A headRecords scan can materialize every record sharing one head. Charge four
+	// overlapping receipt copies per head per writer slot, not just the summary's
+	// own four copies. Slots include both GitHub gates, MaxReads, the serial CI lane,
+	// the summary and the record watcher. The existing unmeasured evidence term is
+	// still owed; this receipt-only limb does not replace those records' other bytes.
+	receiptSlots := uint64(admission.IncomingGitHubLimit + admission.HeldGitHubLimit + reads.MaxReads + 3)
+	receiptObjects := uint64(877000) * 4 * (8 + 32 + 64) * receiptSlots
+	// The serial summary's mark/fence adds four raw/encoding buffers (512 bytes of
+	// refusal headroom), three settlement-sized encoding/comparison buffers and one
+	// overlapping decoded basis. Reserve 64 bytes per encoded byte for that record:
+	// a one-digit array item needs at least two JSON bytes for eight decoded bytes;
+	// map entries also encode their field names and delimiters. This factor covers
+	// their string headers, allocator rounding and simultaneously live growing maps.
+	// Empty-container overhead fits in the raw-buffer reservation.
+	receiptTransient := uint64(877000*4*16) + receiptObjects + 64*(384<<10) + 4*((384<<10)+512) + 3*(960<<10)
 	terms := []accountingTerm{
 		{"held index at conservative maximum population plus this round's 1,000 changes", "shared layout-derived upper bound; current-round changes, not lifetime writes", index},
 		{"in-place refresh, page/record decode, request children and pending replies", "shared refresh derivation (32 live readers and late replies)", refresh},
 		{"one index resize's simultaneously live old/new arrays and allocator rounding", "shared capacity-rule-derived transient bound at maximum population plus this round's changes; arbitrary shard skew", resize},
 		{"simultaneous raw bodies and worst-shape decode/map across all production gates", "sum of isolated no-GC measured stage maxima", decodeTotal},
 		{"envoy_ci_state, 877,000 heads", "specification conservative cache bound, not a new measurement", memoryProofCIState},
+		{"publication receipt storage, wait flags, encode/decode and exact-Payload comparison", "uncached receipt-specific conservative allowance; all prior CI/evidence terms remain", receiptTransient},
 		{"envoy_ci_evidence, 877,000 heads", "UNMEASURED (waits on INFRA-8376)", 0},
 	}
 	// Inline payloads can already be in unacknowledged NATS messages before

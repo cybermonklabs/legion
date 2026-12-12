@@ -1,0 +1,13 @@
+kind: Added
+body: |-
+  `fixtures/checks-settlement/shared-name-apps.json` holds two GitHub Apps' check runs of one name
+  on one head, beside a run GitHub concluded `neutral` and a `pending` status created after a
+  `success` of the same context, and each settlement Envoy's listener publishes of them, step by
+  step, one a listener of the release before published among them: the name's run of highest id
+  in `check_runs`, the name in `failed` where any App's newest run of it failed, the `neutral` run
+  in `skipped`, and `all_statuses` beside `statuses`. Envoy's listener test writes it from its
+  fold, and the Legion daemon's tests and Dispatch's delivery tests read it. The README says how a
+  settlement names a shared name and what `all_statuses` holds.
+time: 2026-12-11T18:18:30Z
+custom:
+    Issue: pr8560

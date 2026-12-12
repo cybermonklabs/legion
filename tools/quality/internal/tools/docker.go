@@ -10,10 +10,10 @@ import (
 	"time"
 )
 
-// dockerCleanupWait bounds the removal request, before the command helper's session and pipe
-// cleanup. Even if both Docker clients need all those bounds, cancellation takes at most
-// 3s + 1s + 1s + 3s + 1s = 9s, below run's 10s abandonment allowance.
-const dockerCleanupWait = time.Second
+// dockerCleanupWait spans cancellation observation, original-client cleanup and daemon removal.
+// Removal uses only the time left after command returns. Its own 3s session cleanup and 1s pipe
+// wait bring the configured waits to 9s, below run's 10s allowance, not proof of daemon completion.
+const dockerCleanupWait = 5 * time.Second
 
 // adapterCommand runs an adapter's command in dir: with docker, args are the options, image and
 // command of one owned container (dockerRun); otherwise the program name on PATH runs with args.
@@ -30,27 +30,32 @@ func dockerRun(ctx context.Context, dir string, args ...string) (output, error) 
 	return dockerRunNamed(ctx, dir, "quality-"+strings.ToLower(rand.Text()), args...)
 }
 
-// dockerRunNamed is dockerRun with the container named name, which no other container may hold,
-// so the name alone is the container's identity: cancellation removes it by that name even after
-// session cleanup has killed the Docker client. The limit: a create the daemon handles after that
-// removal request leaves a created container that never started.
+// dockerRunNamed is dockerRun with the container named name, which no other container may hold.
+// Cancellation joins the original command's client cleanup before removing by that name.
+// The limit: a create the daemon handles after the removal request leaves a created container
+// that never started.
 func dockerRunNamed(ctx context.Context, dir, name string, args ...string) (output, error) {
+	cancelledAt := make(chan time.Time, 1)
+	stopObservation := context.AfterFunc(ctx, func() { cancelledAt <- time.Now() })
+	defer stopObservation()
 	out, err := command(ctx, dir, nil, "docker", append([]string{"run", "--rm", "--name", name}, args...)...)
 	if ctxErr := ctx.Err(); ctxErr == nil || !errors.Is(err, ctxErr) {
 		return out, err
 	}
-	cleanupErr := removeContainer(ctx, dir, name)
+	// The callback only records time: removal must not race a live client's create/start.
+	// Reuse the cancellation-anchored deadline rather than granting a fresh removal budget.
+	cleanupErr := removeContainer(ctx, dir, name, (<-cancelledAt).Add(dockerCleanupWait))
 	if cleanupErr != nil {
 		log.Printf("quality: Docker cancellation cleanup: %v", cleanupErr)
 	}
-	return output{}, errors.Join(err, cleanupErr)
+	return out, errors.Join(err, cleanupErr)
 }
 
-// removeContainer removes the container named name and its anonymous volumes, within
-// dockerCleanupWait. docker rm -f exits 0 for a container that is not there, so --rm's own removal
-// and a container never created are no error.
-func removeContainer(ctx context.Context, dir, name string) error {
-	cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), dockerCleanupWait)
+// removeContainer removes the container named name and its anonymous volumes before deadline.
+// docker rm -f exits 0 for a container that is not there, so --rm's own removal and a container
+// never created are no error.
+func removeContainer(ctx context.Context, dir, name string, deadline time.Time) error {
+	cleanupCtx, cancel := context.WithDeadline(context.WithoutCancel(ctx), deadline)
 	defer cancel()
 	out, err := command(cleanupCtx, dir, nil, "docker", "rm", "-f", "-v", name)
 	if err != nil {

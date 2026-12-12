@@ -19,8 +19,9 @@ import {
   SHELL_OUTPUT_MAX,
   shellCommandFrom,
 } from "@legion/contracts/agent-stream";
-import { moduleScratch, shellQuote } from "@legion/pi-shared/test/test-paths";
+import { shellQuote } from "@legion/pi-shared/test/test-paths";
 import { bunCacheOff } from "@legion/test-fixtures/bun-child-environment";
+import { bunModuleRoot } from "@legion/test-fixtures/bun-module-root";
 import { captureEnvironment } from "@legion/test-fixtures/environment";
 import { turnsUntil } from "@legion/test-fixtures/fake-clock";
 import { processEnded } from "@legion/test-fixtures/process-end";
@@ -285,8 +286,10 @@ describe("running a person's command", () => {
   // the command with the host's shell prefix before it, so the row reads the first two
   // arguments rather than the whole list.
   test("passes `-f` to a zsh, whose `.zshenv` no environment closes", async () => {
-    // The runner below is a module Bun loads, so its directory's path holds no '?' (test-paths.ts).
-    const directory = moduleScratch(import.meta.dir, "typed-shell-test-");
+    // The runner below is a module Bun loads, so its path holds no '?' or '\' (`bunModuleRoot`).
+    const directory = mkdtempSync(
+      join(bunModuleRoot({ from: import.meta.dir }), "typed-shell-test-")
+    );
     const shell = join(directory, "zsh");
     await Bun.write(
       shell,
@@ -662,8 +665,10 @@ describe("running a person's command", () => {
     { how: "is killed by SIGKILL", end: 'process.kill(process.pid, "SIGKILL");', code: null },
   ]) {
     test(`leaves nothing running when the process that started the command ${how} first`, async () => {
-      // The runner below is a module Bun loads, so its directory's path holds no '?' (test-paths.ts).
-      const directory = moduleScratch(import.meta.dir, "typed-shell-test-");
+      // The runner below is a module Bun loads, so its path holds no '?' or '\' (`bunModuleRoot`).
+      const directory = mkdtempSync(
+        join(bunModuleRoot({ from: import.meta.dir }), "typed-shell-test-")
+      );
       const pidFile = join(directory, "pid");
       const runner = join(directory, "runner.ts");
       await Bun.write(

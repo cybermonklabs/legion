@@ -1,8 +1,9 @@
 # Which bun tests a CI job ran
 
-- Every bun test step of `ci.yaml`'s run runs its bun test under `.github/scripts/bun_test_run.py`:
-  `../../.github/scripts/bun_test_run.py test bun run test` from a package, or `.github/scripts/bun_test_run.py scripts-dispatch bun test scripts/dispatch` at the root.
-  The wrapper adds bun's JUnit reporter (`--reporter=junit --reporter-outfile`) and writes the record of the run under `$RUNNER_TEMP/bun-test-reports/`, at the path of the working directory then the name it is given (`packages/pi-shared/test.xml`, or `scripts-dispatch.xml` at the root):
+- A native bun test step of `ci.yaml`'s run runs its bun test under `.github/scripts/bun_test_run.py`, such as `.github/scripts/bun_test_run.py scripts-dispatch bun test scripts/dispatch` or `.github/scripts/bun_test_run.py scripts-e2e-lib bun run test:e2e-lib` at the root (`ci-job-test.yaml`).
+  A package's suite that runs as a Bazel `bun_test` target, such as `//packages/pi-shared:bun_test`, does not use that wrapper or keep the record this page describes.
+  Its record is the Bazel leg's `bazel-bep-<job>-<unit>-<leg>` artifact, with each target's `test.xml` and `test.log` and the leg's `test-results.jsonl` execution records, which [Which tests a CI job ran](which-tests-a-ci-job-ran.md) describes.
+  The wrapper adds bun's JUnit reporter (`--reporter=junit --reporter-outfile`) and writes the record of the run under `$RUNNER_TEMP/bun-test-reports/`, at the path of the working directory then the name it is given (`scripts-dispatch.xml` for a step at the root):
   the report, `<report>.run` before bun starts, `<report>.t` for a `-t` pattern, and `<report>.exit` once bun has ended, with bun's exit status and error count.
   At status 0 the count is zero, because bun 1.4.4 exits non-zero when its summary counts an error.
   At a non-zero status the count comes from bun's summary.
@@ -29,7 +30,6 @@
   It also refuses a reporter of the command's or the script's own, a `bun run` from a directory with no `package.json`, a `bun run` that names no script, a `package.json` that does not parse, a script name that `package.json` does not have, and a script that is not one `bun test` command (for example, one with a line break).
   bun runs a script at its package's root and gives the reporter flags to the last command alone.
   For a chained `test` script, CI runs each test command under its own wrapper invocation.
-  The "Test dispatch dashboard", "Test Envoy client", "Test pi-legion" and "Test pi-shared" steps check that the package's chained script matches the commands CI runs.
 
 - The job uploads that directory, its hidden files included, as the artifact `bun-test-reports-<job id>` in its step "Keep the bun test reports" (`.github/actions/bun-test-reports-upload`), under `if: always()`, after its last bun test step (after the pool's wait, for a run `harness-pool.sh` starts).
   The job id is the check run id in the job's URL.

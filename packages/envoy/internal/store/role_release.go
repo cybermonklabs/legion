@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
 	"github.com/sjawhar/envoy/internal/bus"
 )
 
@@ -225,8 +226,8 @@ func (r *Registry) releaseReadRoleClaim(ctx context.Context, sessionID, role str
 		// The grant this release read, through the holder's renewals and an adoption, and no
 		// fresh grant, while this release may free it.
 		writes: func(claim RoleClaim) bool { return release.frees(claim, sessionID) && claim.sameGrant(read) },
-		send: func(claim RoleClaim) (uint64, error) {
-			return 0, r.roles().Delete(role, nats.LastRevision(claim.Revision))
+		send: func(ctx context.Context, claim RoleClaim) (uint64, error) {
+			return 0, r.roles().DeleteWithin(ctx, role, jetstream.LastRevision(claim.Revision))
 		},
 		landed: func(claim RoleClaim, _, epoch uint64) { r.forgetRoleHolder(role, claim.Revision, epoch) },
 	})
@@ -298,14 +299,14 @@ func (r *Registry) markRoleClaimHandedBack(ctx context.Context, sessionID, role 
 			return claim.HolderSessionID == sessionID && !claim.HandedBack && claim.sameGrant(read) &&
 				(read.ClientInstanceID == "" || claim.ClientInstanceID == read.ClientInstanceID)
 		},
-		send: func(claim RoleClaim) (uint64, error) {
+		send: func(ctx context.Context, claim RoleClaim) (uint64, error) {
 			marked := claim
 			marked.HandedBack = true
 			data, err := encodeRoleClaim(marked)
 			if err != nil {
 				return 0, err
 			}
-			return r.roles().Update(role, data, claim.Revision)
+			return r.roles().UpdateWithin(ctx, role, data, claim.Revision)
 		},
 		landed: func(_ RoleClaim, revision, epoch uint64) { r.setOwnRoleHolder(role, sessionID, revision, epoch) },
 	})
@@ -372,7 +373,7 @@ func (r *Registry) releaseReadExpiredRoleClaim(ctx context.Context, role string,
 	epoch := r.roleViewEpoch()
 	roles := r.roles()
 	_, _, err := bus.BoundedOn(ctx, roles, func() (struct{}, error) {
-		return struct{}{}, roles.Delete(role, nats.LastRevision(claim.Revision))
+		return struct{}{}, roles.DeleteWithin(ctx, role, jetstream.LastRevision(claim.Revision))
 	})
 	switch {
 	case err == nil:

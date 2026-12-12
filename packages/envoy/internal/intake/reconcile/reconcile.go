@@ -568,7 +568,7 @@ func (r *Reconciler) takeUp(ctx context.Context, writer reads.Writer, client *gi
 		r.forget(head)
 		return nil
 	}
-	answer, err := r.heads.ReadWhole(ctx, client, head)
+	answer, err := r.heads.ReadWhole(ctx, client, head, writer, r.config.Clock.Now)
 	if err != nil {
 		if _, held := reads.Held(err); held || ctx.Err() != nil {
 			return err

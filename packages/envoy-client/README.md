@@ -660,6 +660,15 @@ A granted claim answers `{claimed: true, interest, warnings}`: `warnings` is wha
 says about the claim, each a sentence its caller logs, such as a handover of the replaced session
 it did not make and why, and `[]` when it sent none, as every answer of a listener from before
 the field is.
+`setRole` can opt into `retryUnansweredConditionally`: the first claim keeps its normal rules, and
+a retry after an unanswered attempt requires the role to be unheld or held by the same session
+or the predecessor named by the first claim.
+The client retries connection failures for up to 30 seconds, starting with a 250 ms wait and
+doubling it to at most two seconds. A conditional 503 is returned to the caller unchanged.
+`retryState` preserves the first claim's predecessor and the conditional decision across outer retries.
+An older listener answers the conditional route 405, so the client resumes its normal legacy
+retry rules. An older listener cannot prevent a legacy retry from taking a role another session
+claimed after the unanswered attempt.
 `unregisterSession({sessionID, clientInstanceID?})` deletes the session's registry entry: with an
 instance id the listener deletes it only when the entry carries the same id or none, so a
 departing client instance never deletes the registration a successor instance made under the
@@ -2031,16 +2040,23 @@ the trade and the command exits 1 naming the refusal. With no Dispatch or no cre
 exits 2, naming those variables. It keeps no session's state there, since no session runs it:
 only a refusal made before a credential is resolved, a usage error or AskGate's refusal of a
 write, goes to the ledger of the session the environment names, if any, and a failure of the
-credential, the broker's refusal of the trade among them, or of the request records nothing. For
-a write, the AskGate record of every session the environment names
+credential, the broker's refusal of the trade among them, or of the request records nothing.
+A `GET` and an exact `POST /api/v1/markdown/round-trip` with no query read no AskGate record.
+That POST writes nothing and reads no row: it returns the markdown Dispatch would store for the
+JSON body's `markdown`, through the normal authenticated client.
+The exception includes no other POST, not even `markdown/file-round-trip`, and no path suffix or query.
+For every other request with `--method`, the AskGate record of every session the environment names
 (`ENVOY_SESSION_ID`, `CLAUDE_CODE_SESSION_ID`, `DISPATCH_SESSION_ID`, `CODEX_THREAD_ID`) is read,
-host or no host. Where any of them is on, or cannot be read, it sends only `GET`, and refuses
-every other method before any request with exit 1, naming the `dispatch` command that makes that
-write (`WRITE_ROUTES`), which AskGate reviews; the gate sits in the command itself, under a host
-and with none, and the refusal's ledger line carries AskGate's mark, so pi-envoy counts it. For a
-write, a variable that holds no valid session id (1 to 128 letters, digits, `.`, `_` or `-`) is a
-usage error that names the variable; a `GET` reads no AskGate record. Where every record is off,
-or the environment names no session (CI, a terminal, a script), every method is sent.
+host or no host.
+Where any record is on, or cannot be read, the command refuses the request before any request or
+credential trade with exit 1, naming the `dispatch` command that makes that write (`WRITE_ROUTES`),
+which AskGate reviews.
+The gate sits in the command itself, under a host and with none, and the refusal's ledger line
+carries AskGate's mark, so pi-envoy counts it.
+For such a request, a variable that holds no valid session id (1 to 128 letters, digits, `.`, `_`
+or `-`) is a usage error that names the variable.
+Where every record is off, or the environment names no session (CI, a terminal, a script), every
+method is sent.
 
 A GitHub Actions job runs it with no host plugin. The command is the `bin/dispatch` of
 `@sjawhar/codex-envoy`, which is that package's npm `bin`
@@ -2583,6 +2599,18 @@ a PATCH that fails after the post names the posted message. The result is one li
 `priority cleared` on a clear and `reason posted as message <id> (<ref>)` ahead of a close — and a
 server refusal keeps its `code` (`INVALID_STATUS`, `ISSUE_CLOSED`, `EXTERNAL_LINK_TAKEN`) at the
 head of the thrown message.
+
+`dispatch issue-update --issue <KEY> --remove-external-link <URL>` removes one exact linked URL.
+The command preserves every other link object, its kind and its relative order.
+It sends the remaining set, including `[]` for the last link, in one sequence-fenced PATCH.
+An explicit `--expected-sequence` wins.
+Otherwise the command uses the `last_seq` from the same read that supplied the links and refuses a missing or invalid sequence.
+A URL not linked from the issue exits 1 with `<URL> is not linked from <KEY>. Nothing was sent.`
+Neither refusal sends a PATCH.
+A concurrent update returns `409 ISSUE_CHANGED`, and the command does not retry.
+The removal cannot accompany additions, `--clear-external-links`, a closing reason, `--status done` or status-change options.
+The going catalogue does not take it: it answers `400 GOING_INPUT` before any request and names `dispatch issue-update --remove-external-link`.
+
 Changing an issue's own priority to `0` requires `p0` unless an exception below applies.
 Moves and clears that make work inherit P0 follow the same rule.
 So does `dispatch issue` with no `--priority` under a `--parent` that reads P0.

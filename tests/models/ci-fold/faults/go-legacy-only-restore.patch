@@ -1,0 +1,17 @@
+# go-legacy-only-restore: restrict live-evidence restoration to legacy records only, letting a stale derived record hide another App's failure or a newer failing rerun, violating foldAgrees.
+--- a/packages/envoy/internal/cistore/evidence_bridge.go
++++ b/packages/envoy/internal/cistore/evidence_bridge.go
+@@ -271,12 +271,7 @@ func (s *Store) restores(value evidenceValue, st State) bool {
+ 	if !s.settlementFrom(value, nil, &stale)(&derived) {
+ 		return stale
+ 	}
+-	if derivedExt(st.Ext) == nil {
+-		return true
+-	}
+-	return settlementReady(st) != settlementReady(derived) || st.Hash() != derived.Hash() ||
+-		!maps.Equal(groupsOf(st, settledPlacement(st)), groupsOf(derived, settledPlacement(derived))) ||
+-		!slices.Equal(st.Ext.UnresolvedRuns, derived.Ext.UnresolvedRuns)
++	return derivedExt(st.Ext) == nil
+ }
+ 
+ // bridge folds each pull request's record of records into value, by check-run id and in R3's order

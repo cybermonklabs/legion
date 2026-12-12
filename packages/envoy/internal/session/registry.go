@@ -291,21 +291,23 @@ type sessionRegistryOpts struct {
 	clock         envoyclock.Clock
 	lifecycle     *LifecycleCounts
 	nativeSettled func(error)
-	// bucketWrap wraps the session bucket's legacy handle (WithSessionBucketWrap), nil unless a
-	// test sets it.
-	bucketWrap func(nats.KeyValue) nats.KeyValue
+	// bucketWrap wraps the session bucket's handle (WithSessionBucketWrap), nil unless a test sets
+	// it.
+	bucketWrap func(bus.KeyValue) bus.KeyValue
 }
 
 func WithSessionReplicas(n int) SessionRegistryOption {
 	return func(o *sessionRegistryOpts) { o.replicas = n }
 }
 
-// WithSessionBucketWrap wraps the legacy handle of the session bucket OpenSessionRegistry opens, so
-// a test sees or holds each call the registry makes through it: wrap is given the handle
-// bus.EnsureKeyValue opened, and what it answers is paired with that handle's own connection
-// (bus.NewKeyValue). A watcher's move to another connection (Rewatch) opens a handle of its own,
-// which the wrap does not reach. The listener passes none.
-func WithSessionBucketWrap(wrap func(nats.KeyValue) nats.KeyValue) SessionRegistryOption {
+// WithSessionBucketWrap wraps the handle of the session bucket OpenSessionRegistry opens, so a test
+// sees or holds each call the registry makes through it: wrap is given the handle
+// bus.EnsureKeyValue opened, and answers the handle the registry uses in its place, which a test
+// builds over the given handle's own jetstream handle and connection (bus.NewKeyValue), wrapping
+// its legacy handle and the jetstream handle a write under its caller's context goes through
+// (bus.KeyValue.WatchHandle) alike. A watcher's move to another connection (Rewatch) opens a
+// handle of its own, which the wrap does not reach. The listener passes none.
+func WithSessionBucketWrap(wrap func(bus.KeyValue) bus.KeyValue) SessionRegistryOption {
 	return func(o *sessionRegistryOpts) { o.bucketWrap = wrap }
 }
 
@@ -626,7 +628,7 @@ func OpenSessionRegistry(ctx context.Context, conn *nats.Conn, options ...Sessio
 		return nil, err
 	}
 	if opts.bucketWrap != nil {
-		kv = bus.NewKeyValue(opts.bucketWrap(kv.Legacy()), kv.WatchHandle(), kv.Streams())
+		kv = opts.bucketWrap(kv)
 	}
 	// The deployment's maximum age is written before the bucket's own is read, so the TTL below is
 	// the age the bucket carries from here on. A bucket created by an older build at the 5-minute
@@ -1226,11 +1228,13 @@ func readLatest(ctx context.Context, kv bus.KeyValue, sessionID string, fromLead
 // caller put in it (SessionEntry.unknown, encodeSessionEntry), each caller deciding which keys of
 // the record it read it keeps, written as an Update at revision, the revision of the key's
 // newest entry its caller read, and never as a create (write says why), waiting no longer than ctx
-// (bus.BoundedOn), and put in the copy through epoch once it lands (kvwatch.Copy.Put), so a write
-// made through a handle on a bucket since recreated is dropped rather than fencing out the new
-// bucket's rows. written is the revision it landed at. lost reports a write another writer landed
-// first, as bus.IsCASConflict reads it (it reads a replicated bucket's answer too): the entry is
-// left as that writer wrote it, and the error is nil.
+// (bus.BoundedOn) and sent under it (bus.KeyValue.UpdateWithin), so no part of it is sent once ctx
+// has ended, while the lag of a deadline's timer stays under 100 ms, and put in the copy through
+// epoch once it lands (kvwatch.Copy.Put), so a write made through a handle on a bucket since
+// recreated is dropped rather than fencing out the new bucket's rows. written is the revision it
+// landed at. lost reports a write another writer landed first, as bus.IsCASConflict reads it (it
+// reads a replicated bucket's answer too): the entry is left as that writer wrote it, and the
+// error is nil.
 //
 // starts is true only for a registration whose winning prior read found no registration. Other
 // callers pass false. Accounting runs beside the successful native Update, not its caller's
@@ -1255,7 +1259,7 @@ func (r *SessionRegistry) writeEntryAt(ctx context.Context, kv bus.KeyValue, epo
 		if settled := r.nativeSettled; settled != nil {
 			defer func() { settled(nativeErr) }()
 		}
-		at, nativeErr = kv.Update(sessionID, buf, revision)
+		at, nativeErr = kv.UpdateWithin(ctx, sessionID, buf, revision)
 		if nativeErr == nil && starts {
 			r.lifecycle.started()
 		}

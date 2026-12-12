@@ -41,6 +41,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -71,6 +72,9 @@ type Writer interface {
 	RecordRuns(context.Context, []contracts.CIObservation) (bool, error)
 	RecordSuite(context.Context, contracts.CIObservation) (bool, error)
 	RecordStatus(context.Context, contracts.StatusObservation) (bool, error)
+	EvidenceSeq(context.Context, cievidence.Head) (uint64, error)
+	RecordAnswer(context.Context, cievidence.ReadAnswer) (uint64, bool, error)
+	RecordPartialAnswer(context.Context, cievidence.ReadAnswer, string) (uint64, error)
 	CarriesHead(owner, repo, number, sha string) (cistore.Carriage, error)
 	VerifyRequests(context.Context) ([]contracts.CIVerifyRequest, error)
 	MarkVerified(context.Context, contracts.CIHead, uint64, int64) (bool, error)

@@ -86,7 +86,8 @@ func (p *Processor) openReads() error {
 	watch := p.verifyWatch
 	marked := p.buckets.ciState.MarkedBy(bus.IntakeProcessorMark)
 	open := func() (reads.Writer, error) {
-		return cistore.OpenWriter(nil, nil, p.config.Logger, watch, cistore.WithWriterKeyValue(marked), cistore.WithWriterClock(p.config.Clock))
+		return cistore.OpenWriter(nil, nil, p.config.Logger, watch, cistore.WithWriterKeyValue(marked),
+			cistore.WithWriterClock(p.config.Clock), cistore.WithWriterEvidenceBucket(p.buckets.evidence))
 	}
 	p.pulls = reads.NewPulls()
 	p.answers, err = reads.New(reads.Config{

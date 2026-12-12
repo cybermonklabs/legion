@@ -1,0 +1,20 @@
+kind: Added
+body: |-
+  The setting `ENVOY_CI_REVISIONS` (`on` or `off`, default `off`) has the GitHub webhook
+  listener's revision loop publish one revision of a head's CI evidence record for each change, its
+  JSON compressed with deflate, on `envoy.ci.revisions.<owner>.<repo>.<head SHA>` into the stream
+  `ENVOY_CI_REVISIONS`, in the order of the head's sequence, from one process at a time, the holder
+  of the evidence bucket's `ci.loop` lease. A head owes two revisions at most, and a third change
+  waits; with `off`, and while no stream or grant takes them, revisions stay owed. Only
+  `WebhookListenerHostPermissions` and the auth service's `webhook-listener` kind may publish
+  `envoy.ci.revisions.>`, which changes the rendered user of a hub's webhook listener
+  (`packages/envoy/infra/docs/nats-hub.md`). Every loop, whatever the setting, expires a head's
+  source series seven days after its last change, and logs `ci revisions hour` for each repository
+  each hour with that hour's counts and `ci revision expired` for each expiry
+  (`packages/envoy/deploy/README.md` lists each line). The fold logs `ci legacy guard seeded` for
+  each head whose runs it holds until a read returns them, and the listener's `/metrics` gains
+  `envoy_ci_legacy_guard_heads`, `envoy_ci_legacy_guard_oldest_age_seconds` and
+  `envoy_ci_legacy_guard_unreadable_heads`.
+time: 2026-12-11T18:18:27Z
+custom:
+    Issue: pr8560

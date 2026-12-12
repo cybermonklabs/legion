@@ -755,7 +755,7 @@ func (z *summarizer) settle(pub Publisher, logger *logging.Logger, key string, c
 	// ClaimSettlement marked the claim Verify inside its compare-and-swap exactly where it waits
 	// for a GitHub read: verify on, and not a claim that settles the head again (resettles).
 	if state.Claim.Verify {
-		z.ask(logger, key, state.head(), now, waitFor(state, now))
+		z.ask(logger, key, state.head(), now, firstWaitFor(state, now))
 		return
 	}
 	z.publish(pub, logger, key, state.SHA, state.Generation, hash, state.Claim.ID, state.Claim.ClaimedAt, 0, now)
@@ -774,6 +774,7 @@ const (
 	publishUnread
 	publishRefused
 	publishFailed
+	publishStopped // giveUp already retained or ended the wait
 )
 
 // publish publishes the settlement of key's record under the identified claim this loop holds, of
@@ -786,11 +787,11 @@ const (
 // the claim is kept. requested is the revision of the episode's one verify request
 // (verifyWait.requested), which an answer must reach however late it comes, and zero where verify
 // is off or the claim settles the head again with no request (resettles). A requested publication
-// also needs a matching local wait carrying the same claimID. The settlement is built from the
-// record the authorization point (ClaimStillHeld) read fresh from the stream's leader: every
-// publication needs readiness and the exact claim as this loop wrote it, and a requested one needs
-// an answer at or past its request. sha names the head in the line a failed read logs. A
-// publication that succeeded logs `checks settlement published`, one INFO line naming the head, the
+// also needs a matching local wait carrying the same claimID. A verify publication binds
+// the exact first Payload and completed authorization in markPublishing's CAS. Its later
+// leader read fences ownership and readiness, but publishes those bound bytes unchanged.
+// A recovery whose first Payload cannot be proved stops the episode rather than rerendering it.
+// A publication that succeeded logs `checks settlement published`, one INFO line naming the head, the
 // generation and snapshot it settled, whether it superseded an earlier settlement of the record,
 // and requested as `verify_request`, the revision of the claim's verify request, so a settlement
 // that never became a role message is shown to have left the listener; a publication refused or
@@ -802,21 +803,71 @@ func (z *summarizer) publish(pub Publisher, logger *logging.Logger, key, sha str
 	if claimID == "" {
 		return publishRefused
 	}
+	own := SettlementClaim{ID: claimID, Generation: generation, Hash: snapshot, ClaimedAt: claimedAt}
+	var wait verifyWait
 	if requested != 0 {
-		wait, waiting := z.waitOf(key)
-		if !waiting || wait.requested != requested || wait.generation != generation || wait.hash != snapshot || wait.claimID != claimID {
+		var waiting bool
+		wait, waiting = z.waitOf(key)
+		if !waiting || wait.requested != requested || wait.generation != generation || wait.hash != snapshot || wait.claimID != claimID ||
+			wait.claimedAt != claimedAt {
 			return publishRefused
 		}
 	}
 	state, held, err := store.ClaimStillHeld(key, generation, snapshot, claimID, claimedAt, requested, now, z.debounce)
+	if err == nil && held && store.evidence.Opened() {
+		var bridged bool
+		if bridged, err = store.bridgeBeforePublish(state); err == nil && bridged {
+			state, held, err = store.ClaimStillHeld(key, generation, snapshot, claimID, claimedAt, requested, now, z.debounce)
+		}
+	}
 	if err != nil {
 		logger.Warn("checks claim verification failed", slog.String("error", err.Error()), slog.String("sha", sha))
 		return publishUnread
 	}
-	if !held {
+	if !held || !sameClaim(*state.Claim, own) {
 		return publishRefused
 	}
-	env, err := settlementEnvelope(state, contracts.NowMillis())
+	var env contracts.Envelope
+	if state.Claim.Verify {
+		if store.markHook != nil {
+			store.markHook(false)
+		}
+		var marked bool
+		state, env, marked, err = store.markPublishing(key, own, requested, wait.stream, now, z.debounce, wait.bound)
+		if err != nil {
+			if errors.Is(err, errPublicationHistory) || errors.Is(err, bus.ErrTooLarge) {
+				if row, cached := store.cached(key); cached {
+					z.giveUp(logger, key, row, wait, now, err.Error())
+					return publishStopped
+				}
+			}
+			logger.Warn("checks publishing mark failed", slog.String("error", err.Error()), slog.String("sha", sha))
+			return publishUnread
+		}
+		if !marked {
+			return publishRefused
+		}
+		wait.bound = true
+		z.keepWait(key, wait)
+		if store.markHook != nil {
+			store.markHook(true)
+		}
+		fenced, held, err := store.ClaimStillHeld(key, generation, snapshot, claimID, claimedAt, requested, store.clock.Now().UnixMilli(), z.debounce)
+		if err != nil {
+			logger.Warn("checks claim verification failed", slog.String("error", err.Error()), slog.String("sha", sha))
+			return publishUnread
+		}
+		if !held || !sameClaim(*fenced.Claim, own) {
+			return publishRefused
+		}
+		if !fenced.markCounts(snapshot) || fenced.Ext.Publishing.Receipt == nil ||
+			*fenced.Ext.Publishing.Receipt != *state.Ext.Publishing.Receipt {
+			z.giveUp(logger, key, cachedOf(fenced, 0), wait, now, errPublicationHistory.Error())
+			return publishStopped
+		}
+	} else {
+		env, err = settlementEnvelope(state, contracts.NowMillis())
+	}
 	if err != nil {
 		logger.Error("checks payload failed", slog.String("error", err.Error()))
 		return publishEnded
@@ -851,15 +902,20 @@ func (z *summarizer) publish(pub Publisher, logger *logging.Logger, key, sha str
 		)
 		return publishFailed
 	}
+	var recordSeq uint64
+	if state.Ext != nil {
+		recordSeq = state.Ext.EvidenceSeq
+	}
 	logger.Info("checks settlement published",
 		slog.String("owner", state.Owner),
 		slog.String("repo", state.Repo),
 		slog.String("number", state.Number),
 		slog.String("sha", state.SHA),
 		slog.Uint64("generation", state.Generation),
-		slog.String("snapshot", snapshot),
+		slog.String("snapshot", own.Hash),
 		slog.Bool("superseded", state.EmittedCount > 0),
 		slog.Uint64("verify_request", requested),
+		slog.Uint64("record_seq", recordSeq),
 	)
 	marked, err := store.MarkSettled(key, state)
 	if err != nil {

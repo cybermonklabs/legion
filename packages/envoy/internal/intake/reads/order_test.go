@@ -19,11 +19,16 @@ import (
 	"time"
 
 	"github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
 
+	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/internal/cistore"
+	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/intake/proctest"
 	"github.com/sjawhar/envoy/internal/intake/reads"
+	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -370,12 +375,51 @@ func (w firstListing) VerifyRequests(ctx context.Context) ([]contracts.CIVerifyR
 // A read request of a head the fold holds no record of, a merged head at any age, is answered
 // with a whole read (R10): the read request of cybermonklabs/legion#5874's merged head, which the
 // processor's record names closed, its check runs, check suites and statuses served from GitHub's
-// captured answers, is read whole, written through the fold, and deleted. The fold's revision
-// marked complete is INFRA-8376's ENVOY_CI_REVISIONS, which this branch does not hold.
+// captured answers, is read whole, written through the fold, and deleted. The real revision loop
+// publishes that read's complete revision on the provisioned ENVOY_CI_REVISIONS stream.
 func TestAReadOfAnUnknownHeadIsAnsweredByARevisionMarkedComplete(t *testing.T) {
 	t.Parallel()
 	r := newRig(t, 0)
 	head := contracts.CIHead{Owner: legionOwner, Repo: "legion", Number: "5874", SHA: "1fd857bf3fa19f73c0aa61a2ac7b0a46a3c0294b"}
+	proctest.ProvisionCIRevisions(t, r.conn, 1)
+	evidence, err := cistore.OpenEvidenceBucket(r.ctx, r.conn, r.js)
+	if err != nil {
+		t.Fatal(err)
+	}
+	logger := logging.New("complete-read")
+	watch := cistore.NewVerifyWatch(logger)
+	t.Cleanup(func() { watch.End(testwait.Context(t)) })
+	// Keep the read's fake timestamps, but let the fold's CAS retries and loop timers run
+	// without advancing the reads' request pacing and backoff clock.
+	stamps := clocktest.WithNow(clock.Real(), r.clock.Now)
+	r.open = func() (reads.Writer, error) {
+		return cistore.OpenWriter(r.conn, r.js, logger, watch,
+			cistore.WithWriterClock(stamps), cistore.WithWriterEvidenceBucket(evidence))
+	}
+	fold, err := cistore.Open(r.ctx, r.conn, logger, cistore.WithReplicas(1),
+		cistore.WithClock(stamps), cistore.WithEvidenceBucket(evidence))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(fold.StopWatch)
+	js, err := jetstream.New(r.conn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	send, err := cistore.CIRevisionsSetting("on")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	loop, err := cistore.StartRevisionLoop(ctx, fold, cistore.RevisionLoopConfig{Revisions: js, Send: send})
+	if err != nil {
+		cancel()
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		cancel()
+		testwait.Receive(t, "the revision loop to stop", loop.Done())
+	})
 	commits := "/repos/" + head.Owner + "/" + head.Repo + "/commits/" + head.SHA
 	r.github.Capture(commits+"/check-runs", 1, "head-merged-check-runs.txt")
 	r.github.Capture(commits+"/check-suites", 1, "head-merged-check-suites.txt")
@@ -406,7 +450,35 @@ func TestAReadOfAnUnknownHeadIsAnsweredByARevisionMarkedComplete(t *testing.T) {
 		t.Fatalf("the record holds %d checks, want the %d names GitHub's runs hold", len(state.Checks), want)
 	}
 	t.Run("a revision marked complete", func(t *testing.T) {
-		t.Skip("waits on INFRA-8376: its re-keyed fold and the revisions of ENVOY_CI_REVISIONS, which mark a revision complete, are not on this branch")
+		consumer, err := js.Consumer(testwait.Context(t), cievidence.RevisionsStream, cievidence.DispatchDurable)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for {
+			batch, err := consumer.Fetch(1, jetstream.FetchContext(testwait.Context(t)))
+			if err != nil {
+				t.Fatal(err)
+			}
+			for msg := range batch.Messages() {
+				revision, err := cievidence.DecodeRevision(msg.Subject(), msg.Data())
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := msg.DoubleAck(testwait.Context(t)); err != nil {
+					t.Fatal(err)
+				}
+				if revision.Head() != (cievidence.Head{Owner: head.Owner, Repo: head.Repo, SHA: head.SHA}) || !revision.Complete {
+					continue
+				}
+				if !revision.AnswersRead || len(revision.Record.CheckRuns) < len(state.Checks) {
+					t.Fatalf("the complete revision does not carry the whole read: %+v", revision)
+				}
+				return
+			}
+			if err := batch.Error(); err != nil {
+				t.Fatal(err)
+			}
+		}
 	})
 }
 

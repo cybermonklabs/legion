@@ -20,8 +20,9 @@ import (
 // listenerBasePublish is the publish grant every user that runs a listener holds for
 // example-host-a, written out by hand from Envoy's names as they stand: every notification topic
 // (the stream's subjects, the role lanes, every exception lane and any ad-hoc topic) but the two
-// lanes listenerDeny names, the stream (its stored-message get, `bus.Client.NextStoredMessage`)
-// and its own durable, then each bucket in turn, then the listener state bucket's stream info,
+// lanes listenerDeny names, the stream (its stored-message get, `bus.Client.NextStoredMessage`),
+// its own durable, JetStream's account info and stream names (`$JS.API.STREAM.NAMES`), then each
+// bucket in turn, then the listener state bucket's stream info,
 // create and update and its reads and writes of the machine's own lease, hand-back marks and
 // ledger alone, then the last-seen bucket's stream info, create and update and its reads and
 // writes of every session's last-seen record, then the interest bucket's purge and the
@@ -39,6 +40,7 @@ var listenerBasePublish = []string{
 	"$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.listener-example-host-a",
 	"$JS.ACK.ENVOY_NOTIFICATIONS.listener-example-host-a.>",
 	"$JS.API.INFO",
+	"$JS.API.STREAM.NAMES",
 	"$JS.API.STREAM.INFO.KV_envoy_interests",
 	"$JS.API.STREAM.CREATE.KV_envoy_interests",
 	"$JS.API.STREAM.UPDATE.KV_envoy_interests",
@@ -139,22 +141,10 @@ var sessionConsumerPublish = []string{
 // host set, the session's set and the edge set hold none of it.
 const namesRead = "$JS.API.CONSUMER.NAMES.ENVOY_NOTIFICATIONS"
 
-// taskBucketReadPublish are the reads of the Legion daemons' task bucket that ListenerPermissions
-// alone adds after the read of the stream's consumer names (its stream's info, its direct and
-// stored-message gets, its watch's consumer create and delete, and their flow-control replies): no
-// create, update or write of the bucket.
-var taskBucketReadPublish = []string{
-	"$JS.API.STREAM.INFO.KV_legion_tasks",
-	"$JS.API.DIRECT.GET.KV_legion_tasks.>",
-	"$JS.API.STREAM.MSG.GET.KV_legion_tasks",
-	"$JS.API.CONSUMER.CREATE.KV_legion_tasks.>",
-	"$JS.API.CONSUMER.DELETE.KV_legion_tasks.>",
-	"$JS.FC.KV_legion_tasks.>",
-}
-
 // censusPublish are the census bucket's calls the listener's census store makes (natsgrant.Census),
-// which ListenerPermissions alone adds after the task bucket's reads: the bucket's KV calls with its
-// create and the keeper's raise, and the purge of its stream that the store's marker pass sends.
+// which ListenerPermissions alone adds after the read of the stream's consumer names: the bucket's
+// KV calls with its create and the keeper's raise, and the purge of its stream that the store's
+// marker pass sends.
 var censusPublish = []string{
 	"$JS.API.STREAM.INFO.KV_envoy_census",
 	"$JS.API.STREAM.CREATE.KV_envoy_census",
@@ -178,9 +168,9 @@ var selectionBucketPublish = []string{
 }
 
 // listenerPublish is the listener's own publish grant: the base grant, then the session consumers'
-// calls, then the read of the stream's consumer names, then the task bucket's reads, then the
-// census bucket's calls, then the selection bucket's.
-var listenerPublish = slices.Concat(listenerBasePublish, sessionConsumerPublish, []string{namesRead}, taskBucketReadPublish, censusPublish, selectionBucketPublish)
+// calls, then the read of the stream's consumer names, then the census bucket's calls, then the
+// selection bucket's.
+var listenerPublish = slices.Concat(listenerBasePublish, sessionConsumerPublish, []string{namesRead}, censusPublish, selectionBucketPublish)
 
 // listenerSubscribe is the listener's subscribe grant for example-host-a: reply inboxes, then the
 // role lanes in the machine's queue group and in the one every listener shares.
@@ -210,14 +200,44 @@ func TestListenerHostPermissions(t *testing.T) {
 	}, core.ListenerHostPermissions("example-host-a"))
 }
 
-// The webhook listener's set is the listener-host set with GitHub's lane taken off its deny: the
-// listener that receives GitHub's webhook publishes every GitHub event, and still no Dispatch event.
+// The webhook listener's set is the listener-host set with GitHub's lane taken off its deny and the
+// CI revisions' subjects after its publish list: the listener that receives GitHub's webhook
+// publishes every GitHub event, and its revision loop each head's CI revision into the stream
+// ENVOY_CI_REVISIONS, and it still publishes no Dispatch event.
 func TestWebhookListenerHostPermissions(t *testing.T) {
 	t.Parallel()
 	require.Equal(t, core.Permissions{
-		Publish:   core.Rules{Allow: listenerPublish, Deny: []string{"notifications.dispatch.>"}},
+		Publish:   core.Rules{Allow: append(append([]string{}, listenerPublish...), "envoy.ci.revisions.>"), Deny: []string{"notifications.dispatch.>"}},
 		Subscribe: core.Rules{Allow: append(append([]string{}, listenerSubscribe...), "notifications.>")},
 	}, core.WebhookListenerHostPermissions("example-host-a"))
+}
+
+// Only the webhook listener's set publishes the CI revisions, envoy.ci.revisions.<owner>.<repo>.<head
+// SHA>, which that listener's revision loop sends into the stream ENVOY_CI_REVISIONS, and it
+// publishes every head's: every other set holds no publish entry, and no set a subscribe entry, that
+// any of those subjects matches, by nats-server's rule for two subjects one literal subject could
+// both match (SubjectsCollide), a queue group's subscribe entry included. natsgrant's
+// TestOnlyTheWebhookListenerPublishesTheCIRevisions holds the same over every grant natsgrant
+// builds, the auth service's webhook-listener kind's among them.
+func TestOnlyTheWebhookListenersSetPublishesTheCIRevisions(t *testing.T) {
+	t.Parallel()
+	const revisions = "envoy.ci.revisions.>"
+	for name, p := range permissionSets(t) {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			writer := name == "webhook listener host"
+			require.Equal(t, writer, publishes(p.Publish, "envoy.ci.revisions.o.r.sha"), "the %s set publishes a head's CI revision", name)
+			require.Equal(t, writer, slices.Contains(p.Publish.Allow, revisions), "the %s set publishes every head's CI revisions, %s", name, revisions)
+			for _, entry := range slices.Concat(p.Publish.Deny, p.Subscribe.Allow, p.Subscribe.Deny) {
+				require.False(t, natsserver.SubjectsCollide(strings.Fields(entry)[0], revisions), "the %s set's entry %q reaches %s", name, entry, revisions)
+			}
+			if !writer {
+				for _, entry := range p.Publish.Allow {
+					require.False(t, natsserver.SubjectsCollide(entry, revisions), "the %s set's publish entry %q reaches %s", name, entry, revisions)
+				}
+			}
+		})
+	}
 }
 
 // TestOnlyDispatchMayPublishItsLane (lanes_test.go) reads the webhook listener's set through
@@ -696,23 +716,16 @@ func TestTheTaskBucketMatcherAdmitsWhatNATSAdmits(t *testing.T) {
 	}
 }
 
-// The listener's two sets hold the task bucket's reads and none of its writes.
-func TestListenerPermissionsReadTheTaskBucketAndWriteNothingOfIt(t *testing.T) {
+func TestListenerPermissionsHoldNoTaskBucketGrant(t *testing.T) {
 	t.Parallel()
 	for name, p := range map[string]core.Permissions{
-		"listener":      core.ListenerPermissions("example-host-a"),
-		"listener host": core.ListenerHostPermissions("example-host-a"),
+		"listener":              core.ListenerPermissions("example-host-a"),
+		"listener host":         core.ListenerHostPermissions("example-host-a"),
+		"webhook listener host": core.WebhookListenerHostPermissions("example-host-a"),
 	} {
-		require.Subset(t, p.Publish.Allow, taskBucketReadPublish, "the %s set", name)
-		for _, call := range []string{
-			"$JS.API.STREAM.CREATE.KV_legion_tasks",
-			"$JS.API.STREAM.UPDATE.KV_legion_tasks",
-			"$KV.legion_tasks.legion-example-infra-1-implementer",
-		} {
-			for _, entry := range p.Publish.Allow {
-				require.False(t, subjectAdmits(entry, call), "the %s set's entry %q admits %q", name, entry, call)
-			}
-		}
+		t.Run(name, func(t *testing.T) {
+			requireNoTaskBucketGrant(t, p)
+		})
 	}
 }
 
@@ -736,10 +749,6 @@ func TestSessionPermissionsHoldNoTaskBucketGrant(t *testing.T) {
 	requireNoTaskBucketGrant(t, core.SessionPermissions())
 }
 
-// An edge listener's user holds nothing of the task bucket, though its set is the listener's with
-// the edge's changes: one bucket holds every project's claims, under keys no grant can hold to the
-// edge's projects, and the listener's reads carry the bucket's direct get, which the edge holds of
-// no bucket.
 func TestEdgePermissionsHoldNoTaskBucketGrant(t *testing.T) {
 	t.Parallel()
 	for _, projects := range [][]string{{"PRIV"}, {"OTHER", "PRIV"}} {

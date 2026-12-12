@@ -956,9 +956,10 @@ func TestIdentifiedVerifyClaimPublishCrashRecoveryPreservesIdentityAndFencesEarl
 	if err != nil || !held {
 		t.Fatalf("first holder ClaimStillHeld before crash = (%t, %v), want true, nil", held, err)
 	}
-	firstEnv, err := settlementEnvelope(authorized, firstNow)
-	if err != nil {
-		t.Fatalf("first settlementEnvelope: %v", err)
+	request := listedRequest(t, h.writer, h.request)
+	authorized, firstEnv, marked, err := h.s.markPublishing(verifyRecordKey, *authorized.Claim, h.request, request.Stream, firstNow, 0, false)
+	if err != nil || !marked {
+		t.Fatalf("first holder markPublishing before crash = (%t, %v), want true, nil", marked, err)
 	}
 	// The first holder published firstEnv and stopped before calling MarkSettled.
 	if err := h.pub.Publish(firstEnv); err != nil {

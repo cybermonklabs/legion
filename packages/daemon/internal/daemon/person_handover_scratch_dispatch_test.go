@@ -286,6 +286,7 @@ type personHandoverRig struct {
 	github           string
 	rt               *fake.Runtime
 	d                *daemon
+	owedPasses       *owedPassTimer
 	architects       map[string]rigArchitect
 	handovers        handoverHold
 	tune             func(*overrides)
@@ -546,6 +547,13 @@ func (r *personHandoverRig) boot() {
 	o.beforeStartTask = r.handovers.before
 	if r.tune != nil {
 		r.tune(&o)
+	}
+	hearOwedPasses := o.owedPasses
+	o.owedPasses = func(timer *owedPassTimer) {
+		r.owedPasses = timer
+		if hearOwedPasses != nil {
+			hearOwedPasses(timer)
+		}
 	}
 	r.rt = rt
 	var logged io.Writer = r.logs

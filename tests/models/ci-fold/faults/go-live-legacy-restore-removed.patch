@@ -1,0 +1,12 @@
+# go-live-legacy-restore-removed: remove full live-evidence restoration before claim and publish while retaining the per-run gate, violating foldAgrees.
+--- a/packages/envoy/internal/cistore/evidence_bridge.go
++++ b/packages/envoy/internal/cistore/evidence_bridge.go
+@@ -246,7 +246,7 @@ func (s *Store) bridgeRead(ctx context.Context, st State) (bool, error) {
+ 	if err != nil {
+ 		return false, err
+ 	}
+-	if value.accountsFor(st) && !value.gatesPublish(st) && !s.restores(value, st) {
++	if value.accountsFor(st) && !value.gatesPublish(st) {
+ 		if value.AskReason != "" {
+ 			return false, s.renewAsk(ctx, head, value.AskReason)
+ 		}

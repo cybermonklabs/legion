@@ -1,0 +1,8 @@
+kind: Changed
+body: |-
+  `envoy_subscribe`'s topic guide says that the skipped group of a `pr.<n>.checks` settlement names
+  each check whose run GitHub concluded `skipped`, which ran nothing on that commit, or `neutral`,
+  which ran and proved nothing, where it said only that a skipped check ran nothing.
+time: 2026-12-11T18:18:32Z
+custom:
+    Issue: pr8560

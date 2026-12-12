@@ -18,7 +18,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	mergecancel "github.com/sjawhar/envoy/internal/dispatch/mergewindow/cancel"
-	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
 	"github.com/sjawhar/envoy/internal/dispatch/redeliver"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -115,16 +114,25 @@ func (startup *startupState) startGitHubLoops() (closeWatch func()) {
 	ciInstance := &registeredInstance{}
 	// The CI reconciler's writers share one verify requests watch for the process's life.
 	ciVerifyWatch := newCIVerifyWatch()
-	// The closure reads startup.exitDeadline when main's deferred call runs it, after serve sets it
-	// on the serving path; a boot return reads zero and keeps endCIVerifyWatch's 5 s cap.
-	closeWatch = func() { endCIVerifyWatch(ciVerifyWatch.End, startup.exitDeadline) }
+	evidenceClient, err := startup.ciEvidenceClient()
+	if err != nil {
+		slog.Error("dispatch: connect the CI evidence client", "error", err)
+		os.Exit(1)
+	}
+	// The closure reads the serving path's exit deadline; a boot return keeps the 5 s cap.
+	closeWatch = func() {
+		endCIVerifyWatch(ciVerifyWatch.End, startup.exitDeadline)
+		if evidenceClient != nil {
+			closeNATSOnExit("ci-evidence", evidenceClient.Close)
+		}
+	}
 	returned := false
 	defer func() {
 		if !returned {
 			closeWatch()
 		}
 	}()
-	reconciler, err := ciReconciler(natsClient, database, appCfg, boot.GitHubAPIBase, boot.VerdictAppID, ciReconcileInterval, ciInstance, gitHubCalls, ciVerifyWatch, startup.renames)
+	reconciler, err := ciReconciler(natsClient, evidenceClient, database, appCfg, boot.GitHubAPIBase, boot.VerdictAppID, ciReconcileInterval, ciInstance, gitHubCalls, ciVerifyWatch, startup.renames)
 	if err != nil {
 		slog.Error("dispatch: open the CI reconcile pass", "error", err)
 		os.Exit(1)
@@ -203,7 +211,7 @@ func (startup *startupState) startGitHubLoops() (closeWatch func()) {
 		evaluator := &mergewindow.Evaluator{
 			Pool:      database.Pool,
 			GitHub:    appCtx.GitHub(),
-			Worker:    conflicts.NewClient(boot.MergeWindowWorkerURL, nil),
+			Worker:    appCtx.ConflictWorker(),
 			Repos:     mergeWindow,
 			QueueCaps: boot.MergeWindowQueueCaps,
 			Log:       slog.Default(),

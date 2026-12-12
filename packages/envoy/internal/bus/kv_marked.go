@@ -131,6 +131,14 @@ func lastRevision(revision uint64) fence {
 // is nats.go's legacy publish's (legacyPublishAnswer); a conflict is left for each write to name
 // as nats.go names its own.
 func (kv KeyValue) publishMarked(key string, value []byte, op nats.KeyValueOp, fence fence) (uint64, error) {
+	ctx, cancel := clock.WithShownTimeout(kv.owner.ownClock(), context.Background(), kv.owner.jetStreamWait())
+	defer cancel()
+	return kv.publishMarkedWithin(ctx, key, value, op, fence)
+}
+
+// publishMarkedWithin is publishMarked under ctx, which callers of the *Within methods bound each
+// send by.
+func (kv KeyValue) publishMarkedWithin(ctx context.Context, key string, value []byte, op nats.KeyValueOp, fence fence) (uint64, error) {
 	if !natsKeyValid(key) {
 		return 0, nats.ErrInvalidKey
 	}
@@ -147,8 +155,6 @@ func (kv KeyValue) publishMarked(key string, value []byte, op nats.KeyValueOp, f
 	if fence.named {
 		msg.Header.Set(nats.ExpectedLastSubjSeqHdr, strconv.FormatUint(fence.revision, 10))
 	}
-	ctx, cancel := clock.WithShownTimeout(kv.owner.ownClock(), context.Background(), kv.owner.jetStreamWait())
-	defer cancel()
 	ack, err := kv.streams.PublishMsg(ctx, msg)
 	if err != nil {
 		return 0, legacyPublishAnswer(err)
@@ -210,11 +216,18 @@ func revisionMismatch(err error) error {
 // and a read that fails is named as the read's failure, not as a value the key holds, so a caller
 // never takes a create that a transport or a grant stopped for a key another write holds.
 func (kv KeyValue) markedCreate(key string, value []byte) (uint64, error) {
-	revision, err := kv.publishMarked(key, value, nats.KeyValuePut, at(0))
+	ctx, cancel := clock.WithShownTimeout(kv.owner.ownClock(), context.Background(), kv.owner.jetStreamWait())
+	defer cancel()
+	return kv.markedCreateWithin(ctx, key, value)
+}
+
+// markedCreateWithin is markedCreate under ctx.
+func (kv KeyValue) markedCreateWithin(ctx context.Context, key string, value []byte) (uint64, error) {
+	revision, err := kv.publishMarkedWithin(ctx, key, value, nats.KeyValuePut, at(0))
 	if !wrongLastSequence(err) {
 		return revision, err
 	}
-	newest, readErr := kv.NewestFromLeader(context.Background(), key)
+	newest, readErr := kv.NewestFromLeader(ctx, key)
 	switch {
 	case errors.Is(readErr, nats.ErrKeyNotFound), readErr == nil && newest.Operation() == nats.KeyValuePut:
 		return 0, fmt.Errorf("%w: %w", err, nats.ErrKeyExists)
@@ -222,7 +235,7 @@ func (kv KeyValue) markedCreate(key string, value []byte) (uint64, error) {
 		return 0, fmt.Errorf("create key %s of KV bucket %s: the write at revision 0 met a message of the key (%v), and the read of that message failed: %w",
 			key, kv.Bucket(), err, readErr)
 	}
-	revision, err = kv.publishMarked(key, value, nats.KeyValuePut, at(newest.Revision()))
+	revision, err = kv.publishMarkedWithin(ctx, key, value, nats.KeyValuePut, at(newest.Revision()))
 	if wrongLastSequence(err) {
 		return 0, fmt.Errorf("%w: %w", err, nats.ErrKeyExists)
 	}

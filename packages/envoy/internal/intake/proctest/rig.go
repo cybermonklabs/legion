@@ -16,7 +16,9 @@ import (
 	"time"
 
 	natsgo "github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
 
+	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/clock"
@@ -31,6 +33,8 @@ import (
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	reconcile "github.com/sjawhar/envoy/internal/topology"
+	"github.com/sjawhar/envoy/topology"
 )
 
 // Rig is one test's webhook intake (intaketest.Rig) with the CI fold's bucket envoy_ci_state as
@@ -63,6 +67,7 @@ func completeRig(t *testing.T, base *intaketest.Rig, copies int, options ...inta
 	t.Cleanup(r.Notifications.Close)
 	makeCIState(t, r.Conn, options...)
 	testnats.CreateStreamOn(t, r.Conn, CIEvents(copies))
+	ProvisionCIRevisions(t, r.Conn, copies)
 	return r
 }
 
@@ -82,6 +87,39 @@ func makeCIState(t testing.TB, conn *natsgo.Conn, options ...intaketest.Option) 
 		option(&store)
 	}
 	testnats.CreateKeyValueOn(t, conn, store.KeyValue)
+}
+
+// ProvisionCIRevisions makes the revisions stream from its topology row with fixed consumers,
+// and the evidence bucket from the contract's settings. Only capacity is reduced for the rig.
+func ProvisionCIRevisions(t testing.TB, conn *natsgo.Conn, copies int) {
+	t.Helper()
+	var rows []topology.Store
+	for _, row := range topology.Declared() {
+		if row.Name() != cievidence.RevisionsStream {
+			continue
+		}
+		row.Stream.Replicas = copies
+		row.Stream.MaxBytes = 16 << 20
+		for i := range row.Consumers {
+			row.Consumers[i].Config.Replicas = copies
+		}
+		rows = append(rows, row)
+	}
+	if len(rows) != 1 {
+		t.Fatalf("topology.Declared holds %d CI revisions rows, want one", len(rows))
+	}
+	if _, err := reconcile.Apply(testwait.Context(t), conn, rows, reconcile.FixedNames); err != nil {
+		t.Fatalf("apply the CI revisions topology row: %v", err)
+	}
+	js, err := jetstream.New(conn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	bucket := cistore.EvidenceBucketConfig()
+	bucket.Replicas, bucket.MaxBytes = copies, 16<<20
+	if _, err := js.CreateKeyValue(testwait.Context(t), bucket); err != nil {
+		t.Fatalf("make the CI evidence bucket: %v", err)
+	}
 }
 
 // CIStateLimit is the byte limit of the CI fold's bucket envoy_ci_state, which the rig makes beside

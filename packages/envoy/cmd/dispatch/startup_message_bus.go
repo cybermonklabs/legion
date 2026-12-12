@@ -21,7 +21,7 @@ func (state *startupState) connectMessageBus() (closeStream, closeNATS func()) {
 	}()
 
 	boot, env, envoyConfig := state.boot, state.env, state.envoyConfig
-	// INFRA-555: every NATS client of the server connects in the background (serverBus), so a bus
+	// every NATS client of the server connects in the background (serverBus), so a bus
 	// that is down or refuses the credential at boot leaves the process serving everything that
 	// does not need the bus, and connected once the bus answers; only a configuration error (an
 	// unusable seed or proxy setting, a server that is not this machine's) ends the boot here.
@@ -88,13 +88,12 @@ func (state *startupState) connectMessageBus() (closeStream, closeNATS func()) {
 
 // dispatchStreamOptions are the options the Dispatch server's publisher connects with, the
 // stream's other owner (bus.ConnectOwningStream): its name, the settings table's lookup for NATS's
-// reach and nkey, the inbox prefix DISPATCH_NATS_INBOX_PREFIX names (natsInboxPrefix), the
-// deployment's replica count and byte limit from boot, and the webhook redelivery bucket, the one
-// bucket Dispatch opens at that count (webhookSweeper) and its NATS grant covers, which the client's
-// keeper raises back to it when a concurrent start or an operator lowered it
-// (bus.WithKeptBuckets). A server with no App key opens no such bucket, and the keeper skips one
-// that does not exist. main and the tests that start Dispatch's stream both take them from here;
-// main adds the process's JetStream API bank.
+// reach and nkey, the inbox prefix DISPATCH_NATS_INBOX_PREFIX names (natsInboxPrefix), and the
+// deployment's replica count and byte limit. Dispatch opens only the webhook redelivery bucket
+// at that count (webhookSweeper); the keeper raises it again if a start or operator lowered it.
+// Its 30 s passes (defaultKeepInterval) log `envoy nats keeper could not raise a bucket` at WARN
+// on a refused or unanswered raise and try again next pass. With no App key no bucket is opened,
+// and the keeper skips an absent bucket. main adds the process's JetStream API bank.
 func dispatchStreamOptions(boot bootConfig, env settingValues) []bus.ConnectOption {
 	return []bus.ConnectOption{
 		bus.WithEnvironment(env.lookup),

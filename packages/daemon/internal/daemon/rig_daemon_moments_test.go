@@ -707,6 +707,8 @@ func testRigRetroAfterClose(t *testing.T) {
 	if status, body := r.complete(implementer, report); status != http.StatusOK {
 		t.Fatalf("handoff_complete of the retro after close = %d %s, want 200", status, body)
 	}
-	implementer.endTurn()
+	// Completing this retro releases its claim, so the fake pane exits with it.
+	implementer.waitState(supervise.StateRetired)
+	implementer.closeConn()
 	t.Logf("the retro after a close: %s's report_defect answered 409 DEFECT_ISSUE_CLOSED and handoff_complete answered 200", r.key)
 }

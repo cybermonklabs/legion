@@ -187,6 +187,8 @@ packages/envoy:
       - internal/dispatch/envoy
       - internal/dispatch/rank
       - internal/dispatch/text
+      - internal/dispatch/text/mentions
+      - internal/dispatch/text/nuljson
       - dispatchbody
       - dispatchwire/live
       - internal/dispatch/config
@@ -273,7 +275,8 @@ packages/envoy:
       - alertrules
       - cmd/dev-proxy-stands                    # 2 s
       - internal/mcpbridge                      # 1 s
-      - internal/testwait                       # 1 s
+      - internal/testwait
+      - testwait
       - agentloop                               # 1 s
       - natsversion                             # 1 s
       - internal/oidc/oidctest
@@ -344,7 +347,6 @@ packages/envoy:
       - going/goingtest
       - internal/buildversion
       - internal/bus/bustest
-      - internal/docnumbers
       - oplimit
       - internal/dpopproof
       - internal/fixtureenv
@@ -375,6 +377,7 @@ packages/envoy:
       - internal/clock
       - internal/clock/clocktest
       - internal/shapetest
+      - internal/sockettest
       - testparallel
       - testpool
       - testexec
@@ -395,6 +398,7 @@ packages/envoy:
       - internal/dispatch/legion/legionbench
       - internal/dispatch/legion/legionbench/cmd
       - modelreplay
+      - modelreplay/cifold
       # The fresh consumer names' protocol and its Postgres store (whose rows need the job's
       # Postgres service), with no measured time yet. internal/forcedorder, their forced-order
       # rows' helper, builds only under -tags odatrace, so `go list ./...` prints no package for it

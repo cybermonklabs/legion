@@ -354,13 +354,14 @@ with Docker, Bun, and Go installed:
    packages/envoy/scripts/dev-postgres.sh
    ```
 
-   It runs a container named `dispatch-pg` on `127.0.0.1:55432` from a pinned image, pgvector on
-   PostgreSQL 18 (Dispatch's migrations need its `vector` extension, and 18 is the version
-   Dispatch's tests and dev databases run), and starts or reuses that container when it is already
-   there. The migrations also need `btree_gin`, a contrib extension that PostgreSQL includes, and a
-   migration creates each of the two extensions. A `dispatch-pg` made from another image or
-   PostgreSQL major is refused, with the commands that dump its databases and restore them into a
-   new container on the right one.
+   It runs a container named `dispatch-pg` on `127.0.0.1:55432` from a pinned image, pgvector on PostgreSQL 18 with `pg_textsearch` 1.5.1 preloaded.
+   PostgreSQL 18 is the version Dispatch's tests and dev databases run.
+   It starts or reuses that container when it is already there.
+   Dispatch's migrations need `vector`, `btree_gin` (a contrib extension that PostgreSQL includes) and `pg_textsearch`.
+   A migration creates each of the three extensions.
+   A server must load `pg_textsearch` in `shared_preload_libraries`, or its migration fails and the boot says so.
+   On Cloud SQL, the database flag `cloudsql.enable_pg_textsearch` loads it, which restarts the instance.
+   A `dispatch-pg` made from another image or PostgreSQL major is refused, with the commands that dump its databases and restore them into a new container on the right one.
 
 2. Build the web app:
 
@@ -632,9 +633,13 @@ here rather than with the failures above, and its event's back-off is logged at 
 (`dispatch outbox: event waits for its role's holder`). An event that reaches the dead-letter
 threshold logs at ERROR however it was held.
 
-A copy of a comment's mention waits until every earlier event of its issue that a session may
-take first has been published, so the session takes them in order. The wait has no limit, so it
-shows. `envoy_dispatch_mention_sends_held` counts the mention sends that wait, and
+A copy of a comment's mention waits until every earlier event of its issue that its recipient may
+take first has been published, so the recipient takes them in order. The recipient is the
+mentioned session, or, for a mention Dispatch publishes for a role no live session holds, that
+role: such a copy waits behind an earlier event the outbox still owes the issue's topics, any
+session, or the role itself, and, where the listener keeps the copy, the first session that holds
+the role live takes the role's kept copies in the order they were kept. The wait has no limit, so
+it shows. `envoy_dispatch_mention_sends_held` counts the mention sends that wait, and
 `envoy_dispatch_mention_send_held_oldest_seconds` is how long the oldest of them has waited.
 `envoy_dispatch_outbox_fallback_copies_held` and
 `envoy_dispatch_outbox_fallback_copy_held_oldest_seconds` are the same for the copies the outbox
@@ -1050,10 +1055,14 @@ release that carries pull request #4274, is the one to call: every list answers
 declare is refused `400 QUERY_KEY_UNKNOWN`, and every write takes an `Idempotency-Key`.
 `GET /api/v2/delivery/measures`,
 `GET /api/v2/delivery/pipeline`, `GET /api/v2/delivery/timeline`, `GET` and
-`PUT /api/v2/settings/delivery`, `GET /api/v2/projects/{key}/legion/board`, and `GET`, `PUT` and
+`PUT /api/v2/settings/delivery`, `GET /api/v2/projects/{key}/legion/board`,
+`GET /api/v2/projects/{key}/legion/observations`, and `GET`, `PUT` and
 `DELETE /api/v2/projects/{key}/legion/daemon` keep their `/api/v1` shape, so the OpenAPI document
 lists no refusal codes for them, a query key they do not declare is not refused, and their `PUT`
-and `DELETE` take no `Idempotency-Key`. The test hooks under `/api/v2/_test/`, which a server
+and `DELETE` take no `Idempotency-Key`.
+The observation-history route validates its own windows and paging at both versions.
+Invalid windows or repeated window/filter keys return `400 INVALID_QUERY`; invalid or repeated paging values return `400 INVALID_LIMIT` or `400 INVALID_OFFSET`.
+The test hooks under `/api/v2/_test/`, which a server
 serves only with `DISPATCH_TEST_HOOKS=1`, keep their `/api/v1` rules the same way.
 `GET /api/v2` lists every route with its method, who may call it, what it serves and a
 description, with no credential, and the [HTTP API reference](/legion/dispatch/reference/api/) is

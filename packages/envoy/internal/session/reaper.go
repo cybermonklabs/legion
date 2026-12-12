@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/metrics"
@@ -239,7 +240,7 @@ func (r *SessionRegistry) deleteGone(ctx context.Context, candidate goneCandidat
 		if settled := r.nativeSettled; settled != nil {
 			defer func() { settled(nativeErr) }()
 		}
-		nativeErr = kv.Delete(candidate.sessionID, nats.LastRevision(revision))
+		nativeErr = kv.DeleteWithin(ctx, candidate.sessionID, jetstream.LastRevision(revision))
 		if nativeErr == nil {
 			r.lifecycle.ended(EndReaped)
 		}

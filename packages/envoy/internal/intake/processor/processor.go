@@ -27,6 +27,8 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/nats-io/nats.go/jetstream"
+
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/clock"
@@ -273,7 +275,7 @@ type Processor struct {
 
 // buckets are the key-value buckets the processor opens on its one client.
 type buckets struct {
-	ciState, redelivery, state, held bus.KeyValue
+	ciState, evidence, redelivery, state, held bus.KeyValue
 }
 
 // openWait bounds each open of a bucket or the body store at New.
@@ -334,6 +336,9 @@ func New(config Config) (*Processor, error) {
 		if *opened.kv, err = open(opened.name); err != nil {
 			return nil, err
 		}
+	}
+	if b.evidence, err = cistore.OpenEvidenceBucket(ctx, conn, js); err != nil {
+		return nil, fmt.Errorf("intake processor: open the CI evidence bucket: %w", err)
 	}
 	store, err := bodies.Open(js, bus.IntakeBodiesBucket)
 	if err != nil {
@@ -402,11 +407,20 @@ func (p *Processor) Run(ctx context.Context) error {
 	// the reads do, so the hand-over's reader counts none of its writes (R11).
 	fold, err := cistore.Open(ctx, p.config.Bus.Connection(), p.config.Logger,
 		cistore.WithKeyValue(p.buckets.ciState.MarkedBy(bus.IntakeProcessorMark)), cistore.WithVerify(p.config.Verify), cistore.WithClock(p.config.Clock),
-		cistore.WithMergeWindowApp(p.config.MergeWindowApp))
+		cistore.WithMergeWindowApp(p.config.MergeWindowApp), cistore.WithEvidenceBucket(p.buckets.evidence))
 	if err != nil {
 		return fmt.Errorf("intake processor: host the CI fold on %s: %w", bus.CIStateBucket, err)
 	}
 	defer fold.StopWatch()
+	send, err := cistore.CIRevisionsSetting("on")
+	if err != nil {
+		return err
+	}
+	cistore.LogCIRevisionsSetting(p.config.Logger, send)
+	revisions, err := jetstream.New(p.config.Bus.Connection())
+	if err != nil {
+		return fmt.Errorf("intake processor: open the CI revisions handle: %w", err)
+	}
 	var ci CIRecorder = fold
 	if p.config.CI != nil {
 		ci = p.config.CI
@@ -434,6 +448,16 @@ func (p *Processor) Run(ctx context.Context) error {
 	settling, stopSettling := context.WithCancel(ctx)
 	defer stopSettling()
 	summary := cistore.StartSummaryLoop(settling, fold, settlements{ctx: settling, publisher: p.config.Publisher, processor: p}, SummaryDebounce, SummaryTick, p.legacyHeld, p.config.Logger)
+	revisionLoop, err := cistore.StartRevisionLoop(settling, fold, cistore.RevisionLoopConfig{Revisions: revisions, Send: send})
+	if err != nil {
+		stopSettling()
+		<-summary
+		return fmt.Errorf("intake processor: start the CI revision loop: %w", err)
+	}
+	defer func() {
+		stopSettling()
+		<-revisionLoop.Done()
+	}()
 	var pulls, handling sync.WaitGroup
 	pulls.Go(func() { _ = p.heldTimer.Run(pulling) })
 	pulls.Go(func() { p.runReclaim(pulling) })

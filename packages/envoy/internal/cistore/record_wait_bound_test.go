@@ -138,15 +138,25 @@ func TestEachReadAndRequestTheCIStoreBoundsByRecordWaitEndsAtItOnTheStoresClock(
 	t.Run("ask", func(t *testing.T) {
 		r := newBoundRig(t)
 		now := r.fake.Now().UnixMilli()
+		ready, _ := r.put(h, nil)
+		seeder := openVerifyingStore(t, r.conn, r.fake)
+		claimed, acquired, err := seeder.ClaimSettlement(h.key(), ready.Hash(), ready.Generation, now, 0)
+		if err != nil || !acquired || !claimed.Claim.ownBasis() || !claimed.Claim.Verify {
+			t.Fatalf("seed the ordinary first verify request's claim: acquired %v, %v, state %+v", acquired, err, claimed)
+		}
 		z := newSummarizer(r.store(), 0)
-		wait := verifyWait{generation: 1, hash: "claimed", since: now}
+		wait := firstWaitFor(claimed, now)
+		expected := wait
+		expected.fresh = false // the withheld first Put spends its one write attempt
+		expected.stream = streamOf(t, r.writer)
+		expected.askedAt = now
 		held := r.withhold(kvSubject(verifyKey(h.owner, h.repo, h.number, h.sha)), "")
 		logs := &logtest.Buffer{}
 		r.bound("ask", held, func() error {
 			z.ask(logging.NewWithWriter("test", logs), h.key(), ciHead, now, wait)
 			return loggedError(logs, "checks verify request not written")
 		})
-		if kept := z.verifying[h.key()]; kept != (verifyWait{generation: 1, hash: "claimed", since: now, askedAt: now}) {
+		if kept := z.verifying[h.key()]; kept != expected {
 			t.Fatalf("the verify request not written leaves the wait %+v, want it kept with no request written, asked at %d", kept, now)
 		}
 	})

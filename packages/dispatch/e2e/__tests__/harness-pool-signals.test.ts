@@ -3,6 +3,7 @@ import { writeFileSync } from "node:fs";
 import { constants } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { bunModuleRoot } from "@legion/test-fixtures/bun-module-root";
 import { skipWithoutIgnoreMasks } from "@legion/test-fixtures/held-process";
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
 
@@ -28,7 +29,7 @@ const withoutMasks = skipWithoutIgnoreMasks(
   "packages/dispatch/e2e/__tests__/harness-pool-signals.test.ts"
 );
 const dispatchPackage = fileURLToPath(new URL("../..", import.meta.url));
-const stubs = temporaryDirectory("harness-pool-signals-");
+const stubs = temporaryDirectory("harness-pool-signals-", { root: bunModuleRoot() });
 
 const start = join(stubs, "harness-start.ts");
 const preload = join(stubs, "preload.ts");

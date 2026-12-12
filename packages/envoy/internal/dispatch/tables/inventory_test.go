@@ -35,14 +35,14 @@ func repositoryRoot(t testing.TB) string {
 	return testcheckout.In(t, *dispatchRoot)
 }
 
-// outsidePaths are the 20 paths outside internal/dispatch, under packages/envoy: each is held by a
+// outsidePaths are the paths outside internal/dispatch, under packages/envoy: each is held by a
 // module or is listed in shared-packages.txt, and not both.
 var outsidePaths = []string{
 	"going", "dispatchblocks", "dispatchbody", "steprecord",
 	"cmd/dispatch-seed", "cmd/dispatch-route-adopt", "cmd/spec-check", "cmd/architecture-check",
 	"internal/runnerlog", "loadtest", "loadtest/browsertype", "loadtest/listenerclient",
 	"loadtest/cluster", "loadtest/vm", "internal/weborigin", "internal/principal", "internal/pglisten",
-	"internal/tests3", "internal/explaintest", "cievidence",
+	"internal/tests3", "internal/explaintest", "cievidence", "cievidence/kvask",
 }
 
 // sharedFiles are the Go files of internal/cistore and internal/contracts, under packages/envoy,
@@ -51,13 +51,28 @@ var outsidePaths = []string{
 // Go file of the two packages is a module's file claim.
 var sharedFiles = []string{
 	"internal/cistore/cached.go", "internal/cistore/cistore.go", "internal/cistore/combine.go",
+	"internal/cistore/evidence.go", "internal/cistore/evidence_fold.go", "internal/cistore/evidence_test.go",
+	"internal/cistore/evidence_bridge.go", "internal/cistore/evidence_bridge_test.go",
+	"internal/cistore/evidence_guard.go", "internal/cistore/evidence_guard_test.go",
+	"internal/cistore/evidence_carried_bound_test.go", "internal/cistore/evidence_carried_revision_test.go",
+	"internal/cistore/evidence_live_restore_test.go", "internal/cistore/evidence_projection_test.go",
+	"internal/cistore/evidence_recovery_regression_test.go", "internal/cistore/evidence_shared_name_regression_test.go",
+	"internal/cistore/evidence_head.go", "internal/cistore/evidence_value.go", "internal/cistore/head_fence_test.go",
+	"internal/cistore/evidence_settings.go", "internal/cistore/evidence_expiry.go",
+	"internal/cistore/revision_loop.go", "internal/cistore/revision_loop_test.go", "internal/cistore/revision_test.go",
+	"internal/cistore/revision_webhook_test.go",
+	"internal/cistore/revision_guard_test.go",
+	"internal/cistore/revision_setting.go", "internal/cistore/revision_setting_test.go", "internal/cistore/revision_join_test.go",
+	"internal/cistore/revision_accounting.go", "internal/cistore/revision_accounting_test.go",
 	"internal/cistore/loop.go", "internal/cistore/read_requests.go", "internal/cistore/render.go",
 	"internal/cistore/verify.go", "internal/cistore/write.go",
 	"internal/cistore/burst_test.go", "internal/cistore/cistore_test.go",
 	"internal/cistore/claim_takeover_test.go", "internal/cistore/e2e_test.go",
 	"internal/cistore/empty_suite_test.go", "internal/cistore/expiry_test.go",
+	"internal/cistore/export_test.go",
 	"internal/cistore/failed_checks_running_test.go", "internal/cistore/grant_test.go",
-	"internal/cistore/heap_bound_test.go", "internal/cistore/held_head_test.go", "internal/cistore/legacy_test.go",
+	"internal/cistore/heap_bound_test.go", "internal/cistore/held_head_test.go",
+	"internal/cistore/jetstream_twins_test.go", "internal/cistore/legacy_test.go",
 	"internal/cistore/loop_test.go", "internal/cistore/marked_handle_test.go", "internal/cistore/merge_window_test.go",
 	"internal/cistore/read_requests_test.go",
 	"internal/cistore/record_bound_test.go", "internal/cistore/record_fields_test.go", "internal/cistore/record_runs_test.go",
@@ -76,6 +91,7 @@ var sharedFiles = []string{
 	"internal/contracts/listenerwire.go", "internal/contracts/message_envelope.go",
 	"internal/contracts/normalize.go", "internal/contracts/plan_rating.go", "internal/contracts/step_answers.go",
 	"internal/contracts/step_place.go", "internal/contracts/subject_project.go",
+	"internal/contracts/approval_frame_test.go",
 	"internal/contracts/ci_observations_test.go", "internal/contracts/dedupe_test.go",
 	"internal/contracts/dispatch_frame_test.go", "internal/contracts/envelope_size_test.go",
 	"internal/contracts/export_test.go", "internal/contracts/generated_test.go",

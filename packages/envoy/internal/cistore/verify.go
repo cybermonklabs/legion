@@ -223,7 +223,7 @@ type verifyRequest struct {
 // requestVerify writes the verify request of head for generation and claimID and answers the
 // revision the write got. It is a put, never a compare-and-swap: every write gets a revision past
 // every earlier one, which is all a request needs, and a request another listener wrote for the
-// head is served by the same read.
+// head is served by the same read. The put is sent under ctx (bus.KeyValue.PutWithin).
 func (s *Store) requestVerify(ctx context.Context, head contracts.CIHead, generation uint64, claimID string) (uint64, error) {
 	buf, err := json.Marshal(verifyRequest{Kind: verifyKeyPrefix, Owner: head.Owner, Repo: head.Repo, Number: head.Number, SHA: head.SHA, Generation: generation, ClaimID: claimID})
 	if err != nil {
@@ -231,7 +231,7 @@ func (s *Store) requestVerify(ctx context.Context, head contracts.CIHead, genera
 	}
 	kv := s.kv()
 	key := verifyKey(head.Owner, head.Repo, head.Number, head.SHA)
-	return kvCall(ctx, s.logger, s.nextRewatch(), func() (uint64, error) { return kv.Put(key, buf) })
+	return kvCall(ctx, s.logger, s.nextRewatch(), func() (uint64, error) { return kv.PutWithin(ctx, key, buf) })
 }
 
 // dropRequest deletes the verify request of the record under key where the bucket still holds it
@@ -242,7 +242,7 @@ func (s *Store) dropRequest(key string, revision uint64) {
 	defer cancel()
 	kv := s.kv()
 	_, err := kvCall(ctx, s.logger, s.nextRewatch(), func() (struct{}, error) {
-		return struct{}{}, kv.DeleteExact(verifyKeyPrefix+"."+key, revision)
+		return struct{}{}, kv.DeleteExactWithin(ctx, verifyKeyPrefix+"."+key, revision)
 	})
 	if err != nil && !bus.IsCASConflict(err) && !errors.Is(err, nats.ErrKeyNotFound) {
 		s.logger.Warn("checks verify request not deleted", slog.String("key", key), slog.Uint64("request", revision), slog.String("error", err.Error()))
@@ -276,8 +276,8 @@ func (s *Store) requestHeld(key string) (bool, error) {
 
 // episodeRequest is the revision of the verify request the bucket holds for the record under key,
 // as the stream's leader answers (leaderRequest), where that request asks for the episode of
-// generation and claimID, and zero where the bucket holds no request, or one of another claim or
-// episode, or one it cannot read as a request, which the next request written replaces.
+// generation and claimID, and zero where the bucket holds no matching readable request.
+// Only a newly acquired claim may replace that value with its first request (ask).
 func (s *Store) episodeRequest(ctx context.Context, key string, generation uint64, claimID string) (uint64, error) {
 	entry, err := s.leaderRequest(ctx, key)
 	if errors.Is(err, nats.ErrKeyNotFound) {
@@ -305,7 +305,7 @@ func (s *Store) refreshClaim(key string, generation uint64, hash, claimID string
 		if !state.Claim.sameHolder(claimID, generation, claimedAt) || state.Claim.Hash != hash || state.Generation != generation {
 			return false, nil
 		}
-		state.Claim.ClaimedAt = s.clock.Now().UnixMilli()
+		state.Claim.ClaimedAt = max(s.clock.Now().UnixMilli(), state.Claim.ClaimedAt+1)
 		return true, nil
 	})
 	if err != nil || !refreshed {
@@ -336,20 +336,21 @@ func (s *Store) stopVerify(key string, generation uint64, hash, claimID string, 
 }
 
 // stopEpisode is the give-up's transition of state at now, the one transition every stop of an
-// episode writes (stopVerify, Writer.RetireVerify): it lets the claim go, moves Generation past the
-// claim's episode (bumpGeneration), so no answer to its request authorizes anything and no
-// holder of the claim refreshes it, and marks the record stopped. VerifyStopped is the snapshot
-// the claim carries, as the listener that claimed it computed it, and never a hash of the record
-// taken here: a listener holds a head stopped only while the record hashes to VerifyStopped by its
-// own snapshot (verifyStopped), and a listener of another release computes the snapshot
-// otherwise. VerifyStops counts the stops of that snapshot in a row, and VerifyRetryAt is when
+// episode writes (stopVerify, Writer.RetireVerify): it clears publishing, lets the claim go, moves
+// Generation past the claim's episode (bumpGeneration), so no answer to its request authorizes
+// anything and no holder of the claim refreshes it, and marks the record stopped.
+// VerifyStopped is the snapshot the claim carries, as the listener that claimed it computed it,
+// and never a hash of the record taken here: a listener holds a head stopped only while the
+// record hashes to VerifyStopped (verifyStopped). Another release may compute a different
+// snapshot. VerifyStops counts consecutive stops of that snapshot, and VerifyRetryAt is when
 // its backoff runs out (verifyBackoffAfter), or zero where the head's last observation is ttl old
 // at now, ttl being the bucket's (zero for none). Nothing else of the record changes. state
 // carries a claim.
 func stopEpisode(state *State, ttl time.Duration, now int64) {
 	hash := state.Claim.Hash
-	state.Claim = nil
+	clearPublishing(state)
 	bumpGeneration(state)
+	state.Claim = nil
 	if state.VerifyStopped == hash {
 		state.VerifyStops++
 	} else {
@@ -471,7 +472,7 @@ func (w *Writer) MarkVerifyComparison(ctx context.Context, request contracts.CIV
 	}
 	outcome := VerifyComparisonRefused
 	head := request.Head
-	_, _, changed, err := w.store.casRecord(ctx, kv, Key(head.Owner, head.Repo, head.Number, head.SHA), func(state *State) (bool, error) {
+	_, _, changed, err := w.store.casRecord(ctx, kv, Key(head.Owner, head.Repo, head.Number, head.SHA), func(state *State, _ uint64) (bool, error) {
 		outcome = VerifyComparisonRefused
 		claim := state.Claim
 		if claim == nil || !claim.Verify || state.SettledEmitted ||
@@ -503,12 +504,13 @@ func (w *Writer) MarkVerifyComparison(ctx context.Context, request contracts.CIV
 // for the next read, whoever stored it (bus.KeyValue.DeleteExact, the one strict delete at
 // revision), and a request already gone is no error. A request it deleted, or found gone,
 // leaves the process's watch of the requests at once (VerifyWatch.drop): one gone with no delete
-// marker brings the watch nothing that would take it out.
+// marker brings the watch nothing that would take it out. The delete is sent under ctx
+// (bus.KeyValue.DeleteWithin).
 func (w *Writer) DoneVerifying(ctx context.Context, head contracts.CIHead, revision uint64) error {
 	kv := w.store.kv()
 	key := verifyKey(head.Owner, head.Repo, head.Number, head.SHA)
 	_, err := kvCall(ctx, w.store.logger, w.store.nextRewatch(), func() (struct{}, error) {
-		return struct{}{}, kv.DeleteExact(key, revision)
+		return struct{}{}, kv.DeleteExactWithin(ctx, key, revision)
 	})
 	if err != nil && !bus.IsCASConflict(err) && !errors.Is(err, nats.ErrKeyNotFound) {
 		return err
@@ -573,7 +575,7 @@ func (w *Writer) RetireVerify(ctx context.Context, request contracts.CIVerifyReq
 	now := w.store.clock.Now().UnixMilli()
 	head := request.Head
 	outcome := RetirementRefused
-	_, revision, stopped, err := w.store.casRecord(ctx, kv, Key(head.Owner, head.Repo, head.Number, head.SHA), func(state *State) (bool, error) {
+	_, revision, stopped, err := w.store.casRecord(ctx, kv, Key(head.Owner, head.Repo, head.Number, head.SHA), func(state *State, _ uint64) (bool, error) {
 		outcome = retirementOf(*state, request)
 		if outcome != RetirementStopped {
 			return false, nil
@@ -709,9 +711,13 @@ type verifyWait struct {
 	claimID    string
 	claimedAt  int64
 	requested  uint64
+	stream     int64
 	askedAt    int64
 	since      int64
 	timeouts   int
+	fresh      bool // only ClaimSettlement, never takeover, may write a first request
+	newClaim   bool // this loop acquired the new identity before any publication was possible
+	bound      bool // this holder has observed a durable first-Payload receipt
 	retryAt    int64
 }
 
@@ -720,6 +726,15 @@ type verifyWait struct {
 // request yet (ask).
 func waitFor(state State, now int64) verifyWait {
 	return verifyWait{generation: state.Generation, hash: state.Claim.Hash, claimID: state.Claim.ID, claimedAt: state.Claim.ClaimedAt, since: now}
+}
+
+// firstWaitFor is the initial wait after ClaimSettlement granted a new claim.
+// A surviving mark belongs to an earlier publication and permits no first request.
+func firstWaitFor(state State, now int64) verifyWait {
+	wait := waitFor(state, now)
+	wait.fresh = state.Ext == nil || state.Ext.Publishing == nil
+	wait.newClaim = wait.fresh
+	return wait
 }
 
 // due reports whether the summary loop has to look at the wait at now with nothing changed: its
@@ -747,36 +762,83 @@ func claimHeldFor(r cachedRecord, wait verifyWait) bool {
 	return !r.SettledEmitted &&
 		r.Generation == wait.generation &&
 		r.Claim.sameHolder(wait.claimID, wait.generation, wait.claimedAt) &&
+		r.Claim.Verify &&
 		r.Claim.Hash == wait.hash &&
 		r.Hash() == wait.hash
 }
 
-// ask gives the claim wait stands for, of head, the one verify request of its episode, and keeps
-// the wait with the revision an answer must reach. It first reads the head's request, as the
-// stream's leader holds it (episodeRequest). Only a request with the surviving claim's nonempty ID
-// and generation is adopted. This covers a takeover after a restart or stall, and recovery when a
-// request's Put landed but its reply was lost. Generation alone proves no incarnation: a recreated
-// record can repeat it. A claim whose ID an older writer dropped, or an older build minted without
-// claimIDPrefix, never reaches ask: TakeOverClaim refuses it (ownBasis), the summary loop reclaims
-// it (settle, ReclaimSettlement), which clears the claim and moves Generation, and a later verify
-// claim of the record gets a new ID and asks again. Where the read finds no such request, ask
-// writes one, and it is the one place that writes one. A read or a write that fails keeps the wait
-// without a request, and the next pass asks again; the claim holds the head meanwhile. A request
-// written or found is never written again under its claim (checkVerify).
+// ask adopts the original receipt's request, or a surviving request of this claim.
+// Only a newly acquired claim may write its ordinary first request. An existing claim
+// with neither request nor receipt has unknown publication history and stops its episode.
+// A receipt's request and stream are authoritative even after DoneVerifying deletes the key.
 func (z *summarizer) ask(logger *logging.Logger, key string, head contracts.CIHead, now int64, wait verifyWait) {
 	ctx, cancel := z.store.clock.WithTimeout(context.Background(), RecordWait)
 	defer cancel()
-	revision, err := z.store.episodeRequest(ctx, key, wait.generation, wait.claimID)
+	state, held, err := z.store.claimStillHeld(ctx, key, wait.generation, wait.hash, wait.claimID, wait.claimedAt, 0, now, z.debounce)
+	if err == nil && !held {
+		z.dropWait(key, wait)
+		return
+	}
+	var revision uint64
+	var stream int64
+	if err == nil {
+		stream, err = streamIdentity(ctx, z.store.kv())
+	}
+	if err == nil && wait.stream != 0 && wait.stream != stream {
+		z.giveUp(logger, key, cachedOf(state, 0), wait, now, "the original verify request's stream changed")
+		return
+	}
+	if err == nil && state.Ext != nil && state.Ext.Publishing != nil && state.Ext.Publishing.Receipt != nil {
+		receipt := state.Ext.Publishing.Receipt
+		// The receipt names the original stream, not the stream of a replacement key.
+		if err == nil {
+			if !state.markCounts(wait.hash) || !receipt.complete() || receipt.Stream != stream ||
+				state.VerifiedStream != stream || state.VerifiedRev < receipt.Request {
+				z.giveUp(logger, key, cachedOf(state, 0), wait, now, errPublicationHistory.Error())
+				return
+			}
+			revision, wait.stream, wait.bound = receipt.Request, receipt.Stream, true
+		}
+	} else if err == nil {
+		wait.stream = stream
+		revision, err = z.store.episodeRequest(ctx, key, wait.generation, wait.claimID)
+		// An adopted, already-answered request cannot prove the first Payload: an older
+		// writer may have dropped its extension. The original claimant still knows this
+		// was its first request even when its Put reply was lost.
+		if err == nil && revision != 0 && !wait.newClaim && state.VerifiedRev >= revision {
+			z.giveUp(logger, key, cachedOf(state, 0), wait, now, errPublicationHistory.Error())
+			return
+		}
+		if err == nil && revision == 0 {
+			if !wait.fresh {
+				z.giveUp(logger, key, cachedOf(state, 0), wait, now, "the existing claim has no original verify request or publication receipt")
+				return
+			}
+			// A lost reply may leave a request that Dispatch already deleted. Read it again
+			// on failure, but never turn that ambiguous first write into a second request.
+			wait.fresh = false
+			revision, err = z.store.requestVerify(ctx, head, wait.generation, wait.claimID)
+			if err != nil {
+				logger.Warn("checks verify request not written",
+					slog.String("sha", head.SHA), slog.String("number", head.Number), slog.String("error", err.Error()))
+			}
+		}
+		if err == nil {
+			current, streamErr := streamIdentity(ctx, z.store.kv())
+			err = streamErr
+			if err == nil && current != wait.stream {
+				z.giveUp(logger, key, cachedOf(state, 0), wait, now, "the verify request's stream changed while it was read or written")
+				return
+			}
+		}
+	}
 	if err != nil {
 		logger.Warn("checks verify request not read",
 			slog.String("sha", head.SHA), slog.String("number", head.Number), slog.String("error", err.Error()))
-	} else if revision == 0 {
-		revision, err = z.store.requestVerify(ctx, head, wait.generation, wait.claimID)
-		if err != nil {
-			logger.Warn("checks verify request not written",
-				slog.String("sha", head.SHA), slog.String("number", head.Number), slog.String("error", err.Error()))
-			revision = 0
-		}
+		revision = 0
+	}
+	if revision != 0 {
+		wait.fresh = false
 	}
 	wait.requested, wait.askedAt, wait.retryAt = revision, now, 0
 	z.keepWait(key, wait)
@@ -828,6 +890,7 @@ func (z *summarizer) checkVerify(pub Publisher, logger *logging.Logger, key stri
 			return
 		}
 		wait.claimedAt, retaken = claimedAt, true
+		z.keepWait(key, wait)
 	}
 	if wait.requested == 0 {
 		z.ask(logger, key, st.CIHead, now, wait)
@@ -842,9 +905,21 @@ func (z *summarizer) checkVerify(pub Publisher, logger *logging.Logger, key stri
 		}
 		return
 	}
-	wait.retryAt = 0
-	if st.VerifiedRev >= wait.requested && z.authorize(pub, logger, key, st.SHA, wait, now) {
+	// A changed-key notification may be this wait's own publishing mark. It must not
+	// shorten the retry floor; holder loss and overflow above still end the wait.
+	if wait.retryAt != 0 && now < wait.retryAt {
+		z.keepWait(key, wait)
 		return
+	}
+	wait.retryAt = 0
+	if st.VerifiedRev >= wait.requested {
+		if z.authorize(pub, logger, key, st.SHA, wait, now) {
+			return
+		}
+		// The mark may have committed before the final ownership fence refused.
+		if current, held := z.waitOf(key); held && current.claimID == wait.claimID && current.generation == wait.generation {
+			wait.bound = current.bound
+		}
 	}
 	// No answer yet, or one the bucket refuses whatever the cache said (an answer of another stream
 	// of the bucket, or a claim gone since the row): the wait goes on, and a change of the record
@@ -857,7 +932,21 @@ func (z *summarizer) checkVerify(pub Publisher, logger *logging.Logger, key stri
 		z.giveUp(logger, key, st, wait, now, "the head's last observation is the bucket's TTL old")
 		return
 	}
-	held, err := z.store.requestHeld(key)
+	held := true
+	var err error
+	if wait.stream != 0 {
+		read, cancel := z.store.clock.WithTimeout(context.Background(), RecordWait)
+		stream, readErr := streamIdentity(read, z.store.kv())
+		cancel()
+		err = readErr
+		if err == nil && stream != wait.stream {
+			z.giveUp(logger, key, st, wait, now, "the original verify request's stream changed")
+			return
+		}
+	}
+	if err == nil {
+		held, err = z.store.requestHeld(key)
+	}
 	if err != nil {
 		logger.Warn("checks verify request not read",
 			slog.String("sha", st.SHA), slog.Uint64("request", wait.requested), slog.String("error", err.Error()))
@@ -896,11 +985,10 @@ func (z *summarizer) checkVerify(pub Publisher, logger *logging.Logger, key stri
 	z.keepWait(key, wait)
 }
 
-// authorize publishes the settlement of wait's claim at now (publish): the record as the stream
-// leader holds it, read once, and only while it carries the claim waited on, its generation and
-// ID and hash as this loop last wrote it (verifyWait.claimedAt), and an answer at or past the episode's
-// request (ClaimStillHeld). It answers whether that ended the look at the wait: a publication
-// made, or one that ended for good or marked the record overflowed, drops the wait (dropWait). A
+// authorize publishes wait's CAS-bound Payload after the fresh leader ownership fences
+// and completed authorization (publish, markPublishing, ClaimStillHeld). It answers whether
+// that ended this look at the wait. A stopped episode keeps giveUp's own retry or removal;
+// a publication made, or one ended for good or overflowed, drops the wait (dropWait). A
 // read of the record that failed, and a publication the bus did not take, keep the wait, due again
 // after authorizationRetry with its claim held as this loop wrote it: the claim keeps its ID, so
 // the holder publishes again under the same claim and the same EventID (settlementEventID). It
@@ -910,7 +998,12 @@ func (z *summarizer) authorize(pub Publisher, logger *logging.Logger, key, sha s
 	switch z.publish(pub, logger, key, sha, wait.generation, wait.hash, wait.claimID, wait.claimedAt, wait.requested, now) {
 	case publishEnded:
 		z.dropWait(key, wait)
+	case publishStopped:
+		// giveUp already stored the retry or removed the wait.
 	case publishUnread, publishFailed:
+		if current, held := z.waitOf(key); held && current.claimID == wait.claimID && current.generation == wait.generation {
+			wait.bound = current.bound
+		}
 		wait.retryAt = now + authorizationRetry.Milliseconds()
 		z.keepWait(key, wait)
 	default:
@@ -991,6 +1084,14 @@ func (z *summarizer) dropWait(key string, wait verifyWait) {
 	}
 	if st, cached := z.store.cached(key); cached && st.Claim != nil && st.Claim.ID == wait.claimID && st.Generation == wait.generation && !st.SettledEmitted && st.ready {
 		return
+	}
+	if wait.stream != 0 {
+		ctx, cancel := z.store.clock.WithTimeout(context.Background(), RecordWait)
+		stream, err := streamIdentity(ctx, z.store.kv())
+		cancel()
+		if err != nil || stream != wait.stream {
+			return
+		}
 	}
 	z.store.dropRequest(key, wait.requested)
 }

@@ -4,14 +4,19 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/url"
 	"strings"
 	"time"
+
+	"github.com/sjawhar/envoy/httpoutage"
 
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/githubrest"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/reviewround"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
 // logReadFailure logs err, a GitHub read of the per-issue read that failed, at error level with
@@ -71,17 +76,17 @@ func (w *workflowRuntime) unapplied(ctx context.Context, eventID string) bool {
 // intake.PullRequestMergeability.BaseSHA), the base repository as GitHub names it now
 // (baseRepository), head branch and commit, when it last changed, its
 // nullable, lazily computed `mergeable`, which the list leaves out, and `mergeable_state`,
-// GitHub's own merge state for the head, which the list leaves out too. Merged
-// and MergeCommitSHA are whether GitHub merged it and the commit the merge made, which the
-// merge-queue read applies as the merge (outbox's mergeQueueRead): GitHub answers a merged pull
-// request `closed`, so State alone cannot tell a merge from a close. MergedAt is when it merged
-// (zero where GitHub sends null), which the merge read reads (outbox_merge_read's mergeAnswerOf).
-// The list leaves Merged out, and only the read of one pull request names it. RequestedReviewers
+// GitHub's own merge state for the head, which the list leaves out too. Merged,
+// MergeCommitSHA and MergedAt name GitHub's merge and when it happened. The authoritative
+// readers record it at GitHub's actual head and base, including when a whole GraphQL answer
+// replaces an earlier open REST answer. GitHub answers a merged pull request `closed`, so State
+// alone cannot tell a merge from an unmerged close. The list leaves Merged out, and only the read
+// of one pull request names it. RequestedReviewers
 // and RequestedTeams are the review requests GitHub holds open on the pull request, each one
 // person, App or team asked for a review not given yet (reviewsRequested); a list GitHub left out
-// or answered null decodes to nil. batch is set only on a pull request a base's GraphQL batch
-// answered (graphQLPull), which counts the requests and reads the head's rollup in its own query,
-// so neither is rebuilt into the REST lists.
+// or answered null decodes to nil. batch is set on a whole GraphQL answer (graphQLPull), from
+// a base's batch or the query that replaces a REST answer. It counts review requests and reads
+// the head's rollup in that same answer, so neither is rebuilt into the REST lists.
 type githubPullRequest struct {
 	Number  int    `json:"number"`
 	State   string `json:"state"`
@@ -131,8 +136,9 @@ func (p githubPullRequest) reviewsRequested() *int {
 
 // baseRepository is the repository the pull request merges into as GitHub names it now
 // (base.repo.full_name), whatever name the read asked under: GitHub answers a read made under a
-// repository's earlier name with the repository it renamed it to. "" where the answer names none,
-// as a base's GraphQL batch does (graphQLPull).
+// repository's earlier name with the repository it renamed it to. "" where the answer names none.
+// The base's GraphQL batch carries the same repository through baseRepository.nameWithOwner
+// (graphQLPull).
 func (p githubPullRequest) baseRepository() string {
 	if p.Base.Repo == nil {
 		return ""
@@ -186,7 +192,7 @@ func (p githubPullRequest) mergeState() record.MergeState {
 // GitHub's last answer for the same pull request, and GitHub's 304, which costs the installation's
 // rate limit nothing, answers that same pull request again. The caller applies it as the answer it
 // is, so a 304 leaves the record holding what it held and only moves the time it was read
-// (applyMergeability). The client it returns sends its further reads whole.
+// (applyMergeabilityAnswer). The client it returns sends its further reads whole.
 //
 // The read is made of the repository GitHub serves the recorded one under (repositories.serving),
 // as every GitHub call the daemon makes for a recorded tree is: a record keeps the name it was
@@ -208,6 +214,50 @@ func (w *workflowRuntime) readPullRequest(ctx context.Context, pr record.PullReq
 		return githubrest.Client{}, githubPullRequest{}, err
 	}
 	return github, pull, nil
+}
+
+// readReviewBase is the base tip a reviewer's launch reads its diff from (runtime.SpawnSpec's
+// ReviewBase), taken from the same GET /pulls/{number} answer as the head, which must be the head
+// the record holds (pr.HeadSHA). A record whose head is no full commit ID, an answer for another
+// pull request, an answer that names no full base commit ID, and an answer GitHub would give again
+// are refusals the launch fails on. Two things are waits instead (supervise.ErrLaunchWaits), for
+// which the launch is tried again, charged nothing: GitHub's trouble (githubTrouble), and an answer
+// that names another head than the record's, since GitHub or the record has not caught up with a
+// push yet.
+func (w *workflowRuntime) readReviewBase(ctx context.Context, pr record.PullRequest) (string, error) {
+	if !reviewround.IsHead(pr.HeadSHA) {
+		return "", fmt.Errorf("pull request #%d records no full head commit ID, %q", pr.Number, pr.HeadSHA)
+	}
+	_, pull, err := w.readPullRequest(ctx, pr)
+	if err != nil {
+		if githubTrouble(err) {
+			return "", fmt.Errorf("read pull request #%d: %w: %w", pr.Number, err, supervise.ErrLaunchWaits)
+		}
+		return "", fmt.Errorf("read pull request #%d: %w", pr.Number, err)
+	}
+	if pull.Number != pr.Number {
+		return "", fmt.Errorf("GitHub answered pull request #%d for pull request #%d", pull.Number, pr.Number)
+	}
+	if pull.Head.SHA != pr.HeadSHA {
+		return "", fmt.Errorf("GitHub answers pull request #%d at head %q, and the record holds %s: %w", pr.Number, pull.Head.SHA, pr.HeadSHA, supervise.ErrLaunchWaits)
+	}
+	if !reviewround.IsHead(pull.Base.SHA) {
+		return "", fmt.Errorf("pull request #%d has no full base commit ID", pr.Number)
+	}
+	return pull.Base.SHA, nil
+}
+
+// githubTrouble is whether err, a GitHub call that failed, failed for GitHub's own trouble rather
+// than for GitHub's answer, as appauth.TransientError draws the line: a token mint appauth calls
+// transient (appTransient), a request that got no answer (a transport failure), or an answer that
+// is an outage (httpoutage.Is: a 5xx, a 408 or a 429) or a rate limit.
+func githubTrouble(err error) bool {
+	var answer *githubrest.Answer
+	if errors.As(err, &answer) {
+		return answer.RateLimited || httpoutage.Is(answer.Status)
+	}
+	var transport *url.Error
+	return appTransient(err) || errors.As(err, &transport)
 }
 
 // etagBytes bounds the answer bodies the runtime keeps for its conditional reads (etags): about a

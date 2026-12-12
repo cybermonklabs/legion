@@ -9,8 +9,11 @@ import (
 	"net/http"
 	"net/url"
 	"strconv"
+	"time"
 
+	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/intake/github"
 )
@@ -45,6 +48,7 @@ type Answer struct {
 	// Ordinary reads keep their existing tolerated status failure. A quiet comparison needs
 	// both complete snapshots and cannot treat that failure as an empty successful list.
 	statusesMissing bool
+	read *cievidence.ReadPoint
 }
 
 // HeadReader reads a head from GitHub whole and writes what it read through the fold, as Dispatch's
@@ -73,9 +77,13 @@ func headPath(head contracts.CIHead, listing string) string {
 // costs the head its statuses alone, named at WARN, since a commit status takes no part in whether
 // a head is ready to settle. A limit (HeldError) or the caller's end is answered as the failure it
 // is.
-func (r HeadReader) ReadWhole(ctx context.Context, client *github.Client, head contracts.CIHead) (Answer, error) {
-	var answer Answer
-	var err error
+func (r HeadReader) ReadWhole(ctx context.Context, client *github.Client, head contracts.CIHead, writer Writer, now func() time.Time) (Answer, error) {
+	evidenceHead := cievidence.Head{Owner: head.Owner, Repo: head.Repo, SHA: head.SHA}
+	boundary, err := writer.EvidenceSeq(ctx, evidenceHead)
+	if err != nil {
+		return Answer{}, fmt.Errorf("read the evidence boundary before GitHub: %w", err)
+	}
+	answer := Answer{read: &cievidence.ReadPoint{Boundary: boundary, ReadAt: now()}}
 	answer.Runs, err = readList(ctx, client, checkRunsRoute, head, "check-runs", "check_runs")
 	if err != nil {
 		return Answer{}, err
@@ -134,6 +142,33 @@ func readList(ctx context.Context, client *github.Client, route string, head con
 // runs did not land is written nothing more: a completed suite or a status written after it would
 // re-arm a record that lacks the runs GitHub holds.
 func (r HeadReader) Record(ctx context.Context, writer Writer, head contracts.CIHead, answer Answer) (changed, ok bool) {
+	if answer.read != nil {
+		var runs []contracts.CIObservation
+		for _, raw := range answer.Runs {
+			observation, mapped := contracts.GithubCIObservation("check_run", raw, head.Owner, head.Repo, head.Number)
+			if mapped && r.recordVerdict(observation, head) {
+				runs = append(runs, observation)
+			}
+		}
+		var statuses []contracts.StatusObservation
+		for _, raw := range answer.Statuses {
+			if status, mapped := contracts.GithubStatusObservation(raw, head.Owner, head.Repo, head.Number, head.SHA); mapped {
+				statuses = append(statuses, status)
+			}
+		}
+		evidence := cistore.ReadAnswerOf(cievidence.Head{Owner: head.Owner, Repo: head.Repo, SHA: head.SHA}, *answer.read, runs, statuses)
+		var err error
+		if answer.statusesMissing {
+			_, err = writer.RecordPartialAnswer(ctx, evidence, "the head's statuses list was not read")
+		} else {
+			_, _, err = writer.RecordAnswer(ctx, evidence)
+		}
+		if err != nil {
+			r.Logger.Warn("intake reads did not record the head's evidence answer",
+				"repository", head.Owner+"/"+head.Repo, "pr", head.Number, "sha", head.SHA, "error", err.Error())
+			return false, refused(err)
+		}
+	}
 	changedRuns, runsOK := r.recordRuns(ctx, writer, head, answer.Runs)
 	if !runsOK {
 		return changedRuns, false
