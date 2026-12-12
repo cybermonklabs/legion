@@ -6,6 +6,7 @@
       {
         "name": "repo",
         "in": "query",
+        "required": true,
         "schema": {
           "type": "string"
         }
