@@ -16,10 +16,21 @@ import (
 // answer 6 to the review findings).
 const randomSeed = 20260325
 
-// baseTime is the instant the seeded history starts at. It is in the past of any run, so no row
-// is dated in the future, and it is a whole second in UTC, so a timestamp survives a dump and a
-// restore unchanged.
-var baseTime = time.Date(2026, time.January, 1, 0, 0, 0, 0, time.UTC)
+// baseTime is the instant the seeded history starts at. It is a whole second in UTC, so a
+// timestamp survives a dump and a restore unchanged. Every time the seed writes is timeAt's or a
+// fixed offset from one: a done issue closes a tenth of seedSpan after its creation (writeIssues,
+// and its Legion life, legionLife), a document's versions are versionStep apart (writeDocument:
+// the documents of 28 versions are the first ones, dated in the span's first tenth, and no other
+// document's last version is more than nine days past the span's end at any scale), an edited
+// comment is indexed again an hour after it (writeComments) and a facts row's started_at is an
+// hour after its issue's creation (legionFactsRow); and each time held inside a value (a workflow
+// attribute, a value tuple's to_id, a waiting observation's since, an ask's answer and resolution,
+// an event's payload) is a copy of one of those. So the newest time the seed writes is at most
+// seedSpan and a tenth of it after baseTime, 2026-02-06T12:00:00Z: before every run of the
+// command, so no row is dated after its run, and a server that reads its clock over the seeded
+// rows (legionfacts' legionProjects) finds each in its past. TestSeedAtASmallScale's "no row the
+// seed wrote holds a time after its run" holds it (assertNoSeededTimeAfterTheRead).
+var baseTime = time.Date(2025, time.January, 1, 0, 0, 0, 0, time.UTC)
 
 // serverURL is the one Dispatch server address the seeded text writes its mentions against.
 // text.ExtractAt reads a dashboard URL only against the origins it is given, so every mention the
@@ -63,9 +74,10 @@ func uuidFor(space string, n int) string {
 	return string(text)
 }
 
-// seedSpan is how far the seeded history runs from baseTime. Every row is dated inside it, so the
-// data set looks like a system a year old rather than one written in an instant, and a read that
-// orders or filters by time has a spread to work on.
+// seedSpan is how far timeAt spreads the seeded rows from baseTime, so the data set looks like a
+// system a year old rather than one written in an instant, and a read that orders or filters by
+// time has a spread to work on. A writer's offset from a time of timeAt's (baseTime's comment) can
+// date a row past its end.
 const seedSpan = 365 * 24 * time.Hour
 
 // timeAt is the instant row n of n total rows is dated: baseTime plus that row's share of
