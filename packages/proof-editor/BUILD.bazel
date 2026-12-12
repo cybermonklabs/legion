@@ -36,6 +36,7 @@ bun_script_test(
         "//packages/contracts:srcs",
         "//packages/test-fixtures:srcs",
     ],
+    tags = ["quality"],
 )
 
 # Job dispatch-ui (unit dispatch-ui/dispatch-ui): the copies' check (`bun run check:copies`):
@@ -46,6 +47,7 @@ bun_script_test(
     name = "check_copies",
     data = glob(["**"]) + ["//:biome_config"],
     script = "check:copies",
+    tags = ["quality"],
 )
 
 # The sources a package that imports @legion/proof-editor reads: the modules its exports map

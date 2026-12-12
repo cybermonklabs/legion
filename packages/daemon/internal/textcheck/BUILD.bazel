@@ -64,6 +64,8 @@ go_test(
         "//packages/daemon/internal/classify:files_any_go_but_all_any_test_go",  # keep
     ],
     embed = [":textcheck"],
+    # Parts inherit this fixed-rule classification unless they supply their own tags.
+    tags = ["quality"],  # keep
     deps = [
         "//packages/daemon/internal/config",
         "//packages/daemon/internal/textcheck/claimwalk",
@@ -101,6 +103,7 @@ go_test_part(
     ],
     tags = [
         "no-sandbox",
+        "quality",
         "requires-network",
     ],
 )
@@ -128,6 +131,7 @@ go_test_part(
     ],
     tags = [
         "no-sandbox",
+        "quality",
         "requires-network",
     ],
 )

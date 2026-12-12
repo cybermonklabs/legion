@@ -116,6 +116,7 @@ step_test(
     directory = "packages/daemon",
     tags = [
         "no-sandbox",
+        "quality",
         "requires-network",
     ],
 )
@@ -126,6 +127,7 @@ step_test(
 go_vet_darwin(
     name = "go_vet_darwin",
     data = ["//packages/envoy:tree"],
+    tags = ["quality"],
 )
 
 # The Azure CLI lock and the requirements it is compiled from, which the harness of lint's lock
@@ -550,10 +552,9 @@ exports_files(
 )
 
 # The daemon's legion, which .github/scripts/check-private-names-port.test.sh,
-# //.github/ci/jobs:lint_release_paths_steps, packages/pi-legion's rebuild tests, and the tests of
-# internal/leakguard, internal/runtime/sandbox, internal/runtime/tmux and internal/stream build
-# with the host go (bazel/go:srcs.bzl): none of them runs a binary Bazel built, so their runs compile
-# none of it.
+# packages/pi-legion's rebuild tests and the tests of internal/leakguard,
+# internal/runtime/sandbox, internal/runtime/tmux and internal/stream build with the host go.
+# These targets hold its sources without compiling a binary they do not run.
 # keep
 go_srcs(
     name = "legion_go_srcs",

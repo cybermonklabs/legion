@@ -109,3 +109,8 @@ build:pulumilive --@rules_go//go/config:tags=pulumilive
 build:serverchange --@rules_go//go/config:tags=serverchange
 build:smoke --@rules_go//go/config:tags=smoke
 build:twobuild --@rules_go//go/config:tags=twobuild
+
+# Run only fixed-rule, lint, type, format, vet and build checks among the requested tests.
+# Docker-backed checks remain excluded and must be reported as not run by the caller.
+# This filters test execution, not the build of explicitly requested targets.
+test:quality --test_tag_filters=quality,-requires-docker

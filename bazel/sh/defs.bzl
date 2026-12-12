@@ -24,7 +24,7 @@ the tool hashes.
 job_steps_test: //.github/ci/jobs:<job>_steps, the files a job's own steps read: the local
 actions it uses, the scripts its steps run and the files those read in turn, each in data.
 job-steps.sh checks each of them: an action parses and names files that exist, a shell script
-passes bash -n, a Python script compiles.
+passes bash -n, a Python script compiles. These fixed-rule checks carry the quality tag.
 """
 
 load("@bazel_skylib//lib:shell.bzl", "shell")
@@ -137,5 +137,6 @@ def job_steps_test(name, data, **kwargs):
         name = name,
         srcs = ["//bazel/sh:job-steps.sh"],
         data = data + ["//:bazel_pins"],
+        tags = ["quality"],
         **kwargs
     )

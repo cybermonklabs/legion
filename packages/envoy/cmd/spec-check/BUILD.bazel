@@ -191,5 +191,29 @@ harness_test(
         "//:github_workflows",
         "//scripts:tree",
     ],
-    tags = ["x86_64"],
+    tags = [
+        "quality",
+        "x86_64",
+    ],
+)
+
+# Judge the repository spec tree with the existing action's --allow-empty setting.
+# Copy runfiles into regular files and include the model-selector manifest.
+# keep
+harness_test(
+    name = "check_repository",
+    src = "//bazel/sh:harness.sh",
+    args = [
+        "$(rootpath :spec-check)",
+        "tree",
+        "--dir",
+        ".dispatch/spec",
+        "--allow-empty",
+    ],
+    data = [
+        ":spec-check",
+        "//:dispatch_spec",
+        "//tests/models:manifest.json",
+    ],
+    tags = ["quality"],
 )

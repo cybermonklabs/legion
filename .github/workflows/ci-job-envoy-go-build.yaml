@@ -296,12 +296,13 @@ jobs:
           cache-region: ${{ secrets.LEGION_CACHE_REGION }}
           cache-role: ${{ secrets.LEGION_CACHE_WRITER_ROLE }}
           export-go-env: 'true'
-      # Runs the reached no-database envoy Go tests, pmdoc web-fixture & noinline table tests,
-      # contracts Go generation check, pmdoc fixture check and the typecheck of pmdoc's generator
-      # scripts.
+      # Run the reached no-database tests and generated-code checks, the repository architecture
+      # and spec checks, and the migration identity check with its prepared comparison base.
       - name: Run the reached envoy-go-build tests with Bazel
         if: fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['envoy-go-build']['envoy-go-build'] != null
         uses: ./.github/actions/bazel-test
+        env:
+          BASE: ${{ steps.migration-base.outputs.base }}
         with:
           workflow: ${{ job.workflow_file_path }}
           job: envoy-go-build
@@ -334,15 +335,6 @@ jobs:
           job: envoy-go-build
           changes: ${{ inputs.ci-ok-changes }}
           unit: services
-      # A migration a database may already have run must keep its identity or declare -- replaces:
-      # lines (internal/pgmigrate, Reconcile). Building and running the binary keeps exit code 2.
-      - name: Check that no migration a database may have run is edited without its replaces line
-        env:
-          BASE: ${{ steps.migration-base.outputs.base }}
-        run: |
-          bazel build --config=ci //packages/envoy/internal/pgmigrate/cmd/edited-migrations:edited-migrations
-          bin="$(bazel info execution_root)/$(bazel cquery --config=ci --output=files //packages/envoy/internal/pgmigrate/cmd/edited-migrations:edited-migrations)"
-          "$bin" --base "$BASE"
       - name: Vet envoy for darwin, its tagged tests included
         if: fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['envoy-go-build']['vet-darwin'] != null
         env:

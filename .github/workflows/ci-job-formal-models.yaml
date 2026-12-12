@@ -35,6 +35,7 @@ jobs:
       # models command runs every model, one leg each, once Bazel reaches any of them
       # (.github/ci-notes/ci.md#the-formal-models-and-the-code-they-cover).
       CONFIGURED_GROUP: formal-models/formal-models
+      CONFIGURED_GROUP_2: formal-models/validate-manifest
     outputs:
       models: ${{ steps.select.outputs.models }}
       save-fuzz-corpus: ${{ steps.select.outputs.save-fuzz-corpus }}
@@ -50,8 +51,17 @@ jobs:
           cache: false
       - name: Build the models command for selection
         run: go -C tools build -o "$RUNNER_TEMP/models" ./models/cmd/models
-      - name: Validate the model manifest
-        run: '"$RUNNER_TEMP/models" validate'
+      - name: Set up Bazel
+        uses: ./.github/actions/setup-bazel
+        with:
+          job: formal-models
+      - name: Validate the model manifest with Bazel
+        uses: ./.github/actions/bazel-test
+        with:
+          workflow: ${{ job.workflow_file_path }}
+          job: formal-models
+          changes: ${{ inputs.ci-ok-changes }}
+          unit: validate-manifest
       - name: Run the fixture simulation as in a pod
         env:
           MODELS_TOOLS_DIR: ${{ runner.temp }}/model-tools

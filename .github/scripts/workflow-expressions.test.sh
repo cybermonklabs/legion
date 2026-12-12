@@ -204,6 +204,23 @@ class Expressions(unittest.TestCase):
             with self.assertRaises(Refused):
                 evaluator.evaluate(expression)
 
+    def test_boolean_operators_skip_runtime_evaluation_but_validate_grammar(self):
+        evaluator = Evaluator({"steps": {"unknown": Unknown("unavailable step")}})
+        for expression, expected in (
+            ("false && fromJSON('not-json')", False),
+            ("true || fromJSON('not-json')", True),
+            ("false && (true || steps.unknown.outputs.value)", False),
+            ("true || (false && fromJSON('bad'))", True),
+            ("false && steps.unknown.outputs.value || 'fallback'", "fallback"),
+            ("true && 'kept' || steps.unknown.outputs.value", "kept"),
+        ):
+            self.assertEqual(evaluator.evaluate(expression), expected, expression)
+        for expression in ("true && fromJSON('not-json')", "false || fromJSON('not-json')",
+                           "true && steps.unknown.outputs.value", "false && (true || )",
+                           "true || fromJSON('bad'", "false && unmodelled.context"):
+            with self.assertRaises(Refused, msg=expression):
+                evaluator.evaluate(expression)
+
     def test_matrix_and_cache_switch_values(self):
         evaluator = Evaluator({"matrix": {"job": "lint", "leg": 2}})
         self.assertEqual(interpolate("${{ matrix.job }}-${{ matrix.leg }}", evaluator), "lint-2")
@@ -577,8 +594,6 @@ class RetainedStepGates(unittest.TestCase):
         steps = [step for step in document["jobs"][job]["steps"] if step.get("if") == condition]
         return steps
 
-    NOTICES = "inputs.changes-result != 'success' || inputs.go_notices == 'true'"
-
     def lint_notices(self, document, positions):
         steps = document["jobs"]["lint"]["steps"]
         verdicts = {}
@@ -590,17 +605,33 @@ class RetainedStepGates(unittest.TestCase):
 
     def test_go_notices_steps_run_on_the_answer_and_on_a_failed_changes(self):
         document = yaml.safe_load(workflow_text("ci-job-lint.yaml"))
-        positions = [i for i, step in enumerate(document["jobs"]["lint"]["steps"]) if step.get("if") == self.NOTICES]
-        self.assertEqual(len(positions), 4)
-        expected = {("success", "true"): (True,) * 4, ("success", "false"): (False,) * 4,
-                    ("failure", "false"): (True,) * 4, ("cancelled", "false"): (True,) * 4}
+        paths = {}
+        for position, step in enumerate(document["jobs"]["lint"]["steps"]):
+            action = str(step.get("uses", "")).split("@")[0]
+            given = step.get("with") or {}
+            if action == "actions/cache/restore" and str(given.get("key", "")).startswith("go-notices-"):
+                paths.setdefault("restore", []).append(position)
+            elif action == "./.github/actions/bazel-test" and given.get("unit") == "go-notices":
+                paths.setdefault("native", []).append(position)
+            elif step.get("working-directory") == "packages/envoy" and "./cmd/dispatch-modules" in step.get("run", ""):
+                paths.setdefault("boundary", []).append(position)
+        self.assertEqual(set(paths), {"restore", "native", "boundary"})
+        positions = sorted(position for selected in paths.values() for position in selected)
+        expected = {("success", "true"): (True,) * len(positions),
+                    ("success", "false"): (False,) * len(positions),
+                    ("failure", "false"): (True,) * len(positions),
+                    ("cancelled", "false"): (True,) * len(positions)}
         self.assertEqual(self.lint_notices(document, positions), expected)
-        # Broken copy: the notices step that dropped the fail-open term skips when changes failed.
-        broken = broken_workflow("ci-job-lint.yaml",
-                                 f"        if: {self.NOTICES}\n        run: .github/scripts/harness-pool.sh start go-release-notices",
-                                 "        if: inputs.go_notices == 'true'\n        run: .github/scripts/harness-pool.sh start go-release-notices")
-        self.assertNotEqual(self.lint_notices(broken, positions), expected)
-        self.assertEqual(self.lint_notices(broken, positions)[("failure", "false")], (True, False, True, True))
+        # Dropping the native invocation's fail-open term loses checks after changes failed,
+        # even though its cache preparation and retained boundary check still run.
+        broken = yaml.safe_load(workflow_text("ci-job-lint.yaml"))
+        for position in paths["native"]:
+            broken["jobs"]["lint"]["steps"][position]["if"] = "${{ !cancelled() && inputs.go_notices == 'true' }}"
+        verdicts = self.lint_notices(broken, positions)
+        self.assertNotEqual(verdicts, expected)
+        for result in ("failure", "cancelled"):
+            for position, verdict in zip(positions, verdicts[(result, "false")]):
+                self.assertEqual(verdict, position not in paths["native"])
 
     def test_two_build_go_step_runs_on_its_answer(self):
         document = yaml.safe_load(workflow_text("ci-job-dispatch-two-builds.yaml"))

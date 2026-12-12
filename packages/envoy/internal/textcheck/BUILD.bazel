@@ -41,6 +41,8 @@ go_test(
         "//skills:tree",  # keep
     ],
     embed = [":textcheck"],
+    # Parts inherit this fixed-rule classification unless they supply their own tags.
+    tags = ["quality"],  # keep
     deps = [
         "//packages/envoy/internal/contracts",
         "//packages/envoy/testcheckout",
@@ -69,6 +71,7 @@ go_test_part(
     data = ["//:tree"],
     tags = [
         "no-sandbox",
+        "quality",
         "requires-network",
     ],
 )

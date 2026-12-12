@@ -637,6 +637,8 @@ jobs:
     env:
       CONFIGURED_GROUP: dispatch-browser/embedder
       CONFIGURED_GROUP_2: dispatch-browser-pr/embedder
+      CONFIGURED_GROUP_3: dispatch-browser/step-files
+      CONFIGURED_GROUP_4: dispatch-browser-pr/step-files
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -708,6 +710,15 @@ jobs:
         working-directory: packages/envoy
       # why: .github/ci-notes/dispatch-browser.md#bazel-budgets
       - *setup_bazel
+      # Keep static checks independent of the embedder's connection-count output.
+      - name: Check the job step files with Bazel
+        if: inputs.ci-ok-changes != '' && fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')[inputs.job]['step-files'] != null
+        uses: ./.github/actions/bazel-test
+        with:
+          workflow: ${{ job.workflow_file_path }}
+          job: ${{ inputs.job }}
+          changes: ${{ inputs.ci-ok-changes }}
+          unit: step-files
       # why: .github/ci-notes/dispatch-browser.md#bazel-budgets
       - name: Build the legs' data with Bazel
         run: bazel build --config=ci //packages/dispatch:e2e_data

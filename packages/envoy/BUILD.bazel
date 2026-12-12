@@ -1028,6 +1028,7 @@ step_test(
     directory = "packages/envoy",
     tags = [
         "no-sandbox",
+        "quality",
         "requires-network",
     ],
 )
@@ -1049,6 +1050,7 @@ step_test(
     directory = "packages/envoy",
     tags = [
         "no-sandbox",
+        "quality",
         "requires-network",
     ],
 )
@@ -1077,6 +1079,7 @@ step_test(
     directory = "packages/envoy",
     tags = [
         "no-sandbox",
+        "quality",
         "requires-network",
     ],
 )
@@ -1102,6 +1105,7 @@ step_test(
     directory = "packages/envoy",
     tags = [
         "no-sandbox",
+        "quality",
         "requires-network",
     ],
 )
@@ -1127,6 +1131,7 @@ step_test(
     directory = "packages/envoy",
     tags = [
         "no-sandbox",
+        "quality",
         "requires-network",
     ],
 )
@@ -1137,7 +1142,10 @@ step_test(
 # keep
 go_vet_darwin(
     name = "go_vet_darwin",
-    tags = ["x86_64"],
+    tags = [
+        "quality",
+        "x86_64",
+    ],
 )
 
 # The Go server's binaries the Dispatch browser suite runs (dispatch-browser.yaml's binaries job

@@ -175,6 +175,9 @@ func runRun(args []string, stdout, stderr io.Writer) int {
 	bazel := flags.String("bazel", "bazel", "Bazel executable")
 	reader := flags.String("verdict-reader", "", "existing bazel-cache native verdict executable")
 	local := flags.Bool("local", false, "run a local plan with native evidence, never a CI plan")
+	follow := flags.Bool("follow", false, "record native failures while the producer runs")
+	runnerTemp := flags.String("runner-temp", "", "local only: locked, cleared runner.temp directory")
+	runtimeInputs := flags.String("runtime-inputs", "", "local only: staged setup-bazel runner identity executable")
 	if err := flags.Parse(args); err != nil {
 		return 2
 	}
@@ -195,82 +198,82 @@ func runRun(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stdout, "%s: complete manifest requests no work for this entry\n", e.Entry)
 		return 0
 	}
+	if *local && (!filepath.IsAbs(*runnerTemp) || !*follow) {
+		fmt.Fprintln(stderr, "local execution requires --follow and an absolute --runner-temp")
+		return statusIncomplete
+	}
+	keepRoot := fromWorkingDirectory(*keep)
+	if *follow {
+		if err := os.MkdirAll(keepRoot, 0o755); err != nil {
+			fmt.Fprintln(stderr, err)
+			return statusIncomplete
+		}
+		if err := os.Remove(filepath.Join(keepRoot, "native-failures")); err != nil && !os.IsNotExist(err) {
+			fmt.Fprintln(stderr, err)
+			return statusIncomplete
+		}
+	}
+	ctx, stop := executionContext(*follow)
+	defer stop()
 	failed, incomplete := false, false
-	for _, g := range e.Groups {
+	for _, original := range e.Groups {
+		g := original
+		if ctx.Err() != nil {
+			incomplete = true
+			break
+		}
 		if g.Execution != "bazel" {
-			fmt.Fprintln(stderr, "native configured quality work has no executable graph invocation here")
+			fmt.Fprintf(stderr, "not run here: %s: native configured quality work has no executable graph invocation here\n", g.Configuration)
 			incomplete = true
 			continue
 		}
-		dir := fromWorkingDirectory(*keep)
-		if len(e.Groups) > 1 {
-			dir = filepath.Join(dir, g.Configuration)
-		}
-		if err := os.MkdirAll(dir, 0o755); err != nil {
-			fmt.Fprintln(stderr, err)
-			incomplete = true
-			continue
-		}
-		// Requested labels and separate plan-producer vs invocation-execution provenance are
-		// written before the command starts. A cancelled command can leave an incomplete
-		// invocation, never an earlier pass.
-		if err := os.WriteFile(filepath.Join(dir, "targets.txt"), []byte(strings.Join(g.Labels, "\n")+"\n"), 0o644); err != nil {
-			fmt.Fprintln(stderr, err)
-			incomplete = true
-			continue
-		}
-		execAttempt := ""
-		if p.Event != "" {
-			execAttempt = os.Getenv("GITHUB_RUN_ATTEMPT")
-		}
-		identity, err := json.Marshal(invocationIdentity{
-			Head:           p.Head,
-			RunID:          p.RunID,
-			PlanRunAttempt: p.Attempt,
-			Attempt:        execAttempt,
-			PlanSHA256:     digest,
-			Workflow:       normalizeWorkflow(e.Workflow),
-			Entry:          e.Entry,
-			Configuration:  g.Configuration,
-		})
-		if err != nil {
-			fmt.Fprintln(stderr, err)
-			incomplete = true
-			continue
-		}
-		if err := os.WriteFile(filepath.Join(dir, "invocation.json"), identity, 0o644); err != nil {
-			fmt.Fprintln(stderr, err)
-			incomplete = true
-			continue
-		}
-		reset := false
-		for _, name := range []string{"bep.json", "execution-log.binpb.zst", "verdict.json"} {
-			if err := os.Remove(filepath.Join(dir, name)); err != nil && !os.IsNotExist(err) {
-				fmt.Fprintln(stderr, err)
-				reset = true
+		if *local {
+			for _, label := range g.Docker {
+				fmt.Fprintf(stderr, "not run here: %s (%s/%s leg %d: needs Docker, as its tag requires-docker says)\n", label, e.Caller, e.Unit, e.Leg)
+				incomplete = true
+			}
+			g.Labels = slices.DeleteFunc(slices.Clone(g.Labels), func(label string) bool { return slices.Contains(g.Docker, label) })
+			if len(g.Labels) == 0 {
+				continue
 			}
 		}
-		if reset {
-			incomplete = true
-			continue
+		calls := []localInvocation{{}}
+		if *local {
+			calls, err = localInvocations(ctx, *selection.root, p, e, *runnerTemp, *runtimeInputs)
+			if err != nil {
+				fmt.Fprintln(stderr, err)
+				incomplete = true
+				continue
+			}
 		}
-		labels := filepath.Join(filepath.Dir(fromWorkingDirectory(*selection.plan)), filepath.FromSlash(g.LabelsFile))
-		command := groupCommand(g, *selection.root, labels, dir)
-		fmt.Fprintf(stdout, "bazel-shards: %s: %s %s\n", g.Configuration, *bazel, strings.Join(command, " "))
-		cmd := exec.Command(*bazel, command...)
-		cmd.Dir = *selection.root
-		cmd.Env = commandEnvironment(p)
-		cmd.Stdout, cmd.Stderr = stdout, stderr
-		if err := cmd.Run(); err != nil {
-			fmt.Fprintln(stderr, err)
-			incomplete = true
+		for number, call := range calls {
+			if ctx.Err() != nil {
+				incomplete = true
+				break
+			}
+			environment := commandEnvironment(p)
+			if *local {
+				environment, err = call.environment(g, *runnerTemp)
+				if err != nil {
+					fmt.Fprintf(stderr, "%s/%s leg %d: not run here: %v\n", e.Caller, e.Unit, e.Leg, err)
+					incomplete = true
+					continue
+				}
+			}
+			dir := keepRoot
+			if len(e.Groups) > 1 {
+				dir = filepath.Join(dir, g.Configuration)
+			}
+			if len(calls) > 1 {
+				dir = filepath.Join(dir, fmt.Sprintf("invocation-%d", number+1))
+			}
+			state, err := executeGroup(ctx, p, e, g, digest, *selection.root, dir, keepRoot, *bazel, *reader, environment, *local, *follow, stdout, stderr)
+			if err != nil {
+				fmt.Fprintln(stderr, err)
+			}
+			failed = failed || state == 1
+			incomplete = incomplete || state == statusIncomplete
 		}
-		state, err := nativeResult(*reader, g, filepath.Join(dir, "bep.json"), labels, dir)
-		if err != nil {
-			fmt.Fprintln(stderr, err)
-		}
-		failed = failed || state == 1
-		incomplete = incomplete || state == statusIncomplete
 	}
 	if failed {
 		return 1
@@ -318,6 +321,12 @@ func nativeResult(reader string, g group, path, labels, dir string) (int, error)
 	if err != nil {
 		return statusIncomplete, fmt.Errorf("native verdict reader: %w: %s", err, diagnostics.String())
 	}
+	return nativeReportResult(raw, g, path, dir)
+}
+
+// nativeReportResult consumes the existing reader's JSON in both direct and follow modes.
+// Only passing reports need the supplemental native INCOMPLETE-annotation check.
+func nativeReportResult(raw []byte, g group, path, dir string) (int, error) {
 	var report struct {
 		Outcome  string `json:"outcome"`
 		Complete bool   `json:"complete"`

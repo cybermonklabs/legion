@@ -312,6 +312,7 @@ go_test_part(
     # does not take x86_64. The rest are pmdoc_test's.
     tags = [
         "no-sandbox",
+        "quality",
         "requires-network",
         "x86_64",
     ],

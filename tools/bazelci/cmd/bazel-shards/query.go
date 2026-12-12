@@ -13,8 +13,8 @@ import (
 )
 
 type target struct {
-	Label           string
-	Manual, Quality bool
+	Label                   string
+	Manual, Quality, Docker bool
 }
 
 // bazelQuery reads one streamed rule per result, with its tags only.
@@ -78,13 +78,14 @@ func decodeQuery(reader io.Reader) ([]target, error) {
 		if item.Type != "RULE" || !strings.HasPrefix(item.Rule.Name, "//") {
 			return nil, fmt.Errorf("query returned a non-repository rule")
 		}
-		manual, quality := false, false
+		manual, quality, docker := false, false, false
 		for _, attr := range item.Rule.Attribute {
 			if attr.Name == "tags" {
 				manual = slices.Contains(attr.Strings, "manual")
 				quality = slices.Contains(attr.Strings, "quality")
+				docker = slices.Contains(attr.Strings, "requires-docker")
 			}
 		}
-		targets = append(targets, target{Label: item.Rule.Name, Manual: manual, Quality: quality})
+		targets = append(targets, target{Label: item.Rule.Name, Manual: manual, Quality: quality, Docker: docker})
 	}
 }

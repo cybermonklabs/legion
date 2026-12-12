@@ -97,6 +97,8 @@ type group struct {
 	LabelsSHA256  string   `json:"labels_sha256"`
 	Count         int      `json:"count"`
 	Labels        []string `json:"-"`
+	CIOnly        []string `json:"ci_only,omitempty"`
+	Docker        []string `json:"docker,omitempty"`
 }
 
 type dependencies struct {
@@ -300,8 +302,10 @@ func plan(file *configurations.File, opts planOptions, d dependencies) (*shardPl
 		}
 		named := c.NamedLabels()
 		qualityLabels := map[string]bool{}
+		dockerLabels := map[string]bool{}
 		for _, t := range targets {
 			qualityLabels[t.Label] = t.Quality
+			dockerLabels[t.Label] = t.Docker
 			qualityMarked = qualityMarked || t.Quality
 		}
 		// Only actual target quality tags establish quality graph readiness; build configurations alone do not.
@@ -347,17 +351,27 @@ func plan(file *configurations.File, opts planOptions, d dependencies) (*shardPl
 		}
 		for i, matrix := range c.Executor.Matrix {
 			mine := slices.Clone(share(labels, len(c.Executor.Matrix), i+1))
+			var ciOnly, docker []string
 			if !whole {
 				mine = slices.DeleteFunc(mine, func(label string) bool { return !opts.reached[label] })
 			}
 			if !eligible {
 				mine = []string{}
 			} else if opts.quality && c.Command == "test" {
-				mine = slices.DeleteFunc(mine, func(label string) bool { return !qualityLabels[label] })
+				mine = slices.DeleteFunc(mine, func(label string) bool {
+					if !qualityLabels[label] {
+						ciOnly = append(ciOnly, label)
+						return true
+					}
+					if dockerLabels[label] {
+						docker = append(docker, label)
+					}
+					return false
+				})
 			}
 			selected := len(mine) > 0
 			e := entry{Entry: c.Name + "-" + strconv.Itoa(i+1), Caller: caller, Unit: unit, Leg: i + 1, Architecture: c.Architecture, Workflow: c.Executor.Workflow, Job: c.Executor.Job, Matrix: matrix, DeadlineMinutes: c.Executor.DeadlineMinutes, Selected: selected,
-				Groups: []group{{Configuration: c.Name, Execution: c.Execution, Command: c.Command, StartupFlags: nonNil(c.StartupFlags), Flags: flags, RunUnder: c.RunUnder, Labels: nonNil(mine), Count: len(mine)}}}
+				Groups: []group{{Configuration: c.Name, Execution: c.Execution, Command: c.Command, StartupFlags: nonNil(c.StartupFlags), Flags: flags, RunUnder: c.RunUnder, Labels: nonNil(mine), Count: len(mine), CIOnly: ciOnly, Docker: docker}}}
 			p.Entries = append(p.Entries, e)
 			if selected {
 				if units[caller] == nil {

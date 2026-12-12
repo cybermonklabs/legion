@@ -80,6 +80,7 @@ jobs:
     timeout-minutes: 30
     env:
       JOB_TIMEOUT_MINUTES: 30
+      CONFIGURED_GROUP: test/go-work-sum
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -283,16 +284,22 @@ jobs:
         env:
           PYTHONDONTWRITEBYTECODE: '1'
         working-directory: .github/scripts
-      - name: Check that every checksum a download in the root or the envoy workspace needs is committed
-        run: .github/scripts/check-go-work-sum.sh
 
-      # These regression suites test the replacement selector and shared workflow/cache rules.
-      # They run whole; this setup does not execute any deferred Bazel port.
-      - name: Set up Bazel for the selector harnesses
+      # Run the complete native regression suites and the configured checksum check.
+      - name: Set up Bazel for the configured checks and harnesses
         uses: ./.github/actions/setup-bazel
         with:
           restore-disk-cache: 'false'
           export-go-env: 'true'
+      - name: Check that every checksum a download in the root or the envoy workspace needs is committed
+        uses: ./.github/actions/bazel-test
+        with:
+          workflow: ${{ job.workflow_file_path }}
+          job: test
+          changes: ${{ inputs.ci-ok-changes }}
+          unit: go-work-sum
+      - name: Test the Bun runner's copied Git index
+        run: .github/scripts/harness-pool.sh start bazel/bun/runner.test.sh bash bazel/bun/runner.test.sh
       - name: Test the workflow rules
         run: .github/scripts/harness-pool.sh start .github/scripts/ci-workflow-rules.test.sh .github/scripts/ci-workflow-rules.test.sh
       - name: Test fetching main's history

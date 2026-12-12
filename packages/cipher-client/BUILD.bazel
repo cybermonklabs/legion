@@ -34,6 +34,7 @@ bun_script_test(
         "//packages/contracts:srcs",
         "//packages/test-fixtures:srcs",
     ],
+    tags = ["quality"],
 )
 
 # The sources a package that imports @legion/cipher-client reads: the modules and test helpers

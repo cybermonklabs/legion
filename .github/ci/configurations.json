@@ -43,9 +43,28 @@
         {
           "from": "broker-multiprocess/broker-multiprocess",
           "patterns": [
-            "//packages/envoy/cmd/cipherd:cipherd_test",
-            "//.github/ci/jobs:broker-multiprocess_steps"
+            "//packages/envoy/cmd/cipherd:cipherd_test"
           ]
+        }
+      ]
+    },
+    {
+      "name": "broker-multiprocess-step-files",
+      "architecture": "arm64",
+      "execution": "bazel",
+      "command": "test",
+      "flags": [],
+      "executor": {
+        "workflow": ".github/workflows/ci-job-broker-multiprocess.yaml",
+        "job": "broker-multiprocess",
+        "matrix": [{}],
+        "deadline_minutes": 30,
+        "runner": "ubuntu-24.04-arm"
+      },
+      "pattern_sets": [
+        {
+          "from": "broker-multiprocess/step-files",
+          "patterns": ["//.github/ci/jobs:broker-multiprocess_steps"]
         }
       ]
     },
@@ -376,7 +395,6 @@
         {
           "from": "dispatch-browser/embedder",
           "patterns": [
-            "//.github/ci/jobs:dispatch-browser_steps",
             "//packages/dispatch:e2e_embedder"
           ]
         }
@@ -456,6 +474,26 @@
       ]
     },
     {
+      "name": "dispatch-browser-step-files",
+      "architecture": "x86-64",
+      "execution": "bazel",
+      "command": "test",
+      "flags": [],
+      "executor": {
+        "workflow": ".github/workflows/dispatch-browser.yaml",
+        "job": "embedder",
+        "matrix": [{}],
+        "deadline_minutes": 19,
+        "runner": "ubuntu-24.04"
+      },
+      "pattern_sets": [
+        {
+          "from": "dispatch-browser/step-files",
+          "patterns": ["//.github/ci/jobs:dispatch-browser_steps"]
+        }
+      ]
+    },
+    {
       "name": "dispatch-browser-visual",
       "architecture": "x86-64",
       "execution": "bazel",
@@ -523,7 +561,6 @@
         {
           "from": "dispatch-browser-pr/embedder",
           "patterns": [
-            "//.github/ci/jobs:dispatch-browser-pr_steps",
             "//packages/dispatch:e2e_embedder"
           ]
         }
@@ -614,6 +651,27 @@
             "//packages/dispatch:e2e_pull_request_shard_5",
             "//packages/dispatch:e2e_pull_request_shard_6"
           ]
+        }
+      ]
+    },
+    {
+      "name": "dispatch-browser-pr-step-files",
+      "architecture": "x86-64",
+      "execution": "bazel",
+      "command": "test",
+      "flags": [],
+      "profile": "pull-request",
+      "executor": {
+        "workflow": ".github/workflows/dispatch-browser.yaml",
+        "job": "embedder",
+        "matrix": [{}],
+        "deadline_minutes": 19,
+        "runner": "ubuntu-24.04"
+      },
+      "pattern_sets": [
+        {
+          "from": "dispatch-browser-pr/step-files",
+          "patterns": ["//.github/ci/jobs:dispatch-browser-pr_steps"]
         }
       ]
     },
@@ -878,6 +936,8 @@
             "//packages/dispatch:bun_test",
             "//packages/dispatch:bun_test_web_sign_out",
             "//packages/dispatch:build",
+            "//packages/dispatch:census_guidance_scripts",
+            "//packages/dispatch:check_clones",
             "//.github/ci/jobs:dispatch-ui_steps"
           ]
         }
@@ -1167,7 +1227,9 @@
             "//packages/envoy/internal/runnerlog:runnerlog_test",
             "//packages/envoy/internal/dispatch/specgraph:specgraph_test",
             "//packages/envoy/cmd/architecture-check:architecture-check_test",
+            "//packages/envoy/cmd/architecture-check:check_repository",
             "//packages/envoy/cmd/spec-check:spec-check_test",
+            "//packages/envoy/cmd/spec-check:check_repository",
             "//packages/envoy/cmd/ci-report:ci-report_test",
             "//packages/envoy/cmd/dispatch-readme-guard:dispatch-readme-guard_test",
             "//packages/envoy/listenerwire:listenerwire_test",
@@ -1178,6 +1240,7 @@
             "//packages/envoy/internal/dispatch/pmdoc/gen:check",
             "//packages/envoy/internal/dispatch/pmdoc/gen:typecheck",
             "//packages/envoy/internal/dispatch/pmdoc/gen:differential_test",
+            "//packages/envoy/internal/pgmigrate/cmd/edited-migrations:check",
             "//packages/envoy/cmd/dispatch:openapi_check",
             "//packages/envoy/cmd/spec-check:guard_repository",
             "//.github/ci/jobs:envoy-go-build_steps"
@@ -1673,9 +1736,29 @@
       ]
     },
     {
+      "name": "formal-models-validate-manifest",
+      "architecture": "arm64",
+      "execution": "bazel",
+      "command": "test",
+      "flags": [],
+      "executor": {
+        "workflow": ".github/workflows/ci-job-formal-models.yaml",
+        "job": "formal-models",
+        "matrix": [{}],
+        "deadline_minutes": 25,
+        "runner": "ubuntu-24.04-arm"
+      },
+      "pattern_sets": [
+        {
+          "from": "formal-models/validate-manifest",
+          "patterns": ["//tools/models/cmd/models:validate_manifest"]
+        }
+      ]
+    },
+    {
       "name": "lint-go-notices",
       "architecture": "arm64",
-      "execution": "native",
+      "execution": "bazel",
       "command": "test",
       "flags": [],
       "executor": {
@@ -1689,10 +1772,67 @@
         {
           "from": "lint/go-notices",
           "patterns": [
-            "//.github/ci/jobs:lint_go_notices_steps",
-            "//.github/ci/jobs:lint_release_paths_steps",
+            "//.github/scripts:go_release_notices",
+            "//.github/scripts:check_legion_release_paths",
             "//.github/ci/jobs:lint_boundary_steps"
           ]
+        }
+      ]
+    },
+    {
+      "name": "lint-checks",
+      "architecture": "arm64",
+      "execution": "bazel",
+      "command": "test",
+      "flags": [],
+      "executor": {
+        "workflow": ".github/workflows/ci-job-lint.yaml",
+        "job": "lint",
+        "matrix": [{}],
+        "deadline_minutes": 30,
+        "runner": "ubuntu-24.04-arm"
+      },
+      "pattern_sets": [
+        { "from": "lint/lint-checks", "patterns": ["//:lint_checks"] }
+      ]
+    },
+    {
+      "name": "lint-daemon-api-contract",
+      "architecture": "arm64",
+      "execution": "bazel",
+      "command": "test",
+      "flags": [],
+      "executor": {
+        "workflow": ".github/workflows/ci-job-lint.yaml",
+        "job": "lint",
+        "matrix": [{}],
+        "deadline_minutes": 30,
+        "runner": "ubuntu-24.04-arm"
+      },
+      "pattern_sets": [
+        {
+          "from": "lint/daemon-api-contract",
+          "patterns": ["//.github/scripts:check_daemon_api_contract"]
+        }
+      ]
+    },
+    {
+      "name": "lint-private-names",
+      "architecture": "x86-64",
+      "execution": "bazel",
+      "command": "test",
+      "flags": [],
+      "executor": {
+        "workflow": ".github/workflows/ci-job-lint.yaml",
+        "job": "private-names",
+        "matrix": [{}],
+        "deadline_minutes": 10,
+        "runner": "ubuntu-24.04"
+      },
+      "pattern_sets": [
+        {
+          "from": "lint/private-names",
+          "patterns": ["//.github/scripts:check_private_names_public"]
         }
       ]
     },
@@ -1714,9 +1854,28 @@
         {
           "from": "listener-server-change/listener-server-change",
           "patterns": [
-            "//packages/envoy/cmd/listener:listener_test",
-            "//.github/ci/jobs:listener-server-change_steps"
+            "//packages/envoy/cmd/listener:listener_test"
           ]
+        }
+      ]
+    },
+    {
+      "name": "listener-server-change-step-files",
+      "architecture": "arm64",
+      "execution": "bazel",
+      "command": "test",
+      "flags": [],
+      "executor": {
+        "workflow": ".github/workflows/ci-job-listener-server-change.yaml",
+        "job": "listener-server-change",
+        "matrix": [{}],
+        "deadline_minutes": 30,
+        "runner": "ubuntu-24.04-arm"
+      },
+      "pattern_sets": [
+        {
+          "from": "listener-server-change/step-files",
+          "patterns": ["//.github/ci/jobs:listener-server-change_steps"]
         }
       ]
     },
@@ -1737,9 +1896,28 @@
         {
           "from": "merge-window-image/merge-window-image",
           "patterns": [
-            "//packages/envoy:merge_window_image",
-            "//.github/ci/jobs:merge-window-image_steps"
+            "//packages/envoy:merge_window_image"
           ]
+        }
+      ]
+    },
+    {
+      "name": "merge-window-image-step-files",
+      "architecture": "x86-64",
+      "execution": "bazel",
+      "command": "test",
+      "flags": [],
+      "executor": {
+        "workflow": ".github/workflows/ci-job-merge-window-image.yaml",
+        "job": "merge-window-image",
+        "matrix": [{}],
+        "deadline_minutes": 15,
+        "runner": "ubuntu-24.04"
+      },
+      "pattern_sets": [
+        {
+          "from": "merge-window-image/step-files",
+          "patterns": ["//.github/ci/jobs:merge-window-image_steps"]
         }
       ]
     },
@@ -2080,6 +2258,26 @@
         {
           "from": "tool-fallback-arm/tool-fallback-arm",
           "patterns": ["//.github/ci/jobs:tool-fallback-arm_steps"]
+        }
+      ]
+    },
+    {
+      "name": "test-go-work-sum",
+      "architecture": "arm64",
+      "execution": "bazel",
+      "command": "test",
+      "flags": [],
+      "executor": {
+        "workflow": ".github/workflows/ci-job-test.yaml",
+        "job": "test",
+        "matrix": [{}],
+        "deadline_minutes": 30,
+        "runner": "ubuntu-24.04-arm"
+      },
+      "pattern_sets": [
+        {
+          "from": "test/go-work-sum",
+          "patterns": ["//.github/scripts:check_go_work_sum"]
         }
       ]
     },

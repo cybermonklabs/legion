@@ -130,8 +130,11 @@ The visual suite runs Playwright in the pinned image through the runner's Docker
 The shard job carries one unit for each job of ci.yaml that calls this file, and a second for the pull-request job's reference rows: its lane's six leg targets, all six reading the same data (`:e2e_data`), so ci.yaml's first job lists all six legs of a unit or none.
 Leg `<n>` runs `//packages/dispatch:e2e_<lane>_shard_<n>`, whose `--shard=<n>/6` splits the lane's rows.
 
-The embedder job's unit is its one target, a unit of each of the two jobs whose lanes run it, and each job's own step files (`//.github/ci/jobs:<job>_steps`, which a change to one of its actions or scripts reaches, running the job whole).
-They stand in this unit and not in the first, the shard legs: those run in the CI container, and the embedder job on the runner whose python3 the target's check (bazel/sh/job-steps.sh) runs with.
+The embedder population contains its browser target for each caller, `dispatch-browser/embedder` and `dispatch-browser-pr/embedder`.
+The job's static step checks have separate configured populations, `dispatch-browser/step-files` and `dispatch-browser-pr/step-files`.
+Their action uses no connection-count output or browser environment.
+The direct nightly browser command remains unchanged.
+These syntax checks do not execute the browser's product assertions.
 
 ci.yaml's call runs the legs of its job's shard unit, and of its alone unit, where the first job listed it; a caller that passes no ci-ok-changes (the nightly) lists no unit and runs every leg.
 The alone job's unit is its four projects' targets, which hold the same data, so ci.yaml's first job lists all four legs or none; each project runs the leg its target is at in the unit's sorted labels.

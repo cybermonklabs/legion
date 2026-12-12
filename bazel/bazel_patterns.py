@@ -121,6 +121,264 @@ def configured_units(root):
     return units
 
 
+def workflow_runtime_id(root, workflow):
+    """LEGION_TEST_RUNTIME_ID of a bazel-test step whose workflow input is <workflow>: the SHA-256 of
+    the lines `sha256sum -- <workflow> .github/ci-images.yaml .github/ci-tools.yaml` prints, each
+    `<sha256>  <name>` with the name as given, read from the checkout's root."""
+    import hashlib
+    from pathlib import Path
+
+    names = (workflow, ".github/ci-images.yaml", ".github/ci-tools.yaml")
+    return hashlib.sha256("".join(
+        f"{hashlib.sha256((Path(root) / name).read_bytes()).hexdigest()}  {name}\n"
+        for name in names).encode()).hexdigest()
+
+
+class InvocationProjection:
+    """What CI's executor job gives the Bazel client of one admitted configured entry.
+
+    The configured plan alone owns admission, labels and placement. This extends configured_units'
+    reading of a catalog executor (its workflow, job and matrix) with the facts the job's steps give
+    its bazel-test step: the workflow's, the job's and the step's env:, in that precedence; the
+    action's own run-step env:; setup-bazel's export-go-env exports and runner input identities;
+    the action's LEGION_TEST_RUNTIME_ID; and the plan's base or no-base fact. Each expression is
+    read with the shared workflow_expressions evaluator on the pull-request event the local plan's
+    placement used. A fact that a needed expression cannot read refuses that invocation alone,
+    never a guessed default. Earlier steps and needed jobs are read as succeeded, as the shared
+    readers read them, but none of their outputs is guessed.
+    """
+
+    SETUP_BAZEL = "./.github/actions/setup-bazel"
+    BAZEL_TEST = "./.github/actions/bazel-test"
+    RESTORES = ("actions/cache", "actions/cache/restore")
+
+    def __init__(self, root, plan, environment, runner_temp, runtime_inputs=""):
+        import sys
+        from pathlib import Path
+        sys.path.insert(0, os.path.join(os.path.dirname(os.path.realpath(__file__)), "..", ".github", "scripts"))
+        import workflow_expressions
+
+        self.expressions = workflow_expressions
+        self.root, self.plan, self.environment = Path(root), plan, environment
+        self.runtime_inputs = runtime_inputs
+        self.documents, self.go, self.runtime = {}, {}, {}
+        self.router = self.document(".github/workflows/ci.yaml")
+        base = plan.get("ci_base_sha", "")
+        self.context = {
+            "github": {"event_name": "pull_request", "sha": plan["head"], "run_attempt": "1",
+                       "event": {"pull_request": {"draft": False, "base": {"sha": base}}}},
+            "runner": {"temp": runner_temp},
+        }
+        # The changes job's outputs as its steps give them on this plan: the plan's own outputs,
+        # the comparison base and the local pull-request event with no labels.
+        steps = {"select": {"outcome": "success", "outputs": plan["outputs"]},
+                 "base": {"outcome": "success", "outputs": {"sha": base}},
+                 "scope": {"outcome": "success", "outputs": {"two_builds_alone": "", "formal_models_deep": ""}},
+                 "ref": {"outcome": "success", "outputs": {"is_main": "false"}},
+                 "event": {"outcome": "success", "outputs": {"pull_request": "true", "labels": "[]"}}}
+        outputs = {}
+        for name, value in ((self.router["jobs"].get("changes") or {}).get("outputs") or {}).items():
+            try:
+                outputs[name] = self.expressions.interpolate(
+                    value, self.expressions.Evaluator({**self.context, "steps": steps}))
+            except self.expressions.Refused as error:
+                outputs[name] = self.expressions.Unknown(str(error))
+        self.context["needs"] = {"changes": {"result": "success", "outputs": outputs}}
+
+    def document(self, path):
+        import yaml
+        if path not in self.documents:
+            with (self.root / path).open() as handle:
+                self.documents[path] = yaml.safe_load(handle)
+        return self.documents[path]
+
+    def evaluator(self, context):
+        return self.expressions.Evaluator(context)
+
+    def job(self, caller, workflow, job, matrix):
+        """The called job's context and environment, or None where CI does not run it."""
+        call = self.router["jobs"][caller]
+        if not self.expressions.runs(call, self.evaluator(self.context), f"ci.yaml job {caller}"):
+            return None
+        document = self.document(workflow)
+        needs = job.get("needs") or []
+        unknown = self.expressions.Unknown(f"the outputs of a job {workflow} job needs are not known here")
+        context = {"github": self.context["github"], "runner": self.context["runner"], "matrix": matrix,
+                   "job": {"workflow_file_path": workflow},
+                   "inputs": self.expressions.workflow_inputs(document, call.get("with") or {}, self.context),
+                   "needs": {name: {"result": "success", "outputs": unknown}
+                             for name in ([needs] if isinstance(needs, str) else needs)}}
+        if not self.expressions.runs(job, self.evaluator(context), f"{workflow} job"):
+            return None
+        context["steps"] = {}
+        environment = {**self.environment,
+                       **self.expressions.evaluated_env(document, self.evaluator(context)),
+                       **self.expressions.evaluated_env(job, self.evaluator(context))}
+        return context, environment
+
+    def go_environment(self, environment):
+        key = json.dumps(environment, sort_keys=True)
+        if key not in self.go:
+            try:
+                done = subprocess.run(["go", "env", "-json", "GOCACHE", "GOMODCACHE", "GOROOT"], cwd=self.root,
+                                      env=environment, stdin=subprocess.DEVNULL, capture_output=True, check=True)
+                values = json.loads(done.stdout)
+            except (OSError, ValueError, subprocess.SubprocessError):
+                values = {}
+            if any(not isinstance(values.get(name), str) or not values[name]
+                   for name in ("GOCACHE", "GOMODCACHE", "GOROOT")):
+                raise self.expressions.Refused("setup-bazel exports the host go's environment, and no host go answers here")
+            self.go[key] = values
+        return self.go[key]
+
+    def runner_identities(self, environment):
+        """setup-bazel's runtime-inputs runner, never its services probe, on the PATH Bazel sees:
+        the consumer's Bazel launcher removes its own per-run directory from that PATH."""
+        runtime = dict(environment)
+        if runtime.get("BAZEL"):
+            launcher = os.path.realpath(os.path.dirname(runtime["BAZEL"]))
+            runtime["PATH"] = os.pathsep.join(part for part in runtime.get("PATH", "").split(os.pathsep)
+                                              if os.path.realpath(part) != launcher)
+        key = json.dumps(runtime, sort_keys=True)
+        if key not in self.runtime:
+            names = ("LEGION_RUNNER_TOOLS", "LEGION_SERVICE_IMAGES", "LEGION_SERVICE_SETTINGS")
+            try:
+                if not self.runtime_inputs:
+                    raise OSError("no runtime-inputs executable was given")
+                done = subprocess.run([self.runtime_inputs, "runner"], cwd=self.root, env=runtime,
+                                      stdin=subprocess.DEVNULL, capture_output=True, text=True, check=True)
+                values = dict(line.split("=", 1) for line in done.stdout.splitlines())
+            except (OSError, ValueError, subprocess.SubprocessError) as error:
+                raise self.expressions.Refused(f"setup-bazel's runner input identities are not known here: {error}") from error
+            if set(values) != set(names) or not all(values.values()):
+                raise self.expressions.Refused("setup-bazel's runner input identities are incomplete")
+            self.runtime[key] = values
+        return self.runtime[key]
+
+    def setup_bazel(self, step, evaluator, environment):
+        """What an admitted setup-bazel step exports to the job's later steps."""
+        declared = self.document(".github/actions/setup-bazel/action.yml")["inputs"]
+        given = step.get("with") or {}
+
+        def enabled(name):
+            return self.expressions.input_enabled(
+                self.expressions.interpolate(given.get(name, declared[name].get("default", "")), evaluator))
+        started = {**environment, **self.expressions.evaluated_env(step, evaluator)}
+        exported = {}
+        if enabled("export-go-env"):
+            exported.update(self.go_environment(started))
+        if enabled("restore-cache") and enabled("restore-disk-cache"):
+            exported.update(self.runner_identities({**started, **exported}))
+        return exported
+
+    def invocations(self, entry):
+        """Each environment CI's admitted bazel-test steps of entry give Bazel's client, or the
+        reason one is not known here."""
+        expressions = self.expressions
+        job = self.document(entry["workflow"])["jobs"][entry["job"]]
+        try:
+            shaped = self.job(entry["caller"], entry["workflow"], job, entry["matrix"])
+        except (expressions.Refused, OSError, ValueError) as error:
+            return [{"error": f"whether CI runs it cannot be read here: {error}"}]
+        if shaped is None:
+            return [{"error": "CI does not run this admitted entry's workflow job on the plan's event"}]
+        context, environment = shaped
+        calls, restores, unknown_setup = [], [], []
+        for index, step in enumerate(job.get("steps") or []):
+            action = str(step.get("uses", "")).split("@")[0]
+            where = f"{entry['workflow']} job {entry['job']} step {step.get('name') or step.get('id') or index}"
+            try:
+                evaluator = self.evaluator(context)
+                if action == self.BAZEL_TEST:
+                    given = step.get("with") or {}
+                    # Another unit's step, and a step that only lists, decide nothing for this entry.
+                    if (given.get("unit") != entry["unit"]
+                            or expressions.text_of(expressions.interpolate(given.get("job"), evaluator)) != entry["caller"]
+                            or int(expressions.text_of(expressions.interpolate(given.get("leg", 1), evaluator))) != entry["leg"]
+                            or expressions.input_enabled(expressions.interpolate(given.get("list-only", "false"), evaluator))):
+                        continue
+                if not expressions.runs(step, evaluator, where):
+                    if step.get("id"):
+                        context["steps"][step["id"]] = expressions.Skipped()
+                    continue
+                if action == self.BAZEL_TEST:
+                    if unknown_setup:
+                        raise expressions.Refused("; ".join(unknown_setup))
+                    calls.append({"env": self.invocation(entry, step, evaluator, environment),
+                                  "cache_restore_paths": list(restores)})
+                elif action == self.SETUP_BAZEL:
+                    environment.update(self.setup_bazel(step, evaluator, environment))
+                elif action in self.RESTORES:
+                    paths = expressions.interpolate((step.get("with") or {}).get("path", ""), evaluator)
+                    restores.extend(line.strip() for line in expressions.text_of(paths).splitlines() if line.strip())
+                if step.get("id"):
+                    context["steps"][step["id"]] = expressions.Unknown(f"the outcome and outputs of {where} are not known here")
+            except (expressions.Refused, OSError, ValueError, KeyError, StopIteration) as error:
+                if action == self.BAZEL_TEST:
+                    calls.append({"error": f"{where}: {error}"})
+                elif action == self.SETUP_BAZEL:
+                    unknown_setup.append(f"{where}: {error}")
+                if step.get("id"):
+                    context["steps"][step["id"]] = expressions.Unknown(str(error))
+        return calls or [{"error": "no bazel-test step CI runs on the plan's event runs this admitted entry"}]
+
+    def invocation(self, entry, step, evaluator, environment):
+        expressions = self.expressions
+        given = {name: expressions.interpolate(value, evaluator)
+                 for name, value in (step.get("with") or {}).items()}
+        if normalize_workflow(given["workflow"]) != normalize_workflow(entry["workflow"]):
+            raise expressions.Refused("the bazel-test workflow input differs from the configured executor")
+        definition = self.document(".github/actions/bazel-test/action.yml")
+        inputs = {name: given.get(name, (spec or {}).get("default", "")) for name, spec in definition["inputs"].items()}
+        run = next(part for part in definition["runs"]["steps"] if part.get("id") == "run")
+        started = {**environment, **expressions.evaluated_env(step, evaluator),
+                   **expressions.evaluated_env(run, expressions.Evaluator({"inputs": inputs}))}
+        started["LEGION_TEST_RUNTIME_ID"] = workflow_runtime_id(self.root, given["workflow"])
+        # The configured runner's own client facts come last, as its commandEnvironment applies them.
+        for name in ("CI_BASE_SHA", "CI_COMPARISON_KIND", "ACTIONS_ID_TOKEN_REQUEST_TOKEN", "ACTIONS_ID_TOKEN_REQUEST_URL"):
+            started.pop(name, None)
+        if self.plan.get("comparison"):
+            started["CI_COMPARISON_KIND"] = "none"
+        else:
+            started["CI_BASE_SHA"] = self.plan["ci_base_sha"]
+        started["REGISTRY_MODE"], started["REGISTRY_HEAD_SHA"] = self.plan["registry_mode"], self.plan["head"]
+        return {name: expressions.text_of(value) for name, value in started.items()}
+
+    def plain_checks(self):
+        """Each step CI runs outside Bazel on this plan whose env: marks it CHECK_CLASS: quality:
+        no Bazel target runs it here, so each keeps the verdict incomplete."""
+        expressions = self.expressions
+        checks = []
+        for caller, call in self.router["jobs"].items():
+            workflow = str(call.get("uses", "")).removeprefix("./")
+            if not workflow.startswith(".github/workflows/"):
+                continue
+            for name, job in self.document(workflow)["jobs"].items():
+                marked = [step for step in job.get("steps") or [] if (step.get("env") or {}).get("CHECK_CLASS") == "quality"]
+                if not marked:
+                    continue
+                matrices = [entry["matrix"] for entry in self.plan["entries"]
+                            if entry["caller"] == caller and entry["workflow"] == workflow and entry["job"] == name]
+                for matrix in matrices or [{}]:
+                    try:
+                        shaped = self.job(caller, workflow, job, matrix)
+                    except expressions.Refused as error:
+                        checks.append(f"{caller}/{name}: whether CI runs it cannot be read here: {error}")
+                        continue
+                    if shaped is None:
+                        continue
+                    for step in marked:
+                        try:
+                            if not expressions.runs(step, self.evaluator(shaped[0]), "marked quality check"):
+                                continue
+                        except expressions.Refused:
+                            pass
+                        check = f"{caller}/{step.get('name') or step.get('id') or name}"
+                        if check not in checks:
+                            checks.append(check)
+        return checks
+
+
 def parse_attempt(value):
     """Parse a canonical positive GitHub run attempt string ('1', '2', ...)."""
     if not isinstance(value, str) or not value or not value.isascii() or not value.isdigit() or value.startswith("0"):
@@ -320,9 +578,21 @@ class Graph:
 
 if __name__ == "__main__":
     import sys
-    if sys.argv[1:] != ["inventory"]:
-        raise SystemExit("usage: python3 bazel/bazel_patterns.py inventory")
     try:
-        print(json.dumps(configured_units(".")))
-    except ConfigurationsFailed as error:
+        if sys.argv[1:] == ["inventory"]:
+            print(json.dumps(configured_units(".")))
+        elif len(sys.argv) == 3 and sys.argv[1] == "runtime-id":
+            print(workflow_runtime_id(".", sys.argv[2]))
+        elif sys.argv[1:] == ["invocation"]:
+            request = json.load(sys.stdin)
+            projection = InvocationProjection(".", request["plan"], request["environment"],
+                                              request["runner_temp"], request.get("runtime_inputs", ""))
+            print(json.dumps(projection.invocations(request["entry"])))
+        elif len(sys.argv) == 3 and sys.argv[1] == "checks":
+            with open(sys.argv[2]) as handle:
+                plan = json.load(handle)
+            print(json.dumps(InvocationProjection(".", plan, {}, "").plain_checks()))
+        else:
+            raise SystemExit("usage: bazel_patterns.py inventory | runtime-id WORKFLOW | invocation | checks PLAN")
+    except (ConfigurationsFailed, OSError, ValueError, KeyError, TypeError) as error:
         raise SystemExit(str(error))

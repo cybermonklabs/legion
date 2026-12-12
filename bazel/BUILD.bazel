@@ -6,6 +6,8 @@ exports_files(
     [
         "bazel_patterns.py",
         "cache-fill.sh",
+        "prepush.sh",
+        "prepush.test.sh",
     ],
     visibility = ["//visibility:public"],
 )
@@ -54,6 +56,24 @@ harness_test(
         "cache-fill.sh",
         "//.github/scripts:test-lib.sh",
         "//.github/scripts:workflow_expressions.py",
+    ],
+)
+
+# Process-boundary tests use the real configured helpers and native follower, not native targets.
+harness_test(
+    name = "prepush_test",
+    src = "prepush.test.sh",
+    data = [
+        "bazel_patterns.py",
+        "prepush.sh",
+        "//.github/actions/bazel-test:all_files",
+        "//.github/actions/setup-bazel:all_files",
+        "//.github/scripts:ci-ok-classes.jq",
+        "//.github/scripts:ci_ok_classes.py",
+        "//.github/scripts:workflow_conditions.py",
+        "//.github/scripts:workflow_expressions.py",
+        "//tools/bazelci/cmd/bazel-cache",
+        "//tools/bazelci/cmd/bazel-shards",
     ],
 )
 

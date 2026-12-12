@@ -1,3 +1,4 @@
+load("//bazel/bun:defs.bzl", "bun_script_test")
 load("//bazel/sh:defs.bzl", "harness_test", "step_test")
 
 # The shell harnesses of .github/scripts: one harness_test per *.test.sh that a job runs, each
@@ -1041,6 +1042,7 @@ harness_test(
     ],
     tags = [
         "no-sandbox",
+        "quality",
         "requires-network",
     ],
 )
@@ -1075,6 +1077,16 @@ harness_test(
         "test-lib.sh",
     ],
     tags = ["no-sandbox"],
+)
+
+# The shared verified installer and the current action's actual install shell step.
+harness_test(
+    name = "setup_bazel_bootstrap_test",
+    src = "setup-bazel-bootstrap.test.sh",
+    data = [
+        "ci-tools.sh",
+        "//.github/actions/setup-bazel:all_files",
+    ],
 )
 
 # Retained expression/matrix reader regressions and real ci.yaml concurrency, scope, and
@@ -1139,7 +1151,10 @@ harness_test(
         "//packages/pi-envoy:changelog",
         "//packages/pi-legion:changelog",
     ],
-    tags = ["no-sandbox"],
+    tags = [
+        "no-sandbox",
+        "quality",
+    ],
 )
 
 # Job ci-images: "Check the package holds every row of .github/ci-images.yaml", whose bazel-test
@@ -1180,6 +1195,7 @@ harness_test(
         "//:dispatch_spec",
         "//.github/actions:tree",
     ],
+    tags = ["quality"],
 )
 
 # Job ci-filters, the second check: actionlint over every workflow file, a docker run of the
@@ -1203,6 +1219,8 @@ step_test(
     ],
     tags = [
         "no-sandbox",
+        "quality",
+        "requires-docker",
         "requires-network",
     ],
 )
@@ -1223,6 +1241,7 @@ harness_test(
     ],
     tags = [
         "no-sandbox",
+        "quality",
         "requires-network",
     ],
 )
@@ -1371,6 +1390,7 @@ exports_files(
         "//.github/actions/architecture-check:__pkg__",
         "//.github/ci/jobs:__pkg__",
         "//bazel:__pkg__",
+        "//bazel/bun:__pkg__",
     ],
 )
 
@@ -1379,4 +1399,289 @@ filegroup(
     name = "all_files",
     srcs = glob(["**"]),
     visibility = ["//visibility:public"],
+)
+
+# The lint producer's copied-tree checks use the existing pinned Bun install.
+bun_script_test(
+    name = "check_image_build_inputs",
+    command = [
+        "bash",
+        ".github/scripts/check-image-build-inputs.sh",
+    ],
+    data = ["//:tree"],
+    directory = ".",
+    tags = ["quality"],
+)
+
+# Citations can name any tracked source. Its Go scanner reads the inherited host Go cache.
+bun_script_test(
+    name = "ci_citations",
+    command = [
+        "python3",
+        ".github/scripts/ci_citations.py",
+    ],
+    data = ["//:tree"],
+    directory = ".",
+    git_index = True,
+    tags = [
+        "no-sandbox",
+        "quality",
+    ],
+)
+
+# These repository scans discover inputs across the checkout rather than from a fixed path list.
+harness_test(
+    name = "check_bun_version",
+    src = "check-bun-version.sh",
+    checkout = True,
+    data = ["//:tree"],
+    tags = [
+        "no-sandbox",
+        "quality",
+    ],
+)
+
+harness_test(
+    name = "check_bun_workspace_manifests",
+    src = "check-bun-workspace-manifests.sh",
+    checkout = True,
+    data = ["//:tree"],
+    tags = [
+        "no-sandbox",
+        "quality",
+    ],
+)
+
+harness_test(
+    name = "check_action_pins",
+    src = "check-action-pins.sh",
+    checkout = True,
+    data = ["//:tree"],
+    tags = [
+        "no-sandbox",
+        "quality",
+    ],
+)
+
+harness_test(
+    name = "check_plugin_names",
+    src = "check-plugin-names.sh",
+    checkout = True,
+    data = ["//:tree"],
+    tags = [
+        "no-sandbox",
+        "quality",
+    ],
+)
+
+harness_test(
+    name = "check_kept_for_one_release",
+    src = "check-kept-for-one-release.sh",
+    checkout = True,
+    data = ["//:tree"],
+    tags = [
+        "no-sandbox",
+        "quality",
+    ],
+)
+
+harness_test(
+    name = "check_ci_images_tree",
+    src = "check-ci-images.sh",
+    args = ["tree"],
+    checkout = True,
+    data = ["//:tree"],
+    tags = [
+        "no-sandbox",
+        "quality",
+    ],
+)
+
+# Pin and fixed-rule checks declare the complete files their existing scripts read.
+harness_test(
+    name = "check_playwright_version",
+    src = "check-playwright-version.sh",
+    data = [
+        "ci_images.py",
+        "//:.github/ci-images.yaml",
+        "//:.github/docker/browser.Dockerfile",
+        "//:bun.lock",
+    ],
+    tags = ["quality"],
+)
+
+harness_test(
+    name = "check_zod_version",
+    src = "check-zod-version.sh",
+    data = ["//:bun_install_inputs"],
+    tags = ["quality"],
+)
+
+harness_test(
+    name = "check_gh_version",
+    src = "check-gh-version.sh",
+    data = [
+        "//packages/daemon:all_files",
+        "//packages/daemon/cmd/legion:all_files",
+    ],
+    tags = ["quality"],
+)
+
+harness_test(
+    name = "check_gitleaks_version",
+    src = "check-gitleaks-version.sh",
+    data = [
+        "release-push.sh",
+        "//packages/daemon:go.mod",
+    ],
+    tags = ["quality"],
+)
+
+harness_test(
+    name = "check_azure_cli_lock",
+    src = "check-azure-cli-lock.sh",
+    data = [
+        "//packages/daemon:docker/azure-cli/requirements.in",
+        "//packages/daemon:docker/azure-cli/requirements.txt",
+    ],
+    tags = ["quality"],
+)
+
+harness_test(
+    name = "check_ci_tools",
+    src = "check-ci-tools.sh",
+    data = [
+        ":all_files",
+        "//:all_files",
+        "//.github/actions:tree",
+        "//.github/ci/jobs:all_files",
+        "//packages/daemon:all_files",
+        "//packages/envoy/infra/internal/pulumitest:all_files",
+        "//packages/envoy/loadtest:all_files",
+    ],
+    tags = ["quality"],
+)
+
+harness_test(
+    name = "check_fireevent_reasons",
+    src = "check-fireevent-reasons.sh",
+    data = ["//packages/dispatch:reads_github_scripts"],
+    tags = ["quality"],
+)
+
+harness_test(
+    name = "check_readers_place",
+    src = "check-readers-place.sh",
+    data = [
+        "//packages/dispatch:reads_github_scripts",
+        "//packages/proof-editor:reads_github_scripts",
+    ],
+    tags = ["quality"],
+)
+
+harness_test(
+    name = "check_release_credentials",
+    src = "check-release-credentials.sh",
+    data = [
+        "shell_commands.py",
+        "workflow_conditions.py",
+        "//:github_workflows",
+        "//.github/actions:tree",
+    ],
+    tags = ["quality"],
+)
+
+# History readers retain checkout execution and the existing comparison contract.
+harness_test(
+    name = "check_daemon_api_contract",
+    src = "check-daemon-api-contract.sh",
+    checkout = True,
+    data = ["//:tree"],
+    env_inherit = [
+        "CI_COMPARISON_KIND",
+        "DAEMON_API_CONTRACT_BASE",
+        "GITHUB_EVENT_NAME",
+    ],
+    tags = [
+        "no-sandbox",
+        "quality",
+        "requires-network",
+    ],
+)
+
+harness_test(
+    name = "check_private_names_public",
+    src = "check-private-names.sh",
+    checkout = True,
+    data = ["//:tree"],
+    env = {"PRIVATE_NAME_PUBLIC_ONLY": "yes"},
+    tags = [
+        "no-sandbox",
+        "quality",
+    ],
+)
+
+harness_test(
+    name = "release_push_fold_orphans",
+    src = "release-push.sh",
+    args = [
+        "fold-orphans",
+        "@.github/changelog-packages",
+    ],
+    checkout = True,
+    data = [
+        "//:.github/changelog-packages",
+        "//:tree",
+    ],
+    tags = [
+        "no-sandbox",
+        "quality",
+    ],
+)
+
+# Cross-builds need every platform's source and license files, not one Go configuration's closure.
+harness_test(
+    name = "go_release_notices",
+    timeout = "long",
+    src = "go-release-notices.sh",
+    args = ["$${TEST_TMPDIR}/notices"],
+    checkout = True,
+    data = [
+        "release-build-legion.sh",
+        "release-push.sh",
+        "//:.github/agent-secrets-client-targets.json",
+        "//:.github/envoy-infra-targets.json",
+        "//:.github/go-release-targets.json",
+        "//:go_work",
+        "//packages/daemon:tree",
+        "//packages/envoy:tree",
+        "//scripts:all_files",
+        "//tools:tree",
+    ],
+    tags = [
+        "no-sandbox",
+        "quality",
+        "requires-network",
+    ],
+)
+
+harness_test(
+    name = "check_legion_release_paths",
+    src = "check-legion-release-paths.sh",
+    checkout = True,
+    data = [
+        "release-build-legion.sh",
+        "release-push.sh",
+        "//:.github/go-release-targets.json",
+        "//:.github/workflows/release.yaml",
+        "//:go_work",
+        "//packages/daemon:tree",
+        "//packages/envoy:tree",
+        "//tools:tree",
+    ],
+    tags = [
+        "no-sandbox",
+        "quality",
+        "requires-network",
+    ],
 )

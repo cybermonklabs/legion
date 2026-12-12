@@ -228,7 +228,13 @@ jobs:
             mode='merged-range'
           fi
           mkdir -p "$RUNNER_TEMP/configured-plan"
-          bazel run --config=ci //tools/bazelci/cmd/bazel-shards -- plan \
+          # Execute a copied binary, outside the Bazel command that built it and any base expunge.
+          bazel build --config=ci //tools/bazelci/cmd/bazel-shards
+          binary=$(bazel cquery --config=ci --output=files //tools/bazelci/cmd/bazel-shards)
+          execution_root=$(bazel info --config=ci execution_root)
+          mkdir -p "$RUNNER_TEMP/legion-bazel-shards"
+          cp "$execution_root/$binary" "$RUNNER_TEMP/legion-bazel-shards/bazel-shards"
+          "$RUNNER_TEMP/legion-bazel-shards/bazel-shards" plan \
             --configurations .github/ci/configurations.json --workflow .github/workflows/ci.yaml \
             --registry-mode "$mode" --base "$BASE" \
             --event-name "$GITHUB_EVENT_NAME" --event-path "$GITHUB_EVENT_PATH" \

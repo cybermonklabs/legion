@@ -8,6 +8,7 @@ bazel test --config=race //packages/envoy/internal/bus:bus_test    # under the r
 bazel test //packages/contracts:bun_test //packages/contracts:typecheck  # Bun tests and package scripts
 bazel test //.github/scripts:check_workflow_files_test             # one shell harness
 bazel run //:gazelle                                               # refresh Go BUILD.bazel files after adding, removing, or changing Go files or imports
+bazel test //:gazelle_diff                                         # compare every Go package with Gazelle's output (always executes)
 python3 bazel/bazel_patterns.py inventory                           # CI's configured populations and unchanged executor/cache shapes
 bazel/test-inventory.sh                                            # check every tracked test file belongs to a Bazel test target
 ```
@@ -20,11 +21,15 @@ To inspect a local committed-head plan with an explicit comparison base:
 
 ```sh
 work=$(mktemp -d)
-bazel run --config=ci //tools/bazelci/cmd/bazel-shards -- plan \
+bazel build --config=ci //tools/bazelci/cmd/bazel-shards
+binary=$(bazel cquery --config=ci --output=files //tools/bazelci/cmd/bazel-shards)
+execution_root=$(bazel info --config=ci execution_root)
+cp "$execution_root/$binary" "$work/bazel-shards"
+"$work/bazel-shards" plan \
   --configurations .github/ci/configurations.json --workflow .github/workflows/ci.yaml \
   --registry-mode head --base origin/main \
   --out "$work/configured-plan.json"
-bazel run --config=ci //tools/bazelci/cmd/bazel-shards -- list \
+"$work/bazel-shards" list \
   --plan "$work/configured-plan.json" --source contracts/contracts
 ```
 
@@ -34,9 +39,22 @@ Only a complete valid manifest can establish that an entry was not selected.
 Native work keeps its existing commands and services; its graph declaration is not proof of a completed execution port.
 
 Run `bazel run //:gazelle` whenever a Go change adds or removes a file or changes imports:
-`ci.yaml`'s `lint` job runs `bazel run //:gazelle -- -mode=diff` and `bazel/test-inventory.sh` in a merge group and on the daily run, not on a pull request, and fails on drift.
+`ci.yaml`'s admitted `lint` producer runs `//:gazelle_diff` through `//:lint_checks` and runs `bazel/test-inventory.sh`, failing on drift.
 Every test target declares its non-source reads in `data` (a Bun target copies its declared files into `$TEST_TMPDIR` before running, so an undeclared read fails);
 targets that cannot run sandboxed carry `tags = ["no-sandbox"]` (and `requires-network` where they pull) and still list all inputs in `data`.
+
+A Bun target with `git_index = True` makes its source copy a Git repository.
+Its index contains only copied files that the checkout tracks.
+Tracked symlinks regain their exact link text, so a linked directory's children do not enter that index.
+Other declared files keep their worktree bytes, not their previously staged bytes.
+`git_index` cannot be combined with `checkout = True`, which makes no copy.
+`bash bazel/bun/runner.test.sh` exercises the copied index and refusal without Bazel or installed dependencies.
+
+Whole-tree source inputs omit Git administration and generated Python bytecode.
+`REPO.bazel` ignores `.git` directories and `__pycache__` directories.
+Root `//:all_files` excludes only a linked worktree's `.git` pointer file, leaving `.gitignore` and `.gitattributes` eligible.
+The graph check still refuses a tracked file under an ignored directory.
+
 For a Bun or shell test that invokes the host Go tool, use `go_srcs` (`bazel/go/srcs.bzl`) for its repository sources.
 Include its overlay sources and `//:go_work` in the test's `data` too.
 A test that invokes the host `go` and inherits CI's `GOCACHE` needs `no-sandbox` when that cache is outside the sandbox's writable directories.

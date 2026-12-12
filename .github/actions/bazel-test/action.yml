@@ -74,12 +74,20 @@ runs:
             *) echo "::error::bazel-test: planning did not finish with a usable manifest" >&2; exit 1 ;;
           esac
         fi
-        LEGION_TEST_RUNTIME_ID=$(sha256sum -- "$WORKFLOW_FILE" .github/ci-images.yaml .github/ci-tools.yaml | sha256sum)
-        export LEGION_TEST_RUNTIME_ID=${LEGION_TEST_RUNTIME_ID%% *}
+        LEGION_TEST_RUNTIME_ID=$(python3 bazel/bazel_patterns.py runtime-id "$WORKFLOW_FILE")
+        export LEGION_TEST_RUNTIME_ID
         out="$RUNNER_TEMP/bazel-test/$JOB-$UNIT-$LEG"
         mkdir -p "$out"
         plan="$RUNNER_TEMP/configured-plan/configured-plan.json"
-        command=(bazel run --config=ci //tools/bazelci/cmd/bazel-shards --)
+        # Both programs start Bazel themselves. Copy standalone executables before running them.
+        bazel build --config=ci //tools/bazelci/cmd/bazel-shards //tools/bazelci/cmd/bazel-cache
+        execution_root=$(bazel info --config=ci execution_root)
+        mkdir -p "$RUNNER_TEMP/legion-bazel-tools"
+        for tool in bazel-shards bazel-cache; do
+          binary=$(bazel cquery --config=ci --output=files "//tools/bazelci/cmd/$tool")
+          cp "$execution_root/$binary" "$RUNNER_TEMP/legion-bazel-tools/$tool"
+        done
+        command=("$RUNNER_TEMP/legion-bazel-tools/bazel-shards")
         selection=()
         if [ -f "$out/listed.json" ]; then
           selection=(--selection "$(jq -er .selection "$out/listed.json")")
@@ -110,10 +118,9 @@ runs:
           : > "$evidence/executed.jsonl"
           jq -nc --arg name "$JOB-$UNIT-$LEG" '{name: $name}' >> "$RUNNER_TEMP/go-test-events/bazel/invocations.jsonl"
         fi
-        bazel build --config=ci //tools/bazelci/cmd/bazel-cache
-        reader="$(bazel info bazel-bin)/tools/bazelci/cmd/bazel-cache/bazel-cache_/bazel-cache"
+        reader="$RUNNER_TEMP/legion-bazel-tools/bazel-cache"
         "${command[@]}" run --plan "$plan" --workflow "$WORKFLOW_FILE" --source "$JOB/$UNIT" --leg "$LEG" \
-          --selection "$(jq -er .selection "$out/selection.json")" --keep "$out" --verdict-reader "$reader"
+          --selection "$(jq -er .selection "$out/selection.json")" --keep "$out" --verdict-reader "$reader" --follow
 
 
     # Each target's testlogs directory, found by the test.log the BEP file names for it, so the

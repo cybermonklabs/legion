@@ -56,7 +56,7 @@ MODELLED = re.compile(r"github\.event_name|github\.ref|github\.sha|github\.run_i
                       r"|github\.repository|github\.event\.pull_request\.number|github\.event\.pull_request\.draft"
                       r"|github\.event\.pull_request\.base\.sha|github\.event\.pull_request\.head\.repo\.full_name"
                       r"|github\.event\.merge_group\.base_sha"
-                      r"|runner\.temp|inputs\.[A-Za-z0-9_-]+|vars\.[A-Za-z0-9_-]+|matrix(?:\.[A-Za-z0-9_-]+)*"
+                      r"|job\.workflow_file_path|runner\.temp|inputs\.[A-Za-z0-9_-]+|vars\.[A-Za-z0-9_-]+|matrix(?:\.[A-Za-z0-9_-]+)*"
                       r"|steps\.[A-Za-z0-9_-]+\.outputs(?:\.[A-Za-z0-9_-]+)?|steps\.[A-Za-z0-9_-]+\.outcome"
                       r"|needs\.[A-Za-z0-9_-]+(?:\.result|\.outputs(?:\.[A-Za-z0-9_-]+)?)?", re.I)
 
@@ -220,11 +220,22 @@ def resolved_matrix(matrix, evaluator):
 class Evaluator:
     def __init__(self, context, *, failure=False, cancelled=False):
         self.context = context
+        self.skipping = False
         self.status = {"always": True, "success": not (failure or cancelled), "failure": failure,
                        "cancelled": cancelled}
 
+    def skipped(self, parse):
+        """Parse a short-circuited operand without reading its runtime values."""
+        previous = self.skipping
+        self.skipping = True
+        try:
+            return parse()
+        finally:
+            self.skipping = previous
+
     def evaluate(self, text):
         self.items, self.at = tokens(text), 0
+        self.skipping = False
         value = self.either()
         if self.at != len(self.items):
             raise Refused(f"unread {self.items[self.at][1]!r} in {text!r}")
@@ -234,6 +245,8 @@ class Evaluator:
         return self.items[self.at][1] if self.at < len(self.items) else None
 
     def take(self, op=None):
+        if self.at == len(self.items):
+            raise Refused("unexpected end of expression")
         kind, value = self.items[self.at]
         if op is not None and value != op:
             raise Refused(f"expected {op!r}, read {value!r}")
@@ -244,7 +257,7 @@ class Evaluator:
         left = self.both()
         while self.peek() == "||":
             self.take()
-            right = self.both()
+            right = self.skipped(self.both) if self.skipping or truthy(left) else self.both()
             left = left if truthy(left) else right
         return left
 
@@ -252,7 +265,7 @@ class Evaluator:
         left = self.compare()
         while self.peek() == "&&":
             self.take()
-            right = self.compare()
+            right = self.skipped(self.compare) if self.skipping or not truthy(left) else self.compare()
             left = right if truthy(left) else left
         return left
 
@@ -289,7 +302,7 @@ class Evaluator:
             elif not MODELLED.fullmatch(value):
                 raise Refused(f"context {value} is outside the modelled contexts")
             else:
-                result = self.lookup(value)
+                result = None if self.skipping else self.lookup(value)
         else:
             raise Refused(f"cannot read {value!r} here")
         while self.peek() in (".", "["):
@@ -320,7 +333,7 @@ class Evaluator:
                     result = result[i] if 0 <= i < len(result) else None
                 else:
                     result = None
-        return known(result)
+        return None if self.skipping else known(result)
 
     def call(self, function):
         self.take("(")
@@ -335,6 +348,11 @@ class Evaluator:
             args.append(self.either())
         self.take(")")
         function = function.lower()
+        arities = {"contains": (2,), "tojson": (1,), "fromjson": (1,)}
+        if function != "format" and len(args) not in arities.get(function, ()) or function == "format" and not args:
+            raise Refused(f"function {function} with {len(args)} arguments is not modelled")
+        if self.skipping:
+            return None
         if function == "contains" and len(args) == 2:
             search, item = args
             if isinstance(search, list):

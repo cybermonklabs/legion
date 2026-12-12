@@ -9,7 +9,11 @@ jobs:
     env:
       CONFIGURED_GROUP: browser/modelled
     steps:
-      - run: scripts/modelled.test.sh
+      - uses: ./.github/actions/bazel-test
+        with:
+          workflow: ${{ job.workflow_file_path }}
+          job: browser
+          unit: modelled
   full-only:
     if: inputs.lane == 'full'
     steps:
