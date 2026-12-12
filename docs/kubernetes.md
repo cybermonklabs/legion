@@ -9963,7 +9963,9 @@ This section is a file of its own: [`docs/rollbacks/20261123050533_idle_release_
 A project can be paused and resumed as a whole.
 While it is paused, its daemon admits no issue, and it launches no session and hands none a task, except the controller's.
 Every other session stops with its conversation kept, and its pod stays.
-Each task, notice, start and wake that arrives meanwhile waits, and a resume lets the held work out through the wake pacing, so a resume starts no wave of sessions that each read their whole context again.
+Each task, notice, start and wake that arrives meanwhile waits.
+Where `worker_wakes_per_minute` sets a rate, a resume lets the held work out through the wake pacing, so it starts no wave of sessions that each read their whole context again.
+With no rate set, a resume lets the held work out at once, so a deployment can set `worker_wakes_per_minute` before it resumes a large project.
 A pause is not a drain: it cuts off no turn that runs when it begins.
 `legion claims suspend --claim <token>` stops one claim at its stop timeout.
 
@@ -10141,7 +10143,7 @@ Then the daemon clears its flag and tells each claim that the pause has ended, w
 It resumes each operator's spawn that the pause stopped with a launch owed, ends the hold of each pod in which a role is live, wakes every outbox lane of the project, and applies one admission pass.
 A `pause_stop` row that read its pause open before the resume, and whose stop the claim decides after the flag is cleared, stops nothing and finishes.
 A stop that the claim decided before the flag was cleared, and that ends after the resume commits, still ends: the role stops, and since the role was live when the resume ended the pause, it is owed a launch whatever it held, and its `start` row runs at once, through the pacing.
-Each held row runs, and the first row to run for a role launches it with a token from the wake pacing (`worker_wakes_per_minute`, 8 by default, and `worker_wake_burst`, 1 by default).
+Each held row runs, and the first row to run for a role launches it, through the wake pacing where `worker_wakes_per_minute` sets a rate (with `worker_wake_burst`, 1 by default), and at once where none is set.
 The role's other held rows find it launching or live and are delivered to it.
 A held role message launches nothing itself: its row publishes the message, and the Envoy listener's report of that publish is the role's wake (`wakeReleased`, `internal/workflow/wake.go`), whose `start` row launches the role through the same pacing.
 The daemon's own role message to a role whose claim is released finishes undelivered and wakes nothing (`outbox.roleMessage`, above), but not a row that a pause held for a role that a pause stopped: one with a stop that ended `stopped` after the issue's newest pod release, recorded or given up on its record (`StoppedByAPause`, `internal/store/pause_stops.go`, read by `heldMessageOwed`, `internal/daemon/outbox.go`).
@@ -10210,9 +10212,10 @@ The daemon logs four messages, each with the claim it is about where it has one:
 - A resume of a project that runs answers 409 `PROJECT_NOT_PAUSED`, with the project's last pause where one has ended.
 
 - A daemon that cannot hold a pause answers 409 `PAUSE_UNAVAILABLE`, with the setting that turns the pause off.
-  There are three: `runtime: tmux`, `runtime.kubernetes.idle_release.idle_minutes: 0` and `worker_wakes_per_minute: 0`.
-  The pause stops and wakes roles as the idle release does, and the resume lets the held work out through the wake pacing, so a daemon without either cannot hold a pause.
-  `legion config check` prints `pause unavailable: <setting>` for such a file, and still exits 0.
+  There are two: `runtime: tmux` and `runtime.kubernetes.idle_release.idle_minutes: 0`.
+  The pause stops and wakes roles as the idle release does, so a daemon without it cannot hold a pause.
+  The wake pacing is no such setting: a daemon with `worker_wakes_per_minute: 0`, or with no rate set, holds a pause, and its resume lets the held work out at once.
+  `legion config check` prints `pause unavailable: <setting>` for a file that sets either of the two, and still exits 0.
   A daemon that runs no workflow, because its `legion.yaml` names no `dispatch_url`, answers both a pause and a resume with the same code and no setting (`refuseWithoutPause`, `internal/api/pause.go`).
   On every other daemon, a resume is never refused for the configuration.
 
@@ -10991,8 +10994,14 @@ each issue's pod (every role of it alike) and the image probe's.
     A waiting launch an operator's retry or task runs before its turn names its `dueAtJoin` and a negative `laterThanDue`.
     A message wake that the pacing lets out more than 45 minutes after its mark writes its `supervise: wake ran` line as a warning, with `lateForMessage`.
 
-  - A `catch-up` that waited names the same wait fields, `laterThanDue` counted to the moment the outbox publishes it.
+  - A `catch-up` names `row` right after `claim`: the outbox row the pacing held, which for a copy that a re-hold queued is the row it copies.
+    A `catch-up` that waited names the same wait fields, `laterThanDue` counted to the moment the outbox publishes it.
     It names `letOutAt` but no `joinedAt`, since its notice records no join.
+
+  - At its start, the daemon writes `wake: restored a held catch-up into the pacing` for each held catch-up that its restore gives a place in the pacing, or, with no rate set, makes due at once.
+    The line names the `row`, its `issue` and `heldFrom`, the moment the row's hold began.
+    It comes before `legion daemon started`, and the catch-up's `supervise: wake ran` line names the same `row`, so a reader of a restart's log can tell the wakes the restart inherited from the ones it caused.
+    A row that a newer catch-up dropped before its join writes none.
 
 - **The merger's start after an architect's sign-off** is the one start of the merger that its sign-off puts in the first queue.
   The owner's sign-off is recorded on the acceptance's step (`step_starts.sign_off_generation`), and the task's first move into `merging` at that run's generation takes it, also where GitHub already merged the pull request, so that move's start of the merger, and no later one, is marked.

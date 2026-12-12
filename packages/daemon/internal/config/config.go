@@ -179,13 +179,12 @@ type Config struct {
 	PromptFailureLimit int
 	PromptRetireLimit  int
 
-	// WorkerWakesPerMinute and WorkerWakeBurst are the pace of the wakes the daemon causes — the
+	// WorkerWakesPerMinute and WorkerWakeBurst bound the wakes the daemon causes a minute — the
 	// role processes it launches, and the tasks and notices it queues to wake a live session in
-	// place of a launch — so that a restart or a wave of plugin deliveries does not push an
-	// Anthropic organization over its per-minute uncached-input cap (internal/wakepace).
-	// `worker_wakes_per_minute` is 8 by default and `worker_wake_burst` 1, which hold a minute to
-	// 9 paced wakes. A rate of 0 turns the pacing off: nothing is paced then, and no bound of this
-	// kind holds.
+	// place of a launch (internal/wakepace). The pacing is off unless a deployment sets
+	// `worker_wakes_per_minute`: a rate of 0, the value with no key, paces nothing. Where a rate
+	// is set, `worker_wake_burst` (1 by default) is how many wakes may leave at once before the
+	// rate holds the next one back.
 	WorkerWakesPerMinute int
 	WorkerWakeBurst      int
 
@@ -391,13 +390,8 @@ const (
 	defaultPort         = 13370
 	defaultBind         = "127.0.0.1"
 	defaultAdmissionCap = 4
-	// defaultWorkerWakesPerMinute is `worker_wakes_per_minute`'s default. The burst's default is
-	// on the key table's own row for it (keytable.go's positiveKey), because that reader is the
-	// one that refuses a burst below 1; the rate is read on its own, since 0 is how an operator
-	// turns the pacing off.
-	defaultWorkerWakesPerMinute = 8
-	defaultRuntimeName          = "tmux"
-	defaultEnvoyURL             = "http://127.0.0.1:9020"
+	defaultRuntimeName  = "tmux"
+	defaultEnvoyURL     = "http://127.0.0.1:9020"
 
 	// DefaultGitHubGraphQLShare is `github_graphql_share`'s default: half, so each query of an
 	// installation is followed by a pause as long as it took.
@@ -1551,7 +1545,6 @@ func resolve(file fileConfig, env func(string) string, configDir string) (Config
 		Bind:                 defaultBind,
 		Runtime:              Runtime{Name: defaultRuntimeName},
 		AdmissionCap:         defaultAdmissionCap,
-		WorkerWakesPerMinute: defaultWorkerWakesPerMinute,
 		GitHubGraphQLShare:   DefaultGitHubGraphQLShare,
 		EnvoyURL:             defaultEnvoyURL,
 		Gates:                Gates{Design: DesignGateRootIssues.Steps()},

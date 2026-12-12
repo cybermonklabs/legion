@@ -1326,7 +1326,8 @@ export function createLegionTool(deps: {
         "pause: its id, since, by and reason. The daemon refuses a second pause (PROJECT_ALREADY_PAUSED, naming the " +
         "pause that stands) and a pause its configuration cannot hold (PAUSE_UNAVAILABLE, naming the setting). " +
         "resume ends the pause whoever made it, the operator's included. Each role the pause held something for then " +
-        "starts once, at the daemon's wake pacing, and every other role it stopped stays stopped until its next wake. " +
+        "starts once, through the daemon's wake pacing where a rate is set, and at once where none is, and every " +
+        "other role it stopped stays stopped until its next wake. " +
         "The answer is the pause with endedAt and endedBy, and released, how many held rows the resume let out. The " +
         "daemon refuses a resume of a project that is not paused (PROJECT_NOT_PAUSED, naming its last pause when it has one). While " +
         "the project is paused it refuses fresh_session, compact, retry, resume_agent and replace_pod (PROJECT_PAUSED, " +

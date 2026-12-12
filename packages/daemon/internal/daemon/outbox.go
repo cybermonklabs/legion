@@ -2586,7 +2586,9 @@ func (r *outbox) notice(ctx context.Context, row record.OutboxRow, payload recor
 // the row's own issue (noticeArchitect; QueueCatchUp writes the row on that issue), spelled as a
 // machine's own lines spell a claim, since this logger is the runner's and carries no claim of its
 // own — where a machine's logger carries one already, which is why the field is this caller's to
-// add.
+// add. The row after it is the one the pacing held: the row itself, or for a copy a re-hold
+// queued, the row it copies (record.Notice.ResendOf), which is the row a restart's restore line
+// names (catchUpPacing.restore).
 //
 // The line is written on the attempt that publishes, and so once for the row: a row that waits
 // behind an earlier notice of the same architect (errNoticeWaits, wait.Until), finds its role
@@ -2629,7 +2631,7 @@ func (r *outbox) wakeRan(row record.OutboxRow, notice record.Notice) {
 	if notice.PacedTurns > 0 {
 		waitedFor = notice.PacedAt.Sub(notice.PacedFrom)
 	}
-	fields := append([]any{"claim", string(architect)},
+	fields := append([]any{"claim", string(architect), "row", cmp.Or(notice.ResendOf, row.ID)},
 		supervise.WakeRanFields(supervise.WakeCatchUp, true, waitedFor,
 			wakepace.Let{At: notice.PacedAt, Queue: wakepace.Second, Turns: notice.PacedTurns, Late: notice.PacedLate}, "", false, pace.Rate, pace.Burst,
 			supervise.WakeWait{DueAtJoin: notice.PacedDue, PassedBy: notice.PacedPassedBy, LeftAhead: notice.PacedLeftAhead, RanAt: r.now()})...)
