@@ -114,9 +114,10 @@ bun_test(
 # it ignores, so the copy is a repository whose index holds what the checkout's does, with the
 # root's .gitignore; editor-import-rule.test.ts copies biome.json into each tree it lints;
 # manifest-resolution.test.ts reads pmdoc's generator's tsconfig.json as tsc does.
-# stub-recordings.test.ts and visual-guard.test.ts (through e2e/visual-guard.ts) read
-# packages/contracts/schemas/dispatch-openapi.json, which the install's postinstall assembles from
-# the committed entries, so the copy assembles it first (GEN_API).
+# stub-recordings.test.ts, visual-guard.test.ts (through e2e/visual-guard.ts) and
+# openapi-entries.test.ts read packages/contracts/schemas/dispatch-openapi*.json, which the
+# install's postinstall assembles from the committed entries, so the copy assembles them first
+# (GEN_API).
 bun_test(
     name = "bun_test_harness",
     timeout = "long",
