@@ -1,7 +1,8 @@
 /**
  * The handlers and joins both Proof Markdown writers give remark-stringify. `proofMark` and
  * `dispatchMark` write record marks; `hardBreakHandlers` keep breaks before HTML and omit final
- * breaks; `nonInterruptingSublistJoin` keeps a list item's blocks inside it and apart where needed.
+ * breaks; `autolinkHandlers` write an autolink's address without escapes;
+ * `nonInterruptingSublistJoin` keeps a list item's blocks inside it and apart where needed.
  * Strong, emphasis and delete marks containing only spaces or tabs write character references,
  * with neighbouring characters encoded where needed. Around such a strong or emphasis mark, the
  * strong and emphasis siblings are regrouped and their delimiters chosen so that no two delimiter
@@ -32,6 +33,7 @@ import {
   type State,
 } from "mdast-util-to-markdown";
 import { unicodePunctuation, unicodeWhitespace } from "micromark-util-character";
+import { autolinkHandlers } from "./autolink-address.js";
 import { dispatchMarkHandler } from "./dispatch-marks.js";
 import { nonInterruptingSublistJoin } from "./empty-list-paragraph.js";
 import { hardBreakHandlers, indexIn } from "./hard-break-before-html.js";
@@ -527,6 +529,8 @@ export function markdownWriterOptions(previous: Options = {}) {
       proofMark: proofMarkHandler,
       dispatchMark: dispatchMarkHandler,
       ...hardBreakHandlers,
+      // An autolink's address is written without escapes (./autolink-address.ts).
+      ...autolinkHandlers,
       root: ((node, parent, state, info) => {
         removeEmptyTextsBeforeSpaceMarks(node);
         attention.select(node, state, info);

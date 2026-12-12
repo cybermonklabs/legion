@@ -254,7 +254,7 @@ Biome formats, lints and organizes the copies as it does every file of `src/`, a
 
 74. `src/lib.ts` and `src/lib-headless.ts` import `markdownWriterOptions` from `./markdown-writer-options`, with a comment naming the module, in place of their own handler and join lists and the imports those lists used.
     `src/lib.ts` gives it to `ctx.update(remarkStringifyOptionsCtx, …)`; `src/lib-headless.ts` gives its answer to remark-stringify in `serializeProcessor`.
-    It preserves the writer's other options and handlers, adds `proofMark`, whose handler is `proofMarkHandler` from `./proof-mark-writer` (80), and `dispatchMark`, `hardBreakHandlers` (`root`, `break`, `html`) and `nonInterruptingSublistJoin` (68), uses the standard strong and emphasis handlers for marks of spaces or tabs alone and for word marks whose selected delimiter needs flanking encoding in a run containing such a mark, and wraps GFM's delete handler for space-only marks alone.
+    It preserves the writer's other options and handlers, adds `proofMark`, whose handler is `proofMarkHandler` from `./proof-mark-writer` (80), and `dispatchMark`, `hardBreakHandlers` (`root`, `break`, `html`), `autolinkHandlers` (`link`, 83) and `nonInterruptingSublistJoin` (68), uses the standard strong and emphasis handlers for marks of spaces or tabs alone and for word marks whose selected delimiter needs flanking encoding in a run containing such a mark, and wraps GFM's delete handler for space-only marks alone.
     The shared writer's behavior is described in `src/markdown-writer-options.ts`.
 
 75. A paragraph's lines, a task item's first paragraph, and source lines.
@@ -301,6 +301,11 @@ Biome formats, lints and organizes the copies as it does every file of `src/`, a
     The fine-pointer row's name, "fine-pointer selections still appear immediately above their selection", becomes "fine-pointer selections show immediately and are positioned above their selection in the next frame", since the position now comes in the next frame.
 
 82. `src/lib.ts` takes `scrollerLabels` (`ScrollerLabels`, re-exported from `./scroller-names`), passes it to `mermaidCodeBlockPlugin`, and installs `scrollerNamesPlugin(opts.scrollerLabels)` so overflowing Mermaid previews, code blocks and tables carry the host's accessible names.
+
+83. Both copied entries receive `autolinkHandlers` through the shared writer options (74), which import it from `./autolink-address`, legion's own, and spread it in `handlers` right after `hardBreakHandlers`, as the `link` handler, with a comment naming the module.
+    A link that mdast-util-to-markdown's own handler writes as an autolink is written `<`, its address and `>`, with no backslash escape, since neither reader reads one inside `<…>`.
+    In a table cell, one whose address holds `|` is written in upstream's bracketed form, where the pipe is escaped, as the Go renderer writes it.
+    Upstream's handler writes every link and decides which are autolinks; each writer's own `text` handler writes the text of every other link.
 
 ## The two micromark copies
 
