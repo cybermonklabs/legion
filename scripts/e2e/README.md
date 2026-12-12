@@ -157,6 +157,8 @@ The older command that [the overview](docs/overview.md) names, `bun scripts/sema
 
 ## [issue-create-receiver.sh](docs/issue-create-receiver.md)
 
+## [issue-create-clients.sh](docs/issue-create-clients.md)
+
 ## [step-records.sh](docs/step-records.md)
 
 ## [step-records-read.sh](docs/step-records-read.md)
@@ -246,6 +248,8 @@ The older command that [the overview](docs/overview.md) names, `bun scripts/sema
 ## [lib/run-verdict.sh](docs/lib/run-verdict.md)
 
 ## [lib/go-tests-passed.sh](docs/lib/go-tests-passed.md)
+
+## [lib/print-log.sh](docs/lib/print-log.md)
 
 ## [lib/daemon-go-job-run.sh](docs/daemon-go-job.md)
 

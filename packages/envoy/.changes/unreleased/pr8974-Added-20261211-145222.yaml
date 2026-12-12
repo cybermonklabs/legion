@@ -1,0 +1,10 @@
+kind: Added
+body: |-
+  A Dispatch sign-in may ask for issue-create, alone or beside person and p0, and its person
+  approves it on the machine-login page. The personal-token mint and scope-edit APIs, v1 and v2,
+  grant and keep issue-create only where a person names it, refuse it beside read with
+  400 TOKEN_SCOPES_INPUT, and give it by no default. DISPATCH_ISSUE_CREATE_SCOPE still decides
+  enforcement, and stays off by default.
+time: 2026-12-11T14:52:22Z
+custom:
+  Issue: pr8974
