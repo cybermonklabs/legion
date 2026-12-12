@@ -197,6 +197,20 @@ func parseFragmentInput(markdown string, opensDocument bool, budget *pmdoc.Write
 	return uploadedInput(pmdoc.ParseFragmentHolding(markdown, opensDocument, budget, live))
 }
 
+// parseFragmentInputReferring is parseFragmentInput where a reference to one of footnotes, the
+// labels the document or its batch defines outside markdown, is read as a reference to that
+// definition (pmdoc.ParseFragmentReferring), as an insert's and a replacement's markdown is read.
+func parseFragmentInputReferring(markdown string, opensDocument bool, footnotes []string, budget *pmdoc.WriteBudget, live *pmdoc.Node) (*pmdoc.Node, error) {
+	return uploadedInput(pmdoc.ParseFragmentReferring(markdown, opensDocument, footnotes, budget, live))
+}
+
+// parseFragmentIntoInputReferring is parseFragmentInputReferring for markdown read as content of a
+// block of type parent rather than as a document of its own (pmdoc.ParseFragmentIntoReferring), as
+// an insert's markdown is read where it lands inside a typed block or in the block into names.
+func parseFragmentIntoInputReferring(markdown, parent string, footnotes []string, budget *pmdoc.WriteBudget, live *pmdoc.Node) (*pmdoc.Node, error) {
+	return uploadedInput(pmdoc.ParseFragmentIntoReferring(markdown, parent, footnotes, budget, live))
+}
+
 // opensDocument reports whether text written at position lands where the document begins: before
 // its first block, or at the start of the text of a first block that is a top-level textblock.
 func opensDocument(tree *pmdoc.Node, position int) bool {

@@ -135,12 +135,14 @@ func (s *Service) SetAskBlockText(
 			want.Urgency = *edit.Urgency
 			patch.SetUrgency(pmdoc.AskUrgency(*edit.Urgency))
 		}
-		// A markdown question's plain reading is the written block's, taken once it is built.
+		// The row reads a question and its options back as the block's text, in which a code
+		// span the edit writes is code without its backticks (inlineWithCode, codeText). A
+		// markdown question's plain reading is the written block's, taken once it is built.
 		if edit.Question != nil && !edit.QuestionMarkdown {
-			want.Question = normalizeAskQuestion(*edit.Question)
+			want.Question = normalizeAskQuestion(codeText(*edit.Question))
 		}
 		if edit.Options != nil {
-			want.Options = normalizeAskOptions(*edit.Options)
+			want.Options = normalizeAskOptions(codeTextOptions(*edit.Options))
 		}
 
 		wroteBody := askBlockBodyChanges(block, edit)
@@ -229,16 +231,30 @@ func withoutUnchanged(current askBlock, edit AskBlockEdit) AskBlockEdit {
 	return edit
 }
 
-// asksQuestion reports whether current already asks edit's question: its plain text, or, for a
-// markdown question, the markdown its paragraphs render to. A block whose paragraphs cannot be
-// rendered is taken as asking another.
+// asksQuestion reports whether current already asks edit's question: its plain text
+// (askBlock.asksPlainQuestion), or, for a markdown question, the markdown its paragraphs render to.
+// A block whose paragraphs cannot be rendered is taken as asking another.
 func asksQuestion(current askBlock, edit AskBlockEdit) bool {
 	question := normalizeAskQuestion(*edit.Question)
 	if !edit.QuestionMarkdown {
-		return question == current.question
+		return current.asksPlainQuestion(question)
 	}
 	markdown, err := questionMarkdownOf(current.node)
 	return err == nil && question == markdown
+}
+
+// asksPlainQuestion reports whether block already asks question, as an ask edit sends it as plain
+// text, normalized (normalizeAskQuestion): its text is the block's question, or the paragraphs an
+// edit writes it as (questionParagraphs) render to what the block's own do (rendersTheSame). The
+// block reads a code span as its code without the backticks, so a retry sending a question back
+// as it is stored, inline code included, matches it by its rendering alone, as an option sent back
+// as its stored line matches its item by that line (heldOptionLines).
+func (block askBlock) asksPlainQuestion(question string) bool {
+	if question == block.question {
+		return true
+	}
+	content, _ := pmdoc.TypedContent(block.node)
+	return slices.EqualFunc(questionParagraphs(question), askBlockParagraphs(content), rendersTheSame)
 }
 
 // askBlockChildren is the block's children after edit: the parts it names rebuilt, the parts it
@@ -267,12 +283,7 @@ func asksQuestion(current askBlock, edit AskBlockEdit) bool {
 // (pmdoc.TypedContent) are no part of the question or the options, and close it as they stand.
 func askBlockChildren(current askBlock, edit AskBlockEdit, budget *pmdoc.WriteBudget) ([]*pmdoc.Node, error) {
 	content, readings := pmdoc.TypedContent(current.node)
-	paragraphs := []*pmdoc.Node{}
-	for _, child := range content {
-		if child.Type != "bullet_list" {
-			paragraphs = append(paragraphs, child)
-		}
-	}
+	paragraphs := askBlockParagraphs(content)
 	lists := askBlockLists(current.node)
 
 	edit = withoutUnchanged(current, edit)
@@ -308,6 +319,19 @@ func askBlockChildren(current askBlock, edit AskBlockEdit, budget *pmdoc.WriteBu
 	children := append([]*pmdoc.Node{}, paragraphs...)
 	children = append(children, lists...)
 	return append(children, readings...), nil
+}
+
+// askBlockParagraphs is every one of content, an ask block's children less the readings it closes
+// with (pmdoc.TypedContent), but its bullet lists, in document order: the paragraphs its question
+// is read from (parseAskBlockLeniently).
+func askBlockParagraphs(content []*pmdoc.Node) []*pmdoc.Node {
+	paragraphs := []*pmdoc.Node{}
+	for _, child := range content {
+		if child.Type != "bullet_list" {
+			paragraphs = append(paragraphs, child)
+		}
+	}
+	return paragraphs
 }
 
 // askBlockLists is every bullet list block holds, in document order.
@@ -417,13 +441,7 @@ func AskBlockWording(markdown, blockID string) (string, []model.AskOption, error
 // with (pmdoc.TypedContent), which are no part of its question, are left out.
 func questionMarkdownOf(block *pmdoc.Node) (string, error) {
 	content, _ := pmdoc.TypedContent(block)
-	paragraphs := []*pmdoc.Node{}
-	for _, child := range content {
-		if child.Type != "bullet_list" {
-			paragraphs = append(paragraphs, child)
-		}
-	}
-	markdown, err := renderTree(&pmdoc.Node{Type: "doc", Children: paragraphs})
+	markdown, err := renderTree(&pmdoc.Node{Type: "doc", Children: askBlockParagraphs(content)})
 	if err != nil {
 		return "", err
 	}
@@ -683,14 +701,79 @@ func askOptionsDifference(got, want []model.AskOption) string {
 }
 
 // questionParagraphs renders a question as the paragraphs parseAskBlock reads back: one per
-// blank-line-separated part, with a hard break for a single newline inside one.
+// blank-line-separated part, with a hard break for a single newline inside one, and a code span
+// in a line as inline code (inlineWithCode).
 func questionParagraphs(question string) []*pmdoc.Node {
 	parts := strings.Split(question, "\n\n")
 	paragraphs := make([]*pmdoc.Node, 0, len(parts))
 	for _, part := range parts {
-		paragraphs = append(paragraphs, &pmdoc.Node{Type: "paragraph", Children: inlineWithHardBreaks(part)})
+		paragraphs = append(paragraphs, &pmdoc.Node{Type: "paragraph", Children: inlineWithCode(part)})
 	}
 	return paragraphs
+}
+
+// inlineWithCode is text as an ask edit writes a question's paragraph or an option's line: a hard
+// break for each single newline (inlineWithHardBreaks), and each code span in a line as inline
+// code (codeSpansOf), so `coqc` reads as code and not as literal backticks (INFRA-4345 R4, from
+// dispatch://INFRA-2374, where each backtick was stored escaped). Every other character is text.
+func inlineWithCode(text string) []*pmdoc.Node {
+	inline := inlineWithHardBreaks(text)
+	withCode := make([]*pmdoc.Node, 0, len(inline))
+	for _, node := range inline {
+		if node.Type != "text" {
+			withCode = append(withCode, node)
+			continue
+		}
+		withCode = append(withCode, codeSpansOf(node.Text)...)
+	}
+	return withCode
+}
+
+// codeText is what parseAskBlock reads back of text an ask edit writes (inlineWithCode), as it
+// reads it (pmdoc.TextContent): each code span's code without its backticks.
+func codeText(text string) string {
+	return pmdoc.TextContent(&pmdoc.Node{Type: "paragraph", Children: inlineWithCode(text)})
+}
+
+// codeTextOptions is options as parseAskBlock reads them back from the lines an ask edit writes
+// (codeText of each label and description).
+func codeTextOptions(options []model.AskOption) []model.AskOption {
+	read := make([]model.AskOption, len(options))
+	for index, option := range options {
+		read[index] = model.AskOption{Label: codeText(option.Label), Description: codeText(option.Description)}
+	}
+	return read
+}
+
+// codeSpansOf is line as text nodes, each code span in it a text node under the inlineCode mark,
+// read as CommonMark reads a code span: its backtick runs paired as the parser pairs them
+// (pmdoc.CodeSpans), and its code what lies between them, less one character at each end where
+// the parser takes one off (pmdoc.CodeSpanPadded). A run no run of its length follows is text.
+func codeSpansOf(line string) []*pmdoc.Node {
+	var nodes []*pmdoc.Node
+	text := func(value string) {
+		if value != "" {
+			nodes = append(nodes, &pmdoc.Node{Type: "text", Text: value})
+		}
+	}
+	start := 0
+	for _, span := range pmdoc.CodeSpans(line) {
+		opened := span[0]
+		for line[opened] == '`' {
+			opened++
+		}
+		code := line[opened : span[1]-(opened-span[0])]
+		if pmdoc.CodeSpanPadded(code) {
+			code = code[1 : len(code)-1]
+		}
+		text(line[start:span[0]])
+		if code != "" {
+			nodes = append(nodes, &pmdoc.Node{Type: "text", Text: code, Marks: []pmdoc.Mark{{Type: "inlineCode"}}})
+		}
+		start = span[1]
+	}
+	text(line[start:])
+	return nodes
 }
 
 // writesNothingButItsText reports whether node writes no more than the text in it: it renders to

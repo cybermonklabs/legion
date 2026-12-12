@@ -621,6 +621,154 @@ func TestAnUploadGivesAChangedLeafAFreshID(t *testing.T) {
 	}
 }
 
+// An empty paragraph is shown by the live text as blank lines alone, so an upload of that text
+// holds no block for it. It costs no other block its id: the blocks after it, at its level and in
+// the containers that hold one, keep live's ids as they do in a document that holds none, and the
+// one changed paragraph takes a fresh id (INFRA-4345 R15, from INFRA-4224's tester on 2026-11-24,
+// whose document this is: four paragraphs emptied by doc-edit, two of them inside callouts' and
+// lists' neighbours and the last block of the document among them).
+func TestAnUploadKeepsTheIDsOfTheBlocksAfterAnEmptyParagraph(t *testing.T) {
+	t.Parallel()
+	requireUploadKeepsIDsAfterBlankParagraphs(t, func() []*Node { return nil }, func(t *testing.T, markdown string) {
+		for _, gone := range blankedParagraphs {
+			if strings.Contains(markdown, gone) {
+				t.Fatalf("the live text still holds %q:\n%s", gone, markdown)
+			}
+		}
+	})
+}
+
+// A paragraph that holds only a hard break, which one Shift-Enter in an empty paragraph leaves, is
+// written as an empty paragraph (INFRA-4345 R23), so an upload of the live text holds no block for
+// it, as for an empty one: the blocks after it keep live's ids, and only the changed paragraph
+// takes a fresh one. Counted as a written block, it would shift the blocks after it in the carry's
+// pairing (withoutBlankParagraphs, isEmptyParagraph). The document is the one above, with the same
+// four paragraphs each holding a hard break in place of nothing.
+func TestAnUploadKeepsTheIDsOfTheBlocksAfterAParagraphOfOnlyAHardBreak(t *testing.T) {
+	t.Parallel()
+	requireUploadKeepsIDsAfterBlankParagraphs(t, func() []*Node { return []*Node{trailingHardBreak()} }, func(t *testing.T, markdown string) {
+		if strings.Contains(markdown, `\`) {
+			t.Fatalf("the live text writes a paragraph's break as a backslash:\n%s", markdown)
+		}
+	})
+}
+
+// blankedParagraphs are the paragraphs of blankParagraphsDocument that
+// requireUploadKeepsIDsAfterBlankParagraphs blanks.
+var blankedParagraphs = []string{"Tail A.", "Tail C.", "Tail after callout.", "Tail D."}
+
+const blankParagraphsDocument = "## A\n\n- a1\n\n- a2\n\nTail A.\n\n## B\n\nIntro B.\n\n" +
+	":::callout{#k1 kind=\"note\" title=\"T\"}\n## C\n\n- c1\n\n- c2\n\nTail C.\n:::\n\n" +
+	"## E\n\nPlain E.\n\n:::callout{#k2 kind=\"note\" title=\"U\"}\n## F\n\n- f1\n\n- f2\n:::\n\n" +
+	"Tail after callout.\n\n## G\n\nBody.\n\n## D\n\n- d1\n\n- d2\n\nTail D.\n"
+
+// requireUploadKeepsIDsAfterBlankParagraphs gives each of blankedParagraphs the inline content fill
+// makes, writes the document live, checks its live text with checkLive, uploads that text with one
+// paragraph after them changed, and fails unless live's blocks less its empty paragraphs
+// (isEmptyParagraph), in document order, are the upload's blocks, each unchanged one with live's
+// id and the changed one with a fresh id.
+func requireUploadKeepsIDsAfterBlankParagraphs(t *testing.T, fill func() []*Node, checkLive func(t *testing.T, markdown string)) {
+	t.Helper()
+	parsed, err := Parse(blankParagraphsDocument)
+	if err != nil {
+		t.Fatal(err)
+	}
+	blanked := 0
+	Walk(parsed, func(node *Node) bool {
+		if node.Type == "paragraph" && slices.Contains(blankedParagraphs, TextContent(node)) {
+			node.Children = fill()
+			blanked++
+		}
+		return true
+	})
+	if blanked != len(blankedParagraphs) {
+		t.Fatalf("blanked %d paragraphs, want %d", blanked, len(blankedParagraphs))
+	}
+	doc, frag, live := writeLiveDocument(t, parsed)
+	markdown, err := Render(live)
+	if err != nil {
+		t.Fatal(err)
+	}
+	checkLive(t, markdown)
+	const old, edited = "Plain E.", "Plain E, changed."
+	after, diff := uploadOver(t, doc, frag, live, strings.Replace(markdown, old, edited, 1))
+	t.Logf("diff update %d bytes", diff)
+
+	var kept, got []*Node
+	collect := func(into *[]*Node) func(*Node) bool {
+		return func(node *Node) bool {
+			if node.Type == "doc" || isInlineNodeType(node.Type) || node.Type == "text" || isEmptyParagraph(node) {
+				return true
+			}
+			*into = append(*into, node)
+			return true
+		}
+	}
+	Walk(live, collect(&kept))
+	Walk(after, collect(&got))
+	if len(got) != len(kept) {
+		t.Fatalf("the upload holds %d blocks, want live's %d less its empty paragraphs", len(got), len(kept))
+	}
+	liveIDs := blockIDsOf(live)
+	changed := 0
+	for index, block := range got {
+		id := blockIDOfNode(t, block)
+		if block.Type != kept[index].Type {
+			t.Fatalf("block %d after the upload is a %s, want live's %s", index, block.Type, kept[index].Type)
+		}
+		if block.Type == "paragraph" && TextContent(block) == edited {
+			changed++
+			if slices.Contains(liveIDs, id) {
+				t.Errorf("the changed paragraph has live id %q, want a fresh one", id)
+			}
+			continue
+		}
+		if want := blockIDOfNode(t, kept[index]); id != want {
+			t.Errorf("the unchanged %s %q at block %d has id %q, want live's %q", block.Type, TextContent(block), index, id, want)
+		}
+	}
+	if changed != 1 {
+		t.Fatalf("found the changed paragraph %d times, want once", changed)
+	}
+}
+
+// An empty paragraph the parse fills in again, ahead of a list item's first block where that is no
+// paragraph and ahead of an ask's options (emptyParagraphFirst), is a block the upload holds too,
+// so it keeps its id with every other block an upload leaves unchanged; only the changed paragraph
+// takes a fresh one. Live was compared without it, as if the live text showed it as blank lines
+// alone, so its list item or ask read as changed and the paragraph took a fresh id where main
+// kept it.
+func TestAnUploadKeepsTheIDOfAnEmptyParagraphTheParseFillsIn(t *testing.T) {
+	t.Parallel()
+	for _, test := range []struct{ name, document string }{
+		{name: "ahead of a list item's heading", document: "Intro.\n\n- # Head\n\nOutro.\n"},
+		{name: "ahead of a list item's nested list", document: "Intro.\n\n- \n  - nested\n\nOutro.\n"},
+		{name: "ahead of an ask's options", document: "Intro.\n\n:::ask{#ask-1 urgency=\"med\" multiple=\"false\" state=\"open\"}\n- A: first\n- B: second\n:::\n\nOutro.\n"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			const old, edited = "Outro.", "Outro, changed."
+			doc, frag, live, markdown := liveMarkdown(t, test.document)
+			empties := 0
+			Walk(live, func(node *Node) bool {
+				if isEmptyParagraph(node) {
+					empties++
+				}
+				return true
+			})
+			if empties != 1 {
+				t.Fatalf("the live document holds %d empty paragraphs, want 1:\n%s", empties, markdown)
+			}
+			if count := strings.Count(markdown, old); count != 1 {
+				t.Fatalf("the rendered document holds %q %d times, want once:\n%s", old, count, markdown)
+			}
+			after, diff := uploadOver(t, doc, frag, live, strings.Replace(markdown, old, edited, 1))
+			t.Logf("diff update %d bytes", diff)
+			requireOnlyTheChangedLeafChangesID(t, live, after, []string{"paragraph"})
+		})
+	}
+}
+
 // writeLiveDocument writes tree into a fresh document's fragment and returns the document, the
 // fragment and the tree read back from it, as a room holds it.
 func writeLiveDocument(t *testing.T, tree *Node) (*crdt.Doc, *crdt.YXmlFragment, *Node) {

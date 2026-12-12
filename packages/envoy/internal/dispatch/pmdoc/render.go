@@ -26,6 +26,14 @@ import (
 // the run reads back as written (inlineWithEscapes), so a parser change that moves what a run
 // reads back as moves what the renderer writes of it, and raises this number too.
 //
+// Version 10 writes a text `<` that opens no tag and no autolink, and a backtick that no other
+// backtick closes, with no backslash before it; a typed block's attribute with its `<`, `>` and `&`
+// as themselves wherever neither reader would read another character there; a bold or italic span
+// that runs across text whose link mark changes with the emphasis outside the link, where written
+// inside it a space beside its delimiter run is a character reference; and a hard break that ends
+// a textblock as nothing. Earlier builds with these writings used lower stamps, including 8 and 9,
+// so a rendering stamped 8 or 9 may or may not hold them.
+//
 // Version 9 writes a lone carriage return in code, raw HTML and front matter as a line feed, where
 // every reader of stored text reads it as a line ending.
 //
@@ -50,7 +58,7 @@ import (
 // Version 4 writes each blank line between two items of a list once; versions 1 and 3 wrote two
 // lines for each blank line they counted there, the first carrying its containers' prefix with the
 // space after it. Version 2 was that change alone, on a build without version 3's.
-const RendererVersion = 9
+const RendererVersion = 10
 
 type renderer struct {
 	b                bytes.Buffer
@@ -79,9 +87,14 @@ type renderer struct {
 	// tree as the caller gave it (htmlOnBreakLines): indentHTMLLine judges the line of those alone,
 	// and writeInlineHTML their later lines.
 	breakLineHTML map[*Node]bool
-	// openers is each text `<` the inline run being written wrote as it is (angleOpener), and
-	// escapedOpeners those of them its writing again escapes (writeInlineRun).
-	openers, escapedOpeners []angleOpener
+	// openers is each text `<` and backtick the inline run being written wrote as it is
+	// (textOpener), and escapedOpeners those of them its writing again escapes (writeInlineRun).
+	openers        []textOpener
+	escapedOpeners map[openerKey]bool
+	// spaceBesideEmphasis reports whether the inline run being written wrote a space or a tab right
+	// inside a bold or italic mark's delimiter run as a character reference (writeInlineText), so
+	// that the run opens or closes there (inlineWithEscapes).
+	spaceBesideEmphasis bool
 	// segments records cuts and spellings while a run is searched or written by segments.
 	segments *runSegments
 	// markRuns records delimiter runs beside text for the first writing's flanking check.
@@ -436,11 +449,17 @@ func (r *renderer) block(n *Node, prefix string) {
 			return
 		}
 		r.writeSyntax(fence + language + "\n")
-		var text strings.Builder
-		for _, child := range n.Children {
-			text.WriteString(child.Text)
+		var text string
+		if len(n.Children) == 1 {
+			text = n.Children[0].Text
+		} else {
+			var joined strings.Builder
+			for _, child := range n.Children {
+				joined.WriteString(child.Text)
+			}
+			text = joined.String()
 		}
-		r.writeCodeLinePrefix(text.String(), prefix)
+		r.writeCodeLinePrefix(text, prefix)
 		for _, child := range n.Children {
 			if child.Type != "text" {
 				r.err = fmt.Errorf("%w: code block contains %q", ErrSchema, child.Type)
@@ -566,10 +585,10 @@ func loosenessReadsSpread(list *Node) bool {
 	return !anySpread || !listSpread(list).Value()
 }
 
-// holdsOnlyAnEmptyParagraph reports whether container n holds nothing but one empty paragraph,
-// which both parsers read an empty container as holding (emptyParagraphFirst).
+// holdsOnlyAnEmptyParagraph reports whether container n holds nothing but one empty paragraph
+// (isEmptyParagraph), which both parsers read an empty container as holding (emptyParagraphFirst).
 func holdsOnlyAnEmptyParagraph(n *Node) bool {
-	return len(n.Children) == 1 && n.Children[0].Type == "paragraph" && len(n.Children[0].Children) == 0
+	return len(n.Children) == 1 && isEmptyParagraph(n.Children[0])
 }
 
 // typedFence is the number of colons a typed block whose lines start at column is written with:
@@ -689,10 +708,12 @@ func opensWithUnwrittenParagraph(item *Node) bool {
 
 // opensWithEmptyParagraph reports whether list item item's first paragraph is empty, alone or
 // before other blocks: a task item that does is written as a plain item (list), so it counts as
-// no task (CountTasks).
+// no task (CountTasks). A paragraph of only hard breaks is written empty too (isEmptyParagraph),
+// but for the first paragraph of a task item that holds another block, whose breaks are written
+// as they are (keepsEndingBreaks), which keeps its box.
 func opensWithEmptyParagraph(item *Node) bool {
 	children := item.Children
-	return len(children) > 0 && children[0].Type == "paragraph" && len(children[0].Children) == 0
+	return len(children) > 0 && isEmptyParagraph(children[0]) && !keepsEndingBreaks(item)
 }
 
 // itemBlocks writes blocks the browser editor's parser reads as a list item's lines - the item's
@@ -1108,8 +1129,13 @@ func hardBreaksAsSpaces(nodes []*Node) []*Node {
 // space, and one is written: both parsers read a soft break as one too. A line feed in text
 // outside code it draws as a line break (white-space: break-spaces), and a hard break is written,
 // which both parsers read back as the editor draws it, except where nothing but whitespace follows
-// it in its textblock: a hard break there reads back as a backslash, and a line feed as nothing,
-// as trailing whitespace does.
+// it in its textblock: a line feed there reads back as nothing, as trailing whitespace does. A hard
+// break that nothing follows in its textblock has no markdown form at all: a backslash or two
+// spaces at a paragraph's end read back as text (CommonMark §6.7, Examples 644 and 645). So it is
+// written as nothing, as the editor's own markdown writer writes it, which keeps the backslash a
+// person never typed out of the store and a tight list tight. The exception is a task item's first
+// paragraph of only hard breaks that precedes another block: those breaks are kept so the item
+// keeps its checkbox (keepsEndingBreaks).
 //
 // It never writes doc, and shares doc's nodes, their attributes and their marks wherever they are
 // written as they are: only a node written otherwise, and the nodes above it, is a copy, so a
@@ -1160,19 +1186,21 @@ func renderedMarks(marks []Mark) ([]Mark, bool) {
 // childrenAsWritten is node's children as asWritten writes them, and whether that is node's own
 // slice. Each child is written (writtenTree), and adjacent text runs whose written marks are equal
 // merge into one that keeps the first's attributes and children. A paragraph or heading's children
-// then have their line breaks written where they hold one to rewrite (holdsLineBreakToWrite).
+// then have their line breaks written where they hold one to rewrite (holdsLineBreakToWrite), but
+// for the first paragraph of a task item that keepsEndingBreaks names, which is written as it is.
 // Nothing here writes a U+0000. charactersWrittenTree does that after every merge, so two runs
 // whose links differ only in a U+0000 and a U+FFFD stay two runs.
 func childrenAsWritten(node *Node, lineBreaks, alike bool) ([]*Node, bool) {
 	textblock := lineBreaks && (node.Type == "paragraph" || node.Type == "heading")
 	childLineBreaks := lineBreaks && !textblock && node.Type != "code_block"
+	keepFirstBreaks := lineBreaks && keepsEndingBreaks(node)
 	children := node.Children
 	// out is nil while the children written so far are node's own; merged is whether its last
 	// node is a merge of runs this pass made, whose text a later run may extend.
 	var out []*Node
 	merged := false
 	for index, child := range children {
-		clean := writtenTree(child, childLineBreaks, alike)
+		clean := writtenTree(child, childLineBreaks && !(index == 0 && keepFirstBreaks), alike)
 		var previous *Node
 		if out != nil {
 			previous = out[len(out)-1]
@@ -1224,7 +1252,7 @@ func holdsLineBreakToWrite(nodes []*Node) bool {
 			}
 		}
 	}
-	return false
+	return len(nodes) > 0 && nodes[len(nodes)-1].Type == "hardbreak"
 }
 
 // nulAsReplacement is text with each U+0000 written as U+FFFD, which is what CommonMark reads the
@@ -1449,9 +1477,12 @@ func withNulsWritten(node *Node, children []*Node) *Node {
 
 // writtenLineBreaks is a textblock's inline nodes with each soft break a space and each line feed
 // in text outside code followed by more than whitespace a hard break (asWritten), adjacent text
-// with the same marks merged, as the parser reads it. Whether only whitespace follows a node is
-// read once for the textblock, walking back from its end (onlyWhitespaceAfter), so a textblock of
-// many lines costs one walk of its nodes, not a walk of the rest of them at each line.
+// with the same marks merged, as the parser reads it, and then without the hard breaks that end
+// it, which markdown has no form for. Whether only whitespace follows a node is read once for the
+// textblock, walking back from its end (onlyWhitespaceAfter), so a textblock of many lines costs
+// one walk of its nodes, not a walk of the rest of them at each line. A hard break counts as more
+// than whitespace in that walk, so a line feed just before a hard break that ends the textblock is
+// a hard break that ends it too, and goes with it.
 func writtenLineBreaks(nodes []*Node) []*Node {
 	out := make([]*Node, 0, len(nodes))
 	appendText := func(text string, marks []Mark) {
@@ -1500,5 +1531,35 @@ func writtenLineBreaks(nodes []*Node) []*Node {
 			out = append(out, node)
 		}
 	}
+	// Every hard break left here has no isInline: a soft break is a space by now.
+	for len(out) > 0 && out[len(out)-1].Type == "hardbreak" {
+		out = out[:len(out)-1]
+	}
 	return out
+}
+
+// onlyHardBreaks reports whether nodes, a textblock's inline nodes, are one or more hard breaks
+// without isInline: a textblock asWritten writes as an empty one, since writtenLineBreaks drops
+// each of them.
+func onlyHardBreaks(nodes []*Node) bool {
+	for _, node := range nodes {
+		if node.Type != "hardbreak" || attrsOf[HardbreakAttrs](node.Attrs.Core).IsInline.Value() {
+			return false
+		}
+	}
+	return len(nodes) > 0
+}
+
+// keepsEndingBreaks reports whether item is a task item whose first paragraph holds only hard
+// breaks (onlyHardBreaks) and that holds another block after it. Dropping those breaks would
+// leave the task an empty first paragraph before another block, which the renderer writes as a
+// plain item (opensWithEmptyParagraph), without its box: the browser editor reads no other form
+// of it as a task. So asWritten leaves that paragraph's breaks, and the item is written `- [ ] \`,
+// which keeps the checkbox and its state.
+func keepsEndingBreaks(item *Node) bool {
+	if item.Type != "list_item" || len(item.Children) < 2 {
+		return false
+	}
+	_, task := attrsOf[ListItemAttrs](item.Attrs.Core).Checked.Get()
+	return task && item.Children[0].Type == "paragraph" && onlyHardBreaks(item.Children[0].Children)
 }

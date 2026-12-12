@@ -67,6 +67,23 @@ filegroup(
     visibility = ["//visibility:public"],
 )
 
+# The editor's headless harness, which pmdoc's gen/shift-enter.ts imports to press Shift-Enter in
+# the editor and answer the shift-enter question: tests/marks-editor.ts and its helpers,
+# tests/dom-window.ts (its happy-dom window), tests/paste.ts (withDomGlobals, inside which it
+# dispatches its key events), and tests/block-schema-fixture.ts, which reads pmdoc's canonical
+# schema/blocks.json. Its other imports are in :srcs.
+filegroup(
+    name = "marks_editor_harness",
+    srcs = [
+        "tests/block-schema-fixture.ts",
+        "tests/dom-window.ts",
+        "tests/marks-editor.ts",
+        "tests/paste.ts",
+        "//packages/envoy/internal/dispatch/pmdoc:schema/blocks.json",
+    ],
+    visibility = ["//packages/envoy/internal/dispatch/pmdoc/gen:__pkg__"],
+)
+
 # The editor's TypeScript, every scroll site of which the reader's-place check's harness holds to
 # its module in its last case (//.github/scripts:check_readers_place_test). The check reads .tsx
 # too, and the editor has none yet: the glob may match none, so a .tsx added later is in it.

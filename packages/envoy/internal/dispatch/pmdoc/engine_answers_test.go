@@ -3,12 +3,12 @@ package pmdoc
 // testdata/engine-answers.json holds the browser editor's answer to each question these tests ask:
 // markdown readings, readings of a markdown a test names (named-markdown, whose input is the JSON
 // text of {"name": …, "markdown": …}, so that a test of packages/proof-editor finds a Go writing
-// by that name), decodes, one edit, the entity names, the markdown the live Proof
-// editor writes for a document's JSON (serialize) and the markdown its headless engine writes for
-// one (serialize-headless), each beside its input. gen.ts writes the fixture, and `bun run check`
-// (envoy-go-build's "Check pmdoc fixtures are up to date" step) fails when an answer is stale. No
-// Go test runs Bun. gen/engine-answers.sh sets PMDOC_ENGINE_QUESTIONS to record the questions for
-// regeneration.
+// by that name), decodes, one edit, the entity names, the markdown the live Proof editor writes
+// for a document's JSON (serialize), the markdown its headless engine writes for one
+// (serialize-headless) and the update one Shift-Enter leaves, each beside its input. gen.ts writes
+// the fixture, and `bun run check` (envoy-go-build's "Check pmdoc fixtures are up to date" step)
+// fails when an answer is stale. No Go test runs Bun. gen/engine-answers.sh sets
+// PMDOC_ENGINE_QUESTIONS to record the questions for regeneration.
 
 import (
 	"encoding/base64"
@@ -194,6 +194,23 @@ func editWithYProsemirror(t *testing.T, update []byte) []byte {
 		t.Fatalf("engine %s answer: %v", kind, err)
 	}
 	return edited
+}
+
+// shiftEnterInTheEditor returns the Yjs update the editor's Y.Doc holds after one Shift-Enter at
+// the end of markdown's first or last textblock (at), as gen/shift-enter.ts presses it in the
+// editor's headless harness.
+func shiftEnterInTheEditor(t *testing.T, markdown, at string) []byte {
+	t.Helper()
+	const kind = "shift-enter"
+	question, err := json.Marshal(map[string]string{"markdown": markdown, "at": at})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var update []byte // encoding/json reads a base64 string as []byte.
+	if err := json.Unmarshal(answerEngineQuestions(t, kind, string(question))[0], &update); err != nil {
+		t.Fatalf("engine %s answer: %v", kind, err)
+	}
+	return update
 }
 
 // engineEntityNames returns the character reference names the editor decodes.

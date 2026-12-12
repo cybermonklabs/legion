@@ -453,22 +453,18 @@ func refusedFindCases() []refusedFindCase {
 			op: "replace", find: "**said**", with: "***X***", takes: "See **Sami *X* bold** now.\n",
 		},
 		{
-			// The renderer writes a link outside bold, so a with written bold under a link the
-			// parts do not carry closes the bold span at each part's space.
+			// A with written bold under a link the parts do not carry would close the bold span at
+			// each part's space were the link written outside bold; the renderer writes the bold
+			// span outside the link instead, which reads back with no character reference, so the
+			// find is taken (INFRA-4345 R24).
 			shape: "a bold span, spelled inside it", name: "between two spaces, with written bold under a link", markdown: "See **Sami said bold** now.\n",
-			op: "replace", find: "**said**", with: "[**X**](https://x.example/1)",
-			refusal: `find "**said**" lies inside the bold span "Sami said bold" and spells its markup, so text written over it lands outside the bold span, and ` +
-				`the parts of the bold span it leaves, "Sami " and " bold", would meet the text written over it at a space, ` +
-				`where markdown cannot write the bold span's delimiters; move those spaces out of the bold span`,
+			op: "replace", find: "**said**", with: "[**X**](https://x.example/1)", takes: "See **Sami [X](https://x.example/1) bold** now.\n",
 		},
 		{
 			// The same text written as a link inside bold carries the same two marks, which the
 			// renderer writes in one order whatever order the with spells them in.
 			shape: "a bold span, spelled inside it", name: "between two spaces, with written as a link under bold", markdown: "See **Sami said bold** now.\n",
-			op: "replace", find: "**said**", with: "**[X](https://x.example/1)**",
-			refusal: `find "**said**" lies inside the bold span "Sami said bold" and spells its markup, so text written over it lands outside the bold span, and ` +
-				`the parts of the bold span it leaves, "Sami " and " bold", would meet the text written over it at a space, ` +
-				`where markdown cannot write the bold span's delimiters; move those spaces out of the bold span`,
+			op: "replace", find: "**said**", with: "**[X](https://x.example/1)**", takes: "See **Sami [X](https://x.example/1) bold** now.\n",
 		},
 		{
 			// The renderer writes bold outside italic, so a with written bold and italic closes the
@@ -511,30 +507,44 @@ func refusedFindCases() []refusedFindCase {
 			leaves: "**a NEW** now.\n",
 		},
 		{
-			// The renderer writes the link outside bold, so a with written bold off the link closes
-			// the bold span at the space the part ends on, to close the link.
+			// The part the find leaves ends on a space and meets the with's bold off the link,
+			// where the renderer writes the bold span outside the link, which reads back with no
+			// character reference, so the find is taken (INFRA-4345 R24).
 			shape: "a bold span under a link, its end spelled", name: "cut after a space, with written bold off the link", markdown: boldUnderLink,
-			op: "replace", find: "[**bold**](https://u.example/1) now", with: "**X**",
-			refusal: `find "[**bold**](https://u.example/1) now" crosses the edge of the bold span "Sami said bold": it covers text inside the bold span and text outside it, and ` +
-				`the part of the bold span it leaves, "Sami said ", would meet the text written over it at a space, ` +
-				`where markdown cannot write the bold span's delimiters; move that space out of the bold span`,
+			op: "replace", find: "[**bold**](https://u.example/1) now", with: "**X**", takes: "See **[Sami said ](https://u.example/1)X**.\n",
 		},
 		{
-			// The find written from the document's text spells the link and the bold span, and is
-			// refused for the bold span as the row above is, so no find is named.
+			// The find crosses the link's edge without its markup, and the find written from the
+			// document's text spells the link and the bold span, which the row above takes.
 			shape: "a bold span under a link, its end unspelled", name: "cut after a space, with written bold off the link", markdown: boldUnderLink,
 			op: "replace", find: "bold now", with: "**X**",
 			refusal: `find "bold now" crosses the edge of the link "Sami said bold": it covers text inside the link and text outside it, and ` +
-				`text written over both would not keep the link whole; no find keeps the text find names, ` +
-				`since it crosses the edge of the bold span "Sami said bold" too, and the part of the bold span it leaves, "Sami said ", ` +
-				`would meet the text written over it at a space, where markdown cannot write the bold span's delimiters; move that space out of the bold span`,
+				`text written over both would not keep the link whole; to keep the text find names, ` +
+				`spell the link's markup over the part of it find covers ("[**bold**](https://u.example/1) now")` + replaces,
+			leaves: "See **[Sami said ](https://u.example/1)X**.\n",
+		},
+		{
+			// The paragraph of the bold row two above, referring to a footnote whose definition the
+			// renderer writes with a character reference beside a bold delimiter run
+			// (`**note&#32;**`): the edit writes none of the definition, so the find is taken as it
+			// is there, the reference and the definition as they were.
+			shape: "a bold span under a link, its end spelled", name: "cut after a space, with written bold off the link, beside a footnote whose definition writes a space beside bold",
+			markdown: "See [**Sami said bold**](https://u.example/1) now.[^1]\n\n[^1]: A **note&#32;**&#120;.\n",
+			op:       "replace", find: "[**bold**](https://u.example/1) now", with: "**X**",
+			takes: "See **[Sami said ](https://u.example/1)X**.[^1]\n\n[^1]: A **note&#32;**&#120;.\n",
+		},
+		{
+			// The paragraph ends on a space, which the renderer writes as a character reference
+			// after the bold span's closing delimiter run, outside the run, as every writing of the
+			// paragraph does, so the find is taken.
+			shape: "a bold span under a link, spelled at its end", name: "with written bold off the link, in a paragraph that ends on a space",
+			markdown: "See [**Sami said bold**](https://u.example/1)&#32;\n",
+			op:       "replace", find: "[**bold**](https://u.example/1)", with: "**X**",
+			takes: "See **[Sami said ](https://u.example/1)X**&#32;\n",
 		},
 		{
 			shape: "a bold span under a link, spelled inside it", name: "between two spaces, with written bold off the link", markdown: boldUnderLink,
-			op: "replace", find: "**[said](https://u.example/1)**", with: "**X**",
-			refusal: `find "**[said](https://u.example/1)**" lies inside the bold span "Sami said bold" and spells its markup, so text written over it lands outside the bold span, and ` +
-				`the parts of the bold span it leaves, "Sami " and " bold", would meet the text written over it at a space, ` +
-				`where markdown cannot write the bold span's delimiters; move those spaces out of the bold span`,
+			op: "replace", find: "**[said](https://u.example/1)**", with: "**X**", takes: "See **[Sami ](https://u.example/1)X[ bold](https://u.example/1)** now.\n",
 		},
 		{
 			// A with written bold under the same link joins both parts, so the link and the bold
@@ -544,25 +554,21 @@ func refusedFindCases() []refusedFindCase {
 		},
 		{
 			shape: "an italic span under a link, its end spelled", name: "cut after a space, with written italic off the link", markdown: italicUnderLink,
-			op: "replace", find: "[*bold*](https://u.example/1) now", with: "*X*",
-			refusal: `find "[*bold*](https://u.example/1) now" crosses the edge of the italic span "Sami said bold": it covers text inside the italic span and text outside it, and ` +
-				`the part of the italic span it leaves, "Sami said ", would meet the text written over it at a space, ` +
-				`where markdown cannot write the italic span's delimiters; move that space out of the italic span`,
+			op: "replace", find: "[*bold*](https://u.example/1) now", with: "*X*", takes: "See *[Sami said ](https://u.example/1)X*.\n",
 		},
 		{
+			// The find crosses the edges of the link and of the italic span under it, which open and
+			// end together; the refusal names the outer one, the link.
 			shape: "an italic span under a link, its end unspelled", name: "cut after a space, with written italic off the link", markdown: italicUnderLink,
 			op: "replace", find: "bold now", with: "*X*",
-			refusal: `find "bold now" crosses the edge of the italic span "Sami said bold": it covers text inside the italic span and text outside it, and ` +
-				`text written over both would not keep the italic span whole; no find keeps the text find names, ` +
-				`since the part of the italic span it leaves, "Sami said ", would meet the text written over it at a space, ` +
-				`where markdown cannot write the italic span's delimiters; move that space out of the italic span`,
+			refusal: `find "bold now" crosses the edge of the link "Sami said bold": it covers text inside the link and text outside it, and ` +
+				`text written over both would not keep the link whole; to keep the text find names, ` +
+				`spell the link's markup over the part of it find covers ("[*bold*](https://u.example/1) now")` + replaces,
+			leaves: "See *[Sami said ](https://u.example/1)X*.\n",
 		},
 		{
 			shape: "an italic span under a link, spelled inside it", name: "between two spaces, with written italic off the link", markdown: italicUnderLink,
-			op: "replace", find: "*[said](https://u.example/1)*", with: "*X*",
-			refusal: `find "*[said](https://u.example/1)*" lies inside the italic span "Sami said bold" and spells its markup, so text written over it lands outside the italic span, and ` +
-				`the parts of the italic span it leaves, "Sami " and " bold", would meet the text written over it at a space, ` +
-				`where markdown cannot write the italic span's delimiters; move those spaces out of the italic span`,
+			op: "replace", find: "*[said](https://u.example/1)*", with: "*X*", takes: "See *[Sami ](https://u.example/1)X[ bold](https://u.example/1)* now.\n",
 		},
 		{
 			shape: "an italic span under a link, spelled inside it", name: "between two spaces, with written italic under the same link", markdown: italicUnderLink,
@@ -592,32 +598,38 @@ func refusedFindCases() []refusedFindCase {
 // under a with that writes its first character bold and its last one plain, which is refused for
 // the part after it alone; under an empty with, which writes no text for a part to meet and is
 // taken; under a with written bold and italic, which the renderer writes inside the bold span, so
-// it is taken; and under a with written bold and as a link, in either order, which the renderer
-// writes outside the bold span, so it is refused for both parts; then the same find inside an
+// it is taken; and under a with written bold and as a link, in either order, whose link would close
+// the bold span at each part's space but which the renderer writes inside the bold span with the
+// link inside it, with no character reference, so it is taken; then the same find inside an
 // italic span under a with written bold and italic, which the renderer writes outside the italic
 // span, so it is refused for both parts; the same find in the bold span under a with of blocks, of
 // paragraphs or of a list, which split the paragraph and drop the spaces beside the find, so it is
 // taken; and a find past an italic span's end inside a bold span, whose find named leaves the bold
 // span unspelled, so its with lands inside it. Then a bold and an italic span under a link over the
-// same words, under a with written in the span's mark off the link: a find across the span's end
-// spelling both spans' markup, one spelling neither, whose find written from the document's text
-// is the first and is refused as it is, so none is named, and a find inside both spelling both,
-// each refused for the part the link closes the span at, at a space; and that last find under a
-// with written in the span's mark under the same link, which joins both parts and is taken. A link
-// the edit removes whole must be spelled as it is wherever the find spells it, since the edit would
-// remove a link another writer may have changed, so a find that spells such a link otherwise is
-// refused, even one over part of the link whose edit removes the rest of it. An edit that removes
-// only part of a link changes only the text its find named: its row reads the document it leaves,
-// where exactly that text is deleted or replaced and the rest of the link keeps the document's URL
-// and title. Each refused row reads the refusal's whole text, then sends the operation again with
-// the find the refusal names in the find's place (ErrFindCrossesSpan.Own), with the occurrence it
-// names, and reads the document that leaves: exactly what the refused edit would have removed is
-// deleted or replaced - for a delete whose marker selected an item, that whole item - and the rest
-// is as it was. A find is named only where one of its matches is that text, selected as the
-// refused find selected it, and it is taken there. Where none is, the refusal names none: to move
-// the space out of a bold or italic span where the part the find leaves would meet the written
-// text at a space, which markdown cannot write the span's delimiters beside; for a struck span, to
-// replace inside it and outside it in two operations
+// same words, under a with written in the span's mark off the link, which the renderer writes with
+// the span outside the link and no character reference (INFRA-4345 R24): a find across the span's
+// end spelling both spans' markup, which is taken; one spelling neither, which crosses the link's
+// edge and is refused naming the first; the first in a paragraph that refers to a footnote whose
+// definition the renderer writes with a character reference beside a bold delimiter run, which the
+// edit does not write, and a find at the bold span's end spelling both in a paragraph that ends on
+// a space, which the renderer writes as a character reference after the span's closing delimiter
+// run, outside it, each taken; and a find inside both spelling both, which is taken; and
+// that last find under a with written in the span's mark under the same link, which joins both
+// parts and is taken. A link the edit removes whole must be spelled as it is wherever the find
+// spells it, since the edit would remove a link another writer may have changed, so a find that
+// spells such a link otherwise is refused, even one over part of the link whose edit removes the
+// rest of it. An edit that removes only part of a link changes only the text its find named: its
+// row reads the document it leaves, where exactly that text is deleted or replaced and the rest of
+// the link keeps the document's URL and title. Each refused row reads the refusal's whole text,
+// then sends the operation again with the find the refusal names in the find's place
+// (ErrFindCrossesSpan.Own), with the occurrence it names, and reads the document that leaves:
+// exactly what the refused edit would have removed is deleted or replaced - for a delete whose
+// marker selected an item, that whole item - and the rest is as it was. A find is named only where
+// one of its matches is that text, selected as the refused find selected it, and it is taken
+// there. Where none is, the refusal names none: to move the space out of a bold or italic span
+// where the part the find leaves would meet the written text at a space, which markdown cannot
+// write the span's delimiters beside, so the renderer writes it as a character reference; for a
+// struck span, to replace inside it and outside it in two operations
 // (TestARefusalNamingNoFindGivesTheAdviceOfTheSpanThatStopsIt holds the spans that stop the find
 // written from the document's text). The rows with a document of their own show where the find
 // named matches at another occurrence than the refused find did: the text stands inside another

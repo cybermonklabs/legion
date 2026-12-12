@@ -157,6 +157,7 @@ import {
 import { foldAnchor } from "./fold-anchor";
 import { hardBreakHandlers } from "./hard-break-before-html";
 import { insertMenuPlugin } from "./insert-menu";
+import { keptStoredMarksPlugin } from "./kept-stored-marks";
 import { linkBoxPlugin } from "./link-box";
 import { configureListTab, listTabPlugin } from "./list-tab";
 import { mermaidCodeBlockPlugin } from "./mermaid-code-block-view";
@@ -929,6 +930,9 @@ async function theConstruction(
     .use(caretOnFocusPlugin)
     // The composer's own record-mark writes are never undo steps
     .use(recordMarkHistoryPlugin)
+    // A mark's input rule closes its mark for the text typed next, which a doc-changing transaction
+    // a plugin appends would undo (./kept-stored-marks.ts)
+    .use(keptStoredMarksPlugin)
     .use(editorHighlightsPlugin)
     .use(editorChangeDecorationsPlugin)
     .use(referenceDecorationsPlugin)

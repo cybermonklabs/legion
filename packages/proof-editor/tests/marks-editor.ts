@@ -1,4 +1,7 @@
+import { expect } from "bun:test";
 import { undoDepth } from "@milkdown/kit/prose/history";
+import type { Node as ProseMirrorNode } from "@milkdown/kit/prose/model";
+import { TextSelection, type Transaction } from "@milkdown/kit/prose/state";
 import type { EditorView } from "@milkdown/kit/prose/view";
 import { prosemirrorToYXmlFragment, yUndoPluginKey } from "y-prosemirror";
 import * as Y from "yjs";
@@ -26,6 +29,7 @@ const KEYS = {
   "Mod-y": { key: "y", keyCode: 89, ctrlKey: true, shiftKey: false },
   Backspace: { key: "Backspace", keyCode: 8, ctrlKey: false, shiftKey: false },
   Enter: { key: "Enter", keyCode: 13, ctrlKey: false, shiftKey: false },
+  "Shift-Enter": { key: "Enter", keyCode: 13, ctrlKey: false, shiftKey: true },
   Tab: { key: "Tab", keyCode: 9, ctrlKey: false, shiftKey: false },
   "Shift-Tab": { key: "Tab", keyCode: 9, ctrlKey: false, shiftKey: true },
   ArrowDown: { key: "ArrowDown", keyCode: 40, ctrlKey: false, shiftKey: false },
@@ -100,13 +104,16 @@ export function typeText(view: EditorView, text: string): void {
 export interface MarksEditor {
   readonly handle: ProofEditorHandle;
   readonly view: EditorView;
-  /** Presses a chord of `KEYS` in the editor as a reader does (`press`): each
-   *  `handleDOMEvents.keydown`, then `handleKeyDown`. An editor with shared undo answers Undo and
-   *  Redo through Yjs first (`withSharedUndoKeys`), and one with local undo through ProseMirror
-   *  history first (`withLocalUndoKeys`). */
+  /** Presses a chord of `KEYS` in the editor as a reader does (`press`), a bare Backspace, Enter
+   *  and Shift-Enter among them: each `handleDOMEvents.keydown`, then `handleKeyDown`. An editor
+   *  with shared undo answers Undo and Redo through Yjs first (`withSharedUndoKeys`), and one with
+   *  local undo through ProseMirror history first (`withLocalUndoKeys`). */
   press(chord: keyof typeof KEYS): void;
   depths(): { history: number; yjs: number };
   readonly ydoc: Y.Doc;
+  /** The Y.Doc's whole state as one update, encoded by the harness's own Yjs, for a reader of the
+   *  live document outside this process (pmdoc.Read in Go). */
+  update(): Uint8Array;
 }
 
 /**
@@ -116,17 +123,21 @@ export interface MarksEditor {
  * when given) into a new Y.Doc, and a Y.Doc is used as its caller seeded it. `options` adds to or
  * overrides that configuration (an `onMarkAction`, `access`, a `blockSchema`). The real stack
  * matters: plugins such as commonmark's hard-break mark cleaner append transactions after a mark
- * write, and only the whole stack shows what reaches each undo manager.
+ * write, and only the whole stack shows what reaches each undo manager. `options.clientID`, when
+ * given, is a new Y.Doc's client before its seed is written, so that two runs that make the same
+ * edits write the same update bytes (an answer pmdoc's gen.ts records).
  */
 export async function withMarksEditor(
   seed: string | Y.Doc,
   run: (editor: MarksEditor) => void | Promise<void>,
-  options: Partial<Omit<CreateProofEditorOptions, "ydoc">> = {}
+  options: Partial<Omit<CreateProofEditorOptions, "ydoc">> & { clientID?: number } = {}
 ): Promise<void> {
+  const { clientID, ...editorOptions } = options;
   let ydoc: Y.Doc;
   if (typeof seed === "string") {
     ydoc = new Y.Doc();
-    const { parseMarkdown } = await createHeadlessProof({ blockSchema: options.blockSchema });
+    if (clientID !== undefined) ydoc.clientID = clientID;
+    const { parseMarkdown } = await createHeadlessProof({ blockSchema: editorOptions.blockSchema });
     prosemirrorToYXmlFragment(parseMarkdown(seed), ydoc.getXmlFragment("prosemirror"));
   } else {
     ydoc = seed;
@@ -139,7 +150,7 @@ export async function withMarksEditor(
       onMarkHover: () => {},
       user: { color: "#0369a1", name: "alice" },
       ydoc,
-      ...options,
+      ...editorOptions,
     });
     const { view } = handle;
     try {
@@ -153,6 +164,7 @@ export async function withMarksEditor(
           const { key, ...held } = KEYS[chord];
           press(view, key, held);
         },
+        update: () => Y.encodeStateAsUpdate(ydoc),
         view,
         ydoc,
       });
@@ -161,6 +173,71 @@ export async function withMarksEditor(
       await handle.destroy();
     }
   });
+}
+
+/** The text of the paragraph under the one the person types into. */
+export const BELOW = "The paragraph below.";
+
+/**
+ * Runs `run` with the caret at the start of an empty paragraph above `BELOW`'s, as a person starts
+ * a paragraph in a document that already holds one, so a range marked past the end of the
+ * paragraph typed into lands in the next one.
+ */
+export async function withEmptyParagraph(run: (editor: MarksEditor) => void): Promise<void> {
+  await withMarksEditor(BELOW, (editor) => {
+    const { view } = editor;
+    const tr = view.state.tr.insert(0, view.state.schema.nodes.paragraph.create());
+    view.dispatch(tr.setSelection(TextSelection.create(tr.doc, 1)));
+    run(editor);
+  });
+}
+
+/**
+ * Types `text` at the caret one character at a time, as each keystroke reaches the editor: every
+ * plugin's `handleTextInput` is offered it first, the authored tracker's before the input rules',
+ * and it goes in as the browser puts it in where none takes it. Nothing sets the selection between
+ * characters, since a selection change clears the stored marks.
+ */
+export function type(view: EditorView, text: string): void {
+  for (const character of text) {
+    const { from, to } = view.state.selection;
+    const insert = () => view.state.tr.insertText(character, from, to);
+    const taken =
+      view.someProp("handleTextInput", (handleTextInput) =>
+        handleTextInput(view, from, to, character, insert)
+      ) ?? false;
+    if (!taken) view.dispatch(insert());
+  }
+}
+
+/** Selects `from` to `to`, or puts the caret at `from`. */
+export function select(view: EditorView, from: number, to = from): void {
+  view.dispatch(view.state.tr.setSelection(TextSelection.create(view.state.doc, from, to)));
+}
+
+/** The characters of `doc` that carry the mark named `markName`, in order. */
+export function textUnder(doc: ProseMirrorNode, markName: string): string {
+  let text = "";
+  doc.descendants((node) => {
+    if (node.isText && node.marks.some((mark) => mark.type.name === markName)) text += node.text;
+    return true;
+  });
+  return text;
+}
+
+/** Records each dispatch from here on: the transaction dispatched, then those the plugins appended
+ *  to it, applied as `EditorView.dispatch` applies them when no `dispatchTransaction` is set. */
+export function recordDispatches(view: EditorView): (readonly Transaction[])[] {
+  expect(view.props.dispatchTransaction).toBeUndefined();
+  const dispatches: (readonly Transaction[])[] = [];
+  view.setProps({
+    dispatchTransaction: (tr) => {
+      const { state, transactions } = view.state.applyTransaction(tr);
+      dispatches.push(transactions);
+      view.updateState(state);
+    },
+  });
+  return dispatches;
 }
 
 /** The clipboard a reader's copy of a table's cells writes: `markdown` loaded by `setMarkdown`

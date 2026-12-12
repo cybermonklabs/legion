@@ -1080,3 +1080,38 @@ func classifyFragmentCharacter(char rune) fragmentGroup {
 		return fragmentWord
 	}
 }
+
+// CodeSpans is the code spans of text as CommonMark pairs backtick runs into them: a run opens a
+// span that the next run of the same length closes, and a run that no such run follows is text.
+// Each span is the offset of its opening run and the offset past its closing run, in text order. A
+// backslash before a run is read as text, not as an escape of the run's first backtick.
+func CodeSpans(text string) [][2]int {
+	var spans [][2]int
+	for index := 0; index < len(text); {
+		if text[index] != '`' {
+			index++
+			continue
+		}
+		runEnd := index
+		for runEnd < len(text) && text[runEnd] == '`' {
+			runEnd++
+		}
+		fence := text[index:runEnd]
+		closer := indexFrom(text, fence, runEnd)
+		for closer >= 0 && closer+len(fence) < len(text) && text[closer+len(fence)] == '`' {
+			// A longer run is not this span's closer; skip past it.
+			past := closer
+			for past < len(text) && text[past] == '`' {
+				past++
+			}
+			closer = indexFrom(text, fence, past)
+		}
+		if closer < 0 {
+			index = runEnd
+			continue
+		}
+		spans = append(spans, [2]int{index, closer + len(fence)})
+		index = closer + len(fence)
+	}
+	return spans
+}

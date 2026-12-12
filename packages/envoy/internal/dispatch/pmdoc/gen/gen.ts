@@ -22,6 +22,7 @@ import {
   entityNames,
   readBlockSchema,
 } from "./engine.ts";
+import { shiftEnterUpdate } from "./shift-enter.ts";
 
 const usage = "usage: bun gen.ts [--check | --questions <file>]";
 const {
@@ -633,6 +634,7 @@ const answerers = {
   "entity-names": { inputs: new Set([""]), run: () => names },
   markdown: { inputs: new Set<string>(), run: readMarkdown },
   "named-markdown": { inputs: new Set<string>(), run: readNamedMarkdown },
+  "shift-enter": { inputs: new Set<string>(), run: shiftEnterUpdate },
   serialize: { inputs: new Set<string>(), run: writeWithProofEditor },
   "serialize-headless": { inputs: new Set<string>(), run: writeWithHeadlessProof },
 };
@@ -651,7 +653,7 @@ const answers = [];
 for (const kind of (Object.keys(answerers) as (keyof typeof answerers)[]).sort()) {
   const { inputs, run } = answerers[kind];
   for (const input of [...inputs].sort()) {
-    answers.push(JSON.stringify({ kind, input, answer: run(input) }));
+    answers.push(JSON.stringify({ kind, input, answer: await run(input) }));
   }
 }
 // One answer per line so an engine change that affects one input changes one line.

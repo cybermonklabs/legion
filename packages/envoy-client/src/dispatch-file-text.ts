@@ -113,7 +113,7 @@ export function unstorableBytes(field: string, bytes: Uint8Array): Error | undef
 
 /** `bytes` decoded as UTF-8, a byte order mark kept as U+FEFF; `NotUtf8Error` for bytes that are
  *  not UTF-8. */
-function utf8Text(bytes: Uint8Array): string {
+export function utf8Text(bytes: Uint8Array): string {
   try {
     return decoder.decode(bytes);
   } catch (error) {

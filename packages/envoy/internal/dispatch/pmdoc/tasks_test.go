@@ -59,6 +59,32 @@ func TestCountTasksSkipsAnEmptyTaskItem(t *testing.T) {
 	}
 }
 
+// A task item holding only a hard break, which one Shift-Enter in an empty task item leaves, is
+// written as an empty task item, a plain item (INFRA-4345 R23), so the live tree counts it as its
+// stored markdown counts it: the two counts are equal, whatever the number.
+func TestCountTasksSkipsATaskItemHoldingOnlyAHardBreak(t *testing.T) {
+	t.Parallel()
+	doc := &Node{Type: "doc", Children: []*Node{{Type: "bullet_list", Attrs: Attrs{Core: BulletListAttrs{Spread: Some(false)}}, Children: []*Node{
+		{Type: "list_item", Attrs: Attrs{Core: ListItemAttrs{Label: Some("•"), ListType: Some("bullet"), Checked: Some(true), Spread: Some(false)}}, Children: []*Node{
+			{Type: "paragraph", Children: []*Node{trailingHardBreak()}},
+		}},
+		{Type: "list_item", Attrs: Attrs{Core: ListItemAttrs{Label: Some("•"), ListType: Some("bullet"), Checked: Some(false), Spread: Some(false)}}, Children: []*Node{
+			{Type: "paragraph", Children: []*Node{{Type: "text", Text: "real"}}},
+		}},
+	}}}}
+	markdown, err := Render(doc)
+	if err != nil {
+		t.Fatalf("render: %v", err)
+	}
+	stored, err := CountTasksMarkdown(markdown)
+	if err != nil {
+		t.Fatalf("count the tasks of %q: %v", markdown, err)
+	}
+	if live := CountTasks(doc); live != stored {
+		t.Fatalf("CountTasks of the live tree = %+v, but of its rendering %q = %+v", live, markdown, stored)
+	}
+}
+
 // A task item emptied of its words that holds a block after it renders as a plain item too
 // (render.go), so the live tree's count skips it as its stored rendering's does, and counts the
 // tasks it holds.

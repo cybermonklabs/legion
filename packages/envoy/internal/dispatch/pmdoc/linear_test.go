@@ -523,7 +523,7 @@ var unclosedRawHTMLReadings = map[string]linearReading{
 	"p <!A/ParseRendering+Render":                 {10, countedReading{past: 625, most: 1126.4, searchedMost: 9.5, scanMost: 3.5, pastMost: 746.4999999999999, bytesPastMost: 222.85714285714286, targetC: 1.5, bytesTargetC: 1.5}},
 	"p <![CDATA[/ParseRendering+Render":           {6, countedReading{past: 1716, most: 2552.6666666666665, searchedMost: 55.333333333333336, scanMost: 9.833333333333334, pastMost: 1934.7, bytesPastMost: 2324.876190476191, targetC: 4.5, bytesTargetC: 4.5}},
 	"p <!a/ParseRendering+Render":                 {10, countedReading{past: 625, most: 1126.4, searchedMost: 9.5, scanMost: 3.5, pastMost: 746.4999999999999, bytesPastMost: 222.51428571428573, targetC: 1.5, bytesTargetC: 1.5}},
-	"p <?/ParseRendering+Render":                  {8, countedReading{past: 480, most: 1111.5, searchedMost: 11.125, scanMost: 2.625, pastMost: 544.8, bytesPastMost: 125.02857142857142, targetC: 1, bytesTargetC: 1}},
+	"p <?/ParseRendering+Render":                  {8, countedReading{past: 470, most: 1103.875, searchedMost: 9, scanMost: 2.625, pastMost: 534.8, bytesPastMost: 125.02857142857142, targetC: 1, bytesTargetC: 1}},
 	"x <!a and a line feed/ParseRendering+Render": {64, countedReading{past: 1792, most: 1864.25, searchedMost: 17.998046875, scanMost: 6.046875, pastMost: 2082.6618080078124, bytesPastMost: 2071.872875, targetC: 0.5606902160644531, bytesTargetC: 0.55392333984375}},
 }
 

@@ -1,0 +1,14 @@
+kind: Added
+body: |-
+  `dispatch artifact` says when Dispatch stores a Markdown `--path` file under another spelling,
+  such as a list numbered `1.`, `1.`, `1.` stored as `1.`, `2.`, `3.`, or a paragraph wrapped by
+  hand stored on one line. The call still uploads the file's bytes and exits as before, and it and
+  its dry run print one `dispatch: warning:` line on stderr. The line names the path, the first
+  line that differs, in the words the refusal of inline text uses, and the number of lines of the
+  file and of the stored text, since a line number taken from the file can name another line of
+  the stored document. A file that differs only in its final line feed, and a blank file, get no
+  warning. A file whose typed blocks' attributes Dispatch stores in another order gets the line
+  inline text gets in the call's answer, naming each such block, and no warning.
+time: 2026-11-30T14:59:48Z
+custom:
+    Issue: INFRA-4345
