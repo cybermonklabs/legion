@@ -1,0 +1,78 @@
+# A control of h-v-drive-events: runs/h-v-drive-events.yaml with one more event, no_such_drive,
+# which the catalogues lack. The render refuses the file before it writes a Job, naming that event;
+# drives.event-exists is the clause such an event fails. README "The checks of side A".
+checks: [h-v-drive-events]
+driver: listener
+executor: load
+seed: 20261201
+observers: [core]
+harness:
+  controls: []
+builds:
+  - program: listener
+    commit: head
+  - program: dispatch
+    commit: head
+programs:
+  - program: listener
+    machine_id: machine-0
+    generations:
+      - instance_id: machine-0-a
+        address: 127.0.0.1:18080
+        inbox_prefix: _INBOX.machine-0-a
+        nats_user: listener-machine-0-a
+  - program: listener
+    machine_id: machine-1
+    generations:
+      - instance_id: machine-1-a
+        address: 127.0.0.1:18081
+        inbox_prefix: _INBOX.machine-1-a
+        nats_user: listener-machine-1-a
+  - program: dispatch
+    mode: server
+    generations:
+      - instance_id: dispatch-a
+        address: 127.0.0.1:18090
+        inbox_prefix: _INBOX.dispatch-a
+        nats_user: dispatch-a
+session_assignment:
+  - machine_id: machine-0
+    share: 0.5
+  - machine_id: machine-1
+    share: 0.5
+observer_server: nats-0
+dispatch: on
+phases:
+  - name: drives
+    profile: provisional-measure-2026-12-01
+    scale: "1"
+    ramp: 1m
+    duration: 14m
+    events:
+      - event: interest_registration
+        at: 2m
+        topics: 302
+        total_bytes: 1182682
+      - event: held_first_delivery_mention
+        at: 3m
+      - event: role_holder_kill
+        at: 4m
+      - event: takeover_stalled_handback
+        at: 5m
+      - event: role_lane_refused_revoked
+        at: 6m
+      - event: two_failed_requests
+        at: 7m
+      - event: resend_in_process
+        at: 8m
+      - event: webhook_replay_in_process
+        at: 9m
+      - event: undecodable_role_envelope
+        at: 10m
+      - event: unreadable_role_frame_kept
+        at: 11m
+      - event: no_such_drive
+        at: 12m
+settle:
+  bound: 2m
+expect_fail: [drives.event-exists]

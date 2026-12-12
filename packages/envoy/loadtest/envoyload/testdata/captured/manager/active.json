@@ -1,0 +1,427 @@
+{
+    "apiVersion": "batch/v1",
+    "kind": "Job",
+    "metadata": {
+        "annotations": {
+            "domain-1/omp-session-title": "Envoy clean capture spike"
+        },
+        "creationTimestamp": "2026-12-09T23:45:11Z",
+        "generateName": "envoy-spike-spike-20261209-234456-",
+        "generation": 2,
+        "labels": {
+            "kueue.x-k8s.io/queue-name": "build-on-demand",
+            "owner": "identity-6",
+            "project": "infra",
+            "domain-1/omp-session": "01a252f8-ad0d-74f0-893f-558e92a16ffc",
+            "domain-1/submitter-account": "legion.legion-infra-worker"
+        },
+        "name": "envoy-spike-spike-20261209-234456-fzbcm",
+        "namespace": "builds",
+        "resourceVersion": "1796859917622527000",
+        "uid": "e5bcbdae-5f9e-4332-b4b0-554013ab67b2"
+    },
+    "spec": {
+        "activeDeadlineSeconds": 7200,
+        "backoffLimit": 1,
+        "completionMode": "NonIndexed",
+        "completions": 1,
+        "managedBy": "kueue.x-k8s.io/multikueue",
+        "manualSelector": false,
+        "parallelism": 1,
+        "podReplacementPolicy": "Failed",
+        "selector": {
+            "matchLabels": {
+                "batch.kubernetes.io/controller-uid": "e5bcbdae-5f9e-4332-b4b0-554013ab67b2"
+            }
+        },
+        "suspend": false,
+        "template": {
+            "metadata": {
+                "annotations": {
+                    "kueue.x-k8s.io/workload": "job-envoy-spike-spike-20261209-234456-fzbcm-ee921",
+                    "size.domain-1/driver": "{\"source\":\"placeholder\",\"purpose\":\"first shape probe; no measured envoy-harness size exists\"}",
+                    "size.domain-1/nats-0": "{\"source\":\"placeholder\",\"purpose\":\"first shape probe\"}",
+                    "size.domain-1/nats-1": "{\"source\":\"placeholder\",\"purpose\":\"first shape probe\"}",
+                    "size.domain-1/nats-2": "{\"source\":\"placeholder\",\"purpose\":\"first shape probe\"}",
+                    "size.domain-1/source": "placeholder",
+                    "domain-1/omp-session-title": "Envoy clean capture spike"
+                },
+                "labels": {
+                    "batch.kubernetes.io/controller-uid": "e5bcbdae-5f9e-4332-b4b0-554013ab67b2",
+                    "batch.kubernetes.io/job-name": "envoy-spike-spike-20261209-234456-fzbcm",
+                    "controller-uid": "e5bcbdae-5f9e-4332-b4b0-554013ab67b2",
+                    "job-name": "envoy-spike-spike-20261209-234456-fzbcm",
+                    "kueue.x-k8s.io/cluster-queue-name": "builds-on-demand",
+                    "kueue.x-k8s.io/local-queue-name": "build-on-demand",
+                    "kueue.x-k8s.io/podset": "main",
+                    "owner": "identity-6",
+                    "project": "infra",
+                    "domain-1/cpu-qos": "guaranteed",
+                    "domain-1/kind": "envoy-harness",
+                    "domain-1/omp-session": "01a252f8-ad0d-74f0-893f-558e92a16ffc",
+                    "domain-1/submitter-account": "legion.legion-infra-worker"
+                }
+            },
+            "spec": {
+                "activeDeadlineSeconds": 3600,
+                "automountServiceAccountToken": false,
+                "containers": [
+                    {
+                        "args": [
+                            "set +x\nset -Eeo pipefail\nmkdir -p \"$HOME\" \"$TMPDIR\" \"$GOCACHE\" \"$GOMODCACHE\" /work/out /work/control /work/bin /work/src\nexport PREFIX=\"results/$RESULTS_FOLDER/envoy-harness/$RUN/$POD_UID\"\nstarted=$(date -u +%FT%T.%NZ)\nauth_header() {\n  curl -sS --fail -m 20 -H 'Metadata-Flavor: Google' \\\n    http://169.254.169.254/computeMetadata/v1/instance/service-accounts/default/token |\n    jq -er 'if (.access_token | type) == \"string\" then \"Authorization: <removed>\" + .access_token else error(\"no metadata credential\") end'\n}\nuri() { jq -rn --arg s \"$1\" '$s|@uri'; }\nput() {\n  curl -sS --fail-with-body -m 300 -o /work/out/bootstrap-put.json -H @\u003c(auth_header) \\\n    -H 'Content-Type: application/octet-stream' --data-binary @\"$2\" \\\n    \"https://storage.googleapis.com/upload/storage/v1/b/$BUCKET/o?uploadType=media\u0026ifGenerationMatch=0\u0026name=$(uri \"$PREFIX/$1\")\"\n}\n# Separate heartbeat process ends with this container, including on an OOM kill.\n(while :; do date -u +%s \u003e /work/control/heartbeat.next; mv /work/control/heartbeat.next /work/control/heartbeat; sleep 10; done) \u0026\nheartbeat=$!\ncleanup() {\n  rc=$?\n  trap - EXIT\n  set +e\n  printf 'bootstrap exit %s\\n' \"$rc\" \u003e /work/control/stop.next\n  mv /work/control/stop.next /work/control/stop\n  kill \"$heartbeat\" 2\u003e/dev/null\n  wait \"$heartbeat\" 2\u003e/dev/null\n  # Driver may fail before its own end object. Keep all bootstrap and input evidence.\n  if [ ! -e /work/out/end-object ]; then\n    jq -n --arg started \"$started\" --arg ended \"$(date -u +%FT%T.%NZ)\" \\\n      --arg pod \"$POD_UID\" --arg run \"$RUN\" --arg reason \"$reason\" --argjson exit \"$rc\" \\\n      --arg image \"$IMAGE\" --arg object \"$INPUT_OBJECT\" --arg generation \"$INPUT_GENERATION\" --arg sha \"$INPUT_SHA256\" \\\n      '{schema:\"envoy-spike/1\",status:\"failed\",phase:\"bootstrap\",started_at:$started,ended_at:$ended,\n        run_id:$run,pod_uid:$pod,image:$image,input:{object:$object,generation:$generation,sha256:$sha},\n        critical_failures_by_category:{infrastructure:[$reason]},exit:$exit}' \u003e /work/out/bootstrap-failed.json\n    tar -C /work -czf \"$TMPDIR/bootstrap-evidence.tgz\" out src capture 2\u003e/dev/null\n    put bootstrap-evidence.tgz \"$TMPDIR/bootstrap-evidence.tgz\"\n    put spike-failed.json /work/out/bootstrap-failed.json\n    rc=2\n  fi\n  if [ -f /work/out/driver.log ]; then\n    put driver.log /work/out/driver.log || rc=2\n  fi\n  echo \"MARK bootstrap ended exit=$rc run=$RUN pod=$POD_UID\"\n  exit \"$rc\"\n}\nreason='bootstrap did not finish'\ntrap cleanup EXIT\njq -n --arg at \"$started\" --arg run \"$RUN\" --arg mode \"$MODE\" --arg pod \"$POD_UID\" \\\n  --arg pod_name \"$POD_NAME\" --arg node \"$NODE_NAME\" --arg image \"$IMAGE\" \\\n  --arg object \"$INPUT_OBJECT\" --arg generation \"$INPUT_GENERATION\" --arg sha \"$INPUT_SHA256\" \\\n  --arg session \"$SESSION\" --arg title \"$TITLE\" --arg owner \"$OWNER\" --arg project \"$PROJECT\" --arg job \"$JOB_NAME\" \\\n  '{schema:\"envoy-spike/1\",started_at:$at,run_id:$run,mode:$mode,pod_uid:$pod,pod_name:$pod_name,\n    node:$node,job_name:$job,session:$session,title:$title,owner:$owner,project:$project,\n    image_index_digest:$image,input:{object:$object,generation:$generation,sha256:$sha,result_object:\"source-inputs.tgz\"},\n    source_mode:\"staged-wip-scripts\",input_verification:\"pending\",final_own_head_proof:false}' \u003e /work/out/started.json\nreason='could not store started.json'\nput started.json /work/out/started.json\nobject=$(uri \"$INPUT_OBJECT\")\nreason='could not read the pinned staged-input metadata'\ncurl -sS --fail-with-body -m 60 -H @\u003c(auth_header) \\\n  \"https://storage.googleapis.com/storage/v1/b/$BUCKET/o/$object?generation=$INPUT_GENERATION\" \u003e /work/out/input-metadata.json\nreason='staged-input generation differs'\njq -e --arg g \"$INPUT_GENERATION\" '.generation == $g' /work/out/input-metadata.json \u003e /dev/null\nreason='could not download the pinned staged-input bytes'\ncurl -sS --fail-with-body -m 300 -H @\u003c(auth_header) \\\n  \"https://storage.googleapis.com/storage/v1/b/$BUCKET/o/$object?generation=$INPUT_GENERATION\u0026alt=media\" \u003e /work/out/input.tgz\nreason='staged-input SHA-256 differs'\nprintf '%s  /work/out/input.tgz\\n' \"$INPUT_SHA256\" | sha256sum -c -\njq -n --arg object \"$INPUT_OBJECT\" --arg generation \"$INPUT_GENERATION\" --arg sha \"$INPUT_SHA256\" \\\n  '{object:$object,generation:$generation,sha256:$sha,verified:true}' \u003e /work/out/input-verified.json\nreason='could not retain the verified exact staged source archive'\nput source-inputs.tgz /work/out/input.tgz\ncp /work/out/bootstrap-put.json /work/out/input-store.json\nreason='staged-input archive could not be extracted'\npython3 -c 'import sys,tarfile; tarfile.open(sys.argv[1]).extractall(sys.argv[2],filter=\"data\")' /work/out/input.tgz /work/src\nreason='staged-input required files are missing'\ntest -s /work/src/go.mod\ntest -s /work/src/go.sum\ntest -s /work/src/loadtest/envoyload/spike.sh\nreason='spike driver exited without a durable end object'\nset +e\n# The 300-second reserve is for node shutdown, archive and final storage.\ntimeout --signal=TERM --kill-after=120 3000 bash /work/src/loadtest/envoyload/spike.sh driver 2\u003e\u00261 | tee /work/out/driver.log\nrc=${PIPESTATUS[0]}\nexit \"$rc\"\n"
+                        ],
+                        "command": [
+                            "/bin/bash",
+                            "-c"
+                        ],
+                        "env": [
+                            {
+                                "name": "HOME",
+                                "value": "/work/home"
+                            },
+                            {
+                                "name": "TMPDIR",
+                                "value": "/work"
+                            },
+                            {
+                                "name": "GOCACHE",
+                                "value": "/work/gocache"
+                            },
+                            {
+                                "name": "GOMODCACHE",
+                                "value": "/work/gomodcache"
+                            },
+                            {
+                                "name": "GOWORK",
+                                "value": "off"
+                            },
+                            {
+                                "name": "GOTOOLCHAIN",
+                                "value": "local"
+                            },
+                            {
+                                "name": "GOFLAGS",
+                                "value": "-p=2"
+                            },
+                            {
+                                "name": "GOMAXPROCS",
+                                "value": "2"
+                            },
+                            {
+                                "name": "PYTHONDONTWRITEBYTECODE",
+                                "value": "1"
+                            },
+                            {
+                                "name": "BUCKET",
+                                "value": "bucket-1"
+                            },
+                            {
+                                "name": "RESULTS_FOLDER",
+                                "value": "identity-7"
+                            },
+                            {
+                                "name": "RUN",
+                                "value": "spike-20261209-234456"
+                            },
+                            {
+                                "name": "MODE",
+                                "value": "capture"
+                            },
+                            {
+                                "name": "IMAGE",
+                                "value": "host-1.example/identity-1/legion/worker-infra@sha256:f72a03358a4e594c3f0a4f6d9c922d013087a9770ddb8a80532e4f6cbe89d348"
+                            },
+                            {
+                                "name": "SESSION",
+                                "value": "01a252f8-ad0d-74f0-893f-558e92a16ffc"
+                            },
+                            {
+                                "name": "TITLE",
+                                "value": "Envoy clean capture spike"
+                            },
+                            {
+                                "name": "OWNER",
+                                "value": "identity-6"
+                            },
+                            {
+                                "name": "PROJECT",
+                                "value": "infra"
+                            },
+                            {
+                                "name": "INPUT_OBJECT",
+                                "value": "in/identity-7/envoy-harness/spike-20261209-234456/spike-inputs.tgz"
+                            },
+                            {
+                                "name": "INPUT_GENERATION",
+                                "value": "1796859896599506"
+                            },
+                            {
+                                "name": "INPUT_SHA256",
+                                "value": "ee50c8e7994c3fc3ed81982b2770ca7f2315ab0ea8c840bca3e1a37dcf446bba"
+                            },
+                            {
+                                "name": "POD_UID",
+                                "valueFrom": {
+                                    "fieldRef": {
+                                        "apiVersion": "v1",
+                                        "fieldPath": "metadata.uid"
+                                    }
+                                }
+                            },
+                            {
+                                "name": "POD_NAME",
+                                "valueFrom": {
+                                    "fieldRef": {
+                                        "apiVersion": "v1",
+                                        "fieldPath": "metadata.name"
+                                    }
+                                }
+                            },
+                            {
+                                "name": "NODE_NAME",
+                                "valueFrom": {
+                                    "fieldRef": {
+                                        "apiVersion": "v1",
+                                        "fieldPath": "spec.nodeName"
+                                    }
+                                }
+                            },
+                            {
+                                "name": "JOB_NAME",
+                                "valueFrom": {
+                                    "fieldRef": {
+                                        "apiVersion": "v1",
+                                        "fieldPath": "metadata.labels['batch.kubernetes.io/job-name']"
+                                    }
+                                }
+                            }
+                        ],
+                        "image": "host-1.example/identity-1/legion/worker-infra@sha256:f72a03358a4e594c3f0a4f6d9c922d013087a9770ddb8a80532e4f6cbe89d348",
+                        "imagePullPolicy": "IfNotPresent",
+                        "name": "driver",
+                        "resources": {
+                            "limits": {
+                                "cpu": "4",
+                                "ephemeral-storage": "16Gi",
+                                "memory": "6Gi"
+                            },
+                            "requests": {
+                                "cpu": "4",
+                                "ephemeral-storage": "16Gi",
+                                "memory": "6Gi"
+                            }
+                        },
+                        "securityContext": {
+                            "capabilities": {
+                                "drop": [
+                                    "NET_RAW"
+                                ]
+                            }
+                        },
+                        "terminationMessagePath": "/dev/termination-log",
+                        "terminationMessagePolicy": "File",
+                        "volumeMounts": [
+                            {
+                                "mountPath": "/work",
+                                "name": "work"
+                            }
+                        ]
+                    },
+                    {
+                        "args": [
+                            "set +x\nset -eu\nmkdir -p \"$TMPDIR\"\nuntil [ -e /work/bin/ready ]; do\n  [ ! -e /work/control/stop ] || exit 0\n  [ \"$SECONDS\" -lt 1500 ] || exit 1\n  sleep 1\ndone\nexec bash /work/src/loadtest/envoyload/spike.sh node 0\n"
+                        ],
+                        "command": [
+                            "/bin/bash",
+                            "-c"
+                        ],
+                        "env": [
+                            {
+                                "name": "HOME",
+                                "value": "/work/home"
+                            },
+                            {
+                                "name": "TMPDIR",
+                                "value": "/work"
+                            },
+                            {
+                                "name": "PYTHONDONTWRITEBYTECODE",
+                                "value": "1"
+                            }
+                        ],
+                        "image": "host-1.example/identity-1/legion/worker-infra@sha256:f72a03358a4e594c3f0a4f6d9c922d013087a9770ddb8a80532e4f6cbe89d348",
+                        "imagePullPolicy": "IfNotPresent",
+                        "name": "nats-0",
+                        "resources": {
+                            "limits": {
+                                "cpu": "500m",
+                                "ephemeral-storage": "2Gi",
+                                "memory": "1Gi"
+                            },
+                            "requests": {
+                                "cpu": "500m",
+                                "ephemeral-storage": "2Gi",
+                                "memory": "1Gi"
+                            }
+                        },
+                        "securityContext": {
+                            "capabilities": {
+                                "drop": [
+                                    "NET_RAW"
+                                ]
+                            }
+                        },
+                        "terminationMessagePath": "/dev/termination-log",
+                        "terminationMessagePolicy": "File",
+                        "volumeMounts": [
+                            {
+                                "mountPath": "/work",
+                                "name": "work"
+                            }
+                        ]
+                    },
+                    {
+                        "args": [
+                            "set +x\nset -eu\nmkdir -p \"$TMPDIR\"\nuntil [ -e /work/bin/ready ]; do\n  [ ! -e /work/control/stop ] || exit 0\n  [ \"$SECONDS\" -lt 1500 ] || exit 1\n  sleep 1\ndone\nexec bash /work/src/loadtest/envoyload/spike.sh node 1\n"
+                        ],
+                        "command": [
+                            "/bin/bash",
+                            "-c"
+                        ],
+                        "env": [
+                            {
+                                "name": "HOME",
+                                "value": "/work/home"
+                            },
+                            {
+                                "name": "TMPDIR",
+                                "value": "/work"
+                            },
+                            {
+                                "name": "PYTHONDONTWRITEBYTECODE",
+                                "value": "1"
+                            }
+                        ],
+                        "image": "host-1.example/identity-1/legion/worker-infra@sha256:f72a03358a4e594c3f0a4f6d9c922d013087a9770ddb8a80532e4f6cbe89d348",
+                        "imagePullPolicy": "IfNotPresent",
+                        "name": "nats-1",
+                        "resources": {
+                            "limits": {
+                                "cpu": "500m",
+                                "ephemeral-storage": "2Gi",
+                                "memory": "1Gi"
+                            },
+                            "requests": {
+                                "cpu": "500m",
+                                "ephemeral-storage": "2Gi",
+                                "memory": "1Gi"
+                            }
+                        },
+                        "securityContext": {
+                            "capabilities": {
+                                "drop": [
+                                    "NET_RAW"
+                                ]
+                            }
+                        },
+                        "terminationMessagePath": "/dev/termination-log",
+                        "terminationMessagePolicy": "File",
+                        "volumeMounts": [
+                            {
+                                "mountPath": "/work",
+                                "name": "work"
+                            }
+                        ]
+                    },
+                    {
+                        "args": [
+                            "set +x\nset -eu\nmkdir -p \"$TMPDIR\"\nuntil [ -e /work/bin/ready ]; do\n  [ ! -e /work/control/stop ] || exit 0\n  [ \"$SECONDS\" -lt 1500 ] || exit 1\n  sleep 1\ndone\nexec bash /work/src/loadtest/envoyload/spike.sh node 2\n"
+                        ],
+                        "command": [
+                            "/bin/bash",
+                            "-c"
+                        ],
+                        "env": [
+                            {
+                                "name": "HOME",
+                                "value": "/work/home"
+                            },
+                            {
+                                "name": "TMPDIR",
+                                "value": "/work"
+                            },
+                            {
+                                "name": "PYTHONDONTWRITEBYTECODE",
+                                "value": "1"
+                            }
+                        ],
+                        "image": "host-1.example/identity-1/legion/worker-infra@sha256:f72a03358a4e594c3f0a4f6d9c922d013087a9770ddb8a80532e4f6cbe89d348",
+                        "imagePullPolicy": "IfNotPresent",
+                        "name": "nats-2",
+                        "resources": {
+                            "limits": {
+                                "cpu": "500m",
+                                "ephemeral-storage": "2Gi",
+                                "memory": "1Gi"
+                            },
+                            "requests": {
+                                "cpu": "500m",
+                                "ephemeral-storage": "2Gi",
+                                "memory": "1Gi"
+                            }
+                        },
+                        "securityContext": {
+                            "capabilities": {
+                                "drop": [
+                                    "NET_RAW"
+                                ]
+                            }
+                        },
+                        "terminationMessagePath": "/dev/termination-log",
+                        "terminationMessagePolicy": "File",
+                        "volumeMounts": [
+                            {
+                                "mountPath": "/work",
+                                "name": "work"
+                            }
+                        ]
+                    }
+                ],
+                "dnsPolicy": "ClusterFirst",
+                "nodeSelector": {
+                    "cloud.google.com/compute-class": "build-nosandbox-c4d"
+                },
+                "restartPolicy": "Never",
+                "schedulerName": "default-scheduler",
+                "securityContext": {},
+                "terminationGracePeriodSeconds": 30,
+                "volumes": [
+                    {
+                        "emptyDir": {
+                            "sizeLimit": "16Gi"
+                        },
+                        "name": "work"
+                    }
+                ]
+            }
+        },
+        "ttlSecondsAfterFinished": 86400
+    },
+    "status": {
+        "active": 1,
+        "conditions": [
+            {
+                "lastProbeTime": "2026-12-09T23:45:14Z",
+                "lastTransitionTime": "2026-12-09T23:45:14Z",
+                "message": "Job resumed",
+                "reason": "JobResumed",
+                "status": "False",
+                "type": "Suspended"
+            }
+        ],
+        "ready": 1,
+        "startTime": "2026-12-09T23:45:14Z",
+        "terminating": 0,
+        "uncountedTerminatedPods": {}
+    }
+}

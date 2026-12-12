@@ -17,7 +17,7 @@ load("//bazel/sh:defs.bzl", "step_test")
 # the srcs of its target: rules_go compiles such a file only where its tag is set, by .bazelrc's
 # --config=<tag> for each tag a unit's bazel test runs under and --config=race for race and !race;
 # .bazelrc names the tags a go vet target or the host go sets instead.
-# gazelle:build_tags basebuild,cipher_no_aws,cipher_no_gcp,cipher_no_memory,cipher_no_onepassword,e2e,envoy_observation_test,farm,gcplive,memory,modellive,moto,multiprocess,natslive,odatrace,onepasswordlive,pulumilive,race,serverchange,smoke,twobuild
+# gazelle:build_tags basebuild,cipher_no_aws,cipher_no_gcp,cipher_no_memory,cipher_no_onepassword,e2e,envoy_observation_test,envoyharnessfault,farm,gcplive,memory,modellive,moto,multiprocess,natslive,odatrace,onepasswordlive,pulumilive,race,serverchange,smoke,twobuild
 #
 # A testdata directory holds fixtures, Go sources among them: leaving its Go files out keeps the
 # directory in its test's data and makes no package of it.
@@ -1170,6 +1170,7 @@ filegroup(
         "//packages/envoy/internal/smoke/systemroots:all_files",
         "//packages/envoy/internal/sockettest:all_files",
         "//packages/envoy/internal/stacktest:all_files",
+        "//packages/envoy/internal/stallrelay:all_files",
         "//packages/envoy/internal/store:all_files",
         "//packages/envoy/internal/testbaseline:all_files",
         "//packages/envoy/internal/testcleanup:all_files",
@@ -1202,6 +1203,7 @@ filegroup(
         "//packages/envoy/listenfd:all_files",
         "//packages/envoy/loadtest:all_files",
         "//packages/envoy/loadtest/browsertype:all_files",
+        "//packages/envoy/loadtest/envoyload:all_files",
         "//packages/envoy/loadtest/listenerclient:all_files",
         "//packages/envoy/lockwaittest:all_files",
         "//packages/envoy/mergegroupcancel:all_files",
@@ -1328,7 +1330,8 @@ exports_files(
 
 # The paths the model manifest names, for its test (tools/models/internal/manifest), the tool
 # list the harnesses of .github/scripts read, the steps of //.github/ci/jobs, whose install
-# actions read it, and fixturegit's pin of jj, which every test that runs the pinned jj reads.
+# actions read it, fixturegit's pin of jj, which every test that runs the pinned jj reads, and the
+# promtool row, which the alert rules harness and the load harness's Prometheus fetch read.
 # keep
 exports_files(
     [".github/ci-tools.yaml"],
@@ -1337,6 +1340,7 @@ exports_files(
         "//.github/scripts:__pkg__",
         "//packages/daemon/internal/fixturegit:__pkg__",
         "//packages/envoy/alerts:__pkg__",
+        "//packages/envoy/loadtest/envoyload:__pkg__",
         "//packages/envoy/modelreplay:__pkg__",
         "//tools/models/internal/manifest:__pkg__",
     ],

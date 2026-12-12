@@ -288,6 +288,8 @@ packages/envoy:
       - internal/testnats/cmd/loopbackhost
       - internal/weborigin
       - loadtest/listenerclient
+      - loadtest/envoyload
+      - internal/stallrelay
       - internal/envconf
       - internal/tlsalert
       - listenfd

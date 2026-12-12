@@ -39,6 +39,7 @@
       "!!packages/envoy/internal/dispatch/textversions/testdata",
       "!!packages/envoy/internal/testnats/testdata",
       "!!packages/envoy/internal/bus/testdata/room-replies",
+      "!!packages/envoy/loadtest/envoyload/testdata/captured",
       "!!packages/envoy/infra/scripts/testdata",
       "!!packages/envoy/cmd/cipher/testdata/broker-answers",
       "!!packages/envoy/internal/cipher/api/testdata",
@@ -87,7 +88,21 @@
       "!packages/envoy/internal/dispatch/api/testdata/status-change/**",
       "!packages/envoy/infra/aws/testdata/oracle/**",
       "!packages/envoy/infra/aws/testdata/legacy/**",
-      "!packages/envoy/internal/explaintest/testdata/**"
+      "!packages/envoy/internal/explaintest/testdata/**",
+      "!packages/envoy/loadtest/envoyload/testdata/generator-corpus/**",
+      "!packages/envoy/loadtest/envoyload/testdata/api-audit-control-record.json",
+      "!packages/envoy/loadtest/envoyload/testdata/api-audit-control-record-last-20-out.json",
+      "!packages/envoy/loadtest/envoyload/testdata/api-audit-control-record-timestamps-moved.json",
+      "!packages/envoy/loadtest/envoyload/testdata/introspection-manifest.json",
+      "!packages/envoy/loadtest/envoyload/testdata/introspection-active.json",
+      "!packages/envoy/loadtest/envoyload/testdata/introspection-edge.json",
+      "!packages/envoy/loadtest/envoyload/testdata/introspection-inactive.json",
+      "!packages/envoy/loadtest/envoyload/testdata/introspection-unknown.json",
+      "!packages/envoy/internal/webhook/testdata/slack-app-mention.json",
+      "!packages/envoy/internal/webhook/testdata/slack-app-rate-limited.json",
+      "!packages/envoy/internal/webhook/testdata/slack-empty-event-id.json",
+      "!packages/envoy/internal/webhook/testdata/slack-event-callback.json",
+      "!packages/envoy/internal/webhook/testdata/slack-url-verification.json"
     ]
   },
   "linter": {

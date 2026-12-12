@@ -6,12 +6,15 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
-	"github.com/sjawhar/envoy/internal/bus"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/sjawhar/envoy/internal/bus"
 )
 
 func slackSign(secret string, timestamp string, body []byte) string {
@@ -21,44 +24,22 @@ func slackSign(secret string, timestamp string, body []byte) string {
 	return "v0=" + hex.EncodeToString(mac.Sum(nil))
 }
 
+func readSlackFixture(t *testing.T, name string) string {
+	t.Helper()
+	body, err := os.ReadFile(filepath.Join("testdata", name))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(body)
+}
+
 func TestSlackHandler(t *testing.T) {
-	urlVerification := `{"type":"url_verification","challenge":"test-challenge-123"}`
-
-	validEventCallback := `{
-		"type": "event_callback",
-		"event_id": "ev-1",
-		"team_id": "T01234567",
-		"event": {
-			"type": "message",
-			"channel": "C01234567",
-			"user": "U01234567",
-			"text": "hello world"
-		}
-	}`
-
-	emptyEventID := `{
-		"type": "event_callback",
-		"event_id": "",
-		"team_id": "T01234567",
-		"event": {"type": "message", "channel": "C01234567"}
-	}`
-
-	nonEventCallback := `{
-		"type": "app_rate_limited",
-		"team_id": "T01234567"
-	}`
-
-	appMention := `{
-		"type": "event_callback",
-		"event_id": "ev-2",
-		"team_id": "T01234567",
-		"event": {
-			"type": "app_mention",
-			"channel": "C01234567",
-			"user": "U01234567",
-			"text": "@legion help"
-		}
-	}`
+	t.Parallel()
+	urlVerification := readSlackFixture(t, "slack-url-verification.json")
+	validEventCallback := readSlackFixture(t, "slack-event-callback.json")
+	emptyEventID := readSlackFixture(t, "slack-empty-event-id.json")
+	nonEventCallback := readSlackFixture(t, "slack-app-rate-limited.json")
+	appMention := readSlackFixture(t, "slack-app-mention.json")
 
 	cases := []struct {
 		name          string
@@ -147,6 +128,7 @@ func TestSlackHandler(t *testing.T) {
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			pub := &mockPublisher{err: tc.publishErr}
 			handler := SlackHandler(tc.secret, pub, NewBodyBudget(DefaultBodyBudget, nil))
 

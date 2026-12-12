@@ -26,6 +26,8 @@ go_library(
         "edge_frames.go",
         "edge_nats.go",
         "edge_repositories.go",
+        "fault_count_at_send.go",
+        "fault_count_at_send_prod.go",
         "floor_checkpoint.go",
         "floor_count.go",
         "followed_wake.go",
@@ -228,6 +230,7 @@ go_test(
         "fanout_left_out_test.go",
         "fanout_refusal_reports_test.go",
         "fanout_unresponsive_test.go",
+        "fault_count_at_send_test.go",
         "finished_role_handoff_test.go",
         "floor_count_test.go",
         "floor_live_test.go",
@@ -647,4 +650,11 @@ filegroup(
 exports_files(
     ["testdata/served-series.txt"],
     visibility = ["//packages/envoy/alerts:__pkg__"],
+)
+
+# The load harness checks its missing-series build control against this source.
+# keep
+exports_files(
+    ["session_relay.go"],
+    visibility = ["//packages/envoy/loadtest/envoyload:__pkg__"],
 )

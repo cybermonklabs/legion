@@ -1,0 +1,16 @@
+kind: Added
+body: |-
+  Added the Envoy load harness under `packages/envoy/loadtest/envoyload` with
+  external Kubernetes Job rendering (`envoy-job`), isolated NATS cluster and
+  stand-in servers (`envoy-node`, `envoy-broker-standin`), versioned profile
+  axes (`envoy-profiles`), webhook fixture corpus generation (`envoy-corpus`),
+  the workload with its signed corpus replay, ten carried drive events and
+  six real-transport fault injectors and independent fault evidence (`envoy-run`),
+  durable individual request and recovery timings, complete raw metrics reads,
+  the JetStream API audit tally and v2.15.3 subject table, and
+  durable result judgement (`envoy-judge`).
+  The harness's edge setup serves the `LOAD` project with a matching scoped
+  grant, listener configuration and repository lookup.
+time: 2026-12-10T08:00:00Z
+custom:
+  Issue: envoy-load-harness
