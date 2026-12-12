@@ -6,6 +6,7 @@ import { useState } from "react";
 import { pressAsInputMethod } from "../__tests__/input-method-keys";
 import { CONTROL, controlIn } from "./control-names";
 import { DisplayMenu, type DisplayMenuSection } from "./DisplayMenu";
+import { pressMadeIn } from "./focus-place";
 
 const SORT: DisplayMenuSection = {
   id: "sort",
@@ -279,6 +280,37 @@ test("a menu a choice ends opens on the taken choice, and a choice or a press of
     view.unmount();
   }
 });
+
+// Removing DisplayMenu's handOffOnPress={!closeOnChoice} makes this test arm the closing panel.
+test.each(["pointer", "Enter", "Space", "ArrowUp"] as const)(
+  "a closing menu returns focus without arming an internal hand-off: %s",
+  async (press) => {
+    const user = userEvent.setup();
+    const choices: { armed: boolean; value: string }[] = [];
+    const noteChoice = (value: string) => {
+      const panel = screen.getByRole("dialog", { name: "View" });
+      choices.push({ armed: pressMadeIn(panel), value });
+    };
+    const view = render(<ChoosingHost onChange={noteChoice} onChosenPress={noteChoice} />);
+    try {
+      const trigger = screen.getByRole("button", { name: "View" });
+      await user.click(trigger);
+      if (press === "pointer") {
+        await user.click(screen.getByRole("radio", { name: "Newest first" }));
+      } else if (press === "Enter") {
+        act(() => screen.getByRole("radio", { name: "Newest first" }).focus());
+        await user.keyboard("{Enter}");
+      } else {
+        await user.keyboard(press === "Space" ? " " : "{ArrowUp}");
+      }
+      expect(choices).toEqual([{ armed: false, value: press === "Space" ? "urgency" : "newest" }]);
+      expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+      expect(trigger).toHaveFocus();
+    } finally {
+      view.unmount();
+    }
+  }
+);
 
 // Where a choice ends the menu, Enter on a choice is a press on it, as on a menu button's item:
 // on the taken one it presses that one, on another it chooses it, and either closes the menu
