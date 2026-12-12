@@ -22,7 +22,7 @@ Each run publishes a private loopback port and labels its container with `legion
 An independent reaper waits for startup to finish and removes containers bearing that exact label with their anonymous volumes when the launcher exits, including on SIGKILL.
 The reaper is in a separate process group, so a second interrupt does not stop its removal.
 A signal sent only to the launcher can wait for its foreground command to return; terminating the launcher does not terminate that command.
-If the reaper dies, the launcher reports failure and attempts the same label-scoped cleanup.
+If the reaper dies, the launcher reports failure, waits for any in-flight Docker start to finish, and attempts the same label-scoped cleanup.
 If Docker itself cannot complete removal, the script reports it.
 To investigate leftovers, list `docker ps -a --filter label=legion.test-postgres.pid`, inspect the full label and check that its launcher PID is gone in the launcher's own PID namespace before removing the exact container with `docker rm -f -v <container-id>`.
 That PID is not reliable from a different PID namespace.
