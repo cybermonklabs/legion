@@ -463,13 +463,17 @@ func (r *readLimit) answered(took time.Duration) {
 
 // settle sets the next read's limit from what one read of the run, sent at sent on r's clock, came
 // to: a read the server left unanswered within its limit (lost), or one it answered, an error of
-// the server's included (answered), its time read on the same clock.
+// the server's included (answered), its time read on the same clock. A read lost with its
+// connection or refused while it reconnects leaves the limit as it was: neither says how long the
+// server takes to answer.
 func (r *readLimit) settle(sent time.Time, answered bool, err error) {
-	if !answered || unanswered(err) {
+	switch {
+	case answered && (errors.Is(err, ErrRequestLostWithConnection) || errors.Is(err, ErrReconnecting)):
+	case !answered || unanswered(err):
 		r.lost()
-		return
+	default:
+		r.answered(r.clock.Now().Sub(sent))
 	}
-	r.answered(r.clock.Now().Sub(sent))
 }
 
 // limitedRead is one send of read, a read of a stream's state, waited for up to limit's limit on
@@ -535,10 +539,11 @@ func readAgain[T any](ctx context.Context, logger *slog.Logger, request string, 
 // a CONSUMER.LIST behind it do, since a send past its limit may still reach the server and the
 // read is then made again whole. Each send is waited for up to its read limit (limitedReadUnder)
 // and, past it, abandoned with its context ended, so the calls it made end with it, and is sent
-// again bucketAppliedInterval later, on the limits a start's reads take (readLimit): each send
-// left unanswered doubles the next one's limit, up to RequestTimeout, and each answered one sets it
-// from that send's time. The first answer, an error of the server's included, is returned at once
-// with the value its send returned, and nothing the server answered is sent again.
+// again bucketAppliedInterval later, on the limits a start's reads take (readLimit.settle): each
+// send left unanswered doubles the next one's limit, up to RequestTimeout, each answered one sets
+// it from that send's time, and one lost with its connection or refused while it reconnects leaves
+// it as it was. The first answer, an error of the server's included, is returned at once with the
+// value its send returned, and nothing the server answered is sent again.
 //
 // ctx bounds the whole read, and its caller gives it the deadline it waits in all, such as
 // RequestTimeout: a request a server drops is never answered later (sentAgain), and nats.go's

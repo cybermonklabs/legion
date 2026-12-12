@@ -17,8 +17,8 @@ import (
 
 // An intentional release must finish after a claim already in flight, whether the start, a
 // heartbeat, a retry or the explicit control sent it. The listener holds the claim before applying
-// it; the release either returns (the regression) or waits on the pass. Only then may the claim
-// finish. The role's lookup, not the probe's bookkeeping, must then say the role is unclaimed.
+// it, and the release must wait on the pass until the claim finishes. The role's lookup, not the
+// probe's bookkeeping, must then say the role is unclaimed.
 func TestRoleControlsSerializeWithRegistrationPasses(t *testing.T) {
 	t.Parallel()
 	for _, pass := range []string{"start", "heartbeat", "retry", "explicit claim"} {
@@ -134,7 +134,7 @@ func holdRoleRequest(t *testing.T, listener *stubListener, claim bool) (<-chan s
 // startOverlappingRoleControl runs call until it either returns or waits directly in the named
 // control's mutex take. A network transport's own lock does not count. The goroutine's own id keeps
 // parallel rows separate. This is only a scheduling barrier: even a control that returns early
-// proceeds to the role lookup after both operations finish, where the old ordering fails.
+// proceeds to the role lookup after both operations finish, where an unserialized release fails.
 func startOverlappingRoleControl(t *testing.T, name string, call func() error) <-chan error {
 	t.Helper()
 	ids, answered := make(chan uint64, 1), make(chan error, 1)

@@ -18,7 +18,6 @@ go_library(
         "reads.go",
         "replay.go",
         "settle.go",
-        "stage_timing.go",
         "status_change.go",
         "statuses.go",
     ],
@@ -26,7 +25,6 @@ go_library(
     visibility = ["//packages/daemon:__subpackages__"],
     deps = [
         "//packages/daemon/internal/claim",
-        "//packages/daemon/internal/clock",
         "//packages/daemon/internal/dispatch",
         "//packages/daemon/internal/ghbranch",
         "//packages/daemon/internal/ghrepo",
@@ -53,6 +51,7 @@ go_test(
     timeout = "eternal",  # keep
     srcs = [
         "ackprogress_test.go",
+        "approval_readers_test.go",
         "ask_events_decode_test.go",
         "auth_service_grant_test.go",
         "backlog_test.go",
@@ -112,7 +111,6 @@ go_test(
         "replay_test.go",
         "resolved_decode_test.go",
         "review_kind_test.go",
-        "stage_timing_test.go",
         "status_change_test.go",
         "status_changed_test.go",
         "unexpected_message_test.go",
@@ -127,6 +125,7 @@ go_test(
         "//packages/contracts:files_fixtures_checks_settlement_any",  # keep
         "//packages/contracts:files_fixtures_github_envelopes_any",  # keep
         "//packages/contracts:files_fixtures_hash_gate_all",  # keep
+        "//packages/contracts:fixtures/approval-readers/events.json",  # keep
         "//packages/daemon/internal/dispatch:files_testdata_resolved_any",  # keep
         "//packages/daemon/internal/dispatch:testdata/reviews/prekind-artifact.json",  # keep
         "//packages/envoy:dispatch_listener_go_srcs",  # keep
@@ -141,8 +140,6 @@ go_test(
         "//packages/daemon/internal/admit",
         "//packages/daemon/internal/blockers",
         "//packages/daemon/internal/claim",
-        "//packages/daemon/internal/clock",
-        "//packages/daemon/internal/clock/clocktest",
         "//packages/daemon/internal/config",
         "//packages/daemon/internal/dispatch",
         "//packages/daemon/internal/dispatch/dispatchtest",
@@ -249,6 +246,10 @@ filegroup(
 # keep
 filegroup(
     name = "reads_contracts",
-    srcs = ["testdata/dispatch/server-started.json"],
+    srcs = [
+        "testdata/dispatch/artifact-approved.json",
+        "testdata/dispatch/artifact-changes-requested.json",
+        "testdata/dispatch/server-started.json",
+    ],
     visibility = ["//packages/contracts:__pkg__"],
 )

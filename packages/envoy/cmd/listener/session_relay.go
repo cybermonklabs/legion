@@ -856,8 +856,7 @@ func (cfg *listenerDeliveryHandlerConfig) sessionReplyInbox() string {
 
 // startSessionRelays starts the relay of delivery's session consumers and makes it delivery's
 // relay (sessionDelivery.relay). It relays nothing until setOwned(true).
-// bindings is the final holder of the listener's bind evidence, nil for a test that keeps none.
-// It is set before session-cache callbacks are registered and never replaced after that.
+// bindings is the listener's holder of its binds' evidence, nil for a test that keeps none.
 //
 // Its frames' reply subjects are under an inbox of its own (sessionReplyInbox), which it
 // subscribes on the session consumers' connection. An edge listener's consumers hold at most

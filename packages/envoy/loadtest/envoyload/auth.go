@@ -55,7 +55,7 @@ const (
 // The harness's own users.
 const (
 	// HarnessUser is the harness's user in ENVOY that reads: JetStream's account info and the
-	// census bucket (natsgrant.KVRead of bus.CensusBucket).
+	// census bucket (harnessKVReads of bus.CensusBucket).
 	HarnessUser = "harness"
 	// HarnessAdminUser is the harness's user in ENVOY that sets up and drives a run: every
 	// subject of the account.
@@ -79,6 +79,22 @@ const (
 	// sysVarzRequest is the system account's VARZ request of any server.
 	sysVarzRequest = "$SYS.REQ.SERVER.*.VARZ"
 )
+
+// harnessKVReads are the calls a reader of one bucket makes and nothing that writes it: the
+// bucket's stream info, direct and stream message gets, its watchers' consumer create and delete,
+// and their flow-control replies. It holds no write to a key and no create or update of the
+// bucket's stream, so the harness's reading user can neither change an entry nor make the bucket.
+func harnessKVReads(bucket string) []string {
+	stream := authKVStream + bucket
+	return []string{
+		authJSAPI + "STREAM.INFO." + stream,
+		authJSAPI + "DIRECT.GET." + stream + ".>",
+		authJSAPI + "STREAM.MSG.GET." + stream,
+		authJSAPI + "CONSUMER.CREATE." + stream + ".>",
+		authJSAPI + "CONSUMER.DELETE." + stream + ".>",
+		"$JS.FC." + stream + ".>",
+	}
+}
 
 // authInstanceID is the form of an instance id: one word a user name and a connection name can
 // carry, as l0.g1 for the second generation of the first listener.
@@ -212,7 +228,7 @@ func NewHarnessUsers(password string, includeNOJS bool) []AuthUserSpec {
 	}
 	users := []AuthUserSpec{
 		harness(HarnessUser, AccountENVOY, natsgrant.Permissions{
-			Publish:   append([]string{authJSAPI + "INFO"}, natsgrant.KVRead(bus.CensusBucket)...),
+			Publish:   append([]string{authJSAPI + "INFO"}, harnessKVReads(bus.CensusBucket)...),
 			Subscribe: []string{authInboxes},
 		}),
 		harness(HarnessAdminUser, AccountENVOY, natsgrant.Permissions{Publish: []string{">"}, Subscribe: []string{">"}}),

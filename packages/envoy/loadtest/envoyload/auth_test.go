@@ -193,7 +193,8 @@ func TestTheAuthorizationFileGivesEachUserItsGrant(t *testing.T) {
 	// The harness's user reads the census bucket for the settle's read of census/frontier, and
 	// writes none of it.
 	harness := authUser(t, spec, HarnessUser)
-	for _, subject := range natsgrant.KVRead(bus.CensusBucket) {
+	censusStream := authKVStream + bus.CensusBucket
+	for _, subject := range []string{authJSAPI + "STREAM.INFO." + censusStream, authJSAPI + "DIRECT.GET." + censusStream + ".>", authJSAPI + "STREAM.MSG.GET." + censusStream} {
 		if !slices.Contains(harness.Permissions.Publish, subject) {
 			t.Errorf("the harness's user cannot publish %s, a read of %s", subject, bus.CensusBucket)
 		}
