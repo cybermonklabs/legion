@@ -11,7 +11,6 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/retry"
@@ -174,9 +173,7 @@ func New(deps Deps) *Outbox {
 		deps.held = newHeldCopies(clock.Real())
 	}
 	deps.held.register(deps.Metrics)
-	if deps.Publishes != nil {
-		deps.publications = &publicationCounts{counts: deps.Publishes, pending: make(map[string]*bus.LogicalPublish)}
-	}
+	deps.publications = newPublicationCounts(deps.Publishes)
 	o := &Outbox{
 		deps:        deps,
 		instance:    uuid.New(),

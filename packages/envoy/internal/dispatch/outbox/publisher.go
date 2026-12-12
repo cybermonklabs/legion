@@ -224,6 +224,15 @@ type publicationCounts struct {
 	generation uint64
 }
 
+// newPublicationCounts counts the outbox's logical publications into counts, and nothing where
+// counts is nil.
+func newPublicationCounts(counts *bus.Publishes) *publicationCounts {
+	if counts == nil {
+		return nil
+	}
+	return &publicationCounts{counts: counts, pending: make(map[string]*bus.LogicalPublish)}
+}
+
 // observer is the observer of one batch's window. It keeps to the evidence of the hold the window
 // was opened under, so an answer that comes in after that hold ended goes to the evidence endHold
 // let go, never to a later hold's.
