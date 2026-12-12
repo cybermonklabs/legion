@@ -561,7 +561,9 @@ PUT /me/asks/{id}/snooze
 DELETE /me/asks/{id}/snooze
 PUT /me/documents/{id}/read
 POST /me/inbox/dismiss
+POST /me/inbox/dismiss-by-type
 POST /me/inbox/read
+POST /me/inbox/read-by-type
 PUT /me/issues/{key}/state
 PUT /me/threads/{id}/read
 PATCH /messages/{id}
@@ -614,6 +616,7 @@ POST /going-requests
 PUT /issues/{key}/claim
 DELETE /issues/{key}/claim
 PUT /issues/{key}/decisions/{block_id}/state
+POST /issues/{key}/lenses
 POST /issues/{key}/messages
 PUT /issues/{key}/plans/{id}
 POST /issues/{key}/results/dry-run
