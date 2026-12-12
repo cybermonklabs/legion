@@ -77,7 +77,8 @@ const (
 )
 
 // ghCallRecord is the one record of a call. The caller sets its facts before reporting starts;
-// relay observations and handed-over counts change under mu.
+// relay observations and handed-over counts change under mu, and so does kind, which every
+// observation reads (countRequest) and guardReads sets once a relay may serve.
 type ghCallRecord struct {
 	env    map[string]string
 	start  time.Time
