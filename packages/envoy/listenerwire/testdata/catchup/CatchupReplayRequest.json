@@ -68,23 +68,17 @@
   "builders": [
     {
       "fn": "CatchupReplaySubject",
-      "args": [
-        "operator-1"
-      ],
+      "args": ["operator-1"],
       "want": "envoy.catchup.v1.replay.operator.operator-1"
     },
     {
       "fn": "CatchupReplaySubject",
-      "args": [
-        "op.1"
-      ],
+      "args": ["op.1"],
       "want": null
     },
     {
       "fn": "CatchupReplaySubject",
-      "args": [
-        ""
-      ],
+      "args": [""],
       "want": null
     },
     {

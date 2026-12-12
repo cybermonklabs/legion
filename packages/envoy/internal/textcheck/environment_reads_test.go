@@ -2,6 +2,8 @@ package textcheck
 
 //ci:reads packages/envoy/cmd/intake-receiver/*.go !**/*_test.go TestNoReaderBypassesTheSettingsTable environmentReads walks the receiver command
 //ci:reads packages/envoy/internal/intake/**/*.go !**/*_test.go !**/testdata/** TestNoReaderBypassesTheSettingsTable environmentReads walks receiver packages
+//ci:reads packages/envoy/cmd/catchup/*.go !**/*_test.go TestNoReaderBypassesTheSettingsTable environmentReads walks the catch-up command
+//ci:reads packages/envoy/internal/catchup/**/*.go !**/*_test.go !**/testdata/** TestNoReaderBypassesTheSettingsTable environmentReads walks catch-up packages
 
 import (
 	"fmt"
@@ -167,6 +169,7 @@ func TestNoReaderBypassesTheSettingsTable(t *testing.T) {
 	}{
 		{"dispatch", []string{"../../cmd/dispatch", "../dispatch"}, []string{"../../cmd/dispatch/settings.go os.LookupEnv"}},
 		{"receiver", []string{"../../cmd/intake-receiver", "../intake"}, []string{"../../cmd/intake-receiver/main.go os.Environ"}},
+		{"catchup", []string{"../../cmd/catchup", "../catchup"}, []string{"../../cmd/catchup/main.go os.Environ"}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			reads, supportImporters, err := environmentReads(row.roots...)

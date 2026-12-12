@@ -1,0 +1,14 @@
+kind: Added
+body: |-
+  After each compaction and each restart, the controller's next model request carries its job
+  and its open records, read from Dispatch: each open issue of the
+  project with the label `person-request` and the open asks on it, and the records closed since its
+  last read with their outcomes. The read names the label, not a session, so a new session of the
+  controller finds the records its earlier sessions filed. A failed read or one past its 8-second
+  deadline says that the records could not be read, never that none is open, and the next model
+  request reads them again. A resumed controller session takes the records closed since the last
+  read its transcript records, and a new session those of the last day. A stuck controller tool
+  call can reach its deadline without blocking the next model request.
+time: 2026-11-30T11:36:15Z
+custom:
+  Issue: pr7332

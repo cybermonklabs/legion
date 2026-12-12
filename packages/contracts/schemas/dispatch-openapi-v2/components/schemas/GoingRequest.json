@@ -33,6 +33,9 @@
         "type"
       ],
       "type": "object"
+    },
+    "write_recipients": {
+      "$ref": "#/components/schemas/WriteRecipients"
     }
   },
   "required": [

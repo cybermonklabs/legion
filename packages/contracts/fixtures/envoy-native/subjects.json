@@ -1,5 +1,5 @@
 {
-  "description": "The native subjects (src/envoy-native-subjects.ts and packages/envoy/listenerwire/native/subjects.go): each builder's subject for its arguments, each refused argument, the native families subjectProject has a row for, the session ids of the native path, and each project's wake lane (projectWakeSubject, listenerwire.ProjectWakeSubject), whose project goes through legionProjectToken: INFRA wakes on notifications.legion.infra.wake, never notifications.legion.INFRA.wake. A project-less direct message keeps agentSubject(NO_PROJECT, sid).",
+  "description": "The native subjects (src/envoy-native-subjects.ts and packages/envoy/listenerwire/native/subjects.go): each builder's subject for its arguments, each refused argument, the native families subjectProject has a row for, the session ids of the native path (at most 253 bytes of -, /, _, = and ASCII letters and digits, the characters a NATS KV key token holds), and each project's wake lane (projectWakeSubject, listenerwire.ProjectWakeSubject), whose project goes through legionProjectToken: INFRA wakes on notifications.legion.infra.wake, never notifications.legion.INFRA.wake. A project-less direct message's subject is agentSubject(NO_PROJECT, sid).",
   "families": [
     "notifications.envoy.mailbox.session.>",
     "notifications.envoy.mailbox.role.>",
@@ -154,9 +154,16 @@
   "sessionIds": [
     { "sid": "ses_a", "valid": true },
     { "sid": "01a2672e-af01-788a-8b88-caa4ee824007", "valid": true },
-    { "sid": "s\u00e9ssion", "valid": true },
-    { "sid": "\"quoted\"", "valid": true },
-    { "sid": "a\ufeffb", "valid": true },
+    { "sid": "ses-a/b_c=d", "valid": true },
+    { "sid": "SES_A", "valid": true },
+    { "sid": "s\u00e9ssion", "valid": false },
+    { "sid": "\"quoted\"", "valid": false },
+    { "sid": "a\ufeffb", "valid": false },
+    { "sid": "ses_<a", "valid": false },
+    { "sid": "ses_&a", "valid": false },
+    { "sid": "ses_\\a", "valid": false },
+    { "sid": "ses+a", "valid": false },
+    { "sid": "ses:a", "valid": false },
     {
       "sid": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
       "valid": true

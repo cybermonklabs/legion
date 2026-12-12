@@ -1,0 +1,35 @@
+load("//bazel/go:defs.bzl", "go_binary", "go_library", "go_test")
+
+go_library(
+    name = "catchup_lib",
+    srcs = ["main.go"],
+    importpath = "github.com/sjawhar/envoy/cmd/catchup",
+    visibility = ["//visibility:private"],
+    deps = [
+        "//packages/envoy/internal/catchup",
+        "//packages/envoy/internal/serviceboot",
+    ],
+)
+
+go_binary(
+    name = "catchup",
+    embed = [":catchup_lib"],
+    visibility = ["//visibility:public"],
+)
+
+go_test(
+    name = "catchup_test",
+    srcs = ["settings_live_test.go"],
+    embed = [":catchup_lib"],
+    # Under --config=natslive its live tests run the program's start, which binds loopback ports.
+    tags = [
+        "no-sandbox",
+        "requires-network",
+    ],  # keep
+    deps = [
+        "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/catchup",
+        "//packages/envoy/internal/testport",
+        "@com_github_nats_io_nkeys//:nkeys",
+    ],
+)

@@ -1,9 +1,6 @@
 package native
 
-import (
-	"encoding/hex"
-	"fmt"
-)
+import "fmt"
 
 // GapDigest is the scalar gap digest of a role gap: SHA-256 over GapDigestTag, the role mailbox
 // subject, the current mailbox stream identity and the covered message's current-history sequence
@@ -14,11 +11,7 @@ func GapDigest(roleMailboxSubject, mailboxStreamID string, coveredSeq uint64) (s
 	w.text(roleMailboxSubject)
 	w.text(mailboxStreamID)
 	w.seq(coveredSeq)
-	sum, err := w.sum()
-	if err != nil {
-		return "", err
-	}
-	return hex.EncodeToString(sum[:]), nil
+	return w.hexSum()
 }
 
 // GapRangeDigest is the range form of the gap digest, which names a retention descriptor's
@@ -35,11 +28,7 @@ func GapRangeDigest(roleMailboxSubject, mailboxStreamID string, from, through ui
 	w.text(mailboxStreamID)
 	w.seq(from)
 	w.seq(through)
-	sum, err := w.sum()
-	if err != nil {
-		return "", err
-	}
-	return hex.EncodeToString(sum[:]), nil
+	return w.hexSum()
 }
 
 // CoveredMessage is what the role service knows of a message a role gap covers.

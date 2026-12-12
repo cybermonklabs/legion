@@ -1,0 +1,34 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "positions",
+    srcs = [
+        "doc.go",
+        "positions.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/positions",
+    visibility = ["//visibility:public"],
+    deps = [
+        "//packages/envoy/listenerwire/native",
+        "@com_github_nats_io_nats_go//jetstream",
+    ],
+)
+
+go_test(
+    name = "positions_test",
+    srcs = [
+        "positions_test.go",
+        "refused_test.go",
+    ],
+    data = [
+        "//packages/contracts:fixtures/envoy-native/position.json",  # keep
+    ],
+    deps = [
+        ":positions",
+        "//packages/envoy/internal/testnats",
+        "//packages/envoy/listenerwire/native",
+        "@com_github_nats_io_nats_go//:nats_go",
+        "@com_github_nats_io_nats_go//jetstream",
+        "@com_github_stretchr_testify//require",
+    ],
+)

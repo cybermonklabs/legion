@@ -11,14 +11,15 @@ import (
 )
 
 // The byte budget of each stage a native message passes through, as functions of the source
-// limit: ENVOY_NOTIFICATIONS' max_msg_size, the largest source it admits, header block and
-// body together. The constants these read (CopyHeaderMaxBytes, RepublishHeaderGrowthBytes,
-// ServiceFrameHeaderMaxBytes, StoredReadPageMetadataMaxBytes) are computed in
-// packages/contracts/src/envoy-native-frames.ts, whose doc comments give each derivation, and
-// generated into this package; fixtures/envoy-native/budgets.json holds them and these functions'
-// values for both languages. Every header block they bound stays under JetStreamHeaderMaxBytes for
-// every admitted source, whatever that source's own header block holds, since no builder copies
-// it.
+// limit (ENVOY_NOTIFICATIONS' max_msg_size, the largest source it admits, header block and body
+// together) and the context cap, which bounds a session copy's Envoy-Session-Contexts. The
+// constants these read (FanoutCopyHeaderBaseBytes, RoleCopyHeaderMaxBytes,
+// RepublishHeaderGrowthBytes, SessionServiceFrameHeaderBaseBytes, RoleServiceFrameHeaderMaxBytes,
+// StoredReadPageMetadataMaxBytes) are computed in packages/contracts/src/envoy-native-frames.ts,
+// whose doc comments give each derivation, and generated into this package;
+// fixtures/envoy-native/budgets.json holds them and these functions' values for both languages.
+// Every header block they bound stays under JetStreamHeaderMaxBytes for every admitted source and
+// context cap, whatever that source's own header block holds, since no builder copies it.
 
 func checkSourceLimit(sourceLimit int64) error {
 	if sourceLimit < 1 || sourceLimit > JSONSequenceMax {
@@ -27,30 +28,55 @@ func checkSourceLimit(sourceLimit int64) error {
 	return nil
 }
 
-// MailboxMaxMsgSize is ENVOY_MAILBOXES' max_msg_size for the source limit: a copy is its rebuilt
-// header block, at most CopyHeaderMaxBytes, and the source's body, which the source limit bounds.
-func MailboxMaxMsgSize(sourceLimit int64) (int64, error) {
+// MailboxMaxMsgSize is ENVOY_MAILBOXES' max_msg_size for the source limit and the context cap: a
+// copy is its rebuilt header block, at most CopyHeaderMaxBytes(contextCap), and the source's body,
+// which the source limit bounds.
+func MailboxMaxMsgSize(sourceLimit int64, contextCap int) (int64, error) {
 	if err := checkSourceLimit(sourceLimit); err != nil {
 		return 0, err
 	}
-	return CopyHeaderMaxBytes + sourceLimit, nil
+	header, err := CopyHeaderMaxBytes(contextCap)
+	if err != nil {
+		return 0, err
+	}
+	return int64(header) + sourceLimit, nil
 }
 
 // RepublishedFrameMaxBytes is the largest message NATS republishes from ENVOY_MAILBOXES: a
 // session copy at the mailbox limit and the five headers NATS adds, at most
 // RepublishHeaderGrowthBytes.
-func RepublishedFrameMaxBytes(sourceLimit int64) (int64, error) {
-	size, err := MailboxMaxMsgSize(sourceLimit)
-	return size + RepublishHeaderGrowthBytes, err
+func RepublishedFrameMaxBytes(sourceLimit int64, contextCap int) (int64, error) {
+	size, err := MailboxMaxMsgSize(sourceLimit, contextCap)
+	if err != nil {
+		return 0, err
+	}
+	return size + RepublishHeaderGrowthBytes, nil
 }
 
-// ServiceFrameMaxBytes is the largest service frame: its header block at
-// ServiceFrameHeaderMaxBytes and the stored copy's body, which the source limit bounds.
-func ServiceFrameMaxBytes(sourceLimit int64) (int64, error) {
+// ServiceFrameHeaderMaxBytes is the exact encoded maximum of a service frame's header block under
+// a context cap: the larger of a service frame of a session copy, SessionServiceFrameHeaderBaseBytes
+// with the Envoy-Session-Contexts line of contextCap ids (65·contextCap − 1 bytes of value, 26 of
+// name, separator and end), and RoleServiceFrameHeaderMaxBytes. A cap outside 1 to
+// SessionContextsMaxIDs is refused.
+func ServiceFrameHeaderMaxBytes(contextCap int) (int, error) {
+	if err := checkContextCap(contextCap); err != nil {
+		return 0, err
+	}
+	return max(SessionServiceFrameHeaderBaseBytes+sessionContextsLineBytes(contextCap), RoleServiceFrameHeaderMaxBytes), nil
+}
+
+// ServiceFrameMaxBytes is the largest service frame under the source limit and the context cap:
+// its header block at ServiceFrameHeaderMaxBytes(contextCap) and the stored copy's body, which the
+// source limit bounds.
+func ServiceFrameMaxBytes(sourceLimit int64, contextCap int) (int64, error) {
 	if err := checkSourceLimit(sourceLimit); err != nil {
 		return 0, err
 	}
-	return ServiceFrameHeaderMaxBytes + sourceLimit, nil
+	header, err := ServiceFrameHeaderMaxBytes(contextCap)
+	if err != nil {
+		return 0, err
+	}
+	return int64(header) + sourceLimit, nil
 }
 
 // StoredReadItem is one message of a stored-read page.
@@ -150,10 +176,16 @@ func EncodeStoredReadPage(page StoredReadPage) ([]byte, error) {
 }
 
 // StoredReadItemBytes is the encoded bytes item takes in a page, before the comma between it and
-// the next.
+// the next: the item with no envelope, and the envelope's padded base64, so the envelope is never
+// encoded to be measured.
 func StoredReadItemBytes(item StoredReadItem) (int64, error) {
+	envelope := base64.StdEncoding.EncodedLen(len(item.Envelope))
+	item.Envelope = nil
 	encoded, err := appendStoredReadItem(nil, item)
-	return int64(len(encoded)), err
+	if err != nil {
+		return 0, err
+	}
+	return int64(len(encoded) + envelope), nil
 }
 
 // StoredReadItemMaxBytes is the most bytes one item of a page takes for a stored envelope of

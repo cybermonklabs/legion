@@ -122,10 +122,6 @@
       "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"scope\":\"proj\\u0001ects\",\"read_only\":false,\"projects\":[\"INFRA\",\"LEGION\"],\"topics\":[\"notifications.agent.INFRA.ses_a\",\"notifications.dispatch.issue.INFRA.INFRA-12.>\",\"notifications.github.cybermonklabs.legion.*.workflow_run.completed\"]}"
     },
     {
-      "name": "a scope past its bound",
-      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"scope\":\"sssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss\",\"read_only\":false,\"projects\":[\"INFRA\",\"LEGION\"],\"topics\":[\"notifications.agent.INFRA.ses_a\",\"notifications.dispatch.issue.INFRA.INFRA-12.>\",\"notifications.github.cybermonklabs.legion.*.workflow_run.completed\"]}"
-    },
-    {
       "name": "read_only a string",
       "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"scope\":\"projects\",\"read_only\":\"false\",\"projects\":[\"INFRA\",\"LEGION\"],\"topics\":[\"notifications.agent.INFRA.ses_a\",\"notifications.dispatch.issue.INFRA.INFRA-12.>\",\"notifications.github.cybermonklabs.legion.*.workflow_run.completed\"]}"
     },

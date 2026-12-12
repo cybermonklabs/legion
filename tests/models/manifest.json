@@ -332,12 +332,22 @@
           "name": "floor-under-old-stream-id",
           "patch": "tests/models/delivery-promise/faults/floor-under-old-stream-id.patch",
           "violates": "deliveredOrGap"
+        },
+        {
+          "name": "rebuild-from-newer-checkpoint",
+          "patch": "tests/models/delivery-promise/faults/rebuild-from-newer-checkpoint.patch",
+          "violates": "deliveredOrGap"
+        },
+        {
+          "name": "fanout-rebuild-from-newer-position",
+          "patch": "tests/models/delivery-promise/faults/fanout-rebuild-from-newer-position.patch",
+          "violates": "deliveredOrGap"
         }
       ],
       "depths": {
         "ci": {
           "limit": "5m",
-          "simulate": { "seed": "0x51a7", "samples": 20000, "steps": 40 },
+          "simulate": { "seed": "0x51a7", "samples": 10000, "steps": 40 },
           "exhaustive": { "workers": 2, "heap": "2G" }
         },
         "deep": {

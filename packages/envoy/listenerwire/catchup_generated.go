@@ -127,25 +127,37 @@ const (
 )
 
 // The bound of each catch-up field. Generated from CATCHUP_LIMITS, whose comments say what each
-// bounds.
+// bounds. The token answer's scope and projects state no bound of their own.
 const (
-	CatchupTopicsMax      = 256
-	CatchupScopeMaxBytes  = 256
-	CatchupProjectsMax    = 1024
+	// PENDING: a person's decision on a byte bound for a context's topics
+	// (dispatch://INFRA-8632/comment/3a4973de-a2ae-48bb-af32-1dd162f80cfa) may change it; no final
+	// request or record maximum is stated.
+	CatchupTopicsMax = 256
+	// PENDING: a person's decision on a byte bound for a context's topics
+	// (dispatch://INFRA-8632/comment/3a4973de-a2ae-48bb-af32-1dd162f80cfa) may change it; no final
+	// request or record maximum is stated.
+	CatchupTopicMaxBytes  = 4032
 	CatchupReasonMaxBytes = 64
 	CatchupDetailMaxBytes = 1024
 	CatchupSourceMaxBytes = 32
 )
 
-// The encoded maxima: the largest budget record, the largest request of any verb and the largest
-// queued request. Generated from CATCHUP_BUDGET_RECORD_MAX_BYTES, CATCHUP_REQUEST_MAX_BYTES and
-// CATCHUP_QUEUED_REQUEST_MAX_BYTES, whose comments give each derivation; catchup_live_test.go
-// measures each. The context record states none.
+// The encoded maxima of the budget record and of a queued request. Generated from
+// CATCHUP_BUDGET_RECORD_MAX_BYTES and CATCHUP_QUEUED_REQUEST_MAX_BYTES, whose comments give each
+// derivation; catchup_live_test.go measures each. The context record states none.
 const (
 	CatchupBudgetRecordMaxBytes  = 1047552
-	CatchupRequestMaxBytes       = 2075519
 	CatchupQueuedRequestMaxBytes = 8921
 )
+
+// CatchupRequestMaxBytes is not a final maximum: the encoding of a registration whose topics are at
+// their pending bounds, CatchupTopicsMax topics of CatchupTopicMaxBytes each, with its token
+// answer's fields at the size its committed vector uses. Generated from CATCHUP_REQUEST_MAX_BYTES,
+// whose comment gives its derivation; catchup_live_test.go measures it.
+// PENDING: a person's decision on a byte bound for a context's topics
+// (dispatch://INFRA-8632/comment/3a4973de-a2ae-48bb-af32-1dd162f80cfa) may change it; no final
+// request or record maximum is stated.
+const CatchupRequestMaxBytes = 2061720
 
 // CatchupResponseThresholdSetting is the setting whose value is the session export's response
 // threshold R, and CatchupResponseThresholdDefaultMs its default. Generated from
@@ -903,9 +915,9 @@ var catchupShapes = map[string]catchupShape{
 	}},
 	"CatchupRegisterRequest": {kind: catchupBody, fields: []catchupField{
 		{json: "request_id", goName: "RequestID", kind: catchupRandomID},
-		{json: "scope", goName: "Scope", kind: catchupText, maxBytes: 256},
+		{json: "scope", goName: "Scope", kind: catchupText},
 		{json: "read_only", goName: "ReadOnly", kind: catchupBool},
-		{json: "projects", goName: "Projects", kind: catchupList, item: &catchupField{kind: catchupProject}, minItems: 0, maxItems: 1024, unique: true, sorted: true},
+		{json: "projects", goName: "Projects", kind: catchupList, item: &catchupField{kind: catchupProject}, minItems: 0, unique: true, sorted: true},
 		{json: "topics", goName: "Topics", kind: catchupList, item: &catchupField{kind: catchupTopic}, minItems: 0, maxItems: 256, unique: true},
 		{json: "start", goName: "Start", kind: catchupCount, min: 0, max: 9007199254740991, optional: true},
 	}},
@@ -1008,7 +1020,7 @@ var catchupShapes = map[string]catchupShape{
 		{json: "session_id", goName: "SessionID", kind: catchupSession, optional: true},
 		{json: "context_id", goName: "ContextID", kind: catchupContext, optional: true},
 		{json: "project", goName: "Project", kind: catchupProject, optional: true},
-		{json: "role", goName: "Role", kind: catchupToken, optional: true},
+		{json: "role", goName: "Role", kind: catchupSegment, optional: true},
 		{json: "since", goName: "Since", kind: catchupTime, optional: true},
 		{json: "stream_id", goName: "StreamID", kind: catchupStreamID, optional: true},
 		{json: "after_seq", goName: "AfterSeq", kind: catchupCount, min: 0, max: 9007199254740991, optional: true},
@@ -1047,9 +1059,9 @@ var catchupShapes = map[string]catchupShape{
 		{json: "context_id", goName: "ContextID", kind: catchupContext},
 		{json: "kind", goName: "Kind", kind: catchupEnum, list: "context_record_kind"},
 		{json: "request_id", goName: "RequestID", kind: catchupRandomID, optional: true},
-		{json: "scope", goName: "Scope", kind: catchupText, maxBytes: 256},
+		{json: "scope", goName: "Scope", kind: catchupText},
 		{json: "read_only", goName: "ReadOnly", kind: catchupBool},
-		{json: "projects", goName: "Projects", kind: catchupList, item: &catchupField{kind: catchupProject}, minItems: 0, maxItems: 1024, unique: true, sorted: true},
+		{json: "projects", goName: "Projects", kind: catchupList, item: &catchupField{kind: catchupProject}, minItems: 0, unique: true, sorted: true},
 		{json: "topics", goName: "Topics", kind: catchupList, item: &catchupField{kind: catchupTopic}, minItems: 0, maxItems: 256, unique: true},
 		{json: "registration_seq", goName: "RegistrationSeq", kind: catchupCount, min: 1, max: 9007199254740991, optional: true},
 		{json: "mailbox_stream_id", goName: "MailboxStreamID", kind: catchupStreamID},
@@ -1060,9 +1072,9 @@ var catchupShapes = map[string]catchupShape{
 		{json: "named_seq", goName: "NamedSeq", kind: catchupCount, min: 1, max: 9007199254740991, optional: true},
 	}},
 	"CatchupRepositoryAuthorityRecord": {kind: catchupRecord, fields: []catchupField{
-		{json: "owner", goName: "Owner", kind: catchupToken},
-		{json: "repo", goName: "Repo", kind: catchupToken},
-		{json: "projects", goName: "Projects", kind: catchupList, item: &catchupField{kind: catchupProject}, minItems: 0, maxItems: 1024, unique: true, sorted: true},
+		{json: "owner", goName: "Owner", kind: catchupSegment},
+		{json: "repo", goName: "Repo", kind: catchupSegment},
+		{json: "projects", goName: "Projects", kind: catchupList, item: &catchupField{kind: catchupProject}, minItems: 0, unique: true, sorted: true},
 	}},
 	"CatchupPassProject": {kind: catchupRecordPart, fields: []catchupField{
 		{json: "project", goName: "Project", kind: catchupProject},
@@ -1070,7 +1082,7 @@ var catchupShapes = map[string]catchupShape{
 		{json: "last_succeeded_seq", goName: "LastSucceededSeq", kind: catchupCount, min: 1, max: 9007199254740991, optional: true},
 	}},
 	"CatchupPassRecord": {kind: catchupRecord, fields: []catchupField{
-		{json: "projects", goName: "Projects", kind: catchupList, item: &catchupField{kind: catchupObject, shape: "CatchupPassProject"}, minItems: 0, maxItems: 1024, unique: true, sorted: true, by: "project"},
+		{json: "projects", goName: "Projects", kind: catchupList, item: &catchupField{kind: catchupObject, shape: "CatchupPassProject"}, minItems: 0, unique: true, sorted: true, by: "project"},
 	}},
 	"CatchupDeadLetterRecord": {kind: catchupRecord, fields: []catchupField{
 		{json: "recipient_session_id", goName: "RecipientSessionID", kind: catchupSession},
@@ -1105,6 +1117,6 @@ var catchupShapes = map[string]catchupShape{
 		{json: "session_id", goName: "SessionID", kind: catchupSession},
 		{json: "balance", goName: "Balance", kind: catchupCount, min: 0, max: 9007199254740991},
 		{json: "refilled_at", goName: "RefilledAt", kind: catchupTime},
-		{json: "reservations", goName: "Reservations", kind: catchupList, item: &catchupField{kind: catchupObject, shape: "CatchupBudgetReservation"}, minItems: 0, maxItems: 9007199254740991, unique: true, by: "publication_id"},
+		{json: "reservations", goName: "Reservations", kind: catchupList, item: &catchupField{kind: catchupObject, shape: "CatchupBudgetReservation"}, minItems: 0, unique: true, by: "publication_id"},
 	}},
 }

@@ -48,6 +48,7 @@ go_test(
         "sizes_test.go",
         "subjects_vectors_test.go",
         "token_answer_vectors_test.go",
+        "transfer_roundtrip_test.go",
         "transfer_vectors_test.go",
     ],
     data = [
@@ -68,7 +69,11 @@ go_test(
     deps = [
         ":native",
         "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/testnats",
         "//packages/envoy/listenerwire",
+        "@com_github_nats_io_nats_go//:nats_go",
+        "@com_github_nats_io_nats_go//jetstream",
+        "@com_github_stretchr_testify//require",
     ],
 )
 

@@ -1,7 +1,6 @@
 import { utf8Bytes } from "./dispatch-text-rules";
 import { PROJECT_KEY_PATTERN } from "./dispatch-tools-constants";
-import { CONTROL_CHARACTER, isDigestHex, isWellFormedText } from "./envoy-native-text";
-import { goBlankPattern } from "./go-blank";
+import { GO_SPACE_CLASS, isDigestHex, isWellFormedText } from "./envoy-native-text";
 import { isLegionProjectToken, legionProjectToken } from "./legion-roles";
 import {
   LEGION_NOTICE_TOPIC_PREFIX,
@@ -17,11 +16,13 @@ import {
  * the daemon's agent-input family. Each constant here is the one source of its words:
  * `scripts/gen-go-envoy-native-subjects.ts` writes them into
  * `packages/envoy/listenerwire/native/subjects_generated.go`, and the Go builders in that package
- * use the generated names. `fixtures/envoy-native/subjects.json` and
- * `fixtures/envoy-native/agent-input.json` hold both languages to the same subjects.
+ * use the generated names; `PRIVATE_PROJECT_SUBJECT_PREFIX` alone goes to
+ * `packages/envoy/listenerwire/legion_project_token_generated.go`, beside the wake lane it opens.
+ * `fixtures/envoy-native/subjects.json` and `fixtures/envoy-native/agent-input.json` hold both
+ * languages to the same subjects.
  *
- * A project-less direct message keeps today's name, `agentSubject(NO_PROJECT, sid)`
- * (`notifications.agent._.<sid>`), so no builder for it is added here.
+ * A project-less direct message's subject is `agentSubject(NO_PROJECT, sid)`
+ * (`notifications.agent._.<sid>`); this module has no builder for it.
  */
 
 /** A session context's mailbox in ENVOY_MAILBOXES: `<prefix><sid>.<ctx>`. */
@@ -68,28 +69,33 @@ export const PRIVATE_PROJECT_SUBJECT_PREFIX = "private." as const;
  */
 export const ENVOY_SESSION_ID_MAX_BYTES = 253;
 
+/**
+ * The characters of a session id of the native path. The presence, position and transfer keys
+ * hold the session id, and nats.go refuses a KV key byte outside `[-/_=.a-zA-Z0-9]`; the id is one
+ * token of those keys and of every subject below, so it holds no `.`.
+ */
+export const ENVOY_SESSION_ID_PATTERN = /^[-/_=A-Za-z0-9]+$/;
+
 /** A catch-up verb: one lowercase word. */
 const CATCHUP_VERB = /^[a-z][a-z0-9_-]*$/;
+/** A character no subject token holds: `.`, `*`, `>`, a control character as Go's
+ *  `unicode.IsControl` reads one, or white space as its `unicode.IsSpace` does. */
+const NOT_IN_TOKEN = new RegExp(`[.*>\\p{Cc}${GO_SPACE_CLASS}]`, "u");
 
 /**
  * Whether `token` is one NATS subject token that names nothing but itself: non-empty, well-formed
  * text holding no `.`, `*`, `>`, white space as Go's `unicode.IsSpace` reads it, or control
- * character as `unicode.IsControl` does. The rule of `natsgrant.SessionToken`, which the Go twin,
- * `native.ValidSubjectToken`, restates because the wire package imports no other Envoy package.
+ * character as `unicode.IsControl` does. The Go twin, `native.ValidSubjectToken`, restates
+ * `natsgrant.SessionToken`'s rule, and asks valid UTF-8 as this asks well-formed text.
  */
 export function isSubjectToken(token: string): boolean {
-  if (token === "" || !isWellFormedText(token)) return false;
-  for (const character of token) {
-    if (character === "." || character === "*" || character === ">") return false;
-    if (goBlankPattern.test(character) || CONTROL_CHARACTER.test(character)) return false;
-  }
-  return true;
+  return token !== "" && isWellFormedText(token) && !NOT_IN_TOKEN.test(token);
 }
 
-/** Whether `sid` is a session id of the native path: one subject token (`isSubjectToken`) of at
- *  most `ENVOY_SESSION_ID_MAX_BYTES` bytes. */
+/** Whether `sid` is a session id of the native path: at most `ENVOY_SESSION_ID_MAX_BYTES` bytes of
+ *  `ENVOY_SESSION_ID_PATTERN`, the bound read first. */
 export function isEnvoySessionId(sid: string): boolean {
-  return isSubjectToken(sid) && utf8Bytes(sid) <= ENVOY_SESSION_ID_MAX_BYTES;
+  return sid.length <= ENVOY_SESSION_ID_MAX_BYTES && ENVOY_SESSION_ID_PATTERN.test(sid);
 }
 
 /** Whether `ctx` is a context id: lowercase hexadecimal SHA-256 (`contextId`). */
@@ -122,8 +128,14 @@ function refuse(what: string, value: unknown): never {
   throw new Error(`${what}: ${JSON.stringify(value)}`);
 }
 
-function sessionAndContext(sid: string, ctx: string): string {
+/** `sid`, refused unless it is a session id of the native path. */
+function nativeSessionId(sid: string): string {
   if (!isEnvoySessionId(sid)) refuse("not a session id of the native path", sid);
+  return sid;
+}
+
+function sessionAndContext(sid: string, ctx: string): string {
+  nativeSessionId(sid);
   if (!isContextId(ctx)) refuse("not a context id", ctx);
   return `${sid}.${ctx}`;
 }
@@ -208,8 +220,7 @@ export function deadLetterSubject(sid: string, ctx: string): string {
 
 /** The subject of a session's transfer key, `<sid>` in the `envoy_transfers` bucket. */
 export function transferKeySubject(sid: string): string {
-  if (!isEnvoySessionId(sid)) refuse("not a session id of the native path", sid);
-  return `$KV.${ENVOY_TRANSFERS_BUCKET}.${sid}`;
+  return `$KV.${ENVOY_TRANSFERS_BUCKET}.${nativeSessionId(sid)}`;
 }
 
 /** A Legion daemon's trusted read, under its project token. */
@@ -221,8 +232,9 @@ export function daemonReplyPrefix(token: string): string {
   return `${ENVOY_DAEMON_INBOX_PREFIX}${legionToken(token)}`;
 }
 
-/** Every native family of the source and mailbox streams, each as the pattern naming all of it:
- *  `subjectProject` has a row for each, answering no project. */
+/** Every native family of the source and mailbox streams, each as the pattern naming all of it
+ *  (a prefix and `>`) or as the one literal subject it is: `subjectProject` has a row for each,
+ *  answering no project. */
 export function envoyNativeFamilies(): string[] {
   return [
     `${ENVOY_SESSION_MAILBOX_PREFIX}>`,
@@ -313,7 +325,7 @@ function isAgentInputKind(kind: string): kind is AgentInputKind {
  *  `notifications.legion.<token>.input.v1.<sid>.<kind>`. The token must name a project. */
 export function agentInputSubject(token: string, sid: string, kind: string): string {
   if (legionTokenProject(token) === undefined) refuse("not a token that names a project", token);
-  if (!isEnvoySessionId(sid)) refuse("not a session id of the native path", sid);
+  nativeSessionId(sid);
   if (!isAgentInputKind(kind)) refuse("not an agent-input kind", kind);
   return `${LEGION_NOTICE_TOPIC_PREFIX}${token}.${AGENT_INPUT_SEGMENT}.${AGENT_INPUT_VERSION}.${sid}.${kind}`;
 }
@@ -327,15 +339,11 @@ export function agentInputSubject(token: string, sid: string, kind: string): str
  * among them.
  */
 export function parseAgentInputSubject(subject: string): AgentInputParse {
+  if (!subject.startsWith(LEGION_NOTICE_TOPIC_PREFIX)) return { class: AGENT_INPUT_OUTSIDE };
+  // The prefix is two tokens, which hold no dot, so the split's first two are its own.
   const tokens = subject.split(".");
-  const [notifications, legion, token = "", segment] = tokens;
-  if (
-    tokens.length < 5 ||
-    `${notifications}.${legion}.` !== LEGION_NOTICE_TOPIC_PREFIX ||
-    segment !== AGENT_INPUT_SEGMENT
-  ) {
-    return { class: AGENT_INPUT_OUTSIDE };
-  }
+  const [, , token = "", segment] = tokens;
+  if (tokens.length < 5 || segment !== AGENT_INPUT_SEGMENT) return { class: AGENT_INPUT_OUTSIDE };
   const malformed = (reason: AgentInputMalformedReason): AgentInputParse => ({
     class: AGENT_INPUT_MALFORMED,
     reason,

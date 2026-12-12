@@ -98,8 +98,8 @@ type transferWire struct {
 
 // TransferKey is the key of a session's transfer: the session id alone, never a project token.
 func TransferKey(sid string) (string, error) {
-	if !ValidSessionID(sid) {
-		return "", fmt.Errorf("native: %q is not a session id of the native path", sid)
+	if err := checkSessionID(sid); err != nil {
+		return "", err
 	}
 	return sid, nil
 }
@@ -163,7 +163,10 @@ func EncodeTransfer(t Transfer) ([]byte, error) {
 	texts := []string{string(t.State), t.TransferID, t.SessionID, t.SourceStreamID, t.TargetProfile, t.TargetProfileVersion, t.RoleCut}
 	if c := t.Commit; c != nil {
 		floorUnknown := c.FloorUnknown()
-		followed := append([]FollowedSubject{}, c.Followed...)
+		followed := c.Followed
+		if followed == nil {
+			followed = []FollowedSubject{}
+		}
 		wire.Start, wire.FloorUnknown, wire.FloorUnknownReason, wire.Followed = &c.Start, &floorUnknown, c.FloorUnknownReason, &followed
 		wire.Transition = &transitionWire{Place: c.Transition.Place, Digest: c.Transition.Digest, CommittedAt: canonicalTime(c.Transition.CommittedAt)}
 		texts = append(texts, c.FloorUnknownReason, c.Transition.Digest)
@@ -189,7 +192,7 @@ func DecodeTransfer(raw []byte) (Transfer, error) {
 	r := readRecord("transfer", raw, TransferValueMaxBytes)
 	r.protocol(TransferProtocol)
 	var t Transfer
-	if r.decode("state", &t.State, "a string") && !slices.Contains([]TransferState{TransferPrepared, TransferCommitted, TransferOpen, TransferActivated, TransferAborted}, t.State) {
+	if r.decode("state", &t.State, "a string") && !slices.Contains(transferStates, t.State) {
 		r.fail("state %q is no transfer state", t.State)
 	}
 	if r.failed() != nil {
@@ -234,7 +237,7 @@ func DecodeTransfer(raw []byte) (Transfer, error) {
 func decodeTransferCommit(r *recordReader) *TransferCommit {
 	c := &TransferCommit{Start: r.integer("start", JSONSequenceMax)}
 	floorUnknown := r.boolean("floor_unknown")
-	if r.failed() == nil && floorUnknown != r.has("floor_unknown_reason") {
+	if floorUnknown != r.has("floor_unknown_reason") {
 		r.fail("floor_unknown and floor_unknown_reason come together")
 	}
 	if floorUnknown {
@@ -290,11 +293,11 @@ func decodeFollowed(r *recordReader, start uint64) []FollowedSubject {
 		if item.decode("subject", &f.Subject, "a string") && !validFollowedSubject(f.Subject) {
 			item.fail("subject is not a subject under notifications.")
 		}
-		if seen[f.Subject] && r.failed() == nil {
+		if seen[f.Subject] {
 			item.fail("subject %s is followed twice", f.Subject)
 		}
 		seen[f.Subject] = true
-		if f.After = item.integer("after", JSONSequenceMax); r.failed() == nil && f.After < start {
+		if f.After = item.integer("after", JSONSequenceMax); f.After < start {
 			item.fail("its eligibility interval begins before the start %d", start)
 		}
 		followed = append(followed, f)
@@ -326,7 +329,9 @@ func EncodeTransferRegistration(reg TransferRegistration) ([]byte, error) {
 	for _, f := range reg.Followed {
 		texts = append(texts, f.Subject)
 	}
-	reg.Followed = append([]FollowedSubject{}, reg.Followed...)
+	if reg.Followed == nil {
+		reg.Followed = []FollowedSubject{}
+	}
 	raw, err := encodeRecord(reg, texts...)
 	if err != nil {
 		return nil, err

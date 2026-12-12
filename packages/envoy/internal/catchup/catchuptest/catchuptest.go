@@ -1,0 +1,207 @@
+//go:build unix
+
+// Package catchuptest is the test support of the catch-up service: the stores the service reads,
+// made on a catch-up cluster (testnats.StartCatchupCluster) from their declarations, the subjects
+// of its endpoints as listenerwire names them, the program's environment for the cluster, and a
+// service started on it. The service's own tests take it, and so does any other test that starts
+// the service.
+package catchuptest
+
+import (
+	"context"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"testing"
+
+	natsgo "github.com/nats-io/nats.go"
+
+	"github.com/sjawhar/envoy/consumernames"
+	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/catchup"
+	"github.com/sjawhar/envoy/internal/id"
+	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/sjawhar/envoy/listenerwire/native"
+	"github.com/sjawhar/envoy/topology"
+)
+
+// ContextCap is the context cap of the program's environment Environ writes.
+const ContextCap = 4
+
+// Stores are the declarations of every store the catch-up service reads at start, in the order it
+// reads them, as fresh values a test may change before it makes them (Create):
+//
+//   - ENVOY_MAILBOXES, a test fixture of fan-out's stream: the settings the parent design names, no
+//     age limit, per-message TTLs, every subject under notifications.envoy.mailbox., and its
+//     identity under the metadata key envoy_stream_id.
+//   - ENVOY_NOTIFICATIONS, a test fixture of the listener's stream: the subjects the stream carries
+//     today (bus.StreamCarriedSubjects) and the native families the parent design stores in it
+//     (context, authority and dead-letter records, the copy fences and the agent-input cut), with
+//     its identity under the same key, and no max_msg_size, so its source limit is the server's
+//     max_payload.
+//   - ENVOY_CATCHUP_REQUESTS and its durable, as topology declares them for two replicas.
+//   - envoy_transfers, a test fixture of the move tool's bucket: one version for each key, and no
+//     age limit.
+//   - envoy_session_positions and envoy_sender_budget, as topology declares them.
+func Stores() []topology.Store {
+	notifications := append(bus.StreamCarriedSubjects(),
+		native.ContextPrefix+">",
+		native.AuthorityRecordPrefix+">",
+		native.AuthorityPassSubject,
+		native.CopyFencePrefix+">",
+		native.DeadLetterPrefix+">",
+		native.AgentInputCutSubject,
+	)
+	return []topology.Store{
+		{
+			Stream: &natsgo.StreamConfig{
+				Name:        native.MailboxStream,
+				Subjects:    []string{native.SessionMailboxPrefix + ">", native.RoleMailboxPrefix + ">", native.MailboxFencePrefix + ">"},
+				Retention:   natsgo.LimitsPolicy,
+				MaxAge:      0,
+				AllowMsgTTL: true,
+				Storage:     natsgo.FileStorage,
+				Replicas:    3,
+				Metadata:    map[string]string{consumernames.StreamIdentityMetadataKey: id.New()},
+			},
+			Owner:  "test fixture",
+			Source: "the parent design's settings of fan-out's ENVOY_MAILBOXES: no age limit, per-message TTLs, the mailbox subjects and the stream's identity",
+		},
+		{
+			Stream: &natsgo.StreamConfig{
+				Name:      bus.Stream,
+				Subjects:  notifications,
+				Retention: natsgo.LimitsPolicy,
+				Storage:   natsgo.FileStorage,
+				Replicas:  3,
+				Metadata:  map[string]string{bus.StreamIDMetadataKey: id.New()},
+			},
+			Owner:  "test fixture",
+			Source: "internal/bus StreamCarriedSubjects, with the native families the parent design stores in ENVOY_NOTIFICATIONS",
+		},
+		topology.CatchupRequestsFixedSettings(2),
+		{
+			Bucket: &natsgo.KeyValueConfig{
+				Bucket:   native.TransfersBucket,
+				History:  1,
+				Storage:  natsgo.FileStorage,
+				Replicas: 3,
+			},
+			Owner:  "test fixture",
+			Source: "the parent design's envoy_transfers: no age limit and one version for each key",
+		},
+		topology.SessionPositionsFixedSettings(),
+		topology.SenderBudgetFixedSettings(),
+	}
+}
+
+// Create makes store on cluster as its operator: its stream, which every member applies and one
+// leads before Create goes on (AwaitStreamApplied), then each of its consumers.
+func Create(t testing.TB, cluster *testnats.CatchupCluster, store topology.Store) {
+	t.Helper()
+	admin, err := cluster.Connect(t, 0, cluster.Operator).JetStream(testnats.MaxWait(t))
+	if err != nil {
+		t.Fatalf("open the operator's JetStream: %v", err)
+	}
+	config := store.Config()
+	if _, err := admin.AddStream(&config, natsgo.Context(testnats.Context(t))); err != nil {
+		t.Fatalf("make %s: %v", config.Name, err)
+	}
+	cluster.AwaitStreamApplied(t, testnats.CatchupStoreAccount, config.Name)
+	for _, consumer := range store.Consumers {
+		durable := consumer.Config
+		if _, err := admin.AddConsumer(config.Name, &durable, natsgo.Context(testnats.Context(t))); err != nil {
+			t.Fatalf("make the durable %s of %s: %v", durable.Durable, config.Name, err)
+		}
+	}
+}
+
+// CreateStores makes each of Stores on cluster.
+func CreateStores(t testing.TB, cluster *testnats.CatchupCluster) {
+	t.Helper()
+	for _, store := range Stores() {
+		Create(t, cluster, store)
+	}
+}
+
+// EndpointSubjects are the subjects the catch-up endpoints take requests on, each as the wildcard
+// subject an endpoint subscribes to, built from listenerwire's names and not the service's: one for
+// each verb of listenerwire.AllCatchupVerbs under the session account's import,
+// envoy.catchup.v1.<verb>.session.*.*; the Legion daemon's trusted read,
+// envoy.catchup.v1.read.daemon.*; and the operator's replay, envoy.catchup.v1.replay.operator.*.
+func EndpointSubjects() []string {
+	var subjects []string
+	for _, verb := range listenerwire.AllCatchupVerbs {
+		subjects = append(subjects, native.CatchupPrefix+string(verb)+".session.*.*")
+	}
+	return append(subjects,
+		native.CatchupPrefix+string(listenerwire.CatchupVerbRead)+"."+listenerwire.CatchupDaemonReadKind+".*",
+		native.CatchupPrefix+listenerwire.CatchupReplayVerb+"."+listenerwire.CatchupOperatorKind+".*",
+	)
+}
+
+// Environ is the catch-up program's environment for cluster: the URL of each of its members, a
+// file holding each of the answering and the storage users' seeds, and the context cap ContextCap,
+// then each name=value of extra, whose entry for a name wins over one before it
+// (catchup.ReadSettings).
+func Environ(t testing.TB, cluster *testnats.CatchupCluster, extra ...string) []string {
+	t.Helper()
+	urls := make([]string, len(cluster.Servers))
+	for i, server := range cluster.Servers {
+		urls[i] = server.URL()
+	}
+	dir := t.TempDir()
+	seedFile := func(name, seed string) string {
+		path := filepath.Join(dir, name)
+		if err := os.WriteFile(path, []byte(seed+"\n"), 0o600); err != nil {
+			t.Fatalf("write the %s seed file: %v", name, err)
+		}
+		return path
+	}
+	environ := []string{
+		catchup.NATSURLsSetting + "=" + strings.Join(urls, ","),
+		catchup.AnswerCredentialsFileSetting + "=" + seedFile("answer", cluster.Answerer.Seed),
+		catchup.StoreCredentialsFileSetting + "=" + seedFile("store", cluster.Storage.Seed),
+		catchup.ContextCapSetting + "=" + strconv.Itoa(ContextCap),
+	}
+	return append(environ, extra...)
+}
+
+// New is a catch-up service of the program's settings for cluster (Environ, with extra), not yet
+// started, which is stopped when the test ends.
+func New(t testing.TB, cluster *testnats.CatchupCluster, extra ...string) *catchup.Service {
+	t.Helper()
+	values, err := catchup.ReadSettings(Environ(t, cluster, extra...))
+	if err != nil {
+		t.Fatalf("the catch-up settings for the cluster: %v", err)
+	}
+	service, err := catchup.New(catchup.Config{Settings: values})
+	if err != nil {
+		t.Fatalf("make the catch-up service: %v", err)
+	}
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), values.DrainLimit)
+		defer cancel()
+		if err := service.Stop(ctx); err != nil {
+			t.Errorf("stop the catch-up service: %v", err)
+		}
+	})
+	return service
+}
+
+// Start is a service of New started on cluster, whose stores the test has made: it returns once
+// the service serves its endpoints and every member of cluster holds the interest of each, so a
+// request through any member reaches it.
+func Start(t testing.TB, cluster *testnats.CatchupCluster, extra ...string) *catchup.Service {
+	t.Helper()
+	service := New(t, cluster, extra...)
+	if err := service.Start(testnats.Context(t)); err != nil {
+		t.Fatalf("start the catch-up service: %v", err)
+	}
+	for _, subject := range EndpointSubjects() {
+		cluster.AwaitAccountInterest(t, testnats.CatchupStoreAccount, strings.ReplaceAll(subject, "*", "interest"))
+	}
+	return service
+}

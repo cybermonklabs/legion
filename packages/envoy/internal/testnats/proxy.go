@@ -26,7 +26,9 @@ import (
 // network that delays one message does, until the Withheld's Release. A Proxy started with
 // ProxyLatency adds a round trip's delay to everything it relays, as the route to a remote NATS hub
 // does, and SetLatency changes that delay while the proxy runs; one started with ProxyRate moves no
-// faster than its rate, as a slow link does. Both run on the proxy's clock (ProxyClock).
+// faster than its rate, as a slow link does. Both run on the proxy's clock (ProxyClock). One
+// started with ProxyRecordSubjects keeps the subject of every publish its clients send, which
+// TakeSubjects hands over.
 type Proxy struct {
 	listener net.Listener
 	target   string
@@ -39,6 +41,9 @@ type Proxy struct {
 	closing sync.Once
 	// rate is the bytes a second each direction of each connection reads at, 0 for no limit.
 	rate int
+	// recordSubjects says ProxyRecordSubjects started the proxy, so each client's publishes are
+	// kept in subjects.
+	recordSubjects bool
 
 	mu sync.Mutex
 	// delay is half the round trip ProxyLatency or SetLatency set: each chunk read is held for it
@@ -66,6 +71,9 @@ type Proxy struct {
 	withholds []*Withheld
 	// replies holds independently gated server messages, not client publishes.
 	replies []*Withheld
+	// subjects is the subject of each PUB and HPUB a client sent through the proxy since it started
+	// or since the last TakeSubjects, in the order the proxy read them, while recordSubjects is set.
+	subjects []string
 }
 
 // ProxyOption configures a Proxy.
@@ -90,6 +98,15 @@ func ProxyClock(c clock.Clock) ProxyOption {
 // holds more than one read ahead of the rate, and the sender, not the proxy, buffers the rest.
 func ProxyRate(bytesPerSecond int) ProxyOption {
 	return func(p *Proxy) { p.rate = bytesPerSecond }
+}
+
+// ProxyRecordSubjects keeps the subject of every PUB and HPUB each client sends through the proxy,
+// in the order the proxy reads them, for TakeSubjects: what a test reads to hold that a process
+// published nothing it should not have, or published each subject it should, in order. The proxy
+// reads each message line as the server's parser does (clientOperations), so a payload that holds
+// the text of one is no publish.
+func ProxyRecordSubjects() ProxyOption {
+	return func(p *Proxy) { p.recordSubjects = true }
 }
 
 // StartProxy relays to the NATS server at target, a client URL such as Start returns, on a
@@ -142,6 +159,32 @@ func (p *Proxy) SetLatency(rtt time.Duration) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.delay = rtt / 2
+}
+
+// TakeSubjects returns the subject of every PUB and HPUB a client sent through the proxy since it
+// started or since the last TakeSubjects, in the order the proxy read them, and forgets them, so
+// the next call returns only later ones. The proxy reads a publish before it passes it on, so once
+// the server has answered a client's flush, every publish that client sent before the flush is
+// among them. It fails t for a proxy started without ProxyRecordSubjects, whose empty answer would
+// read as no publish at all.
+func (p *Proxy) TakeSubjects(t testing.TB) []string {
+	t.Helper()
+	if !p.recordSubjects {
+		t.Fatalf("the proxy at %s records no subjects: start it with ProxyRecordSubjects", p.listener.Addr())
+		return nil
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	subjects := p.subjects
+	p.subjects = nil
+	return subjects
+}
+
+// recordSubject keeps subject, a publish's subject a client's connection just sent (TakeSubjects).
+func (p *Proxy) recordSubject(subject string) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.subjects = append(p.subjects, subject)
 }
 
 // relaying is what a relayed connection's reader reads at each read, under one lock: the delay a
@@ -434,11 +477,15 @@ func (p *Proxy) relay(dst, src net.Conn, serverToClient bool) {
 	defer p.untrack(dst, src)
 	queue := &relayQueue{chunks: make(chan proxyChunk, 4096)}
 	// reader names the connection's client-to-server reader to gatedReaders, by the client's
-	// address, and operations reads what that reader reads.
+	// address, and operations reads what that reader reads, recording each publish's subject when
+	// the proxy records subjects.
 	var reader string
 	operations := &clientOperations{server: serverToClient}
 	if !serverToClient {
 		reader = src.RemoteAddr().String()
+		if p.recordSubjects {
+			operations.record = p.recordSubject
+		}
 	}
 	go func() {
 		defer queue.close()
@@ -500,6 +547,9 @@ func (p *Proxy) relay(dst, src net.Conn, serverToClient bool) {
 // refuses, crosses as it is read from there on.
 type clientOperations struct {
 	server bool
+	// record is given the subject of each message line of a client's stream as the line is read
+	// whole, or is nil when nothing records them (ProxyRecordSubjects).
+	record func(subject string)
 	// line is the control line read so far while it can be a message line; skip says the line
 	// being read cannot, so nothing more of it is kept.
 	line []byte
@@ -612,6 +662,9 @@ func (s *clientOperations) readLine(out, piece []byte, withholds []*Withheld) []
 				out = append(out, s.line...)
 			}
 			return out
+		}
+		if s.record != nil {
+			s.record(string(s.line[subject[0]:subject[1]]))
 		}
 		s.payload = size + len("\r\n")
 		switch {

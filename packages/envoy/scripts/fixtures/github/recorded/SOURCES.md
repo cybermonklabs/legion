@@ -16,6 +16,7 @@ The four `workflow_job` source names are the pinned directory's `queued.payload.
 All 26 source URLs were fetched with `curl -fsSL` on 2026-12-11, between 07:44:24Z and 07:44:28Z, and put through `packages/envoy/scripts/scrub-github-fixture` under jq 1.7 (`/usr/bin/jq --version`: `jq-1.7`).
 On 2026-12-11 the committed files were made again from those same downloaded bodies, each still matching its raw SHA256 below, by the scrub command whose SHA256 is `863d7ad374ea897d63f5633510579be74b54c9ede3f0bbb6227d85ec55cf9a10`, under jq 1.7.
 On 2026-12-11, between 19:26:26Z and 19:26:30Z, all 26 source URLs were fetched again with `curl -fsSL`, each matching its raw SHA256 below, and the scrub command whose SHA256 is `dba0b2edd5290ab70cc540c3dd3a519a3ae6678a559c1f4a0771bd4889f6181b` wrote each committed file again byte for byte, under jq 1.7.
+On 2026-12-12, between 00:43:44Z and 00:43:49Z, all 26 source URLs were fetched again with `curl -fsSL`, each matching its raw SHA256 below, and the scrub command whose SHA256 is `f2294c727bc01d5144e685ca6aed04fdea403a45f7b6220a1021b472accd52ff` wrote each committed file again byte for byte, under jq 1.7.
 Every invocation exited 0 with empty standard error.
 
 For each entry, fetch its source URL to `raw.json`, then run from the repository root:

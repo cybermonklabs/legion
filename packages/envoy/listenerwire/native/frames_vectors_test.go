@@ -8,6 +8,7 @@ import (
 	"errors"
 	"slices"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -87,7 +88,12 @@ type frameVectors struct {
 		} `json:"decoded"`
 		Refused bool `json:"refused"`
 	} `json:"catchup_gaps"`
-	ServiceFrameHeaderMaxBytes int `json:"service_frame_header_max_bytes"`
+	SessionServiceFrameHeaderBaseBytes int `json:"session_service_frame_header_base_bytes"`
+	RoleServiceFrameHeaderMaxBytes     int `json:"role_service_frame_header_max_bytes"`
+	ServiceFrameHeaderBounds           []struct {
+		ContextCap                 int `json:"context_cap"`
+		ServiceFrameHeaderMaxBytes int `json:"service_frame_header_max_bytes"`
+	} `json:"service_frame_header_bounds"`
 }
 
 // frameJSON is f as a vector writes a decoded frame, byte for byte: the TypeScript twin's field
@@ -135,20 +141,32 @@ func optionalSeq(t *testing.T, value *string) *uint64 {
 	return &seq
 }
 
+// contextIDsOf is how many context ids a header block's Envoy-Session-Contexts names, 0 for none.
+func contextIDsOf(headers native.Headers) int {
+	for _, field := range headers {
+		if field.Name == native.HeaderSessionContexts {
+			return strings.Count(field.Value, native.SessionContextsSeparator) + 1
+		}
+	}
+	return 0
+}
+
 // TestFrameVectors runs the committed frame vectors through the frame builder and decoder: a
 // republished, a catch-up and a live role frame, each service frame missing each required header
 // in turn, a live role frame without Envoy-Role-Predecessor, a service frame stamped with the read
-// stream's identity rather than the stored copy's, role frames carrying the expired, lost and
-// retention gaps (scalar and range), Nats-TTL on a republished and on a service frame, and the
-// catch-up answer's gap kinds. Each output is byte-equal to the TypeScript twin's.
+// stream's identity rather than the stored copy's, a catch-up frame carrying its session copy's
+// Envoy-Session-Contexts, role frames carrying the expired, lost and retention gaps (scalar and
+// range), Nats-TTL on a republished and on a service frame, and the catch-up answer's gap kinds.
+// Each output is byte-equal to the TypeScript twin's, and each built frame keeps the bound of the
+// cap its copy's contexts were written under.
 func TestFrameVectors(t *testing.T) {
 	var vectors frameVectors
 	readVectors(t, "frames", &vectors)
-	if len(vectors.Builds) < 16 || len(vectors.Decodes) < 68 || len(vectors.CatchupGaps) < 17 {
-		t.Fatalf("frames.json holds fewer vectors than it did when this was written: %d builds, %d decodes, %d catch-up gaps",
-			len(vectors.Builds), len(vectors.Decodes), len(vectors.CatchupGaps))
-	}
-	largest := 0
+	atLeast(t, "builds", len(vectors.Builds), 18)
+	atLeast(t, "decodes", len(vectors.Decodes), 80)
+	atLeast(t, "catch-up gaps", len(vectors.CatchupGaps), 17)
+	atLeast(t, "service frame header bounds", len(vectors.ServiceFrameHeaderBounds), 4)
+	largestRole, largestSession := 0, 0
 	for _, vector := range vectors.Builds {
 		t.Run("build: "+vector.Name, func(t *testing.T) {
 			in := vector.Input
@@ -158,7 +176,7 @@ func TestFrameVectors(t *testing.T) {
 					Subject:  in.Stored.Subject,
 					Sequence: in.Stored.Sequence,
 					StoredAt: time.Unix(0, in.Stored.StoredAtNs),
-					Headers:  headerMap(in.Stored.Headers),
+					Headers:  headersOf(in.Stored.Headers).Map(),
 				},
 				ReadStreamID:     in.ReadStreamID,
 				RequestID:        in.RequestID,
@@ -178,10 +196,16 @@ func TestFrameVectors(t *testing.T) {
 				t.Fatalf("headers = %q,\nwant %q", got, vector.Headers)
 			}
 			size := encodedSize(t, headers)
-			if size > native.ServiceFrameHeaderMaxBytes {
-				t.Fatalf("the frame's header block is %d bytes, past the bound %d", size, native.ServiceFrameHeaderMaxBytes)
+			ids := contextIDsOf(headers)
+			if bound, err := native.ServiceFrameHeaderMaxBytes(max(ids, 1)); err != nil || size > bound {
+				t.Fatalf("the frame's header block is %d bytes, past the bound %d of a cap of %d (%v)", size, bound, max(ids, 1), err)
 			}
-			largest = max(largest, size)
+			switch ids {
+			case 0:
+				largestRole = max(largestRole, size)
+			case 64:
+				largestSession = max(largestSession, size)
+			}
 			frame, err := native.DecodeFrame(headers.Map())
 			if err != nil {
 				t.Fatalf("the built frame does not decode: %v", err)
@@ -190,20 +214,29 @@ func TestFrameVectors(t *testing.T) {
 				t.Fatalf("Envoy-Mailbox-Stream-Id = %s, want the read stream's %s", frame.MailboxStreamID, in.ReadStreamID)
 			}
 			if in.Kind == native.FrameKindRole {
-				stored := headerMap(in.Stored.Headers)[native.HeaderRolePredecessor]
+				stored := headersOf(in.Stored.Headers).Map()[native.HeaderRolePredecessor]
 				if len(stored) != 1 || strconv.FormatUint(frame.LastSequence, 10) != stored[0] {
 					t.Fatalf("Nats-Last-Sequence = %d, want the copy's stored %s %v", frame.LastSequence, native.HeaderRolePredecessor, stored)
 				}
 			}
 		})
 	}
-	if largest != native.ServiceFrameHeaderMaxBytes || largest != vectors.ServiceFrameHeaderMaxBytes {
-		t.Errorf("the largest built service frame is %d bytes, want the bound %d (committed %d)", largest, native.ServiceFrameHeaderMaxBytes, vectors.ServiceFrameHeaderMaxBytes)
+	if largestRole != native.RoleServiceFrameHeaderMaxBytes || native.RoleServiceFrameHeaderMaxBytes != vectors.RoleServiceFrameHeaderMaxBytes {
+		t.Errorf("the largest built frame of no contexts is %d bytes, want RoleServiceFrameHeaderMaxBytes %d (committed %d)", largestRole, native.RoleServiceFrameHeaderMaxBytes, vectors.RoleServiceFrameHeaderMaxBytes)
+	}
+	formula := native.SessionServiceFrameHeaderBaseBytes + len(native.HeaderSessionContexts) + len(": ") + 65*64 - 1 + len("\r\n")
+	if bound, err := native.ServiceFrameHeaderMaxBytes(64); err != nil || largestSession != formula || bound != formula || native.SessionServiceFrameHeaderBaseBytes != vectors.SessionServiceFrameHeaderBaseBytes {
+		t.Errorf("the largest built frame of 64 contexts is %d bytes, its bound %d (%v); want both %d", largestSession, bound, err, formula)
+	}
+	for _, bound := range vectors.ServiceFrameHeaderBounds {
+		if got, err := native.ServiceFrameHeaderMaxBytes(bound.ContextCap); err != nil || got != bound.ServiceFrameHeaderMaxBytes || got > native.JetStreamHeaderMaxBytes {
+			t.Errorf("ServiceFrameHeaderMaxBytes(%d) = %d (%v), want %d within %d", bound.ContextCap, got, err, bound.ServiceFrameHeaderMaxBytes, native.JetStreamHeaderMaxBytes)
+		}
 	}
 
 	for _, vector := range vectors.Decodes {
 		t.Run("decode: "+vector.Name, func(t *testing.T) {
-			frame, err := native.DecodeFrame(headerMap(vector.Headers))
+			frame, err := native.DecodeFrame(headersOf(vector.Headers).Map())
 			if vector.Refused != nil {
 				checkRefusal(t, err, vector.Refused)
 				return
@@ -253,16 +286,16 @@ func TestFrameVectors(t *testing.T) {
 func TestGapDigestVectors(t *testing.T) {
 	var vectors frameVectors
 	readVectors(t, "frames", &vectors)
-	if len(vectors.GapDigests) < 5 || len(vectors.RangeDigests) < 8 || len(vectors.CurrentHistory) < 9 {
-		t.Fatalf("frames.json holds fewer gap vectors than it did when this was written")
-	}
+	atLeast(t, "gap digests", len(vectors.GapDigests), 5)
+	atLeast(t, "range digests", len(vectors.RangeDigests), 8)
+	atLeast(t, "current history", len(vectors.CurrentHistory), 9)
 	frameGap := func(name string) string {
 		t.Helper()
 		for _, vector := range vectors.Decodes {
 			if vector.Name != name {
 				continue
 			}
-			frame, err := native.DecodeFrame(headerMap(vector.Headers))
+			frame, err := native.DecodeFrame(headersOf(vector.Headers).Map())
 			if err != nil || frame.Item.Gap == nil || frame.Item.Gap.Digest == "" {
 				t.Fatalf("%s decodes to no role gap: %v", name, err)
 			}
