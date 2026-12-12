@@ -21,6 +21,9 @@ func TestMeaningVectorStalenessDoesNotRewriteGraphRow(t *testing.T) {
 			}
 			exec(`insert into embeddings (kind,id,text_snapshot,content_hash,embedded_hash,embedding,model,embedded_at)
 				values ('issue','LABL-1','first','v1','v1',('[' || array_to_string(array_fill(0.01::real,array[1536]),',') || ']')::vector,'test',now())`)
+			if err := db.EnsureMeaningVectorPartitions(ctx); err != nil {
+				t.Fatal(err)
+			}
 			if _, err := db.BuildMeaningVectorIndexes(ctx); err != nil {
 				t.Fatal(err)
 			}
@@ -86,14 +89,6 @@ func TestMeaningVectorStalenessDoesNotRewriteGraphRow(t *testing.T) {
 			if n := countCurrent(); n != 0 {
 				t.Fatalf("stale candidate count=%d, want 0 after source hash check", n)
 			}
-			var events int
-			wantEvents := 0
-			if control {
-				wantEvents = 1
-			}
-			if err := db.Pool.QueryRow(ctx, `select count(*) from meaning_vectors_deletions where project_key='LABL'`).Scan(&events); err != nil || events != wantEvents {
-				t.Fatalf("control=%t: hash-only update and metadata control generated %d deletion events: %v; want %d", control, events, err, wantEvents)
-			}
 			exec(`update embeddings set embedding=('[' || array_to_string(array_fill(0.02::real,array[1536]),',') || ']')::vector,
 				embedded_hash=content_hash, embedded_at=clock_timestamp() where kind='issue' and id='LABL-1'`)
 			if n := countCurrent(); n != 1 {
@@ -101,9 +96,6 @@ func TestMeaningVectorStalenessDoesNotRewriteGraphRow(t *testing.T) {
 			}
 			if readTID() == after {
 				t.Fatal("re-embed did not replace the stored vector row")
-			}
-			if err := db.Pool.QueryRow(ctx, `select count(*) from meaning_vectors_deletions where project_key='LABL'`).Scan(&events); err != nil || events != wantEvents+1 {
-				t.Fatalf("re-embed generated %d deletion events: %v; want %d", events, err, wantEvents+1)
 			}
 		})
 	}

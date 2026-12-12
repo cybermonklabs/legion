@@ -34,6 +34,9 @@ func TestMeaningVectorIndexesWaitForFillAndRepairLeftovers(t *testing.T) {
 	exec(`insert into meaning_vectors (project_key,kind,id,owner_id,author_kind,model,embedding)
 		values ('ZUNK','issue','ZUNK-1','ZUNK-1','user','test',
 		('[' || array_to_string(array_fill(0.01::real,array[1536]),',') || ']')::halfvec(1536))`)
+	if err := db.EnsureMeaningVectorPartitions(ctx); err != nil {
+		t.Fatal(err)
+	}
 	exec(`update meaning_vectors_fill set done = false, paused = true, requires_backup = true`)
 	if built, err := builder.BuildMeaningVectorIndexes(ctx); err != nil || len(built) != 0 {
 		t.Fatalf("before fill: built %v, error %v", built, err)
@@ -90,6 +93,9 @@ func TestMeaningVectorIndexesWaitForFillAndRepairLeftovers(t *testing.T) {
 		}
 	}
 	exec(`insert into projects (key, name, default_assignee) values ('LATE', 'Later', 'alice@d.example')`)
+	if err := db.EnsureMeaningVectorPartitions(ctx); err != nil {
+		t.Fatal(err)
+	}
 	if err := db.Pool.QueryRow(ctx, `select to_regclass('meaning_vectors_p_late_hnsw') is not null`).Scan(&exists); err != nil || exists {
 		t.Fatalf("new project's index before the next pass = %t (%v), want absent", exists, err)
 	}

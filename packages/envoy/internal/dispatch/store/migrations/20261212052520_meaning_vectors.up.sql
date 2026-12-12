@@ -12,42 +12,15 @@ create table public.meaning_vectors (
 create index meaning_vectors_owner_idx on public.meaning_vectors (kind, owner_id);
 create index meaning_vectors_id_idx on public.meaning_vectors (kind, id);
 
--- Append-only events avoid taking a shared counter-row lock in mixed-project writer batches.
-create table public.meaning_vectors_deletions (
-  project_key text not null,
-  id bigint generated always as identity (cache 256),
-  event_xid xid8 not null default pg_current_xact_id(),
-  primary key (project_key, id)
+create table public.meaning_vectors_owner_repairs (
+  id bigint generated always as identity primary key,
+  kind text not null,
+  owner_id text not null,
+  queued_at timestamptz not null default clock_timestamp(),
+  seen_at timestamptz
 );
-create table public.meaning_vectors_index_maintenance (
-  project_key text primary key,
-  vacuum_pending boolean not null default false,
-  rebuild_cutoff bigint not null default 0,
-  rebuild_in_progress boolean not null default false,
-  rebuild_snapshot pg_snapshot,
-  old_index_oid oid
-);
-create function public.meaning_vectors_count_delete() returns trigger
-language plpgsql as $$
-begin
-  if tg_table_name <> 'meaning_vectors_default' then
-    insert into public.meaning_vectors_deletions (project_key) values (old.project_key);
-  end if;
-  return null;
-end;
-$$;
-create function public.meaning_vectors_reset_counts() returns trigger
-language plpgsql as $$
-begin
-  truncate public.meaning_vectors_deletions, public.meaning_vectors_index_maintenance;
-  return null;
-end;
-$$;
-create trigger meaning_vectors_count_delete after delete or update on public.meaning_vectors
-for each row execute function public.meaning_vectors_count_delete();
-create trigger meaning_vectors_reset_counts after truncate on public.meaning_vectors
-for each statement execute function public.meaning_vectors_reset_counts();
-
+create index meaning_vectors_owner_repairs_seen_idx
+  on public.meaning_vectors_owner_repairs (seen_at, id);
 create function public.meaning_vectors_partition_name(p_key text) returns text
 language sql immutable strict parallel safe as $$
   select 'meaning_vectors_p_' || pg_catalog.lower(p_key)
@@ -94,53 +67,28 @@ language sql stable as $$
      and coalesce(i.project_key, a.project_key) is not null
 $$;
 
--- The fill never waits for an owner while holding earlier embedding rows.
-create function public.meaning_vectors_try_lock_owner(p_kind text, p_id text) returns boolean
-language plpgsql as $$
-declare
-  v_key text := split_part(p_id, '#', 1);
-  v_uuid_text text;
-  v_uuid uuid;
-  v_exists boolean;
-begin
-  if p_kind = 'issue' then
-    select exists(select 1 from public.issues where key = p_id) into v_exists;
-    if not v_exists then return true; end if;
-    perform 1 from public.issues where key = p_id for share skip locked;
-    return found;
-  end if;
-  v_uuid_text := case when p_kind = 'document_block' then v_key else split_part(v_key, '/', 2) end;
-  if v_uuid_text !~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' then
-    return true;
-  end if;
-  v_uuid := v_uuid_text::uuid;
-  case p_kind
-    when 'document_block' then
-      select exists(select 1 from public.artifacts where id = v_uuid) into v_exists;
-      if not v_exists then return true; end if;
-      perform 1 from public.artifacts where id = v_uuid for share skip locked;
-    when 'comment_block' then
-      select exists(select 1 from public.comments where id = v_uuid) into v_exists;
-      if not v_exists then return true; end if;
-      perform 1 from public.comments where id = v_uuid for share skip locked;
-    when 'message_block' then
-      select exists(select 1 from public.messages where id = v_uuid) into v_exists;
-      if not v_exists then return true; end if;
-      perform 1 from public.messages where id = v_uuid for share skip locked;
-    when 'ask_part' then
-      select exists(select 1 from public.asks where id = v_uuid) into v_exists;
-      if not v_exists then return true; end if;
-      perform 1 from public.asks where id = v_uuid for share skip locked;
-    else return true;
-  end case;
-  return found;
-end;
+-- The reader checks this against the candidate's partition before return or re-rank.
+create function public.meaning_vectors_owner_matches_project(p_kind text, p_id text, p_project text)
+returns boolean language sql stable as $$
+  select exists (
+    select 1 from public.meaning_vectors_owner(p_kind, p_id) o where o.project_key = p_project
+  )
 $$;
+
 
 create function public.meaning_vectors_sync(p_kind text, p_id text) returns void
 language plpgsql as $$
 declare v_project text;
 begin
+  if p_kind in ('issue', 'document_block', 'comment_block', 'message_block', 'ask_part')
+     and current_setting('transaction_isolation') <> 'read committed' then
+    if exists (
+      select 1 from public.embeddings e where e.kind = p_kind and e.id = p_id
+        and e.embedding is not null and e.model is not null
+    ) then
+      raise exception 'meaning vector copies require read committed isolation' using errcode = '25001';
+    end if;
+  end if;
   select o.project_key into v_project
     from public.embeddings e cross join lateral public.meaning_vectors_owner(e.kind, e.id) o
    where e.kind = p_kind and e.id = p_id and e.embedding is not null and e.model is not null;
@@ -234,25 +182,46 @@ begin
     v_issue := case when tg_op = 'DELETE' then old.key else new.key end;
     perform public.meaning_vectors_sync_owner('issue', v_issue);
     if tg_op = 'UPDATE' and old.project_key is not distinct from new.project_key then return null; end if;
+    if tg_op <> 'INSERT' then
+      insert into public.meaning_vectors_owner_repairs (kind, owner_id) values ('issue', v_issue);
+    end if;
     for r in select id from public.comments where issue_key = v_issue loop
       perform public.meaning_vectors_sync_owner('comment_block', 'comment/' || r.id::text);
+      if tg_op <> 'INSERT' then
+        insert into public.meaning_vectors_owner_repairs (kind, owner_id) values ('comment_block', 'comment/' || r.id::text);
+      end if;
     end loop;
     for r in select id from public.messages where issue_key = v_issue loop
       perform public.meaning_vectors_sync_owner('message_block', 'message/' || r.id::text);
+      if tg_op <> 'INSERT' then
+        insert into public.meaning_vectors_owner_repairs (kind, owner_id) values ('message_block', 'message/' || r.id::text);
+      end if;
     end loop;
     for r in select id from public.asks where issue_key = v_issue loop
       perform public.meaning_vectors_sync_owner('ask_part', 'ask/' || r.id::text);
+      if tg_op <> 'INSERT' then
+        insert into public.meaning_vectors_owner_repairs (kind, owner_id) values ('ask_part', 'ask/' || r.id::text);
+      end if;
     end loop;
     return null;
   elsif tg_table_name = 'artifacts' then
     v_artifact := case when tg_op = 'DELETE' then old.id else new.id end;
     perform public.meaning_vectors_sync_owner('document_block', v_artifact::text);
-    if tg_op = 'UPDATE' and old.project_key is not distinct from new.project_key then return null; end if;
+    if tg_op = 'UPDATE' and (old.project_key, old.kind) is not distinct from (new.project_key, new.kind) then return null; end if;
+    if tg_op <> 'INSERT' then
+      insert into public.meaning_vectors_owner_repairs (kind, owner_id) values ('document_block', v_artifact::text);
+    end if;
     for r in select id from public.comments where artifact_id = v_artifact loop
       perform public.meaning_vectors_sync_owner('comment_block', 'comment/' || r.id::text);
+      if tg_op <> 'INSERT' then
+        insert into public.meaning_vectors_owner_repairs (kind, owner_id) values ('comment_block', 'comment/' || r.id::text);
+      end if;
     end loop;
     for r in select id from public.asks where artifact_id = v_artifact or block_artifact_id = v_artifact loop
       perform public.meaning_vectors_sync_owner('ask_part', 'ask/' || r.id::text);
+      if tg_op <> 'INSERT' then
+        insert into public.meaning_vectors_owner_repairs (kind, owner_id) values ('ask_part', 'ask/' || r.id::text);
+      end if;
     end loop;
     return null;
   end if;
@@ -263,6 +232,23 @@ begin
     when 'asks' then v_kind := 'ask_part'; v_id := 'ask/' || v_id;
   end case;
   perform public.meaning_vectors_sync_owner(v_kind, v_id);
+  if tg_op = 'DELETE' then
+    insert into public.meaning_vectors_owner_repairs (kind, owner_id) values (v_kind, v_id);
+  elsif tg_op = 'UPDATE' then
+    if tg_table_name = 'comments' then
+      if (old.issue_key, old.artifact_id, old.deleted_at) is distinct from (new.issue_key, new.artifact_id, new.deleted_at) then
+        insert into public.meaning_vectors_owner_repairs (kind, owner_id) values (v_kind, v_id);
+      end if;
+    elsif tg_table_name = 'messages' then
+      if (old.issue_key, old.deleted_at) is distinct from (new.issue_key, new.deleted_at) then
+        insert into public.meaning_vectors_owner_repairs (kind, owner_id) values (v_kind, v_id);
+      end if;
+    elsif tg_table_name = 'asks' then
+      if (old.issue_key, old.artifact_id, old.block_artifact_id) is distinct from (new.issue_key, new.artifact_id, new.block_artifact_id) then
+        insert into public.meaning_vectors_owner_repairs (kind, owner_id) values (v_kind, v_id);
+      end if;
+    end if;
+  end if;
   return null;
 end;
 $$;
@@ -297,13 +283,15 @@ declare
   v_next_kind text;
   v_written bigint;
   v_order constant text[] := array['ask_part', 'comment_block', 'document_block', 'issue', 'message_block'];
-  j integer;
 begin
   if p_limit <= 0 then raise exception 'meaning vector fill batch size must be positive'; end if;
   select * into strict p from public.meaning_vectors_fill where singleton for update;
   if p.done or p.paused then
     return query select 0::bigint, p.done, p.paused;
     return;
+  end if;
+  if current_setting('transaction_isolation') <> 'read committed' then
+    raise exception 'meaning vector fill requires read committed isolation' using errcode = '25001';
   end if;
   if p.kind = '' then p.kind := v_order[1]; end if;
   if array_position(v_order, p.kind) is null then
@@ -341,11 +329,6 @@ begin
     if v_locked <> array_length(v_valid_kinds, 1) then
       raise exception 'meaning vector fill span has a locked embedding' using errcode = '55P03';
     end if;
-    for j in 1..array_length(v_valid_kinds, 1) loop
-      if not public.meaning_vectors_try_lock_owner(v_valid_kinds[j], v_valid_ids[j]) then
-        raise exception 'meaning vector fill span has a locked owner' using errcode = '55P03';
-      end if;
-    end loop;
   end if;
   insert into public.meaning_vectors (project_key, kind, id, owner_id, author_kind, model, embedding)
   select o.project_key, e.kind, e.id, o.owner_id, o.author_kind,

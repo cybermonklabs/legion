@@ -1,7 +1,11 @@
 package store
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
+	"log/slog"
+	"strings"
 	"testing"
 )
 
@@ -84,6 +88,11 @@ func TestMeaningVectorPartitionMovesDefaultRowsAndIsIdempotent(t *testing.T) {
 	if after != "meaning_vectors_p_mvmove" || count != 1 {
 		t.Fatalf("after maintenance partition=%s rows=%d", after, count)
 	}
+	var cleanupDisabled bool
+	if err := db.Pool.QueryRow(ctx, `select coalesce(reloptions @> array['vacuum_index_cleanup=off'], false)
+		from pg_class where oid='meaning_vectors_p_mvmove'::regclass`).Scan(&cleanupDisabled); err != nil || cleanupDisabled {
+		t.Fatalf("new partition disables index cleanup=%t, error=%v; maintenance owns the setting", cleanupDisabled, err)
+	}
 }
 
 func TestMeaningVectorOrphanPartitionDoesNotStopOtherBuilds(t *testing.T) {
@@ -110,5 +119,114 @@ func TestMeaningVectorOrphanPartitionDoesNotStopOtherBuilds(t *testing.T) {
 	var ready bool
 	if err := db.Pool.QueryRow(ctx, `select to_regclass('public.meaning_vectors_p_labl_hnsw') is not null`).Scan(&ready); err != nil || !ready {
 		t.Fatalf("other project's index ready=%t, built=%v, error=%v", ready, built, err)
+	}
+}
+
+func TestMeaningVectorPartitionFailureDoesNotStopLaterAttachOrBuild(t *testing.T) {
+	// Not parallel: it replaces the process-wide logger to check per-project errors.
+	db := openLabelTestStore(t)
+	ctx := context.Background()
+	if err := db.EnsureMeaningVectorPartitions(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Pool.Exec(ctx, `insert into projects (key,name,default_assignee) values
+		('MVAA','Bad','alice@example.test'), ('MVAB','Also bad','alice@example.test'),
+		('MVZZ','Good','alice@example.test');
+		create table public.meaning_vectors_p_mvaa (unrelated integer);
+		create table public.meaning_vectors_p_mvab (unrelated integer);
+		update meaning_vectors_fill set done=true, paused=false, requires_backup=false`); err != nil {
+		t.Fatal(err)
+	}
+	var logs bytes.Buffer
+	previous := slog.Default()
+	slog.SetDefault(slog.New(slog.NewJSONHandler(&logs, nil)))
+	defer slog.SetDefault(previous)
+
+	if err := db.EnsureMeaningVectorPartitions(ctx); err != nil {
+		t.Fatalf("per-project attach errors must not abort maintenance: %v", err)
+	}
+	var attached bool
+	if err := db.Pool.QueryRow(ctx, `select exists(select 1 from pg_inherits
+		where inhparent='public.meaning_vectors'::regclass
+		and inhrelid='public.meaning_vectors_p_mvzz'::regclass)`).Scan(&attached); err != nil || !attached {
+		t.Fatalf("later project attached=%t, error=%v", attached, err)
+	}
+	assertMeaningVectorPartitionLog(t, logs.String(), "MVAA", "ERROR")
+	assertMeaningVectorPartitionLog(t, logs.String(), "MVAB", "ERROR")
+
+	built, err := db.BuildMeaningVectorIndexes(ctx)
+	if err != nil {
+		t.Fatalf("partition errors stopped index build: %v", err)
+	}
+	var ready bool
+	if err := db.Pool.QueryRow(ctx, `select exists(select 1 from pg_index
+		where indexrelid=to_regclass('public.meaning_vectors_p_mvzz_hnsw')
+		and indisvalid and indisready and indislive)`).Scan(&ready); err != nil || !ready {
+		t.Fatalf("later project index ready=%t, built=%v, error=%v", ready, built, err)
+	}
+}
+
+func TestMeaningVectorPartitionLockTimeoutIsInformational(t *testing.T) {
+	// Not parallel: it replaces the process-wide logger to check the lock-timeout level.
+	db := openLabelTestStore(t)
+	ctx := context.Background()
+	if err := db.EnsureMeaningVectorPartitions(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Pool.Exec(ctx, `insert into projects (key,name,default_assignee) values
+		('MVTIME1','One','alice@example.test'), ('MVTIME2','Two','alice@example.test')`); err != nil {
+		t.Fatal(err)
+	}
+	tx, err := db.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(context.Background())
+	if _, err := tx.Exec(ctx, `lock table public.meaning_vectors_default in access exclusive mode`); err != nil {
+		t.Fatal(err)
+	}
+	var logs bytes.Buffer
+	previous := slog.Default()
+	slog.SetDefault(slog.New(slog.NewJSONHandler(&logs, nil)))
+	defer slog.SetDefault(previous)
+	if err := db.EnsureMeaningVectorPartitions(ctx); err != nil {
+		t.Fatalf("lock timeout must not abort maintenance: %v", err)
+	}
+	assertMeaningVectorPartitionLog(t, logs.String(), "MVTIME1", "INFO")
+	assertMeaningVectorPartitionLog(t, logs.String(), "MVTIME2", "INFO")
+	if err := tx.Rollback(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.EnsureMeaningVectorPartitions(ctx); err != nil {
+		t.Fatal(err)
+	}
+	var attached bool
+	if err := db.Pool.QueryRow(ctx, `select exists(select 1 from pg_inherits
+		where inhparent='public.meaning_vectors'::regclass
+		and inhrelid='public.meaning_vectors_p_mvtime2'::regclass)`).Scan(&attached); err != nil || !attached {
+		t.Fatalf("partition attached after lock release=%t, error=%v", attached, err)
+	}
+}
+
+func assertMeaningVectorPartitionLog(t *testing.T, output, project, level string) {
+	t.Helper()
+	found := false
+	for _, line := range strings.Split(strings.TrimSpace(output), "\n") {
+		var record struct {
+			Level   string `json:"level"`
+			Project string `json:"project"`
+		}
+		if err := json.Unmarshal([]byte(line), &record); err != nil {
+			t.Fatalf("decode log %q: %v", line, err)
+		}
+		if record.Project == project {
+			if record.Level != level {
+				t.Fatalf("project %s log level=%s, want %s: %s", project, record.Level, level, output)
+			}
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("no log for project %s: %s", project, output)
 	}
 }

@@ -22,6 +22,9 @@ func TestMeaningVectorIndexPrunesOtherProjects(t *testing.T) {
 		values ('issue','LABL-1','test','v1','v1', ('[0,1,' || array_to_string(array_fill(0::real,array[1534]),',') || ']')::vector,'test',now())`)
 	exec(`update embeddings set embedding=('[1,0,' || array_to_string(array_fill(0::real,array[1534]),',') || ']')::vector,
 		model='test',embedded_hash=content_hash,embedded_at=now() where kind='issue' and id='OTHR-1'`)
+	if err := db.EnsureMeaningVectorPartitions(ctx); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := db.BuildMeaningVectorIndexes(ctx); err != nil {
 		t.Fatal(err)
 	}

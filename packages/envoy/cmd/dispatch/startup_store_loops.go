@@ -67,6 +67,9 @@ func (startup *startupState) startStoreLoops() {
 	// The meaning vector fill holds its own lease, independently of the embeddings fill; it may
 	// remain paused for the backup even after the embeddings fill has completed.
 	go api.RunMeaningVectorsFill(ctx, database, meaningVectorsFillLeases, boot.MeaningVectorsFillPacing)
+	// Owner repairs use their own advisory lease on the shared pool. Each pass is a short,
+	// bounded transaction, so it needs no separate lease-pool reservation.
+	go api.RunMeaningVectorOwnerRepair(ctx, database)
 	// The index builder takes no lease-pool connection: it uses its own advisory locks on the
 	// database connections on which it builds the indexes.
 	go api.RunMeaningVectorIndexBuild(ctx, database)

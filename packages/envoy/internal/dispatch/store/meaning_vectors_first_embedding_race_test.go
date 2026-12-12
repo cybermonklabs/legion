@@ -40,13 +40,6 @@ func TestMeaningVectorIgnoresIssueUpdatedAt(t *testing.T) {
 			if (before != after) != control {
 				t.Fatalf("control=%t: vector tuple changed from %s to %s", control, before, after)
 			}
-			var events int
-			if err := db.Pool.QueryRow(ctx, `select count(*) from meaning_vectors_deletions where project_key='LABL'`).Scan(&events); err != nil {
-				t.Fatal(err)
-			}
-			if (events != 0) != control {
-				t.Fatalf("control=%t: update recorded %d deletion events", control, events)
-			}
 		})
 	}
 }

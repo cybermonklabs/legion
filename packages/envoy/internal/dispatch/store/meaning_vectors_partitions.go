@@ -2,9 +2,12 @@ package store
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"log/slog"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 )
 
 // EnsureMeaningVectorPartitions creates missing project partitions outside request transactions.
@@ -27,18 +30,23 @@ func (s *Store) EnsureMeaningVectorPartitions(ctx context.Context) error {
 		var p project
 		if err := rows.Scan(&p.key, &p.table); err != nil {
 			rows.Close()
-			return err
+			return fmt.Errorf("scan missing meaning vector partitions: %w", err)
 		}
 		missing = append(missing, p)
 	}
 	err = rows.Err()
 	rows.Close()
 	if err != nil {
-		return err
+		return fmt.Errorf("list missing meaning vector partitions: %w", err)
 	}
 	for _, p := range missing {
 		if err := s.attachMeaningVectorPartition(ctx, p.key, p.table); err != nil {
-			return fmt.Errorf("attach meaning vector partition for %s: %w", p.key, err)
+			var pgErr *pgconn.PgError
+			if errors.As(err, &pgErr) && pgErr.Code == "55P03" {
+				slog.Info("dispatch: meaning vector partition attach timed out", "project", p.key, "error", err)
+			} else {
+				slog.Error("dispatch: meaning vector partition attach failed", "project", p.key, "error", err)
+			}
 		}
 	}
 	return nil
@@ -75,7 +83,7 @@ func (s *Store) attachMeaningVectorPartition(ctx context.Context, key, table str
 		}
 		child := pgx.Identifier{"public", table}.Sanitize()
 		constraint := pgx.Identifier{table + "_project_check"}.Sanitize()
-		if _, err := tx.Exec(ctx, `create table `+child+` (like public.meaning_vectors including all) with (vacuum_index_cleanup=off)`); err != nil {
+		if _, err := tx.Exec(ctx, `create table `+child+` (like public.meaning_vectors including all)`); err != nil {
 			return err
 		}
 		if _, err := tx.Exec(ctx, `alter table `+child+` add constraint `+constraint+` check (project_key = `+literal+`)`); err != nil {
