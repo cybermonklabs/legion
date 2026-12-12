@@ -6,12 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
-	"math"
-	"net/http"
-	"net/url"
-	"strconv"
-	"strings"
 	"time"
 
 	"github.com/nats-io/nats.go"
@@ -19,35 +13,28 @@ import (
 	"github.com/sjawhar/envoy/natsgrant"
 )
 
-var errStreamRecreated = errors.New("notification stream was recreated")
+// errStreamReset sends the writer back to setup, which records the reset and moves the checkpoint.
+var errStreamReset = errors.New("notification stream was restored or recreated")
 
-func streamIncarnation(info *nats.StreamInfo) string {
-	return fmt.Sprintf("%s@%s#0", streamName, info.Config.Metadata[bus.StreamIDMetadataKey])
+const (
+	reasonExpired   = "expired before covered; count unknown"
+	reasonRestored  = "stream restored; count unknown"
+	reasonRecreated = "stream recreated; count unknown"
+)
+
+// checkpointKey keys the checkpoint and the gaps by the stream's persistent id, which restore,
+// reconcile and leader election keep, so a recreated stream's sequences start a checkpoint of
+// their own.
+func checkpointKey(id string) string {
+	return streamName + "@" + id
 }
 
-func parseIncarnation(incarnation string) (string, uint64, error) {
-	value, ok := strings.CutPrefix(incarnation, streamName+"@")
-	separator := strings.LastIndexByte(value, '#')
-	if !ok || separator <= 0 {
-		return "", 0, fmt.Errorf("invalid stream incarnation %q", incarnation)
-	}
-	epoch, err := strconv.ParseUint(value[separator+1:], 10, 64)
-	if err != nil {
-		return "", 0, fmt.Errorf("invalid stream incarnation %q: %w", incarnation, err)
-	}
-	return value[:separator], epoch, nil
-}
-
-func streamReset(info *nats.StreamInfo, incarnation string, lastSeen uint64) (bool, error) {
+func streamID(info *nats.StreamInfo) (string, error) {
 	id := info.Config.Metadata[bus.StreamIDMetadataKey]
 	if id == "" {
-		return false, bus.ErrNoStreamID
+		return "", bus.ErrNoStreamID
 	}
-	previous, _, err := parseIncarnation(incarnation)
-	if err != nil {
-		return false, err
-	}
-	return id != previous || info.State.LastSeq < lastSeen, nil
+	return id, nil
 }
 
 func checkpointDecision(covered, first, last uint64, caughtUp bool) (uint64, uint64, uint64) {
@@ -62,35 +49,34 @@ func checkpointDecision(covered, first, last uint64, caughtUp bool) (uint64, uin
 	return gapFirst, gapLast, covered
 }
 
-func (c clickhouse) query(ctx context.Context, sql string) ([]byte, error) {
-	endpoint, err := url.Parse(c.url)
+func (w *writer) readCheckpoint(ctx context.Context) (bool, error) {
+	body, err := w.clickhouse.query(ctx, "SELECT stream,toString(covered_through) AS covered_through,toString(last_seen) AS last_seen,toString(toUnixTimestamp64Nano(last_seen_published_at)) AS last_seen_ns,toString(toUnixTimestamp64Milli(at)) AS at_ms FROM events.writer_checkpoint FINAL WHERE startsWith(stream, '"+streamName+"@') ORDER BY at DESC LIMIT 1 FORMAT JSONEachRow")
 	if err != nil {
-		return nil, err
+		return false, err
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint.String(), bytes.NewBufferString(sql))
-	if err != nil {
-		return nil, err
+	if len(bytes.TrimSpace(body)) == 0 {
+		return false, nil
 	}
-	if c.user != "" {
-		req.SetBasicAuth(c.user, c.password)
+	var row struct {
+		Stream     string `json:"stream"`
+		Covered    uint64 `json:"covered_through,string"`
+		LastSeen   uint64 `json:"last_seen,string"`
+		LastSeenNS int64  `json:"last_seen_ns,string"`
+		AtMillis   int64  `json:"at_ms,string"`
 	}
-	resp, err := c.client.Do(req)
-	if err != nil {
-		return nil, err
+	if err := json.Unmarshal(bytes.TrimSpace(body), &row); err != nil {
+		return false, fmt.Errorf("decode checkpoint: %w", err)
 	}
-	defer resp.Body.Close()
-	body, err := io.ReadAll(resp.Body)
-	if err != nil {
-		return nil, err
-	}
-	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("clickhouse query: %s: %s", resp.Status, body)
-	}
-	return body, nil
+	w.stream, w.covered, w.lastSeen, w.lastSeenAt, w.checkpointAt = row.Stream, row.Covered, row.LastSeen, time.Unix(0, row.LastSeenNS).UTC(), time.UnixMilli(row.AtMillis)
+	return true, nil
 }
 
-func (w *writer) initializeCheckpoint(ctx context.Context) error {
-	body, err := w.clickhouse.query(ctx, "SELECT stream,toString(covered_through) AS covered_through,toString(last_seen) AS last_seen,toString(toUnixTimestamp64Milli(at)) AS at_ms FROM events.writer_checkpoint FINAL WHERE startsWith(stream, '"+streamName+"@') ORDER BY at DESC LIMIT 1 FORMAT JSONEachRow")
+// setup runs at start and after every failure: it reads the checkpoint from the replica the
+// writer now writes, records a restore or recreation of the stream, creates the durable when it
+// is gone, and reads back what the durable acknowledged past the checkpoint's coverage, which a
+// store restored from a backup no longer holds.
+func (w *writer) setup(ctx context.Context) error {
+	found, err := w.readCheckpoint(ctx)
 	if err != nil {
 		return err
 	}
@@ -98,71 +84,150 @@ func (w *writer) initializeCheckpoint(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	if info.Config.Metadata[bus.StreamIDMetadataKey] == "" {
-		return bus.ErrNoStreamID
-	}
-	current := streamIncarnation(info)
-	if len(bytes.TrimSpace(body)) == 0 {
-		if _, err := w.js.ConsumerInfo(streamName, natsgrant.EventStoreDurable, nats.Context(ctx)); err == nil {
-			return errors.New("consumer exists without a checkpoint")
-		} else if !errors.Is(err, nats.ErrConsumerNotFound) {
-			return err
-		}
-		w.incarnation = current
-		if info.State.FirstSeq > 0 {
-			w.covered = info.State.FirstSeq - 1
-		}
-		return w.storeCheckpoint(ctx, w.covered, info.State.LastSeq)
-	}
-	var row struct {
-		Stream   string `json:"stream"`
-		Covered  uint64 `json:"covered_through,string"`
-		LastSeen uint64 `json:"last_seen,string"`
-		AtMillis int64  `json:"at_ms,string"`
-	}
-	if err := json.Unmarshal(bytes.TrimSpace(body), &row); err != nil {
-		return fmt.Errorf("decode checkpoint: %w", err)
-	}
-	w.incarnation, w.covered, w.lastSeen, w.checkpointAt = row.Stream, row.Covered, row.LastSeen, time.UnixMilli(row.AtMillis)
-	previousID, _, err := parseIncarnation(w.incarnation)
+	id, err := streamID(info)
 	if err != nil {
 		return err
 	}
-	currentID := info.Config.Metadata[bus.StreamIDMetadataKey]
-	if currentID != previousID {
-		if err := w.writeGap(ctx, w.incarnation, w.covered+1, w.lastSeen, "stream recreated; messages after last_seen unknown"); err != nil {
+	if found {
+		reason, err := w.streamReset(ctx, info)
+		if err != nil {
 			return err
 		}
-		w.incarnation = current
-		return w.storeCheckpoint(ctx, 0, info.State.LastSeq)
+		if reason != "" {
+			err = w.reset(ctx, info, reason)
+		} else if info.State.LastSeq > w.lastSeen {
+			err = w.storeCheckpoint(ctx, w.covered, info.State.LastSeq, info.State.LastTime)
+		}
+		if err != nil {
+			return err
+		}
+	} else {
+		w.stream, w.covered = checkpointKey(id), 0
+		// With no durable this is the first start, which covers what expired before it. A durable
+		// with no checkpoint acknowledged messages the store holds no record of, so all it passed
+		// is read back.
+		if _, err := w.js.ConsumerInfo(streamName, natsgrant.EventStoreDurable, nats.Context(ctx)); errors.Is(err, nats.ErrConsumerNotFound) {
+			if info.State.FirstSeq > 0 {
+				w.covered = info.State.FirstSeq - 1
+			}
+		} else if err != nil {
+			return err
+		}
+		if err := w.storeCheckpoint(ctx, w.covered, info.State.LastSeq, info.State.LastTime); err != nil {
+			return err
+		}
+	}
+	consumer, err := w.js.AddConsumer(streamName, &nats.ConsumerConfig{Durable: natsgrant.EventStoreDurable, DeliverPolicy: nats.DeliverAllPolicy, AckPolicy: nats.AckExplicitPolicy, FilterSubjects: captureFilters, AckWait: 10 * time.Second}, nats.Context(ctx))
+	if err != nil {
+		return fmt.Errorf("create consumer: %w", err)
+	}
+	if floor := consumer.AckFloor.Stream; floor > w.covered {
+		return w.readBack(ctx, floor)
+	}
+	return nil
+}
+
+// streamReset names how the stream behind the checkpoint was reset, or returns "": a new
+// persistent id is a recreation; a last sequence below last_seen, or another message at
+// last_seen than the one seen there, is a restore.
+func (w *writer) streamReset(ctx context.Context, info *nats.StreamInfo) (string, error) {
+	id, err := streamID(info)
+	if err != nil {
+		return "", err
+	}
+	if checkpointKey(id) != w.stream {
+		return reasonRecreated, nil
 	}
 	if info.State.LastSeq < w.lastSeen {
-		return w.advanceEpoch(ctx, info.State.LastSeq)
+		return reasonRestored, nil
 	}
-	return nil
+	if w.lastSeen == 0 || w.lastSeen < info.State.FirstSeq {
+		return "", nil
+	}
+	// A restore whose new messages passed last_seen before the writer read the stream shows only
+	// here: the message at last_seen carries a later stream timestamp than the one seen.
+	msg, err := w.js.GetMsg(streamName, w.lastSeen, nats.Context(ctx))
+	if errors.Is(err, nats.ErrMsgNotFound) {
+		return "", nil
+	}
+	if err != nil {
+		return "", err
+	}
+	if !msg.Time.Equal(w.lastSeenAt) {
+		return reasonRestored, nil
+	}
+	return "", nil
 }
 
-func (w *writer) advanceEpoch(ctx context.Context, lastSeen uint64) error {
-	id, epoch, err := parseIncarnation(w.incarnation)
+// reset records the range seen past coverage as a gap, unless it is empty, and moves the
+// checkpoint to the stream's current position. Coverage never stays above the stream's first
+// sequence, so a restored stream's reused sequences are counted again.
+func (w *writer) reset(ctx context.Context, info *nats.StreamInfo, reason string) error {
+	if w.covered < w.lastSeen {
+		if err := w.writeGap(ctx, w.covered+1, w.lastSeen, reason); err != nil {
+			return err
+		}
+	}
+	id, err := streamID(info)
 	if err != nil {
 		return err
 	}
-	if epoch == math.MaxUint64 {
-		return errors.New("stream incarnation epoch exhausted")
+	covered := uint64(0)
+	if key := checkpointKey(id); key != w.stream {
+		w.stream = key
+	} else if first := info.State.FirstSeq; first > 0 {
+		covered = min(w.covered, first-1)
 	}
-	if err := w.writeGap(ctx, w.incarnation, w.covered+1, w.lastSeen, "stream restored; messages after last_seen unknown"); err != nil {
-		return err
-	}
-	previous := w.incarnation
-	w.incarnation = fmt.Sprintf("%s@%s#%d", streamName, id, epoch+1)
-	if err := w.storeCheckpoint(ctx, 0, lastSeen); err != nil {
-		w.incarnation = previous
-		return err
-	}
-	return nil
+	return w.storeCheckpoint(ctx, covered, info.State.LastSeq, info.State.LastTime)
 }
 
-func (w *writer) storeCheckpoint(ctx context.Context, covered, lastSeen uint64) error {
+// readBack stores each captured message from past the checkpoint's coverage through the
+// durable's acknowledgement floor, which the durable delivers no more, and records one gap for the
+// sequences from past the coverage that the stream no longer holds, past the floor too.
+func (w *writer) readBack(ctx context.Context, through uint64) error {
+	from := w.covered + 1
+	rows := w.rows[:0]
+	for _, filter := range captureFilters {
+		for seq := from; seq <= through; {
+			msg, err := w.stored(ctx, filter, seq)
+			if errors.Is(err, nats.ErrMsgNotFound) || err == nil && msg.Sequence > through {
+				break
+			}
+			if err != nil {
+				return fmt.Errorf("read back %s from %d: %w", filter, seq, err)
+			}
+			rows = append(rows, busRow{seq: msg.Sequence, subject: msg.Subject, at: msg.Time, raw: msg.Data})
+			if len(rows) == fetchBatch {
+				if err := w.insertRows(ctx, rows); err != nil {
+					return err
+				}
+				rows = rows[:0]
+			}
+			seq = msg.Sequence + 1
+		}
+	}
+	w.rows = rows
+	if len(rows) > 0 {
+		if err := w.insertRows(ctx, rows); err != nil {
+			return err
+		}
+	}
+	// Read after the messages, so a sequence that left the stream while they were read is in the gap.
+	info, err := w.js.StreamInfo(streamName, nats.Context(ctx))
+	if err != nil {
+		return err
+	}
+	covered := through
+	if first := info.State.FirstSeq; first > from {
+		if err := w.writeGap(ctx, from, first-1, reasonExpired); err != nil {
+			return err
+		}
+		covered = max(covered, first-1)
+	}
+	return w.storeCheckpoint(ctx, covered, max(w.lastSeen, covered), w.lastSeenAt)
+}
+
+func (w *writer) storeCheckpoint(ctx context.Context, covered, lastSeen uint64, lastSeenAt time.Time) error {
 	now := time.Now().UTC().Truncate(time.Millisecond)
 	for !now.After(w.checkpointAt) {
 		if !pause(ctx, time.Millisecond) {
@@ -170,37 +235,39 @@ func (w *writer) storeCheckpoint(ctx context.Context, covered, lastSeen uint64) 
 		}
 		now = time.Now().UTC().Truncate(time.Millisecond)
 	}
+	if lastSeenAt.IsZero() {
+		lastSeenAt = time.Unix(0, 0)
+	}
+	lastSeenAt = lastSeenAt.UTC()
 	body, err := json.Marshal(struct {
-		Stream  string `json:"stream"`
-		Covered uint64 `json:"covered_through"`
-		Last    uint64 `json:"last_seen"`
-		At      string `json:"at"`
-	}{w.incarnation, covered, lastSeen, now.Format("2006-01-02 15:04:05.000")})
+		Stream     string `json:"stream"`
+		Covered    uint64 `json:"covered_through"`
+		Last       uint64 `json:"last_seen"`
+		LastSeenAt string `json:"last_seen_published_at"`
+		At         string `json:"at"`
+	}{w.stream, covered, lastSeen, lastSeenAt.Format(publishedLayout), now.Format(millisLayout)})
 	if err != nil {
 		return err
 	}
-	body = append(body, '\n')
-	token := fmt.Sprintf("checkpoint:%s:%d-%d", w.incarnation, covered, lastSeen)
-	if err := w.clickhouse.insert(ctx, "writer_checkpoint", token, body); err != nil {
+	if err := w.clickhouse.insert(ctx, "writer_checkpoint", "", append(body, '\n')); err != nil {
 		return err
 	}
-	w.covered, w.lastSeen, w.checkpointAt = covered, lastSeen, now
+	w.covered, w.lastSeen, w.lastSeenAt, w.checkpointAt = covered, lastSeen, lastSeenAt, now
 	return nil
 }
 
-func (w *writer) writeGap(ctx context.Context, stream string, first, last uint64, reason string) error {
+func (w *writer) writeGap(ctx context.Context, first, last uint64, reason string) error {
 	body, err := json.Marshal(struct {
 		Stream string `json:"stream"`
 		First  uint64 `json:"first_seq"`
 		Last   uint64 `json:"last_seq"`
 		At     string `json:"found_at"`
 		Reason string `json:"reason"`
-	}{stream, first, last, time.Now().UTC().Format("2006-01-02 15:04:05.000"), reason})
+	}{w.stream, first, last, time.Now().UTC().Format(millisLayout), reason})
 	if err != nil {
 		return err
 	}
-	body = append(body, '\n')
-	return w.clickhouse.insert(ctx, "gaps", fmt.Sprintf("gap:%s:%d-%d:%s", stream, first, last, reason), body)
+	return w.clickhouse.insert(ctx, "gaps", fmt.Sprintf("gap:%s:%d-%d:%s", w.stream, first, last, reason), append(body, '\n'))
 }
 
 func (w *writer) checkCoverage(ctx context.Context) error {
@@ -208,37 +275,37 @@ func (w *writer) checkCoverage(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	if changed, err := streamReset(snapshot, w.incarnation, w.lastSeen); err != nil {
+	if reason, err := w.streamReset(ctx, snapshot); err != nil {
 		return err
-	} else if changed {
-		return errStreamRecreated
+	} else if reason != "" {
+		return errStreamReset
 	}
 	if snapshot.State.LastSeq > w.lastSeen {
-		if err := w.storeCheckpoint(ctx, w.covered, snapshot.State.LastSeq); err != nil {
+		if err := w.storeCheckpoint(ctx, w.covered, snapshot.State.LastSeq, snapshot.State.LastTime); err != nil {
 			return err
 		}
 	}
 	consumer, err := w.js.ConsumerInfo(streamName, natsgrant.EventStoreDurable, nats.Context(ctx))
 	if err != nil {
-		return err
+		return fmt.Errorf("read consumer: %w", err)
 	}
 	current, err := w.js.StreamInfo(streamName, nats.Context(ctx))
 	if err != nil {
 		return err
 	}
-	if changed, err := streamReset(current, w.incarnation, w.lastSeen); err != nil {
+	if reason, err := w.streamReset(ctx, current); err != nil {
 		return err
-	} else if changed {
-		return errStreamRecreated
+	} else if reason != "" {
+		return errStreamReset
 	}
 	first, last, next := checkpointDecision(w.covered, current.State.FirstSeq, snapshot.State.LastSeq, consumer.NumPending == 0 && consumer.NumAckPending == 0)
 	if first != 0 {
-		if err := w.writeGap(ctx, w.incarnation, first, last, "expired before covered; count unknown"); err != nil {
+		if err := w.writeGap(ctx, first, last, reasonExpired); err != nil {
 			return err
 		}
 	}
 	if next > w.covered {
-		return w.storeCheckpoint(ctx, next, w.lastSeen)
+		return w.storeCheckpoint(ctx, next, w.lastSeen, w.lastSeenAt)
 	}
 	return nil
 }

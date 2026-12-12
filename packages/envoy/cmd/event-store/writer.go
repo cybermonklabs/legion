@@ -5,14 +5,13 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/url"
 	"strconv"
-	"strings"
 	"time"
 
 	"github.com/nats-io/nats.go"
@@ -21,50 +20,124 @@ import (
 
 const streamName = bus.Stream
 
+// captureFilters are the subjects the writer stores, as the durable's filters and as the
+// read-back's subject filters.
+var captureFilters = []string{"notifications.legion.>", "notifications.dispatch.>", "notifications.github.>"}
+
+// fetchBatch is the most messages one insert carries.
+const fetchBatch = 256
+
+const (
+	publishedLayout = "2006-01-02 15:04:05.000000000"
+	millisLayout    = "2006-01-02 15:04:05.000"
+)
+
+// clickhouse sends each request to one replica and moves to the next one, in order, after any
+// failure. The writer then reads its checkpoint from the replica it writes, so a lagging replica
+// cannot hand it a checkpoint ahead of that replica's rows.
 type clickhouse struct {
-	url, user, password string
-	client              *http.Client
+	urls           []string
+	current        int
+	user, password string
+	client         *http.Client
 }
 
-func (c clickhouse) insert(ctx context.Context, table, token string, body []byte) error {
-	endpoint, err := url.Parse(c.url)
-	if err != nil {
-		return err
-	}
-	query := endpoint.Query()
-	query.Set("query", "INSERT INTO events."+table+" FORMAT JSONEachRow")
-	query.Set("wait_end_of_query", "1")
+func (c *clickhouse) insert(ctx context.Context, table, token string, body []byte) error {
+	params := url.Values{"query": {"INSERT INTO events." + table + " FORMAT JSONEachRow"}, "wait_end_of_query": {"1"}}
 	if token != "" {
-		query.Set("insert_deduplication_token", token)
+		params.Set("insert_deduplication_token", token)
 	}
-	endpoint.RawQuery = query.Encode()
+	if _, err := c.post(ctx, params, body); err != nil {
+		return fmt.Errorf("clickhouse insert %s: %w", table, err)
+	}
+	return nil
+}
+
+func (c *clickhouse) query(ctx context.Context, sql string) ([]byte, error) {
+	body, err := c.post(ctx, nil, []byte(sql))
+	if err != nil {
+		return nil, fmt.Errorf("clickhouse query: %w", err)
+	}
+	return body, nil
+}
+
+func (c *clickhouse) post(ctx context.Context, params url.Values, body []byte) ([]byte, error) {
+	answer, err := c.send(ctx, c.urls[c.current], params, body)
+	if err != nil && len(c.urls) > 1 {
+		failed := c.current
+		c.current = (c.current + 1) % len(c.urls)
+		slog.Warn("clickhouse replica failed; moving to the next", "failed_replica", failed, "next_replica", c.current, "error", err)
+	}
+	return answer, err
+}
+
+func (c *clickhouse) send(ctx context.Context, replica string, params url.Values, body []byte) ([]byte, error) {
+	endpoint, err := url.Parse(replica)
+	if err != nil {
+		return nil, err
+	}
+	if params != nil {
+		query := endpoint.Query()
+		for name, values := range params {
+			query[name] = values
+		}
+		endpoint.RawQuery = query.Encode()
+	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint.String(), bytes.NewReader(body))
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if c.user != "" {
 		req.SetBasicAuth(c.user, c.password)
 	}
 	resp, err := c.client.Do(req)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
 		detail, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
-		return fmt.Errorf("clickhouse insert %s: %s: %s", table, resp.Status, string(detail))
+		return nil, fmt.Errorf("%s: %s", resp.Status, detail)
 	}
-	_, err = io.Copy(io.Discard, resp.Body)
-	return err
+	return io.ReadAll(resp.Body)
 }
 
 type writer struct {
-	js           nats.JetStreamContext
+	js     nats.JetStreamContext
+	stored func(ctx context.Context, subject string, seq uint64) (bus.StoredMessage, error)
+	// stream keys the checkpoint and the gaps: the stream name and its persistent id.
+	stream       string
 	clickhouse   clickhouse
 	covered      uint64
-	incarnation  string
 	lastSeen     uint64
+	lastSeenAt   time.Time
 	checkpointAt time.Time
+	rows         []busRow
+	body         []byte
+}
+
+// busRow is one stored message: its stream sequence, subject, stream timestamp and bytes.
+type busRow struct {
+	seq     uint64
+	subject string
+	at      time.Time
+	raw     []byte
+}
+
+// messageKey is the SHA-256 that events.bus derives as message_key: the subject, the stream
+// timestamp in Unix nanoseconds and the raw bytes, joined by newlines, which no subject holds.
+func messageKey(subject string, at time.Time, raw []byte) [sha256.Size]byte {
+	var head [256]byte
+	prefix := append(head[:0], subject...)
+	prefix = append(prefix, '\n')
+	prefix = strconv.AppendInt(prefix, at.UnixNano(), 10)
+	prefix = append(prefix, '\n')
+	h := sha256.New()
+	h.Write(prefix)
+	h.Write(raw)
+	var key [sha256.Size]byte
+	h.Sum(key[:0])
+	return key
 }
 
 func appendJSONString(dst []byte, data []byte) []byte {
@@ -83,66 +156,38 @@ func appendJSONString(dst []byte, data []byte) []byte {
 	return append(dst, '"')
 }
 
-type acknowledgementError struct{ cause error }
-
-func (e *acknowledgementError) Error() string { return "acknowledge: " + e.cause.Error() }
-func (e *acknowledgementError) Unwrap() error { return e.cause }
-
-func (w *writer) batchHasConflict(ctx context.Context, messages []*nats.Msg, metadata []*nats.MsgMetadata) (bool, error) {
-	first, last := metadata[0].Sequence.Stream, metadata[0].Sequence.Stream
-	type storedRecord struct {
-		hash          [sha256.Size]byte
-		subject       string
-		publishedMill int64
+// insertRows inserts rows as one insert whose deduplication token is derived from their message
+// keys, so only an exact retry of the same messages is dropped as a duplicate.
+func (w *writer) insertRows(ctx context.Context, rows []busRow) error {
+	token := sha256.New()
+	written := time.Now().UTC().Format(millisLayout)
+	body := w.body[:0]
+	for _, row := range rows {
+		key := messageKey(row.subject, row.at, row.raw)
+		token.Write(key[:])
+		body = append(body, `{"stream":"`+streamName+`","stream_seq":`...)
+		body = strconv.AppendUint(body, row.seq, 10)
+		body = append(body, `,"subject":`...)
+		body = appendJSONString(body, []byte(row.subject))
+		body = append(body, `,"published_at":"`...)
+		body = row.at.UTC().AppendFormat(body, publishedLayout)
+		body = append(body, `","written_at":"`...)
+		body = append(body, written...)
+		body = append(body, `","raw":`...)
+		body = appendJSONString(body, row.raw)
+		body = append(body, '}', '\n')
 	}
-	records := make(map[uint64]storedRecord, len(messages))
-	var sequenceStorage [256 * 21]byte
-	sequences := sequenceStorage[:0]
-	for i, msg := range messages {
-		seq := metadata[i].Sequence.Stream
-		if i != 0 {
-			sequences = append(sequences, ',')
-		}
-		sequences = strconv.AppendUint(sequences, seq, 10)
-		if seq < first {
-			first = seq
-		}
-		if seq > last {
-			last = seq
-		}
-		records[seq] = storedRecord{hash: sha256.Sum256(msg.Data), subject: msg.Subject, publishedMill: metadata[i].Timestamp.UnixMilli()}
-	}
-	sql := fmt.Sprintf("SELECT toString(stream_seq) AS sequence,hex(SHA256(raw)) AS raw_hash,subject,toString(toUnixTimestamp64Milli(published_at)) AS published_ms FROM events.bus FINAL WHERE stream=unhex('%s') AND stream_seq BETWEEN %d AND %d AND stream_seq IN (%s) FORMAT JSONEachRow", hex.EncodeToString([]byte(w.incarnation)), first, last, sequences)
-	body, err := w.clickhouse.query(ctx, sql)
-	if err != nil {
-		return false, err
-	}
-	decoder := json.NewDecoder(bytes.NewReader(body))
-	for {
-		var row struct {
-			Sequence    uint64 `json:"sequence,string"`
-			Hash        string `json:"raw_hash"`
-			Subject     string `json:"subject"`
-			PublishedMS int64  `json:"published_ms,string"`
-		}
-		if err := decoder.Decode(&row); errors.Is(err, io.EOF) {
-			return false, nil
-		} else if err != nil {
-			return false, fmt.Errorf("decode stored event records: %w", err)
-		}
-		expected, ok := records[row.Sequence]
-		if ok && (!strings.EqualFold(row.Hash, hex.EncodeToString(expected.hash[:])) || row.Subject != expected.subject || row.PublishedMS != expected.publishedMill) {
-			return true, nil
-		}
-	}
+	w.body = body
+	return w.clickhouse.insert(ctx, "bus", "bus:"+hex.EncodeToString(token.Sum(nil)), body)
 }
 
 func (w *writer) insertAndAck(ctx context.Context, messages []*nats.Msg) error {
 	if len(messages) == 0 {
 		return nil
 	}
-	var metadataStorage [256]*nats.MsgMetadata
-	metadata := metadataStorage[:0]
+	rows := w.rows[:0]
+	restored := false
+	seen, seenAt := w.lastSeen, w.lastSeenAt
 	for _, msg := range messages {
 		meta, err := msg.Metadata()
 		if err != nil {
@@ -151,85 +196,47 @@ func (w *writer) insertAndAck(ctx context.Context, messages []*nats.Msg) error {
 		if meta.Stream != streamName {
 			return fmt.Errorf("unexpected stream %q", meta.Stream)
 		}
-		metadata = append(metadata, meta)
+		row := busRow{seq: meta.Sequence.Stream, subject: msg.Subject, at: meta.Timestamp, raw: msg.Data}
+		// A message published after the last one seen cannot hold a sequence at or below it unless
+		// a restore reused the sequence.
+		if row.seq <= w.lastSeen && row.at.After(w.lastSeenAt) {
+			restored = true
+		}
+		if row.seq > seen {
+			seen, seenAt = row.seq, row.at
+		}
+		rows = append(rows, row)
 	}
-	conflict, err := w.batchHasConflict(ctx, messages, metadata)
-	if err != nil {
-		return err
-	}
-	if conflict {
+	w.rows = rows
+	if restored {
 		info, err := w.js.StreamInfo(streamName, nats.Context(ctx))
 		if err != nil {
 			return err
 		}
-		id, _, err := parseIncarnation(w.incarnation)
+		id, err := streamID(info)
 		if err != nil {
 			return err
 		}
-		if info.Config.Metadata[bus.StreamIDMetadataKey] != id {
-			return errStreamRecreated
+		if checkpointKey(id) != w.stream {
+			return errStreamReset
 		}
-		if err := w.advanceEpoch(ctx, info.State.LastSeq); err != nil {
+		if err := w.reset(ctx, info, reasonRestored); err != nil {
+			return err
+		}
+	} else if seen > w.lastSeen {
+		if err := w.storeCheckpoint(ctx, w.covered, seen, seenAt); err != nil {
 			return err
 		}
 	}
-	var body []byte
-	var first, last uint64
-	type chunk struct {
-		start, end  int
-		first, last uint64
-	}
-	var small [16]chunk
-	chunks := small[:0]
-	start := 0
-	seen := w.lastSeen
-	now := time.Now().UTC().Format("2006-01-02 15:04:05.000")
-	for i, msg := range messages {
-		meta := metadata[i]
-		// The endpoint token identifies the contents only for a contiguous run.
-		if i == 0 {
-			first = meta.Sequence.Stream
-		} else if meta.Sequence.Stream <= last || meta.Sequence.Stream-last != 1 {
-			chunks = append(chunks, chunk{start, len(body), first, last})
-			start = len(body)
-			first = meta.Sequence.Stream
-		}
-		last = meta.Sequence.Stream
-		if last > seen {
-			seen = last
-		}
-		body = append(body, `{"stream":`...)
-		body = appendJSONString(body, []byte(w.incarnation))
-		body = append(body, `,"stream_seq":`...)
-		body = strconv.AppendUint(body, meta.Sequence.Stream, 10)
-		body = append(body, `,"subject":`...)
-		body = appendJSONString(body, []byte(msg.Subject))
-		body = append(body, `,"published_at":`...)
-		body = appendJSONString(body, []byte(meta.Timestamp.UTC().Format("2006-01-02 15:04:05.000")))
-		body = append(body, `,"written_at":`...)
-		body = appendJSONString(body, []byte(now))
-		body = append(body, `,"raw":`...)
-		body = appendJSONString(body, msg.Data)
-		body = append(body, '}', '\n')
-	}
-	chunks = append(chunks, chunk{start, len(body), first, last})
-	if seen > w.lastSeen {
-		if err := w.storeCheckpoint(ctx, w.covered, seen); err != nil {
-			return err
-		}
-	}
-	for _, part := range chunks {
-		token := fmt.Sprintf("%s:%d-%d", w.incarnation, part.first, part.last)
-		if err := w.clickhouse.insert(ctx, "bus", token, body[part.start:part.end]); err != nil {
-			return err
-		}
+	if err := w.insertRows(ctx, rows); err != nil {
+		return err
 	}
 	for _, msg := range messages {
 		ackCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 		err := msg.AckSync(nats.Context(ackCtx))
 		cancel()
 		if err != nil && !errors.Is(err, nats.ErrMsgAlreadyAckd) {
-			return &acknowledgementError{cause: err}
+			return fmt.Errorf("acknowledge: %w", err)
 		}
 	}
 	return nil

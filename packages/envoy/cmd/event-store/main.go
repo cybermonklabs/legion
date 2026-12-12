@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"os"
@@ -26,104 +27,64 @@ func main() {
 }
 
 func run(ctx context.Context) error {
-	urls := os.Getenv("NATS_URLS")
-	endpoint := os.Getenv("CLICKHOUSE_URL")
-	if strings.TrimSpace(urls) == "" || strings.TrimSpace(endpoint) == "" {
-		return errors.New("NATS_URLS and CLICKHOUSE_URL are required")
+	natsURLs := splitList(os.Getenv("NATS_URLS"))
+	replicas := splitList(os.Getenv("CLICKHOUSE_URLS"))
+	if len(natsURLs) == 0 || len(replicas) == 0 {
+		return errors.New("NATS_URLS and CLICKHOUSE_URLS are required")
 	}
-	client, err := bus.Connect(strings.Split(urls, ","), bus.WithName("event-store"), bus.WithInboxPrefix(natsgrant.EventStoreInbox))
+	client, err := bus.Connect(natsURLs, bus.WithName("event-store"), bus.WithInboxPrefix(natsgrant.EventStoreInbox))
 	if err != nil {
 		return err
 	}
 	defer client.Close()
-	w := writer{js: client.JS(), clickhouse: clickhouse{url: endpoint, user: os.Getenv("CLICKHOUSE_USER"), password: os.Getenv("CLICKHOUSE_PASSWORD"), client: &http.Client{Timeout: 30 * time.Second}}}
+	w := writer{js: client.JS(), stored: client.NextStoredMessage, clickhouse: clickhouse{urls: replicas, user: os.Getenv("CLICKHOUSE_USER"), password: os.Getenv("CLICKHOUSE_PASSWORD"), client: &http.Client{Timeout: 30 * time.Second}}}
 	for ctx.Err() == nil {
-		if err = w.initializeCheckpoint(ctx); err != nil {
-			slog.Error("load checkpoint", "error", err)
-			if !pause(ctx, time.Second) {
-				break
-			}
-			continue
+		if err := w.serve(ctx); err != nil && ctx.Err() == nil {
+			slog.Error("event store", "error", err)
+			pause(ctx, time.Second)
 		}
-		_, err = w.js.AddConsumer(streamName, &nats.ConsumerConfig{Durable: natsgrant.EventStoreDurable, DeliverPolicy: nats.DeliverAllPolicy, AckPolicy: nats.AckExplicitPolicy, FilterSubjects: []string{"notifications.legion.*.state", "notifications.legion.*.worker", "notifications.legion.wake", "notifications.dispatch.>", "notifications.github.>"}, AckWait: 10 * time.Second}, nats.Context(ctx))
-		if err != nil {
-			slog.Error("create consumer", "error", err)
-			if !pause(ctx, time.Second) {
-				break
-			}
-			continue
-		}
-		sub, err := w.js.PullSubscribe("", "", nats.Bind(streamName, natsgrant.EventStoreDurable))
-		if err != nil {
-			slog.Error("bind consumer", "error", err)
-			if !pause(ctx, time.Second) {
-				break
-			}
-			continue
-		}
-		w.consume(ctx, sub)
-		_ = sub.Unsubscribe()
 	}
 	return nil
 }
 
-func (w *writer) streamChanged(ctx context.Context) bool {
-	info, err := w.js.StreamInfo(streamName, nats.Context(ctx))
-	if err != nil {
-		return false
+func splitList(value string) []string {
+	var items []string
+	for item := range strings.SplitSeq(value, ",") {
+		if item = strings.TrimSpace(item); item != "" {
+			items = append(items, item)
+		}
 	}
-	changed, err := streamReset(info, w.incarnation, w.lastSeen)
-	return err != nil || changed
+	return items
 }
 
-func (w *writer) consume(ctx context.Context, sub *nats.Subscription) {
+// serve runs setup and then consumes until any failure, which sends the writer back to setup: a
+// durable found gone, a restored or recreated stream, and a ClickHouse failure among them.
+func (w *writer) serve(ctx context.Context) error {
+	if err := w.setup(ctx); err != nil {
+		return fmt.Errorf("set up: %w", err)
+	}
+	sub, err := w.js.PullSubscribe("", "", nats.Bind(streamName, natsgrant.EventStoreDurable))
+	if err != nil {
+		return fmt.Errorf("bind consumer: %w", err)
+	}
+	defer func() { _ = sub.Unsubscribe() }()
 	nextCheck := time.Now()
 	for ctx.Err() == nil {
 		if !time.Now().Before(nextCheck) {
-			if err := w.checkCoverage(ctx); errors.Is(err, errStreamRecreated) || errors.Is(err, bus.ErrNoStreamID) {
-				return
-			} else if err != nil {
-				slog.Error("check stream coverage", "error", err)
+			if err := w.checkCoverage(ctx); err != nil {
+				return fmt.Errorf("check stream coverage: %w", err)
 			}
 			nextCheck = time.Now().Add(time.Minute)
 		}
-		batch, err := sub.Fetch(256, nats.MaxWait(time.Second))
+		batch, err := sub.Fetch(fetchBatch, nats.MaxWait(time.Second))
 		if err != nil && !errors.Is(err, nats.ErrTimeout) {
-			if w.streamChanged(ctx) {
-				return
-			}
-			slog.Error("pull messages", "error", err)
-			if !pause(ctx, time.Second) {
-				return
-			}
-			continue
+			return fmt.Errorf("pull messages: %w", err)
 		}
-		for len(batch) > 0 && ctx.Err() == nil {
-			err = w.insertAndAck(ctx, batch)
-			if err == nil {
-				break
-			}
-			if errors.Is(err, errStreamRecreated) {
-				return
-			}
-			var ackErr *acknowledgementError
-			if errors.As(err, &ackErr) && w.streamChanged(ctx) {
-				return
-			}
-			slog.Error("insert batch", "error", err)
-			if !time.Now().Before(nextCheck) {
-				if checkErr := w.checkCoverage(ctx); errors.Is(checkErr, errStreamRecreated) || errors.Is(checkErr, bus.ErrNoStreamID) {
-					return
-				} else if checkErr != nil {
-					slog.Error("check stream coverage", "error", checkErr)
-				}
-				nextCheck = time.Now().Add(time.Minute)
-			}
-			if !pause(ctx, time.Second) {
-				return
-			}
+		if err := w.insertAndAck(ctx, batch); err != nil {
+			return fmt.Errorf("insert batch: %w", err)
 		}
 	}
+	return nil
 }
 
 func pause(ctx context.Context, d time.Duration) bool {

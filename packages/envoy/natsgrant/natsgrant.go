@@ -1044,11 +1044,16 @@ const EventStoreInbox = "_INBOX_event_store"
 // EventStoreDurable names the writer's only consumer.
 const EventStoreDurable = "event-store"
 
-// EventStore grants the writer its durable, the stream's stored-message get and its reply inbox.
-// The get reads every subject, and the consumer create accepts arbitrary filters and a delivery
-// subject: the server authorizes the request's subject, not its body (OSSVFindConsumers).
-// It holds no DIRECT.GET: Edge explains how a direct-get reply on nats-server 2.15.1 can reach the
-// JetStream API.
+// EventStore is the grant of the event store's writer, a BROKER_NATS_SERVICES entry of kind
+// event-store: its durable's create, info, pull and acknowledgements, the stream's info, the
+// stream's stored-message get and its reply inbox. The writer reads stored messages to read back
+// what its durable acknowledged past a restored store, and to compare the message at its last
+// seen sequence with the one it saw; the get reads every subject of the stream. The create carries
+// any filter in its body, so a holder can read every message of the stream, and, while the durable
+// is absent, can create it as a push consumer whose deliver subject it chooses: OSSVFindConsumers'
+// comment says what such a delivery reaches. It holds no consumer delete and publishes nothing
+// outside the JetStream API. It holds no DIRECT.GET: Edge explains how a direct-get reply on
+// nats-server 2.15.1 can reach the JetStream API.
 func EventStore() Permissions {
 	return Permissions{
 		Publish: []string{

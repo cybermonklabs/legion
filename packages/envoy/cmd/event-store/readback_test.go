@@ -1,0 +1,105 @@
+//go:build unix
+
+package main
+
+import (
+	"slices"
+	"testing"
+	"time"
+
+	"github.com/nats-io/nats.go"
+	"github.com/sjawhar/envoy/internal/testnats"
+)
+
+// A ClickHouse restore takes the rows and the checkpoint back to the backup, while the durable keeps
+// its acknowledgement floor and never delivers those messages again.
+func TestStoreRestoredBehindTheDurableIsReadBack(t *testing.T) {
+	url := testnats.URL(t)
+	nc := testnats.Connect(t, url)
+	defer nc.Close()
+	js, err := nc.JetStream()
+	if err != nil {
+		t.Fatal(err)
+	}
+	notificationStream(t, js, "readback")
+	tables := newFakeTables()
+	_, replica := serveReplica(t, tables)
+	publishAll(t, js, "notifications.legion.p.state", "kept-1")
+	stop := startWriter(t, url, replica)
+	waitUntil(t, "kept-1 stored", 15*time.Second, func() bool { return tables.raws()["kept-1"] == 1 && settled(js) })
+	stop()
+	stop = startWriter(t, url, replica)
+	waitUntil(t, "coverage through kept-1", 15*time.Second, func() bool { return tables.checkpoint().Covered == 1 })
+	backup := tables.copy()
+	publishAll(t, js, "notifications.dispatch.issue.TEST-1.updated", "lost-2")
+	publishAll(t, js, "notifications.github.org.repo.pr.1", "lost-3")
+	publishAll(t, js, "notifications.github.org.repo.pr.1", "kept-4")
+	publishAll(t, js, "notifications.dispatch.issue.TEST-1.updated", "kept-5")
+	waitUntil(t, "all five stored and acknowledged", 15*time.Second, func() bool { return len(tables.raws()) == 5 && settled(js) })
+	if err := js.PurgeStream(streamName, &nats.StreamPurgeRequest{Sequence: 4}); err != nil {
+		t.Fatal(err)
+	}
+	stop()
+	tables.restore(backup)
+	startWriter(t, url, replica)
+	waitUntil(t, "the retained messages read back", 15*time.Second, func() bool {
+		raws := tables.raws()
+		return raws["kept-4"] == 1 && raws["kept-5"] == 1
+	})
+	if got := tables.raws(); len(got) != 3 || got["kept-1"] != 1 {
+		t.Fatalf("stored rows = %v, want kept-1, kept-4 and kept-5 once each", got)
+	}
+	want := []fakeGap{{Stream: "ENVOY_NOTIFICATIONS@readback", First: 2, Last: 3, Reason: reasonExpired}}
+	if got := tables.gapList(); !slices.Equal(got, want) {
+		t.Fatalf("gaps = %v, want %v: only the sequences the stream no longer holds", got, want)
+	}
+}
+
+// A durable with no checkpoint acknowledged messages the store holds no record of.
+func TestDurableWithoutCheckpointIsReadBack(t *testing.T) {
+	url := testnats.URL(t)
+	nc := testnats.Connect(t, url)
+	defer nc.Close()
+	js, err := nc.JetStream()
+	if err != nil {
+		t.Fatal(err)
+	}
+	notificationStream(t, js, "orphan")
+	publishAll(t, js, "notifications.legion.p.state", "one-1", "two-2", "three-3")
+	if _, err := js.AddConsumer(streamName, &nats.ConsumerConfig{Durable: "event-store", DeliverPolicy: nats.DeliverAllPolicy, AckPolicy: nats.AckExplicitPolicy, FilterSubjects: []string{"notifications.legion.>", "notifications.dispatch.>", "notifications.github.>"}, AckWait: 10 * time.Second}); err != nil {
+		t.Fatal(err)
+	}
+	sub, err := js.PullSubscribe("", "", nats.Bind(streamName, "event-store"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	msgs, err := sub.Fetch(2, nats.MaxWait(5*time.Second))
+	if err != nil || len(msgs) != 2 {
+		t.Fatalf("fetched %d: %v", len(msgs), err)
+	}
+	for _, msg := range msgs {
+		if err := msg.AckSync(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := sub.Unsubscribe(); err != nil {
+		t.Fatal(err)
+	}
+	if err := js.PurgeStream(streamName, &nats.StreamPurgeRequest{Sequence: 2}); err != nil {
+		t.Fatal(err)
+	}
+	tables := newFakeTables()
+	_, replica := serveReplica(t, tables)
+	startWriter(t, url, replica)
+	waitUntil(t, "two-2 and three-3 stored", 15*time.Second, func() bool {
+		raws := tables.raws()
+		return raws["two-2"] == 1 && raws["three-3"] == 1
+	})
+	if got := tables.raws(); len(got) != 2 {
+		t.Fatalf("stored rows = %v, want two-2 and three-3", got)
+	}
+	want := []fakeGap{{Stream: "ENVOY_NOTIFICATIONS@orphan", First: 1, Last: 1, Reason: reasonExpired}}
+	if got := tables.gapList(); !slices.Equal(got, want) {
+		t.Fatalf("gaps = %v, want %v", got, want)
+	}
+}

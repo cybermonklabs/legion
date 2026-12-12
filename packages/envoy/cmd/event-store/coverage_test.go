@@ -48,11 +48,7 @@ func TestCoverageDoesNotCoverMessagePublishedAfterConsumerRead(t *testing.T) {
 		t.Error("advanced a checkpoint past an undelivered message")
 	}))
 	defer h.Close()
-	si, err := js.StreamInfo(streamName)
-	if err != nil {
-		t.Fatal(err)
-	}
-	w := writer{js: injectAfterConsumerInfo{JetStreamContext: js, t: t}, incarnation: streamIncarnation(si), clickhouse: clickhouse{url: h.URL, client: h.Client()}}
+	w := writer{js: injectAfterConsumerInfo{JetStreamContext: js, t: t}, stream: checkpointKey("coverage"), clickhouse: clickhouse{urls: []string{h.URL}, client: h.Client()}}
 	if err = w.checkCoverage(context.Background()); err != nil {
 		t.Fatal(err)
 	}
@@ -76,7 +72,7 @@ func TestCoveredExcludedMessagesExpireWithoutGap(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, err = js.AddConsumer(streamName, &nats.ConsumerConfig{Durable: "event-store", AckPolicy: nats.AckExplicitPolicy, FilterSubjects: []string{"notifications.legion.*.state", "notifications.legion.*.worker", "notifications.legion.wake", "notifications.dispatch.>", "notifications.github.>"}})
+	_, err = js.AddConsumer(streamName, &nats.ConsumerConfig{Durable: "event-store", AckPolicy: nats.AckExplicitPolicy, FilterSubjects: captureFilters})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -89,11 +85,7 @@ func TestCoveredExcludedMessagesExpireWithoutGap(t *testing.T) {
 		}
 	}))
 	defer h.Close()
-	si, err := js.StreamInfo(streamName)
-	if err != nil {
-		t.Fatal(err)
-	}
-	w := writer{js: js, incarnation: streamIncarnation(si), clickhouse: clickhouse{url: h.URL, client: h.Client()}}
+	w := writer{js: js, stream: checkpointKey("coverage"), clickhouse: clickhouse{urls: []string{h.URL}, client: h.Client()}}
 	if err = w.checkCoverage(context.Background()); err != nil {
 		t.Fatal(err)
 	}

@@ -34,9 +34,9 @@ func TestGapReasonsWithSameRangeHaveDistinctInsertTokens(t *testing.T) {
 		tokens[r.URL.Query().Get("insert_deduplication_token")] = true
 	}))
 	defer h.Close()
-	w := writer{clickhouse: clickhouse{url: h.URL, client: h.Client()}}
-	for _, reason := range []string{"expired before covered; count unknown", "stream recreated; messages after last_seen unknown"} {
-		if err := w.writeGap(context.Background(), "ENVOY_NOTIFICATIONS@1", 1, 3, reason); err != nil {
+	w := writer{stream: "ENVOY_NOTIFICATIONS@1", clickhouse: clickhouse{urls: []string{h.URL}, client: h.Client()}}
+	for _, reason := range []string{reasonExpired, reasonRecreated} {
+		if err := w.writeGap(context.Background(), 1, 3, reason); err != nil {
 			t.Fatal(err)
 		}
 	}

@@ -113,6 +113,12 @@ COPY packages/envoy ./
 COPY --from=web /repo/packages/envoy/internal/contracts/generated.go ./internal/contracts/generated.go
 COPY --from=web /repo/packages/envoy/listenerwire/envelope_generated.go ./listenerwire/envelope_generated.go
 
+# /out/THIRD_PARTY_NOTICES, the image's /usr/share/doc/legion/THIRD_PARTY_NOTICES: the licenses of
+# the Go modules the five binaries below compile in (with the build's CGO_ENABLED and the image's
+# own GOARCH, which decide them), of the npm packages the SPA inlines and the typeface it ships,
+# and of the plain-words rules envoy-dispatch embeds, ce-noslop's MIT license
+# (internal/dispatch/writingcheck/plainwords/skill/LICENSE). Fails the build when a module's or a
+# package's license cannot be determined.
 COPY --from=web /repo/packages/dispatch/web/dist/THIRD_PARTY_NOTICES.txt /tmp/dispatch-web-notices
 RUN mkdir -p /out \
     && CGO_ENABLED=0 go-third-party-notices.sh /tmp/go-notices \

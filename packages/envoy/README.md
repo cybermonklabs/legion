@@ -144,17 +144,20 @@ Build tags hold the slow and live suites, which `go test ./...` does not build: 
 (`cmd/dispatch/README.md`, "Tests"). The `ci-job-*.yaml` files in `.github/workflows/` at
 the repository root show how CI runs each.
 
-The event-store command reads `NATS_URLS`, `CLICKHOUSE_URL`, `CLICKHOUSE_USER` and
+The event-store command reads `NATS_URLS`, `CLICKHOUSE_URLS`, `CLICKHOUSE_USER` and
 `CLICKHOUSE_PASSWORD`.
+`CLICKHOUSE_URLS` lists the replicas, separated by commas: the writer uses one at a time and moves
+to the next, in order, after any failure, then reads its checkpoint from that replica.
 For a service account, set `NATS_SERVICE_TOKEN_FILE` to its projected token file and
 `ENVOY_ALLOW_REMOTE_NATS=1` when NATS is remote.
 The database schema must exist before the command starts.
-It captures Legion state, worker and wake notifications, plus Dispatch and GitHub notifications;
-it does not capture Legion agent-directed messages.
-The `stream` column combines the stream name, its persistent identity and an epoch. The epoch
-advances when a restore moves the stream's last sequence behind the writer's checkpoint or a
-delivered message at a stored sequence differs in subject, publish time or bytes. Only a message
-equal in all three keeps the same epoch and stored row.
+It stores every message under `notifications.legion.>`, `notifications.dispatch.>` and
+`notifications.github.>`.
+`events.bus` derives `message_key` from each message: the lower-case hex SHA-256 of the subject,
+the stream timestamp in Unix nanoseconds and the raw bytes, joined by newlines.
+Readers read with `FINAL`, so a message stored again after a retry, a replay or a restore is one
+row.
+The checkpoint, keyed by the stream's persistent id, serves gap accounting only.
 Gap rows are potential losses: expired messages may have belonged to subjects the writer excludes.
 Run `bash cmd/event-store/testdata/run-live.sh` for its two-replica acceptance scenario.
 

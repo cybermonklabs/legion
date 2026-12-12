@@ -4,6 +4,9 @@ name: CI job envoy-go
 # The caller retains the non-path event, label and draft rules. Its five native unit legs run
 # whole on every admitted call; the other, modelled units still read their Bazel selection.
 #
+# Five native unit legs and five modelled jobs run beside one another. ci-ok reads them through
+# the caller's result: any failed or cancelled job fails the call.
+#
 # why: .github/ci-notes/ci.md#why-envoys-go-tests-run-in-legs
 #
 # Each job's last step reports ci-ok for the caller: on a merge-group run this job's own result
@@ -790,6 +793,7 @@ jobs:
           changes: ${{ inputs.ci-ok-changes }}
           job-status: ${{ job.status }}
 
+  # The event store writer's tests and its replicated ClickHouse acceptance, beside the legs.
   envoy-go-eventstore:
     name: envoy-go (replicated event store)
     if: fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['envoy-go']['eventstore'] != null
