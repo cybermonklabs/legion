@@ -56,6 +56,14 @@ func TestFirstMessageRejectsUnassignedAndUnknownLive(t *testing.T) {
 			t.Fatal(err)
 		}
 		firstMessageAwaitWakeAck(t, r, token)
+		if token == foreignProject {
+			planted := "FIRST-SCOPE-PLANTED-" + issue
+			if err := rigPublishKept(testwait.Context(t), r.front.url, r.listenerToken, "notifications.role."+string(tester), planted, nil, "scope-planted-"+issue); err != nil {
+				t.Fatal(err)
+			}
+			firstMessageAwaitWakeAck(t, r, tester)
+			firstMessageAwaitInput(t, r, tester, planted)
+		}
 		var queued int
 		if err := r.st.Pool().QueryRow(testwait.Context(t), `select count(*) from outbox
 			where kind = 'supervise' and payload->>'op' = 'start'
