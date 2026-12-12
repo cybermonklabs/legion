@@ -12,10 +12,9 @@
 # {id, name, conclusion, leg} that the merge jobs' readings consume - reading one for the
 # legs that owed a blob report, reading three for the legs that did not succeed. <job> is the id
 # of the job that calls dispatch-browser.yaml, the merge jobs' `${{ inputs.job }}`: GitHub names
-# each job of a called workflow `<caller> / <job>`, and `<outer> / <caller> / <job>` where ci.yaml
-# is itself called, as `.github/workflows/large-pr-lanes.yaml#approval` calls it; one run holds
-# the jobs of ci.yaml's other callers and of the outer workflow too, so only the jobs named under
-# this caller are this lane's.
+# each job of a called workflow `<caller> / <job>`, or `<outer> / <caller> / <job>` under one
+# outer caller. One run can also hold sibling callers' jobs and the outer workflow's own jobs,
+# so only the jobs named under this caller are this lane's.
 #
 # `blobs-refused` writes no file and makes no request. It prints the one `::error::` line for a
 # blob download `actions/download-artifact` could not complete and exits 0: that step has
@@ -282,12 +281,10 @@ case "$mode" in
     # readings take it rather than each parsing the job name again.
     #
     # Only the jobs named under this caller are this lane's: `<caller> / <job>`, or
-    # `<outer> / <caller> / <job>` where ci.yaml is itself a called workflow.
-    # `.github/workflows/large-pr-lanes.yaml#approval` calls ci.yaml, so the legs of an
-    # approval-time run are named `approval / dispatch-browser / shard-share (1)` and the like, and a
-    # filter that held the name to start with `<caller> / ` would keep none of them: the merge job
-    # would find no shard or alone leg and fail ci-ok. So the caller is read as a segment of the
-    # name, the text between two ` / `: the name's first segment, or its second under one outer
+    # `<outer> / <caller> / <job>` under one outer caller.
+    # A filter that required the name to start with `<caller> / ` would omit nested jobs:
+    # the merge job would find no shard or alone leg and fail ci-ok. So the caller is read as a
+    # segment of the name, the text between two ` / `: the name's first segment, or its second under one outer
     # job's name, and it must equal <job> whole. A name holding the caller deeper than that is not
     # this lane's.
     #
@@ -315,7 +312,7 @@ case "$mode" in
     # caller's segment drops them first, which is what keeps them out of reading three, since that
     # reading selects on conclusion alone: `dispatch-multiprocess` and `broker-multiprocess` are
     # named under no caller, and under an outer job's name their second segment is their own id,
-    # as in `approval / dispatch-multiprocess / dispatch-multiprocess`.
+    # as in `<outer> / dispatch-multiprocess / dispatch-multiprocess`.
     #
     # The project part takes any name that holds no `)`, and the readings take one leg per
     # line, so a project named with a space, a digit or a capital is one leg here rather than
