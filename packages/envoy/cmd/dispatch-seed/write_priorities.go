@@ -10,6 +10,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/prioritystore"
 	"github.com/sjawhar/envoy/internal/dispatch/rank"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -107,7 +108,10 @@ var priorityMemberTerms = `stated as (
 // database being seeded has none of, and prioritystore.NoEvent on every row says no event
 // recorded it.
 func (r *seedRun) writePriorities(ctx context.Context) error {
-	priorities := r.priorityPlans()
+	priorities, err := r.priorityPlans()
+	if err != nil {
+		return err
+	}
 	if err := r.inBatches(ctx, "priorities", len(priorities), batchRows,
 		func(ctx context.Context, tx pgx.Tx, from, to int) error {
 			for index := from; index < to; index++ {
@@ -165,13 +169,17 @@ func later(first, second time.Time) time.Time {
 // one in (prioritystore's rankKey) — and the sequence is what a seed writing every priority at
 // once already holds: asking for each key instead would take the one rank allocation lock and read
 // the node table again per priority, for the key the one before it was just given.
-func (r *seedRun) priorityPlans() []priorityPlan {
+func (r *seedRun) priorityPlans() ([]priorityPlan, error) {
 	priorities := make([]priorityPlan, r.sizes.Priorities)
 	order := ""
 	for index := range priorities {
 		var description strings.Builder
-		description.WriteString("# " + r.plan.vocabulary.phrase(r.random, 4) + "\n\n")
+		heading := seedHeading(r.plan.vocabulary.phrase(r.random, 4))
 		r.plan.vocabulary.paragraph(&description, r.random, priorityDescriptionBytes)
+		written, err := writeSeedDocument([]*pmdoc.Node{heading, seedParagraph(description.String())})
+		if err != nil {
+			return nil, err
+		}
 		order = rank.Between(order, "")
 		priorities[index] = priorityPlan{
 			// The id is a slug of lowercase letters, digits and single hyphens, which is what
@@ -179,13 +187,13 @@ func (r *seedRun) priorityPlans() []priorityPlan {
 			// as the priorities are written.
 			ID:          fmt.Sprintf("priority-%03d", index+1),
 			Title:       r.plan.vocabulary.phrase(r.random, 5),
-			Description: description.String(),
+			Description: written,
 			Owner:       seedAuthor.ID,
 			Rank:        order,
 			MadeAt:      timeAt(index, len(priorities)),
 		}
 	}
-	return priorities
+	return priorities, nil
 }
 
 // advancesLinks is every (issue, priority) pair the seed states, in the order it states them: the

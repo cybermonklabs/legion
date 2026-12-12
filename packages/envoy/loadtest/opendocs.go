@@ -369,7 +369,11 @@ func (dr *openDocsDrive) createIssue(ctx context.Context, d int, doc *openDocsDo
 	title := fmt.Sprintf("Open document %d of %s: row %d, %d bytes", d, dr.prefix, doc.row, doc.target)
 	body := map[string]any{"project": dr.project, "title": title, "force": true, "actor": sessionActor("ses-" + dr.prefix)}
 	if doc.target > 0 {
-		body["spec"] = openDocsSpecText(rand.New(rand.NewPCG(dr.rngSeed, uint64(d))), title, int(doc.target))
+		spec, err := openDocsSpecText(rand.New(rand.NewPCG(dr.rngSeed, uint64(d))), title, int(doc.target))
+		if err != nil {
+			return fmt.Errorf("write document %d (row %d): %w", d, doc.row, err)
+		}
+		body["spec"] = spec
 	}
 	res := dr.api.callRetry(ctx, "POST", "/api/v1/issues", who{}, body)
 	if !res.ok() {
@@ -390,26 +394,30 @@ func (dr *openDocsDrive) storedSize(ctx context.Context, id string) (int64, erro
 	return openDocsFetchArtifactSizeAt(ctx, dr.api.client, dr.api.base, dr.api.token, id, openDocsNewestVersion)
 }
 
-// openDocsSpecText is a spec of exactly target bytes (4 at least) whose every byte is typeable
-// text: a "# " heading of title, then paragraphs of seed.go's vocabulary, the last one cut to fit,
-// and no table. A target too small for a paragraph is the heading alone, cut to fit.
-func openDocsSpecText(r *rand.Rand, title string, target int) string {
-	heading := "# " + title + "\n"
-	if target < len(heading)+3 {
-		return "# " + openDocsFit(r, title, max(target-3, 1)) + "\n"
+// openDocsSpecText writes a heading and vocabulary paragraphs with the one serializer. The
+// paragraph text is fitted after the serialized heading's size is known, so its escapes count
+// toward the target rather than increasing the document's stored size afterwards.
+func openDocsSpecText(r *rand.Rand, title string, target int) (string, error) {
+	heading := headingNode(1, title)
+	written, err := writeDocument(heading)
+	if err != nil {
+		return "", err
 	}
-	var b strings.Builder
-	b.Grow(target)
-	b.WriteString(heading)
-	// Each paragraph is "\n" + text + "\n"; the last takes what is left.
-	for left := target - b.Len(); left > 0; left = target - b.Len() {
+	if target < len(written)+3 {
+		heading = headingNode(1, openDocsFit(r, title, max(target-3, 1)))
+		return writeDocument(heading)
+	}
+	blocks := []*pmdoc.Node{heading}
+	size := len(written)
+	for left := target - size; left > 0; left = target - size {
 		text := sentence(r, 8+r.IntN(40)) + "."
 		if left-len(text)-2 < 3 {
 			text = openDocsFit(r, text, left-2)
 		}
-		b.WriteString("\n" + text + "\n")
+		blocks = append(blocks, paragraphNode(text))
+		size += len(text) + 2
 	}
-	return b.String()
+	return writeDocument(blocks...)
 }
 
 // openDocsFit is text cut or lengthened with words to exactly n bytes, ending on a letter, since a

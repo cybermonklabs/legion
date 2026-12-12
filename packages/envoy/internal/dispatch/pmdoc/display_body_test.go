@@ -102,7 +102,7 @@ func TestDisplayBodyDrawsAnHTMLCommentAsNothingAndOtherRawHTMLAsText(t *testing.
 				t.Errorf("the body reading of %q holds the raw HTML %q, want %q", row.markdown, got, row.html)
 			}
 			for _, value := range bodyHTMLValues(doc) {
-				if strings.Contains(value, htmlCommentOpener) {
+				if strings.Contains(value, "<!--") {
 					t.Errorf("the body reading of %q draws a comment opener in %q", row.markdown, value)
 				}
 			}

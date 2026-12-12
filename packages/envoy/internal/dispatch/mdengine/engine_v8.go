@@ -197,6 +197,50 @@ func (e *Engine) WriteAttributes(ctx context.Context, name string, attributes []
 	return *got.Attributes, nil
 }
 
+func (e *Engine) WithoutHTMLComments(ctx context.Context, value string) (HTMLCommentResult, error) {
+	if !utf8.ValidString(value) {
+		return HTMLCommentResult{}, errors.New("mdengine: the HTML value is not valid UTF-8")
+	}
+	request, err := json.Marshal(struct {
+		Op    string `json:"op"`
+		Value string `json:"value"`
+	}{Op: "withoutHTMLComments", Value: value})
+	if err != nil {
+		return HTMLCommentResult{}, err
+	}
+	text, err := e.call(ctx, request)
+	if err != nil {
+		return HTMLCommentResult{}, err
+	}
+	got, err := decodeAnswer(text)
+	if err != nil {
+		return HTMLCommentResult{}, err
+	}
+	if got.Value == nil || got.ScanWork == nil {
+		return HTMLCommentResult{}, errors.New("mdengine: an HTML transform answered no value or work count")
+	}
+	return HTMLCommentResult{Value: *got.Value, ScanWork: *got.ScanWork}, nil
+}
+
+func (e *Engine) TableCodePipes(ctx context.Context, doc json.RawMessage) ([]TableCodePipeFact, error) {
+	request, err := json.Marshal(writeRequest{Op: "tableCodePipes", Doc: doc})
+	if err != nil {
+		return nil, err
+	}
+	text, err := e.call(ctx, request)
+	if err != nil {
+		return nil, err
+	}
+	got, err := decodeAnswer(text)
+	if err != nil {
+		return nil, err
+	}
+	if got.TableCodePipes == nil {
+		return nil, errors.New("mdengine: a table code read answered no facts")
+	}
+	return *got.TableCodePipes, nil
+}
+
 // Close disposes of the idle isolates, and of each other one when its call ends. A call after it
 // answers ErrClosed.
 func (e *Engine) Close() {
@@ -241,13 +285,16 @@ type answer struct {
 	Doc      json.RawMessage `json:"doc"`
 	Markdown *string         `json:"markdown"`
 	// Attributes is an attributes write's answer (WriteAttributes).
-	Attributes *string      `json:"attributes"`
-	Blocks     []BlockSpan  `json:"blocks"`
-	Syntax     *SyntaxNode  `json:"syntax"`
-	AskBlocks  []AskBlock   `json:"askBlocks"`
-	Elements   int          `json:"elements"`
-	Refusal    *Refusal     `json:"refusal"`
-	Error      *ScriptError `json:"error"`
+	Attributes     *string              `json:"attributes"`
+	Value          *string              `json:"value"`
+	ScanWork       *uint64              `json:"scanWork"`
+	TableCodePipes *[]TableCodePipeFact `json:"tableCodePipes"`
+	Blocks         []BlockSpan          `json:"blocks"`
+	Syntax         *SyntaxNode          `json:"syntax"`
+	AskBlocks      []AskBlock           `json:"askBlocks"`
+	Elements       int                  `json:"elements"`
+	Refusal        *Refusal             `json:"refusal"`
+	Error          *ScriptError         `json:"error"`
 }
 
 // decodeAnswer reads the engine's answer, or the refusal or the error it answers.

@@ -4,7 +4,6 @@ import (
 	"errors"
 	"fmt"
 	"math"
-	"regexp"
 	"slices"
 	"sort"
 	"strings"
@@ -126,10 +125,6 @@ func (e *ErrHeadingNotFound) Error() string {
 func (e *ErrHeadingNotFound) Unwrap() error { return ErrTargetNotFound }
 
 const nearestBlockCount = 3
-
-// atxHeadingMarker is the `# ` … `###### ` prefix a quote may carry to mean "the heading
-// whose text follows"; the level is not matched, only the heading-ness.
-var atxHeadingMarker = regexp.MustCompile(`^#{1,6} +`)
 
 type Candidate struct {
 	Range
@@ -395,7 +390,7 @@ func (f *QuoteFinder) matches(quote string) ([]quoteMatch, error) {
 	if err := f.prepare(); err != nil {
 		return nil, err
 	}
-	if marker := atxHeadingMarker.FindString(quote); marker != "" && marker != quote {
+	if marker := HeadingMarker(quote); marker != "" {
 		return headingQuoteMatches(f.doc, f.text, quote[len(marker):]), nil
 	}
 	return f.cascade(quoteCascade[:], quote), nil
@@ -488,10 +483,6 @@ func (f *QuoteFinder) prepare() error {
 	return f.err
 }
 
-// listItemTaskBox is a task item's box, `[ ]` or `[x]`, opening what follows a list marker: the
-// box renders as the item's checkbox, not as text the item holds.
-var listItemTaskBox = regexp.MustCompile(`^\[([ xX])\][ \t]+`)
-
 type ListItemQuote struct {
 	Kind    MarkerKind
 	Checked *bool
@@ -499,15 +490,23 @@ type ListItemQuote struct {
 }
 
 func ParseListItemQuote(quote string) ListItemQuote {
-	marker, width := LeadingBlockMarker(quote)
+	block, ok := leadingSyntaxBlock(quote)
+	if !ok {
+		return ListItemQuote{}
+	}
+	marker, width := blockMarkerOf(quote, block)
 	if marker.Kind != MarkerOrdered && marker.Kind != MarkerBullet {
 		return ListItemQuote{}
 	}
 	item := ListItemQuote{Kind: marker.Kind, Text: quote[width:]}
-	if box := listItemTaskBox.FindStringSubmatch(item.Text); box != nil {
-		checked := box[1] != " "
-		item.Checked = &checked
-		item.Text = item.Text[len(box[0]):]
+	listItem := &block.Children[0]
+	if listItem.Checked != nil && len(listItem.Children) > 0 {
+		paragraph := &listItem.Children[0]
+		if text, placed := firstPlacedChild(paragraph); placed {
+			checked := *listItem.Checked
+			item.Checked = &checked
+			item.Text = strings.TrimLeft(quote[text.From:], " \t\r\n")
+		}
 	}
 	return item
 }
@@ -1067,7 +1066,7 @@ func markupInRange(marks []inlineMarkup, span range16) inlineMarkup {
 }
 
 func quoteNotFound(doc *Node, quote string) error {
-	if marker := atxHeadingMarker.FindString(quote); marker != "" {
+	if marker := HeadingMarker(quote); marker != "" {
 		quote = quote[len(marker):]
 	} else if item := ParseListItemQuote(quote); item.Text != "" {
 		quote = item.Text

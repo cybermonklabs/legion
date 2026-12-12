@@ -2932,10 +2932,19 @@ func escapedMarkerExample(with string, width int) (string, error) {
 		return "", err
 	}
 	marker, wrote := strings.CutSuffix(strings.TrimSuffix(written, "\n"), word)
-	if !wrote || marker == with[indent:width] {
-		return "`" + with + "`", nil
+	example := with
+	if wrote && marker != with[indent:width] {
+		example = with[:indent] + marker + with[width:]
 	}
-	return "`" + with[:indent] + marker + with[width:] + "`", nil
+	code, err := pmdoc.Render(&pmdoc.Node{Type: "doc", Children: []*pmdoc.Node{{
+		Type: "paragraph", Children: []*pmdoc.Node{{
+			Type: "text", Text: example, Marks: []pmdoc.Mark{{Type: "inlineCode"}},
+		}},
+	}}})
+	if err != nil {
+		return "", err
+	}
+	return strings.TrimSuffix(code, "\n"), nil
 }
 
 // invalidSchemaOp reports a tree operation that would leave a container outside

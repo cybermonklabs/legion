@@ -592,7 +592,10 @@ func parseTableRows(markdown string, width int, budget *WriteBudget) ([]*Node, b
 	// blank lines skipped above, so it numbers its lines from the caller's: a refusal names the line
 	// in the insert's own markdown. Those two lines are the server's, so they charge the write's
 	// element budget nothing, and no refusal of its elements names one.
-	header := syntheticTableHeader(width)
+	header, err := syntheticTableHeader(width)
+	if err != nil {
+		return nil, false, err
+	}
 	firstLine := 1 + strings.Count(markdown[:start], "\n") - strings.Count(header, "\n")
 	reading, err := readMarkdown(header+markdown[start:end]+"\n", readOptions{
 		frontmatter: true, budget: budget, at: origin{line: firstLine, server: len(header)}, syntax: true,
@@ -632,14 +635,16 @@ func rowsDelimited(syntax *SyntaxNode) bool {
 	return true
 }
 
-func syntheticTableHeader(width int) string {
-	headers := make([]string, width)
-	delimiters := make([]string, width)
-	for index := range headers {
-		headers[index] = "header"
-		delimiters[index] = "---"
+func syntheticTableHeader(width int) (string, error) {
+	cells := make([]*Node, width)
+	for index := range cells {
+		cells[index] = &Node{Type: "table_header", Children: []*Node{{
+			Type: "paragraph", Children: []*Node{{Type: "text", Text: "header"}},
+		}}}
 	}
-	return "| " + strings.Join(headers, " | ") + " |\n| " + strings.Join(delimiters, " | ") + " |\n"
+	return Render(&Node{Type: "doc", Children: []*Node{{
+		Type: "table", Children: []*Node{{Type: "table_header_row", Children: cells}},
+	}}})
 }
 
 // opensWithAParagraph reports whether this typed block's schema content begins with a paragraph,

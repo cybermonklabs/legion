@@ -9,9 +9,9 @@ import (
 func TestEscapedMarkerExampleKeepsBackticksInsideOneCodeSpan(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
-		with string
+		with  string
 		width int
-		want string
+		want  string
 	}{
 		{"- use `config`", 2, "\\- use `config`"},
 		{"3. end`", 3, "3\\. end`"},
@@ -29,7 +29,7 @@ func TestEscapedMarkerExampleKeepsBackticksInsideOneCodeSpan(t *testing.T) {
 			t.Fatalf("example %q reads as %#v; want one code span", written, doc)
 		}
 		node := doc.Children[0].Children[0]
-		if node.Type != "text" || node.Text != row.want || len(node.Marks) != 1 || node.Marks[0].Type != "code" {
+		if node.Type != "text" || node.Text != row.want || len(node.Marks) != 1 || node.Marks[0].Type != "inlineCode" {
 			t.Errorf("example %q reads as %#v; want code %q", written, node, row.want)
 		}
 	}

@@ -60,6 +60,10 @@ func LeadingBlockMarker(markdown string) (BlockMarker, int) {
 	if !ok {
 		return BlockMarker{}, 0
 	}
+	return blockMarkerOf(markdown, block)
+}
+
+func blockMarkerOf(markdown string, block *mdengine.SyntaxNode) (BlockMarker, int) {
 	switch block.Type {
 	case "heading":
 		if text, ok := firstPlacedChild(block); ok && markdown[block.From] == '#' && block.Depth != nil {
@@ -249,6 +253,9 @@ func SetHeadingLevel(doc *Node, position, level int) (*Node, error) {
 // heading opening at the quote's start and holding text, up to where its text starts. The level is
 // not matched, only the heading-ness.
 func HeadingMarker(quote string) string {
+	if !strings.HasPrefix(quote, "#") {
+		return ""
+	}
 	block, ok := leadingSyntaxBlock(quote)
 	if !ok || block.Type != "heading" || block.From != 0 || quote[0] != '#' {
 		return ""
