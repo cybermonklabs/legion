@@ -246,7 +246,8 @@ filegroup(
 )
 
 # Files the tests of other packages read, each named in the data of that test, and the step
-# targets of //.github/ci/jobs (the release-path and notices checks of lint).
+# targets of //.github/ci/jobs (the release-path and notices checks of lint). The release targets
+# file is also //packages/envoy:pack_envoy_binaries's.
 # keep
 exports_files(
     [
@@ -258,10 +259,12 @@ exports_files(
         "//.github/ci/jobs:__pkg__",
         "//.github/scripts:__pkg__",
         "//packages/daemon/cmd/legion:__pkg__",
+        "//packages/envoy:__pkg__",
     ],
 )
 
-# The step targets of //.github/ci/jobs: envoy-go-build's migration lint reads this configuration.
+# The step targets of //.github/ci/jobs: envoy-go-build's migration lint reads this configuration,
+# as does its target, //packages/envoy:squawk_migrations.
 # keep
 exports_files(
     [
@@ -269,6 +272,7 @@ exports_files(
     ],
     visibility = [
         "//.github/ci/jobs:__pkg__",
+        "//packages/envoy:__pkg__",
     ],
 )
 
@@ -406,7 +410,8 @@ exports_files(
 )
 
 # Files the harnesses of .github/scripts read, each named in the data of the harness that reads it,
-# and the step targets of //.github/ci/jobs, whose steps read the same files.
+# and the step targets of //.github/ci/jobs, whose steps read the same files; and
+# //packages/envoy:squawk_migrations, which reads Squawk's image from .github/ci-images.yaml.
 # keep
 exports_files(
     [
@@ -433,6 +438,7 @@ exports_files(
     visibility = [
         "//.github/ci/jobs:__pkg__",
         "//.github/scripts:__pkg__",
+        "//packages/envoy:__pkg__",
     ],
 )
 
@@ -670,7 +676,8 @@ exports_files(
 )
 
 # Every architecture note, which envoy-go-build's architecture-check step judges whole
-# (.github/actions/architecture-check/action.yml, inputs.path.default), which lint's boundary step
+# (.github/actions/architecture-check/action.yml, inputs.path.default), as its target
+# //packages/envoy/cmd/architecture-check:architecture_notes does, which lint's boundary step
 # reads the module notes among (//.github/ci/jobs:lint_boundary_steps, and its target,
 # //.github/scripts:dispatch_boundary), and which the tests of cmd/dispatch-modules and
 # internal/dispatch/tables read in the checkout.
@@ -681,6 +688,7 @@ filegroup(
     visibility = [
         "//.github/ci/jobs:__pkg__",
         "//.github/scripts:__pkg__",
+        "//packages/envoy/cmd/architecture-check:__pkg__",
         "//packages/envoy/cmd/dispatch-modules:__pkg__",
         "//packages/envoy/internal/dispatch/tables:__pkg__",
     ],
@@ -688,7 +696,8 @@ filegroup(
 
 # Every spec file, which envoy-go-build's spec-check step judges whole
 # (.github/actions/spec-check/action.yml, inputs.path.default; allow_empty until main holds one),
-# and whose program checks rule 19 (m) of check-workflow-files.sh reads.
+# as its target //packages/envoy/cmd/spec-check:spec_files does, and whose program checks rule
+# 19 (m) of check-workflow-files.sh reads.
 # keep
 filegroup(
     name = "dispatch_spec",
@@ -699,6 +708,7 @@ filegroup(
     visibility = [
         "//.github/ci/jobs:__pkg__",
         "//.github/scripts:__pkg__",
+        "//packages/envoy/cmd/spec-check:__pkg__",
     ],
 )
 

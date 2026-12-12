@@ -1,3 +1,4 @@
+load("@bazel_skylib//rules:build_test.bzl", "build_test")  # keep
 load("//bazel/go:defs.bzl", "all_files", "go_vet_darwin")  # keep
 load("//bazel/go:srcs.bzl", "go_srcs")  # keep
 load("//bazel/sh:defs.bzl", "step_test")  # keep
@@ -1147,6 +1148,156 @@ go_vet_darwin(
     name = "go_vet_darwin",
     deadline = 1800,
     tags = ["x86_64"],
+)
+
+# Job envoy-go-build: its step "Check Go formatting" (.github/workflows/ci-job-envoy-go-build.yaml),
+# as the step runs it: `gofmt -l packages/envoy` from the root, which fails naming each file gofmt
+# would change. The host gofmt is setup-go's, the release go.mod names. Its data are the module's
+# tree, every file gofmt reads. .github/ci-notes/ci-job-envoy-go-build.md names this label.
+# keep
+step_test(
+    name = "gofmt",
+    command = [
+        "bash",
+        "-c",
+        "unformatted=$$(gofmt -l packages/envoy); if [ -n \"$$unformatted\" ]; then " +
+        "echo '::error::gofmt -l lists files that are not gofmt-formatted; run gofmt -w on them:'; " +
+        "echo \"$$unformatted\"; exit 1; fi",
+    ],
+    data = [":tree"],
+    tags = [
+        "no-sandbox",
+        "x86_64",
+    ],
+)
+
+# Job envoy-go-build: its step "Pack envoy binaries" (.github/workflows/ci-job-envoy-go-build.yaml),
+# as the step runs it from this directory (scripts/pack-envoy-binaries.sh): for each envoy target of
+# .github/go-release-targets.json, the host go's GOOS=linux build of ./cmd/listener, its
+# THIRD_PARTY_NOTICES and the release's archive, which go to the test's outputs in place of the
+# step's out/pr-artifacts. x86_64, as the job: only there does the build give the release's own
+# pair (.github/workflows/release-envoy-listener.yaml). .github/ci-notes/ci-job-envoy-go-build.md
+# names this label.
+# keep
+step_test(
+    name = "pack_envoy_binaries",
+    timeout = "long",
+    command = [
+        "bash",
+        "scripts/pack-envoy-binaries.sh",
+        "$${TEST_UNDECLARED_OUTPUTS_DIR}/pr-artifacts",
+    ],
+    data = [
+        ":listener_go_srcs",
+        "//:.github/go-release-targets.json",
+        "//:go_work",
+        "//packages/envoy/scripts:pack-envoy-binaries.sh",
+        "//scripts:go-third-party-notices.sh",
+    ],
+    directory = "packages/envoy",
+    tags = [
+        "no-sandbox",
+        "requires-network",
+        "x86_64",
+    ],
+)
+
+# Job envoy-go-build: its step "Check that envoy-dispatch links every package that declares an
+# operating limit" (.github/workflows/ci-job-envoy-go-build.yaml), as the step runs it from the
+# root: .github/scripts/check-operating-limits-linked.sh, which lists the tracked
+# operating_limits.go files with git and the packages ./cmd/dispatch links with the host go.
+# keep
+step_test(
+    name = "operating_limits_linked",
+    command = [
+        "bash",
+        ".github/scripts/check-operating-limits-linked.sh",
+    ],
+    data = [
+        ":tree",
+        "//.github/scripts:check-operating-limits-linked.sh",
+        "//:go_work",
+    ],
+    tags = [
+        "no-sandbox",
+        "requires-network",
+        "x86_64",
+    ],
+)
+
+# Job envoy-go-build: its step "Lint the migrations this change adds with Squawk"
+# (.github/workflows/ci-job-envoy-go-build.yaml), as the step runs it
+# (scripts/squawk-migrations-check.sh): .github/scripts/squawk-migrations.sh over the migrations
+# added since the base, the commit the change lands onto (LEGION_BASE_SHA), with Squawk's image of
+# .github/ci-images.yaml run through Docker, and the step's 3-minute bound. x86_64, as the job:
+# the image is published for linux/amd64 alone.
+# keep
+step_test(
+    name = "squawk_migrations",
+    command = [
+        "bash",
+        "packages/envoy/scripts/squawk-migrations-check.sh",
+        "$${LEGION_BASE_SHA}",
+    ],
+    data = [
+        ":tree",
+        "//:.github/ci-images.yaml",
+        "//:.squawk.toml",
+        "//.github/scripts:squawk-migrations.sh",
+        "//packages/envoy/scripts:squawk-migrations-check.sh",
+    ],
+    deadline = 180,
+    env_inherit = ["LEGION_BASE_SHA"],
+    tags = [
+        "no-sandbox",
+        "requires-network",
+        "x86_64",
+    ],
+)
+
+# Job envoy-go-build: its step "Check that no migration a database may have run is edited without
+# its replaces line" (.github/workflows/ci-job-envoy-go-build.yaml), as the step runs it from the
+# root: the edited-migrations command with `--base`, the commit the change lands onto
+# (LEGION_BASE_SHA), which reads the migrations at that commit and in the tree through git. `env`
+# runs the command by its runfiles path, which checkout.sh expands.
+# keep
+step_test(
+    name = "edited_migrations",
+    command = [
+        "env",
+        "$${TEST_SRCDIR}/_main/$(rootpath //packages/envoy/internal/pgmigrate/cmd/edited-migrations)",
+        "--base",
+        "$${LEGION_BASE_SHA}",
+    ],
+    data = [
+        ":tree",
+        "//packages/envoy/internal/pgmigrate/cmd/edited-migrations",
+    ],
+    env_inherit = ["LEGION_BASE_SHA"],
+    tags = [
+        "no-sandbox",
+        "x86_64",
+    ],
+)
+
+# Job envoy-go-build: its step "Build envoy services" (.github/workflows/ci-job-envoy-go-build.yaml,
+# the unit envoy-go-build/services, which bazel build ran): the services, and the four envoy
+# packages whose listener calls listenerwire's clients test type-checks with go list -deps -export,
+# each built, as a test, so a leg's bazel test checks that they compile. //:bazel_pins is among
+# them because build_test takes no data, and every test target holds the pins.
+# keep
+build_test(
+    name = "services_build_test",
+    tags = ["x86_64"],
+    targets = [
+        "//:bazel_pins",
+        "//packages/envoy/cmd/dispatch",
+        "//packages/envoy/cmd/listener",
+        "//packages/envoy/internal/cipher/wake",
+        "//packages/envoy/internal/dispatch/envoy",
+        "//packages/envoy/internal/testnats/cmd/refillrig",
+        "//packages/envoy/loadtest/listenerclient",
+    ],
 )
 
 # The Go server's binaries the Dispatch browser suite runs (dispatch-browser.yaml's binaries job

@@ -148,6 +148,8 @@ go_test(
         "tailnet_joined_test.go",
         "tailnet_service_test.go",
     ],
+    # After its tests pass, the component-input proof over this run's test.xml (check).
+    check = "//packages/envoy/infra/scripts:component_inputs_check",  # keep
     data = glob(["testdata/**"]) + [
         "//packages/envoy:listener_go_srcs",  # keep
         "//packages/envoy/cmd/dispatch:testdata/signin-domain-vectors.json",  # keep
