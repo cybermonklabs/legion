@@ -601,6 +601,7 @@ harness_test(
         "go-tagged-tests.sh",
         "go-vet-tool.sh",
         "go_build_tags.py",
+        "go_legs.py",
         "test-lib.sh",
         "//bazel/go:defs.bzl",
         "//packages/envoy/cmd/listener:test_files",

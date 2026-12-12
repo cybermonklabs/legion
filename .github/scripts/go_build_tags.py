@@ -13,7 +13,7 @@ substitution drops trailing empty lines and with them a last set with no tag:
     cd packages/envoy && flags=$(python3 ../../.github/scripts/go_build_tags.py . darwin arm64)
     tool=$(go env GOTOOLDIR)/vet
     while IFS= read -r flag; do
-      GOOS=darwin GOARCH=arm64 GO_VET_TOOL="$tool" go vet -vettool=../../.github/scripts/go-vet-tool.sh "$flag" ./...
+      GOOS=darwin GOARCH=arm64 CGO_ENABLED=0 GO_VET_TOOL="$tool" go vet -vettool=../../.github/scripts/go-vet-tool.sh "$flag" ./...
     done <<< "$flags"
 
 The first set is every tag a build constraint of the module names. Then, for each file no set
@@ -82,6 +82,12 @@ GO_VARIABLE = re.compile(
 GO_LOCATIONS = frozenset({"GIT_ALLOW_PROTOCOL", "GOAUTH", "GOCACHE", "GOINSECURE", "GOMODCACHE",
                           "GONOPROXY", "GONOSUMDB", "GOPATH", "GOPRIVATE", "GOPROXY", "GOSUMDB",
                           "GOTMPDIR", "GOVCS"})
+# The C toolchain a cgo compile runs: the compiler names and the flags each passes. They choose
+# no file of a listing, but a listing that compiles, as `go test -list .` compiles the test binary,
+# needs a compiler that builds the package: v8go's C++ (packages/envoy's mdengine) builds only with
+# the pinned clang and these flags, and the host's g++ refuses its -stdlib=libc++.
+CGO_TOOLCHAIN = frozenset({"AR", "CC", "CXX", "CGO_CFLAGS", "CGO_CPPFLAGS", "CGO_CXXFLAGS",
+                           "CGO_ENABLED", "CGO_LDFLAGS"})
 
 
 def go_environment() -> dict:
@@ -92,6 +98,13 @@ def go_environment() -> dict:
            if name in GO_LOCATIONS or not GO_VARIABLE.fullmatch(name)}
     env["GOENV"] = "off"
     return env
+
+
+def cgo_toolchain_environment() -> dict:
+    """The caller's C toolchain, CGO_TOOLCHAIN's names this process holds, for a go command that
+    compiles what the caller's own run compiles: the run's CGO_ENABLED also decides which files a
+    package holds, so the compile lists the files the run builds."""
+    return {name: value for name, value in os.environ.items() if name in CGO_TOOLCHAIN}
 
 
 def go(module: Path, args: list, **env) -> str:

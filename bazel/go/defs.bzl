@@ -139,6 +139,12 @@ def go_vet_darwin(name, data = [], tags = []):
     caches each package's vet under, so a package that two sets build alike is vetted once (that
     script says why).
 
+    It vets the module's non-cgo build for darwin: CGO_ENABLED=0 on the vet command. Go turns cgo
+    off when it cross-compiles with no C compiler for the target, so this vet never had cgo, and no
+    runner has a darwin C compiler. A job that installs the pinned LLVM for Linux exports
+    CGO_ENABLED=1 and CC; without the setting here, that Linux clang would compile runtime/cgo for
+    darwin and refuse the darwin -arch flag.
+
     Args:
       name: the target's name.
       data: the trees of the other modules the module imports.
@@ -157,7 +163,7 @@ def go_vet_darwin(name, data = [], tags = []):
             "tool=$$(go env GOTOOLDIR)/vet; " +
             "flags=$$(python3 " + root + ".github/scripts/go_build_tags.py . darwin arm64); " +
             "while IFS= read -r flag; do echo \"Vetting for darwin with $$flag\"; " +
-            "GOOS=darwin GOARCH=arm64 GO_VET_TOOL=\"$$tool\" go vet -vettool=" + root +
+            "GOOS=darwin GOARCH=arm64 CGO_ENABLED=0 GO_VET_TOOL=\"$$tool\" go vet -vettool=" + root +
             ".github/scripts/go-vet-tool.sh \"$$flag\" ./...; done <<< \"$$flags\"",
         ],
         data = [

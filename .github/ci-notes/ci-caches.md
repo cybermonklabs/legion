@@ -810,6 +810,12 @@ the host go, read the entry, and of envoy-infra-go's the host go builds its live
 The darwin vet is in the fill because envoy-infra-build's `:go_vet_darwin` target runs it on the
 host go, and built cold it takes minutes of that job's 32.
 
+The live-tag vet reaches mdengine through core's natslive tests, so the fill and each of its
+readers (envoy-infra-build, envoy-infra-go and release-envoy-infra.yaml's build) run
+`.github/actions/install-llvm` first: each writes the engine bundle and builds cgo objects under
+the same compiler path and flags, which those objects' cache keys hold. The darwin vet sets
+`CGO_ENABLED=0`, as `go_vet_darwin` does, so that exported Linux toolchain never reaches it.
+
 ## What envoy-infra-superseded deletes
 
 The envoy-infra-superseded job deletes the go-envoy-infra entries the envoy-infra fill superseded,

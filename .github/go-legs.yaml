@@ -134,6 +134,7 @@ packages/envoy:
       - internal/dispatch/events                # 17 s
       - internal/dispatch/access                # 9 s
       - internal/dispatch/pmdoc/schemanodes     # 8 s
+      - internal/dispatch/mdengine
       - internal/dispatch/deliveryaudit         # 6 s
       - internal/dispatch/tables
       - cmd/dispatch-modules

@@ -3395,6 +3395,12 @@ install and one bundle build. Bazel builds the same bundle in
 `//packages/envoy/internal/dispatch/mdengine:engine_js`, and the Envoy Docker build in its web
 stage.
 
+The envoy-infra module reaches mdengine only through core's natslive tests, which import
+`internal/dispatch/delivery` and host-build `cmd/dispatch` (`dispatch_permissions_live_test.go`).
+So `envoy-infra-go` (that test's host build), `envoy-infra-build` (`go_vet_live`, a host vet of
+the live tags), its `go-envoy-infra` fill and `release-envoy-infra.yaml`'s live-tag vet each run
+the action. The heldport wrapper, the release binaries and the untagged tests do not reach it.
+
 The browser binaries job and its fill do not export the variables; their build lines name them.
 The other binaries there, the session-stall builds of commands other than Dispatch, the release
 builds, and the daemon's `legion` keep `CGO_ENABLED=0`.

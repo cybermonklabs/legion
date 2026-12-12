@@ -92,6 +92,10 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
+      # The live-tag vet below reaches mdengine through core's natslive tests. The release
+      # binaries stay CGO_ENABLED=0 on their own lines.
+      # why: .github/ci-notes/ci.md#one-clang-for-every-markdown-engine-build
+      - uses: ./.github/actions/install-llvm
       - id: setup-go
         uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
