@@ -192,6 +192,38 @@ var (
 	issueLastEventUpsertGuard = store.IssueLastEventOnConflict("stored")
 )
 
+// appendSQL is queueAppend's statement, whose parts its comments describe, built from the stored
+// payload, logins and closed_at expressions of the event's kind: $8 is the batch's pending mark
+// (store.WriteBatch.ResolvedPriorityPending) and the logins take $9 on. A withdrawal is for
+// Dispatch readers only. It must not appear owed to an older outbox lease holder during a roll, so
+// the insert settles it without a destination.
+func appendSQL(storedPayload, storedLogins, storedClosedAt string) string {
+	return `
+		with appended as (
+			insert into events (issue_key, artifact_id, project_key, seq, type, actor, payload, notify, published_at, issue_list)
+			values ($1, $2, $3, ` + nextOwnerSeq + `, $4, $5, ` + storedPayload + `, $7,
+				case when $4 = 'message.withdrawn' then now() end, ` + issueListColumn + `)
+			returning id, seq, created_at, ` + storedLogins + ` as thread_logins, ` + storedClosedAt + ` as closed_at, issue_list
+		), issue as (
+			update issues set last_seq = appended.seq, last_event_at = appended.created_at, last_event_at_seq = appended.seq,
+				updated_at = greatest(issues.updated_at, appended.created_at)
+			from appended where issues.key = $1
+			returning issues.key, issues.project_key, appended.id
+		), issue_last as (
+			insert into issue_last_event as stored (key, project_key, last_event_id)
+			select issue.key, issue.project_key, greatest(coalesce(
+				(select s.last_event_id from issue_last_event s where s.key = issue.key), ` + issueRowNewestEvent + `), issue.id)
+			from issue
+			` + issueLastEventUpsertGuard + `
+		), artifact as (
+			update artifacts set last_seq = appended.seq from appended where artifacts.id = $2
+		), project as (
+			update projects set last_seq = appended.seq from appended where projects.key = $3
+		)
+		select id, seq, created_at, thread_logins, closed_at, issue_list from appended
+	`
+}
+
 // QueueAppend queues e's append on a write phase's batch: its owner's lock and row
 // (store.QueueOwnerRow), which take the transaction's id, and the insert, which takes the next sequence
 // from the owner row as it stands when the insert runs and advances the row's last_seq (and an
@@ -296,8 +328,12 @@ func (b *Broker) queueAppend(batch *store.WriteBatch, e model.Event, logins *Log
 	// its own with what it leaves.
 	storedPayload, storedLogins, storedClosedAt := `$6`, `null::jsonb`, `null::timestamptz`
 	baseArgs := []any{e.IssueKey, e.ArtifactID, e.ProjectKey, e.Type, actor, payload, e.Notify, false}
+	firstLoginParameter := 9
+	if GateControl {
+		baseArgs, firstLoginParameter = baseArgs[:7], 8
+	}
 	if logins != nil {
-		loginsSQL, loginsArgs := logins.SQL(9)
+		loginsSQL, loginsArgs := logins.SQL(firstLoginParameter)
 		storedPayload = `$6::jsonb || jsonb_build_object('thread_logins', (` + loginsSQL + `))`
 		storedLogins = `payload->'thread_logins'`
 		baseArgs = append(baseArgs, loginsArgs...)
@@ -311,43 +347,30 @@ func (b *Broker) queueAppend(batch *store.WriteBatch, e model.Event, logins *Log
 		storedPayload = `jsonb_set(` + storedPayload + `, '{closed_at}', ` + ownerClosedAtJSON + `)`
 		storedClosedAt = `(payload->>'closed_at')::timestamptz`
 	}
-	// A withdrawal is for Dispatch readers only. It must not appear owed to an older
-	// outbox lease holder during a roll, so settle it in the insert without a destination.
-	batch.QueueBuilt("", `
-		with appended as (
-			insert into events (issue_key, artifact_id, project_key, seq, type, actor, payload, notify, published_at, issue_list)
-			values ($1, $2, $3, `+nextOwnerSeq+`, $4, $5, `+storedPayload+`, $7,
-				case when $4 = 'message.withdrawn' then now() end, `+issueListColumn+`)
-			returning id, seq, created_at, `+storedLogins+` as thread_logins, `+storedClosedAt+` as closed_at, issue_list
-		), issue as (
-			update issues set last_seq = appended.seq, last_event_at = appended.created_at, last_event_at_seq = appended.seq,
-				updated_at = greatest(issues.updated_at, appended.created_at)
-			from appended where issues.key = $1
-			returning issues.key, issues.project_key, appended.id
-		), issue_last as (
-			insert into issue_last_event as stored (key, project_key, last_event_id)
-			select issue.key, issue.project_key, greatest(coalesce(
-				(select s.last_event_id from issue_last_event s where s.key = issue.key), `+issueRowNewestEvent+`), issue.id)
-			from issue
-			`+issueLastEventUpsertGuard+`
-		), artifact as (
-			update artifacts set last_seq = appended.seq from appended where artifacts.id = $2
-		), project as (
-			update projects set last_seq = appended.seq from appended where projects.key = $3
-		)
-		select id, seq, created_at, thread_logins, closed_at, issue_list from appended
-	`, func() ([]any, error) {
-		baseArgs[7] = batch.ResolvedPriorityPending()
-		return baseArgs, nil
-	}).QueryRow(func(row pgx.Row) error {
+	var queued store.Queued
+	if GateControl {
+		queued = batch.Queue("", controlAppendSQL(storedPayload, storedLogins, storedClosedAt), baseArgs...)
+	} else {
+		queued = batch.QueueBuilt("", appendSQL(storedPayload, storedLogins, storedClosedAt), func() ([]any, error) {
+			baseArgs[7] = batch.ResolvedPriorityPending()
+			return baseArgs, nil
+		})
+	}
+	queued.QueryRow(func(row pgx.Row) error {
 		var threadLogins []string
 		var closedAt *time.Time
-		var issueList []byte
-		if err := row.Scan(&event.ID, &event.Seq, &event.CreatedAt, &threadLogins, &closedAt, &issueList); err != nil {
-			return fmt.Errorf("insert event: %w", err)
-		}
-		if err := event.ScanIssueList(issueList); err != nil {
-			return err
+		if GateControl {
+			if err := row.Scan(&event.ID, &event.Seq, &event.CreatedAt, &threadLogins, &closedAt); err != nil {
+				return fmt.Errorf("insert event: %w", err)
+			}
+		} else {
+			var issueList []byte
+			if err := row.Scan(&event.ID, &event.Seq, &event.CreatedAt, &threadLogins, &closedAt, &issueList); err != nil {
+				return fmt.Errorf("insert event: %w", err)
+			}
+			if err := event.ScanIssueList(issueList); err != nil {
+				return err
+			}
 		}
 		if logins != nil {
 			withLogins, err := withThreadLogins(event.Payload, threadLogins)

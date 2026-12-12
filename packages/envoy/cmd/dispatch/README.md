@@ -100,6 +100,7 @@ Each item below names a variable, then its purpose.
   and `POST /api/v1/writes/_test/slow` `{method, path, delay_ms}` makes every keyed run of that method and exact path wait `delay_ms` once its key is claimed.
   The first four act on every process serving the database, whichever one the call reached (Running more than one process, below), and the flag costs each process one more Postgres connection outside the shared pool, the one those hooks listen on.
   A hook answers at its `/api/v1` path and at `/api/v2/_test/` followed by that path without `/api/v1` and without its `/_test` segment (`POST /api/v2/_test/live/disconnect`, `POST /api/v2/_test/artifacts/{id}/outside-schema`), mounted only with this flag, and the `/api/v1` path ends with `/api/v1` (`DISPATCH_API_V1_END`, above).
+  A server built with `-tags gatecontrol` refuses startup without it (Tests, below).
   Leave unset in every real deployment.
 
 - `DISPATCH_DEV_SIGNIN`
@@ -10818,3 +10819,14 @@ DISPATCH_PREVIOUS_BUILD="$TMPDIR/dispatch-previous" DISPATCH_FIRST_ROLLOUT_BUILD
 ```
 
 "Two builds at once", above, says what the two-build test runs and why it needs the first-rollout and rank-first builds.
+
+`go build -tags gatecontrol ./cmd/dispatch` builds the write-cost gate's control server (`events.GateControl`); a build without the tag holds none of what follows.
+Its event append sends the statement with no `issue_list` member and no upsert of `issue_last_event`, and reads no `issue_resolved`, and its boot runs no fill of `issue_last_event` or of `issue_resolved`'s ancestors and copies, and logs that it does not.
+So it serves a database that has no `issue_last_event` and none of the columns `20261208100000` and `20261210120000` add to `issue_resolved`, once that database's triggers and `issue_resolved_recompute` write none of them; it keeps `events.issue_list`, which the log's readers read and its appends leave null.
+It refuses startup without `DISPATCH_TEST_HOOKS=1`.
+The commands above build without the tag, so its two tests run apart, each by name:
+
+```sh
+go test -tags gatecontrol -count=1 -run TestTheControlAppendWritesTheBaseRowOnTheControlSchema ./internal/dispatch/events
+go test -tags gatecontrol -count=1 -run TestTheGateControlBuildBootsOnlyUnderTheTestHooks ./cmd/dispatch
+```

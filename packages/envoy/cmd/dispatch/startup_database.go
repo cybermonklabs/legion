@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/dashboard"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/files"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -150,7 +151,11 @@ func (startup *startupState) openDatabase() {
 	// pod, stops the rollout and leaves the old pods serving: the /api/v2 issue lists read the
 	// table with no test of a fill, so a process that served over an unfilled table would order
 	// every earlier issue that has no row as one with no event.
-	if filled, err := database.FillIssueLastEventIDs(ctx); err != nil {
+	// The gatecontrol build serves a database without the table, so it fills nothing
+	// (events.GateControl).
+	if events.GateControl {
+		slog.Warn(gateControlLine)
+	} else if filled, err := database.FillIssueLastEventIDs(ctx); err != nil {
 		slog.Error("dispatch: fill issue_last_event for the events stored before this release", "error", err)
 		os.Exit(1)
 	} else if filled > 0 {
@@ -367,6 +372,10 @@ func publishDashboard(ctx context.Context, pool *store.Pool, webDistDir string, 
 // makes every element its block schema stages for the next version creatable
 // (pmdoc.CreateStagedForTest).
 const createStagedLine = "dispatch: this test process creates the elements its block schema stages for the next version"
+
+// gateControlLine is the line the gatecontrol build (events.GateControl), the write-cost gate's
+// control server, logs at boot in place of the fill of issue_last_event.
+const gateControlLine = "dispatch: this gatecontrol build appends each event with no issue_list and no issue_last_event row, and runs no fill of issue_last_event or of issue_resolved's ancestors and copies"
 
 // searchFillDeferredLine is the line a process logs once at boot when DISPATCH_SEARCH_FILL=off
 // keeps it from starting the keyword fill.

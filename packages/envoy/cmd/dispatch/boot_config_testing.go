@@ -1,17 +1,23 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"strings"
 	"time"
 
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/dispatch/embedqueue"
+	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/textversions"
 )
 
 func resolveBootTestSettings(env settingValues, boot bootConfig) (bootConfig, error) {
+	// The gatecontrol build's appends leave out what the issue lists read (events.GateControl).
+	if events.GateControl && !boot.TestHooksEnabled {
+		return bootConfig{}, errors.New("DISPATCH_TEST_HOOKS=1 required with the gatecontrol build, whose event appends write no issue_list and no issue_last_event row")
+	}
 	for _, setting := range []struct {
 		name   string
 		target *time.Duration
