@@ -93,7 +93,7 @@ type Options struct {
 	// RaiseStaleRefresh raises the automatic stale-plugin refresh of the claim token, for the pass
 	// or the request trigger names (the daemon's raiseStaleRefresh, which raises it only for a
 	// claim its stale-plugin lane takes by the lane's own rule, and posts it to the claim's
-	// machine, which decides it on its own feed after the request that raised it is answered). The
+	// machine, which decides it on its own feed). The
 	// activity route raises it once a stale claim's process reports that nothing of its own runs,
 	// so the refresh is decided outside the reporter's request. Nil raises nothing.
 	RaiseStaleRefresh func(token claim.Token, trigger string)
