@@ -30,6 +30,7 @@ import {
   type ModResultValue,
   resolveModSocketPath,
 } from "../hooks/mod-protocol"
+import { shorterInterval } from "./shorter-interval"
 
 /** How long a `request()` waits for the mod's answer when the caller names no bound. A `$` call
  *  of the mod's is the engine's own work, and a `session.message` can wait for a turn already
@@ -51,6 +52,13 @@ const MOD_EVENT_BUFFER = 2_048
 /** The `Host` of every request on the socket: over a Unix socket the host names nothing, and both
  *  sides use the link's own name so a stray request is recognisable. */
 const MOD_HOST = new URL(MOD_URL_BASE).host
+
+/** The variable that names a shorter hold of `POST /requests` than `MOD_POLL_HOLD_MS`
+ *  (`shorterInterval`). Claude Code run headless (`claude -p`) waits for the mod's poll in flight
+ *  before it starts a turn queued behind another and before it exits (measured on 2.1.311), so
+ *  each such moment costs it up to one hold. The real-binary rows that run Claude Code with Envoy
+ *  on, and start and end many such processes, name a short hold here. */
+export const MOD_POLL_HOLD_VARIABLE = "CLAUDE_ENVOY_MOD_POLL_HOLD_MS"
 
 /** No answer from the mod: the request may have run before its acknowledgment was lost. */
 export class ModRequestUnansweredError extends Error {
@@ -337,11 +345,14 @@ export async function startModLink(options: ModLinkOptions): Promise<ModLink> {
     ((text: string): void => {
       process.stderr.write(`claude-envoy: ${text}\n`)
     })
+  const holdMs = shorterInterval(options.env, MOD_POLL_HOLD_VARIABLE, MOD_POLL_HOLD_MS, warn)
   let instance: string | undefined
   let reportedSessionId: string | undefined
   let lastPollAt = 0
   let closed = false
 
+  // Two of the default hold's length whatever hold `MOD_POLL_HOLD_VARIABLE` names, so a short
+  // hold leaves when the link counts as connected, and the delivery modes read off it, as they are.
   const isConnected = (): boolean =>
     !closed && (held.size > 0 || Date.now() - lastPollAt < MOD_POLL_HOLD_MS * 2)
 
@@ -469,7 +480,7 @@ export async function startModLink(options: ModLinkOptions): Promise<ModLink> {
       timer: setTimeout(() => {
         held.delete(poll)
         answerJson(response, 200, { requests: [] } satisfies ModRequestsBody)
-      }, MOD_POLL_HOLD_MS),
+      }, holdMs),
     }
     poll.timer.unref()
     held.add(poll)
