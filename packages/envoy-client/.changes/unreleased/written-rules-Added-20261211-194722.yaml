@@ -1,11 +1,14 @@
 kind: Added
 body: |-
+  Mark plugin-generated delivery replies and a person's directly typed Dispatch writes
+  with their respective headers. Do not pass the person-typed flag to child processes.
   When Dispatch enables the written-rules refusal, show the reader's rules before the first
-  agent ask, issue, comment or message in each compaction interval. Keep AskGate markers
-  for the retry. Append compaction records separately from state.json and claim each
-  interval with exclusive file creation, including simultaneous CLI processes. Failed
-  settings or rules requests let the write proceed. A person's typed call bypasses the
-  refusal without consuming the agent's interval or passing its flag to children.
+  agent ask, issue, comment or message in each main-context compaction interval.
+  Cache settings for ten minutes and keep AskGate markers for the retry.
+  Append compaction records separately from state.json and claim each interval with
+  exclusive file creation, including simultaneous CLI processes. Failed settings or rules
+  requests let the write proceed. A person's typed call bypasses the refusal without
+  consuming the agent's interval.
 time: 2026-12-11T19:47:22Z
 custom:
   Issue: written-rules

@@ -120,6 +120,12 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/api$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/openapifiles$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/reviewer$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/wordrecords$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/writingcheck$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/writingcheck/candidates$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/writingcheck/prose$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/writingcheck/reader$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/writingcheck/rules$
             - pkg: github.com/sjawhar/envoy/cmd/dispatch$
             - pkg: github.com/sjawhar/envoy/cmd/dispatch-seed$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/api/apitest$
@@ -173,8 +179,11 @@ linters:
             - '**/packages/envoy/internal/dispatch/api/**.go'
             - '**/packages/envoy/internal/dispatch/openapifiles/**.go'
             - '**/packages/envoy/internal/dispatch/reviewer/**.go'
+            - '**/packages/envoy/internal/dispatch/wordrecords/**.go'
+            - '**/packages/envoy/internal/dispatch/writingcheck/**.go'
             - '**/packages/envoy/internal/dispatch/api/broadcasts.go'
             - '!**/packages/envoy/internal/dispatch/api/apitest/**.go'
+            - '!**/packages/envoy/internal/dispatch/writingcheck/plainwords/**.go'
             - '!**/packages/envoy/internal/dispatch/api/apicode/**.go'
             - '!$test'
           deny:
@@ -212,6 +221,12 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/api$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/openapifiles$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/reviewer$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/wordrecords$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/writingcheck$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/writingcheck/candidates$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/writingcheck/prose$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/writingcheck/reader$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/writingcheck/rules$
             - pkg: github.com/sjawhar/envoy/cmd/dispatch$
             - pkg: github.com/sjawhar/envoy/cmd/dispatch-seed$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/api/apitest$
@@ -286,6 +301,12 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/api$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/openapifiles$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/reviewer$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/wordrecords$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/writingcheck$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/writingcheck/candidates$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/writingcheck/prose$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/writingcheck/reader$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/writingcheck/rules$
             - pkg: github.com/sjawhar/envoy/cmd/dispatch$
             - pkg: github.com/sjawhar/envoy/cmd/dispatch-seed$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/api/apitest$
@@ -353,6 +374,12 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/api$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/openapifiles$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/reviewer$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/wordrecords$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/writingcheck$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/writingcheck/candidates$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/writingcheck/prose$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/writingcheck/reader$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/writingcheck/rules$
             - pkg: github.com/sjawhar/envoy/cmd/dispatch$
             - pkg: github.com/sjawhar/envoy/cmd/dispatch-seed$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/api/apitest$
@@ -418,6 +445,12 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/api$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/openapifiles$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/reviewer$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/wordrecords$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/writingcheck$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/writingcheck/candidates$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/writingcheck/prose$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/writingcheck/reader$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/writingcheck/rules$
             - pkg: github.com/sjawhar/envoy/cmd/dispatch$
             - pkg: github.com/sjawhar/envoy/cmd/dispatch-seed$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/api/apitest$
@@ -472,6 +505,12 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/api$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/openapifiles$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/reviewer$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/wordrecords$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/writingcheck$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/writingcheck/candidates$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/writingcheck/prose$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/writingcheck/reader$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/writingcheck/rules$
             - pkg: github.com/sjawhar/envoy/cmd/dispatch$
             - pkg: github.com/sjawhar/envoy/cmd/dispatch-seed$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/api/apitest$
@@ -539,6 +578,12 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/api$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/openapifiles$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/reviewer$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/wordrecords$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/writingcheck$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/writingcheck/candidates$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/writingcheck/prose$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/writingcheck/reader$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/writingcheck/rules$
             - pkg: github.com/sjawhar/envoy/cmd/dispatch$
             - pkg: github.com/sjawhar/envoy/cmd/dispatch-seed$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/api/apitest$
@@ -630,6 +675,12 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/api$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/openapifiles$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/reviewer$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/wordrecords$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/writingcheck$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/writingcheck/candidates$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/writingcheck/prose$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/writingcheck/reader$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/writingcheck/rules$
             - pkg: github.com/sjawhar/envoy/cmd/dispatch$
             - pkg: github.com/sjawhar/envoy/cmd/dispatch-seed$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/api/apitest$
@@ -688,6 +739,12 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/api$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/openapifiles$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/reviewer$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/wordrecords$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/writingcheck$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/writingcheck/candidates$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/writingcheck/prose$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/writingcheck/reader$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/writingcheck/rules$
             - pkg: github.com/sjawhar/envoy/cmd/dispatch$
             - pkg: github.com/sjawhar/envoy/cmd/dispatch-seed$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/api/apitest$
@@ -773,6 +830,12 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/api$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/openapifiles$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/reviewer$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/wordrecords$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/writingcheck$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/writingcheck/candidates$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/writingcheck/prose$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/writingcheck/reader$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/writingcheck/rules$
             - pkg: github.com/sjawhar/envoy/cmd/dispatch$
             - pkg: github.com/sjawhar/envoy/cmd/dispatch-seed$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/api/apitest$
@@ -864,6 +927,12 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/api$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/openapifiles$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/reviewer$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/wordrecords$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/writingcheck$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/writingcheck/candidates$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/writingcheck/prose$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/writingcheck/reader$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/writingcheck/rules$
             - pkg: github.com/sjawhar/envoy/cmd/dispatch$
             - pkg: github.com/sjawhar/envoy/cmd/dispatch-seed$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/api/apitest$
@@ -940,6 +1009,12 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/api$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/openapifiles$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/reviewer$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/wordrecords$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/writingcheck$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/writingcheck/candidates$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/writingcheck/prose$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/writingcheck/reader$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/writingcheck/rules$
             - pkg: github.com/sjawhar/envoy/cmd/dispatch$
             - pkg: github.com/sjawhar/envoy/cmd/dispatch-seed$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/api/apitest$
@@ -1034,6 +1109,12 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/api$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/openapifiles$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/reviewer$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/wordrecords$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/writingcheck$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/writingcheck/candidates$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/writingcheck/prose$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/writingcheck/reader$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/writingcheck/rules$
             - pkg: github.com/sjawhar/envoy/cmd/dispatch$
             - pkg: github.com/sjawhar/envoy/cmd/dispatch-seed$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/api/apitest$
@@ -1199,6 +1280,12 @@ linters:
             - github.com/sjawhar/envoy/internal/dispatch/api$
             - github.com/sjawhar/envoy/internal/dispatch/openapifiles$
             - github.com/sjawhar/envoy/internal/dispatch/reviewer$
+            - github.com/sjawhar/envoy/internal/dispatch/wordrecords$
+            - github.com/sjawhar/envoy/internal/dispatch/writingcheck$
+            - github.com/sjawhar/envoy/internal/dispatch/writingcheck/candidates$
+            - github.com/sjawhar/envoy/internal/dispatch/writingcheck/prose$
+            - github.com/sjawhar/envoy/internal/dispatch/writingcheck/reader$
+            - github.com/sjawhar/envoy/internal/dispatch/writingcheck/rules$
             - github.com/sjawhar/envoy/cmd/dispatch$
             - github.com/sjawhar/envoy/cmd/dispatch-seed$
             - github.com/sjawhar/envoy/internal/dispatch/api/apitest$
@@ -1346,6 +1433,12 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/api$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/openapifiles$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/reviewer$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/wordrecords$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/writingcheck$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/writingcheck/candidates$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/writingcheck/prose$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/writingcheck/reader$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/writingcheck/rules$
             - pkg: github.com/sjawhar/envoy/cmd/dispatch$
             - pkg: github.com/sjawhar/envoy/cmd/dispatch-seed$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/api/apitest$
@@ -1489,6 +1582,12 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/api$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/openapifiles$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/reviewer$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/wordrecords$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/writingcheck$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/writingcheck/candidates$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/writingcheck/prose$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/writingcheck/reader$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/writingcheck/rules$
             - pkg: github.com/sjawhar/envoy/cmd/dispatch$
             - pkg: github.com/sjawhar/envoy/cmd/dispatch-seed$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/api/apitest$
@@ -1550,6 +1649,12 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/api$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/openapifiles$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/reviewer$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/wordrecords$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/writingcheck$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/writingcheck/candidates$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/writingcheck/prose$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/writingcheck/reader$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/writingcheck/rules$
             - pkg: github.com/sjawhar/envoy/cmd/dispatch$
             - pkg: github.com/sjawhar/envoy/cmd/dispatch-seed$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/api/apitest$
@@ -1706,6 +1811,12 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/api$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/openapifiles$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/reviewer$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/wordrecords$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/writingcheck$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/writingcheck/candidates$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/writingcheck/prose$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/writingcheck/reader$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/writingcheck/rules$
             - pkg: github.com/sjawhar/envoy/cmd/dispatch$
             - pkg: github.com/sjawhar/envoy/cmd/dispatch-seed$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/api/apitest$
@@ -1802,6 +1913,12 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/api$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/openapifiles$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/reviewer$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/wordrecords$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/writingcheck$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/writingcheck/candidates$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/writingcheck/prose$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/writingcheck/reader$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/writingcheck/rules$
             - pkg: github.com/sjawhar/envoy/cmd/dispatch$
             - pkg: github.com/sjawhar/envoy/cmd/dispatch-seed$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/api/apitest$
@@ -1863,6 +1980,12 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/api$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/openapifiles$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/reviewer$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/wordrecords$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/writingcheck$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/writingcheck/candidates$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/writingcheck/prose$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/writingcheck/reader$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/writingcheck/rules$
             - pkg: github.com/sjawhar/envoy/cmd/dispatch$
             - pkg: github.com/sjawhar/envoy/cmd/dispatch-seed$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/api/apitest$
@@ -1961,6 +2084,12 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/api$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/openapifiles$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/reviewer$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/wordrecords$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/writingcheck$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/writingcheck/candidates$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/writingcheck/prose$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/writingcheck/reader$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/writingcheck/rules$
             - pkg: github.com/sjawhar/envoy/cmd/dispatch$
             - pkg: github.com/sjawhar/envoy/cmd/dispatch-seed$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/api/apitest$
@@ -2055,6 +2184,8 @@ linters:
             - '**/packages/envoy/internal/dispatch/api/**.go'
             - '**/packages/envoy/internal/dispatch/openapifiles/**.go'
             - '**/packages/envoy/internal/dispatch/reviewer/**.go'
+            - '**/packages/envoy/internal/dispatch/wordrecords/**.go'
+            - '**/packages/envoy/internal/dispatch/writingcheck/**.go'
             - '**/packages/envoy/internal/dispatch/api/broadcasts.go'
             - '**/packages/envoy/cmd/dispatch/**.go'
             - '**/packages/envoy/cmd/dispatch-seed/**.go'
@@ -2204,6 +2335,8 @@ linters:
             - '**/packages/envoy/internal/dispatch/api/**.go'
             - '**/packages/envoy/internal/dispatch/openapifiles/**.go'
             - '**/packages/envoy/internal/dispatch/reviewer/**.go'
+            - '**/packages/envoy/internal/dispatch/wordrecords/**.go'
+            - '**/packages/envoy/internal/dispatch/writingcheck/**.go'
             - '**/packages/envoy/internal/dispatch/api/broadcasts.go'
             - '**/packages/envoy/cmd/dispatch/**.go'
             - '**/packages/envoy/cmd/dispatch-seed/**.go'

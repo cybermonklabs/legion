@@ -1,5 +1,6 @@
 kind: Added
 body: |-
+  Mark plugin-generated delivery replies, but not an agent's own answer.
   Count only completed SessionStart compact events for the CLI's opt-in written-rules
   refusal. Use a nonempty ENVOY_SESSION_ID override, otherwise the host session id.
   Startup, resume, fork, clear and subagent starts advance no compaction count.

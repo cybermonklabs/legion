@@ -1,5 +1,8 @@
 kind: Added
 body: |-
+  Mark plugin-generated delivery replies, but not an agent's own answer.
+  Mark a person's direct !dispatch invocation as person-typed without marking later
+  shell commands or child processes.
   Count completed main-session compactions for the CLI's opt-in written-rules refusal.
   A task subagent's compaction advances neither its parent nor a refusal interval of its
   own. The refusal defaults to off and preserves AskGate's marker for the resend.

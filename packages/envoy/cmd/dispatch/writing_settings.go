@@ -23,12 +23,12 @@ import (
 	"github.com/sjawhar/envoy/internal/redact"
 )
 
-// writing_settings.go reads the settings of a person's Rewrite and Define: the
-// rule sets they apply, the model group they call, the deployments' quotas, and a test process's
-// stand-in model and test models. It reads them into writingSettings, and a model group into the
-// model it calls and its share of the pacer (modelGroup.agentloopModel, modelGroup.pace); it calls
-// nothing and reads no file, so a model service that is down, or a key file not written yet, never
-// refuses boot.
+// writing_settings.go reads the written-rules settings and those of Rewrite, Define and the
+// records job: their rule sets, model groups, deployment quotas, and a test process's stand-in
+// model and test models. It reads them into writingSettings, and each model group into the
+// model it calls and its share of the pacer (modelGroup.agentloopModel, modelGroup.pace).
+// It calls nothing and reads no file, so an unavailable model service or a key file not yet
+// written never refuses boot.
 
 // The kinds of a model group.
 const (
@@ -44,8 +44,8 @@ const (
 // what its calls are, as a refusal names them, and what each of its calls is charged on the pacer
 // at the least (modelpace.Charge), which a minute's quota must be more than
 // (refuseQuotaNoCallFits): the reply bound of its calls, the most tokens one reply may hold, and
-// the shortest system prompt of the calls it sends under the rule sets of DISPATCH_REVIEWER_RULES
-// (leastPrompt).
+// the shortest system prompt of its calls (leastPrompt), under DISPATCH_REVIEWER_RULES for
+// Rewrite and Define.
 type modelGroupSpec struct {
 	prefix, whose, calls string
 	replyBound           int
@@ -120,8 +120,8 @@ func ruleSetNames(sets ...reviewer.RuleSet) []string {
 	return names
 }
 
-// writingSettings are the settings of Rewrite and Define, as resolveWritingSettings checked them.
-// Every default keeps them off: their model group is unset.
+// writingSettings are the written-rules, Rewrite, Define and records settings that
+// resolveWritingSettings checked. Both model groups default to unset, so their callers stay off.
 type writingSettings struct {
 	WritingRules api.WritingRulesConfig
 	// ReviewerRules are the rule sets Rewrite and Define apply (DISPATCH_REVIEWER_RULES).
@@ -257,13 +257,13 @@ func (g modelGroup) pace(pacer *modelpace.Pacer) (*modelpace.Caller, error) {
 	return pacer.Join(share), nil
 }
 
-// resolveWritingSettings reads the settings of Rewrite and Define and refuses, naming the setting,
-// every value they could not run on: a rule set they do not apply, a malformed quota, a model
-// group set in part (resolveModelGroup), a minute's quota no call of the calls it paces fits in
-// (refuseQuotaNoCallFits), and DISPATCH_TEST_MODEL_URL and DISPATCH_TEST_MODELS without the test
-// hooks. DISPATCH_REVIEWER_RULES left unset is the default the reviewer package exports, the one
-// place that default is written. answerer is the answerer the boot resolved (resolveAnswerer),
-// whose quota paces a group on its deployment.
+// resolveWritingSettings reads the written-rules, Rewrite, Define and records settings.
+// It refuses unusable values, naming the setting: an unknown rule set, a malformed quota,
+// a partly set model group (resolveModelGroup), a minute's quota that fits no call
+// (refuseQuotaNoCallFits), and DISPATCH_TEST_MODEL_URL or DISPATCH_TEST_MODELS without the test
+// hooks. DISPATCH_REVIEWER_RULES defaults to the value the reviewer package exports.
+// answerer is the answerer the boot resolved (resolveAnswerer), whose quota paces a group
+// on its deployment.
 func resolveWritingSettings(env settingValues, testHooksEnabled bool, answerer answererConfig) (writingSettings, error) {
 	var cfg writingSettings
 	switch value := env.get("DISPATCH_WRITING_RULES_REFUSAL"); value {
@@ -321,20 +321,18 @@ func resolveWritingSettings(env settingValues, testHooksEnabled bool, answerer a
 	return cfg, nil
 }
 
-// refuseQuotaNoCallFits refuses a minute's quota that could serve no call of Rewrite and Define's
-// model group, of a test model or of the answerer: one at or under the least any of the calls the
-// caller sends is charged. A group's least is its reply bound and the estimated tokens of the
-// shortest system prompt of its calls under DISPATCH_REVIEWER_RULES (modelGroupSpec.leastCharge,
-// modelpace.Charge, the charge the pacer takes): Rewrite and Define's rewrites and definitions.
-// The answerer's is the estimated tokens of what every call of its run sends, the rules' system
-// message and the search tool (going.LeastCallRunes), and no reply bound, since its request names
-// none. The pacer charges a call its prompt, the system prompt and the user message together, and
-// its whole reply bound before the call is sent, and refuses for good a call that costs more than
-// a minute's whole quota; every call's user message holds some of the text. Under such a quota
-// every call would fail with nothing at boot saying why: each Rewrite and each Define would fail,
-// and each question would end unanswered. Three settings can be a group's quota, and each is
-// weighed as the pacer reads it, from the shares main joins the pacer with (modelGroup.share,
-// answererConfig.share):
+// refuseQuotaNoCallFits refuses a minute's quota that could serve no call of Rewrite and Define,
+// the records job, a test model or the answerer: one at or under the caller's least charge.
+// A group's least charge is its reply bound and the estimated tokens of its shortest system
+// prompt (modelGroupSpec.leastCharge, modelpace.Charge). Rewrite and Define's prompt depends on
+// DISPATCH_REVIEWER_RULES. The records job uses its selection prompt.
+// The answerer's least charge is the estimated tokens of its rules' system message and search
+// tool (going.LeastCallRunes), with no reply bound because its request names none.
+// Before sending a call, the pacer charges its system prompt, user message and whole reply
+// bound. It permanently refuses a call that costs more than a minute's whole quota.
+// Without this boot check, every affected model call would fail without an earlier explanation.
+// Three settings can be a group's quota, and each is weighed as the pacer reads it, from
+// the shares main joins the pacer with (modelGroup.share, answererConfig.share):
 //
 //   - the group's own _TOKENS_PER_MINUTE ceiling;
 //   - the quota DISPATCH_MODEL_DEPLOYMENT_QUOTAS names for the group's deployment, which is then
@@ -425,10 +423,9 @@ func refuseQuotaNoCallFits(cfg writingSettings, answerer answererConfig) error {
 const answererQuotaSetting = azureChatSettingPrefix + "TOKENS_PER_MINUTE"
 
 // modelGroupsReadSignIn reports whether a model group reads the shared Azure sign-in beside an
-// azure embedder and an azure answerer: Rewrite and Define's group set with a kind that is not
-// anthropic, or a test model of DISPATCH_TEST_MODELS whose kind is not. An azure group reads it,
-// and a group whose kind is missing or unknown is counted too, so resolveModelGroup's refusal of
-// that kind is the one an operator reads, not a refusal of the sign-in beside it.
+// azure embedder and answerer: Rewrite and Define's group, the records group, or a test model
+// whose kind is not anthropic. An azure group reads it. A missing or unknown kind counts too,
+// so the operator sees resolveModelGroup's refusal of that kind, not a sign-in refusal.
 func modelGroupsReadSignIn(env settingValues) bool {
 	for _, prefix := range []string{rewriteDefineModelSpec.prefix, wordRecordsModelSpec.prefix} {
 		if len(settingsSet(env, prefix)) > 0 && strings.TrimSpace(env.get(prefix+"KIND")) != modelKindAnthropic {

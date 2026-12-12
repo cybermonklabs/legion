@@ -2211,6 +2211,8 @@ What the two processes share, and what each keeps to itself:
   Leased work includes the sixteen loops above, CI reconcile among them, and CI verify (`ci-verify`), taken only by a pass with a request to answer.
   Each delivery or Legion state durable has its own take-over lease.
   The two fills, the boot's one-time parent status fix (`parent-status-fix`, `api.RunParentStatusFixAtBoot`), merge window reconcile (`merge-window-reconcile`) and evaluator (`merge-window`) also take leases.
+  The records job (`wordrecords.Job.Run`, lease `word-records`) also takes one, reserved at every boot even when the job is off.
+  Its reservation transfers one slot from the shared pool: 34 lease connections and 63 shared connections, with the process ceiling unchanged at 124.
   The [lease pool](https://cybermonklabs.github.io/legion/dispatch/reference/limits/) reserves one connection per leased caller, two more per held durable, and two for the keyword fill's hold.
   Each caller reserves its connection by name at boot, and `store.LeaseCallers.Complete` refuses startup unless the reservations equal `store.LeasePoolSize`.
   `store.LeasePoolSize` in `internal/dispatch/store/pool.go` declares the pool's size and lists its callers.
@@ -6672,6 +6674,202 @@ A document's settlement carries no run either (`docs.Service.settleRoomWithin`),
 The delete of a comment or an issue message whose text a run gave its model ends that run's stream for every reader after it, as the stream route's description in `GET /api/v1` says (`goingWithdrawal`, `internal/dispatch/api/going.go`).
 A read of the run's own address answers the same as the node's `frames`: the one withdrawal frame the stream writes, `error` with `ANSWER_WITHDRAWN`, at the sequence of the run's ending, or at the sequence its ending would take where the run has stored none, and none of the frames the run stored; the read writes nothing, and the two read one test of the delete (`graphstore.RunWithdrawnSQL`, `interactionFrames` in `internal/dispatch/refs/interaction_nodes.go`).
 
+## Writing check
+
+The server's writing check records outcomes and refuses no write.
+It checks agent prose for a person through both API versions, using each route's `Writing` policy (`internal/dispatch/api/writing_check.go`).
+It runs before the write's transaction and applies the enabled structure rules, not the phrase detector or a model.
+`GET /api/v1/writing-check` and `GET /api/v2/writing-check` report the rules, omitted rules and detector reason, with `refuses: false`.
+
+The check records `clean` or `findings`, with the broken rules and fields, or an exemption:
+
+- `exempt_person`, `exempt_daemon` or `exempt_system`, from the actor rule (`writingcheck.Exemption`).
+
+- `exempt_person_typed`, for a person's typed command.
+
+- `exempt_generated`, for a plugin-generated delivery reply on the two routes below.
+
+- `exempt_no_reader`, when no person reads the text.
+
+- `exempt_unread_upload`, when the uploaded file is unreadable and its summary has no findings, with the summary's outcome in the detail.
+  A summary with findings records `findings` instead.
+  A Markdown upload is read, comparing a new version with the previous version's blocks.
+
+The route records these decisions after a successful write, outside its transaction.
+Refused writes, calls that store no checked prose, and keyed replays add no decision.
+Failure to decide the reader or store the check's decision does not refuse the write.
+The target route's authorization and validation still apply.
+
+### Client text headers
+
+`Dispatch-Generated-Text: 1` identifies a plugin's generated reply, such as a command report or error, not an agent's own answer.
+The server honors it only on `POST /api/v1/messages/{id}/reply` and `POST /api/v1/comments/{id}/reply`.
+Every other route ignores it, including `/api/v2` delivery replies.
+Both plugins mark their generated replies and leave an agent's own answers unmarked.
+
+`Dispatch-Person-Typed: 1` identifies a person's own command and marks its appended events with `person_typed: true`.
+In Oh My Pi, a person's `!dispatch ...` line sets `DISPATCH_PERSON_TYPED=1` for that first command alone.
+The CLI consumes the flag, marks its writes and removes the flag before starting a child process.
+Later shell commands and child agents do not inherit the mark.
+The header changes no credential, scope, owner or validation rule.
+
+An ask block keeps its first author through document settlement, including settlement on another process.
+Only an actual change to its question or options replaces its durable person-typed wording mark (`docs.recordChangedAskAuthors`).
+The mark is true only for a typed write whose writer and first author name the same nonempty person.
+An untyped wording change, or one by another person's session, clears it without replacing the first author.
+A browser wording change clears only the changed blocks' existing marks.
+An ID stamp preserves the previous wording mark, and an unrelated block edit does not replace it.
+
+## Written rules before a CLI write
+
+The CLI's written-rules refusal is separate from the server's non-refusing writing check.
+`DISPATCH_WRITING_RULES_REFUSAL` defaults to `off`, and `DISPATCH_WRITING_RULES_EXTRA` defaults to empty.
+With refusal `on`, the CLI stops an agent session's first `ask`, `issue`, `comment` or `message` before sending its write.
+It prints the reader's rules and asks the agent to revise the text and repeat the command.
+The next write proceeds, subject to the existing checks.
+A completed main-context compaction makes the next qualifying write show the rules once again.
+A task subagent's compaction does not advance the count.
+A person's typed invocation bypasses the refusal without consuming the agent's interval.
+
+The client reads `GET /api/v1/settings/writing-rules` and caches a successful answer for ten minutes.
+An older server's missing route is cached as refusal off.
+A failed settings request permits the write and is not cached.
+If computing the rules fails or returns empty text, the write proceeds.
+The client removes its showing claim so the next write can try again.
+A filesystem error claiming or removing a showing logs a warning without blocking the current write.
+A claim that remains suppresses another showing for that compaction count.
+These conditions do not bypass malformed session state, invalid command arguments or the existing access checks.
+
+Of the written-rules data, only the settings cache is in `state.json` in the session directory.
+Completed compactions append to `writing-rules-compactions.jsonl`.
+Exclusive creation of `writing-rules-shown-<count>` claims each showing, including when two CLI processes start together.
+The refusal preserves AskGate's marker for the repeated command.
+Oh My Pi counts completed main-session `session_compact` events.
+Claude Code counts completed `SessionStart` events whose source is `compact`, using a nonempty `ENVOY_SESSION_ID` override or the host session ID.
+
+Both API versions serve `GET /settings/writing-rules` and `POST /writing-rules` under their version prefix.
+The settings response is `{refusal, extra}`.
+The computation takes `{route, body}` for a proposed prose write and returns `{reader, text}`.
+It applies the target's current access checks before returning its reader or rules.
+It grants no additional authority and invokes neither the target handler nor its keyed-write layer.
+It stores no prose, record or event and calls no model.
+The text is the frozen plain-words skill and references embedded in `writingcheck/plainwords`.
+Optional `reader_words` and `ask_parts` extras appear in configured order.
+Reader words require a known reader whose words the caller may read, and ask parts apply only to an ask write.
+
+## Word records
+
+The records job classifies committed person-written text without delaying its HTTP write (`internal/dispatch/wordrecords`).
+`DISPATCH_WORD_RECORDS` defaults to `on`, but no job starts without a complete `DISPATCH_WORD_RECORDS_MODEL_*` group.
+Explicit `off` also starts no job.
+The boot logs either that the records are off or that the records model group is unset.
+When enabled and configured, it logs the kind, deployment, stand-in status and starting time.
+Every boot still reserves its lease caller (`word records`), whether the job starts or not.
+
+The records group uses the same model settings and validation as Rewrite and Define.
+Outside the test stand-in mode, its fields are:
+
+- `_KIND` is `azure` or `anthropic`, with `_ENDPOINT`, `_DEPLOYMENT` and positive `_TOKENS_PER_MINUTE`.
+
+- An `azure` group uses the shared Azure sign-in, with optional `_API_VERSION` and `_SCOPE`, and refuses `_KEY_FILE`.
+
+- An `anthropic` group requires `_KEY_FILE`, reads the key on each call, and refuses `_API_VERSION` and `_SCOPE`.
+  Its endpoint requires HTTPS, except for HTTP on a cluster-local host.
+
+A partly set or unusable group refuses startup, even with the job switched off.
+The [configuration reference](https://cybermonklabs.github.io/legion/dispatch/reference/configuration/) gives the endpoint, credential and test-hook rules.
+The job uses the process's shared deployment pacer, not a separate quota (One pacer per deployment, below).
+Its ceiling and applicable deployment quota must exceed the selection prompt's estimated tokens plus its 1024-token reply bound.
+Allow more for the person's text and reply context.
+Each classification has a 120-second bound covering pacing and the provider, one logical model call and at most 1024 output tokens.
+It sends no temperature and has no sampling setting.
+These bounds do not promise that every provider outage is retried within that call.
+
+The job attempts a leased pass at startup and every ten seconds, holding `word-records` through the pass's model waits.
+Intake reads pages of 500 events to the API background's shared safe horizon, never simply the greatest event ID.
+Event IDs do not follow commit order.
+The singleton `word_records_cursor` and the page's new records commit together.
+Each pass then classifies at most 100 due records, with at most four classifications running together.
+
+The first pass backfills from `DISPATCH_WORD_RECORDS_FROM`, initially `2026-10-16T00:00:00Z`.
+Once the cursor is set, changing `FROM` does not rewind it.
+Pending records, failed records and the cursor survive restarts.
+An unreadable supported event becomes a failed record rather than disappearing behind the advancing cursor.
+Every attempt reads its event again, so a corrected parser can recover an earlier failure.
+Truncated bodies and reply-reference context use current stored posts and document versions, not an immutable historical snapshot.
+
+The classifier distinguishes word-meaning questions, unclear-text complaints and jargon complaints from other text.
+Only the person's lines outside Markdown quotes supply their question.
+Quoted lines can identify the words they ask about, but a question inside a quote is not their question.
+Typed-session text belongs to the actor's person or session owner, never to its reader.
+Unknown person ownership remains `""` in counts.
+Existing Define uses also contribute to a reader's recorded words.
+
+A failed read, model call or verdict parse keeps the record retryable.
+The first failed attempt waits 30 seconds, doubling to at most one hour.
+Cancellation of the job leaves an interrupted record unchanged and still due.
+A call timeout while the job remains live is a failed attempt.
+Even a permanent model refusal remains failed and retryable, not silently complete.
+Each failed classification logs `dispatch: the records job could not classify a text; it reads it again later`,
+with `record`, `attempt`, `retry_in` and `error`.
+`texts_unread` in the counts includes these unfinished records.
+
+### Reader words
+
+`GET /api/v1/words?reader=<login>` and `GET /api/v2/words?reader=<login>` return `{items, total, limit, offset}`.
+Each item has `word`, `times` and `last`, most recently asked first.
+Words are grouped without case, shown as last written, and counted once per record that names them.
+A person signed in through a browser reads only their own words.
+Agent tokens retain the existing cross-reader policy.
+Another browser person receives `403 READER_WORDS_FORBIDDEN`.
+The public query has no `before` parameter.
+`limit` is 1 to 200, default 50, and `offset` is nonnegative, default 0.
+Out-of-range page values receive `400 INVALID_LIMIT` or `400 INVALID_OFFSET`, respectively.
+
+## Writing counts and retention
+
+`GET /api/v1/writing-check/counts` and `GET /api/v2/writing-check/counts` cover every project.
+An authenticated credential must be able to read every project now.
+Otherwise the route returns `404 NOT_FOUND` before querying any counts, rather than a filtered report.
+
+`first` and `last` are inclusive UTC days in `YYYY-MM-DD` form.
+`last` defaults to today, and `first` defaults to thirteen days before `last`, giving fourteen days.
+The ordered range can cover at most 366 days, and `first` cannot precede 365 days before today.
+Invalid dates or ranges receive `400 INVALID_QUERY`.
+`limit` is 1 to 200, default 50, and `offset` is nonnegative, default 0.
+Invalid page bounds receive `400 INVALID_LIMIT` or `400 INVALID_OFFSET`.
+
+The response is `{first, last, days, items, total, limit, offset}`:
+
+- `days` contains every requested day, including empty days, with `day`, `total`, `outcomes` and `routes`.
+  These are raw writing-check decision counts, not totals of classified person texts.
+  The complete range appears on every page.
+
+- `items` pages rows by ascending `day`, `project` and `person`.
+  Unknown project or person ownership is `""`.
+  Each row has `word_questions`, `texts`, `texts_unread`, `asks_answered`, `asks_replied_before_answer`, `rewrite_uses` and `define_uses`.
+  `word_questions` counts classified event texts about words, while `texts` includes every selected event text and `texts_unread` those not done.
+  Define uses have their own count, and `rewrite_uses` counts recorded requests, not completed rewrites.
+  Answer counts exclude restorations and typed-session answers.
+  `asks_replied_before_answer` counts answered asks with a person's comment before the answer, excluding comments made through an acting session.
+  No reviewer, held-text or posted-over-finding metric fields are emitted.
+
+- `total` counts grouped rows, not days or texts, and remains present with its full value on a page past the end.
+
+The raw-decision sweep runs once at startup and daily, on the ordinary pool with no lease.
+It keeps rows matching the deployed compatibility predicate for 366 days and other raw decisions for 90 days:
+
+```sql
+(outcome in ('rewrite_requested', 'held', 'rewrite_posted', 'passed', 'posted_unreviewed')
+ or (outcome in ('findings', 'posted_as_written')
+     or (outcome = 'reviewed_after' and cardinality(rules) > 0)))
+```
+
+Those historical literals preserve compatibility with the deployed partial index.
+They do not mean this build emits reviewer outcomes.
+Older raw daily outcome totals can therefore be partial.
+The sweep does not remove the separate word-question records.
+
 ## Rewrite and Define
 
 A person's Rewrite of an open question and Define of words they selected (`internal/dispatch/api/ask_rewrite.go` and `definitions.go`) call the component's Rewrite and Define (`internal/dispatch/reviewer`) with the model group `DISPATCH_REWRITE_DEFINE_MODEL_*` and the rule sets of `DISPATCH_REVIEWER_RULES`.
@@ -6729,9 +6927,11 @@ The answerer joins the process's pacer at boot; a call the limiters cannot serve
 
 Each call is charged before it is sent: its prompt's estimated tokens, the system prompt and the user message at four characters a token, and its whole reply bound (`modelpace.Charge`; the answerer's request names no reply bound, so it is charged its request alone).
 The pacer refuses for good a call that costs more than a minute's whole quota.
-The reply bound of Rewrite and Define's calls is `reviewer.DefaultOutputTokens`, 32768 tokens, and no call's prompt is shorter than the shortest system prompt of a rewrite or a definition under `DISPATCH_REVIEWER_RULES` (`reviewer.LeastSystemPromptRunes`).
-So a minute's quota not more than that prompt and the reply bound could serve no call, and each Rewrite and each Define would fail.
-The boot is refused, naming the setting, its value and that least charge (`refuseQuotaNoCallFits`), when the group's `_TOKENS_PER_MINUTE` is not more than it, and when the quota that paces the group's deployment is not more than it.
+The reply bound of Rewrite and Define's calls is `reviewer.DefaultOutputTokens`, 32768 tokens.
+Their shortest system prompt depends on `DISPATCH_REVIEWER_RULES` (`reviewer.LeastSystemPromptRunes`).
+The records job's bound is `wordrecords.CallOutputTokens`, 1024 tokens, with `wordrecords.SelectPrompt` as its system prompt.
+A minute's quota not more than the relevant prompt and reply bound could serve no call.
+The boot refuses such a group's `_TOKENS_PER_MINUTE` or applicable deployment quota, naming the setting, value and least charge (`refuseQuotaNoCallFits`).
 That quota is the one `DISPATCH_MODEL_DEPLOYMENT_QUOTAS` names for the group's deployment.
 Where it names none, it is the answerer's `DISPATCH_AZURE_CHAT_TOKENS_PER_MINUTE` if the group's deployment is the answerer's under the limiter's key: an `azure` group whose endpoint has the host of `DISPATCH_AZURE_CHAT_ENDPOINT` and whose deployment is `DISPATCH_AZURE_CHAT_DEPLOYMENT`.
 The answerer's own calls have a least charge too: every call of a run sends the rules' system prompt and the search tool (`going.LeastCallRunes`), with no reply bound, so the boot is refused the same way when `DISPATCH_AZURE_CHAT_TOKENS_PER_MINUTE`, or the quota `DISPATCH_MODEL_DEPLOYMENT_QUOTAS` names for the answerer's deployment, is not more than that charge.

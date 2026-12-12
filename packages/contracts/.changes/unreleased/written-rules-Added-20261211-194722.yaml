@@ -1,8 +1,12 @@
 kind: Added
 body: |-
+  Declare generated-text and person-typed headers for Dispatch writes.
   Add the writing-rules settings and computation contracts at both API versions.
   Settings answer refusal and the ordered extra rule sets. The computation takes the
   proposed route and body, then answers its authorized reader and written rules.
+  Add writing-counts contracts with whole-range daily totals and paged day/project/person
+  rows for word questions, texts, unread texts, answered asks, replies before answers,
+  Rewrite requests and Define uses. Counts require read access to every project.
 time: 2026-12-11T19:47:22Z
 custom:
   Issue: written-rules

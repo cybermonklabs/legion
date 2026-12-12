@@ -1,9 +1,18 @@
 kind: Added
 body: |-
+  Record writing-check outcomes without refusing writes at either API version.
+  Honor generated-text headers only on the two v1 delivery-reply routes and preserve
+  person-typed attribution through document settlement.
   Add authenticated written-rules settings and computation routes at both API versions.
-  The computation applies the proposed write's access checks before it returns the reader
+  The computation applies the proposed write's access checks before returning its reader
   or rules, stores no prose and calls no model. The CLI refusal defaults to off, with no
-  extra rule sets. Both settings belong to the existing writing group.
+  extra rule sets.
+  Add the asynchronous word-records job with durable backfill, event rereads and failed
+  classifications retried with backoff. It shares the API's safe event horizon and the
+  deployment pacer. The word-records lease is reserved even when the job is off or unset.
+  Transfer one shared-pool slot to leases, keeping the process ceiling at 124 connections.
+  Add paged daily writing counts at both API versions, readable only by credentials that
+  can read every project. Keep the deployed 366-day and 90-day decision retentions.
 time: 2026-12-11T19:47:22Z
 custom:
   Issue: written-rules
