@@ -1,0 +1,13 @@
+{
+  "event_name": "workflow_dispatch",
+  "ref": "refs/heads/scratch/infra-8856-baseline-pi-envoy-1bc4efa8",
+  "sha": "733604809f3b804441fdc361346696188fd0c4d3",
+  "selects_as_pull_request": false,
+  "pull_request": null,
+  "merge_group": null,
+  "inputs": {
+    "every-job": "false",
+    "formal-models-deep": "false",
+    "round-trips": "default"
+  }
+}

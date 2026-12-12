@@ -12,9 +12,12 @@ A prepared workflow is not an executed proof: standing use requires its merge in
 | --- | --- | --- |
 | `kept-go-v9` | Unchanged `kept.py` version 9, embedded here | Implemented for executed base/head Go reports. |
 | `race-api-976` | Unchanged `go_legs.py` and `go_legs_groups.py` at `976cd88e15921d426577d38402f347fe4b63d36b`, embedded here | Implemented for the exact-head API model, three groups and parallelism eight. |
+| `same-suite-v1` | This command's own comparison, identified by the recorded provider SHA | Implemented: each moved test passes at the head in the suite that ran it at the base, for Bazel units with the same race setting and tags, and for native reports as a `DECLARED` row naming each side's producing step. |
+| `runs-recorded-v1` | This command's own comparison, identified by the recorded provider SHA | Implemented: the pull request's current head and merge base, and each bound run's claimed commit, event, route, selection, inputs, counted jobs' checked-out trees and executed reports. |
 
 Run `ci-test-results profiles` to print the implemented profiles and exact reader hashes.
 The executable embeds only the unchanged public kept and race sources, not a second implementation of their algorithms.
+No earlier reader computes the same-suite or run-provenance checks, so those two profiles are this command's own code.
 
 | Asset | SHA256 |
 | --- | --- |
@@ -33,7 +36,7 @@ Their run-log and test-result artifact inputs could be computed here as a Dispat
 This provider has no such derived-summary schema, and no private-side adapter has been bound to this provider's output.
 Defining both, with the reader hashes and window bounds unchanged, is an open integration gap, not a supported profile.
 
-The stateful callout package, the Bun legacy-plus-Bazel reader and the provenance, fault and GCP computations are not profiles of this provider.
+The stateful callout package, the Bun legacy-plus-Bazel reader, the merge-relative window readings, provenance readings other than `runs-recorded-v1` and the fault and GCP computations are not profiles of this provider.
 Each needs its own accepted reviewed source pin and input contract before it can be bound here.
 The available public Bun reader candidate supports legacy reports, Bazel `test.xml`, nested names and target-relative resolution, but it needs a complete reader store and source checkout and does not itself reject cached results.
 This command does not claim that the consumer's reviewed-pin criterion is satisfied.
@@ -43,7 +46,7 @@ This command does not claim that the consumer's reviewed-pin criterion is satisf
 Commit a reviewed JSON manifest in this same public repository.
 Do not put secrets, private deployment identifiers or private source text in it.
 Record its exact commit, blob path and SHA256 before requesting execution.
-The provider fetches only that commit with native Git, reads the blob with `git cat-file`, and verifies the digest before interpreting it.
+The provider fetches that commit with native Git, reads the blob with `git cat-file`, and verifies the digest before interpreting it.
 It does not check out or execute code from the manifest's commit.
 The provider's own checkout SHA is recorded separately.
 
@@ -60,6 +63,18 @@ The provider refuses live `proof` outside its main-only Actions workflow.
 Only the read step receives `GH_TOKEN` and `GITHUB_TOKEN`, both from that job's `github.token`.
 Checkout persists no credentials; setup-go uses `tools/go.mod`, the `go.dev` download base, an empty token and no setup cache.
 The job requires Python 3 and PyYAML and builds the single native reader once.
+
+### The provider identity a proof enforces
+
+A proof runs only from this workflow on `refs/heads/main`.
+The workflow's "Require the provider workflow on main" step checks `GITHUB_REF` and `GITHUB_WORKFLOW_REF`, and the `proof` command checks them again with the event, repository and token.
+A dispatch with another `--ref` runs that ref's copy of the workflow: an unchanged copy fails at that step, before any source is read, and its retained `invocation.json` stays `incomplete`.
+A copy changed on another ref is not this provider, so a consumer accepts only an invocation whose recorded `workflow_ref` is `cybermonklabs/legion/.github/workflows/ci-proof-reader.yaml@refs/heads/main`.
+The provider is whatever `main` holds when the dispatch starts.
+`invocation.json` records that commit as `provider_sha` (the run's `GITHUB_SHA`), with `workflow_ref`, `run_id` and `attempt`, from the job's first step, so even a failed run keeps them.
+No input names an expected provider commit, and the provider compares its own commit with none.
+A consumer that needs a particular provider reads `provider_sha` from the retained report after the run; a different commit is a different provider, not that one.
+`source-commit` binds the manifest's commit, not the provider's.
 
 The workflow has zero automatic runs per day, so it adds zero automatic runner-minutes and zero automatic compute dollars per day.
 Each separately authorized dispatch adds one job with at most 10 configured runner-minutes.
@@ -81,20 +96,29 @@ Top-level fields:
 
 - `repository`: `cybermonklabs/legion`.
 
-- `profile`: `kept-go-v9` or `race-api-976`; any other profile is refused.
+- `profile`: `kept-go-v9`, `race-api-976`, `same-suite-v1` or `runs-recorded-v1`; any other profile is refused.
 
 - `base_sha`, `head_sha`: actual comparison commits.
-  Kept requires both; race requires only `head_sha`.
+  Kept and same-suite require both; runs-recorded requires two distinct commits; race requires only `head_sha`.
 
 - `options`: typed reader options.
-  Kept accepts only `packages`, the complete distinct changed-package list.
+  Kept accepts only `packages`, the complete distinct changed-package list; the other profiles take none.
   Caller-supplied local `base` and `head` report paths are refused.
 
 - `sources`: bound artifacts or job logs, described below.
 
 - `reports`: one entry per individual native run or executed BEP result, never concatenated reports.
+  Every profile requires at least one.
 
 - `race`: required for `race-api-976`; contains `test_list`, `parallel_test` and `pass_log`.
+
+- `moves`: required for `same-suite-v1` and refused elsewhere; each is `{"test", "from", "to"}`, described below.
+
+- `pull_request`: required for `runs-recorded-v1` and refused elsewhere; `{"number", "base_ref"}` names the candidate pull request and the branch it merges into.
+
+- `suites`: required for `runs-recorded-v1` and refused elsewhere; each is `{"suite", "slow"}`, a `ci.yaml` caller job the consumer's check needs and the class the consumer declares for it, described below.
+
+- `input_exceptions`: optional for `runs-recorded-v1` and refused elsewhere; each is `{"reports", "keys"}`, described below.
 
 - `binding`: the reviewed consumer and population declarations.
 
@@ -141,15 +165,34 @@ Each report binds its own distinct physical source and member path; a repeated i
 `native_command` records the actual producer's argument array, beginning `go`, `test`, and containing `-json` and `-count=1`.
 It is never executed by this reader.
 The provider rejects cached output, missing package terminals, mixed packages, package-level failures that carry no test-level `fail` event and test-level `fail` events whose package terminal is not `fail`.
-It preserves the source configuration and command declarations; it does not infer service settings, flags, execution closure or approval from them.
+An event with no `Package` stands only as the `build-output` or `build-fail` event that `go test -json` writes for the package's test binary, with `ImportPath` the report's package, `<package>.test` or `<package> [<package>.test]`; it counts as no test event, and kept.py ignores it.
+A test binary that fails to build therefore still fails as a package failure with no test-level `fail` event.
+It preserves the source configuration and command declarations; it does not infer service settings, execution closure or approval from them.
+No profile reads a native report's race setting or tags from this declared command: `same-suite-v1` prints it in a `DECLARED` row with the step that ran it.
 
 `binding` requires `consumer` and `population`, a description of the complete reviewed population.
 It optionally records `checkout_sha`, `original_base_sha`, `measurement_commit`, `sole_parent_sha`, `runner_jobs`, `seeds`, `counts` and bound `evidence` references.
 A measurement declaration requires the original base, checkout and that base as sole parent.
-The provider retains these declarations; it does not approve a measurement overlay or establish its source closure.
-Each report's source head must still equal its actual declared comparison commit.
+The provider retains these declarations; it does not approve a measurement overlay or establish its source closure, but it does classify the measurement's diff, below.
+A head report's source head must equal `head_sha`.
+A base report's source head must equal `base_sha`, or the bound `measurement_commit`.
+For a base report from the measurement commit, the provider requires `original_base_sha` to equal `base_sha` and reads the commit itself: its only parent must be `base_sha`.
+It also lists every file the measurement commit changes against `base_sha`, with no rename or copy detection, and classifies each file from its parsed contents at both commits.
+A file that is added, deleted or of another type, or whose mode changes or is not `100644`, is `other`, also when its text change alone would be allowed.
+A `BUILD.bazel` or `BUILD` file, parsed with Bazel's `buildtools` `build` package, is `external-tag` only when the head file, with each allowed addition taken out, prints exactly as the base file.
+An allowed addition is the string `"external"` added to the `tags` list of a test rule, a rule whose kind ends in `_test` or holds `_test_`, or a new `tags = ["external"]` argument on a test rule.
+Each addition may bring at most one Gazelle `# keep` marker, and only at the end of the tag's line: on the added element, on a new `tags` argument or on the `tags` list.
+Any number of test rules in one file may gain the tag, such as both of a package's test rules.
+Both files print whole, without buildifier's rewrite, which sorts lists and shortens labels: every statement and argument counts, and so does every comment except that one marker, a whole-line `# keep` above or after the tags and a comment at the end of another statement's line or on the line after it included; only layout does not.
+The provider also lists every comment of each file in source order, read from every node of the parsed tree and from the file itself before anything is taken out of the head.
+The head's list must be the base's plus the trailing markers of the additions, at most one for each, so a comment on any part of an addition that is taken out, such as one after the `tags` name, on the line of its `=` or inside a new list, is `other` too, with a reason that names the comments.
+The tag on a rule that is not a test, a tag that replaces another, an addition with another comment or a second marker, and any other change are `other`, with a reason that names the first rule or statement that differs.
+A workflow file under `.github/workflows/`, parsed with `gopkg.in/yaml.v3`, is `upload-overlay` only when one job's `steps` list gains exactly one step and every other key and step stays the same; comments and layout are not keys.
+The added step must equal a `go-test-events-upload` step that some workflow at `base_sha` declares, with the same keys and values.
+Every other file is `other`.
+Any `other` file refuses a base report from the measurement commit before any comparison, and fails a runs-recorded measurement row, naming each such file and why.
 `runner_jobs` cannot exceed 98.
-Supplied seeds are distinct and nonnegative; kept requires a report for every declared seed, package and side, so a 30-seed daemon population is not silently shortened.
+Supplied seeds are distinct and nonnegative; kept requires a report for every declared seed, package and side, except the base side of a package the provider found absent at the base, so a 30-seed daemon population is not silently shortened.
 Counts have names and nonnegative values.
 The consumer reviewer remains responsible for the complete target, configuration, seed, fault and source-closure population, including whether a carried base is authorized.
 
@@ -197,6 +240,21 @@ Add every changed package, target, configuration, seed and individual report the
 
 The comparator package list remains exactly as supplied: Envoy-relative names stay relative, and daemon full import paths stay full.
 The provider does not strip a daemon module prefix or silently deduplicate packages.
+
+### A package new at the head
+
+Kept needs an executed head report for every listed package.
+A listed package with no base report stands only where the provider's own reading of the base commit shows that the package had no test target there.
+The provider reads the package's directory in the tree of `base_sha`, and of `original_base_sha` where the binding names another commit.
+A `_test.go` file in that directory, or a `BUILD.bazel` or `BUILD` file there that names `go_test`, is a test target, and the invocation fails as `UNKNOWN <pkg> base` before kept.py runs.
+So does a package the provider's known module layout does not place.
+An omitted, unreadable, aborted or cached base report of a package that had a test target therefore still fails.
+With no test target at the base, the package stays in `--packages` and has no base report; unchanged kept.py prints its own `UNKNOWN <pkg> base` line and exits 1.
+`invocation.json` lists each such package, its directory and the commits read under `absent_base`.
+The provider invents no base events and drops no package.
+
+Besides the manifest's commit, the provider reads the base, head, measurement, checked-out and run-creation commits a profile names with native Git from the public repository, with no token.
+It fetches each such commit's trees alone, and only the files it reads (`BUILD` files, `ci.yaml`, a measurement's changed files and the base's workflows), into a repository in its private temporary directory; a measurement's blobs and the base's workflows come in one fetch each.
 
 ### Individual BEP result binding
 
@@ -257,12 +315,111 @@ The comparison is the unrounded model at most `1265.0` seconds.
 `race.json` retains names, timings, groups, loads, parallelism and the parity witness.
 An unexecuted provider route does not establish that this bound passes on any consumer head.
 
+### Same-suite model
+
+Use `profile: "same-suite-v1"`, both `base_sha` and `head_sha`, `options: {}`, executed base and head reports, and `moves`.
+Each move is a test the change moves to another package: `test` is its exact `go test` name, `from` its package at the base and `to` its package at the head, named as kept names packages.
+The moves are the consumer's `LOST` lines that it excuses as moved; the provider does not choose them.
+Each base report's package must be some move's `from`, and each head report's some move's `to`.
+
+A report's suite is the caller job of `ci.yaml`: its Actions job name up to the first ` / `.
+Its unit is its BEP artifact's name for a Bazel unit, or its job name for a native step.
+A Bazel report's race setting and tags come from the canonical command line of the invocation that ran it, rules_go's `go/config:race` and `go/config:tags` settings, which `--config=race` and the tag configurations expand to.
+The provider also reads the target package's `BUILD` file at the report's own commit and refuses a rule that sets `race` or `gotags`, which the command line would not show.
+A native report's race setting and tags are not read: no bound input holds a native step's `go test` arguments, since its events carry none and its job log shows only the step's script.
+Instead the provider names the step that ran the report's declared `native_command`, read from the job log the manifest binds for the report's own run, attempt and job.
+The name is `<workflow path>:<job>:<step>`.
+The workflow path comes from the log's `Uses: cybermonklabs/legion/<path>@<ref> (<commit>)` line.
+The step is the one step whose header group prints the declared command, its arguments joined by single spaces, in its script.
+Inside a composite action the step is the display name of the action's `##[start-action display=<name>;...]` line; otherwise it is the log's own `Run <first script line>` group header, the only name a job log gives a run step.
+A consumer finds that step's source at both commits from this name: the workflow file at that path, the job, and the step whose script begins with that first line or the composite action's step of that display name.
+A report has no step identity when its job has no bound log, the log has no `Uses:` line, or no step or more than one prints the command.
+
+For each move, every base report whose package is `from` and where the test passed or failed names a suite and, for a Bazel unit, a race setting and tag set that ran it; the native base reports of one suite form one native pair.
+For each of these, the head reports of that suite, and for a Bazel pair of that race setting and tag set, whose package is `to` must hold a `pass` of the test and no `fail`.
+A native pair also needs a step identity for every report; like a Bazel pair, it may run in another unit of the suite at the head.
+`report.txt` prints one line for each pair:
+
+- `SAME` for a passing Bazel pair, with `unit=changed` where the units differ.
+
+- `DECLARED <test> suite=<suite> unit="<unit>" native_command="<declared command>" step="<step>" base=<commit> head=<commit>` for a passing native pair, adding `head_unit=` where the test runs in another unit of the suite at the head, and `head_native_command=` or `head_step=` where the head's differ.
+  A `DECLARED` row passes and claims no flag read: the consumer reads the named step's source at both commits and records that read.
+
+- `MISSING` with `result=` the head's result (`absent`, `fail`, `skip` or `unfinished`) where the test does not pass there; a native pair's line adds each base report's `base_step=`.
+
+- `NOSTEP` for a native pair with a report that has no step identity, naming why.
+
+- `NOBASE` for a move no base report ran.
+
+The last line is `SAME-SUITE moves=<n> failed=<n> declared=<n>`, counting failed moves and `DECLARED` rows, and the exit status is 0 only when no move failed.
+`same-suite.json` keeps each move's pairs with their status, suite, flags, and base and head units, and each native report's declared command and step or the reason it has none.
+
+### Run-provenance model
+
+Use `profile: "runs-recorded-v1"`, distinct `base_sha` and `head_sha`, `options: {}`, `pull_request`, `suites`, the run sources and the executed reports those runs supplied.
+Each run attempt that a source names is one row.
+Its commit is its sources' `head_sha`, which a proof checks against the live run and job: `head_sha` makes it a head run, `base_sha` a base run and the bound `measurement_commit` a measurement run.
+Any other commit fails the row.
+
+The first line is the candidate.
+A proof reads the pull request with its job token: its current head and the branch it merges into, and the merge base that GitHub's comparison of that branch with the head names.
+A diagnostic reads the same from the local repository: `refs/pull/<number>/head`, `refs/remotes/origin/<base_ref>` as a fetch left them, and their `git merge-base`.
+`CANDIDATE pr=<number> base_ref=<branch> head=<commit> merge_base=<commit>` is `ok` only when the pull request merges into `base_ref`, `head_sha` is its current head and `base_sha` is the actual merge base, so an older head or another base fails the invocation.
+
+`suites` names each suite the consumer's check needs, with the class the consumer declares for it.
+The class is declared, not read from `ci.yaml`: the `SUITES` line prints each suite with its class and says so, and the consumer's reviewer checks each class against `ci.yaml` at the run's creation commit.
+A report from a suite outside `suites` fails its row.
+
+Each run needs one source whose artifact is named `event-fields`, with member `event-fields.json`; without it the row fails.
+Its pull request's labels may be GitHub's label objects, each with its name, which `ci.yaml` records since #8936, or the label names alone, which the producer before it recorded; the provider keeps the names alone.
+Any other shape, a mix of the two, or a label with no name fails the source, naming the field.
+
+The provider names each run's selection from its event fields alone.
+A pull request's own run is a `pull_request` event with a pull request that has a number and `selects_as_pull_request` true.
+A selected dispatch is a `workflow_dispatch` with a pull request that has no number, its labels the ones the dispatch was given, and `selects_as_pull_request` true, which only the producer before #8936 recorded.
+An ordinary dispatch is a `workflow_dispatch` with no pull request and `selects_as_pull_request` false, which since #8936 requests the full eligible population.
+An ordinary dispatch fails as a head, base or measurement run, its reason naming that route, and a selection of any other shape fails.
+A head run is the pull request's own run, whose event fields name `pull_request.number` and whose commit has the head's tree, or a selected dispatch of the head itself.
+A base or measurement run is a selected dispatch of that commit.
+A merge-group run, an every-job dispatch and any other event fail.
+An every-job dispatch is ci.yaml's own: one with the `every-job` input, or a dispatch of `refs/heads/main` or of a ref that is not a branch, unless it is a `two-builds-previous` or `formal-models-deep` dispatch, which runs its job alone.
+The provider reads the ref from the event fields for this rule only.
+A proof also compares the event fields' event with the live run's and requires a run of `.github/workflows/ci.yaml`.
+
+Each head report takes its suite's route.
+A fast suite's head report comes from the pull request's own `pull_request` run.
+A slow suite's head report comes from a dispatch whose event-fields labels are exactly the lane labels (`lane:<suite with - as _>`) of the declared slow suites, which refuses a dispatch that also selects an unneeded slow suite or selects every suite.
+No rule fails an executed job outside the declared suites, because every pull-request run and dispatch also runs the fast suites the build graph selects, such as `lint` and `text-checks`.
+A proof keeps every job of the attempt in `runs.json`, and the `RUN` line prints `executed_jobs=<n>`, the jobs that did not conclude `skipped`; a diagnostic has no job listing and prints `executed_jobs=unread`.
+The consumer's single-job route, a dispatch of `ci.yaml`'s `job` input, has no rule here either: `ci.yaml` on `main` declares neither a `job` input nor, since #8936, `as-pull-request-labels`, so only a run recorded before #8936 can take the slow-suite route above.
+The provider adds no new route for a slow-suite proof; each consumer's Verification document names the route that replaces it.
+
+Each run's effective inputs are the `on.workflow_dispatch.inputs` that `ci.yaml` declares at the run's creation commit, each with its declared default (empty where it declares none), overridden by the dispatch inputs its event fields record.
+The creation commit is the commit the event fields name: a dispatch's own commit, or a pull-request run's merge commit, whose `ci.yaml` that run read; a pull-request run records no dispatch inputs and runs with the defaults.
+A head run, a pull-request run or a dispatch, and a base dispatch that supply reports of one suite need equal effective inputs.
+A row whose `ci.yaml` inputs cannot be read fails.
+A difference stands only in the keys an `input_exceptions` entry names for a report.
+Those keys may be only `as-pull-request-labels` and `migration-base`, and the report must be a native report of an `envoy-go` or `envoy-go-race-docs` leg job, `<suite> / <job> (leg <n>)`.
+That covers the ruling that these two inputs may differ between one base run and one head run of those native legs, and names no run.
+Any other difference fails the head row, naming the report, the keys and the base run.
+
+Each job-log source is a counted job: every commit actions/checkout printed in it must have the tree of its run's commit, and a log with none fails.
+A run with no job-log source fails, each report's job needs its own job-log source, each counted job must supply an executed report, and a report's side must match its run.
+A proof also fails a row whose attempt or counted job did not conclude `success`.
+Every report is executed evidence, as the report rules above require: a reused BEP result or a native command without `-count=1` is refused before any row.
+A measurement run's commit must have `base_sha` as its only parent, its diff must have no `other` file, as above, and the binding must name `base_sha` as its original base and sole parent.
+A proof row also keeps the run's path, event and creation time.
+`report.txt` prints the `CANDIDATE` line, the `SUITES` line and one `RUN` line for each row, `ok` or `FAIL` with its reasons, and last `RUNS-RECORDED runs=<n> failed=<n>`, counting the candidate and each row that failed; the exit status is 0 only when nothing failed.
+`runs.json` keeps the candidate, the declared suites and each row with its selection: event, commit, pull request number, labels, `selects_as_pull_request` and inputs, but not the ref, which can name a private branch; and its creation commit as `inputs_commit` and its `effective_inputs`.
+
+The profile does not read the suite classes `ci.yaml` gives or the run's title: those are source and metadata reads the consumer makes itself, and a title can hold a private identifier.
+
 ## Outputs and failures
 
 The workflow always attempts to upload `proof-reader-<runID>-<attempt>` with 90-day retention, including setup or reader failure.
 The retained directory contains:
 
-- `invocation.json`: provider and submitted manifest identities (including `expected_manifest_sha256` before blob fetch), mode, incremental actual source metadata, consumed/derived hash inventory, report associations, exact invocation, reader hashes, normal reader exit code, errors and incomplete state.
+- `invocation.json`: provider and submitted manifest identities (including `expected_manifest_sha256` before blob fetch), mode, incremental actual source metadata, consumed/derived hash inventory, report associations, packages found absent at the base, exact invocation, reader hashes, normal reader exit code, errors and incomplete state.
 
 - `input.json`: the exact submitted manifest bytes once acquired, even when its digest is refused.
 
@@ -273,6 +430,8 @@ The retained directory contains:
 - `diagnostic.log`: incomplete/error information, plus workflow step outcomes after an early failure.
 
 - `race.json`: complete detailed model only for an accepted race timing/parity input set.
+
+- `same-suite.json` and `runs.json`: the same-suite and run-provenance models.
 
 The source ZIP files, raw job/test logs, BEP, individual JSONL inputs, pinned runtime copies and caches stay in the invocation's private temporary directory and are not uploaded.
 Only that owned temporary directory is removed; caller-supplied diagnostic captures are never removed.
@@ -292,13 +451,15 @@ For decoding/analysis controls on real captured inputs, build the same native co
 
 ```sh
 ci-test-results diagnose --manifest "$MANIFEST" --manifest-sha256 "$MANIFEST_SHA256" \
-  --captures "$CAPTURE_MAP" --output "$NEW_DIAGNOSTIC_DIRECTORY"
+  --captures "$CAPTURE_MAP" --output "$NEW_DIAGNOSTIC_DIRECTORY" \
+  --source-repository "$GIT_DIR"
 ```
 
 `CAPTURE_MAP` is a JSON object mapping every submitted source key to its local captured ZIP or uncompressed job-log path.
 It must name exactly those sources.
 The output directory must not already exist and must be separate from all captures.
-`diagnose` makes no network calls, cannot use live source or independence arguments, and labels its result `diagnostic-only`.
-Only the implemented kept/race readers run in this mode.
+`--source-repository` names a local Git directory that holds the commits a profile reads; it is needed only where one does, and `proof` refuses it.
+`diagnose` makes no network calls, and Git runs with `GIT_NO_LAZY_FETCH=1`, so a missing object fails rather than fetches; it cannot use live source or independence arguments, and labels its result `diagnostic-only`.
+All four profiles run in this mode.
 It verifies source bytes and reader logic, not API provenance, the production token path, standing reader placement or consumer acceptance.
 Do not make fake-token or API-echo runs stand in for either route.
