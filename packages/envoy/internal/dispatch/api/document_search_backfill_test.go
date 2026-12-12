@@ -8,8 +8,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jackc/pgx/v5"
-
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -24,8 +22,6 @@ import (
 const (
 	documentSearchTableMigration   = "20261101182447_document_search.up.sql"
 	documentSearchTriggerMigration = "20261101182454_artifact_versions_document_search_trigger.up.sql"
-	meaningVectorsUpMigration      = "20261212052520_meaning_vectors.up.sql"
-	meaningVectorsDownMigration    = "20261212052520_meaning_vectors.down.sql"
 )
 
 // applyStoreMigration applies one migration of the store's set, as the runner applies it: the
@@ -48,23 +44,6 @@ func applyStoreMigration(t *testing.T, database *store.Store, name string) {
 // state the fill starts from.
 func undoDocumentSearch(t *testing.T, database *store.Store) {
 	t.Helper()
-	// The later meaning-vector triggers read document_search. Roll them back while exercising
-	// the older schema. Take the source locks before the vector lock: a live search refresh
-	// reads both, and the reverse order can deadlock with the rollback's trigger drops.
-	down, err := os.ReadFile("../store/migrations/" + meaningVectorsDownMigration)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := pgx.BeginFunc(context.Background(), database.Pool, func(tx pgx.Tx) error {
-		if _, err := tx.Exec(context.Background(), `lock table public.projects, public.embeddings, public.issues, public.artifacts,
-			public.comments, public.messages, public.asks, public.document_search in access exclusive mode`); err != nil {
-			return err
-		}
-		_, err := tx.Exec(context.Background(), string(down))
-		return err
-	}); err != nil {
-		t.Fatalf("roll back meaning vectors for the older schema: %v", err)
-	}
 	for _, statement := range []string{
 		"drop trigger artifact_versions_document_search on artifact_versions",
 		"drop function artifact_versions_document_search()",
@@ -136,7 +115,6 @@ func TestTheBackfillLeavesSearchAnsweringWhatMainsStatementDoes(t *testing.T) {
 
 	applyStoreMigration(t, database, documentSearchTableMigration)
 	applyStoreMigration(t, database, documentSearchTriggerMigration)
-	applyStoreMigration(t, database, meaningVectorsUpMigration)
 	if _, found := readDocumentSearchRow(t, database, notes.ID); found {
 		t.Fatal("document_search holds the field notes before the fill ran")
 	}
@@ -215,7 +193,6 @@ func TestTheFillCoversEveryDocumentOverMoreThanOneBatch(t *testing.T) {
 
 	applyStoreMigration(t, database, documentSearchTableMigration)
 	applyStoreMigration(t, database, documentSearchTriggerMigration)
-	applyStoreMigration(t, database, meaningVectorsUpMigration)
 
 	documents := documentsWithMarkdown(t, database)
 	if documents <= int64(store.DocumentSearchFillBatch) {
@@ -291,7 +268,6 @@ func TestAVersionCommittedWhileTheFillRunsIsNotReplacedByTheOlderOneItRead(t *te
 	notes := uploadIssueDocument(t, handler, issue.Key, "field-notes.md", "# Field notes\n\nQuagga sightings in the north.\n")
 	applyStoreMigration(t, database, documentSearchTableMigration)
 	applyStoreMigration(t, database, documentSearchTriggerMigration)
-	applyStoreMigration(t, database, meaningVectorsUpMigration)
 	// Every document with markdown, the raced one and the issue's own spec document included;
 	// the fill writes a row for each but the raced one, whose row it must leave alone.
 	documents := documentsWithMarkdown(t, database)

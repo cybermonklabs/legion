@@ -37,9 +37,9 @@ func completeMeaningVectorBuild(ctx context.Context, conn *pgx.Conn, project str
 	values ($1, $4, $2) on conflict (project_key) do update
 	set vacuum_pending = m.vacuum_pending or excluded.vacuum_pending,
 	    rebuild_cutoff = case when excluded.vacuum_pending then excluded.rebuild_cutoff else m.rebuild_cutoff end,
-	    rebuild_in_progress = case when excluded.vacuum_pending then false else m.rebuild_in_progress end,
-	    rebuild_snapshot = case when excluded.vacuum_pending then null else m.rebuild_snapshot end,
-	    old_index_oid = case when excluded.vacuum_pending then null else m.old_index_oid end`, project, before.cutoff, before.snapshot, vacuum)
+	    rebuild_in_progress = false,
+	    rebuild_snapshot = null,
+	    old_index_oid = null`, project, before.cutoff, before.snapshot, vacuum)
 	return err
 }
 
@@ -76,11 +76,25 @@ func clearMeaningVectorRebuild(ctx context.Context, conn *pgx.Conn, project stri
 }
 
 func meaningVectorReindexActive(ctx context.Context, conn *pgx.Conn, table, index string) (bool, error) {
+	return meaningVectorBuildActive(ctx, conn, table, index, false)
+}
+
+func meaningVectorBuildActive(ctx context.Context, conn *pgx.Conn, table, index string, create bool) (bool, error) {
+	command, prefix := "REINDEX CONCURRENTLY", "reindex index concurrently%"
+	if create {
+		command, prefix = "CREATE INDEX CONCURRENTLY", "create index concurrently%"
+	}
 	var active bool
-	err := conn.QueryRow(ctx, `select exists(select 1 from pg_stat_progress_create_index where relid=to_regclass($1))
+	err := conn.QueryRow(ctx, `select exists(
+		select 1 from pg_stat_progress_create_index p
+		join pg_stat_activity a on a.pid=p.pid and a.datid=p.datid
+		where p.datid=(select oid from pg_database where datname=current_database())
+		  and p.relid=to_regclass($1) and p.command=$3
+		  and a.state='active' and a.query ilike $4
+		  and position(lower($2) in lower(a.query))>0)
 		or exists(select 1 from pg_stat_activity where datname=current_database() and pid<>pg_backend_pid()
-			and state='active' and query ilike 'reindex index concurrently%' and position(lower($2) in lower(query))>0)`,
-		table, index).Scan(&active)
+			and state='active' and query ilike $4 and position(lower($2) in lower(query))>0)`,
+		table, index, command, prefix).Scan(&active)
 	return active, err
 }
 
@@ -144,8 +158,8 @@ func (s *Store) cleanupMeaningVectorReindexLeftovers(ctx context.Context, conn *
 	if err != nil || len(leftovers) == 0 {
 		return err
 	}
-	var active bool
-	if err := conn.QueryRow(ctx, `select exists(select 1 from pg_stat_progress_create_index where relid=to_regclass($1))`, table).Scan(&active); err != nil {
+	active, err := meaningVectorReindexActive(ctx, conn, table, index)
+	if err != nil {
 		return err
 	}
 	if active {

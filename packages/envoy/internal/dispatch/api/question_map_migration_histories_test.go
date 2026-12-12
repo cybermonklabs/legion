@@ -69,7 +69,7 @@ func TestQuestionMapsKeepTheirAnswersAcrossBothMigrationHistories(t *testing.T) 
 			qmRequireMigrationIdentities(t, database, history.firstText)
 			qmRequireOtherRevisionTriggers(t, database)
 			triggersAfter, bodyAfter := qmMessagesSchema(t, database)
-			const meaningTrigger = "CREATE TRIGGER meaning_vectors_message_changed AFTER INSERT OR DELETE OR UPDATE OF issue_key, author, edited_at, deleted_at ON public.messages FOR EACH ROW EXECUTE FUNCTION meaning_vectors_owner_changed()"
+			const meaningTrigger = "CREATE TRIGGER meaning_vectors_message_changed AFTER INSERT OR DELETE OR UPDATE OF issue_key, author, deleted_at ON public.messages FOR EACH ROW EXECUTE FUNCTION meaning_vectors_owner_changed()"
 			if _, exists := triggersBefore["meaning_vectors_message_changed"]; !exists {
 				// This newer migration is pending in the first-text history.
 				triggersBefore["meaning_vectors_message_changed"] = meaningTrigger

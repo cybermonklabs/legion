@@ -2,9 +2,7 @@ package store
 
 import (
 	"context"
-	"strings"
 	"testing"
-	"time"
 
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -14,8 +12,7 @@ func TestMeaningVectorOwnerMetadataDoesNotOverwriteConcurrentEmbedding(t *testin
 	for _, control := range []bool{false, true} {
 		t.Run(map[bool]string{false: "metadata only", true: "overwrite control"}[control], func(t *testing.T) {
 			db := openLabelTestStore(t)
-			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-			defer cancel()
+			ctx := testwait.Context(t)
 			const id = "11111111-1111-4111-8111-111111111111"
 			exec := func(sql string, args ...any) {
 				t.Helper()
@@ -25,93 +22,91 @@ func TestMeaningVectorOwnerMetadataDoesNotOverwriteConcurrentEmbedding(t *testin
 			}
 			exec(`insert into artifacts (id, project_key, slug, name, kind, created_by)
 				values ($1::uuid, 'LABL', 'doc', 'Document', 'doc', '{"kind":"user","id":"alice"}')`, id)
-			exec(`insert into document_search (artifact_id, number, created_at, search) values ($1::uuid, 1, clock_timestamp(), ''::tsvector)`, id)
 			exec(`insert into embeddings (kind, id, text_snapshot, content_hash, embedded_hash, embedding, model, embedded_at)
 				values ('document_block', $1, 'test', 'hash', 'hash', ('[' || array_to_string(array_fill(0.01::real, array[1536]), ',') || ']')::vector, 'first', now())`, id+"#b1")
 			if control {
-				var definition string
-				if err := db.Pool.QueryRow(ctx, `select pg_get_functiondef('public.meaning_vectors_sync_owner(text,text)'::regprocedure)`).Scan(&definition); err != nil {
-					t.Fatal(err)
-				}
-				const marker = "     set project_key = v_metadata.project_key, author_kind = v_metadata.author_kind, written_at = v_metadata.written_at"
-				if strings.Count(definition, marker) != 1 {
-					t.Fatal("control cannot locate metadata update")
-				}
-				definition = strings.Replace(definition, marker, "     set model = (select e.model from public.embeddings e where e.kind=v.kind and e.id=v.id), project_key = v_metadata.project_key, author_kind = v_metadata.author_kind, written_at = v_metadata.written_at", 1)
-				exec(definition)
-				if err := db.Pool.QueryRow(ctx, `select pg_get_functiondef('public.meaning_vectors_sync(text,text)'::regprocedure)`).Scan(&definition); err != nil {
-					t.Fatal(err)
-				}
-				const deleteOld = "  delete from public.meaning_vectors v using public.embeddings e\n   where v.project_key = v_project and v.kind = p_kind and v.id = p_id\n     and e.kind = p_kind and e.id = p_id\n     and (v.model, v.embedding) is distinct from (e.model, e.embedding::public.halfvec(1536));\n"
-				const missingOnly = "     and not exists (select 1 from public.meaning_vectors v where v.project_key = o.project_key and v.kind = e.kind and v.id = e.id)\n"
-				const noConflict = "  on conflict (project_key, kind, id) do nothing;"
-				if strings.Count(definition, deleteOld) != 1 || strings.Count(definition, missingOnly) != 1 || strings.Count(definition, noConflict) != 1 {
-					t.Fatal("control cannot locate vector replacement statements")
-				}
-				definition = strings.Replace(definition, deleteOld, "", 1)
-				definition = strings.Replace(definition, missingOnly, "", 1)
-				definition = strings.Replace(definition, noConflict, "  on conflict (project_key, kind, id) do update set model = excluded.model, embedding = excluded.embedding;", 1)
-				exec(definition)
+				// This deliberately unsafe pair updates a vector in place and lets the owner
+				// write an embedding read from its old statement snapshot over that update.
+				exec(`create or replace function public.meaning_vectors_sync(p_kind text, p_id text) returns void
+				language plpgsql as $$
+				begin
+				  insert into public.meaning_vectors (project_key, kind, id, owner_id, author_kind, model, embedding)
+				  select a.project_key, e.kind, e.id, a.id::text, a.created_by->>'kind', e.model, e.embedding::public.halfvec(1536)
+				    from public.embeddings e join public.artifacts a on a.id::text = split_part(e.id, '#', 1)
+				   where e.kind = p_kind and e.id = p_id
+				  on conflict (project_key, kind, id) do update set model = excluded.model, embedding = excluded.embedding;
+				end $$`)
+				exec(`create or replace function public.meaning_vectors_sync_owner(p_kind text, p_owner text) returns void
+				language plpgsql as $$
+				begin
+				  update public.meaning_vectors v
+				     set author_kind = a.created_by->>'kind', model = e.model, embedding = e.embedding::public.halfvec(1536)
+				    from public.embeddings e, public.artifacts a
+				   where v.kind = p_kind and v.owner_id = p_owner and e.kind = v.kind and e.id = v.id
+				     and a.id::text = p_owner;
+				end $$`)
 			}
 			writer, err := db.Pool.Begin(ctx)
 			if err != nil {
 				t.Fatal(err)
 			}
 			defer writer.Rollback(context.Background())
-			doc, err := db.Pool.Begin(ctx)
+			owner, err := db.Pool.Begin(ctx)
 			if err != nil {
 				t.Fatal(err)
 			}
-			defer doc.Rollback(context.Background())
-			var writerPID, docPID int
+			defer owner.Rollback(context.Background())
+			var writerPID, ownerPID int
 			if err := writer.QueryRow(ctx, `select pg_backend_pid()`).Scan(&writerPID); err != nil {
 				t.Fatal(err)
 			}
-			if err := doc.QueryRow(ctx, `select pg_backend_pid()`).Scan(&docPID); err != nil {
+			if err := owner.QueryRow(ctx, `select pg_backend_pid()`).Scan(&ownerPID); err != nil {
 				t.Fatal(err)
 			}
-			if _, err := writer.Exec(ctx, `update embeddings set model='second' where kind='document_block' and id=$1`, id+"#b1"); err != nil {
+			if _, err := writer.Exec(ctx, `update embeddings set model='second',
+				embedding=('[' || array_to_string(array_fill(0.02::real, array[1536]), ',') || ']')::vector
+				where kind='document_block' and id=$1`, id+"#b1"); err != nil {
 				t.Fatal(err)
 			}
-			docDone := make(chan error, 1)
+			ownerDone := make(chan error, 1)
 			go func() {
-				_, err := doc.Exec(ctx, `update document_search set created_at=clock_timestamp() where artifact_id=$1::uuid`, id)
-				docDone <- err
+				_, err := owner.Exec(ctx, `update artifacts set created_by='{"kind":"agent","id":"bob"}' where id=$1::uuid`, id)
+				ownerDone <- err
 			}()
-			testwait.Eventually(t, "document update to wait for the embedding writer", func() bool {
+			testwait.Until(t, "owner update to wait for the embedding writer", func() (bool, bool) {
+				select {
+				case err := <-ownerDone:
+					t.Fatalf("owner update returned before waiting for writer: %v", err)
+				default:
+				}
 				var blocked bool
-				return db.Pool.QueryRow(ctx, `select $2::int = any(pg_blocking_pids($1::int))`, docPID, writerPID).Scan(&blocked) == nil && blocked
+				if err := db.Pool.QueryRow(ctx, `select $2::int = any(pg_blocking_pids($1::int))`, ownerPID, writerPID).Scan(&blocked); err != nil {
+					t.Fatal(err)
+				}
+				return blocked, blocked
 			})
 			if err := writer.Commit(ctx); err != nil {
 				t.Fatal(err)
 			}
-			if err := <-docDone; err != nil {
+			if err := testwait.Receive(t, "owner update to finish", ownerDone); err != nil {
 				t.Fatal(err)
 			}
-			if err := doc.Commit(ctx); err != nil {
+			if err := owner.Commit(ctx); err != nil {
 				t.Fatal(err)
 			}
-			var model string
-			if err := db.Pool.QueryRow(ctx, `select model from meaning_vectors where kind='document_block' and owner_id=$1`, id).Scan(&model); err != nil {
+			var model, author string
+			var newVector bool
+			if err := db.Pool.QueryRow(ctx, `select model, author_kind,
+				embedding = ('[' || array_to_string(array_fill(0.02::real, array[1536]), ',') || ']')::halfvec(1536)
+				from meaning_vectors where kind='document_block' and owner_id=$1`, id).Scan(&model, &author, &newVector); err != nil {
 				t.Fatal(err)
 			}
-			want := "second"
+			wantModel, wantNewVector := "second", true
 			if control {
-				want = "first"
+				wantModel, wantNewVector = "first", false
 			}
-			if model != want {
-				t.Fatalf("control=%t: model=%q, want %q", control, model, want)
-			}
-			if !control {
-				if _, err := db.ReconcileRecentMeaningVectorMetadata(ctx); err != nil {
-					t.Fatal(err)
-				}
-				var matches bool
-				if err := db.Pool.QueryRow(ctx, `select v.written_at=ds.created_at from meaning_vectors v
-					join document_search ds on ds.artifact_id::text=v.owner_id
-					where v.kind='document_block' and v.owner_id=$1`, id).Scan(&matches); err != nil || !matches {
-					t.Fatalf("reconciled timestamp matches=%t error=%v", matches, err)
-				}
+			if model != wantModel || newVector != wantNewVector || author != "agent" {
+				t.Fatalf("control=%t: model=%q new vector=%t author=%q; want model=%q new vector=%t author=agent", control, model, newVector, author, wantModel, wantNewVector)
 			}
 		})
 	}

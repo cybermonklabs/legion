@@ -31,8 +31,8 @@ func TestMeaningVectorIndexesWaitForFillAndRepairLeftovers(t *testing.T) {
 	exec(`update embeddings set embedding = ('[' || array_to_string(array_fill(0.02::real, array[1536]), ',') || ']')::vector,
 	      model = 'test', embedded_at = now() where kind = 'issue' and id = 'LABL-2'`)
 	exec(`insert into projects (key,name,default_assignee) values ('SMAL','Smaller','alice@example.test')`)
-	exec(`insert into meaning_vectors (project_key,kind,id,owner_id,author_kind,written_at,model,embedding)
-		values ('ZUNK','issue','ZUNK-1','ZUNK-1','user',now(),'test',
+	exec(`insert into meaning_vectors (project_key,kind,id,owner_id,author_kind,model,embedding)
+		values ('ZUNK','issue','ZUNK-1','ZUNK-1','user','test',
 		('[' || array_to_string(array_fill(0.01::real,array[1536]),',') || ']')::halfvec(1536))`)
 	exec(`update meaning_vectors_fill set done = false, paused = true, requires_backup = true`)
 	if built, err := builder.BuildMeaningVectorIndexes(ctx); err != nil || len(built) != 0 {
@@ -42,13 +42,13 @@ func TestMeaningVectorIndexesWaitForFillAndRepairLeftovers(t *testing.T) {
 	if err := db.Pool.QueryRow(ctx, `select to_regclass('meaning_vectors_p_labl_hnsw') is not null`).Scan(&exists); err != nil || exists {
 		t.Fatalf("index before fill = %t (%v), want absent", exists, err)
 	}
-	status, err := db.MeaningVectorIndexStatus(ctx)
-	if err != nil {
-		t.Fatal(err)
+	exec(`update meaning_vectors_fill set done = true`)
+	if built, err := builder.BuildMeaningVectorIndexes(ctx); err != nil || len(built) != 0 {
+		t.Fatalf("paused after fill: built %v, error %v", built, err)
 	}
-	missing := slices.IndexFunc(status, func(s MeaningVectorPartitionStatus) bool { return s.ProjectKey == "LABL" && !s.Ready })
-	if missing < 0 {
-		t.Fatalf("unbuilt LABL partition not reported: %+v", status)
+	var pausedIndex bool
+	if err := db.Pool.QueryRow(ctx, `select to_regclass('meaning_vectors_p_smal') is not null, to_regclass('meaning_vectors_p_labl_hnsw') is not null`).Scan(&exists, &pausedIndex); err != nil || !exists || pausedIndex {
+		t.Fatalf("paused pass: partition=%t index=%t error=%v", exists, pausedIndex, err)
 	}
 	exec(`update meaning_vectors_fill set backup_ref = 'test backup', paused = false, done = true`)
 	if _, err := db.Pool.Exec(ctx, `create unique index concurrently meaning_vectors_p_labl_hnsw on meaning_vectors_p_labl (author_kind)`); err == nil {
@@ -67,11 +67,9 @@ func TestMeaningVectorIndexesWaitForFillAndRepairLeftovers(t *testing.T) {
 	if err := db.Pool.QueryRow(ctx, `select to_regclass('meaning_vectors_default_hnsw') is not null`).Scan(&exists); err != nil || exists {
 		t.Fatalf("default HNSW exists=%t error=%v; want none", exists, err)
 	}
-	status, err = db.MeaningVectorIndexStatus(ctx)
-	if err != nil || !slices.ContainsFunc(status, func(s MeaningVectorPartitionStatus) bool {
-		return s.Partition == "meaning_vectors_default" && !s.Ready && s.DefaultRows != nil && *s.DefaultRows == 1
-	}) {
-		t.Fatalf("default partition row count was not reported: %+v, error %v", status, err)
+	var defaultRows int
+	if err := db.Pool.QueryRow(ctx, `select count(*) from meaning_vectors_default`).Scan(&defaultRows); err != nil || defaultRows != 1 {
+		t.Fatalf("default partition rows=%d error=%v, want 1", defaultRows, err)
 	}
 	var valid bool
 	var definition string
@@ -91,51 +89,12 @@ func TestMeaningVectorIndexesWaitForFillAndRepairLeftovers(t *testing.T) {
 			t.Errorf("index definition %q does not contain %q", definition, want)
 		}
 	}
-	status, err = db.MeaningVectorIndexStatus(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !slices.ContainsFunc(status, func(s MeaningVectorPartitionStatus) bool { return s.ProjectKey == "LABL" && s.Ready }) {
-		t.Fatalf("built LABL partition not reported ready: %+v", status)
-	}
 	exec(`insert into projects (key, name, default_assignee) values ('LATE', 'Later', 'alice@d.example')`)
 	if err := db.Pool.QueryRow(ctx, `select to_regclass('meaning_vectors_p_late_hnsw') is not null`).Scan(&exists); err != nil || exists {
 		t.Fatalf("new project's index before the next pass = %t (%v), want absent", exists, err)
 	}
-	status, err = db.MeaningVectorIndexStatus(ctx)
-	if err != nil || !slices.ContainsFunc(status, func(s MeaningVectorPartitionStatus) bool { return s.ProjectKey == "LATE" && !s.Ready }) {
-		t.Fatalf("new project's missing index status = %+v, error %v", status, err)
-	}
 	built, err = builder.BuildMeaningVectorIndexes(ctx)
 	if err != nil || !slices.Contains(built, "meaning_vectors_p_late_hnsw") {
 		t.Fatalf("new project's next pass built %v, error %v", built, err)
-	}
-	status, err = db.MeaningVectorIndexStatus(ctx)
-	if err != nil || !slices.ContainsFunc(status, func(s MeaningVectorPartitionStatus) bool { return s.ProjectKey == "LATE" && s.Ready }) {
-		t.Fatalf("new project's ready index status = %+v, error %v", status, err)
-	}
-}
-
-func TestMeaningVectorIndexStatusRefusesNoPartitions(t *testing.T) {
-	t.Parallel()
-	db := openLabelTestStore(t)
-	ctx := context.Background()
-	status, err := db.MeaningVectorIndexStatus(ctx)
-	if err != nil || len(status) == 0 {
-		t.Fatalf("control: expected partitions, got %+v, %v", status, err)
-	}
-	for _, sql := range []string{
-		`alter table meaning_vectors detach partition meaning_vectors_p_labl`,
-		`alter table meaning_vectors detach partition meaning_vectors_default`,
-	} {
-		if _, err := db.Pool.Exec(ctx, sql); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if status, err := db.MeaningVectorIndexStatus(ctx); err == nil {
-		t.Fatalf("missing partitions read as status %+v, want an error", status)
-	}
-	if built, err := db.BuildMeaningVectorIndexes(ctx); err == nil {
-		t.Fatalf("builder reported success with no partitions: %v", built)
 	}
 }

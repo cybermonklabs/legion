@@ -4,9 +4,10 @@ import (
 	"context"
 	"errors"
 	"testing"
-	"time"
 
 	"github.com/jackc/pgx/v5/pgconn"
+
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func TestMeaningVectorDeletionEventsAvoidCrossProjectDeadlock(t *testing.T) {
@@ -15,8 +16,7 @@ func TestMeaningVectorDeletionEventsAvoidCrossProjectDeadlock(t *testing.T) {
 		t.Run(map[bool]string{false: "append-only events", true: "shared-counter control"}[control], func(t *testing.T) {
 			t.Parallel()
 			db := openLabelTestStore(t)
-			ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-			defer cancel()
+			ctx := testwait.Context(t)
 			exec := func(sql string) {
 				t.Helper()
 				if _, err := db.Pool.Exec(ctx, sql); err != nil {
@@ -24,8 +24,11 @@ func TestMeaningVectorDeletionEventsAvoidCrossProjectDeadlock(t *testing.T) {
 				}
 			}
 			exec(`insert into projects (key,name,default_assignee) values ('OTHR','Other','alice@example.test')`)
-			exec(`insert into meaning_vectors (project_key,kind,id,owner_id,author_kind,written_at,model,embedding)
-				select p,'issue',p || '-' || n,p || '-' || n,'user',now(),'test',
+			if err := db.EnsureMeaningVectorPartitions(ctx); err != nil {
+				t.Fatal(err)
+			}
+			exec(`insert into meaning_vectors (project_key,kind,id,owner_id,author_kind,model,embedding)
+				select p,'issue',p || '-' || n,p || '-' || n,'user','test',
 				       ('[' || array_to_string(array_fill(0.01::real,array[1536]),',') || ']')::halfvec(1536)
 				from unnest(array['LABL','OTHR']) p cross join generate_series(1,2) n`)
 			if control {

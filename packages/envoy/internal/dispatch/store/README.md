@@ -266,9 +266,9 @@ There it first tries a session-level advisory lock of its own, `store.SearchInde
 Then, one index at a time in the list's order, it skips an index the catalog reads valid, ready and live (`pg_index`), and builds any other through the migration runner's own concurrent build (`pgmigrate.Locking.ExecNonTransactional`):
 the runner's build settings (`statement_timeout` and `transaction_timeout` at 0 among them, whatever a role or database default says), each lock wait bounded at 5 minutes, and an `INVALID` index of the same name dropped first with `DROP INDEX CONCURRENTLY`, the leftover of a build that failed.
 It logs `dispatch: building a search index` and `dispatch: built a search index` with how long the build took, and frees the lock before it closes the connection.
-A process that stops in mid-build leaves the build running, as a killed one does: when its context ends once the build's `CREATE INDEX CONCURRENTLY` is sent, as the shutdown ends it, the statement reads on with no `CancelRequest` sent (`pgmigrate.Locking.ExecNonTransactionalOutlivingCancel`), and its connection leaves the pool, so the shutdown waits for none of it (`buildOutlivingContext`); it logs `dispatch: the search index build runs on past this process's stop; its backend finishes the index and then frees the build's advisory lock` with the index and the backend's pid.
+A process that stops in mid-build leaves the build running, as a killed one does: when its context ends once the build's `CREATE INDEX CONCURRENTLY` is sent, as the shutdown ends it, the statement reads on with no `CancelRequest` sent (`pgmigrate.Locking.ExecNonTransactionalOutlivingCancel`), and its connection leaves the pool, so the shutdown waits for none of it (`buildOutlivingContext`); it logs `dispatch: the index build runs on past this process's stop; its backend finishes the index and then frees the build's advisory lock` with the index and the backend's pid.
 A stop before the statement is sent, in the settings or the drop of a leftover, ends the call as any failed build does, and nothing runs on.
-An outlived build that answers an error while the process still runs reads its index's state on a connection of the pool and logs, with the error, `dispatch: the search index build that ran on past this process's stop failed, and the index is not valid; the next build builds it again` at ERROR, or, where the index is valid and the error came after the build, as a failed restore of the session's settings does, `dispatch: the search index build that ran on past this process's stop built the index, then ended with an error` at WARN (`logOutlivedBuildEnd`).
+An outlived build that answers an error while the process still runs reads its index's state on a connection of the pool and logs, with the error, `dispatch: the index build that ran on past this process's stop failed, and the index is not valid; the next build builds it again` at ERROR, or, where the index is valid and the error came after the build, as a failed restore of the session's settings does, `dispatch: the index build that ran on past this process's stop built the index, then ended with an error` at WARN (`logOutlivedBuildEnd`).
 pgx sends a `CancelRequest` whenever a statement's read breaks, at a context's end or a closed connection alike (pgconn's `asyncClose`), and that would stop the build and leave its index `INVALID`, so nothing of the process breaks that read: the process's exit closes the socket.
 Postgres learns of that close only when it reads from the client or writes to it, and a backend that finds its client gone ends `FATAL` before the build commits and leaves the index `INVALID`.
 So the build's session sets `client_connection_check_interval` to 0 whatever a default says, which stops Postgres polling the socket, and `client_min_messages` to `error`, which stops every NOTICE and WARNING the build would send (the messages pg_textsearch and pgvector send, and what each can do, are listed beside `indexBuildSettings` in `internal/pgmigrate/lock.go`): the build's first write to its client is its answer, once the index is valid.
@@ -354,14 +354,16 @@ The search coverage statement's timeout leaves its counts unknown, not zero.
 ## Meaning vectors
 
 `meaning_vectors` holds current vectors for issues, ask parts, message blocks, comment blocks and
-document blocks. Each row carries its project, owner, author kind, written time, model and a
-`halfvec(1536)` vector. The table is list-partitioned by project; inserting a project creates its
-partition, and a default partition holds keys with no named partition. Embedding and owner writes
-normally keep the rows in step. A concurrent first copy can miss an owner update; once per minute a
-skip-locked pass repairs up to 200 mismatches among rows copied in the last five minutes. It normally
-repairs that race on its next successful pass. A lock, backlog or outage can delay it; a mismatch
-older than five minutes needs another vector copy to enter the pass again. No search reads this
-table yet.
+document blocks. Each row carries its project, owner, author kind, model and a `halfvec(1536)`
+vector. The table is list-partitioned by project. A background pass creates missing project
+partitions and moves their rows from the default partition before attaching them; project creation
+does not run partition DDL. Embedding and owner writes keep the rows in step. The search arm
+must join owners for date and status filters. No search reads this table yet.
+Issue event appends update `issues.updated_at`, but that column is not copied and does not fire a
+meaning-vector trigger. On one private PostgreSQL test server with a 10,001-row HNSW graph, 200
+individual updates of one issue's `updated_at` took 525.7 ms on the earlier layout and 35.1 ms on
+this layout; the former changed the vector tuple and the latter did not. This measures the SQL
+update, not an end-to-end event append or production load.
 
 Each named project's index contains only that project's rows, so another project's rows cannot alter
 its approximate walk. The default partition can hold more than one project key and has no HNSW
@@ -378,11 +380,11 @@ retries; it does not wait while holding an earlier row. It sleeps between batche
 (default `2097152` bytes). WAL is measured for the whole cluster, including other writers. A fresh
 database without existing vectors starts done. A database with existing vectors starts paused.
 
-An unpaced fill on a scratch clone scanned 3,805,833 source rows and copied 350,809 vectors in
-103.12 seconds without live writers or the metadata repair loop, writing 2.76 GB of WAL. All
-copied vectors had matching source and embedded hashes in that clone. After building the final
-unqualified graphs and one controlled rebuild, the table used 65.8 MB for heap, 1.46 GB for TOAST,
-0.985 GB for HNSW and 2.61 GB in total, including its other indexes.
+An unpaced fill of the earlier layout, which also copied timestamps, scanned 3,805,833 source rows
+and copied 350,809 vectors in 103.12 seconds without live writers or the metadata repair loop,
+writing 2.76 GB of WAL. All copied vectors had matching source and embedded hashes. After building
+the unqualified graphs and one controlled rebuild, that layout used 65.8 MB for heap, 1.46 GB for
+TOAST, 0.985 GB for HNSW and 2.61 GB in total, including its other indexes.
 **Extrapolation:** at the same per-vector rate and size, 4.25 million vectors would take about
 21 minutes unpaced, write 33.5 GB of WAL, occupy about 18.4 GB of heap and TOAST (0.8 GB heap and
 17.6 GB TOAST), and use about 11.9 GB for HNSW, or 31.6 GB including all table indexes. This is
@@ -398,8 +400,10 @@ To run the first fill:
    `update meaning_vectors_fill set backup_ref = '<backup identifier and time>', paused = false;`.
    The table refuses an unpause when it requires a backup and no backup is recorded.
 4. Watch the `dispatch: meaning vector fill is running` log, replication lag and free storage.
-   To pause it, run `update meaning_vectors_fill set paused = true;`; the next batch stops.
-   Set `paused = false` to resume from the recorded cursor.
+   To pause both the fill and new index builds or rebuilds, run
+   `update meaning_vectors_fill set paused = true;`. A batch stops at its next boundary; a sent
+   concurrent index build runs to completion. Set `paused = false` to resume. The partition
+   maintenance pass still runs while paused.
 
 Once the fill is done, a background task builds one unqualified HNSW index per named partition,
 smallest partition first. It indexes `subvector(embedding, 1, 1024)::halfvec(1024)` with cosine
@@ -411,9 +415,10 @@ the stored vector. Builds run concurrently, retry failed or invalid indexes, and
 new project partitions. The log `dispatch: meaning vector partitions awaiting indexes` names
 unready partitions before a build.
 
-Named partitions set `vacuum_index_cleanup = off`. Deletes and vector replacements append
-transactional deletion events without a shared counter-row lock. When a partition's event count
-reaches 10% of its current row count, rounded up, the background builder runs
+Named partitions set `vacuum_index_cleanup = off`. Deletes, vector replacements and metadata
+updates append transactional deletion events without a shared counter-row lock. When a partition's
+event count reaches 10% of its estimated live row count (`pg_class.reltuples`), rounded up, the
+background builder runs
 `REINDEX INDEX CONCURRENTLY` and then one `VACUUM (INDEX_CLEANUP ON)`. It snapshots both the
 sequence cutoff and transaction visibility before the rebuild, so a late-committing deletion is
 kept rather than lost; deletions during a rebuild may be counted conservatively.
@@ -429,10 +434,8 @@ Rebuild start and end logs include the cutoff; the vacuum end log includes its d
 all remaining events. A long rebuild under live re-embedding can leave new dead entries for that
 vacuum to repair: the observed INFRA upper bound is about 10,600 writes per hour of rebuild, not
 all necessarily vector replacements. If the vacuum fails, the next pass retries it without
-reindexing again. `Store.MeaningVectorIndexStatus` reports each partition's deletion count and
-pending-vacuum state as well as size and index readiness; it also reports the default partition's
-exact row count. A nonempty default produces a warning. Neither the fill nor index maintenance
-blocks server startup.
+reindexing again. The builder logs partitions awaiting indexes and warns when the default partition
+contains rows. Neither the fill nor index maintenance blocks server startup.
 
 The next search arm should re-rank 3,000 candidates. On the production-count INFRA copy, one graph
 met the 0.95/0.90 recall targets at candidate counts 2,000 and 3,000, both fresh and after 182,000

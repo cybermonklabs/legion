@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"errors"
 	"testing"
 )
 
@@ -39,5 +40,29 @@ func TestMeaningVectorFillAdvancesOneKindAtATime(t *testing.T) {
 	var n int
 	if err := db.Pool.QueryRow(ctx, `select count(*) from meaning_vectors where kind='issue' and id='LABL-1'`).Scan(&n); err != nil || !batch.Done || n != 1 {
 		t.Fatalf("control after later phases: done=%t rows=%d error=%v", batch.Done, n, err)
+	}
+}
+
+func TestMeaningVectorFillReportsPausedAndMissingProgress(t *testing.T) {
+	t.Parallel()
+	db := openLabelTestStore(t)
+	ctx := context.Background()
+	if _, err := db.Pool.Exec(ctx, `update meaning_vectors_fill set done = false, paused = true`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.FillMeaningVectorsBatch(ctx); !errors.Is(err, ErrMeaningVectorsFillPaused) {
+		t.Fatalf("paused batch: %v, want retry sentinel", err)
+	}
+	if done, err := db.MeaningVectorsFillDone(ctx); err != nil || done {
+		t.Fatalf("paused progress: done=%t, error=%v", done, err)
+	}
+	if _, err := db.Pool.Exec(ctx, `delete from meaning_vectors_fill`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.FillMeaningVectorsBatch(ctx); !errors.Is(err, ErrMeaningVectorsFillProgressGone) {
+		t.Fatalf("batch with no progress: %v, want missing-progress sentinel", err)
+	}
+	if _, err := db.MeaningVectorsFillDone(ctx); !errors.Is(err, ErrMeaningVectorsFillProgressGone) {
+		t.Fatalf("done read with no progress: %v, want missing-progress sentinel", err)
 	}
 }

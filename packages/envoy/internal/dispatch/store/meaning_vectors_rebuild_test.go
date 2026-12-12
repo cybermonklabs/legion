@@ -17,13 +17,15 @@ func TestMeaningVectorRebuildBudgetIsPerPartition(t *testing.T) {
 	}
 	exec(`create extension if not exists pgstattuple`)
 	exec(`insert into projects (key,name,default_assignee) values ('OTHR','Other','alice@example.test')`)
-	exec(`insert into meaning_vectors (project_key,kind,id,owner_id,author_kind,written_at,model,embedding)
-		select p,'issue',p || '-' || n,p || '-' || n,'user',now(),'test',
+	exec(`insert into meaning_vectors (project_key,kind,id,owner_id,author_kind,model,embedding)
+		select p,'issue',p || '-' || n,p || '-' || n,'user','test',
 		       ('[' || array_to_string(array_fill(0.01::real,array[1536]),',') || ']')::halfvec(1536)
 		from unnest(array['LABL','OTHR']) p cross join generate_series(1,20) n`)
 	if _, err := db.BuildMeaningVectorIndexes(ctx); err != nil {
 		t.Fatal(err)
 	}
+	exec(`analyze meaning_vectors_p_labl`)
+	exec(`analyze meaning_vectors_p_othr`)
 	indexOID := func(name string) uint32 {
 		t.Helper()
 		var oid uint32
@@ -46,6 +48,14 @@ func TestMeaningVectorRebuildBudgetIsPerPartition(t *testing.T) {
 	if lablDeletes != 2 || otherDeletes != 1 {
 		t.Fatalf("delete counts LABL=%d OTHR=%d", lablDeletes, otherDeletes)
 	}
+	exec(`update meaning_vectors_fill set paused=true`)
+	if built, err := db.BuildMeaningVectorIndexes(ctx); err != nil || len(built) != 0 {
+		t.Fatalf("paused rebuild: built=%v error=%v", built, err)
+	}
+	if got := indexOID("meaning_vectors_p_labl_hnsw"); got != lablBefore {
+		t.Fatalf("paused pass rebuilt index: %d -> %d", lablBefore, got)
+	}
+	exec(`update meaning_vectors_fill set paused=false`)
 	if _, err := db.BuildMeaningVectorIndexes(ctx); err != nil {
 		t.Fatal(err)
 	}
@@ -104,5 +114,51 @@ func TestMeaningVectorRebuildBudgetIsPerPartition(t *testing.T) {
 	}
 	if got := indexOID("meaning_vectors_p_othr_hnsw"); got != otherBefore {
 		t.Fatalf("control: uncounted deletion rebuilt index %d -> %d", otherBefore, got)
+	}
+}
+
+func TestMeaningVectorRebuildBudgetForSmallAndEmptyPartitions(t *testing.T) {
+	t.Parallel()
+	db := openLabelTestStore(t)
+	ctx := context.Background()
+	if _, err := db.Pool.Exec(ctx, `insert into meaning_vectors (project_key,kind,id,owner_id,author_kind,model,embedding)
+		select 'LABL','issue','LABL-'||n,'LABL-'||n,'user','test',
+		       ('['||array_to_string(array_fill(0.01::real,array[1536]),',')||']')::halfvec(1536)
+		from generate_series(1,3) n`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.BuildMeaningVectorIndexes(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Pool.Exec(ctx, `analyze meaning_vectors_p_labl`); err != nil {
+		t.Fatal(err)
+	}
+	oid := func() uint32 {
+		t.Helper()
+		var value uint32
+		if err := db.Pool.QueryRow(ctx, `select 'meaning_vectors_p_labl_hnsw'::regclass::oid`).Scan(&value); err != nil {
+			t.Fatal(err)
+		}
+		return value
+	}
+	first := oid()
+	if _, err := db.Pool.Exec(ctx, `delete from meaning_vectors where project_key='LABL' and id='LABL-1'`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.BuildMeaningVectorIndexes(ctx); err != nil {
+		t.Fatal(err)
+	}
+	second := oid()
+	if second == first {
+		t.Fatal("one deletion in a three-row partition did not rebuild")
+	}
+	if _, err := db.Pool.Exec(ctx, `delete from meaning_vectors where project_key='LABL'; analyze meaning_vectors_p_labl`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.BuildMeaningVectorIndexes(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if oid() == second {
+		t.Fatal("deletions in an empty partition did not rebuild")
 	}
 }

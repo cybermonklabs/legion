@@ -9,8 +9,11 @@ func TestMeaningVectorRebuildKeepsPreCutoffUncommittedDelete(t *testing.T) {
 	t.Parallel()
 	db := openLabelTestStore(t)
 	ctx := context.Background()
-	if _, err := db.Pool.Exec(ctx, `insert into meaning_vectors (project_key,kind,id,owner_id,author_kind,written_at,model,embedding)
-		select 'LABL','issue','LABL-' || n,'LABL-' || n,'user',now(),'test',
+	if err := db.EnsureMeaningVectorPartitions(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Pool.Exec(ctx, `insert into meaning_vectors (project_key,kind,id,owner_id,author_kind,model,embedding)
+		select 'LABL','issue','LABL-' || n,'LABL-' || n,'user','test',
 		       ('[' || array_to_string(array_fill(0.01::real,array[1536]),',') || ']')::halfvec(1536)
 		from generate_series(1,3) n`); err != nil {
 		t.Fatal(err)

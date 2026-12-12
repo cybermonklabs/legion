@@ -531,7 +531,7 @@ func (p *Pool) Dedicated(ctx context.Context, applicationName string) (*pgx.Conn
 //
 // Exclusive takes its connection before it learns whether the lease is held, so a pass that skips
 // because the other process holds the lease holds a connection for that round trip too.
-// Twenty-five names are leased. The thirteen timer loops also record each pass in duty_passes
+// Twenty-six names are leased. The thirteen timer loops also record each pass in duty_passes
 // (migration 0115), in a row per lease and period:
 //   - delivery-reconcile: the delivery reconcile.
 //   - architecture-import: the architecture import.
@@ -568,6 +568,7 @@ func (p *Pool) Dedicated(ctx context.Context, applicationName string) (*pgx.Conn
 //     legion-state-events.
 //   - embeddings-project-key-fill: the embeddings project_key fill
 //     (api.RunEmbeddingProjectKeyFill).
+//   - meaning-vectors-fill: the meaning vector fill (api.RunMeaningVectorsFill).
 //   - search-items-fill: the search items fill (api.RunSearchItemsFill).
 //   - parent-status-fix: the boot's one-time fix of parents' statuses
 //     (api.RunParentStatusFixAtBoot).
@@ -576,12 +577,11 @@ func (p *Pool) Dedicated(ctx context.Context, applicationName string) (*pgx.Conn
 //
 // Each name has one caller; each intake takes its own durable's name from its own goroutine,
 // so each of them can be inside Exclusive at once.
-// The two fills are the ones that are no loop of a cadence: the embeddings fill labels
-// in a single pass of one to two hours and the search items fill writes the row of every
-// searchable item in a single pass, each holds its connection for the whole of its pass, tries
-// for its lease again every five minutes while another process makes that pass, and gives the
-// connection back for good once its record reads done, so each is counted here like any other
-// caller. The search items worker (api.RunSearchItemsWorker) is not among them: it takes no
+// The embeddings, meaning vector and search items fills are not loops of a cadence: each runs
+// until its progress row reads done. Each holds a connection for its pass and retries after a
+// failed or skipped pass; the meaning fill can pause while an operator takes a backup. Each
+// connection goes back once its pass is done, so each fill is counted like any other caller.
+// The search items worker (api.RunSearchItemsWorker) is not among them: it takes no
 // lease, since the transaction lock each of its batches and each of the fill's batches takes
 // serialises them by itself. Nor is the suggestion outcome sweep: it takes no lease, since the
 // cursor row each of its pages holds for update serialises two processes by itself
@@ -613,12 +613,11 @@ func (p *Pool) Dedicated(ctx context.Context, applicationName string) (*pgx.Conn
 // lease, its hold's statements and its hold's renewal (legion.ReserveLeases) - the keyword fill's
 // hold two more, the CI verify loop one more, R25's boot fix one more, the reference forms drain
 // one more, the per-issue Legion facts one more, the merge window reconcile one more, the merge
-// window's evaluator one more and the search items fill one more, and that is what they cost the
-// instance: a serving process opens at most 124 (ConnectionsPerProcess), where it opened 112
-// without them, and the default tier's 500 connections less PostgreSQL's 3 reserved slots still
-// admit four app pods holding connections at once (496 of 497) and still refuse five (620), exactly
-// as they did at 112 (448 and 560), so none of them moves a replica boundary. A deployment on
-// another tier reads SHOW max_connections against its own roll, as sharedPoolSize's note says.
+// window's evaluator one more, the search items fill one more and the meaning vector fill one
+// more. A serving process now opens at most 125 connections (ConnectionsPerProcess). Three
+// such processes need 375 connections against the Dispatch deployment's configured 800; a
+// deployment must also account for terminating pods and other clients when checking its own
+// max_connections and roll size.
 //
 // Nothing counts the callers by hand. Each of them reserves one of these connections by name
 // before the server starts any of its loops, whether or not this configuration runs that loop
@@ -632,7 +631,7 @@ func (p *Pool) Dedicated(ctx context.Context, applicationName string) (*pgx.Conn
 // goroutine added inside a caller that has reserved already, and one reservation passed to a
 // second consumer, take a connection nothing counted, and the count still matches: each caller
 // that can hold a connection while another does needs a reservation of its own.
-const LeasePoolSize = 33
+const LeasePoolSize = 34
 
 // Leases is the registry of the lease pool's callers. A periodic maintenance loop takes the
 // connection it holds its lease on here, so that only one process runs each pass

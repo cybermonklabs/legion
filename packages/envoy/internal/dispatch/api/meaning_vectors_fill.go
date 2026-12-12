@@ -7,8 +7,6 @@ import (
 	"math"
 	"time"
 
-	"github.com/jackc/pgx/v5/pgconn"
-
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -41,9 +39,8 @@ func RunMeaningVectorsFill(ctx context.Context, database *store.Store, leases du
 
 func runMeaningVectorsFillOn(ctx context.Context, c clock.Clock, database *store.Store, leases duty.Leases, pacing MeaningVectorsPacing) {
 	saidPaused := false
-	for ctx.Err() == nil {
-		finished := false
-		duty.Exclusive(ctx, nil, leases, "meaning-vectors-fill", time.Time{}, 0, func(ctx context.Context) {
+	runLeasedFill(ctx, c, leases, "meaning-vectors-fill", fillLoop{
+		fill: func(ctx context.Context) (int64, error) {
 			var written int64
 			began, lastLog := c.Now(), c.Now()
 			var batches, walBytes int64
@@ -55,31 +52,25 @@ func runMeaningVectorsFillOn(ctx context.Context, c clock.Clock, database *store
 				elapsed := c.Now().Sub(start)
 				work += elapsed
 				if err != nil {
-					if ctx.Err() == nil {
-						var pgErr *pgconn.PgError
-						if errors.As(err, &pgErr) && pgErr.Code == "55P03" {
-							slog.Info("dispatch: meaning vector fill yielded to a writer; retrying", "written", written)
+					if errors.Is(err, store.ErrMeaningVectorsFillPaused) {
+						if batch.Paused {
+							if !saidPaused {
+								slog.Info("dispatch: meaning vector fill is paused; resume its progress row when ready")
+								saidPaused = true
+							}
 						} else {
-							slog.Error("dispatch: meaning vector fill failed", "error", err, "written", written)
+							slog.Info("dispatch: meaning vector fill yielded to a writer; retrying", "written", written)
 						}
 					}
-					return
+					return written, err
 				}
 				written += batch.Written
 				batches++
 				walBytes += batch.WALBytes
 				if batch.Done {
-					finished = true
 					slog.Info("dispatch: meaning vector fill finished", "written", written,
 						"batches", batches, "duration", c.Now().Sub(began))
-					return
-				}
-				if batch.Paused {
-					if !saidPaused {
-						slog.Info("dispatch: meaning vector fill is paused; resume its progress row when ready")
-						saidPaused = true
-					}
-					return
+					return written, nil
 				}
 				saidPaused = false
 				if !started {
@@ -94,12 +85,18 @@ func runMeaningVectorsFillOn(ctx context.Context, c clock.Clock, database *store
 					lastLog, walBytes, work = now, 0, 0
 				}
 				if err := c.Sleep(ctx, pacing.pause(elapsed, batch.WALBytes)); err != nil {
-					return
+					return written, err
 				}
 			}
-		})
-		if finished || c.Sleep(ctx, time.Minute) != nil {
-			return
-		}
-	}
+			return written, ctx.Err()
+		},
+		done:           database.MeaningVectorsFillDone,
+		retry:          time.Minute,
+		gone:           store.ErrMeaningVectorsFillProgressGone,
+		table:          "meaning_vectors_fill",
+		expectedRetry:  store.ErrMeaningVectorsFillPaused,
+		failedLine:     "dispatch: meaning vector fill failed",
+		doneFailedLine: "dispatch: reading whether the meaning vector fill is finished failed",
+		goneLine:       "dispatch: the meaning vector fill has no progress row, so this process will not try again",
+	})
 }

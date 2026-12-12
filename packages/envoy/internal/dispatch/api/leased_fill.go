@@ -13,11 +13,9 @@ import (
 
 // fillLoop is what one boot fill names of its own for the loop that makes its pass, a pass the
 // boot starts in the background (cmd/dispatch/startup_store_loops.go) and that is over for good once the fill's
-// record reads done. runEmbeddingProjectKeyFillOn (the project_key labels of embeddings) and
-// runSearchItemsFillOn (search_items) each build one, running its fill on a given clock, and hand it
-// to runLeasedFill with the lease the pass is made under; runUnleasedFill builds its own from a
-// store.CursorFill (priority_members, the fields and order it stores, issue_resolved), whose names
-// it takes, and takes no lease.
+// record reads done. runEmbeddingProjectKeyFillOn, runSearchItemsFillOn and
+// runMeaningVectorsFillOn each build one and hand it to runLeasedFill with its lease;
+// runUnleasedFill builds its own from a store.CursorFill and takes no lease.
 type fillLoop struct {
 	// fill makes the pass and answers how much of it its own batches did, the count the loop's
 	// failure line carries: the rows it wrote for a leased fill, the issues it processed for an
@@ -25,13 +23,16 @@ type fillLoop struct {
 	fill func(context.Context) (int64, error)
 	done func(context.Context) (bool, error)
 	// retry is how long a try that did not finish the pass waits before the next, on the clock the
-	// loop is given (waitThenDone): embeddingProjectKeyFillRetry and searchItemsFillRetry for the
-	// leased fills, unleasedFillRetry for the unleased ones.
+	// loop is given (waitThenDone): five minutes for the embedding and search items fills,
+	// one minute for meaning vectors, and unleasedFillRetry for the unleased fills.
 	retry time.Duration
 	// gone is the store's sentinel for the pass's progress row not being there to read, and table
 	// the table that row lives in, which the line that says so names.
 	gone  error
 	table string
+	// expectedRetry is an optional sentinel for a pass that already logged why it yielded.
+	// The loop retries it without also logging a failure.
+	expectedRetry error
 	// The loop's own lines: a pass that failed, a read of done that failed, and the progress row
 	// gone (progressRowGone).
 	failedLine, doneFailedLine, goneLine string
@@ -39,8 +40,8 @@ type fillLoop struct {
 
 // runLeasedFill makes fill's pass under lease, and keeps trying for that lease until the pass
 // reads done, whichever process finishes it, the progress row is gone, or ctx ends. Its wait
-// between two tries runs on c. The embeddings project_key fill (RunEmbeddingProjectKeyFill) and
-// the search items fill (RunSearchItemsFill) make their passes through it.
+// between two tries runs on c. The embeddings project_key, search items and meaning vector
+// fills make their passes through it.
 //
 // Why it tries again rather than making one attempt. duty.Exclusive makes exactly one: a
 // process that finds the lease held logs duty's own "leased pass skipped" line and is done with
@@ -73,11 +74,9 @@ type fillLoop struct {
 // take-over this pass wants.
 //
 // What it logs is the fill's own lines and duty's "leased pass skipped" for each try that found
-// the lease held. A failure is logged and the process serves on, for the reason
-// cmd/dispatch/startup_store_loops.go gives, and is tried again at the next interval; a shutdown is not a
-// failure, since ctx ending is how every background pass stops. The one failure it does not try
-// again on is the progress row not being there to read - the row gone, or the table it lives in
-// gone (progressRowGone) - which is the loop's third way out.
+// the lease held. A failure is logged and retried at the next interval, except an expectedRetry
+// the pass already described. A shutdown is not a failure. Missing progress stops the loop
+// (progressRowGone).
 func runLeasedFill(ctx context.Context, c clock.Clock, leases duty.Leases, lease string, fill fillLoop) {
 	for {
 		finished, gone := false, false
@@ -93,7 +92,9 @@ func runLeasedFill(ctx context.Context, c clock.Clock, leases duty.Leases, lease
 				if gone = fill.progressRowGone(err); gone {
 					return
 				}
-				slog.Error(fill.failedLine, "error", err, "rows", rows)
+				if !errors.Is(err, fill.expectedRetry) {
+					slog.Error(fill.failedLine, "error", err, "rows", rows)
+				}
 				return
 			}
 			finished = true
@@ -135,24 +136,20 @@ func (fill fillLoop) waitThenDone(ctx context.Context, c clock.Clock) bool {
 }
 
 // progressRowGone answers whether err is the fill's progress row not being there to read - the
-// row gone, or the table it lives in gone (fill.gone, the store's sentinel for that fill:
-// store.ErrEmbeddingProjectKeyProgressGone, store.ErrSearchItemsFillGone, or the Gone of a
-// store.CursorFill: store.ErrPriorityMembersProgressGone, store.ErrPriorityMembersFieldsProgressGone,
-// store.ErrPriorityMembersOrderProgressGone or store.ErrIssueResolvedProgressGone) - and writes the
-// line that says so when it is, which is why it is called in place of each failure's own log line
-// rather than beside it. Both loops call it, for all six fills: runLeasedFill and runUnleasedFill
-// on a failure of the pass, and waitThenDone, the tail both end a try with, on a failure of the
-// read of done; the loop stops when
-// it answers true. What the two absences mean is the store's to say, and it says it in one sentinel
+// row gone, or the table it lives in gone (fill.gone, the store's sentinel for that fill,
+// including store.ErrMeaningVectorsFillProgressGone). It writes the line that says so instead
+// of the failure's own line. Both loops call it on a failed pass, and waitThenDone calls it on
+// a failed completion read; the loop stops when it answers true.
+// What the two absences mean is the store's to say, in one sentinel
 // every read of that row answers with (store's progressRowGone), rather than in a SQLSTATE this
 // package would have to match for itself.
 //
-// It is a reason to stop rather than to try again. Nothing in this release deletes any of the six
-// records: one migration creates each table and inserts its one row -
+// It is a reason to stop rather than to try again. Nothing in this release deletes these
+// records: migrations create each table and insert its one row -
 // embeddings_project_key_backfill (20261109120100), search_items_fill (20261201082431),
-// priority_members_fill (20261203101734), issue_resolved_fill (20261205103102),
-// priority_members_fields_fill (20261206010102) and priority_members_order_fill (20261206095644) -
-// and no statement outside the tests removes any of
+// meaning_vectors_fill (20261212052520), priority_members_fill (20261203101734),
+// issue_resolved_fill (20261205103102), priority_members_fields_fill (20261206010102)
+// and priority_members_order_fill (20261206095644). No statement outside the tests removes
 // them. So a database without one is one somebody repaired by hand, one restored from a dump taken
 // before that migration, or one somebody is in the middle of moving; it is not a binary newer than
 // its database, since the boot migrates before it serves (cmd/dispatch/startup_database.go). Waiting does not

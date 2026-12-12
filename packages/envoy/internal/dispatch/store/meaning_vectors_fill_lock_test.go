@@ -1,19 +1,19 @@
 package store
 
 import (
-	"context"
 	"errors"
 	"testing"
-	"time"
 
 	"github.com/jackc/pgx/v5/pgconn"
+
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // A batch must release its earlier locks rather than wait for a writer's later row.
 func TestMeaningVectorFillRetriesLockedSpan(t *testing.T) {
 	t.Parallel()
 	db := openLabelTestStore(t)
-	ctx := context.Background()
+	ctx := testwait.Context(t)
 	exec := func(sql string) {
 		t.Helper()
 		if _, err := db.Pool.Exec(ctx, sql); err != nil {
@@ -36,9 +36,10 @@ func TestMeaningVectorFillRetriesLockedSpan(t *testing.T) {
 	if _, err := writer.Exec(ctx, `update embeddings set model = 'new' where kind = 'issue' and id = 'LABL-2'`); err != nil {
 		t.Fatal(err)
 	}
-	bounded, cancel := context.WithTimeout(ctx, 2*time.Second)
-	defer cancel()
-	_, err = db.FillMeaningVectorsBatch(bounded)
+	_, err = db.FillMeaningVectorsBatch(ctx)
+	if !errors.Is(err, ErrMeaningVectorsFillPaused) {
+		t.Fatalf("locked later row: batch returned %v, want the retry sentinel", err)
+	}
 	var pgErr *pgconn.PgError
 	if !errors.As(err, &pgErr) || pgErr.Code != "55P03" {
 		t.Fatalf("locked later row: batch returned %v, want immediate lock-not-available (55P03), not a wait on the writer", err)
@@ -56,7 +57,7 @@ func TestMeaningVectorFillRetriesLockedSpan(t *testing.T) {
 func TestMeaningVectorFillRetriesLockedOwner(t *testing.T) {
 	t.Parallel()
 	db := openLabelTestStore(t)
-	ctx := context.Background()
+	ctx := testwait.Context(t)
 	for _, sql := range []string{
 		`insert into embeddings (kind, id, text_snapshot, content_hash, embedding, model, embedded_at)
 		 values ('issue', 'LABL-1', 'test', 'hash', ('[' || array_to_string(array_fill(0.01::real, array[1536]), ',') || ']')::vector, 'test', now())`,
@@ -75,9 +76,10 @@ func TestMeaningVectorFillRetriesLockedOwner(t *testing.T) {
 	if _, err := owner.Exec(ctx, `select 1 from issues where key = 'LABL-1' for update`); err != nil {
 		t.Fatal(err)
 	}
-	bounded, cancel := context.WithTimeout(ctx, 2*time.Second)
-	defer cancel()
-	_, err = db.FillMeaningVectorsBatch(bounded)
+	_, err = db.FillMeaningVectorsBatch(ctx)
+	if !errors.Is(err, ErrMeaningVectorsFillPaused) {
+		t.Fatalf("locked owner: batch returned %v, want the retry sentinel", err)
+	}
 	var pgErr *pgconn.PgError
 	if !errors.As(err, &pgErr) || pgErr.Code != "55P03" {
 		t.Fatalf("locked owner: batch returned %v, want immediate lock-not-available (55P03)", err)

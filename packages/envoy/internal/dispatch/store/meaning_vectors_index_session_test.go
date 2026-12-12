@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"testing"
-	"time"
 
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -22,11 +21,13 @@ func TestMeaningVectorReindexLeavesNoOtherOpenTransaction(t *testing.T) {
 func testMeaningVectorIndexSession(t *testing.T, rebuild bool) {
 	t.Helper()
 	db := openLabelTestStore(t)
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer cancel()
+	ctx := testwait.Context(t)
+	if err := db.EnsureMeaningVectorPartitions(ctx); err != nil {
+		t.Fatal(err)
+	}
 	if rebuild {
-		if _, err := db.Pool.Exec(ctx, `insert into meaning_vectors (project_key,kind,id,owner_id,author_kind,written_at,model,embedding)
-			select 'LABL','issue','LABL-' || n,'LABL-' || n,'user',now(),'test',
+		if _, err := db.Pool.Exec(ctx, `insert into meaning_vectors (project_key,kind,id,owner_id,author_kind,model,embedding)
+			select 'LABL','issue','LABL-' || n,'LABL-' || n,'user','test',
 			       ('[' || array_to_string(array_fill(0.01::real,array[1536]),',') || ']')::halfvec(1536)
 			from generate_series(1,20) n`); err != nil {
 			t.Fatal(err)
@@ -62,7 +63,7 @@ func testMeaningVectorIndexSession(t *testing.T, rebuild bool) {
 	var builderPID int
 	testwait.Eventually(t, "concurrent index operation to reach the controlled pause", func() bool {
 		return db.Pool.QueryRow(ctx, `select pid from pg_stat_activity where datname=current_database()
-			and pid<>pg_backend_pid() and query ilike $1 and wait_event_type='Lock'`, prefix).Scan(&builderPID) == nil
+			and pid<>pg_backend_pid() and query ilike $1 and $2 = any(pg_blocking_pids(pid))`, prefix, control.Conn().PgConn().PID()).Scan(&builderPID) == nil
 	})
 	otherTransactions := func() int {
 		t.Helper()

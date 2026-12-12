@@ -9,14 +9,17 @@ func TestMeaningVectorTruncateClearsDeletionCounts(t *testing.T) {
 	t.Parallel()
 	db := openLabelTestStore(t)
 	ctx := context.Background()
+	if err := db.EnsureMeaningVectorPartitions(ctx); err != nil {
+		t.Fatal(err)
+	}
 	exec := func(sql string) {
 		t.Helper()
 		if _, err := db.Pool.Exec(ctx, sql); err != nil {
 			t.Fatal(err)
 		}
 	}
-	insert := `insert into meaning_vectors (project_key,kind,id,owner_id,author_kind,written_at,model,embedding)
-		values ('LABL','issue','LABL-1','LABL-1','user',now(),'test',
+	insert := `insert into meaning_vectors (project_key,kind,id,owner_id,author_kind,model,embedding)
+		values ('LABL','issue','LABL-1','LABL-1','user','test',
 		 ('[' || array_to_string(array_fill(0.01::real,array[1536]),',') || ']')::halfvec(1536))`
 	count := func() int {
 		t.Helper()

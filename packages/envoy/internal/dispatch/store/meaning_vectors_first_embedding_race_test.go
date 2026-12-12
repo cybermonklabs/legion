@@ -5,63 +5,47 @@ import (
 	"testing"
 )
 
-// The minute pass repairs a vector copied while its owner's timestamp was uncommitted.
-func TestMeaningVectorFirstEmbeddingFollowsConcurrentOwner(t *testing.T) {
+// Event appends change issues.updated_at but must not touch the stored vector or its graph.
+func TestMeaningVectorIgnoresIssueUpdatedAt(t *testing.T) {
 	t.Parallel()
 	for _, control := range []bool{false, true} {
-		t.Run(map[bool]string{false: "overlap", true: "owner commits first"}[control], func(t *testing.T) {
+		t.Run(map[bool]string{false: "production", true: "volatile metadata control"}[control], func(t *testing.T) {
 			t.Parallel()
 			db := openLabelTestStore(t)
 			ctx := context.Background()
-			const id = "11111111-1111-4111-8111-111111111111"
-			exec := func(sql string, args ...any) {
-				t.Helper()
-				if _, err := db.Pool.Exec(ctx, sql, args...); err != nil {
-					t.Fatal(err)
-				}
-			}
-			exec(`insert into artifacts (id, project_key, slug, name, kind, created_by)
-				values ($1::uuid, 'LABL', 'doc', 'Document', 'doc', '{"kind":"user","id":"alice"}')`, id)
-			exec(`insert into document_search (artifact_id, number, created_at, search) values ($1::uuid, 1, clock_timestamp(), ''::tsvector)`, id)
-			owner, err := db.Pool.Begin(ctx)
-			if err != nil {
+			if err := db.EnsureMeaningVectorPartitions(ctx); err != nil {
 				t.Fatal(err)
 			}
-			defer owner.Rollback(ctx)
-			if _, err := owner.Exec(ctx, `update document_search set created_at=clock_timestamp() where artifact_id=$1::uuid`, id); err != nil {
+			if _, err := db.Pool.Exec(ctx, `insert into embeddings (kind,id,text_snapshot,content_hash,embedded_hash,embedding,model,embedded_at)
+				values ('issue','LABL-1','test','hash','hash',('[' || array_to_string(array_fill(0.01::real,array[1536]),',') || ']')::vector,'test',now())`); err != nil {
 				t.Fatal(err)
 			}
 			if control {
-				if err := owner.Commit(ctx); err != nil {
+				if _, err := db.Pool.Exec(ctx, `create function public.test_volatile_vector_metadata() returns trigger language plpgsql as $$
+					begin update meaning_vectors set author_kind=author_kind where kind='issue' and id=new.key; return new; end $$;
+					create trigger test_volatile_vector_metadata after update of updated_at on issues for each row execute function public.test_volatile_vector_metadata()`); err != nil {
 					t.Fatal(err)
 				}
 			}
-			exec(`insert into embeddings (kind,id,text_snapshot,content_hash,embedded_hash,embedding,model,embedded_at)
-				values ('document_block',$1,'test','hash','hash',('[' || array_to_string(array_fill(0.01::real,array[1536]),',') || ']')::vector,'test',now())`, id+"#b1")
-			if !control {
-				if err := owner.Commit(ctx); err != nil {
-					t.Fatal(err)
-				}
-			}
-			var matches bool
-			if err := db.Pool.QueryRow(ctx, `select v.written_at=ds.created_at from meaning_vectors v join document_search ds on ds.artifact_id::text=v.owner_id where v.kind='document_block' and v.owner_id=$1`, id).Scan(&matches); err != nil {
+			var before, after string
+			if err := db.Pool.QueryRow(ctx, `select ctid::text from meaning_vectors where project_key='LABL' and kind='issue' and id='LABL-1'`).Scan(&before); err != nil {
 				t.Fatal(err)
 			}
-			if control {
-				if !matches {
-					t.Fatal("control: owner committed first but its timestamp was not copied")
-				}
-				return
+			if _, err := db.Pool.Exec(ctx, `update issues set updated_at=clock_timestamp() where key='LABL-1'`); err != nil {
+				t.Fatal(err)
 			}
-			if matches {
-				t.Fatal("control: without reconciliation the race did not leave a stale timestamp")
+			if err := db.Pool.QueryRow(ctx, `select ctid::text from meaning_vectors where project_key='LABL' and kind='issue' and id='LABL-1'`).Scan(&after); err != nil {
+				t.Fatal(err)
 			}
-			updated, err := db.ReconcileRecentMeaningVectorMetadata(ctx)
-			if err != nil || updated != 1 {
-				t.Fatalf("reconciliation updated %d rows: %v", updated, err)
+			if (before != after) != control {
+				t.Fatalf("control=%t: vector tuple changed from %s to %s", control, before, after)
 			}
-			if err := db.Pool.QueryRow(ctx, `select v.written_at=ds.created_at from meaning_vectors v join document_search ds on ds.artifact_id::text=v.owner_id where v.kind='document_block' and v.owner_id=$1`, id).Scan(&matches); err != nil || !matches {
-				t.Fatalf("after reconciliation timestamp matches=%t error=%v", matches, err)
+			var events int
+			if err := db.Pool.QueryRow(ctx, `select count(*) from meaning_vectors_deletions where project_key='LABL'`).Scan(&events); err != nil {
+				t.Fatal(err)
+			}
+			if (events != 0) != control {
+				t.Fatalf("control=%t: update recorded %d deletion events", control, events)
 			}
 		})
 	}

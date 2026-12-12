@@ -77,7 +77,7 @@ func TestMeaningVectorStalenessDoesNotRewriteGraphRow(t *testing.T) {
 			}
 			exec(`update embeddings set text_snapshot='second',content_hash='v2' where kind='issue' and id='LABL-1'`)
 			if control {
-				exec(`update meaning_vectors set written_at=written_at where project_key='LABL' and kind='issue' and id='LABL-1'`)
+				exec(`update meaning_vectors set author_kind='session' where project_key='LABL' and kind='issue' and id='LABL-1'`)
 			}
 			after := readTID()
 			if (before != after) != control {
@@ -87,8 +87,12 @@ func TestMeaningVectorStalenessDoesNotRewriteGraphRow(t *testing.T) {
 				t.Fatalf("stale candidate count=%d, want 0 after source hash check", n)
 			}
 			var events int
-			if err := db.Pool.QueryRow(ctx, `select count(*) from meaning_vectors_deletions where project_key='LABL'`).Scan(&events); err != nil || events != 0 {
-				t.Fatalf("hash-only update generated %d deletion events: %v", events, err)
+			wantEvents := 0
+			if control {
+				wantEvents = 1
+			}
+			if err := db.Pool.QueryRow(ctx, `select count(*) from meaning_vectors_deletions where project_key='LABL'`).Scan(&events); err != nil || events != wantEvents {
+				t.Fatalf("control=%t: hash-only update and metadata control generated %d deletion events: %v; want %d", control, events, err, wantEvents)
 			}
 			exec(`update embeddings set embedding=('[' || array_to_string(array_fill(0.02::real,array[1536]),',') || ']')::vector,
 				embedded_hash=content_hash, embedded_at=clock_timestamp() where kind='issue' and id='LABL-1'`)
@@ -98,8 +102,8 @@ func TestMeaningVectorStalenessDoesNotRewriteGraphRow(t *testing.T) {
 			if readTID() == after {
 				t.Fatal("re-embed did not replace the stored vector row")
 			}
-			if err := db.Pool.QueryRow(ctx, `select count(*) from meaning_vectors_deletions where project_key='LABL'`).Scan(&events); err != nil || events != 1 {
-				t.Fatalf("re-embed generated %d deletion events: %v; want 1", events, err)
+			if err := db.Pool.QueryRow(ctx, `select count(*) from meaning_vectors_deletions where project_key='LABL'`).Scan(&events); err != nil || events != wantEvents+1 {
+				t.Fatalf("re-embed generated %d deletion events: %v; want %d", events, err, wantEvents+1)
 			}
 		})
 	}
