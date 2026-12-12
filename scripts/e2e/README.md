@@ -73,6 +73,8 @@ The older command that [the overview](docs/overview.md) names, `bun scripts/sema
 
 ## [dispatch-github-verified.sh](docs/dispatch-github-verified.md)
 
+## [list-delete-stays-production.sh](docs/list-delete-stays-production.md)
+
 ## [verification-results.sh](docs/verification-results.md)
 
 ## [child-adoption.sh](docs/child-adoption.md)

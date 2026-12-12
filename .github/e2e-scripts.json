@@ -596,6 +596,10 @@
       "needs": "A checkout after bun install, a deployed Dispatch, the reader's own credential, and bun, gh, jq and tq on PATH. The script reads Dispatch, GitHub and the transcript store without writing to them. Supply readings to produce summaries. Reader 2 reads only returns that reader 1 does not count against R23."
     },
     {
+      "script": "list-delete-stays-production.sh",
+      "needs": "a user other than root, in a container of the CI browser image (.github/docker/browser.Dockerfile) or on a host laid out as it is, with go (the version packages/envoy/go.mod names) and bun (the version .bun-version pins) added to PATH: PostgreSQL 18 server programs with pgvector and pg_textsearch, whose postgresql.conf.sample holds shared_preload_libraries = 'pg_textsearch', in DISPATCH_E2E_PG_BIN or else in the directory `pg_config --bindir` prints; Playwright's Chromium, already downloaded (PLAYWRIGHT_BROWSERS_PATH); git, tar, node, jq, cmp, sha256sum, openssl, python3 and psql on PATH; the network to the npm registry and the Go module proxy; a short TMPDIR, since the harness puts each PostgreSQL's socket under it; and the commit --commit names in the checkout. It runs in a builds-linux Job, and in no CI job."
+    },
+    {
       "script": "leak-guard-image-job.sh",
       "needs": "a pod whose projected Kubernetes credential may create a Job (kubectl -n <namespace> auth can-i create jobs answers yes), the worker image digest to prove (--image, from the Worker Image run's Record digest step) and the deployment's compute class (--node-selector), with main's image of the base the change merges onto, by digest, as the negative control (--control): the image of the newest commit at or below the base that has one, where no commit after it changes a file the worker image's build reads (its Bazel target's data), whose digest that commit's Release Packages run logs in its worker_image / build job; it starts one Job of that image and nothing of its own"
     },
