@@ -1,3 +1,5 @@
+load("//bazel/sh:defs.bzl", "harness_test")
+
 # Every file of this package, for the tree aggregates that hold it (bazel/go/defs.bzl, all_files).
 filegroup(
     name = "all_files",
@@ -21,4 +23,23 @@ exports_files(
 exports_files(
     ["defs.bzl"],
     visibility = ["//.github/scripts:__pkg__"],
+)
+
+# The runner of the public test of a tagged or checked Go wrapper (defs.bzl), in every package
+# that writes one.
+exports_files(
+    ["wrapper.sh"],
+    visibility = ["//visibility:public"],
+)
+
+# wrapper.sh over a stand-in inner test, tagged-tests and checks: a tag's tests named before the
+# inner runs, a refusal, a check that passes and one that fails, an inner that fails, and a check
+# that hangs past a deadline of 2 s under deadline.sh.
+harness_test(
+    name = "wrapper_test",
+    src = "wrapper.test.sh",
+    data = [
+        "wrapper.sh",
+        "//bazel/sh:deadline.sh",
+    ],
 )

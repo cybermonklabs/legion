@@ -13,11 +13,26 @@
 #   (*_test.py, test_*.py). It counts when it is in the srcs of a test target, or in the data
 #   of an sh_test: the Bun macros of bazel/bun/defs.bzl hold their runner in srcs and the test
 #   files in data, and harness_test (bazel/sh/defs.bzl) holds its runner in srcs and the harness
-#   in data (a harness of another package in srcs).
+#   in data (a harness of another package in srcs; with a deadline, bazel/sh/deadline.sh is the
+#   src, and the runner and the harness are both in data).
 #
-# The labels come from bazel query with --output=label, one label a line, so nothing here parses
-# a structured output. A file a filegroup holds does not count: such a file is an input of the
-# target, not a test it runs.
+# The test-file labels come from bazel query with --output=label, one label a line, so nothing of
+# that check parses a structured output. A file a filegroup holds does not count: such a file is
+# an input of the target, not a test it runs.
+#
+# It then checks the inner tests of the wrappers (bazel/go/defs.bzl, bazel/sh/defs.bzl): a test
+# tagged ci-inner is the work of a wrapper, its public test, which alone is selected and run. So
+# each ci-inner test
+# - is tagged manual, so no wildcard builds or runs it apart from its wrapper;
+# - is in the data of at least one test that is not ci-inner, which runs it;
+# - is not tagged daily-compare, which the daily comparison reads off the tests it selects, so it
+#   goes on the wrapper;
+# - sets none of WRAPPER_ATTRS that a test holding it in its data does not: Bazel applies each
+#   only to the test it runs, or keys the run by it, and that test is the wrapper. A tag but
+#   ci-inner and manual, a list's or a dict's entry, and a size or timeout set at all, on the inner
+#   alone, each fail naming the inner, the attribute and the wrapper.
+# Those read the attributes of the ci-inner tests and of the tests that hold them, from one
+# bazel query with --output=streamed_jsonproto, through jq.
 #
 # Usage: bazel/test-inventory.sh
 # BAZEL names the Bazel command to run (default: bazel).
@@ -168,11 +183,80 @@ while IFS= read -r path; do
   echo "::error file=$path::$path is in no Bazel test target: $(fix_for "$path"), or name it in EXCLUDED of bazel/test-inventory.sh with the reason"
 done < "$scratch/other-missing"
 
+failed=0
 if [ "$missing" -gt 0 ]; then
   count() { grep -cE "$1" "$scratch/go-missing" "$scratch/other-missing" | awk -F: '{ n += $2 } END { print n }'; }
   echo "::error::$missing of $checked test files are in no Bazel test target" \
     "(Go $(wc -l < "$scratch/go-missing"), Bun $(count '\.test\.tsx?$'), shell $(count '\.test\.sh$')," \
     "Python $(count '\.py$')); $excluded_count more are excluded with a reason"
+  failed=1
+else
+  echo "every test file git tracks is in a Bazel test target ($checked files; $excluded_count excluded with a reason)"
+fi
+
+# The attributes of a test that its wrapper carries for it (bazel/go/defs.bzl says why).
+WRAPPER_ATTRS=tags,target_compatible_with,env,env_inherit,args,data,size,timeout
+
+# The ci-inner tests, and each test that holds one directly.
+wrappers_query='let inners = attr(tags, "\bci-inner\b", tests(//...)) in $inners + rdeps(tests(//...), $inners, 1)'
+if ! "$bazel" query --output=streamed_jsonproto --noproto:rule_inputs_and_outputs --noproto:locations \
+  "--proto:output_rule_attrs=$WRAPPER_ATTRS" "$wrappers_query" > "$scratch/wrappers.jsonl" 2> "$scratch/query.err"; then
+  echo "::error::bazel query '$wrappers_query' failed, so this check cannot say how the wrappers hold their inner tests:" >&2
+  cat "$scratch/query.err" >&2
   exit 1
 fi
-echo "every test file git tracks is in a Bazel test target ($checked files; $excluded_count excluded with a reason)"
+
+# Each rule as its name and, for each attribute, whether its BUILD file or macro set it and its
+# values as strings (a dict's as key=value); then one line for each problem of a ci-inner test.
+# shellcheck disable=SC2016 # a jq program, whose $ are jq's
+wrapper_problems='
+def tagged($tag): (.attrs.tags.values // []) | any(.[]; . == $tag);
+[inputs | select(.type == "RULE") | .rule | {
+  name,
+  attrs: ([.attribute[]? | {key: .name, value: {
+    set: (.explicitlySpecified // false),
+    values: (if .stringListValue then .stringListValue
+             elif .stringDictValue then [.stringDictValue[] | "\(.key)=\(.value)"]
+             elif .stringValue then [.stringValue]
+             else [] end)
+  }}] | from_entries)
+}] as $rules
+| [$rules[] | select(tagged("ci-inner") | not)] as $outer
+| $rules[] | select(tagged("ci-inner")) | . as $inner
+| [$outer[] | select((.attrs.data.values // []) | any(.[]; . == $inner.name))] as $wrappers
+| (if tagged("manual") then empty else
+     "\($inner.name) is tagged ci-inner but not manual: tag it manual too, so that no wildcard builds or runs it apart from its wrapper"
+   end),
+  (if ($wrappers | length) > 0 then empty else
+     "\($inner.name) is tagged ci-inner, and no test that is not ci-inner holds it in its data, so nothing runs it: put it in the data of the test that wraps it, or drop the tag"
+   end),
+  (if tagged("daily-compare") then
+     "\($inner.name) is tagged ci-inner and daily-compare: the daily comparison pairs only the tests it selects, so the tag goes on the test that wraps it\(if ($wrappers | length) > 0 then " (" + ([$wrappers[].name] | join(", ")) + ")" else "" end), never on its inner"
+   else empty end),
+  ($wrappers[] as $wrapper
+   | ($attrs | split(","))[] as $attr
+   | ($inner.attrs[$attr] // {set: false, values: []}) as $i
+   | select($i.set)
+   | ($wrapper.attrs[$attr] // {set: false, values: []}) as $w
+   | (if $attr == "size" or $attr == "timeout" then (if $w.set then [] else $i.values end)
+      else [$i.values[]
+            | select($attr != "tags" or (. != "ci-inner" and . != "manual"))
+            | select(. as $v | $w.values | any(.[]; . == $v) | not)]
+      end) as $missing
+   | select($missing | length > 0)
+   | "\($inner.name) sets \($attr) \($missing | join(" ")) and its wrapper \($wrapper.name) does not: Bazel selects and runs the wrapper, never the inner, so the wrapper carries all of the test; put it on \($wrapper.name)")
+'
+jq -rn --arg attrs "$WRAPPER_ATTRS" "$wrapper_problems" < "$scratch/wrappers.jsonl" > "$scratch/wrapper-problems"
+inners=$(jq -n '[inputs | select(.type == "RULE") | .rule | select(any(.attribute[]? | select(.name == "tags") | .stringListValue[]?; . == "ci-inner"))] | length' < "$scratch/wrappers.jsonl")
+problems=$(wc -l < "$scratch/wrapper-problems")
+
+while IFS= read -r problem; do
+  echo "::error::$problem"
+done < "$scratch/wrapper-problems"
+if [ "$problems" -gt 0 ]; then
+  echo "::error::$problems problems with the $inners inner tests of wrappers (tag ci-inner)"
+  failed=1
+else
+  echo "each of the $inners inner tests of wrappers (tag ci-inner) is manual, run by a test that holds it in its data, and sets nothing that test does not"
+fi
+exit "$failed"

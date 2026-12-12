@@ -57,6 +57,20 @@ harness_test(
     ],
 )
 
+# test-inventory.sh's checks of the wrappers' inner tests (tag ci-inner) over a scratch checkout
+# and a stand-in Bazel: a wrapper and its inner pass; an inner without manual, one no test holds
+# in its data, one only another inner holds, one tagged daily-compare, and one that sets an
+# attribute its wrapper lacks (each of tags, target_compatible_with, env, env_inherit, args, data,
+# size and timeout) each fail by name; a test file no target holds and a failed query still fail.
+harness_test(
+    name = "test_inventory_test",
+    src = "test-inventory.test.sh",
+    data = [
+        "test-inventory.sh",
+        "//.github/scripts:test-lib.sh",
+    ],
+)
+
 # Every file of this package, for the tree aggregates that hold it (bazel/go/defs.bzl, all_files).
 filegroup(
     name = "all_files",
