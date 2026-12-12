@@ -390,11 +390,13 @@ jobs:
       - uses: ./.github/actions/setup-bun
       - run: bun install --frozen-lockfile --ignore-scripts
       # why: .github/ci-notes/dispatch-browser.md#previous-release
+      # The resolve of ci-caches.yaml's dispatch-builds fill, step id and output included, so this
+      # restore's key is the text of the key that fill saves.
       - name: Resolve the previous build's commit
-        id: previous
+        id: builds
         run: |
-          commit=$(packages/envoy/scripts/build-dispatch-build.sh --previous-release --resolve)
-          echo "commit=$commit" >> "$GITHUB_OUTPUT"
+          previous=$(packages/envoy/scripts/dispatch-build-prepare.sh resolve previous)
+          echo "previous=$previous" >> "$GITHUB_OUTPUT"
       # why: .github/ci-notes/dispatch-browser.md#previous-build
       # why: .github/ci-notes/ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names
       - name: Restore the previous build
@@ -402,10 +404,10 @@ jobs:
         with:
           path: |
             ${{ runner.temp }}/dispatch-previous
-          key: dispatch-previous-build-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('packages/envoy/scripts/build-dispatch-build.sh') }}-${{ steps.previous.outputs.commit }}
+          key: dispatch-previous-build-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('packages/envoy/scripts/build-dispatch-build.sh') }}-${{ steps.builds.outputs.previous }}
       - name: Build the previous build
         env:
-          PREVIOUS_COMMIT: ${{ steps.previous.outputs.commit }}
+          PREVIOUS_COMMIT: ${{ steps.builds.outputs.previous }}
           DISPATCH_PREVIOUS_BUILD: ${{ runner.temp }}/dispatch-previous
         run: packages/envoy/scripts/build-dispatch-build.sh --commit "$PREVIOUS_COMMIT" --out "$DISPATCH_PREVIOUS_BUILD"
       # why: .github/ci-notes/dispatch-browser.md#multiprocess-contracts
