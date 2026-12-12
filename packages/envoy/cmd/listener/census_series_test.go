@@ -532,7 +532,7 @@ func TestDeregistrationCountsOnlyItsFirstFinalStatus(t *testing.T) {
 			handler.ServeHTTP(writer, httptest.NewRequest(http.MethodDelete, "/v1/sessions/ses_absent_panic", nil))
 		}()
 		if !panicked || writer.Code != http.StatusOK {
-			t.Fatalf("panic=%t, status=%d; want a propagated panic after200", panicked, writer.Code)
+			t.Fatalf("panic=%t, status=%d; want a propagated panic after 200", panicked, writer.Code)
 		}
 		requireDeregistrations(t, met, map[[2]string]float64{{"deleted", "session"}: 1})
 	})
@@ -574,7 +574,7 @@ func TestDeregistrationCountsOnlyItsFirstFinalStatus(t *testing.T) {
 		writer := &deregistrationStatusWriter{ResponseRecorder: httptest.NewRecorder(), after: cancel}
 		handler.ServeHTTP(writer, httptest.NewRequestWithContext(ctx, http.MethodDelete, "/v1/sessions/ses_absent_commit?client_instance_id=instance", nil))
 		if writer.Code != http.StatusOK || ctx.Err() == nil {
-			t.Fatalf("status=%d, context=%v; want200 with the caller ended after it", writer.Code, ctx.Err())
+			t.Fatalf("status=%d, context=%v; want 200 with the caller ended after it", writer.Code, ctx.Err())
 		}
 		requireDeregistrations(t, met, map[[2]string]float64{{"deleted", "session"}: 1})
 	})
