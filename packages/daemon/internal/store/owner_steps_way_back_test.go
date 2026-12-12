@@ -30,6 +30,24 @@ const (
 // project key holds none.
 const ownerStepsProjectPredicate = " and split_part(issue, '-', 1) = '<PROJECT>'"
 
+// planRolesVersion and planRolesMigration name the migration of the roles a plan defines, whose
+// table plan_roles holds a foreign key on issue_plans. A rollback runs this migration's way back
+// before the issue plans' (wayBackOf), as its header says: the drop of issue_plans is refused
+// while plan_roles stands.
+const (
+	planRolesVersion   = 20261205150814
+	planRolesMigration = "20261205150814_plan_roles.up.sql"
+)
+
+// runPlanRolesWayBack runs the way back the header of planRolesMigration carries (wayBackOf) on
+// store, as an operator runs it before this release's block.
+func runPlanRolesWayBack(t *testing.T, store *Store) {
+	t.Helper()
+	if _, err := store.Pool().Exec(context.Background(), wayBackOf(t, planRolesVersion, planRolesMigration), pgx.QueryExecModeSimpleProtocol); err != nil {
+		t.Fatalf("run the way back of %s before %s's: %v", planRolesMigration, ownerStepsMigration, err)
+	}
+}
+
 // noticeKindsBeforeOwnerSteps is the list of the notice kinds an architect is told in the release
 // this rollback goes back to (its validNoticeKinds): every kind of this release's list but the
 // three it adds and provider-errors, which a later release added.
@@ -196,6 +214,7 @@ func TestTheOwnerStepsWayBackDeletesOnlyItsProjectsRowsTheReleaseBeforeCannotRea
 				}
 			}
 
+			runPlanRolesWayBack(t, store)
 			if _, err := store.Pool().Exec(ctx, strings.ReplaceAll(tc.block, "<PROJECT>", "LEGION"), pgx.QueryExecModeSimpleProtocol); err != nil {
 				t.Fatalf("run the way back %s's header carries: %v", ownerStepsMigration, err)
 			}
@@ -272,6 +291,7 @@ func TestTheOwnerStepsWayBackClearsItsProjectsTwoNewHoldReasons(t *testing.T) {
 					t.Fatalf("seed %s: %v", h.key, err)
 				}
 			}
+			runPlanRolesWayBack(t, store)
 			if _, err := store.Pool().Exec(ctx, strings.ReplaceAll(tc.block, "<PROJECT>", "LEGION"), pgx.QueryExecModeSimpleProtocol); err != nil {
 				t.Fatalf("run the way back %s's header carries: %v", ownerStepsMigration, err)
 			}
