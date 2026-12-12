@@ -13,8 +13,10 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/admit"
 	"github.com/sjawhar/legion/daemon/internal/blockers"
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/clock/clocktest"
 	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -788,5 +790,76 @@ func TestAnOwedPassIsAppliedAfterTheRestOnTheWholeDaemon(t *testing.T) {
 	}
 	if prefix := "owed-pass:LEGION:" + boot + ":1:"; len(ids) != 1 || !strings.HasPrefix(ids[0], prefix) {
 		t.Fatalf("processed_events holds the owed passes %v, want one under %s<the tick's end>", ids, prefix)
+	}
+}
+
+// Confirming an architect's task owes a pass even though the confirmation was stored outside
+// the fact transaction. The daemon's timer, not the confirmation, runs that pass.
+func TestTaskConfirmationOwesThePassThatStartsThePersonWait(t *testing.T) {
+	t.Parallel()
+	const root, token = "LEGION-208", "legion-legion-legion-208-architect"
+	r := &admissionStateRig{stateRig: newStateRig(t)}
+	logged := &syncBuffer{}
+	clock := clocktest.New(owedPassStart)
+	engine := workflow.New(r.records, workflow.Config{Project: "LEGION", Repositories: testRepositories}, quietLogger())
+	r.admission = admit.New(r.records, engine, 1, "LEGION", jsonLogger(logged))
+	r.admission.UseClock(clock.Now)
+	r.handlers = []intake.Handler{blockers.NewMirror(r.records, "LEGION"), engine, r.admission}
+	timer := newOwedPassTimer()
+	timer.clock = clock
+	w := &workflowRuntime{pool: r.pool, handlers: r.handlers, dispatchProject: "LEGION", bootID: "confirm-test", log: jsonLogger(logged), owedPasses: timer}
+	r.admission.UseOwedPassTimer(timer)
+	running, stop := context.WithCancel(context.Background())
+	stopped := make(chan struct{})
+	go func() { w.wakeForOwedPasses(store.ForConcurrentWorker(running)); close(stopped) }()
+	t.Cleanup(func() { stop(); <-stopped })
+
+	r.running(t, root, "A")
+	r.seed(t, func(ctx context.Context, tx pgx.Tx, records *record.Postgres) error {
+		if err := records.PutRootAsk(ctx, tx, record.RootAsk{Issue: root, Ask: "ask-q", Kind: record.AskQuestion,
+			Open: true, Seq: 5, WaitingOn: "human", WaitingOnSeq: 5, ByTree: true}); err != nil {
+			return err
+		}
+		if err := records.Declare(ctx, tx, root, record.EventMark{Seq: 5}); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `insert into claims (token, project, tree, issue, role, generation, session, session_file,
+			state, launch_failures, prompt_failures, prompt_retires, uncertain_streak)
+			values ($1, 'LEGION', $2, $2, 'architect', 1, 'ses_architect', '', 'working', 0, 0, 0, 0)`, token, root); err != nil {
+			return err
+		}
+		_, err := tx.Exec(ctx, `insert into pending_task_deliveries (claim_token, delivery_id, task, queued_at, generation, phase)
+			values ($1, 'outbox:7', 'Decompose it.', now(), 1, 'admitted')`, token)
+		return err
+	})
+	r.applyUnsettled(t, "controller", "tick", intake.ControllerTick{})
+	if got := readIssue(t, r.pool, root); got.Phase != phase.Admitted {
+		t.Fatalf("root phase before confirmation = %s, want admitted", got.Phase)
+	}
+	if _, err := r.pool.Exec(t.Context(), `update pending_task_deliveries set confirmed_at = now() where claim_token = $1`, token); err != nil {
+		t.Fatal(err)
+	}
+	r.applyUnsettled(t, "supervise", "confirmation", intake.TaskConfirmed{Issue: root, Role: claim.RoleArchitect, Generation: 1})
+	if got := readIssue(t, r.pool, root); got.Phase != phase.Admitted {
+		t.Fatalf("root phase at confirmation = %s, want admitted until the owed pass", got.Phase)
+	}
+	if lines := linesOf(t, logged, loadPassMsg); len(lines) != 1 || lines[0]["fact"] != "intake.ControllerTick" {
+		t.Fatalf("passes at confirmation = %v, want only the earlier tick", lines)
+	}
+	due := owedPassStart.Add(owedPassRest)
+	testwait.Until(t, "the confirmation's owed pass timer", func() ([]time.Time, bool) {
+		armed := clock.Armed()
+		return armed, len(armed) == 1 && armed[0].Equal(due)
+	})
+	clock.Set(due)
+	testwait.Eventually(t, "the root to wait on the person", func() bool {
+		return readIssue(t, r.pool, root).Phase == phase.AwaitingPerson
+	})
+	passes := testwait.Until(t, "the owed pass line", func() ([]map[string]any, bool) {
+		lines := linesOf(t, logged, loadPassMsg)
+		return lines, len(lines) == 2
+	})
+	if passes[1]["fact"] != "intake.OwedPass" {
+		t.Fatalf("second pass = %v, want the timer's owed pass", passes[1])
 	}
 }

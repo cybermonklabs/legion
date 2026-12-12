@@ -376,8 +376,9 @@ func New(store record.Store, engine *workflow.Engine, cap int, project string, l
 // that pass and runs none (oweWritten): its commit raises the owed count (endFact), and
 // intake.OwedPass, which the daemon's timer applies once a pass is owed and the rest since the
 // last pass has passed, runs the pass, the block judged with it as the block rule below has it
-// (applyOwedPass). A catch-up release owes its pass by itself (ReleaseCatchUp). These facts run
-// the pass in their own transaction whatever they wrote: the Dispatch consumer's position, whether
+// (applyOwedPass). A catch-up release owes its pass by itself (ReleaseCatchUp). A task confirmation
+// owes a pass because the supervisor wrote its confirmation outside the fact (applyFact).
+// These facts run the pass in their own transaction whatever they wrote: the Dispatch consumer's position, whether
 // or not it releases a hold (release), the controller tick, a signal's deadline, a change of the
 // P0 bound and the facts passFact names. These run it in their own transaction where they wrote a
 // record (promoteWritten): a hand-over, and a Dispatch issue fact whose observation sets, changes or
@@ -665,6 +666,12 @@ func (a *operation) applyFact(ctx context.Context, tx pgx.Tx, fact intake.Fact) 
 
 	observation, ok := fact.(intake.DispatchIssue)
 	if !ok {
+		if _, confirmed := fact.(intake.TaskConfirmed); confirmed {
+			// The supervisor stored the confirmation before this transaction, so it owes a
+			// pass even when this fact writes no record.
+			a.fact.owes = true
+			return nil, nil, nil
+		}
 		// A signal's deadline (intake.SignalDeadline) is the timer fact whose pass admits below P0
 		// once a signal crosses back under its limit: it runs its pass whatever it wrote, as a
 		// deadline's pass (signals.PassDeadline), which the pass rule's promote would run as an
@@ -876,15 +883,13 @@ func (a *Admission) passCatchUpReleases(ctx context.Context) {
 // whatever its transaction wrote: each stands for a change made outside any fact, or is itself a
 // pass. The resume of a pause (intake.ProjectResumed) is the pass the pause held back; the end of
 // a root's boot catch-up (intake.CatchUpApplied) is the pass that decides it; the boot
-// (intake.DaemonBooted) is a pass of the boot; a role's agent taking its task
-// (intake.TaskConfirmed) stands for the confirmation the supervisor wrote outside the fact, which
-// decides whether a root whose architect owed that task now waits on a person (workflow's
-// ReconcileAwaiting). Project updates, rank answers and expiries also run the pass. A foreign
+// (intake.DaemonBooted) is a pass of the boot. A task confirmation instead owes a pass
+// (applyFact). Project updates, rank answers and expiries also run the pass. A foreign
 // issue (intake.ForeignIssue) is not among them: one that invalidates the decision writes the rank
 // state, which owes the pass by the rule (oweWritten), and one that changes nothing needs none.
 func passFact(fact intake.Fact) bool {
 	switch fact.(type) {
-	case intake.ProjectResumed, intake.CatchUpApplied, intake.DaemonBooted, intake.TaskConfirmed,
+	case intake.ProjectResumed, intake.CatchUpApplied, intake.DaemonBooted,
 		intake.ProjectUpdated, intake.RankDecisionRead, intake.RankExpired:
 		return true
 	}
