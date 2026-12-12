@@ -1,0 +1,259 @@
+import { utf8Bytes } from "./dispatch-text-rules";
+import {
+  ENVOY_CATCHUP_PREFIX,
+  isContextId,
+  isEnvoySessionId,
+  isSubjectToken,
+} from "./envoy-native-subjects";
+import { isDigestHex } from "./envoy-native-text";
+import { SUBJECT_MAX_BYTES } from "./subject";
+
+/**
+ * The words, closed lists, bounds, subjects and export list of Envoy's catch-up service: the one
+ * source every party of the catch-up wire reads. `src/envoy-catchup-shapes.ts` declares each body
+ * and record as a field table, `src/envoy-catchup-codec.ts` decodes and encodes them, and
+ * `scripts/gen-go-envoy-catchup.ts` writes all of it into Go as
+ * `packages/envoy/listenerwire/catchup_generated.go`. The committed vectors under
+ * `packages/envoy/listenerwire/testdata/catchup/` hold both languages to the same bytes.
+ *
+ * A session reaches the service on `envoy.catchup.v1.<verb>.session.<sid>.<ctx>`
+ * (`sessionServiceSubject`), through the one service export the session account imports
+ * (`CATCHUP_SESSION_EXPORTS`). A Legion daemon reads on `envoy.catchup.v1.read.daemon.<token>`
+ * (`daemonReadSubject`) and the operator replays on `envoy.catchup.v1.replay.operator.<identity>`
+ * (`catchupReplaySubject`); the export covers neither.
+ */
+
+/** The verbs of `envoy.catchup.v1.<verb>.session.<sid>.<ctx>`, each a session operation. */
+export const CATCHUP_VERBS = [
+  "tail",
+  "catchup",
+  "register",
+  "follow",
+  "unfollow",
+  "retire",
+  "deadletter",
+  "reserve",
+  "settle",
+  "read",
+] as const;
+export type CatchupVerb = (typeof CATCHUP_VERBS)[number];
+
+/**
+ * Why the service refuses a request, each cause once:
+ * - `unavailable`: the service cannot answer now (a full queue, a context that already has a
+ *   request queued, a duplicate or unconfirmed store, a request queued longer than its bound, a
+ *   history read that failed or could not be verified); it carries `retry_after_ms`.
+ * - `transfer_pending`: a registration of a moved session whose transfer key does not admit it yet,
+ *   or of a session whose verified current profile is `legacy`; it carries `retry_after_ms`.
+ * - `rate_limited`: a reservation the sender's empty budget refuses; it carries `retry_after_ms`.
+ * - `retired`: the context's record in force is a retirement; it carries `retirement_seq`.
+ * - `unknown`: the context's subject holds no record.
+ * - `too_many_topics`: an operation that would leave the context more than CATCHUP_TOPICS_MAX
+ *   topics.
+ * - `too_many_contexts`: a registration past the session's context cap.
+ * - `scope_mismatch`: a registration whose scope, read_only and projects do not hash to the
+ *   request subject's context.
+ * - `private_subject`: a topic that is another session's private subject, or a wildcard that
+ *   reaches one; it may name the topic in `subject`.
+ * - `restricted_lane`: a topic or a stored read of the CI lane, of `notifications.envoy.>` or of
+ *   the daemon's agent-input family; it may name the topic in `subject`.
+ * - `subject_not_visible`: a stored read of a subject the caller's scope does not see, a
+ *   repository with no authority in force among them, refused without saying whether a message
+ *   exists.
+ * - `other_project`: a daemon read of a role mailbox of another project.
+ * - `copy_not_found`: a dead letter whose mailbox sequence holds no data copy of the session.
+ * - `bad_request`: a body that does not decode as the endpoint's request type, an unlisted read
+ *   kind among them.
+ *
+ * No request names another context than its subject's, so a cross-context registration or
+ * retirement cannot be written and has no code.
+ */
+export const CATCHUP_REFUSAL_CODES = [
+  "unavailable",
+  "transfer_pending",
+  "rate_limited",
+  "retired",
+  "unknown",
+  "too_many_topics",
+  "too_many_contexts",
+  "scope_mismatch",
+  "private_subject",
+  "restricted_lane",
+  "subject_not_visible",
+  "other_project",
+  "copy_not_found",
+  "bad_request",
+] as const;
+export type CatchupRefusalCode = (typeof CATCHUP_REFUSAL_CODES)[number];
+
+/** The refusals that carry `retry_after_ms`, the interval after which the same request is sent
+ *  again. */
+export const CATCHUP_RETRY_REFUSALS = [
+  "unavailable",
+  "transfer_pending",
+  "rate_limited",
+] as const satisfies readonly CatchupRefusalCode[];
+/** The refusals that may name the refused topic in `subject`. */
+export const CATCHUP_TOPIC_REFUSALS = [
+  "private_subject",
+  "restricted_lane",
+] as const satisfies readonly CatchupRefusalCode[];
+
+/**
+ * The kind of a context record: the catch-up service's `registration`, `follow`, `unfollow` and
+ * `retirement`, and fan-out's `owner_retirement`, which names its owner's term and the record it
+ * read and takes effect only when that record comes just before it.
+ */
+export const CATCHUP_CONTEXT_RECORD_KINDS = [
+  "registration",
+  "follow",
+  "unfollow",
+  "retirement",
+  "owner_retirement",
+] as const;
+export type CatchupContextRecordKind = (typeof CATCHUP_CONTEXT_RECORD_KINDS)[number];
+
+/** The caller kinds of the operation-scoped stored read, `envoy.catchup.v1.read.<kind>.<caller>`:
+ *  `session` alone, until another kind's identity and scope source is agreed. A Legion daemon's
+ *  trusted read is the exception, under CATCHUP_DAEMON_READ_KIND. */
+export const CATCHUP_STORED_READ_KINDS = ["session"] as const;
+export type CatchupStoredReadKind = (typeof CATCHUP_STORED_READ_KINDS)[number];
+
+/** The caller kind of a Legion daemon's trusted read, `envoy.catchup.v1.read.daemon.<token>`. */
+export const CATCHUP_DAEMON_READ_KIND = "daemon" as const;
+/** The verb and caller kind of the operator's replay,
+ *  `envoy.catchup.v1.replay.operator.<identity>`. */
+export const CATCHUP_REPLAY_VERB = "replay" as const;
+export const CATCHUP_OPERATOR_KIND = "operator" as const;
+
+/**
+ * What a settle reports of the publish its reservation covered:
+ * - `stored`: the stream stored the message; the charge stays.
+ * - `uncertain`: the publish may have stored it (no acknowledgement, or a duplicate answer to the
+ *   sender's own resend); the charge stays.
+ * - `refused`: a refusal before or at the server; the charge is given back.
+ * - `not_captured`: no stream subject captures the subject; the charge is given back.
+ * - `duplicate`: a duplicate answer that does not answer the sender's own resend; the charge is
+ *   given back.
+ */
+export const CATCHUP_SETTLE_OUTCOMES = [
+  "stored",
+  "uncertain",
+  "refused",
+  "not_captured",
+  "duplicate",
+] as const;
+export type CatchupSettleOutcome = (typeof CATCHUP_SETTLE_OUTCOMES)[number];
+
+/** How a project's read of one authority pass ended. */
+export const CATCHUP_PASS_OUTCOMES = ["succeeded", "failed"] as const;
+export type CatchupPassOutcome = (typeof CATCHUP_PASS_OUTCOMES)[number];
+
+/** The protocol version every catch-up record carries; a decoder refuses any other. */
+export const CATCHUP_RECORD_PROTOCOL = 1;
+
+/** The `retry_after_ms` the endpoint answers `unavailable` with: one second. */
+export const CATCHUP_UNAVAILABLE_RETRY_AFTER_MS = 1000;
+
+/**
+ * The bound of each catch-up field. A text field holds no control character, so its JSON is at
+ * most twice its bytes and two quotes.
+ */
+export const CATCHUP_LIMITS = {
+  /** The topics one context follows: the parent design's topic limit. */
+  topics: 256,
+  /** A token answer's canonical scope, a short word, in UTF-8 bytes. */
+  scope_bytes: 256,
+  /** The projects one scope names, each a project key once. */
+  projects: 1024,
+  /** A dead letter's reason, one lowercase word such as `agent_input_refused`, in bytes. */
+  reason_bytes: 64,
+  /** A dead letter's detail, text a person reads, in UTF-8 bytes. */
+  detail_bytes: 1024,
+  /** A reservation's message source, one lowercase word such as `agent`, in bytes. */
+  source_bytes: 32,
+} as const;
+
+/**
+ * The largest encoded budget record. The record is one KV value of `envoy_sender_budget`, under
+ * NATS's 1 MiB max payload less the room a compare-and-set write's headers take (1 KiB), the
+ * derivation of ENVOY_TRANSFER_VALUE_MAX_BYTES; its reservations are bounded by that value rather
+ * than by a count, and a decoder refuses a longer encoding.
+ */
+export const CATCHUP_BUDGET_RECORD_MAX_BYTES = (1 << 20) - (1 << 10);
+
+/**
+ * The largest encoded request of any verb: a registration at every bound, measured by
+ * `TestTheLargestCatchupRequestEncodesWithinItsStatedBytes` in
+ * packages/envoy/listenerwire/catchup_live_test.go. It names CATCHUP_LIMITS.topics topics of
+ * SUBJECT_MAX_BYTES each and a scope at its bound, every byte of them one JSON writes as two, and
+ * CATCHUP_LIMITS.projects project keys of 10 bytes: past NATS's 1 MiB max payload, so a session
+ * cannot send it in one request.
+ */
+export const CATCHUP_REQUEST_MAX_BYTES = 2075519;
+
+/**
+ * The largest encoded queued request, the record of ENVOY_CATCHUP_REQUESTS, measured by the same
+ * test: a merged-view catch-up request of a session id at its bound, a reply subject of
+ * SUBJECT_MAX_BYTES, every byte of both one JSON writes as two, and a receipt time with nine
+ * fractional digits.
+ */
+export const CATCHUP_QUEUED_REQUEST_MAX_BYTES = 8921;
+
+/** The response threshold of the session export: the program's setting R, never a fixed number. */
+export const CATCHUP_RESPONSE_THRESHOLD_SETTING = "ENVOY_CATCHUP_RESPONSE_THRESHOLD" as const;
+/** R's default: 30 minutes. */
+export const CATCHUP_RESPONSE_THRESHOLD_DEFAULT_MS = 30 * 60 * 1000;
+
+/** The subject of the one service export the session account imports: every session verb. */
+export const CATCHUP_SESSION_EXPORT_SUBJECT = `${ENVOY_CATCHUP_PREFIX}*.${CATCHUP_STORED_READ_KINDS[0]}.>`;
+
+/** One service export of the store account: its subject and the setting that gives its response
+ *  threshold. */
+export interface CatchupExport {
+  readonly subject: string;
+  readonly response_threshold_setting: string;
+}
+
+/**
+ * The service exports the session account imports from the store account, each as a same-name
+ * wildcard import: the session verbs alone, never the daemon's read or the operator's replay.
+ * The test rig and the export rendering read this one list.
+ */
+export const CATCHUP_SESSION_EXPORTS: readonly CatchupExport[] = [
+  {
+    subject: CATCHUP_SESSION_EXPORT_SUBJECT,
+    response_threshold_setting: CATCHUP_RESPONSE_THRESHOLD_SETTING,
+  },
+];
+
+/** The header each replay frame carries beside the frame headers: its value is the operator
+ *  identity the replay subject names. */
+export const CATCHUP_REPLAY_HEADER = "Envoy-Replay" as const;
+
+/** The source of a dead letter's notice to its sender, and the prefix of its envelope's dedupe
+ *  key. */
+export const CATCHUP_DEAD_LETTER_NOTICE_SOURCE = "envoy" as const;
+export const CATCHUP_DEAD_LETTER_DEDUPE_PREFIX = "envoy.dead-letter." as const;
+
+function refuse(what: string, value: unknown): never {
+  throw new Error(`${what}: ${JSON.stringify(value)}`);
+}
+
+/** The operator's replay, under its identity: one subject token. */
+export function catchupReplaySubject(identity: string): string {
+  if (!isSubjectToken(identity)) refuse("not an operator identity of one subject token", identity);
+  const subject = `${ENVOY_CATCHUP_PREFIX}${CATCHUP_REPLAY_VERB}.${CATCHUP_OPERATOR_KIND}.${identity}`;
+  if (utf8Bytes(subject) > SUBJECT_MAX_BYTES) refuse("a replay subject past the longest", identity);
+  return subject;
+}
+
+/** The dedupe key of a dead letter's notice to its sender, `envoy.dead-letter.<sid>.<ctx>.<the
+ *  publication digest>`: one notice for each refused publication of each context, however many
+ *  times its intake runs. */
+export function catchupDeadLetterDedupeKey(sid: string, ctx: string, digest: string): string {
+  if (!isEnvoySessionId(sid)) refuse("not a session id of the native path", sid);
+  if (!isContextId(ctx)) refuse("not a context id", ctx);
+  if (!isDigestHex(digest)) refuse("not a publication digest", digest);
+  return `${CATCHUP_DEAD_LETTER_DEDUPE_PREFIX}${sid}.${ctx}.${digest}`;
+}
