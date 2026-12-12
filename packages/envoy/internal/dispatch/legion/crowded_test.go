@@ -992,6 +992,13 @@ func TestACallTheStopDroppedIsCalledAgainOnceTheSameIntakeTakesTheDurableOverAga
 	var calls *atomic.Int32
 	rig.startWith(func(in *Intake) { calls = queuedCalls(in) })
 	named := oweTheReadForRetry(t, rig)
+	// named's address is retired, as its daemon's first good snapshot answer would retire it, and is
+	// read as a typed one is: a typed address would have the take-over below call for an address
+	// read too (ReadReasonAddress), whose call, deferred to the minute's end where 12's call made the
+	// read first, could make the read after the minute in 13's place.
+	if _, err := rig.database.Pool.Exec(context.Background(), `update legion_settings set retired_at = now() where project = 'INFRA'`); err != nil {
+		t.Fatalf("retire INFRA's address: %v", err)
+	}
 	letFirst, _ := holdTwoMessages(t, rig)
 	letFirst()
 	testwait.Until(t, "the first message to queue the call for INFRA's owed read", func() (int32, bool) {

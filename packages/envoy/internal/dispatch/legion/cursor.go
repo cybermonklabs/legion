@@ -429,8 +429,19 @@ func (c cursor) forgets(stateID string) bool {
 //
 // Otherwise it is finished unapplied, and on the project's runner it queues the call for the owed
 // read that callRead decides, whatever store the cursor holds.
+//
+// A project whose source is the bus (BusIdentity, no address) drops no message for its store
+// alone being the one recorded as the daemon the setting named before: with no address there is
+// no other daemon its messages could be told from, and the daemon a snapshot request reaches is
+// the project's own. A delete of this build clears that record (reset); a delete of an earlier
+// build kept it, and such a project's next message makes its starting read, so it is recorded
+// again with no write. A store marked as no daemon of the project is still dropped.
 func (c cursor) drops(message stateMessage, identity string) bool {
-	return c.forgets(message.StateID) && !(message.boots() && c.follows(identity) && c.stateID != nil)
+	forgets := c.forgets(message.StateID)
+	if forgets && identity == BusIdentity && !c.marks(message.StateID) {
+		forgets = false
+	}
+	return forgets && !(message.boots() && c.follows(identity) && c.stateID != nil)
 }
 
 // finishesUnapplied reports, for message at stream sequence seq, whether the cursor finishes it

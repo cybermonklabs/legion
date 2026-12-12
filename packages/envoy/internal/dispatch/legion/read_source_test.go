@@ -870,6 +870,67 @@ func TestADeleteForgetsASnapshotRecordedProject(t *testing.T) {
 	}
 }
 
+// TestAMessageOfTheStoreAnEarlierBuildsDeleteRecordedIsRecordedFromItsSnapshot: a delete made by a
+// Dispatch of an earlier build reset the cursor and kept the store the deleted address had named as
+// the daemon the setting named before (previousStateID), which a delete of this build clears. With
+// no address the project's source is the bus, so the next message of that store, which is no boot,
+// is not dropped as that daemon's: it calls for the project's starting read, which its daemon
+// answers, and the project is recorded again with no write. The state such a delete leaves is made
+// here by this build's write of another URL, which records the store and the URL as that reset
+// recorded them, and a delete of the row that writes nothing else.
+func TestAMessageOfTheStoreAnEarlierBuildsDeleteRecordedIsRecordedFromItsSnapshot(t *testing.T) {
+	t.Parallel()
+	rig := newIntakeRig(t)
+	rig.acceptBound = 20 * time.Second
+	daemons := rig.snapshotDaemons()
+	address := newFakeDaemon(t, daemonState("INFRA", 10, planning("INFRA")))
+	seedTypedProject(t, rig.database, "INFRA", address.URL)
+	daemons.answer("INFRA", wholeAnswer(t, daemonState("INFRA", 10, planning("INFRA")), 10, 1))
+	rig.start()
+	rig.awaitWholeReads(1)
+	rig.settled()
+
+	other := newFakeDaemon(t, "")
+	if _, err := PutSettings(t.Context(), rig.database.Pool, "INFRA", other.URL, model.Actor{Kind: "user", ID: "alice@example.com"}); err != nil {
+		t.Fatalf("name another daemon of INFRA: %v", err)
+	}
+	if _, err := rig.database.Pool.Exec(t.Context(), `delete from legion_settings where project = 'INFRA'`); err != nil {
+		t.Fatalf("delete INFRA's setting as an earlier build's delete deletes it: %v", err)
+	}
+	if c := cursorOf(t, rig.database, "INFRA"); c.stateURL != "" || c.stateID != nil || c.previousStateID == nil || *c.previousStateID != rigStateID {
+		t.Fatalf("control: INFRA's cursor is %s, want it to follow no daemon with the store %s recorded as the daemon the setting named before", c, rigStateID)
+	}
+
+	daemons.answer("INFRA", wholeAnswer(t, daemonState("INFRA", 11, inPhase("implementing")), 11, 1))
+	rig.publish("INFRA", change(11, "INFRA-1", moved("phase", "implementing")))
+	// The message holds the starting read until the minute of the read before it has passed, so
+	// the stream settles only once the clock has moved past it.
+	rig.clock.advance(ReadRetryAfter + time.Second)
+	rig.awaitWholeReadsOf("INFRA", 2)
+	rig.settled()
+
+	if forgotten := rig.logRecords(forgottenLine); len(forgotten) != 0 {
+		t.Errorf("messages dropped as the daemon's the setting named before: %v, want none: INFRA has no address", forgotten)
+	}
+	reads := wholeReadsOf(t, rig.database, "INFRA")
+	if len(reads) != 2 {
+		t.Fatalf("INFRA's whole reads are %v, want its first starting read and the one its message called for", reads)
+	}
+	requireWholeRead(t, reads[1], ReadReasonStart, true)
+	if c := cursorOf(t, rig.database, "INFRA"); c.stateURL != BusIdentity || c.lastSeq == nil || *c.lastSeq != 11 {
+		t.Errorf("INFRA's cursor is %s, want it to follow the bus at 11", c)
+	}
+	if !isConfigured(t, rig.database, "INFRA") {
+		t.Errorf("INFRA reads as not configured after its daemon answered, want configured")
+	}
+	if got := history(t, rig.database, "INFRA", "INFRA-1", FieldPhase); !slices.Equal(got, []string{`"planning"`, `"implementing"`}) {
+		t.Errorf("INFRA-1's phase history is %v, want planning, then implementing", got)
+	}
+	if served := other.served(); served != 0 {
+		t.Errorf("the deleted address served %d reads, want none", served)
+	}
+}
+
 // TestATakeOverQueuesASnapshotRecordedProjectsStartingPoint: a take-over queues the starting point
 // of each project with an address and of each whose cursor follows the bus (readSourceProjects), so
 // a project recorded from its snapshot whose read is owed and due, and held by no message, is read
