@@ -477,6 +477,38 @@ test("an Enter or a Space typed in the first frame of a dialog that names its Co
   }
 });
 
+// A dialog that names a text field gives it the focus in the commit that opens it, so the field
+// holds the focus from then on, and a move of the focus before the dialog's first frame is the
+// reader's: an Escape that the page takes from the field for itself takes the caret out of it and
+// leaves the focus on the body (`ThreadRecord.tsx`). A first frame drawn after that, as a loaded
+// machine draws it, leaves the focus there and does not hand it back to the field. The row holds
+// the frame while the focus moves.
+test("a focus moved off a dialog's named text field before its first frame stays where it was moved", async () => {
+  const user = userEvent.setup();
+  const view = render(
+    <KeymapProvider>
+      <ApproveOrRequestChanges onApprove={() => {}} />
+    </KeymapProvider>
+  );
+  const frames = holdFrames();
+  try {
+    act(() => view.getByRole("button", { name: "Approve" }).focus());
+    await user.keyboard("{Shift>}R{/Shift}");
+    const reason = view.getByRole("textbox", { name: "What should change" });
+    expect(document.activeElement, "the reason took no focus as the dialog opened").toBe(reason);
+    act(() => reason.blur());
+    expect(document.activeElement, "the blur left the focus off the body").toBe(document.body);
+    frames.run();
+    expect(view.getByRole("dialog", { name: "Request changes" })).toBeVisible();
+    expect(document.activeElement, "the first frame took the focus back to the reason").toBe(
+      document.body
+    );
+  } finally {
+    frames.restore();
+    view.unmount();
+  }
+});
+
 /** A sheet whose own Search closes it and opens another dialog in one handler, as the navigation
  *  sheet's Search and New issue do (`app.tsx`). With `staysMounted`, the closed sheet keeps its
  *  element and its Search, as the margin sheet's `aside` does; otherwise it is removed. With

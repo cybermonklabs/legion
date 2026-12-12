@@ -132,13 +132,15 @@ const markedAncestors = new WeakMap<HTMLElement, HTMLElement>();
 
 /** Where an open dialog gives the focus back when it closes; whether the hook made its element
  *  focusable, as it took the focus or for a dialog inside it to give the focus back to it, so that
- *  its frame or its cleanup takes the `tabindex` off again; and whether its first frame, which
+ *  its frame or its cleanup takes the `tabindex` off again; whether its first frame, which
  *  points every record that gives the focus back to its element at its field (`giveBackToField`),
- *  is still to run. */
+ *  is still to run; and whether the text field the dialog names took the focus in the commit that
+ *  opened it, after which its first frame moves no focus. */
 interface FocusRecord {
   firstFramePending: boolean;
   giveBackTo: HTMLElement | null;
   madeFocusable: boolean;
+  namedFieldTookFocus: boolean;
 }
 
 // Every open dialog's focus record, by its element. A dialog's layout effect adds its own entry
@@ -464,6 +466,7 @@ export function useDialog<T extends HTMLElement>({
       firstFramePending: true,
       giveBackTo: before instanceof HTMLElement && before !== document.body ? before : null,
       madeFocusable: false,
+      namedFieldTookFocus: false,
     };
     focusRecord.current = record;
     if (before instanceof HTMLElement) {
@@ -482,6 +485,7 @@ export function useDialog<T extends HTMLElement>({
       const named = initialFocusRef?.current;
       if (named != null && isTextField(named)) {
         named.focus();
+        record.namedFieldTookFocus = document.activeElement === named;
       }
       if (!container.contains(document.activeElement)) {
         makeFocusableFor(container, record);
@@ -520,7 +524,13 @@ export function useDialog<T extends HTMLElement>({
     // effect lands first and is not taken back: the margin sheet's composer focuses its text box
     // in an effect once it is on screen (`MentionComposer`'s `autoFocus` prop). Only a focus still
     // on the dialog itself, or one the dialog does not own, is moved: on the page, on the body, or
-    // in a panel the dialog is drawn inside. A focus the dialog owns stays (`dialogOwnsFocus`):
+    // in a panel the dialog is drawn inside. A dialog whose named text field took the focus in the
+    // commit that opened it moves none at all, wherever the focus is now, the page's body included:
+    // the field has held the focus since that commit, so any move of the focus since is the
+    // reader's, such as an Escape that took the caret out of the field and left the focus on the
+    // body (`ThreadRecord.tsx`), and a frame drawn late does not undo it. Its records still give
+    // the focus back to the field (`giveBackToField`). A focus the dialog owns stays
+    // (`dialogOwnsFocus`):
     // elsewhere inside its element - a named text field that took it as the dialog opened among
     // them - or in a panel of its own, portalled to the body outside that element, such as the
     // search bar's Filter panel and the Status list opened from inside it, in which the reader may
@@ -546,7 +556,10 @@ export function useDialog<T extends HTMLElement>({
         // the target a dialog inside it gives the focus back to.
         return;
       }
-      if (active === container || !dialogOwnsFocus(container, active)) {
+      if (
+        record?.namedFieldTookFocus !== true &&
+        (active === container || !dialogOwnsFocus(container, active))
+      ) {
         field.focus();
       } else {
         giveBackToField(container, field);

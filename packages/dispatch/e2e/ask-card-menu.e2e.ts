@@ -244,9 +244,10 @@ for (const surface of ALL_SURFACES) {
 /** Closes a dialog the card's key opened, by Escape. The new issue page's thread record takes the
  *  first Escape from a text field itself, which takes the caret out of it (`ThreadRecord.tsx`):
  *  where `caretFirst`, the dialog stays open with the caret out of its field, and closes on the
- *  next Escape. The dialog takes the focus itself as it opens and hands it to its field a frame
- *  later (`useDialog`), so the first Escape waits for the field to hold it: one pressed before
- *  then finds no field in hand and closes the dialog. */
+ *  next Escape. A dialog gives the text field it names the focus in the commit that opens it, and
+ *  moves no focus in its first frame after that; a field that could not take the focus then gets
+ *  it from that frame instead (`useDialog`). So the first Escape waits for the field to hold it:
+ *  one pressed before then finds no field in hand and closes the dialog. */
 async function closeDialog(page: Page, dialog: Locator, caretFirst: boolean): Promise<void> {
   if (caretFirst) {
     await expect(dialog.getByRole("textbox")).toBeFocused();
