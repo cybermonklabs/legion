@@ -53,6 +53,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
 	"regexp"
 	"slices"
 	"strconv"
@@ -148,6 +149,7 @@ type Meter struct {
 	// afterCacheFilled runs after the plan-only EXPLAIN that fills the plan cache and before the
 	// first sample: pgplan's own tests make the cached plan invalid there.
 	afterCacheFilled func(context.Context, queryer)
+	ioDiag           *ioDiagnostic
 }
 
 type sentStatement struct {
@@ -230,11 +232,32 @@ func (m *Meter) MeasureWriteTwice(ctx context.Context, statement *Statement, for
 		m.mu.Unlock()
 	}()
 	pool := m.writesOn(m.t)
+	if os.Getenv("LEGION_WAKE_IO_DIAG") == "1" {
+		observer, err := pool.Acquire(ctx)
+		if err != nil {
+			return result, fmt.Errorf("acquire the I/O observer: %w", err)
+		}
+		defer observer.Release()
+		if _, err := observer.Exec(ctx, "set track_io_timing = off; set stats_fetch_consistency = none", pgx.QueryExecModeSimpleProtocol); err != nil {
+			return result, err
+		}
+		arm := "base"
+		if strings.Contains(statement.SQL, "wake_place") {
+			arm = "head"
+		}
+		m.ioDiag = &ioDiagnostic{t: m.t, observer: observer, label: arm + " " + form.String()}
+		defer func() { m.ioDiag = nil }()
+	}
 	conn, err := pool.Acquire(ctx)
 	if err != nil {
 		return result, fmt.Errorf("acquire a connection for the write pair: %w", err)
 	}
 	defer conn.Release()
+	if m.ioDiag != nil {
+		if _, err := conn.Exec(ctx, "set track_io_timing = off", pgx.QueryExecModeSimpleProtocol); err != nil {
+			return result, err
+		}
+	}
 	result.BackendPID = conn.Conn().PgConn().PID()
 	tx, err := conn.Begin(ctx)
 	if err != nil {
@@ -256,6 +279,14 @@ func (m *Meter) MeasureWriteTwice(ctx context.Context, statement *Statement, for
 	result.Second, err = m.measureOn(ctx, tx, true, statement.SQL, statement.Args, form, nil)
 	if err != nil {
 		return result, fmt.Errorf("measure the second write: %w", err)
+	}
+	if m.ioDiag != nil {
+		if len(statement.Args) == 0 {
+			return result, errors.New("I/O diagnostic upsert has no claim token")
+		}
+		if err := m.ioDiag.control(ctx, tx, statement.Args[0]); err != nil {
+			return result, fmt.Errorf("I/O diagnostic control: %w", err)
+		}
 	}
 	return result, nil
 }
@@ -659,9 +690,19 @@ func (m *Meter) measureOn(ctx context.Context, q queryer, inTx bool, sql string,
 	if m.betweenSamples != nil {
 		m.betweenSamples(ctx)
 	}
+	if m.ioDiag != nil {
+		if err := m.ioDiag.start(ctx, q); err != nil {
+			return measured, fmt.Errorf("I/O diagnostic before: %w", err)
+		}
+	}
 	var raw []byte
 	if err := q.QueryRow(ctx, "explain (analyze, buffers, format json) "+execute, simple).Scan(&raw); err != nil {
 		return measured, fmt.Errorf("explain analyze: %w", err)
+	}
+	if m.ioDiag != nil {
+		if _, err := m.ioDiag.finish(ctx, q, "upsert"); err != nil {
+			return measured, fmt.Errorf("I/O diagnostic after: %w", err)
+		}
 	}
 	second, err := sample(ctx, q, m.relation)
 	if err != nil {
