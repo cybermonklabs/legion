@@ -253,6 +253,7 @@ note "base URLs: SESSION_SETTINGS_ANTHROPIC_BASE_URL $anthropic_url_note, SESSIO
 # ---- builds ------------------------------------------------------------------------------------------
 (cd "$root" && bun install --frozen-lockfile --ignore-scripts >"$evidence/logs/bun-install.log" 2>&1) || fail "bun install failed; see $evidence/logs/bun-install.log"
 (cd "$root/packages/contracts" && bun run build >"$evidence/logs/build-contracts.log" 2>&1) || fail "@legion/contracts did not build; see $evidence/logs/build-contracts.log"
+bash "$root/packages/envoy/scripts/markdown-engine.sh" >"$evidence/logs/markdown-engine.log" 2>&1 || fail "the Markdown engine is not ready for a Dispatch build; see $evidence/logs/markdown-engine.log"
 (cd "$root/packages/envoy" && go build -o "$work/envoy-listener" ./cmd/listener && go build -o "$work/dispatch" ./cmd/dispatch) >"$evidence/logs/build-go.log" 2>&1 ||
   fail "the listener or Dispatch did not build; see $evidence/logs/build-go.log"
 (cd "$root/packages/dispatch" && bun run build:web >"$evidence/logs/build-web.log" 2>&1) || fail "the SPA did not build; see $evidence/logs/build-web.log"

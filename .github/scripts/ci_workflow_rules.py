@@ -2822,6 +2822,39 @@ def check_ci_ok(documents: dict, problems: list) -> None:
 
 
 # ------------------------------------------------- what check-workflow-files.sh runs
+# Rule 20: a job whose run: builds a command that links Dispatch's Markdown engine with the host go
+# (go build, go run or go test -c of ./cmd/dispatch, ./cmd/dispatch-seed, ./loadtest or
+# legionbench/cmd) runs .github/actions/install-llvm before actions/setup-go. Such a build embeds
+# a bundle no commit holds and links V8 through cgo with the pinned clang, both of which the
+# action provides (.github/ci-notes/ci.md#one-clang-for-every-markdown-engine-build); without it
+# the build fails at its go:embed, or, under CGO_ENABLED=0, makes a server whose Markdown calls
+# fail at run time. Read off each run: line by line; a build a script makes is that script's.
+ENGINE_BUILD = re.compile(
+    r"\bgo\s+(?:-C\s+\S+\s+)?(?:build|run|test\s+(?:\S+\s+)*?-c)\b.*?"
+    r"(?:\./cmd/dispatch(?:-seed)?(?![\w-])|\./loadtest(?![\w-])|legionbench/cmd(?![\w-]))")
+INSTALL_LLVM = "./.github/actions/install-llvm"
+
+
+def check_markdown_engine_toolchain(workflows: dict, problems: list) -> None:
+    for path, document in workflows.items():
+        for job_id, job in ((document or {}).get("jobs") or {}).items():
+            steps = (job or {}).get("steps") or []
+            uses = [str((step or {}).get("uses", "")) for step in steps]
+            llvm = next((i for i, use in enumerate(uses) if use == INSTALL_LLVM), None)
+            setup = next((i for i, use in enumerate(uses) if use.startswith("actions/setup-go")), None)
+            for index, step in enumerate(steps):
+                line = next((line.strip() for line in str((step or {}).get("run", "")).splitlines()
+                             if ENGINE_BUILD.search(line)), None)
+                if line is None:
+                    continue
+                if llvm is None or llvm > index or (setup is not None and llvm > setup):
+                    problems.append(error(path, f"job {job_id}'s step {step_label(step)} runs `{line}`, which links "
+                                                f"the Markdown engine, and {INSTALL_LLVM} does not run before "
+                                                f"actions/setup-go and that step: add it there "
+                                                f"(.github/ci-notes/ci.md#one-clang-for-every-markdown-engine-build)"))
+                break
+
+
 def check(documents: dict | None = None, reported_inputs: set[str] | None = None,
           refused_workflows: set[str] | None = None) -> tuple:
     """Every rule of this module over the tree at the working directory, as (the refusals, the
@@ -2852,6 +2885,7 @@ def check(documents: dict | None = None, reported_inputs: set[str] | None = None
             for rule in ROUTER_RULES:
                 rule(router_docs, problems)
         check_one_merge_group_workflow(problems)
+        check_markdown_engine_toolchain(workflows, problems)
         report += check_report_steps(workflows, problems)
         check_ci_results_workflow(problems)
     except RepositoryInputError as refusal:

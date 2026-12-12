@@ -2160,6 +2160,9 @@ check "naming the job and the list" \
 # texts rule 17's table (ci_workflow_rules.BINARIES_FILLS) gives its pairs. Sets root.
 binaries_steps() { # binaries_steps <the suffix of each step's name>
   cat <<YAML
+      - uses: ./.github/actions/install-llvm
+        with:
+          export-go-env: 'false'
       - id: setup-go
         uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
@@ -2302,5 +2305,24 @@ run_check "$root"
 check "fails" "$(is "$status" 1)"
 check "names the step and its command" \
   "$(has "$out" "::error file=.github/workflows/dispatch-browser.yaml::job binaries's step \"Build the seed\" runs \`go build -o seed ./cmd/dispatch\`, and no pair of .github/scripts/ci_workflow_rules.py's BINARIES_FILLS names it")"
+
+echo "case: a job that builds a Markdown engine command runs install-llvm before setup-go"
+binaries_case engine-no-llvm
+printf 'name: engine\non:\n  workflow_dispatch:\njobs:\n  seed:\n    runs-on: ubuntu-24.04\n    steps:\n      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0\n      - name: Build the seed\n        run: go -C packages/envoy build -o seed ./cmd/dispatch-seed\n' \
+  > "$root/.github/workflows/engine.yaml"
+run_check "$root"
+check "fails without the action" "$(is "$status" 1)"
+check "names the job, the step and its command" \
+  "$(has "$out" "::error file=.github/workflows/engine.yaml::job seed's step Build the seed runs \`go -C packages/envoy build -o seed ./cmd/dispatch-seed\`, which links the Markdown engine, and ./.github/actions/install-llvm does not run before actions/setup-go and that step")"
+binaries_case engine-llvm-late
+printf 'name: engine\non:\n  workflow_dispatch:\njobs:\n  seed:\n    runs-on: ubuntu-24.04\n    steps:\n      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0\n      - uses: ./.github/actions/install-llvm\n      - name: Build the seed\n        run: go -C packages/envoy build -o seed ./cmd/dispatch-seed\n' \
+  > "$root/.github/workflows/engine.yaml"
+run_check "$root"
+check "fails with the action after setup-go" "$(is "$status" 1)"
+binaries_case engine-llvm-first
+printf 'name: engine\non:\n  workflow_dispatch:\njobs:\n  seed:\n    runs-on: ubuntu-24.04\n    steps:\n      - uses: ./.github/actions/install-llvm\n      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0\n      - name: Build the seed\n        run: go -C packages/envoy build -o seed ./cmd/dispatch-seed\n      - name: Build a command that links no engine\n        run: go -C packages/envoy build ./cmd/dispatch-readme-guard\n' \
+  > "$root/.github/workflows/engine.yaml"
+run_check "$root"
+check "passes with the action before setup-go" "$(is "$(grep -c 'engine.yaml' <<<"$out")" 0)"
 
 summary "rules 12 to 19 of check-workflow-files.sh"

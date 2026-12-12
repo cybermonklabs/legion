@@ -55,7 +55,7 @@ import zlib
 from pathlib import Path
 
 import yaml
-from go_build_tags import go_environment, toolchain_go
+from go_build_tags import cgo_toolchain_environment, go_environment, toolchain_go
 
 ROOT = Path(__file__).resolve().parents[2]
 LEGS = ".github/go-legs.yaml"
@@ -310,11 +310,14 @@ def go_tests(module: str, package: str, flags: list) -> list:
     """The top-level tests `go test -list .` prints for the package under the leg's build flags:
     each name -run matches, a benchmark's apart. It runs under go_build_tags.go_environment() too,
     so a caller's GOTOOLCHAIN or GOFLAGS changes no listing, and on the binary of the module's own
-    toolchain under GOTOOLCHAIN=local (go_packages says why)."""
+    toolchain under GOTOOLCHAIN=local (go_packages says why). It keeps the caller's C toolchain
+    (go_build_tags.cgo_toolchain_environment): the listing compiles the test binary the leg runs,
+    and a package that links v8go compiles only with the leg's pinned clang."""
     directory = ROOT / module
     target = package_argument(package)
     listing = subprocess.run([toolchain_go(directory), "test", "-list", ".", *flags, target], cwd=directory,
-                             capture_output=True, text=True, env={**go_environment(), "GOTOOLCHAIN": "local"})
+                             capture_output=True, text=True,
+                             env={**go_environment(), **cgo_toolchain_environment(), "GOTOOLCHAIN": "local"})
     if listing.returncode != 0:
         sys.stderr.write(listing.stdout + listing.stderr)
         raise RuntimeError(f"`go test -list . {' '.join(flags + [target])}` in {module} failed (its output is "

@@ -116,6 +116,7 @@ fi
 stage=build
 if [ -z "$dispatch_bin" ]; then
   dispatch_bin=$work/bin/envoy-dispatch
+  bash "$root/packages/envoy/scripts/markdown-engine.sh" || fail "this checkout's Markdown engine is not ready for a Dispatch build"
   go -C "$root/packages/envoy" build -o "$dispatch_bin" ./cmd/dispatch || fail "the head's ./cmd/dispatch did not build"
 else
   dispatch_bin=$(absolute_bin "$dispatch_bin")
@@ -130,6 +131,7 @@ if [ -z "$base_bin" ]; then
   mkdir -p "$work/base"
   (set -o pipefail; git -C "$root" archive "$base_sha" | tar -x -C "$work/base") || fail "could not take the tree of $base_sha"
   base_bin=$work/bin/envoy-dispatch-base
+  bash "$root/packages/envoy/scripts/markdown-engine.sh" "$work/base" || fail "the base commit's Markdown engine is not ready for a Dispatch build"
   go -C "$work/base/packages/envoy" build -o "$base_bin" ./cmd/dispatch || fail "the base commit's ./cmd/dispatch did not build"
 else
   base_bin=$(absolute_bin "$base_bin")
@@ -137,6 +139,7 @@ fi
 
 stage=tests
 log=$work/go-test.log
+bash "$root/packages/envoy/scripts/markdown-engine.sh" || fail "this checkout's Markdown engine is not ready for the test's build"
 (set -o pipefail
   DISPATCH_TEST_DATABASE_URL="$dsn" \
     SERVED_ADDRESSES_E2E_DISPATCH_BIN="$dispatch_bin" \

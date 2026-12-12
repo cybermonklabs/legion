@@ -98,6 +98,7 @@ refuse() {
 
 if [[ -z "$binary" ]]; then
   binary="${workdir}/envoy-dispatch"
+  bash "$(dirname "$0")/markdown-engine.sh"
   (cd "$(dirname "$0")/.." && go build -o "$binary" ./cmd/dispatch)
 fi
 root="$(cd "$(dirname "$0")/../../.." && pwd)"

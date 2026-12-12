@@ -127,6 +127,17 @@ func buildEnvoy(command string) (string, error) {
 		return "", err
 	}
 	binary := filepath.Join(dir, path.Base(command))
+	// Dispatch links the Markdown engine, which embeds a bundle no commit holds and needs cgo with
+	// the pinned clang: the module's markdown-engine.sh builds the bundle where nothing has and
+	// refuses an environment without cgo. A checkout from before the engine holds no such script and
+	// needs neither. The other commands link no engine and build as they always did.
+	if command == "./cmd/dispatch" {
+		if engine := filepath.Join(module, "scripts", "markdown-engine.sh"); fileExists(engine) {
+			if output, err := exec.Command("bash", engine, filepath.Dir(filepath.Dir(module))).CombinedOutput(); err != nil {
+				return "", fmt.Errorf("prepare the Markdown engine for %s in %s: %v\n%s", command, module, err, output)
+			}
+		}
+	}
 	started := time.Now()
 	build := exec.Command("go", "build", "-C", module, "-o", binary, command)
 	if output, err := build.CombinedOutput(); err != nil {
@@ -134,6 +145,12 @@ func buildEnvoy(command string) (string, error) {
 	}
 	fmt.Fprintf(os.Stderr, "testbuild: built %s in %s\n", command, time.Since(started).Round(time.Millisecond))
 	return binary, nil
+}
+
+// fileExists says whether path names a file this process can stat.
+func fileExists(path string) bool {
+	_, err := os.Stat(path)
+	return err == nil
 }
 
 // buildDir is the one directory this process builds into, made on first use.

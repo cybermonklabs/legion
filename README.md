@@ -174,6 +174,11 @@ go -C packages/envoy generate ./internal/dispatch/mdengine/  # or: bun run --cwd
 go -C packages/envoy build ./cmd/dispatch
 ```
 
+The repository's scripts and test helpers that build Dispatch (the e2e drivers, `run-server.sh`,
+`dev-stack.sh`, the two-build and baseline harnesses) run
+`packages/envoy/scripts/markdown-engine.sh` first, which builds the bundle where none is there or
+the editor's sources are newer, and refuses to go on unless `CGO_ENABLED=1` is set as above.
+
 No commit holds the engine bundle, `packages/envoy/internal/dispatch/mdengine/engine.js`: it is built
 from the checkout's editor sources, and mdengine's cgo file embeds it.
 Bazel builds it as `//packages/envoy/internal/dispatch/mdengine:engine_js` and the Envoy Docker

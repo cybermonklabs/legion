@@ -480,6 +480,14 @@ github.com/tklauser/go-sysconf v0.3.16 h1:frioLaCQSsF5Cy1jgRBrzr6t502KIIwQ0MArYI
 github.com/tklauser/go-sysconf v0.3.16/go.mod h1:/qNL9xxDhc7tx3HSRsLWNnuzbVfh3e7gh/BmM179nYI=
 github.com/tklauser/numcpus v0.11.0 h1:nSTwhKH5e1dMNsCdVBukSZrURJRoHbSEQjdEbY+9RXw=
 github.com/tklauser/numcpus v0.11.0/go.mod h1:z+LwcLq54uWZTX0u/bGobaV34u6V7KNlTZejzM6/3MQ=
+github.com/tommie/v8go v0.45.0 h1:wskH29tSI31jcQyIv/ExrDdt74YHfH2LmTBddzVxld0=
+github.com/tommie/v8go/deps/android_amd64 v0.0.0-20261205081245-0b015d583a76 h1:wgarJ9+tdN1LoVRsetKtzj1ACvK2mgdNxDUvwZhIvTs=
+github.com/tommie/v8go/deps/android_arm64 v0.0.0-20261205081245-0b015d583a76 h1:Zlv1P78k3cHw92WFvd9MRdsJWa5PZ6XsDzpj+O3vLUU=
+github.com/tommie/v8go/deps/darwin_amd64 v0.0.0-20261205081245-0b015d583a76 h1:RjfTyAOOeJN+W+5wflSgC4+omxTKfQe1ug+/HuccywI=
+github.com/tommie/v8go/deps/darwin_arm64 v0.0.0-20261205081245-0b015d583a76 h1:yTP1mGdRzjjpqxNDUD+p0CzkNI2CiEpbfvBhLa9Lv7I=
+github.com/tommie/v8go/deps/linux_amd64 v0.0.0-20261205081245-0b015d583a76 h1:JCYTSLuMoYg99Uf/xKzgAxiVcQGP8t1yLEd1mNG0f+o=
+github.com/tommie/v8go/deps/linux_arm64 v0.0.0-20261205081245-0b015d583a76 h1:23puWC3h93o/NEqKiJHqym8H+PhiAiKqSwAg3AUTs+w=
+github.com/tommie/v8go/deps/windows_amd64 v0.0.0-20261205081245-0b015d583a76 h1:uYGPsHtFbtuX5AsvyQODtLW6BP+EnasC4B4XcZ9tnGI=
 github.com/uber/jaeger-client-go v2.30.0+incompatible h1:D6wyKGCecFaSRUpo8lCVbaOOb6ThwMmTEbhRwtKR97o=
 github.com/uber/jaeger-client-go v2.30.0+incompatible/go.mod h1:WVhlPFC8FDjOFMMWRy2pZqQJSXxYSwNYOkTr/Z6d3Kk=
 github.com/uber/jaeger-lib v2.4.1+incompatible h1:td4jdvLcExb4cBISKIpHuGoVXh+dVKhn2Um6rjCsSsg=
