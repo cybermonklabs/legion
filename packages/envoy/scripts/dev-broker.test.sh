@@ -108,7 +108,7 @@ trap cleanup EXIT
 cat >"${fake_bin_dir}/docker" <<'EOF'
 #!/usr/bin/env bash
 printf '%s\n' "$*" >>"${DEV_BROKER_TEST_DOCKER_CALL_FILE:?}"
-pinned_id="sha256:652abfe4f9f0332529ef398e03b680020d3878f1508470c09d08a86c1a79c91d"
+pinned_id="sha256:c19955e129c4d85d65af94006d7c0454c7c0109617c1ea67f46a994a8e049352"
 case "$1 $2" in
   # dev-broker.sh no longer calls `ps`; this answer keeps the stale-image case red on a
   # dev-broker.sh that goes back to finding dispatch-pg with `docker ps` and reusing it unchecked.

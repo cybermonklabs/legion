@@ -1,21 +1,30 @@
 #!/usr/bin/env bash
-# The smoke test of the linux/amd64 `legion` the release build wrote under out/: `legion version`
-# must print two lines, the release and the commit, then the linked plugin pair; and `legion
-# version --contracts` must match the contract-order stamp the build linked, line by line
-# (.github/ci-notes/release.md#how-legion_build-stamps-the-contract-order says what each line
-# holds). It fails on the first line that differs.
+# The smoke test of the linux/amd64 `legion` the release build wrote: `legion version` names this
+# release's version, the commit the run builds and the plugin pair the binary links, on exactly two
+# lines, and `legion version --contracts` reports the contract order the build stamped: the highest
+# released contract's number plus the stamp's entry count, `order stamped`, and each entry's slug
+# with the number the stamp gives it. An archive built without the stamp reports `order id`, and
+# fails.
+# why: .github/ci-notes/release.md#how-legion_build-stamps-the-contract-order
 #
-# No arguments. It reads four variables of the step's environment: $VERSION, the version this run
-# releases, $PI_LEGION_VERSION and $PI_ENVOY_VERSION, the plugin pair the binary links, and
-# $LEGION_CONTRACT_ORDER, the stamp the build linked, which the step's `env:` carries from the
-# version, plugin_versions and contract_order steps; and $GITHUB_SHA, which the runner sets.
-# `set -eo pipefail` and not -u, as GitHub runs an inline `run:` body (`bash --noprofile --norc
-# -eo pipefail`).
+# Who runs it, and what it takes:
 #
-# Run from the repository root, after .github/scripts/release-build-legion.sh:
 #   .github/scripts/release-smoke-legion.sh
+#
+# No arguments. It reads five variables of the step's environment: $VERSION, the version this run
+# releases, $PI_LEGION_VERSION and $PI_ENVOY_VERSION, the plugin pair the binary links, and
+# $LEGION_CONTRACT_ORDER, the stamp of this commit's contract entries in main's merge order
+# (scripts/daemon-contract-order.sh --stamp), which the step's `env:` carries from the version,
+# plugin_versions and contract_order steps, and $GITHUB_SHA, which the runner sets. It runs
+# out/legion-linux-amd64/legion, which release-build-legion.sh wrote, and reads
+# packages/contracts/fixtures/daemon-api/released-contracts.json, each named by its path from the
+# repository root, so that is the working directory.
+#
+# Run from the repository root:
+#   VERSION=<version> PI_LEGION_VERSION=<version> PI_ENVOY_VERSION=<version> \
+#     LEGION_CONTRACT_ORDER=<stamp> GITHUB_SHA=<commit> .github/scripts/release-smoke-legion.sh
 # CI runs it in release.yaml's legion_build job, at the step "Smoke test".
-set -eo pipefail
+set -euo pipefail
 
 version=$(out/legion-linux-amd64/legion version)
 echo "$version"
