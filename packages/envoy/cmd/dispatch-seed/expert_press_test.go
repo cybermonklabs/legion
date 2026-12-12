@@ -176,7 +176,7 @@ func TestExpertPressSeedProfile(t *testing.T) {
 		typical, busy := open[(len(open)-1)/2], open[len(open)-1]
 		want := fmt.Sprintf("\n  %-32s %s=%d, %s=%d\n", "issue comments", typical.Key, typical.Rows, busy.Key, busy.Rows)
 		var report bytes.Buffer
-		r.plan, r.out = newPlan(r.sizes), &report
+		r.plan, r.out = newPlan(r.sizes, newLegionPlan(r.sizes)), &report
 		if err := r.reportExpertPressSubjects(ctx); err != nil {
 			t.Fatal(err)
 		}

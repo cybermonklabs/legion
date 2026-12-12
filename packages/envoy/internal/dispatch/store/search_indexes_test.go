@@ -690,8 +690,9 @@ func TestASearchIndexBuildStoppedBeforeItsStatementIsSentLeavesNothingRunning(t 
 }
 
 // A build that runs on past its context's end and then fails, in a process that still runs, logs
-// its error at ERROR (searchIndexOutlivedBuildFailedLine) with the index before its connection is
-// closed, and the index is left INVALID for the next build. Control: a buildOutlivingContext that
+// its error at ERROR (searchIndexOutlivedBuildFailedLine) with the index, and no other ending line,
+// once its connection is closed and the catalog, read on a connection of the pool, holds the index
+// not valid; the index is left INVALID for the next build. Control: a buildOutlivingContext that
 // drops the outlived build's error logs no such line.
 func TestASearchIndexBuildThatRunsOnAndFailsLogsItsError(t *testing.T) {
 	// Not parallel: it swaps the default logger (logtest.SetDefault) to read the build's lines.
@@ -701,8 +702,22 @@ func TestASearchIndexBuildThatRunsOnAndFailsLogsItsError(t *testing.T) {
 	logtest.SetDefault(t, records)
 	pid, _ := endSlowBuildInMidway(t, store, failing)
 	oneLine(t, records, searchIndexBuildOutlivedLine)
-	// The line is logged before the close, and the backend ends only at the close.
+	// The backend ends at the close, and the build's end is logged only after the close and
+	// logOutlivedBuildEnd's read of the catalog, so the test waits for that line.
 	waitForGoneBackend(t, store, pid, "the failed build's connection stays open")
+	endings := []string{searchIndexOutlivedBuildFailedLine, searchIndexOutlivedBuildEndedLine, searchIndexOutlivedBuildUnreadLine}
+	testwait.Until(t, "the outlived build's end to be logged", func() (int, bool) {
+		logged := 0
+		for _, line := range endings {
+			logged += len(loggedLines(records, line))
+		}
+		return logged, logged > 0
+	})
+	for _, line := range endings[1:] {
+		if logged := loggedLines(records, line); len(logged) != 0 {
+			t.Fatalf("the failed build logged %q; want %q alone", line, endings[0])
+		}
+	}
 	failed := oneLine(t, records, searchIndexOutlivedBuildFailedLine)
 	if failed.Level != slog.LevelError {
 		t.Fatalf("the failed build's line is at %s; want ERROR", failed.Level)

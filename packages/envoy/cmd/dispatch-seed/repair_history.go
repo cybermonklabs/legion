@@ -204,7 +204,7 @@ func repairDocumentHistories(ctx context.Context, database *store.Store, sizes s
 			return fmt.Errorf("the database's schema carries no %s, which the repair reads", table)
 		}
 	}
-	repair := &historyRepair{database: database, plan: newPlan(sizes)}
+	repair := &historyRepair{database: database, plan: newPlan(sizes, newLegionPlan(sizes))}
 	repair.byID = make(map[string]int, len(repair.plan.documents))
 	for index, document := range repair.plan.documents {
 		repair.byID[document.ID] = index

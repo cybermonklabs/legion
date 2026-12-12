@@ -201,7 +201,8 @@ func TestRepairSeedDocumentHistory(t *testing.T) {
 		t.Fatal(err)
 	}
 	migrations := migrationVersionsOf(t, database)
-	seeded := newPlan(newExpertPressSizes(0.001)).documentIDs()
+	planned := newExpertPressSizes(0.001)
+	seeded := newPlan(planned, newLegionPlan(planned)).documentIDs()
 	kept := seeded[0]
 	stripSeededHistories(t, database, editable.ID, kept)
 
@@ -276,7 +277,7 @@ func TestRepairSeedDocumentHistoryRefusesInconsistentData(t *testing.T) {
 		t.Fatal(err)
 	}
 	stripSeededHistories(t, database)
-	id := newPlan(sizes).documents[0].ID
+	id := newPlan(sizes, newLegionPlan(sizes)).documents[0].ID
 	var sum string
 	if err := database.Pool.QueryRow(ctx, `select text_sha256 from document_blocks where artifact_id = $1 and block_id = $2`, id, firstParagraphBlock).Scan(&sum); err != nil {
 		t.Fatal(err)
