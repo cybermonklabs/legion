@@ -694,6 +694,9 @@ type Client struct {
 	// consumerNames is how the client's session consumers are named (WithConsumerNames): the
 	// empty mode is consumernames.ModeFixed.
 	consumerNames consumernames.Mode
+	// consumerAnswered records that consumerRequest received a reply from requestGated with no
+	// error. It stays true for this client's lifetime (SessionConsumers.ConsumerCallAnswered).
+	consumerAnswered atomic.Bool
 	// beforeRequestWait, when not nil, runs on a Request's wait for its answer each time the wait
 	// is about to sleep, with the channel whose close is the loss the wait answers: the end of the
 	// life its window pinned (window.request). It is nil outside tests: a test sets it
@@ -1037,15 +1040,15 @@ func Dial(name string, urls []string, environment func(string) (string, bool), o
 	return dial(nil)
 }
 
-// Connect opens a client that publishes and subscribes without touching the shared
-// ENVOY_NOTIFICATIONS stream. Every caller that only publishes or only tails uses it -- natstail,
-// the MCP bridge and envoy-dispatch's operator commands own nothing on the server they reach, and
-// a stream ensure from one of them rewrites a resource several deployments share.
-// envoy-dispatch's delivery intakes use it too: each binds its durable on the stream Dispatch's
-// publisher owns (ConnectOwningStream), and leaves the stream itself alone. It reads the subjects
-// of the deployed stream at connect (at its first connection, with WithConnectInBackground),
+// Connect opens a client that publishes and subscribes without creating or changing the shared
+// ENVOY_NOTIFICATIONS stream. The callers include natstail, the MCP bridge, Dispatch's operator
+// commands and its server's publisher and delivery intakes. Each intake binds its durable on
+// the stream a shared listener owns and leaves the stream itself alone. The client reads the
+// deployed stream's subjects at connect (at its first connection, with WithConnectInBackground),
 // waiting at most firstStreamSubjectsRead for them, and again every streamSubjectsRefresh, so it
 // publishes each topic on the transport the deployed stream calls for (UsesCoreTransport).
+//
+// A client can read whether the stream exists with Client.StreamExists without ensuring it.
 //
 // Every client, from Connect or ConnectOwningStream, connects as the NATS user the environment
 // names: an nkey seed (NATS_NKEY_SEED_FILE or NATS_NKEY_SEED) or a service's platform token
@@ -1056,7 +1059,7 @@ func Dial(name string, urls []string, environment func(string) (string, bool), o
 // names none. Every connection the client dials later, to recover, is the same user's, through
 // the same proxy.
 //
-// For the JetStream stream this codebase owns, use ConnectOwningStream.
+// A shared listener uses ConnectOwningStream instead.
 func Connect(urls []string, options ...ConnectOption) (*Client, error) {
 	return newClient(urls, false, parseConnectOptions(options))
 }
@@ -1078,7 +1081,7 @@ func Connect(urls []string, options ...ConnectOption) (*Client, error) {
 // lacks that overlaps none it carries, and removes no subject (keepStream). It also raises each
 // bucket WithKeptBuckets names that has fewer copies than WithReplicas' count (raiseReplicas).
 //
-// Every process of the deployed services calls it: envoy-listener and envoy-dispatch's server.
+// Only shared listeners call it in a deployment. Edge listeners and Dispatch do not own the stream.
 // It also reads the deployed stream's subjects every streamSubjectsRefresh, as Connect's client does.
 func ConnectOwningStream(urls []string, options ...ConnectOption) (*Client, error) {
 	return newClient(urls, true, parseConnectOptions(options))
@@ -3702,11 +3705,11 @@ func (c *Client) Publish(item contracts.Envelope) error {
 // JetStream acknowledgement each end with that bound. A core publish and its flush take nats.go's
 // connection lock before they wait on ctx, so a send made while a reconnect's handshake holds that
 // lock waits for that attempt, up to the client's connect timeout (connectTimeout, 5 s), past that
-// bound; readWithin lists such calls. The listener's wake report publishes this way
-// (publishWithinBudget in cmd/listener), so an attempt that cannot reach the bus ends inside the
-// bound the report gave it, but for that wait. The listener's HTTP handlers bound their publishes
-// by their own ctx the same way, through PublishEachWithin (the webhook routes),
-// PublishAckWithinKeptFor (the send route) and PublishAckOn (the publish route).
+// bound; readWithin lists such calls. The listener's HTTP handlers bound their publishes by their
+// own ctx the same way, through PublishEachWithin (the webhook routes), PublishAckWithinKeptFor
+// (the send route) and PublishAckOn (the publish route), and its wake reports through
+// PublishStoredAck (publishWithinBudget in cmd/listener), so an attempt that cannot reach the bus
+// ends inside the bound the report gave it, but for that wait.
 func (c *Client) PublishWithin(ctx context.Context, item contracts.Envelope) error {
 	_, err := c.PublishReportingDuplicateWithin(ctx, item)
 	return err

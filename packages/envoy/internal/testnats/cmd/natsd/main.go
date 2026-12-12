@@ -4,6 +4,10 @@
 // runtime, so neither script can run the NATS image. e2e-refill.sh also stops, kills and restarts
 // it under a running listener, and a restart reads back the JetStream store the directory holds.
 //
+// With -envoy-stream it provisions ENVOY_NOTIFICATIONS with one replica and no byte limit
+// after NATS accepts connections. Wait for "natsd: provisioned ENVOY_NOTIFICATIONS" before
+// starting a client that needs the stream. -envoy-stream cannot be used with -callout-keys.
+//
 // With -callout-keys <dir> it runs the configuration testnats.StartWithCallout runs instead, on
 // options of its own, so it keeps nats-server's short first PING as a deployed hub does: every
 // client but the auth service's own user is sent to the auth service (packages/envoy/scripts/
@@ -65,6 +69,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testport"
+	"github.com/sjawhar/envoy/testnatsstream"
 )
 
 // readyPace is how often the wait for the server to accept connections asks again; it bounds
@@ -95,9 +100,6 @@ const ciEvidenceProvisionedLine = "ci evidence provisioned"
 // this process, which a server that answers at all answers within milliseconds.
 const ciEvidenceWait = 30 * time.Second
 
-// run parses args as nats-server parses its own command line (-a for the address, -p for the
-// client port, -store_dir for the JetStream store), with -callout-keys, -claim-for and
-// -ci-evidence, starts the server (start), and returns once a signal has shut it down.
 func run(args []string) error {
 	// The signals are caught before the server starts, so one that comes as soon as the log names
 	// the address (a script stops a stack it has only just started) still shuts the server down
@@ -106,28 +108,24 @@ func run(args []string) error {
 	// while the server is still starting (JetStream reading back its store, say) does the same.
 	signals := make(chan os.Signal, 1)
 	signal.Notify(signals, syscall.SIGINT, syscall.SIGTERM)
+	defer signal.Stop(signals)
 	srv, release, err := start(args, signals)
 	if err != nil || srv == nil {
 		return err
 	}
 	defer release()
+	defer srv.WaitForShutdown()
+	defer srv.Shutdown()
 	<-signals
-	srv.Shutdown()
-	srv.WaitForShutdown()
 	return nil
 }
 
-// start starts the server args configure with JetStream on the address listenHost gives and its
-// log where nats-server writes it (stdout unless -l names a file), and returns it once it takes
-// connections, the CI evidence bucket made first with -ci-evidence, with what releases the
-// address's claim (listenHost), which its caller calls once the server has shut down. It answers
-// no server for -v, -h and -help_tls, whose answer nats-server has printed, for -ci-evidence-at,
-// which makes the bucket on another server and serves nothing, and for a signal on signals before
-// the server takes connections, which shuts the server down; wherever it answers no server it has
-// released the claim itself. A nil signals, a test's, waits for the server alone.
+// start leaves server shutdown and claim release to its caller only after provisioning succeeds.
+// Early exits, including a signal before readiness, keep that cleanup here.
 func start(args []string, signals <-chan os.Signal) (*natsserver.Server, func(), error) {
 	flags := flag.NewFlagSet("natsd", flag.ContinueOnError)
 	calloutDir := flags.String("callout-keys", "", "run behind an auth callout whose keys are in (or are made in) this directory")
+	envoyStream := flags.Bool("envoy-stream", false, "provision the Envoy notification stream before reporting it ready")
 	claimFor := flags.Int("claim-for", 0, "with no -a, claim the address for this process id (a script's own, which outlasts a restart) rather than for natsd's own; the claim is free once that process exits, and a later claim sweeps its file")
 	ciEvidence := flags.Bool("ci-evidence", false, "make the CI evidence bucket of a test (its row with one copy and a test byte limit) before serving, and log \""+ciEvidenceProvisionedLine+"\"")
 	ciEvidenceAt := flags.String("ci-evidence-at", "", "make the CI evidence bucket of a test on the NATS server at this URL, log \""+ciEvidenceProvisionedLine+"\" and exit, serving nothing")
@@ -141,8 +139,8 @@ func start(args []string, signals <-chan os.Signal) (*natsserver.Server, func(),
 		return nil, nil, nil
 	}
 	if *ciEvidenceAt != "" {
-		if *ciEvidence || *calloutDir != "" {
-			return nil, nil, errors.New("-ci-evidence-at serves nothing, so it runs without -ci-evidence and -callout-keys")
+		if *ciEvidence || *envoyStream || *calloutDir != "" {
+			return nil, nil, errors.New("-ci-evidence-at serves nothing, so it runs without -ci-evidence, -envoy-stream and -callout-keys")
 		}
 		conn, err := nats.Connect(*ciEvidenceAt, nats.Name("natsd ci evidence"))
 		if err != nil {
@@ -157,6 +155,9 @@ func start(args []string, signals <-chan os.Signal) (*natsserver.Server, func(),
 	}
 	if *ciEvidence && *calloutDir != "" {
 		return nil, nil, errors.New("-ci-evidence beside -callout-keys: behind the callout every client but the service's own is admitted by the service, which does not run yet, so natsd cannot make the bucket in the account a listener writes in")
+	}
+	if *envoyStream && *calloutDir != "" {
+		return nil, nil, errors.New("-envoy-stream cannot be used with -callout-keys")
 	}
 	host, release, err := listenHost(opts.Host, *claimFor)
 	if err != nil {
@@ -186,6 +187,12 @@ func start(args []string, signals <-chan os.Signal) (*natsserver.Server, func(),
 		return nil, nil, err
 	}
 	srv.ConfigureLogger()
+	defer func() {
+		if !served {
+			srv.Shutdown()
+			srv.WaitForShutdown()
+		}
+	}()
 	stopped := make(chan struct{})
 	go func() {
 		srv.WaitForShutdown()
@@ -206,11 +213,18 @@ func start(args []string, signals <-chan os.Signal) (*natsserver.Server, func(),
 	select {
 	case <-ready:
 	case <-signals:
-		srv.Shutdown()
-		srv.WaitForShutdown()
 		return nil, nil, nil
 	case <-stopped:
 		return nil, nil, fmt.Errorf("the server on %s:%d shut down before it accepted a connection", opts.Host, opts.Port)
+	}
+	if *envoyStream {
+		config, err := testnatsstream.Provision([]string{srv.ClientURL()}, testnatsstream.Settings{
+			Replicas: 1, Environment: testnats.SeedOnly(""),
+		})
+		if err != nil {
+			return nil, nil, err
+		}
+		fmt.Printf("natsd: provisioned %s\n", config.Name)
 	}
 	if *ciEvidence {
 		conn, err := nats.Connect("", nats.InProcessServer(srv), nats.Name("natsd ci evidence"))
@@ -219,8 +233,6 @@ func start(args []string, signals <-chan os.Signal) (*natsserver.Server, func(),
 			conn.Close()
 		}
 		if err != nil {
-			srv.Shutdown()
-			srv.WaitForShutdown()
 			return nil, nil, err
 		}
 		srv.Noticef(ciEvidenceProvisionedLine)

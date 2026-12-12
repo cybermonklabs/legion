@@ -63,7 +63,7 @@ export const STORED_DELIVERY = storedDelivery(
 
 // The listener's publish route refuses these topics by name (`publishHandler`, R7 of
 // dispatch://INFRA-3589): the agent topics, Dispatch's and GitHub's lanes, which no NATS grant can
-// refuse an HTTP caller of a listener whose own user holds one, the Legion wake subject, and the
+// refuse an HTTP caller of a listener whose own user holds one, every Legion wake subject, and the
 // listener's own lanes (`bus.ListenerOwnLaneOf`). So the publish tool lists none of them as stored.
 const PUBLISH_REFUSED_KINDS: readonly string[] = ["agent", "dispatch", "github"];
 
@@ -74,7 +74,8 @@ export const PUBLISHED_DELIVERY =
   "topic, since envoy_send sends to one session; a topic under notifications.dispatch., since " +
   "only Dispatch publishes on Dispatch's lane; a topic under notifications.github., since only " +
   "the listener that receives GitHub's webhook publishes on GitHub's lane; " +
-  "notifications.legion.wake, since only the listener reports a Legion pod wake; and a topic " +
+  "notifications.legion.wake and each project's notifications.legion.<project>.wake, since only " +
+  "the listener reports a Legion pod wake; and a topic " +
   "under notifications.envoy.kept., notifications.envoy.resume. or notifications.envoy.takeover., " +
   `since those lanes are the listener's own. ${storedDelivery(
     "Every other topic the stream captures is stored",
