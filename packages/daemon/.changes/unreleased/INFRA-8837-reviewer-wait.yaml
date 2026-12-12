@@ -1,0 +1,5 @@
+kind: Fixed
+body: 'A reviewer launch with no recorded pull request waits and is retried without charging a launch failure. Once the pull request is recorded, the reviewer can start at its recorded commits.'
+time: 2026-12-12T07:59:49Z
+custom:
+    Issue: INFRA-8837
