@@ -127,6 +127,10 @@
 # smoke repository; the daemon, its panes, the listener and Dispatch run on the PATH from before
 # (route_proof_human_gh).
 set -Eeuo pipefail
+# The run's shell is a child subreaper, so every process the run starts stays below it
+# (lib/subreaper.sh).
+# shellcheck source-path=SCRIPTDIR source=lib/subreaper.sh
+. "$(dirname "$0")/lib/subreaper.sh"
 
 # drop_role_environment takes a Legion role's own environment out of this shell before anything else
 # runs, when LEGION_ROLE says the script runs inside a role's process, as in an issue pod: every
@@ -287,10 +291,10 @@ remove_run_branch() {
 }
 
 cleanup() {
-  local status=$? p
+  local status=$? p swept=0
   set +e
-  # Teardown is best effort: a failing command here is a warning about the teardown, never a check's
-  # FAIL line, and the run's exit status stays the one the checks set.
+  # Teardown is best effort except for the process sweep: other failing commands warn without
+  # changing the checks' status, while an unread sweep makes a passed run fail.
   trap 'printf "cleanup warning: line %s exited %s\n" "$LINENO" "$?" >&2' ERR
   # First, before anything slower (stopping panes, docker, the gh calls in remove_run_branch) can
   # hang or be ended by a second signal: the key copies and their header files, and the key-file
@@ -320,7 +324,12 @@ cleanup() {
   # Before the sweep: legion-testpg's server carries the run's mark, and the sweep's SIGKILL would
   # end it with no shutdown of its cluster.
   stop_rig_services
-  stop_marked_processes "$work" || true
+  # The sweep's 2 (a walk that could not read the machine, or a process of the run it could not
+  # check, left running) is no clean teardown: the run exits non-zero at the end of this trap.
+  stop_marked_processes "$work" || {
+    swept=$?
+    echo "the run's sweep of its own processes failed (stop_marked_processes exited $swept), so a process of the run may still be running" >&2
+  }
   release_nats_host
   collect_transcripts
   remove_run_branch
@@ -339,6 +348,11 @@ cleanup() {
   if [ -e "$work/dispatch-app-key" ]; then
     printf "FAIL cleanup: the dummy fixture App's private key remains in %s\n" "$work/dispatch-app-key" >&2
     exit 1
+  fi
+  # A run that passed and whose sweep failed ends on a FAIL line naming the sweep, not on its PASS.
+  if [ "$swept" != 0 ]; then
+    [ -z "${ok:-}" ] || echo "claude backend e2e: FAIL (check process-sweep)" >&2
+    exit "$((status == 0 ? 1 : status))"
   fi
   return 0
 }
@@ -363,7 +377,7 @@ start_postgres() {
     (umask 077 && printf 'POSTGRES_USER=legion\nPOSTGRES_PASSWORD=%s\nPOSTGRES_DB=dispatch\n' "$(cat "$work/postgres-password")" >"$work/postgres.env")
     docker run -d --name "$pg_container" --cpus 2 --memory 2g --mount type=tmpfs,destination=/var/lib/postgresql \
       --env-file "$work/postgres.env" \
-      -p "127.0.0.1::5432" ghcr.io/cybermonklabs/legion/ci@sha256:32a3bcd5aa2eb8c25d0fbe2cf9d65a5a1ed43f38da0e50c09a476d5ba2422037 >/dev/null
+      -p "127.0.0.1::5432" ghcr.io/cybermonklabs/legion/ci@sha256:64a2ade09b1bf637379a33e12fac971605d4ff6e0e3a7eba02ef3006c855b215 -c pg_textsearch.compress_segments=off >/dev/null
     port_pg=$(docker port "$pg_container" 5432/tcp | sed -n '1s/.*://p')
     [ -n "$port_pg" ] || fail "docker assigned Postgres no host port"
     until_true 60 "Postgres to accept TCP connections" docker exec "$pg_container" pg_isready -h 127.0.0.1 -p 5432 -U legion -d dispatch

@@ -93,8 +93,10 @@ const behindFenceBase = "main"
 // The two heads the proof drives: the implementer's seeded head, which the tester's first turn
 // tests, and the head the implementer pushes once the tester has sent the work back, which the
 // record holds from step 2 to the end. Nothing is pushed after it, so steps 5 and 8 differ in
-// nothing a reading of the heads can see. Each is a full commit id, beginning bf1 and bf2, since
-// the check state each completion is decided by names its head as one.
+// nothing a reading of the heads can see. Each is a full commit ID, `bf1` and `bf2` padded with
+// zeros, as GitHub spells a head: the reviewer the tester's pass of step 5 starts is launched at
+// the head the record holds, which its launch refuses to read as anything else (readReviewBase),
+// and the check state each completion is decided by names its head as one.
 const (
 	behindFenceFirstHead  = "bf10000000000000000000000000000000000000"
 	behindFenceSecondHead = "bf20000000000000000000000000000000000000"

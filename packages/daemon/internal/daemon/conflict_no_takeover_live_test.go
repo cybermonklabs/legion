@@ -74,9 +74,9 @@ import (
 )
 
 // conflictTestedHead is the head the proof drives: the issue's seeded head, which the tester tests
-// and the push onto the base leaves conflicting. It is a full commit id, beginning a1, since the
-// check state the tester's completion is decided by names its head as one.
-const conflictTestedHead = "a100000000000000000000000000000000000000"
+// and the push onto the base leaves conflicting. It is a full commit ID, since the check state the
+// tester's completion is decided by names its head as one.
+const conflictTestedHead = "1111111111111111111111111111111111111111"
 
 // conflictNoTakeoverLive is one run of the proof: the booted daemon, its log and the baseline of
 // each role topic (conflictLive), the issue it drives, and the two roles the driver acts as over

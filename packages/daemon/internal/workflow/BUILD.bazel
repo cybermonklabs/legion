@@ -172,6 +172,7 @@ go_test(
         "close_events_test.go",
         "close_root_test.go",
         "close_test.go",
+        "close_wait_failed_read_test.go",
         "close_wait_test.go",
         "closed_check_failed_test.go",
         "closed_unmerged_test.go",
@@ -351,6 +352,7 @@ go_test(
         "retro_lingering_tree_test.go",
         "retro_task_test.go",
         "return_counts_test.go",
+        "review_partial_read_test.go",
         "review_range_plan_test.go",
         "review_range_reset_test.go",
         "review_range_test.go",
@@ -444,7 +446,7 @@ go_test(
         "working_copy_at_send_test.go",
         "working_copy_directory_full_stop_test.go",
         "working_copy_line_break_test.go",
-        "working_copy_role_test.go",
+        "working_copy_name_test.go",
         "workspace_after_release_test.go",
     ],
     data = [
@@ -526,17 +528,6 @@ go_test_part(
             "TestTheTestingMoveWaitsForCanonicalRepositoryStates",
             "TestTheTestingMoveReadsTheCanonicalRepositoryKey",
         ]),
-    ],
-)
-
-# Files the tests of other packages read, each named in the data of that test.
-# keep
-exports_files(
-    [
-        "waiting_line_words_extract.txt",
-    ],
-    visibility = [
-        "//packages/daemon/internal/textcheck:__pkg__",
     ],
 )
 
