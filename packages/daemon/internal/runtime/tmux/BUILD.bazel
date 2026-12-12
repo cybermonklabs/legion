@@ -17,6 +17,7 @@ go_library(
         "spawn.go",
         "statedir.go",
         "tmux.go",
+        "tracking.go",
         "verify.go",
     ],
     importpath = "github.com/sjawhar/legion/daemon/internal/runtime/tmux",

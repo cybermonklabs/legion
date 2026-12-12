@@ -38,9 +38,12 @@ type paneReplacement struct {
 	ended   bool
 }
 
-// replacementEndWait is how often reconcilePaneUsers reads whether the process of a pane it
-// stopped has ended, within the stop grace.
-const replacementEndWait = 100 * time.Millisecond
+// paneUserTrusted is whether p's process is one this runtime launched through the pane user's
+// switch (an entry with its issue) or one a reconciliation read to run its worker shim as the pane
+// user.
+func (p *trackedProcess) paneUserTrusted() bool {
+	return p.issue != "" || p.paneUserConfirmed
+}
 
 // CheckPaneUserHello is runtime.PaneUserHelloChecker: nil where the deployment names no pane user,
 // or where the claim's watched process is one this runtime launched through the pane user's
@@ -48,9 +51,12 @@ const replacementEndWait = 100 * time.Millisecond
 // reason the hello waits. That covers a retained pane whose user is not read yet, one read to run
 // as another user and waiting for its replacement, and a boot whose reconciliation failed before
 // it read any pane. The daemon answers the hello with the error, which the worker stream answers
-// by closing the connection unacked, so a shim redials rather than exits, and no agent of a pane
-// this runtime has not confirmed reaches a daemon route. A launch's own hello can come before the
-// launch has recorded its process (track); it redials, and the next attempt passes.
+// by closing the connection unacked, so a shim redials rather than exits, and the worker stream
+// accepts no connection from a pane this runtime has not confirmed. The hold covers the worker
+// stream alone, not the daemon's HTTP routes: an agent registered before the restart keeps its
+// credentials (its registration secret and its boot token), and those routes, which read no
+// pane's user, still accept them. A launch's own hello can come before the launch has recorded
+// its process (track); it redials, and the next attempt passes.
 func (r *Runtime) CheckPaneUserHello(token claim.Token) error {
 	if r.pane == nil {
 		return nil
@@ -58,7 +64,7 @@ func (r *Runtime) CheckPaneUserHello(token claim.Token) error {
 	r.trackedMu.Lock()
 	defer r.trackedMu.Unlock()
 	for _, entry := range r.tracked {
-		if entry.locator.Claim == token && (entry.issue != "" || entry.paneUserConfirmed) {
+		if entry.locator.Claim == token && entry.paneUserTrusted() {
 			return nil
 		}
 	}
@@ -79,12 +85,21 @@ func (r *Runtime) paneUserUnconfirmed(loc runtime.Locator) bool {
 	r.trackedMu.Lock()
 	defer r.trackedMu.Unlock()
 	entry := r.tracked[loc.Incarnation]
-	return entry == nil || entry.locator.Claim != loc.Claim || (entry.issue == "" && !entry.paneUserConfirmed)
+	return entry == nil || entry.locator.Claim != loc.Claim || !entry.paneUserTrusted()
+}
+
+// retainedPane is a located known claim ReconcileOrphans read: its locator, and the pane and
+// incarnation paneOf read from that locator.
+type retainedPane struct {
+	locator runtime.Locator
+	pane    string
+	inc     incarnation
 }
 
 // reconcilePaneUsers reads, for each located claim ReconcileOrphans was told of, which Unix user
 // its pane's worker shim runs as, and answers the locators to adopt. It runs under launchMu, after
-// every known entry has passed Validate and paneOf, and only under a pane user.
+// every known entry has passed Validate and paneOf, whose pane and incarnation each retainedPane
+// carries, and only under a pane user.
 //
 //   - A process this runtime launched (a tracked entry with its issue), or one an earlier pass
 //     confirmed, is adopted as it is: it ran through the pane user's switch, and a pane's shell
@@ -104,17 +119,15 @@ func (r *Runtime) paneUserUnconfirmed(loc runtime.Locator) bool {
 //
 // A replacement stays recorded across reconciliations while the known set still names that
 // claim's incarnation, and is dropped once it does not.
-func (r *Runtime) reconcilePaneUsers(ctx context.Context, located []runtime.Locator) ([]runtime.Locator, error) {
-	if r.pane == nil {
-		return located, nil
-	}
-	account := r.pane.Account()
+func (r *Runtime) reconcilePaneUsers(ctx context.Context, located []retainedPane) ([]runtime.Locator, error) {
 	kept := make([]runtime.Locator, 0, len(located))
+	account := r.pane.Account()
 	var failures []error
-	for _, loc := range located {
+	for _, p := range located {
+		loc := p.locator
 		r.trackedMu.Lock()
 		entry := r.tracked[loc.Incarnation]
-		confirmed := entry != nil && entry.locator.Claim == loc.Claim && (entry.issue != "" || entry.paneUserConfirmed)
+		confirmed := entry != nil && entry.locator.Claim == loc.Claim && entry.paneUserTrusted()
 		replacement, replaced := r.paneReplaced[loc.Incarnation]
 		r.trackedMu.Unlock()
 		switch {
@@ -125,28 +138,13 @@ func (r *Runtime) reconcilePaneUsers(ctx context.Context, located []runtime.Loca
 			kept = append(kept, loc)
 			continue
 		}
-		pane, inc, err := r.paneOf(loc)
+		uid, verified, err := r.readPaneUser(ctx, p)
 		if err != nil {
 			failures = append(failures, fmt.Errorf("read the pane user of %s: %w", loc.Claim, err))
 			kept = append(kept, loc)
 			continue
 		}
-		v, err := r.verifyPane(ctx, pane, inc)
-		if err == nil && v.reason == reasonListingFailed {
-			err = errors.New(describeVerdict(pane, inc, v))
-		}
-		if err != nil {
-			failures = append(failures, fmt.Errorf("read the pane user of %s: %w", loc.Claim, err))
-			kept = append(kept, loc)
-			continue
-		}
-		if !v.verified() {
-			kept = append(kept, loc)
-			continue
-		}
-		uid, err := r.paneShimUID(inc)
-		if err != nil {
-			failures = append(failures, fmt.Errorf("read the pane user of %s: %w", loc.Claim, err))
+		if !verified {
 			kept = append(kept, loc)
 			continue
 		}
@@ -164,7 +162,7 @@ func (r *Runtime) reconcilePaneUsers(ctx context.Context, located []runtime.Loca
 		}
 		detail := fmt.Sprintf("its pane's worker shim ran as uid %d, and runtime.tmux.pane_user is %s (uid %d): this daemon stopped that pane and relaunches the claim as the pane user on its recorded session", uid, account.Name, account.UID)
 		r.log.Warn("tmux runtime: stopping a pane whose agent runs as another Unix user than the pane user",
-			"claim", loc.Claim, "pane", pane, "uid", uid, "pane_user", account.Name)
+			"claim", loc.Claim, "pane", p.pane, "uid", uid, "pane_user", account.Name)
 		if err := r.stop(ctx, loc); err != nil {
 			failures = append(failures, fmt.Errorf("replace the pane of %s, whose shim runs as uid %d and not as the pane user %s: %w", loc.Claim, uid, account.Name, err))
 			kept = append(kept, loc)
@@ -180,14 +178,36 @@ func (r *Runtime) reconcilePaneUsers(ctx context.Context, located []runtime.Loca
 	}
 	r.trackedMu.Lock()
 	for incarnation, replacement := range r.paneReplaced {
-		if !slices.ContainsFunc(located, func(loc runtime.Locator) bool {
-			return loc.Incarnation == incarnation && loc.Claim == replacement.locator.Claim
+		if !slices.ContainsFunc(located, func(p retainedPane) bool {
+			return p.locator.Incarnation == incarnation && p.locator.Claim == replacement.locator.Claim
 		}) {
 			delete(r.paneReplaced, incarnation)
 		}
 	}
 	r.trackedMu.Unlock()
 	return kept, errors.Join(failures...)
+}
+
+// readPaneUser is the Unix user p's worker shim runs as (paneShimUID), read once p's pane verifies
+// as its recorded process (verifyPane). verified is false, and no user is read, where the pane
+// does not verify. An error is a verification that could not be made, a listing that failed, or a
+// user that cannot be read; uid and verified then say nothing.
+func (r *Runtime) readPaneUser(ctx context.Context, p retainedPane) (uid int, verified bool, err error) {
+	v, err := r.verifyPane(ctx, p.pane, p.inc)
+	if err == nil && v.reason == reasonListingFailed {
+		err = errors.New(describeVerdict(p.pane, p.inc, v))
+	}
+	if err != nil {
+		return 0, false, err
+	}
+	if !v.verified() {
+		return 0, false, nil
+	}
+	uid, err = r.paneShimUID(p.inc)
+	if err != nil {
+		return 0, false, err
+	}
+	return uid, true, nil
 }
 
 // awaitReplacementEnded marks loc's replacement ended once its recorded process has ended, reading
@@ -201,7 +221,7 @@ func (r *Runtime) awaitReplacementEnded(ctx context.Context, loc runtime.Locator
 	}
 	deadline := r.clock.NewTimer(r.stopGrace)
 	defer deadline.Stop()
-	tick := time.NewTicker(replacementEndWait)
+	tick := time.NewTicker(pollInterval)
 	defer tick.Stop()
 	for {
 		select {

@@ -121,6 +121,7 @@ func (r *Runtime) sweep(ctx context.Context, out chan<- runtime.Observation) boo
 // after every other candidate has been tried.
 func (r *Runtime) ReconcileOrphans(ctx context.Context, known []runtime.Known, grace time.Duration) error {
 	var located, foreigners []runtime.Locator
+	var retained []retainedPane
 	for _, entry := range known {
 		if err := entry.Validate(); err != nil {
 			return fmt.Errorf("reconcile orphans: %w", err)
@@ -132,14 +133,22 @@ func (r *Runtime) ReconcileOrphans(ctx context.Context, known []runtime.Known, g
 			foreigners = append(foreigners, *entry.Locator)
 			continue
 		}
-		if _, _, err := r.paneOf(*entry.Locator); err != nil {
+		pane, inc, err := r.paneOf(*entry.Locator)
+		if err != nil {
 			return fmt.Errorf("reconcile orphans: %w", err)
 		}
-		located = append(located, *entry.Locator)
+		if r.pane == nil {
+			located = append(located, *entry.Locator)
+		} else {
+			retained = append(retained, retainedPane{locator: *entry.Locator, pane: pane, inc: inc})
+		}
 	}
 	r.launchMu.Lock()
 	defer r.launchMu.Unlock()
-	located, identity := r.reconcilePaneUsers(ctx, located)
+	var identity error
+	if r.pane != nil {
+		located, identity = r.reconcilePaneUsers(ctx, retained)
+	}
 	r.adoptExactly(located)
 	r.displaceExactly(foreigners)
 	knownWindows, knownPanes := map[string]bool{}, map[string]bool{}
