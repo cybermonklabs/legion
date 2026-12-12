@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
 
@@ -185,6 +186,9 @@ func TestTheTickRereadReadsTheChildrenOfAParentHeldBeforeItsRetro(t *testing.T) 
 			Status: record.Carry("triage"), Parent: record.Carry(startedParent), Blockers: record.Carry[[]string](nil)}); err != nil {
 			return err
 		}
+		if err := testpg.TakeExclusive(ctx, tx); err != nil {
+			return err
+		}
 		_, err := records.OpenTreeLifecycle(ctx, tx, token, startedParent, treelifecycle.AuthorityWorkflow)
 		return err
 	}); err != nil {
@@ -231,6 +235,9 @@ func seedStartedParent(t *testing.T, pool *store.Pool, key string) {
 	}
 	if err := store.Transact(pg.InClass(ctx, pg.ClassFacts), pool, func(ctx context.Context, tx pgx.Tx) error {
 		records := record.NewStore()
+		if err := testpg.TakeExclusive(ctx, tx); err != nil {
+			return err
+		}
 		if _, err := records.OpenTreeLifecycle(ctx, tx, token, key, treelifecycle.AuthorityWorkflow); err != nil {
 			return err
 		}

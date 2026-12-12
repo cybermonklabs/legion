@@ -30,6 +30,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
 // outcomeFactMatch is the SQL every fact's transaction sends (treelock.Take's exclusive barrier,
@@ -555,7 +556,8 @@ func TestAJoinedPassIsRestedFromOnlyWhereItsSavepointKeptIt(t *testing.T) {
 
 			r.clock.Set(second(1))
 			fired := r.fault.Cut(outcomeFactMatch, testdb.CutAfterCommitRefusing)
-			err := store.Transact(pg.InClass(context.Background(), pg.ClassFacts), r.faulted, func(ctx context.Context, tx pgx.Tx) error {
+			// The fact joins a transaction the runner opened, as every production join does.
+			err := store.TransactScoped(context.Background(), r.faulted, "the outer transaction", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
 				if _, err := record.NewStore().MarkProcessed(ctx, tx, "test", "the-outer-transaction"); err != nil {
 					return err
 				}

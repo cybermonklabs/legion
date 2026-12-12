@@ -175,6 +175,9 @@ func TestTheSlotsLineTheJSONAndTheTickAgree(t *testing.T) {
 		if err := records.PutIssue(ctx, tx, issue); err != nil {
 			return err
 		}
+		if err := testpg.TakeExclusive(ctx, tx); err != nil {
+			return err
+		}
 		if _, err := records.OpenTreeLifecycle(ctx, tx, projectToken, issue.Key, treelifecycle.AuthorityWorkflow); err != nil {
 			return err
 		}
