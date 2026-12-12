@@ -148,7 +148,8 @@ async function verifiedBrowser(
 }
 
 /** Presses Authorize on the consent page `page` shows and holds the callback GitHub sends the
- *  browser to, so a browser of the row's choosing opens it. Answers its address.
+ *  browser to, which must be `registered`, the ONE registered callback of the Dispatch the link
+ *  started at, so a browser of the row's choosing opens it. Answers its address.
  *
  *  The fake GitHub answers the Authorize POST with a 302 to the callback, and Playwright calls no
  *  route handler for a redirect hop, so the callback could not be held there. Instead the POST is
@@ -160,7 +161,10 @@ async function verifiedBrowser(
  *  cookie from it as it does from GitHub's own redirect, and Playwright routes it. The callback's
  *  route records its address and aborts it, so nothing reaches Dispatch and the code stays held.
  *  A POST answered with no Location is passed to the browser as the fake GitHub answered it. */
-async function holdCallback(page: Page): Promise<string> {
+async function holdCallback(
+  page: Page,
+  registered: string = registeredCallback()
+): Promise<string> {
   const seen: string[] = [];
   const authorize = (url: URL) => url.pathname === "/login/oauth/authorize";
   const callback = (url: URL) => url.pathname === "/auth/github/callback";
@@ -197,7 +201,7 @@ async function holdCallback(page: Page): Promise<string> {
     await page.unroute(callback);
   }
   const held = new URL(seen[0] ?? "about:blank");
-  expect(held.origin + held.pathname, "the ONE registered callback").toBe(registeredCallback());
+  expect(held.origin + held.pathname, "the ONE registered callback").toBe(registered);
   return held.href;
 }
 
@@ -208,19 +212,21 @@ function flowCookieAddress(origin: string): string {
   return `${origin}/auth/github/complete`;
 }
 
-/** Starts a link of `login` at `origin` and holds its callback. Answers the callback's address and
- *  the cookies the start set or changed at `origin`, the pending flow's: they are told apart by
- *  what changed, not by name, so a cookie an earlier flow left on the host cannot hide them. The
- *  fake GitHub's own cookie is written first, so it is no change of the start's. */
+/** Starts a link of `login` at `origin` and holds its callback, at `registered`. Answers the
+ *  callback's address and the cookies the start set or changed at `origin`, the pending flow's:
+ *  they are told apart by what changed, not by name, so a cookie an earlier flow left on the host
+ *  cannot hide them. The fake GitHub's own cookie is written first, so it is no change of the
+ *  start's. */
 async function startHeldFlow(
   page: Page,
   login: string,
-  origin: string
+  origin: string,
+  registered: string = registeredCallback()
 ): Promise<{ held: string; flow: Cookie[] }> {
   await signInToFakeGithub(page.context(), login);
   const before = await page.context().cookies(flowCookieAddress(origin));
   await startLink(page, login, { origin });
-  const held = await holdCallback(page);
+  const held = await holdCallback(page, registered);
   const flow = (await page.context().cookies(flowCookieAddress(origin))).filter(
     (cookie) => !before.some((each) => each.name === cookie.name && each.value === cookie.value)
   );
@@ -1183,6 +1189,163 @@ iapTest.describe("signed IAP", () => {
       } finally {
         await browser.close();
         await reassigned.close();
+      }
+    }
+  );
+
+  // SLOW(>=2s): starts the signed-IAP pair and holds two of Alice's callbacks there, opening one in Bob's browser and one in hers.
+  iapTest(
+    "cross-site Strict-cookie callback completes only as its initiating person",
+    async ({ page, iapPair }) => {
+      const alice = githubUsers.alice;
+      const bob = githubUsers.bob;
+      const origin = iapPair.origin;
+      const registered = registeredCallback(origin);
+      const { repo } = await seedPrivateSource([alice, bob], [alice, bob], origin);
+      const aliceBrowser = await iapBrowser(page, iapPair, "alice");
+      const bobBrowser = await iapBrowser(page, iapPair, "bob");
+      try {
+        await iapProjectNaming(aliceBrowser, origin, repo);
+        const alicePage = await aliceBrowser.newPage();
+        const callbacks: { cookie: string; url: string }[] = [];
+        alicePage.on("request", async (request) => {
+          if (new URL(request.url()).pathname === "/auth/github/callback") {
+            callbacks.push({
+              cookie: (await request.allHeaders()).cookie ?? "",
+              url: request.url(),
+            });
+          }
+        });
+        await startLink(alicePage, alice.login, { origin });
+        const forBob = await holdCallback(alicePage, registered);
+        await startLink(alicePage, alice.login, { origin });
+        const forAlice = await holdCallback(alicePage, registered);
+        // IAP signs each request afresh and Dispatch sets no session cookie under it, so the
+        // Strict cookie GitHub's cross-site navigation leaves home is the flow cookie the start
+        // set below /auth/github, the callback's path included. The listener reads each
+        // callback's cookies after its route already held it, so wait for both.
+        await expect
+          .poll(() => callbacks.length, "the held callbacks whose cookies were read")
+          .toBe(2);
+        for (const held of callbacks) {
+          expect(held.cookie, "the cookies of the cross-site callback").not.toMatch(
+            /(?:^|;\s*)dispatch_github_link=/
+          );
+        }
+
+        // Bob's IAP browser opening Alice's callback links nobody: state is no permission for his
+        // browser, and the completion, waited for to its answer, is refused before any code is
+        // exchanged.
+        const bobPage = await bobBrowser.newPage();
+        const opened = await settleCallback(bobPage, () => bobPage.goto(forBob));
+        await expectRefusedCallback(opened, "Bob's browser opening Alice's callback");
+        await expectUnlinked(bobBrowser, { origin });
+        await expectUnlinked(aliceBrowser, { origin });
+
+        // Alice's own browser completes her other callback, same-origin, with the flow cookie the
+        // cross-site callback went without.
+        const completed = await settleCallback(alicePage, () => alicePage.goto(forAlice));
+        expectRelayedCompletion(completed, origin);
+        expect(completed.status, "the same-origin completion's answer").toBeLessThan(400);
+        expect(completed.completion?.cookie ?? "", "the same-origin completion's cookies").toMatch(
+          /(?:^|;\s*)dispatch_github_link=/
+        );
+        await expectLinked(aliceBrowser, alice, { origin });
+      } finally {
+        await aliceBrowser.close();
+        await bobBrowser.close();
+      }
+    }
+  );
+
+  // SLOW(>=2s): starts the signed-IAP pair and five links there, each ended by a wrong state, expiry, replay, the end of the IAP sign-in or a switch.
+  iapTest(
+    "wrong expired replayed or switched-person completion is refused",
+    async ({ page, iapPair }) => {
+      const alice = githubUsers.alice;
+      const bob = githubUsers.bob;
+      const origin = iapPair.origin;
+      const registered = registeredCallback(origin);
+      const { repo } = await seedPrivateSource([alice, bob], [alice, bob], origin);
+      const browser = await iapBrowser(page, iapPair, "alice");
+      try {
+        await iapProjectNaming(browser, origin, repo);
+        const alicePage = await browser.newPage();
+        const open = (url: string) => settleCallback(alicePage, () => alicePage.goto(url));
+
+        await iapTest.step("a wrong state", async () => {
+          await startLink(alicePage, alice.login, { origin });
+          const held = new URL(await holdCallback(alicePage, registered));
+          held.searchParams.set("state", `${held.searchParams.get("state") ?? ""}x`);
+          await expectRefusedCallback(await open(held.href), "a wrong state");
+          await expectUnlinked(browser, { origin });
+        });
+
+        await iapTest.step("an expired state", async () => {
+          await startLink(alicePage, alice.login, { origin });
+          const held = await holdCallback(alicePage, registered);
+          // Past the ten-minute pending-flow bound, by the database's clock, of the flow Alice
+          // started, named by her Dispatch login: the email IAP signs, lowercased.
+          const person = iapPeople.alice.email.toLowerCase();
+          await ageGithubState({ ageMs: minutes(11), kind: "pending_link", person }, origin);
+          await expectRefusedCallback(await open(held), "an expired state");
+          await expectUnlinked(browser, { origin });
+        });
+
+        await iapTest.step("a replayed callback", async () => {
+          await startLink(alicePage, alice.login, { origin });
+          const held = await holdCallback(alicePage, registered);
+          const first = await open(held);
+          expectRelayedCompletion(first, origin);
+          expect(first.status, "the first completion's answer").toBeLessThan(400);
+          const linked = await expectLinked(browser, alice, { origin });
+          await expectRefusedCallback(await open(held), "the replayed callback");
+          expect(await githubAccount(browser, { origin }), "the link after the replay").toEqual(
+            linked
+          );
+          await alicePage.goto(`${origin}/settings`);
+          await githubAction(alicePage, "Disconnect GitHub").click();
+          await expect(githubAction(alicePage, "Connect GitHub")).toBeVisible();
+        });
+
+        // Dispatch keeps no session under IAP: the proxy signs each request's person afresh, and
+        // the flow names no session generation (routes/github_link.go, `sourceGeneration`). So a
+        // Dispatch sign-out (POST /auth/logout) ends nothing the completion reads, and the cookie
+        // rows' sign-out step is not repeated; the sign-in here ends when IAP stops signing the
+        // browser in, which the proxy does once the browser drops its person cookie
+        // (e2e/iap-pair.ts, `signInAs`).
+        await iapTest.step("an IAP sign-in ended before the callback", async () => {
+          await startLink(alicePage, alice.login, { origin });
+          const held = await holdCallback(alicePage, registered);
+          await browser.clearCookies({ name: "iap_e2e_person" });
+          await expectRefusedCallback(await open(held), "a callback after IAP signed Alice out");
+          await iapPair.signInAs(browser, "alice");
+          await expectUnlinked(browser, { origin });
+        });
+
+        await iapTest.step("a switch to another person before the callback", async () => {
+          // Only the person IAP signs in changes hands: the flow cookies the start set stay in the
+          // browser, so the refusal is the completion's comparison of the person, not a missing
+          // flow.
+          const { flow, held } = await startHeldFlow(alicePage, alice.login, origin, registered);
+          await iapPair.signInAs(browser, "bob");
+          await expectFlowKept(browser, origin, flow);
+          const whoami = await browser.request.get(`${origin}/auth/whoami`);
+          expect(
+            ((await whoami.json()) as { login: string }).login,
+            "the browser's person after the switch"
+          ).toBe(iapPeople.bob.email.toLowerCase());
+          await expectRefusedCallback(await open(held), "Alice's flow completed by Bob");
+          await expectUnlinked(browser, { origin });
+          const aliceAgain = await iapBrowser(page, iapPair, "alice");
+          try {
+            await expectUnlinked(aliceAgain, { origin });
+          } finally {
+            await aliceAgain.close();
+          }
+        });
+      } finally {
+        await browser.close();
       }
     }
   );
