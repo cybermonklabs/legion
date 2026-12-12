@@ -573,15 +573,15 @@ type speculation struct {
 // which the room's commit note leads its proof with) and the bytes of what it held parked, kept
 // owned for the shadow's rebuild (roomShadow.rebuilt) and for the write's stored state
 // (writeStoredState). A speculation before the read stands at no read point, and takes neither:
-// an edit's table-anchor prevalidation (prevalidateLiveOperations) speculates on the room before
-// the write reads it, and a browser commit between the two can change both. Each speculation
-// until that first one also reads whether the document already holds the write's client, before
-// the change writes anything: a collision ends that speculation, the write draws another client
-// and the operation speculates again, so every speculation that writes runs under a client chosen
-// before it, and after maxClientDraws collisions the operation is released. Once that first
-// speculation at the read point has returned, and so let go of ygo's write lock, a test's hook
-// runs (SetAfterFirstSpeculationForTest): it is where a commit is landed between the read point
-// and everything the write does after it.
+// a conditional edit's table-anchor prevalidation (prevalidateLiveOperations) speculates on the
+// room before the write reads it, and a browser commit between the two can change both. Each
+// speculation until that first one also reads whether the document already holds the write's
+// client, before the change writes anything: a collision ends that speculation, the write draws
+// another client and the operation speculates again, so every speculation that writes runs under
+// a client chosen before it, and after maxClientDraws collisions the operation is released. Once
+// that first speculation at the read point has returned, and so let go of ygo's write lock, a
+// test's hook runs (SetAfterFirstSpeculationForTest): it is where a commit is landed between the
+// read point and everything the write does after it.
 //
 // A speculation on the room's own document runs only on the room as the write's read point found
 // it: it reads the room's commit position under the write lock it holds, before anything else,

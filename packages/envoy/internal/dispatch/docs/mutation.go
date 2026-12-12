@@ -2948,10 +2948,24 @@ func (s *Service) applyOpsUnconditional(ctx context.Context, artifactID string, 
 	var snapshots []tableAnchorSnapshot
 	var validate operationValidator = refusal.collectTableAnchor
 	if hasTableAnchorMutation(ops) {
-		if _, err := s.joinLiveWrite(ctx, ledgerFrom(ctx), artifactID); err != nil {
+		write, err := s.joinLiveWrite(ctx, ledgerFrom(ctx), artifactID)
+		if err != nil {
 			return EditOutcome{}, err
 		}
-		var err error
+		// The write reads the document before the table check, as the base's precondition-free
+		// edit reads it (forkLive) before anything of its batch can refuse it: every refusal of
+		// the edit then comes after the read, so a later edit of the transaction stands on that
+		// read point as at the base, and a commit during the check's row wait sends the operation
+		// to the write's stored state. Only the check's SQL leaves the speculation here; the
+		// conditional edit reads the document as it stands instead, and takes the write's read
+		// after its wait (ApplyOps, prevalidateLiveOperations).
+		if err := s.openWrite(ctx, write); err != nil {
+			err = invalidBlockPointerOp(err)
+			if isEditRefusal(err) {
+				return EditOutcome{}, err
+			}
+			return EditOutcome{}, fmt.Errorf("apply live document operations: %w", err)
+		}
 		snapshots, err = s.prevalidateLiveOperations(ctx, artifactID, ops)
 		if err != nil {
 			err = invalidBlockPointerOp(err)

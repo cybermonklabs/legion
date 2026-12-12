@@ -84,7 +84,7 @@ type liveWrite struct {
 	// pointInside says the write's first speculation at its read point has run, the first once
 	// opened is set, which is where the read point's pending delete ranges and parked bytes were
 	// read: the one read of them that takes no lock of the room's (speculateOperation). A
-	// speculation before the write's read - an edit's table-anchor prevalidation
+	// speculation before the write's read - a conditional edit's table-anchor prevalidation
 	// (prevalidateLiveOperations) - sets none of them, since the room it reads is not yet the
 	// read point's.
 	pointInside bool

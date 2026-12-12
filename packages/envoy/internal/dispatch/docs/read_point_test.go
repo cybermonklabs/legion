@@ -1339,27 +1339,27 @@ func TestAConditionalTableEditReadsOnlyItsTable(t *testing.T) {
 // pending state from the fork it copies there, after the table edit's prevalidation, whose own
 // read of the room records nothing of the write's.
 //
-// A table edit's anchor prevalidation (prevalidateLiveOperations) speculates on a warm room before
-// the write has read it. The read point's pending state - whether the room held a pending delete
-// range, and the work it held parked - is for the first speculation after that read to record,
-// never for the prevalidation's. Recorded at the prevalidation, it was the state of a room the
-// write had not read yet: the read then set the write's mark afresh, with no pending-delete check
-// on it, and no later speculation took the check again, so the room's commit note took the
-// write's own rendering for no warm table edit; and work a browser parked between the two was in
-// none of the write's stored state.
+// A conditional table edit's anchor prevalidation (prevalidateLiveOperations) speculates on a warm
+// room before the write has read it. The read point's pending state - whether the room held a
+// pending delete range, and the work it held parked - is for the first speculation after that
+// read to record, never for the prevalidation's. Recorded at the prevalidation, it was the state
+// of a room the write had not read yet: the read then set the write's mark afresh, with no
+// pending-delete check on it, and no later speculation took the check again, so the room's commit
+// note took the write's own rendering for no warm table edit; and work a browser parked between
+// the two was in none of the write's stored state.
 //
 // Two rows: a conditional delete_row, whose prevalidation runs just before the write reads the
-// room; and a table edit the prevalidation refuses, then a browser's commit of another block, then
-// a conditional delete_row, so a browser commit lands between the write's first prevalidation and
-// its read point. In each, the room's commit note takes the write's own rendering for its one
-// publish (NoteReusedForTest rises by one), and the room's rendering is then a fresh render of
-// the room's state, which is this tree's own operations' text.
+// room; and a conditional table edit the prevalidation refuses, then a browser's commit of another
+// block, then a conditional delete_row, so a browser commit lands between the write's first
+// prevalidation and its read point. In each, the room's commit note takes the write's own
+// rendering for its one publish (NoteReusedForTest rises by one), and the room's rendering is then
+// a fresh render of the room's state, which is this tree's own operations' text.
 func TestAWarmTableEditsPublishTakesTheRenderingItsReadPointVouchesFor(t *testing.T) {
 	t.Parallel()
 	for _, browserBetween := range []bool{false, true} {
 		name := "a conditional delete_row"
 		if browserBetween {
-			name = "a refused table edit, a browser commit, then a conditional delete_row"
+			name = "a refused conditional table edit, a browser commit, then a conditional delete_row"
 		}
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -1371,10 +1371,12 @@ func TestAWarmTableEditsPublishTakesTheRenderingItsReadPointVouchesFor(t *testin
 			var want string
 			if err := joinedWrite(service, func(ctx context.Context) error {
 				if browserBetween {
-					// The paragraph is no table: the prevalidation speculates on the room and then
-					// refuses the edit, before the write has read the document.
+					// The paragraph is no table: the prevalidation of this conditional edit reads
+					// the room and refuses the edit, before the write has read the document, in
+					// both trees.
 					_, err := service.ApplyOps(ctx, artifactID,
-						[]model.EditOp{{Op: "delete_row", Block: paragraphID, Index: []byte("1")}}, readPointAgent, nil)
+						[]model.EditOp{{Op: "delete_row", Block: paragraphID, Index: []byte("1")}}, readPointAgent,
+						&model.EditPrecondition{Document: readPointStoredToken(t, service, artifactID)})
 					if !isEditRefusal(err) {
 						return fmt.Errorf("the table edit of a paragraph answered %v, want its refusal", err)
 					}
@@ -1426,6 +1428,54 @@ func TestAWarmTableEditsPublishTakesTheRenderingItsReadPointVouchesFor(t *testin
 				t.Errorf("the room renders\n%s\nwant this tree's own operations' text\n%s", fresh, want)
 			}
 		})
+	}
+}
+
+// TestAConditionalEditAfterARefusedTableEditAndABrowserCommitFailsItsPrecondition is a parity
+// test, a pass in both trees: the same edits make a version exactly where the base makes one.
+// The base's precondition-free edit reads the document (forkLive) before anything of its batch can
+// refuse it, so an unconditional table edit the table check refuses still leaves the transaction
+// its read point. A browser's commit of another block after that refusal is not in it: a
+// conditional edit that carries the room's token as it stands after the commit is checked on the
+// read point, and refused with the precondition's failure ("document changed"), and the
+// transaction makes no version. Like the edit route (api's document edit handler), the
+// transaction names a version of an edit that changed the document, in the edit's own
+// transaction, so a conditional edit taken where the base refuses it makes one.
+func TestAConditionalEditAfterARefusedTableEditAndABrowserCommitFailsItsPrecondition(t *testing.T) {
+	t.Parallel()
+	service, artifactID := readPointWarmService(t, readPointTableDoc)
+	tableID := readPointBlockOfType(t, service, artifactID, "table")
+	paragraphID := readPointBlockHolding(t, service, artifactID, "Charlie paragraph holds")
+	versions := latestVersionNumber(t, service, artifactID)
+	var conditional error
+	if err := joinedWrite(service, func(ctx context.Context) error {
+		// The paragraph is no table, so the table check refuses this unconditional edit.
+		_, err := service.ApplyOps(ctx, artifactID,
+			[]model.EditOp{{Op: "delete_row", Block: paragraphID, Index: []byte("1")}}, readPointAgent, nil)
+		if !isEditRefusal(err) {
+			return fmt.Errorf("the unconditional table edit of a paragraph answered %v, want its refusal", err)
+		}
+		editAsPeer(t, service, artifactID, replaceRun("Charlie paragraph holds", "Charlie paragraph as the browser holds"))
+		var outcome EditOutcome
+		outcome, conditional = service.ApplyOps(ctx, artifactID,
+			[]model.EditOp{{Op: "delete_row", Block: tableID, Index: []byte("1")}}, readPointAgent,
+			&model.EditPrecondition{Document: readPointStoredToken(t, service, artifactID)})
+		if conditional == nil && outcome.Changed {
+			if _, err := service.SnapshotVersion(ctx, artifactID, readPointAgent); err != nil {
+				return fmt.Errorf("the version of the conditional edit: %w", err)
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("the write: %v", err)
+	}
+	var stale *ErrPreconditionFailed
+	if !errors.As(conditional, &stale) || !strings.Contains(conditional.Error(), "document changed") {
+		t.Errorf("the conditional edit answered %v, want the precondition's refusal (document changed): "+
+			"the transaction's read point is the refused edit's, and the browser's commit came after it", conditional)
+	}
+	if now := latestVersionNumber(t, service, artifactID); now != versions {
+		t.Errorf("the transaction left version %d, want the document still at %d: it makes no version", now, versions)
 	}
 }
 
