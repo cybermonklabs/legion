@@ -1995,5 +1995,75 @@
    },
    "answer": "{\"refusal\":{\"message\":\"unknown typed block \\\"nothing\\\" (known types: ask, callout, check, decision, plan_role, plan_task, reading, requirement)\"}}"
   }
+ ],
+ "costReads": [
+  {
+   "name": "resource titles",
+   "unit": "[a](x (",
+   "tail": " [@Alice](dispatch://agent/x) now.",
+   "readings": [
+    {
+     "repeats": 1000,
+     "bytes": 7034,
+     "answerBytes": 7302,
+     "answerSHA256": "bc7dffc49665412cd14a009df8ec5095c0f5bcc3afffd9c940d8dbf42ae458a1"
+    },
+    {
+     "repeats": 2000,
+     "bytes": 14034,
+     "answerBytes": 14303,
+     "answerSHA256": "8960985eb4d97cea2229645d6f4768650f41c1a89bc42f519b6ca6bd0d498d19"
+    },
+    {
+     "repeats": 4000,
+     "bytes": 28034,
+     "answerBytes": 28303,
+     "answerSHA256": "a82a921eb2f23db96c6c13938fb76bd6f199e000f51d73d85c99aa9cc65d7454"
+    },
+    {
+     "repeats": 8000,
+     "bytes": 56034,
+     "answerBytes": 56303,
+     "answerSHA256": "f9a7b9e0ff344a91f0c7e643e4ede027cadc35b2c5ecd9a47ee37a8c5b38d899"
+    },
+    {
+     "repeats": 149791,
+     "bytes": 1048576,
+     "answerBytes": 1048847,
+     "answerSHA256": "af4dea47118c58949773e80f9e596a41faef104436709a2f37eca10b8e9a0a38"
+    }
+   ]
+  },
+  {
+   "name": "emphasis delimiters",
+   "unit": ")_",
+   "tail": "",
+   "readings": [
+    {
+     "repeats": 8192,
+     "bytes": 16384,
+     "answerBytes": 438408,
+     "answerSHA256": "d86ac36566fecda618c83d12943d92aa09d7e1b28313d2b5c1ad925748b17ab5"
+    },
+    {
+     "repeats": 16384,
+     "bytes": 32768,
+     "answerBytes": 876680,
+     "answerSHA256": "4b246ed540b678ff5c35342023a3d99f54bd05ca57b2702e9f35fa7aa76e80df"
+    },
+    {
+     "repeats": 32768,
+     "bytes": 65536,
+     "answerBytes": 1753224,
+     "answerSHA256": "abd0178f282db377b8667fc34a15eaf2b23a6a362bf8a2a56a545de6a87b43d4"
+    },
+    {
+     "repeats": 65536,
+     "bytes": 131072,
+     "answerBytes": 3506313,
+     "answerSHA256": "dd281351fec017094fd3b1074ccc5d100eb77996dcb9923f697f65d52f518ad6"
+    }
+   ]
+  }
  ]
 }

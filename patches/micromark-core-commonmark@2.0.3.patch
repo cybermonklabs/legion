@@ -1,8 +1,8 @@
 diff --git a/dev/lib/attention.js b/dev/lib/attention.js
-index 9c93eb83f76e7948172bb84eb49acfc3595b84ad..3df063af4faf38ac8cea281565645e071f75a68b 100644
+index 9c93eb83f76e7948172bb84eb49acfc3595b84ad..2d6bdc90d728a4e9cf081a1ca0bac92e08a14232 100644
 --- a/dev/lib/attention.js
 +++ b/dev/lib/attention.js
-@@ -31,7 +31,15 @@ export const attention = {
+@@ -31,7 +31,17 @@ export const attention = {
   * @type {Resolver}
   */
  // eslint-disable-next-line complexity
@@ -10,16 +10,18 @@ index 9c93eb83f76e7948172bb84eb49acfc3595b84ad..3df063af4faf38ac8cea281565645e07
 +function resolveAllAttention(input, context) {
 +  /** @type {Array<Event>} */
 +  const events = []
-+  // A failed walk has the same answer for closers with the same marker, opening flag, and
-+  // length modulo three: those are all the closer's fields the matching test reads. Keep where
-+  // each such walk started, so the next walks only events not yet ruled out. A match rewrites
-+  // events from its opener on, so each saved place past that opener moves back before it.
-+  const attentionBottom = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
++  // A walk back that finds no opener finds none for any later closer of its kind either, while
++  // the events it walked stay as they are: the matching test below reads a closer's marker,
++  // whether it can open, and its length modulo three, and nothing else of it. So each kind
++  // keeps the place below which no event opens it, and a walk stops there. A match rewrites the
++  // events from its opener on, so every kept place past that opener moves back before it.
++  /** @type {Map<number, number>} */
++  const noOpenerBelow = new Map()
 +  let cursor = 0
    let index = -1
    /** @type {number} */
    let open
-@@ -50,11 +58,20 @@ function resolveAllAttention(events, context) {
+@@ -50,11 +60,21 @@ function resolveAllAttention(events, context) {
    /** @type {number} */
    let offset
  
@@ -37,7 +39,8 @@ index 9c93eb83f76e7948172bb84eb49acfc3595b84ad..3df063af4faf38ac8cea281565645e07
 +      // A match replaces the closer's exit together with its enter.
 +      if (
 +        events[index][0] === 'enter' &&
-+        events[index][1].type === 'attentionSequence'
++        events[index][1].type === 'attentionSequence' &&
++        cursor < input.length
 +      ) {
 +        events.push(input[cursor++])
 +      }
@@ -45,16 +48,16 @@ index 9c93eb83f76e7948172bb84eb49acfc3595b84ad..3df063af4faf38ac8cea281565645e07
      // Find a token that can close.
      if (
        events[index][0] === 'enter' &&
-@@ -62,17 +79,22 @@ function resolveAllAttention(events, context) {
+@@ -62,17 +82,22 @@ function resolveAllAttention(events, context) {
        events[index][1]._close
      ) {
        open = index
 +      const marker = context.sliceSerialize(events[index][1]).charCodeAt(0)
-+      const key =
-+        (marker === codes.asterisk ? 0 : 6) +
++      const kind =
++        marker * 6 +
 +        (events[index][1]._open ? 3 : 0) +
-+        (events[index][1].end.offset - events[index][1].start.offset) % 3
-+      const bottom = attentionBottom[key]
++        ((events[index][1].end.offset - events[index][1].start.offset) % 3)
++      const bottom = noOpenerBelow.get(kind) || 0
  
        // Now walk back to find an opener.
 -      while (open--) {
@@ -71,23 +74,23 @@ index 9c93eb83f76e7948172bb84eb49acfc3595b84ad..3df063af4faf38ac8cea281565645e07
          ) {
            // If the opening can close or the closing can open,
            // and the close size *is not* a multiple of three,
-@@ -182,11 +204,15 @@ function resolveAllAttention(events, context) {
+@@ -182,11 +207,15 @@ function resolveAllAttention(events, context) {
            }
  
            splice(events, open - 1, index - open + 3, nextEvents)
-+          for (let key = 0; key < attentionBottom.length; key++) {
-+            if (attentionBottom[key] > open - 1) attentionBottom[key] = open - 1
++          for (const [each, below] of noOpenerBelow) {
++            if (below > open - 1) noOpenerBelow.set(each, open - 1)
 +          }
  
            index = open + nextEvents.length - offset - 2
            break
          }
        }
-+      if (open < bottom) attentionBottom[key] = index
++      if (open < bottom) noOpenerBelow.set(kind, index)
      }
    }
  
-@@ -198,8 +224,8 @@ function resolveAllAttention(events, context) {
+@@ -198,8 +227,8 @@ function resolveAllAttention(events, context) {
        events[index][1].type = 'data'
      }
    }
@@ -99,7 +102,7 @@ index 9c93eb83f76e7948172bb84eb49acfc3595b84ad..3df063af4faf38ac8cea281565645e07
  
  /**
 diff --git a/dev/lib/label-end.js b/dev/lib/label-end.js
-index 492756f04eb7e5f0b77d0c4283692ef7457e6d7c..9cdaeec44e08711deb59888540813e6f15434ee8 100644
+index 492756f04eb7e5f0b77d0c4283692ef7457e6d7c..831d0aa9f0b2e134dcf51e943f77f7e54ae653a0 100644
 --- a/dev/lib/label-end.js
 +++ b/dev/lib/label-end.js
 @@ -2,6 +2,7 @@
@@ -119,7 +122,7 @@ index 492756f04eb7e5f0b77d0c4283692ef7457e6d7c..9cdaeec44e08711deb59888540813e6f
    let index = events.length
    let offset = 0
    /** @type {Token} */
-@@ -187,24 +190,60 @@ function resolveToLabelEnd(events, context) {
+@@ -187,24 +190,69 @@ function resolveToLabelEnd(events, context) {
   */
  function tokenizeLabelEnd(effects, ok, nok) {
    const self = this
@@ -179,10 +182,19 @@ index 492756f04eb7e5f0b77d0c4283692ef7457e6d7c..9cdaeec44e08711deb59888540813e6f
 +    }
 +  }
 +
++  // Where no event holds an opening, the next label end looks only at the events added since,
++  // and goes on below none: the same hint `labelEndNok` leaves, with nothing below it. Without
++  // it, each `]` of a run that no `[` opens looks back over every event before it.
++  if (!labelStart) {
++    self._labelEndFrom = 0
++    self._labelEndSeen = entryLength
++    self._labelEndSeenAt = self.events[entryLength - 1]
++  }
++
    return start
  
    /**
-@@ -243,11 +282,7 @@ function tokenizeLabelEnd(effects, ok, nok) {
+@@ -243,11 +291,7 @@ function tokenizeLabelEnd(effects, ok, nok) {
        return labelEndNok(code)
      }
  
@@ -195,7 +207,7 @@ index 492756f04eb7e5f0b77d0c4283692ef7457e6d7c..9cdaeec44e08711deb59888540813e6f
      effects.enter(types.labelEnd)
      effects.enter(types.labelMarker)
      effects.consume(code)
-@@ -359,16 +394,97 @@ function tokenizeLabelEnd(effects, ok, nok) {
+@@ -359,16 +403,97 @@ function tokenizeLabelEnd(effects, ok, nok) {
     */
    function labelEndNok(code) {
      labelStart._balanced = true
@@ -293,7 +305,7 @@ index 492756f04eb7e5f0b77d0c4283692ef7457e6d7c..9cdaeec44e08711deb59888540813e6f
    return resourceStart
  
    /**
-@@ -480,10 +596,33 @@ function tokenizeResource(effects, ok, nok) {
+@@ -480,10 +605,33 @@ function tokenizeResource(effects, ok, nok) {
        code === codes.apostrophe ||
        code === codes.leftParenthesis
      ) {
@@ -328,7 +340,7 @@ index 492756f04eb7e5f0b77d0c4283692ef7457e6d7c..9cdaeec44e08711deb59888540813e6f
          types.resourceTitle,
          types.resourceTitleMarker,
          types.resourceTitleString
-@@ -493,6 +632,35 @@ function tokenizeResource(effects, ok, nok) {
+@@ -493,6 +641,35 @@ function tokenizeResource(effects, ok, nok) {
      return resourceEnd(code)
    }
  
@@ -364,7 +376,7 @@ index 492756f04eb7e5f0b77d0c4283692ef7457e6d7c..9cdaeec44e08711deb59888540813e6f
    /**
     * In resource, after title, at optional whitespace.
     *
-@@ -504,6 +672,8 @@ function tokenizeResource(effects, ok, nok) {
+@@ -504,6 +681,8 @@ function tokenizeResource(effects, ok, nok) {
     * @type {State}
     */
    function resourceTitleAfter(code) {
@@ -373,7 +385,7 @@ index 492756f04eb7e5f0b77d0c4283692ef7457e6d7c..9cdaeec44e08711deb59888540813e6f
      return markdownLineEndingOrSpace(code)
        ? factoryWhitespace(effects, resourceEnd)(code)
        : resourceEnd(code)
-@@ -528,6 +698,7 @@ function tokenizeResource(effects, ok, nok) {
+@@ -528,6 +707,7 @@ function tokenizeResource(effects, ok, nok) {
        return ok
      }
  
@@ -424,10 +436,10 @@ index 55671e12ec43194115cecf4e58c23bc4b2e5fcb5..0de401bc8b59d4015292292e490a6f16
    /** @type {State} */
    function onBlank(code) {
 diff --git a/lib/attention.js b/lib/attention.js
-index 1040eb0498e88cae2a24997296689f56add69a0c..e4acec4da41466218b7942ad76fd1dbe104c5e93 100644
+index 1040eb0498e88cae2a24997296689f56add69a0c..3cb857dda917ea779bdc2c015e5717f79ebf969f 100644
 --- a/lib/attention.js
 +++ b/lib/attention.js
-@@ -28,7 +28,15 @@ export const attention = {
+@@ -28,7 +28,17 @@ export const attention = {
   * @type {Resolver}
   */
  // eslint-disable-next-line complexity
@@ -435,16 +447,18 @@ index 1040eb0498e88cae2a24997296689f56add69a0c..e4acec4da41466218b7942ad76fd1dbe
 +function resolveAllAttention(input, context) {
 +  /** @type {Array<Event>} */
 +  const events = [];
-+  // A failed walk has the same answer for closers with the same marker, opening flag, and
-+  // length modulo three: those are all the closer's fields the matching test reads. Keep where
-+  // each such walk started, so the next walks only events not yet ruled out. A match rewrites
-+  // events from its opener on, so each saved place past that opener moves back before it.
-+  const attentionBottom = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
++  // A walk back that finds no opener finds none for any later closer of its kind either, while
++  // the events it walked stay as they are: the matching test below reads a closer's marker,
++  // whether it can open, and its length modulo three, and nothing else of it. So each kind
++  // keeps the place below which no event opens it, and a walk stops there. A match rewrites the
++  // events from its opener on, so every kept place past that opener moves back before it.
++  /** @type {Map<number, number>} */
++  const noOpenerBelow = new Map();
 +  let cursor = 0;
    let index = -1;
    /** @type {number} */
    let open;
-@@ -47,21 +55,30 @@ function resolveAllAttention(events, context) {
+@@ -47,21 +57,30 @@ function resolveAllAttention(events, context) {
    /** @type {number} */
    let offset;
  
@@ -460,7 +474,7 @@ index 1040eb0498e88cae2a24997296689f56add69a0c..e4acec4da41466218b7942ad76fd1dbe
 +    if (index === events.length) {
 +      events.push(input[cursor++]);
 +      // A match replaces the closer's exit together with its enter.
-+      if (events[index][0] === 'enter' && events[index][1].type === 'attentionSequence') {
++      if (events[index][0] === 'enter' && events[index][1].type === 'attentionSequence' && cursor < input.length) {
 +        events.push(input[cursor++]);
 +      }
 +    }
@@ -468,8 +482,8 @@ index 1040eb0498e88cae2a24997296689f56add69a0c..e4acec4da41466218b7942ad76fd1dbe
      if (events[index][0] === 'enter' && events[index][1].type === 'attentionSequence' && events[index][1]._close) {
        open = index;
 +      const marker = context.sliceSerialize(events[index][1]).charCodeAt(0);
-+      const key = (marker === 42 ? 0 : 6) + (events[index][1]._open ? 3 : 0) + (events[index][1].end.offset - events[index][1].start.offset) % 3;
-+      const bottom = attentionBottom[key];
++      const kind = marker * 6 + (events[index][1]._open ? 3 : 0) + (events[index][1].end.offset - events[index][1].start.offset) % 3;
++      const bottom = noOpenerBelow.get(kind) || 0;
  
        // Now walk back to find an opener.
 -      while (open--) {
@@ -482,22 +496,22 @@ index 1040eb0498e88cae2a24997296689f56add69a0c..e4acec4da41466218b7942ad76fd1dbe
            // If the opening can close or the closing can open,
            // and the close size *is not* a multiple of three,
            // but the sum of the opening and closing size *is* multiple of three,
-@@ -144,10 +161,14 @@ function resolveAllAttention(events, context) {
+@@ -144,10 +163,14 @@ function resolveAllAttention(events, context) {
              offset = 0;
            }
            splice(events, open - 1, index - open + 3, nextEvents);
-+          for (let key = 0; key < attentionBottom.length; key++) {
-+            if (attentionBottom[key] > open - 1) attentionBottom[key] = open - 1;
++          for (const [each, below] of noOpenerBelow) {
++            if (below > open - 1) noOpenerBelow.set(each, open - 1);
 +          }
            index = open + nextEvents.length - offset - 2;
            break;
          }
        }
-+      if (open < bottom) attentionBottom[key] = index;
++      if (open < bottom) noOpenerBelow.set(kind, index);
      }
    }
  
-@@ -158,7 +179,8 @@ function resolveAllAttention(events, context) {
+@@ -158,7 +181,8 @@ function resolveAllAttention(events, context) {
        events[index][1].type = 'data';
      }
    }
@@ -508,7 +522,7 @@ index 1040eb0498e88cae2a24997296689f56add69a0c..e4acec4da41466218b7942ad76fd1dbe
  
  /**
 diff --git a/lib/label-end.js b/lib/label-end.js
-index 927808f648bac3803c8149d3b24c97e6def7e103..21e9080520dd48d998c4aa6d2139d6a69bec782a 100644
+index 927808f648bac3803c8149d3b24c97e6def7e103..bd5853224c64aada1a6024b2c4c9d9fa73e32309 100644
 --- a/lib/label-end.js
 +++ b/lib/label-end.js
 @@ -64,6 +64,8 @@ function resolveAllLabelEnd(events) {
@@ -520,7 +534,7 @@ index 927808f648bac3803c8149d3b24c97e6def7e103..21e9080520dd48d998c4aa6d2139d6a6
    let index = events.length;
    let offset = 0;
    /** @type {Token} */
-@@ -160,19 +162,43 @@ function resolveToLabelEnd(events, context) {
+@@ -160,19 +162,52 @@ function resolveToLabelEnd(events, context) {
   */
  function tokenizeLabelEnd(effects, ok, nok) {
    const self = this;
@@ -563,10 +577,19 @@ index 927808f648bac3803c8149d3b24c97e6def7e103..21e9080520dd48d998c4aa6d2139d6a6
 +      }
 +    }
 +  }
++
++  // Where no event holds an opening, the next label end looks only at the events added since,
++  // and goes on below none: the same hint `labelEndNok` leaves, with nothing below it. Without
++  // it, each `]` of a run that no `[` opens looks back over every event before it.
++  if (!labelStart) {
++    self._labelEndFrom = 0;
++    self._labelEndSeen = entryLength;
++    self._labelEndSeenAt = self.events[entryLength - 1];
++  }
    return start;
  
    /**
-@@ -208,10 +234,7 @@ function tokenizeLabelEnd(effects, ok, nok) {
+@@ -208,10 +243,7 @@ function tokenizeLabelEnd(effects, ok, nok) {
      if (labelStart._inactive) {
        return labelEndNok(code);
      }
@@ -578,7 +601,7 @@ index 927808f648bac3803c8149d3b24c97e6def7e103..21e9080520dd48d998c4aa6d2139d6a6
      effects.enter("labelEnd");
      effects.enter("labelMarker");
      effects.consume(code);
-@@ -311,16 +334,84 @@ function tokenizeLabelEnd(effects, ok, nok) {
+@@ -311,16 +343,84 @@ function tokenizeLabelEnd(effects, ok, nok) {
     */
    function labelEndNok(code) {
      labelStart._balanced = true;
@@ -663,7 +686,7 @@ index 927808f648bac3803c8149d3b24c97e6def7e103..21e9080520dd48d998c4aa6d2139d6a6
    return resourceStart;
  
    /**
-@@ -412,11 +503,55 @@ function tokenizeResource(effects, ok, nok) {
+@@ -412,11 +512,55 @@ function tokenizeResource(effects, ok, nok) {
     */
    function resourceBetween(code) {
      if (code === 34 || code === 39 || code === 40) {
@@ -720,7 +743,7 @@ index 927808f648bac3803c8149d3b24c97e6def7e103..21e9080520dd48d998c4aa6d2139d6a6
    /**
     * In resource, after title, at optional whitespace.
     *
-@@ -428,6 +563,8 @@ function tokenizeResource(effects, ok, nok) {
+@@ -428,6 +572,8 @@ function tokenizeResource(effects, ok, nok) {
     * @type {State}
     */
    function resourceTitleAfter(code) {
@@ -729,7 +752,7 @@ index 927808f648bac3803c8149d3b24c97e6def7e103..21e9080520dd48d998c4aa6d2139d6a6
      return markdownLineEndingOrSpace(code) ? factoryWhitespace(effects, resourceEnd)(code) : resourceEnd(code);
    }
  
-@@ -449,6 +586,7 @@ function tokenizeResource(effects, ok, nok) {
+@@ -449,6 +595,7 @@ function tokenizeResource(effects, ok, nok) {
        effects.exit("resource");
        return ok;
      }

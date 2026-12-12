@@ -104,6 +104,54 @@ index bca159ead63c2ccb5910d09076ef63b94c307e90..06a4596f4bb8ae907418adb4a4585ed8
        }
  
        // Note: this algorithm for moving events around is similar to the
+diff --git a/dev/lib/initialize/text.js b/dev/lib/initialize/text.js
+index 7192e70a0972e808d779999e57153bf3ed7bfc3a..7f320635a34b05419022b467a846e0d78e995c65 100644
+--- a/dev/lib/initialize/text.js
++++ b/dev/lib/initialize/text.js
+@@ -116,6 +116,13 @@ function createResolver(extraResolver) {
+     let index = -1
+     /** @type {number | undefined} */
+     let enter
++    /** @type {Event[1] | undefined} */
++    let first
++    // Where the next event that stays goes. Each event that stays is moved down over the ones
++    // a merge drops, in this one pass, and the list is cut to them at the end: the list a
++    // splice for each run would leave. A splice moves every event after its run, so a paragraph
++    // of many runs (each `[a](x (` holds one) cost the square of its events.
++    let kept = 0
+ 
+     // A rather boring computation (to merge adjacent `data` events) which
+     // improves mm performance by 29%.
+@@ -123,20 +130,26 @@ function createResolver(extraResolver) {
+       if (enter === undefined) {
+         if (events[index] && events[index][1].type === types.data) {
+           enter = index
++          first = events[index][1]
++          events[kept++] = events[index]
+           index++
++          if (index < events.length) events[kept++] = events[index]
++        } else if (index < events.length) {
++          events[kept++] = events[index]
+         }
+       } else if (!events[index] || events[index][1].type !== types.data) {
+         // Don’t do anything if there is one data token.
+         if (index !== enter + 2) {
+-          events[enter][1].end = events[index - 1][1].end
+-          events.splice(enter + 2, index - enter - 2)
+-          index = enter + 2
++          first.end = events[index - 1][1].end
+         }
+ 
+         enter = undefined
++        if (index < events.length) events[kept++] = events[index]
+       }
+     }
+ 
++    events.length = kept
++
+     return extraResolver ? extraResolver(events, context) : events
+   }
+ }
 diff --git a/lib/initialize/document.js b/lib/initialize/document.js
 index 75e47495681f63306f98a1146f15b9ff4682a063..f953f4412592b9403fc649e07ec69b9fef35454b 100644
 --- a/lib/initialize/document.js
@@ -199,3 +247,48 @@ index 75e47495681f63306f98a1146f15b9ff4682a063..f953f4412592b9403fc649e07ec69b9f
        }
  
        // Note: this algorithm for moving events around is similar to the
+diff --git a/lib/initialize/text.js b/lib/initialize/text.js
+index b9383cb721b95c68bd0e684da6cbf441ed82b8eb..444e11e1b18894257d36db5b411096eb9944f7e6 100644
+--- a/lib/initialize/text.js
++++ b/lib/initialize/text.js
+@@ -107,6 +107,13 @@ function createResolver(extraResolver) {
+     let index = -1;
+     /** @type {number | undefined} */
+     let enter;
++    /** @type {Event[1] | undefined} */
++    let first;
++    // Where the next event that stays goes. Each event that stays is moved down over the ones
++    // a merge drops, in this one pass, and the list is cut to them at the end: the list a
++    // splice for each run would leave. A splice moves every event after its run, so a paragraph
++    // of many runs (each `[a](x (` holds one) cost the square of its events.
++    let kept = 0;
+ 
+     // A rather boring computation (to merge adjacent `data` events) which
+     // improves mm performance by 29%.
+@@ -114,18 +121,23 @@ function createResolver(extraResolver) {
+       if (enter === undefined) {
+         if (events[index] && events[index][1].type === "data") {
+           enter = index;
++          first = events[index][1];
++          events[kept++] = events[index];
+           index++;
++          if (index < events.length) events[kept++] = events[index];
++        } else if (index < events.length) {
++          events[kept++] = events[index];
+         }
+       } else if (!events[index] || events[index][1].type !== "data") {
+         // Don’t do anything if there is one data token.
+         if (index !== enter + 2) {
+-          events[enter][1].end = events[index - 1][1].end;
+-          events.splice(enter + 2, index - enter - 2);
+-          index = enter + 2;
++          first.end = events[index - 1][1].end;
+         }
+         enter = undefined;
++        if (index < events.length) events[kept++] = events[index];
+       }
+     }
++    events.length = kept;
+     return extraResolver ? extraResolver(events, context) : events;
+   }
+ }
