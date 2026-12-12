@@ -26,6 +26,9 @@ type Hooks struct {
 	// ReadSubscribed is called when such a read holds its subscription and has read the store
 	// again, finding nothing, with the subject it reads.
 	ReadSubscribed func(ctx context.Context, subject string)
+	// RecordWriting is called before each conditional write of a context record, after its reads,
+	// with the record's subject.
+	RecordWriting func(ctx context.Context, subject string)
 	// RetentionTTL is the session copy TTL the retention rule reads, zero for 72 hours.
 	RetentionTTL time.Duration
 }
@@ -40,6 +43,7 @@ func SetHooks(cfg *Config, h Hooks) {
 		answered:       h.Answered,
 		readWaits:      h.ReadWaits,
 		readSubscribed: h.ReadSubscribed,
+		recordWriting:  h.RecordWriting,
 		retentionTTL:   h.RetentionTTL,
 	}
 }

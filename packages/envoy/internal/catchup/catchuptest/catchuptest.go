@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 
 	natsgo "github.com/nats-io/nats.go"
@@ -177,15 +178,16 @@ func New(t testing.TB, cluster *testnats.CatchupCluster, extra ...string) *catch
 }
 
 // NewWith is New, with configure, when it is not nil, given the service's Config to change before
-// the service is made of it: a test gives the service a clock of its own there, and a test of the
-// catch-up package its hooks.
+// the service is made of it: a test gives the service a clock or a ProfileHistory of its own there,
+// and a test of the catch-up package its hooks. The Config's ProfileHistory is a fresh Histories
+// until configure sets another.
 func NewWith(t testing.TB, cluster *testnats.CatchupCluster, configure func(*catchup.Config), extra ...string) *catchup.Service {
 	t.Helper()
 	values, err := catchup.ReadSettings(Environ(t, cluster, extra...))
 	if err != nil {
 		t.Fatalf("the catch-up settings for the cluster: %v", err)
 	}
-	config := catchup.Config{Settings: values}
+	config := catchup.Config{Settings: values, ProfileHistory: NewHistories()}
 	if configure != nil {
 		configure(&config)
 	}
@@ -222,4 +224,58 @@ func StartWith(t testing.TB, cluster *testnats.CatchupCluster, configure func(*c
 		cluster.AwaitAccountInterest(t, testnats.CatchupStoreAccount, strings.ReplaceAll(subject, "*", "interest"))
 	}
 	return service
+}
+
+// Histories is a test reader of the sessions' verified transition histories
+// (catchup.ProfileHistory), test-written from the transition contract's current-profile result,
+// which no reader of this module serves yet: it answers each session the reading a test set for it
+// (Set) or the error it set (Fail), and any other session as one created native, whose verified
+// history holds no transition of it under the native baseline (CreatedNative).
+type Histories struct {
+	mu       sync.Mutex
+	readings map[string]catchup.ProfileReading
+	failures map[string]error
+}
+
+// NewHistories is a Histories that answers every session as one created native.
+func NewHistories() *Histories {
+	return &Histories{readings: map[string]catchup.ProfileReading{}, failures: map[string]error{}}
+}
+
+// HistoryHead is the verified head every reading CreatedNative builds names.
+const HistoryHead = "verified-head-of-the-test-chain"
+
+// CreatedNative is the reading of a session created native: no transition holds it, and its
+// verified baseline profile is native.
+func CreatedNative() catchup.ProfileReading {
+	return catchup.ProfileReading{Head: HistoryHead, Baseline: catchup.Profile{Name: catchup.ProfileNative, Version: "1"}}
+}
+
+// Set makes h answer reading for session sid from now on.
+func (h *Histories) Set(sid string, reading catchup.ProfileReading) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	delete(h.failures, sid)
+	h.readings[sid] = reading
+}
+
+// Fail makes every read of session sid fail with err from now on.
+func (h *Histories) Fail(sid string, err error) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	delete(h.readings, sid)
+	h.failures[sid] = err
+}
+
+// ReadProfile answers session sid's reading, or its error.
+func (h *Histories) ReadProfile(_ context.Context, sid string) (catchup.ProfileReading, error) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if err, ok := h.failures[sid]; ok {
+		return catchup.ProfileReading{}, err
+	}
+	if reading, ok := h.readings[sid]; ok {
+		return reading, nil
+	}
+	return CreatedNative(), nil
 }

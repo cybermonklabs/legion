@@ -1,0 +1,6 @@
+---
+title: Envoy catch-up service
+parent: envoy
+depends_on: [envoy, contracts]
+paths: [.dispatch/architecture/envoy-catchup.md, packages/envoy/cmd/catchup, packages/envoy/internal/catchup]
+---

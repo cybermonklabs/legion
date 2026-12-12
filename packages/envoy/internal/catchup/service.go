@@ -72,6 +72,10 @@ type Config struct {
 	Now func() time.Time
 	// Logger takes the service's lines; nil is slog.Default().
 	Logger *slog.Logger
+	// ProfileHistory reads each session's verified transition history for the transfer gate of a
+	// registration (readProfile). New refuses a Config without one, so no program serves
+	// registrations with none bound: cmd/catchup binds the program's reader, and a test its own.
+	ProfileHistory ProfileHistory
 	// hooks are the points a test of this package watches or holds a replica's work at, which only
 	// the package's own tests set (export_test.go).
 	hooks hooks
@@ -98,6 +102,8 @@ type Service struct {
 	inFlight atomic.Int64
 	// hooks are Config's.
 	hooks hooks
+	// history is Config.ProfileHistory.
+	history ProfileHistory
 	// retentionTTL is a session copy's TTL as the retention rule reads it: native.FanoutCopyTTL,
 	// or a test's shorter one (hooks.retentionTTL).
 	retentionTTL time.Duration
@@ -113,6 +119,9 @@ type Service struct {
 	// copiesRefused the stored items the frame builder refused, which no frame carries.
 	answersGivenUp *metrics.Counter
 	copiesRefused  *metrics.Counter
+	// transferKeyMissing counts the registrations of a moved session refused transfer_pending
+	// because its transfer key is missing or names another transfer: the transfer gate's alert.
+	transferKeyMissing *metrics.Counter
 
 	// Start sets each of these before it serves the endpoints and starts the puller, and none
 	// changes after.
@@ -120,11 +129,12 @@ type Service struct {
 	// ackWait is the queue durable's AckWait: a run keeps its request in progress every third of
 	// it.
 	ackWait time.Duration
-	// js is JetStream on the storage connection, and mailboxes and requests are the handles of
-	// ENVOY_MAILBOXES and of the queue's durable that Start read.
-	js        jetstream.JetStream
-	mailboxes jetstream.Stream
-	requests  jetstream.Consumer
+	// js is JetStream on the storage connection, and mailboxes, notifications and requests are the
+	// handles of ENVOY_MAILBOXES, of ENVOY_NOTIFICATIONS and of the queue's durable that Start read.
+	js            jetstream.JetStream
+	mailboxes     jetstream.Stream
+	notifications jetstream.Stream
+	requests      jetstream.Consumer
 
 	mu       sync.Mutex
 	health   listenerwire.Health
@@ -143,6 +153,9 @@ type Service struct {
 func New(cfg Config) (*Service, error) {
 	if err := cfg.Settings.check(); err != nil {
 		return nil, err
+	}
+	if cfg.ProfileHistory == nil {
+		return nil, errors.New("catchup: no reader of the sessions' verified transition history is bound (Config.ProfileHistory)")
 	}
 	now := cfg.Now
 	if now == nil {
@@ -168,6 +181,7 @@ func New(cfg Config) (*Service, error) {
 		stop:         make(chan struct{}),
 		startDone:    make(chan struct{}),
 		hooks:        cfg.hooks,
+		history:      cfg.ProfileHistory,
 		retentionTTL: retentionTTL,
 		readers:      make(chan struct{}, maxReaders),
 		health:       listenerwire.Health{Status: listenerwire.HealthStarting, Error: "the catch-up service has not started"},
@@ -176,6 +190,7 @@ func New(cfg Config) (*Service, error) {
 	s.registry.NewGaugeFunc("envoy_catchup_active_readers", "Catch-up requests this replica runs now, at most 32.", s.activeReaders.Load)
 	s.answersGivenUp = s.registry.NewCounter("envoy_catchup_answers_given_up_total", "Catch-up answers not published within the minute after their reads, and given up.")
 	s.copiesRefused = s.registry.NewCounter("envoy_catchup_copies_refused_total", "Stored mailbox items the frame builder refused, which no catch-up frame carries.")
+	s.transferKeyMissing = s.registry.NewCounter("envoy_catchup_transfer_key_missing_total", "Registrations of a moved session refused transfer_pending because its transfer key is missing or names another transfer than its newest move from legacy to native.")
 	return s, nil
 }
 
@@ -340,6 +355,7 @@ func (s *Service) awaitStores(ctx context.Context, js jetstream.JetStream, store
 			if err != nil {
 				return err
 			}
+			s.notifications = notifications
 			return s.takePageBytes(notifications.CachedInfo().Config.MaxMsgSize, store.MaxPayload())
 		}},
 		{"stream " + topology.CatchupRequestsStream, stream(topology.CatchupRequestsStream)},

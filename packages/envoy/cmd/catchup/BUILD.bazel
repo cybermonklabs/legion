@@ -19,7 +19,10 @@ go_binary(
 
 go_test(
     name = "catchup_test",
-    srcs = ["settings_live_test.go"],
+    srcs = [
+        "history_live_test.go",
+        "settings_live_test.go",
+    ],
     embed = [":catchup_lib"],
     # Under --config=natslive its live tests run the program's start, which binds loopback ports.
     tags = [
@@ -29,7 +32,13 @@ go_test(
     deps = [
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/catchup",
+        "//packages/envoy/internal/catchup/catchuptest",
+        "//packages/envoy/internal/id",
+        "//packages/envoy/internal/testnats",
         "//packages/envoy/internal/testport",
+        "//packages/envoy/listenerwire",
+        "//packages/envoy/listenerwire/native",
+        "@com_github_nats_io_nats_go//jetstream",
         "@com_github_nats_io_nkeys//:nkeys",
     ],
 )

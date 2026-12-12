@@ -14,6 +14,7 @@ COPY packages/envoy/internal/clock/*.go ./internal/clock/
 COPY packages/envoy/internal/id/*.go ./internal/id/
 COPY packages/envoy/httpoutage/*.go ./httpoutage/
 COPY packages/envoy/listenerwire/*.go ./listenerwire/
+COPY packages/envoy/listenerwire/native/*.go ./listenerwire/native/
 COPY packages/envoy/internal/contracts/*.go ./internal/contracts/
 COPY packages/envoy/internal/nettimeout/*.go ./internal/nettimeout/
 COPY packages/envoy/internal/tlsalert/*.go ./internal/tlsalert/
@@ -34,6 +35,7 @@ COPY packages/envoy/internal/cipherclient/*.go ./internal/cipherclient/
 COPY packages/envoy/natscred/*.go ./natscred/
 COPY packages/envoy/natsversion/*.go ./natsversion/
 COPY packages/envoy/legiontasks/*.go ./legiontasks/
+COPY packages/envoy/cievidence/*.go ./cievidence/
 COPY packages/envoy/topology/*.go ./topology/
 COPY packages/envoy/internal/bus/*.go ./internal/bus/
 COPY packages/envoy/internal/metrics/*.go ./internal/metrics/

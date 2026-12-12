@@ -1,0 +1,317 @@
+//go:build natslive
+
+package catchup_test
+
+import (
+	"context"
+	"slices"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/nats-io/nats.go/jetstream"
+
+	"github.com/sjawhar/envoy/internal/catchup"
+	"github.com/sjawhar/envoy/internal/catchup/catchuptest"
+	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/sjawhar/envoy/listenerwire/native"
+)
+
+// watermarkRow is what one row of the registration watermark table runs on: the rig on the row's
+// own subtest and the row's own session, whose contexts are the row's alone.
+type watermarkRow struct {
+	t   *testing.T
+	r   *rig
+	sid string
+}
+
+// copyIn stores a session copy of the row's session in ctx's mailbox, a direct message of the
+// session, with the copy TTL ttl, empty for fan-out's.
+func (row watermarkRow) copyIn(ctx, ttl string) uint64 {
+	row.t.Helper()
+	return row.r.writer.SessionCopy(catchuptest.SessionCopy{SessionID: row.sid, ContextID: ctx, TTL: ttl})
+}
+
+// gone waits until ENVOY_MAILBOXES no longer holds seq: its TTL has expired it.
+func (row watermarkRow) gone(seq uint64) {
+	row.t.Helper()
+	testwait.Until(row.t, "the copy to expire", func() (uint64, bool) {
+		return seq, expired(testnats.Context(row.t), row.r.js, seq)
+	})
+}
+
+// mark takes a watermark for the context c as the library does from a tail check: it writes the
+// context's position with accounted_seq the answered tail and accounted_at the answered time, under
+// the answered identity, with the cursor 0.
+func (row watermarkRow) mark(c *contextClient) listenerwire.CatchupTailResult {
+	row.t.Helper()
+	tail := c.tailCheck()
+	if tail.Result == nil {
+		row.t.Fatalf("the tail check of %s answered %+v, want its tail", c.ctx, tail)
+	}
+	row.r.writer.Position(row.sid, c.ctx, native.NativePosition{MailboxStreamID: tail.Result.MailboxStreamID, AccountedSeq: tail.Result.TailSeq, AccountedAt: tail.Result.TailAt})
+	return *tail.Result
+}
+
+// adopt writes the context's position as the library does from its registration's answer: the
+// first watermark under the answered identity, the registration's sequence, and cursors at 0.
+func (row watermarkRow) adopt(c *contextClient, result listenerwire.CatchupRegisterResult) {
+	row.t.Helper()
+	row.r.writer.Position(row.sid, c.ctx, native.NativePosition{
+		MailboxStreamID: result.MailboxStreamID,
+		RegistrationSeq: result.RegistrationSeq,
+		AccountedSeq:    result.AccountedSeq,
+		AccountedAt:     result.AccountedAt,
+	})
+}
+
+// firstRead reads the context's merged view from read_seq 0 through a client of its own, and
+// returns the answer's result and the frames that came before it.
+func (row watermarkRow) firstRead(c *contextClient) (listenerwire.CatchupFramesResult, []native.Frame) {
+	row.t.Helper()
+	reader := row.r.clientOf(2, row.sid, c.ctx)
+	id := newRequestID()
+	reader.send(merged(id, row.r.writer.MailboxIdentity(), 0))
+	answer, at := reader.answerOf(id)
+	result := resultOf(row.t, "the first read", id, answer)
+	var frames []native.Frame
+	for _, f := range reader.framesOf(id, at) {
+		frames = append(frames, f.frame)
+	}
+	return result, frames
+}
+
+// retentionGap fails the row unless result reports a retention gap before the first frame above
+// accountedSeq, with first_seq that frame's sequence, or the tail L + 1 when no frame is above it.
+func (row watermarkRow) retentionGap(what string, result listenerwire.CatchupFramesResult, frames []native.Frame, accountedSeq uint64) {
+	row.t.Helper()
+	retentionRow{t: row.t, r: row.r}.retentionGap(what, result, frames, accountedSeq)
+}
+
+// The registration's first watermark decides each of rows (i) to (k) of the merged view's
+// watermark cases, with the copies' TTL, S and D shortened by test configuration as the retention
+// table's are, each row on a session of its own:
+//
+//   - (i) a registration whose answer was lost, with unread copies stored after it and retried
+//     after their TTL: the retry returns the registration's first pair, and the first read reports
+//     a gap;
+//   - (j) a registration again after retired, whose own mailbox and an earlier context's mailbox
+//     hold unread copies: the first watermark is the lowest accounted_seq and the oldest
+//     accounted_at of its sources, and when one of those sources has no watermark under the
+//     current mailbox_stream_id, the first read reports a gap before its first returned copy;
+//   - (k) a new context whose merged view reads an earlier context's mailbox whose unread copies
+//     have all expired while the session stayed present through another context: the earlier
+//     context's watermark is a source, and the first read reports a gap.
+func TestTheRegistrationWatermarkDecidesEachCase(t *testing.T) {
+	t.Parallel()
+	rows := []struct {
+		name string
+		run  func(row watermarkRow)
+	}{
+		{"(i) a retried registration whose answer was lost", func(row watermarkRow) {
+			n := row.r.contextOf(1, row.sid, 0)
+			first := n.registered(alphaTopic)
+			var unread []uint64
+			for range 2 {
+				unread = append(unread, row.copyIn(n.ctx, retentionCopyTTL))
+			}
+			for _, seq := range unread {
+				row.gone(seq)
+			}
+			retry := n.registered(alphaTopic)
+			if retry.MailboxStreamID != first.MailboxStreamID || retry.TailSeq != first.TailSeq || !retry.TailAt.Equal(first.TailAt) || retry.RegistrationSeq != first.RegistrationSeq {
+				row.t.Fatalf("the retry answered the pair %d/%s at %d, want the registration's first pair %d/%s at %d", retry.TailSeq, retry.TailAt, retry.RegistrationSeq, first.TailSeq, first.TailAt, first.RegistrationSeq)
+			}
+			if retry.AccountedSeq != first.TailSeq || !retry.AccountedAt.Equal(first.TailAt) {
+				row.t.Errorf("the retry's first watermark is %d at %s, want the first pair %d at %s, its one source", retry.AccountedSeq, retry.AccountedAt, first.TailSeq, first.TailAt)
+			}
+			row.adopt(n, retry)
+			later := row.copyIn(n.ctx, "")
+			result, frames := row.firstRead(n)
+			if !slices.Equal(sequences(frames), []uint64{later}) {
+				row.t.Errorf("the first read sent %v, want the copy stored after the retry %d", sequences(frames), later)
+			}
+			row.retentionGap("the first read after the retried registration", result, frames, retry.AccountedSeq)
+		}},
+		{"(j) a registration again takes the lowest and oldest of its sources", func(row watermarkRow) {
+			n, e := row.r.contextOf(1, row.sid, 0), row.r.contextOf(1, row.sid, 1)
+			e.registered(alphaTopic)
+			n.registered(alphaTopic)
+			own := row.copyIn(n.ctx, "")
+			earlier := row.copyIn(e.ctx, "")
+			identity := row.r.writer.MailboxIdentity()
+			now := time.Now()
+			// N's own watermark holds the lower sequence and the newer time, E's the higher
+			// sequence and the older time.
+			row.r.writer.Position(row.sid, n.ctx, native.NativePosition{MailboxStreamID: identity, AccountedSeq: own, AccountedAt: now})
+			row.r.writer.Position(row.sid, e.ctx, native.NativePosition{MailboxStreamID: identity, AccountedSeq: earlier, AccountedAt: now.Add(-time.Second)})
+			n.retired()
+			again := n.registered(alphaTopic)
+			if again.AccountedSeq != own || !again.AccountedAt.Equal(now.Add(-time.Second)) {
+				row.t.Errorf("the registration again took the first watermark %d at %s, want the lowest accounted_seq %d, N's own, and the oldest accounted_at %s, E's",
+					again.AccountedSeq, again.AccountedAt, own, now.Add(-time.Second))
+			}
+		}},
+		{"(j) a source with no watermark under the current identity", func(row watermarkRow) {
+			n, e := row.r.contextOf(1, row.sid, 0), row.r.contextOf(1, row.sid, 1)
+			e.registered(alphaTopic)
+			n.registered(alphaTopic)
+			own := row.copyIn(n.ctx, "")
+			earlier := row.copyIn(e.ctx, "")
+			identity := row.r.writer.MailboxIdentity()
+			row.r.writer.Position(row.sid, n.ctx, native.NativePosition{MailboxStreamID: identity, AccountedSeq: own, AccountedAt: time.Now()})
+			row.r.writer.Position(row.sid, e.ctx, native.NativePosition{MailboxStreamID: "an-identity-before-a-restore", AccountedSeq: earlier, AccountedAt: time.Now()})
+			n.retired()
+			again := n.registered(alphaTopic)
+			if again.AccountedSeq != 0 || !again.AccountedAt.IsZero() {
+				row.t.Fatalf("the registration again took the first watermark %d at %s, want accounted_seq 0 and no accounted_at: E has no watermark under the current identity", again.AccountedSeq, again.AccountedAt)
+			}
+			row.adopt(n, again)
+			result, frames := row.firstRead(n)
+			if !slices.Equal(sequences(frames), []uint64{own, earlier}) {
+				row.t.Errorf("the first read sent %v, want N's own unread copy and E's %v", sequences(frames), []uint64{own, earlier})
+			}
+			row.retentionGap("the first read after the registration again", result, frames, again.AccountedSeq)
+		}},
+		{"(k) an earlier context whose unread copies all expired", func(row watermarkRow) {
+			e, o, n := row.r.contextOf(1, row.sid, 0), row.r.contextOf(1, row.sid, 1), row.r.contextOf(1, row.sid, 2)
+			e.registered(alphaTopic)
+			o.registered(alphaTopic)
+			mark := row.mark(e)
+			var unread []uint64
+			for range 2 {
+				unread = append(unread, row.copyIn(e.ctx, retentionCopyTTL))
+			}
+			for _, seq := range unread {
+				row.gone(seq)
+			}
+			// The session stays present through O, whose watermark is fresh and whose mailbox
+			// holds a copy it has not handled.
+			present := row.copyIn(o.ctx, "")
+			row.mark(o)
+			result := n.registered(alphaTopic)
+			if result.AccountedSeq != mark.TailSeq || !result.AccountedAt.Equal(mark.TailAt) {
+				row.t.Errorf("N's first watermark is %d at %s, want E's %d at %s: E's watermark is a source though its mailbox holds no copy", result.AccountedSeq, result.AccountedAt, mark.TailSeq, mark.TailAt)
+			}
+			row.adopt(n, result)
+			read, frames := row.firstRead(n)
+			if !slices.Equal(sequences(frames), []uint64{present}) {
+				row.t.Errorf("the first read sent %v, want O's copy %d", sequences(frames), present)
+			}
+			row.retentionGap("N's first read", read, frames, result.AccountedSeq)
+		}},
+	}
+	var sessions []string
+	for i := range rows {
+		sessions = append(sessions, "ses_watermark_"+string(rune('a'+i)))
+	}
+	r := newRig(t, rigConfig{sessions: sessions})
+	r.start("a", 0, replicaConfig{
+		hooks: catchup.Hooks{RetentionTTL: retentionTTL},
+		env: []string{
+			catchup.ClockSkewSetting + "=" + retentionSkew.String(),
+			catchup.ReadBoundSetting + "=" + retentionBound.String(),
+		},
+	})
+	for i, row := range rows {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			row.run(watermarkRow{t: t, r: r.on(t), sid: sessions[i]})
+		})
+	}
+}
+
+// A registration's answer carries the pair it captured before its record, which the record keeps:
+// the service's clock is read just before the tail is captured, and the tail is captured before
+// the record's write, so a copy stored at the record's write lies past the answered tail, and the
+// copy the clock reading stored lies at or before it.
+func TestTheRegistrationAnswerCarriesThePairCapturedBeforeItsRecord(t *testing.T) {
+	r := newRig(t, rigConfig{})
+	js, err := jetstream.New(r.cluster.Connect(t, 0, r.cluster.Writer), testnats.RequestTimeout(t))
+	if err != nil {
+		t.Fatalf("open the clock's JetStream: %v", err)
+	}
+	stamped, err := native.SessionMailboxSubject(rigSession, newContext())
+	if err != nil {
+		t.Fatalf("the clock's mailbox: %v", err)
+	}
+	var mu sync.Mutex
+	var readings []clockReading
+	var armed atomic.Bool
+	now := func() time.Time {
+		at := time.Now()
+		if armed.Load() {
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			reading := clockReading{at: at}
+			ack, err := js.Publish(ctx, stamped, []byte("clock"))
+			if err == nil {
+				reading.seq = ack.Sequence
+			}
+			reading.err = err
+			mu.Lock()
+			readings = append(readings, reading)
+			mu.Unlock()
+		}
+		return at
+	}
+	var target atomic.Value
+	target.Store("")
+	arrived := make(chan struct{})
+	proceed := make(chan struct{})
+	var once sync.Once
+	r.start("a", 0, replicaConfig{now: now, hooks: catchup.Hooks{RecordWriting: func(ctx context.Context, subject string) {
+		if subject != target.Load().(string) {
+			return
+		}
+		once.Do(func() {
+			close(arrived)
+			select {
+			case <-proceed:
+			case <-ctx.Done():
+			}
+		})
+	}}})
+	c := r.contextOf(1, rigSession, 0)
+	target.Store(c.contextSubject())
+	armed.Store(true)
+	request := c.registerRequest(alphaTopic)
+	answers := askAsync[listenerwire.CatchupRegisterAnswer](c, listenerwire.CatchupVerbRegister, encode(t, request))
+	testwait.Receive(t, "the registration to reach its record's write", arrived)
+	atWrite := r.writer.SessionCopy(catchuptest.SessionCopy{SessionID: rigSession, ContextID: c.ctx, OriginSubject: contracts.AgentSubject(catchuptest.CopyProject, rigSession)})
+	close(proceed)
+	got := testwait.Receive(t, "the registration's answer", answers)
+	if got.err != nil {
+		t.Fatalf("the registration's answer: %v", got.err)
+	}
+	result := admitted(t, "the registration", got.answer)
+	armed.Store(false)
+	if result.TailSeq >= atWrite {
+		t.Errorf("the registration answered the tail %d, at or past the copy %d stored at its record's write: the pair was not captured before the record", result.TailSeq, atWrite)
+	}
+	mu.Lock()
+	found := false
+	for _, reading := range readings {
+		if reading.err != nil {
+			t.Fatalf("the clock could not store its copy: %v", reading.err)
+		}
+		if reading.at.Equal(result.TailAt) {
+			found = true
+			if reading.seq > result.TailSeq {
+				t.Errorf("the registration names the time %s and the tail %d, but the copy its clock reading stored is at %d: the tail was captured before the clock was read", result.TailAt, result.TailSeq, reading.seq)
+			}
+		}
+	}
+	mu.Unlock()
+	if !found {
+		t.Errorf("the registration names the time %s, which no reading of the service's clock returned", result.TailAt)
+	}
+	record := c.recordAt(result.RegistrationSeq).record
+	if record.MailboxStreamID != result.MailboxStreamID || record.TailSeq != result.TailSeq || !record.TailAt.Equal(result.TailAt) {
+		t.Errorf("the registration record keeps the pair %s/%d/%s, want the answered %s/%d/%s", record.MailboxStreamID, record.TailSeq, record.TailAt, result.MailboxStreamID, result.TailSeq, result.TailAt)
+	}
+}

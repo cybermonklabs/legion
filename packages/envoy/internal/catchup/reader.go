@@ -28,9 +28,11 @@ const (
 	// a replica deletes its reader as its read ends, so only a replica that stopped before it could
 	// leaves one for the server to remove.
 	readerIdleMargin = time.Minute
-	// positionsStream is the stream of the positions bucket, whose leader answers the read of a
-	// context's position key.
+	// positionsStream and transfersStream are the streams of the positions bucket and of
+	// envoy_transfers, whose leaders answer the read of a context's position key and of a
+	// session's transfer key.
 	positionsStream = "KV_" + native.PositionsBucket
+	transfersStream = "KV_" + native.TransfersBucket
 	// kvOperationHeader marks a delete or a purge of a key in a bucket's stream, with
 	// kvDeleted or kvPurged as its value (nats.go@v1.55.0 kv.go).
 	kvOperationHeader = "KV-Operation"
@@ -65,30 +67,40 @@ func (s *Service) captureTail(ctx context.Context) (capture, error) {
 }
 
 // position is the context's native position (native.NativePositionKey of sid and ctx) as the
-// leader of the positions bucket's stream holds it, and false when the key holds none: no write,
-// a delete or a purge. A value that does not decode as a native position holds no watermark the
-// service can trust, so it reads as none too, and is logged.
+// leader of the positions bucket's stream holds it, and false when the key holds none (keyValue).
+// A value that does not decode as a native position holds no watermark the service can trust, so
+// it reads as none too, and is logged.
 func (s *Service) position(ctx context.Context, sid, cid string) (native.NativePosition, bool, error) {
-	key, err := native.NativePositionKey(sid, cid)
+	subject, err := native.NativePositionKeySubject(sid, cid)
 	if err != nil {
 		return native.NativePosition{}, false, err
 	}
-	msg, err := bus.LastBySubject(ctx, s.js, positionsStream, "$KV."+native.PositionsBucket+"."+key)
-	if errors.Is(err, jetstream.ErrMsgNotFound) {
-		return native.NativePosition{}, false, nil
-	}
-	if err != nil {
+	msg, held, err := s.keyValue(ctx, positionsStream, subject)
+	if err != nil || !held {
 		return native.NativePosition{}, false, err
-	}
-	if op := msg.Header.Get(kvOperationHeader); op == kvDeleted || op == kvPurged {
-		return native.NativePosition{}, false, nil
 	}
 	position, err := native.DecodeNativePosition(msg.Data)
 	if err != nil {
-		s.logger.Warn("catch-up read a position key that holds no native position, and takes it as no watermark", "key", key, "error", err)
+		s.logger.Warn("catch-up read a position key that holds no native position, and takes it as no watermark", "subject", subject, "error", err)
 		return native.NativePosition{}, false, nil
 	}
 	return position, true, nil
+}
+
+// keyValue is the newest value of a key, whose subject in its bucket's stream is subject, as that
+// stream's leader holds it, and false when the key holds none: no write, a delete or a purge.
+func (s *Service) keyValue(ctx context.Context, stream, subject string) (*jetstream.RawStreamMsg, bool, error) {
+	msg, err := bus.LastBySubject(ctx, s.js, stream, subject)
+	if errors.Is(err, jetstream.ErrMsgNotFound) {
+		return nil, false, nil
+	}
+	if err != nil {
+		return nil, false, err
+	}
+	if op := msg.Header.Get(kvOperationHeader); op == kvDeleted || op == kvPurged {
+		return nil, false, nil
+	}
+	return msg, true, nil
 }
 
 // retentionDue reports whether a read whose service time is at is to report a retention gap under

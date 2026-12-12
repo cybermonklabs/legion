@@ -65,7 +65,7 @@ func run(parent context.Context, args, environ []string, stdout, stderr io.Write
 		logger.Error("catch-up settings refused", "error", err)
 		return 2
 	}
-	service, err := catchup.New(catchup.Config{Settings: values, Logger: logger})
+	service, err := catchup.New(serviceConfig(values, logger))
 	if err != nil {
 		logger.Error("catch-up settings refused", "error", err)
 		return 2
@@ -124,6 +124,25 @@ func run(parent context.Context, args, environ []string, stdout, stderr io.Write
 		return 1
 	}
 	return 0
+}
+
+// serviceConfig is the Config the program runs its service on: values, logger, and the program's
+// reader of the sessions' verified transition history, unboundHistory.
+func serviceConfig(values catchup.Values, logger *slog.Logger) catchup.Config {
+	return catchup.Config{Settings: values, Logger: logger, ProfileHistory: unboundHistory{}}
+}
+
+// errNoHistoryReader is every answer of unboundHistory.
+var errNoHistoryReader = errors.New("no reader of the verified transition chain is bound in this program")
+
+// unboundHistory is the program's reader of a session's verified transition history while no
+// verified current-profile lookup of the transition chain is bound to it: it answers every read
+// failed, so the service answers every registration of a native session unavailable with a retry
+// and admits none, never taking the session for one with no move from legacy to native.
+type unboundHistory struct{}
+
+func (unboundHistory) ReadProfile(context.Context, string) (catchup.ProfileReading, error) {
+	return catchup.ProfileReading{}, errNoHistoryReader
 }
 
 func usage(w io.Writer) {

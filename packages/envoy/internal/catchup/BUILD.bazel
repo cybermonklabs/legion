@@ -3,6 +3,7 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 go_library(
     name = "catchup",
     srcs = [
+        "contexts.go",
         "endpoints.go",
         "hooks.go",
         "merged.go",
@@ -13,13 +14,13 @@ go_library(
         "service.go",
         "settings.go",
         "tail.go",
+        "transfer.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/catchup",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/consumernames",
         "//packages/envoy/internal/bus",
-        "//packages/envoy/internal/cipher/oauthwire",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/metrics",
         "//packages/envoy/internal/redact",
@@ -40,20 +41,25 @@ go_library(
 go_test(
     name = "catchup_test",
     srcs = [
+        "contexts_live_test.go",
         "daemonread_live_test.go",
         "endpoints_live_test.go",
         "export_test.go",
         "frames_live_test.go",
+        "ids_live_test.go",
         "merged_live_test.go",
         "queue_live_test.go",
         "read_live_test.go",
+        "registration_watermark_live_test.go",
         "retention_live_test.go",
+        "retire_count_live_test.go",
         "rig_live_test.go",
-        "scope_test.go",
         "start_live_test.go",
         "tail_live_test.go",
+        "transfer_live_test.go",
     ],
     data = [
+        "//packages/contracts:fixtures/envoy-native/transfer.json",  # keep
         "//packages/envoy/scripts:files_fixtures_github_any",  # keep
     ],
     embed = [":catchup"],
