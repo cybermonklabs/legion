@@ -244,3 +244,39 @@ func assertStandsAs(t *testing.T, pool *pgxpool.Pool, key string, kind record.Li
 			key, entry.Kind, entry.Part, entry.Holds, kind, part, holds)
 	}
 }
+
+// assertNotStarted fails where key holds an admission slot or a run permit: every start of a new
+// run grants it its permit, with the slot where it takes one (record.Store.PutSlot), so no pass has
+// started a run of key. after names what the test applied last.
+func assertNotStarted(t *testing.T, pool *pgxpool.Pool, key, after string) {
+	t.Helper()
+	if held, permit := holdsSlot(t, pool, key), issue(t, pool, key).RunPermit; held || permit != nil {
+		t.Fatalf("after %s %s holds a slot %t and the run permit %+v, want no run of it started: no slot and no permit", after, key, held, permit)
+	}
+}
+
+// assertTheAnswerStarts answers ask with the fixture's decision for it (buildTestRank) and applies
+// that answer as the rank reader does, settling nothing after it (applyTestRank), so what it reads
+// is the answer's own transaction, the rank read's pass: admission takes the answer, key's new run
+// starts on it with a slot and a run permit, key and holders alone hold the slots, so no other run
+// took one ahead of key, and the transaction reads the project's live records once (reads) and
+// queues at most one admission block event (admissionEvents).
+func assertTheAnswerStarts(t *testing.T, pool *pgxpool.Pool, a *Admission, reads *passReads, ask intake.RankAsk, key string, holders ...string) {
+	t.Helper()
+	answer := buildTestRank(t, pool, a, ask, record.PriorityFirst)
+	live, events := reads.live, len(admissionEvents(t, pool))
+	applyTestRank(t, pool, a, intake.RankDecisionRead{Ask: ask, Answer: &answer})
+	if taken, _ := a.RankDecision(); taken != ask.ID {
+		t.Fatalf("the answer to the ask %+v was not taken: %+v", ask, readTestRank(t, pool, a).Unread)
+	}
+	if got := issue(t, pool, key); !holdsSlot(t, pool, key) || got.RunPermit == nil {
+		t.Fatalf("after the answer %s holds the run permit %+v on the slots %+v, want its new run started on the answer", key, got.RunPermit, slots(t, pool))
+	}
+	assertRowHolders(t, pool, append([]string{key}, holders...)...)
+	if read := reads.live - live; read != 1 {
+		t.Fatalf("the answer's pass read the project's live records %d times, want once", read)
+	}
+	if queued := len(admissionEvents(t, pool)) - events; queued > 1 {
+		t.Fatalf("the answer's pass queued %d admission block events, want at most one", queued)
+	}
+}

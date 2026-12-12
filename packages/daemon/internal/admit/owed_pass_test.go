@@ -229,14 +229,25 @@ const inventoryRoot = "LEGION-101"
 // intake.OwedPass pays by admitting the root. Four kinds take an arrangement of their own: a rank
 // read answers an ask the admission holds out, the Dispatch consumer's position reaches a held
 // root's target, a hand-over consumes its fence, and the owed pass itself runs the pass and pays.
-// Two take a rule of their own: the linger deadline judges the block and promotes nothing, and the
-// entry sweep makes its own read and owes nothing.
+// The hand-over also makes the child it hands over a new root in the line, which no decision read
+// before the fact covers, so its own pass starts no new run on that decision and asks for a read
+// whose line names the new root; the root starts in the transaction of the answer to that ask,
+// the rank read's own pass, ahead of the new root ranked below it. Two take a rule of their own:
+// the linger deadline judges the block and promotes nothing, and the entry sweep makes its own
+// read and owes nothing.
 func TestEveryFactKindRunsItsOwnPassOrOwesOne(t *testing.T) {
 	t.Parallel()
+	// handedChild is the child the hand-over's row hands over, which the hand-over makes the root
+	// of a tree of its own: a new run in the line.
+	const handedChild = "LEGION-104"
 	type row struct {
 		rule passRule
 		// root is the root the row's pass admits, inventoryRoot where the row names none.
 		root string
+		// adds is the root the row's fact itself adds to the line, where it adds one: the fact's
+		// own pass then starts no new run and asks for a read whose line names it, and root
+		// starts in the transaction of the answer to that ask.
+		adds string
 		// arrange seeds the row's records and owes the pass the row's fact pays or adds to
 		// (oweOnePass), and answers the fact to apply.
 		arrange func(t *testing.T, pool *pgxpool.Pool, a *Admission) intake.Fact
@@ -284,10 +295,10 @@ func TestEveryFactKindRunsItsOwnPassOrOwesOne(t *testing.T) {
 			oweOnePass(t, pool, a)
 			return intake.DispatchConsumerPosition{AckFloorStream: 3}
 		}},
-		"Handover": {rule: runsItsPass, arrange: func(t *testing.T, pool *pgxpool.Pool, a *Admission) intake.Fact {
+		"Handover": {rule: runsItsPass, adds: handedChild, arrange: func(t *testing.T, pool *pgxpool.Pool, a *Admission) intake.Fact {
 			t.Helper()
 			oweOnePass(t, pool, a)
-			const lingering, child = "LEGION-103", "LEGION-104"
+			const lingering, child = "LEGION-103", handedChild
 			until, parent := fixedNow.Add(time.Hour), lingering
 			inTx(t, pool, func(tx pgx.Tx) {
 				records := record.NewStore()
@@ -366,7 +377,9 @@ func TestEveryFactKindRunsItsOwnPassOrOwesOne(t *testing.T) {
 			afterOwed, afterPaid := owedCounts(admission)
 			switch tc.rule {
 			case runsItsPass:
-				if !holdsSlot(t, pool, root) {
+				if tc.adds != "" {
+					assertNotStarted(t, pool, root, kind+"'s own pass")
+				} else if !holdsSlot(t, pool, root) {
 					t.Fatalf("%s left %s waiting with a slot free, want it admitted by the fact's own pass", kind, root)
 				}
 				if reads.live == 0 {
@@ -375,6 +388,14 @@ func TestEveryFactKindRunsItsOwnPassOrOwesOne(t *testing.T) {
 				if afterOwed != 1 || afterPaid != 1 {
 					t.Fatalf("%s left the owed count %d and the count paid %d, want 1 and 1: its pass pays the pass the push before it owed",
 						kind, afterOwed, afterPaid)
+				}
+				if tc.adds != "" {
+					ask := rankAsk(t, admission)
+					if len(ask.Starting) != 2 || !slices.Contains(ask.Starting, root) || !slices.Contains(ask.Starting, tc.adds) {
+						t.Fatalf("%s's own pass asked %+v, want a read of a line where %s and the new root %s start", kind, ask, root, tc.adds)
+					}
+					assertTheAnswerStarts(t, pool, admission, reads, ask, root)
+					assertNotStarted(t, pool, tc.adds, "the answer")
 				}
 			case owesItsPass:
 				if reads.live != 0 {
@@ -1004,9 +1025,14 @@ func TestARankReadsPassReadsTheProjectOnce(t *testing.T) {
 // carries a re-read of a root's Dispatch chain, runs its pass in its own transaction, as the pass
 // rule keeps it for a change of the parent (applyFact's reparents): the same pass adopts a queued
 // root into a live tree, and a later event can move the parent back before an owed pass would run.
-// Each pays the pass an event before it owed, and the root waiting in the line takes the free slot
-// at the fact's own commit, on a delivery-rank decision Dispatch read once it held the recorded
-// root at the event's sequence, so the event leaves that decision current.
+// Each pays the pass an event before it owed. Where the event observes a recorded root, the root
+// waiting in the line takes the free slot at the fact's own commit, on a delivery-rank decision
+// Dispatch read once it held the recorded root at the event's sequence, so the event leaves that
+// decision current. An event that records a root it held no record of adds that root to the line,
+// which no decision read before the event covers: its own pass starts no new run on that decision
+// and asks for a read whose line names the new root, and the waiting root starts in the
+// transaction of the answer to that ask, the rank read's own pass, ahead of the new root ranked
+// below it.
 func TestADispatchIssueFactThatSetsOrChangesAParentRunsItsOwnPass(t *testing.T) {
 	t.Parallel()
 	const moved = "LEGION-MOVED"
@@ -1014,6 +1040,14 @@ func TestADispatchIssueFactThatSetsOrChangesAParentRunsItsOwnPass(t *testing.T) 
 		name     string
 		recorded *record.Issue
 		fact     intake.DispatchIssue
+		// addsRoot says the event records moved as a new root in the line: the event's own pass
+		// starts no new run and asks for a read whose line names moved, and the waiting root
+		// starts in the transaction of the answer to that ask, whose admission block events are
+		// counted with the state events on.
+		addsRoot bool
+		// root is the root waiting in the line, LEGION-ROOT where the case names none. A case
+		// with the state events on names an issue key, which every issue a state event names is.
+		root string
 	}{
 		{name: "a recorded root whose parent changes", recorded: new(queuedRoot(moved, "LEGION-P1", "Z", 1)),
 			fact: intake.DispatchIssue{Key: moved, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated", Status: "todo", Title: moved,
@@ -1021,7 +1055,7 @@ func TestADispatchIssueFactThatSetsOrChangesAParentRunsItsOwnPass(t *testing.T) 
 		{name: "a recorded root whose parent is removed", recorded: new(queuedRoot(moved, "LEGION-P1", "Z", 1)),
 			fact: intake.DispatchIssue{Key: moved, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated", Status: "todo", Title: moved,
 				Rank: "Z", HandedOver: handed}},
-		{name: "an unrecorded root recorded with a parent",
+		{name: "an unrecorded root recorded with a parent", addsRoot: true, root: "LEGION-201",
 			fact: intake.DispatchIssue{Key: moved, ResolvedRepo: "acme/widgets", Seq: 1, Type: "issue.created", Status: "todo", Title: moved,
 				Parent: "LEGION-P1", Rank: "Z", HandedOver: handed}},
 		{name: "an event with a re-read of a root's chain", recorded: new(queuedRoot(moved, "", "Z", 1)),
@@ -1030,9 +1064,12 @@ func TestADispatchIssueFactThatSetsOrChangesAParentRunsItsOwnPass(t *testing.T) 
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			const root = "LEGION-ROOT"
+			root := cmp.Or(tc.root, "LEGION-ROOT")
 			pool := migratedPool(t)
 			admission, reads := passCounted(t, 1)
+			if tc.addsRoot {
+				reads.Store = publishingStore()
+			}
 			seedRewritten(t, pool)
 			oweOnePass(t, pool, admission)
 			if tc.recorded != nil {
@@ -1051,11 +1088,21 @@ func TestADispatchIssueFactThatSetsOrChangesAParentRunsItsOwnPass(t *testing.T) 
 			if reads.live == 0 {
 				t.Fatal("the event read none of the project's live records, want its own pass's read")
 			}
-			if !holdsSlot(t, pool, root) {
+			if tc.addsRoot {
+				assertNotStarted(t, pool, root, "the event's own pass")
+			} else if !holdsSlot(t, pool, root) {
 				t.Fatalf("the event left %s waiting with a slot free, want it admitted by the event's own pass", root)
 			}
 			if owed, paid := owedCounts(admission); owed != 1 || paid != 1 {
 				t.Fatalf("the event left the owed count %d and the count paid %d, want 1 and 1: its pass pays what the push owed", owed, paid)
+			}
+			if tc.addsRoot {
+				ask := rankAsk(t, admission)
+				if len(ask.Starting) != 2 || !slices.Contains(ask.Starting, root) || !slices.Contains(ask.Starting, moved) {
+					t.Fatalf("the event's own pass asked %+v, want a read of a line where %s and the new root %s start", ask, root, moved)
+				}
+				assertTheAnswerStarts(t, pool, admission, reads, ask, root)
+				assertNotStarted(t, pool, moved, "the answer")
 			}
 		})
 	}
