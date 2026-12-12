@@ -272,7 +272,10 @@ It uses the existing compiled-broker lifecycle, synthetic issuer, signed-request
 source-copy builder and file-copy database clones.
 Its PostgreSQL observer gates actual Bind messages before the server fixes a snapshot.
 The observer records statement classes and fingerprints, backend PIDs, SQLSTATEs and
-reconciliation cursors, not request bodies or authentication traffic.
+the cursors of all three reconciliation loops, not request bodies or authentication traffic.
+It labels each statement with the isolation level and access mode its transaction's `BEGIN`
+named, and clears the label at `COMMIT` or `ROLLBACK`.
+A bare `BEGIN` is labelled `default`, since the observer does not read the session default.
 
 Build and run from `packages/envoy`, with every path absolute and under `TMPDIR`:
 
@@ -297,13 +300,32 @@ A tenfold reconciliation projection outside the 1,800-second whole-command allow
 the matrix and retains that measurement.
 Each timed invocation starts its one 1,800-second timer before the actual `broker migrate`
 process; no phase resets it.
-The four unfinished-phase cases each spend that full allowance.
+The four unfinished-phase cases each spend that full allowance, and each requires its own
+`failing_stage`: `seed`, `cutover`, `backfill` or `reconciliation`.
 Deadline gates override only `idle_in_transaction_session_timeout=0`, so an idle
 backend cannot masquerade as a command timeout.
-The contention row holds a real source writer and observes repeated NOWAIT refusals
-in the final minute of the original allowance.
+The contention case holds the cutover stage marker's transaction at the observer while a
+real source writer holds `credential_request_dismissals`, and releases it 150 seconds
+before the original end.
+That transaction then commits, so its wait spends none of the run's shared 180-second
+lock-retry budget.
+The NOWAIT refusals and pauses after it would spend that budget in about 174 seconds,
+so the original 1,800-second timer ends the command first.
+The row records the hold, the release and the first and last refusals, and requires at
+least two SQLSTATE `55P03` refusals on the runner's backend, the first no earlier than
+150 seconds before the original end.
 An early process exit is `UNKNOWN`; durations end when the process exits, not when
 the driver later reads its result.
+
+The size-one row requires one backend, whose PID the observer reads from BackendKeyData
+and `pg_stat_activity` confirms, to run the migration-runner lock, every version record,
+the active-maintenance install, the seed trigger and batches, the full-tracking cutover,
+backfill, all three reconciliation loops, the readiness commit and the unlock.
+They must run in that order, with the active install after the last migration file's
+commit and every reconciliation page inside one `REPEATABLE READ`, read-only transaction
+that commits.
+The second-pool-acquisition control's five-second window without progress starts at the
+last version record, not at process start.
 
 The row inventory is `membershipRows`, and its source-writer inventory is
 `membershipWriterRows`, in `membership_process_test.go`.
@@ -343,7 +365,7 @@ For the fast local privilege checks and driver smoke, on a disposable PostgreSQL
 ```sh
 BROKER_TEST_DATABASE_URL="$LEGION_TEST_PG_DSN" \
   go test -tags=hotreadsprocess -vet=off ./cmd/cipherd \
-  -run '^TestMembership(AnchorRightsExact|DriverSmoke)$' -count=1 -timeout=60s -v
+  -run '^TestMembership(AnchorRightsExact|DriverSmoke|ObserverJudgesTheActualRunner|ObserverLabelsTransactions)$' -count=1 -timeout=60s -v
 ```
 
 These local tests start no brokers and load no historical corpus.
@@ -354,6 +376,14 @@ cursor corruption.
 `TestMembershipAnchorRightsExact` checks the restricted login's exact privileges
 and rejects generation-marker UPDATE and PUBLIC function EXECUTE until each is revoked.
 These privilege controls do not establish native M4 proof.
+`TestMembershipObserverJudgesTheActualRunner` runs `store.MigrateAll` with a size-one pool
+on an empty database through the observer.
+The size-one row's judgment must accept that run and refuse a second run on the now ready
+database, which skips the phase's work.
+It shows the observer's classes on the runner's real statements, not native M4 proof.
+`TestMembershipObserverLabelsTransactions` sends its own transactions through the observer
+to real PostgreSQL, independently of the runner's transaction choices.
+It checks bare and explicit `BEGIN` labels, including label clearing after `COMMIT` and `ROLLBACK`.
 
 `MEMBERSHIP_DEPLOYMENT_INPUT` names private captured deployment-contract inputs, including
 the actual declaration/readback paths, merged source commit, producer-validator command,
