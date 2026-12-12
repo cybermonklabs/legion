@@ -6,7 +6,9 @@ import (
 	"fmt"
 	"log/slog"
 	"reflect"
+	"runtime"
 	"runtime/debug"
+	"strconv"
 	"sync/atomic"
 	"time"
 
@@ -14,6 +16,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/puddle/v2"
 
+	"github.com/sjawhar/legion/daemon/internal/store/noticelog"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
@@ -32,6 +35,15 @@ type TxPool interface {
 func logOf(pool TxPool) *slog.Logger {
 	if guarded, ok := pool.(*Pool); ok {
 		return guarded.logger()
+	}
+	return slog.Default()
+}
+
+// scopeLog is where a line about ctx's transaction goes: the log of the pool ctx's commit scope is
+// open on (logOf), and the process's default logger for a context no transaction scopes.
+func scopeLog(ctx context.Context) *slog.Logger {
+	if scope := scopeOf(ctx); scope != nil {
+		return logOf(scope.pool)
 	}
 	return slog.Default()
 }
@@ -347,6 +359,45 @@ func Kept(ctx context.Context, key any) any {
 		return nil
 	}
 	return scope.kept[key]
+}
+
+// init installs the store's wait for a commit in noticelog (logOnCommit), before any transaction
+// opens: internal/record queues notices too and cannot import this package, so it reaches the wait
+// through noticelog.
+func init() {
+	noticelog.Install(logOnCommit)
+}
+
+// logOnCommit hands write the logger of ctx's transaction (scopeLog) once that transaction commits
+// (OnCommit), where ctx is the scoped context its TransactWith body runs on and that body still
+// runs (CommitScoped). Any other context gives write no commit to wait for: a context no
+// TransactWith scopes, as in a transaction a test begins itself or an insert whose caller hands it
+// its own caller's context in place of the transaction's, and a context whose scope's write has
+// returned. There write runs at once, so its line may stand for a row whose transaction then rolls
+// back, and an Error line says so, with up to six frames above logOnCommit as file:line, the
+// insert and its callers, so the write can be found and handed its transaction's context.
+func logOnCommit(ctx context.Context, write func(log *slog.Logger)) {
+	log := scopeLog(ctx)
+	if CommitScoped(ctx) {
+		OnCommit(ctx, func() { write(log) })
+		return
+	}
+	write(log)
+	var pcs [6]uintptr
+	// Skip runtime.Callers and logOnCommit itself.
+	frames := runtime.CallersFrames(pcs[:runtime.Callers(2, pcs[:])])
+	callers := make([]string, 0, len(pcs))
+	for len(callers) < len(pcs) {
+		frame, more := frames.Next()
+		if frame.File != "" {
+			callers = append(callers, frame.File+":"+strconv.Itoa(frame.Line))
+		}
+		if !more {
+			break
+		}
+	}
+	log.Error("outbox notice queued outside a commit scope: its line was written at once, before its transaction committed or rolled back",
+		"callers", callers)
 }
 
 // Transact is TransactWith with pgx's default options: a read-write transaction that reads its id
