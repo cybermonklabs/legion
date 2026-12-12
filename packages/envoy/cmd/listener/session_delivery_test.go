@@ -33,9 +33,10 @@ type sessionConsumerRig struct {
 	consumers *bus.SessionConsumers
 }
 
-// newSessionConsumerRig is the rig on a server of its own, its session registry opened with
-// sessionOptions beside the harness's own (newListenerDeliveryHarnessOn), and its listener's client
-// waiting to the shared give-up for its JetStream requests (answeredRequests).
+// newSessionConsumerRig is the rig on the test's NATS account, which every rig of the same test
+// shares (testnats.URL), its session registry opened with sessionOptions beside the harness's own
+// (newListenerDeliveryHarnessOn), and its listener's client waiting to the shared give-up for its
+// JetStream requests (answeredRequests).
 func newSessionConsumerRig(t *testing.T, sessionOptions ...session.SessionRegistryOption) *sessionConsumerRig {
 	t.Helper()
 	url := testnats.URL(t)

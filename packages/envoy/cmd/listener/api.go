@@ -2697,7 +2697,7 @@ func roleSetHandler(d *listenerDeps, machineID string, logger *logging.Logger) h
 			writeJSONError(w, http.StatusMethodNotAllowed, "method not allowed")
 			return
 		}
-		// The claim's seven fields and what each means are listenerwire.RoleSetRequest's.
+		// The claim's fields and what each means are listenerwire.RoleSetRequest's.
 		var body listenerwire.RoleSetRequest
 		if !decodeAPIBody(w, r, &body) {
 			return

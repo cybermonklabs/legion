@@ -1508,8 +1508,8 @@ func (r *SessionRegistry) Get(sessionID string) (SessionEntry, error) {
 func (r *SessionRegistry) GetRevision(sessionID string) (SessionEntry, uint64, error) {
 	now := r.now()
 	r.mu.RLock()
-	// The watcher field is read under r.mu, the lock its readers on other goroutines hold
-	// (following): cmd/listener's relay loop calls this from a goroutine of its own.
+	// The watcher field is read under r.mu, which a test holds for writing when it replaces the
+	// field (useKV, cmd/listener's swapSessionHandle): the relay loop calls this beside such a swap.
 	var epoch uint64
 	if r.watcher != nil {
 		epoch = r.watcher.Epoch()
