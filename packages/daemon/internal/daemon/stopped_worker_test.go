@@ -600,8 +600,7 @@ func holdFacts(t *testing.T, pool *store.Pool) *factHold {
 	if err != nil {
 		t.Fatalf("open the pool the fact lock is held on: %v", err)
 	}
-	counted := store.NewPool(raw)
-	counted.UseProject(testpg.Project)
+	counted := testpg.ForProject(raw, testpg.Project).(*store.Pool)
 	t.Cleanup(counted.Close)
 	hold := &factHold{pool: counted}
 	if err := store.Transact(pg.InClass(ctx, pg.ClassFacts), counted, func(ctx context.Context, tx pgx.Tx) error {

@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -179,7 +180,7 @@ func TestAReplayAppliesTheStoredMessageOnceThroughTheLiveHandling(t *testing.T) 
 	t.Parallel()
 	ctx := context.Background()
 	raw := migratedPool(t)
-	pool := store.NewPool(raw)
+	pool := testpg.ForProject(raw, testpg.Project)
 	js, stream := testJetStream(t)
 	spec := boundSpec(&lockedBuffer{}, 1, time.Nanosecond)
 	spec.AckWait = testwait.Remaining(t)

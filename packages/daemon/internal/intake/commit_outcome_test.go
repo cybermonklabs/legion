@@ -41,8 +41,7 @@ func newFactFaultRig(t *testing.T) *factFaultRig {
 	dsn := testpg.Clone(t, "legion_intake_test")
 	proxied, fault := testdb.CommitFaults(t, dsn)
 	rig := &factFaultRig{direct: openFactPool(t, dsn), faulted: openFactPool(t, proxied), fault: fault}
-	rig.counted = store.NewPool(rig.faulted)
-	rig.counted.UseProject(testpg.Project)
+	rig.counted = testpg.ForProject(rig.faulted, testpg.Project).(*store.Pool)
 	createWrites(t, rig.direct)
 	return rig
 }

@@ -11,7 +11,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
 // A check run's name and a settlement's snapshot are CI's own text, and a push's sender is
@@ -29,7 +29,7 @@ func TestAPullRequestsChecksAndPushHoldingNULAreStoredWithReplacementCharacters(
 	seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: "LEGION-208", Repo: "sjawhar/legion",
 		Number: 42, Branch: "legion/LEGION-208", HeadSHA: headOne})
 	seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleImplementer, Claim: "implement-claim"})
-	facts := store.NewPool(pool)
+	facts := testpg.ForProject(pool, testpg.Project)
 	engine := testEngine(config.DesignGateRootIssues, nil)
 
 	for _, step := range []struct {
@@ -103,7 +103,7 @@ func TestAPersonsDeclineHoldingNULIsMirroredWithReplacementCharacters(t *testing
 	decline := declineOf("ask-q", 8, "The vendor owns that date;\x00 I do not.")
 	decline.Decline.Words = "The person chose not to answer this question.\x00 Decide the next step without an answer."
 
-	result, err := intake.ApplyFact(ctx, store.NewPool(pool), "api", "declined", decline, testEngine(config.DesignGateRootIssues, nil), admissionStub{})
+	result, err := intake.ApplyFact(ctx, testpg.ForProject(pool, testpg.Project), "api", "declined", decline, testEngine(config.DesignGateRootIssues, nil), admissionStub{})
 	if err != nil || result.Refusal != nil {
 		t.Fatalf("apply the decline = %+v, %v; want it applied", result.Refusal, err)
 	}

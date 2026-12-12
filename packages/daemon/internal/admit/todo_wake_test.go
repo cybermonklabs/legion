@@ -372,7 +372,7 @@ func TestTwoLateTodoPaymentHooksCannotConsumeANewerIntent(t *testing.T) {
 	r.clock.Set(second(35))
 	applyUnsettled(t, r.shared, "dispatch", "second-todo", unlabelledTodo("LEGION-SECOND"), engineStub{}, r.admission)
 	proxied, laterFault := testdb.CommitFaults(t, r.direct.Config().ConnString())
-	laterPool := store.NewPool(openOutcomePool(t, proxied))
+	laterPool := testpg.ForProject(openOutcomePool(t, proxied), testpg.Project)
 	r.clock.Set(second(36))
 	laterFired := laterFault.Cut(outcomeFactMatch, testdb.CutAfterCommitRefusing)
 	secondPayment := applying(laterPool, "owed-pass", "second-payment", intake.OwedPass{Since: second(1)}, r.admission)
