@@ -96,6 +96,12 @@ function unwrapped(expression: ts.Expression): ts.Expression {
 }
 
 function propertyName(name: ts.PropertyName): string | undefined {
+  if (ts.isComputedPropertyName(name)) {
+    const expression = unwrapped(name.expression);
+    return ts.isStringLiteralLike(expression) || ts.isNumericLiteral(expression)
+      ? expression.text
+      : undefined;
+  }
   return ts.isIdentifier(name) || ts.isStringLiteralLike(name) || ts.isNumericLiteral(name)
     ? name.text
     : undefined;
@@ -876,12 +882,7 @@ function freeTypeResolver(
         continue;
       }
       if (!member.name) continue;
-      let name = propertyName(member.name);
-      if (name === undefined && ts.isComputedPropertyName(member.name)) {
-        const expression = member.name.expression;
-        if (ts.isStringLiteralLike(expression) || ts.isNumericLiteral(expression))
-          name = expression.text;
-      }
+      const name = propertyName(member.name);
       if (name === undefined) readable = false;
       else names.add(name);
     }
@@ -1158,15 +1159,14 @@ function freeTypeResolver(
       answer = signaturesFree(declaration.members, scope, visiting, selection);
       for (const clause of declaration.heritageClauses ?? []) {
         for (const heritage of clause.types) {
-          const argumentsFree = freeAny(heritage.typeArguments ?? [], scope, visiting);
-          const nameFree = freeNamed(
-            nameParts(heritage.expression),
-            scope,
-            visiting,
-            selection,
-            heritage.typeArguments
-          );
-          answer = argumentsFree || nameFree || answer;
+          answer =
+            freeReference(
+              nameParts(heritage.expression),
+              heritage.typeArguments,
+              scope,
+              visiting,
+              selection
+            ) || answer;
         }
       }
     }
@@ -1241,6 +1241,36 @@ function freeTypeResolver(
     for (const type of types) free = freeIn(type, scope, visiting, selection) || free;
     return free;
   };
+  const freeReference = (
+    parts: readonly string[] | undefined,
+    typeArguments: readonly ts.TypeNode[] | undefined,
+    scope: TypeScope,
+    visiting: Set<string>,
+    selection: MemberSelection
+  ): boolean => {
+    const arguments_ = typeArguments ?? [];
+    if (parts?.length === 1 && !named(parts, scope)) {
+      const name = parts[0];
+      if ((name === "Pick" || name === "Omit") && arguments_[0] && arguments_[1]) {
+        const names = literalNames(arguments_[1], scope);
+        if (names) {
+          // Keys are values only to the selection. Still read their declarations for diagnostics.
+          freeIn(arguments_[1], scope, visiting);
+          return freeIn(arguments_[0], scope, visiting, selectMembers(selection, name, names));
+        }
+        // An unresolved projection is a failed read, not proof that its source's values survive.
+        freeAny(arguments_, scope, visiting);
+        report(arguments_[1], `unread ${name} member selection ${arguments_[1].getText()}`);
+        return false;
+      }
+      if ((name === "Readonly" || name === "Partial" || name === "Required") && arguments_[0])
+        return freeIn(arguments_[0], scope, visiting, selection);
+    }
+    // Other references carry generic payloads, not projected members of their arguments.
+    const argumentsFree = freeAny(arguments_, scope, visiting);
+    const nameFree = freeNamed(parts, scope, visiting, selection, arguments_);
+    return argumentsFree || nameFree;
+  };
   const freeIn = (
     type: ts.TypeNode,
     scope: TypeScope,
@@ -1263,32 +1293,7 @@ function freeTypeResolver(
       return freeIn(type.type, scope, visiting);
     if (ts.isTypeLiteralNode(type)) return signaturesFree(type.members, scope, visiting, selection);
     if (!ts.isTypeReferenceNode(type)) return false;
-    const parts = nameParts(type.typeName);
-    const arguments_ = type.typeArguments ?? [];
-    if (parts?.length === 1 && !named(parts, scope)) {
-      const name = parts[0];
-      if ((name === "Pick" || name === "Omit") && arguments_[0] && arguments_[1]) {
-        const names = literalNames(arguments_[1], scope);
-        if (names) {
-          // Keys are values only to the selection. Still read their declarations for diagnostics.
-          freeIn(arguments_[1], scope, visiting);
-          return freeIn(arguments_[0], scope, visiting, selectMembers(selection, name, names));
-        }
-        // An unresolved projection is a failed read, not proof that its source's values survive.
-        freeAny(arguments_, scope, visiting);
-        report(arguments_[1], `unread ${name} member selection ${arguments_[1].getText()}`);
-        return false;
-      }
-      if (
-        selection.length &&
-        (name === "Readonly" || name === "Partial" || name === "Required") &&
-        arguments_[0]
-      )
-        return freeIn(arguments_[0], scope, visiting, selection);
-    }
-    const argumentsFree = freeAny(arguments_, scope, visiting);
-    const nameFree = freeNamed(parts, scope, visiting, selection, arguments_);
-    return argumentsFree || nameFree;
+    return freeReference(nameParts(type.typeName), type.typeArguments, scope, visiting, selection);
   };
   const props = (container: PropsContainer, scope: TypeScope): void => {
     const key = `${scope.file}:${container.pos}:${container.kind}`;

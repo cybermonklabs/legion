@@ -835,6 +835,210 @@ describe("free-element props", () => {
     ]);
   });
 
+  test("retained computed value members use normalized keys", () => {
+    const result = census({
+      "app/keys.ts": "export interface Keys { heading: unknown }",
+      "app/Panel.tsx": [
+        'import type { ReactNode } from "react";',
+        'import type { Keys } from "./keys";',
+        'type Values = { readonly ["heading"]: ReactNode };',
+        'type ScalarValues = { readonly ["heading"]: ReactNode; readonly ["disabled"]: boolean };',
+        "interface PanelProps {",
+        "  picked: Pick<Values, keyof Keys>;",
+        '  scalar: Pick<ScalarValues, "disabled">;',
+        "  children?: Values;",
+        "}",
+      ].join("\n"),
+    });
+    expect(formatLintLines(result)).toEqual(["app/Panel.tsx:6 free free-element prop picked"]);
+  });
+
+  test("computed member selections retain getters, methods and index values", () => {
+    const result = census({
+      "app/Panel.tsx": [
+        'import type { ReactNode } from "react";',
+        "interface Values {",
+        '  readonly ["heading"]: ReactNode;',
+        '  get ["label"](): ReactNode;',
+        '  ["draw"](): ReactNode;',
+        '  ["take"](node: ReactNode): void;',
+        '  set ["write"](node: ReactNode);',
+        '  readonly ["disabled"]: boolean;',
+        "}",
+        "interface Slots { readonly [name: string]: ReactNode }",
+        "interface PanelProps {",
+        '  heading: Pick<Values, "heading">;',
+        '  label: Pick<Values, "label">;',
+        '  draw: Pick<Values, "draw">;',
+        '  sink: Pick<Values, "take" | "write">;',
+        '  scalar: Pick<Values, "disabled">;',
+        '  omitted: Omit<Values, "heading" | "label" | "draw">;',
+        '  indexed: Pick<Slots, "heading">;',
+        '  readonly ["children"]?: Values;',
+        "}",
+      ].join("\n"),
+    });
+    expect(formatLintLines(result)).toEqual([
+      "app/Panel.tsx:12 free free-element prop heading",
+      "app/Panel.tsx:13 free free-element prop label",
+      "app/Panel.tsx:14 free free-element prop draw",
+      "app/Panel.tsx:18 free free-element prop indexed",
+    ]);
+  });
+
+  test("retained inherited member projections exclude discarded values", () => {
+    const result = census({
+      "app/Panel.tsx": [
+        'import type { ReactNode } from "react";',
+        "interface Values { disabled: boolean; children?: ReactNode }",
+        "interface Inherited extends Readonly<Values> {}",
+        "interface PanelProps {",
+        '  scalar: Pick<Inherited, "disabled">;',
+        '  retained: Pick<Inherited, "children">;',
+        "  children?: Inherited;",
+        "}",
+      ].join("\n"),
+    });
+    expect(formatLintLines(result)).toEqual(["app/Panel.tsx:6 free free-element prop retained"]);
+  });
+
+  test("inherited projections compose project aliases and structural wrappers without counting callbacks or host refs", () => {
+    const result = census({
+      "app/values.ts": [
+        'import type { ReactNode, RefObject } from "react";',
+        "export interface Values {",
+        "  readonly disabled: boolean;",
+        "  children?: ReactNode;",
+        "  readonly heading: ReactNode;",
+        "  draw(): ReactNode;",
+        "  onTake(node: ReactNode): void;",
+        "  readonly rootRef: (host: HTMLDivElement | null) => void | (() => void);",
+        "  readonly box: RefObject<HTMLDivElement | null>;",
+        "}",
+        "export type Layer = Required<Partial<Readonly<Values>>>;",
+      ].join("\n"),
+      "app/layers.ts": [
+        'import type { Layer } from "./values";',
+        "export interface Inherited extends Readonly<Layer> {}",
+        "export interface Nested extends Partial<Required<Inherited>> {}",
+        'type Drawn = Pick<Nested, "heading" | "draw">;',
+        "export interface Selected extends Readonly<Drawn> {}",
+        'type Safe = Omit<Nested, "children" | "heading" | "draw">;',
+        "export interface SafeInherited extends Required<Partial<Safe>> {}",
+        'export interface DirectPicked extends Pick<Nested, "disabled" | "onTake"> {}',
+        'export interface DirectOmitted extends Omit<Nested, "children" | "heading" | "draw"> {}',
+        'export interface DirectDrawn extends Pick<Nested, "heading"> {}',
+      ].join("\n"),
+      "app/Panel.tsx": [
+        'import type { DirectDrawn, DirectOmitted, DirectPicked, Inherited, Nested, SafeInherited, Selected } from "./layers";',
+        "interface PanelProps {",
+        '  scalar: Pick<Inherited, "disabled">;',
+        '  callback: Pick<Nested, "onTake">;',
+        '  refs: Pick<Inherited, "rootRef" | "box">;',
+        "  safe: Readonly<SafeInherited>;",
+        '  title: Pick<Nested, "heading">;',
+        '  method: Pick<Selected, "draw">;',
+        '  retained: Omit<Inherited, "disabled" | "children">;',
+        "  children?: Nested;",
+        "  directPicked: DirectPicked;",
+        "  directOmitted: DirectOmitted;",
+        "  directDrawn: DirectDrawn;",
+        "}",
+      ].join("\n"),
+    });
+    expect(formatLintLines(result)).toEqual([
+      "app/Panel.tsx:7 free free-element prop title",
+      "app/Panel.tsx:8 free free-element prop method",
+      "app/Panel.tsx:9 free free-element prop retained",
+      "app/Panel.tsx:13 free free-element prop directDrawn",
+    ]);
+  });
+
+  test("inherited projections keep renderer-bearing generic payloads in project and opaque containers", () => {
+    const result = census({
+      "app/containers.ts": [
+        'import type { ReactNode } from "react";',
+        "interface Payload { readonly heading: ReactNode }",
+        "interface SafePayload { readonly disabled: boolean; take(node: ReactNode): void; readonly rootRef: (host: HTMLElement | null) => void | (() => void) }",
+        "interface Envelope<T> { readonly payload: T }",
+        "export interface ProjectBox extends Envelope<Payload> {}",
+        "export interface OpaqueBox extends ReadonlyMap<string, Payload> {}",
+        "type PayloadMap = ReadonlyMap<string, Payload>;",
+        "export interface AliasedOpaqueBox extends PayloadMap {}",
+        "export interface SafeProjectBox extends Envelope<SafePayload> {}",
+        "export interface SafeOpaqueBox extends ReadonlyMap<string, SafePayload> {}",
+      ].join("\n"),
+      "app/Panel.tsx": [
+        'import type { AliasedOpaqueBox, OpaqueBox, ProjectBox, SafeOpaqueBox, SafeProjectBox } from "./containers";',
+        "interface PanelProps {",
+        '  project: Pick<ProjectBox, "payload">;',
+        '  opaque: Pick<OpaqueBox, "get">;',
+        '  aliasedOpaque: Pick<AliasedOpaqueBox, "get">;',
+        '  safeProject: Pick<SafeProjectBox, "payload">;',
+        '  safeOpaque: Pick<SafeOpaqueBox, "get">;',
+        "}",
+      ].join("\n"),
+    });
+    expect(formatLintLines(result)).toEqual([
+      "app/Panel.tsx:3 free free-element prop project",
+      "app/Panel.tsx:4 free free-element prop opaque",
+      "app/Panel.tsx:5 free free-element prop aliasedOpaque",
+    ]);
+  });
+
+  test("computed and inherited projections still read excluded members and key declarations", () => {
+    const result = census({
+      "app/keys.ts": [
+        'import type { MissingKey } from "./missing-key";',
+        "export interface Keys { readonly disabled: React.ReactNode; readonly heading: unknown; readonly unused: MissingKey }",
+      ].join("\n"),
+      "app/values.ts": [
+        'import type { ReactNode } from "react";',
+        'import type { MissingValue } from "./missing-value";',
+        'export interface Values { readonly disabled: boolean; readonly ["heading"]: ReactNode; readonly unused: MissingValue; children?: ReactNode }',
+        "type Alias = Partial<Required<Values>>;",
+        "export interface Inherited extends Readonly<Alias> {}",
+      ].join("\n"),
+      "app/Panel.tsx": [
+        'import type { Keys } from "./keys";',
+        'import type { Inherited } from "./values";',
+        "interface PanelProps {",
+        '  renderer: Pick<Inherited, keyof Pick<Keys, "heading">>;',
+        '  scalar: Pick<Inherited, keyof Pick<Keys, "disabled">>;',
+        "}",
+      ].join("\n"),
+    });
+    expect(formatLintLines(result)).toEqual([
+      'app/keys.ts:1 free unread required project declaration MissingKey from "./missing-key"',
+      "app/Panel.tsx:4 free free-element prop renderer",
+      'app/values.ts:2 free unread required project declaration MissingValue from "./missing-value"',
+    ]);
+  });
+
+  test("inherited projections remain cycle-order independent", () => {
+    const findings = (members: readonly string[]) =>
+      formatLintLines(
+        census({
+          "app/Panel.tsx": [
+            'import type { ReactNode } from "react";',
+            "interface Values { readonly disabled: boolean; readonly heading: ReactNode; readonly next?: Inherited }",
+            "type Alias = Readonly<Values>;",
+            "interface Inherited extends Partial<Required<Alias>> {}",
+            "interface PanelProps {",
+            ...members,
+            "  children?: Inherited;",
+            "}",
+          ].join("\n"),
+        })
+      );
+    expect(findings(['scalar: Pick<Inherited, "disabled">;', "full: Inherited;"])).toEqual([
+      "app/Panel.tsx:7 free free-element prop full",
+    ]);
+    expect(findings(["full: Inherited;", 'scalar: Pick<Inherited, "disabled">;'])).toEqual([
+      "app/Panel.tsx:6 free free-element prop full",
+    ]);
+  });
+
   test("nested renderer container: data, handlers, host refs, unused data and lowercase hook inputs are not free", () => {
     const result = census({
       "app/Panel.tsx": [
