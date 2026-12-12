@@ -1,9 +1,23 @@
 //go:build e2e
 
 // The live proof of a reviewer's first message waiting for its recorded pull request (INFRA-8837
-// condition 2). The rig is first_message_live_test.go's: real daemon, listener, Dispatch and OMP.
-// The reviewer's issue has no recorded pull request when the message is sent; the daemon creates
-// the claim at once and starts the reviewer's agent once the pull request is recorded.
+// condition 2, Verification v3 c-reviewer-waits). The rig is first_message_live_test.go's: real
+// daemon, listener, Dispatch and OMP. The reviewer's issue has no recorded pull request when the
+// message is sent; the daemon creates the claim at once and starts the reviewer's agent once the
+// pull request is recorded.
+//
+// Subtests in-keep and leaves-workflow run here on the full live rig.
+//
+// Subtests keep-ends and stale-copy (condition 2: the message's keep ends before the PR is
+// recorded, or becomes stale) need a controlled listener clock, which the live rig does not
+// supply: v3 allows "or a stand-in for it". Their stand-in is the listener suite
+// TestAKeptRoleCopyIsForwardedOrReturned in packages/envoy/cmd/listener/role_keep_hour_test.go:
+//   - subtest "e" (line ~900): a copy past its hour with no holder receives a dead letter.
+//   - subtest "m" (line ~1217): a stale copy (>2 h, no walk claimed it) also receives a dead
+//     letter — the fix this PR makes to keptDropStep (role_keep.go:1790-1799).
+//   - The control (daemon-go-tddtl): on the pre-fix code, subtest "m" failed because stale
+//     copies returned keptCopyEnd and sent no dead letter.
+// Both subtests run with -race in the integration race farm Job at this head.
 package daemon
 
 import (
