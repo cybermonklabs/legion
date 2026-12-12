@@ -47,7 +47,8 @@ name: CI job text-checks
 #
 # setup-bazel restores the repository cache ci-caches.yaml's bazel-repository job fills and the disk
 # cache its bazel job fills for this job's units (bazel/cache-fill.sh), and setup-go caches nothing
-# (`cache: false`), as in every job of ci.yaml.
+# (`cache: false`), as in every job of ci.yaml. The host go that the daemon's no-sandbox tests run
+# reads go-daemon, restored in a step of its own below, as typecheck reads it.
 #
 # The job's last step reports ci-ok for the caller: on a merge-group run this job's own result
 # decides, it posts the failing ci-ok at once (.github/actions/ci-ok-report), as every job of
@@ -123,12 +124,32 @@ jobs:
           persist-credentials: false
       # All three modules pin the same Go in their go.mod, so one install serves the three
       # directories below; packages/envoy's is the one this reads.
-      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+      - id: setup-go
+        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
           go-version-file: packages/envoy/go.mod
           go-download-base-url: https://go.dev/dl
           token: ''
           cache: false
+      # go-daemon, typecheck's family, on this job's runner (ubuntu-24.04-arm). The daemon's
+      # no-sandbox tests run the host go in the checkout: textcheck_claims_walk_test and
+      # textcheck_go_list_test load the daemon module with packages.Load, which type-checks its
+      # packages against the export data `go list -export` compiles for every package they import,
+      # and the family's arm64 leg compiles that data with typecheck's `go vet -tags e2e ./...`.
+      # On an empty build cache each load compiled the module's whole closure: the claims walk took
+      # 333 s at the median and the go list target 227 s, of the Bazel step's 465 s, on 40
+      # pull-request runs. Go keys each object by its inputs, so an older entry
+      # holds the objects of each package that did not change, and the load compiles the rest.
+      # Before setup-bazel, whose export-go-env runs `go env`, and before the module download
+      # below, since go makes the module files it writes read-only and tar cannot replace them.
+      # why: .github/ci-notes/ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/go/pkg/mod
+            ~/.cache/go-build
+          key: go-daemon-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}
+          restore-keys: ${{ format('go-daemon-{0}-{1}-', runner.os, runner.arch) }}
       - name: Set up Bazel
         uses: ./.github/actions/setup-bazel
         with:

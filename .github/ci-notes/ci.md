@@ -309,7 +309,8 @@ setup-go caches nothing here (`cache: false` on every step, the two check action
 included). The jobs that cache Go restore, in steps of their own, one of the families below with
 actions/cache/restore: go-daemon (typecheck, daemon-go, plugin-pack — which compiles internal/daemon's
 test binary with no race detector — step-models-chain, which compiles that
-package's test binary under the `e2e` tag, and pi-legion; the test job restored
+package's test binary under the `e2e` tag, pi-legion, and text-checks, whose host-go tests load
+the daemon module with packages.Load against the export data typecheck's vet compiles; the test job restored
 it while it ran the daemon's Go suite and does not now), go-docs (docs, and the build job
 of docs-pages.yaml, which saves it), go-envoy (envoy-e2e-local, envoy-session-stall and
 envoy-refill, which build the same listener and natsd, listener-server-change and

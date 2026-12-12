@@ -358,7 +358,9 @@ func TestSeedPopulatesIssueSessionsThroughTheTrigger(t *testing.T) {
 // writeFixtureEvents writes on database, named by what in its failures, the fixture
 // TestSeedPopulatesIssueSessionsThroughTheTrigger runs the seed's event writer on: one project and
 // one issue, whose rows it inserts as newSeedLockFixture does, and a run whose plan holds them and
-// two sessions (planSessions), sized at six events, over which it calls writeEvents.
+// two sessions (planSessions), sized at six events, over which it calls writeEvents. The run's
+// Legion plan is laid out at the same sizes, as seedRun.do lays it out, and so holds no worked
+// issue and no filing: writeEvents reads it for each event's actor and type.
 func writeFixtureEvents(t *testing.T, what string, database *store.Store) {
 	t.Helper()
 	ctx := context.Background()
@@ -378,12 +380,10 @@ func writeFixtureEvents(t *testing.T, what string, database *store.Store) {
 	plan := &seedPlan{
 		sizes:    fixture,
 		projects: []projectPlan{{Key: project}},
-		// The issue's row stands in triage, the column's default, and so does its plan, so
-		// planStatusMoves draws no move into another status.
-		issues: []issuePlan{{Key: issue, Project: 0, Status: model.IssueStatusTriage}},
+		issues:   []issuePlan{{Key: issue, Project: 0, Status: model.IssueStatusTriage}},
 	}
 	plan.planSessions()
-	run := &seedRun{database: database, sizes: fixture, out: io.Discard, plan: plan}
+	run := &seedRun{database: database, sizes: fixture, out: io.Discard, plan: plan, legion: newLegionPlan(fixture)}
 	if err := run.writeEvents(ctx); err != nil {
 		t.Fatalf("write the fixture's events on %s: %v", what, err)
 	}
@@ -635,7 +635,8 @@ func TestSeedOnTheSchemaBeforeTheExcerptOwedTable(t *testing.T) {
 
 func TestSeedReplyPlansInheritTheirOwnersAndAskThreads(t *testing.T) {
 	t.Parallel()
-	plan := newPlan(newSizes(testScale))
+	s := newSizes(testScale)
+	plan := newPlan(s, newLegionPlan(s))
 	var issueBlocks, projectBlocks int
 	for index, ask := range plan.asks {
 		if ask.BlockDoc < 0 {
@@ -681,10 +682,9 @@ func TestSeedReplyPlansInheritTheirOwnersAndAskThreads(t *testing.T) {
 
 // TestSeedRefusesAFilledDatabaseWithoutMigratingIt holds the seed to refusing a database that
 // already holds rows before it has written anything to it, its migrations included. A
-// --database-url that names a database in use by mistake is the case the order decides: the
-// ten migrations this release adds (20261101182419 to 20261101182522) have been run by no
-// release, and applying them to somebody else's database is not something the refusal that
-// follows takes back.
+// --database-url that names a database in use by mistake is the case the order decides: applying
+// this release's migrations to somebody else's database is not something the refusal that follows
+// takes back.
 //
 // Each case reads schema_migrations before and after, whole and in order. A database with no
 // Dispatch schema carries no such table, so "it did not change" is "it is still not there": a
@@ -963,6 +963,23 @@ var checksums = []struct {
 	{"search_term_totals", `project_key, items`},
 	{"search_items", `kind, id, project_key, issue_key, author::text, written_at, node_kind, node_id, name,
 		md5(text), md5(search::text)`},
+	// The Legion history (write_legion.go), and the two tables the events' triggers fill from
+	// the sessions it gives the log. A tuple's seq and an observation's id are in their samples
+	// for the reason the priority tuples' seq is.
+	{"legion_settings", `project, state_url, created_by::text, updated_at`},
+	{"legion_observations", `id, project, issue_key, field, value::text, observed_at`},
+	{"legion_current", `project, issue_key, field, value::text, observed_at`},
+	{"workflow_nodes", `kind, id, supertag, visibility, state, attributes::text, made_at, made_by::text, source_event`},
+	{"workflow_tuples", `seq, from_kind, from_id, kind, to_kind, to_id, at, who::text, source_event, asserted`},
+	{"issue_facts", `project_key, issue_key, opened_at, closed_at, hours_by_phase::text, work_hours, review_rounds,
+		root_key, tree_depth, slot_hours, waiting_reason, work_first_at, work_last_at, updated_at,
+		backlog_or_icebox_hours, queued_hours, started_at, merged_at, bars::text, idle_by_role::text,
+		slot_wait_hours, sent_back, implementing_after_first_review, testing_after_first_review, children,
+		repo, as_of, growth::text, written_build, plan_tuples, run_tuples`},
+	{"issue_facts_computed", `project_key, computed_at, computed_rows, computed_build`},
+	{"issue_filings", `issue_key, project_key, filed_at, filer_role, filer_issue, filer_phase, class, root_key, written_build`},
+	{"session_titles", `session_id, title, titled_at`},
+	{"issue_sessions", `issue_key, session_id, first_at`},
 }
 
 func assertSameChecksums(t *testing.T, first, second *store.Store) {

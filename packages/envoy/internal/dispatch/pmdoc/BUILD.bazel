@@ -31,8 +31,6 @@ go_library(
         "display_json.go",
         "display_places.go",
         "display_tree_version.go",
-        "display_tree_version_nohooks.go",
-        "display_tree_version_testhooks.go",
         "doc.go",
         "elements.go",
         "emphasis.go",
@@ -57,7 +55,6 @@ go_library(
         "nesting.go",
         "node.go",
         "node_exchange.go",
-        "nohooks.go",
         "panic.go",
         "parse.go",
         "pointers.go",
@@ -127,7 +124,6 @@ go_test(
     srcs = [
         "attribute_encodings_test.go",
         "attrs_heap_test.go",
-        "block_ids_hooks_test.go",
         "block_ids_test.go",
         "block_indexes_test.go",
         "block_path_test.go",
@@ -206,7 +202,6 @@ go_test(
         "parse_nul_test.go",
         "parse_test.go",
         "plain_tree_test.go",
-        "pointers_hooks_test.go",
         "pointers_test.go",
         "position_test.go",
         "proof_writer_lists_test.go",
@@ -232,7 +227,6 @@ go_test(
         "schema_order_test.go",
         "schema_test.go",
         "span_escape_test.go",
-        "staged_nohooks_test.go",
         "strikethrough_test.go",
         "strip_anchor_marks_test.go",
         "sublist_opening_with_a_block_test.go",
@@ -240,7 +234,7 @@ go_test(
         "tasks_test.go",
         "timed_row_test.go",
         "token_test.go",
-        "typed_blocks_hooks_test.go",
+        "typed_block_parity_test.go",
         "typed_blocks_test.go",
         "typed_nesting_test.go",
         "typed_splice_test.go",
@@ -412,7 +406,8 @@ filegroup(
 # the schema files, the fixture table for tests/live-headless-parity.test.ts, the hard-break
 # grid for tests/hard-break-before-html.test.ts, the directive-like text table for
 # tests/directive-like-text.test.ts, the paragraph line verdicts table for
-# tests/paragraph-line-verdicts.test.ts, and the span escape table for tests/span-escape.test.ts.
+# tests/paragraph-line-verdicts.test.ts, the span escape table for tests/span-escape.test.ts, and
+# the typed-block parity table for tests/typed-block-parity.test.ts.
 # keep
 filegroup(
     name = "reads_proof_editor",
@@ -422,6 +417,7 @@ filegroup(
         "testdata/hard-break-before-html-grid.json",
         "testdata/paragraph-line-verdicts.json",
         "testdata/span-escape.json",
+        "testdata/typed-block-parity.json",
     ],
     visibility = ["//packages/proof-editor:__pkg__"],
 )
