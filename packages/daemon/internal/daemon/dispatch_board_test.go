@@ -455,6 +455,9 @@ func (b *liveDispatch) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 	case req.Method == http.MethodPost && key != "" && path == "/api/v1/issues/"+key+"/artifacts":
 		b.takeCloseWait(key, req, w)
 	case req.Method == http.MethodPost && strings.HasSuffix(path, "/messages"):
+		if idempotencyKey := req.Header.Get(dispatch.IdempotencyKeyHeader); idempotencyKey != "" {
+			w.Header().Set(dispatch.IdempotencyKeyHeader, idempotencyKey)
+		}
 		b.record(liveDispatchWrite{Issue: key, Body: b.decode(req, w)}, w)
 	case req.Method == http.MethodPost && key != "" && path == "/api/v2/issues/"+key+"/status-writes":
 		b.takeStatusWrite(key, true, req, w)

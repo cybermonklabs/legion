@@ -1161,7 +1161,7 @@ func (ControllerTick) namedIssue() (string, bool) { return "", false }
 // EntrySweep is the daemon's periodic convergence of the phase entries, applied as a synthetic
 // fact every entrySweepInterval by the workflow runtime's own ticker (internal/daemon's
 // tickEntrySweep) and never decoded from an event. Admission sends each role that is behind
-// the entry its phases row names that entry's work (admit.Admission.convergeEntries).
+// the entry its phases row names that entry's work (admit.operation.convergeEntries).
 // Workflow also ends a deferred technical review's wait after its deadline.
 //
 // It carries nothing, because the difference it closes is one the record already holds and the
@@ -1246,7 +1246,7 @@ func (SignalDeadline) namedIssue() (string, bool) { return "", false }
 // made it, in a pause's actor shape, why and when. The routes leave Change.Project empty: admission
 // writes its own project there. Admission is its one handler: it appends the change
 // (store.RecordP0BoundChangeTx) and then runs the admission pass whatever it wrote, in the same
-// transaction, so the bound is in force from that pass on (admit.Admission.applyFact). The workflow
+// transaction, so the bound is in force from that pass on (admit.operation.applyFact). The workflow
 // engine and the blockers mirror do nothing for it.
 type P0BoundChanged struct {
 	Change store.P0BoundChange
@@ -1649,12 +1649,14 @@ type PullRequestMerged struct {
 func (PullRequestMerged) namedIssue() (string, bool) { return "", false }
 
 // PullRequestClosed records GitHub's unmerged close observation: the head the pull request closed
-// at, and its updated_at, which orders the close against a reopen and the synchronizes before it.
+// at, its updated_at, which orders the close against a reopen and the synchronizes before it, and
+// its closed_at (ClosedAt), which is when GitHub closed the pull request.
 type PullRequestClosed struct {
 	Repo      string
 	Number    int
 	HeadSHA   string
 	UpdatedAt time.Time
+	ClosedAt  time.Time
 }
 
 func (PullRequestClosed) namedIssue() (string, bool) { return "", false }
@@ -2033,8 +2035,10 @@ type HandoffComplete struct {
 	// Entry is the entry of the role's phase the completing claim serves (the claim's
 	// ServingEntry, or the held task's on the route's fallback): the one value the route's entry
 	// fence reads. The workflow judges it again on the role's phases row under the fact's lock,
-	// with the same rule (EntryFence). 0 where the claim serves no entry, which is judged by
-	// neither.
+	// with the same rule (EntryFence), and holds a review step's commit to it: only a
+	// completion of the entry that stands, on a row that holds that entry's task, moves the step's
+	// reviewed commit. 0 where the claim serves no entry, which is judged by neither and moves no
+	// commit.
 	Entry int64
 }
 
@@ -2056,6 +2060,12 @@ type BackwardMove struct {
 	By         claim.Token
 	Generation uint64
 	Entry      record.StepEntry
+	// ReturnTo is the step of the issue's running task the move names as the one it returns to:
+	// its place in the task, 1 for its first. A move that names one goes to that place, judged as
+	// a failed step's returnTo is (workflow's returnStep), and its To must be the phase that step
+	// runs as. 0 names none, and the move goes to the one earlier place of its task that runs as
+	// To.
+	ReturnTo int
 	// Task is the task of the issue's plan the move is of: for the owner's move, the task it names
 	// or the one task at accepting where it names none (workflow's actScope); for a phase worker's
 	// move, the task of the step its claim's agent runs (api's taskOfAgent). "" for an issue with
@@ -2689,11 +2699,11 @@ type ClaimReady struct {
 func (f ClaimReady) namedIssue() (string, bool) { return f.Issue, true }
 
 // TaskConfirmed is a role's agent taking the work the daemon gave it: a turn of its pending
-// delivery started (supervise's confirmCarrying). The workflow changes nothing on it; admission's
-// pass rule (admit.Admission.Apply) runs the pass on it whatever it wrote, since it stands for the
-// confirmation the supervisor wrote outside the fact, so a root whose wait was held because its
-// architect had not yet taken its task is decided here rather than at the next tick (workflow's
-// ReconcileAwaiting).
+// delivery started (supervise's confirmCarrying). The workflow changes nothing on it; admission
+// owes a pass on it whatever it wrote (admit.Admission.applyFact), since it stands for the
+// confirmation the supervisor wrote outside the fact. So a root whose wait was held because its
+// architect had not yet taken its task is decided at the owed pass (OwedPass, within one rest)
+// rather than at the next tick (workflow's ReconcileAwaiting).
 type TaskConfirmed struct {
 	Issue      string
 	Role       claim.Role
@@ -3522,9 +3532,9 @@ const StaleEntryInstruction = "End this turn without completing. The task of the
 // record names the phase it is of, and the refusals below the fence hold the completion to it —
 // the record is this issue's, of the phase's word, at the version reported (api's handoffRecord,
 // HANDOFF_RECORD_MISMATCH), and is not the one the role named for its previous phase (the
-// workflow's HANDOFF_NOT_NEW). Retro and merging end with no record at all, so a completion of
-// theirs carries nothing that says which entry's work it is, whatever its commit reads, and it is
-// refused. Its clause says that and names no head, because no head such a completion reported
+// workflow's HANDOFF_NOT_NEW). Retro, merging and step end with no record at all, so a completion
+// of theirs carries nothing that says which entry's work it is, whatever its commit reads, and it
+// is refused. Its clause says that and names no head, because no head such a completion reported
 // on could have taken it — a clause naming the two heads would answer a worker refused at the very
 // head the record holds with the one reading under which a completion is taken. The move that
 // raised the entry is left unsaid there too: the missing record refuses that completion whatever
