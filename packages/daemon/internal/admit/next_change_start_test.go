@@ -238,7 +238,7 @@ func TestTheRetryOfANextChangesStoppedFirstWorkerStartsAtTheBranch(t *testing.T)
 			t.Fatalf("the starts %s owes after the pass = %+v, want none: the pass ends a start the stop of its worker outlived, which is the row's own premise", row.key, owed)
 		}
 		retry := intake.RestartPhase{Issue: row.key, Role: role}
-		result, err := intake.ApplyFact(context.Background(), pool, "api", "retry-"+row.key, retry, admission.engine, admission)
+		result, err := intake.ApplyFact(context.Background(), countedFixturePool(pool), "api", "retry-"+row.key, retry, admission.engine, admission)
 		if err != nil || result.Refusal != nil {
 			t.Fatalf("the operator's retry of %s's %s = %+v, %v; want it applied", row.key, retry.Role, result.Refusal, err)
 		}
@@ -360,7 +360,7 @@ func TestALaterEntryOfTheSameRoleStartsNowhereOnceTheBranchStartRan(t *testing.T
 			continue
 		}
 		retry := intake.RestartPhase{Issue: row.key, Role: role}
-		result, err := intake.ApplyFact(context.Background(), pool, "api", "retry-"+row.key, retry, admission.engine, admission)
+		result, err := intake.ApplyFact(context.Background(), countedFixturePool(pool), "api", "retry-"+row.key, retry, admission.engine, admission)
 		if err != nil || result.Refusal != nil {
 			t.Fatalf("the operator's retry of %s's %s = %+v, %v; want it applied", row.key, retry.Role, result.Refusal, err)
 		}

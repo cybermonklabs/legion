@@ -257,7 +257,7 @@ func TestTheEndOfARunReadsNoOtherIssuesRuns(t *testing.T) {
 		})
 		counter := &statementCounter{}
 		counted := countedPool(t, pool, counter)
-		if _, err := intake.ApplyFact(context.Background(), counted, "dispatch", "park-planning", intake.DispatchIssue{Key: planning, ResolvedRepo: "acme/widgets", Seq: 4,
+		if _, err := intake.ApplyFact(context.Background(), countedFixturePool(counted), "dispatch", "park-planning", intake.DispatchIssue{Key: planning, ResolvedRepo: "acme/widgets", Seq: 4,
 			Type: "issue.updated", Status: "backlog", Title: planning, Parent: finishedRoot, Rank: "B", HandedOver: true}, engine); err != nil {
 			t.Fatalf("park %s: %v", planning, err)
 		}

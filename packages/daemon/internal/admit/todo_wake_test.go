@@ -208,7 +208,7 @@ func TestATodoWakeIntentAndItsPaymentRollBackWithTheirFacts(t *testing.T) {
 				seedSlotted(t, pool, "LEGION-RUNNING", "A")
 			}
 			abort := errors.New("abort after admission")
-			if _, err := intake.ApplyFact(context.Background(), pool, "dispatch", "todo", unlabelledTodo("LEGION-1"),
+			if _, err := intake.ApplyFact(context.Background(), countedFixturePool(pool), "dispatch", "todo", unlabelledTodo("LEGION-1"),
 				engineStub{}, admission, abortTodoFact{abort}); !errors.Is(err, abort) {
 				t.Fatalf("aborted event returned %v, want %v", err, abort)
 			}
@@ -218,7 +218,7 @@ func TestATodoWakeIntentAndItsPaymentRollBackWithTheirFacts(t *testing.T) {
 			}
 			applyUnsettled(t, pool, "dispatch", "todo", unlabelledTodo("LEGION-1"), engineStub{}, admission)
 			held := assertTodoWakeRow(t, pool, "LEGION-1", fixedNow, record.TodoHeldAt)
-			if _, err := intake.ApplyFact(context.Background(), pool, "owed-pass", "pay", intake.OwedPass{},
+			if _, err := intake.ApplyFact(context.Background(), countedFixturePool(pool), "owed-pass", "pay", intake.OwedPass{},
 				admission, abortTodoFact{abort}); !errors.Is(err, abort) {
 				t.Fatalf("aborted payment returned %v, want %v", err, abort)
 			}

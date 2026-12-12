@@ -17,6 +17,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testrank"
 )
 
+func countedFixturePool(pool store.TxPool) store.TxPool {
+	return testpg.Counted(pool)
+}
+
 // applyRankedFact applies a committed fact as the daemon does and then settles every admission
 // among handlers as the daemon's timer and rank reader would (settleAdmission): the pass the fact
 // owes runs (intake.OwedPass), and the separate reads of the rank it asks for answer. So an

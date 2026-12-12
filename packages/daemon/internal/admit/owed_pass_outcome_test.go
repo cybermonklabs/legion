@@ -47,7 +47,7 @@ func second(n int) time.Time { return fixedNow.Add(time.Duration(n) * time.Secon
 // daemon's one pool wait for each other, and reaches the database past the proxy, so it commits
 // while the proxy refuses every connection and the first fact's hooks still wait for the store.
 type sharedTurn struct {
-	*pgxpool.Pool
+	*store.Pool
 	turns *store.Pool
 }
 
@@ -81,7 +81,7 @@ func newOutcomeRig(t *testing.T) *outcomeRig {
 	admission.now = clock.Now
 	logs := &testlog.Buffer{}
 	admission.log = slog.New(slog.NewJSONHandler(logs, nil))
-	r := &outcomeRig{direct: direct, faulted: faulted, shared: sharedTurn{Pool: direct, turns: faulted}, fault: fault,
+	r := &outcomeRig{direct: direct, faulted: faulted, shared: sharedTurn{Pool: store.NewPool(direct), turns: faulted}, fault: fault,
 		admission: admission, timer: timed(admission), clock: clock, logs: logs}
 	seedWaiting(t, direct, outcomeRoot, "A")
 	return r
@@ -119,7 +119,7 @@ func (r *outcomeRig) tick(id string, handlers ...intake.Handler) <-chan error {
 func applying(pool store.TxPool, source, id string, fact intake.Fact, handlers ...intake.Handler) <-chan error {
 	done := make(chan error, 1)
 	go func() {
-		_, err := intake.ApplyFact(context.Background(), pool, source, id, fact, handlers...)
+		_, err := intake.ApplyFact(context.Background(), testpg.Counted(pool), source, id, fact, handlers...)
 		done <- err
 	}()
 	return done
@@ -552,7 +552,7 @@ func TestAJoinedPassIsRestedFromOnlyWhereItsSavepointKeptIt(t *testing.T) {
 
 			r.clock.Set(second(1))
 			fired := r.fault.Cut(outcomeFactMatch, testdb.CutAfterCommitRefusing)
-			err := store.Transact(context.Background(), r.faulted, func(ctx context.Context, tx pgx.Tx) error {
+			err := store.Transact(pg.InClass(context.Background(), pg.ClassFacts), r.faulted, func(ctx context.Context, tx pgx.Tx) error {
 				if _, err := record.NewStore().MarkProcessed(ctx, tx, "test", "the-outer-transaction"); err != nil {
 					return err
 				}

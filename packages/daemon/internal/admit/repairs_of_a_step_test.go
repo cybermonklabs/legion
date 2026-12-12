@@ -155,7 +155,7 @@ func TestEachRepairStartsTheStepOfItsOwnClaimAndRow(t *testing.T) {
 			}},
 		{name: "the boot's resume of a suspended claim", second: supervise.StateSuspended, by: supervise.SuspendedByDaemon,
 			repair: func(t *testing.T, pool *pgxpool.Pool, _, numbered claim.Token) {
-				if _, err := intake.ApplyFact(context.Background(), pool, "daemon", "boot:LEGION:1", intake.DaemonBooted{Boot: 1}, twoStepsEngine()); err != nil {
+				if _, err := intake.ApplyFact(context.Background(), countedFixturePool(pool), "daemon", "boot:LEGION:1", intake.DaemonBooted{Boot: 1}, twoStepsEngine()); err != nil {
 					t.Fatalf("apply the boot: %v", err)
 				}
 				wantsTheSecondStepsStart(t, pool, numbered, "the boot's resume")
@@ -164,7 +164,7 @@ func TestEachRepairStartsTheStepOfItsOwnClaimAndRow(t *testing.T) {
 			repair: func(t *testing.T, pool *pgxpool.Pool, _, numbered claim.Token) {
 				steppedAt(t, pool, numbered, silent)
 				fact := intake.WorkerSilent{Issue: twoStepsKey, Role: claim.RoleReviewer, Claim: numbered, Generation: 1, LastStep: silent, Bound: silenceBound}
-				if _, err := intake.ApplyFact(context.Background(), pool, "supervise", "worker-silent-two-steps", fact, twoStepsEngine()); err != nil {
+				if _, err := intake.ApplyFact(context.Background(), countedFixturePool(pool), "supervise", "worker-silent-two-steps", fact, twoStepsEngine()); err != nil {
 					t.Fatalf("apply the silence of %s: %v", numbered, err)
 				}
 				wantsTheSecondStepsStart(t, pool, numbered, "the silence repair")
