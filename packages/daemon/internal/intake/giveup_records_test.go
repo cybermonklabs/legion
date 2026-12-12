@@ -97,6 +97,9 @@ func (p *failingRecordPool) BeginTx(ctx context.Context, options pgx.TxOptions) 
 	return &failingRecordTx{Tx: tx, pool: p}, nil
 }
 
+// Project is the project of the pool p wraps (wrappedProject).
+func (p *failingRecordPool) Project() string { return wrappedProject(p.TxPool) }
+
 // refuses says whether sql is a statement p refuses now, and counts it when it is.
 func (p *failingRecordPool) refuses(sql string) bool {
 	if !strings.Contains(sql, "intake_failures") || !p.refuse.Load() {
