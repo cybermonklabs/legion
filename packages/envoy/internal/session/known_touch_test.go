@@ -311,6 +311,12 @@ type touchWriteKV struct {
 }
 
 func (kv *touchWriteKV) Update(key string, value []byte, revision uint64) (uint64, error) {
+	return kv.update(key, func() (uint64, error) { return kv.KeyValue.Update(key, value, revision) })
+}
+
+// update counts a conditional write of key, through the legacy handle or the jetstream twin
+// (touchWriteJS), measures how many run at once, runs before ahead of it, and then makes it.
+func (kv *touchWriteKV) update(key string, write func() (uint64, error)) (uint64, error) {
 	kv.calls.Add(1)
 	active := kv.active.Add(1)
 	defer kv.active.Add(-1)
@@ -319,7 +325,7 @@ func (kv *touchWriteKV) Update(key string, value []byte, revision uint64) (uint6
 	if kv.before != nil {
 		kv.before(key)
 	}
-	return kv.KeyValue.Update(key, value, revision)
+	return write()
 }
 
 func TestATouchThatAnotherWriteBeatsKeepsTheOtherWrite(t *testing.T) {

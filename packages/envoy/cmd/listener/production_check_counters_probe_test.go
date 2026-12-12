@@ -102,7 +102,14 @@ func (p *bucketWriteProbe) Delete(key string, opts ...nats.DeleteOpt) error {
 	_, err := p.write("Delete", key, nil, func() (uint64, error) { return 0, p.KeyValue.Delete(key, opts...) })
 	return err
 }
-func (p *bucketWriteProbe) wrap(kv nats.KeyValue) nats.KeyValue { p.KeyValue = kv; return p }
+
+// wrap installs p over kv: over its legacy handle, and as its jetstream twin (bucketWriteProbeJS)
+// over the jetstream handle a write under its caller's context goes through (watchHandleFor), on
+// kv's own connection.
+func (p *bucketWriteProbe) wrap(kv bus.KeyValue) bus.KeyValue {
+	p.KeyValue = kv.Legacy()
+	return bus.NewKeyValue(p, watchHandleFor(p, kv.WatchHandle()), kv.Streams())
+}
 
 // A probe's callbacks (beforeUpdate, beforeSend, answer, after and read) run inside the bucket
 // call they wrap, which bus.BoundedOn makes on a goroutine of its own and waits on for its answer,

@@ -129,7 +129,12 @@ type knownLeaderReads struct {
 
 var errKnownLeaderUnopened = errors.New("the row's handle of the known-session bucket's leader is not open yet")
 
-func (k *knownLeaderReads) wrap(kv natsgo.KeyValue) natsgo.KeyValue { k.KeyValue = kv; return k }
+// wrap installs k over kv's legacy handle, which bus.KeyValue asks for each leader read
+// (bus.LeaderReads); k holds no write, so kv's jetstream handle stays as it is.
+func (k *knownLeaderReads) wrap(kv bus.KeyValue) bus.KeyValue {
+	k.KeyValue = kv.Legacy()
+	return bus.NewKeyValue(k, kv.WatchHandle(), kv.Streams())
+}
 
 // open opens the handle each leader read is answered through, on a connection of the row's own,
 // once the store has opened the bucket.

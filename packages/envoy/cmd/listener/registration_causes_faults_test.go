@@ -5,6 +5,7 @@ import (
 	"sync"
 
 	natsgo "github.com/nats-io/nats.go"
+	"github.com/sjawhar/envoy/internal/bus"
 )
 
 // errCausePlantedRead is what a planted bucket read fails with.
@@ -20,7 +21,12 @@ type causeReadFault struct {
 	taken int
 }
 
-func (f *causeReadFault) wrap(kv natsgo.KeyValue) natsgo.KeyValue { f.KeyValue = kv; return f }
+// wrap installs f over kv's legacy handle, which a store's reads go through; f holds no write, so
+// kv's jetstream handle stays as it is.
+func (f *causeReadFault) wrap(kv bus.KeyValue) bus.KeyValue {
+	f.KeyValue = kv.Legacy()
+	return bus.NewKeyValue(f, kv.WatchHandle(), kv.Streams())
+}
 
 func (f *causeReadFault) arm(key string, err error) {
 	f.mu.Lock()
@@ -48,8 +54,8 @@ func (f *causeReadFault) Get(key string) (natsgo.KeyValueEntry, error) {
 }
 
 // causeWriteFault is a bucket handle whose next write of one key - a put, a create or an update at
-// a revision - fails with the error armed for it, sending nothing; every other call is the
-// embedded handle's.
+// a revision, through it or its jetstream twin (causeWriteFaultJS) - fails with the error armed for
+// it, sending nothing; every other call is the embedded handle's.
 type causeWriteFault struct {
 	natsgo.KeyValue
 	mu    sync.Mutex
@@ -58,7 +64,12 @@ type causeWriteFault struct {
 	taken int
 }
 
-func (f *causeWriteFault) wrap(kv natsgo.KeyValue) natsgo.KeyValue { f.KeyValue = kv; return f }
+// wrap installs f over kv: over its legacy handle, and as its jetstream twin (causeWriteFaultJS)
+// over the jetstream handle a write under its caller's context goes through (watchHandleFor).
+func (f *causeWriteFault) wrap(kv bus.KeyValue) bus.KeyValue {
+	f.KeyValue = kv.Legacy()
+	return bus.NewKeyValue(f, watchHandleFor(f, kv.WatchHandle()), kv.Streams())
+}
 
 func (f *causeWriteFault) arm(key string, err error) {
 	f.mu.Lock()

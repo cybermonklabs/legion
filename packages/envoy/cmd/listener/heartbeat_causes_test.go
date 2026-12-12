@@ -521,9 +521,11 @@ type olderFilterRead struct {
 	reads atomic.Int32
 }
 
-func (k *olderFilterRead) wrap(kv natsgo.KeyValue) natsgo.KeyValue {
-	k.KeyValue = kv
-	return k
+// wrap installs k over kv's legacy handle, which the interest registry's reads go through; k holds
+// no write, so kv's jetstream handle stays as it is.
+func (k *olderFilterRead) wrap(kv bus.KeyValue) bus.KeyValue {
+	k.KeyValue = kv.Legacy()
+	return bus.NewKeyValue(k, kv.WatchHandle(), kv.Streams())
 }
 
 func (k *olderFilterRead) Get(key string) (natsgo.KeyValueEntry, error) {
