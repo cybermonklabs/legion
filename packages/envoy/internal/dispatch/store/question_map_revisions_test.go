@@ -3,7 +3,6 @@ package store_test
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"maps"
 	"regexp"
@@ -14,6 +13,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	pgparser "github.com/wasilibs/go-pgquery/parser"
@@ -1266,9 +1266,8 @@ func TestBumpsOfSharedDocumentsInOppositeOrdersBothCommit(t *testing.T) {
 	wg.Wait()
 	close(errs)
 	for err := range errs {
-		var pgErr *pgconn.PgError
-		if errors.As(err, &pgErr) && pgErr.Code == "40P01" {
-			t.Fatalf("deadlock (40P01): %v", err)
+		if store.ReadSQLState(err).Is(pgerrcode.DeadlockDetected) {
+			t.Fatalf("deadlock (%s): %v", pgerrcode.DeadlockDetected, err)
 		}
 		t.Fatalf("opposite-order bump failed: %v", err)
 	}

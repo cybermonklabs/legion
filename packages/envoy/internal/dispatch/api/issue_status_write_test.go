@@ -9,7 +9,6 @@ package api
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"io/fs"
 	"net/http"
 	"net/http/httptest"
@@ -19,7 +18,7 @@ import (
 	"testing"
 
 	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgerrcode"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
@@ -666,10 +665,10 @@ func TestAMarkedStatusWriteReusingAUUIDIsRefusedStillAfterTheWayBackOfItsTableRe
 		t.Fatalf("read %s: %v", eventWriteIDsDown, err)
 	}
 	_, err = database.Pool.Exec(ctx, string(down))
-	var refusal *pgconn.PgError
-	if !errors.As(err, &refusal) || refusal.Code != "55000" ||
-		!strings.Contains(refusal.Message, "the events that carry them stay") || !strings.Contains(refusal.Message, "a second event") {
-		t.Fatalf("the way back over the UUID's row: %v, want SQLSTATE 55000 saying the events that carry the UUIDs stay and a copy would land on a second event", err)
+	refusal := store.ReadSQLState(err)
+	if !refusal.Is(pgerrcode.ObjectNotInPrerequisiteState) ||
+		!strings.Contains(refusal.PgError().Message, "the events that carry them stay") || !strings.Contains(refusal.PgError().Message, "a second event") {
+		t.Fatalf("the way back over the UUID's row: %v, want SQLSTATE "+pgerrcode.ObjectNotInPrerequisiteState+" saying the events that carry the UUIDs stay and a copy would land on a second event", err)
 	}
 	r.requireOneRow(t)
 	var recorded bool

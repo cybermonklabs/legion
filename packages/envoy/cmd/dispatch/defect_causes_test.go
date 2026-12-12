@@ -25,7 +25,6 @@ import (
 	"net/http"
 	"net/url"
 	"os"
-	"os/exec"
 	"slices"
 	"strings"
 	"testing"
@@ -36,6 +35,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testbaseline"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 	"github.com/sjawhar/envoy/testcheckout"
 )
@@ -306,14 +306,7 @@ func defectsServerCommit(t *testing.T, process *dispatchProcess) string {
 // then records no pass.
 func defectsCheckoutCommit(t *testing.T) string {
 	t.Helper()
-	cmd := exec.Command("git", "rev-parse", "--verify", "--quiet", "HEAD")
-	cmd.Dir = testcheckout.Dir(t)
-	out, err := cmd.Output()
-	commit := strings.TrimSpace(string(out))
-	if err != nil || commit == "" {
-		t.Fatalf("reading the commit this checkout stands on failed: git rev-parse --verify HEAD in %q: %v", cmd.Dir, err)
-	}
-	return commit
+	return testbaseline.Git(t, testcheckout.Dir(t), "rev-parse", "--verify", "--quiet", "HEAD")
 }
 
 // defectsDatabase creates an empty database on the test server for the build
