@@ -31,8 +31,9 @@ Change the source and regenerate; never edit these by hand.
   `src/dispatch-api-history-absent.ts`, which only the api package's tests compile),
   `listenerwire/legion_project_token_generated.go` (`LegionProjectToken` and
   `ProjectWakeSubject`, from `src/legion-roles.ts` and `src/envoy-native-subjects.ts`),
-  `listenerwire/native/subjects_generated.go`, `records_generated.go` and `frames_generated.go`
-  (the words and bounds of `src/envoy-native-*.ts`, whose vectors are in `fixtures/envoy-native/`),
+  `listenerwire/native/subjects_generated.go`, `records_generated.go`, `frames_generated.go` and
+  `token_generated.go` (the words and bounds of `src/envoy-native-*.ts`, whose vectors are in
+  `fixtures/envoy-native/`),
   `listenerwire/catchup_generated.go` (the catch-up wire's closed lists, bounds, export list,
   struct types and field tables, from `src/envoy-catchup.ts` and `src/envoy-catchup-shapes.ts`,
   whose vectors are in `packages/envoy/listenerwire/testdata/catchup/`), and here
