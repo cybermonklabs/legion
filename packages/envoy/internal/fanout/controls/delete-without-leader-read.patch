@@ -1,0 +1,18 @@
+Control delete-without-leader-read of fanout-v-engine: a refresh deletes the version at the sequence
+the owner recorded, by that sequence alone, with no read at the stream's leader first, so after a
+restart of the stream it deletes whatever message holds that sequence now.
+It must fail TestFanoutDeletesOnlyOlderVersionsOfItsOwnFenceSubjects, a fence-version row:
+  go -C packages/envoy test -tags natslive -count=1 -run '^TestFanoutDeletesOnlyOlderVersionsOfItsOwnFenceSubjects$' ./internal/fanout/store/
+
+--- a/packages/envoy/internal/fanout/store/owner.go
++++ b/packages/envoy/internal/fanout/store/owner.go
+@@ -325,6 +325,9 @@ func (o *Owner) RefreshFences(ctx context.Context) error {
+ 		{copyFenceOf(o.cfg.Partition), &record.CopyFenceSeq},
+ 		{mailboxFenceOf(o.cfg.Partition), &record.MailboxFenceSeq},
+ 	} {
++		// Control delete-without-leader-read: the refresh deletes the version at the sequence the
++		// owner recorded, by that sequence alone, with no read at the stream's leader first.
++		_ = deleteBySequence(ctx, o.h.js, fence.f.Stream, *fence.seq)
+ 		version := listenerwire.FanoutFence{Term: o.term, Holder: o.cfg.Holder, Phase: listenerwire.FanoutPhaseActive}
+ 		seq, err := install(ctx, o.h.js, fence.f, version, o.log)
+ 		if err != nil {

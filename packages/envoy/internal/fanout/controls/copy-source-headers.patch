@@ -1,0 +1,30 @@
+Control copy-source-headers of fanout-v-engine: the source's header block reaches the copy beside
+the rebuilt one, each header fan-out's builder does not write.
+It must fail TestACopyOfASourceWithA64KiBHeaderBlockCarriesABoundedRebuiltHeader:
+  go -C packages/envoy test -tags natslive -count=1 -run '^TestACopyOfASourceWithA64KiBHeaderBlockCarriesABoundedRebuiltHeader$' ./internal/fanout/store/
+
+--- a/packages/envoy/internal/fanout/store/copy.go
++++ b/packages/envoy/internal/fanout/store/copy.go
+@@ -233,7 +233,21 @@ func (w *CopyWriter) copyOf(write protocol.Write, src protocol.Source) (mailboxW
+ 		id:      copyID,
+ 		header: func(identity string, fenceSeq uint64, nonce string) (native.Headers, error) {
+ 			in.MailboxStreamID, in.FenceSeq, in.Nonce = identity, fenceSeq, nonce
+-			return native.BuildFanoutCopyHeader(in)
++			headers, err := native.BuildFanoutCopyHeader(in)
++			// Control copy-source-headers: the source's header block reaches the copy beside the
++			// rebuilt one, each header the builder does not write.
++			built := map[string]bool{}
++			for _, field := range headers {
++				built[field.Name] = true
++			}
++			for name, values := range src.Header {
++				for _, value := range values {
++					if !built[name] {
++						headers = append(headers, native.HeaderField{Name: name, Value: value})
++					}
++				}
++			}
++			return headers, err
+ 		},
+ 		data: src.Data,
+ 		ours: func(msg *jetstream.RawStreamMsg) bool {

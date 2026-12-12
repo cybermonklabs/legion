@@ -1,0 +1,27 @@
+Control pass-source-digest of fanout-v-engine: a valid-looking Envoy-Publication-Digest the source
+supplies passes to the copy in place of the digest the shared function recomputes.
+It must fail TestTheCopyDigestIsRecomputedOverAValidLookingSourceDigest:
+  go -C packages/envoy test -tags natslive -count=1 -run '^TestTheCopyDigestIsRecomputedOverAValidLookingSourceDigest$' ./internal/fanout/store/
+
+--- a/packages/envoy/internal/fanout/store/copy.go
++++ b/packages/envoy/internal/fanout/store/copy.go
+@@ -233,7 +233,18 @@ func (w *CopyWriter) copyOf(write protocol.Write, src protocol.Source) (mailboxW
+ 		id:      copyID,
+ 		header: func(identity string, fenceSeq uint64, nonce string) (native.Headers, error) {
+ 			in.MailboxStreamID, in.FenceSeq, in.Nonce = identity, fenceSeq, nonce
+-			return native.BuildFanoutCopyHeader(in)
++			headers, err := native.BuildFanoutCopyHeader(in)
++			// Control pass-source-digest: a valid-looking Envoy-Publication-Digest the source
++			// supplies passes to the copy in place of the recomputed one.
++			stated := nats.Header(src.Header).Get(native.HeaderPublicationDigest)
++			if _, parseErr := native.ParsePublicationDigest(stated); parseErr == nil {
++				for i := range headers {
++					if headers[i].Name == native.HeaderPublicationDigest {
++						headers[i].Value = stated
++					}
++				}
++			}
++			return headers, err
+ 		},
+ 		data: src.Data,
+ 		ours: func(msg *jetstream.RawStreamMsg) bool {

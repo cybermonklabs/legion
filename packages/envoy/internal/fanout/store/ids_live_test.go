@@ -1,0 +1,383 @@
+//go:build natslive
+
+package store_test
+
+import (
+	"fmt"
+	"slices"
+	"strings"
+	"testing"
+
+	natsgo "github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
+
+	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/fanout/protocol"
+	"github.com/sjawhar/envoy/internal/fanout/store"
+	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/sjawhar/envoy/listenerwire/native"
+)
+
+// idForm is the Nats-Msg-Id a write kind's writes carry.
+type idForm string
+
+const (
+	// idDerived is envoy-fanout: and the write's copy or marker id.
+	idDerived idForm = "envoy-fanout: and its copy or marker id"
+	// idNone is no Nats-Msg-Id at all.
+	idNone idForm = "none"
+)
+
+// writeKindRow is one write kind's row: the id form its writes carry and the one condition each
+// keeps, and how the test makes one write of the kind through the code that writes it.
+type writeKindRow struct {
+	form idForm
+	// condition names the subject whose last sequence the write expects.
+	condition string
+	// write makes one write of the kind and answers the stored message, the id its Nats-Msg-Id must
+	// name after envoy-fanout: (for idDerived), and the subject and sequence its condition must
+	// name, the subject "" where it is the write's own.
+	write func(t *testing.T) (msg *jetstream.RawStreamMsg, id, subject string, seq uint64)
+	// pending names the plan's task whose code writes the kind, where no code writes it yet.
+	pending string
+}
+
+// Every kind of write the prototypes make, in a closed list, has a row naming its id form and its
+// condition, and a write of each kind, made through the code that writes it and read back at its
+// stream's leader, carries that id form and that condition: a session copy and each marker kind
+// under envoy-fanout: and its copy or marker id, conditional on the partition's mailbox fence;
+// each fence record with no Nats-Msg-Id, conditional on its own subject's last sequence. The
+// control records of the authority writer and of absence retirement are rows whose writer the
+// plan's task f-control builds; each is skipped by name until then.
+func TestEveryFanoutWriteKindHasItsIdFormAndCondition(t *testing.T) {
+	w := startWorld(t)
+	const p = 0
+	a, _, _ := w.acquire(t, 0, config(p, holderA))
+	cw := writerOf(t, a, 0)
+	sidB, ctxB := sid(p), ctxN(1)
+	mailbox := mailboxOf(t, sidB, ctxB)
+	notifications, mailboxes := w.streamID(t, bus.Stream), w.streamID(t, native.MailboxStream)
+	source := w.storedSource(t, w.source(t, p))
+
+	mailboxFenced := func(write func(t *testing.T) (uint64, string)) func(t *testing.T) (*jetstream.RawStreamMsg, string, string, uint64) {
+		return func(t *testing.T) (*jetstream.RawStreamMsg, string, string, uint64) {
+			seq, id := write(t)
+			return w.messageAt(t, native.MailboxStream, seq), id, native.MailboxFenceSubject(p), a.MailboxFence().Seq
+		}
+	}
+	marker := func(m store.Marker, in native.FanoutMarker) writeKindRow {
+		in.MailboxSubject = mailbox
+		return writeKindRow{
+			form: idDerived, condition: "the partition's mailbox fence",
+			write: mailboxFenced(func(t *testing.T) (uint64, string) {
+				m.Mailbox = mailbox
+				seq, err := cw.StoreMarker(testnats.Context(t), m)
+				if err != nil {
+					t.Fatalf("store the %s marker: %v", m.Kind, err)
+				}
+				return seq, markerIDOf(t, in)
+			}),
+		}
+	}
+	fence := func(stream string, subject func(uint64) string) writeKindRow {
+		return writeKindRow{
+			form: idNone, condition: "its own subject's last sequence",
+			write: func(t *testing.T) (*jetstream.RawStreamMsg, string, string, uint64) {
+				if err := a.RefreshFences(testnats.Context(t)); err != nil {
+					t.Fatalf("refresh the fences: %v", err)
+				}
+				v := w.requireVersions(t, stream, subject(p), 1)[0]
+				return w.messageAt(t, stream, v.seq), "", "", v.fence.FenceSeq
+			},
+		}
+	}
+	const controlTask = "f-control"
+	rows := map[string]writeKindRow{
+		"session copy": {
+			form: idDerived, condition: "the partition's mailbox fence",
+			write: mailboxFenced(func(t *testing.T) (uint64, string) {
+				write := copyTo(source, sidB, ctxB)
+				digest := digestOf(t, "", native.PositionPublicationID(notifications, source.Seq), source.Subject)
+				return storeOne(t, cw, write, source), copyIDOf(t, digest, mailbox)
+			}),
+		},
+		"registration marker": marker(
+			store.Marker{Kind: native.MarkerRegistration, Registration: source.Position()},
+			native.FanoutMarker{Kind: native.MarkerRegistration, SourceStreamID: notifications, SourceSeq: source.Seq}),
+		"rebuild_complete marker": marker(
+			store.Marker{Kind: native.MarkerRebuildComplete, RecoveryID: "recovery-1"},
+			native.FanoutMarker{Kind: native.MarkerRebuildComplete, RecoveryID: "recovery-1"}),
+		"retention marker": marker(
+			store.Marker{Kind: native.GapKindRetention, Gap: protocol.Position{StreamID: notifications, Seq: 1}},
+			native.FanoutMarker{Kind: native.GapKindRetention, GapStreamID: notifications, GapFirstSeq: 1}),
+		"stream_replaced marker": marker(
+			store.Marker{Kind: native.GapKindStreamReplaced, Gap: protocol.Position{StreamID: mailboxes, Seq: 1}},
+			native.FanoutMarker{Kind: native.GapKindStreamReplaced, GapStreamID: mailboxes, GapFirstSeq: 1}),
+		"repository_withheld marker": marker(
+			store.Marker{Kind: native.GapKindRepositoryWithheld, Gap: source.Position()},
+			native.FanoutMarker{Kind: native.GapKindRepositoryWithheld, GapStreamID: notifications, GapFirstSeq: source.Seq}),
+		"copy-fence record":    fence(bus.Stream, native.CopyFenceSubject),
+		"mailbox-fence record": fence(native.MailboxStream, native.MailboxFenceSubject),
+		"authority change":     {form: idNone, condition: "the partition's copy fence", pending: controlTask},
+		"pass record":          {form: idNone, condition: "the partition's copy fence", pending: controlTask},
+		"context rewrite":      {form: idNone, condition: "its context subject's last sequence", pending: controlTask},
+		"owner retirement":     {form: idNone, condition: "the partition's copy fence", pending: controlTask},
+	}
+
+	kinds := []string{"session copy"}
+	for _, kind := range listenerwire.FanoutMarkerKinds {
+		kinds = append(kinds, kind+" marker")
+	}
+	kinds = append(kinds, "copy-fence record", "mailbox-fence record", "authority change", "pass record", "context rewrite", "owner retirement")
+	for _, kind := range kinds {
+		t.Run(kind, func(t *testing.T) {
+			row, ok := rows[kind]
+			if !ok || row.form == "" || row.condition == "" {
+				t.Fatalf("the write kind %q has no row naming its id form and its condition", kind)
+			}
+			if row.pending != "" {
+				t.Skipf("no code writes the kind %q yet: the plan's task %s writes it, with %s as its id form and %s as its condition", kind, row.pending, row.form, row.condition)
+			}
+			msg, id, subject, seq := row.write(t)
+			if msg == nil {
+				t.Fatalf("the %s is not stored", kind)
+			}
+			msgID, hasID := msg.Header[jetstream.MsgIDHeader]
+			switch row.form {
+			case idDerived:
+				if !slices.Equal(msgID, []string{native.FanoutMsgIDPrefix + id}) {
+					t.Errorf("the %s carries Nats-Msg-Id %q, want %s", kind, msgID, native.FanoutMsgIDPrefix+id)
+				}
+			case idNone:
+				if hasID {
+					t.Errorf("the %s carries Nats-Msg-Id %q, want none", kind, msgID)
+				}
+			}
+			if got := msg.Header.Get(jetstream.ExpectedLastSubjSeqHeader); got != native.FormatSequence(seq) {
+				t.Errorf("the %s expects the last sequence %q, want %d (%s)", kind, got, seq, row.condition)
+			}
+			gotSubject, named := msg.Header[jetstream.ExpectedLastSubjSeqSubjHeader]
+			if subject == "" && named || subject != "" && !slices.Equal(gotSubject, []string{subject}) {
+				t.Errorf("the %s names the condition's subject %q, want %q (%s)", kind, gotSubject, subject, row.condition)
+			}
+		})
+	}
+}
+
+// A duplicate answer counts as stored only once the leader read of the answered sequence finds the
+// write's own message. A test session has the role-service stand-in store a role copy under
+// envoy-fanout: and the copy id of a copy fan-out will store into session B's mailbox. Fan-out's
+// store of the copy is answered as a duplicate of it; the owner's checkpoint records a nonce, in a
+// batch the stream commits before the copy is stored again under the copy id and that nonce,
+// which the test holds back to read the checkpoint first; the event is counted; and B's mailbox
+// holds the copy once. A retry of the store goes under the recorded nonce and finds the copy, so B
+// still holds it once, and the checkpoint that passes the source clears the nonce.
+func TestADuplicateAnswerFromAForeignMessageIsStoredAgainUnderARecordedNonce(t *testing.T) {
+	w := startWorld(t)
+	const p = 0
+	a, _, proxy := w.acquire(t, 0, config(p, holderA))
+	cw := writerOf(t, a, 0)
+	src := w.storedSource(t, w.source(t, p))
+	w.advanceTo(t, a, src.Seq-1)
+
+	write := copyTo(src, sid(p), ctxN(1))
+	digest := digestOf(t, "", native.PositionPublicationID(src.StreamID, src.Seq), src.Subject)
+	copyID := copyIDOf(t, digest, write.Mailbox)
+	foreign := w.roleCopy(t, w.roleService(t, 1), native.FanoutMsgIDPrefix+copyID)
+
+	held := proxy.Withhold(write.Mailbox, native.FanoutMsgIDPrefix+copyID+":")
+	type stored struct {
+		seq uint64
+		err error
+	}
+	done := make(chan stored, 1)
+	go func() {
+		seq, err := cw.Store(testnats.Context(t), write, src)
+		done <- stored{seq, err}
+	}()
+	// The store either holds at its store again, or ends without one, which fails the test at once.
+	testwait.Until(t, "the copy's store again under a nonce, or the store's end", func() (int, bool) {
+		select {
+		case <-held.Held():
+			return 0, true
+		default:
+		}
+		return len(done), len(done) > 0
+	})
+	select {
+	case <-held.Held():
+	default:
+		r := <-done
+		t.Fatalf("the copy's store answered %d, %v with no store again under a nonce", r.seq, r.err)
+	}
+	checkpoint, _ := w.checkpoint(t, p)
+	if checkpoint.SourceSeq != src.Seq-1 || len(checkpoint.Nonces) != 1 || checkpoint.Nonces[0].CopyID != copyID {
+		t.Fatalf("while the copy's store again is held, the checkpoint holds %+v, want the copy id %s's nonce at source %d", checkpoint, copyID, src.Seq-1)
+	}
+	nonce := checkpoint.Nonces[0].Nonce
+	held.Release()
+	first := testwait.Receive(t, "the copy's store", done)
+	if first.err != nil {
+		t.Fatalf("the copy's store: %v", first.err)
+	}
+	msg := w.requireOneMessage(t, write.Mailbox, first.seq)
+	if got := msg.Header.Get(jetstream.MsgIDHeader); got != native.FanoutMsgIDPrefix+copyID+":"+nonce {
+		t.Fatalf("B's copy carries Nats-Msg-Id %q, want %s:%s", got, native.FanoutMsgIDPrefix+copyID, nonce)
+	}
+	if got := msg.Header.Get(native.HeaderPublicationDigest); got != digest.String() {
+		t.Fatalf("B's copy carries the digest %q, want %s", got, digest)
+	}
+	w.requireStored(t, native.MailboxStream, "the role copy", foreign)
+	if got := cw.ForeignDuplicates(); got != 1 {
+		t.Fatalf("the writer counted %d duplicate answers of a foreign message, want 1", got)
+	}
+
+	again, err := cw.Store(testnats.Context(t), write, src)
+	if err != nil || again != first.seq {
+		t.Fatalf("the copy's store again: %d, %v; want the copy at %d", again, err, first.seq)
+	}
+	w.requireOneMessage(t, write.Mailbox, first.seq)
+	if got := cw.ForeignDuplicates(); got != 1 {
+		t.Fatalf("the writer counted %d duplicate answers of a foreign message after the retry, want 1", got)
+	}
+
+	w.advanceTo(t, a, src.Seq)
+	if checkpoint, _ := w.checkpoint(t, p); checkpoint.SourceSeq != src.Seq || len(checkpoint.Nonces) != 0 {
+		t.Fatalf("the checkpoint that passes the source holds %+v, want it at %d with no nonce", checkpoint, src.Seq)
+	}
+}
+
+// A source with no Nats-Msg-Id takes its stream position as a publication id of its own kind. A
+// test session publishes, with the stated sender and destination subject of a later source that
+// carries no Nats-Msg-Id, a message whose Nats-Msg-Id is the text of that later source's stream
+// position. The two copies into session B's mailbox carry different digests, each the shared
+// function's over its own kind of publication id, and both are stored.
+func TestAPositionAndAMessageIdOfTheSameTextGetDifferentCopyIds(t *testing.T) {
+	w := startWorld(t)
+	const p = 0
+	a, _, _ := w.acquire(t, 0, config(p, holderA))
+	cw := writerOf(t, a, 0)
+	const sender = "ses_stated_sender"
+	subject := sourceSubjectOf(p)
+	notifications := w.streamID(t, bus.Stream)
+
+	s, err := w.operator.Stream(testnats.Context(t), bus.Stream)
+	if err != nil {
+		t.Fatalf("read %s: %v", bus.Stream, err)
+	}
+	info, err := s.Info(testnats.Context(t))
+	if err != nil {
+		t.Fatalf("read %s's state: %v", bus.Stream, err)
+	}
+	laterSeq := info.State.LastSeq + 2
+	positionText := notifications + native.PublicationPositionSeparator + native.FormatSequence(laterSeq)
+	header := natsgo.Header{}
+	header.Set(jetstream.MsgIDHeader, positionText)
+	first := w.publishMsg(t, &natsgo.Msg{Subject: subject, Header: header, Data: envelope(sender)})
+	later := w.publishMsg(t, &natsgo.Msg{Subject: subject, Data: envelope(sender)})
+	if later != laterSeq {
+		t.Fatalf("the later source is at %d, want %d, the position the first one's message id names", later, laterSeq)
+	}
+	w.advanceTo(t, a, first-1)
+
+	want := []native.PublicationDigest{
+		digestOf(t, sender, native.MsgIDPublicationID(positionText), subject),
+		digestOf(t, sender, native.PositionPublicationID(notifications, laterSeq), subject),
+	}
+	if want[0] == want[1] {
+		t.Fatalf("the shared function gives a message id and a position of the same text one digest, %s", want[0])
+	}
+	var seqs []uint64
+	for i, seq := range []uint64{first, later} {
+		src := w.storedSource(t, seq)
+		write := copyTo(src, sid(p), ctxN(1))
+		stored := storeOne(t, cw, write, src)
+		msg := w.messageAt(t, native.MailboxStream, stored)
+		if got := msg.Header.Get(native.HeaderPublicationDigest); got != want[i].String() {
+			t.Fatalf("the copy of the source at %d carries the digest %q, want %s", seq, got, want[i])
+		}
+		if got := msg.Header.Get(jetstream.MsgIDHeader); got != native.FanoutMsgIDPrefix+copyIDOf(t, want[i], write.Mailbox) {
+			t.Fatalf("the copy of the source at %d carries Nats-Msg-Id %q, want its own copy id", seq, got)
+		}
+		seqs = append(seqs, stored)
+	}
+	var got []uint64
+	for _, msg := range w.messagesOn(t, native.MailboxStream, mailboxOf(t, sid(p), ctxN(1))) {
+		got = append(got, msg.Sequence)
+	}
+	if !slices.Equal(got, seqs) {
+		t.Fatalf("B's mailbox holds messages at %v, want both copies at %v", got, seqs)
+	}
+}
+
+// The checkpoint holds at most listenerwire.FanoutCheckpointNoncesMax nonces. One source owes a
+// copy into each of that many mailboxes, and the role-service stand-in stored a foreign message
+// under each copy's id first, so each copy is stored again under a nonce the checkpoint records.
+// With every nonce recorded, the owner takes no further source: its wait for room is counted and
+// goes on while the checkpoint still holds every nonce. Once the checkpoint that passes the source
+// is committed, its nonces clear, the owner takes the next source, and that source's copy is
+// stored; every copy of the first source is stored once.
+func TestAtTheNonceBoundTheOwnerTakesNoFurtherSourceUntilANonceClears(t *testing.T) {
+	w := startWorld(t)
+	const p = 0
+	a, _, _ := w.acquire(t, 0, config(p, holderA))
+	cw := writerOf(t, a, 0)
+	src := w.storedSource(t, w.source(t, p))
+	w.advanceTo(t, a, src.Seq-1)
+
+	writes := make([]protocol.Write, listenerwire.FanoutCheckpointNoncesMax)
+	role := w.roleService(t, 1)
+	digest := digestOf(t, "", native.PositionPublicationID(src.StreamID, src.Seq), src.Subject)
+	for i := range writes {
+		sidI := fmt.Sprintf("ses_bound_%03d", i)
+		writes[i] = copyTo(src, sidI, ctxN(1))
+		w.roleCopy(t, role, native.FanoutMsgIDPrefix+copyIDOf(t, digest, writes[i].Mailbox))
+	}
+	seqs := storeAll(t, cw, src, writes)
+	checkpoint, _ := w.checkpoint(t, p)
+	if len(checkpoint.Nonces) != listenerwire.FanoutCheckpointNoncesMax || checkpoint.SourceSeq != src.Seq-1 {
+		t.Fatalf("the checkpoint holds %d nonces at source %d, want %d at %d", len(checkpoint.Nonces), checkpoint.SourceSeq, listenerwire.FanoutCheckpointNoncesMax, src.Seq-1)
+	}
+
+	if err := a.Advance(testnats.Context(t), w.checkpointAt(t, src.Seq), nil); err != nil {
+		t.Fatalf("progress through the source at %d: %v", src.Seq, err)
+	}
+	next := w.storedSource(t, w.source(t, p))
+	room := make(chan error, 1)
+	go func() { room <- a.AwaitNonceRoom(testnats.Context(t)) }()
+	testwait.Until(t, "the owner's wait for room among the checkpoint's nonces", func() (uint64, bool) {
+		waits := a.NonceWaits()
+		return waits, waits == 1
+	})
+	select {
+	case err := <-room:
+		t.Fatalf("the owner took a further source with every nonce recorded: %v", err)
+	default:
+	}
+	if checkpoint, _ := w.checkpoint(t, p); len(checkpoint.Nonces) != listenerwire.FanoutCheckpointNoncesMax {
+		t.Fatalf("the checkpoint holds %d nonces while the owner waits, want %d", len(checkpoint.Nonces), listenerwire.FanoutCheckpointNoncesMax)
+	}
+
+	if err := a.Checkpoint(testnats.Context(t)); err != nil {
+		t.Fatalf("commit the checkpoint at %d: %v", src.Seq, err)
+	}
+	if err := testwait.Receive(t, "the owner's room for the next source", room); err != nil {
+		t.Fatalf("the owner's wait for room: %v", err)
+	}
+	if checkpoint, _ := w.checkpoint(t, p); checkpoint.SourceSeq != src.Seq || len(checkpoint.Nonces) != 0 {
+		t.Fatalf("the committed checkpoint holds %d nonces at %d, want none at %d", len(checkpoint.Nonces), checkpoint.SourceSeq, src.Seq)
+	}
+	nextCopy := copyTo(next, sid(p), ctxN(1))
+	w.requireOneMessage(t, nextCopy.Mailbox, storeOne(t, cw, nextCopy, next))
+	for i, write := range writes {
+		msg := w.requireOneMessage(t, write.Mailbox, seqs[i])
+		if id := msg.Header.Get(jetstream.MsgIDHeader); !strings.HasPrefix(id, native.FanoutMsgIDPrefix+copyIDOf(t, digest, write.Mailbox)+":") {
+			t.Fatalf("the copy into %s carries Nats-Msg-Id %q, want its copy id and a nonce", write.Mailbox, id)
+		}
+	}
+	if got := cw.ForeignDuplicates(); got != listenerwire.FanoutCheckpointNoncesMax {
+		t.Fatalf("the writer counted %d duplicate answers of a foreign message, want %d", got, listenerwire.FanoutCheckpointNoncesMax)
+	}
+}

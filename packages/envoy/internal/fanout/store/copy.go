@@ -1,0 +1,380 @@
+package store
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
+
+	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/fanout/protocol"
+	"github.com/sjawhar/envoy/internal/id"
+	"github.com/sjawhar/envoy/listenerwire/native"
+)
+
+// CopyTTL is the age of every session copy and marker fan-out stores, its Nats-TTL
+// (native.FanoutCopyTTL), and WriterConfig.TTL's default: ENVOY_MAILBOXES has no age limit, so a
+// message stored with no TTL stays for ever.
+const CopyTTL = 72 * time.Hour
+
+// ErrNoMailboxIdentity is wrapped by the error of a copy writer that could not read
+// ENVOY_MAILBOXES' identity, which every copy and marker names in Envoy-Mailbox-Stream-Id: an
+// owner that cannot read it writes nothing.
+var ErrNoMailboxIdentity = errors.New("store: ENVOY_MAILBOXES' identity cannot be read")
+
+// WriterConfig is what an owner's copy writer stores with.
+type WriterConfig struct {
+	// ContextCap is the deployment's context cap, which each copy's Envoy-Session-Contexts keeps
+	// (native.FanoutCopyHeaderMaxBytes); required, from 1 to native.SessionContextsMaxIDs.
+	ContextCap int
+	// TTL is each session copy's and marker's Nats-TTL: 0 for CopyTTL, or a duration of at least a
+	// second, the shortest a stream takes, which an adapter test sets short.
+	TTL time.Duration
+}
+
+// CopyWriter is an owner's writer of the copies and markers the protocol core owes into session
+// mailboxes in ENVOY_MAILBOXES. Each write's header is built from bounded fields alone, by
+// native.BuildFanoutCopyHeader for a copy and native.BuildFanoutMarkerHeader for a marker: its
+// Nats-TTL, its Nats-Msg-Id envoy-fanout: and its copy or marker id, the owner's mailbox fence as
+// its condition, and ENVOY_MAILBOXES' identity, with a copy's digest, origin and session contexts.
+// Nothing of a source's header reaches a copy, and a copy's body is its source's body unchanged.
+//
+// The identity is read from ENVOY_MAILBOXES' metadata when the writer is made, at its owner's
+// activation, and again before the next write after each possible writer hold: every reconnection
+// of the storage connection, and every permissions violation the server reports on it
+// (readAfterHold). A writer that cannot read it stores nothing.
+//
+// A store answered as a duplicate counts as stored only once a read at the stream's leader of the
+// answered sequence finds the write's own mailbox subject and its digest or marker identity.
+// Otherwise the writer records a 128-bit nonce in its owner's checkpoint, in a state batch the
+// owner commits, stores the write again under its id and that nonce, and counts the event
+// (ForeignDuplicates). A store refused for a passing cause (a full stream, no leader, no
+// acknowledgement) answers its error, and its caller stores the same write again, under the same
+// id, its source unsettled meanwhile. Its stores are serialized.
+type CopyWriter struct {
+	owner *Owner
+	js    jetstream.JetStream
+	conn  *nats.Conn
+	cfg   WriterConfig
+	// ttl is the Nats-TTL each write carries in place of the builders' native.FanoutCopyTTL; "" for
+	// that one.
+	ttl string
+
+	mu sync.Mutex
+	// identity is ENVOY_MAILBOXES' identity as last read, "" where the last read failed; reconnects
+	// and violation are the storage connection's marks of a writer hold at that read.
+	identity   string
+	reconnects uint64
+	violation  error
+
+	foreignDuplicates atomic.Uint64
+}
+
+// CopyWriter is the owner's copy writer, which reads ENVOY_MAILBOXES' identity first: a
+// configuration it cannot store with, and an identity it cannot read (ErrNoMailboxIdentity), refuse
+// it, so an owner with no identity writes nothing.
+func (o *Owner) CopyWriter(ctx context.Context, cfg WriterConfig) (*CopyWriter, error) {
+	if _, err := native.FanoutCopyHeaderMaxBytes(cfg.ContextCap); err != nil {
+		return nil, fmt.Errorf("store: a copy writer's context cap: %w", err)
+	}
+	if cfg.TTL != 0 && cfg.TTL < time.Second {
+		return nil, fmt.Errorf("store: a copy writer's TTL is %s, below the second a stream takes", cfg.TTL)
+	}
+	w := &CopyWriter{owner: o, js: o.h.js, conn: o.h.js.Conn(), cfg: cfg}
+	if cfg.TTL != 0 && cfg.TTL != CopyTTL {
+		w.ttl = cfg.TTL.String()
+	}
+	if err := w.readAfterHold(ctx); err != nil {
+		return nil, err
+	}
+	return w, nil
+}
+
+// MailboxStreamID is the identity of ENVOY_MAILBOXES that the writer's next copy or marker names,
+// read again first where the storage connection may have been held since the last read: the
+// identity the owner's checkpoint records its copies under.
+func (w *CopyWriter) MailboxStreamID(ctx context.Context) (string, error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if err := w.readAfterHold(ctx); err != nil {
+		return "", err
+	}
+	return w.identity, nil
+}
+
+// ForeignDuplicates is how many stores of the writer's were answered as a duplicate of a message
+// that is not their own, each of which it stored again under a nonce.
+func (w *CopyWriter) ForeignDuplicates() uint64 { return w.foreignDuplicates.Load() }
+
+// Store stores write, a copy or marker the protocol core owed, into its session mailbox, and
+// answers the sequence of ENVOY_MAILBOXES that holds it. A copy copies src, the source at
+// write.Source, whose stored subject is write.OriginSubject: its publication digest is computed
+// from src's stated sender (statedSender), its publication id (publicationID) and that subject,
+// read for the digest alone. A marker is write's registration or repository_withheld marker. A
+// stopped owner stores nothing and answers its stop.
+func (w *CopyWriter) Store(ctx context.Context, write protocol.Write, src protocol.Source) (uint64, error) {
+	switch write.Kind {
+	case protocol.WriteCopy:
+		mw, err := w.copyOf(write, src)
+		if err != nil {
+			return 0, err
+		}
+		return w.store(ctx, mw)
+	case protocol.WriteMarker:
+		return w.StoreMarker(ctx, markerOf(write))
+	}
+	return 0, fmt.Errorf("store: a %s write goes to no session mailbox", write.Kind)
+}
+
+// Marker is a marker the writer stores into a session mailbox.
+type Marker struct {
+	// Kind is native.MarkerRegistration, native.MarkerRebuildComplete, or a session gap kind
+	// (native.GapKindRetention, native.GapKindStreamReplaced, native.GapKindRepositoryWithheld).
+	Kind    string
+	Mailbox string
+	// Registration is a registration marker's registration record, its position in
+	// ENVOY_NOTIFICATIONS.
+	Registration protocol.Position
+	// RecoveryID is a rebuild_complete marker's recovery.
+	RecoveryID string
+	// Gap is a gap marker's stream identity and the first sequence it covers.
+	Gap protocol.Position
+}
+
+// markerOf is the marker write owes: its registration record's, or the withheld source's
+// repository_withheld marker.
+func markerOf(write protocol.Write) Marker {
+	m := Marker{Kind: write.Marker, Mailbox: write.Mailbox}
+	if write.Marker == native.MarkerRegistration {
+		m.Registration = write.Source
+	} else {
+		m.Gap = write.Source
+	}
+	return m
+}
+
+// StoreMarker stores m into its mailbox, under the id native.FanoutMarkerID derives from its kind,
+// its kind's inputs and its mailbox, so a marker stored again is the same message, and answers the
+// sequence of ENVOY_MAILBOXES that holds it. A stopped owner stores nothing and answers its stop.
+func (w *CopyWriter) StoreMarker(ctx context.Context, m Marker) (uint64, error) {
+	in := native.FanoutMarker{
+		Kind:           m.Kind,
+		MailboxSubject: m.Mailbox,
+		SourceStreamID: m.Registration.StreamID,
+		SourceSeq:      m.Registration.Seq,
+		RecoveryID:     m.RecoveryID,
+		GapStreamID:    m.Gap.StreamID,
+		GapFirstSeq:    m.Gap.Seq,
+		FencePartition: uint64(w.owner.cfg.Partition),
+	}
+	markerID, err := native.FanoutMarkerID(in)
+	if err != nil {
+		return 0, err
+	}
+	return w.store(ctx, mailboxWrite{
+		mailbox: m.Mailbox,
+		id:      markerID,
+		header: func(identity string, fenceSeq uint64, nonce string) (native.Headers, error) {
+			in.MailboxStreamID, in.FenceSeq, in.Nonce = identity, fenceSeq, nonce
+			return native.BuildFanoutMarkerHeader(in)
+		},
+		ours: func(msg *jetstream.RawStreamMsg) bool {
+			rest, found := strings.CutPrefix(msg.Header.Get(jetstream.MsgIDHeader), native.FanoutMsgIDPrefix+markerID)
+			return found && (rest == "" || strings.HasPrefix(rest, ":"))
+		},
+	})
+}
+
+// mailboxWrite is one copy or marker the writer stores: its mailbox, its id, its header for an
+// identity, a mailbox-fence sequence and a nonce ("" for none), its body, and whether a stored
+// message is this write.
+type mailboxWrite struct {
+	mailbox string
+	id      string
+	header  func(identity string, fenceSeq uint64, nonce string) (native.Headers, error)
+	data    []byte
+	ours    func(msg *jetstream.RawStreamMsg) bool
+}
+
+// copyOf is the copy write owes of src.
+func (w *CopyWriter) copyOf(write protocol.Write, src protocol.Source) (mailboxWrite, error) {
+	if src.Seq != write.Source.Seq {
+		return mailboxWrite{}, fmt.Errorf("store: a copy of the source at %d is given the source at %d", write.Source.Seq, src.Seq)
+	}
+	in := native.FanoutCopy{
+		SourceSubject:   write.OriginSubject,
+		SourceStreamID:  write.Source.StreamID,
+		SourceSeq:       write.Source.Seq,
+		Sender:          statedSender(src.Data),
+		PublicationID:   publicationID(write.Source, src.Header),
+		OriginProject:   write.OriginProject,
+		MailboxSubject:  write.Mailbox,
+		SessionContexts: write.SessionContexts,
+		ContextCap:      w.cfg.ContextCap,
+		FencePartition:  uint64(w.owner.cfg.Partition),
+	}
+	digest, err := native.ComputePublicationDigest(in.Sender, in.PublicationID, in.SourceSubject)
+	if err != nil {
+		return mailboxWrite{}, fmt.Errorf("store: the publication digest of the source at %d: %w", write.Source.Seq, err)
+	}
+	copyID, err := native.CopyID(digest, in.MailboxSubject)
+	if err != nil {
+		return mailboxWrite{}, fmt.Errorf("store: the copy id of the source at %d in %s: %w", write.Source.Seq, in.MailboxSubject, err)
+	}
+	return mailboxWrite{
+		mailbox: write.Mailbox,
+		id:      copyID,
+		header: func(identity string, fenceSeq uint64, nonce string) (native.Headers, error) {
+			in.MailboxStreamID, in.FenceSeq, in.Nonce = identity, fenceSeq, nonce
+			return native.BuildFanoutCopyHeader(in)
+		},
+		data: src.Data,
+		ours: func(msg *jetstream.RawStreamMsg) bool {
+			return msg.Header.Get(native.HeaderPublicationDigest) == digest.String()
+		},
+	}, nil
+}
+
+// statedSender is a source's stated sender, read for its publication digest alone, never for
+// routing or authority: the envelope's sender.session_id, empty where data is no envelope or the
+// envelope names no sender.
+func statedSender(data []byte) string {
+	var envelope struct {
+		Sender *struct {
+			SessionID string `json:"session_id"`
+		} `json:"sender"`
+	}
+	if json.Unmarshal(data, &envelope) != nil || envelope.Sender == nil {
+		return ""
+	}
+	return envelope.Sender.SessionID
+}
+
+// publicationID is the publication id of the source at position, whose stored header is header,
+// read for its digest alone: its Nats-Msg-Id, or, where it carries none, its stream position, a
+// publication id of its own kind, which the digest encodes, so no message id equals a position.
+// position's stream identity is that of the stream that first stored the source.
+func publicationID(position protocol.Position, header map[string][]string) native.PublicationID {
+	if msgID := nats.Header(header).Get(jetstream.MsgIDHeader); msgID != "" {
+		return native.MsgIDPublicationID(msgID)
+	}
+	return native.PositionPublicationID(position.StreamID, position.Seq)
+}
+
+// store stores mw: under its id, or under its id and the nonce the owner's checkpoint records for
+// it; and, where a duplicate answer names a message that is not mw's own, under its id and a nonce
+// the owner's checkpoint records first. It answers the sequence that holds mw.
+func (w *CopyWriter) store(ctx context.Context, mw mailboxWrite) (uint64, error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if err := w.owner.Err(); err != nil {
+		return 0, err
+	}
+	nonce, recorded := w.owner.nonceFor(mw.id)
+	seq, err := w.storeUnder(ctx, mw, nonce)
+	if err == nil || !errors.Is(err, errForeignDuplicate) || recorded {
+		return seq, err
+	}
+	nonce = id.New()
+	if err := w.owner.recordNonce(ctx, mw.id, nonce); err != nil {
+		return 0, err
+	}
+	return w.storeUnder(ctx, mw, nonce)
+}
+
+// errForeignDuplicate is wrapped by the error of a store answered as a duplicate of a message that
+// is not its own.
+var errForeignDuplicate = errors.New("store: answered as a duplicate of a message that is not its own")
+
+// storeUnder publishes mw under nonce ("" for none), after reading ENVOY_MAILBOXES' identity again
+// where a writer hold may have come since the last read, and answers the sequence that holds it. A
+// duplicate answer counts as stored only once a read at the stream's leader of the answered
+// sequence finds mw's own mailbox subject and mw's digest or marker identity there; otherwise it is
+// errForeignDuplicate, counted.
+func (w *CopyWriter) storeUnder(ctx context.Context, mw mailboxWrite, nonce string) (uint64, error) {
+	if err := w.readAfterHold(ctx); err != nil {
+		return 0, err
+	}
+	header, err := mw.header(w.identity, w.owner.MailboxFence().Seq, nonce)
+	if err != nil {
+		return 0, err
+	}
+	h := nats.Header(header.Map())
+	if w.ttl != "" {
+		h.Set(native.HeaderNatsTTL, w.ttl)
+	}
+	ack, err := w.js.PublishMsg(ctx, &nats.Msg{Subject: mw.mailbox, Header: h, Data: mw.data})
+	if err != nil {
+		return 0, fmt.Errorf("store: store %s on %s: %w", mw.id, mw.mailbox, bus.Reconnecting(err))
+	}
+	if ack.Stream != native.MailboxStream {
+		return 0, fmt.Errorf("store: %s on %s was stored in %s, not %s", mw.id, mw.mailbox, ack.Stream, native.MailboxStream)
+	}
+	if !ack.Duplicate {
+		return ack.Sequence, nil
+	}
+	msg, err := bus.NextBySubject(ctx, w.js, native.MailboxStream, mw.mailbox, ack.Sequence)
+	switch {
+	case errors.Is(err, jetstream.ErrMsgNotFound):
+	case err != nil:
+		return 0, fmt.Errorf("store: read the message %s on %s was answered as a duplicate of, at %d: %w", mw.id, mw.mailbox, ack.Sequence, err)
+	case msg.Sequence == ack.Sequence && mw.ours(msg):
+		return ack.Sequence, nil
+	}
+	w.foreignDuplicates.Add(1)
+	return 0, fmt.Errorf("store: %s on %s at %d: %w", mw.id, mw.mailbox, ack.Sequence, errForeignDuplicate)
+}
+
+// readAfterHold reads ENVOY_MAILBOXES' identity again where the writer holds none, or where the
+// storage connection may have been held since the last read: it reconnected, or the server
+// reported a permissions violation on it other than the one it had reported then. It is the one
+// read the writer makes at its owner's activation and after each writer hold, before its next
+// write. A read that fails leaves the writer with no identity, so it writes nothing until a read
+// succeeds.
+func (w *CopyWriter) readAfterHold(ctx context.Context) error {
+	reconnects, violation := w.holdMarks()
+	if w.identity != "" && reconnects == w.reconnects && violation == w.violation {
+		return nil
+	}
+	w.identity = ""
+	identity, err := readMailboxIdentity(ctx, w.js)
+	if err != nil {
+		return err
+	}
+	w.identity, w.reconnects, w.violation = identity, reconnects, violation
+	return nil
+}
+
+// holdMarks are the storage connection's marks of a writer hold: how often it reconnected, and the
+// last permissions violation the server reported on it, nil for none.
+func (w *CopyWriter) holdMarks() (uint64, error) {
+	violation := w.conn.LastError()
+	if !errors.Is(violation, nats.ErrPermissionViolation) {
+		violation = nil
+	}
+	return w.conn.Stats().Reconnects, violation
+}
+
+// readMailboxIdentity reads ENVOY_MAILBOXES' identity from its metadata
+// (bus.StreamIDMetadataKey), refusing with ErrNoMailboxIdentity where the stream's information
+// cannot be read or holds no stream identity.
+func readMailboxIdentity(ctx context.Context, js jetstream.JetStream) (string, error) {
+	ctx, cancel := bounded(ctx, js)
+	defer cancel()
+	stream, err := js.Stream(ctx, native.MailboxStream)
+	if err != nil {
+		return "", fmt.Errorf("%w: read its information: %w", ErrNoMailboxIdentity, bus.Reconnecting(err))
+	}
+	identity := stream.CachedInfo().Config.Metadata[bus.StreamIDMetadataKey]
+	if !native.ValidStreamID(identity) {
+		return "", fmt.Errorf("%w: its metadata holds %q under %s", ErrNoMailboxIdentity, identity, bus.StreamIDMetadataKey)
+	}
+	return identity, nil
+}

@@ -1,0 +1,25 @@
+Control delete-newest-fence of fanout-v-engine: after a fence's store, the write deletes the version
+it stored, the fence's current one, in place of the version it replaced, so the older version is
+the one a write's expected sequence matches.
+It must fail the two fence-version rows, TestARefreshedMailboxFenceKeepsExactlyOneVersion and
+TestFanoutDeletesOnlyOlderVersionsOfItsOwnFenceSubjects:
+  go -C packages/envoy test -tags natslive -count=1 -run '^(TestARefreshedMailboxFenceKeepsExactlyOneVersion|TestFanoutDeletesOnlyOlderVersionsOfItsOwnFenceSubjects)$' ./internal/fanout/store/
+
+--- a/packages/envoy/internal/fanout/store/fence.go
++++ b/packages/envoy/internal/fanout/store/fence.go
+@@ -64,9 +64,12 @@ func install(ctx context.Context, js jetstream.JetStream, f Fence, version liste
+ 			return 0, err
+ 		}
+ 		if current != nil {
+-			if err := deleteReplaced(ctx, js, f, current.seq, seq); err != nil {
+-				log.Warn("a fence's replaced version stays until its next write deletes it",
+-					"fence", f.Subject, "stream", f.Stream, "replaced", current.seq, "stored", seq, "error", err)
++			// Control delete-newest-fence: after its store, the write deletes the version it stored,
++			// the fence's current one, in place of the version it replaced.
++			if newest, err := bus.LastBySubject(ctx, js, f.Stream, f.Subject); err == nil {
++				if err := deleteVersion(ctx, js, f, newest); err != nil {
++					log.Warn("a fence's newest version stays", "fence", f.Subject, "error", err)
++				}
+ 			}
+ 		}
+ 		return seq, nil

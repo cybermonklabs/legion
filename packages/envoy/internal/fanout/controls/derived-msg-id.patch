@@ -1,0 +1,35 @@
+Control derived-msg-id of fanout-v-ids: each fence version, a control record, carries a Nats-Msg-Id
+derived from its subject, term and the version it replaces, which a session could take first.
+It must fail TestEveryFanoutWriteKindHasItsIdFormAndCondition, its copy-fence and mailbox-fence rows,
+the store package's test of case 2 (the control records of the authority writer and of absence
+retirement join it with the plan's task f-control):
+  go -C packages/envoy test -tags natslive -count=1 -run '^TestEveryFanoutWriteKindHasItsIdFormAndCondition$' ./internal/fanout/store/
+
+--- a/packages/envoy/internal/fanout/store/fence.go
++++ b/packages/envoy/internal/fanout/store/fence.go
+@@ -6,6 +6,7 @@ import (
+ 	"errors"
+ 	"fmt"
+ 	"log/slog"
++	"strconv"
+ 
+ 	"github.com/nats-io/nats.go"
+ 	"github.com/nats-io/nats.go/jetstream"
+@@ -55,7 +56,16 @@ func install(ctx context.Context, js jetstream.JetStream, f Fence, version liste
+ 		if err != nil {
+ 			return 0, err
+ 		}
+-		seq, err := bus.PublishIfLastSubjectSequence(ctx, js, f.Stream, &nats.Msg{Subject: f.Subject, Data: body}, "", version.FenceSeq)
++		// Control derived-msg-id: a fence version carries a Nats-Msg-Id derived from what it names.
++		header := nats.Header{}
++		header.Set(jetstream.MsgIDHeader, fmt.Sprintf("envoy-fanout-fence:%s:%d:%d", f.Subject, version.Term, version.FenceSeq))
++		header.Set(jetstream.ExpectedStreamHeader, f.Stream)
++		header.Set(jetstream.ExpectedLastSubjSeqHeader, strconv.FormatUint(version.FenceSeq, 10))
++		var seq uint64
++		ack, err := js.PublishMsg(ctx, &nats.Msg{Subject: f.Subject, Header: header, Data: body})
++		if ack != nil {
++			seq = ack.Sequence
++		}
+ 		if errors.Is(err, bus.ErrWrongLastSequence) {
+ 			moved = err
+ 			continue

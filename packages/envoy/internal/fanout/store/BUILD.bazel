@@ -5,7 +5,9 @@ go_library(
     srcs = [
         "batch.go",
         "contender.go",
+        "copy.go",
         "fence.go",
+        "nonce.go",
         "owner.go",
         "store.go",
     ],
@@ -14,6 +16,7 @@ go_library(
     deps = [
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/clock",
+        "//packages/envoy/internal/fanout/protocol",
         "//packages/envoy/internal/id",
         "//packages/envoy/listenerwire",
         "//packages/envoy/listenerwire/native",
@@ -28,8 +31,11 @@ go_test(
     srcs = [
         "acquire_live_test.go",
         "batch_live_test.go",
+        "copy_live_test.go",
         "fence_live_test.go",
+        "ids_live_test.go",
         "rig_live_test.go",
+        "writer_rig_live_test.go",
     ],
     deps = [
         ":store",
@@ -37,6 +43,7 @@ go_test(
         "//packages/envoy/internal/clock/clocktest",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/fanout/fanouttest",
+        "//packages/envoy/internal/fanout/protocol",
         "//packages/envoy/internal/testnats",
         "//packages/envoy/internal/testwait",
         "//packages/envoy/internal/topology",

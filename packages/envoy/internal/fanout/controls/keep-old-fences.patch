@@ -1,0 +1,22 @@
+Control keep-old-fences of fanout-v-engine: a fence's new version is stored and the version it
+replaced is kept, so a refresh leaves two versions.
+It must fail the two fence-version rows, TestARefreshedMailboxFenceKeepsExactlyOneVersion and
+TestFanoutDeletesOnlyOlderVersionsOfItsOwnFenceSubjects:
+  go -C packages/envoy test -tags natslive -count=1 -run '^(TestARefreshedMailboxFenceKeepsExactlyOneVersion|TestFanoutDeletesOnlyOlderVersionsOfItsOwnFenceSubjects)$' ./internal/fanout/store/
+
+--- a/packages/envoy/internal/fanout/store/fence.go
++++ b/packages/envoy/internal/fanout/store/fence.go
+@@ -63,12 +63,7 @@ func install(ctx context.Context, js jetstream.JetStream, f Fence, version liste
+ 		if err != nil {
+ 			return 0, err
+ 		}
+-		if current != nil {
+-			if err := deleteReplaced(ctx, js, f, current.seq, seq); err != nil {
+-				log.Warn("a fence's replaced version stays until its next write deletes it",
+-					"fence", f.Subject, "stream", f.Stream, "replaced", current.seq, "stored", seq, "error", err)
+-			}
+-		}
++		// Control keep-old-fences: the version a store replaced is kept after the store.
+ 		return seq, nil
+ 	}
+ 	return 0, fmt.Errorf("%s moved before each of %d stores: %w", f.Subject, maxAttempts, moved)

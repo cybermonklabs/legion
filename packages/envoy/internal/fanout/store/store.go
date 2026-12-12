@@ -34,6 +34,17 @@
 // it, a source with no recipients included, so a source a new owner must process again stays on the
 // partition's durable.
 //
+// # Copies and markers
+//
+// An owner's CopyWriter stores the copies and markers the protocol core owes into session
+// mailboxes in ENVOY_MAILBOXES, each under envoy-fanout: and its deterministic copy or marker id,
+// conditional on the owner's mailbox fence, with a 72-hour Nats-TTL and a header built from bounded
+// fields alone, ENVOY_MAILBOXES' identity among them, which it reads at the owner's activation and
+// after each writer hold. A duplicate answer counts as stored only once a read at the stream's
+// leader finds the write's own message at the answered sequence; otherwise the write is stored
+// again under a nonce the owner's checkpoint records first; the checkpoint holds at most
+// listenerwire.FanoutCheckpointNoncesMax such nonces, each until it settles the source that owed it.
+//
 // # Stops
 //
 // A state batch the stream does not commit, a fence write the owner cannot make and a refused

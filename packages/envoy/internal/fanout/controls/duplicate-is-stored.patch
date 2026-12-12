@@ -1,0 +1,18 @@
+Control duplicate-is-stored of fanout-v-ids: a duplicate answer counts as stored, with no read of the
+answered sequence, so a copy answered by a foreign message under its id is never stored.
+It must fail TestADuplicateAnswerFromAForeignMessageIsStoredAgainUnderARecordedNonce (case 1):
+  go -C packages/envoy test -tags natslive -count=1 -run '^TestADuplicateAnswerFromAForeignMessageIsStoredAgainUnderARecordedNonce$' ./internal/fanout/store/
+
+--- a/packages/envoy/internal/fanout/store/copy.go
++++ b/packages/envoy/internal/fanout/store/copy.go
+@@ -317,7 +317,9 @@ func (w *CopyWriter) storeUnder(ctx context.Context, mw mailboxWrite, nonce stri
+ 	if ack.Stream != native.MailboxStream {
+ 		return 0, fmt.Errorf("store: %s on %s was stored in %s, not %s", mw.id, mw.mailbox, ack.Stream, native.MailboxStream)
+ 	}
+-	if !ack.Duplicate {
++	// Control duplicate-is-stored: a duplicate answer counts as stored, with no read of the
++	// answered sequence.
++	if !ack.Duplicate || ack.Duplicate {
+ 		return ack.Sequence, nil
+ 	}
+ 	msg, err := bus.NextBySubject(ctx, w.js, native.MailboxStream, mw.mailbox, ack.Sequence)

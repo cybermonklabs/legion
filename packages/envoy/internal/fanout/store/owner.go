@@ -38,16 +38,24 @@ type Owner struct {
 	revision uint64
 	stopped  *StopError
 	// accepted is the source sequence of the last checkpoint a batch of this owner committed; 0
-	// before the first.
-	accepted uint64
-	pending  *progress
-	held     []heldSource
+	// before the first. checkpoint is that checkpoint, which a batch that only records a nonce
+	// writes again; nil before the first.
+	accepted   uint64
+	checkpoint *listenerwire.FanoutCheckpoint
+	pending    *progress
+	held       []heldSource
+	// nonces are the re-stores the checkpoint records, by the copy or marker id each re-stores
+	// (nonce.go); nonceCleared is closed, and replaced, when a committed checkpoint clears one; and
+	// nonceWaits counts the waits for room among them before a source (AwaitNonceRoom).
+	nonces       map[string]recordedNonce
+	nonceCleared chan struct{}
+	nonceWaits   uint64
 }
 
-// progress is the checkpoint and state the next batch writes.
+// progress is the checkpoint and state the next batch writes. The checkpoint's nonces are the
+// owner's, which the batch writes as they stand then (checkpointLocked).
 type progress struct {
-	checkpoint []byte
-	sourceSeq  uint64
+	checkpoint listenerwire.FanoutCheckpoint
 	state      map[string][]byte
 }
 
@@ -60,15 +68,17 @@ type heldSource struct {
 func newOwner(cfg Config, h handles, record listenerwire.FanoutOwner, revision uint64) *Owner {
 	ctx, cancel := context.WithCancelCause(context.Background())
 	return &Owner{
-		cfg:      cfg,
-		h:        h,
-		clock:    cmp.Or[clock.Clock](cfg.Clock, clock.Real()),
-		log:      logger(cfg),
-		term:     record.Term,
-		ctx:      ctx,
-		cancel:   cancel,
-		record:   record,
-		revision: revision,
+		cfg:          cfg,
+		h:            h,
+		clock:        cmp.Or[clock.Clock](cfg.Clock, clock.Real()),
+		log:          logger(cfg),
+		term:         record.Term,
+		ctx:          ctx,
+		cancel:       cancel,
+		record:       record,
+		revision:     revision,
+		nonces:       map[string]recordedNonce{},
+		nonceCleared: make(chan struct{}),
 	}
 }
 
@@ -135,6 +145,11 @@ const maxBatchMessages = 1000
 // acknowledges the sources at or below it that the partition's durable delivers again. Advance
 // commits the pending progress first where adding state would carry the batch past the largest
 // atomic batch a stream takes.
+//
+// A checkpoint's nonces are the owner's (nonce.go): the first checkpoint an owner advances to, the
+// one it recovered, brings the nonces it records into them, and the Nonces of every later one are
+// not read. Each batch writes the owner's nonces as they stand then, less those its checkpoint
+// passes the source of.
 func (o *Owner) Advance(ctx context.Context, checkpoint listenerwire.FanoutCheckpoint, state map[string][]byte) error {
 	o.mu.Lock()
 	defer o.mu.Unlock()
@@ -143,7 +158,7 @@ func (o *Owner) Advance(ctx context.Context, checkpoint listenerwire.FanoutCheck
 	}
 	floor := o.accepted
 	if o.pending != nil {
-		floor = o.pending.sourceSeq
+		floor = o.pending.checkpoint.SourceSeq
 	}
 	if checkpoint.SourceSeq < floor {
 		return fmt.Errorf("store: partition %d's checkpoint goes back from %d to %d", o.cfg.Partition, floor, checkpoint.SourceSeq)
@@ -156,8 +171,12 @@ func (o *Owner) Advance(ctx context.Context, checkpoint listenerwire.FanoutCheck
 	if len(state)+1 > maxBatchMessages {
 		return fmt.Errorf("store: partition %d's progress changes %d keys, past the %d one state batch takes beside its checkpoint", o.cfg.Partition, len(state), maxBatchMessages-1)
 	}
-	encoded, err := listenerwire.EncodeFanout(checkpoint)
-	if err != nil {
+	recovered := o.checkpoint == nil && o.pending == nil
+	nonces := o.nonces
+	if recovered {
+		nonces = recoveredNonces(o.nonces, checkpoint.Nonces)
+	}
+	if _, _, err := checkpointWith(checkpoint, nonces); err != nil {
 		return err
 	}
 	if o.pending != nil {
@@ -173,10 +192,13 @@ func (o *Owner) Advance(ctx context.Context, checkpoint listenerwire.FanoutCheck
 			}
 		}
 	}
+	if recovered {
+		o.nonces = nonces
+	}
 	if o.pending == nil {
 		o.pending = &progress{state: map[string][]byte{}}
 	}
-	o.pending.checkpoint, o.pending.sourceSeq = encoded, checkpoint.SourceSeq
+	o.pending.checkpoint = checkpoint
 	maps.Copy(o.pending.state, state)
 	return nil
 }
@@ -231,6 +253,8 @@ func (o *Owner) Hold(seq uint64, ack func() error) error {
 // order, then the checkpoint, each message conditional on the owner key's last sequence being the
 // owner's revision, so the stream commits all of it only while the owner key is the owner's, and
 // none of it otherwise. A batch the stream does not commit stops the owner (ErrStateWriteRefused).
+// The checkpoint carries the owner's nonces less those whose source it passes, which a committed
+// batch clears.
 func (o *Owner) Checkpoint(ctx context.Context) error {
 	o.mu.Lock()
 	defer o.mu.Unlock()
@@ -244,16 +268,23 @@ func (o *Owner) commitLocked(ctx context.Context) error {
 	if o.pending == nil {
 		return nil
 	}
+	encoded, remaining, err := checkpointWith(o.pending.checkpoint, o.nonces)
+	if err != nil {
+		return err
+	}
 	entries := make([]batchEntry, 0, len(o.pending.state)+1)
 	for _, key := range slices.Sorted(maps.Keys(o.pending.state)) {
 		entries = append(entries, batchEntry{key: key, value: o.pending.state[key]})
 	}
-	entries = append(entries, batchEntry{key: CheckpointKey(o.cfg.Partition), value: o.pending.checkpoint})
+	entries = append(entries, batchEntry{key: CheckpointKey(o.cfg.Partition), value: encoded})
 	if err := commitBatch(ctx, o.h.js, stateSubject(OwnerKey(o.cfg.Partition)), o.revision, entries); err != nil {
 		return o.stopLocked(ErrStateWriteRefused, err)
 	}
-	o.accepted = o.pending.sourceSeq
+	accepted := o.pending.checkpoint
+	accepted.Nonces = nil
+	o.accepted, o.checkpoint = accepted.SourceSeq, &accepted
 	o.pending = nil
+	o.clearNoncesLocked(remaining)
 	kept := o.held[:0]
 	for _, source := range o.held {
 		if source.seq > o.accepted {
