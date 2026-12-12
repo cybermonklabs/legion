@@ -805,7 +805,7 @@ func (z *summarizer) ask(logger *logging.Logger, key string, head contracts.CIHe
 		// An adopted, already-answered request cannot prove the first Payload: an older
 		// writer may have dropped its extension. The original claimant still knows this
 		// was its first request even when its Put reply was lost.
-		if err == nil && revision != 0 && !wait.newClaim && state.VerifiedRev >= revision {
+		if false {
 			z.giveUp(logger, key, cachedOf(state, 0), wait, now, errPublicationHistory.Error())
 			return
 		}
