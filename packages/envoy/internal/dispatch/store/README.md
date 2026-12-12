@@ -279,6 +279,15 @@ Its named refusal, `ErrNotInstrumentableForTest`, also rejects cuts, savepoints,
 Test adapters use it for synchronous statement faults and cancellation immediately after a successful driver commit; no production caller uses it.
 `WriteBatchStatementsForTest` reads queued SQL without running a transaction, for the marking-rule digest.
 
+**Rollback-only transactions execute writes but cannot commit.**
+`WithRollbackOnly(ctx)` marks transactions begun through `Pool.Begin`, `Pool.BeginTx` or `BeginOn`, including `pgx.BeginFunc` over the pool.
+The mark belongs to the transaction, not the context later passed to `Commit`.
+`Commit` and `PrepareTransaction` roll it back and return `ErrRollbackOnly` before `BeforeCommit`, deferred-group discovery or flushing, the graph seal or a commit statement.
+`RollbackOnly(tx)` identifies a top-level store transaction begun this way, not a savepoint.
+The pre-mortem route and command use this contract for dry runs: they execute the real conversion at READ COMMITTED and return its report only after rolling back.
+They use no read-only substitute or graph-writing savepoint.
+The conversion declares its complete multi-batch union once, including the risk from-ends its document retirement retracts, and a changed retirement set abandons the transaction rather than adding a head to its open plan.
+
 **A later migration's matrix row.**
 `TestGraphMigrationExpectationInventory`, and every test that runs the observer, refuses an embedded `.up.sql` that has no row, before any migration runs.
 `testdata/graph_observer/historical.jsonl` stays as its receipt records it.
