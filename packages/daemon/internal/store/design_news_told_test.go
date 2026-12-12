@@ -792,6 +792,60 @@ func TestTheMarkOfARecordsOpeningOrdersItsLastWrite(t *testing.T) {
 				agent, got.OpeningOwed, got.OpeningMark, standing.OpeningMark)
 		}
 	}
+
+	// The tester's later settlement owes the opening, while the returning reviewer keeps the
+	// earlier close. A baseline that marks the reviewer's return as a new opening write would
+	// hide the tester's settlement when a member with no running step folds its records.
+	returning := read(reviewer)
+	settle(tester, true)
+	later := read(tester)
+	if !later.OpeningOwed || later.OpeningMark <= returning.OpeningMark {
+		t.Fatalf("the tester's later settlement owes %t at mark %d, want the opening owed above the reviewer's earlier mark %d",
+			later.OpeningOwed, later.OpeningMark, returning.OpeningMark)
+	}
+	write("enter the returning reviewer after the tester's settlement", func(ctx context.Context, tx pgx.Tx) error {
+		return records.BaselineAgentTold(ctx, tx, toldChild, record.ToldAgent{Name: reviewer, Session: returning.Session}, toldRoot, r.at)
+	})
+	if got := read(reviewer); got.OpeningOwed || got.OpeningMark != returning.OpeningMark || got.OpeningMark >= later.OpeningMark {
+		t.Errorf("the returning reviewer's record owes %t at mark %d, want no opening owed at its own earlier mark %d below the tester's later mark %d",
+			got.OpeningOwed, got.OpeningMark, returning.OpeningMark, later.OpeningMark)
+	}
+
+	for _, tc := range []struct {
+		name   string
+		at     phase.Phase
+		merged bool
+		want   record.UntoldReason
+	}{
+		{name: "waiting on a person", at: phase.AwaitingPerson, want: record.UntoldAwaitingPerson},
+		{name: "already merged", at: phase.Done, merged: true, want: record.UntoldMerged},
+	} {
+		moveRunIssue(t, r.store, toldChild, tc.at, func(issue *record.Issue) {
+			issue.Repo, issue.GitHubRepo, issue.DefaultBranch = "acme/widgets", "acme/widgets", "main"
+			issue.Awaiting = nil
+			if tc.at == phase.AwaitingPerson {
+				issue.Awaiting = &record.Awaiting{Ask: "ask-design", Since: record.EventMark{Seq: 1, At: r.at}}
+			}
+		})
+		if tc.merged {
+			write("record the child's already merged pull request", func(ctx context.Context, tx pgx.Tx) error {
+				return records.PutPullRequest(ctx, tx, record.PullRequest{Issue: toldChild, Repo: "acme/widgets", Number: 42,
+					Branch: "legion/" + toldChild, Base: "main", HeadSHA: "head-42", MergeSHA: "merge-42",
+					Failing: []string{}, State: record.PullRequestMerged})
+			})
+		}
+		got := facts()
+		if !slices.ContainsFunc(got.Members, func(member record.Issue) bool {
+			return member.Key == toldChild && member.Phase == tc.at && len(member.Running) == 0
+		}) || got.Merged[toldChild] != tc.merged {
+			t.Fatalf("the child %s has members %+v and merges %v, want phase %s, no running step and merged %t",
+				tc.name, got.Members, got.Merged, tc.at, tc.merged)
+		}
+		if why := record.OwedNews(got).Untold[toldChild]; why != tc.want {
+			t.Errorf("the child %s after the reviewer's return reads %q, want %q: the tester's later settlement still owes the opening",
+				tc.name, why, tc.want)
+		}
+	}
 }
 
 // A delivery's mark that its turn ran (supervise.Delivery.Ran, the carried_ran column) is written at
