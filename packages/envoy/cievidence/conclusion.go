@@ -74,3 +74,14 @@ func (c Conclusion) Class() ConclusionClass {
 	}
 	return ClassFail
 }
+
+// Ended says whether c is the conclusion of a check that has ended: a conclusion the table holds
+// whose class is not ClassNotCompleted. It reads the table's own keys rather than Class, which
+// reads a conclusion the table does not hold as a fail: that keeps an unknown conclusion from
+// passing, and says nothing of whether the check ended. So "", pending, waiting and any
+// conclusion the table does not hold are not ended, and a reader that asks whether a word names an
+// ended check asks this table rather than a list of its own.
+func (c Conclusion) Ended() bool {
+	class, known := conclusionClasses[c]
+	return known && class != ClassNotCompleted
+}
