@@ -160,7 +160,9 @@ func droppedAt(t *testing.T, contract int) string {
 // cachesSourceContract, so each is expected the caches source's line as well. Every caller below
 // OwnerPlanContract is expected the line of `holdReason`, and one from heldContract up the line
 // of the held words: below heldContract the band of that contract takes `admission.held` whole
-// first.
+// first. Likewise a caller below intakeGiveUpsContract is expected no line of
+// `intakeGiveUps.repairs` (intakeCoverageGapContract's second band): the band of that contract
+// takes `intakeGiveUps` whole first.
 func narrowingsExpected(state State, contract int) []string {
 	restore, strip := restoreContract(contract), stripContract(contract)
 	var dropped []string
@@ -172,6 +174,9 @@ func narrowingsExpected(state State, contract int) []string {
 			continue
 		}
 		if narrowing.contract == entryNumber(workingHolderTimesContract) && strip < entryNumber(slotsReadingContract) {
+			continue
+		}
+		if narrowing.contract == entryNumber(intakeCoverageGapContract) && narrowing.dropped == "intakeGiveUps.repairs" && strip < intakeGiveUpsContract {
 			continue
 		}
 		dropped = append(dropped, narrowing.dropped)
