@@ -1,7 +1,7 @@
 import { messageFor } from "@legion/envoy-client/errors";
 import { type LegionDaemonClient, retryWhileDaemonRestarts } from "@legion/pi-shared/daemon-client";
 import type { ClaimCapability } from "@legion/pi-shared/legion-phase-ops";
-import { assistantRefusal } from "@legion/pi-shared/phase-stall";
+import { assistantRanTool, assistantRefusal } from "@legion/pi-shared/phase-stall";
 import type { AgentEndEvent, AgentEndMessage, InputEvent } from "@legion/pi-shared/pi-types";
 import { lastAssistantMessage } from "@legion/pi-shared/provider-refusal";
 import { createRunEnds, turnGoesOn } from "./turn-end";
@@ -224,17 +224,7 @@ export function createTurnOutcomeReporter(deps: TurnOutcomeReporterDeps): TurnOu
       // and conservatively count every toolCall block: the host may mark one as already executed.
       // An end with no messages read is also taken as owing a request.
       const tail = event.messages?.at(-1);
-      const stopWithToolCall =
-        tail?.stopReason === "stop" &&
-        "content" in tail &&
-        Array.isArray(tail.content) &&
-        tail.content.some(
-          (block: unknown) =>
-            typeof block === "object" &&
-            block !== null &&
-            "type" in block &&
-            block.type === "toolCall"
-        );
+      const stopWithToolCall = tail?.stopReason === "stop" && assistantRanTool(tail);
       const owed =
         event.messages === undefined ||
         (tail !== undefined &&

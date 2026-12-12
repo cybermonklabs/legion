@@ -464,76 +464,46 @@ test("a run stopped before its first request whose end waits on a background job
   ]);
 });
 
-// A run with nothing to answer sends no request on the pinned host and ends at its stop poll: one
-// that takes no input over a context that closes on a reply with no tool call left to answer, or
-// holds nothing, as a model-return continuation whose adopted input was all taken back while its
-// route was chosen (`firstTurnOwed`, `packages/agent/src/agent-loop.ts` of Oh My Pi
-// `v18.18.6-sami.20261212-024039`). Its pass has no reply and it sent no request, but it is no
-// refusal: nothing was owed, so nothing was refused. A run stopped before its first request with
-// work owed (input it recorded, or a tool call's result) still reports refused (above).
-test("a run with nothing to answer, which records nothing and sends no request, reports clean", async () => {
+// The pinned host sends no request when a handoff continuation takes no input over an empty
+// context or an answered reply with no tool call left to answer (`firstTurnOwed`,
+// `packages/agent/src/agent-loop.ts` of Oh My Pi `v18.18.6-sami.20261212-024039`). Such an end
+// is clean, not refused. The host also resumes unanswered calls on both `stop` and `toolUse`
+// replies: when that run stops before its request, it reports refused.
+test.each([
+  { name: "an empty context", tail: undefined, outcome: "clean" },
+  { name: "an answered reply", tail: { role: "assistant", stopReason: "stop" }, outcome: "clean" },
+  {
+    name: "a toolUse reply with an unanswered call",
+    tail: {
+      role: "assistant",
+      stopReason: "toolUse",
+      content: [{ type: "toolCall", id: "call_1", name: "bash", arguments: {} }],
+    },
+    outcome: "refused",
+  },
+  {
+    name: "a stop reply with an unanswered call",
+    tail: {
+      role: "assistant",
+      stopReason: "stop",
+      content: [{ type: "toolCall", id: "call_1", name: "bash", arguments: {} }],
+    },
+    outcome: "refused",
+  },
+])("a run that sends no request over $name reports $outcome", async ({ tail, outcome }) => {
   const { report, runStarted, stopPassed, posted } = rig();
-  const answered = { role: "assistant", stopReason: "stop" };
-  runStarted(SESSION);
-  stopPassed(SESSION, answered);
-  await report(SESSION, { messages: [{ role: "user" }, answered] });
-
-  runStarted(SESSION);
-  stopPassed(SESSION, undefined);
-  await report(SESSION, { messages: [{ role: "user" }, answered] });
-
-  // A reply that called a tool (`toolUse`) owes the call's result, so a run that ends on it had
-  // work to do.
-  const calling = {
-    role: "assistant",
-    stopReason: "toolUse",
-    content: [{ type: "toolCall", id: "call_1", name: "bash", arguments: {} }],
-  };
-  runStarted(SESSION);
-  stopPassed(SESSION, calling);
-  await report(SESSION, { messages: [{ role: "user" }, answered, calling] });
+  const messages = tail === undefined ? [] : [{ role: "user" }, tail];
+  if (tail !== undefined) {
+    runStarted(SESSION);
+    stopPassed(SESSION, tail);
+    await report(SESSION, { messages });
+  }
   runStarted(SESSION);
   stopPassed(SESSION, undefined);
-  await report(SESSION, { messages: [{ role: "user" }, answered, calling] });
-
+  await report(SESSION, { messages });
   expect(posted.map((body) => [body.sequence, body.outcome, body.message])).toEqual([
-    [1, "clean", undefined],
-    [2, "clean", undefined],
-    [3, "clean", undefined],
-    [4, "refused", STOPPED],
-  ]);
-});
-
-// The host can replay a tool call from a reply ending in "stop" as well as "toolUse".
-// If the resumed run stops before it executes that call, it still owes the call's result.
-test("a stopped run with an unanswered tool call on a stop reply reports refused", async () => {
-  const { report, runStarted, stopPassed, posted } = rig();
-  const reply = {
-    role: "assistant",
-    stopReason: "stop",
-    content: [{ type: "toolCall", id: "call_1", name: "bash", arguments: {} }],
-  };
-  runStarted(SESSION);
-  stopPassed(SESSION, reply);
-  await report(SESSION, { messages: [reply] });
-  runStarted(SESSION);
-  stopPassed(SESSION, undefined);
-  await report(SESSION, { messages: [reply] });
-  expect(posted.map((body) => [body.sequence, body.outcome, body.message])).toEqual([
-    [1, "clean", undefined],
-    [2, "refused", STOPPED],
-  ]);
-});
-
-// The same on an empty context: a session with no history that takes no input owes nothing.
-test("a run with nothing to answer on an empty context reports clean", async () => {
-  const { report, runStarted, stopPassed, posted } = rig();
-  runStarted(SESSION);
-  stopPassed(SESSION, undefined);
-  await report(SESSION, { messages: [] });
-
-  expect(posted.map((body) => [body.sequence, body.outcome, body.message])).toEqual([
-    [1, "clean", undefined],
+    ...(tail === undefined ? [] : [[1, "clean", undefined]]),
+    [tail === undefined ? 1 : 2, outcome, outcome === "refused" ? STOPPED : undefined],
   ]);
 });
 
