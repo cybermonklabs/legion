@@ -66,7 +66,8 @@
         { "name": "restoredAndRaised", "kind": "witness" },
         { "name": "refusedByTheEpochItRead", "kind": "witness" },
         { "name": "formerHolderCommitsInsideOneRead", "kind": "witness" },
-        { "name": "epochCodeAgrees", "kind": "hold", "go_test": "replay" }
+        { "name": "epochCodeAgrees", "kind": "hold", "go_test": "replay" },
+        { "name": "modelHoldsAndEachFaultBreaksIt", "kind": "hold", "go_test": "model" }
       ],
       "go_tests": [
         {
@@ -74,6 +75,12 @@
           "module": "packages/envoy",
           "package": "./modelreplay/roleepoch",
           "run": "^TestTheRoleEpochCodeFollowsTheOneHolderModel$"
+        },
+        {
+          "name": "model",
+          "module": "packages/envoy",
+          "package": "./modelreplay/roleepoch",
+          "run": "^TestTheOneHolderModelHoldsAndEachPlantedFaultBreaksIt$"
         }
       ],
       "faults": [
