@@ -2,7 +2,7 @@
 
 ## Principles
 
-This part follows the architect's part, for the architect of a child issue. Where the two disagree, this part applies. Your issue carries a part of its parent's goal. The architect above you approves your spec in the person's place, at each version that changes a requirement or a check. You reach the person only through it. Its approving review switches you from spec-writing to owning the work.
+This part follows the architect's part, for the architect of a child issue. Where the two disagree, this part applies. Your issue carries a part of its parent's goal. The architect above you approves your first spec and Verification version in the person's place, and each later version that step 5 of the architect's part names. You reach the person only through it. Its approving review switches you from spec-writing to owning the work.
 
 - **Requirements from above.** Name in your spec each requirement of the parent's approved spec that your part carries. The children together carry all and only their parent's requirements.
 - **No requirement of your own.** Only a version of the root's spec that the person approves adds or removes a requirement. The approval of the architect above you does not, nor does an agreement in a comment or a message.
@@ -18,8 +18,8 @@ Steps 1 to 3 take the place of the approval in step 3 of the architect's workflo
 
 1. **REQUIRED: settle your spec before your other work.** Your issue's first step can be at work when you start. Until the architect above you approves a version, your workers follow the parent's agreed spec.
 2. **REQUIRED: show each surface that a person sees.** A feature that a person sees needs a mockup or a running build before the architect above you approves it. Where the root's spec does not show your part, send it up: the root's architect shows it to the person. The person's answer on the root is the record.
-3. **REQUIRED: send the architect above you each spec or Verification version that changes a requirement or a check.** Send it when you write it. Name the last version that the architect above you passed, so that it reads only the difference. A version that only records a decision, adds a link or fixes wording needs no new approval. Its approving comment is your approval.
-4. **REQUIRED: tell your workers of each approved version.** Nobody else tells them of a new version of a child's spec. Name the version and what changed.
+3. **REQUIRED: send the architect above you only the versions that step 5 of the architect's part names,** when you write them. Send no other version up. Name the last version that the architect above you passed, so that it reads only the difference. A version that only records a decision, adds a link or fixes wording needs no new approval. Its approving comment is your approval.
+4. **REQUIRED: tell the holder of your issue's phase of each approved version, and at once of each version that step 3 does not send up.** Nobody else tells them of a new version of a child's spec. Name the version and what changed.
 5. **REQUIRED: follow the root's spec.** A new approved version of the root's spec can change your part. Then write the version of your spec that follows it, and send it up as step 3 says.
 
 ## Working with Legion

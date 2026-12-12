@@ -25,6 +25,13 @@ body: |-
     reader passed. A version that only records a decision, adds a link or fixes wording gets no
     reader and no new approval from an agent. A result keeps its fresh reader, and the design gate
     and a person's approval do not change.
+
+    The architect above a child reviews the child's first spec and Verification version, and each
+    later version that, against the child's newest approved version, adds or removes a requirement
+    or changes what one requires, adds work the parent's spec does not ask for or drops work the
+    child carries, or removes or weakens a check that serves a requirement. The child's architect
+    sends no other version up, and tells the holder of its issue's phase of each such version at
+    once.
 time: 2026-12-12T03:08:40Z
 custom:
     Issue: pr9118
