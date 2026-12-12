@@ -2,6 +2,7 @@ package admit
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"testing"
 	"time"
@@ -465,9 +466,12 @@ func TestATakeWhoseCommitOutcomeIsUnknownWritesItsTakenLineOnceTheStoreSaysItCom
 	if err := testwait.Receive(t, "the take to return", take); !errors.Is(err, store.ErrCommitOutcomeUnknown) {
 		t.Fatalf("the take whose commit landed while the store refused = %v, want store.ErrCommitOutcomeUnknown", err)
 	}
-	if stored := readTestRank(t, r.direct, a); stored.Decision == nil || stored.Unread != nil {
+	stored := readTestRank(t, r.direct, a)
+	if stored.Decision == nil || stored.Unread != nil {
 		t.Fatalf("the rank state is %+v, want the take's decision: the case's premise", stored)
 	}
+	// The store answers well after the take: the line names the take's own time, not the answer's.
+	r.clock.Set(second(30))
 	r.fault.Refuse(false)
 	taken := testlog.LoggedLines(t, testwait.Until(t, "the take's taken line once the store says it committed", func() (string, bool) {
 		logs := r.logs.String()
@@ -476,6 +480,16 @@ func TestATakeWhoseCommitOutcomeIsUnknownWritesItsTakenLineOnceTheStoreSaysItCom
 	if len(taken) != 1 {
 		t.Fatalf("%d taken lines, want the take's one:\n%s", len(taken), r.logs.String())
 	}
-	taken[0].WantValues(t, map[string]any{"askId": float64(ask.ID)})
-	taken[0].Object(t, "decision").WantValues(t, map[string]any{"hidden_inputs": true, "waiting": testlog.JSONStrings(ask.Waiting)})
+	taken[0].WantKeys(t, "time", "level", "msg", "project", "askId", "takenAt", "decision", "deadline")
+	taken[0].WantValues(t, map[string]any{"project": testProject, "askId": float64(ask.ID), "takenAt": testlog.JSONTime(fixedNow),
+		"deadline": testlog.JSONTime(stored.Decision.Deadline())})
+	encoded, err := json.Marshal(rankDecisionViewOf(*stored.Decision))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var want map[string]any
+	if err := json.Unmarshal(encoded, &want); err != nil {
+		t.Fatal(err)
+	}
+	taken[0].Object(t, "decision").WantValues(t, want)
 }
