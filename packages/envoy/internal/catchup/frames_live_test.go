@@ -218,3 +218,37 @@ func TestTheAnswerNamesTheLastFramesSequence(t *testing.T) {
 		t.Errorf("the read from the last copy sent %d frames and named the last frame %d, want none and its cursor %d", len(frames), result.LastFrameSeq, copies[2])
 	}
 }
+
+// A merged read's frames chain from its start cursor through each frame it sent, across the
+// session's mailboxes: the first frame's Nats-Last-Sequence is the read_seq the request names, each
+// later one the previous frame's sequence, whichever mailbox either is in and whatever excluded copy
+// lies between them, never the copy's predecessor on its own mailbox subject; each frame is a
+// catch-up frame of the request under the current identity; and the answer names the last frame's
+// sequence.
+func TestCatchupFramesChainFromTheStartCursorOnAMergedRead(t *testing.T) {
+	v := newViewCase(t, replicaConfig{})
+	start := v.own()
+	want := []uint64{v.own(), v.direct(v.x)}
+	v.excluded()
+	want = append(want, v.own(), v.direct(v.x))
+	id := newRequestID()
+	v.c.send(merged(id, v.identity, start))
+	answer, at := v.c.answerOf(id)
+	result := resultOf(t, "the merged read", id, answer)
+	last := start
+	var sent []uint64
+	for _, f := range v.c.framesOf(id, at) {
+		frame := f.frame
+		if frame.Kind != native.FrameKindCatchup || frame.CatchupRequestID != id || frame.MailboxStreamID != v.identity {
+			t.Errorf("the frame of %d decodes as a %s frame of request %q under %q, want a catch-up frame of %s under %q", frame.Sequence, frame.Kind, frame.CatchupRequestID, frame.MailboxStreamID, id, v.identity)
+		}
+		if frame.LastSequence != last {
+			t.Errorf("the frame of %d (%s) names the predecessor %d, want %d, the request's previous frame or its start cursor", frame.Sequence, frame.Subject, frame.LastSequence, last)
+		}
+		last = frame.Sequence
+		sent = append(sent, last)
+	}
+	if !slices.Equal(sent, want) || result.LastFrameSeq != want[len(want)-1] {
+		t.Errorf("the merged read from %d sent %v and named the last frame %d, want %v and %d", start, sent, result.LastFrameSeq, want, want[len(want)-1])
+	}
+}

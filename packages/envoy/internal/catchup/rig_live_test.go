@@ -48,6 +48,12 @@ func own(requestID string, mailboxSeq uint64) listenerwire.CatchupCatchupRequest
 	return listenerwire.CatchupCatchupRequest{RequestID: requestID, MailboxSeq: &mailboxSeq}
 }
 
+// merged is a merged-view catch-up request under requestID from the cursor readSeq, which counts in
+// the mailbox stream identity identity.
+func merged(requestID, identity string, readSeq uint64) listenerwire.CatchupCatchupRequest {
+	return listenerwire.CatchupCatchupRequest{RequestID: requestID, MailboxStreamID: identity, ReadSeq: &readSeq}
+}
+
 // rig is a catch-up cluster with every store the service reads, made from their declarations,
 // a writer of stored state (catchuptest.Writer), and the operator's connection, on which the test
 // reads the stores and takes the answers of the requests it writes into the queue itself.
@@ -525,7 +531,9 @@ func (c *client) tail() listenerwire.CatchupTailResult {
 type caughtUp struct {
 	// handled is the mailbox sequence of each frame the client took, in the order it took them.
 	handled []uint64
-	// cursor is the client's durable cursor at the end: the last frame it took, or where it began.
+	// cursor is the client's durable cursor at the end: for an own-mailbox catch-up the last frame
+	// it took, or where it began; for a merged one the tail of the read that completed, since the
+	// view's excluded copies up to it are accounted for.
 	cursor uint64
 	// result is the result of the attempt that completed.
 	result listenerwire.CatchupFramesResult
@@ -544,13 +552,29 @@ type caughtUp struct {
 // test sets.
 func (c *client) catchUp(cursor uint64) caughtUp {
 	c.t.Helper()
+	return c.catchUpBy(cursor, false, func(requestID string, from uint64) listenerwire.CatchupCatchupRequest { return own(requestID, from) })
+}
+
+// catchUpMerged is catchUp of the client's context's merged view from the cursor readSeq, counted
+// in identity: a result that ends the catch-up moves the cursor to the read's tail.
+func (c *client) catchUpMerged(identity string, readSeq uint64) caughtUp {
+	c.t.Helper()
+	return c.catchUpBy(readSeq, true, func(requestID string, from uint64) listenerwire.CatchupCatchupRequest {
+		return merged(requestID, identity, from)
+	})
+}
+
+// catchUpBy is catchUp from cursor with each attempt's request made by request; toTail moves the
+// cursor to the tail of the read that ends the catch-up.
+func (c *client) catchUpBy(cursor uint64, toTail bool, request func(requestID string, from uint64) listenerwire.CatchupCatchupRequest) caughtUp {
+	c.t.Helper()
 	out := caughtUp{cursor: cursor}
 	from := len(c.log.all())
 	for {
 		requestID := newRequestID()
 		out.attempts = append(out.attempts, requestID)
 		start := out.cursor
-		c.send(own(requestID, start))
+		c.send(request(requestID, start))
 		last := start
 		ended := false
 		for !ended {
@@ -589,6 +613,9 @@ func (c *client) catchUp(cursor uint64) caughtUp {
 				ended = true
 			default:
 				out.result = *d.answer.Result
+				if toTail {
+					out.cursor = out.result.TailSeq
+				}
 				return out
 			}
 		}

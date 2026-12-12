@@ -182,10 +182,10 @@ func (s *Service) pull(ctx context.Context, durable jetstream.Consumer) {
 // run runs one request the durable delivered, on the reader pull took for it, which it frees as it
 // ends. While it lasts it keeps the request in progress (keepInProgress). A request whose receipt
 // time is more than Q (Settings.MaxQueueAge) ago on the service's clock is answered unavailable
-// with no read; so is a merged-view request, which this build does not read. Every other request
-// runs its reads, all within D (Settings.ReadBound) of the run's start (read), and the answer is
-// published within the minute after they end or given up (publishAnswer). The request is
-// acknowledged once its answer is published or given up, and handed back to the durable at once
+// with no read. Every other request runs its reads, an own-mailbox read or a merged read, all within
+// D (Settings.ReadBound) of the run's start (read), and the answer, its result or the refusal its
+// read met, is published within the minute after they end or given up (publishAnswer). The request
+// is acknowledged once its answer is published or given up, and handed back to the durable at once
 // when a stop ends the run before its answer is published, so another replica runs it.
 func (s *Service) run(ctx context.Context, msg jetstream.Msg) {
 	defer s.runs.Done()
@@ -208,20 +208,19 @@ func (s *Service) run(ctx context.Context, msg jetstream.Msg) {
 	case age > s.settings.MaxQueueAge:
 		s.logger.Info("catch-up answered a request unavailable: it waited longer than its queue bound", "session", queued.SessionID, "context", queued.ContextID, "request_id", queued.Request.RequestID, "age", age, "bound", s.settings.MaxQueueAge)
 		answer = unavailableAnswer(queued.Request.RequestID)
-	case queued.Request.MailboxSeq == nil:
-		// The merged view's eligibility rule is not part of this build, so a merged-view read is
-		// answered unavailable rather than read without it, and the library asks again.
-		answer = unavailableAnswer(queued.Request.RequestID)
 	default:
 		s.hooks.runStarted(ctx, queued)
 		readCtx, cancel := context.WithDeadline(ctx, started.Add(s.settings.ReadBound))
 		result, err := s.read(readCtx, queued)
 		cancel()
+		var refused *refusedError
 		switch {
 		case ctx.Err() != nil:
 			stopKeeping()
 			s.handBack(msg, queued)
 			return
+		case errors.As(err, &refused):
+			answer = listenerwire.CatchupCatchupAnswer{RequestID: queued.Request.RequestID, Refusal: refused.refusal}
 		case err != nil:
 			s.logger.Warn("catch-up answered a request unavailable: its read failed", "session", queued.SessionID, "context", queued.ContextID, "request_id", queued.Request.RequestID, "error", err)
 			answer = unavailableAnswer(queued.Request.RequestID)
