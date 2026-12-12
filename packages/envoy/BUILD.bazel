@@ -951,10 +951,11 @@ harness_test(
 
 # Job test-x86_64: "Build the listener image the smoke test runs against", its image target, which
 # runs that step's build: loaded into the runner's Docker under the tag ENVOY_SMOKE_IMAGE names,
-# which it inherits, which the smoke test and the held-port image read. The tests that read the
-# image hold it in their data (//packages/envoy/internal/smoke:smoke_test, and through the held-port
-# image //packages/envoy/infra/host:host_test), so a change to an input of the image reaches them
-# too. Its data are the Dockerfile, the .dockerignore and each COPY source, a directory by its tree.
+# which it inherits, which the smoke test, the notices check and the held-port image read. The tests
+# that read the image hold it in their data (//packages/envoy/internal/smoke:smoke_test,
+# //packages/envoy:smoke_image_notices, and through the held-port image
+# //packages/envoy/infra/host:host_test), so a change to an input of the image reaches them too.
+# Its data are the Dockerfile, the .dockerignore and each COPY source, a directory by its tree.
 # keep
 step_test(
     name = "smoke_image",
@@ -1000,27 +1001,43 @@ step_test(
     ],
 )
 
-# The notices check builds its own image: a test in data hashes the recipe but does not run it.
-# Its private tag prevents a concurrent image test from replacing the image being checked.
+# Job test-x86_64: "List the image's third-party notices", the step that ran after the listener
+# image built: smoke-image-notices.sh lists both notices files in the image and prints the section
+# of the Go notices that names ce-noslop, and fails naming a missing file or the missing ce-noslop
+# line. It reads the image ENVOY_SMOKE_IMAGE names, which it inherits, so the leg builds that image
+# (//packages/envoy:smoke_image) before the part's tests run, as it does for the smoke test
+# (.github/scripts/ci-leg.sh prepare), and the check builds no image of its own. A run of the image
+# target beside it builds the same inputs under the same tag, so either image it reads is this
+# commit's. Its data hold the image target, so a change to an input of the image reaches this check
+# too.
 # keep
 step_test(
     name = "smoke_image_notices",
-    timeout = "eternal",
+    timeout = "moderate",
     command = [
         "bash",
         "packages/envoy/smoke-image-notices.sh",
+        "$${ENVOY_SMOKE_IMAGE}",
     ],
     data = [
         "smoke-image-notices.sh",
         ":smoke_image",
     ],
-    deadline = 3600,
-    env_inherit = ["HOME"],
+    deadline = 120,
+    env_inherit = ["ENVOY_SMOKE_IMAGE"],
     tags = [
         "no-sandbox",
-        "requires-network",
         "x86_64",
     ],
+)
+
+# Job test-arm64: the notices check's harness (bash packages/envoy/smoke-image-notices.test.sh),
+# over a stand-in docker that plays the image's files.
+# keep
+harness_test(
+    name = "smoke_image_notices_test",
+    src = "smoke-image-notices.test.sh",
+    data = ["smoke-image-notices.sh"],
 )
 
 # Job test-arm64: the modellive vet of agentloop's live proof (no model call) and the moto vet of
