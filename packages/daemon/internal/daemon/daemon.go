@@ -383,6 +383,11 @@ type overrides struct {
 	// on it, so a test reads what the daemon does with an event it missed. nil, in production,
 	// drops nothing.
 	dropConsumedEvent func(intake.Fact) bool
+	// afterFactHandlers runs inside the transaction of each fact the intake consumers deliver,
+	// after the workflow's handlers applied it (workflowRuntime.consumerHandlers), so a test can
+	// hold a fact there, past admission's Apply and holding its barrier and keys, until another
+	// fact arrives. nil, in production, runs nothing, and the handlers are not wrapped.
+	afterFactHandlers func(ctx context.Context, fact intake.Fact)
 	// failOutboxFinish answers whether the workflow's outbox's finish of row fails (outbox.finish):
 	// an error is the finish's failure, as a finish whose transaction did not commit fails, so the
 	// row is left leased and runs again once its lease lapses (outbox.settle); nil lets the finish
@@ -1923,8 +1928,8 @@ type plan struct {
 	// enqueueOnce also marks an event in processed_events, for adoption notices across restarts.
 	enqueueOnce func(ctx context.Context, issue, eventID string, notice record.Notice) (bool, error)
 	// holdOutbox, beforeStartTask, gateRegistrationRead, statusWriteRead, afterSignOffStatusWrite,
-	// beforeOutboxStatusWrite, dropConsumedEvent and failOutboxFinish are the overrides of those
-	// names; nil holds, runs, tells, drops and fails nothing.
+	// beforeOutboxStatusWrite, dropConsumedEvent, afterFactHandlers and failOutboxFinish are the
+	// overrides of those names; nil holds, runs, tells, drops and fails nothing.
 	holdOutbox              func(record.OutboxRow) bool
 	beforeStartTask         func(ctx context.Context, row record.OutboxRow, payload record.SuperviseRequest)
 	gateRegistrationRead    func(ctx context.Context, issue string)
@@ -1932,6 +1937,7 @@ type plan struct {
 	afterSignOffStatusWrite func(ctx context.Context, issue string)
 	beforeOutboxStatusWrite func(record.OutboxRow)
 	dropConsumedEvent       func(intake.Fact) bool
+	afterFactHandlers       func(ctx context.Context, fact intake.Fact)
 	failOutboxFinish        func(record.OutboxRow) error
 	// streamWaitBegan is overrides.streamWaitBegan; nil runs nothing.
 	streamWaitBegan func(claim.Token)
@@ -2137,6 +2143,7 @@ func prepare(cfg config.Config, log *slog.Logger, o overrides) (plan, error) {
 		beforeServingLatched: o.beforeServingLatched,
 		pluginRelaunchable:   pluginRelaunchable, plugins: plugins, pluginsSource: pluginsSource, checkLaunch: o.checkLaunch,
 		holdOutbox: o.holdOutbox, beforeStartTask: o.beforeStartTask, gateRegistrationRead: o.gateRegistrationRead, statusWriteRead: o.statusWriteRead, dropConsumedEvent: o.dropConsumedEvent,
+		afterFactHandlers:       o.afterFactHandlers,
 		afterSignOffStatusWrite: o.afterSignOffStatusWrite, beforeOutboxStatusWrite: o.beforeOutboxStatusWrite, failOutboxFinish: o.failOutboxFinish,
 		streamWaitBegan: o.streamWaitBegan, beforeDecision: o.beforeDecision, streamListen: o.streamListen,
 		fleetAlerts: o.fleetAlerts,
@@ -4199,6 +4206,12 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
 		// daemon serves is retried (runBooted); only the daemon's stop ends it unapplied.
 		group.Go(func() error {
 			workflow.runBooted(pg.Worker(serving, pg.ClassSupervise), bootID)
+			return nil
+		})
+		// The minute line of the facts in flight reads the consumers and the barrier's counts, and
+		// no database.
+		group.Go(func() error {
+			logFactMinutes(serving, p.clock, workflow.consumers, cfg.Revision, s.log)
 			return nil
 		})
 	}

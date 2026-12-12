@@ -1877,12 +1877,16 @@ func toldFinding(r round) record.StuckTold {
 // a reviewer's completion, and a push to the base.
 // It names a head move for an opened or reopened pull request, a synchronize, and a CI settlement
 // of a head the record does not hold. A push to the branch leaves its head move to its synchronize
-// (its case says why the push is not one). Apply calls it once, after the handler,
-// so a handler's own early return cannot drop the read and no handler recomputes the round
-// settleRound has just computed (dispatch://INFRA-714 R3). GitHub's own answer does not ask - the
-// fact a read applies is mergeability, and a read that asked for another would read the same head
-// for as long as GitHub kept answering the same way. What a read answers is the ladder's to decide
-// (daemon's mergeStateLadder), and the next fact of the issue asks again.
+// (its case says why the push is not one). Apply calls it after the handler, so a handler's own
+// early return cannot drop the read and no handler recomputes the round settleRound has just
+// computed (dispatch://INFRA-714 R3). A fact's handler and its writes of a pull request can each
+// ask a read of one pull request in one commit: this function, and putPullRequest for a write
+// that moves a recorded pull request's base or reopens it (askMergeStateOfMove). The daemon's
+// read queue folds asks of one pull request together (daemon's queueMergeStateRead). GitHub's
+// own answer does not ask - the fact a read applies is mergeability, and a read that asked for
+// another would read the same head for as long as GitHub kept answering the same way. What a read
+// answers is the ladder's to decide (daemon's mergeStateLadder), and the next fact of the issue
+// asks again.
 //
 // A base push is the one fact of many pull requests, and the one this leaves alone: its handler
 // walks the open pull requests recorded on the base once, and asks for their reads as one batch
@@ -1955,8 +1959,7 @@ func (e *Engine) askMergeState(ctx context.Context, tx pgx.Tx, fact intake.Fact)
 			return err
 		}
 		if owed {
-			read := keyOf(prs[at])
-			pg.OnCommit(ctx, func() { e.cfg.ReadMergeState(read) })
+			e.askMergeStateRead(ctx, keyOf(prs[at]))
 		}
 	}
 	return nil
