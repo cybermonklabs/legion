@@ -106,11 +106,13 @@ func sessionRecord(set recordSet, index int, now int64) session.SessionEntry {
 
 func interestRecord(set recordSet, index int, now int64, role string) store.Interest {
 	id := sessionID(set.name, index)
+	own := contracts.LegacyAgentSubject(id)
+	canonical, _ := contracts.CanonicalTopic(own)
 	return store.Interest{
 		SessionID: id,
 		MachineID: machineID,
 		Dir:       sessionDir(set.name, set.variant),
-		Topics:    append(topics(index, role), contracts.LegacyAgentSubject(id)),
+		Topics:    append(topics(index, role), own, canonical),
 		UpdatedAt: now,
 	}
 }

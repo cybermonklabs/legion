@@ -3631,8 +3631,8 @@ func (c *Client) TooLargeToPublish(ctx context.Context, item contracts.Envelope)
 	}
 	// Encode appends a newline, which json.Marshal, and so the publish, leaves out.
 	size := int(encoded) - 1
-	if contracts.DedupeKeyNamesTheUpstreamEvent(item) && !c.UsesCoreTransport(item.Topic) {
-		size += envelopeSize(&nats.Msg{Header: nats.Header{nats.MsgIdHdr: []string{ForwardMsgID(item.DedupeKey, item.Topic)}}})
+	if msgID := publicationID(item); msgID != "" && !c.UsesCoreTransport(item.Topic) {
+		size += envelopeSize(&nats.Msg{Header: nats.Header{nats.MsgIdHdr: []string{msgID}}})
 	}
 	if int64(size) <= cached {
 		return nil
@@ -3896,10 +3896,7 @@ func (c *Client) PublishStoredAs(ctx context.Context, subject string, item contr
 // ambiguity, which the MsgId's duplicate window absorbs for an envelope that earns one, and which
 // the failure names (ErrUnacknowledged, sendStored).
 func (c *Client) publishJetStream(ctx context.Context, item contracts.Envelope, header nats.Header) (StoredAck, error) {
-	msgID := ""
-	if contracts.DedupeKeyNamesTheUpstreamEvent(item) {
-		msgID = ForwardMsgID(item.DedupeKey, item.Topic)
-	}
+	msgID := publicationID(item)
 	if err := checkSubject(item.Topic); err != nil {
 		return StoredAck{}, err
 	}
@@ -4282,15 +4279,36 @@ func (c *Client) PublishCoreContext(ctx context.Context, subject string, item co
 
 // ForwardMsgID is the Nats-Msg-Id of an envelope whose dedupe key is dedupeKey
 // sent to subject: the key, a colon, the subject. A publish and a window's
-// JetStream send stamp an envelope that earns a MsgId with it
-// (publishJetStream, window.sendJetStream), so each topic one upstream event
-// is published on keeps its own copy, and a forward passes it to
-// StartRequestStoredWithin as the forward's Nats-Msg-Id. A stream that captures
-// subject stores a forward sent again to the same subject once, within its
-// duplicate window, and one sent to another subject again, as a message of its
-// own there.
+// JetStream send stamp an envelope that earns a MsgId with it (publicationID),
+// so each topic one upstream event is published on keeps its own copy, but an
+// agent subject, which every project form of names by its old form, and a
+// forward passes it to StartRequestStoredWithin as the forward's Nats-Msg-Id.
+// A stream that captures subject stores a forward sent again to the same
+// subject once, within its duplicate window, and one sent to another subject
+// again, as a message of its own there.
 func ForwardMsgID(dedupeKey, subject string) string {
 	return dedupeKey + ":" + subject
+}
+
+// publicationID names an agent subject by its old form in every project form, so a send stored
+// under a project and the copy Dispatch queues in the old form for the same delivery are one
+// message to the stream's duplicate window, in either order.
+func publicationID(item contracts.Envelope) string {
+	if !contracts.DedupeKeyNamesTheUpstreamEvent(item) {
+		return ""
+	}
+	return ForwardMsgID(item.DedupeKey, publicationSubject(item.Topic))
+}
+
+// publicationSubject leaves the wildcard project's form as it is: nothing is stored on it.
+func publicationSubject(topic string) string {
+	rest, agent := strings.CutPrefix(topic, contracts.AgentTopicPrefix)
+	if project, _, found := strings.Cut(rest, "."); agent && found && project != "*" {
+		if legacy, ok := contracts.LegacyTwin(topic); ok {
+			return legacy
+		}
+	}
+	return topic
 }
 
 // KeptMsgID is the Nats-Msg-Id of the kept copy of a role message whose dedupe key is dedupeKey:

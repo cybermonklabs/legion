@@ -61,20 +61,27 @@ func MessageEnvelope(m Message, topic, dedupeKey string) Envelope {
 }
 
 // AgentSendEnvelope is the envelope of a direct message to targetSession as the stream stores it:
-// on the session's own topic, in the form every reader takes (LegacyAgentSubject), under
-// AgentSendDedupeKey(targetSession, idempotencyKey), with a key minted here for a send that names
-// none, which only a re-send of that very envelope repeats (MintedDedupeKeyPattern).
+// on the session's own topic, under AgentSendDedupeKey(targetSession, idempotencyKey), with a key
+// minted here for a send that names none, which only a re-send of that very envelope repeats
+// (MintedDedupeKeyPattern). project picks the topic's form: empty is the old form every reader
+// takes (LegacyAgentSubject), and any other value the session's agent subject under that project
+// (AgentSubject), NoProject among them. The caller has checked project: the listener's send route
+// holds it to its caller's grant, and nothing here infers one.
 //
 // Two senders build it, and both build it here so the two cannot drift apart: the listener's send
 // route (POST /v1/messages/send), which stores it for a session it holds a record of, and
 // Dispatch's own queueing of a person's targeted message, which publishes the envelope that route
 // would have stored straight onto the session's topic when neither the listener's registry nor
 // its known-session store holds the session. That copy then reaches the session's host as the
-// send would have, under the same topic and dedupe key, so the stream and the host take a copy
-// whose send did land as that same message again rather than a second one.
-func AgentSendEnvelope(targetSession, idempotencyKey string, m Message) Envelope {
+// send would have, under the same dedupe key, so the stream and the host take a copy whose send
+// did land as that same message again rather than a second one.
+func AgentSendEnvelope(targetSession, project, idempotencyKey string, m Message) Envelope {
 	if idempotencyKey == "" {
 		idempotencyKey = id.New()
 	}
-	return MessageEnvelope(m, LegacyAgentSubject(targetSession), AgentSendDedupeKey(targetSession, idempotencyKey))
+	topic := LegacyAgentSubject(targetSession)
+	if project != "" {
+		topic = AgentSubject(project, targetSession)
+	}
+	return MessageEnvelope(m, topic, AgentSendDedupeKey(targetSession, idempotencyKey))
 }

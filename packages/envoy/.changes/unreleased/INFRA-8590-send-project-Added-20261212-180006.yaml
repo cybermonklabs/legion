@@ -1,0 +1,18 @@
+kind: Added
+body: |-
+  `POST /v1/messages/send` takes an optional `project` (`listenerwire.SendRequest.Project`): a
+  project key, or `_` for no project. The listener stores the message on
+  `notifications.agent.<project>.<session>` once the NATS grant of the request's credential
+  (`natsgrant`, read through `Permissions.Publishes`) publishes that subject; Dispatch's principal
+  holds Dispatch's grant and a broker token its session's. A project the grant does not publish
+  under is `403 project_not_granted` naming `project`, any other value is `400`, and a caller with
+  no grant is refused. A send without `project` is stored in the old form as before, and no
+  project is read from its payload or its caller. Every form of a session's agent subject keeps the
+  old form's publication id (`ForwardMsgID(dedupeKey, LegacyAgentSubject(session))`), so the same
+  send in either form stores one copy; the duplicate read-back, take-over and hand-over read both
+  forms. A registration now stores the session's own `notifications.agent.*.<session>` beside its
+  old-form topic, with the same consumer filter, and the load-test backlog publishes on
+  `notifications.agent._.<session>`.
+time: 2026-12-12T18:00:06Z
+custom:
+    Issue: INFRA-8590-send-project

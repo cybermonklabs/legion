@@ -176,6 +176,12 @@ const CodeRoleNotKept = "role_not_kept"
 // mirror. Every other 500 of those routes leaves the code out.
 const CodeMalformedRecord = "malformed_record"
 
+// CodeProjectNotGranted is the code of POST /v1/messages/send's 403 for a send whose project
+// (SendRequest.Project) its caller's NATS grant does not let it publish the target's agent subject
+// under. Expected names project. Asking again is refused again: the send stored nothing, and a
+// caller drops the project or sends it from a credential whose grant holds that subject.
+const CodeProjectNotGranted = "project_not_granted"
+
 // ReadsHeader is the request header in which a client of the send and the publish routes names
 // the answers it reads beyond the whole envelope every client release reads, as a comma-separated
 // list of tokens; the listener reads it on those two routes alone. ReadsKeyTaken is the one token
@@ -266,6 +272,14 @@ type SendRequest struct {
 	// A marked send with no live holder can be handed off or kept (202); ConnectedOnly instead
 	// refuses it with 409 and keeps nothing. An empty value keeps the default.
 	KeepFor string `json:"keep_for,omitempty"`
+	// Project, where set, is the project whose agent subject of the target the message is stored
+	// on (contracts.AgentSubject): a project key, or "_" for no project (contracts.NoProject). The
+	// listener refuses any other value 400 naming the field, and a project its caller's NATS grant
+	// does not publish under 403 with CodeProjectNotGranted. Absent, the message is stored on the
+	// target's agent subject in the old form (contracts.LegacyAgentSubject), and no project is read
+	// from the payload, the caller or anything else. Either way the stream knows the message by
+	// the old form's subject, so a send and a copy of it in the other form are one message.
+	Project string `json:"project,omitempty"`
 }
 
 // PublishRequest is the body of POST /v1/messages/publish. With no live role holder and no

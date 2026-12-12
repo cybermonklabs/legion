@@ -10,6 +10,7 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -165,11 +166,11 @@ func (r *relaySessions) delivery(session int) *listenerwire.SubscribeDelivery {
 
 // handler takes session's relay frames: it answers `received` at once, counts a first frame of
 // each stream sequence as a receipt (an agent-topic one when the frame's subject is the session's
-// agent subject), then answers `done`, which moves the session's resume point, and records the
-// frame with that answer, as the plugin answers done once the frame is written. The send route's
-// connection probe (bus.ConnectionProbeHeader) is answered done, as the plugin answers it before
-// it decodes anything, and counted as nothing: not a frame, a receipt, a duplicate, an
-// undecodable frame or a reply error.
+// agent subject in either form, onAgentSubject), then answers `done`, which moves the session's
+// resume point, and records the frame with that answer, as the plugin answers done once the frame
+// is written. The send route's connection probe (bus.ConnectionProbeHeader) is answered done, as
+// the plugin answers it before it decodes anything, and counted as nothing: not a frame, a
+// receipt, a duplicate, an undecodable frame or a reply error.
 func (r *relaySessions) handler(ns *natsSessions, session int, agentSubject string, nonce int64) nats.MsgHandler {
 	return func(m *nats.Msg) {
 		if m.Header.Get(bus.ConnectionProbeHeader) == "1" {
@@ -212,7 +213,7 @@ func (r *relaySessions) handler(ns *natsSessions, session int, agentSubject stri
 		case rec.Duplicate:
 			r.duplicates.Add(1)
 		case rec.EventID != 0:
-			agent := rec.Subject == agentSubject
+			agent := onAgentSubject(rec.Subject, agentSubject)
 			// A payload with no event type is a listener send (a mention), not a Dispatch event.
 			key := cmp.Or(ev.Type, "send")
 			if agent {
@@ -225,6 +226,12 @@ func (r *relaySessions) handler(ns *natsSessions, session int, agentSubject stri
 		r.frames.add(rec)
 		r.wrote(session, m.Header.Get(relayHeaderStreamID), rec.Seq)
 	}
+}
+
+// onAgentSubject compares through TopicForms because the session's inbox is stored in either form,
+// as the plugin reads it (consumer-delivery.ts).
+func onAgentSubject(subject, agentSubject string) bool {
+	return slices.Contains(contracts.TopicForms(subject), agentSubject)
 }
 
 // reply answers m with word and reports whether the answer went out.

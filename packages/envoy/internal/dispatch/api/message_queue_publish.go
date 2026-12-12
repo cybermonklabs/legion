@@ -143,13 +143,14 @@ func queueFailure(failure string, err error) string {
 }
 
 // queuedEnvelope is the envelope the listener's send route stores for input: built with the
-// builder that route uses (contracts.AgentSendEnvelope), on the session's own subject under
+// builder that route uses (contracts.AgentSendEnvelope), on the session's own subject in the old
+// form, since this copy names no project until dispatch://INFRA-7349 switches it, under
 // AgentSendDedupeKey(session, idempotency key), from the message Client.Send writes its body from
 // (dispatchenvoy.SendInput.EnvelopeMessage). A send that did reach the listener and the copy
-// Dispatch queued are then one message under one stream id (bus.ForwardMsgID), which the stream
-// stores once.
+// Dispatch queued are then one message under one stream id (bus.ForwardMsgID of the old form's
+// subject, whatever form the send took), which the stream stores once.
 func queuedEnvelope(input dispatchenvoy.SendInput) contracts.Envelope {
-	return contracts.AgentSendEnvelope(input.TargetSession, input.IdempotencyKey, input.EnvelopeMessage())
+	return contracts.AgentSendEnvelope(input.TargetSession, "", input.IdempotencyKey, input.EnvelopeMessage())
 }
 
 // AgentPublishRecorder is the AgentPublisher of a test process that has no NATS: the browser

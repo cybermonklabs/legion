@@ -707,6 +707,23 @@ func Dispatch(machineID string) Permissions {
 	}
 }
 
+// DispatchOfAnyMachine is Dispatch's grant less every entry that names its machine (the
+// listener's durable, state keys and queue group, none a notification subject), for
+// cmd/listener's send route, which knows Dispatch's principal and not that machine id. It keeps
+// the entries two machines' builds share, so a change to Dispatch changes it too.
+func DispatchOfAnyMachine() Permissions {
+	one, other := Dispatch("dispatch-one"), Dispatch("dispatch-other")
+	both := func(entries, others []string) []string {
+		return slices.DeleteFunc(entries, func(entry string) bool { return !slices.Contains(others, entry) })
+	}
+	return Permissions{
+		Publish:       both(one.Publish, other.Publish),
+		Subscribe:     both(one.Subscribe, other.Subscribe),
+		PublishDeny:   both(one.PublishDeny, other.PublishDeny),
+		SubscribeDeny: both(one.SubscribeDeny, other.SubscribeDeny),
+	}
+}
+
 // session is the grant of the session sessionID names, which SessionPattern fills with * and
 // Session with one session's id. Publish: replies (the receipt of each relay frame, the answer to
 // the listener's connection probe and to Dispatch's agent stream replay), on the subjects replies

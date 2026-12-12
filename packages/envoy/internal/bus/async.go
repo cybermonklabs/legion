@@ -184,10 +184,7 @@ type window struct {
 }
 
 func (w *window) PublishAsync(item contracts.Envelope) <-chan error {
-	msgID := ""
-	if contracts.DedupeKeyNamesTheUpstreamEvent(item) {
-		msgID = ForwardMsgID(item.DedupeKey, item.Topic)
-	}
+	msgID := publicationID(item)
 	return outcomeOf(w.send(item.Topic, item, msgID))
 }
 

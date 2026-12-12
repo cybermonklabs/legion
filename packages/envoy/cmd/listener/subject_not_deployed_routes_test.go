@@ -292,6 +292,19 @@ func TestASendWhileTheDeployedStreamLacksTheAgentSubjectAnswers503AndStoresNothi
 	rig.restore(t, original, agent)
 	rig.sendFrom(t, sender, target, nil).requireStatus(t, "the same send after the restore", http.StatusOK)
 	rig.requireStoredOnce(t, agent)
+
+	// Step 4: a send Dispatch names a project for goes on that project's agent subject, and is
+	// refused the same way while the stream does not capture it, storing nothing.
+	rig.deps.dispatchPrincipal = testDispatchPrincipal
+	project := contracts.AgentSubject("INFRA", target)
+	original = rig.narrow(t, project)
+	baseline = rig.subscribe(t)
+	fields := map[string]any{"source": "dispatch", "project": "INFRA", "source_session": nil}
+	request := rig.sendRequestFrom(t, sender, target, fields)
+	request = request.WithContext(withVerifiedPrincipal(request.Context(), testDispatchPrincipal))
+	requireNotDeployedAnswer(t, "a send under a project while the stream lacks the agent subject", serveLimited(t, rig.mux, rig.harness.logs.String, request), project)
+	rig.requireNothingSent(t, baseline)
+	rig.restore(t, original, project)
 }
 
 // A send to a stopped session, which the session store holds no entry of and the known-session

@@ -1123,6 +1123,26 @@ grep -qF -- "-n dispatch logs dispatch-listener-55d1 -c envoy-listener --since=5
 [ "$(jq -r .identity.credential.names "$FAKE/record.json")" = "$listener_nkey" ] || fail "the record names the credential $(jq -c .identity "$FAKE/record.json")"
 done_case
 
+# A registration stores a session's own agent subject in both forms: the new form under every
+# project (notifications.agent.*.<session>) beside the old form, its own. Neither is an old-form
+# topic beyond the session's own, so the interest census passes; another session's old-form agent
+# subject beside them is still found.
+new_case "an interest record holding its session's own agent subject in both forms passes the interest census"
+replace_row interest ses_a "$(line interest ses_a 0 "$(interest ses_a notifications.agent.ses_a 'notifications.agent.*.ses_a' 'notifications.dispatch.issue.ACME.ACME-12.>')" "")"
+replace_row interest ses_b "$(line interest ses_b 0 "$(interest ses_b notifications.agent.ses_b 'notifications.agent.*.ses_b' notifications.team.deploy-squad)" "")"
+reading
+expect_status 4
+expect_line "PASS: no interest record of the 2 read holds an old-form topic beyond its session's own agent subject"
+expect_no_line "FOUND: the interest record of session"
+done_case
+
+new_case "control: an interest record holding another session's old-form agent subject beside both own forms is found"
+replace_row interest ses_a "$(line interest ses_a 0 "$(interest ses_a notifications.agent.ses_a 'notifications.agent.*.ses_a' notifications.agent.ses_other)" "")"
+reading
+expect_status 4
+expect_line "FOUND: the interest record of session ses_a holds notifications.agent.ses_other, in an old form"
+done_case
+
 new_case "the Job connects as the listener, reads only, and is deleted and read back"
 reading
 expect_status 4

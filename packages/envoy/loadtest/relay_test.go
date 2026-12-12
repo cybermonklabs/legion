@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -45,8 +46,9 @@ func relayFrame(t *testing.T, subject string, seq string, delivered string, stor
 }
 
 // TestRelayHandlerCountsEachSequenceOnce: a session's relay frames are its receipts, each stream
-// sequence once, on the agent topic when the frame's subject is the session's agent subject, and
-// with the stream's store time; a frame delivered again is counted as a duplicate and redelivery.
+// sequence once, on the agent topic when the frame's subject is the session's agent subject in
+// either form, the old one or under a project or none, and not another session's, and with the
+// stream's store time; a frame delivered again is counted as a duplicate and redelivery.
 func TestRelayHandlerCountsEachSequenceOnce(t *testing.T) {
 	ns := &natsSessions{receipts: newCollector[receipt](16), envelopes: envelopeSamples{data: map[string][]byte{}, marked: map[string]bool{}}}
 	ns.relay = newRelaySessions(1, 1)
@@ -56,18 +58,25 @@ func TestRelayHandlerCountsEachSequenceOnce(t *testing.T) {
 	h(relayFrame(t, "notifications.dispatch.issue.LGA-1.comment", "7", "1", stored, 10))
 	h(relayFrame(t, "notifications.dispatch.issue.LGA-1.comment", "7", "2", stored, 10))
 	h(relayFrame(t, agent, "8", "1", stored, 10))
+	h(relayFrame(t, contracts.AgentSubject(contracts.NoProject, "ses-lg-0000"), "9", "1", stored, 10))
+	h(relayFrame(t, contracts.AgentSubject("LGA", "ses-lg-0000"), "10", "1", stored, 10))
+	h(relayFrame(t, contracts.AgentSubject(contracts.NoProject, "ses-lg-0001"), "11", "1", stored, 10))
 
 	rs := ns.receipts.snapshot()
-	if len(rs) != 2 || rs[0].Agent || !rs[1].Agent || rs[0].Published != stored.UnixNano() || rs[0].EventID != 10 {
-		t.Fatalf("receipts %+v, want an issue-topic and an agent-topic receipt of event 10 published at %d", rs, stored.UnixNano())
+	agents := make([]bool, len(rs))
+	for i, r := range rs {
+		agents[i] = r.Agent
+	}
+	if !slices.Equal(agents, []bool{false, true, true, true, false}) || rs[0].Published != stored.UnixNano() || rs[0].EventID != 10 {
+		t.Fatalf("receipts %+v, want an issue-topic receipt, three agent-topic receipts and another session's, of event 10 published at %d", rs, stored.UnixNano())
 	}
 	d := ns.relay.summary()
-	if d.Frames != 3 || d.Duplicates != 1 || d.Redelivered != 1 {
-		t.Errorf("frames %d duplicates %d redelivered %d, want 3, 1, 1", d.Frames, d.Duplicates, d.Redelivered)
+	if d.Frames != 6 || d.Duplicates != 1 || d.Redelivered != 1 {
+		t.Errorf("frames %d duplicates %d redelivered %d, want 6, 1, 1", d.Frames, d.Duplicates, d.Redelivered)
 	}
 	// The frames carry no reply subject here: each of the two replies per frame is an error.
-	if d.ReplyErrors != 6 {
-		t.Errorf("reply errors %d, want 6", d.ReplyErrors)
+	if d.ReplyErrors != 12 {
+		t.Errorf("reply errors %d, want 12", d.ReplyErrors)
 	}
 }
 

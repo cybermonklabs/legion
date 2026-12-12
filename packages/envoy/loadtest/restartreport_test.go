@@ -214,8 +214,8 @@ func TestBacklogPlanGivesEverySessionItsShareInRounds(t *testing.T) {
 		t.Errorf("the first goes out at %v and the last at %v, want 0 and the whole 10s", plans[0].At, plans[5].At)
 	}
 	env := backlogEnvelope(plans[0])
-	if env.Topic != "notifications.agent.ses-lg-0000" || env.Payload != `{"id":900,"type":"loadtest.backlog"}` {
-		t.Errorf("envelope topic %q payload %q, want the session's agent subject and the event id in the payload", env.Topic, env.Payload)
+	if env.Topic != "notifications.agent._.ses-lg-0000" || env.Payload != `{"id":900,"type":"loadtest.backlog"}` {
+		t.Errorf("envelope topic %q payload %q, want the session's agent subject under no project and the event id in the payload", env.Topic, env.Payload)
 	}
 	if err := env.Validate(); err != nil {
 		t.Errorf("the backlog envelope is not a valid envelope: %v", err)

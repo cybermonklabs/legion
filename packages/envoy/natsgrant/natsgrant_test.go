@@ -1206,19 +1206,20 @@ func grantTable(t *testing.T) map[string]natsgrant.Permissions {
 	session, err := natsgrant.Session("ses_a")
 	require.NoError(t, err)
 	grants := map[string]natsgrant.Permissions{
-		"SessionPattern()":    natsgrant.SessionPattern(),
-		"Session(ses_a)":      session,
-		"Daemon()":            natsgrant.Daemon(),
-		"Measure()":           natsgrant.Measure(),
-		"JSRead()":            natsgrant.JSRead(),
-		"StepDown()":          natsgrant.StepDown(),
-		"OSSVFind()":          natsgrant.OSSVFind(),
-		"OSSVFindConsumers()": natsgrant.OSSVFindConsumers(),
-		"Topology()":          natsgrant.Topology(),
-		"HoldProbe()":         natsgrant.HoldProbe(),
-		"Operator(released)":  natsgrant.Operator(natsgrant.OperatorPhaseReleased),
-		"Operator(prepare)":   natsgrant.Operator(natsgrant.OperatorPhasePrepare),
-		"Operator(held)":      natsgrant.Operator(natsgrant.OperatorPhaseHeld),
+		"SessionPattern()":       natsgrant.SessionPattern(),
+		"Session(ses_a)":         session,
+		"Daemon()":               natsgrant.Daemon(),
+		"Measure()":              natsgrant.Measure(),
+		"JSRead()":               natsgrant.JSRead(),
+		"StepDown()":             natsgrant.StepDown(),
+		"OSSVFind()":             natsgrant.OSSVFind(),
+		"OSSVFindConsumers()":    natsgrant.OSSVFindConsumers(),
+		"Topology()":             natsgrant.Topology(),
+		"HoldProbe()":            natsgrant.HoldProbe(),
+		"Operator(released)":     natsgrant.Operator(natsgrant.OperatorPhaseReleased),
+		"Operator(prepare)":      natsgrant.Operator(natsgrant.OperatorPhasePrepare),
+		"Operator(held)":         natsgrant.Operator(natsgrant.OperatorPhaseHeld),
+		"DispatchOfAnyMachine()": natsgrant.DispatchOfAnyMachine(),
 	}
 	for _, id := range []string{"example-host-a", "example-dispatch", "example-hub"} {
 		grants["Listener("+id+")"] = natsgrant.Listener(id)
@@ -1316,7 +1317,7 @@ func TestEachGrantThatCanSourceTheRevisionsStreamNamesTheCutThatRemovesIt(t *tes
 		cut  = "dispatch://INFRA-8495's cut in production; dispatch://INFRA-7052's task s-grant-cut in natsgrant"
 		kept = "no cut: after it the held operator alone makes and changes a stream, inside a writer hold, and R7 excepts it"
 	)
-	want := map[string]string{"Operator(held)": kept}
+	want := map[string]string{"Operator(held)": kept, "DispatchOfAnyMachine()": cut}
 	for _, id := range []string{"example-host-a", "example-dispatch", "example-hub"} {
 		for _, grant := range []string{"Listener", "WebhookListener", "WebhookListenerHost", "ListenerHost", "Dispatch", "Host"} {
 			want[grant+"("+id+")"] = cut
@@ -1534,7 +1535,7 @@ func TestOnlyWritePathAndReadGrantsHoldStreamNames(t *testing.T) {
 	for name, grant := range grantTable(t) {
 		fn, _, _ := strings.Cut(name, "(")
 		want := fn == "Listener" || fn == "ListenerHost" || fn == "WebhookListener" ||
-			fn == "WebhookListenerHost" || fn == "Edge" || fn == "Dispatch" || fn == "Host" ||
+			fn == "WebhookListenerHost" || fn == "Edge" || fn == "Dispatch" || fn == "DispatchOfAnyMachine" || fn == "Host" ||
 			fn == "Measure" || fn == "JSRead" || name == "Operator(held)"
 		require.Equal(t, want, admits(grant.Publish, streamNames), "%s publish reach of %s", name, streamNames)
 	}

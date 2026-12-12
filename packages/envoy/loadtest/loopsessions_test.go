@@ -401,6 +401,12 @@ func TestUnitSessionStartsFollowsOneProposalAndStops(t *testing.T) {
 	if answers := frame.answers(); !slices.Equal(answers, []string{string(relayReplyReceived), string(relayReplyDone)}) {
 		t.Fatalf("the unit answered its frame %v, want received then done", answers)
 	}
+	// A frame on its own agent subject under no project is a receipt on its agent topic, as one in
+	// the old form is.
+	b.deliver(bus.DeliverSubject(s.id), loopFrame(contracts.AgentSubject(contracts.NoProject, s.id), "9", stored, 12))
+	if got := lp.receipts.snapshot(); len(got) != 2 || got[0].Agent || !got[1].Agent || got[1].EventID != 12 {
+		t.Fatalf("receipts %+v, want the issue topic's and then event 12's on the agent topic", got)
+	}
 
 	<-done
 
