@@ -18,14 +18,15 @@ same step before and after its change, and compares the two rows.
 
 | File | What it is |
 | --- | --- |
-| `main.go` | The `loadgen` binary: subcommands `proxy`, `seed`, `seed-refs`, `seed-polls`, `refs-shape`, `refs-fetch`, `run`, `loop-seed-plan`, `loop-seed-write`, `loop-seed-check`, `loop-seed-export`, `plan-docs`, `tables`, `seed-finish`, `stub-embed`, `cgroup-merge`, `vm-sample`, `cloudsql-cpu`, `pg-statements`, `pg-size`, `curves`, `step-check`, `server-latency`, `codepaths`, `backlog`, `restart-report`, `series-sessions`, `open-docs-day`, `open-docs`, `open-docs-series`, `open-docs-judge`, `trigger-sql`, `box-busy`, `replay-fetch`, `replay-pack`, `replay-unpack`, `replay-verify-bundle`, `replay-seed`, `replay-check-seed`, `replay-checksum`, `replay-logical-dump`, `replay-plan` |
+| `main.go` | The `loadgen` binary: subcommands `proxy`, `seed`, `seed-refs`, `seed-polls`, `page-scenario-build`, `refs-shape`, `refs-fetch`, `run`, `loop-seed-plan`, `loop-seed-write`, `loop-seed-check`, `loop-seed-export`, `plan-docs`, `tables`, `seed-finish`, `stub-embed`, `cgroup-merge`, `vm-sample`, `cloudsql-cpu`, `pg-statements`, `pg-size`, `curves`, `step-check`, `server-latency`, `codepaths`, `backlog`, `restart-report`, `series-sessions`, `open-docs-day`, `open-docs`, `open-docs-series`, `open-docs-judge`, `trigger-sql`, `box-busy`, `replay-fetch`, `replay-pack`, `replay-unpack`, `replay-verify-bundle`, `replay-seed`, `replay-check-seed`, `replay-checksum`, `replay-logical-dump`, `replay-plan` |
 | `api.go` | The Dispatch HTTP client, with the request trace that gives the arrival time; the refusal code of a failed answer, whether an answer is an attachment (a stored file's bytes, `isAttachment`), and the class of a connection-level failure; `callRaw` sends a body of any type (a multipart upload), and `callKeyed` and `callRetryKeyed` send a write under an idempotency key |
 | `seed.go` | The seed: 4 projects, 1,000 issues and 8,000 comments through Dispatch's API, and `seed.json` |
 | `seedfinish.go` | `loadgen seed-finish`: the steps after the seed (the wait for the outbox, the wait for the block-index backfill, `vacuum analyze`, the commit-time trigger), which `stack.sh seed` and `cluster.sh seed` both run |
 | `refs.go` | The reference seed: the plan of 1,000 cited documents and their citations, the writes, the shape check (`refs-shape`) and the answer fetch (`refs-fetch`) |
-| `seed_polls.go` | `loadgen seed-polls`: the polls run's fixtures planned from `seed.json`, written through Dispatch, read back, and recorded in `polls-seed.json` (The polls run, below) |
-| `seed_polls_write.go` | Its writes: each fixture class through Dispatch's API under an idempotency key, and the id of a write that landed with no answer to give, read back from its route's own list |
-| `seed_polls_check.go` | Its waits for Dispatch's settlement of the block asks and the copied_from tuples, and its read-back of every fixture class before it writes `polls-seed.json` |
+| `seed_polls.go` | `loadgen seed-polls`: the polls run's fixtures planned from `seed.json`, written through Dispatch, read back, and recorded in `polls-seed.json`, then the question page's graph seeded and recorded under its `page` key (The polls run, below) |
+| `seed_polls_write.go` | Its writes: each fixture class through Dispatch's API under an idempotency key, the question page's graph in its own order, and the id of a write that landed with no answer to give, read back from its route's own list |
+| `seed_polls_check.go` | Its waits for Dispatch's settlement of the block asks and the copied_from tuples, its read-back of every fixture class before it writes `polls-seed.json`, and the question page's wait for its block asks and check of its anchored comment |
+| `page_scenario.go` | The question page's fixture: the page graph's reader, the capture trace's reader, `scenario.json`'s reader and `loadgen page-scenario-build` (The question page's scenario, below) |
 | `loopseed.go` | `loadgen loop-seed-plan`: the Verified Linux spec loop's own seed, planned from `proposals-64796913-byid.tsv` alone, with no stack and no network, under the caps a Dispatch document and a comment body have (The spec loop's seed, below). `-rehearsal n` cuts the plan to its first n proposals. `loopseed_test.go` pins the totals and the cut. |
 | `loopseed_write.go` | `loadgen loop-seed-write`: that plan sent through Dispatch's API — the project, one issue per proposal, its part documents in order, the requirement threads anchored on their own quote rows with their replies and resolves, and each live proposal's review pages and review index. Every created object is recorded in `public.loadtest_loop_ids` the moment it exists, so a second run of the same plan writes exactly the objects that map lacks; a refusal is counted by route and error code and the run goes on. |
 | `loopseed_check.go` | `loadgen loop-seed-check`: what a seeded database holds of a plan, beside what the plan expected, one line per check. Every expected number comes from the plan file, so a rehearsal checks against its own totals. |
@@ -114,6 +115,7 @@ same step before and after its change, and compares the two rows.
 | `routes-polls.txt` | The polls run's route mix: the question map and the answers poll at ten times production's mean rates (The polls run, below) |
 | `testdata/request-lines-production.txt`, `testdata/request-lines-stack.txt` | Dispatch's request lines as production's log and a stack's `dispatch.log` wrote them, each with the command that captured it on its first lines, which `server_latency_test.go` reads |
 | `testdata/summary-polls.json` | The `requests.routes` and `set_aside` of the polls capture step's `summary.json`, with the command that captured it, which `server_latency_test.go` reads |
+| `testdata/map-page-seed.json` | The question page's graph, which `loadgen seed-polls` seeds and `loadgen page-scenario-build` normalizes against (The question page's scenario, below) |
 | `stack.sh` | The local stack: `setup`, `start`, `seed`, `reset` (and `reset --replay`), `restart-dispatch`, `stop`, `status`, `build-info`, `loadgen`, `replay-seed-patch-check`, `replay-seed`, which seeds the LINUX replay, runs `replay-check-seed` and dumps the database only when it passed, and the replay's `replay-manifest`, `replay-get` and `replay-prepare` |
 | `replay.sh` | The LINUX replay's `stack.sh` commands, sourced by it: `replay-seed-patch-check`, `replay-seed`, `replay-manifest`, `replay-get`, `replay-prepare` and the `reset --replay` that resets from a prepared template |
 | `run-step.sh` | The one command for a named step |
@@ -933,6 +935,95 @@ most 1,000 ms, and 1,000 × 5xx at most the count.
 with the command that captured it on its first lines and with `host`, `address` and `peer` replaced
 by documentation values; and to `testdata/summary-polls.json`, the schedule of the polls capture
 step (two minutes at 101.58 requests a second, the head's `loadgen` against the base's server).
+
+### The question page's scenario (`page-scenario-build`)
+
+The question page is the Conversation of one issue whose texts resolve `#` candidates against the
+question maps of two documents. Its graph is `testdata/map-page-seed.json` (schema 1): the
+synthetic graph of the browser row's `seedQuestionPage(true)`
+(`packages/dispatch/e2e/question-map-load.e2e.ts` at `9c298aae`), every text written out and each
+object named by a synthetic id:
+
+- `project` (`CORE`, named `Core`) and `issue` (`A`, titled `Issue A`);
+- `documents`: `A_spec`, the issue's 4,096-byte spec with the blocks `q1`, `q2` and `q3`, and
+  `A_second`, `review-notes.md`, with the block `n1`;
+- `writes`, in the order they are written: 24 comments `c00` to `c23` (12 of them write a `#`
+  candidate), four unanchored asks `k0` to `k3`, then the four explicit sources, each with the
+  block it `binds`: the comment `s_comment_q1`, the ask `s_ask_q2` and the message `s_message_q3`
+  on `A_spec`, and `s_anchored_n1`, an issue comment anchored to a quote of `A_second`.
+
+`documents[0]` is written with the issue, and `documents[1:]` after the writes without `binds`
+and before the sources. The ask that settlement makes for a block is named by the block's id. A
+reader refuses another `schema`, a field it does not know, and a graph a seeder cannot follow: a
+repeated id, a block its document's content does not declare, an anchor on anything but a
+comment, or a source that binds a block of another document than the one its text belongs to.
+
+**The seed.** `loadgen seed-polls`, after the poll fixtures and their read-back, seeds this graph
+from the copy built into `loadgen`: the project as `person-seed`, then, as the session `ses-polls`
+under the stack's bearer, the issue with its spec and each write in the graph's order, one at a
+time, each under the idempotency key `polls-page-<synthetic id>`. Then it waits, as the browser
+row's `settledQuestions` does, until each document's question map names each of its blocks with
+an ask and a reference, and fails after 15 minutes naming each block still unsettled; and it reads
+the issue's comments back and fails where `s_anchored_n1` is not anchored to `A_second`. It
+records what it seeded under `polls-seed.json`'s `page` key:
+
+```json
+"page": {
+  "graph_sha256": "<sha256 of map-page-seed.json>",
+  "project": "CORE",
+  "issue_key": "CORE-1",
+  "ids": {"A": "CORE-1", "A_spec": "<uuid>", "c00": "<uuid>", "q1": "<uuid of q1's settled ask>", "...": "..."}
+}
+```
+
+`ids` holds every synthetic id of the graph, and one missing fails the seed. `loadgen run`,
+`stack.sh seed --polls` and `polls-check.sh` read their own keys of the file and not this one.
+
+**The scenario.**
+
+```bash
+"$LOADTEST_ROOT/bin/loadgen" page-scenario-build --graph loadtest/testdata/map-page-seed.json \
+  --main <main arm's trace.json> --candidate <candidate arm's trace.json> --seed 1 --out <scenario.json>
+```
+
+A capture trace (schema 1) is one arm's record of one load of the page: every request the page
+sent, in send order, with its `start_ms` and `end_ms` in real-clock milliseconds from the
+navigation's start, its method, path and query, resource type, status and failure; each socket it
+opened; and `ids`, each real id or key of the stack it ran on with the graph's synthetic id. A
+question-map read also carries `document`, the real id of the document its answer named, or null.
+A trace holds a live stack's ids, so it is no public fixture.
+
+The builder refuses a `--graph` that is not the graph this `loadgen` seeds (by sha256), and a
+trace whose `ids` does not name each synthetic id of the graph, one real id each, and no other id.
+It writes `scenario.json` (schema 1) from the candidate trace:
+
+- `graph_sha256`, `seed`, and for each arm its commit, its trace's sha256 and its trace's count of
+  requests (`captures`); `replayed` is `candidate`;
+- `clients`: ten, `client-00` to `client-09`, with the User-Agent `dispatch-map-scenario/client-NN`
+  and the name `map-client-NN`; `openings`: thirty, at `30 + 60k` seconds into the window for
+  `k = 0..29`, each opened by all ten clients at once;
+- `requests`: each request under `/api/`, in send order, its path and query with each real id
+  replaced by `{<synthetic id>}`. A path or query that still holds a uuid or an issue key that the
+  trace's `ids` does not map is refused, naming it. `after` is the `order` of the request whose
+  answer the page last received before this one started, or -1 for the opening; `delay_ms` is the
+  time from that answer (or from the opening) to this request's start; `offset_ms` is its start
+  from the opening. A `GET /api/v1/references/questions` names its `target` (the synthetic id of
+  its `id`), its `source` (its `kind`) and the synthetic `document` its answer named, and a map
+  read whose trace entry has no `document` field is refused. `status` and `failure` are the
+  captured outcome, kept for the record (`status` 0 where the request got no answer): the replay
+  judges its own answers, not these;
+- `not_replayed`: every other request and socket, by its path alone (a query can carry a sign-in's
+  code), with its reason: `asset` (a bundle under `/assets/`, or a script, stylesheet, image, font,
+  media or manifest), `socket` (`/ws/`), `auth` (`/auth/`) or `not_api` (anything else, the page's
+  own address among them).
+
+Then it reads the written file back through the scenario's reader, against the same graph and
+traces, and prints the file's sha256. The reader refuses an unknown `schema` or field, a
+`graph_sha256` that is not the given graph's, a seed whose `page.graph_sha256` is another, a
+capture's digest or request count that is not the given trace's, clients or openings other than
+the fixed ones, an empty `requests`, a request whose `{id}` the graph or the seed's `page.ids`
+lacks, a uuid or issue key outside a placeholder, and a `not_replayed` entry with a query or an
+unknown reason.
 
 ## The document-room steps
 

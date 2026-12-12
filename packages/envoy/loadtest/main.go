@@ -21,7 +21,11 @@ commands:
   seed             seed 4 projects, 1,000 issues and 8,000 comments through Dispatch; writes seed.json
   seed-refs        add production-shaped dispatch:// references to that seed: 1,000 cited documents
   seed-polls       add the polls run's fixtures to that seed (question blocks, copies, reply chains,
-                   asks, messages, session answer windows) through Dispatch; writes polls-seed.json
+                   asks, messages, session answer windows) and the question page's graph
+                   (testdata/map-page-seed.json) through Dispatch; writes polls-seed.json
+  page-scenario-build
+                   the question page's frozen scenario.json from two arms' capture traces and the
+                   page graph, its real ids replaced by the graph's synthetic ids
   refs-shape       check the references answers of the LGA issues against production's shape
   refs-fetch       write a TSV of every seeded issue's references answer (status, ETag, sha256, bytes)
   run              one load step against the stack in stack.json; writes summary.json and profiles
@@ -110,6 +114,8 @@ func main() {
 		err = runSeedRefs(os.Args[2:])
 	case "seed-polls":
 		err = runSeedPolls(os.Args[2:])
+	case "page-scenario-build":
+		err = runPageScenarioBuild(os.Args[2:])
 	case "refs-shape":
 		err = runRefsShape(os.Args[2:])
 	case "refs-fetch":

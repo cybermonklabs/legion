@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"time"
 )
 
@@ -33,7 +34,8 @@ const (
 
 // pollsSeed is polls-seed.json, written beside seed.json under $LOADTEST_ROOT by `loadgen
 // seed-polls`, read by `loadgen run` for the polls route-mix placeholders, by `stack.sh seed --polls`
-// to link reply chains, and by `polls-check.sh` before each step window.
+// to link reply chains, and by `polls-check.sh` before each step window. Each of those reads its
+// own keys and none reads Page, the question page's seeded ids, which the page scenario reads.
 type pollsSeed struct {
 	QmapDocBlocks       []string             `json:"qmap_doc_blocks"`
 	QmapDocCopies       []string             `json:"qmap_doc_copies"`
@@ -49,6 +51,47 @@ type pollsSeed struct {
 	UnanchoredAsks      []string             `json:"unanchored_asks,omitempty"`
 	AnchoredAsks        []string             `json:"anchored_asks,omitempty"`
 	AnswersWindows      []pollsSessionWindow `json:"answers_windows,omitempty"`
+	Page                *pollsPageSeed       `json:"page,omitempty"`
+}
+
+// pollsPageSeed is polls-seed.json's page key: the question page's graph (map-page-seed.json,
+// page_scenario.go) as seed-polls seeded it, each synthetic id of the graph with its real id:
+// the issue's key for the issue, and a uuid for each document, write and settled block ask.
+type pollsPageSeed struct {
+	GraphSHA256 string            `json:"graph_sha256"`
+	Project     string            `json:"project"`
+	IssueKey    string            `json:"issue_key"`
+	IDs         map[string]string `json:"ids"`
+}
+
+// check refuses a page key that is not the seed of graph, whose bytes are raw: another graph's
+// digest or project, an issue key ids does not name, or ids that miss a synthetic id of the
+// graph or name one it lacks.
+func (p *pollsPageSeed) check(g pageGraph, raw []byte) error {
+	if sum := sha256Hex(raw); p.GraphSHA256 != sum {
+		return fmt.Errorf("page seed: graph_sha256 %s, and the page graph's is %s", p.GraphSHA256, sum)
+	}
+	if p.Project != g.Project.Key || p.IssueKey == "" || p.IDs[g.Issue.ID] != p.IssueKey {
+		return fmt.Errorf("page seed: project %q and issue_key %q, want project %s and ids[%s] the issue's key", p.Project, p.IssueKey, g.Project.Key, g.Issue.ID)
+	}
+	want := g.syntheticIDs()
+	var missing []string
+	for _, id := range want {
+		if p.IDs[id] == "" {
+			missing = append(missing, id)
+		}
+	}
+	if len(missing) > 0 {
+		return fmt.Errorf("page seed: ids holds no real id for %s", strings.Join(missing, ", "))
+	}
+	if len(p.IDs) != len(want) {
+		for id := range p.IDs {
+			if !slices.Contains(want, id) {
+				return fmt.Errorf("page seed: ids names %s, which the page graph lacks", id)
+			}
+		}
+	}
+	return nil
 }
 
 type pollsBlockDoc struct {
@@ -445,6 +488,41 @@ func seedPolls(ctx context.Context, a *api, sf seedFile) (pollsSeed, error) {
 		return pollsSeed{}, err
 	}
 	ps.AnswersWindows = windows
+
+	// Phase 9: the question page's graph on an issue of a project of its own, recorded under
+	// the page key.
+	if ps.Page, err = seedPollsPage(ctx, a, pageGraphJSON); err != nil {
+		return pollsSeed{}, err
+	}
+	log.Printf("seed-polls: seeded the question page's graph on %s (%d ids) in %s",
+		ps.Page.IssueKey, len(ps.Page.IDs), time.Since(start).Round(time.Second))
 	log.Printf("seed-polls: done and verified in %s", time.Since(start).Round(time.Second))
 	return ps, nil
+}
+
+// seedPollsPage seeds the page graph whose bytes are raw (map-page-seed.json): its writes in the
+// graph's order (writePollsPage), then the wait until settlement makes each block's ask, as the
+// browser fixture waits for it (awaitPollsPageBlocks), then the check that each anchored write is
+// anchored to its document (checkPollsPageAnchors). It answers the page key, refused where it
+// misses an id of the graph.
+func seedPollsPage(ctx context.Context, a *api, raw []byte) (*pollsPageSeed, error) {
+	g, err := parsePageGraph(raw)
+	if err != nil {
+		return nil, err
+	}
+	ids, err := writePollsPage(ctx, a, g)
+	if err != nil {
+		return nil, err
+	}
+	if err := awaitPollsPageBlocks(ctx, a, g, ids); err != nil {
+		return nil, err
+	}
+	if err := checkPollsPageAnchors(ctx, a, g, ids); err != nil {
+		return nil, err
+	}
+	page := &pollsPageSeed{GraphSHA256: sha256Hex(raw), Project: g.Project.Key, IssueKey: ids[g.Issue.ID], IDs: ids}
+	if err := page.check(g, raw); err != nil {
+		return nil, err
+	}
+	return page, nil
 }

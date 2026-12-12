@@ -1,0 +1,1014 @@
+package main
+
+// The question page's fixture: the page graph every seeder of the page follows
+// (testdata/map-page-seed.json), the capture trace a browser writes of one load of the page per
+// arm, and the frozen scenario (scenario.json) that `loadgen page-scenario-build` normalizes from
+// two such traces and a scenario step replays from ten clients. The README's "The question page's
+// scenario" describes each file.
+
+import (
+	"bytes"
+	_ "embed"
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"math"
+	"net/url"
+	"os"
+	"regexp"
+	"slices"
+	"strings"
+)
+
+// pageGraphJSON is testdata/map-page-seed.json, the graph `loadgen seed-polls` seeds and records
+// under polls-seed.json's page key, so a scenario built from another graph is refused.
+//
+//go:embed testdata/map-page-seed.json
+var pageGraphJSON []byte
+
+const (
+	pageGraphSchema    = 1
+	pageTraceSchema    = 1
+	pageScenarioSchema = 1
+
+	// The scenario's clients and openings are fixed, not captured: ten browser contexts, each
+	// signed in as its own person, all opening the page at once at each of thirty offsets, the
+	// first 30 s into the window and one every 60 s after it.
+	pageScenarioClientCount   = 10
+	pageScenarioOpeningCount  = 30
+	pageScenarioFirstOpeningS = 30
+	pageScenarioOpeningEveryS = 60
+
+	// pageQuestionMapPath is the route of a question-map read, the request whose target, source
+	// and document a scenario records.
+	pageQuestionMapPath = "/api/v1/references/questions"
+
+	// pageAssetsPrefix is where the web build serves its hashed bundles: an address of the build,
+	// never of the data, so a scenario keeps it as the trace wrote it.
+	pageAssetsPrefix = "/assets/"
+)
+
+// The reasons a trace request or socket is not replayed (scenario.json's not_replayed[].why).
+const (
+	pageSkipAsset  = "asset"
+	pageSkipSocket = "socket"
+	pageSkipAuth   = "auth"
+	pageSkipNotAPI = "not_api"
+)
+
+// pageSourceKinds are the kinds a question-map read names (the route's kind parameter).
+var pageSourceKinds = []string{"artifact", "ask", "comment", "message"}
+
+// pageIDToken matches the identifiers Dispatch writes in an address: a uuid (documents,
+// comments, asks, messages) and an issue key. A scenario holds none of them outside a
+// {synthetic id} placeholder, since the traces' ids are a live stack's.
+var pageIDToken = regexp.MustCompile(`(?i:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})|\b[A-Z][A-Z0-9]*-[0-9]+\b`)
+
+// pagePlaceholder matches a {synthetic id} in a scenario request's path.
+var pagePlaceholder = regexp.MustCompile(`\{([^{}]*)\}`)
+
+var (
+	pageHex40 = regexp.MustCompile(`^[0-9a-f]{40}$`)
+	pageHex64 = regexp.MustCompile(`^[0-9a-f]{64}$`)
+)
+
+// --- the page graph (map-page-seed.json, schema 1) ---
+
+// pageGraph is map-page-seed.json: the question page of one issue, every text written out and
+// each object named by a synthetic id. documents[0] is the issue's spec, written with the issue;
+// the writes without binds come next, in order, then documents[1:], then the writes with binds
+// (the explicit sources), in order. Each block's ask, once settlement makes it, is named by the
+// block's id.
+type pageGraph struct {
+	Schema    int                 `json:"schema"`
+	Source    string              `json:"source"`
+	Project   pageGraphProject    `json:"project"`
+	Issue     pageGraphIssue      `json:"issue"`
+	Documents []pageGraphDocument `json:"documents"`
+	Writes    []pageGraphWrite    `json:"writes"`
+}
+
+type pageGraphProject struct {
+	Key  string `json:"key"`
+	Name string `json:"name"`
+}
+
+type pageGraphIssue struct {
+	ID    string `json:"id"`
+	Title string `json:"title"`
+}
+
+// pageGraphDocument is one document of the issue: its spec (role primary_spec) or a document of
+// its own name (role artifact), with the question blocks its content declares.
+type pageGraphDocument struct {
+	ID      string   `json:"id"`
+	Role    string   `json:"role"`
+	Name    string   `json:"name,omitempty"`
+	Content string   `json:"content"`
+	Blocks  []string `json:"blocks"`
+}
+
+// pageGraphWrite is one comment, ask or message on the issue. A comment may be anchored to a
+// quote of a document; a source (binds) is a text whose one # candidate names a block of the
+// document its text belongs to.
+type pageGraphWrite struct {
+	ID       string            `json:"id"`
+	Kind     string            `json:"kind"`
+	Anchor   *pageGraphAnchor  `json:"anchor,omitempty"`
+	Body     string            `json:"body,omitempty"`
+	Question string            `json:"question,omitempty"`
+	Binds    *pageGraphBinding `json:"binds,omitempty"`
+}
+
+type pageGraphAnchor struct {
+	Document string `json:"document"`
+	Quote    string `json:"quote"`
+}
+
+type pageGraphBinding struct {
+	Document string `json:"document"`
+	Block    string `json:"block"`
+}
+
+// parsePageGraph reads map-page-seed.json, refusing another schema, a field it does not know and
+// a graph whose names or order a seeder could not follow (check).
+func parsePageGraph(b []byte) (pageGraph, error) {
+	var head struct {
+		Schema int `json:"schema"`
+	}
+	if err := json.Unmarshal(b, &head); err != nil {
+		return pageGraph{}, fmt.Errorf("page graph: %w", err)
+	}
+	if head.Schema != pageGraphSchema {
+		return pageGraph{}, fmt.Errorf("page graph: schema %d, want %d", head.Schema, pageGraphSchema)
+	}
+	var g pageGraph
+	if err := decodeStrictJSON(b, &g); err != nil {
+		return pageGraph{}, fmt.Errorf("page graph: %w", err)
+	}
+	if err := g.check(); err != nil {
+		return pageGraph{}, fmt.Errorf("page graph: %w", err)
+	}
+	return g, nil
+}
+
+// check refuses a graph a seeder cannot write as it says: a missing or repeated id, a document
+// whose blocks its content does not declare, a write of an unknown kind or with the wrong text
+// field, an anchor on anything but a comment, a source that binds a block of another document
+// than its text belongs to, and a write without binds after the first one with them.
+func (g pageGraph) check() error {
+	if g.Source == "" || g.Project.Key == "" || g.Project.Name == "" || g.Issue.ID == "" || g.Issue.Title == "" {
+		return errors.New("source, project.key, project.name, issue.id and issue.title are each required")
+	}
+	seen := map[string]bool{}
+	name := func(id, what string) error {
+		if id == "" || strings.ContainsAny(id, "{}") {
+			return fmt.Errorf("%s has id %q, want a non-empty id without braces", what, id)
+		}
+		if seen[id] {
+			return fmt.Errorf("id %s names two objects", id)
+		}
+		seen[id] = true
+		return nil
+	}
+	if err := name(g.Issue.ID, "the issue"); err != nil {
+		return err
+	}
+	if len(g.Documents) == 0 || g.Documents[0].Role != "primary_spec" {
+		return errors.New("documents[0] must be the issue's spec (role primary_spec)")
+	}
+	blocks := map[string]string{} // block -> its document
+	for i, d := range g.Documents {
+		if err := name(d.ID, fmt.Sprintf("documents[%d]", i)); err != nil {
+			return err
+		}
+		switch {
+		case i > 0 && d.Role != "artifact":
+			return fmt.Errorf("document %s has role %q, want artifact (only documents[0] is the spec)", d.ID, d.Role)
+		case i > 0 && d.Name == "":
+			return fmt.Errorf("document %s has no name", d.ID)
+		case i == 0 && d.Name != "":
+			return fmt.Errorf("document %s is the spec, which takes the issue's own name, and names %q", d.ID, d.Name)
+		case d.Content == "":
+			return fmt.Errorf("document %s has no content", d.ID)
+		}
+		for _, b := range d.Blocks {
+			if err := name(b, "a block of "+d.ID); err != nil {
+				return err
+			}
+			if !strings.Contains(d.Content, ":::ask{#"+b+" ") {
+				return fmt.Errorf("document %s lists block %s, which its content declares no :::ask{#%s ...} for", d.ID, b, b)
+			}
+			blocks[b] = d.ID
+		}
+	}
+	bound := false
+	for i, w := range g.Writes {
+		if err := name(w.ID, fmt.Sprintf("writes[%d]", i)); err != nil {
+			return err
+		}
+		switch w.Kind {
+		case "comment", "message":
+			if w.Body == "" || w.Question != "" {
+				return fmt.Errorf("write %s is a %s, which takes body alone", w.ID, w.Kind)
+			}
+		case "ask":
+			if w.Question == "" || w.Body != "" {
+				return fmt.Errorf("write %s is an ask, which takes question alone", w.ID)
+			}
+		default:
+			return fmt.Errorf("write %s has kind %q, want comment, ask or message", w.ID, w.Kind)
+		}
+		textDoc := g.Documents[0].ID
+		if w.Anchor != nil {
+			if w.Kind != "comment" {
+				return fmt.Errorf("write %s is a %s with an anchor; only a comment is written anchored", w.ID, w.Kind)
+			}
+			if !slices.ContainsFunc(g.Documents, func(d pageGraphDocument) bool { return d.ID == w.Anchor.Document }) {
+				return fmt.Errorf("write %s is anchored to %s, which is no document of the graph", w.ID, w.Anchor.Document)
+			}
+			if w.Anchor.Quote == "" {
+				return fmt.Errorf("write %s is anchored with no quote", w.ID)
+			}
+			textDoc = w.Anchor.Document
+		}
+		if w.Binds == nil {
+			if bound {
+				return fmt.Errorf("write %s has no binds and follows a source; every source is written after the other writes and documents[1:]", w.ID)
+			}
+			if textDoc != g.Documents[0].ID {
+				return fmt.Errorf("write %s is anchored to %s, which is written after every write without binds", w.ID, textDoc)
+			}
+			continue
+		}
+		bound = true
+		if blocks[w.Binds.Block] != w.Binds.Document {
+			return fmt.Errorf("write %s binds block %s of %s, which that document does not declare", w.ID, w.Binds.Block, w.Binds.Document)
+		}
+		if w.Binds.Document != textDoc {
+			return fmt.Errorf("write %s binds %s, but its text belongs to %s", w.ID, w.Binds.Document, textDoc)
+		}
+		if !strings.Contains(w.Body+w.Question, "#"+w.Binds.Block) {
+			return fmt.Errorf("write %s binds block %s, which its text writes no #%s for", w.ID, w.Binds.Block, w.Binds.Block)
+		}
+	}
+	return nil
+}
+
+// syntheticIDs are every id of the graph, in its order: the issue, each document, each write,
+// then each document's blocks (each the name of the ask settlement makes for it).
+func (g pageGraph) syntheticIDs() []string {
+	ids := []string{g.Issue.ID}
+	for _, d := range g.Documents {
+		ids = append(ids, d.ID)
+	}
+	for _, w := range g.Writes {
+		ids = append(ids, w.ID)
+	}
+	for _, d := range g.Documents {
+		ids = append(ids, d.Blocks...)
+	}
+	return ids
+}
+
+// isDocument is whether id names one of the graph's documents.
+func (g pageGraph) isDocument(id string) bool {
+	return slices.ContainsFunc(g.Documents, func(d pageGraphDocument) bool { return d.ID == id })
+}
+
+// --- the capture trace (trace.json, schema 1) ---
+
+// pageTrace is one arm's capture of one load of the page: every request the page sent and every
+// socket it opened, in send order, with real-clock times from the navigation's start, and the map
+// of each real id it holds to the graph's synthetic id. It holds a live stack's ids, so no trace
+// is a public fixture; a scenario is what the builder makes public.
+type pageTrace struct {
+	Schema            int                `json:"schema"`
+	Arm               string             `json:"arm"`
+	Commit            string             `json:"commit"`
+	Page              string             `json:"page"`
+	IDs               map[string]string  `json:"ids"`
+	NavigationStartMs float64            `json:"navigation_start_ms"`
+	Requests          []pageTraceRequest `json:"requests"`
+	Sockets           []pageTraceSocket  `json:"sockets"`
+	Links             []pageTraceLink    `json:"links"`
+}
+
+// pageTraceRequest is one HTTP request the page sent. EndMs and Status are null for a request
+// that got no answer, whose Failure is the browser's failure text. Document is set on a
+// question-map read alone: the real id of the document its answer named, or null where the
+// answer named none or never came; an absent field leaves Document nil, which a map read refuses.
+type pageTraceRequest struct {
+	Seq          int             `json:"seq"`
+	StartMs      float64         `json:"start_ms"`
+	EndMs        *float64        `json:"end_ms"`
+	Method       string          `json:"method"`
+	URL          string          `json:"url"`
+	ResourceType string          `json:"resource_type"`
+	Status       *int            `json:"status"`
+	Failure      *string         `json:"failure"`
+	Document     json.RawMessage `json:"document,omitempty"`
+}
+
+type pageTraceSocket struct {
+	URL     string  `json:"url"`
+	StartMs float64 `json:"start_ms"`
+}
+
+// pageTraceLink is the displayed-link proof of one explicit source: the address the page drew
+// for its # link and the address of the ask the block's settlement made.
+type pageTraceLink struct {
+	Source       string `json:"source"`
+	Block        string `json:"block"`
+	DrawnHref    string `json:"drawn_href"`
+	ExpectedHref string `json:"expected_href"`
+}
+
+// parsePageTrace reads one arm's trace.json, refusing another schema or arm, a field it does not
+// know, an address that is not a path, and requests out of send order.
+func parsePageTrace(b []byte, arm string) (pageTrace, error) {
+	var head struct {
+		Schema int `json:"schema"`
+	}
+	if err := json.Unmarshal(b, &head); err != nil {
+		return pageTrace{}, fmt.Errorf("%s trace: %w", arm, err)
+	}
+	if head.Schema != pageTraceSchema {
+		return pageTrace{}, fmt.Errorf("%s trace: schema %d, want %d", arm, head.Schema, pageTraceSchema)
+	}
+	var t pageTrace
+	if err := decodeStrictJSON(b, &t); err != nil {
+		return pageTrace{}, fmt.Errorf("%s trace: %w", arm, err)
+	}
+	if t.Arm != arm {
+		return pageTrace{}, fmt.Errorf("%s trace: its arm is %q", arm, t.Arm)
+	}
+	if !pageHex40.MatchString(t.Commit) {
+		return pageTrace{}, fmt.Errorf("%s trace: commit %q is not a 40-hex commit", arm, t.Commit)
+	}
+	for i, r := range t.Requests {
+		switch {
+		case i > 0 && r.Seq <= t.Requests[i-1].Seq:
+			return pageTrace{}, fmt.Errorf("%s trace: request seq %d follows seq %d; requests are in send order", arm, r.Seq, t.Requests[i-1].Seq)
+		case !strings.HasPrefix(r.URL, "/"):
+			return pageTrace{}, fmt.Errorf("%s trace: request seq %d has url %q, want a path from /", arm, r.Seq, r.URL)
+		case r.Method == "":
+			return pageTrace{}, fmt.Errorf("%s trace: request seq %d has no method", arm, r.Seq)
+		case r.StartMs < t.NavigationStartMs:
+			return pageTrace{}, fmt.Errorf("%s trace: request seq %d starts at %.3f ms, before the navigation's start at %.3f ms", arm, r.Seq, r.StartMs, t.NavigationStartMs)
+		case r.EndMs != nil && *r.EndMs < r.StartMs:
+			return pageTrace{}, fmt.Errorf("%s trace: request seq %d ends at %.3f ms, before its start at %.3f ms", arm, r.Seq, *r.EndMs, r.StartMs)
+		}
+	}
+	for _, s := range t.Sockets {
+		if !strings.HasPrefix(s.URL, "/") {
+			return pageTrace{}, fmt.Errorf("%s trace: socket url %q, want a path from /", arm, s.URL)
+		}
+	}
+	return t, nil
+}
+
+// checkIDs refuses a trace whose ids do not name exactly the graph's synthetic ids, one real id
+// each: the logical graph the trace captured must be the graph, whichever stack it ran on.
+func (t pageTrace) checkIDs(g pageGraph) error {
+	want := g.syntheticIDs()
+	named := map[string]string{} // synthetic -> real
+	for real, synthetic := range t.IDs {
+		if real == "" {
+			return fmt.Errorf("%s trace: ids maps an empty real id to {%s}", t.Arm, synthetic)
+		}
+		if !slices.Contains(want, synthetic) {
+			return fmt.Errorf("%s trace: ids names {%s}, which the page graph lacks", t.Arm, synthetic)
+		}
+		if other, ok := named[synthetic]; ok {
+			return fmt.Errorf("%s trace: ids maps both %s and %s to {%s}", t.Arm, other, real, synthetic)
+		}
+		named[synthetic] = real
+	}
+	var missing []string
+	for _, id := range want {
+		if named[id] == "" {
+			missing = append(missing, id)
+		}
+	}
+	if len(missing) > 0 {
+		return fmt.Errorf("%s trace: ids names no real id for %s, which the page graph holds", t.Arm, strings.Join(missing, ", "))
+	}
+	return nil
+}
+
+// --- the frozen scenario (scenario.json, schema 1) ---
+
+// pageScenario is scenario.json: the replayed arm's API requests of one page load, normalized to
+// the graph's synthetic ids, with the fixed clients and openings that replay them, and every
+// request and socket of that load it does not replay.
+type pageScenario struct {
+	Schema      int                   `json:"schema"`
+	GraphSHA256 string                `json:"graph_sha256"`
+	Seed        int                   `json:"seed"`
+	Captures    pageScenarioCaptures  `json:"captures"`
+	Replayed    string                `json:"replayed"`
+	Clients     []pageScenarioClient  `json:"clients"`
+	Openings    []pageScenarioOpening `json:"openings"`
+	Requests    []pageScenarioRequest `json:"requests"`
+	NotReplayed []pageScenarioSkip    `json:"not_replayed"`
+}
+
+type pageScenarioCaptures struct {
+	Main      pageScenarioCapture `json:"main"`
+	Candidate pageScenarioCapture `json:"candidate"`
+}
+
+// pageScenarioCapture is one arm's trace as the scenario read it: its commit, its sha256 and its
+// count of requests, assets included.
+type pageScenarioCapture struct {
+	Commit      string `json:"commit"`
+	TraceSHA256 string `json:"trace_sha256"`
+	Requests    int    `json:"requests"`
+}
+
+type pageScenarioClient struct {
+	ID        string `json:"id"`
+	UserAgent string `json:"user_agent"`
+	Name      string `json:"name"`
+}
+
+type pageScenarioOpening struct {
+	K       int `json:"k"`
+	OffsetS int `json:"offset_s"`
+}
+
+// pageScenarioRequest is one request a client sends at each opening. After is the order of the
+// request whose answer the page had last received before this one started, -1 for the opening;
+// DelayMs is the captured time from that answer, or the opening, to this request's start;
+// OffsetMs is its captured start from the opening. Target, Source and Document are a
+// question-map read's: the synthetic id of its id parameter, its kind, and the synthetic document
+// its answer named (null where it named none); null on every other request. Status and Failure
+// are the captured outcome, kept for the record: the trace's status, 0 where the request got no
+// answer, and its failure text. The replay judges its own answers, not these.
+type pageScenarioRequest struct {
+	Order    int     `json:"order"`
+	Method   string  `json:"method"`
+	Path     string  `json:"path"`
+	After    int     `json:"after"`
+	DelayMs  float64 `json:"delay_ms"`
+	OffsetMs float64 `json:"offset_ms"`
+	Target   *string `json:"target"`
+	Source   *string `json:"source"`
+	Document *string `json:"document"`
+	Status   int     `json:"status"`
+	Failure  *string `json:"failure"`
+}
+
+// pageScenarioSkip is one trace request (Seq set) or socket (Seq nil) the replay does not send,
+// by its path alone, and why.
+type pageScenarioSkip struct {
+	Seq *int   `json:"seq,omitempty"`
+	URL string `json:"url"`
+	Why string `json:"why"`
+}
+
+// pageScenarioClients are the scenario's ten clients: client-NN, User-Agent
+// dispatch-map-scenario/client-NN, signed in as map-client-NN.
+func pageScenarioClients() []pageScenarioClient {
+	out := make([]pageScenarioClient, pageScenarioClientCount)
+	for i := range out {
+		id := fmt.Sprintf("client-%02d", i)
+		out[i] = pageScenarioClient{ID: id, UserAgent: "dispatch-map-scenario/" + id, Name: fmt.Sprintf("map-client-%02d", i)}
+	}
+	return out
+}
+
+// pageScenarioOpenings are the scenario's thirty openings, at 30 + 60k s into the window.
+func pageScenarioOpenings() []pageScenarioOpening {
+	out := make([]pageScenarioOpening, pageScenarioOpeningCount)
+	for k := range out {
+		out[k] = pageScenarioOpening{K: k, OffsetS: pageScenarioFirstOpeningS + pageScenarioOpeningEveryS*k}
+	}
+	return out
+}
+
+// pageScenarioInputs is what a scenario is read against: the page graph's bytes, always; the page
+// key of the polls seed it replays on, where one is given; and the two traces it was built from,
+// where they are given.
+type pageScenarioInputs struct {
+	graph           []byte
+	page            *pollsPageSeed
+	main, candidate []byte
+}
+
+// readPageScenario reads scenario.json from path and checks it against in (parsePageScenario).
+func readPageScenario(path string, in pageScenarioInputs) (*pageScenario, error) {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return nil, fmt.Errorf("read page scenario: %w", err)
+	}
+	s, err := parsePageScenario(b, in)
+	if err != nil {
+		return nil, fmt.Errorf("page scenario %s: %w", path, err)
+	}
+	return s, nil
+}
+
+// parsePageScenario reads scenario.json and refuses: an unknown schema; a field it does not
+// know; a graph_sha256 that is not the given graph's; a seed's page key made from another graph;
+// a capture whose commit or digest is malformed, or whose digest or request count is not the
+// given trace's; clients or openings other than the fixed ones; an empty requests; a request out
+// of order, after no earlier request, with a negative time, outside /api/, holding an id outside
+// a placeholder, or naming a placeholder the graph or the seed's page.ids lacks; a question-map
+// read without its target and source, or another request with them; and a not_replayed entry
+// with an unknown reason, a query, or an id.
+func parsePageScenario(b []byte, in pageScenarioInputs) (*pageScenario, error) {
+	var head struct {
+		Schema int `json:"schema"`
+	}
+	if err := json.Unmarshal(b, &head); err != nil {
+		return nil, err
+	}
+	if head.Schema != pageScenarioSchema {
+		return nil, fmt.Errorf("schema %d, want %d", head.Schema, pageScenarioSchema)
+	}
+	var s pageScenario
+	if err := decodeStrictJSON(b, &s); err != nil {
+		return nil, err
+	}
+	g, err := parsePageGraph(in.graph)
+	if err != nil {
+		return nil, err
+	}
+	if sum := sha256Hex(in.graph); s.GraphSHA256 != sum {
+		return nil, fmt.Errorf("graph_sha256 %s is not the sha256 of the page graph given, %s", s.GraphSHA256, sum)
+	}
+	if in.page != nil && in.page.GraphSHA256 != s.GraphSHA256 {
+		return nil, fmt.Errorf("the polls seed's page was seeded from the page graph %s, not this scenario's %s", in.page.GraphSHA256, s.GraphSHA256)
+	}
+	if s.Seed < 1 {
+		return nil, fmt.Errorf("seed %d, want a positive seed", s.Seed)
+	}
+	for _, c := range []struct {
+		arm   string
+		cap   pageScenarioCapture
+		trace []byte
+	}{{"main", s.Captures.Main, in.main}, {"candidate", s.Captures.Candidate, in.candidate}} {
+		if !pageHex40.MatchString(c.cap.Commit) || !pageHex64.MatchString(c.cap.TraceSHA256) || c.cap.Requests < 0 {
+			return nil, fmt.Errorf("captures.%s needs a 40-hex commit, a 64-hex trace_sha256 and a request count", c.arm)
+		}
+		if c.trace == nil {
+			continue
+		}
+		if sum := sha256Hex(c.trace); c.cap.TraceSHA256 != sum {
+			return nil, fmt.Errorf("captures.%s.trace_sha256 %s is not the sha256 of the %s trace given, %s", c.arm, c.cap.TraceSHA256, c.arm, sum)
+		}
+		t, err := parsePageTrace(c.trace, c.arm)
+		if err != nil {
+			return nil, err
+		}
+		if c.cap.Commit != t.Commit || c.cap.Requests != len(t.Requests) {
+			return nil, fmt.Errorf("captures.%s names commit %s and %d requests; its trace holds commit %s and %d", c.arm, c.cap.Commit, c.cap.Requests, t.Commit, len(t.Requests))
+		}
+	}
+	if s.Replayed != "main" && s.Replayed != "candidate" {
+		return nil, fmt.Errorf("replayed %q, want main or candidate", s.Replayed)
+	}
+	if !slices.Equal(s.Clients, pageScenarioClients()) {
+		return nil, fmt.Errorf("clients are not the scenario's %d fixed clients (client-00 to client-%02d)", pageScenarioClientCount, pageScenarioClientCount-1)
+	}
+	if !slices.Equal(s.Openings, pageScenarioOpenings()) {
+		return nil, fmt.Errorf("openings are not the scenario's %d fixed openings (offset_s = %d + %dk)", pageScenarioOpeningCount, pageScenarioFirstOpeningS, pageScenarioOpeningEveryS)
+	}
+	if len(s.Requests) == 0 {
+		return nil, errors.New("requests is empty: a scenario replays at least one request")
+	}
+	ids := g.syntheticIDs()
+	for i, r := range s.Requests {
+		if err := checkPageScenarioRequest(i, r, g, ids, in.page); err != nil {
+			return nil, err
+		}
+	}
+	for _, k := range s.NotReplayed {
+		if err := checkPageScenarioSkip(k); err != nil {
+			return nil, err
+		}
+	}
+	return &s, nil
+}
+
+func checkPageScenarioRequest(i int, r pageScenarioRequest, g pageGraph, ids []string, page *pollsPageSeed) error {
+	switch {
+	case r.Order != i:
+		return fmt.Errorf("requests[%d] has order %d", i, r.Order)
+	case r.Method == "" || r.Method != strings.ToUpper(r.Method):
+		return fmt.Errorf("request %d has method %q", i, r.Method)
+	case !strings.HasPrefix(r.Path, "/api/"):
+		return fmt.Errorf("request %d has path %q, outside /api/", i, r.Path)
+	case r.After < -1 || r.After >= r.Order:
+		return fmt.Errorf("request %d is after %d, want -1 or an earlier request's order", i, r.After)
+	case r.DelayMs < 0 || r.OffsetMs < 0:
+		return fmt.Errorf("request %d has delay_ms %v and offset_ms %v, want neither negative", i, r.DelayMs, r.OffsetMs)
+	}
+	for _, m := range pagePlaceholder.FindAllStringSubmatch(r.Path, -1) {
+		id := m[1]
+		if !slices.Contains(ids, id) {
+			return fmt.Errorf("request %d names {%s}, which the page graph lacks", i, id)
+		}
+		if page != nil && page.IDs[id] == "" {
+			return fmt.Errorf("request %d names {%s}, which the polls seed's page.ids lacks", i, id)
+		}
+	}
+	if tok := pageIDToken.FindString(pagePlaceholder.ReplaceAllString(r.Path, "")); tok != "" {
+		return fmt.Errorf("request %d holds %s outside a {synthetic id}", i, tok)
+	}
+	path, query, _ := strings.Cut(r.Path, "?")
+	if r.Method != "GET" || path != pageQuestionMapPath {
+		if r.Target != nil || r.Source != nil || r.Document != nil {
+			return fmt.Errorf("request %d is no question-map read and names a target, source or document", i)
+		}
+		return nil
+	}
+	if r.Target == nil || r.Source == nil {
+		return fmt.Errorf("request %d is a question-map read with no target or source", i)
+	}
+	q, err := url.ParseQuery(query)
+	if err != nil {
+		return fmt.Errorf("request %d: %w", i, err)
+	}
+	if q.Get("id") != "{"+*r.Target+"}" || q.Get("kind") != *r.Source || !slices.Contains(pageSourceKinds, *r.Source) {
+		return fmt.Errorf("request %d names target %s and source %s, and its query reads id=%s kind=%s", i, *r.Target, *r.Source, q.Get("id"), q.Get("kind"))
+	}
+	if r.Document != nil && !g.isDocument(*r.Document) {
+		return fmt.Errorf("request %d names document %s, which is no document of the page graph", i, *r.Document)
+	}
+	return nil
+}
+
+func checkPageScenarioSkip(k pageScenarioSkip) error {
+	switch k.Why {
+	case pageSkipSocket:
+		// A socket of the trace's sockets carries no seq; a /ws/ request of its requests does.
+	case pageSkipAsset, pageSkipAuth, pageSkipNotAPI:
+		if k.Seq == nil {
+			return fmt.Errorf("not_replayed %s (%s) carries no request seq", k.URL, k.Why)
+		}
+	default:
+		return fmt.Errorf("not_replayed %s has reason %q, want asset, socket, auth or not_api", k.URL, k.Why)
+	}
+	if !strings.HasPrefix(k.URL, "/") || strings.Contains(k.URL, "?") {
+		return fmt.Errorf("not_replayed url %q, want a path from / with no query", k.URL)
+	}
+	if !strings.HasPrefix(k.URL, pageAssetsPrefix) {
+		if tok := pageIDToken.FindString(pagePlaceholder.ReplaceAllString(k.URL, "")); tok != "" {
+			return fmt.Errorf("not_replayed url %s holds %s outside a {synthetic id}", k.URL, tok)
+		}
+	}
+	return nil
+}
+
+// --- the builder ---
+
+// buildPageScenario normalizes the candidate trace into a scenario of the graph, recording both
+// traces. Both traces' ids must name exactly the graph's ids. Each candidate request under /api/
+// is replayed, its real ids replaced by {synthetic id}, and a question-map read takes its target,
+// source and document; each other request and socket is listed in not_replayed by its path and
+// why. The scenario it answers is one parsePageScenario accepts against the same inputs.
+func buildPageScenario(graph, mainTrace, candidateTrace []byte, seed int) (*pageScenario, error) {
+	g, err := parsePageGraph(graph)
+	if err != nil {
+		return nil, err
+	}
+	main, err := parsePageTrace(mainTrace, "main")
+	if err != nil {
+		return nil, err
+	}
+	candidate, err := parsePageTrace(candidateTrace, "candidate")
+	if err != nil {
+		return nil, err
+	}
+	for _, t := range []pageTrace{main, candidate} {
+		if err := t.checkIDs(g); err != nil {
+			return nil, fmt.Errorf("the traces' logical graphs differ from the page graph: %w", err)
+		}
+	}
+	s := &pageScenario{
+		Schema:      pageScenarioSchema,
+		GraphSHA256: sha256Hex(graph),
+		Seed:        seed,
+		Captures: pageScenarioCaptures{
+			Main:      pageScenarioCapture{Commit: main.Commit, TraceSHA256: sha256Hex(mainTrace), Requests: len(main.Requests)},
+			Candidate: pageScenarioCapture{Commit: candidate.Commit, TraceSHA256: sha256Hex(candidateTrace), Requests: len(candidate.Requests)},
+		},
+		Replayed:    "candidate",
+		Clients:     pageScenarioClients(),
+		Openings:    pageScenarioOpenings(),
+		Requests:    []pageScenarioRequest{},
+		NotReplayed: []pageScenarioSkip{},
+	}
+	// replayed holds each replayed request's trace entry, by order, for the after/delay pass.
+	var replayed []pageTraceRequest
+	for _, r := range candidate.Requests {
+		pathOnly, _, _ := strings.Cut(r.URL, "?")
+		why := pageSkipReason(pathOnly, r.ResourceType)
+		if why != "" {
+			skipped, err := normalizePagePath(pathOnly, candidate.IDs, why == pageSkipAsset && strings.HasPrefix(pathOnly, pageAssetsPrefix))
+			if err != nil {
+				return nil, fmt.Errorf("candidate trace: request seq %d (%s): %w", r.Seq, why, err)
+			}
+			seq := r.Seq
+			s.NotReplayed = append(s.NotReplayed, pageScenarioSkip{Seq: &seq, URL: skipped, Why: why})
+			continue
+		}
+		req, err := normalizePageRequest(r, candidate.IDs, g)
+		if err != nil {
+			return nil, fmt.Errorf("candidate trace: request seq %d (%s %s): %w", r.Seq, r.Method, r.URL, err)
+		}
+		req.Order = len(s.Requests)
+		s.Requests = append(s.Requests, req)
+		replayed = append(replayed, r)
+	}
+	for _, sock := range candidate.Sockets {
+		pathOnly, _, _ := strings.Cut(sock.URL, "?")
+		skipped, err := normalizePagePath(pathOnly, candidate.IDs, false)
+		if err != nil {
+			return nil, fmt.Errorf("candidate trace: socket %s: %w", pathOnly, err)
+		}
+		s.NotReplayed = append(s.NotReplayed, pageScenarioSkip{URL: skipped, Why: pageSkipSocket})
+	}
+	for i, r := range replayed {
+		// Only an earlier request can have answered before this one started: a later one
+		// started no sooner than this one.
+		after, from := -1, candidate.NavigationStartMs
+		for j, prior := range replayed[:i] {
+			if prior.EndMs == nil || *prior.EndMs > r.StartMs {
+				continue
+			}
+			if after == -1 || *prior.EndMs >= from {
+				after, from = j, *prior.EndMs
+			}
+		}
+		s.Requests[i].After = after
+		s.Requests[i].DelayMs = roundPageMs(r.StartMs - from)
+		s.Requests[i].OffsetMs = roundPageMs(r.StartMs - candidate.NavigationStartMs)
+	}
+	if _, err := parsePageScenario(mustPageScenarioJSON(s), pageScenarioInputs{graph: graph, main: mainTrace, candidate: candidateTrace}); err != nil {
+		return nil, fmt.Errorf("the scenario built is not one its reader accepts: %w", err)
+	}
+	return s, nil
+}
+
+// pageSkipReason is why a request to path is not replayed, "" for a request under /api/, which
+// is.
+func pageSkipReason(path, resourceType string) string {
+	switch {
+	case strings.HasPrefix(path, "/api/"):
+		return ""
+	case strings.HasPrefix(path, "/ws/"):
+		return pageSkipSocket
+	case strings.HasPrefix(path, "/auth/"):
+		return pageSkipAuth
+	case strings.HasPrefix(path, pageAssetsPrefix):
+		return pageSkipAsset
+	}
+	switch resourceType {
+	case "script", "stylesheet", "image", "font", "media", "manifest":
+		return pageSkipAsset
+	}
+	return pageSkipNotAPI
+}
+
+// normalizePageRequest is one replayed request: its method, its path and query with every real
+// id the trace's ids map replaced by {synthetic id}, its captured status and failure, and, for a
+// question-map read, its target, source and the document its answer named.
+func normalizePageRequest(r pageTraceRequest, ids map[string]string, g pageGraph) (pageScenarioRequest, error) {
+	rawPath, rawQuery, hasQuery := strings.Cut(r.URL, "?")
+	path, err := normalizePagePath(rawPath, ids, false)
+	if err != nil {
+		return pageScenarioRequest{}, err
+	}
+	out := pageScenarioRequest{Method: r.Method, Path: path, Failure: r.Failure}
+	if r.Status != nil {
+		out.Status = *r.Status
+	}
+	if hasQuery {
+		query, err := normalizePageQuery(rawQuery, ids)
+		if err != nil {
+			return pageScenarioRequest{}, err
+		}
+		out.Path += "?" + query
+	}
+	if r.Method != "GET" || rawPath != pageQuestionMapPath {
+		return out, nil
+	}
+	q, err := url.ParseQuery(rawQuery)
+	if err != nil {
+		return pageScenarioRequest{}, fmt.Errorf("question-map read: %w", err)
+	}
+	target, ok := ids[q.Get("id")]
+	if !ok {
+		return pageScenarioRequest{}, errors.New("question-map read: its id parameter is no id the trace's ids map")
+	}
+	kind := q.Get("kind")
+	if !slices.Contains(pageSourceKinds, kind) {
+		return pageScenarioRequest{}, fmt.Errorf("question-map read: kind %q, want one of %s", kind, strings.Join(pageSourceKinds, ", "))
+	}
+	if r.Document == nil {
+		return pageScenarioRequest{}, errors.New("question-map read with no document field: the capture names the document each map read's answer named, or null")
+	}
+	var realDoc *string
+	if err := json.Unmarshal(r.Document, &realDoc); err != nil {
+		return pageScenarioRequest{}, fmt.Errorf("question-map read: document: %w", err)
+	}
+	out.Target, out.Source = &target, &kind
+	if realDoc != nil {
+		doc, ok := ids[*realDoc]
+		if !ok || !g.isDocument(doc) {
+			return pageScenarioRequest{}, fmt.Errorf("question-map read: its answer named %s, which the trace's ids map to no document of the page graph", *realDoc)
+		}
+		out.Document = &doc
+	}
+	return out, nil
+}
+
+// normalizePagePath replaces each segment of path that is a real id the trace maps with
+// {synthetic id}, and each id inside a segment the same way. An id it does not map is an error
+// naming it, since the scenario is public and a live id is no part of it. keep leaves the path as
+// it is: a bundle of the web build, whose name holds no id of the data.
+func normalizePagePath(path string, ids map[string]string, keep bool) (string, error) {
+	if keep {
+		return path, nil
+	}
+	segments := strings.Split(path, "/")
+	for i, seg := range segments {
+		out, err := normalizePageComponent(seg, ids, url.PathUnescape)
+		if err != nil {
+			return "", err
+		}
+		segments[i] = out
+	}
+	return strings.Join(segments, "/"), nil
+}
+
+// normalizePageQuery is normalizePagePath for a query: each value is replaced as a segment is,
+// and a name that holds an id is an error.
+func normalizePageQuery(query string, ids map[string]string) (string, error) {
+	parts := strings.Split(query, "&")
+	for i, part := range parts {
+		name, value, hasValue := strings.Cut(part, "=")
+		if tok := pageIDToken.FindString(name); tok != "" {
+			return "", fmt.Errorf("query parameter name %q holds %s", name, tok)
+		}
+		if !hasValue {
+			continue
+		}
+		out, err := normalizePageComponent(value, ids, url.QueryUnescape)
+		if err != nil {
+			return "", err
+		}
+		parts[i] = name + "=" + out
+	}
+	return strings.Join(parts, "&"), nil
+}
+
+// normalizePageComponent is one path segment or query value with its real ids replaced: the
+// whole of it where it is (or decodes to) an id the trace maps, else each id inside it. An id
+// left in it, written plainly or escaped, is an error naming it.
+func normalizePageComponent(c string, ids map[string]string, unescape func(string) (string, error)) (string, error) {
+	if c == "" {
+		return c, nil
+	}
+	if syn, ok := ids[c]; ok {
+		return "{" + syn + "}", nil
+	}
+	decoded, err := unescape(c)
+	if err != nil {
+		return "", fmt.Errorf("%q does not decode: %w", c, err)
+	}
+	if syn, ok := ids[decoded]; ok {
+		return "{" + syn + "}", nil
+	}
+	var unmapped string
+	out := pageIDToken.ReplaceAllStringFunc(c, func(tok string) string {
+		if syn, ok := ids[tok]; ok {
+			return "{" + syn + "}"
+		}
+		if unmapped == "" {
+			unmapped = tok
+		}
+		return tok
+	})
+	if unmapped == "" {
+		if rest, err := unescape(out); err == nil {
+			unmapped = pageIDToken.FindString(pagePlaceholder.ReplaceAllString(rest, ""))
+		}
+	}
+	if unmapped != "" {
+		return "", fmt.Errorf("it holds %s, which the trace's ids do not map", unmapped)
+	}
+	return out, nil
+}
+
+// roundPageMs rounds a captured span to the microsecond, so a scenario's times do not carry the
+// noise of a float subtraction.
+func roundPageMs(ms float64) float64 {
+	return math.Round(ms*1000) / 1000
+}
+
+// marshalPageScenario is scenario.json's bytes: indented, with &, < and > written as they are,
+// since a path's query holds &.
+func marshalPageScenario(s *pageScenario) ([]byte, error) {
+	var buf bytes.Buffer
+	enc := json.NewEncoder(&buf)
+	enc.SetEscapeHTML(false)
+	enc.SetIndent("", "  ")
+	if err := enc.Encode(s); err != nil {
+		return nil, err
+	}
+	return buf.Bytes(), nil
+}
+
+// mustPageScenarioJSON is marshalPageScenario of a scenario the builder made, which holds no
+// value that fails to encode.
+func mustPageScenarioJSON(s *pageScenario) []byte {
+	b, err := marshalPageScenario(s)
+	if err != nil {
+		panic(err)
+	}
+	return b
+}
+
+// decodeStrictJSON decodes b into v, refusing a field v does not have and anything after the
+// value.
+func decodeStrictJSON(b []byte, v any) error {
+	dec := json.NewDecoder(bytes.NewReader(b))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(v); err != nil {
+		return err
+	}
+	if dec.More() {
+		return errors.New("data after the JSON value")
+	}
+	return nil
+}
+
+// runPageScenarioBuild is `loadgen page-scenario-build`: it builds scenario.json from the two
+// traces and the page graph, writes it, reads the written file back through the scenario's reader
+// against the same inputs, and prints what it wrote.
+func runPageScenarioBuild(args []string) error {
+	fs := flag.NewFlagSet("page-scenario-build", flag.ExitOnError)
+	graphPath := fs.String("graph", "", "the page graph, map-page-seed.json (required): it must be the one this loadgen's seed-polls seeds")
+	mainPath := fs.String("main", "", "the main arm's capture trace.json (required): recorded by its digest and request count")
+	candidatePath := fs.String("candidate", "", "the candidate arm's capture trace.json (required): the trace the scenario replays")
+	seed := fs.Int("seed", 0, "the scenario's seed (required, positive)")
+	out := fs.String("out", "", "the scenario.json to write (required)")
+	if err := parseArgs(fs, args); err != nil {
+		return err
+	}
+	if fs.NArg() > 0 {
+		return fmt.Errorf("unexpected argument %q", fs.Arg(0))
+	}
+	if *graphPath == "" || *mainPath == "" || *candidatePath == "" || *out == "" || *seed < 1 {
+		return errors.New("--graph, --main, --candidate, --out and a positive --seed are required")
+	}
+	read := func(path string) ([]byte, error) {
+		b, err := os.ReadFile(path)
+		if err != nil {
+			return nil, fmt.Errorf("read %w", err)
+		}
+		return b, nil
+	}
+	graph, err := read(*graphPath)
+	if err != nil {
+		return err
+	}
+	if got, seeded := sha256Hex(graph), sha256Hex(pageGraphJSON); got != seeded {
+		return fmt.Errorf("--graph %s has sha256 %s, and this loadgen's seed-polls seeds the page graph %s: a scenario replays on the graph the stack was seeded with", *graphPath, got, seeded)
+	}
+	mainTrace, err := read(*mainPath)
+	if err != nil {
+		return err
+	}
+	candidateTrace, err := read(*candidatePath)
+	if err != nil {
+		return err
+	}
+	s, err := buildPageScenario(graph, mainTrace, candidateTrace, *seed)
+	if err != nil {
+		return err
+	}
+	b, err := marshalPageScenario(s)
+	if err != nil {
+		return err
+	}
+	tmp := *out + ".tmp"
+	if err := os.WriteFile(tmp, b, 0o644); err != nil {
+		return err
+	}
+	if err := os.Rename(tmp, *out); err != nil {
+		return err
+	}
+	if _, err := readPageScenario(*out, pageScenarioInputs{graph: graph, main: mainTrace, candidate: candidateTrace}); err != nil {
+		return err
+	}
+	fmt.Printf("page-scenario-build: wrote %s (sha256 %s): %d requests replayed by %d clients at %d openings, %d not replayed; graph %s\n",
+		*out, sha256Hex(b), len(s.Requests), len(s.Clients), len(s.Openings), len(s.NotReplayed), s.GraphSHA256)
+	return nil
+}

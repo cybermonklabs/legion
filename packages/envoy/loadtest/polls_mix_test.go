@@ -2,6 +2,7 @@ package main
 
 import (
 	"errors"
+	"fmt"
 	"math"
 	"math/rand/v2"
 	"path/filepath"
@@ -26,11 +27,25 @@ func pollsTestSeedFixture(t *testing.T) *pollsSeed {
 		AnswersSessionEmpty: []string{"ses-lg-0001"},
 		AnswersSessionFull:  []string{"ses-lg-0000"},
 	}
+	// The page key as seed-polls writes it: a real id for every synthetic id of the embedded page
+	// graph, and the issue's key for the issue.
+	graph, err := parsePageGraph(pageGraphJSON)
+	if err != nil {
+		t.Fatalf("parsePageGraph: %v", err)
+	}
+	fixture.Page = &pollsPageSeed{GraphSHA256: sha256Hex(pageGraphJSON), Project: graph.Project.Key, IssueKey: "CORE-1", IDs: map[string]string{}}
+	for i, id := range graph.syntheticIDs() {
+		fixture.Page.IDs[id] = fmt.Sprintf("77777777-7777-4777-8777-%012d", i)
+	}
+	fixture.Page.IDs[graph.Issue.ID] = fixture.Page.IssueKey
 	path := filepath.Join(t.TempDir(), "polls-seed.json")
 	writeFixtureJSON(t, path, fixture)
 	ps, err := readPollsSeed(path)
 	if err != nil {
 		t.Fatalf("readPollsSeed: %v", err)
+	}
+	if err := ps.Page.check(graph, pageGraphJSON); err != nil {
+		t.Fatalf("the fixture's page key: %v", err)
 	}
 	return ps
 }

@@ -2,7 +2,8 @@ package main
 
 // The waits and the read-back of loadgen seed-polls (seed_polls.go): the waits for Dispatch's
 // settlement to index the block asks and the copied_from tuples, which share awaitPollsSettled, and
-// the read-back of every fixture class through Dispatch's API before polls-seed.json is written.
+// the read-back of every fixture class through Dispatch's API before polls-seed.json is written;
+// then the question page's own wait for its block asks and its check of its anchored comments.
 
 import (
 	"context"
@@ -10,6 +11,7 @@ import (
 	"fmt"
 	"log"
 	"net/http"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -400,4 +402,89 @@ func verifyPollsReadBack(ctx context.Context, a *api, plan pollsPlan, ps pollsSe
 		gotBlockAsks.Load(), len(ps.CopiedDocs), gotChainComments.Load(), len(ps.QmapAsk), len(ps.QmapMessage),
 		len(windows), passingCount, pollsAnswersMaxChars, minFullBody, maxFullBody, len(plan.emptySessions), minEmptyBody)
 	return windows, nil
+}
+
+// pollsPageBlock is one question block of the page graph: the synthetic ids of its document and
+// of the block.
+type pollsPageBlock struct {
+	document, block string
+}
+
+// awaitPollsPageBlocks waits, as the browser fixture's settledQuestions does, until the question
+// map of each document of the page graph names every block of it with its settled ask (a block
+// with an ask and a reference), and records each block's ask id under the block's synthetic id
+// in ids. Past pollsSettleTimeout it fails, naming each block still unsettled and its document.
+func awaitPollsPageBlocks(ctx context.Context, a *api, g pageGraph, ids map[string]string) error {
+	var pending []pollsPageBlock
+	for _, d := range g.Documents {
+		for _, b := range d.Blocks {
+			pending = append(pending, pollsPageBlock{document: d.ID, block: b})
+		}
+	}
+	return awaitPollsSettled(ctx, pending, func(pb pollsPageBlock) (bool, error) {
+		docID := ids[pb.document]
+		res := a.callRetry(ctx, http.MethodGet, "/api/v1/references/questions?kind=artifact&id="+docID, who{person: seedPerson}, nil)
+		if !res.ok() {
+			return false, fmt.Errorf("read question map of page document %s (%s): %d %s %v", pb.document, docID, res.status, trunc(res.body), res.err)
+		}
+		var qm pollsQuestionMapAnswer
+		if err := json.Unmarshal(res.body, &qm); err != nil {
+			return false, fmt.Errorf("decode question map of page document %s (%s): %w", pb.document, docID, err)
+		}
+		for _, q := range qm.Questions {
+			if q.BlockID == pb.block && q.Ask != "" && q.Reference != "" {
+				ids[pb.block] = q.Ask
+				return true, nil
+			}
+		}
+		return false, nil
+	}, func(pending []pollsPageBlock) error {
+		names := make([]string, len(pending))
+		for i, pb := range pending {
+			names[i] = pb.block + " of " + pb.document
+		}
+		return fmt.Errorf("timed out after %s waiting for the page graph's block asks to settle: %s still unsettled", pollsSettleTimeout, strings.Join(names, ", "))
+	})
+}
+
+// checkPollsPageAnchors reads the page issue's comments back and refuses one written anchored
+// whose stored anchor is not on the document the graph anchors it to, as the browser fixture
+// checks its anchored comment: an artifact comment's write can take another owner, and the page
+// needs an issue comment on that document.
+func checkPollsPageAnchors(ctx context.Context, a *api, g pageGraph, ids map[string]string) error {
+	key := ids[g.Issue.ID]
+	res := a.callRetry(ctx, http.MethodGet, "/api/v1/issues/"+key+"/comments", who{}, nil)
+	if !res.ok() {
+		return fmt.Errorf("read back page comments on %s: %d %s %v", key, res.status, trunc(res.body), res.err)
+	}
+	var comments []struct {
+		ID     string `json:"id"`
+		Anchor *struct {
+			ArtifactID string `json:"artifact_id"`
+		} `json:"anchor"`
+	}
+	if err := json.Unmarshal(res.body, &comments); err != nil {
+		return fmt.Errorf("decode page comments on %s: %w", key, err)
+	}
+	anchoredTo := make(map[string]string, len(comments)) // comment id -> its anchor's document, "" for none
+	for _, c := range comments {
+		anchoredTo[c.ID] = ""
+		if c.Anchor != nil {
+			anchoredTo[c.ID] = c.Anchor.ArtifactID
+		}
+	}
+	for _, w := range g.Writes {
+		if w.Anchor == nil {
+			continue
+		}
+		want := ids[w.Anchor.Document]
+		got, ok := anchoredTo[ids[w.ID]]
+		switch {
+		case !ok:
+			return fmt.Errorf("page comment %s (%s) is not among %s's comments", w.ID, ids[w.ID], key)
+		case got != want:
+			return fmt.Errorf("page comment %s (%s) is anchored to %q, want %s (%s)", w.ID, ids[w.ID], got, w.Anchor.Document, want)
+		}
+	}
+	return nil
 }
