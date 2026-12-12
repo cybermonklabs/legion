@@ -21,7 +21,8 @@ import (
 )
 
 // edge is one dependency of a changed file: a Go import, a TypeScript import, or a wire edge from
-// a reader of a committed fixture to the test that writes it.
+// a reader of a committed fixture to the test that writes it. Changed says the head holds it and
+// the base did not; the dependency row judges only changed edges.
 type edge struct {
 	Kind    string `json:"kind"`
 	From    end    `json:"from"`
@@ -30,6 +31,7 @@ type edge struct {
 	Line    int    `json:"line"`
 	Via     string `json:"via,omitempty"`
 	Scope   string `json:"scope"`
+	Changed bool   `json:"changed"`
 	Status  string `json:"status"`
 	Problem string `json:"problem,omitempty"`
 }
@@ -60,7 +62,8 @@ const (
 
 // goEdges reads the imports of every changed Go file the head holds and resolves each import
 // path to its source directory with go list in the file's module, through the head's go.work
-// where it uses that module.
+// where it uses that module. An import is changed when the base's version of the file, at its
+// old path for a rename, did not import that path; every import of an added file is changed.
 func (r *runner) goEdges(present []string) []edge {
 	type pending struct {
 		e      edge
@@ -84,6 +87,7 @@ func (r *runner) goEdges(present []string) []edge {
 			edges = append(edges, unresolvedEdge("go", file, "", 0, fmt.Sprintf("cannot parse its imports: %v", err)))
 			continue
 		}
+		before := r.baseGoImports(file)
 		mod, inModule := r.moduleOf(path.Dir(file))
 		if !inModule {
 			// A Go file in no module, one go run builds alone, resolves its imports as go does from
@@ -97,9 +101,9 @@ func (r *runner) goEdges(present []string) []edge {
 			case err != nil:
 				edges = append(edges, unresolvedEdge("go", file, spec.Path.Value, line, "the import path is no Go string"))
 			case importPath == "C":
-				edges = append(edges, edge{Kind: "go", From: end{Path: file}, To: end{Path: "C"}, Spec: importPath, Line: line, Scope: scopeCgo})
+				edges = append(edges, edge{Kind: "go", From: end{Path: file}, To: end{Path: "C"}, Spec: importPath, Line: line, Scope: scopeCgo, Changed: !before["C"]})
 			default:
-				waiting = append(waiting, pending{e: edge{Kind: "go", From: end{Path: file}, Spec: importPath, Line: line}, module: mod})
+				waiting = append(waiting, pending{e: edge{Kind: "go", From: end{Path: file}, Spec: importPath, Line: line, Changed: !before[importPath]}, module: mod})
 				if wanted[mod] == nil {
 					wanted[mod] = map[string]bool{}
 				}
@@ -121,7 +125,7 @@ func (r *runner) goEdges(present []string) []edge {
 		pkg, ok := listed[w.module][e.Spec]
 		switch {
 		case !ok:
-			e.To, e.Scope, e.Problem = end{Path: e.Spec}, scopeUnknown, fmt.Sprintf("go list in %s gave no answer for it (logs/%s)", w.module.dir, goListLog(w.module, "err"))
+			e.To, e.Scope, e.Problem = end{Path: e.Spec}, scopeUnknown, fmt.Sprintf("go list in %s gave no answer for it (logs/%s)", w.module.dir, goRunLog("go-list-", w.module, "err"))
 		case pkg.Error != nil && pkg.Dir == "":
 			problem := strings.Join(strings.Fields(strings.ReplaceAll(pkg.Error.Err, r.headTree, "<head>")), " ")
 			e.To, e.Scope, e.Problem = end{Path: e.Spec}, scopeUnknown, fmt.Sprintf("go list in %s: %s", w.module.dir, problem)
@@ -148,14 +152,34 @@ type listedPackage struct {
 	ImportPath string
 	Dir        string
 	Standard   bool
+	Imports    []string
 	Module     *struct{ Path string }
 	Error      *struct{ Err string }
 }
 
-// goList runs go list -e -find over the import paths in the module's directory of the head tree,
-// and keeps its arguments, output and exit status under logs/.
+// goList runs go list -e -find over the import paths in the module's directory of the head tree.
 func (r *runner) goList(mod module, importPaths []string) map[string]listedPackage {
 	args := append([]string{"list", "-e", "-find", "-json=ImportPath,Dir,Standard,Module,Error"}, importPaths...)
+	stdout := r.runGo(mod, "go-list-", args)
+	listed := map[string]listedPackage{}
+	decoder := json.NewDecoder(bytes.NewReader(stdout))
+	for {
+		var pkg listedPackage
+		if err := decoder.Decode(&pkg); err != nil {
+			if !errors.Is(err, io.EOF) {
+				r.finding("dependency", "go list in %s wrote output that is no JSON stream (logs/%s): %v", mod.dir, goRunLog("go-list-", mod, "out"), err)
+			}
+			break
+		}
+		listed[pkg.ImportPath] = pkg
+	}
+	return listed
+}
+
+// runGo runs one go command in the module's directory of the head tree, through the head's
+// go.work where it uses that module, and keeps its arguments, output and exit status under
+// logs/ as <prefix><module>.args, .out, .err and .exit. It answers the standard output.
+func (r *runner) runGo(mod module, prefix string, args []string) []byte {
 	cmd := exec.Command("go", args...)
 	cmd.Dir = filepath.Join(r.headTree, filepath.FromSlash(mod.dir))
 	work := "off"
@@ -169,47 +193,73 @@ func (r *runner) goList(mod module, importPaths []string) map[string]listedPacka
 	if err := cmd.Run(); err != nil {
 		var exitErr *exec.ExitError
 		if !errors.As(err, &exitErr) {
-			fmt.Fprintf(&stderr, "\nrole-proof-inventory: go list did not run: %v\n", err)
+			fmt.Fprintf(&stderr, "\nrole-proof-inventory: go did not run: %v\n", err)
 			exit = -1
 		} else {
 			exit = exitErr.ExitCode()
 		}
 	}
-	r.writeLog(goListLog(mod, "args"), []byte(fmt.Sprintf("cd %s && GOWORK=%s go %s\n", mod.dir, strings.ReplaceAll(work, r.headTree, "<head>"), strings.Join(args, " "))))
-	r.writeLog(goListLog(mod, "out"), stdout.Bytes())
-	r.writeLog(goListLog(mod, "err"), stderr.Bytes())
-	r.writeLog(goListLog(mod, "exit"), []byte(strconv.Itoa(exit)+"\n"))
-	listed := map[string]listedPackage{}
-	decoder := json.NewDecoder(&stdout)
-	for {
-		var pkg listedPackage
-		if err := decoder.Decode(&pkg); err != nil {
-			if !errors.Is(err, io.EOF) {
-				r.finding("dependency", "go list in %s wrote output that is no JSON stream (logs/%s): %v", mod.dir, goListLog(mod, "out"), err)
-			}
-			break
-		}
-		listed[pkg.ImportPath] = pkg
-	}
-	return listed
+	r.writeLog(goRunLog(prefix, mod, "args"), []byte(fmt.Sprintf("cd %s && GOWORK=%s go %s\n", mod.dir, strings.ReplaceAll(work, r.headTree, "<head>"), strings.Join(args, " "))))
+	r.writeLog(goRunLog(prefix, mod, "out"), stdout.Bytes())
+	r.writeLog(goRunLog(prefix, mod, "err"), stderr.Bytes())
+	r.writeLog(goRunLog(prefix, mod, "exit"), []byte(strconv.Itoa(exit)+"\n"))
+	return stdout.Bytes()
 }
 
-// goListLog names a log of the go list run in one module.
-func goListLog(mod module, kind string) string {
+// goRunLog names a log of one go command run in one module.
+func goRunLog(prefix string, mod module, kind string) string {
 	slug := strings.NewReplacer("/", "-", ".", "_").Replace(mod.dir)
 	if mod.dir == "." {
 		slug = "root"
 	}
-	return "go-list-" + slug + "." + kind
+	return prefix + slug + "." + kind
 }
 
+// unresolvedEdge is an edge whose far end cannot be read. It is changed: a file the head holds
+// whose import cannot be read, or a fixture name a reader holds, gives no base to compare with.
 func unresolvedEdge(kind, from, spec string, line int, problem string) edge {
-	return edge{Kind: kind, From: end{Path: from}, To: end{Path: spec}, Spec: spec, Line: line, Scope: scopeUnknown, Problem: problem}
+	return edge{Kind: kind, From: end{Path: from}, To: end{Path: spec}, Spec: spec, Line: line, Scope: scopeUnknown, Changed: true, Problem: problem}
 }
 
-// judgeEdges gives each edge the owner of each end and its status, and adds a dependency finding
-// for each edge that is unresolved, has an end no note owns, or crosses components with no
-// depends_on of the source component naming the target.
+// baseSource is the text a changed file had at the base: the base's file at the same path for a
+// modified file, at its old path for a renamed one, and none for an added or copied one, whose
+// every edge is changed.
+func (r *runner) baseSource(file string) ([]byte, string, bool) {
+	old, ok := r.basePaths[file]
+	if !ok {
+		return nil, "", false
+	}
+	src, err := os.ReadFile(filepath.Join(r.baseTree, filepath.FromSlash(old)))
+	if err != nil {
+		return nil, "", false
+	}
+	return src, old, true
+}
+
+// baseGoImports are the import paths of a changed Go file's base version. A base version that
+// does not parse gives none, so every import of the head's file is judged.
+func (r *runner) baseGoImports(file string) map[string]bool {
+	imports := map[string]bool{}
+	src, old, ok := r.baseSource(file)
+	if !ok {
+		return imports
+	}
+	parsed, err := parser.ParseFile(token.NewFileSet(), old, src, parser.ImportsOnly)
+	if err != nil {
+		return imports
+	}
+	for _, spec := range parsed.Imports {
+		if importPath, err := strconv.Unquote(spec.Path.Value); err == nil {
+			imports[importPath] = true
+		}
+	}
+	return imports
+}
+
+// judgeEdges gives each edge the owner of each end and its status. For each changed edge that is
+// unresolved, has an end no note owns, or crosses components with no depends_on of the source
+// component naming the target, it adds a dependency finding; an edge the base held already is
+// inventoried and not judged.
 func (r *runner) judgeEdges(edges []edge) {
 	for i := range edges {
 		e := &edges[i]
@@ -220,30 +270,32 @@ func (r *runner) judgeEdges(edges []edge) {
 		if e.Spec != "" && e.Spec != e.To.Path {
 			where += " (" + e.Spec + ")"
 		}
+		finding := ""
 		switch e.Scope {
 		case scopeUnknown:
 			e.Status = statusUnres
-			r.finding("dependency", "%s: unresolved: %s", where, e.Problem)
-			continue
+			finding = "unresolved: " + e.Problem
 		case scopeRepo:
+			if owner, _, _ := r.head.owner(e.To.Path); owner != "" {
+				e.To.Component = &owner
+			}
+			switch {
+			case e.From.Component == nil || e.To.Component == nil:
+				e.Status = statusUnowned
+				finding = "an end no note of the head owns, so the edge cannot be judged"
+			case *e.From.Component == *e.To.Component:
+				e.Status = statusSame
+			case r.head.declares(*e.From.Component, *e.To.Component):
+				e.Status = statusDecl
+			default:
+				e.Status = statusUndecl
+				finding = fmt.Sprintf("%s depends on %s, which its depends_on does not name", *e.From.Component, *e.To.Component)
+			}
 		default:
 			e.Status = statusExt
-			continue
 		}
-		if owner, _, _ := r.head.owner(e.To.Path); owner != "" {
-			e.To.Component = &owner
-		}
-		switch {
-		case e.From.Component == nil || e.To.Component == nil:
-			e.Status = statusUnowned
-			r.finding("dependency", "%s: an end no note of the head owns, so the edge cannot be judged", where)
-		case *e.From.Component == *e.To.Component:
-			e.Status = statusSame
-		case r.head.declares(*e.From.Component, *e.To.Component):
-			e.Status = statusDecl
-		default:
-			e.Status = statusUndecl
-			r.finding("dependency", "%s: %s depends on %s, which its depends_on does not name", where, *e.From.Component, *e.To.Component)
+		if e.Changed && finding != "" {
+			r.finding("dependency", "%s: %s", where, finding)
 		}
 	}
 }

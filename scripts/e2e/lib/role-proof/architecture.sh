@@ -8,12 +8,13 @@
 #
 # resolves both commits in this checkout's history and reads only what they hold: the diff of the
 # range (git diff -z --name-status -M -l0, NUL-delimited, both ends of each rename kept), the head's
-# whole tree and the base's notes and changed Go files, each taken with `git archive` into a
-# `mktemp -d` directory under ${TMPDIR:-/tmp} that the run removes on exit. The working tree is
-# never read and nothing is checked out. It runs the head's own architecture-check, builds the
-# inventory program from this directory's Go files (the standard library alone, as a module of its
-# own), and runs it, which writes <out>/architecture.json and prints each finding. Every command
-# leaves <out>/logs/<step>.out, .err and .exit, and <out>/run-times.txt holds how long each took.
+# whole tree and the base's notes and changed Go and TypeScript files, each taken with
+# `git archive` into a `mktemp -d` directory under ${TMPDIR:-/tmp} that the run removes on exit.
+# The working tree is never read and nothing is checked out. It runs the head's own
+# architecture-check, builds the inventory program from this directory's Go files (the standard
+# library alone, as a module of its own), and runs it, which writes <out>/architecture.json and
+# prints each finding. Every command leaves <out>/logs/<step>.out, .err and .exit, and
+# <out>/run-times.txt holds how long each took.
 #
 # Exit 0: every row passed. Exit 1: a row failed, and each finding is printed. Exit 2: refused or
 # could not run, with one line that names the input or the step and its log.
@@ -113,8 +114,8 @@ role_proof_architecture() {
     role_proof_setup_failed "the head's archive did not unpack (logs/tar-head.err)"
   rm -f "$role_proof_work/head.tar"
 
-  # The base's notes map each deleted path and each rename's old end; its changed Go files tell
-  # which functions the change altered.
+  # The base's notes map each deleted path and each rename's old end. Its versions of the changed
+  # Go and TypeScript files tell which edges and functions the change added or altered.
   local -a base_paths=()
   local status first second
   while IFS= read -r -d '' status; do
@@ -124,14 +125,16 @@ role_proof_architecture() {
         # The second path is the new end, which the base does not hold.
         # shellcheck disable=SC2034
         IFS= read -r -d '' second || break
-        if [[ $status == R* && $first == *.go ]]; then
-          base_paths+=(":(literal)$first")
+        if [[ $status == R* ]]; then
+          case $first in
+            *.go | *.ts | *.tsx | *.mts | *.cts) base_paths+=(":(literal)$first") ;;
+          esac
         fi
         ;;
       M* | T*)
-        if [[ $first == *.go ]]; then
-          base_paths+=(":(literal)$first")
-        fi
+        case $first in
+          *.go | *.ts | *.tsx | *.mts | *.cts) base_paths+=(":(literal)$first") ;;
+        esac
         ;;
     esac
   done <"$role_proof_out/logs/git-diff.out"

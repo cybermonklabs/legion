@@ -203,7 +203,8 @@ func isTypeScript(file string) bool {
 // tsEdges reads the imports of every changed TypeScript file the head holds and resolves each:
 // a relative specifier to the file it names, a workspace package (@legion/..., @sjawhar/...) to
 // the directory whose package.json carries its name, and the file its exports name for a
-// subpath where one does.
+// subpath where one does. An import is changed when the base's version of the file, at its old
+// path for a rename, imported no module of the same name; every import of an added file is.
 func (r *runner) tsEdges(present []string) []edge {
 	packages, problems := r.workspacePackages()
 	var edges []edge
@@ -216,13 +217,45 @@ func (r *runner) tsEdges(present []string) []edge {
 			edges = append(edges, unresolvedEdge("ts", file, "", 0, fmt.Sprintf("cannot read the file: %v", err)))
 			continue
 		}
+		before := map[string]bool{}
+		if old, oldPath, ok := r.baseSource(file); ok {
+			for _, spec := range tsImports(lexTypeScript(old)) {
+				before[tsModule(oldPath, spec.spec)] = true
+			}
+		}
 		for _, spec := range tsImports(lexTypeScript(src)) {
-			e := edge{Kind: "ts", From: end{Path: file}, Spec: spec.spec, Line: spec.line}
+			e := edge{Kind: "ts", From: end{Path: file}, Spec: spec.spec, Line: spec.line, Changed: !before[tsModule(file, spec.spec)]}
 			r.resolveTS(&e, packages, problems)
 			edges = append(edges, e)
 		}
 	}
 	return edges
+}
+
+// tsSpecifier is the module part of a specifier: a ?query and a #fragment are taken off, as
+// Bun's cache-busting imports (./envoy.ts?case) carry one. A specifier that starts with # is a
+// package's subpath import and keeps it.
+func tsSpecifier(spec string) string {
+	spec, _, _ = strings.Cut(spec, "?")
+	if at := strings.Index(spec, "#"); at > 0 {
+		spec = spec[:at]
+	}
+	return spec
+}
+
+// tsModule names the module a file's specifier imports, to compare a file's imports with its
+// base version's: a relative specifier as the path it names from the file's directory, any other
+// as written.
+func tsModule(file, spec string) string {
+	spec = tsSpecifier(spec)
+	if isRelative(spec) {
+		return path.Join(path.Dir(file), spec)
+	}
+	return spec
+}
+
+func isRelative(spec string) bool {
+	return strings.HasPrefix(spec, "./") || strings.HasPrefix(spec, "../") || spec == "." || spec == ".."
 }
 
 type workspacePackage struct {
@@ -289,9 +322,9 @@ func (r *runner) firstFile(candidates []string) (string, bool) {
 }
 
 func (r *runner) resolveTS(e *edge, packages map[string]workspacePackage, problems map[string]string) {
-	spec := e.Spec
+	spec := tsSpecifier(e.Spec)
 	switch {
-	case strings.HasPrefix(spec, "./") || strings.HasPrefix(spec, "../") || spec == "." || spec == "..":
+	case isRelative(spec):
 		target := path.Join(path.Dir(e.From.Path), spec)
 		if strings.HasPrefix(target, "../") || target == ".." {
 			e.To, e.Scope, e.Problem = end{Path: spec}, scopeUnknown, "the specifier leaves the repository"

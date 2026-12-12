@@ -4,9 +4,9 @@
 // roles-v-architecture check of scripts/e2e/envoy-role-proof.sh, and judges its six rows.
 // lib/role-proof/architecture.sh copies these files into a module of their own, which imports the
 // standard library alone, builds them, and runs the binary once the head tree, the base tree's
-// notes and changed Go files, the committed diff and the existing architecture-check's answer are
-// on disk. scripts/e2e/docs/envoy-role-proof.md says what each row means and how each inventory
-// is read.
+// notes and changed Go and TypeScript files, the committed diff and the existing
+// architecture-check's answer are on disk. scripts/e2e/docs/envoy-role-proof.md says what each
+// row means and how each inventory is read.
 //
 // Usage:
 //
@@ -79,17 +79,19 @@ type checkerEntry struct {
 	ErrorFile  string `json:"error_file"`
 }
 
-// runner holds the inputs of one run, the findings each row has gathered so far, and what it has
-// read of the head's Go: each directory, each import's package name and each function another
-// package's test reaches.
+// runner holds the inputs of one run, the findings each row has gathered so far, the base path of
+// each changed file the base held, and what it has read of the head's Go: each directory, each
+// import's package name, each function another package's test reaches and each logic package.
 type runner struct {
 	headTree, baseTree, out string
 	head, base              *noteSet
 	tree                    *treeIndex
 	findings                map[string][]string
+	basePaths               map[string]string
 	dirs                    map[string]*goDir
 	packageNames            map[string]string
 	hops                    map[string]*facts
+	logic                   map[string]logicInfo
 }
 
 func main() { os.Exit(run()) }
@@ -104,7 +106,7 @@ func run() int {
 	flags.StringVar(&base, "base", "", "the full base commit")
 	flags.StringVar(&head, "head", "", "the full head commit")
 	flags.StringVar(&headTree, "head-tree", "", "the head commit's tree, taken with git archive")
-	flags.StringVar(&baseTree, "base-tree", "", "the base commit's notes and changed Go files, taken with git archive")
+	flags.StringVar(&baseTree, "base-tree", "", "the base commit's notes and changed Go and TypeScript files, taken with git archive")
 	flags.StringVar(&diffFile, "diff", "", "the output of git diff -z --name-status -M BASE HEAD")
 	flags.IntVar(&checkerExit, "checker-exit", -1, "the exit status of architecture-check at the head")
 	flags.StringVar(&checkerStdout, "checker-stdout", "", "architecture-check's standard output, a file under -out")
@@ -123,7 +125,7 @@ func run() int {
 		fmt.Fprintln(os.Stderr, "role-proof-inventory: -checker-exit is required")
 		return 2
 	}
-	r := &runner{headTree: headTree, baseTree: baseTree, out: out, findings: map[string][]string{}, dirs: map[string]*goDir{}, packageNames: map[string]string{}, hops: map[string]*facts{}}
+	r := &runner{headTree: headTree, baseTree: baseTree, out: out, findings: map[string][]string{}, dirs: map[string]*goDir{}, packageNames: map[string]string{}, hops: map[string]*facts{}, logic: map[string]logicInfo{}}
 	rep, err := r.build(base, head, diffFile)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "role-proof-inventory: %v\n", err)
@@ -188,6 +190,15 @@ func (r *runner) build(base, head, diffFile string) (*report, error) {
 	rep := &report{Check: checkID, Scenario: scenario, Base: base, Head: head}
 	rep.Paths = r.pathInventory(changes)
 	present := presentPaths(changes)
+	r.basePaths = map[string]string{}
+	for _, c := range changes {
+		switch c.status[0] {
+		case 'M', 'T':
+			r.basePaths[c.path] = c.path
+		case 'R':
+			r.basePaths[c.path] = c.old
+		}
+	}
 	rep.Edges = append(rep.Edges, r.goEdges(present)...)
 	rep.Edges = append(rep.Edges, r.tsEdges(present)...)
 	rep.Edges = append(rep.Edges, r.wireEdges(changes, present)...)

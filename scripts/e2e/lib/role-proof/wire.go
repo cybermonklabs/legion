@@ -19,9 +19,9 @@ import (
 // the committed fixture it holds its output to.
 var updateFlag = regexp.MustCompile(`flag\.Bool\(\s*"update"`)
 
-// fixtureRef is one place a file names a committed fixture: a //ci:reads pattern, or a string
-// literal (a TypeScript import's specifier among them) that names a path under
-// packages/contracts/fixtures, repository-relative or relative to the file's directory.
+// fixtureRef is one place a file names a committed fixture under packages/contracts/fixtures: a
+// //ci:reads pattern, a TypeScript import, or a string literal of a test file, repository-relative
+// or relative to the file's directory.
 type fixtureRef struct {
 	file, target, via string
 	line              int
@@ -38,58 +38,75 @@ func (ref fixtureRef) covers(fixture string) bool {
 	return fixture == ref.target || path.Dir(fixture) == ref.target
 }
 
-// fileRefs is what one file of the head tree says of the fixtures: its references, and whether it
-// is a producer test, a _test.go file that declares the -update flag.
+// fileRefs is what one file says of the fixtures: its references, and whether it is a producer
+// test, a _test.go file that declares the -update flag.
 type fileRefs struct {
 	refs   []fixtureRef
 	writer bool
 }
 
 // reads are the references by which a file reads fixtures: its //ci:reads lines where it has
-// any, since they are its declared reads, and its literals otherwise.
+// any, since they are its declared reads, and its imports and test-file literals otherwise.
 func (f fileRefs) reads() []fixtureRef {
-	var declared, literal []fixtureRef
+	var declared, other []fixtureRef
 	for _, ref := range f.refs {
 		if ref.via == "ci:reads" {
 			declared = append(declared, ref)
 		} else {
-			literal = append(literal, ref)
+			other = append(other, ref)
 		}
 	}
 	if len(declared) > 0 {
 		return declared
 	}
-	return literal
+	return other
 }
 
 // literals are the references a producer test writes through: its string literals.
 func (f fileRefs) literals() []fixtureRef {
 	var literal []fixtureRef
 	for _, ref := range f.refs {
-		if ref.via != "ci:reads" {
+		if ref.via == "literal" {
 			literal = append(literal, ref)
 		}
 	}
 	return literal
 }
 
+// readsFixture reports whether a file's reads name fixture.
+func (f fileRefs) readsFixture(fixture string) bool {
+	return slices.ContainsFunc(f.reads(), func(ref fixtureRef) bool { return ref.covers(fixture) })
+}
+
+// writesFixture reports whether a file is a producer test whose literal names fixture.
+func (f fileRefs) writesFixture(fixture string) bool {
+	return f.writer && slices.ContainsFunc(f.literals(), func(ref fixtureRef) bool { return ref.covers(fixture) })
+}
+
+// names reports whether a file has any reference to target as written.
+func (f fileRefs) names(target string) bool {
+	return slices.ContainsFunc(f.refs, func(ref fixtureRef) bool { return ref.target == target })
+}
+
 // wireEdges inventories the wire writer/reader edges of the change. A fixture under
 // packages/contracts/fixtures is in scope when the range changes it or a changed file names it.
 // For each one in scope, each reader (a file that names it and does not write it) has an edge to
 // each producer test that writes it through the most specific literal; a fixture no producer test
-// writes gives each reader an edge to the fixture itself. An edge is the change's, and is listed,
-// when the range changes its reader, its writer or its fixture. A name in a changed file that
-// names nothing the head holds, and a name of a fixture the range deleted, are unresolved edges.
+// writes gives each reader an edge to the fixture itself. An edge is listed when the range
+// changes its reader, its writer or its fixture, and it is changed when the base's reader did not
+// read the fixture, the base's writer did not write it, or the fixture is new. A name in a changed
+// file that names nothing the head holds, and a name of a fixture the range deleted, are
+// unresolved edges.
 func (r *runner) wireEdges(changes []change, present []string) []edge {
 	refs := map[string]fileRefs{}
 	var files []string
 	for _, file := range r.tree.sources {
-		found, err := r.scanFixtureRefs(file)
+		src, err := os.ReadFile(filepath.Join(r.headTree, filepath.FromSlash(file)))
 		if err != nil {
 			r.finding("dependency", "%s: cannot read it for fixture references: %v", file, err)
 			continue
 		}
-		if len(found.refs) > 0 {
+		if found := fixtureRefsOf(file, src); len(found.refs) > 0 {
 			refs[file] = found
 			files = append(files, file)
 		}
@@ -97,6 +114,23 @@ func (r *runner) wireEdges(changes []change, present []string) []edge {
 	changed := map[string]bool{}
 	for _, p := range present {
 		changed[p] = true
+	}
+	added := map[string]bool{}
+	for _, c := range changes {
+		if c.status[0] == 'A' || c.status[0] == 'R' || c.status[0] == 'C' {
+			added[c.path] = true
+		}
+	}
+	// before is what a file said of the fixtures at the base: an unchanged file what it says now,
+	// a changed one its base version's text, an added one nothing.
+	before := func(file string) fileRefs {
+		if !changed[file] {
+			return refs[file]
+		}
+		if src, old, ok := r.baseSource(file); ok {
+			return fixtureRefsOf(old, src)
+		}
+		return fileRefs{}
 	}
 	fixtures := slices.Sorted(maps.Keys(r.tree.fixtures))
 	inScope := map[string]bool{}
@@ -119,7 +153,9 @@ func (r *runner) wireEdges(changes []change, present []string) []edge {
 				}
 			}
 			if !matched && !r.isDir(ref.target) {
-				edges = append(edges, edge{Kind: "wire", From: end{Path: file}, To: end{Path: ref.target}, Spec: ref.target, Line: ref.line, Via: ref.via, Scope: scopeUnknown, Problem: "it names no fixture the head holds"})
+				e := unresolvedEdge("wire", file, ref.target, ref.line, "it names no fixture the head holds")
+				e.Via, e.Changed = ref.via, !before(file).names(ref.target)
+				edges = append(edges, e)
 			}
 		}
 	}
@@ -138,7 +174,9 @@ func (r *runner) wireEdges(changes []change, present []string) []edge {
 		for _, file := range files {
 			for _, ref := range refs[file].refs {
 				if !ref.glob && ref.target == deleted {
-					edges = append(edges, edge{Kind: "wire", From: end{Path: file}, To: end{Path: deleted}, Spec: deleted, Line: ref.line, Via: ref.via, Scope: scopeUnknown, Problem: "the head deleted the fixture it names"})
+					e := unresolvedEdge("wire", file, deleted, ref.line, "the head deleted the fixture it names")
+					e.Via = ref.via
+					edges = append(edges, e)
 				}
 			}
 		}
@@ -170,23 +208,23 @@ func (r *runner) wireEdges(changes []change, present []string) []edge {
 			if writerFiles[file] {
 				continue
 			}
+			readerNew := added[fixture] || !before(file).readsFixture(fixture)
 			for _, ref := range refs[file].reads() {
 				if !ref.covers(fixture) {
 					continue
 				}
 				if len(writers) == 0 {
 					if changed[fixture] || changed[file] {
-						edges = append(edges, edge{Kind: "wire", From: end{Path: file}, To: end{Path: fixture}, Spec: fixture, Line: ref.line, Via: ref.via, Scope: scopeRepo})
+						edges = append(edges, edge{Kind: "wire", From: end{Path: file}, To: end{Path: fixture}, Spec: fixture, Line: ref.line, Via: ref.via, Scope: scopeRepo, Changed: readerNew})
 					}
 					continue
 				}
 				for _, w := range writers {
-					// An edge is the change's when the change touches its reader, its writer or
-					// the fixture between them.
 					if !changed[fixture] && !changed[file] && !changed[w.file] {
 						continue
 					}
-					edges = append(edges, edge{Kind: "wire", From: end{Path: file}, To: end{Path: w.file}, Spec: fixture, Line: ref.line, Via: ref.via + ", written at line " + strconv.Itoa(w.line), Scope: scopeRepo})
+					writerNew := changed[w.file] && !before(w.file).writesFixture(fixture)
+					edges = append(edges, edge{Kind: "wire", From: end{Path: file}, To: end{Path: w.file}, Spec: fixture, Line: ref.line, Via: ref.via + ", written at line " + strconv.Itoa(w.line), Scope: scopeRepo, Changed: readerNew || writerNew})
 				}
 			}
 		}
@@ -207,16 +245,24 @@ func dedupeEdges(edges []edge) []edge {
 	return kept
 }
 
-// scanFixtureRefs reads one source file of the head tree for fixture references. Only a file
+// isTestFile reports whether a file is a test: a Go _test.go file, or a TypeScript file whose
+// name holds .test. before its extension.
+func isTestFile(file string) bool {
+	if strings.HasSuffix(file, "_test.go") {
+		return true
+	}
+	return isTypeScript(file) && strings.Contains(path.Base(file), ".test.")
+}
+
+// fixtureRefsOf reads one source file's text, at path file, for its fixture references: a
+// //ci:reads line, a TypeScript import, and a string literal of a test file. A literal of a
+// non-test source names no read: the runner's own fixtureRoot is such a literal. Only a text
 // that holds the word "fixtures" is read token by token.
-func (r *runner) scanFixtureRefs(file string) (fileRefs, error) {
-	src, err := os.ReadFile(filepath.Join(r.headTree, filepath.FromSlash(file)))
-	if err != nil {
-		return fileRefs{}, err
-	}
+func fixtureRefsOf(file string, src []byte) fileRefs {
 	if !strings.Contains(string(src), "fixtures") {
-		return fileRefs{}, nil
+		return fileRefs{}
 	}
+	test := isTestFile(file)
 	var found fileRefs
 	add := func(literal, via string, line int) {
 		if target, ok := fixturePath(file, literal); ok {
@@ -243,17 +289,27 @@ func (r *runner) scanFixtureRefs(file string) (fileRefs, error) {
 					}
 				}
 			case token.STRING:
-				if value, err := strconv.Unquote(lit); err == nil {
+				if value, err := strconv.Unquote(lit); err == nil && test {
 					add(value, "literal", line)
 				}
 			}
 		}
-		return found, nil
+		return found
 	}
-	for _, literal := range lexTypeScript(src).strings {
-		add(literal.value, "literal", literal.line)
+	text := lexTypeScript(src)
+	imported := map[tsString]bool{}
+	for _, spec := range tsImports(text) {
+		imported[tsString{value: spec.spec, line: spec.line}] = true
+		add(tsSpecifier(spec.spec), "import", spec.line)
 	}
-	return found, nil
+	if test {
+		for _, literal := range text.strings {
+			if !imported[literal] {
+				add(literal.value, "literal", literal.line)
+			}
+		}
+	}
+	return found
 }
 
 // fixturePath reads a literal as a path under packages/contracts/fixtures: written from the

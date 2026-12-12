@@ -3,6 +3,8 @@
 package main
 
 import (
+	"bytes"
+	"encoding/json"
 	"fmt"
 	"go/ast"
 	"go/build/constraint"
@@ -317,13 +319,16 @@ func (r *runner) testInventory(changes []change) []testEntry {
 		dirs[dir] = true
 	}
 	var entries []testEntry
-	for _, dir := range slices.Sorted(maps.Keys(dirs)) {
+	sortedDirs := slices.Sorted(maps.Keys(dirs))
+	r.readLogicPackages(sortedDirs)
+	for _, dir := range sortedDirs {
 		d := r.loadDir(dir)
 		for _, problem := range d.problems {
 			r.finding("boundary", "%s: the test inventory is incomplete: %s", dir, problem)
 			r.finding("clock", "%s: the test inventory is incomplete: %s", dir, problem)
 		}
-		logic, boundary := logicPackage(d)
+		info := r.logic[dir]
+		logic, boundary := info.logic, info.boundary
 		for _, f := range d.files {
 			if !f.test {
 				continue
@@ -361,7 +366,10 @@ func (r *runner) testInventory(changes []change) []testEntry {
 					ClocktestFake:  sortedKeys(found.clock),
 				}
 				where := fmt.Sprintf("%s:%d %s", entry.File, entry.Line, entry.Name)
-				if logic && len(entry.RealNATS) > 0 {
+				switch {
+				case len(entry.RealNATS) > 0 && info.problem != "":
+					r.finding("boundary", "%s: reaches real NATS (%s), and whether %s is a logic package cannot be read: %s", where, strings.Join(entry.RealNATS, "; "), dir, info.problem)
+				case logic && len(entry.RealNATS) > 0:
 					r.finding("boundary", "%s: a test of the logic package %s reaches real NATS: %s", where, dir, strings.Join(entry.RealNATS, "; "))
 				}
 				if len(entry.Synctest) > 0 && len(entry.Socket) > 0 {
@@ -380,27 +388,103 @@ func (r *runner) testInventory(changes []change) []testEntry {
 	return entries
 }
 
-// logicPackage applies the boundary row's definition: a directory is a logic package when it has
-// a non-test Go file and none of its non-test Go files imports a NATS client
-// (github.com/nats-io/...) or the net, net/http or net/http/httptest server and dialer packages.
-// It answers the imports that make it no logic package.
-func logicPackage(d *goDir) (bool, []string) {
-	boundary := map[string]bool{}
-	nonTest := false
-	for _, f := range d.files {
-		if f.test {
+// logicInfo is the boundary row's reading of one directory: whether it is a logic package, what
+// makes it none, and why it could not be read.
+type logicInfo struct {
+	logic    bool
+	boundary []string
+	problem  string
+}
+
+// readLogicPackages applies the boundary row's definition to each directory: a logic package has
+// a non-test Go file, and its non-test build reaches no github.com/nats-io/... package, by its own
+// import or through the repository's packages it imports, transitively. go list -deps in each
+// module reads the default build of every directory with a non-test Go file at once.
+func (r *runner) readLogicPackages(dirs []string) {
+	roots := map[module]map[string]string{}
+	for _, dir := range dirs {
+		d := r.loadDir(dir)
+		if !slices.ContainsFunc(d.files, func(f *goFile) bool { return !f.test }) {
+			r.logic[dir] = logicInfo{boundary: []string{"(no non-test Go file)"}}
 			continue
 		}
-		nonTest = true
-		for _, spec := range f.file.Imports {
-			importPath, err := strconv.Unquote(spec.Path.Value)
-			if err == nil && (strings.HasPrefix(importPath, "github.com/nats-io/") || importPath == "net" || importPath == "net/http" || importPath == "net/http/httptest") {
-				boundary[importPath] = true
+		mod, ok := r.moduleOf(dir)
+		if !ok {
+			r.logic[dir] = logicInfo{boundary: []string{}, problem: "it is in no Go module of the head tree"}
+			continue
+		}
+		importPath := mod.path
+		if dir != mod.dir {
+			importPath = path.Join(mod.path, strings.TrimPrefix(dir, mod.dir+"/"))
+			if mod.dir == "." {
+				importPath = path.Join(mod.path, dir)
 			}
 		}
+		if roots[mod] == nil {
+			roots[mod] = map[string]string{}
+		}
+		roots[mod][dir] = importPath
 	}
-	imports := sortedKeys(boundary)
-	return nonTest && len(imports) == 0, imports
+	for _, mod := range slices.SortedFunc(maps.Keys(roots), func(a, b module) int { return strings.Compare(a.dir, b.dir) }) {
+		args := append([]string{"list", "-e", "-deps", "-json=ImportPath,Imports,Error"}, slices.Sorted(maps.Values(roots[mod]))...)
+		stdout := r.runGo(mod, "go-list-deps-", args)
+		packages := map[string]listedPackage{}
+		decoder := json.NewDecoder(bytes.NewReader(stdout))
+		for {
+			var pkg listedPackage
+			if err := decoder.Decode(&pkg); err != nil {
+				break
+			}
+			packages[pkg.ImportPath] = pkg
+		}
+		// natsVia names the github.com/nats-io/... package a package reaches through the
+		// repository's packages, in the order go list sorts each package's imports, or "". Go's
+		// imports form no cycle, so each package is read once.
+		reached := map[string]string{}
+		var natsVia func(importPath string) string
+		natsVia = func(importPath string) string {
+			if strings.HasPrefix(importPath, "github.com/nats-io/") {
+				return importPath
+			}
+			if via, ok := reached[importPath]; ok {
+				return via
+			}
+			via := ""
+			if _, inRepository := r.dirOfImport(importPath); inRepository {
+				for _, imported := range packages[importPath].Imports {
+					if via = natsVia(imported); via != "" {
+						break
+					}
+				}
+			}
+			reached[importPath] = via
+			return via
+		}
+		for dir, importPath := range roots[mod] {
+			pkg, ok := packages[importPath]
+			switch {
+			case !ok:
+				r.logic[dir] = logicInfo{boundary: []string{}, problem: fmt.Sprintf("go list -deps gave no answer for %s (logs/%s)", importPath, goRunLog("go-list-deps-", mod, "err"))}
+				continue
+			case pkg.Error != nil:
+				r.logic[dir] = logicInfo{boundary: []string{}, problem: "go list -deps: " + strings.Join(strings.Fields(strings.ReplaceAll(pkg.Error.Err, r.headTree, "<head>")), " ")}
+				continue
+			}
+			var boundary []string
+			for _, imported := range slices.Sorted(slices.Values(pkg.Imports)) {
+				switch via := natsVia(imported); {
+				case via == imported:
+					boundary = append(boundary, imported)
+				case via != "":
+					boundary = append(boundary, imported+" (reaches "+via+")")
+				}
+			}
+			if boundary == nil {
+				boundary = []string{}
+			}
+			r.logic[dir] = logicInfo{logic: len(boundary) == 0, boundary: boundary}
+		}
+	}
 }
 
 // changedFuncs names the functions and methods of a changed non-test Go file whose declaration

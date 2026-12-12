@@ -16,7 +16,7 @@ A tester runs the real range as `bash scripts/e2e/envoy-role-proof.sh run --chec
 
 The run resolves both commits with `git rev-parse --verify <ref>^{commit}` in the clone the script is in.
 It reads only the committed range: `git diff -z --no-ext-diff --name-status -M -l0 <base> <head>`, whose NUL-delimited entries keep both ends of each rename, with rename detection under no limit.
-It takes the head's whole tree, and the base's `.dispatch/architecture` and its changed Go files, with `git archive` into a `mktemp -d` directory under `${TMPDIR:-/tmp}`, which it removes on exit.
+It takes the head's whole tree, and the base's `.dispatch/architecture` and its versions of the changed Go and TypeScript files, with `git archive` into a `mktemp -d` directory under `${TMPDIR:-/tmp}`, which it removes on exit.
 It never reads the working tree and checks nothing out.
 
 The inventory is a Go program, `lib/role-proof/*.go`, that imports the standard library alone.
@@ -29,7 +29,7 @@ No inventory is truncated.
 Every list is sorted, every path is relative to the repository or to `<out>`, and no time enters the file, so the same inputs give the same bytes.
 
 `<out>/logs/` holds the standard output, standard error and exit status of each command, as `<step>.out`, `<step>.err` and `<step>.exit`: `git-diff`, `git-archive-head`, `tar-head`, `git-ls-tree-base`, `git-archive-base`, `tar-base`, `architecture-check`, `inventory-build` and `inventory`.
-Each `go list` the inventory runs leaves `go-list-<module>.args`, `.out`, `.err` and `.exit` there too.
+Each `go list` the inventory runs leaves its arguments, output, standard error and exit status there too: `go-list-<module>.args`, `.out`, `.err` and `.exit` for the edges, and `go-list-deps-<module>.*` for the logic packages.
 `<out>/run-times.txt` holds how long each step took.
 
 The run exits 0 when every row passes.
@@ -47,22 +47,30 @@ A path no note holds, a path two notes hold by entries of the same length, and a
 
 ### dependency
 
-Every edge of a changed file resolves to a repository path and a component at each end:
+The inventory lists every edge of each changed file, and each end resolves to a repository path and a component:
 
 - A Go import edge of a changed Go file the head holds: `go list -e -find` in the file's module of the head tree resolves each import path to its source directory, through the head's `go.work` where it uses that module.
   A Go file in no module, one `go run` builds alone, resolves its imports from the tree's root through that `go.work`.
 
 - A TypeScript edge of a changed `.ts`, `.tsx`, `.mts` or `.cts` file: a relative specifier names the file it resolves to, a `.js` specifier its `.ts` source among them, and a workspace package (`@legion/...`, `@sjawhar/...`) the directory of the one `package.json` that carries its name, or the file its `exports` name for a subpath.
+  A `?query` and a `#fragment` come off a specifier before it resolves, as Bun's cache-busting imports (`./envoy.ts?case`) carry one; a specifier that starts with `#` keeps it.
 
 - A wire edge of a fixture under `packages/contracts/fixtures/`: its producer test is a `_test.go` file that declares the `-update` flag (`flag.Bool("update", ...)`) and names the fixture, or the directory that holds it, by a path literal, repository-relative or relative to the test's directory.
-  Its readers are the other files that name it: by their `//ci:reads` lines where they have any, and otherwise by a path literal or a TypeScript import.
+  Its readers are the other files that read it: by their `//ci:reads` lines where they have any, and otherwise by a TypeScript import of the fixture or a string literal of a test file (`_test.go`, `*.test.ts`) that names the fixture or its directory.
+  A non-test source that names a fixture or its directory in a string reads nothing, so the runner's own constant for the fixtures' directory makes it no reader.
   Each reader has an edge to the producer test that names the fixture most closely, or to the fixture itself where no producer test writes it.
   A fixture is the change's when the range changes it or a changed file names it, and an edge is listed when the range changes its reader, its producer test or its fixture.
+
+An edge is changed when the head holds it and the base did not.
+For a modified file, that is an edge whose kind and target (the Go import path, the TypeScript module, the fixture and its producer test) the base's version of the file did not hold; for a renamed file, the base's version at its old path; for an added file, every edge.
+A TypeScript module compares as the path a relative specifier names from the file's directory, and as written otherwise.
+A wire edge is changed when the base's reader did not read the fixture, the base's producer test did not write it, or the fixture is new.
+`architecture.json` keeps every edge with its `changed` flag, and the row judges the changed ones alone: an edge the base held already was the base's to declare.
 
 A standard library package, a third-party module and a runtime built-in (`node:`, `bun:`) are outside the model.
 An edge between two components is declared when the source component's own `depends_on` names the target.
 `architecture-check`'s rules (`internal/dispatch/architecture/notes`) make no child take its parent's `depends_on` and make containment no dependency, so an edge from a component to its parent needs the parent in its `depends_on` too.
-An undeclared edge, an edge with an end no note owns, and an edge whose end does not resolve (an import `go list` cannot find, a specifier that names no file, a fixture name that names nothing the head holds, a name of a fixture the range deleted) are findings: missing source data fails the row, never skips it.
+A changed edge that is undeclared, that has an end no note owns, or whose end does not resolve (an import `go list` cannot find, a specifier that names no file, a fixture name that names nothing the head holds, a name of a fixture the range deleted) is a finding: missing source data fails the row, never skips it.
 
 ### schema
 
@@ -72,7 +80,11 @@ The runner applies none of the checker's rules itself: it reads only `parent`, `
 
 ### boundary
 
-A logic package is a directory of Go files with at least one non-test Go file, none of whose non-test Go files imports a NATS client (`github.com/nats-io/...`) or the server and dialer packages `net`, `net/http` and `net/http/httptest`.
+A logic package is a directory of Go files with at least one non-test Go file, whose non-test build reaches no NATS package (`github.com/nats-io/...`): its non-test files import none, and none of the repository's packages they import reaches one, transitively.
+`go list -e -deps` in the directory's module, through the head's `go.work`, reads that build: the default build of the non-test files, with every package it imports.
+A third-party package's own imports are not followed; the repository's are, so a package that reaches NATS through `internal/bus` is no logic package.
+`package_boundary_imports` lists each import that reaches NATS, with the NATS package it reaches.
+A directory whose build `go list` cannot read gives no answer, and a test there that reaches real NATS is a finding that says so.
 A test of a logic package that reaches real NATS is a finding.
 A test reaches real NATS when it, or a helper it reaches, refers to `testnats.Start*`, `testnats.URL`, `testnats.Connect`, `testnats.JetStream`, `bustest.HeldClient`, the NATS client's `Connect`, the NATS server's `NewServer` or `test.Run*`, or starts a `natsd` or `nats-server` process with `exec.Command`.
 
