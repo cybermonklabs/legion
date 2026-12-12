@@ -42,7 +42,12 @@ The 18 sequence sub-batches of the last row are dispatched only after their head
 A cohort is the complete set of batches at one commit of the branch.
 Dispatch all eleven together, with the one shell command above, so the batches run in parallel at the same commit, and record their eleven run IDs.
 No single batch passes the cohort.
-The judge, `lib/carry-root-replay-judge.py`, reads the evidence directories of a cohort's batches and accepts or refuses the cohort.
+The judge, [`lib/carry-root-replay-judge.py`](lib/carry-root-replay-judge.md), reads the downloaded evidence directories of a cohort's batches, one directory for each batch, and accepts or refuses the cohort against the values of the record made before the dispatch: the commit `Y`, `F`, the manifest's SHA-256 and the producer commit `X`.
+
+```sh
+python3 scripts/e2e/lib/carry-root-replay-judge.py --y <Y> --fixture <F> --manifest-sha256 <hex> --producer <X> <evidence dir>...   # exit 0: the cohort is accepted
+```
+
 A batch of another dispatch, or of another commit, never joins a cohort.
 
 ## When a batch overruns
