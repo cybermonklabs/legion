@@ -267,7 +267,9 @@ for (const surface of SURFACES) {
       if (
         request.resourceType() === "script" &&
         (path.startsWith("/assets/DashboardTab-") ||
-          path.endsWith("/src/features/dashboard/DashboardTab.tsx"))
+          path.endsWith("/src/features/dashboard/DashboardTab.tsx") ||
+          path.startsWith("/assets/dashboard-ask-text-") ||
+          path.endsWith("/src/features/dashboard/dashboard-ask-text.tsx"))
       ) {
         entries.push(path);
       }
@@ -285,15 +287,17 @@ for (const surface of SURFACES) {
     const answer = body.locator(ANSWER);
     await expect(answer).toBeVisible();
     await expectLoadSettled(traffic);
-    expect(entries, `${surface.name} loaded Dashboard while mounting its Markdown reading`).toEqual(
-      []
-    );
+    expect(
+      entries,
+      `${surface.name} loaded Dashboard or row text while mounting its Markdown reading`
+    ).toEqual([]);
     await answer.fill("Batch order notes");
     await expect(answer).toHaveValue("Batch order notes");
     await expectLoadSettled(traffic);
-    expect(entries, `${surface.name} loaded Dashboard while updating its Markdown reading`).toEqual(
-      []
-    );
+    expect(
+      entries,
+      `${surface.name} loaded Dashboard or row text while updating its Markdown reading`
+    ).toEqual([]);
   });
 }
 

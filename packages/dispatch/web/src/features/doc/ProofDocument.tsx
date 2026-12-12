@@ -1388,7 +1388,9 @@ export function ProofDocument({
           minute.
         </p>
       ) : null}
-      {actionBarHost === undefined || refusal === null ? refusal : createPortal(refusal, actionBarHost)}
+      {actionBarHost === undefined || refusal === null
+        ? refusal
+        : createPortal(refusal, actionBarHost)}
       {repairError === undefined ? null : (
         <div className="space-y-3" role="alert">
           <p className={failedText}>{repairError.message}</p>

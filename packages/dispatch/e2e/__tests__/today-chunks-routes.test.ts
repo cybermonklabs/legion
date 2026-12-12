@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 
-import { routeChunkRule } from "../../web/scripts/today-chunks";
+import { routeChunkRule, rowEntryRule, todayChunkKeys } from "../../web/scripts/today-chunks";
 import type { ManifestChunk } from "../../web/src/build-manifest-in-build";
 import type { RouteEntry } from "../../web/src/route-data";
 
@@ -80,6 +80,7 @@ const MAIN_SOURCE = "packages/dispatch/web/src/main.tsx";
 const ANSWERS_SOURCE = "packages/dispatch/web/src/features/answers/AnswersPage.tsx";
 const INBOX_SOURCE = "packages/dispatch/web/src/inbox-page.tsx";
 const ISSUE_SOURCE = "packages/dispatch/web/src/features/issue-page/IssuePage.tsx";
+const ROW_TEXT_SOURCE = "packages/dispatch/web/src/features/issue-page/RowText.tsx";
 
 const ANSWERS_LINE =
   "rule (5): route answers lazy src/features/answers/AnswersPage.tsx in assets/AnswersPage-c3.js";
@@ -276,4 +277,176 @@ test("C7: a second entry chunk, such as the RUM SDK's, counts for no route: an e
   );
   expectBreaksOf(result, "inbox");
   expect(result.lines).toEqual([ANSWERS_LINE]);
+});
+
+// Rule (1)'s emitted identity and edge policy. These graph regressions supplement the real
+// production-build control that statically imports and uses the row leaf from shared ask code.
+test("R1: the row entry is the dynamic payload with the exact normalized RowText module, without a facade or a matching asset name", () => {
+  const manifest = new Map([
+    ["payload", chunk("assets/unrelated-z9.js", { isDynamicEntry: true })],
+    [
+      "named-like-leaf",
+      chunk("assets/dashboard-ask-text-pretend.js", {
+        isDynamicEntry: true,
+        src: "src/features/dashboard/dashboard-ask-text.tsx",
+      }),
+    ],
+    ["static", chunk("assets/static.js")],
+  ]);
+  const result = rowEntryRule(
+    manifest,
+    modulesFrom({
+      payload: [ROW_TEXT_SOURCE],
+      "named-like-leaf": [`elsewhere/${ROW_TEXT_SOURCE}`],
+    }),
+    { dashboard: null, newPage: null }
+  );
+  expect(result).toEqual({ key: "payload", breaks: [] });
+});
+
+test("R2: matching a basename, suffix or non-dynamic module cannot identify the row entry", () => {
+  const manifest = new Map([
+    ["dynamic", chunk("assets/dynamic.js", { isDynamicEntry: true })],
+    ["static", chunk("assets/static.js")],
+  ]);
+  const result = rowEntryRule(
+    manifest,
+    modulesFrom({
+      dynamic: [
+        `elsewhere/${ROW_TEXT_SOURCE}`,
+        "packages/another-app/RowText.tsx",
+        "src/features/issue-page/RowText.tsx",
+      ],
+      static: [ROW_TEXT_SOURCE],
+    }),
+    { dashboard: null, newPage: null }
+  );
+  expect(result).toEqual({
+    key: null,
+    breaks: [`rule (1): expected exactly one dynamic entry containing ${ROW_TEXT_SOURCE}, found 0`],
+  });
+});
+
+test("R3: two dynamic payloads containing the canonical RowText module fail with both candidates", () => {
+  const manifest = new Map([
+    ["one", chunk("assets/one.js", { isDynamicEntry: true })],
+    ["two", chunk("assets/two.js", { isDynamicEntry: true })],
+  ]);
+  const result = rowEntryRule(
+    manifest,
+    modulesFrom({ one: [ROW_TEXT_SOURCE], two: [ROW_TEXT_SOURCE] }),
+    { dashboard: null, newPage: null }
+  );
+  expect(result).toEqual({
+    key: null,
+    breaks: [
+      `rule (1): expected exactly one dynamic entry containing ${ROW_TEXT_SOURCE}, found 2: one, two`,
+    ],
+  });
+});
+
+test("R4: an unreadable required map fails even after one row candidate was found", () => {
+  const manifest = new Map([
+    ["payload", chunk("assets/payload.js", { isDynamicEntry: true })],
+    ["unreadable", chunk("assets/unreadable.js", { isDynamicEntry: true })],
+  ]);
+  const result = rowEntryRule(
+    manifest,
+    (key) => {
+      if (key === "unreadable") throw new Error("source-maps/unreadable.js.map is unreadable");
+      return [ROW_TEXT_SOURCE];
+    },
+    { dashboard: null, newPage: null }
+  );
+  expect(result).toEqual({
+    key: null,
+    breaks: [
+      "rule (1): cannot read source-map modules for dynamic entry unreadable: source-maps/unreadable.js.map is unreadable",
+    ],
+  });
+});
+
+for (const [host, key] of [
+  ["Dashboard", "dashboard"],
+  ["new-page", "new-page"],
+] as const) {
+  test(`R5: the row payload must be separate from the ${host} entry`, () => {
+    const manifest = new Map([[key, chunk("assets/host.js", { isDynamicEntry: true })]]);
+    const result = rowEntryRule(manifest, modulesFrom({ [key]: [ROW_TEXT_SOURCE] }), {
+      dashboard: "dashboard",
+      newPage: "new-page",
+    });
+    expect(result).toEqual({
+      key: null,
+      breaks: [`rule (1): row entry ${key} is also the ${host} entry`],
+    });
+  });
+}
+
+test("R6: today's traversal cuts only the three lazy dynamic targets and follows other dynamic imports", () => {
+  const lazy = new Set(["dashboard", "new-page", "row"]);
+  const manifest = new Map([
+    [
+      "entry",
+      chunk("assets/entry.js", {
+        isEntry: true,
+        dynamicImports: [...lazy, "ordinary"],
+      }),
+    ],
+    ["dashboard", chunk("assets/dashboard.js")],
+    ["new-page", chunk("assets/new-page.js")],
+    ["row", chunk("assets/row.js")],
+    ["ordinary", chunk("assets/ordinary.js", { imports: ["dependency"] })],
+    ["dependency", chunk("assets/dependency.js")],
+  ]);
+  expect(todayChunkKeys(manifest, ["entry"], lazy)).toEqual(["dependency", "entry", "ordinary"]);
+});
+
+test("R7: every lazy target remains reachable through static imports, including targets also imported dynamically", () => {
+  const lazy = new Set(["dashboard", "new-page", "row"]);
+  const manifest = new Map([
+    [
+      "entry",
+      chunk("assets/entry.js", {
+        isEntry: true,
+        imports: ["middle"],
+        dynamicImports: [...lazy],
+      }),
+    ],
+    ["middle", chunk("assets/middle.js", { imports: [...lazy] })],
+    ["dashboard", chunk("assets/dashboard.js")],
+    ["new-page", chunk("assets/new-page.js")],
+    ["row", chunk("assets/row.js", { imports: ["row-child"] })],
+    ["row-child", chunk("assets/row-child.js")],
+  ]);
+  expect(todayChunkKeys(manifest, ["entry"], lazy)).toEqual([
+    "dashboard",
+    "entry",
+    "middle",
+    "new-page",
+    "row",
+    "row-child",
+  ]);
+});
+
+test("R8: all entry roots and their static imports remain reachable even when a root is a lazy target", () => {
+  const manifest = new Map([
+    ["first", chunk("assets/first.js", { isEntry: true, dynamicImports: ["payload"] })],
+    [
+      "payload",
+      chunk("assets/payload.js", {
+        isEntry: true,
+        isDynamicEntry: true,
+        imports: ["tail"],
+      }),
+    ],
+    ["second", chunk("assets/second.js", { isEntry: true })],
+    ["tail", chunk("assets/tail.js")],
+  ]);
+  expect(todayChunkKeys(manifest, ["first", "payload", "second"], new Set(["payload"]))).toEqual([
+    "first",
+    "payload",
+    "second",
+    "tail",
+  ]);
 });

@@ -1,11 +1,14 @@
 import { lazy, type ReactNode } from "react";
 
+import { loadRowTextEntry } from "../../lib/row-text-entry";
 import { IssuePage as TodaysIssuePage } from "../issue/IssuePage";
 import { useIssuePageChoice } from "./choice";
 import { FollowingReaderActsProvider } from "./reader-acts";
 
 const IssueOutlinePage = lazy(() =>
-  import("./IssueOutlinePage").then((module) => ({ default: module.IssueOutlinePage }))
+  Promise.all([import("./IssueOutlinePage"), loadRowTextEntry()]).then(([module]) => ({
+    default: module.IssueOutlinePage,
+  }))
 );
 
 /**

@@ -107,10 +107,7 @@ export function placeActionBar(view: EditorView, bar: HTMLElement): () => void {
  * controller shows its bar through its ordinary update or touch-settlement path. A changed
  * action set or focus moved elsewhere must not focus a hidden button or steal the reader's focus.
  */
-export function takeActionBarFocus(
-  view: EditorView,
-  bar: HTMLElement
-): (() => void) | undefined {
+export function takeActionBarFocus(view: EditorView, bar: HTMLElement): (() => void) | undefined {
   const focused = focusedButtons.get(view);
   focusedButtons.delete(view);
   if (focused === undefined || view.isDestroyed) return;

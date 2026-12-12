@@ -442,9 +442,9 @@ export function MarginProvider({ children }: { children: ReactNode }): ReactNode
   const bridgeRef = useRef<DocumentBridge | undefined>(undefined);
   const [actionBarHost, setActionBarHost] = useState<HTMLElement | null>(null);
   const barLayer = useRef<{ element: HTMLElement } | undefined>(undefined);
-  const barEditor = useRef<
-    { editor: Pick<EditorConstruction, "setActionBarHost"> } | undefined
-  >(undefined);
+  const barEditor = useRef<{ editor: Pick<EditorConstruction, "setActionBarHost"> } | undefined>(
+    undefined
+  );
   const attachActionBarHost = useCallback((element: HTMLElement) => {
     const layer = { element };
     barLayer.current = layer;
@@ -458,20 +458,17 @@ export function MarginProvider({ children }: { children: ReactNode }): ReactNode
       setActionBarHost(null);
     };
   }, []);
-  const registerActionBar = useCallback(
-    (editor: Pick<EditorConstruction, "setActionBarHost">) => {
-      barEditor.current?.editor.setActionBarHost(null);
-      const registration = { editor };
-      barEditor.current = registration;
-      editor.setActionBarHost(barLayer.current?.element ?? null);
-      return () => {
-        if (barEditor.current !== registration) return;
-        editor.setActionBarHost(null);
-        barEditor.current = undefined;
-      };
-    },
-    []
-  );
+  const registerActionBar = useCallback((editor: Pick<EditorConstruction, "setActionBarHost">) => {
+    barEditor.current?.editor.setActionBarHost(null);
+    const registration = { editor };
+    barEditor.current = registration;
+    editor.setActionBarHost(barLayer.current?.element ?? null);
+    return () => {
+      if (barEditor.current !== registration) return;
+      editor.setActionBarHost(null);
+      barEditor.current = undefined;
+    };
+  }, []);
   // Who waits for the next document to bind its bridge: a refused send whose document is still
   // loading (`whenBridgeBinds`). A wait only ever drops itself, which Set iteration allows.
   const bridgeWaiters = useRef(new Set<(bridge: DocumentBridge) => void>());
@@ -988,10 +985,11 @@ export function useDocumentActionBar(visible: boolean) {
   const { actionBarHost, registerActionBar } = useMargin();
   const shown = useRef(false);
   const held = useRef<
-    {
-      editor: Pick<EditorConstruction, "setActionBarHost">;
-      release: (() => void) | undefined;
-    } | undefined
+    | {
+        editor: Pick<EditorConstruction, "setActionBarHost">;
+        release: (() => void) | undefined;
+      }
+    | undefined
   >(undefined);
   const articleRef = useCallback(
     (element: HTMLElement | null) => {

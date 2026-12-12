@@ -451,8 +451,14 @@ test("a supplied modal container changes Define's DOM placement but preserves it
 test("selectedWordsOf reads retained inline offsets, block and line breaks without a DOM selection", () => {
   const view = render(
     <div data-testid="words">
-      <p>First <strong>selected</strong> words.</p>
-      <p>Second<br />line.</p>
+      <p>
+        First <strong>selected</strong> words.
+      </p>
+      <p>
+        Second
+        <br />
+        line.
+      </p>
     </div>
   );
   try {

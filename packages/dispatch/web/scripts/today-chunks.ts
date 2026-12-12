@@ -9,16 +9,22 @@
  * source map (`<outDir>/source-maps/<chunk>.js.map`, which every build writes) for the modules the
  * chunk holds. It reads the maps, not strings in the chunks, because a minified chunk keeps no
  * module's name, while its map's `sources` list every module whose code the chunk holds (a module
- * tree-shaken away is left out). It finds the chunks by the manifest's `src` keys and
- * `isEntry`/`isDynamicEntry`, never by a hashed file name.
+ * tree-shaken away is left out). It finds page entries by the manifest's `src` keys and
+ * `isEntry`/`isDynamicEntry`, and the emitted row payload by its exact resolved module path in
+ * the source map, never by a name, hash or asset filename.
  *
  * It prints two sets, each chunk with its size in bytes, the ECharts chunks of rule (4) in the
  * same form, and a line for each route of rule (5):
  *
- * (1) Today's pages: every chunk the entry chunk reaches through its static and its dynamic
- *     imports, transitively, following no import into the new page's chunk (`IssueOutlinePage`)
- *     or the Dashboard chunk (`DashboardTab`). No chunk of this set holds the new page's word list
- *     (`page-words.ts` and its `page-words-*.ts` part files), `page-structure.ts`, `RowText.tsx`,
+ * (1) Today's pages: every `isEntry` root and every chunk reached by following all static
+ *     `imports` and the dynamic imports other than those into the new page (`IssueOutlinePage`),
+ *     Dashboard (`DashboardTab`) or the emitted row payload. A static edge always counts, even
+ *     when its target is also a lazy target or a dynamic import. An entry root is never cut.
+ *     Exactly one dynamic entry's source map must hold the resolved repository module
+ *     `packages/dispatch/web/src/features/issue-page/RowText.tsx`, separate from Dashboard and
+ *     the new page. Required maps must be readable, and missing or ambiguous identity fails.
+ *     No chunk of this set holds the new page's word list (`page-words.ts` and its
+ *     `page-words-*.ts` part files), `page-structure.ts`, `RowText.tsx`,
  *     the new page's own rules (`waiting.ts`, `decision-review.ts`, which the Dashboard chunk
  *     reads, and `verification-filter/statement-state.ts`) or the model (`tree-drafts.ts`,
  *     `issue-tree.ts`, `useIssueTree.ts`). The rules Dashboard shares with today's pages live in
@@ -128,6 +134,9 @@ const LISTS_MODULES = import.meta.main && process.argv[2] === MODULES_OPTION;
 /** The repository's root, which a module is printed below: `web/` is `packages/dispatch/web/`. */
 const REPO_DIR = resolve(WEB_DIR, "..", "..", "..");
 
+/** The row payload's resolved identity in the normalized repository paths `readChunk` records. */
+const ROW_TEXT_MODULE = repoPath(resolve(WEB_DIR, "src/features/issue-page/RowText.tsx"));
+
 interface Chunk {
   /** The manifest's key. */
   key: string;
@@ -189,6 +198,60 @@ function printSet(title: string, chunks: Chunk[]): void {
       for (const module of chunk.modules) console.log(`  ${" ".repeat(width)}    ${module}`);
     }
   }
+}
+
+/** Rule (1): identify the emitted row payload from normalized full source-map module paths,
+ *  including builds whose pure re-export leaf has no manifest `src`. Every dynamic entry's map
+ *  is required: an unreadable one could hide a second candidate. */
+export function rowEntryRule(
+  manifest: ReadonlyMap<string, ManifestChunk>,
+  modulesOf: (key: string) => readonly string[],
+  hosts: { readonly dashboard: string | null; readonly newPage: string | null }
+): { key: string | null; breaks: string[] } {
+  const candidates: string[] = [];
+  const breaks: string[] = [];
+  for (const [key, entry] of manifest) {
+    if (!entry.isDynamicEntry) continue;
+    try {
+      if (modulesOf(key).includes(ROW_TEXT_MODULE)) candidates.push(key);
+    } catch (error) {
+      breaks.push(
+        `rule (1): cannot read source-map modules for dynamic entry ${key}: ${
+          error instanceof Error ? error.message : String(error)
+        }`
+      );
+    }
+  }
+  if (candidates.length !== 1) {
+    breaks.push(
+      `rule (1): expected exactly one dynamic entry containing ${ROW_TEXT_MODULE}, found ${
+        candidates.length
+      }${candidates.length === 0 ? "" : `: ${candidates.join(", ")}`}`
+    );
+  }
+  const key = candidates.length === 1 ? (candidates[0] ?? null) : null;
+  if (key !== null && key === hosts.dashboard) {
+    breaks.push(`rule (1): row entry ${key} is also the Dashboard entry`);
+  }
+  if (key !== null && key === hosts.newPage) {
+    breaks.push(`rule (1): row entry ${key} is also the new-page entry`);
+  }
+  return { key: breaks.length === 0 ? key : null, breaks };
+}
+
+/** Rule (1): cut only dynamic edges into the three lazy targets. Static edges and every root
+ *  remain reachable, so a static import of a lazy payload cannot exempt its modules. */
+export function todayChunkKeys(
+  manifest: ReadonlyMap<string, ManifestChunk>,
+  entries: string[],
+  lazyPages: ReadonlySet<string>
+): string[] {
+  return closure(
+    manifest,
+    entries,
+    (entry) => [...entry.imports, ...entry.dynamicImports.filter((key) => !lazyPages.has(key))],
+    new Set()
+  );
 }
 
 /**
@@ -298,7 +361,6 @@ function main(outDir: string): number {
     breaks.push(`rule (4): no dynamic entry chunk has the src ${DELIVERY_SRC}`);
   }
 
-  const lazyPages = new Set([newPage, dashboard].filter((key) => key !== null));
   // A chunk more than one set reaches is read once.
   const read = new Map<string, Chunk>();
   const chunkOf = (key: string): Chunk => {
@@ -308,7 +370,14 @@ function main(outDir: string): number {
     read.set(key, chunk);
     return chunk;
   };
-  const today = closure(manifest, entries, allImports, lazyPages).map(chunkOf);
+  const row = rowEntryRule(manifest, (key) => chunkOf(key).modules, { dashboard, newPage });
+  breaks.push(...row.breaks);
+  if (row.key === null) {
+    for (const line of breaks) console.error(`today-chunks: ${line}`);
+    return 1;
+  }
+  const lazyPages = new Set([newPage, dashboard, row.key].filter((key) => key !== null));
+  const today = todayChunkKeys(manifest, entries, lazyPages).map(chunkOf);
   const dashboardSet = (
     dashboard === null ? [] : closure(manifest, [dashboard], (entry) => entry.imports, new Set())
   ).map(chunkOf);

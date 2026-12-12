@@ -1,21 +1,23 @@
 import type { ReactNode } from "react";
 
-import type { AskText } from "../features/ask-body/ask-text";
 import type * as DashboardModule from "../features/dashboard/DashboardTab";
 import type { DashboardTabProps } from "../features/dashboard/DashboardTab";
+import { loadRowTextEntry } from "./row-text-entry";
 
 type DashboardEntry = typeof DashboardModule;
 
 let ready: DashboardEntry | undefined;
 let loading: Promise<DashboardEntry> | undefined;
 
-/** The one Dashboard entry load, shared by the tab and row-reading text. The module is retained
- *  before the load answers, so a ready tab's first ask text and later updates never suspend. */
+/** Retains the tab after its own module and row reading are ready, so the host's first reveal
+ *  and later ask updates draw their text and controls together. */
 export function loadDashboardEntry(): Promise<DashboardEntry> {
-  loading ??= import("../features/dashboard/DashboardTab").then((entry) => {
-    ready = entry;
-    return entry;
-  });
+  loading ??= Promise.all([import("../features/dashboard/DashboardTab"), loadRowTextEntry()]).then(
+    ([entry]) => {
+      ready = entry;
+      return entry;
+    }
+  );
   return loading;
 }
 
@@ -28,10 +30,4 @@ function dashboardEntry(): DashboardEntry {
 export function DashboardTab(props: DashboardTabProps): ReactNode {
   const Tab = dashboardEntry().default;
   return <Tab {...props} />;
-}
-
-/** A fixed, data-only row reading. Its caller keeps any cold load local to the text. */
-export function DashboardAskText({ text }: { text: AskText }): ReactNode {
-  const Text = dashboardEntry().DashboardAskText;
-  return <Text markdown={text.markdown} source={text.source} tabStops tree={text.tree} />;
 }

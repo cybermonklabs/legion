@@ -67,26 +67,29 @@ export function useDocumentDefine(
   >(undefined);
   const latest = useRef({ asks, place });
   latest.current = { asks, place };
-  const define = useCallback((selection?: Range) => {
-    const selected =
-      selection === undefined
-        ? selectedWordsIn(root.current)
-        : selectedWordsOf(selection, root.current);
-    const { asks: current, place: where } = latest.current;
-    if (selected === null || where === undefined) return;
-    const block = selectedBlock(selected.range, root.current);
-    const ask = block === undefined ? undefined : current.find((one) => one.block_id === block);
-    const { version } = where;
-    setShown({
-      place:
-        ask === undefined
-          ? where
-          : version === undefined
-            ? { ask_id: ask.id }
-            : { ask_id: ask.id, version },
-      words: selected,
-    });
-  }, [root]);
+  const define = useCallback(
+    (selection?: Range) => {
+      const selected =
+        selection === undefined
+          ? selectedWordsIn(root.current)
+          : selectedWordsOf(selection, root.current);
+      const { asks: current, place: where } = latest.current;
+      if (selected === null || where === undefined) return;
+      const block = selectedBlock(selected.range, root.current);
+      const ask = block === undefined ? undefined : current.find((one) => one.block_id === block);
+      const { version } = where;
+      setShown({
+        place:
+          ask === undefined
+            ? where
+            : version === undefined
+              ? { ask_id: ask.id }
+              : { ask_id: ask.id, version },
+        words: selected,
+      });
+    },
+    [root]
+  );
   return {
     define,
     popover:

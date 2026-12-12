@@ -1,7 +1,7 @@
 import { expect, spyOn, test } from "bun:test";
+import { until } from "@legion/test-fixtures/wait";
 import { Plugin, TextSelection } from "@milkdown/kit/prose/state";
 import type { EditorView } from "@milkdown/kit/prose/view";
-import { until } from "@legion/test-fixtures/wait";
 import type { Window as HappyWindow } from "happy-dom";
 import { prosemirrorToYXmlFragment } from "y-prosemirror";
 import * as Y from "yjs";
@@ -62,9 +62,17 @@ interface ButtonState {
 /** Visibility and keyboard reachability at the moment a rebuilt button receives focus. */
 function buttonState(button: HTMLButtonElement): ButtonState {
   let visible = true;
-  for (let element: HTMLElement | null = button; element !== null; element = element.parentElement) {
+  for (
+    let element: HTMLElement | null = button;
+    element !== null;
+    element = element.parentElement
+  ) {
     const style = window.getComputedStyle(element);
-    if (style.display === "none" || style.visibility === "hidden" || style.visibility === "collapse") {
+    if (
+      style.display === "none" ||
+      style.visibility === "hidden" ||
+      style.visibility === "collapse"
+    ) {
       visible = false;
     }
   }
@@ -196,7 +204,9 @@ test("the bar in the host's element acts on the editor's selection, and its acti
         expect(handle.view === view).toBe(true);
         expect({ from: view.state.selection.from, to: view.state.selection.to }).toEqual(RANGE);
         expect(view.editable).toBe(true);
-        expect([...replacement.querySelectorAll("button")].every((button) => !button.hidden)).toBe(true);
+        expect([...replacement.querySelectorAll("button")].every((button) => !button.hidden)).toBe(
+          true
+        );
         expect(settlements).toBe(0);
 
         // The action already in flight still settles on the same view, and its mark stays.
@@ -205,7 +215,9 @@ test("the bar in the host's element acts on the editor's selection, and its acti
         expect(commentIds(view)).toEqual(written);
         expect(actions).toHaveLength(1);
         expect(settlements).toBe(1);
-        expect(dispatch.mock.calls.filter(([transaction]) => transaction.docChanged)).toHaveLength(1);
+        expect(dispatch.mock.calls.filter(([transaction]) => transaction.docChanged)).toHaveLength(
+          1
+        );
         expect(bars()).toHaveLength(1);
         expect(replacement.parentElement === host).toBe(true);
         expect(handle.view === view).toBe(true);
@@ -267,7 +279,9 @@ test("a rejected action rolls back its mark once after rebuilding with matching-
           expect({ from: view.state.selection.from, to: view.state.selection.to }).toEqual(RANGE);
           expect(view.editable).toBe(true);
           // One provisional mark and one rollback, with no second action or rollback.
-          expect(dispatch.mock.calls.filter(([transaction]) => transaction.docChanged)).toHaveLength(2);
+          expect(
+            dispatch.mock.calls.filter(([transaction]) => transaction.docChanged)
+          ).toHaveLength(2);
           expect(warn).toHaveBeenCalledTimes(1);
           expect(warn).toHaveBeenCalledWith(
             "[@sjawhar/proof-editor] onMarkAction(comment) rejected; removed the local mark",
@@ -309,10 +323,15 @@ test("a rejected provisional comment rolls back once without rebuilding", async 
           barButton(bar, "Comment").click();
           expect(commentIds(view)).toHaveLength(1);
           answer.reject(rejection);
-          await until("the unreconstructed action reports its rollback", () => warn.mock.calls.length > 0);
+          await until(
+            "the unreconstructed action reports its rollback",
+            () => warn.mock.calls.length > 0
+          );
           expect(commentIds(view)).toEqual([]);
           expect(calls).toBe(1);
-          expect(dispatch.mock.calls.filter(([transaction]) => transaction.docChanged)).toHaveLength(2);
+          expect(
+            dispatch.mock.calls.filter(([transaction]) => transaction.docChanged)
+          ).toHaveLength(2);
           expect(warn).toHaveBeenCalledTimes(1);
         } finally {
           dispatch.mockRestore();
@@ -379,7 +398,9 @@ test("a coarse-pointer rebuild hands off keyboard focus only when its ordinary t
   await withMarksEditor(
     SENTENCE,
     async ({ handle, view }) => {
-      const media = spyOn(window, "matchMedia").mockReturnValue({ matches: true } as MediaQueryList);
+      const media = spyOn(window, "matchMedia").mockReturnValue({
+        matches: true,
+      } as MediaQueryList);
       try {
         const host = document.body.appendChild(document.createElement("div"));
         handle.setActionBarHost(host);
@@ -402,7 +423,10 @@ test("a coarse-pointer rebuild hands off keyboard focus only when its ordinary t
           const matching = barButton(replacement, "Comment");
           expect(replacement.style.display).toBe("none");
           expect(document.activeElement === matching).toBe(false);
-          await until("the settled replacement receives focus", () => document.activeElement === matching);
+          await until(
+            "the settled replacement receives focus",
+            () => document.activeElement === matching
+          );
           expect(replacement.style.display).toBe("flex");
           expect(atFocus).toEqual([
             { connected: true, disabled: false, exposed: true, tabIndex: 0, visible: true },

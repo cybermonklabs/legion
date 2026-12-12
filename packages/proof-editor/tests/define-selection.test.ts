@@ -74,9 +74,7 @@ test("Define hands onDefine the selected words as a DOM range of the editable, w
       define.click();
 
       expect(defined.map((words) => words.toString())).toEqual(["quick brown", "The"]);
-      expect(defined.every((words) => view.dom.contains(words.commonAncestorContainer))).toBe(
-        true
-      );
+      expect(defined.every((words) => view.dom.contains(words.commonAncestorContainer))).toBe(true);
     },
     { onDefine: (words) => void defined.push(words) }
   );

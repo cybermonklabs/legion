@@ -228,7 +228,9 @@ test("a nested Thread hides the hosted bar without releasing it, and Back restor
     const card = await screen.findByTestId(`margin-comment-${comment.id}`);
     await fixture.user.click(within(card).getByRole("button", { expanded: false }));
     const thread = screen.getByRole("dialog", { name: "Thread" });
-    await waitFor(() => expect(within(thread).getByRole("textbox", { name: "Reply" })).toHaveFocus());
+    await waitFor(() =>
+      expect(within(thread).getByRole("textbox", { name: "Reply" })).toHaveFocus()
+    );
     expect(fixture.hosts.at(-1) === layer).toBe(true);
     expect(fixture.bar.closest('[aria-hidden="true"], [data-base-ui-inert]') !== null).toBe(true);
     expect(screen.queryByRole("button", { name: "Suggest" })).toBeNull();
@@ -295,11 +297,13 @@ for (const dismissal of ["Escape", "inside Review press"] as const) {
       ask_id: null,
       calls: null,
       created_at: "2026-10-08T00:00:00Z",
-      definitions: [{
-        words: "A retained selection",
-        meaning: "The retained words.",
-        links: ["https://example.com/meaning"],
-      }],
+      definitions: [
+        {
+          words: "A retained selection",
+          meaning: "The retained words.",
+          links: ["https://example.com/meaning"],
+        },
+      ],
       id: "review-definition",
       inputs: null,
       person: "alice",
@@ -311,7 +315,9 @@ for (const dismissal of ["Escape", "inside Review press"] as const) {
     try {
       await fixture.user.click(screen.getByRole("button", { name: /^Open review panel/ }));
       await fixture.user.click(screen.getByRole("button", { name: "Define" }));
-      const popup = await screen.findByRole("dialog", { name: "What “A retained selection” means" });
+      const popup = await screen.findByRole("dialog", {
+        name: "What “A retained selection” means",
+      });
       expect(await within(popup).findByText("The retained words.")).toBeTruthy();
       expect(popup.closest("[data-review-action-bar-host]") !== null).toBe(true);
       expect(popup.closest('[aria-hidden="true"], [data-base-ui-inert]') === null).toBe(true);
@@ -327,7 +333,9 @@ for (const dismissal of ["Escape", "inside Review press"] as const) {
       } else {
         await fixture.user.click(screen.getByRole("tab", { name: "Comments" }));
       }
-      expect(screen.queryByRole("dialog", { name: "What “A retained selection” means" })).toBeNull();
+      expect(
+        screen.queryByRole("dialog", { name: "What “A retained selection” means" })
+      ).toBeNull();
       expect(screen.getByRole("dialog", { name: "Review panel" })).toBeInTheDocument();
       expect(define).toHaveBeenCalledTimes(1);
     } finally {

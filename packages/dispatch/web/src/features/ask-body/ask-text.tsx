@@ -1,8 +1,8 @@
-import { type ReactNode, Suspense } from "react";
+import type { ReactNode } from "react";
 
 import type { DisplayTree } from "../../api/types";
 import type { PageWords } from "../../components/tooltips";
-import { DashboardAskText } from "../../lib/dashboard-entry";
+import { DashboardAskText } from "../../lib/row-text-entry";
 import { MarkdownBody } from "../refs/MarkdownBody";
 import type { TextSource } from "../refs/text-references";
 
@@ -41,9 +41,8 @@ export interface AskText {
 /** The host's closed choice of reading for every text of an ask. */
 export type TextReading = "markdown" | "row";
 
-/** Draws the host's reading without a renderer handoff. A cold row load suspends only this
- *  text, never the surrounding form or record. The ready Dashboard path is synchronous.
- *  Markdown keeps each named reading-list mount and never requests the Dashboard entry. */
+/** Draws the host's closed reading without a renderer handoff. Both row hosts resolve their
+ *  entry before rendering; Markdown keeps each named reading-list mount and starts no row load. */
 export function AskText({
   text,
   textReading,
@@ -52,11 +51,7 @@ export function AskText({
   textReading: TextReading;
 }): ReactNode {
   if (textReading === "row") {
-    return (
-      <Suspense fallback={<span data-ask-text-fallback="" />}>
-        <DashboardAskText text={text} />
-      </Suspense>
-    );
+    return <DashboardAskText text={text} />;
   }
   switch (text.surface) {
     case "answered-ask":

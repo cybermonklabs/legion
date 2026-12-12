@@ -90,8 +90,13 @@ const TEXT_BLOCKS = "p, pre, h1, h2, h3, h4, h5, h6, li, td, th, div, section, a
  * range's start to its end alone, however large the element both stand in.
  */
 function rangeText(range: Range): string {
-  const { commonAncestorContainer: root, endContainer, endOffset, startContainer, startOffset } =
-    range;
+  const {
+    commonAncestorContainer: root,
+    endContainer,
+    endOffset,
+    startContainer,
+    startOffset,
+  } = range;
   const walker = (root.ownerDocument ?? document).createTreeWalker(
     root,
     NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT

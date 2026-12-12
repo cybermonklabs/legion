@@ -15,6 +15,7 @@ import type {
   CreateCommentInput,
   TextRewrite,
 } from "../../api/types";
+import { loadRowTextEntry } from "../../lib/row-text-entry";
 import { DashboardAskBody } from "../dashboard/DashboardAskBody";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { quotableSelection } from "../threads/quote-reply";
@@ -33,7 +34,10 @@ installAskCardApiMocks();
 // here wait for something else (a badge, a test id) and then read an option by its name, which
 // passes only where an earlier row of the file loaded the engine: alone, or first in the random
 // order, the read can come before the load. So the engine is loaded before the rows begin.
-beforeAll(warmMarkdownRenderer);
+beforeAll(async () => {
+  await warmMarkdownRenderer();
+  await loadRowTextEntry();
+});
 
 function openAsk(overrides: Partial<Ask> = {}): Ask {
   return {

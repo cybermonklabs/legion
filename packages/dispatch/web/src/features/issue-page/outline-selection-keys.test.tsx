@@ -10,6 +10,7 @@ import { commentDeliveryFields } from "../../__tests__/comment-fixture";
 import { newQueryClient, signedInAsReader } from "../../__tests__/draft-matrix-fixture";
 import { api } from "../../api/client";
 import type { Artifact, Comment } from "../../api/types";
+import { loadRowTextEntry } from "../../lib/row-text-entry";
 import { KEY } from "../decision-card/decision-fixture";
 import { issueAsk, mockAskReads, selectWords, stateCardBox } from "../inbox/inbox-fixture";
 import { MarginSheet, type MarginSheetModel } from "../margin/MarginSheet";
@@ -50,6 +51,7 @@ import { useIssueKeymap } from "./useIssueKeymap";
 
 beforeAll(async () => {
   await warmMarkdownRenderer();
+  await loadRowTextEntry();
 });
 
 const originalMatchMedia = window.matchMedia;

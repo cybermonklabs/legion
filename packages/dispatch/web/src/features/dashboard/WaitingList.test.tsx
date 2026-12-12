@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test";
+import { beforeAll, expect, test } from "bun:test";
 import { QueryClient } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -7,6 +7,7 @@ import { MemoryRouter } from "react-router-dom";
 
 import { displayTree } from "../../__tests__/display-trees";
 import type { IssueAskRow, IssueDetails } from "../../api/types";
+import { loadRowTextEntry } from "../../lib/row-text-entry";
 import { decision } from "../decision-card/decision-fixture";
 import { entryOf } from "../issue-page/decisions-filter/decisions-fixtures";
 import { FocusedNodeProvider, useFocusedNode } from "../issue-page/focused-node";
@@ -32,6 +33,8 @@ import { type DashboardPage, WAITING_STEP, WaitingList } from "./WaitingList";
 // control, inside `NoTooltips`, in the page's words for the latest version. And an ask item on
 // the new page, which sets the page's focused node to its ask when the focus goes inside it
 // (dispatch://INFRA-5702/spec#b-r-reads, c-dashboard-new (4)).
+
+beforeAll(loadRowTextEntry);
 
 const ISSUE: IssueDetails = issueBody as unknown as IssueDetails;
 

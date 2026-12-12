@@ -1836,7 +1836,10 @@ for (const close of ["Close", "shade", "Escape", "Shift+M", "header toggle"] as 
       } else {
         await fixture.user.keyboard(close === "Escape" ? "{Escape}" : "{Shift>}M{/Shift}");
       }
-      expect(screen.queryByRole("dialog", { name: "Details" }), `${close} left Details open`).toBeNull();
+      expect(
+        screen.queryByRole("dialog", { name: "Details" }),
+        `${close} left Details open`
+      ).toBeNull();
       expect(screen.getByTestId("desktop-margin-shell")).toHaveAttribute("hidden");
       expect(document.activeElement, `the reader's ${close} lost Details' return`).toBe(
         fixture.opener
@@ -2337,7 +2340,8 @@ test("component ownership: child input and Escape closeThread without closing it
     await fixture.user.type(reply, "Only the child receives this input");
     expect(reply.value).toBe("Only the child receives this input");
     const back = within(thread).getByRole("button", { name: "Back" });
-    const steps = thread.querySelectorAll("button, a[href], textarea, input, select, [tabindex]").length + 1;
+    const steps =
+      thread.querySelectorAll("button, a[href], textarea, input, select, [tabindex]").length + 1;
     let reachedBack = false;
     for (let step = 0; step < steps; step += 1) {
       await fixture.user.tab();
@@ -2380,7 +2384,9 @@ test("component ownership: closeThread and pending toggleSheet preserve the rema
     const reply = within(thread).getByRole<HTMLTextAreaElement>("textbox", { name: "Reply" });
     await fixture.user.type(reply, "A reply keeps its modal owner");
     await fixture.user.click(within(thread).getByRole("button", { name: "Send" }));
-    await waitFor(() => expect(within(thread).getByRole("button", { name: "Back" })).toBeDisabled());
+    await waitFor(() =>
+      expect(within(thread).getByRole("button", { name: "Back" })).toBeDisabled()
+    );
     const key = marginReplySendKey(comment.id);
     const held = heldSends(fixture.client).get(key);
     if (held === undefined) throw new Error("The ownership fixture has no pending reply");
@@ -2392,9 +2398,9 @@ test("component ownership: closeThread and pending toggleSheet preserve the rema
     expect(screen.queryByRole("dialog", { name: "Review panel" })).toBeNull();
     expect(document.body.style.overflowY).toBe("hidden");
     expect(screen.queryByRole("button", { name: "Document action" })).toBeNull();
-    expect(within(standalone).getByRole<HTMLTextAreaElement>("textbox", { name: "Reply" }).value).toBe(
-      "A reply keeps its modal owner"
-    );
+    expect(
+      within(standalone).getByRole<HTMLTextAreaElement>("textbox", { name: "Reply" }).value
+    ).toBe("A reply keeps its modal owner");
     expect(heldSends(fixture.client).get(key)?.id).toBe(held.id);
     expect(send).toHaveBeenCalledTimes(1);
 

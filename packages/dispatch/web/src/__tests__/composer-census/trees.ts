@@ -588,7 +588,7 @@ const UNFOLLOWED_DRAWINGS: Readonly<Record<string, UnfollowedDrawing>> = {
   "features/dashboard/DashboardTab.tsx#DashboardTab": {
     drawnAt:
       "`<DashboardTab>` in ViewDashboardSlot (features/issue-page/slots/view-dashboard.tsx) and in IssueDetail (features/issue/IssuePage.tsx)",
-    why: "each draws the fixed DashboardTab export of lib/dashboard-entry.tsx, which synchronously selects the retained entry's default export after its sole dynamic import resolves; the census does not follow that module selection",
+    why: "each draws the fixed DashboardTab export of lib/dashboard-entry.tsx, which selects the retained entry's default export after the tab import and row-text-entry priming resolve together; the census does not follow that module selection",
   },
   "features/issue-page/slots/view-threads.tsx#ViewThreadsSlot": {
     drawnAt:

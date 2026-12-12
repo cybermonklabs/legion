@@ -39,6 +39,7 @@ import { messageCorrectionFields } from "../../__tests__/message-fixture";
 import { sentRequest, stopSend } from "../../__tests__/stop-late-write";
 import { api } from "../../api/client";
 import type { IssueAskRow, IssueDetails, Message } from "../../api/types";
+import { loadRowTextEntry } from "../../lib/row-text-entry";
 import { answeredAsk, thread as askRead } from "../inbox/ask-card-fixture";
 import { NoTooltips } from "../issue-page/NoTooltips";
 import { AppProviders } from "../issue-page/slots/stage-fixtures";
@@ -113,6 +114,7 @@ afterEach(() => {
 
 beforeAll(async () => {
   await warmMarkdownRenderer();
+  await loadRowTextEntry();
 });
 
 function serveThreads(beforeRead?: () => Promise<void> | undefined): void {

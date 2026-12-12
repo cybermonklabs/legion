@@ -25,8 +25,6 @@ import { useDashboardNames } from "./useDashboardNames";
 import { openAsksQuery, useWaitingItems } from "./useWaitingItems";
 import { type DashboardPage, WAITING_STEP, WaitingList } from "./WaitingList";
 
-export { RowText as DashboardAskText } from "../issue-page/RowText";
-
 export interface DashboardTabProps {
   readonly issueKey: string;
   /** The page Dashboard is drawn on: today's issue page, as its first tab, or the new page, as

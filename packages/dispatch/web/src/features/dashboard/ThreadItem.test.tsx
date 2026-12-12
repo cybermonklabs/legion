@@ -14,6 +14,7 @@ import type {
   MyReplyRow,
   MyReplyThreadRow,
 } from "../../api/types";
+import { loadRowTextEntry } from "../../lib/row-text-entry";
 import { composerNameOf } from "../conversation/composer-names";
 import type { SentDraft } from "../conversation/send-request";
 import { unsentDraftsOf } from "../conversation/unsent-drafts";
@@ -33,6 +34,7 @@ import { replySendKey, ThreadItem } from "./ThreadItem";
 
 beforeAll(async () => {
   await warmMarkdownRenderer();
+  await loadRowTextEntry();
 });
 
 const READER = "alice";
