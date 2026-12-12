@@ -1,28 +1,9 @@
 #!/usr/bin/env bash
 # packages/envoy/scripts/test-postgres.test.sh
 #
-# Proves test-postgres.sh without Docker. A fake `docker` on PATH plays the one container the
-# script starts: it answers the health check and the port, answers CI's read-back from the server
-# settings the script started it with, and records every call, so each case asserts what the script
-# ran, what the command saw and what the script exited with:
-#   - the docker run is exactly the API race job's postgres service of
-#     .github/workflows/ci-job-envoy-go-race-api.yaml (its image, env: and options:, as the parsed
-#     YAML gives them) with the server's settings from .github/scripts/postgres-service-settings.sh
-#     --command, and nothing else: no CPU or memory limit, no tmpfs. A copy of the tree whose two
-#     files say otherwise (another digest, another password, a parameter on both URLs,
-#     --health-retries 7, max_connections=400) launches what the copy says, so the values come from
-#     those two files and not from a copy inside the script. An image that the workflow names by
-#     tag is refused before docker runs;
-#   - CI's read-back runs before the command, and a server that answers another value than the list
-#     asks for stops the run before the command;
-#   - the command gets DISPATCH_TEST_DATABASE_URL and BROKER_TEST_DATABASE_URL as the job's env:
-#     sets them, on 127.0.0.1 and the published port, and its exit status is the script's;
-#   - the container is removed by its exact name with its volume (rm -f -v): after the command,
-#     after a failed start, an unhealthy or stopped server or a refused read-back, and after INT,
-#     TERM or HUP during the command. A removal that fails is reported with the command that
-#     removes it, and the command's status stays the script's; a docker run that made no container
-#     reports no removal;
-#   - a call without `--` and a command is refused before docker runs.
+# Exercises the launcher with a fake Docker client and a controlled workflow fixture. The real
+# workflow has a smoke case; fixture cases check input mapping, refusals, status and cleanup.
+# The fake cannot establish actual Docker signal handling or volume lifetime.
 set -euo pipefail
 
 project_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)"
@@ -34,14 +15,7 @@ readonly temporary_dir
 trap 'rm -rf "$temporary_dir"' EXIT
 mkdir -p "${temporary_dir}/bin"
 
-# The fake docker. `run` records its arguments one a line in $FAKE_STATE/run and the
-# POSTGRES_PASSWORD of its environment in $FAKE_STATE/password, and makes the container
-# ($FAKE_STATE/exists) unless FAKE_RUN_CREATES=no; with FAKE_RUN_STATUS it then fails with that
-# status, as a start that fails after docker create does. `rm -f` removes the container and prints
-# its name, prints nothing where there is none, as docker does, and fails with FAKE_RM_STATUS. The
-# health check reports FAKE_HEALTH (default `running healthy`). The read-back's `show` of a setting
-# answers the value of the `-c` the container was started with, or FAKE_SHOW's value where
-# FAKE_SHOW (<name>=<value>) names it.
+# The fake records Docker calls and simulates startup, read-back, ownership and removal.
 cat >"${temporary_dir}/bin/docker" <<'EOF'
 #!/usr/bin/env bash
 printf '%s\n' "$*" >>"${FAKE_CALLS:?}"
@@ -50,6 +24,16 @@ case $1 in
   run)
     printf '%s\n' "$@" >"$state/run"
     printf '%s\n' "${POSTGRES_PASSWORD-unset}" >"$state/password"
+    printf '%s\n' "${POSTGRES_PASSWORD-unset}" >"$state/client-password"
+    for arg in "$@"; do
+      case $arg in POSTGRES_PASSWORD=*) printf '%s\n' "${arg#*=}" >"$state/password" ;; esac
+    done
+    if [ "${FAKE_CONFLICT:-no}" = yes ]; then
+      : >"$state/exists"
+      : >"$state/foreign"
+      echo "docker: name conflict" >&2
+      exit 125
+    fi
     [ "${FAKE_RUN_CREATES:-yes}" = no ] || : >"$state/exists"
     if [ -n "${FAKE_RUN_STATUS:-}" ]; then
       echo "docker: Error response from daemon: the fake start failed" >&2
@@ -83,8 +67,24 @@ case $1 in
       fi
     done
     ;;
+  ps)
+    if [ -e "$state/exists" ] && [ ! -e "$state/foreign" ]; then
+      sed -n '/^--name$/{n;p;q;}' "$state/run"
+    fi
+    ;;
   logs) echo "fake server: its last log line" ;;
   rm)
+    if [ -n "${FAKE_RM_GATE:-}" ]; then
+      python3 - "$FAKE_RM_GATE" <<'PY' || exit $?
+import pathlib, signal, sys, time
+signal.signal(signal.SIGINT, signal.SIG_DFL)
+signal.signal(signal.SIGTERM, signal.SIG_DFL)
+gate = pathlib.Path(sys.argv[1])
+gate.with_suffix(".ready").touch()
+while not gate.exists():
+    time.sleep(0.05)
+PY
+    fi
     if [ -n "${FAKE_RM_STATUS:-}" ]; then
       echo "Error response from daemon: the fake removal failed" >&2
       exit "$FAKE_RM_STATUS"
@@ -144,7 +144,7 @@ run_case() {
   rm -rf "$state" "$seen"
   mkdir "$state"
   status=0
-  env PATH="${temporary_dir}/bin:${PATH}" FAKE_CALLS="$calls" FAKE_STATE="$state" SEEN="$seen" \
+  env -u POSTGRES_PASSWORD PATH="${temporary_dir}/bin:${PATH}" FAKE_CALLS="$calls" FAKE_STATE="$state" SEEN="$seen" \
     "${assignments[@]}" "${default_signals[@]}" bash "$launcher" -- "$@" >"$out" 2>"$err" || status=$?
 }
 
@@ -171,114 +171,150 @@ removed_after_command() {
 # The value after flag $1 in the run's arguments.
 after_flag() { sed -n "/^$1\$/{n;p;q;}" "$state/run"; }
 
-# ci_service <workflow>: what the postgres service of job envoy-go-race-api-legs in <workflow>
-# gives, read from the parsed YAML, one a line: `image=<reference>`, `env=<name>=<value>` for each
-# entry of its env:, `option=<word>` for each word of its options:, then
-# `DISPATCH_TEST_DATABASE_URL=<url>` and `BROKER_TEST_DATABASE_URL=<url>` from the job's env:.
-ci_service() {
-  python3 - "$1" <<'PY'
-import shlex
-import sys
-
-import yaml
-
-with open(sys.argv[1], encoding="utf-8") as handle:
-    job = yaml.safe_load(handle)["jobs"]["envoy-go-race-api-legs"]
-service = job["services"]["postgres"]
-print("image=" + service["image"])
-for name, value in (service.get("env") or {}).items():
-    print(f"env={name}={value}")
-for word in shlex.split(service.get("options", "")):
-    print("option=" + word)
-for name in ("DISPATCH_TEST_DATABASE_URL", "BROKER_TEST_DATABASE_URL"):
-    print(f"{name}={job['env'][name]}")
-PY
-}
-# field_of <service lines> <key>: the value of the first line `<key>=<value>`.
-field_of() { sed -n "s/^$2=//p" <<<"$1" | head -n 1; }
-# want_run <service lines> <name> <server word...>: the docker run, one argument a line, that
-# starts container <name> as the service lines say, with those server words: the name, each env:
-# entry by name alone (its value goes in docker's environment), the port, the options, the image,
-# the server's command line, and nothing else.
-want_run() {
-  local service=$1 name=$2 line entry image=""
-  shift 2
-  local -a want=(run -d --name "$name") options=()
-  while IFS= read -r line; do
-    case $line in
-      image=*) image=${line#image=} ;;
-      env=*)
-        entry=${line#env=}
-        want+=(-e "${entry%%=*}")
-        ;;
-      option=*) options+=("${line#option=}") ;;
-    esac
-  done <<<"$service"
-  want+=(-p 127.0.0.1::5432 "${options[@]}" "$image" "$@")
-  printf '%s\n' "${want[@]}"
-}
-# local_url <url>: CI's URL with the service's localhost:5432 replaced by the fake's published port.
-local_url() { printf '%s' "${1/@localhost:5432\//@127.0.0.1:54321/}"; }
-
-# What CI's workflow and settings script give.
-ci=$(ci_service "$workflow")
-read -ra ci_settings <<<"$(bash "$settings" --command)"
-ci_image=$(field_of "$ci" image)
-ci_password=$(field_of "$ci" env=POSTGRES_PASSWORD)
-want_seen="$(local_url "$(field_of "$ci" DISPATCH_TEST_DATABASE_URL)")"$'\n'"$(local_url "$(field_of "$ci" BROKER_TEST_DATABASE_URL)")"
-if [ -z "$ci_image" ] || [ -z "$ci_password" ] || [ "${#ci_settings[@]}" -lt 3 ] || [[ $want_seen != *127.0.0.1:54321* ]]; then
-  printf 'FAIL: %s and %s gave no service to compare with: %s / %s\n' "$workflow" "$settings" "$ci" "${ci_settings[*]}"
-  exit 1
-fi
+# Smoke-test the real workflow without duplicating its parser.
 
 run_case "$script" -- bash -c "$record"
 first_name=$(started_name)
 read_back_at=$(call_starting "exec $first_name psql -U postgres ")
-if [ "$status" -ne 0 ] || [ "$(cat "$state/run")" != "$(want_run "$ci" "$first_name" "${ci_settings[@]}")" ] \
-  || ! grep -qxF -- --shm-size=1g "$state/run" || [ "$(after_flag --health-cmd)" != "pg_isready -h 127.0.0.1 -U postgres" ] \
-  || [ "$(cat "$state/password")" != "$ci_password" ] || [[ ! $first_name =~ ^test-postgres-[0-9a-f]{16}$ ]] \
-  || [ "$(cat "$seen" 2>/dev/null)" != "$want_seen" ] || [ -z "$read_back_at" ] \
+if [ "$status" -ne 0 ] || [[ ! $first_name =~ ^test-postgres-[0-9a-f]{16}$ ]] \
+  || [ ! -s "$seen" ] || [ -z "$read_back_at" ] \
   || [ "$read_back_at" -ge "$(call_at "command ran")" ] || ! removed_after_command \
-  || ! grep -qF "postgres: $first_name: fsync=off" "$err" || ! grep -qxF "test-postgres: removed $first_name and its data volume" "$err" \
   || [ -s "$out" ]; then
-  fail "CI's service exactly (image, env, options, settings; no limit): launched, read back, the command run with both URLs, the container removed after it"
+  fail "real workflow smoke: read back before command and removed after it"
 else
-  pass "CI's service exactly (image, env, options, settings; no limit): launched, read back, the command run with both URLs, the container removed after it"
+  pass "real workflow smoke: read back before command and removed after it"
 fi
 
-# A copy of the tree whose workflow and settings script say otherwise.
+# The fixture owns its workflow values and the expected behavior below.
 tree="${temporary_dir}/tree"
 mkdir -p "$tree/packages/envoy/scripts" "$tree/.github/scripts" "$tree/.github/workflows"
 cp "$script" "$tree/packages/envoy/scripts/test-postgres.sh"
 cp "$settings" "$tree/.github/scripts/postgres-service-settings.sh"
-cp "$workflow" "$tree/.github/workflows/ci-job-envoy-go-race-api.yaml"
 readonly tree_workflow="$tree/.github/workflows/ci-job-envoy-go-race-api.yaml"
-fixture_image="${ci_image%@*}@sha256:$(printf '0123456789abcdef%.0s' 1 2 3 4)"
+fixture_image="example.invalid/fixture@sha256:$(printf '0123456789abcdef%.0s' 1 2 3 4)"
 readonly fixture_image
 sed -i 's/max_connections=[0-9]*/max_connections=400/' "$tree/.github/scripts/postgres-service-settings.sh"
-# The URLs take a parameter of their own rather than another password, so no line here writes a
-# URL's credentials.
-sed -i -e "s|^\( *image: \).*|\1$fixture_image|" -e 's/POSTGRES_PASSWORD: .*/POSTGRES_PASSWORD: fixture/' \
-  -e 's/sslmode=disable$/sslmode=disable\&application_name=fixture/' -e 's/--health-retries [0-9]*/--health-retries 7/' "$tree_workflow"
-fixture=$(ci_service "$tree_workflow")
-read -ra fixture_settings <<<"$(bash "$tree/.github/scripts/postgres-service-settings.sh" --command)"
-fixture_seen="$(local_url "$(field_of "$fixture" DISPATCH_TEST_DATABASE_URL)")"$'\n'"$(local_url "$(field_of "$fixture" BROKER_TEST_DATABASE_URL)")"
-readonly fixture_seen
-if [[ " ${fixture_settings[*]} " != *" max_connections=400 "* ]] || [ "$(field_of "$fixture" image)" != "$fixture_image" ] \
-  || [ "$(field_of "$fixture" env=POSTGRES_PASSWORD)" != fixture ] || [[ $fixture != *$'option=--health-retries\noption=7'* ]] \
-  || [ "$(grep -c '@127.0.0.1:54321/.*&application_name=fixture$' <<<"$fixture_seen")" -ne 2 ]; then
-  printf 'FAIL: the copy of the tree did not take its edits: %s / %s\n' "$fixture" "${fixture_settings[*]}"
-  exit 1
-fi
+fixture_command=$(bash "$tree/.github/scripts/postgres-service-settings.sh" --command)
+cat >"$tree_workflow" <<EOF
+jobs:
+  envoy-go-race-api-legs:
+    services:
+      postgres:
+        image: $fixture_image
+        env:
+          POSTGRES_PASSWORD: fixture
+        ports: ["5432:5432"]
+        command: $fixture_command
+        options: >-
+          --shm-size=1g
+          --health-cmd "fixture health check"
+          --health-retries 7
+    env:
+      DISPATCH_TEST_DATABASE_URL: postgres://fixture@localhost:5432/dispatch?fixture=one
+      BROKER_TEST_DATABASE_URL: postgres://fixture@localhost:5432/broker?fixture=two
+EOF
 run_case "$tree/packages/envoy/scripts/test-postgres.sh" -- bash -c "$record"
-if [ "$status" -ne 0 ] || [ "$(cat "$state/run")" != "$(want_run "$fixture" "$(started_name)" "${fixture_settings[@]}")" ] \
-  || [ "$(after_flag --health-retries)" != 7 ] || grep -qxF max_connections=1030 "$state/run" \
-  || [ "$(cat "$state/password")" != fixture ] || [ "$(cat "$seen" 2>/dev/null)" != "$fixture_seen" ] \
-  || ! grep -qF "max_connections=400" "$err" || ! removed_after_command; then
-  fail "a tree whose workflow and settings list say otherwise: launched with that digest, password, --health-retries 7 and max_connections=400"
+if [ "$status" -ne 0 ] || ! grep -qxF "$fixture_image" "$state/run" \
+  || [ "$(after_flag -e)" != POSTGRES_PASSWORD=fixture ] \
+  || [ "$(cat "$state/client-password")" != unset ] \
+  || [ "$(after_flag --health-cmd)" != "fixture health check" ] \
+  || [ "$(after_flag --health-retries)" != 7 ] \
+  || ! grep -qxF max_connections=400 "$state/run" \
+  || [ "$(cat "$seen" 2>/dev/null)" != "$(printf '%s\n%s' 'postgres://fixture@127.0.0.1:54321/dispatch?fixture=one' 'postgres://fixture@127.0.0.1:54321/broker?fixture=two')" ] \
+  || ! removed_after_command; then
+  fail "fixture workflow values reach Docker and both command URLs"
 else
-  pass "a tree whose workflow and settings list say otherwise: launched with that digest, password, --health-retries 7 and max_connections=400"
+  pass "fixture workflow values reach Docker and both command URLs"
 fi
+if [ "$(after_flag --cpus)" != 4 ] || [ -z "$(after_flag --memory)" ]; then
+  fail "the server has CI-sized CPU and a memory limit"
+else
+  pass "the server has CI-sized CPU and a memory limit"
+fi
+
+
+# YAML can decode an escaped NUL, but Bash cannot preserve one in a field.
+python3 - "$tree_workflow" <<'PY'
+import sys
+import yaml
+path = sys.argv[1]
+with open(path, encoding="utf-8") as f:
+    workflow = yaml.safe_load(f)
+workflow["jobs"]["envoy-go-race-api-legs"]["env"]["DISPATCH_TEST_DATABASE_URL"] += chr(0) + "fixture"
+with open(path, "w", encoding="utf-8") as f:
+    yaml.safe_dump(workflow, f)
+PY
+run_case "$tree/packages/envoy/scripts/test-postgres.sh" -- bash -c "$record"
+if [ "$status" -ne 1 ] || grep -q '^run ' "$calls" || ! grep -qF "NUL" "$err"; then
+  fail "a workflow value containing NUL: refused before docker runs"
+else
+  pass "a workflow value containing NUL: refused before docker runs"
+fi
+cp "$workflow" "$tree_workflow"
+cat >"$tree/.github/scripts/postgres-service-settings.sh" <<'EOF'
+#!/usr/bin/env bash
+printf 'postgres -c x=one\0two\n'
+EOF
+sed -i 's/^ *command:.*/        command: postgres -c x=onetwo/' "$tree_workflow"
+run_case "$tree/packages/envoy/scripts/test-postgres.sh" -- bash -c "$record"
+if [ "$status" -ne 1 ] || grep -q '^run ' "$calls" || ! grep -qF "NUL" "$err"; then
+  fail "settings output containing NUL: refused before docker runs"
+else
+  pass "settings output containing NUL: refused before docker runs"
+fi
+cp "$workflow" "$tree_workflow"
+cp "$settings" "$tree/.github/scripts/postgres-service-settings.sh"
+for drift in name volume privileged port docker_host path extra_service volumes credentials ports command bad_quote; do
+  cp "$workflow" "$tree_workflow"
+  python3 - "$tree_workflow" "$drift" <<'PY'
+import sys
+import yaml
+path, drift = sys.argv[1:]
+with open(path, encoding="utf-8") as f:
+    workflow = yaml.safe_load(f)
+job = workflow["jobs"]["envoy-go-race-api-legs"]
+service = job["services"]["postgres"]
+if drift in ("name", "volume", "privileged", "port"):
+    service["options"] += {
+        "name": " --name=somebody-else",
+        "volume": " -v somebody-elses-data:/var/lib/postgresql",
+        "privileged": " --privileged",
+        "port": " -p 0.0.0.0:1234:5432",
+    }[drift]
+elif drift in ("docker_host", "path"):
+    service["env"][{"docker_host": "DOCKER_HOST", "path": "PATH"}[drift]] = "/fixture"
+elif drift == "extra_service":
+    job["services"]["other"] = {"image": "example"}
+elif drift == "command":
+    service["command"] = "postgres -c max_connections=400"
+elif drift == "ports":
+    service["ports"] = ["5544:5544"]
+elif drift == "bad_quote":
+    service["options"] += ' --health-cmd "unterminated'
+else:
+    service[drift] = ["fixture"] if drift == "volumes" else {"username": "fixture"}
+with open(path, "w", encoding="utf-8") as f:
+    yaml.safe_dump(workflow, f)
+PY
+  case $drift in
+    name) needle=--name ;;
+    volume) needle=-v ;;
+    privileged) needle=--privileged ;;
+    port) needle=-p ;;
+    docker_host) needle=DOCKER_HOST ;;
+    path) needle=PATH ;;
+    extra_service) needle=other ;;
+    bad_quote) needle=services.postgres.options ;;
+    *) needle=$drift ;;
+  esac
+  run_case "$tree/packages/envoy/scripts/test-postgres.sh" -- bash -c "$record"
+  if [ "$status" -ne 1 ] || grep -q '^run ' "$calls" || ! grep -qF -- "$needle" "$err"; then
+    fail "unsafe or unsupported workflow change $drift: refused before docker runs"
+  else
+    pass "unsafe or unsupported workflow change $drift: refused before docker runs"
+  fi
+done
+cp "$workflow" "$tree_workflow"
 
 sed -i "s|^\( *image: \).*|\1example.invalid/postgres:18|" "$tree_workflow"
 run_case "$tree/packages/envoy/scripts/test-postgres.sh" -- bash -c "$record"
@@ -306,6 +342,13 @@ for health in 'running unhealthy' 'exited none'; do
   fi
 done
 
+run_case "$script" FAKE_CONFLICT=yes -- bash -c "$record"
+if [ "$status" -ne 125 ] || [ ! -e "$state/exists" ] || [ ! -e "$state/foreign" ]; then
+  fail "a conflicting container remains untouched"
+else
+  pass "a conflicting container remains untouched"
+fi
+
 run_case "$script" FAKE_RUN_STATUS=125 -- bash -c "$record"
 if [ "$status" -ne 125 ] || [ -n "$(call_at "command ran")" ] || ! removed; then
   fail "a docker run that fails after it made the container: its status, the container removed"
@@ -314,21 +357,98 @@ else
 fi
 
 run_case "$script" FAKE_RUN_STATUS=125 FAKE_RUN_CREATES=no -- bash -c "$record"
-if [ "$status" -ne 125 ] || [ -n "$(call_at "command ran")" ] || [ -z "$(call_at "rm -f -v $(started_name)")" ] \
+if [ "$status" -ne 125 ] || [ -n "$(call_at "command ran")" ] || [ -n "$(call_starting "rm ")" ] \
   || grep -qF "test-postgres: removed" "$err" || grep -qF "could not remove" "$err"; then
-  fail "a docker run that made no container: its status, a removal by name that reports nothing"
+  fail "a docker run that made no container: its status, no removal"
 else
-  pass "a docker run that made no container: its status, a removal by name that reports nothing"
+  pass "a docker run that made no container: its status, no removal"
 fi
 
 run_case "$script" FAKE_RM_STATUS=1 -- bash -c "$record"
 name=$(started_name)
 if [ "$status" -ne 0 ] || [ -z "$(call_at "command ran")" ] || [ -z "$(call_at "rm -f -v $name")" ] \
-  || ! grep -qF "test-postgres: could not remove $name" "$err" || ! grep -qF "remove it with: docker rm -f -v $name" "$err"; then
+  || ! grep -qF "test-postgres: could not remove $name" "$err" || ! grep -qF "inspect with: docker ps -a --filter label=legion.test-postgres.pid=" "$err"; then
   fail "a removal that fails: reported with the command that removes the container, the command's status kept"
 else
   pass "a removal that fails: reported with the command that removes the container, the command's status kept"
 fi
+# The fake removal resets signals, like the Docker client. Signal the launcher's group while the
+# removal is paused; the no-signal control must also see a completed removal.
+if python3 - "$script" "$temporary_dir" <<'PY'
+import os, pathlib, signal, subprocess, sys, time
+script, root = sys.argv[1:]
+root = pathlib.Path(root)
+for mode in ("control", "SIGINT", "SIGTERM"):
+    case = root / ("signal-" + mode)
+    case.mkdir()
+    state = case / "state"
+    state.mkdir()
+    calls = case / "calls"
+    gate = case / "gate"
+    env = dict(os.environ, PATH=str(root / "bin") + os.pathsep + os.environ["PATH"],
+               FAKE_STATE=str(state), FAKE_CALLS=str(calls), FAKE_RM_GATE=str(gate))
+    proc = subprocess.Popen(["bash", script, "--", "true"], env=env,
+                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                            start_new_session=True)
+    try:
+        deadline = time.monotonic() + 30
+        while not gate.with_suffix(".ready").exists():
+            if proc.poll() is not None or time.monotonic() > deadline:
+                raise RuntimeError(mode + ": removal did not start")
+            time.sleep(0.05)
+        if mode != "control":
+            os.killpg(proc.pid, getattr(signal, mode))
+        gate.touch()
+        if proc.wait(timeout=30) != 0 or (state / "exists").exists():
+            raise RuntimeError(mode + ": removal did not complete")
+    finally:
+        gate.touch()
+        if proc.poll() is None:
+            os.killpg(proc.pid, signal.SIGKILL)
+            proc.wait()
+case = root / "signal-kill"
+case.mkdir()
+state = case / "state"
+state.mkdir()
+calls = case / "calls"
+child = case / "child"
+env = dict(os.environ, PATH=str(root / "bin") + os.pathsep + os.environ["PATH"],
+           FAKE_STATE=str(state), FAKE_CALLS=str(calls))
+command = 'import os,sys,time; open(sys.argv[1],"w").write(str(os.getpid())); time.sleep(300)'
+proc = subprocess.Popen(["bash", script, "--", "python3", "-c", command, str(child)],
+                        env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                        start_new_session=True)
+child_pid = None
+try:
+    deadline = time.monotonic() + 30
+    while not child.exists() or not child.read_text() or not (state / "exists").exists():
+        if proc.poll() is not None or time.monotonic() > deadline:
+            raise RuntimeError("kill: container and command did not start")
+        time.sleep(0.05)
+    child_pid = int(child.read_text())
+    os.kill(proc.pid, signal.SIGKILL)
+    proc.wait(timeout=30)
+    os.kill(child_pid, signal.SIGKILL)
+    child_pid = None
+    while (state / "exists").exists():
+        if time.monotonic() > deadline:
+            raise RuntimeError("kill: reaper did not remove the container")
+        time.sleep(0.05)
+    if "rm -f -v " not in calls.read_text():
+        raise RuntimeError("kill: no removal recorded")
+finally:
+    if proc.poll() is None:
+        os.kill(proc.pid, signal.SIGKILL)
+        proc.wait()
+    if child_pid is not None:
+        os.kill(child_pid, signal.SIGKILL)
+PY
+then
+  pass "group signals and launcher SIGKILL cannot bypass cleanup"
+else
+  fail "group signals and launcher SIGKILL cannot bypass cleanup"
+fi
+
 
 run_case "$script" -- bash -c "$record; exit 7"
 if [ "$status" -ne 7 ] || ! removed_after_command; then
@@ -341,6 +461,13 @@ if [ -z "$first_name" ] || [ "$(started_name)" = "$first_name" ]; then
 else
   pass "two runs: two container names ($first_name, $(started_name))"
 fi
+run_case "$script" -- exec true
+if [ "$status" -ne 127 ] || ! removed; then
+  fail "a shell-only exec command: refused as a command and container removed"
+else
+  pass "a shell-only exec command: refused as a command and container removed"
+fi
+
 
 # The command signals the script, its parent, as Ctrl-C, kill or a closed terminal would, and the
 # script acts on it once the command returns.

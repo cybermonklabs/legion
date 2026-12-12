@@ -1,45 +1,12 @@
 #!/usr/bin/env bash
 # packages/envoy/scripts/test-postgres.sh
 #
-# Runs one command against a PostgreSQL of its own, started as CI starts the `services:` Postgres
-# of internal/dispatch/api's tests, and removes that server when the command ends:
+# Runs one command against a private PostgreSQL configured from CI's API race service:
 #
 #   packages/envoy/scripts/test-postgres.sh -- <command> [<argument>...]
 #
-# From packages/envoy, for one test of the API:
-#
-#   scripts/test-postgres.sh -- go test ./internal/dispatch/api -run '^TestName$' -count=1
-#
-# The service is the one that job envoy-go-race-api-legs of
-# .github/workflows/ci-job-envoy-go-race-api.yaml declares, and each part of the launch is read
-# from where CI reads it, so a change there reaches this script with no edit of its own:
-#   - the image, pinned by digest, and the service's `env:` and `options:` (its 1 GiB /dev/shm and
-#     its health check), from that job's `services: postgres`, read from the parsed YAML;
-#   - the server's settings, from .github/scripts/postgres-service-settings.sh --command, the one
-#     list every CI Postgres service's `command:` is held to;
-#   - DISPATCH_TEST_DATABASE_URL and BROKER_TEST_DATABASE_URL, from that job's `env:`, each with
-#     the service's published localhost:5432 replaced by 127.0.0.1 and the port this run publishes.
-# As that service has none, the container has no CPU or memory limit and no tmpfs: a server that
-# differs from CI's can fail a test that CI passes
-# (docs/testing/the-server-dispatch_test_database_url-names.md gives the measured cases).
-#
-# Each run starts a container of its own, test-postgres-<16 hex digits>, publishes its port on
-# 127.0.0.1 at a free port that docker picks, and waits for the service's health check, the probe
-# over TCP that CI's runner waits for before a job's first step. Then it runs CI's read-back step,
-# postgres-service-settings.sh <container> postgres, which fails unless each setting and the
-# /dev/shm size is the one CI's list asks for. Only then does it run the command, with the two
-# variables exported. The command's exit status is this script's.
-#
-# On every exit (the command's end, a failed step before it, or INT, TERM or HUP) the EXIT trap
-# removes the container by its exact name, with its anonymous data volume (docker rm -f -v), and
-# says so; a removal that fails is printed with the command that removes it. bash runs a trap once
-# its foreground command returns, so a signal sent to this script alone takes effect when the
-# command ends; Ctrl-C and a closed terminal signal the whole process group, the command too. A
-# SIGKILL leaves the container: `docker ps -a --filter name=test-postgres-` lists what such runs
-# left.
-#
-# Its own lines go to stderr, so the command's stdout is the command's alone. It needs docker and
-# python3 with PyYAML. Its test is test-postgres.test.sh (a fake docker).
+# docs/testing/the-server-dispatch_test_database_url-names.md explains server selection,
+# lifecycle and recovery. The script needs Docker, setsid and Python 3 with PyYAML.
 set -euo pipefail
 shopt -s inherit_errexit
 
@@ -58,7 +25,7 @@ die() {
   exit 1
 }
 
-for tool in docker python3; do
+for tool in docker python3 setsid; do
   command -v "$tool" >/dev/null || die "$tool is required"
 done
 
@@ -68,20 +35,42 @@ readonly workflow=.github/workflows/ci-job-envoy-go-race-api.yaml
 readonly job=envoy-go-race-api-legs
 readonly settings_script=.github/scripts/postgres-service-settings.sh
 readonly health_seconds=180
+# The API race job shares a four-vCPU runner (internal/dispatch/api/server_test.go).
+readonly cpu_limit=4
+# The 7 GiB bound is 2.17 times the higher sampled peak; the testing page records both runs.
+readonly memory_limit=7g
+line="$(
+  python3 - "$root/$settings_script" <<'PY'
+import subprocess
+import sys
+
+result = subprocess.run(["bash", sys.argv[1], "--command"], stdout=subprocess.PIPE)
+if result.returncode:
+    sys.exit(result.returncode)
+if b"\0" in result.stdout:
+    sys.exit(f"test-postgres: {sys.argv[1]} --command holds a NUL byte")
+sys.stdout.buffer.write(result.stdout)
+PY
+)"
+if ! [[ $line =~ ^postgres( -c [A-Za-z_][A-Za-z0-9_.]*=[^[:space:]]+)+$ ]]; then
+  die "$settings_script --command printed '$line', not postgres and its -c <name>=<value> settings"
+fi
+read -ra server_command <<<"$line"
+
 
 # The service and the job's environment, one field a line: `image=<reference>`, `env=<name>=<value>`
 # for each entry of the service's env:, `option=<word>` for each word of its options: (split as a
 # shell splits them, as CI's runner hands them to docker create), then
 # `DISPATCH_TEST_DATABASE_URL=<url>` and `BROKER_TEST_DATABASE_URL=<url>` from the job's env:.
 fields="$(
-  python3 - "$root/$workflow" "$job" <<'PY'
+  python3 - "$root/$workflow" "$job" "$line" <<'PY'
 import re
 import shlex
 import sys
 
 import yaml
 
-path, job_id = sys.argv[1:3]
+path, job_id, expected_command = sys.argv[1:4]
 
 
 def refuse(message):
@@ -94,6 +83,8 @@ def text(value, where):
     value = str(value)
     if "${{" in value:
         refuse(f"{where} is an expression, which only CI's runner evaluates: {value}")
+    if "\0" in value:
+        refuse(f"{where} holds a NUL byte")
     if "\n" in value or "\r" in value:
         refuse(f"{where} holds a line break: {value!r}")
     return value
@@ -107,20 +98,50 @@ except (OSError, yaml.YAMLError) as error:
 job = ((workflow or {}).get("jobs") or {}).get(job_id)
 if not isinstance(job, dict):
     refuse(f"holds no job {job_id}")
-service = (job.get("services") or {}).get("postgres")
+services = job.get("services")
+if not isinstance(services, dict):
+    refuse(f"job {job_id} services is not a mapping")
+if set(services) != {"postgres"}:
+    refuse(f"job {job_id} services must contain only postgres: {list(services)!r}")
+service = services["postgres"]
 if not isinstance(service, dict):
     refuse(f"job {job_id} declares no services: postgres")
 where = f"job {job_id}'s services.postgres"
+unknown = set(service) - {"image", "env", "ports", "command", "options"}
+if unknown:
+    refuse(f"{where} has unsupported field(s): {', '.join(sorted(unknown))}")
+if service.get("ports") != ["5432:5432"]:
+    refuse(f"{where}.ports must be ['5432:5432']: {service.get('ports')!r}")
+if text(service.get("command"), f"{where}.command") != expected_command:
+    refuse(f"{where}.command differs from postgres-service-settings.sh --command")
 print("image=" + text(service.get("image"), f"{where}.image"))
 env = service.get("env") or {}
 if not isinstance(env, dict):
     refuse(f"{where}.env is not a mapping")
 for name, value in env.items():
-    if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", str(name)):
-        refuse(f"{where}.env names {name!r}, not a variable")
+    if name not in {"POSTGRES_PASSWORD"}:
+        refuse(f"{where}.env has unsupported name {name!r}")
     print(f"env={name}={text(value, f'{where}.env.{name}')}")
-for word in shlex.split(text(service.get("options", ""), f"{where}.options")):
+try:
+    words = shlex.split(text(service.get("options", ""), f"{where}.options"))
+except ValueError as error:
+    refuse(f"{where}.options cannot be parsed: {error}")
+allowed = {"--shm-size", "--health-cmd", "--health-start-period",
+           "--health-start-interval", "--health-interval", "--health-timeout", "--health-retries"}
+while words:
+    word = words.pop(0)
+    flag, sep, value = word.partition("=")
+    if flag not in allowed:
+        refuse(f"{where}.options has unsupported option {flag!r}")
+    if not sep:
+        if not words:
+            refuse(f"{where}.options has no value for {flag}")
+        value = words.pop(0)
+    if not value or (flag != "--health-cmd" and not re.fullmatch(r"[0-9]+(?:ns|us|ms|s|m|h|b|k|g)?", value, re.I)):
+        refuse(f"{where}.options has invalid value for {flag}: {value!r}")
     print("option=" + word)
+    if not sep:
+        print("option=" + value)
 job_env = job.get("env") or {}
 for name in ("DISPATCH_TEST_DATABASE_URL", "BROKER_TEST_DATABASE_URL"):
     if name not in job_env:
@@ -130,7 +151,6 @@ PY
 )"
 
 image=""
-service_env=()
 env_flags=()
 options=()
 dispatch_url=""
@@ -140,8 +160,7 @@ while IFS= read -r field; do
     image=*) image=${field#image=} ;;
     env=*)
       entry=${field#env=}
-      service_env+=("$entry")
-      env_flags+=(-e "${entry%%=*}")
+      env_flags+=(-e "$entry")
       ;;
     option=*) options+=("${field#option=}") ;;
     DISPATCH_TEST_DATABASE_URL=*) dispatch_url=${field#*=} ;;
@@ -160,30 +179,20 @@ for variable in DISPATCH_TEST_DATABASE_URL BROKER_TEST_DATABASE_URL; do
   fi
 done
 
-line="$(bash "$root/$settings_script" --command)"
-if ! [[ $line =~ ^postgres( -c [A-Za-z_][A-Za-z0-9_.]*=[^[:space:]]+)+$ ]]; then
-  die "$settings_script --command printed '$line', not postgres and its -c <name>=<value> settings"
-fi
-read -ra server_command <<<"$line"
 
 name="test-postgres-$(od -An -N8 -tx1 /dev/urandom | tr -d ' \n')"
-readonly name
+owner="legion.test-postgres.pid=$$-$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')"
+readonly name owner
 
-# Removes the container whatever came before: `docker rm -f` prints the name of a container it
-# removed, nothing where none was made (a docker run that failed before docker create), and fails
-# only where it could not remove one, which this reports with the command that removes it; the
-# script's exit status stays the command's. It ignores the three signals first, so a second Ctrl-C
-# cannot cut the removal short; docker rm inherits that, being a child.
+# The reaper owns the Docker start as well as removal: it waits for an in-flight start before it
+# searches for this invocation's random label. It runs in another session, so group signals cannot
+# interrupt its Docker client. Closing the pipe, including on SIGKILL, requests cleanup.
 # shellcheck disable=SC2329 # cleanup runs through the EXIT trap below
 cleanup() {
-  local removed
   trap '' HUP INT TERM
-  if removed="$(docker rm -f -v "$name" 2>&1)"; then
-    if [ -n "$removed" ]; then
-      say "removed $name and its data volume"
-    fi
-  else
-    say "could not remove $name ($removed); remove it with: docker rm -f -v $name"
+  if [ -n "${reaper_in:-}" ]; then
+    exec {reaper_in}>&-
+    wait "$reaper_pid" || true
   fi
 }
 trap cleanup EXIT
@@ -198,8 +207,43 @@ not_started() {
 }
 
 say "starting $name: $image, the postgres service of $workflow (job $job), with $line"
-env "${service_env[@]}" docker run -d --name "$name" "${env_flags[@]}" -p 127.0.0.1::5432 \
-  "${options[@]}" "$image" "${server_command[@]}" >/dev/null
+coproc REAPER {
+  exec setsid python3 -c '
+import subprocess
+import sys
+
+name, owner, *args = sys.argv[1:]
+status = subprocess.run(["docker", "run", "-d", "--name", name, "--label", owner, *args],
+                        stdout=subprocess.DEVNULL).returncode
+try:
+    print(status if status >= 0 else 128 - status, flush=True)
+    sys.stdin.buffer.read()
+except BrokenPipeError:
+    pass
+
+listing = subprocess.run(["docker", "ps", "-aq", "--filter", "label=" + owner],
+                         capture_output=True, text=True)
+if listing.returncode:
+    print(f"test-postgres: cannot list {owner}: {listing.stderr.strip()}", file=sys.stderr)
+    sys.exit(1)
+ids = listing.stdout.split()
+if ids:
+    removal = subprocess.run(["docker", "rm", "-f", "-v", *ids], capture_output=True, text=True)
+    if removal.returncode:
+        print(f"test-postgres: could not remove {name} ({removal.stderr.strip()}); "
+              f"inspect with: docker ps -a --filter label={owner}", file=sys.stderr)
+        sys.exit(1)
+    print(f"test-postgres: removed {name} and its anonymous volumes", file=sys.stderr)
+' "$name" "$owner" --cpus "$cpu_limit" --memory "$memory_limit" "${env_flags[@]}" -p 127.0.0.1::5432 \
+    "${options[@]}" "$image" "${server_command[@]}"
+}
+# shellcheck disable=SC2153 # Bash assigns REAPER_PID for the coprocess.
+reaper_pid=$REAPER_PID
+reaper_in=${REAPER[1]}
+reaper_out=${REAPER[0]}
+IFS= read -r -u "$reaper_out" run_status || die "the Docker reaper ended before reporting the start"
+[[ $run_status =~ ^[0-9]+$ ]] || die "the Docker reaper returned invalid status: $run_status"
+[ "$run_status" -eq 0 ] || exit "$run_status"
 
 deadline=$((SECONDS + health_seconds))
 while :; do
@@ -237,5 +281,5 @@ BROKER_TEST_DATABASE_URL=${broker_url/@localhost:5432\//@127.0.0.1:$port/}
 export DISPATCH_TEST_DATABASE_URL BROKER_TEST_DATABASE_URL
 say "$name serves 127.0.0.1:$port; DISPATCH_TEST_DATABASE_URL and BROKER_TEST_DATABASE_URL name it for: $*"
 status=0
-"$@" || status=$?
+env -- "$@" || status=$?
 exit "$status"

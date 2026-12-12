@@ -140,15 +140,9 @@ when the command ends:
 scripts/test-postgres.sh -- go test ./internal/dispatch/api -run '^TestName$' -count=1
 ```
 
-A server started another way can fail a test that CI passes
-(`docs/testing/the-server-dispatch_test_database_url-names.md` at the repository root). One group
-needs another server: CI runs the priorities read's bound tests (the `api_pg_stat_test` target of
-`internal/dispatch/api/BUILD.bazel`) on a second server that preloads `pg_stat_statements`, which
-CI's service does not, so on this script's server
-`TestThePrioritiesReadAnswersWithinItsBoundOnEveryPlan` stops. `scripts/dev-postgres.sh` is the
-durable local database that Dispatch itself runs on, with settings of its own (it preloads
-`pg_stat_statements`), and prints its `DATABASE_URL`. `scripts/database-skips.sh`
-(`scripts/README.md`) fails a run on any skip.
+A server started another way can fail a test that CI passes; some tests need a different server.
+[`docs/testing/the-server-dispatch_test_database_url-names.md`](../../docs/testing/the-server-dispatch_test_database_url-names.md) explains server selection.
+`scripts/database-skips.sh` (`scripts/README.md`) fails a run on any skip.
 
 Build tags hold the slow and live suites, which `go test ./...` does not build: among them
 `natslive` (a NATS image, so it needs Docker), `smoke` (the listener image),
