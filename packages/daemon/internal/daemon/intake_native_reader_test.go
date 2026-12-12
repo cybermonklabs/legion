@@ -102,10 +102,14 @@ func TestIntakeNativeReaderProcess(t *testing.T) {
 			Key string `json:"key"`
 		}
 		title := fmt.Sprintf("head%d%s", head.Number, randomSuffix(t))
+		// The heads' issues are alike by design (one per pull request of one repository), so
+		// the create passes Dispatch's near-copy refusal with force, as a filer does who means
+		// a second issue.
 		dispatchCall(t, input.DispatchURL, "POST", "/api/v1/issues", map[string]any{
 			"project": input.Project,
 			"title":   title,
 			"spec":    "Observe native checks without launching an issue worker.",
+			"force":   true,
 		}, &issue)
 		if issue.Key == "" {
 			t.Fatal("Dispatch returned no issue key")
