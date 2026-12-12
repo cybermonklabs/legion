@@ -196,6 +196,9 @@ An app imports `focus-place`, `reader-acts`, `narrow-bar`, `roving` and `native-
 `AnchoringHold` restores a box's inline anchoring rule only when its last holder releases it.
 The dialog hook's `restoreFocusTo` callback returns `undefined` for its saved opener, `null` to veto both restoration and target inheritance, or an element to override the target.
 
+`Tooltip` uses `z-popup` outside a dialog and `z-popup-modal` inside one.
+Its portal keeps the modal context, so the popup stays above the backdrop without a host override.
+
 ## DesignApp
 
 The checks that inspect an app's source, stylesheet or emitted classes take a `DesignApp` (`@legion/design/checks/design-app`).

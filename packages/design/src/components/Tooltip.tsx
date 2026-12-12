@@ -1,5 +1,6 @@
 import { Tooltip as BaseTooltip } from "@base-ui/react/tooltip";
 import { Children, cloneElement, type ReactElement, type ReactNode, useId, useState } from "react";
+import { usePopupLayerClass } from "./overlay-layer";
 import { TOOLTIP_POPUP_CLASS } from "./recipes";
 import { useTooltips } from "./surface";
 
@@ -43,6 +44,7 @@ function AllowedTooltip({
   defaultOpen = false,
   onOpenChange,
 }: TooltipProps & { live: boolean }) {
+  const layer = usePopupLayerClass();
   const popupId = useId();
   const triggerId = trigger.props.id ?? `${popupId}-trigger`;
   const [uncontrolledOpen, setOpen] = useState(defaultOpen);
@@ -74,12 +76,12 @@ function AllowedTooltip({
       >
         <BaseTooltip.Trigger disabled={!live} id={triggerId} render={children} delay={delay} />
         <BaseTooltip.Portal>
-          <BaseTooltip.Positioner sideOffset={4} className="z-popup">
+          <BaseTooltip.Positioner sideOffset={4} className={layer}>
             <BaseTooltip.Popup
               role="tooltip"
               id={popupId}
               data-anchored-panel=""
-              className={`${TOOLTIP_POPUP_CLASS} z-popup`}
+              className={`${TOOLTIP_POPUP_CLASS} ${layer}`}
             >
               {content}
             </BaseTooltip.Popup>
