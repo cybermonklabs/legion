@@ -154,10 +154,12 @@ go_test(
     ],
     embed = [":gcp"],
     # Under --config=natslive its tests build cmd/listener with go in the checkout in workspace
-    # mode and `go install` helm and the NATS binaries with GOWORK=off; under the unit's
-    # --run_under=//bazel/tools:with_tools the declared go reads the declared module closure, with
-    # module and build caches of the test's own.
+    # mode and `go install` helm and the NATS binaries with GOWORK=off; as a with_tools_test, the
+    # declared go reads the declared module closure, with module and build caches of the test's
+    # own. daily-compare: the scheduled run on main compares its cached and fresh results
+    # (bazel-cache daily).
     tags = [
+        "daily-compare",
         "no-sandbox",
         "requires-network",
     ],  # keep

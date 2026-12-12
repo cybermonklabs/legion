@@ -2184,9 +2184,10 @@ go_test_part(
 # the untagged module-wide source scans (MODULE_SOURCE_GUARDS). Carrying //packages/envoy:tree
 # here alone keeps unrelated edits under packages/envoy/ off envoy-go-race-api and the other
 # api_test parts. The lock-order guard runs `go list -deps -export ./cmd/dispatch` in the
-# checkout's packages/envoy in workspace mode; under the unit's
-# --run_under=//bazel/tools:with_tools the declared go reads the declared module closure, with
-# module and build caches of the test's own.
+# checkout's packages/envoy in workspace mode; as a with_tools_test, the declared go reads the
+# declared module closure, with module and build caches of the test's own. It writes api_test's
+# tags whole, with daily-compare, which a part never inherits: the scheduled run on main compares
+# its cached and fresh results (bazel-cache daily).
 # keep
 go_test_part(
     name = "api_source_guards_test",
@@ -2229,6 +2230,11 @@ go_test_part(
         ":commands_go_srcs",
         "//packages/contracts:testdata/approval-readers.json",
         "//packages/envoy:tree",
+    ],
+    tags = [
+        "daily-compare",
+        "no-sandbox",
+        "requires-network",
     ],
     tools = [
         "go",

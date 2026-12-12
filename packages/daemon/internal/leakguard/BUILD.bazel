@@ -181,9 +181,11 @@ go_test_part(
         "//packages/daemon/cmd/legion:testdata/gh-help/workflow_run.txt",
     ],
     # Its tests run go in the checkout (testcheckout) in workspace mode, and the first compiled git
-    # and jj on PATH; under the unit's --run_under=//bazel/tools:with_tools, the declared go reads
-    # the declared module closure, with module and build caches of the test's own.
+    # and jj on PATH; as a with_tools_test, the declared go reads the declared module closure, with
+    # module and build caches of the test's own. daily-compare: the scheduled run on main compares
+    # its cached and fresh results (bazel-cache daily).
     tags = [
+        "daily-compare",
         "no-sandbox",
         "requires-network",
     ],

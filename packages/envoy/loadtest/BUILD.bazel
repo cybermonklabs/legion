@@ -353,11 +353,13 @@ harness_test(
 # kubectl, gh and curl; no cluster): harness.sh runs each part that --parts prints, spread over
 # four shards, and hands the parts of a shard one deadline, LEGION_PROOF_DEADLINE_MS, the shard's
 # own timeout less 30 s. Part units compares nats.yaml with a fresh render by the helm on PATH
-# (the declared helm, which the unit's --run_under=//bazel/tools:with_tools puts first there), or,
+# (the declared helm, which with-tools.sh puts first there: the target is a with_tools_test), or,
 # where none answers the pinned version, by a go run of that helm, whose module the wrapper's
 # declared closure holds and which go fetches when run without the wrapper: no-sandbox,
 # requires-network. Part open-docs reads two files of this directory outside cluster/:
 # the reading cluster.sh copies into the drive's pod, and the cgroup sample it parses.
+# daily-compare: the scheduled run on main compares its cached and fresh results (bazel-cache
+# daily).
 # keep
 harness_test(
     name = "cluster_test",
@@ -376,6 +378,7 @@ harness_test(
     parts = "--parts",
     shard_count = 4,
     tags = [
+        "daily-compare",
         "no-sandbox",
         "requires-network",
     ],

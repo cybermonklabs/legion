@@ -329,9 +329,11 @@ go_srcs(
 # the proof, from the root of the checkout, outside the sandbox. It starts declared refillrig,
 # listener, natsd and loopbackhost binaries, claims the NATS server's loopback address through
 # lib/nats-host.sh, and runs them on host ports. Its tools are the curl, flock, jq and setsid the
-# script requires, which the unit's --run_under=//bazel/tools:with_tools puts first on PATH. It
+# script requires, which with-tools.sh puts first on PATH: the target is a with_tools_test. It
 # runs no go: Bazel builds the four binaries, and the script builds one only when none is given.
 # Its evidence directory is kept in the target's undeclared outputs, which the job's step uploads.
+# daily-compare: the scheduled run on main compares its cached and fresh results (bazel-cache
+# daily).
 step_test(
     name = "e2e_refill",
     timeout = "eternal",
@@ -363,6 +365,7 @@ step_test(
         "LEGION_REFILL_RIG_BIN": "$(rlocationpath //packages/envoy/internal/testnats/cmd/refillrig)",
     },
     tags = [
+        "daily-compare",
         "no-sandbox",
         "requires-network",
     ],

@@ -75,13 +75,15 @@ go_test(
 # ./cmd/legion or the whole daemon module, which runs go list too), outside the sandbox: go embeds
 # no link, which every runfiles entry is, so the tests run go in the checkout the runfiles link to
 # (moduleDir). Its tools are the declared go, which holds //:go_work (go.work, go.work.sum and
-# every module's go.mod and go.sum), and the module closure, which the unit's
-# --run_under=//bazel/tools:with_tools makes go's only module source, with a module cache of the
-# test's own. LEGION_GO_BUILD_CACHE=job keeps the job's build cache (GOCACHE) and builds under
-# -trimpath: text-checks restores there go-textcheck-trimpath, which ci-caches.yaml fills by
-# running this target and textcheck_claims_walk_test, so the load compiles only what changed.
+# every module's go.mod and go.sum), and the module closure, which with-tools.sh (the target is a
+# with_tools_test) makes go's only module source, with a module cache of the test's own.
+# LEGION_GO_BUILD_CACHE=job keeps the job's build cache (GOCACHE) and builds under -trimpath:
+# text-checks restores there go-textcheck-trimpath, which ci-caches.yaml fills by running this
+# target and textcheck_claims_walk_test, so the load compiles only what changed.
 # Its data is the rest of what that go list reads, so a change to it reaches the target: the
-# daemon and envoy trees, since go.work names every module.
+# daemon and envoy trees, since go.work names every module. daily-compare: the scheduled run on
+# main compares its cached and fresh results (bazel-cache daily), as it does
+# textcheck_claims_walk_test's.
 # keep
 go_test_part(
     name = "textcheck_go_list_test",
@@ -98,6 +100,7 @@ go_test_part(
     ],
     env = {"LEGION_GO_BUILD_CACHE": "job"},
     tags = [
+        "daily-compare",
         "no-sandbox",
         "requires-network",
     ],
@@ -126,6 +129,7 @@ go_test_part(
     ],
     env = {"LEGION_GO_BUILD_CACHE": "job"},
     tags = [
+        "daily-compare",
         "no-sandbox",
         "requires-network",
     ],
