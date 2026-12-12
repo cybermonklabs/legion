@@ -374,6 +374,9 @@ export const coverage: readonly CoverageEntry[] = [
   ...answers("InboxBody | ThreadCardRow | address prop | thread={row.thread}", {
     reason: REASONS[13],
   }),
+  ...answers("InboxBody | ThreadCardRow | address prop | <ThreadCardRow {...cardRowProps}>", {
+    reason: REASONS[13],
+  }),
   ...answers(
     'InboxBody | ThreadCardRow | conditional | if (mode === "cards" && id === openInDrawer)',
     {

@@ -9,6 +9,7 @@
 import { CONTROL } from "../web/src/components/control-names";
 import { ASK_CARD_WORDS } from "../web/src/features/ask-body/ask-body-words";
 import { DONE_WORDS } from "../web/src/features/inbox/done-words";
+import { TYPE_LABELS } from "../web/src/features/inbox/grouping";
 import {
   createAsk,
   createIssue,
@@ -875,7 +876,7 @@ test("removing the agent while Type is open keeps the Filter usable and every ro
     await expect(page).not.toHaveURL(/[?&]agent=/);
     await expect(panel.locator("[data-inbox-agent-row]")).toHaveCount(0);
     await expect(choices).toBeVisible();
-    await expect(choices.getByRole("option")).toHaveCount(5);
+    await expect(choices.getByRole("option")).toHaveCount(Object.keys(TYPE_LABELS).length);
     const height = await page.evaluate(() => (matchMedia("(pointer: coarse)").matches ? 36 : 28));
     for (const row of await panel.locator("[data-field-row]").all()) {
       await expect
