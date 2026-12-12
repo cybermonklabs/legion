@@ -23,6 +23,7 @@ import (
 type unsupportedOutboxPayload struct{}
 
 func (unsupportedOutboxPayload) OutboxKind() OutboxKind { return "unsupported" }
+func (unsupportedOutboxPayload) outboxPayload()         {}
 
 func TestOutboxPayloadsRoundTripThroughPostgres(t *testing.T) {
 	now := time.Date(2026, 9, 23, 1, 0, 0, 0, time.UTC)

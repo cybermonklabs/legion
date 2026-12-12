@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/githubrest"
 	"github.com/sjawhar/legion/daemon/internal/intake"
+	outboxkit "github.com/sjawhar/legion/daemon/internal/outbox"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/store/storetext"
@@ -152,28 +153,9 @@ type mergeReader struct {
 // the next turn finds the reservation and counts it uncertain. The slot is given back before the
 // answer is applied. A failed request is tried at most three times, a minute and then five
 // minutes apart, or later where GitHub's rate limit asks.
-func (r *outbox) mergeRead(ctx context.Context, row record.OutboxRow, payload record.MergeRead) error {
-	if r.dispatch == nil {
-		return errors.New("merge read executor has no Dispatch client")
-	}
+func (r *outbox) mergeRead(ctx context.Context, row record.OutboxRow, payload record.MergeRead, read mergeReadValidation) error {
 	now := r.now().UTC()
-	var issue *record.Issue
-	var history record.MergeHistoryRow
-	if err := store.TransactWith(ctx, r.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
-		var err error
-		if issue, err = r.records.Issue(ctx, tx, row.Issue); err != nil || issue == nil {
-			return err
-		}
-		history, err = r.records.MergeHistoryOf(ctx, tx, row.Issue)
-		return err
-	}); err != nil {
-		return fmt.Errorf("read the record of %s for its merge read: %w", row.Issue, err)
-	}
-	if issue == nil || issue.Generation != payload.Generation {
-		r.log.Info("outbox merge read finished without reading: its issue's generation moved", "row", row.ID, "issue", row.Issue,
-			"generation", payload.Generation)
-		return nil
-	}
+	issue, history := read.issue, read.history
 	recorded, err := issue.Repository()
 	if err != nil {
 		return fmt.Errorf("read the repository of %s for its merge read: %w", row.Issue, err)
@@ -770,4 +752,31 @@ func pullRequestOfLink(link string) (string, int, bool) {
 // stage named it.
 func linkOfIssue(repo string, recorded ghrepo.Repository, resolved string) bool {
 	return strings.EqualFold(repo, recorded.String()) || resolved != "" && strings.EqualFold(repo, resolved)
+}
+
+type mergeReadValidation struct {
+	issue   *record.Issue
+	history record.MergeHistoryRow
+}
+
+func (r *outbox) validateMergeRead(ctx context.Context, row record.OutboxRow, payload record.MergeRead) (mergeReadValidation, outboxkit.Verdict, error) {
+	var read mergeReadValidation
+	if r.dispatch == nil {
+		return read, outboxkit.Verdict{}, errors.New("merge read executor has no Dispatch client")
+	}
+	if err := store.TransactWith(ctx, r.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+		var err error
+		if read.issue, err = r.records.Issue(ctx, tx, row.Issue); err != nil || read.issue == nil {
+			return err
+		}
+		read.history, err = r.records.MergeHistoryOf(ctx, tx, row.Issue)
+		return err
+	}); err != nil {
+		return read, outboxkit.Verdict{}, fmt.Errorf("read the record of %s for its merge read: %w", row.Issue, err)
+	}
+	if read.issue == nil || read.issue.Generation != payload.Generation {
+		r.log.Info("outbox merge read finished without reading: its issue's generation moved", "row", row.ID, "issue", row.Issue, "generation", payload.Generation)
+		return read, outboxkit.Verdict{Drop: "the issue's generation moved"}, nil
+	}
+	return read, outboxkit.Verdict{}, nil
 }

@@ -505,7 +505,7 @@ func TestAQueuedChangesRequestAClearFindsApprovedIsToldToNobody(t *testing.T) {
 				t.Fatalf("clear the generation: %v", err)
 			}
 			if tc.leased {
-				if err := runner.run(ctx, held); err != nil {
+				if err := runner.execute(ctx, held); err != nil {
 					t.Fatalf("the leased run of the relay's row %d: %v", held.ID, err)
 				}
 				if told := controllerDecisions(publisher); len(told) != 0 {

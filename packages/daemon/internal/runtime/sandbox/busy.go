@@ -22,7 +22,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/backoff"
 )
 
-// serverBusy is whether err is the API server's answer that it is overloaded or failed, rather
+// ServerBusy is whether err is the API server's answer that it is overloaded or failed, rather
 // than its refusal of the request. It is the one place the runtime tells the two apart. client-go
 // hands back a status for every answer that is not a success, so an error that carries none got no
 // answer — the client's own timeout, a connection that never reached the server — and is not busy.
@@ -36,7 +36,7 @@ import (
 // server answers none of its own, so a 408 is a proxy in front of the server that did not take the
 // request in time. A status whose message says an admission webhook denied the request is a refusal
 // whatever its reason or code.
-func serverBusy(err error) bool {
+func ServerBusy(err error) bool {
 	if err == nil {
 		return false
 	}
@@ -78,7 +78,7 @@ func isLaunch(ctx context.Context) bool {
 
 // resend sends one request and, when it is a launch's (launching), sends it again after a jittered
 // backoff (backoff.Wait from Options.BusyBackoff) for as long as the API server answers it
-// overloaded (serverBusy) and the launch's own deadline for it allows: the boot timeout from its
+// overloaded (ServerBusy) and the launch's own deadline for it allows: the boot timeout from its
 // first send, or ctx's deadline when that comes first — a request a launch's wait makes (await) has
 // that wait's budget as ctx's deadline, and a start that of its start step. What reaches the launch
 // is the server's answer to the request, or, once the deadline leaves no room for another wait or
@@ -87,7 +87,7 @@ func isLaunch(ctx context.Context) bool {
 // supervision charges a launch that failed. what names the request in the log.
 func resend[T any](ctx context.Context, r *Runtime, what string, send func() (T, error)) (T, error) {
 	answer, err := send()
-	if !serverBusy(err) || !isLaunch(ctx) {
+	if !ServerBusy(err) || !isLaunch(ctx) {
 		return answer, err
 	}
 	start := time.Now()
@@ -109,7 +109,7 @@ func resend[T any](ctx context.Context, r *Runtime, what string, send func() (T,
 			return answer, fmt.Errorf("%w (the API server answered %s overloaded %d times in %s, %s)",
 				err, what, overloaded, time.Since(start).Round(time.Millisecond), stopped)
 		}
-		if answer, err = send(); !serverBusy(err) {
+		if answer, err = send(); !ServerBusy(err) {
 			r.log.Info("sandbox runtime: the API server answered a launch's request it had answered overloaded",
 				"request", what, "overloaded", overloaded, "after", time.Since(start).Round(time.Millisecond), "error", err)
 			return answer, err

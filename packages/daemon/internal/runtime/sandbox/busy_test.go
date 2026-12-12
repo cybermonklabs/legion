@@ -74,8 +74,8 @@ func TestServerBusyTellsAnOverloadedServerFromARefusal(t *testing.T) {
 		"a 409 carrying etcd's throttle text": {apierrors.NewConflict(sandboxGVR.GroupResource(), "s", errors.New(etcdThrottle)), false},
 	} {
 		t.Run(name, func(t *testing.T) {
-			if got := serverBusy(tc.err); got != tc.busy {
-				t.Fatalf("serverBusy(%v) = %t, want %t", tc.err, got, tc.busy)
+			if got := ServerBusy(tc.err); got != tc.busy {
+				t.Fatalf("ServerBusy(%v) = %t, want %t", tc.err, got, tc.busy)
 			}
 		})
 	}
@@ -134,7 +134,7 @@ func TestOnlyALaunchsRequestsAreSentAgainWhileTheServerIsOverloaded(t *testing.T
 // (apierrors.NewGenericServerResponse): code 408 and no reason, since client-go names a reason for
 // each code it knows and has none for 408. The API server itself answers no 408 (its own timeout
 // is a 504). The read here goes through a real client-go clientset to a stand-in proxy, so the row
-// holds client-go to what serverBusy reads, and serverBusy reads that answer as busy.
+// holds client-go to what ServerBusy reads, and ServerBusy reads that answer as busy.
 func TestAProxysRequestTimeoutReachesTheRuntimeWithNoReason(t *testing.T) {
 	t.Parallel()
 	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
@@ -152,8 +152,8 @@ func TestAProxysRequestTimeoutReachesTheRuntimeWithNoReason(t *testing.T) {
 	if !errors.As(err, &status) || status.Status().Code != http.StatusRequestTimeout || status.Status().Reason != metav1.StatusReasonUnknown {
 		t.Fatalf("the read through a proxy answering 408 = %v, want a status of code 408 naming no reason", err)
 	}
-	if !serverBusy(err) {
-		t.Fatalf("serverBusy(%v) = false, want a proxy's 408 read as busy", err)
+	if !ServerBusy(err) {
+		t.Fatalf("ServerBusy(%v) = false, want a proxy's 408 read as busy", err)
 	}
 }
 

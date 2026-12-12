@@ -844,7 +844,7 @@ func transactUntilCommitted(ctx context.Context, pool TxPool, write func(ctx con
 			case outcomeUnknown:
 				return err
 			}
-		case !retryable(err):
+		case !Retryable(err):
 			return err
 		}
 		timer := time.NewTimer(wait)
@@ -857,13 +857,13 @@ func transactUntilCommitted(ctx context.Context, pool TxPool, write func(ctx con
 	}
 }
 
-// retryable reports whether a run that did not commit failed for a reason that passes, so its
+// Retryable reports whether a run that did not commit failed for a reason that passes, so its
 // write is worth running again: the store said a run whose reply was lost did not commit
 // (notCommittedError), nothing reached the server (pgconn.SafeToRetry), or the server refused the
 // run for a reason of its own state: a connection failure (class 08), a serialization failure or
 // a deadlock (class 40), too few resources (class 53), or a server stopping or starting (57P01,
 // 57P02, 57P03). A definite error of the write, ErrNestedAcquire and every other answer are not.
-func retryable(err error) bool {
+func Retryable(err error) bool {
 	var notCommitted *notCommittedError
 	if errors.As(err, &notCommitted) || pgconn.SafeToRetry(err) {
 		return true
