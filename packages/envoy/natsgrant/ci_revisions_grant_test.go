@@ -129,18 +129,27 @@ var revisionsServices = []string{"Dispatch", "Operator", "StepDown", "Topology"}
 // declares on it, Dispatch's (topology.DispatchCIRevisionsDurable): the stream's create and update
 // and that durable's create are payload routes, since a configuration of the caller's choosing can
 // republish or deliver every revision, which Topology's comment in natsgrant.go names and which only
-// that Job's service account holds. Dispatch holds none at this head: the change that gives
-// Dispatch its durable on the stream (cievidence.DispatchDurable) writes that durable's routes in
-// this row.
+// that Job's service account holds. Every set built on listenerGrant (Listener, ListenerHost,
+// WebhookListener, WebhookListenerHost, Host, Dispatch and Edge) holds the account's stream names,
+// which a bucket write and a stored publish read after a stream-not-found answer (natsgrant.go,
+// listenerGrant's comment): a metadata route that names this stream and no revision's text, and no
+// other route. Dispatch holds no other route at this head: the change that gives Dispatch its
+// durable on the stream (cievidence.DispatchDurable) writes that durable's routes in this row.
 var revisionsReaders = map[string][]string{
-	"Dispatch":           nil,
-	"Operator(released)": nil,
-	"Operator(prepare)":  nil,
-	"Operator(held)":     {"stream names", "stream list", "consumer list", "stream delete", "consumer delete"},
-	"StepDown()":         nil,
-	"Measure()":          {"stream info", "consumer info", "consumer names", "consumer list", "stream names", "stream list"},
-	"JSRead()":           {"stream info", "consumer info", "consumer names", "consumer list", "stream names", "stream list"},
-	"Topology()":         {"stream info", "stream create", "stream update", "consumer info", "named consumer create"},
+	"Dispatch":            {"stream names"},
+	"Listener":            {"stream names"},
+	"ListenerHost":        {"stream names"},
+	"WebhookListener":     {"stream names"},
+	"WebhookListenerHost": {"stream names"},
+	"Host":                {"stream names"},
+	"Edge":                {"stream names"},
+	"Operator(released)":  nil,
+	"Operator(prepare)":   nil,
+	"Operator(held)":      {"stream names", "stream list", "consumer list", "stream delete", "consumer delete"},
+	"StepDown()":          nil,
+	"Measure()":           {"stream info", "consumer info", "consumer names", "consumer list", "stream names", "stream list"},
+	"JSRead()":            {"stream info", "consumer info", "consumer names", "consumer list", "stream names", "stream list"},
+	"Topology()":          {"stream info", "stream create", "stream update", "consumer info", "named consumer create"},
 }
 
 // revisionsReach is the entry of grant that reaches route, or "" for none: an allow entry of
