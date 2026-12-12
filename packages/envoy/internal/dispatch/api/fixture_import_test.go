@@ -171,7 +171,7 @@ func requireRefusedImport(t *testing.T, handler http.Handler, database *store.St
 	}
 }
 
-func actorNames(actors []model.Actor) []string {
+func importedActorNames(actors []model.Actor) []string {
 	names := make([]string, 0, len(actors))
 	for _, actor := range actors {
 		names = append(names, actor.Kind+":"+actor.ID)
@@ -189,7 +189,7 @@ func requireVersionsAsImported(t *testing.T, handler http.Handler, artifactID st
 	}
 	for index, version := range got {
 		source := want[index]
-		authors, wantAuthors := actorNames(version.Authors), actorNames(source.Authors)
+		authors, wantAuthors := importedActorNames(version.Authors), importedActorNames(source.Authors)
 		if version.Number != source.Number || !slices.Equal(authors, wantAuthors) || version.Named != source.Named ||
 			deref(version.Summary) != deref(source.Summary) || !version.CreatedAt.Equal(source.CreatedAt) {
 			t.Errorf("version %d reads %d by %v named=%t summary=%q at %s; want %d by %v named=%t summary=%q at %s",

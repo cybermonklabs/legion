@@ -305,11 +305,11 @@ func refuseTakenFixtureArtifact(ctx context.Context, tx pgx.Tx, target artifactT
 // hold (docs.Service.ImportFixture).
 func (input fixtureImportInput) request(target artifactTarget, project string) (docs.FixtureImport, error) {
 	artifact := input.Artifact
-	id, err := fixtureUUID("artifact.id", artifact.ID)
+	id, err := importedUUID("artifact.id", artifact.ID)
 	if err != nil {
 		return docs.FixtureImport{}, err
 	}
-	if _, err := fixtureUUID("artifact.source_id", artifact.SourceID); err != nil {
+	if _, err := importedUUID("artifact.source_id", artifact.SourceID); err != nil {
 		return docs.FixtureImport{}, err
 	}
 	switch artifact.Kind {
@@ -345,11 +345,11 @@ func (input fixtureImportInput) request(target artifactTarget, project string) (
 	}
 	identities := make([]docs.ImportedIdentity, 0, len(input.IDs))
 	for _, identity := range input.IDs {
-		source, err := fixtureUUID("ids.source", identity.Source)
+		source, err := importedUUID("ids.source", identity.Source)
 		if err != nil {
 			return docs.FixtureImport{}, err
 		}
-		copied, err := fixtureUUID("ids.target", identity.Target)
+		copied, err := importedUUID("ids.target", identity.Target)
 		if err != nil {
 			return docs.FixtureImport{}, err
 		}
@@ -400,7 +400,7 @@ func (version fixtureImportVersion) imported() (docs.ImportedVersion, error) {
 // answered one by an answer naming who gave it and when and no resolution, a resolved one by its
 // resolution.
 func (ask fixtureImportBlockAsk) imported() (docs.ImportedBlockAsk, error) {
-	id, err := fixtureUUID("block_asks.id", ask.ID)
+	id, err := importedUUID("block_asks.id", ask.ID)
 	if err != nil {
 		return docs.ImportedBlockAsk{}, err
 	}
@@ -428,9 +428,9 @@ func (ask fixtureImportBlockAsk) imported() (docs.ImportedBlockAsk, error) {
 	}, nil
 }
 
-// fixtureUUID is value, the uuid field names, as the store writes a uuid, or the refusal of a
+// importedUUID is value, the uuid field names, as the store writes a uuid, or the refusal of a
 // value that is none.
-func fixtureUUID(field, value string) (string, error) {
+func importedUUID(field, value string) (string, error) {
 	parsed, err := uuid.Parse(value)
 	if err != nil {
 		return "", errorf(apicode.ArtifactInput, "%s %q is no uuid", field, value)

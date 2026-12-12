@@ -53,6 +53,7 @@ go_library(
         "decisions_part.go",
         "edit_notices.go",
         "edits.go",
+        "fixture_import.go",
         "flush.go",
         "fold.go",
         "growth.go",
