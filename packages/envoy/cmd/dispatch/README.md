@@ -2712,8 +2712,12 @@ Beside the previous release it holds what each issue resolves by its chain (`Tes
 Beside the previous release it holds an issue's dependency list in both directions (`TestTwoBuildsKeepADependencyBothWays` in `twobuild_dependencies_test.go`), on issues of one project.
 In `current_server_to_previous_server`, this tree's server takes a PATCH that names one list under both `needs` and `blocked_by`, and the previous release answers the issue with that list in `blocked_by`.
 In `previous_server_to_current_cli`, the previous release takes a PATCH of `blocked_by`; this tree's `dispatch read` of the issue exits 0 on that release's answer, which a release before `needs` sends without `needs`, and the answer `dispatch api` prints holds the list in `blocked_by`.
-In `current_cli_to_previous_server`, this tree's `dispatch issue-update --blocked-by` writes through the previous release, which then answers the issue with the list in `blocked_by`, and the command prints `blocked by <key>` from that release's answer.
-A CLI that sends `needs` alone fails `current_cli_to_previous_server` beside a release before `needs`: that release ignores `needs`, so the issue it stores holds no dependency.
+In `current_cli_to_previous_server`, this tree's `dispatch issue-update` refuses both `--blocked-by` and `--clear-blocked-by` with exit 2 before any HTTP request, names `dispatch issue blocker add` and `dispatch issue blocker remove`, and keeps the issue's nonempty dependency list.
+Against an earlier build that ignores `needs_add` and `needs_remove` and answers without `needs_change`, each blocker command exits 1, says that the server is older than the command and that the links did not change, and keeps that list.
+Both commands cover a request that would change a link and one already satisfied, since an unchanged list alone cannot prove that the server understood the request.
+This row reads `needs` when present, else `blocked_by`, and requires both lists to agree when both are answered.
+The row probes each server directly for merge support, requiring it from the current server.
+Against a previous build that supports merges, including the same-tree pairing, the blocker commands instead exit 0 and print the resulting list and the added, removed or unchanged keys; every case keeps at least one dependency.
 It also runs the page admission across the earlier build's departure.
 Beside the previous release, a page of this tree is admitted by that release's numbers, and it stays writable throughout when they are this tree's own.
 The first rollout of the fleet's numbers needs a release before the fleet columns, so `build-dispatch-build.sh` builds the first-rollout build as well, with `--commit edb69e0d7588ec037847182e74a04a343a0664c9` (the release tagged `legion-envoy-v30.20.2`), and the test runs it and holds a page of this tree read-only while that build's process is live and writable once that process has left.

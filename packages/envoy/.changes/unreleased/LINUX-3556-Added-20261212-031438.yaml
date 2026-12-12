@@ -7,6 +7,7 @@ body: |-
   a non-null `needs` or `blocked_by` and a key named in both (400 `BLOCKED_BY_INPUT`), appends no event for a write that
   changes no link, and answers a write that carries either member with `needs_change`, the keys it
   `added` and the keys it `removed`.
+  The answer and `issue.updated` event carry equal `needs` and `blocked_by` lists.
 time: 2026-12-12T03:14:38Z
 custom:
     Issue: LINUX-3556

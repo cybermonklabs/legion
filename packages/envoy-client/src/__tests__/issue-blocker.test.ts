@@ -35,12 +35,6 @@ const ISSUE_ROUTE = "PATCH /api/v1/issues/{key}";
 /** ACME-1's own members, laid over the route's least answer. */
 const ISSUE = { key: "ACME-1", project: "ACME", number: 1, title: "Widget", status: "todo" };
 
-/**
- * The answer to the next PATCH: ACME-1 with `members` laid over it, and `beside` laid beside the
- * route's answer rather than through `routeAnswer`, so the stand-in can answer the members of a
- * Dispatch the route's document may not declare (`needs_change`, `needs`) and leave them out as an
- * older Dispatch does.
- */
 let answer: { members: Record<string, unknown>; beside: Record<string, unknown> } = {
   members: {},
   beside: {},
@@ -49,6 +43,7 @@ let answer: { members: Record<string, unknown>; beside: Record<string, unknown> 
 /** The whole answer to the next PATCH, in place of `answer`'s, for a row whose answer is no issue:
  *  a refusal, or a landing whose answer is gone. It passes the keyed layer as `answer`'s does. */
 let reply: (() => Response) | undefined;
+let older = false;
 
 // Behind Dispatch's keyed layer: each answer a handler gives a keyed write names the write's key
 // back, as Dispatch's do; this stand-in's 500 for a request it does not expect names none.
@@ -62,10 +57,13 @@ const server = Bun.serve({
       requests.push({ method: request.method, path: pathname, body });
       if (pathname === "/api/v1/issues/ACME-1" && request.method === "PATCH") {
         if (reply !== undefined) return reply();
-        return Response.json({
+        const issue = {
           ...routeAnswer(ISSUE_ROUTE, { ...ISSUE, ...answer.members }),
           ...answer.beside,
-        });
+        };
+        // Omit needs after the current route's defaults have been filled.
+        if (older) delete issue.needs;
+        return Response.json(issue);
       }
       return Response.json({ error: `unexpected ${request.method} ${pathname}` }, { status: 500 });
     },
@@ -80,6 +78,7 @@ beforeEach(() => {
   requests.length = 0;
   answer = { members: {}, beside: {} };
   reply = undefined;
+  older = false;
   stateDir = makeDirectory();
   resetAdviceMemory();
 });
@@ -140,7 +139,10 @@ describe("issue-update takes no blocked-by flag", () => {
 describe("issue blocker add and remove", () => {
   test("add sends one PATCH of needs_add and the actor, and prints the list, the keys added and the keys it held", async () => {
     answer = {
-      members: { blocked_by: ["ACME-2", "ACME-3", "ACME-4"] },
+      members: {
+        needs: ["ACME-2", "ACME-3", "ACME-4"],
+        blocked_by: ["ACME-2", "ACME-3", "ACME-4"],
+      },
       beside: { needs_change: { added: ["ACME-2"], removed: [] } },
     };
 
@@ -163,7 +165,7 @@ describe("issue blocker add and remove", () => {
 
   test("remove sends one PATCH of needs_remove and the actor, and prints the list, the keys removed and the keys it did not hold", async () => {
     answer = {
-      members: { blocked_by: ["ACME-2"] },
+      members: { needs: ["ACME-2"], blocked_by: ["ACME-2"] },
       beside: { needs_change: { added: [], removed: ["ACME-3"] } },
     };
 
@@ -186,7 +188,7 @@ describe("issue blocker add and remove", () => {
 
   test("a write that changes no link prints none changed, and a list left empty as none", async () => {
     answer = {
-      members: { blocked_by: [] },
+      members: { needs: [], blocked_by: [] },
       beside: { needs_change: { added: [], removed: [] } },
     };
 
@@ -223,6 +225,7 @@ describe("against a Dispatch older than the blocker commands", () => {
   ] as const)(
     "%s exits 1, says the server is older and the links did not change",
     async (verb, argv, member) => {
+      older = true;
       answer = { members: { blocked_by: ["ACME-2"] }, beside: {} };
 
       const { code, stdout } = await run(argv);
