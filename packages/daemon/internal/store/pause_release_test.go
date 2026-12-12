@@ -1196,11 +1196,15 @@ func TestAHeldReviewerOutboxRowBlocksClaimsOnlySince(t *testing.T) {
 	}
 	ended := pausedAt.Add(time.Minute)
 	endPause(t, st, pause.ID, ended)
-	// A claim that may run, so the pod is not unused for other reasons.
-	c := tmuxClaim(claim.Token("legion-legion-" + strings.ToLower(rootIssue) + "-implementer"))
-	c.Tree, c.Issue, c.Role, c.State = rootIssue, rootIssue, claim.RoleImplementer, supervise.StateIdle
-	if err := st.PutClaim(ctx, c); err != nil {
-		t.Fatal(err)
+	// Claims that may run, so the pod is not unused for other reasons. The reviewer claim's token
+	// is the one the held role_message names: the exception #7658 removed skipped such a row only
+	// where a reviewer claim of the issue holds that token, so without it that case cannot fail.
+	for _, role := range []claim.Role{claim.RoleImplementer, claim.RoleReviewer} {
+		c := tmuxClaim(claim.Token("legion-legion-" + strings.ToLower(rootIssue) + "-" + string(role)))
+		c.Tree, c.Issue, c.Role, c.State = rootIssue, rootIssue, role, supervise.StateIdle
+		if err := st.PutClaim(ctx, c); err != nil {
+			t.Fatal(err)
+		}
 	}
 
 	assertNotClaimsOnly := func(when string) {
