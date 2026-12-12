@@ -444,3 +444,35 @@ diff --git a/combobox/root/ComboboxRoot.d.ts b/combobox/root/ComboboxRoot.d.ts
    /**
     * Provides a hint to the browser for autofill.
     * @see https://developer.mozilla.org/en-US/docs/Web/HTML/Reference/Attributes/autocomplete
+diff --git a/internals/composite/composite.mjs b/internals/composite/composite.mjs
+--- a/internals/composite/composite.mjs
++++ b/internals/composite/composite.mjs
+@@ -1,4 +1,4 @@
+-import { isHTMLElement } from '@floating-ui/utils/dom';
++import { isHTMLElement, isLastTraversableNode, isOverflowElement } from '@floating-ui/utils/dom';
+ export { stopEvent, isIndexOutOfListBounds, isListIndexDisabled, findNonDisabledListIndex, getMaxListIndex, getMinListIndex } from "../../floating-ui-react/utils.mjs";
+ export const ARROW_UP = 'ArrowUp';
+ export const ARROW_DOWN = 'ArrowDown';
+@@ -66,6 +66,9 @@
+       targetY = elementOffsetTop + element.offsetHeight + elementStyles.scrollMarginBottom - scrollContainer.clientHeight + containerStyles.scrollPaddingBottom;
+     }
+   }
++  if (targetX === scrollContainer.scrollLeft && targetY === scrollContainer.scrollTop && !isLastTraversableNode(scrollContainer) && !isOverflowElement(scrollContainer)) {
++    return;
++  }
+   scrollContainer.scrollTo({
+     left: targetX,
+     top: targetY,
+diff --git a/internals/composite/composite.js b/internals/composite/composite.js
+--- a/internals/composite/composite.js
++++ b/internals/composite/composite.js
+@@ -110,6 +110,9 @@
+       targetY = elementOffsetTop + element.offsetHeight + elementStyles.scrollMarginBottom - scrollContainer.clientHeight + containerStyles.scrollPaddingBottom;
+     }
+   }
++  if (targetX === scrollContainer.scrollLeft && targetY === scrollContainer.scrollTop && !(0, _dom.isLastTraversableNode)(scrollContainer) && !(0, _dom.isOverflowElement)(scrollContainer)) {
++    return;
++  }
+   scrollContainer.scrollTo({
+     left: targetX,
+     top: targetY,

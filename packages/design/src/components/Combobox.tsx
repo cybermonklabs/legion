@@ -24,6 +24,7 @@ import {
 /**
  * Base UI is pinned to 1.9.0. patches/@base-ui%2Freact@1.9.0.patch attaches the real
  * ProseMirror contenteditable and reconciles highlighted identity after async result changes.
+ * It also skips composite scrolling only when nothing would move on a non-scrolling container.
  * Textareas use the public Input render prop, not the patch or a second navigation engine.
  */
 export type ComboboxActions = BaseCombobox.Root.Actions;

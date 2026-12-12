@@ -1577,6 +1577,14 @@ async function closeFixture(
     projectDocument = false,
     automaticOpen = false,
     path = "/issues/CORE-1/spec",
+    previousPath,
+  }: {
+    inDetails?: boolean;
+    filtered?: boolean;
+    projectDocument?: boolean;
+    automaticOpen?: boolean;
+    path?: string;
+    previousPath?: string;
   } = {}
 ) {
   const details = site === "Details" || inDetails;
@@ -1605,8 +1613,18 @@ async function closeFixture(
   client.setQueryData(["asks", "CORE-2"], []);
   const controls: CloseControls = {};
   const user = userEvent.setup();
+  const entry = projectDocument ? "/projects/CORE/documents/spec" : path;
+  let pathname = entry;
+  function ReadLocation(): null {
+    pathname = useLocation().pathname;
+    return null;
+  }
   const view = render(
-    <MemoryRouter initialEntries={[projectDocument ? "/projects/CORE/documents/spec" : path]}>
+    <MemoryRouter
+      initialEntries={previousPath === undefined ? [entry] : [previousPath, entry]}
+      initialIndex={previousPath === undefined ? 0 : 1}
+    >
+      <ReadLocation />
       <QueryClientProvider client={client}>
         <KeymapProvider>
           <CloseHosts controls={controls} />
@@ -1652,6 +1670,9 @@ async function closeFixture(
     field,
     opener,
     user,
+    get pathname() {
+      return pathname;
+    },
     restore: () => {
       view.unmount();
       viewport.restore();
@@ -1731,9 +1752,10 @@ for (const site of ["Review panel", "Thread", "Details"] as const) {
   });
 
   test(`reader navigation closing ${site} keeps its return`, async () => {
-    const fixture = await closeFixture(site);
+    const fixture = await closeFixture(site, { previousPath: "/issues/CORE-2/spec" });
     try {
-      await fixture.user.click(screen.getByRole("link", { name: "Reader navigation" }));
+      await act(async () => fixture.controls.navigate?.(-1));
+      expect(fixture.pathname).toBe("/issues/CORE-2/spec");
       expect(
         screen.queryByRole("dialog", { name: site }),
         "reader navigation left the dialog open"
