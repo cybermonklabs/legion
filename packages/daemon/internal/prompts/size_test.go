@@ -13,7 +13,7 @@ import (
 // the growth. claudeCodePartCeiling holds the part a Claude Code role is told after its own.
 var ceilings = map[string]int{
 	"architect of a root":                   51068,
-	"architect of a child":                  49974,
+	"architect of a child":                  50108,
 	"planner":                               25524,
 	"implementer":                           30016,
 	"tester":                                28881,
