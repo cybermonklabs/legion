@@ -390,3 +390,17 @@ func TestMergeBotRetryRequiresEveryTargetToBeConfirmedInEitherOrder(t *testing.T
 		})
 	}
 }
+
+func TestMergeBotRetryRejectsAPassedTargetWithoutSpawnEvidence(t *testing.T) {
+	t.Parallel()
+	r, _ := retryRig(t)
+	requireRetry(t, r)
+	r.g.jobs[200] = greenStagingJobs()
+	r.g.executed[200] = []mergebot.ExecutedTarget{{Label: "//pkg:x_test", Status: "PASSED"}}
+	r.step(t)
+	st := r.first(t)
+	left := recoveryLeft(t, r)
+	if st.Verdict != mergebot.StagingLeaves || len(left) != 1 || left[0].Number != 2 || left[0].Test != "//pkg:x_test" {
+		t.Fatalf("a passed label without spawn proof erased its original failure: %+v %+v", st, left)
+	}
+}
