@@ -30,7 +30,7 @@ type dispatchBuild struct {
 	invoke pulumi.InvokeOption
 
 	region, account, cluster, taskGroup, alarmTopic pulumi.StringOutput
-	network                                         taskNetwork       // the network the component made, when it made one
+	network                                         taskNetwork       // the network the task runs in, named or made
 	groupRules                                      []pulumi.Resource // the rules of the task's group, which the service and each task wait for
 	vpcId                                           pulumi.StringOutput
 	subnetIds                                       pulumi.StringArrayOutput
@@ -71,14 +71,10 @@ func (b *dispatchBuild) build() error {
 	b.region = resolveRegion(b.ctx, "", b.invoke)
 	b.account = awssdk.GetCallerIdentityOutput(b.ctx, awssdk.GetCallerIdentityOutputArgs{}, b.invoke).AccountId()
 	var err error
-	if b.args.SubnetIds != nil {
-		b.vpcId, b.subnetIds = b.args.VpcId.ToStringOutput(), b.args.SubnetIds.ToStringArrayOutput()
-	} else {
-		if b.network, err = resolveTaskNetwork(b.ctx, b.s.name, nil, nil, b.tags(""), b.child, b.invoke); err != nil {
-			return err
-		}
-		b.vpcId, b.subnetIds = b.network.vpcId, pulumi.StringArray(b.network.subnets).ToStringArrayOutput()
+	if b.network, err = resolveTaskNetwork(b.ctx, b.s.name, b.args.VpcId, b.args.SubnetIds, b.tags(""), b.child, b.invoke); err != nil {
+		return err
 	}
+	b.vpcId, b.subnetIds = b.network.vpcId, pulumi.StringArray(b.network.subnets).ToStringArrayOutput()
 	if err := b.newTaskGroup(); err != nil {
 		return err
 	}

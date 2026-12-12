@@ -65,7 +65,7 @@ func TestEveryMountNamesADeclaredVolume(t *testing.T) {
 		}},
 		{"SecretsBroker behind its certificate, named VPC", func(t *testing.T) (map[string]pulumitest.Registration, error) {
 			args := certificateBrokerArgs()
-			args.VpcId, args.SubnetIds = pulumi.String("vpc-named"), pulumi.ToStringArray([]string{"subnet-a", "subnet-b"})
+			args.VpcId, args.SubnetIds = pulumi.String("vpc-named"), subnetList("subnet-a", "subnet-b")
 			return runDefaultBroker(t, args)
 		}},
 	} {

@@ -509,6 +509,11 @@ func TestSchemaServesTheAWSDispatchComponent(t *testing.T) {
 	for _, output := range []string{"url", "executionRoleArn", "taskSecurityGroupId", "databaseCredentialsSecretArn", "backupBucket"} {
 		require.Equal(t, "string", dispatch.Properties[output].Type, output)
 	}
+	// subnetIds is a list of string inputs, as aws:NatsService's is: the component counts it.
+	require.Equal(t, "array", dispatch.InputProperties["subnetIds"].Type)
+	require.Equal(t, "string", dispatch.InputProperties["subnetIds"].Items.Type)
+	require.False(t, dispatch.InputProperties["subnetIds"].Plain, "a generated SDK takes an output for the whole list")
+	require.Equal(t, "array", dispatch.Properties["subnetIds"].Type)
 }
 
 // aws:SecretsBroker requires only its image; its way in, certificateArn or tailnet, is the
@@ -533,6 +538,9 @@ func TestSchemaServesTheAWSSecretsBrokerComponent(t *testing.T) {
 	for _, output := range []string{"brokerUrl", "kmsKeyArn", "executionRoleArn", "taskRoleArn", "serviceName", "albListenerArn"} {
 		require.Equal(t, "string", broker.Properties[output].Type, output)
 	}
+	require.Equal(t, "array", broker.InputProperties["subnetIds"].Type)
+	require.Equal(t, "string", broker.InputProperties["subnetIds"].Items.Type)
+	require.False(t, broker.InputProperties["subnetIds"].Plain, "a generated SDK takes an output for the whole list")
 }
 
 // Every integer input of every component the plugin serves refuses a fraction through Construct,

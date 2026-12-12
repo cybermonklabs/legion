@@ -157,16 +157,11 @@ func (b *brokerBuild) build() error {
 	b.region = resolveRegion(b.ctx, "", b.invoke)
 	b.resolveIDs()
 	var err error
-	if b.args.SubnetIds != nil {
-		b.vpcId, b.subnetIds = b.args.VpcId.ToStringOutput(), b.args.SubnetIds.ToStringArrayOutput()
-		// A named VPC's CIDR is read through the provider only when the load balancer needs it.
-		b.network = taskNetwork{vpcId: b.vpcId}
-	} else {
-		if b.network, err = resolveTaskNetwork(b.ctx, b.s.name, nil, nil, b.tags(""), b.child, b.invoke); err != nil {
-			return err
-		}
-		b.vpcId, b.subnetIds = b.network.vpcId, pulumi.StringArray(b.network.subnets).ToStringArrayOutput()
+	// A named VPC's CIDR is read through the provider only when the load balancer needs it.
+	if b.network, err = resolveTaskNetwork(b.ctx, b.s.name, b.args.VpcId, b.args.SubnetIds, b.tags(""), b.child, b.invoke); err != nil {
+		return err
 	}
+	b.vpcId, b.subnetIds = b.network.vpcId, pulumi.StringArray(b.network.subnets).ToStringArrayOutput()
 	if b.cluster, err = resolveCluster(b.ctx, b.s.name, b.args.ClusterArn, b.tags(""), b.child); err != nil {
 		return err
 	}
