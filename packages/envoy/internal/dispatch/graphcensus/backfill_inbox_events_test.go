@@ -924,8 +924,8 @@ func moveTheDefault(ctx context.Context, database *store.Store, broker *events.B
 }
 
 // R9's tick catch-up is the backfill's for a row it reaches only once a run of this build's
-// backfill has recorded its horizon (backfillRan): cmd/dispatch/README.md says "a build of rule 2
-// reads no cursor or horizon of rule 1". The release before this one is of the marking rule
+// backfill has recorded its horizon (backfillRan): a build of rule 2 reads no cursor or horizon
+// of rule 1. The release before this one is of the marking rule
 // before this build's, and its backfill-graph-store records a horizon of that rule
 // (graph_backfill_horizon) having walked none of the inbox's passes, so a database whose one
 // horizon is of that rule has had no run of this backfill: what a build before this one left owed

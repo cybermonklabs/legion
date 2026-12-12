@@ -73,11 +73,11 @@ const (
 	meInboxOutbound = "outbound"
 )
 
-// meInboxOutOfPerson is stated beside the kind a column binds in the two reads out of the person's
-// nodes, the skip over their kinds and the walk out of them, so a generic plan of each can take
-// graph_tuples_current where that index is partial on leaving the delivery kind out: a column proves
-// nothing of that predicate, and this literal does. No delivery runs out of a person or a session,
-// so it leaves out nothing those reads would answer.
+// meInboxOutOfPerson lets the kind skip and walk out of the person's nodes prove the delivery
+// exclusion of the partial graph_tuples_current index, which a bound kind column alone cannot
+// prove to a generic plan. The page probe keeps the same exclusion, though its C-collation
+// comparison rules that index out. No delivery runs out of a person or a session, so the
+// predicate leaves out nothing those reads would answer.
 const meInboxOutOfPerson = `t.kind <> '` + graphstore.TupleDeliveredTo + `'`
 
 // The kinds of row the page draws, as an entry's page column names them (meInboxPageRows).
