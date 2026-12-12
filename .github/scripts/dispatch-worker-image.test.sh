@@ -83,7 +83,7 @@
 #  16. a cancelled build job whose list, read again MOVE_READS times, names no run of SHA but that
 #      one: exit 1, the build job's ::error:: line, each read's runs printed, and the reads
 #      WAIT_SECONDS apart;
-#  17. the build jobs of the dispatched run and of the MOVES_MAX (5) runs it then waits on, each
+#  17. the build jobs of the dispatched run and of the MOVES_MAX (7) runs it then waits on, each
 #      cancelled: exit 1, one ::error:: line naming each run in turn, oldest first, and no list
 #      read after the last cancellation;
 #  18. a cancelled build job whose list read again names no run to wait on until the last read
@@ -790,22 +790,22 @@ check "  printing the runs each of the seven reads listed" \
   "$(is "$(grep -c "^worker-image.yaml's dispatched runs of $head_sha (read [1-7] of 7 after the cancellation), newest first: $run_id (in_progress, null)\$" <<<"$out" || true)" 7)"
 check "makes no other call" "$(is "$(cat "$work/unexpected")" "")"
 
-# MOVES_MAX is 5: the dispatched run and the five newer runs the list read again names are each
+# MOVES_MAX is 7: the dispatched run and the seven newer runs the list read again names are each
 # cancelled, and the script waits on each of the newer ones in turn, the oldest first.
 echo "case: the build jobs of the run it waits on and of the MOVES_MAX runs it then waits on are each cancelled"
-RUNS_LIST="runs-list-none.json runs-list-five-newer-in-progress.hand-made.json" \
+RUNS_LIST="runs-list-none.json runs-list-seven-newer-in-progress.hand-made.json" \
   JOBS="jobs-build-cancelled.hand-made.json" OTHER_JOBS="jobs-build-cancelled.hand-made.json" \
   drive fixture-branch "$head_sha" accepted run-queued.json
 check "exits 1" "$(is "$status" 1)"
 check "prints one ::error:: line" "$(is "$(error_count)" 1)"
 check "  naming each run it waited on, in turn, the oldest listed first" \
-  "$(contains "$out" "^::error::.* runs $run_id, 48520149222, 48520251307, 48520315144, 48667102244, 48862454532 of $head_sha")"
+  "$(contains "$out" "^::error::.* runs $run_id, 48520149222, 48520251307, 48520315144, 48667102244, 48862454532, 48880490017, 48887453439 of $head_sha")"
 check "names each of the MOVES_MAX moves" \
-  "$(is "$(grep -c "^the build job of worker-image.yaml run .*cancelled.* waiting instead on" <<<"$out" || true)" 5)"
-check "reads the list at first and after each of the first five cancellations, not after the sixth" \
-  "$(is "$(count list-calls)" 6)"
+  "$(is "$(grep -c "^the build job of worker-image.yaml run .*cancelled.* waiting instead on" <<<"$out" || true)" 7)"
+check "reads the list at first and after each of the first seven cancellations, not after the eighth" \
+  "$(is "$(count list-calls)" 8)"
 check "reads each newer run once, and its jobs once" \
-  "$(is "$(calls_of 48862454532 run)$(calls_of 48862454532 jobs)$(calls_of 48667102244 run)$(calls_of 48667102244 jobs)$(calls_of 48520315144 run)$(calls_of 48520315144 jobs)$(calls_of 48520251307 run)$(calls_of 48520251307 jobs)$(calls_of 48520149222 run)$(calls_of 48520149222 jobs)" 1111111111)"
+  "$(is "$(calls_of 48887453439 run)$(calls_of 48887453439 jobs)$(calls_of 48880490017 run)$(calls_of 48880490017 jobs)$(calls_of 48862454532 run)$(calls_of 48862454532 jobs)$(calls_of 48667102244 run)$(calls_of 48667102244 jobs)$(calls_of 48520315144 run)$(calls_of 48520315144 jobs)$(calls_of 48520251307 run)$(calls_of 48520251307 jobs)$(calls_of 48520149222 run)$(calls_of 48520149222 jobs)" 11111111111111)"
 check "dispatches once, and makes no other call" "$(is "$(count dispatch-calls)|$(cat "$work/unexpected")" '1|')"
 
 # The list read again names no run to wait on at the first six reads after the cancellation (none,

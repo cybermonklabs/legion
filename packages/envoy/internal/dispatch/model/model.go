@@ -1136,10 +1136,12 @@ type SearchIssue struct {
 // SearchQueryReading is how GET /api/v1/search and GET /api/v2/search-results read the words they
 // were given: Operators names the operator forms the query was read as using
 // (contracts.SearchOperatorPhrase, SearchOperatorOr, SearchOperatorExclude), empty for a query that
-// wrote none, and Broadened is whether the answer came from the fallback search over the query's
-// rarest words, which runs for a query the words as typed match nothing at all for (api.runSearch,
-// api.searchRarestWords). A caller showing a person what was done with their words reads it rather
-// than parsing them again. Mirrors contracts' SearchQueryReading.
+// wrote none. A caller showing a person what was done with their words reads it rather than
+// parsing them again. Mirrors contracts' SearchQueryReading.
+//
+// Broadened is false in every answer: search runs no second, broadened statement. The answer
+// still carries it because a client that requires it can still be running when the server deploys
+// (api's TestAClientBuiltBeforeTheRecordReadsTheAnswer holds it).
 type SearchQueryReading struct {
 	Operators []string `json:"operators"`
 	Broadened bool     `json:"broadened"`
@@ -4247,7 +4249,10 @@ type HandoffRecordedEventPayload struct {
 // where the daemon knew none. Model is the model that answered the agent last. SetModel is the
 // model the role set its agent to, "" where the record names none. Answers is each model that
 // answered the agent's calls during the run, with its count of calls. It is null where the record
-// does not know them, and [] for a run whose agent made no call. Generation is the issue's run,
+// does not know them, and [] for a run whose agent made no call. Profile is the role profile the
+// launch of the run's agent ran (Legion's `legacy` or `rebuilt`), which the run's end names, null
+// where the record names none: a run of a Legion daemon before the profile, or one still running,
+// reads as none and never as a guess. Generation is the issue's run,
 // and Attempt, which no write stores, the place of this run among the issue's runs of the same
 // task, step and kind, from 1. Result is passed, failed or stopped, "" while the run still runs;
 // ReturnedTo is the place a failed or stopped run returned its task to, 0 being the retro's and
@@ -4275,6 +4280,7 @@ type StepRecord struct {
 	Model        string       `json:"model"`
 	SetModel     string       `json:"set_model"`
 	Answers      []StepAnswer `json:"answers"`
+	Profile      *string      `json:"profile"`
 	Generation   int64        `json:"generation"`
 	Attempt      int          `json:"attempt"`
 	StartedAt    *time.Time   `json:"started_at"`

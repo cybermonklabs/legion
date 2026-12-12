@@ -131,7 +131,140 @@ func requireDockerContainerRemoved(t *testing.T, parent context.Context, root, i
 	ctx, cancel := context.WithTimeout(parent, 5*time.Second)
 	defer cancel()
 	out, err := command(ctx, root, nil, "docker", "inspect", id)
-	if err != nil || out.Exit == 0 || !(strings.Contains(string(out.Stderr), "No such object: "+id) || strings.Contains(string(out.Stderr), "No such container: "+id)) {
+	if !dockerInspectReportsContainerAbsent(out, err, id) {
 		t.Fatalf("owned container %s was not removed: %+v, %v", id, out, err)
+	}
+}
+
+// dockerInspectReportsContainerAbsent reports whether a failed inspect printed Docker's not-found
+// diagnostic for exactly id on a line of its own: plain, after "Error: ", or after
+// "Error response from daemon: ", in any letter case.
+func dockerInspectReportsContainerAbsent(out output, err error, id string) bool {
+	if err != nil || out.Exit == 0 {
+		return false
+	}
+	for line := range strings.Lines(string(out.Stderr)) {
+		line = strings.TrimSpace(line)
+		if len(line) < len(id) || !strings.EqualFold(line[len(line)-len(id):], id) {
+			continue
+		}
+		diagnostic := line[:len(line)-len(id)]
+		for _, prefix := range [...]string{"Error: ", "Error response from daemon: "} {
+			if len(diagnostic) > len(prefix) && strings.EqualFold(diagnostic[:len(prefix)], prefix) {
+				diagnostic = diagnostic[len(prefix):]
+				break
+			}
+		}
+		if strings.EqualFold(diagnostic, "No such object: ") || strings.EqualFold(diagnostic, "No such container: ") {
+			return true
+		}
+	}
+	return false
+}
+
+func TestDockerInspectReportsContainerAbsent(t *testing.T) {
+	const id = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+	for _, tc := range []struct {
+		name string
+		out  output
+		err  error
+		want bool
+	}{
+		{
+			name: "capitalized object not found",
+			out:  output{Exit: 1, Stderr: []byte("No such object: " + id + "\n")},
+			want: true,
+		},
+		{
+			name: "capitalized container not found",
+			out:  output{Exit: 1, Stderr: []byte("No such container: " + id + "\n")},
+			want: true,
+		},
+		{
+			name: "lower-case error-prefixed object not found",
+			out:  output{Exit: 1, Stderr: []byte("error: no such object: " + id + "\n")},
+			want: true,
+		},
+		{
+			name: "error-prefixed object not found",
+			out:  output{Exit: 1, Stderr: []byte("Error: No such object: " + id + "\n")},
+			want: true,
+		},
+		{
+			name: "daemon-prefixed object not found",
+			out:  output{Exit: 1, Stderr: []byte("Error response from daemon: No such object: " + id + "\n")},
+			want: true,
+		},
+		{
+			name: "daemon-prefixed container not found",
+			out:  output{Exit: 1, Stderr: []byte("Error response from daemon: No such container: " + id + "\n")},
+			want: true,
+		},
+		{
+			name: "mixed-case container not found",
+			out:  output{Exit: 1, Stderr: []byte("ErRoR: nO sUcH cOnTaInEr: " + strings.ToUpper(id) + "\n")},
+			want: true,
+		},
+		{
+			name: "not found among diagnostic lines",
+			out:  output{Exit: 1, Stderr: []byte("warning: inspect diagnostic follows\nNo such object: " + id + " \r\n")},
+			want: true,
+		},
+		{
+			name: "unrelated inspect failure",
+			out:  output{Exit: 1, Stderr: []byte("permission denied while trying to connect to the Docker daemon socket\n")},
+		},
+		{
+			name: "unrelated text before not-found diagnostic",
+			out:  output{Exit: 1, Stderr: []byte("permission denied while opening No such object: " + id + "\n")},
+		},
+		{
+			name: "successful inspect",
+			out:  output{Stdout: []byte(`[{"Id":"` + id + `","State":{"Status":"running","Running":true}}]`)},
+		},
+		{
+			name: "successful inspect of removing container",
+			out:  output{Stdout: []byte(`[{"Id":"` + id + `","State":{"Status":"removing","Running":false}}]`)},
+		},
+		{
+			name: "successful inspect with not-found stderr",
+			out:  output{Stderr: []byte("No such object: " + id + "\n")},
+		},
+		{
+			name: "another container ID",
+			out:  output{Exit: 1, Stderr: []byte("No such object: " + id[:len(id)-1] + "0\n")},
+		},
+		{
+			name: "partial container ID",
+			out:  output{Exit: 1, Stderr: []byte("No such object: " + id[:12] + "\n")},
+		},
+		{
+			name: "container ID with extra suffix",
+			out:  output{Exit: 1, Stderr: []byte("No such object: " + id + "0\n")},
+		},
+		{
+			name: "container ID with extra prefix",
+			out:  output{Exit: 1, Stderr: []byte("No such object: 0" + id + "\n")},
+		},
+		{
+			name: "not-found text only on stdout",
+			out:  output{Exit: 1, Stdout: []byte("No such object: " + id + "\n")},
+		},
+		{
+			name: "command error with not-found stderr",
+			out:  output{Exit: 1, Stderr: []byte("No such object: " + id + "\n")},
+			err:  errors.New("inspect could not start"),
+		},
+		{
+			name: "deadline error with not-found stderr",
+			out:  output{Exit: 1, Stderr: []byte("No such object: " + id + "\n")},
+			err:  context.DeadlineExceeded,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := dockerInspectReportsContainerAbsent(tc.out, tc.err, id); got != tc.want {
+				t.Fatalf("inspect absence = %t, want %t: %+v, %v", got, tc.want, tc.out, tc.err)
+			}
+		})
 	}
 }

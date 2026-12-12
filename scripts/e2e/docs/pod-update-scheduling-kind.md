@@ -22,7 +22,7 @@ Kind's node container requires privilege.
 Use a GitHub-hosted Linux runner, as `controller-sweep-kind.sh` does.
 A GKE build or grade worker cannot run this proof: those workers reject privileged containers.
 Do not run kind, Docker, the driver builds or the proof in a shared issue pod.
-`.github/e2e-scripts.json` registers only this proof through the existing hosted `e2e.yaml` route, with `dispatch_only` and `head_worker_image`.
+`.github/e2e-scripts.json` registers this proof as one row of the existing hosted `e2e.yaml` route, with `dispatch_only` and `head_worker_image`.
 Run `gh workflow run e2e.yaml --ref <branch> -f script=pod-update-scheduling-kind.sh`.
 The 350-minute hosted limit covers the four sequential driver builds, three twenty-minute main/control cases and ten hold, restart and near-bound cases, with setup and teardown headroom.
 The script resolves the checkout's `sha-<12 hex of HEAD>` worker-image digest when `LEGION_E2E_IMAGE` is unset.

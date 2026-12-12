@@ -4240,6 +4240,10 @@ func (s *supervision) markUpdateTold(ctx context.Context, group []supervise.Clai
 // queued, no Machine.PublishUpdateAsk marks the claim asked, so each tick reads the queued asks
 // again, finds none, and logs at Debug that the ask is published to no role, writing nothing and
 // no enqueue line.
+//
+// An ask-only pass reads its claims beside a full walk that may have ended the round since that
+// read (roundOver): a round that is over is asked nothing, since its ask would name a round its
+// claims have left.
 func (s *supervision) askRound(ctx context.Context, issue string, group []supervise.Claim, round, pod string, clock roundClock) {
 	var asking []supervise.Claim
 	for _, c := range unaskedClaims(group, round, clock) {
@@ -4280,11 +4284,10 @@ func (s *supervision) askRound(ctx context.Context, issue string, group []superv
 	if s.roundOver(issue, group, round) {
 		return
 	}
-	reasons := s.roundTerms(group, round)
+	text := supervise.UpdateTask(round, s.roundTerms(group, round), *bound)
 	rows := make([]record.OutboxPayload, len(asking))
 	for i, c := range asking {
-		rows[i] = record.UpdateAsk{Role: c.Role, Claim: intake.NamedClaim(c), Round: round, Pod: pod,
-			Text: supervise.UpdateTask(c.Role, round, reasons, *bound)}
+		rows[i] = record.UpdateAsk{Role: c.Role, Claim: intake.NamedClaim(c), Round: round, Pod: pod, Text: text}
 	}
 	written, err := s.plan.enqueue(ctx, issue, rows...)
 	if err != nil {
