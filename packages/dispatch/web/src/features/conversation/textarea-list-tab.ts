@@ -270,9 +270,11 @@ function selectionTree(text: string, from: number, to: number, tree: readonly Bl
 
 /** The item a selected item of one list joins on Tab, and how the sublist it is put in goes on. */
 interface SinkTarget {
-  /** The last item that stays, and its marker. */
+  /** The last item that stays, its marker, and the columns its lines have moved by, where
+   *  `keepLinesOut` moved them (`selectionTabEdit`). */
   other: Item | undefined;
   otherHead: ListMarker | undefined;
+  otherShift: number;
   /** Whether an item has been put in `other` since it became the target. */
   filled: boolean;
   /** In a numbered list, whether the next item put in `other` joins the numbered list `other`
@@ -286,18 +288,20 @@ interface SinkTarget {
 }
 
 /** Tab on `item`, a selected item of `list` that stands `depth` blocks deep and whose marker
- *  `head` reads: it moves into the sublist of `target.other` at that item's content column. In a
- *  numbered list it opens that sublist at 1 where it does not join the numbered list `other` ends
- *  with. An item that comes right after a paragraph is written as the Proof editor writes it there
- *  (`itemOpening`). An item that already stands at that column goes in with no change of its
- *  indent: only the items before it that the key put in `other`, or the blank lines it takes out,
- *  kept it out of `other`. The first item put in an empty `other` that holds nothing, after blank
- *  lines that end `other` in CommonMark, takes those blank lines out, as the editor stores the item
- *  there (`blanksAfterEmptyItem`). `shift` is the columns `keepLinesOut` has moved the list's
- *  lines by, where it moved the list out of the item before it: the item moves from there, and
- *  writes each line it moves anew, so the edit `keepLinesOut` planned for that line gives way
- *  (`selectionTabEdit`). Adds the changes to `edits`, keeps `target`'s `joins` and `paragraphEnd`
- *  for the next item put in `other`, and returns whether `item` went in `other`. */
+ *  `head` reads: it moves into the sublist of `target.other` at that item's content column, where
+ *  `other` then stands (`otherShift`). In a numbered list it opens that sublist at 1 where it does
+ *  not join the numbered list `other` ends with. An item that comes right after a paragraph is
+ *  written as the Proof editor writes it there (`itemOpening`). An item that already stands at
+ *  that column goes in with no change of its indent: only the items before it that the key put in
+ *  `other`, or the blank lines it takes out, kept it out of `other`. The first item put in an
+ *  empty `other` that holds nothing, after blank lines that end `other` in CommonMark, takes those
+ *  blank lines out, as the editor stores the item there (`blanksAfterEmptyItem`). `shift` is the
+ *  columns `keepLinesOut` has moved the item's lines by, where it moved the list out of the item
+ *  before it: the item writes each line it moves anew, so the edit `keepLinesOut` planned for that
+ *  line gives way (`selectionTabEdit`). The item and `other` have moved by the same count, except
+ *  where `keepLinesOut` moved each item of the list by a count of its own. Adds the changes to
+ *  `edits`, keeps `target`'s `joins` and `paragraphEnd` for the next item put in `other`, and
+ *  returns whether `item` went in `other`. */
 function sinkItem(
   text: string,
   list: List,
@@ -310,7 +314,7 @@ function sinkItem(
   edits: SourceEdit[],
   shift: number
 ): boolean {
-  const { other, otherHead } = target;
+  const { other, otherHead, otherShift } = target;
   // One Tab puts the item in `other`'s sublist, two blocks deeper than it stands.
   if (other === undefined || otherHead === undefined || !fits(item, depth + 2)) return false;
   const by = otherHead.indent + otherHead.width - head.indent;
@@ -330,7 +334,7 @@ function sinkItem(
     text,
     item,
     head,
-    by + shift,
+    by + otherShift,
     token,
     quotes,
     original,
@@ -438,8 +442,9 @@ function selectionTabEdit(
   }
   const edits: SourceEdit[] = [];
   // The edits that keep later lines out of a moved item (`keepOut`). A move planned after one,
-  // inside a block it moved, starts from where the block then stands and writes each line it moves
-  // anew there (`shift`), so such an edit that a later edit overlaps gives way to it.
+  // inside a block it moved, starts from where the block, or the item of a list it moved item by
+  // item, then stands and writes each line it moves anew there (`shift`), so such an edit that a
+  // later edit overlaps gives way to it.
   const kept = new Set<SourceEdit>();
   let touched = false;
   // Whether a later line could keep its place only by more than a change of its leading spaces,
@@ -461,7 +466,8 @@ function selectionTabEdit(
     depth: number,
     shift: number
   ): number | undefined => {
-    // The columns `keepLinesOut` moves the lines of each block of `nodes` it moves by.
+    // The columns `keepLinesOut` moves the lines of each block of `nodes` it moves by, and those
+    // of each item of a list among them, which can move by a count of its own (`shiftBlocksOut`).
     const moved = new Map<Block, number>();
     // The last list of `nodes` with items to lift, at `nodes[pending.at]`. Its lift waits for the
     // blocks that follow it in `parent`'s item, which go into its last lifted item.
@@ -548,19 +554,26 @@ function selectionTabEdit(
         joins: undefined,
         other: undefined,
         otherHead: undefined,
+        otherShift: 0,
         paragraphEnd: undefined,
       };
       // Where Tab last put an item in another: the index after it, and the marker of the item it
-      // went in, which then comes right before the items after it.
-      let sunk: { readonly into: ListMarker; readonly next: number } | undefined;
+      // went in, which then comes right before the items after it, with the columns that item's
+      // lines have moved by.
+      let sunk:
+        | { readonly into: ListMarker; readonly next: number; readonly shift: number }
+        | undefined;
       // For each item of the list that a lift put items right after, the index after it and the
-      // content column of the last item lifted, after the line's quotes.
+      // content column of the last item lifted, after the line's quotes, read against the list's
+      // lines as `keepItemsOut` reads them: where the lift left that item, less the columns the
+      // list's lines have moved by.
       const raised: { readonly column: number; readonly next: number }[] = [];
       // Each later item moved out at once after such a lift, and the columns its lines moved by.
       const itemShifts = new Map<Item, number>();
       for (let index = 0; index < node.children.length; index++) {
         const item = node.children[index];
-        const itemShift = itemShifts.get(item) ?? nodeShift;
+        // Where `keepLinesOut` moved the list item by item, each item moved by its own count.
+        const itemShift = itemShifts.get(item) ?? moved.get(item) ?? nodeShift;
         // The selection touches no item whose line starts after the selection's end, nor any
         // item after that one.
         const start = item.position?.start;
@@ -578,7 +591,9 @@ function selectionTabEdit(
           } else if (
             sinkItem(text, node, target, item, head, depth + 2, quotes, original, edits, itemShift)
           ) {
-            if (target.otherHead !== undefined) sunk = { into: target.otherHead, next: index + 1 };
+            if (target.otherHead !== undefined) {
+              sunk = { into: target.otherHead, next: index + 1, shift: target.otherShift };
+            }
             continue;
           }
         }
@@ -591,6 +606,7 @@ function selectionTabEdit(
         if (!isBare) {
           target.other = item;
           target.otherHead = head;
+          target.otherShift = itemShift;
           target.filled = false;
         }
         if (isBare) {
@@ -604,7 +620,7 @@ function selectionTabEdit(
               : parentParagraph;
           const column = visit(item.children, head, opening, quotes, depth + 2, itemShift);
           if (column !== undefined && head !== undefined) {
-            const raise = { column: column - head.baseColumn, next: index + 1 };
+            const raise = { column: column - head.baseColumn - nodeShift, next: index + 1 };
             // At the first level no item lifts, so the later items move out before they are
             // visited: a lift inside one then writes from where it stands (`itemShifts`). In a
             // sublist a later item that the selection reaches lifts and takes them in instead, so
@@ -617,7 +633,12 @@ function selectionTabEdit(
           }
         }
       }
-      if (sunk !== undefined) keepOut(node, at, sunk.next, contentIndent(sunk.into), nodeShift);
+      if (sunk !== undefined) {
+        // The content column of the item the last sunk item went in, where it then stands
+        // against the list's lines (`keepItemsOut`).
+        const column = contentIndent(sunk.into) + sunk.shift - nodeShift;
+        keepOut(node, at, sunk.next, column, nodeShift);
+      }
       // A lift of items of this list takes the items after the first of them, and the blocks
       // after the list, into its last lifted item.
       if (lifted.length === 0) {

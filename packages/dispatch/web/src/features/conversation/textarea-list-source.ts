@@ -12,8 +12,9 @@ import { gfmTable } from "micromark-extension-gfm-table";
  * line or a caret stands in (`locateLine`, `caretLineItem`), the item whose words a line goes on
  * with (`continuedLine`) and that item on its own line (`ownLineItem`), where the Proof editor's
  * caret enters an item from its marker line (`itemPlace`), on the next line where the marker line
- * holds none of its words (`openingWords`, `wordsPlace`, `itemWordsPlace`), a marker and its
- * columns (`markerLine`, `marker`, `selectionMarker`), the probes that show a bare marker's list
+ * holds none of its words (`openingWords`, `wordsPlace`, `itemWordsPlace`), the task's box that
+ * opens an item's words there (`markerLineBox`), a marker and its columns (`markerLine`, `marker`,
+ * `selectionMarker`), the probes that show a bare marker's list
  * context (`withProbes`, `nestedByTab`), the paragraph an item's line opens right after or
  * continues (`lineParagraph`, `lineContinuesParagraph`), the blank line inside a line's quotes
  * (`quotedBlankLine`), and the lines that are no list item line (`blockLines`). It plans no edit,
@@ -511,11 +512,15 @@ export function sameList(other: string, token: string): boolean {
   return /^\d/.test(token) ? /^\d/.test(other) && other.at(-1) === token.at(-1) : other === token;
 }
 
-/** Where GFM's words start in the paragraph that opens at `words` and goes on at least to `end`,
- *  its end or the end of its first line: after a task's box and the space or tab after it, where
- *  words follow on its line, or on the next line, where the box ends its line and the paragraph
- *  goes on there, before `end`. Anywhere else GFM reads the box as words, as CommonMark without GFM
- *  always does, and they start at `words`. */
+/** Where GFM's words start in the paragraph that opens at `words`, read up to `end`: after a
+ *  task's box and the space or tab after it, where words follow on the box's line, or after the
+ *  line break and the next line's quotes and indent, where the box ends its line and the paragraph
+ *  goes on past it before `end`; at `words` anywhere else. Given the paragraph's end, as
+ *  `openingWords` gives it, that is where GFM's words start, and at `words` GFM reads the box as
+ *  words, as CommonMark without GFM always does. Given the end of the box's line, as `itemPlace`
+ *  gives it, only a box that words follow on that line is found: a box alone on its line before
+ *  words on the next line is still a task's box to GFM, as `[X]` in `- [X]\n  words`, and
+ *  `openingWords` reads it. */
 export function afterTaskBox(text: string, words: number, end: number): number {
   const box = /\[[ xX]\](?:[ \t]*\r?\n[ \t>]*|[ \t](?=[ \t]*[^ \t\r\n]))/y;
   box.lastIndex = words;
@@ -566,6 +571,22 @@ export function atBareMarker(text: string, head: ListMarker, place: number): boo
 export function holdsBoxOrNothing(text: string, head: ListMarker): boolean {
   const words = head.at + head.token.length + head.padding.length;
   return head.empty || /^\[X\][ \t]*$/.test(text.slice(words, head.end));
+}
+
+/** The task's box that opens the words of the item whose marker `head` reads, with the blanks
+ *  after it on the marker line, as GFM reads one and the Proof editor holds it; undefined where
+ *  that line opens with none. It is `[ ]` or `[x]` alone on a blank marker line (`empty`), a box
+ *  that words follow on its line after a space or a tab, or, where `wordsBelow`, as where the
+ *  item's words open on the next line (`openingWords`), a box alone on the line, `[X]` included.
+ *  `[X]` alone with no words below is the item's words. */
+export function markerLineBox(
+  text: string,
+  head: ListMarker,
+  wordsBelow: boolean
+): string | undefined {
+  const words = head.at + head.token.length + head.padding.length;
+  const box = head.empty || wordsBelow ? /^\[[ xX]\][ \t]*/ : /^\[[ xX]\][ \t]+(?=[^ \t])/;
+  return box.exec(text.slice(words, head.end))?.[0];
 }
 
 /** Where the words of `item`, whose marker `head` reads, start where its marker line holds none,

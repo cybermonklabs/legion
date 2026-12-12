@@ -78,8 +78,11 @@ When the first of those children has nothing after its marker, or has a marker a
 When the moved item's marker shared its line with its parent's, as Bravo's in `- - Bravo`, that line keeps the markers before Bravo's, with the parent's last, such as `- -` from `- - - Bravo`; where it comes straight after a paragraph, Dispatch writes a blank line before it too, so the Markdown keeps both the paragraph and the emptied parent item.
 When the moved item is empty and no later siblings follow it, Markdown would end it at a blank line, so Dispatch removes the blank lines between it and the parent item's later blocks: they start on the line under its marker, and a paragraph there reads as the item's words.
 A task box alone on the moved item's marker line keeps those blank lines, because Markdown reads the box as words and does not end the item there; a paragraph after them stays a later paragraph of the task.
+The newline key adds a space after a task box where none follows it.
+Words typed there belong to the task.
 When `Tab` puts an item into an empty item that Markdown would end at a blank line, Dispatch removes the blank lines between the two, so the moved item lands in the empty item.
 A later line that the moved item's new list or item would take in, such as an item of the outer list written two spaces in, changes only its leading spaces, as much as it needs to keep the place Markdown gave it before the key.
+Each line stays within its containing block, including code and closing fences written left of their opening fence.
 Where no change of leading spaces keeps that place, as for an indented code block after the list, the key changes nothing.
 In a textarea, the newline key on an empty item follows the same rule when it moves the item out of a sublist, removes its marker or ends the list.
 Other lines stay unchanged.

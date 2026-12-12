@@ -40,7 +40,8 @@ body: |-
   holds the sublist as in a document; after a task, the new item's line, with its empty box, goes
   before the blank line instead, and the new task holds the sublist.
   A task's new empty box keeps a blank line before a later paragraph, so words typed after it
-  stay in a separate paragraph. One undo
+  stay in a separate paragraph. The newline key adds a space after a bare task box, so typed
+  words belong to the task. One undo
   restores the text before the key, including words just typed. The newline key is Shift+Enter in
   the agent live view's message box and the box at the bottom of the new issue page, where Enter
   still sends. In every other box, each box of the default issue page included, the newline key
@@ -76,6 +77,8 @@ body: |-
   later line that the change would take in, such as an item of the outer list written two spaces
   in, where Markdown read it, changing only its leading spaces; where no change of leading spaces
   keeps it, as for indented code after the list, the key changes nothing.
+  Each line stays within its containing block, including code and closing fences written left of
+  their opening fence.
   Tab and Shift+Tab with the caret before a list item's words in a writing box, such as at the
   start of its line or in its marker or task box, move that item, as a document does, and leave
   the caret at the start of the item's words, past the opening delimiters of formatting they

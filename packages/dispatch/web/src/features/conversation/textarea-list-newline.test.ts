@@ -2287,8 +2287,9 @@ for (const [before, after, items, typed] of [
 // sublist, a line of words that would open a block and later items. The marker line stays as it
 // is, and the new item's marker takes one space after it, whatever blanks the marker line holds,
 // where they would widen the new item's padding. Where the split leaves the task with no words
-// before the caret, or gives the new task none, the box writes the empty task as `- [ ]`, which
-// GFM reads as words `[ ]` with no box, and the editor's stored Markdown as `*`: difference (1).
+// before the caret, or gives the new task none, the box writes the empty task as `- [ ]`, keeping
+// the box so that words typed after it make the task, though GFM reads `[ ]` alone as words with
+// no box; the editor's stored Markdown writes it as `*`, with no box.
 // GFM reads the editor's items, with its line breaks written as spaces, after the key (`items`)
 // and after `Zed` typed at the caret (`typed`). `|` marks the caret, before the key and after it.
 for (const [before, after, items, typed] of [

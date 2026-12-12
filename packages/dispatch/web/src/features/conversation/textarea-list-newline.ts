@@ -33,6 +33,7 @@ import {
   marker,
   markerBefore,
   markerLine,
+  markerLineBox,
   markerWidth,
   type NewlineEdit,
   nextMarker,
@@ -771,12 +772,13 @@ function rowsOutsideTables(
  *  it ends on: the split is on that line, so the mark stays whole in the item. On a blank marker
  *  line, nothing after the marker but maybe a task's box, `[ ]` or `[x]`, of an item that holds
  *  more but no words on a later line, the line keeps a plain empty item, as at the start of the
- *  marker line's words where the box stood alone, and the new item takes the box as it is: the
- *  editor holds a box alone on its marker line as an empty task, whose Enter leaves the item empty
- *  and makes a new task of what it held. Blank lines and a paragraph after that box stay as they
- *  are under it, like any later block, and the plain empty item goes above the box: Markdown cannot
- *  write the editor's new task, which holds that paragraph after an empty first one, and the box,
- *  which GFM reads as words until words follow it after a space, then reads as that task. `[X]`
+ *  marker line's words where the box stood alone, and the new item takes the box as it is, with a
+ *  space after it where none followed it, and the caret after that space: the editor holds a box
+ *  alone on its marker line as an empty task, whose Enter leaves the item empty and makes a new
+ *  task of what it held. Blank lines and a paragraph after that box stay as they are under it,
+ *  like any later block, and the plain empty item goes above the box: Markdown cannot write the
+ *  editor's new task, which holds that paragraph after an empty first one, and the box, which GFM
+ *  reads as words until words follow it after a space, then reads as that task. `[X]`
  *  there asks for no task (`taskFromBox`): GFM and the editor read it as the item's words, which
  *  the key splits as any others. Right after a task's box
  *  that words follow, as in `[x]Zed`, which GFM reads as words, the editor's Enter makes the item
@@ -882,20 +884,19 @@ export function listNewlineEdit(text: string, caret: number): NewlineEdit | unde
   // where it holds such words, the caret stands at their start (`newlineItem`), and the split is in
   // them, as anywhere else in an item's words.
   const blankMarkerLine = head.empty && place <= head.end;
-  // A task's box. With words after it on its line, or alone before words that open on the next
-  // line, it gives a new item an empty box; alone on a blank marker line, it goes on to the new
-  // item, and the line left is a plain empty item (`emptied`). `[X]` alone before no words on the
-  // next line is the item's words, as the editor holds them (`empty`).
-  const box = (
-    head.empty || opening !== undefined ? /^\[[ xX]\]([ \t]*)/ : /^\[[ xX]\]([ \t]+)(?=[^ \t])/
-  ).exec(text.slice(words, head.end));
-  const emptyBox = box === null ? "" : `[ ]${box[1] || " "}`;
+  // A task's box, with the blanks after it (`markerLineBox`). With words after it on its line, or
+  // alone before words that open on the next line, it gives a new item an empty box; alone on a
+  // blank marker line, it goes on to the new item, and the line left is a plain empty item
+  // (`emptied`). `[X]` alone before no words on the next line is the item's words, as the editor
+  // holds them (`empty`).
+  const box = markerLineBox(text, head, opening !== undefined);
+  const emptyBox = box === undefined ? "" : `[ ]${box.slice(3) || " "}`;
   // Where the item's words start, after a task's box.
-  const boxEnd = words + (box?.[0].length ?? 0);
+  const boxEnd = words + (box?.length ?? 0);
   // Where a task's box stands alone on its marker line and the words open on the next line
   // (`opening`), a split at their start takes the box with them to the new item, and the line
   // left is a plain empty item (`emptied`).
-  const movesBox = box !== null && place === opening;
+  const movesBox = box !== undefined && place === opening;
   const inner = marks.at(-1);
   const closers = marks
     .map((mark) => mark.close)
@@ -926,7 +927,7 @@ export function listNewlineEdit(text: string, caret: number): NewlineEdit | unde
   // before it there (`followsParagraph`); where it ends with three or more markers of one bullet,
   // which CommonMark reads as a thematic break, the list takes the other bullet on that line, on
   // the new marker and on each later item (`otherBullet`).
-  const emptied = box === null ? !atEnd && place <= boxEnd : blankMarkerLine || movesBox;
+  const emptied = box === undefined ? !atEnd && place <= boxEnd : blankMarkerLine || movesBox;
   const bullet = emptied ? otherBullet(text, start, head) : undefined;
   if (bullet !== undefined) token = bullet;
   const blank =
@@ -1056,7 +1057,7 @@ export function listNewlineEdit(text: string, caret: number): NewlineEdit | unde
     // line, before the blank lines, and the box keeps the item open past them.
     const width = markerWidth(token, padding, column);
     const list =
-      sublist === undefined || box !== null
+      sublist === undefined || box !== undefined
         ? undefined
         : sublistAt(found.item, sublist.at, original);
     const listEnd = list?.position?.end.offset;
@@ -1087,22 +1088,29 @@ export function listNewlineEdit(text: string, caret: number): NewlineEdit | unde
     } else {
       const line = blankMarkerLine ? newMarker : `${newMarker}${emptyBox}`;
       edits.push({ end: split, start: split, text: line });
+      // A blank marker line's box with no blank after it, `[ ]` or `[x]` at the line's end, gets a
+      // space after it on the new item's line, as a bare marker gets one: GFM reads words typed
+      // right after the box as more words, as in `[x]Zed`, and words after a space as the task's,
+      // as the editor holds them.
+      const spaced = blankMarkerLine && box?.length === 3;
+      if (spaced) edits.push({ end: head.end, start: head.end, text: " " });
       // A task's new box keeps an empty first paragraph. Where its marker goes after the blank
       // lines, keep a blank line after the box too, so words typed there cannot join the later
       // paragraph. The caret stays on the box's line, before this added blank line.
-      if (box !== null && split > lineEnd) {
+      if (box !== undefined && split > lineEnd) {
         const at = split + 1;
         edits.push({ end: at, start: at, text: quotedBlankLine(text, start, head) });
       }
       // The caret ends at the end of the new marker line, after the box a blank marker line
-      // passes on.
+      // passes on and the space it gets.
       lineCaret = (blankMarkerLine ? head.end : split) + blank.length + closed + line.length;
+      if (spaced) lineCaret += 1;
       // Where the paragraph the key splits goes on past the split's line (`goesOn`), the line
       // after it opens the new item's content (`continuationEscape`): not after a task's new box,
       // which the paragraph goes on after, nor where a split mark opens again before its words.
       if (
         reopen === undefined &&
-        box === null &&
+        box === undefined &&
         !blankMarkerLine &&
         paragraph?.type === "paragraph" &&
         goesOn
@@ -1220,9 +1228,10 @@ export function listNewlineEdit(text: string, caret: number): NewlineEdit | unde
     const paddingEnd = /^[ \t]*/.exec(blanks)?.[0].length ?? 0;
     const widened = `${padding}${blanks.slice(0, paddingEnd)}`;
     const widens =
-      box === null && markerWidth(token, widened, column) > markerWidth(token, padding, column);
+      box === undefined &&
+      markerWidth(token, widened, column) > markerWidth(token, padding, column);
     if (widens) newPadding = widened;
-    const kept = box !== null || widens ? blanks : blanks.slice(paddingEnd);
+    const kept = box !== undefined || widens ? blanks : blanks.slice(paddingEnd);
     const left = breakAt === undefined ? text.slice(cut, place) : "";
     const leftEnd = `${backslash}${codeBreak}${closers}${left}`;
     // A task's box alone on the marker line goes on to the new item with the words that open on
@@ -1253,7 +1262,7 @@ export function listNewlineEdit(text: string, caret: number): NewlineEdit | unde
     // first line (`newItemCodeSpan`).
     let codeOpen = inner?.code ? inner.open : "";
     const outerOpeners = openers.slice(0, openers.length - codeOpen.length);
-    if (inner?.code && outerOpeners === "" && box === null) {
+    if (inner?.code && outerOpeners === "" && box === undefined) {
       const opens = `${inner.open}${text.slice(resume, lineEnd)}`;
       const span =
         blockSyntaxEscape(opens, `${token}${padding}`) === undefined
@@ -1278,7 +1287,7 @@ export function listNewlineEdit(text: string, caret: number): NewlineEdit | unde
     // only spaces and tabs, widen the new marker's padding or go (`blockSyntaxEscape`). A code
     // span they open with whose fence would open fenced code is written so it does not, in place
     // of the backslash (`newItemCodeSpan`).
-    if (inner === undefined && box === null) {
+    if (inner === undefined && box === undefined) {
       const at = blockSyntaxEscape(text.slice(resume, lineEnd), `${token}${padding}${kept}`);
       if (at !== undefined) {
         const span = codeSpanAt(text, nodes, resume);
