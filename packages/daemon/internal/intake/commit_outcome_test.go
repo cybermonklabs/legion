@@ -22,7 +22,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// factCommitMatch is the SQL every fact's transaction sends (SerializeFacts), which each fault is
+// factCommitMatch is the SQL every fact's transaction sends (the barrier's exclusive take), which each fault is
 // armed on.
 const factCommitMatch = "legion_take_exclusive"
 

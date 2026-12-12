@@ -747,7 +747,7 @@ func TestARestingRootOfAnotherProjectHoldsTheSignOff(t *testing.T) {
 }
 
 // The other order under the one lock every fact of the shared database takes
-// (intake.SerializeFacts): LEGION's daemon has recorded LEGION-1's acceptance, in retro, before
+// (the project barrier): LEGION's daemon has recorded LEGION-1's acceptance, in retro, before
 // Dispatch's event of it reaches any mirror, and a registration of OTHR-2 on LEGION-1's approval
 // that read Dispatch before the acceptance's write applies after it. OTHR's daemon reads
 // LEGION-1's record whatever project it is in (record.BasisAcceptance), so the registration is

@@ -209,7 +209,7 @@ func (h *slowFactHandler) applied(fact intake.Fact) int {
 //
 // One budget has to cover the longest single wait, which is the live burst: the 100 live facts
 // start first, and the first replayed fact takes its pool's turn behind all of them
-// (store.Pool.FactTurn), so its budget covers the whole burst, 100 facts one after another. The
+// (store.Pool.FactGate), so its budget covers the whole burst, 100 facts one after another. The
 // read of which facts are applied waits for none of them: they wait for the turn outside the pool,
 // and the read takes a free connection. At 15 s a fact of the burst may cost 150 ms, more than
 // seven times its 20 ms, and the 900 facts still outlast the budget.

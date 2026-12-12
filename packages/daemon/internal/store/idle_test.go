@@ -625,7 +625,7 @@ func TestTheCandidateAnswerForIssuesWithNoLiveClaim(t *testing.T) {
 //
 // The interleaving is driven, not hoped for: the park holds its transaction open with its row
 // already queued while the cancel runs, which is the whole window. Without
-// treelifecycle.Serialize at the head of the cancel's transaction the cancel runs straight
+// the project barrier at the head of the cancel's transaction the cancel runs straight
 // through it — nothing it reads or writes meets a row the park holds — and the close stops
 // acting; with it the cancel waits for the park's commit and reads the issue as one that left.
 // Both outcomes are read here rather than only the wait, so the failure the lock prevents is
@@ -1547,7 +1547,7 @@ func TestAPendingStepRecordHoldsNoIdlePod(t *testing.T) {
 }
 
 // waitingOnTheSerializer is whether a backend of this test's database other than the reader waits
-// on an advisory lock: the shared serializer (treelifecycle.Serialize) is the only one the store
+// on an advisory lock: the project barrier (treelock) is the only one the store
 // takes by that name outside a migration, so a waiter here is a transaction held at its head. The
 // wait is read from pg_locks (lockwaittest.WaitingOn, whose package comment says why not from the
 // wait event).

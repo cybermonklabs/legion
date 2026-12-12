@@ -809,7 +809,7 @@ func TestAForgetADaemonStopCutShortIsToldOnce(t *testing.T) {
 
 	// The next daemon's machine tells the workflow of its forget inside its decision, and the
 	// workflow applies the fact on a goroutine of its own (applySessionFact). So the tell takes the
-	// lock every fact applies under (intake.SerializeFacts) before it tells, and lets it go once
+	// lock every fact applies under (the project barrier) before it tells, and lets it go once
 	// that goroutine waits on it; the test then takes the lock itself, which it is granted only
 	// once that goroutine's transaction has ended, and counts the rows after.
 	tell, queued := r.sup.deps.SessionLost, make(chan bool, 1)
