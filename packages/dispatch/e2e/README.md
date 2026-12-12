@@ -551,7 +551,8 @@ The two rows in `e2e/conversation-page-boundary.e2e.ts` cover an arriving root d
 
 `e2e/deep-layout.e2e.ts` draws the five deepest documents of the pmdoc corpus on an issue's spec, on version 1 of it and on a priority's description at 1280 by 720, and `e2e/shallow-layout.e2e.ts` draws every other corpus document as a stored version at 1280 by 720 and at 390 by 844.
 Their head comments name each step, and `e2e/nesting-layout.ts` holds their readers.
-Both run in `chromium` on the full lane, each step or document under a deadline the row holds, and attach a JSON record and screenshots under each row's output directory.
+Both run in `chromium` on the full lane, each step or document under a deadline the row holds.
+The deep rows attach a JSON record and screenshots under each row's output directory, and the shallow rows a JSON record.
 Each compares against a base, and its record names it.
 By default the base is the head's own page with the nesting gates taken out of its stylesheets (`nestingGates` in `e2e/nesting-layout.ts`).
 With `DISPATCH_E2E_LAYOUT_BASE_WEB_DIST` set, the base is another build's web dist: each row opens a second page whose document, scripts and stylesheets come from that dist, against this run's server, and refuses a base page that holds a nesting gate.

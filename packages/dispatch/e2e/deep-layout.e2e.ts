@@ -54,8 +54,11 @@ import {
   drawnShape,
   editorOf,
   editorState,
+  editorTree,
+  engineDocumentWithin,
   type GateCount,
   type Geometry,
+  gateProblems,
   levelVerdicts,
   NESTING_GATE_RULES,
   narrowTexts,
@@ -92,21 +95,26 @@ const DEADLINES = {
   base: 150_000,
   chrome: 15_000,
   draw: 90_000,
+  gates: 5_000,
   layout: 30_000,
   levels: 30_000,
   type: 90_000,
   verdict: 5_000,
 } as const;
 
+/** How long step 5 lets the headless engine read back `getMarkdown()`: well inside the step's
+ *  deadline, so an engine that hangs fails the step with its own error and is killed. */
+const ENGINE_MS = 30_000;
+
 /** A row's budget: the sum of its steps' deadlines, with room for its seeds, its contexts and its
  *  attachments. */
 const ROW_BUDGET_MS = 12 * 60_000;
 
 /** The documents the base must fail step 1 or step 3 for. */
-const BASE_FAILS: Readonly<Record<string, true>> = {
-  "list-nested-33-deep": true,
-  "quotes-nested-100-deep": true,
-};
+const BASE_FAILS: ReadonlySet<string> = new Set<(typeof DEEP_DOCUMENTS)[number]["name"]>([
+  "list-nested-33-deep",
+  "quotes-nested-100-deep",
+]);
 
 /** A document for one page: its name in the records, the markdown stored, and the shape the page
  *  must draw. */
@@ -153,13 +161,7 @@ async function readBase(
       const geometry = await readLevels(editorOf(head, seeded.view));
       // A read of the page `setNestingGates` laid out again, frames after it took the gates out.
       const layout = await head.evaluate(measureLayout);
-      const problems =
-        gates.count === NESTING_GATE_RULES
-          ? []
-          : [
-              `this build's page holds ${gates.count} nesting gates where it should hold ` +
-                `${NESTING_GATE_RULES}: ${gates.selectors.join(" | ")}`,
-            ];
+      const problems = gateProblems("this build's page", gates, NESTING_GATE_RULES);
       return { gates, geometry, layout, narrow: narrowTexts(geometry), problems };
     } finally {
       await setNestingGates(head, "restore");
@@ -175,14 +177,7 @@ async function readBase(
     const geometry = await readLevels(editor);
     // A read of the base's page once `awaitDrawn` read its drawing still.
     const layout = await page.page.evaluate(measureLayout);
-    const problems =
-      gates.count === 0
-        ? drawn
-        : [
-            ...drawn,
-            `the base's page holds ${gates.count} nesting gates, so it is no base: ` +
-              gates.selectors.join(" | "),
-          ];
+    const problems = [...drawn, ...gateProblems("the base's page", gates, 0)];
     return { gates, geometry, layout, narrow: narrowTexts(geometry), problems };
   } finally {
     await page.context.close();
@@ -235,7 +230,7 @@ async function checkDeepView(
       await visit(page, seeded.path);
       await awaitDrawn(page, view, DEADLINES.draw);
       const drawn = await drawnShape(editor);
-      const { tree } = await editorState(editor);
+      const tree = await editorTree(editor);
       const stored = await seeded.stored();
       return [
         ...shapeDifferences("the drawn page", expected, drawn),
@@ -307,19 +302,18 @@ async function checkDeepView(
       fail("step 3", [levels.error]);
     }
 
-    const gates = await deadlineStep(
-      record.steps,
-      "the head's nesting gates",
-      DEADLINES.verdict,
-      () => setNestingGates(page, "count")
-    );
-    if (!gates.ok) {
-      fail("the head's nesting gates", [gates.error]);
-    } else if (gates.value.count !== NESTING_GATE_RULES) {
-      fail("the head's nesting gates", [
-        `${gates.value.count} where this build holds ${NESTING_GATE_RULES}: ` +
-          gates.value.selectors.join(" | "),
-      ]);
+    // In the default mode `readBase` holds the head to its gate count as it takes the gates out.
+    if (base.kind === "build") {
+      const gates = await deadlineStep(
+        record.steps,
+        "the head's nesting gates",
+        DEADLINES.gates,
+        () => setNestingGates(page, "count")
+      );
+      fail(
+        "the head's nesting gates",
+        gates.ok ? gateProblems("the head's page", gates.value, NESTING_GATE_RULES) : [gates.error]
+      );
     }
 
     const baseReading = await deadlineStep(
@@ -343,7 +337,7 @@ async function checkDeepView(
         narrow,
       };
       fail("the base", problems);
-      if (BASE_FAILS[name] === true && baseLayout.breaches.length === 0 && narrow.length === 0) {
+      if (BASE_FAILS.has(name) && baseLayout.breaches.length === 0 && narrow.length === 0) {
         fail("the base", [
           "it keeps the layout rule and twenty characters of room for every text block, so this " +
             "row cannot see the defect it holds the head against",
@@ -399,6 +393,7 @@ async function checkDeepView(
           .catch(() => undefined);
         const state = await editorState(editor);
         const caret = await caretPlace(editor);
+        const readBack = await engineDocumentWithin(state.markdown, ENGINE_MS);
         return {
           before,
           caret,
@@ -408,7 +403,7 @@ async function checkDeepView(
             ...shapeDifferences(
               "getMarkdown() read back by the headless engine",
               typedShape,
-              shapeOf(engineDocument(state.markdown))
+              shapeOf(readBack)
             ),
           ],
           markdown: state.markdown,

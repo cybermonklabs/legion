@@ -20,6 +20,7 @@
  *  @stack real each row stores its documents through the server's API, and each page fetches the
  *  version it draws from the server
  */
+import type { DocumentJSON } from "@legion/proof-editor/document-json";
 import { type PmdocFixture, pmdocFixtures } from "../web/src/__tests__/pmdoc-fixtures";
 
 import { measureLayout } from "./layout-measure";
@@ -35,7 +36,8 @@ import {
   DEEP_DOCUMENTS,
   deadlineStep,
   editorOf,
-  editorState,
+  editorTree,
+  gateProblems,
   type LayoutPage,
   NESTING_GATE_RULES,
   narrowTexts,
@@ -87,6 +89,14 @@ interface ShallowReading {
   control: Control;
 }
 
+/** A document stored as a version, and the tree the server stores for it, fetched once for both
+ *  windows. */
+interface SeededDocument {
+  readonly entry: PmdocFixture;
+  readonly tree: Promise<DocumentJSON | undefined>;
+  readonly version: SeededView;
+}
+
 function readingOf(name: string, window: Viewport, reasons: string[]): ShallowReading {
   return {
     blocks: 0,
@@ -100,17 +110,17 @@ function readingOf(name: string, window: Viewport, reasons: string[]): ShallowRe
   };
 }
 
-/** Draws `version` at the base, keeps or leaves it out by steps 1 and 3 of the deep rows, and for
- *  a kept one compares every block's box at the head with the base's and runs the 2 px control.
- *  The base is `base`, a page of the base's dist, or `head` itself with its nesting gates taken out
- *  and put back after. Fills `reading` as it goes. */
+/** Draws `seed`'s version at the base, keeps or leaves it out by steps 1 and 3 of the deep rows,
+ *  and for a kept one compares every block's box at the head with the base's and runs the 2 px
+ *  control. The base is `base`, a page of the base's dist, or `head` itself with its nesting gates
+ *  taken out and put back after. Fills `reading` as it goes. */
 async function compareDocument(
   head: Page,
   base: Page | undefined,
-  version: SeededView,
+  { tree, version }: SeededDocument,
   reading: ShallowReading
 ): Promise<void> {
-  const stored = await version.stored().catch(() => undefined);
+  const stored = await tree;
   if (stored === undefined) {
     reading.reasons.push("the server answers no tree for its version");
     return;
@@ -127,25 +137,18 @@ async function compareDocument(
     reading.reasons.push(`the base draws no version of it: ${drawn}`);
     return;
   }
-  if (JSON.stringify(treeSignature((await editorState(baseEditor)).tree)) !== signature) {
+  if (JSON.stringify(treeSignature(await editorTree(baseEditor))) !== signature) {
     reading.reasons.push("the base draws a tree other than the one the server stores");
     return;
   }
   const gates = await setNestingGates(basePage, base === undefined ? "remove" : "count");
   let baseBlocks: BlockReading;
   try {
-    if (base === undefined && gates.count !== NESTING_GATE_RULES) {
-      reading.problems.push(
-        `this build's page holds ${gates.count} nesting gates where it should hold ` +
-          `${NESTING_GATE_RULES}: ${gates.selectors.join(" | ")}`
-      );
-    }
-    if (base !== undefined && gates.count !== 0) {
-      reading.problems.push(
-        `the base's page holds ${gates.count} nesting gates, so it is no base: ` +
-          gates.selectors.join(" | ")
-      );
-    }
+    reading.problems.push(
+      ...(base === undefined
+        ? gateProblems("this build's page", gates, NESTING_GATE_RULES)
+        : gateProblems("the base's page", gates, 0))
+    );
     baseBlocks = await settledBlocks(baseEditor, DRAW_MS);
     const geometry = await readLevels(baseEditor);
     // A read of the base's page once `settledBlocks` read its blocks still for a quarter second.
@@ -168,16 +171,12 @@ async function compareDocument(
   if (base !== undefined) {
     await visit(head, version.path);
     await awaitDrawn(head, "version", DRAW_MS);
-    if (JSON.stringify(treeSignature((await editorState(headEditor)).tree)) !== signature) {
+    if (JSON.stringify(treeSignature(await editorTree(headEditor))) !== signature) {
       reading.problems.push("the head draws a tree other than the one the server stores");
     }
-    const headGates = await setNestingGates(head, "count");
-    if (headGates.count !== NESTING_GATE_RULES) {
-      reading.problems.push(
-        `the head's page holds ${headGates.count} nesting gates where it should hold ` +
-          `${NESTING_GATE_RULES}: ${headGates.selectors.join(" | ")}`
-      );
-    }
+    reading.problems.push(
+      ...gateProblems("the head's page", await setNestingGates(head, "count"), NESTING_GATE_RULES)
+    );
   }
   const headBlocks = await settledBlocks(headEditor, DRAW_MS);
   reading.blocks = headBlocks.boxes.length;
@@ -189,8 +188,7 @@ async function compareDocument(
   await nudgeIndents(head, true);
   try {
     const nudged = await settledBlocks(headEditor, DRAW_MS);
-    reading.control =
-      boxDifferences(nudged.boxes, baseBlocks.boxes).length > 0 ? "parted" : "held";
+    reading.control = boxDifferences(nudged.boxes, baseBlocks.boxes).length > 0 ? "parted" : "held";
   } finally {
     await nudgeIndents(head, false);
   }
@@ -225,14 +223,16 @@ for (let part = 0; part < PARTS; part += 1) {
     await seedProject();
     const readings: ShallowReading[] = [];
     const steps: StepRecord[] = [];
-    const seeded: { readonly entry: PmdocFixture; readonly version: SeededView }[] = [];
+    const seeded: SeededDocument[] = [];
     for (const entry of documents) {
       const stored = await seedView("version", entry.markdown, entry.name).then(
         (version) => ({ version }),
         (error: unknown) => ({ error: error instanceof Error ? error.message : String(error) })
       );
       if ("version" in stored) {
-        seeded.push({ entry, version: stored.version });
+        // A failed fetch leaves the document out at each window, inside that window's deadline.
+        const tree = stored.version.stored().catch(() => undefined);
+        seeded.push({ entry, tree, version: stored.version });
       } else {
         for (const window of WINDOWS) {
           readings.push(
@@ -244,15 +244,15 @@ for (let part = 0; part < PARTS; part += 1) {
     for (const window of WINDOWS) {
       let pages = await openPages(browser, window, base);
       try {
-        for (const { entry, version } of seeded) {
-          const reading = readingOf(entry.name, window, []);
+        for (const seed of seeded) {
+          const reading = readingOf(seed.entry.name, window, []);
           readings.push(reading);
           const { base: basePage, head } = pages;
           const outcome = await deadlineStep(
             steps,
-            `${entry.name} at ${reading.window}`,
+            `${seed.entry.name} at ${reading.window}`,
             DOCUMENT_MS,
-            () => compareDocument(head.page, basePage?.page, version, reading)
+            () => compareDocument(head.page, basePage?.page, seed, reading)
           );
           if (!outcome.ok) {
             reading.problems.push(outcome.error);

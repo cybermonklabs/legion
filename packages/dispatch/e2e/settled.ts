@@ -89,12 +89,12 @@ function remainingTime(deadline: number, timeoutMs: number): number {
   return left < preflightWindowMs ? 0 : Math.min(timeoutMs, left);
 }
 
-type Bounded<Value> =
+export type Bounded<Value> =
   | { readonly state: "finished"; readonly value: Value }
   | { readonly state: "failed"; readonly error: unknown }
   | { readonly state: "timed-out" };
 
-async function settlesWithin<Value>(
+export async function settlesWithin<Value>(
   action: Promise<Value>,
   timeoutMs: number
 ): Promise<Bounded<Value>> {
