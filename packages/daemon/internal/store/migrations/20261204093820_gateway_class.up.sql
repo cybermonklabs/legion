@@ -10,8 +10,9 @@
 -- raise it under the row's lock: record.Postgres.PutIssue when a write moves an issue's class, and
 -- store.Store.RaiseGatewayClass when a template carries a counter no write of the record put
 -- there. A daemon of an earlier release names the column in no write and leaves it as it stands.
--- The column is added only where it is missing, so a schema that already holds it, as a test's
--- seed does for the PutIssue it writes through, takes this migration all the same.
+-- The column and the index are added only where they are missing, so this file applies again over
+-- its own column and index, as the store's test of its roll forward and way back,
+-- TestTheGatewayClassMigrationRollsForwardAndItsWayBackRunsAgain, applies it.
 --
 -- The outbox kind `gateway_class` is the constant record.OutboxKindGatewayClass alone, as every
 -- kind is once 20261207062440_drop_outbox_kinds drops the table of kinds, and its rows run on their

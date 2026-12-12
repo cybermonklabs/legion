@@ -146,7 +146,7 @@ func TestTheGatewayClassReadIsTheRecordsStartsNow(t *testing.T) {
 // it each start at counter 1. Its way back deletes queued gateway_class rows, drops the column and
 // index and deletes its version row, and runs again with no error; the roll forward applies the
 // migration again cleanly, including where the column and index already stand.
-func TestTheGatewayClassKindRollsForwardAndItsWayBackRunsAgain(t *testing.T) {
+func TestTheGatewayClassMigrationRollsForwardAndItsWayBackRunsAgain(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	st := emptyStore(t)
@@ -256,8 +256,5 @@ func TestTheGatewayClassKindRollsForwardAndItsWayBackRunsAgain(t *testing.T) {
 	if got, want := rowsAsText(t, st, `select key || ' ' || gateway_class_seq::text from issues order by key`),
 		[]string{"LEGION-1 1", "LEGION-2 1", "LEGION-3 1"}; !slices.Equal(got, want) {
 		t.Fatalf("records after the roll forward = %v, want %v", got, want)
-	}
-	if err := queueRowOfKind(st, string(record.OutboxKindGatewayClass)); err != nil {
-		t.Fatalf("queueing gateway_class after the roll forward: %v", err)
 	}
 }

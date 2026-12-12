@@ -484,8 +484,7 @@ func (r *markLive) caseLaunch(t *testing.T) {
 
 // caseOwnPriority is case 3: on a running pod, an event that sets the issue's own priority to P0
 // sets the label and the next, to P1, takes it off, each within 30 seconds of the record's
-// commit; first as a Dispatch before dispatch://INFRA-5793 sends them, with no resolved_priority
-// field, then with it.
+// commit; first as a Dispatch that sends no resolved_priority field, then with it.
 func (r *markLive) caseOwnPriority(t *testing.T) {
 	key := r.key(issueOwn)
 	r.handOver(t, key, "", ownP1)
@@ -1207,9 +1206,9 @@ func (r *markLive) priorityEvent(t *testing.T, key string, priority *liveDispatc
 	return sent
 }
 
-// olderPriorityEvent publishes the issue.updated of key at its next sequence as a Dispatch before
-// dispatch://INFRA-5793 sends it: own priority own, and no resolved_priority or priority_from, the
-// board answering a read of key with none of the three keys.
+// olderPriorityEvent publishes the issue.updated of key at its next sequence in the form a
+// Dispatch that sends no resolved_priority gives it: own priority own, and no resolved_priority
+// or priority_from, the board answering a read of key with none of the three keys.
 func (r *markLive) olderPriorityEvent(t *testing.T, key string, own int) time.Time {
 	t.Helper()
 	seq := r.nextSeq(key)

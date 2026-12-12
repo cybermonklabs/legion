@@ -72,6 +72,8 @@ transcript_to "$evidence/transcript.log"
 . "$root/scripts/e2e/lib/go-tests-passed.sh"
 # shellcheck source-path=SCRIPTDIR source=lib/nats-image.sh
 . "$root/scripts/e2e/lib/nats-image.sh"
+# shellcheck source-path=SCRIPTDIR source=lib/controller-rig.sh
+. "$root/scripts/e2e/lib/controller-rig.sh"
 
 # The store's image: the pinned Postgres the repository's CI tests against, as
 # .github/ci-images.yaml copies it.
@@ -129,24 +131,17 @@ worker_image() {
 # copy_checkout NAME copies go.work, go.work.sum and each module go.work's use list names into
 # $work/NAME, a scratch copy a control plants its fault in: the daemon module builds in the
 # workspace, and go loads no package of a copy that lacks a module go.work lists. The list is read
-# from go.work at run time, so a module the workspace adds is copied too; a module inside another
-# (./packages/envoy/infra inside ./packages/envoy) goes into the archive once, with the one that
-# holds it.
+# from go.work at run time, so a module the workspace adds is copied too, and the copy is
+# lib/controller-rig.sh's controller_rig_scratch_copy, with no .git, no .jj and no node_modules.
 copy_checkout() {
-  local listed modules=() dirs=() dir other
-  listed=$(go -C "$root" work edit -json | jq -r '(.Use // [])[].DiskPath') ||
-    fail "go -C $root work edit -json | jq, which reads go.work's use list for the scratch copy $1, failed"
-  [ -n "$listed" ] || fail "$root/go.work's use list names no module, so the scratch copy $1 has nothing to build from"
-  mapfile -t modules <<<"$listed"
-  modules=("${modules[@]#./}")
-  for dir in "${modules[@]}"; do
-    for other in "${modules[@]}"; do
-      [[ $dir != "$other"/* ]] || continue 2
-    done
-    dirs+=("$dir")
-  done
-  mkdir "$work/$1"
-  tar -C "$root" --exclude=node_modules -cf - go.work go.work.sum "${dirs[@]}" | tar -C "$work/$1" -xf -
+  local workspace_paths
+  go -C "$root" work edit -json "$root/go.work" >"$work/$1-workspace.json" ||
+    fail "go work edit -json, which reads $root/go.work for the scratch copy $1, failed"
+  jq -j '.Use[].DiskPath + "\u0000"' "$work/$1-workspace.json" >"$work/$1-workspace-paths" ||
+    fail "jq could not read the module paths of $root/go.work's use list for the scratch copy $1"
+  mapfile -d '' -t workspace_paths <"$work/$1-workspace-paths"
+  controller_rig_scratch_copy "$work/$1" go.work go.work.sum "${workspace_paths[@]}" ||
+    fail "controller_rig_scratch_copy could not copy go.work, go.work.sum and the workspace's modules into the scratch copy $1"
 }
 
 # planted COPY FILE ADDED REMOVED fails unless FILE of the scratch copy COPY holds the line ADDED
