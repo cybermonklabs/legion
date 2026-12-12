@@ -88,6 +88,10 @@ type Stream struct {
 	// nats.go's StreamConfig cannot hold: each create sends it (CreateConfig), and Drift raises a
 	// deployed stream that lacks it.
 	AllowAtomicPublish bool
+	// Source is its row's consumer source (topology.Store.ConsumerSource), nil for a row that takes
+	// none: Drift and JudgeSource judge the stream's deployed sources and the origin's consumers
+	// against it, and the operator's update adds it where the stream holds none.
+	Source *topology.ConsumerSource
 }
 
 // CreateConfig is the configuration a create of s sends: s.Config, with s's allow_atomic beside it
@@ -155,7 +159,7 @@ func row(store topology.Store, s Settings, first bool) Stream {
 	}
 	declared := Stream{
 		Name: store.Name(), Protected: first || store.Name() == "KV_"+legiontasks.Bucket, Config: config,
-		AllowAtomicPublish: store.AllowAtomic,
+		AllowAtomicPublish: store.AllowAtomic, Source: store.ConsumerSource,
 	}
 	if store.Bucket != nil {
 		bucket := *store.Bucket
@@ -217,6 +221,11 @@ type Info struct {
 	// AllowAtomicPublish is config.allow_atomic: atomic batch publishes, which each update keeps
 	// (UpdateConfig).
 	AllowAtomicPublish bool
+	// ConfigSources is config.sources, each source whole with the durable consumer it reads through
+	// (topology.WireSource), which nats.go's StreamSource drops: Drift and JudgeSource judge a
+	// declared consumer source by it, and each update keeps it (UpdateConfig). It is not
+	// StreamInfo's Sources, the answer's state of each source.
+	ConfigSources []topology.WireSource
 	// TimeStamp is the answer's top-level ts: the answering server's clock when it gathered the
 	// info (nats-server's StreamInfo.TimeStamp). It is zero when the answer carries none. A restore's
 	// verification (infra/internal/restoreverify) takes its expiry bounds from it.
@@ -224,12 +233,13 @@ type Info struct {
 }
 
 // UnmarshalJSON reads raw, one stream's info as nats-server sends it: nats.go's StreamInfo, and
-// config.allow_msg_schedules, config.allow_atomic and the top-level ts beside it.
+// config.allow_msg_schedules, config.allow_atomic, config.sources and the top-level ts beside it.
 func (i *Info) UnmarshalJSON(raw []byte) error {
 	var newer struct {
 		Config struct {
-			AllowMsgSchedules  bool `json:"allow_msg_schedules"`
-			AllowAtomicPublish bool `json:"allow_atomic"`
+			AllowMsgSchedules  bool                  `json:"allow_msg_schedules"`
+			AllowAtomicPublish bool                  `json:"allow_atomic"`
+			Sources            []topology.WireSource `json:"sources"`
 		} `json:"config"`
 		TimeStamp time.Time `json:"ts"`
 	}
@@ -241,15 +251,38 @@ func (i *Info) UnmarshalJSON(raw []byte) error {
 	}
 	i.AllowMsgSchedules = newer.Config.AllowMsgSchedules
 	i.AllowAtomicPublish = newer.Config.AllowAtomicPublish
+	i.ConfigSources = newer.Config.Sources
 	i.TimeStamp = newer.TimeStamp
 	return nil
 }
 
+// wireSources are the sources i holds, each whole (ConfigSources), or, for an info a caller built
+// from nats.go's StreamInfo alone, its configuration's sources, which name no consumer.
+func (i Info) wireSources() []topology.WireSource {
+	if i.ConfigSources != nil || len(i.Config.Sources) == 0 {
+		return i.ConfigSources
+	}
+	sources := make([]topology.WireSource, 0, len(i.Config.Sources))
+	for _, source := range i.Config.Sources {
+		if source != nil {
+			sources = append(sources, topology.WireSource{StreamSource: *source})
+		}
+	}
+	return sources
+}
+
 // UpdateConfig is the configuration an update of i's stream sends: config, i's configuration as
 // the caller changed it, with the allow_msg_schedules and allow_atomic i holds beside it
-// (topology.WireConfig), so that the update turns neither off.
+// (topology.WireConfig), so that the update turns neither off. The sources it sends are none where
+// config holds none, a census's update without them, and otherwise the ones i holds, each whole
+// with the durable consumer it reads through (wireSources): a caller keeps or removes a stream's
+// sources and changes none, and a source sent without its consumer would be another source.
 func (i Info) UpdateConfig(config nats.StreamConfig) topology.WireConfig {
-	return topology.WireConfig{StreamConfig: config, AllowMsgSchedules: i.AllowMsgSchedules, AllowAtomicPublish: i.AllowAtomicPublish}
+	update := topology.WireConfig{StreamConfig: config, AllowMsgSchedules: i.AllowMsgSchedules, AllowAtomicPublish: i.AllowAtomicPublish}
+	if len(config.Sources) > 0 {
+		update.Sources = i.wireSources()
+	}
+	return update
 }
 
 // The settings of a stream's configuration through which the server writes with no client
@@ -314,7 +347,9 @@ func SubjectDeleteMarkers(config nats.StreamConfig) (ServerWrite, bool) {
 // client, in this order: sources, mirror, republish, subject_transform, allow_msg_schedules and
 // subject_delete_marker_ttl. It is the one reading of them: the writer hold's preflight, census and
 // postcheck refuse a protected stream by it, the census updates a declared stream back without
-// them, and Drift names each as a difference.
+// them, and Drift names each as a difference. It names a stream's sources whether or not its row
+// declares them: a row's consumer source, which Drift, the census and the operator's update and
+// lower judge rather than remove, is JudgeSource's to read.
 func ServerWrites(info Info) []ServerWrite {
 	config := info.Config
 	var writes []ServerWrite
@@ -431,12 +466,16 @@ func (d *drift) immutable(setting string, wantValue, gotValue any) {
 // Drift is every setting in which info, the deployed stream's info, differs from s, its
 // declared stream: the copies against the deployment's count (s.Config.Replicas), for every
 // stream; each setting through which the server writes with no client (ServerWrites: a source, a
-// mirror, a republish, a subject transform, a message schedule, subject delete markers); the
-// support flags nats-server changes on no update (Difference.Immutable); the retention; the byte,
-// message, per-subject message and age limits of every kind of store, each a raise or a Lowering
-// (limitDrift); and the settings the build fixes for its kind. Copies above the deployment's
-// count, and the notification stream's subjects and consumer cap above the build's, are no
-// difference. A transient stream has no configuration to drift from.
+// mirror, a republish, a subject transform, a message schedule, subject delete markers), but the
+// sources of a stream whose row declares a consumer source (Stream.Source), which it judges
+// against that declaration instead (topology.ConsumerSource.JudgeSources): a stream holding no
+// source is a raise, whose source the operator's update adds, and every other difference of its
+// sources stops the update, which replaces no source; the support flags nats-server changes on no
+// update (Difference.Immutable); the retention; the byte, message, per-subject message and age
+// limits of every kind of store, each a raise or a Lowering (limitDrift); and the settings the
+// build fixes for its kind. Copies above the deployment's count, and the notification stream's
+// subjects and consumer cap above the build's, are no difference. A transient stream has no
+// configuration to drift from.
 func Drift(s Stream, info Info) []Difference {
 	if s.Transient {
 		return nil
@@ -448,6 +487,9 @@ func Drift(s Stream, info Info) []Difference {
 	}
 	for _, write := range ServerWrites(info) {
 		if write.Setting == SettingRePublish && AdmitsMailboxRepublish(s, info) {
+			continue
+		}
+		if write.Setting == SettingSources && s.Source != nil {
 			continue
 		}
 		// The value is the stream's own text, which a client holding its STREAM.UPDATE chose, so it
@@ -463,6 +505,17 @@ func Drift(s Stream, info Info) []Difference {
 			value = write.Value
 		}
 		d.stop(write.Setting, write.Off, value)
+	}
+	if s.Source != nil {
+		_, findings := s.Source.JudgeSources(info.wireSources())
+		for _, finding := range findings {
+			if finding.Missing {
+				d.raise(SettingSources, finding.Declared, finding.Deployed)
+				continue
+			}
+			// The deployed source is the stream's own text, quoted as every server write is.
+			d.stop(SettingSources, finding.Declared, fmt.Sprintf("%q", finding.Deployed))
+		}
 	}
 	if want.RePublish != nil && got.RePublish == nil {
 		d.stop(SettingRePublish, want.RePublish.Source+" -> "+want.RePublish.Destination, "none")
@@ -597,6 +650,44 @@ func bucketDrift(want, got nats.StreamConfig) []Difference {
 		d.stop("deny_purge", true, false)
 	}
 	return d
+}
+
+// JudgeSource is how the hub differs from s's consumer source (Stream.Source), for a stream s
+// whose row declares one: info is s's deployed stream, read whole (Info.ConfigSources), and
+// consumers the origin's consumers as CONSUMER.LIST answers them, on an origin of originReplicas
+// copies. Its findings are the sources' (topology.ConsumerSource.JudgeSources) and, where the
+// sources name an epoch, the origin's consumers' at that epoch
+// (topology.ConsumerSource.JudgeConsumers): the declared source at that epoch, that epoch's
+// consumer in the declared shape and every leftover of an earlier epoch are no finding. A stream
+// that holds no source is one finding, Missing, and its consumers are not judged. The census, the
+// operator's update and its lower report each finding and replace, remove or make again nothing
+// it names; only update makes the source and its first epoch's consumer where the stream holds
+// none.
+func JudgeSource(s Stream, info Info, consumers []*nats.ConsumerInfo, originReplicas int) []topology.SourceFinding {
+	epoch, findings := s.Source.JudgeSources(info.wireSources())
+	if epoch == 0 {
+		return findings
+	}
+	configs := make(map[string]nats.ConsumerConfig, len(consumers))
+	for _, consumer := range consumers {
+		if consumer != nil {
+			configs[consumer.Name] = consumer.Config
+		}
+	}
+	return append(findings, s.Source.JudgeConsumers(epoch, configs, originReplicas)...)
+}
+
+// SourceFamily reports whether consumer, of stream, is an epoch's consumer of a consumer source a
+// stream of declared reads from stream (topology.ConsumerSource.Epoch): the census removes none of
+// them, whatever its configuration, and reports through JudgeSource what is wrong with one.
+func SourceFamily(declared []Stream, stream, consumer string) bool {
+	return slices.ContainsFunc(declared, func(s Stream) bool {
+		if s.Source == nil || s.Source.Origin != stream {
+			return false
+		}
+		_, ok := s.Source.Epoch(consumer)
+		return ok
+	})
 }
 
 // sourceNames are the names of sources, in their order, passing over an entry that holds none.

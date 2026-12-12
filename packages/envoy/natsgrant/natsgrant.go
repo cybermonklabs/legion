@@ -1138,10 +1138,13 @@ const TopologyInbox = ReplyRoot + "._topology"
 // consumers, the durable's info and create by its exact name, and the create with a filter token
 // after the name ($JS.API.CONSUMER.CREATE.<stream>.<durable>.>), since nats.go v1.55.0 sends the
 // create of a consumer of one filter subject other than > on the subject that ends in that filter
-// subject (jsm.go:515-525). It names no wildcard over a stream or a consumer. The table holds the
-// notification stream and its one declared durable, the catch-up service's
-// (topology.CatchupRetirementsDurable), so the grant holds the stream's info, create, update and
-// restore, and of its consumers that durable's info and create alone.
+// subject (jsm.go:515-525). For each row that declares a consumer source
+// (topology.Store.ConsumerSource), after its own consumers, the same three calls of its first
+// epoch's consumer on the origin, by that consumer's literal name (sourceFirstEpochCalls): Apply
+// makes no other epoch's consumer and reads no other. It names no wildcard over a stream or a
+// consumer. The table holds the notification stream and its one declared durable, the catch-up
+// service's (topology.CatchupRetirementsDurable), so the grant holds the stream's info, create,
+// update and restore, and of its consumers that durable's info and create alone.
 // Direct `envoy-infra store restore --as rehearsal` does not use this grant: on a hub without an
 // auth service or writer hold it uses the synthetic HELD operator, OperatorInbox and the canonical
 // operator client name, `envoy-infra hold <build> selection-ttl`. The separate
@@ -1160,7 +1163,8 @@ const TopologyInbox = ReplyRoot + "._topology"
 // What its names do not hold back. A stream create, update or restore carries a configuration of
 // the caller's choosing, and a source or a republish in it can read any stream of the account (the
 // comment on Measure). A consumer create carries one too, so while a declared durable
-// (topology.DispatchCIRevisionsDurable, topology.CatchupRetirementsDurable) is absent, a holder
+// (topology.DispatchCIRevisionsDurable, topology.CatchupRetirementsDurable, a consumer source's
+// first epoch consumer) is absent, a holder
 // can create it as a push consumer that delivers each message of its stream that a filter the
 // holder names admits to a subject of its choosing, and since the create subject also updates a
 // durable that exists, it can bring that absence about as OSSVFindConsumers' comment says; Edge's
@@ -1175,8 +1179,14 @@ const TopologyInbox = ReplyRoot + "._topology"
 // where other clients' replies arrive. Its publish deny is every grant's (everyGrantDeny), which
 // refuses nothing its publish list admits.
 func Topology() Permissions {
+	return Permissions{Publish: TopologyPublish(topology.Declared()), Subscribe: []string{TopologyInbox + ".>"}, PublishDeny: everyGrantDeny()}
+}
+
+// TopologyPublish is Topology's publish list built from stores in place of topology.Declared():
+// Topology passes the table, and a test passes its own rows beside it.
+func TopologyPublish(stores []topology.Store) []string {
 	publish := []string{jsAPI + "INFO"}
-	for _, store := range topology.Declared() {
+	for _, store := range stores {
 		stream := store.Name()
 		publish = append(publish,
 			jsAPI+"STREAM.INFO."+stream,
@@ -1186,15 +1196,35 @@ func Topology() Permissions {
 			"$JS.SNAPSHOT.RESTORE."+stream+".*",
 		)
 		for _, consumer := range store.Consumers {
-			durable := stream + "." + consumer.Config.Durable
-			publish = append(publish,
-				jsAPI+"CONSUMER.INFO."+durable,
-				jsAPI+"CONSUMER.CREATE."+durable,
-				jsAPI+"CONSUMER.CREATE."+durable+".>",
-			)
+			publish = append(publish, durableCalls(stream, consumer.Config.Durable)...)
 		}
+		publish = append(publish, sourceFirstEpochCalls(store)...)
 	}
-	return Permissions{Publish: publish, Subscribe: []string{TopologyInbox + ".>"}, PublishDeny: everyGrantDeny()}
+	return publish
+}
+
+// durableCalls are the info and the creates of the durable on stream by its exact name: the
+// create with no filter token and the one with a filter token after the name, as nats.go v1.55.0
+// sends a create of one filter subject other than > (jsm.go:515-525).
+func durableCalls(stream, durable string) []string {
+	return []string{
+		jsAPI + "CONSUMER.INFO." + stream + "." + durable,
+		jsAPI + "CONSUMER.CREATE." + stream + "." + durable,
+		jsAPI + "CONSUMER.CREATE." + stream + "." + durable + ".>",
+	}
+}
+
+// sourceFirstEpochCalls are, for a row that declares a consumer source, the calls of its first
+// epoch's consumer on the origin, by that consumer's literal name (durableCalls,
+// topology.ConsumerSource.ConsumerName of epoch 1), and none for a row that declares none: Apply
+// makes the first epoch's consumer at sequence 1 where the row's stream holds no source and reads
+// it where the source names it, and no other epoch's. A later epoch's consumer the held operator
+// makes and reads (sourceHeldCalls).
+func sourceFirstEpochCalls(store topology.Store) []string {
+	if store.ConsumerSource == nil {
+		return nil
+	}
+	return durableCalls(store.ConsumerSource.Origin, store.ConsumerSource.ConsumerName(1))
 }
 
 // BackupInbox is the backup service's inbox prefix (nats.CustomInboxPrefix), the one subscribe of
@@ -1456,20 +1486,21 @@ func operatorPrepare() []string {
 	return append(publish, jsAPI+"STREAM.INFO."+topology.CIRevisionsStream, jsAPI+"STREAM.INFO."+kvStream+topology.ListenerStateBucket)
 }
 
-// declaredStoreCalls are the info, create and update of every store topology.Declared() names, by
-// its exact backing stream (topology.Store.Name: a stream's name, KV_<bucket> for a bucket, and
-// OBJ_<store> for an object store, topology.ObjectStoreStream), in the table's order. None is a
-// wildcard: a create or an update carries a configuration of the caller's choosing.
-func declaredStoreCalls() []string {
+// declaredStoreCalls are the info, create and update of every store of stores, the table's rows
+// (topology.Declared()), by its exact backing stream (topology.Store.Name: a stream's name,
+// KV_<bucket> for a bucket, and OBJ_<store> for an object store, topology.ObjectStoreStream), in
+// the table's order. None is a wildcard: a create or an update carries a configuration of the
+// caller's choosing.
+func declaredStoreCalls(stores []topology.Store) []string {
 	var calls []string
-	for _, store := range topology.Declared() {
+	for _, store := range stores {
 		stream := store.Name()
 		calls = append(calls, jsAPI+"STREAM.INFO."+stream, jsAPI+"STREAM.CREATE."+stream, jsAPI+"STREAM.UPDATE."+stream)
 	}
 	return calls
 }
 
-// backedUpRecoveryCalls are, for every row topology.Declared() marks for backup
+// backedUpRecoveryCalls are, for every row of stores, the table's rows, that is marked for backup
 // (topology.Store.BackedUp), by its exact backing stream and in the table's order, the calls a
 // recovery of that row from an archive the backup took sends (envoy-infra store restore): the
 // stream's snapshot with the flow-control answers its chunks ask for
@@ -1479,9 +1510,9 @@ func declaredStoreCalls() []string {
 // (jetstream_api.go), so the acknowledgement's entry ends in >: one that ends in * reaches no
 // chunk's answer. None names a wildcard stream, since a snapshot's requester chooses where its
 // chunks go.
-func backedUpRecoveryCalls() []string {
+func backedUpRecoveryCalls(stores []topology.Store) []string {
 	var calls []string
-	for _, store := range topology.Declared() {
+	for _, store := range stores {
 		if store.BackedUp {
 			stream := store.Name()
 			calls = append(calls,
@@ -1495,6 +1526,29 @@ func backedUpRecoveryCalls() []string {
 	return calls
 }
 
+// sourceHeldCalls are, for each row of stores, the table's rows, that declares a consumer source
+// (topology.Store.ConsumerSource), the held operator's two calls of the origin's consumers: the
+// legacy durable create, $JS.API.CONSUMER.DURABLE.CREATE.<origin>.*, which envoy-infra streams
+// update sends for the first epoch's consumer of a stream that holds no source, and the info,
+// $JS.API.CONSUMER.INFO.<origin>.*. No other create form of the origin's consumers, no delete and
+// no other stream's. NATS matches * only as a whole token, and a consumer's name holds no dot, so
+// no entry can narrow the name to the source's consumer prefix: each admits any durable name on
+// the origin stream, delivering where its configuration says. The writer hold's census refuses a
+// push consumer that delivers onto a protected subject, and the streams census removes every
+// consumer of the origin that is no epoch's consumer of a declared source and matches no declared
+// shape.
+func sourceHeldCalls(stores []topology.Store) []string {
+	var calls []string
+	for _, store := range stores {
+		if store.ConsumerSource == nil {
+			continue
+		}
+		origin := store.ConsumerSource.Origin
+		calls = append(calls, jsAPI+"CONSUMER.DURABLE.CREATE."+origin+".*", jsAPI+"CONSUMER.INFO."+origin+".*")
+	}
+	return calls
+}
+
 // operatorHeld is prepare's list, then the writes the hold makes while every other client is
 // refused: the barrier stream's create and delete; the stream and consumer lists the writer census
 // reads; the retired consumer names' delete; the session consumers' records, their bucket's
@@ -1504,17 +1558,18 @@ func backedUpRecoveryCalls() []string {
 // and of each copied bucket, which hold release and hold abort send, filtered to the barrier key,
 // to remove that key before the row leaves held (a purge removes records alone, and held already
 // holds the delete of every stream); envoy-infra streams update's creates and updates of every
-// protected stream; the info, create and update of every store topology.Declared() names, by exact
-// name, each call an earlier entry does not hold already (declaredStoreCalls, in the table's order);
-// the census's removals of every undeclared stream and consumer; the snapshot and restore of every
-// other protected stream; and the snapshot with its chunks' acknowledgements and the restore with
-// its chunks of every row the table marks for backup, each call an earlier entry does not hold
-// already (backedUpRecoveryCalls), the CI events stream's (topology.CIEventsStream) among them,
-// whose snapshot a store restore takes to check the stream it restored. Every snapshot is here,
-// since its requester chooses where its chunks go. The stores of internal/bus's lists are named
-// here by their internal/bus names for their snapshot, restore and delete calls, which the table
-// does not give.
-func operatorHeld() []string {
+// protected stream; the info, create and update of every store of stores, the table's rows, by
+// exact name, each call an earlier entry does not hold already (declaredStoreCalls, in the table's
+// order); the census's removals of every undeclared stream and consumer; the snapshot and restore
+// of every other protected stream; the snapshot with its chunks' acknowledgements and the restore
+// with its chunks of every row the table marks for backup, each call an earlier entry does not
+// hold already (backedUpRecoveryCalls), the CI events stream's (topology.CIEventsStream) among
+// them, whose snapshot a store restore takes to check the stream it restored; and the durable
+// create and the info of the origin's consumers of each row that declares a consumer source
+// (sourceHeldCalls). Every snapshot is here, since its requester chooses where its chunks go. The
+// stores of internal/bus's lists are named here by their internal/bus names for their snapshot,
+// restore and delete calls, which the table does not give.
+func operatorHeld(stores []topology.Store) []string {
 	publish := append(operatorPrepare(),
 		jsAPI+"STREAM.CREATE."+HoldBarrierStream,
 		jsAPI+"STREAM.DELETE."+HoldBarrierStream,
@@ -1553,7 +1608,7 @@ func operatorHeld() []string {
 	}
 	// Every declared store's info, create and update by exact name: no grant outside a hold holds a
 	// stream create or update, whose republish could write any subject.
-	publish = union(publish, declaredStoreCalls())
+	publish = union(publish, declaredStoreCalls(stores))
 	publish = append(publish, jsAPI+"STREAM.DELETE.*", jsAPI+"CONSUMER.DELETE.*.*")
 	for _, stream := range otherDeclaredStreams() {
 		publish = append(publish,
@@ -1563,7 +1618,7 @@ func operatorHeld() []string {
 			"$JS.SNAPSHOT.RESTORE."+stream+".*",
 		)
 	}
-	return union(publish, backedUpRecoveryCalls())
+	return union(union(publish, backedUpRecoveryCalls(stores)), sourceHeldCalls(stores))
 }
 
 // Operator is the grant of the deployment's one operator identity (the BROKER_NATS_SERVICES entry
@@ -1592,16 +1647,21 @@ func operatorHeld() []string {
 // notification through a push consumer delivering to its own inbox, which held already allows the
 // same identity by a snapshot.
 func Operator(phase OperatorPhase) Permissions {
-	var publish []string
+	return Permissions{Publish: OperatorPublish(phase, topology.Declared()), Subscribe: []string{OperatorInbox + ".>"}, PublishDeny: everyGrantDeny()}
+}
+
+// OperatorPublish is the publish list of Operator(phase) built from stores in place of
+// topology.Declared(): Operator passes the table, and a test passes its own rows beside it. Only
+// the held phase reads stores; released and prepare name their streams by internal/bus's names.
+func OperatorPublish(phase OperatorPhase, stores []topology.Store) []string {
 	switch phase {
 	case OperatorPhasePrepare:
-		publish = operatorPrepare()
+		return operatorPrepare()
 	case OperatorPhaseHeld:
-		publish = operatorHeld()
+		return operatorHeld(stores)
 	default:
-		publish = operatorReleased()
+		return operatorReleased()
 	}
-	return Permissions{Publish: publish, Subscribe: []string{OperatorInbox + ".>"}, PublishDeny: everyGrantDeny()}
 }
 
 // holdProbeSubject is the hold probe's one subject, which nothing else uses.

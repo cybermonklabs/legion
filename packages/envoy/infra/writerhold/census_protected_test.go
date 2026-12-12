@@ -13,7 +13,9 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/holdrecord"
 	"github.com/sjawhar/envoy/internal/streamset"
+	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/natsgrant"
+	"github.com/sjawhar/envoy/topology"
 )
 
 // streamConfigOf is stream's configuration as its STREAM.INFO on nc answers it, each setting kept
@@ -87,4 +89,56 @@ func TestHoldSetNamesHowToRemoveAProtectedStreamsRepublish(t *testing.T) {
 	require.Equal(t, 1, code, "the census that found %s's republish", streamset.MeasureStream)
 	require.Contains(t, stdout, "CHANGED "+streamset.MeasureStream+": updated back to the build's configuration, without republish")
 	require.NotContains(t, stdout, "CHANGED "+interests, "the census changed a protected stream")
+}
+
+// The held operator's durable create on a consumer source's origin admits any name
+// (natsgrant.OperatorPublish), since NATS matches * only as a whole token. A durable of another name
+// a held connection makes on the origin of a test's source (testnats.SourceRows), delivering onto
+// a protected subject, is a writer inside the server aimed at what the hold protects, and the
+// writer census refuses it, naming the consumer and the subject. The control is the same durable
+// delivering onto a subject no stream protects, which the writer census admits and the streams
+// census removes (infra/streams' TestTheCensusRemovesAnotherDurableOnTheOrigin).
+func TestTheHoldRefusesADurableOnTheOriginDeliveringOntoAProtectedSubject(t *testing.T) {
+	t.Parallel()
+	stores := testnats.SourceRows(1)
+	adminSeed, adminKey := testnats.User(t)
+	operatorSeed, operatorKey := testnats.User(t)
+	grant := natsgrant.Operator(natsgrant.OperatorPhaseHeld)
+	grant.Publish = natsgrant.OperatorPublish(natsgrant.OperatorPhaseHeld, append(topology.Declared(), stores...))
+	config := testnats.GrantedUsersConfig(
+		testnats.StaticUser{NKey: adminKey, Publish: []string{">"}, Subscribe: []string{">"}},
+		testnats.StaticUser{NKey: operatorKey, Publish: grant.Publish, Subscribe: grant.Subscribe, PublishDeny: grant.PublishDeny},
+	)
+	_, url := testnats.StartConfig(t, config, []string{"-js"}, false)
+	admin := testnats.Connect(t, url, testnats.SeedOption(t, adminSeed))
+	declared := streamset.Declared(streamset.Settings{})
+	for _, store := range stores {
+		testnats.CreateStreamOn(t, admin, store.Config())
+		declared = append(declared, streamset.Row(store, streamset.Settings{Replicas: 1}))
+	}
+	held := testnats.Connect(t, url, testnats.SeedOption(t, operatorSeed), nats.CustomInboxPrefix(natsgrant.OperatorInbox))
+	ctx := context.WithValue(t.Context(), declaredStreamsKey{}, declared)
+	for _, row := range []struct {
+		name, deliver string
+		refused       bool
+	}{
+		{"control: onto a subject no stream protects", "_test_planted.deliver", false},
+		{"onto a protected subject", "$KV.envoy_test_other.k", true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			durable := nats.ConsumerConfig{Durable: "planted", DeliverSubject: row.deliver, AckPolicy: nats.AckNonePolicy}
+			body := map[string]any{"stream_name": testnats.SourceOrigin, "config": durable, "action": "create"}
+			require.NoError(t, streams.Request(ctx, held, "$JS.API.CONSUMER.DURABLE.CREATE."+testnats.SourceOrigin+".planted", body, nil),
+				"the held grant refused a durable of another name on the origin")
+			t.Cleanup(func() {
+				require.NoError(t, streams.Request(context.Background(), admin, "$JS.API.CONSUMER.DELETE."+testnats.SourceOrigin+".planted", nil, nil))
+			})
+			_, err := TakeCensus(ctx, held, nil, nil)
+			if !row.refused {
+				require.NoError(t, err)
+				return
+			}
+			requireRefusal(t, err, StepCensus, "planted", row.deliver)
+		})
+	}
 }

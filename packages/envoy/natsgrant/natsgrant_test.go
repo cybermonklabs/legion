@@ -1755,6 +1755,80 @@ func TestEveryGrantDeniesTheCatchupDurablesDelete(t *testing.T) {
 	require.True(t, publishes(held, catchupDelete), "control: the held operator without the deny still refuses %s", catchupDelete)
 }
 
+// gained are the entries of with that without lacks, in with's order.
+func gained(with, without []string) []string {
+	return slices.DeleteFunc(slices.Clone(with), func(entry string) bool { return slices.Contains(without, entry) })
+}
+
+// withoutSources are stores, each row's consumer source taken off.
+func withoutSources(stores []topology.Store) []topology.Store {
+	stores = slices.Clone(stores)
+	for i := range stores {
+		stores[i].ConsumerSource = nil
+	}
+	return stores
+}
+
+// A row's consumer source (topology.Store.ConsumerSource) gives two routes their calls of the
+// origin's consumers, from the declaration: the topology service's grant gains exactly the info and
+// the two creates of the first epoch's consumer by its literal name, the declared durables' shapes,
+// and the held operator's grant exactly the durable create and the info of every consumer of the
+// origin, $JS.API.CONSUMER.DURABLE.CREATE.<origin>.* and $JS.API.CONSUMER.INFO.<origin>.*, with
+// no CONSUMER.CREATE form of the origin's; prepare and released gain nothing. The rows are the
+// table's with a test's source beside them (testnats.SourceRows), against the same rows with its
+// source taken off. No row of the table declares a source, so Topology() and Operator(held) are
+// the grants over the table alone and hold no durable create. The control gives a row of the table
+// itself a source: the held grant then holds more than TestOperatorIsExactly's list, and the
+// topology service's more than Topology()'s, so a row of the table that gains one changes both.
+func TestADeclaredConsumerSourceGivesItsRoutesTheOriginsConsumerCalls(t *testing.T) {
+	require.Equal(t, natsgrant.Topology().Publish, natsgrant.TopologyPublish(topology.Declared()))
+	require.Equal(t, natsgrant.Operator(natsgrant.OperatorPhaseHeld).Publish, natsgrant.OperatorPublish(natsgrant.OperatorPhaseHeld, topology.Declared()))
+	for _, grant := range []natsgrant.Permissions{natsgrant.Topology(), natsgrant.Operator(natsgrant.OperatorPhaseHeld)} {
+		require.False(t, slices.ContainsFunc(grant.Publish, func(entry string) bool { return strings.Contains(entry, "CONSUMER.DURABLE.CREATE") }),
+			"a grant over the table holds a durable create, though no row declares a source")
+	}
+
+	rows := append(topology.Declared(), testnats.SourceRows(topology.Replicas)...)
+	without := withoutSources(rows)
+	origin, first := testnats.SourceOrigin, testnats.SourceConsumerPrefix+"1"
+	require.Equal(t, []string{
+		"$JS.API.CONSUMER.INFO." + origin + "." + first,
+		"$JS.API.CONSUMER.CREATE." + origin + "." + first,
+		"$JS.API.CONSUMER.CREATE." + origin + "." + first + ".>",
+	}, gained(natsgrant.TopologyPublish(rows), natsgrant.TopologyPublish(without)), "what the topology service gains")
+	require.Empty(t, gained(natsgrant.TopologyPublish(without), natsgrant.TopologyPublish(rows)), "what the topology service loses")
+
+	held := natsgrant.OperatorPublish(natsgrant.OperatorPhaseHeld, rows)
+	require.Equal(t, []string{
+		"$JS.API.CONSUMER.DURABLE.CREATE." + origin + ".*",
+		"$JS.API.CONSUMER.INFO." + origin + ".*",
+	}, gained(held, natsgrant.OperatorPublish(natsgrant.OperatorPhaseHeld, without)), "what the held operator gains")
+	require.False(t, slices.ContainsFunc(held, func(entry string) bool {
+		return natsserver.SubjectsCollide(entry, "$JS.API.CONSUMER.CREATE."+origin+".any")
+	}), "the held operator holds a CONSUMER.CREATE form of the origin's consumers")
+	for _, phase := range []natsgrant.OperatorPhase{natsgrant.OperatorPhaseReleased, natsgrant.OperatorPhasePrepare} {
+		require.Equal(t, natsgrant.OperatorPublish(phase, without), natsgrant.OperatorPublish(phase, rows), "Operator(%s) gains from the source", phase)
+	}
+
+	const tasks = "KV_legion_tasks"
+	changed := topology.Declared()
+	for i := range changed {
+		if changed[i].Name() == topology.MeasureStream {
+			changed[i].ConsumerSource = &topology.ConsumerSource{
+				Origin: tasks, ConsumerPrefix: "measure_", DeliverPrefix: "_measure.deliver",
+				Transforms:    []natsgo.SubjectTransformConfig{{Source: "$KV.legion_tasks.>", Destination: "envoy-measure.tasks.>"}},
+				MaxAckPending: 1,
+			}
+		}
+	}
+	require.NoError(t, topology.ValidateSources(changed))
+	require.Equal(t, []string{"$JS.API.CONSUMER.DURABLE.CREATE." + tasks + ".*", "$JS.API.CONSUMER.INFO." + tasks + ".*"},
+		gained(natsgrant.OperatorPublish(natsgrant.OperatorPhaseHeld, changed), operatorHeld()),
+		"control: a row of the table with a source leaves the held grant TestOperatorIsExactly's list")
+	require.Len(t, gained(natsgrant.TopologyPublish(changed), natsgrant.Topology().Publish), 3,
+		"control: a row of the table with a source leaves the topology service's grant as it is")
+}
+
 // The operator's inbox prefix sits under the one reply root, "_INBOX_envoy", as a token of its
 // own, so a render that moves JetStream into an account of its own and exports only the reply
 // root reaches the operator's replies through that one export. It fails when the operator's prefix

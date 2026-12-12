@@ -5018,6 +5018,8 @@ headed `envoy-infra streams update` or `envoy-infra streams census`.
   task bucket is no copied bucket, so a missing one is made here, and the hold's postcheck, which
   reads only the hold's own protected streams, does not count it. Every other stream `check`
   reports missing or below its copies has its repair here.
+  To a stream whose row declares a consumer source (`topology.Store.ConsumerSource`) and that holds no source, it adds the source after it makes the first epoch's consumer on the origin, at sequence 1, with one `$JS.API.CONSUMER.DURABLE.CREATE.<origin>.<name>`.
+  It stops at any other difference of such a source or of the origin's consumers, and replaces, removes or makes again none of them.
 - `census` (the writer hold's, inside a hold whose workflow names it), once every family has a
   cutover row in state `done`: it lists every stream and consumer inside the hold's meta barrier,
   removes a stream outside the declared set except `KV_legion_tasks`, which it keeps even after its
@@ -5044,6 +5046,8 @@ headed `envoy-infra streams update` or `envoy-infra streams census`.
   whose row is not `done`. `--family` is optional: when any is given, the values must be exactly
   the rows' families, or the census is `UNKNOWN`, naming each family a row holds that they leave out
   and each value no row holds, before it reads or removes anything.
+  A stream whose row declares a consumer source keeps its sources: the census judges them and the origin's consumers against the declaration, prints `FAIL` for each difference, and replaces, removes or makes again none of them.
+  It removes no epoch's consumer of such a source, a leftover of an earlier epoch among them, and removes every other consumer of the origin that matches no declared shape.
 
 The physical stream `KV_legion_tasks` is also explicitly retained outside the active declared set.
 While its declaration exists, the normal declared-stream checks and repairs above take precedence.
@@ -5155,6 +5159,14 @@ It refuses and preserves undeclared custom metadata while applying other permitt
 Any refusal makes `apply` exit `1`.
 A refused declared stream-field change keeps the stream's old topology stamps; an undeclared custom metadata refusal alone does not prevent stamp updates.
 Overlapping stream subjects refuse the whole apply before it sends any request.
+
+A row may declare one consumer source (`topology.Store.ConsumerSource`): another row's stream, read through a durable consumer of it for each epoch, `<prefix><epoch>`, which delivers to `<deliver prefix>.<epoch>`, with the row's subject transforms as the source's only filters.
+The consumer's other settings are the ones nats-server requires of a durable source's consumer: `AckFlowControl` with flow control, a heartbeat of one second, no ack wait or backoff, no positive redelivery limit, delivery by start sequence, at the origin's copies.
+`apply` adds such a source to a stream that holds none, after it makes the first epoch's consumer on the origin at sequence 1, both on a hub with neither stream and on one whose stream was there before its origin.
+`check` and `apply` take the declared source at the epoch it names, and that epoch's consumer in the declared shape, as declared configuration.
+Any other source, a second source, and that consumer in another shape or missing are differences, which `apply` refuses: it never removes, replaces or makes again a source or an epoch's consumer.
+The topology service's grant names the first epoch's consumer alone, so a `check` or `apply` of a source at a later epoch fails on a read the grant refuses, and makes nothing.
+A table whose source names no other row, stores outside its row's subjects, or has an empty or non-literal prefix is refused before any request.
 
 Both commands read `ENVOY_CONSUMER_NAMES` once.
 Unset or `fixed` selects fixed names: `apply` creates the declared durable when absent.
@@ -6642,6 +6654,12 @@ operator connects with that inbox prefix, which sits under the one reply root `_
   Released and prepare hold neither snapshot nor snapshot-ACK rights.
   Every operator snapshot, and so every backup of a copied bucket (`envoy-infra buckets backup`),
   is taken under a hold.
+  For each row that declares a consumer source (`topology.Store.ConsumerSource`), `held` alone also
+  holds `$JS.API.CONSUMER.DURABLE.CREATE.<origin>.*`, by which `streams update` makes the first
+  epoch's consumer, and `$JS.API.CONSUMER.INFO.<origin>.*`. NATS matches `*` only as a whole token,
+  so each admits any durable name on the origin: the writer census refuses one that delivers onto
+  a protected subject, and the streams census removes every other consumer of the origin that
+  matches no declared shape. No row of the table declares one today.
 
 No phase names a `$SYS` subject or the retired hold bucket `KV_envoy_maintenance`.
 `natsgrant.HoldProbe()` is the hold probe's grant: publish and subscribe `_ENVOY_HOLD_PROBE.none`,
