@@ -1434,6 +1434,18 @@ read_package_label empty label-paths//empty targets
 check "empty package component in targets stays UNKNOWN" \
   "$(is "$status:$(unknowns):$(contains "$out" 'holds no result for it'):$(row 'c passes' | grep -c '"status": "pass"')" 1:1:true:1)"
 
+echo "case: a package component longer than the filesystem allows stays UNKNOWN"
+# A canonical relative package can still name a path the filesystem refuses: a component longer
+# than its name limit makes the BUILD lookup raise. That stays an unknown line of this label, and
+# the reader still prints every other record.
+too_long=$(printf 'a%.0s' $(seq 300))
+read_package_label too-long "label-paths/$too_long" bep
+check "overlong package component in BEP stays UNKNOWN" \
+  "$(is "$status:$(unknowns):$(contains "$out" Traceback):$(grep -c '"status"' <<<"$out" || true)" 1:1:false:0)"
+read_package_label too-long "label-paths/$too_long" targets
+check "overlong package component in targets stays UNKNOWN" \
+  "$(is "$status:$(unknowns):$(contains "$out" Traceback):$(row 'c passes' | grep -c '"status": "pass"')" 1:1:false:1)"
+
 echo "case: valid root and ordinary package labels still read real Bun reports"
 printf 'bun_test(name = "bun_test")\n' > "$ws/BUILD.bazel"
 bazel_store "$work/s-package-root" //scripts/bz:bun_test=PASSED
