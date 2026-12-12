@@ -45,11 +45,17 @@ func heldMergedChild(t *testing.T, tasks ...planTask) *waitRig {
 var stoppedBeforeItsFirstStep = planTask{id: "a", steps: []string{"implementer", "reviewer"}, agents: []claim.Agent{"implementer", "reviewer"},
 	state: record.TaskStopped}
 
+// doneBy is session's done on the child in Dispatch, which resolves the child to its own repository.
+func doneBy(rig *waitRig, session string) {
+	rig.t.Helper()
+	rig.fact(intake.DispatchIssue{Key: waitChild, ResolvedRepo: waitRepo, Seq: 2, Type: "issue.closed", Status: "done", Title: waitChild,
+		Parent: waitRoot, Rank: "V", ActorSession: session})
+}
+
 // architectsDone is the root's architect writing done on the child, as its owning architect.
 func architectsDone(rig *waitRig) {
 	rig.t.Helper()
-	rig.fact(intake.DispatchIssue{Key: waitChild, Seq: 2, Type: "issue.closed", Status: "done", Title: waitChild, Parent: waitRoot, Rank: "V",
-		ActorSession: "session-architect"})
+	doneBy(rig, "session-architect")
 }
 
 // setBack is the one close-waits notice told on the root, whose architect wrote the done: the
@@ -172,8 +178,7 @@ func TestAWorkersDoneLeavesAHeldMergedChildHeld(t *testing.T) {
 		string(implementer), waitRoot, waitChild); err != nil {
 		t.Fatalf("seed the implementer claim of %s: %v", waitChild, err)
 	}
-	rig.fact(intake.DispatchIssue{Key: waitChild, Seq: 2, Type: "issue.closed", Status: "done", Title: waitChild, Parent: waitRoot, Rank: "V",
-		ActorSession: "session-implementer"})
+	doneBy(rig, "session-implementer")
 	staysHeld(rig, "the implementer's done")
 	assertTask(t, tasksOf(t, rig.pool, rig.engine, waitChild), "a", record.TaskStopped, record.TaskPlace{})
 }
