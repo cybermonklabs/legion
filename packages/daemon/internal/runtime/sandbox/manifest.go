@@ -774,18 +774,12 @@ func (l launch) claudeArgv() []string {
 		PromptFile: systemPromptPath(l.spec.Generation),
 		Model:      l.spec.Model,
 	}
-	current, legacy := claudelaunch.Argv(paths, args), claudelaunch.LegacyArgv(paths, args)
-	role := l.spec.Role
-	if claim.IsDeploymentRole(role) {
-		role = claim.RoleImplementer
-	}
-	currentMarker := filepath.Join(claudePluginDir, "legion", "roles", string(role), "legion", ".claude-plugin", "plugin.json")
-	legacyMarker := filepath.Join(claudePluginDir, "legion", ".claude-plugin", "plugin.json")
-	argv := make([]string, 0, 8+len(current)+len(legacy))
+	current, legacy := claudelaunch.Layouts(paths, args)
+	argv := make([]string, 0, 8+len(current.Argv)+len(legacy.Argv))
 	argv = append(argv, "/bin/sh", "-c", claudePluginSelector, "legion-claude-plugins",
-		claudePluginDir, currentMarker, legacyMarker, strconv.Itoa(len(current)))
-	argv = append(argv, current...)
-	return append(argv, legacy...)
+		claudePluginDir, current.Manifest, legacy.Manifest, strconv.Itoa(len(current.Argv)))
+	argv = append(argv, current.Argv...)
+	return append(argv, legacy.Argv...)
 }
 
 func (r *Runtime) labels(l launch) map[string]string { return l.kind.labels(r.project, l) }

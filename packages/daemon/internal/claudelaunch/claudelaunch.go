@@ -93,8 +93,8 @@ type Args struct {
 }
 
 // Argv is the current-layout agent command a Legion phase worker's Claude Code runs under.
-// Tmux uses it directly; sandbox launch selects it or LegacyArgv from the worker's files after
-// setup. Both run `legion claude-bridge` around `claude -p` in stream-json both ways, re-emitting
+// Tmux uses it directly; sandbox uses Layouts to select from the worker's files after setup.
+// Both run `legion claude-bridge` around `claude -p` in stream-json both ways, re-emitting
 // each user message taken from stdin
 // (`--replay-user-messages`, which is how the bridge answers an Envoy delivery once Claude Code
 // has taken it), with its thinking summarized rather than withheld
@@ -115,16 +115,27 @@ type Args struct {
 // system prompt file not found"), measured on 2.1.310, the worker image's pin
 // (docker/claude-code), and on 2.1.311, `.claude-code-pin`'s.
 func Argv(paths Paths, args Args) []string {
-	return argv(paths, args, false)
+	command, _ := argv(paths, args, false)
+	return command
 }
 
-// LegacyArgv is Argv with only the root and its legion/ plugin, as older worker images carry.
-// The sandbox selector uses it only when the current role's manifest is absent.
-func LegacyArgv(paths Paths, args Args) []string {
-	return argv(paths, args, true)
+// Layout keeps a manifest paired with the command that loads its Legion plugin.
+type Layout struct {
+	Argv     []string
+	Manifest string
 }
 
-func argv(paths Paths, args Args, legacy bool) []string {
+// Layouts supplies both plugin layouts so the sandbox can select from the worker's files after setup.
+func Layouts(paths Paths, args Args) (current, legacy Layout) {
+	var currentDir, legacyDir string
+	current.Argv, currentDir = argv(paths, args, false)
+	current.Manifest = filepath.Join(currentDir, ".claude-plugin", "plugin.json")
+	legacy.Argv, legacyDir = argv(paths, args, true)
+	legacy.Manifest = filepath.Join(legacyDir, ".claude-plugin", "plugin.json")
+	return current, legacy
+}
+
+func argv(paths Paths, args Args, legacy bool) ([]string, string) {
 	flag := "--session-id"
 	if args.Resume {
 		flag = "--resume"
@@ -138,21 +149,28 @@ func argv(paths Paths, args Args, legacy bool) []string {
 		"--strict-mcp-config", "--mcp-config", args.MCPConfig,
 		"--plugin-dir", paths.PluginDir,
 	}
+	var legionDir string
 	if legacy {
-		argv = append(argv, "--plugin-dir", filepath.Join(paths.PluginDir, "legion"))
+		legionDir = filepath.Join(paths.PluginDir, "legion")
+		argv = append(argv, "--plugin-dir", legionDir)
 	} else if claim.IsDeploymentRole(args.Role) {
 		// Deployment roles have no generated row. The implementer's Legion plugin preserves the
 		// phase hooks and task agents without loading another role's community skills.
-		argv = append(argv, "--plugin-dir", rolePluginDir(paths.PluginDir, claim.RoleImplementer, "legion"))
+		legionDir = rolePluginDir(paths.PluginDir, claim.RoleImplementer, "legion")
+		argv = append(argv, "--plugin-dir", legionDir)
 	} else {
 		for _, plugin := range rolePlugins {
-			argv = append(argv, "--plugin-dir", rolePluginDir(paths.PluginDir, args.Role, plugin))
+			dir := rolePluginDir(paths.PluginDir, args.Role, plugin)
+			if plugin == "legion" {
+				legionDir = dir
+			}
+			argv = append(argv, "--plugin-dir", dir)
 		}
 	}
 	if args.Model != "" {
 		argv = append(argv, "--model", args.Model)
 	}
-	return append(argv, flag, args.Session, "--append-system-prompt-file", args.PromptFile)
+	return append(argv, flag, args.Session, "--append-system-prompt-file", args.PromptFile), legionDir
 }
 
 // MCPConfig is the worker's MCP document, the JSON `--mcp-config` reads: the claude-envoy server

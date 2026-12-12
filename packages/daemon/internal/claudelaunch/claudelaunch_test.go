@@ -57,10 +57,11 @@ func TestLegacyArgv(t *testing.T) {
 					flag = "--resume"
 				}
 				t.Run(string(role)+"/"+flag+"/"+model, func(t *testing.T) {
-					got := LegacyArgv(testPaths, Args{
+					_, legacy := Layouts(testPaths, Args{
 						Role: role, MCPConfig: "/state/claude-mcp.json", Session: session,
 						Resume: resume, PromptFile: "/state/system-prompt.md", Model: model,
 					})
+					got := legacy.Argv
 					want := []string{
 						"/opt/legion/bin/legion", "claude-bridge", "--", "/usr/local/bin/claude",
 						"-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose",
