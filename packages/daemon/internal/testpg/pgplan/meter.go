@@ -53,6 +53,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
 	"regexp"
 	"slices"
 	"strconv"
@@ -148,6 +149,8 @@ type Meter struct {
 	// afterCacheFilled runs after the plan-only EXPLAIN that fills the plan cache and before the
 	// first sample: pgplan's own tests make the cached plan invalid there.
 	afterCacheFilled func(context.Context, queryer)
+	// ioResults is what each relation I/O probe measured (io_diagnostic.go).
+	ioResults []*ioResult
 }
 
 type sentStatement struct {
@@ -256,6 +259,11 @@ func (m *Meter) MeasureWriteTwice(ctx context.Context, statement *Statement, for
 	result.Second, err = m.measureOn(ctx, tx, true, statement.SQL, statement.Args, form, nil)
 	if err != nil {
 		return result, fmt.Errorf("measure the second write: %w", err)
+	}
+	if os.Getenv("LEGION_WAKE_IO_DIAG") == "1" {
+		if err := m.ioProbe(ctx, statement, form, replay, result); err != nil {
+			return result, fmt.Errorf("relation I/O probe: %w", err)
+		}
 	}
 	return result, nil
 }
