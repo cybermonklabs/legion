@@ -109,6 +109,12 @@ function column(contentHeight = 1000, withTurn = true) {
       growth += amount;
       resize(thread);
     },
+    reorder(answerFirst: boolean, by: number) {
+      growth += by;
+      if (answerFirst) card.insertBefore(form, thread);
+      else card.insertBefore(thread, form);
+      resize(thread);
+    },
     growHeader(amount: number) {
       growth += amount;
       headerGrowth += amount;
@@ -227,6 +233,22 @@ test("a narrower column moves the place the answer is held at, not the column", 
   try {
     c.narrow(40, 60);
     expect(c.scroll()).toBe(0);
+    c.grow(80);
+    expect(c.scroll()).toBe(80);
+  } finally {
+    c.stop();
+  }
+});
+
+test("a reader's thread-order changes do not scroll or add room, and the next reply is held", () => {
+  const c = column();
+  try {
+    c.reorder(true, -150);
+    expect(c.scroll()).toBe(0);
+    expect(heightOf(c.above)).toBe(0);
+    c.reorder(false, 150);
+    expect(c.scroll()).toBe(0);
+    expect(heightOf(c.above)).toBe(0);
     c.grow(80);
     expect(c.scroll()).toBe(80);
   } finally {

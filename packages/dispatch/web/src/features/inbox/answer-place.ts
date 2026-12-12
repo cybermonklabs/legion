@@ -41,9 +41,9 @@ function heightOf(room: HTMLElement): number {
  * Holds `card`'s answer form on the same line of the reading column while the thread or the turn
  * line above it changes - a reply that arrives, a question back that lands, a reply the thread
  * folds - so a press aimed at Answer still meets it. What the reader does (a press in the thread,
- * a scroll), a change of the question itself and a change of the column's width only move the
- * place the form is held at. A card outside the reading column, or one with no answer form, is
- * not held. Returns what stops it.
+ * a scroll, or a change of thread order), a change of the question itself and a change of the
+ * column's width only move the place the form is held at. A card outside the reading column, or
+ * one with no answer form, is not held. Returns what stops it.
  */
 export function keepAnswerPlace(card: HTMLElement, room: AnswerRoom): () => void {
   const scroller = card.closest<HTMLElement>(PANE_SCROLLER_SELECTOR);
@@ -56,15 +56,21 @@ export function keepAnswerPlace(card: HTMLElement, room: AnswerRoom): () => void
   let top = 0;
   let visible = false;
   let readerActing = false;
+  let answerFirst = false;
   let releaseAction = 0;
   const take = () => {
     const port = scrollportTop(scroller);
+    answerFirst = (form.compareDocumentPosition(thread) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0;
     const answer = form.getBoundingClientRect();
     top = answer.top - port;
     visible = answer.bottom > port && answer.top < port + scrollportHeight(scroller);
   };
   const check = () => {
-    if (readerActing) {
+    if (
+      readerActing ||
+      answerFirst !==
+        ((form.compareDocumentPosition(thread) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0)
+    ) {
       take();
       return;
     }
