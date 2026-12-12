@@ -200,7 +200,13 @@ func TestARunOutHoldReachesTheArchitectAloneAndAControllerCopysRetriesNeverResen
 	// the rank reader: its answer to a read that a pass asked for, the owed pass's among them, is a
 	// pass of its own (admit's passFact), which owes none. So the test then waits until no read is
 	// out, which the state shows as a rank with no unread reason.
-	//
+	if !testwait.Holds(testwait.Remaining(t), testwait.Poll, func() bool {
+		passes.mu.Lock()
+		defer passes.mu.Unlock()
+		return passes.owed <= passes.paid
+	}) {
+		t.Fatalf("the daemon still owes an admission pass before the tree of %s is written", failed)
+	}
 	// A pass asks for a read only where it finds the line's rank not current (admit's needRank,
 	// from promoteHolds), and needRank writes the unread reason into the stored rank state in the
 	// pass's own transaction before the ask is published on its commit (askRank). Only the
@@ -211,13 +217,6 @@ func TestARunOutHoldReachesTheArchitectAloneAndAControllerCopysRetriesNeverResen
 	// admissionRank). No unread therefore says that every read asked has been answered and its
 	// fact applied, and that a pass over the records as they stand asks for none. The board's
 	// decision has no hidden inputs (testrank.Decision), so no expiry, itself a pass, follows it.
-	if !testwait.Holds(30*time.Second, testwait.Poll, func() bool {
-		passes.mu.Lock()
-		defer passes.mu.Unlock()
-		return passes.owed <= passes.paid
-	}) {
-		t.Fatalf("the daemon still owes an admission pass before the tree of %s is written", failed)
-	}
 	settled(t, d, "answer every delivery rank read it asked for", func(s api.State) bool {
 		return s.Admission.Rank != nil && s.Admission.Rank.Unread == nil
 	})
