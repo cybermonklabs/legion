@@ -544,7 +544,7 @@ func TestSendCoreGivesNoVerdictForAnAnswerReadAfterItsConnectionDropped(t *testi
 	}
 }
 
-// heldReconnectWait is the reconnect wait (WithReconnectWait) of a client whose row must see
-// nats.go make no reconnect attempt of its own: an hour, past every test binary's -timeout, so
-// nats.go dials again only when the row forces the attempt (Conn.ForceReconnect).
+// heldReconnectWait is the configured hour between nats.go's reconnect attempts (WithReconnectWait).
+// The row forces attempts with Conn.ForceReconnect rather than waiting for the hour. This finite
+// delay does not rule out automatic attempts in longer or unbounded runs.
 const heldReconnectWait = time.Hour

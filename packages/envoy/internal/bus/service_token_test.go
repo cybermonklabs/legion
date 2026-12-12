@@ -64,8 +64,8 @@ func unsignedToken(issued, expiry time.Time) string {
 // (serviceTokenAdmissionsOf). From that record it requires exactly one probe admitted; after
 // Dial, exactly one connection of the client's own admitted, the one whose server-assigned client
 // ID the client is on at the end; and that probe taken before every connection the client made
-// after Dial (the server numbers its connections in the order it takes them), so the keeper
-// reconnected only once its probe was admitted. It also requires that no call after Dial presented
+// after Dial (the server numbers its connections in the order it takes them). The IDs prove server
+// acceptance order, not authorization completion order. It also requires that no call after Dial presented
 // the first token to the auth service: the file only ever holds the two tokens, so each client the
 // server admitted after Dial presented the later one. The first token is counted from after Dial,
 // since Dial tries its connect again after a failed try (connectTrying), which presents it once
@@ -191,6 +191,7 @@ func TestAServiceTokenClientReconnectsBeforeItsTokenLapses(t *testing.T) {
 	require.Len(t, admissions.probes, 1, "the server admits exactly one probe of the keeper: %+v", admissions)
 	require.Equal(t, []uint64{current}, admissions.reconnects,
 		"after Dial the server admits exactly one connection of the client, the one it is on at the end: %+v", admissions)
+	// Client IDs order server acceptance, not authorization completion.
 	require.Less(t, admissions.probes[0], admissions.tries[0],
 		"the server takes the probe it admitted before every connection the client makes after Dial: %+v", admissions)
 }

@@ -24,13 +24,11 @@ const generationKey = "dispatch.stream-generation"
 // rawJetStream is a JetStream context on a plain connection to url, which ensures nothing, for a
 // row that needs each of its requests answered: one that plays another build's process with it,
 // sets up or reads a stream through it, or hands it to the code under test. The connection is
-// testnats.Connect's, which waits for the server and its JetStream to answer with no dial timeout
-// of the test's own, and closes when the test ends. Its requests wait to the test's give-up
-// (testnats.MaxWait): a fixed wait, nats.go's own 5 s or testnats.Cluster.JetStream's 10 s, is a
-// margin a loaded runner can pass, and a request the server answers after it would fail a correct
-// row on a timeout nobody made. A request the server leaves unanswered ends at that give-up.
-// testnats' own waits on a stream (AwaitSettledStream and the like) bound each read they send
-// again themselves, whatever this context's wait.
+// testnats.Connect's and closes when the test ends. testnats.MaxWait samples its duration when
+// this context is constructed; each request using the default reuses that duration, not an
+// absolute give-up time. With a test deadline, a later request can therefore wait past the shared
+// give-up. A fixed wait, nats.go's own 5 s or testnats.Cluster.JetStream's 10 s, is a margin a
+// loaded runner can pass, so it could fail a correct row on an answer that merely arrived late.
 func rawJetStream(t *testing.T, url string) nats.JetStreamContext {
 	t.Helper()
 	conn := testnats.Connect(t, url)

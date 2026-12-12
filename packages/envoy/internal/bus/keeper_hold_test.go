@@ -16,8 +16,8 @@ import (
 // keeper's own, which nothing but the test moves. The keeper keeps the default period
 // (defaultKeepInterval) and runs a pass only when the test moves its clock to the period it armed
 // (keeperPasses, awaitKeptBy, startNextPass), so no pass comes on a span of the wall clock. Each
-// call is a fake of its own: two keepers on one fake would arm their periods on it side by side,
-// and a move to the earliest would drive one of them only.
+// call makes a separate fake so the test can advance the keepers independently. A shared fake
+// would fire every timer due at the new time, including multiple keepers' timers due together.
 func keptOnFake() ConnectOption {
 	return WithKeepClock(clocktest.New(time.Now()))
 }

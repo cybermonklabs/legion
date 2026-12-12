@@ -150,6 +150,9 @@ func TestReadKeptRoleCursorAnswersTheCursorTheStreamHolds(t *testing.T) {
 	if !read.Written.Equal(stored.Time) {
 		t.Fatalf("the cursor reads as stored at %s, want %s, the time the stream stored its message at sequence %d: the claim's age is measured from it", read.Written, stored.Time, seq)
 	}
+	if !read.Cursor.ClaimOutstanding(read.Written, func() time.Time { return read.Written }) {
+		t.Fatal("the claimed cursor is not outstanding at its stored time, want a lane the walk holds")
+	}
 
 	confirmed, err := json.Marshal(bus.KeptRoleCursor{Kept: 18})
 	if err != nil {

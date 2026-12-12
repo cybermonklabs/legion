@@ -66,8 +66,9 @@ type reconnectMoments struct {
 // cutAndAwaitReconnect cuts every link of relay once its dropped request is out, waits until conn
 // has reconnected through it, and returns when the wait read the reconnect (reconnectMoments). A
 // row times what follows the reconnect from notYet, as the answer's lostRequestAfterReconnect, and
-// the reconnect itself to seen, as a quarter of a read's bound: neither bound is looser for the
-// wait's pace than one read at the reconnect itself, and each is at most one pace stricter.
+// the reconnect itself to seen, as a quarter of a read's bound. These bases make both checks
+// conservative: conn.Stats can block on nats.go's connection lock through the handshake, so the
+// difference from the reconnect can include that wait as well as the polling pace.
 //
 // The wait reads the reconnect as the first rise of conn's reconnect count, which nats.go makes as
 // an attempt's dial connects, before its handshake (nats.go v1.55.0 doReconnect). So before the cut
