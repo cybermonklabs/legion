@@ -1,4 +1,8 @@
-load("//bazel/go:defs.bzl", "go_library", "go_test")
+load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
+
+# The read fence's walk of the daemon module's source (fence_test.go): claimwalk loads every
+# package of the module with go list, which runs as record_project_reads_test (below).
+_SOURCE_WALK = ["TestEveryProjectReadOfTreeStateRefusesUnderATreeScope"]
 
 go_library(
     name = "record",
@@ -18,6 +22,7 @@ go_library(
         "design_news_store.go",
         "dispatch_issues.go",
         "fact_writes.go",
+        "fence_classes.go",
         "forward_merge.go",
         "gate_basis.go",
         "gate_publish.go",
@@ -123,6 +128,7 @@ go_test(
         "dispatch_issues_test.go",
         "export_test.go",
         "fact_writes_test.go",
+        "fence_test.go",
         "gate_basis_test.go",
         "gate_publish_test.go",
         "hash_gate_test.go",
@@ -223,6 +229,11 @@ go_test(
         "worker_claim_test.go",
         "workspace_no_reader_test.go",
     ],
+    # The walk of the module's source is record_project_reads_test's.
+    args = [
+        "-test.skip",
+        anchored(_SOURCE_WALK),
+    ],  # keep
     data = [
         "//packages/contracts:files_fixtures_dispatch_results_any",  # keep
         "//packages/daemon:tree",  # keep
@@ -252,12 +263,43 @@ go_test(
         "//packages/daemon/internal/testpg/pgplan",
         "//packages/daemon/internal/testpg/testdb",
         "//packages/daemon/internal/testwait",
+        "//packages/daemon/internal/textcheck/claimwalk",
         "//packages/daemon/internal/treelifecycle",
+        "//packages/daemon/internal/treelock",
         "//packages/envoy/dispatchbody",
         "//packages/envoy/lockwaittest",
+        "//packages/envoy/testcheckout",
         "@com_github_google_uuid//:uuid",
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgconn",
         "@com_github_jackc_pgx_v5//pgxpool",
+    ],
+)
+
+# The read fence's walk of the daemon module's source: claimwalk.WalkTables runs packages.Load of
+# every package of the module, outside the sandbox and in the checkout (testcheckout), with the data
+# textcheck's textcheck_claims_walk_test gives the same load; the load and the walk of 57 tables
+# take minutes. The test also calls the fenced reads on the Postgres server the job runs.
+# keep
+go_test_part(
+    name = "record_project_reads_test",
+    timeout = "long",
+    of = "record_test",
+    args = [
+        "-test.run",
+        anchored(_SOURCE_WALK),
+    ],
+    data = [
+        "//:go.work",
+        "//:go.work.sum",
+        "//packages/daemon:tree",
+        "//packages/envoy:tree",
+        "//tools:go.mod",
+        "//tools:go.sum",
+    ],
+    tags = [
+        "external",
+        "no-sandbox",
+        "requires-network",
     ],
 )
