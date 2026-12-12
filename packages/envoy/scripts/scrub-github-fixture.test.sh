@@ -429,6 +429,15 @@ EOF
 scrub bare-host-after-url
 judge "$([ "$(refused bare-host-after-url '.body: a host outside a URL or an email (corp.mycompany.com)')" = 0 ] && [ "$(refused bare-host-after-url '.body: a host outside a URL or an email (internal.mycorp.io)')" = 0 ] && [ "$(refused bare-host-after-url '.body: a host outside a URL or an email (example.invalid\.corp-internal\.mycompany\.com)')" = 0 ] && echo 0 || echo 1)" \
   "4: the rest of a host after a URL's host that ends at a backtick, a ] or an escaped period is refused, naming its field" "$(seen bare-host-after-url)"
+# A host outside a URL, an email or a git address is refused under any public suffix, not only
+# under the ones the scrub's own list names.
+for row in 'cc-host see mycompany.de for details|mycompany.de' 'cc-www see https://github.com/x then www.evil.de|evil.de' 'cc-scheme-relative //evil.de/x|evil.de' 'cc-newline see https://github.com/x\n.corp.mycompany.de|corp.mycompany.de' 'cc-file see notes.md|notes.md'; do
+  name=${row%% *} rest=${row#* } text=${rest%|*} host=${rest##*|}
+  printf '{"body":"%s"}\n' "$text" >"$WORK/$name.in"
+  scrub "$name"
+  judge "$([ "$(cat "$WORK/$name.exit")" = 1 ] && [ ! -s "$WORK/$name.out" ] && grep '^scrub-github-fixture: refused: \.body: ' "$WORK/$name.err" | grep -qF "$host" && echo 0 || echo 1)" \
+    "4: a host under any public suffix outside a URL, an email or a git address is refused, naming its field and host ($host in: $text)" "$(seen "$name")"
+done
 # A URL in a code span, in brackets or before a sentence's full stop leaves no host behind.
 cat >"$WORK/url-closing.in" <<'EOF'
 {"t":"see `https://github.com/x`, [https://github.com] and https://github.com."}

@@ -124,6 +124,11 @@ func TestTheGeneratorRefusesARealHost(t *testing.T) {
 		{name: "a host after a URL's port and a }", file: "issue_comment-created.json", old: "You are totally right!", new: "see ssh://git@example.invalid:8443}/x", names: []string{".comment.body", "(example.invalid:8443})"}},
 		{name: "a host after an email's host and a }", file: "issue_comment-created.json", old: "You are totally right!", new: "mail scrubbed-login-1@example.invalid}x now", names: []string{".comment.body", "(example.invalid}x)"}},
 		{name: "a git address's host that runs on in a -", file: "issue_comment-created.json", old: "You are totally right!", new: "clone git@example.invalid-.corp.mycompany.com now", names: []string{".comment.body", "(example.invalid-.corp.mycompany.com)", "(corp.mycompany.com)"}},
+		{name: "a bare host under a country suffix", file: "issue_comment-created.json", old: "You are totally right!", new: "see mycompany.de for details", names: []string{".comment.body", "mycompany.de"}},
+		{name: "a www host under a country suffix after a URL", file: "issue_comment-created.json", old: "You are totally right!", new: "see https://example.invalid/x then www.evil.de", names: []string{".comment.body", "evil.de"}},
+		{name: "a scheme-relative URL's host under a country suffix", file: "issue_comment-created.json", old: "You are totally right!", new: "//evil.de/x", names: []string{".comment.body", "evil.de"}},
+		{name: "a host under a country suffix after a URL and a newline", file: "issue_comment-created.json", old: "You are totally right!", new: `see https://example.invalid/x\n.corp.mycompany.de`, names: []string{".comment.body", "corp.mycompany.de"}},
+		{name: "a file name under a public suffix that no exemption names", file: "issue_comment-created.json", old: "You are totally right!", new: "see notes.md", names: []string{".comment.body", "notes.md"}},
 	})
 }
 
