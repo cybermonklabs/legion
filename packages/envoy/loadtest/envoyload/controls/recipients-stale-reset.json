@@ -1,0 +1,17 @@
+{
+  "$comment": "A reader copy of h-v-recipients' row C3 (loadtest/envoyload/COUNTERS.md, \"The thirteen census and freshness copies\"). envoy-judge -copy recipients-stale-reset changes the saved fields of an immutable successful same-head h-v-recipients record's comparison.census as the transformation says, leaving the evidence the writer recorded; the real reader derives those fields again from that evidence and fails the copy's clause. The copy is derived, never a capture.",
+  "schema": 1,
+  "id": "recipients-stale-reset",
+  "kind": "reader_copy",
+  "check": "h-v-recipients",
+  "row": "C3",
+  "expected_clause": "recipients.record-loss",
+  "source": {
+    "record": "results.json",
+    "section": "comparison.census"
+  },
+  "transformation": {
+    "op": "stale_reset",
+    "description": "State the first record-only loss segment's U as the U of the segment before it: the pre-reset U reused in the new segment."
+  }
+}

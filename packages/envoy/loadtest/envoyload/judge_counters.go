@@ -69,11 +69,7 @@ var alertClauses = []string{
 // countersClauseOwners names, for each clause no series row and no alert row decides, the file
 // whose reader of a section of the record gives its verdict, or why comparison-v1 holds no field
 // for it yet. Its detail is the incomplete verdict until that reader is registered.
-var countersClauseOwners = map[string]string{
-	"recipients.eligibility":    "census_compare.go, from comparison.census",
-	"recipients.full-erasure":   "census_compare.go, from comparison.census",
-	"traffic.binding-freshness": "binding_gauges.go, from comparison.binding_gauges",
-}
+var countersClauseOwners = map[string]string{}
 
 // CountersClauseReader gives one clause's verdict from a section of the record.
 type CountersClauseReader func(*ComparisonRecord) ClauseVerdict

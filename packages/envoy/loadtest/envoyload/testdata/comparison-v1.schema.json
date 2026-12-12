@@ -1293,9 +1293,9 @@
       }
     },
     "census": {
-      "$comment": "H10B's census comparison: the authoritative harness reads of the committed record, each program's observations, per-identity completion, segments and resets.",
+      "$comment": "H10B's census comparison (census_compare.go): the authoritative harness reads of the committed record, each program's observations, per-identity completion, segments, resets by process generation and C1's eligibility evidence. Its writer fills every derived field with CensusComparison.Derive, and each reader derives them again from the evidence and fails a record that states otherwise.",
       "type": "object",
-      "required": ["build_kind", "authoritative", "observations", "completion", "segments", "resets", "verdict"],
+      "required": ["build_kind", "authoritative", "observations", "completion", "segments", "resets", "eligibility", "verdict"],
       "properties": {
         "build_kind": { "enum": ["normal", "tagged"] },
         "authoritative": {
@@ -1374,18 +1374,31 @@
         "completion": {
           "type": "object",
           "additionalProperties": false,
-          "required": ["fence_sequence", "identities", "complete"],
+          "required": ["fence_sequence", "stream", "identities", "complete"],
           "properties": {
             "fence_sequence": { "$ref": "#/$defs/count" },
+            "stream": {
+              "$comment": "The harness's read of the notification stream at the fence: with no identity, retained data proves the consumer empty, never a completion.",
+              "oneOf": [
+                { "type": "null" },
+                {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": ["read_at", "first_seq", "last_seq"],
+                  "properties": { "read_at": { "$ref": "#/$defs/time" }, "first_seq": { "$ref": "#/$defs/count" }, "last_seq": { "$ref": "#/$defs/count" } }
+                }
+              ]
+            },
             "identities": {
               "type": "array",
               "items": {
                 "type": "object",
                 "additionalProperties": false,
-                "required": ["stream", "stream_seq", "source", "state", "covered_by_revision", "left_awaited", "removal_proof"],
+                "required": ["stream", "stream_seq", "family", "source", "state", "covered_by_revision", "left_awaited", "removal_proof", "failed_read"],
                 "properties": {
                   "stream": { "type": "string", "minLength": 1 },
                   "stream_seq": { "type": "integer", "minimum": 1 },
+                  "family": { "type": "string", "minLength": 1 },
                   "source": { "enum": ["scripted", "background"] },
                   "state": { "enum": ["pending", "counted", "removed"] },
                   "covered_by_revision": { "$ref": "#/$defs/nullable_count" },
@@ -1396,13 +1409,26 @@
                       {
                         "type": "object",
                         "additionalProperties": false,
-                        "required": ["kind", "object", "commit_revision", "nonce"],
+                        "required": ["kind", "answer", "object", "commit_revision", "nonce"],
                         "properties": {
                           "kind": { "enum": ["no_message", "first_sequence", "next_get"] },
+                          "answer": { "enum": ["no_message", "below_first_sequence", "next_get_past", "timeout", "denied", "error"] },
                           "object": { "$ref": "#/$defs/object_ref" },
                           "commit_revision": { "$ref": "#/$defs/count" },
                           "nonce": { "type": "string", "pattern": "^[A-Z2-7]{26}$" }
                         }
+                      }
+                    ]
+                  },
+                  "failed_read": {
+                    "$comment": "A stream read of a removed sequence that proved nothing: a failed reconciliation, which leaves the identity pending and the comparison incomplete.",
+                    "oneOf": [
+                      { "type": "null" },
+                      {
+                        "type": "object",
+                        "additionalProperties": false,
+                        "required": ["answer", "read_at"],
+                        "properties": { "answer": { "enum": ["timeout", "denied", "error"] }, "read_at": { "$ref": "#/$defs/time" } }
                       }
                     ]
                   }
@@ -1427,7 +1453,6 @@
           "type": "array",
           "items": {
             "type": "object",
-            "additionalProperties": false,
             "required": [
               "index",
               "stream_identity",
@@ -1436,12 +1461,20 @@
               "baseline_written_at",
               "start",
               "unknown_history_before",
+              "uncounted_start",
               "uncounted_max",
+              "uncounted_increase",
               "repeated_batch",
               "recounted_retained",
               "histogram_increments",
-              "joined_to_previous"
+              "joined_to_previous",
+              "window_frontier",
+              "saved_floor",
+              "first_sequence",
+              "restart",
+              "stream_created_at"
             ],
+            "additionalProperties": false,
             "properties": {
               "index": { "$ref": "#/$defs/count" },
               "stream_identity": { "type": "string", "minLength": 1 },
@@ -1450,18 +1483,22 @@
               "baseline_written_at": { "$ref": "#/$defs/time" },
               "start": { "enum": ["initial", "record_only_loss", "full_erasure", "same_sequence_new_time"] },
               "unknown_history_before": { "type": "boolean" },
+              "uncounted_start": { "$ref": "#/$defs/nullable_count" },
               "uncounted_max": { "oneOf": [{ "type": "null" }, { "$ref": "#/$defs/counter_value" }] },
+              "uncounted_increase": { "$ref": "#/$defs/nullable_count" },
               "repeated_batch": {
                 "oneOf": [
                   { "type": "null" },
                   {
                     "type": "object",
                     "additionalProperties": false,
-                    "required": ["pin_id", "identities", "cause"],
+                    "required": ["pin_id", "identities", "cause", "first_seq", "last_seq"],
                     "properties": {
                       "pin_id": { "type": "string", "minLength": 1 },
                       "identities": { "type": "integer", "minimum": 1, "maximum": 256 },
-                      "cause": { "enum": ["kill", "hold_expiring_pause", "leader_move_before_commit"] }
+                      "cause": { "enum": ["kill", "hold_expiring_pause", "leader_move_before_commit"] },
+                      "first_seq": { "type": "integer", "minimum": 1 },
+                      "last_seq": { "type": "integer", "minimum": 1 }
                     }
                   }
                 ]
@@ -1483,13 +1520,39 @@
                   }
                 }
               },
-              "joined_to_previous": { "const": false }
+              "joined_to_previous": { "const": false },
+              "window_frontier": { "$ref": "#/$defs/nullable_count" },
+              "saved_floor": { "$ref": "#/$defs/nullable_count" },
+              "first_sequence": { "$ref": "#/$defs/nullable_count" },
+              "restart": {
+                "$comment": "The host bracket of the restart that opened the segment: T1 just before it, T2 just after both listeners served the new baseline.",
+                "oneOf": [
+                  { "type": "null" },
+                  {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": ["t1", "t2"],
+                    "properties": { "t1": { "$ref": "#/$defs/time" }, "t2": { "$ref": "#/$defs/time" } }
+                  }
+                ]
+              },
+              "stream_created_at": { "$ref": "#/$defs/nullable_time" }
             },
             "allOf": [
               {
                 "$comment": "A full erasure starts with unknown earlier coverage and recovers no history.",
                 "if": { "properties": { "start": { "const": "full_erasure" } }, "required": ["start"] },
-                "then": { "properties": { "unknown_history_before": { "const": true } } }
+                "then": { "properties": { "unknown_history_before": { "const": true }, "first_sequence": { "type": "integer" } } }
+              },
+              {
+                "$comment": "The unchanged sequence at a new time is a full erasure that removed no message.",
+                "if": { "properties": { "start": { "const": "same_sequence_new_time" } }, "required": ["start"] },
+                "then": { "properties": { "unknown_history_before": { "const": true }, "first_sequence": { "type": "integer" }, "restart": { "type": "object" } } }
+              },
+              {
+                "$comment": "A record-only loss starts at the surviving census durable's saved floor.",
+                "if": { "properties": { "start": { "const": "record_only_loss" } }, "required": ["start"] },
+                "then": { "properties": { "unknown_history_before": { "const": false }, "saved_floor": { "type": "integer" } } }
               }
             ]
           }
@@ -1500,14 +1563,49 @@
           "items": {
             "type": "object",
             "additionalProperties": false,
-            "required": ["instance_id", "start_value", "end_value", "increment"],
+            "required": ["instance_id", "segment", "start_value", "end_value", "increment"],
             "properties": {
               "instance_id": { "type": "string", "minLength": 1 },
+              "segment": { "$ref": "#/$defs/count" },
               "start_value": { "$ref": "#/$defs/nullable_number" },
               "end_value": { "$ref": "#/$defs/nullable_number" },
               "increment": { "$ref": "#/$defs/nullable_count" }
             }
           }
+        },
+        "eligibility": {
+          "$comment": "C1's evidence: the case's record (census_cases.go's EligibilityEvidence), the tagged listeners it read, the comparison's first metric read, and each published message's session recipients as the census observed them.",
+          "oneOf": [
+            { "type": "null" },
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["evidence", "listeners", "first_metric_read_at", "messages"],
+              "properties": {
+                "evidence": {
+                  "type": "object",
+                  "required": ["fixtures", "seeded_sha256", "private_before", "private_after", "readiness", "declared", "declared_at", "published"]
+                },
+                "listeners": { "type": "array", "items": { "type": "string", "minLength": 1 } },
+                "first_metric_read_at": { "$ref": "#/$defs/nullable_time" },
+                "messages": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": ["subject", "stream_seq", "family", "count_delta", "sum_delta"],
+                    "properties": {
+                      "subject": { "type": "string", "minLength": 1 },
+                      "stream_seq": { "type": "integer", "minimum": 1 },
+                      "family": { "type": "string", "minLength": 1 },
+                      "count_delta": { "$ref": "#/$defs/nullable_number" },
+                      "sum_delta": { "$ref": "#/$defs/nullable_number" }
+                    }
+                  }
+                }
+              }
+            }
+          ]
         },
         "verdict": { "$ref": "#/$defs/verdict" }
       }
@@ -1524,7 +1622,7 @@
       ]
     },
     "binding_gauges": {
-      "$comment": "H10C's evidence for each process generation: positive binding-read evidence, results that refresh nothing, the metric clock's moves, the expected and served contributions, and the checks that delivery ownership and the real clocks did not change.",
+      "$comment": "H10C's evidence for each process generation (binding_gauge_cases.go, binding_gauges.go): positive binding-read evidence, results that refresh nothing, the metric clock's moves, the expected and served contributions, and the checks that delivery ownership and the real clocks did not change. The readers derive each expected contribution's freshness again from the positive reads, measured from each read's start on the process's metric clock, never from a stamp the collector wrote.",
       "type": "object",
       "required": ["processes", "verdict"],
       "properties": {
