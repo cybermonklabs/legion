@@ -1,3 +1,5 @@
+import { replaceEqualDeep } from "@tanstack/react-query";
+
 import type {
   Actor,
   ArtifactBlock,
@@ -15,14 +17,27 @@ import type {
   ReferenceTarget,
 } from "../../api/types";
 import { storedReading } from "../decision-card/stored-reading";
-import type { ReferenceNameReading } from "../refs/reference-names";
+import type { PublishedReferences, ReferenceNameReading } from "../refs/reference-names";
 import type { TextSource } from "../refs/text-references";
 import { firstWordedBlock, wordsOf } from "../refs/tree-fragment";
 import { isThreadsOnly } from "./agents-only";
 import type { GapKind, NodeState, NodeType } from "./page-words";
 import { titleReading } from "./statement-rules";
-import { treeContext } from "./target-naming";
-import { type Draft, treeDrafts } from "./tree-drafts";
+import {
+  type ContextRecall,
+  contextRecall,
+  type TreeContext,
+  targetNaming,
+  treeContext,
+} from "./target-naming";
+import { type Draft, DraftRecall, ItemDrafts, treeDrafts } from "./tree-drafts";
+import {
+  Generations,
+  RememberedByText,
+  RememberedLast,
+  sameFields,
+  sameItems,
+} from "./tree-recall";
 
 /**
  * The issue's node tree, built from the page's reads and nothing else.
@@ -31,7 +46,9 @@ import { type Draft, treeDrafts } from "./tree-drafts";
  * root node. It sends no request, reads no document's text and holds no React, so the fold
  * (`tree-fold.ts`), the rows (`IssueTree.tsx`) and the unit tests all read the same model. The
  * placement and the names are that one function with that one input, so the day the chain read
- * lands it is the only thing that changes.
+ * lands it is the only thing that changes. The page builds the same tree through
+ * `IssueTreeBuilder`, which builds it again as each read answers and makes only what that answer
+ * changed.
  *
  * ## The spine
  *
@@ -418,6 +435,32 @@ export interface DocumentBlocks {
 export type TreeAsk = Omit<Ask, "answer" | "options" | "resolution"> &
   Pick<AskWithTrees, "answer" | "options" | "question_tree" | "resolution">;
 
+/** What the tree reads of the issue read: its key, title and author, its documents and the part
+ *  each plays, its children and its open questions. It reads no other field of it, so an answer
+ *  of the issue read that changes none of these - a status, a claim, the sequence of its events,
+ *  which every event of the issue moves - changes no node (`TreeRecall`). */
+export type TreeIssue = Pick<
+  IssueDetails,
+  | "artifacts"
+  | "children"
+  | "created_at"
+  | "created_by"
+  | "key"
+  | "open_asks"
+  | "plan_artifact_id"
+  | "primary_artifact_id"
+  | "title"
+  | "verification_artifact_id"
+>;
+
+/** The issue as its documents, chips and decisions are named from it: every field of it the tree
+ *  reads but its open questions, which move each time a question is asked or answered and which
+ *  only the asks read (`TreeRecall.frame`). */
+export type IssueFrame = Omit<TreeIssue, "open_asks">;
+
+/** A comment as the tree reads it, with the server's reading of its body. */
+export type TreeComment = Comment & Pick<CommentWithTrees, "body_tree">;
+
 /** The page's reads, as one value. Every field but the issue is optional, because the tree draws
  *  from the reads that have answered rather than waiting for the last of them. */
 export interface IssueTreeReads {
@@ -432,10 +475,10 @@ export interface IssueTreeReads {
    *  node its `part_of` reaches (`addReadingParents`). */
   readonly decisions?: IssueDecisions;
   /** The issue's comments, each a node of the tree (`addTurns`), with each body's reading. */
-  readonly comments?: readonly (Comment & Pick<CommentWithTrees, "body_tree">)[];
+  readonly comments?: readonly TreeComment[];
   /** One entry per document of the issue whose blocks the page has read. */
   readonly documents?: readonly DocumentBlocks[];
-  readonly issue: IssueDetails;
+  readonly issue: TreeIssue;
   /** The issue's messages with their replies, each a node of the tree (`addTurns`) but those of a
    *  thread only Threads draws (`buildIssueTree`). */
   readonly messages?: readonly MessageRead[];
@@ -568,7 +611,8 @@ export function firstBlockWordsRaw(reading: DisplayTree): string {
 }
 
 /**
- * The issue's whole tree, from the reads it was given.
+ * The issue's whole tree, from the reads it was given, every value of it made anew: the build
+ * each of an `IssueTreeBuilder`'s builds equals.
  *
  * A message thread only Threads draws - a thread between agents, an agent's note no person
  * answered (`agents-only.ts`'s `isThreadsOnly`) - is no node of it, neither its root nor any
@@ -577,10 +621,275 @@ export function firstBlockWordsRaw(reading: DisplayTree): string {
  * (`targetNaming`), so a chip and a link name one target from the same reads.
  */
 export function buildIssueTree(reads: IssueTreeReads): TreeNode {
-  const context = treeContext(reads);
-  const messages = reads.messages?.filter((thread) => !isThreadsOnly(thread));
-  const outline = messages === undefined ? reads : { ...reads, messages };
-  return assemble(reads.issue, [...treeDrafts(outline, context).values()], context.chipOf);
+  return new IssueTreeBuilder(new TreeRecall(false)).tree(reads);
+}
+
+/**
+ * The issue's tree, built again as the page's reads answer, each build equal to the whole build
+ * of the same reads (`buildIssueTree`) and making only what changed since the build before.
+ *
+ * A build first takes its reads as the builds before took them (`TreeRecall`): a read that
+ * answers with what it held before, or with a few of its items changed, hands the build the
+ * objects it had for everything that did not change, and an issue read whose open questions
+ * alone moved hands it the issue its documents and chips were named from (`IssueFrame`). Then it
+ * runs the whole build's own steps, each through what the builds before kept: the context's chip
+ * and excerpt of each answered target (`ContextRecall`), the draft of each item of a read, which
+ * the issue's builds share where it reads no name (`ItemDrafts`), and each changed copy of a
+ * draft (`DraftRecall`), and each node by its parent and its id (`AssemblyRecall`). So one
+ * answer drafts again only the items it changed and what those change in turn - a check's new
+ * result, the check, its node and each node above it - and every other draft and node is the
+ * object the build before made. The steps still walk the reads and the drafts once to find what
+ * changed, and none parses, formats or orders anything that did not. A build given the reads of
+ * the build before answers its tree as it is, so the consumers of one issue's tree that share a
+ * builder share one computation of each answer (`useIssueTree.ts`'s `sharedTree`).
+ */
+export class IssueTreeBuilder {
+  readonly #assembly: AssemblyRecall;
+  readonly #context;
+  readonly #drafts: DraftRecall;
+  #last: { readonly reads: IssueTreeReads; readonly root: TreeNode } | undefined = undefined;
+  readonly #outline;
+  readonly #recall: TreeRecall;
+
+  /** A builder that keeps what `recall` keeps, which the issue's other builders may share. */
+  constructor(recall: TreeRecall) {
+    this.#recall = recall;
+    this.#assembly = new AssemblyRecall(recall.keeps);
+    this.#context = new RememberedLast(recall.keeps, buildContext);
+    this.#drafts = new DraftRecall(recall.keeps, recall.drafts);
+    this.#outline = new RememberedLast(recall.keeps, outlineMessages);
+  }
+
+  /** The tree of `given`, which is `buildIssueTree(given)`. */
+  tree(given: IssueTreeReads): TreeNode {
+    const reads = this.#recall.reads(given);
+    const last = this.#last;
+    if (last !== undefined && sameFields(READ_FIELDS, last.reads, reads)) return last.root;
+    this.#assembly.turn();
+    const frame = this.#recall.frame(reads.issue);
+    const context = this.#context.of(
+      frame,
+      reads.documents,
+      reads.targets,
+      reads.viewer,
+      this.#recall.context
+    );
+    const messages = this.#outline.of(reads.messages);
+    const outline = messages === undefined ? reads : { ...reads, messages };
+    const drafts = treeDrafts(outline, frame, context, this.#drafts);
+    const root = assemble(reads.issue, [...drafts.values()], context.chipOf, this.#assembly);
+    this.#last = { reads, root };
+    return root;
+  }
+}
+
+/** The context of one build (`treeContext`), each answered target's chip and excerpt the one
+ *  `recall` keeps. */
+function buildContext(
+  issue: IssueFrame,
+  documents: readonly DocumentBlocks[] | undefined,
+  targets: readonly ReferenceTarget[] | undefined,
+  viewer: string | undefined,
+  recall: ContextRecall
+): TreeContext {
+  return treeContext({ documents, issue, targets, viewer }, recall);
+}
+
+/** The message threads the outline draws: every one but those only Threads draws. */
+function outlineMessages(messages: readonly MessageRead[] | undefined): MessageRead[] | undefined {
+  return messages?.filter((thread) => !isThreadsOnly(thread));
+}
+
+/** Each read of the page's reads, held or not, which a value of it names every one of. */
+type EveryRead = { readonly [Field in keyof Required<IssueTreeReads>]: IssueTreeReads[Field] };
+
+/** Every read of the page's reads, each one, as the record's type holds it. */
+const READS: Readonly<Record<keyof IssueTreeReads, true>> = {
+  asks: true,
+  comments: true,
+  coverage: true,
+  decisions: true,
+  documents: true,
+  issue: true,
+  messages: true,
+  results: true,
+  targets: true,
+  viewer: true,
+};
+
+const READ_FIELDS = Object.keys(READS) as (keyof IssueTreeReads)[];
+
+/** Every field of the issue read the tree reads (`TreeIssue`), each one, as the record's type
+ *  holds it. */
+const TREE_ISSUE: Readonly<Record<keyof TreeIssue, true>> = {
+  artifacts: true,
+  children: true,
+  created_at: true,
+  created_by: true,
+  key: true,
+  open_asks: true,
+  plan_artifact_id: true,
+  primary_artifact_id: true,
+  title: true,
+  verification_artifact_id: true,
+};
+
+const TREE_ISSUE_FIELDS = Object.keys(TREE_ISSUE) as (keyof TreeIssue)[];
+
+/** Every field of the issue read its documents, chips and decisions are named from
+ *  (`IssueFrame`): each one the tree reads but its open questions. */
+const FRAME_FIELDS = TREE_ISSUE_FIELDS.filter(
+  (field): field is keyof IssueFrame => field !== "open_asks"
+);
+
+/** A read as it was last given and as the builds took it (`TreeRecall`). */
+interface KeptRead {
+  readonly given: unknown;
+  readonly same: unknown;
+}
+
+/**
+ * What the builds of one issue's tree keep for the next (`IssueTreeBuilder`), shared by the
+ * builds of the tree before its names and with them, and by the names the page publishes
+ * (`naming`).
+ *
+ * Each read as the builds last took it: an answer that holds what the one before held is that
+ * same object, and so is each part of it that did not change (`replaceEqualDeep`), whatever
+ * objects the read handed in. Each surface that reads the tree has observers of its own, and so
+ * does each mount of one: an answer they share is one object, but the blocks of the documents
+ * come to each observer in a list of its own, so without this a build for another surface would
+ * keep nothing it kept by an item of those lists. Each answered target is kept by its reference
+ * while the latest names answers hold it, so a target two names reads answer alike is one
+ * object. The issue is the one the builds took last where every field the tree reads is the same
+ * (`TreeIssue`), since every event of the issue moves a field it does not read, and its frame
+ * the one they took last where every field but its open questions is (`IssueFrame`). It also
+ * holds what each build's context keeps for the next (`ContextRecall`) and the drafts the
+ * issue's builds share (`ItemDrafts`). One that keeps nothing hands each read on as it is given.
+ */
+export class TreeRecall {
+  /** What each build's context keeps for the next (`treeContext`). */
+  readonly context: ContextRecall;
+  /** The drafts every build of the issue's tree shares, whatever names it is built with. */
+  readonly drafts: ItemDrafts;
+  /** Whether it keeps anything. */
+  readonly keeps: boolean;
+  #frame: IssueFrame | undefined = undefined;
+  #issue: TreeIssue | undefined = undefined;
+  #lastTargetList: readonly ReferenceTarget[] | undefined = undefined;
+  readonly #naming;
+  /** Each read as it was last given and as the builds took it, by its field. */
+  readonly #reads = new Map<keyof IssueTreeReads, KeptRead>();
+  /** Each answered target as the builds take it, by the target a read handed in. */
+  readonly #targets = new WeakMap<ReferenceTarget, ReferenceTarget>();
+  /** The answered target the builds took last for each reference, of the latest two names
+   *  answers (`Generations`), so a target no answer holds any longer is let go. */
+  readonly #targetsByReference = new Generations<ReferenceTarget>();
+  /** Each list of answered targets as the builds take it, by the list a read handed in. */
+  readonly #targetLists = new WeakMap<readonly ReferenceTarget[], readonly ReferenceTarget[]>();
+
+  constructor(keeps: boolean) {
+    this.keeps = keeps;
+    this.context = contextRecall(keeps);
+    this.drafts = new ItemDrafts(keeps);
+    this.#naming = new RememberedLast(keeps, publishedNames);
+  }
+
+  /** The reads as the builds take them (`TreeRecall`). */
+  reads(given: IssueTreeReads): IssueTreeReads {
+    if (!this.keeps) return given;
+    const reads: EveryRead = {
+      asks: this.#same("asks", given.asks),
+      comments: this.#same("comments", given.comments),
+      coverage: this.#same("coverage", given.coverage),
+      decisions: this.#same("decisions", given.decisions),
+      documents: this.#same("documents", given.documents),
+      issue: this.#treeIssue(this.#same("issue", given.issue)),
+      messages: this.#same("messages", given.messages),
+      results: this.#same("results", given.results),
+      targets: given.targets === undefined ? undefined : this.#targetList(given.targets),
+      viewer: given.viewer,
+    };
+    return reads;
+  }
+
+  /** `issue` as the builds name its documents, chips and decisions by it (`IssueFrame`): the one
+   *  they took last where each field of it but its open questions is the one `issue` holds. */
+  frame(issue: TreeIssue): IssueFrame {
+    if (!this.keeps) return issue;
+    this.#frame = this.#kept<IssueFrame>(FRAME_FIELDS, this.#frame, issue);
+    return this.#frame;
+  }
+
+  /** What the page publishes of the names `reads.targets` answered (`targetNaming`), from the
+   *  reads as the builds take them, each chip the one the contexts keep for its target. */
+  naming(
+    reads: Pick<IssueTreeReads, "documents" | "issue" | "targets">
+  ): Omit<PublishedReferences, "asked"> {
+    const same = this.reads(reads);
+    return this.#naming.of(same.documents, this.frame(same.issue), same.targets, this.context);
+  }
+
+  /** `given`, the answer of the read `field`, as the builds take it. */
+  #same<Field extends keyof IssueTreeReads>(
+    field: Field,
+    given: IssueTreeReads[Field]
+  ): IssueTreeReads[Field] {
+    if (given === undefined) return given;
+    const kept = this.#reads.get(field);
+    if (kept !== undefined && kept.given === given) return kept.same as IssueTreeReads[Field];
+    const same = kept === undefined ? given : replaceEqualDeep(kept.same, given);
+    this.#reads.set(field, { given, same });
+    return same;
+  }
+
+  /** `issue` as the builds take it: the issue they took last where each field the tree reads is
+   *  the one `issue` holds (`TreeIssue`). */
+  #treeIssue(issue: TreeIssue): TreeIssue {
+    this.#issue = this.#kept(TREE_ISSUE_FIELDS, this.#issue, issue);
+    return this.#issue;
+  }
+
+  /** `kept` where each of `fields` is the one `given` holds, else `given` itself. */
+  #kept<T>(fields: readonly (keyof T)[], kept: T | undefined, given: T): T {
+    return kept !== undefined && sameFields(fields, kept, given) ? kept : given;
+  }
+
+  /** `given`, a names read's answer, as the builds take it: each target the one they took last
+   *  for its reference where it holds what that one held, and the last list where every target
+   *  is the same. A list not taken before lets go of the targets only older answers held. */
+  #targetList(given: readonly ReferenceTarget[]): readonly ReferenceTarget[] {
+    const known = this.#targetLists.get(given);
+    if (known !== undefined) return known;
+    this.#targetsByReference.turn();
+    const mapped = given.map((target) => this.#target(target));
+    const last = this.#lastTargetList;
+    const same = last !== undefined && sameItems(last, mapped) ? last : mapped;
+    this.#targetLists.set(given, same);
+    this.#lastTargetList = same;
+    return same;
+  }
+
+  #target(given: ReferenceTarget): ReferenceTarget {
+    let same = this.#targets.get(given);
+    if (same === undefined) {
+      const kept = this.#targetsByReference.get(given.ref);
+      same = kept === undefined ? given : replaceEqualDeep(kept, given);
+      this.#targets.set(given, same);
+    }
+    this.#targetsByReference.set(given.ref, same);
+    return same;
+  }
+}
+
+/** What the page publishes of the names `targets` answered (`targetNaming`), each chip the one
+ *  `recall` keeps for its target. */
+function publishedNames(
+  documents: readonly DocumentBlocks[] | undefined,
+  issue: IssueFrame,
+  targets: readonly ReferenceTarget[] | undefined,
+  recall: ContextRecall
+): Omit<PublishedReferences, "asked"> {
+  return targetNaming({ documents, issue, targets }, recall);
 }
 
 /** How many nodes a branch holds below `children`, at any depth. */
@@ -604,11 +913,16 @@ function drawOrder(one: Draft, other: Draft): number {
  * node with its missing parent, it sits under the issue, which is where every node whose parent
  * is absent goes (R4). A draft the issue cannot reach is the same case one step further out,
  * and `bringHome` answers it the same way.
+ *
+ * Each parent's children are put in order, and each node is made, through `recall`
+ * (`AssemblyRecall`), which hands back the node the build before made where nothing it is made
+ * from has changed.
  */
 function assemble(
-  issue: IssueDetails,
+  issue: TreeIssue,
   drafts: readonly Draft[],
-  chipOf: (reference: string) => NodeChip
+  chipOf: (reference: string) => NodeChip,
+  recall: AssemblyRecall
 ): TreeNode {
   const key = issue.key;
   const byParent = new Map<string, Draft[]>();
@@ -634,54 +948,174 @@ function assemble(
       else siblings.push(draft);
     }
   }
-  const childrenOf = (id: string, above: readonly string[]): readonly TreeNode[] =>
-    (byParent.get(id) ?? [])
+  // A parent's children are put in the order the tree draws them before the ones each placement
+  // cannot hold are left out: the order is a sibling's own, so leaving some out first or after
+  // gives the same order, and the one kept for the parent serves each of its placements.
+  const childrenOf = (id: string, above: readonly string[]): readonly TreeNode[] => {
+    const placed = byParent.get(id);
+    if (placed === undefined) return [];
+    return recall.siblings
+      .of(id, placed)
       .filter((child) => child.id !== id && !above.includes(child.id))
-      .sort(drawOrder)
       .map((child) => build(child, id, [...above, id]));
+  };
   const build = (draft: Draft, parent: string, above: readonly string[]): TreeNode => {
-    const children = childrenOf(draft.id, above);
     const parents = placements.get(draft.id) ?? [];
-    const others = parents.filter((one) => one !== parent);
-    return {
-      alsoUnder: others.map((one) => chipOf(references.get(one) ?? one)),
-      ...(draft.answer === undefined ? {} : { answer: draft.answer }),
-      ...(draft.at === undefined ? {} : { at: draft.at }),
-      ...(draft.author === undefined ? {} : { author: draft.author }),
-      children,
-      chips: draft.chips,
-      ...(draft.counts === undefined ? {} : { counts: draft.counts }),
-      ...(draft.decisionBlock === undefined ? {} : { decisionBlock: draft.decisionBlock }),
-      ...(draft.deletedAt === undefined ? {} : { deletedAt: draft.deletedAt }),
-      ...(draft.deletedBy === undefined ? {} : { deletedBy: draft.deletedBy }),
-      ...(draft.editedAt === undefined ? {} : { editedAt: draft.editedAt }),
-      facts: draft.facts,
-      gaps: draft.gaps,
-      held: heldBy(children),
-      id: draft.id,
-      ...(draft.child === undefined ? {} : { child: draft.child }),
-      ...(draft.keptBy === undefined ? {} : { keptBy: draft.keptBy }),
-      ...(draft.multiple === undefined ? {} : { multiple: draft.multiple }),
-      ...(draft.options === undefined ? {} : { options: draft.options }),
-      question: draft.question,
-      ...(draft.reference === undefined ? {} : { reference: draft.reference }),
-      replaced: draft.replaced,
-      ...(draft.source === undefined ? {} : { source: draft.source }),
-      ...(draft.state === undefined ? {} : { state: draft.state }),
-      ...(draft.statement === undefined ? {} : { statement: draft.statement }),
-      text: draft.text,
-      transcluded: parents.indexOf(parent) > 0,
-      ...(draft.tree === undefined ? {} : { tree: draft.tree }),
-      type: draft.type,
-      ...(draft.unsure === undefined ? {} : { unsure: draft.unsure }),
-      waiting: draft.waiting,
-    };
+    return recall.placed(
+      draft,
+      parent,
+      parents.filter((one) => one !== parent).map((one) => chipOf(references.get(one) ?? one)),
+      parents.indexOf(parent) > 0,
+      childrenOf(draft.id, above)
+    );
   };
   const children = childrenOf(key, [key]);
+  return recall.root.of(issue.created_at, issue.created_by, key, issue.title, children);
+}
+
+/** A node as the build that made it placed it, with what it was made from (`AssemblyRecall`). */
+interface PlacedNode {
+  readonly alsoUnder: readonly NodeChip[];
+  readonly children: readonly TreeNode[];
+  readonly draft: Draft;
+  readonly node: TreeNode;
+  readonly transcluded: boolean;
+}
+
+/**
+ * What the assembly of one build keeps for the next (`assemble`): the children of each parent in
+ * the order the tree draws them, by the drafts placed under it (`siblings`); each node by its
+ * parent and its id, with its draft, the other parents it is drawn under, whether it is
+ * transcluded there and its children (`placed`); and the issue's own node (`root`). A node is the
+ * one the build before made where each of these is the same, its draft the same object or one
+ * that gives a node the same fields (`DRAFTED`), such as a draft that only moved in the
+ * conversation's order. One that keeps nothing makes every node.
+ */
+class AssemblyRecall {
+  readonly root;
+  readonly siblings;
+  readonly #keeps: boolean;
+  readonly #nodes = new Generations<PlacedNode>();
+
+  constructor(keeps: boolean) {
+    this.#keeps = keeps;
+    this.root = new RememberedLast(keeps, issueNode);
+    this.siblings = new RememberedByText(keeps, inDrawOrder);
+  }
+
+  /** Begins a build: a node or an order no build since the one before asked for is forgotten. */
+  turn(): void {
+    this.#nodes.turn();
+    this.siblings.turn();
+  }
+
+  /** The node of `draft` under `parent`, transcluded there or not, also drawn under the parents
+   *  `alsoUnder` names, and holding `children`. */
+  placed(
+    draft: Draft,
+    parent: string,
+    alsoUnder: readonly NodeChip[],
+    transcluded: boolean,
+    children: readonly TreeNode[]
+  ): TreeNode {
+    if (!this.#keeps) return placedNode(draft, alsoUnder, transcluded, children);
+    const key = `${parent}\u0000${draft.id}`;
+    const kept = this.#nodes.get(key);
+    if (
+      kept !== undefined &&
+      kept.transcluded === transcluded &&
+      sameItems(kept.alsoUnder, alsoUnder) &&
+      sameItems(kept.children, children) &&
+      (kept.draft === draft || sameFields<Draft>(DRAFTED_FIELDS, kept.draft, draft))
+    ) {
+      if (kept.draft !== draft) this.#nodes.set(key, { ...kept, draft });
+      return kept.node;
+    }
+    const node = placedNode(draft, alsoUnder, transcluded, children);
+    this.#nodes.set(key, { alsoUnder, children, draft, node, transcluded });
+    return node;
+  }
+}
+
+/** A field of a node its draft gives it: every one but those its place in the tree gives it. */
+type DraftedField = Exclude<
+  keyof TreeNode,
+  "alsoUnder" | "children" | "held" | "parentLine" | "transcluded"
+>;
+
+/** Every field of a node its draft gives it (`DraftedField`), each one, as the record's type
+ *  holds it: a node is made from these and kept while they are the same (`AssemblyRecall`). */
+const DRAFTED: Readonly<Record<DraftedField, true>> = {
+  answer: true,
+  at: true,
+  author: true,
+  chips: true,
+  child: true,
+  counts: true,
+  decisionBlock: true,
+  deletedAt: true,
+  deletedBy: true,
+  editedAt: true,
+  facts: true,
+  gaps: true,
+  id: true,
+  keptBy: true,
+  multiple: true,
+  options: true,
+  question: true,
+  reference: true,
+  replaced: true,
+  source: true,
+  state: true,
+  statement: true,
+  text: true,
+  tree: true,
+  type: true,
+  unsure: true,
+  waiting: true,
+};
+
+const DRAFTED_FIELDS = Object.keys(DRAFTED) as DraftedField[];
+
+/** The node of `draft`, transcluded under its parent or not, also drawn under the parents
+ *  `alsoUnder` names, and holding `children`: each field the draft holds (`DRAFTED`), and none
+ *  it holds no value for. */
+function placedNode(
+  draft: Draft,
+  alsoUnder: readonly NodeChip[],
+  transcluded: boolean,
+  children: readonly TreeNode[]
+): TreeNode {
+  const fields: Partial<Record<DraftedField, unknown>> = {};
+  for (const field of DRAFTED_FIELDS) {
+    if (draft[field] !== undefined) fields[field] = draft[field];
+  }
+  return {
+    alsoUnder,
+    ...(fields as Pick<TreeNode, DraftedField>),
+    children,
+    held: heldBy(children),
+    transcluded,
+  };
+}
+
+/** `siblings`, the drafts placed under one parent, in the order the tree draws them. */
+function inDrawOrder(_parent: string, siblings: readonly Draft[]): readonly Draft[] {
+  return [...siblings].sort(drawOrder);
+}
+
+/** The issue's own node, holding `children`. */
+function issueNode(
+  createdAt: TreeIssue["created_at"],
+  createdBy: TreeIssue["created_by"],
+  key: string,
+  title: string,
+  children: readonly TreeNode[]
+): TreeNode {
   return {
     alsoUnder: [],
-    at: issue.created_at,
-    ...(issue.created_by === null ? {} : { author: issue.created_by }),
+    at: createdAt,
+    ...(createdBy === null ? {} : { author: createdBy }),
     children,
     chips: [],
     facts: [],
@@ -695,7 +1129,7 @@ function assemble(
     // title (`nodeWords`) and its one line reads a label after the key (`lineReading`). The
     // outline draws no row of it - the header is the issue - and a line that names the issue,
     // the breadcrumb's first crumb, names it by its key alone.
-    text: issue.title,
+    text: title,
     transcluded: false,
     type: "issue",
     waiting: false,
@@ -747,6 +1181,9 @@ function bringHome(
     }
   };
   walk(key);
+  // The issue reaches every draft of nearly every tree, and then nothing is put back and no
+  // order of the drafts is needed to find what would be.
+  if (drafts.every((draft) => reached.has(draft.id))) return;
   const ordered = [...drafts].sort(drawOrder);
   /** Whether `id` is a member of a ring: a draft its own placements lead back to. */
   const inRing = (id: string): boolean => {
