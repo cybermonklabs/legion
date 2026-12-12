@@ -1,7 +1,8 @@
 kind: Changed
 body: |-
-    Documentation only: correct the `maxGhFile` comment to record the measured pull request body size without claiming a GitHub body limit.
-    The one-mebibyte bound is unchanged.
+    The comment on the leak guard's `maxGhFile` gives the measured reason for its one-mebibyte bound:
+    the longest pull request body measured for it, 239,802 characters, with the read and its date.
+    Documentation only: the bound and the guard's behaviour are unchanged.
 time: 2026-12-06T21:23:35Z
 custom:
     Issue: measured-body-bound
