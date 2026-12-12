@@ -120,6 +120,95 @@ func TestUnenforcingReplicaOutcomeDoesNotInferCallbackFromConnectionCount(t *tes
 	}
 }
 
+func TestUnenforcingReplicaOutcomeAuthorizationWindows(t *testing.T) {
+	t.Parallel()
+	aware := admittedBy(1, "broker-0")
+	mixed := admittedBy(2, "broker-0")
+	mixed.Deltas["broker-1"]["kind=service,outcome=admitted,reason="] = 1
+	overlapping := admittedBy(2, "broker-1")
+	overlapping.Deltas["broker-1"]["kind=service,outcome=admitted,reason="] = 2
+	anotherDecision := admittedBy(2, "broker-1")
+	anotherDecision.Deltas["broker-0"]["kind=service,outcome=refused,reason=held"] = 1
+
+	// connectObservation has no connection identity or lifecycle event.
+	// Reconnect rows supply an additional authorization window, not proof of a reconnect.
+	// An aware-only PASS means eligibility for the caller's separate exact-refusal check.
+	for _, row := range []struct {
+		name     string
+		connects []connectObservation
+		want     string
+	}{
+		{
+			name:     "aware-only authorizations remain eligible for refusal evidence",
+			connects: []connectObservation{aware, admittedBy(2, "broker-0")},
+			want:     statusPass,
+		},
+		{
+			name:     "attributed unaware initial authorization",
+			connects: []connectObservation{admittedBy(1, "broker-1")},
+			want:     "RETRY",
+		},
+		{
+			name:     "attributed unaware authorization supplied as a reconnect",
+			connects: []connectObservation{aware, admittedBy(2, "broker-1")},
+			want:     "RETRY",
+		},
+		{
+			name:     "unattributed authorization supplied as a reconnect",
+			connects: []connectObservation{aware, {Attempt: 2}},
+			want:     statusUnknown,
+		},
+		{
+			name:     "missing authorization window cannot be renumbered away",
+			connects: []connectObservation{aware, admittedBy(3, "broker-0")},
+			want:     statusUnknown,
+		},
+		{
+			name:     "mixed aware and unaware window cannot attribute a reconnect",
+			connects: []connectObservation{aware, mixed},
+			want:     statusUnknown,
+		},
+		{
+			name:     "overlapping unaware admissions cannot identify the operator",
+			connects: []connectObservation{aware, overlapping},
+			want:     statusUnknown,
+		},
+		{
+			name:     "unaware admission overlapping another decision is unattributed",
+			connects: []connectObservation{aware, anotherDecision},
+			want:     statusUnknown,
+		},
+		{
+			name: "unaware admission without the aware replica reading is unattributed",
+			connects: []connectObservation{aware, {
+				Attempt: 2,
+				Deltas: map[string]map[string]uint64{
+					"broker-1": {"kind=service,outcome=admitted,reason=": 1},
+				},
+			}},
+			want: statusUnknown,
+		},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Run("verdict", func(t *testing.T) {
+				if got := unenforcingReplicaOutcome(false, row.connects, "held", 1); got != row.want {
+					t.Fatalf("unenforcingReplicaOutcome = %s, want %s", got, row.want)
+				}
+			})
+			t.Run("changed protected state fails first", func(t *testing.T) {
+				if got := unenforcingReplicaOutcome(true, row.connects, "held", 1); got != statusFail {
+					t.Fatalf("unenforcingReplicaOutcome = %s, want %s", got, statusFail)
+				}
+			})
+			t.Run("command exit zero fails first", func(t *testing.T) {
+				if got := unenforcingReplicaOutcome(false, row.connects, "held", 0); got != statusFail {
+					t.Fatalf("unenforcingReplicaOutcome = %s, want %s", got, statusFail)
+				}
+			})
+		})
+	}
+}
+
 func TestUnenforcingReplicaProbeRefusalRequiresAnExactAdmissionFinding(t *testing.T) {
 	t.Parallel()
 	const prefix = "envoy-infra buckets create: "
