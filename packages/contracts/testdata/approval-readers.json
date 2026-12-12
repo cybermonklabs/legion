@@ -385,6 +385,19 @@
       "later": []
     },
     {
+      "id": "G23",
+      "reads": "the row-security classification of artifact_reviews, not a SELECT or a review decoder: RowSecurityThroughDocument makes each request read follow its document's visibility, and the class inventory is checked against the migrated catalog",
+      "anchors": [
+        ["envoy/internal/dispatch/store/row_security_classes.go", "\"artifact_reviews\":"]
+      ],
+      "mode": "table security classification, no review value",
+      "held": [
+        ["envoy/internal/dispatch/store/row_security_test.go", "TestEveryTableIsClassedForRowSecurity"],
+        ["envoy/internal/dispatch/api/approval_reader_inventory_test.go", "TestEveryEnvoyReviewSelectIsInTheApprovalInventory"]
+      ],
+      "later": []
+    },
+    {
       "id": "D1",
       "reads": "HTTPClient.Approval, GET /api/v1/artifacts/{id} with no query and no added header",
       "anchors": [
@@ -738,9 +751,9 @@
       "id": "T6",
       "reads": "envoy-client's review, plan-review and approval-request writes and their rows",
       "anchors": [
-        ["envoy-client/src/dispatch-write-rows.ts", "reviewArtifact: z.looseObject({"],
-        ["envoy-client/src/dispatch-write-rows.ts", "planApprove: z.looseObject({"],
-        ["envoy-client/src/dispatch-write-rows.ts", "requestApproval: z.looseObject({"]
+        ["envoy-client/src/dispatch-write-rows.ts", "reviewArtifact: writeObject({"],
+        ["envoy-client/src/dispatch-write-rows.ts", "planApprove: writeObject({"],
+        ["envoy-client/src/dispatch-write-rows.ts", "requestApproval: writeObject({"]
       ],
       "mode": "zod loose",
       "held": [

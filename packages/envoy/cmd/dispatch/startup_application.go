@@ -7,6 +7,8 @@ import (
 	"os"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/outbox"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -50,6 +52,14 @@ func (startup *startupState) buildAppContext() bool {
 	// The app context is built only now, so the rule the fix answered reaches the server
 	// (api.DepsInput through appContextOptions). Nothing above reads it.
 	built.ParentStatusRule = parentStatusRule
+	recipientDeps := startup.roleHolderDeps(database)
+	built.ResolveWriteDestinations = func(ctx context.Context, system *store.Store, ids []int64) ([]model.WriteEventDestinations, error) {
+		// Keep the publisher's complete routing and session-sight reads on the reviewed system
+		// boundary; the API's write-answer reader masks every returned recipient for its viewer.
+		deps := recipientDeps
+		deps.Store = system
+		return outbox.SelectWriteDestinations(ctx, deps, ids)
+	}
 	appCtx, err := routes.BuildAppContext(appContextOptions(boot, built))
 	if err != nil {
 		slog.Error("dispatch: build app context", "error", err)

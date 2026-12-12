@@ -36,6 +36,7 @@ go_library(
         "role_undelivered_notes.go",
         "send_answer.go",
         "sight.go",
+        "write_recipients.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/outbox",
     visibility = ["//packages/envoy:__subpackages__"],
@@ -151,6 +152,7 @@ go_test(
         "unpinned_role_settled_mention_test.go",
         "unpinned_role_unresolved_test.go",
         "window_test.go",
+        "write_recipients_test.go",
     ],
     args = [
         "-test.skip",

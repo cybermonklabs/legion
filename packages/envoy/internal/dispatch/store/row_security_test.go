@@ -226,6 +226,7 @@ var reviewedFunctionSecurity = map[string]functionSecurity{
 	"refs_result_forms_relay":             invoker,
 	"dispatch_pull_request_heads_in_repo": definer("ReadWindow's open heads by lower(repo), through the expression index: returns only primary keys passing the head's policy, for the request-role read to probe"),
 	"dispatch_document_version_event":     definer("decisionread's event of a visible document version, found through the JSON expression index as owner; checks the document policy and returns an event id alone"),
+	"dispatch_post_created_event":         definer("keyed post recovery's audience: reads only the named post's creation events through the JSON expression indexes, applies the existing event rule to each candidate, and returns one id alone, which the request re-reads by primary key under row security"),
 	"dispatch_decision_actor_relations":   definer("only the newest standing decided_by/authored_by actor kind/id of a source passing its project/party policy and canonical author reservation under the authenticated request viewer; reads no target-node detail"),
 	"dispatch_graph_author":               invoker,
 	// Main's mirror of issue_role_holders by session (20261203183106) writes the session set's row
@@ -852,6 +853,7 @@ var reviewedPublicCalls = map[string]string{
 
 	"dispatch_pull_request_heads_in_repo": readsOnly("primary keys of open heads of a repository, each passing its head's issue-or-repository rule"),
 	"dispatch_document_version_event":     readsOnly("the id of the event of a visible document version, with its document's policy checked"),
+	"dispatch_post_created_event":         readsOnly("one creation-event id of a named post, only where the existing event policy passes it"),
 	"dispatch_decision_actor_relations":   readsOnly("opaque actor relation ids of a visible source node, never a session's title or other detail"),
 	// The lookups of main's reads through deploys_repository_deployed, events_issue_parent and
 	// events_issue_blocked_by (20261206113007, 20261206113010).

@@ -67,6 +67,10 @@ func documentSubscriberBase(project, slug string) string {
 // subscriberSubjectSuffix makes a representative event subject from the base for both list filters.
 const subscriberSubjectSuffix = ".marker"
 
+func topicMatchesSubject(topic, subject string) bool {
+	return slices.ContainsFunc(contracts.TopicForms(topic), func(form string) bool { return routing.Match(form, subject) })
+}
+
 // matchingTopics returns the subset of topics that would actually deliver an
 // event published under base, using the listener's own wildcard semantics
 // (routing.Match): a bare subject alone (no ".>") never matches, since NATS
@@ -80,7 +84,7 @@ func matchingTopics(topics []string, base string) []string {
 	candidate := base + subscriberSubjectSuffix
 	matched := make([]string, 0, len(topics))
 	for _, topic := range topics {
-		if slices.ContainsFunc(contracts.TopicForms(topic), func(form string) bool { return routing.Match(form, candidate) }) {
+		if topicMatchesSubject(topic, candidate) {
 			matched = append(matched, topic)
 		}
 	}

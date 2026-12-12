@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/kvwatch"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/privatebucket"
 )
 
@@ -607,8 +608,21 @@ func viewGatedCallers(t *testing.T, rig *privateRig) {
 		{"a send naming PRIV", sender, "/v1/messages/send", sendFields(viewSender, viewTarget, "before the view's answer", viewPriv)},
 		{"a send from a token held to PRIV", named, "/v1/messages/send", sendFields(viewNamed, viewTarget, "before the view's answer", "")},
 		{"a claim of a PRIV role", holder, "/v1/roles/set", map[string]any{"session_id": viewHolder, "role": viewPrivRole}},
+		{"a conditional claim of a PRIV role", holder, "/v1/roles/set-if-holder", map[string]any{"session_id": viewHolder, "role": viewPrivRole, "if_holder_session_id": viewHolder}},
 	} {
-		requireServiceStarting(t, rig.post(t, call.token, call.path, call.body), call.what)
+		answer := rig.post(t, call.token, call.path, call.body)
+		switch call.path {
+		case "/v1/roles/set", "/v1/roles/set-if-holder":
+			var body map[string]string
+			err := json.Unmarshal(answer.Body.Bytes(), &body)
+			if answer.Code != http.StatusServiceUnavailable || err != nil || len(body) != 2 ||
+				body["error"] != "service starting" || body["code"] != listenerwire.CodeRoleClaimNotWritten {
+				t.Fatalf("%s: %d %s; want exactly the gate's 503 service starting with code role_claim_not_written",
+					call.what, answer.Code, answer.Body.String())
+			}
+		default:
+			requireServiceStarting(t, answer, call.what)
+		}
 	}
 	answer, _ := rig.slackEvent(t, viewPrivChannel, "before the view's answer")
 	requireServiceStarting(t, answer, "a Slack event of PRIV's channel")

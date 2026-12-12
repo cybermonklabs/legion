@@ -962,6 +962,8 @@ var indexDisposition = map[string]indexUse{
 			explain: groupCStatement(askDocumentArtifactsQuery, []string{groupCAsk})},
 		{at: "refs/target_prefixes.go itemShortIDCandidates", form: indexFormLeakproof, keptBy: "asks_pkey", explain: groupCShortID("ask", groupCAsk, "p.low")},
 		{at: "refs/prefix.go itemPrefixCandidates", form: indexFormLeakproof, keptBy: "asks_pkey", explain: groupCPrefix("ask", groupCAsk, "item.id >= ")},
+		{at: "api/write_recipients.go var writeRecipientAskedOfQuery (addRecordedWriteRecipients)", form: indexFormLeakproof, keptBy: "asks_pkey",
+			explain: groupDStatement(writeRecipientAskedOfQuery, groupCAsk, "")},
 		// In a search that names no project and no date, the meaning ask arm reads its asks whole in
 		// its item map (searchAsOfPostWindows), and the page reads each ask hit by its key
 		// (searchAsOfShown, searchAsOfTexts). text_posts reads each matched ask by asks_pkey too,
@@ -1134,6 +1136,9 @@ var indexDisposition = map[string]indexUse{
 	"events_message_state": {group: "D", readers: []indexReader{
 		{at: "asof/shadows_posts.go messagesShadow, through dispatch_message_state_at", form: indexFormOwnerLookup,
 			explain: withLookup(groupDAtCut(groupDMessagesRead, groupCIssue), "dispatch_message_state_at", groupCMessage, groupACut)},
+		{at: "api/write_recipients.go recoveredPostEventQuery, message arm (recoveredPostRecipients)", form: indexFormOwnerCandidates,
+			explain: withLookup(groupDStatement(recoveredPostEventQuery, groupCMessage, groupCProject+"-1", (*string)(nil), "message.created"),
+				"dispatch_post_created_event", groupCMessage, "message.created")},
 	}},
 	"events_ask_follower": {group: "D", readers: []indexReader{
 		{at: "asof/shadows_asks.go askFollowersShadow, through dispatch_ask_follows_at", form: indexFormOwnerLookup,
@@ -1157,9 +1162,13 @@ var indexDisposition = map[string]indexUse{
 		{at: "asof/shadows_documents.go artifactsShadow, through dispatch_artifact_renamed_after", form: indexFormOwnerLookup,
 			explain: withLookup(groupDAtCut(groupDDocumentsRead, groupCTextEnd), "dispatch_artifact_renamed_after", groupCArtifact, groupASince)},
 	}},
-	// The shadows read a comment's creating event through dispatch_comment_created_at, which
-	// events_comment_state serves, and a document's versions from artifact_versions.
-	"events_comment_created_id": {group: "D", systemOnly: "no request read keys it: the graph census's backfill of comments and blocks (graphcensus/backfill_comments.go, backfill_blocks.go) reads it on the system store"},
+	// The shadows use events_comment_state; keyed recovery uses the creation-only index.
+	"events_comment_created_id": {group: "D", readers: []indexReader{
+		{at: "api/write_recipients.go recoveredPostEventQuery, comment arm (recoveredPostRecipients)", form: indexFormOwnerCandidates,
+			explain: withLookup(groupDStatement(recoveredPostEventQuery, groupCComment, groupCProject+"-1", (*string)(nil), "comment.created"),
+				"dispatch_post_created_event", groupCComment, "comment.created")},
+		{at: "graphcensus/backfill_comments.go and backfill_blocks.go", form: indexFormSystem},
+	}},
 	"events_artifact_version_number": {group: "D", readers: []indexReader{
 		{at: "decisionread/decisions.go versionEventRead (Decisions shaped links)", form: indexFormOwnerLookup,
 			explain: withLookup(&indexExplain{fixture: groupDFixture, viewer: groupCViewer,

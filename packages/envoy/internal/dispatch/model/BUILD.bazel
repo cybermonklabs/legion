@@ -5,6 +5,7 @@ go_library(
     srcs = [
         "model.go",
         "session_switch.go",
+        "write_recipients.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/model",
     visibility = ["//packages/envoy:__subpackages__"],

@@ -52,7 +52,8 @@
 -- 20261206095646_row_security_priority_field_writers, which restates main's
 -- 20261206095642 recompute as security definer, after
 -- 20261210105051_owner_lookup_session_writes_since_person,
--- 20261210180438_owner_lookup_document_anchor_target_asks, and every policy and source-metadata migration.
+-- 20261210180438_owner_lookup_document_anchor_target_asks,
+-- 20261211150000_write_recipient_post_event, and every policy and source-metadata migration.
 --
 -- Postgres gives PUBLIC EXECUTE on each function it makes, so every role may call one. Ten
 -- functions run as their owner (security definer) and write a table: user_threads_record,
@@ -98,6 +99,8 @@
 -- here. No other existing function privilege changes.
 -- The anchor-target asks lookup (20261210180438) likewise answers ids alone and keeps PUBLIC's
 -- EXECUTE; dispatch_app receives an explicit grant alongside the other direct lookup calls.
+-- So does the keyed post recovery's creation-event lookup, dispatch_post_created_event
+-- (20261211150000), which applies the existing event rule and answers one id alone.
 --
 -- The question map's four revision tables (20261203165018) take the grant on every table, as every
 -- other table does: a request reads them under their policies (20261206023400 to 20261206023403),
@@ -169,3 +172,4 @@ grant execute on function public.dispatch_document_anchor_target_asks(uuid) to d
 grant execute on function public.dispatch_bm25_candidates(text, text[], text, text, text, timestamptz, timestamptz, jsonb, text, text[], integer, integer) to dispatch_app;
 grant execute on function public.dispatch_bm25_matches(text, text[], text, text, text, timestamptz, timestamptz, jsonb, text, text[], integer, integer) to dispatch_app;
 grant execute on function public.dispatch_bm25_item_matches(text, text, text, text, boolean) to dispatch_app;
+grant execute on function public.dispatch_post_created_event(text, text) to dispatch_app;

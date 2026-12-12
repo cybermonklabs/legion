@@ -181,6 +181,7 @@ var (
 	actorType             = reflect.TypeFor[model.Actor]()
 	actType               = reflect.TypeFor[model.ActorAct]()
 	advisedType           = reflect.TypeFor[advisedResponse]()
+	recipientJSONType     = reflect.TypeFor[recipientJSON]()
 	rawJSONType           = reflect.TypeFor[json.RawMessage]()
 	claimRefusalType      = reflect.TypeFor[issueClaimedError]()
 	holderUnavailableType = reflect.TypeFor[holderUnavailableError]()
@@ -253,6 +254,14 @@ func (w *actorWalk) value(v reflect.Value) (reflect.Value, bool) {
 			return v, false
 		}
 		answer.payload, answer.advice = payload, advice
+		return reflect.ValueOf(answer), true
+	case t == recipientJSONType:
+		answer := v.Interface().(recipientJSON)
+		source, changed := w.held(answer.source)
+		if !changed {
+			return v, false
+		}
+		answer.source, answer.body = source, nil
 		return reflect.ValueOf(answer), true
 	case !holdsActors(t):
 		return v, false
@@ -437,7 +446,7 @@ func holdsActors(t reflect.Type) bool {
 // typeHoldsActors is holdsActors with the types the reading is inside of, which a type that holds
 // itself reads as holding nothing more.
 func typeHoldsActors(t reflect.Type, inside map[reflect.Type]bool) bool {
-	if t == actorType || t == actType || t == advisedType || t == claimRefusalType || t == holderUnavailableType {
+	if t == actorType || t == actType || t == advisedType || t == recipientJSONType || t == claimRefusalType || t == holderUnavailableType {
 		return true
 	}
 	if inside[t] || t == rawJSONType {

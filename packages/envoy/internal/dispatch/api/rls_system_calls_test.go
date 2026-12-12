@@ -59,7 +59,7 @@ const (
 // api package's non-test files, keyed "<file> <enclosing function> <kind>#<ordinal>": the kind is
 // System (a reference to the system store, s.deps.System or NewDeps' input.System), go, Go
 // (a WaitGroup, errgroup or duty.Work start), a call of goReadWorker, ForConcurrentWorker,
-// ForConcurrentRead, readContext or store.WithSystemWork,
+// ForConcurrentRead, readContext, store.WithSystemWork or ListInterests (a raw listener snapshot),
 // lifetime (a context taken from a lifetime field), context.Background or context.WithoutCancel;
 // the ordinal counts the sites of that kind in that function in source order. The walker, not
 // this list, is the authority: a site it finds that the list does not hold fails, and so does an
@@ -110,6 +110,9 @@ var apiOwnWork = map[string]apiWorkSite{
 	"live_events.go server.feedEvents System#1":                       {apiSystemWork, "the events view's read of the log's shape (eventSubscriptionCheck: max(id), the cursor row, and the gap of a viewer that sees every project): positions in the whole log, which a hidden newest event or cursor row would read as a reset under the viewer (row L11)"},
 	"live_events.go server.resumeAfterOverflow System#1":              {apiSystemWork, "the same read of the log's shape for an overflow's catch-up (row L11)"},
 	"events.go server.eventLogUnbrokenThrough System#1":               {apiSystemWork, "the ids unbroken from 1 of a log reset beneath the relay: an id is missing only where no event holds it, never where a viewer may not read the event that does"},
+	"write_recipients.go server.writeRecipients System#1":             {apiSystemWork, "the selection-only outbox resolver's supplied store: events and complete current routing, follower, author, mention, role and recipient-session sight reads run on the system store, as the publisher's do, so a hidden routing row never becomes a known smaller audience; maskWriteRecipients applies the existing session, person and role rules to every returned field on the request store, and the selector sends, settles and keeps nothing"},
+	"write_recipients.go server.writeRecipients ListInterests#1":      {apiRequestWork, "the listener's raw subscription snapshot on the request context, which row security cannot filter; maskWriteRecipients judges every returned session with hiddenDeliverySessionsOfAnswer on the request store before any answer is delivered"},
+	"subscribers.go server.subscribersOf ListInterests#1":             {apiRequestWork, "the existing subscriber reader's listener snapshot on the request context, filtered by hiddenSubscriberSessions before the list is answered"},
 
 	// The reads on a context taken from a lifetime or a socket, and a hedged search's two reads
 	// beside the request that made it:
@@ -283,8 +286,9 @@ func (site apiSite) key() string {
 // non-test files, as go/build's default context selects them, lists every reference to the
 // system store (s.deps.System, and NewDeps' input.System), every goroutine start (a go statement,
 // a WaitGroup, errgroup or duty.Work Go, goReadWorker, store.ForConcurrentWorker, store.ForConcurrentRead), every readContext(), every
-// system-work mark (store.WithSystemWork) and every context taken from a lifetime field,
-// context.Background() or context.WithoutCancel. Each must be in apiOwnWork with its class; an
+// system-work mark (store.WithSystemWork), raw listener subscription read (ListInterests), and
+// every context taken from a lifetime field, context.Background() or context.WithoutCancel.
+// Each must be in apiOwnWork with its class; an
 // unlisted site fails, and so does a listed one the walk does not find. Each site classed as a
 // read under a viewer on a lifetime context must sit in a function that calls
 // store.RequireViewer.
@@ -360,7 +364,7 @@ func apiWorkSites(t *testing.T, dir string) ([]apiSite, map[string]bool) {
 					switch fun.Sel.Name {
 					case "Go":
 						add("Go", node)
-					case "goReadWorker", "ForConcurrentWorker", "ForConcurrentRead", "readContext":
+					case "goReadWorker", "ForConcurrentWorker", "ForConcurrentRead", "readContext", "ListInterests":
 						add(fun.Sel.Name, node)
 					case "Background", "WithoutCancel":
 						if pkg, ok := fun.X.(*ast.Ident); ok && pkg.Name == "context" {

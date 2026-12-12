@@ -330,6 +330,26 @@ var sessionTitleCensus = map[string]titleCensusReview{
 	},
 
 	// Go reads of the title an actor's origin stamps.
+	"internal/dispatch/api/server.go actorWithOriginLineFeeds model.ActorOrigin.SessionTitle#1": {
+		reads: "the title the writer supplied, normalized to line feeds with the rest of its actor origin",
+		answers: []titleCensusAnswer{
+			{
+				answer: "every read and write answer that carries the normalized stored actor",
+				mask:   "api.maskAnswerActors",
+				row:    "TestEverySessionActorAnswerIsCovered",
+			},
+			{
+				answer: "the actor of each feed and live event and the actor sites in its payload",
+				mask:   "deliverymask.ReduceActor",
+				row:    "TestAHiddenSessionReadsAsASessionIDThatDoesNotExistInEveryFeed",
+			},
+			{
+				answer: "the actor of an event copy sent to a session or shared subject",
+				mask:   "deliverymask.MaskPayloadActors",
+				row:    "TestEveryEventPayloadActorSiteFollowsItsReadersSight",
+			},
+		},
+	},
 	"internal/dispatch/api/delivery_live_hub_intake.go deliveryHub.applyEventLocked model.ActorOrigin.SessionTitle#1": {
 		reads: "whether an event's actor stamped a title",
 		answers: []titleCensusAnswer{{
