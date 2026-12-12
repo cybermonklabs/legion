@@ -71,6 +71,7 @@ packages/envoy:
       - internal/cipher/ciphertest              # 2 s
       - internal/cipher/policy                  # 2 s
       - internal/cipher/proxyrules/proxyrulestest  # 1 s
+      - internal/cipher/secrets/secretstest     # under 1 s (locally)
       - internal/cipher/natshold                # 1 s
       - internal/cipher/secretstore/memory      # 1 s (locally)
       - internal/cipher/secretstore/secretstoretest  # 1 s (locally)
