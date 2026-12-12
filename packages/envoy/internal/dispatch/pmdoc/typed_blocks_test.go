@@ -852,36 +852,6 @@ func TestTypedBlockDirectiveErrorsNameTheProblem(t *testing.T) {
 			want:     "a table a line continuing its container lazily would be a row of",
 		},
 		{
-			// Goldmark's table is a paragraph, so a line that cannot interrupt one - a list item
-			// numbered other than 1, an empty item, indented code - is its row; the browser editor's
-			// parser ends its table there and reads the line as that block.
-			name:     "an ordered item numbered 2 after a table",
-			markdown: "| a | b |\n| - | - |\n| 1 | 2 |\n2. a\n",
-			want:     "a table a line opening another block would be a row of",
-		},
-		{
-			name:     "indented code after a table in a quote",
-			markdown: "> | a |\n> | - |\n> | b |\n>     code\n",
-			want:     "a table a line opening another block would be a row of",
-		},
-		{
-			name:     "an empty item after a table in a footnote definition",
-			markdown: "x[^n]\n\n[^n]: | a |\n    | - |\n    | b |\n    *\n",
-			want:     "a table a line opening another block would be a row of",
-		},
-		{
-			// A lone `-` under the rows is a setext underline to goldmark, which trims every line of
-			// the paragraph before its table transformer reads it, and then an empty list item.
-			name:     "indented code before a lone dash after a table",
-			markdown: "| a |\n| - |\n    code\n-\n",
-			want:     "a table a line opening another block would be a row of",
-		},
-		{
-			name:     "the same in a footnote definition",
-			markdown: "x[^a1]\n\n[^a1]: | a | b |\n    | --- | --- |\n    | 1 | 2 |\n        indented code\n    -\n",
-			want:     "a table a line opening another block would be a row of",
-		},
-		{
 			// Where text stands before the table in its paragraph, goldmark makes that text a
 			// heading after the table, underlined by the dash; the browser editor's parser reads
 			// the paragraph, the table and an empty list item.
@@ -1002,6 +972,42 @@ func TestTypedBlockDirectiveErrorsNameTheProblem(t *testing.T) {
 			_, err := Parse(tc.markdown)
 			if err == nil || !strings.Contains(err.Error(), tc.want) {
 				t.Fatalf("Parse(%q) = %v, want error containing %q", tc.markdown, err, tc.want)
+			}
+		})
+	}
+}
+
+// A line after a table that cannot interrupt a paragraph - a list item numbered other than 1, an
+// empty item, indented code - ends the table, as the browser editor's parser reads it, whose table
+// is no paragraph: the server takes that reading, so the document is accepted, its table holding
+// no row of the line, which stands after the table as the block that parser reads it as.
+func TestALineAfterATableThatCannotInterruptAParagraphEndsTheTable(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, markdown string
+		// rows is how many rows the table holds, its header row among them.
+		rows int
+	}{
+		{"an ordered item numbered 2 after a table", "| a | b |\n| - | - |\n| 1 | 2 |\n2. a\n", 2},
+		{"indented code after a table in a quote", "> | a |\n> | - |\n> | b |\n>     code\n", 2},
+		{"an empty item after a table in a footnote definition", "x[^n]\n\n[^n]: | a |\n    | - |\n    | b |\n    *\n", 2},
+		{"indented code before a lone dash after a table", "| a |\n| - |\n    code\n-\n", 1},
+		{"the same in a footnote definition", "x[^a1]\n\n[^a1]: | a | b |\n    | --- | --- |\n    | 1 | 2 |\n        indented code\n    -\n", 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			doc, err := Parse(tc.markdown)
+			if err != nil {
+				t.Fatalf("Parse(%q) = %v, want the document accepted", tc.markdown, err)
+			}
+			var tables []int
+			Walk(doc, func(node *Node) bool {
+				if node.Type == "table" {
+					tables = append(tables, len(node.Children))
+				}
+				return true
+			})
+			if len(tables) != 1 || tables[0] != tc.rows {
+				t.Fatalf("Parse(%q) holds tables of %v rows, want one of %d", tc.markdown, tables, tc.rows)
 			}
 		})
 	}

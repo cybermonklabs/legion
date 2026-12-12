@@ -517,7 +517,6 @@ func firstDelimiterRow(lines *gmtext.Segments, source []byte) int {
 
 func markRows(table *extensionast.Table, starts, lazy []int, lines []gmtext.Segment, source []byte) {
 	markLazyRows(table, starts, lazy)
-	markBlockRows(table, lines, source)
 	markWideRows(table, lines, source)
 	splitAtEvenEscapedPipes(table, source)
 	keepEscapedClosingPipes(table, lines, source)
@@ -610,7 +609,8 @@ func markLazyRows(table *extensionast.Table, rows, lazy []int) {
 // when the table takes every line. Where text stands before the table, that handling makes the
 // text a heading after the table, which is marked (underlinedTextAttr) for the refusal walk.
 // That handling closes the paragraph, trimming the whitespace every line opens with, before the
-// table transformer reads it, so the lines are kept as read (readLinesAttr) for markBlockRows.
+// table transformer reads it, so the lines are kept as read (readLinesAttr) for the row checks
+// (markRows).
 type underlineAfterTable struct{ parser.BlockParser }
 
 func (p underlineAfterTable) Open(parent ast.Node, reader gmtext.Reader, pc parser.Context) (ast.Node, parser.State) {
@@ -677,32 +677,6 @@ func scanForTable(paragraph *ast.Paragraph, source []byte, pc parser.Context) (t
 func formsTable(paragraph *ast.Paragraph, source []byte, pc parser.Context) (table, textBefore bool) {
 	rows, found, _ := findTableRows(paragraphTableLines(paragraph, source, pc), 1)
 	return found, found && rows.header > 0
-}
-
-// blockRowAttr marks a table goldmark took a body row of from a line the browser editor's parser
-// reads as opening another block after the table (markBlockRows).
-var blockRowAttr = []byte("pmdoc-block-row")
-
-// markBlockRows marks table (blockRowAttr) where one of its body rows - the lines past its header
-// and delimiter rows, the first two of lines - is a line the browser editor's
-// parser reads as another block: a list item, whatever its marker, or indented code, four columns
-// or more past its container's content. Goldmark's table is a paragraph, so a line that cannot
-// interrupt one - an empty item, an ordered item numbered other than 1, indented code - becomes its
-// row, where that parser's table, which is no paragraph, ends.
-func markBlockRows(table *extensionast.Table, lines []gmtext.Segment, source []byte) {
-	for index := 2; index < len(lines); index++ {
-		segment := lines[index]
-		begin := lineStart(source, segment.Start)
-		text := segment.Start
-		for text < segment.Stop && (source[text] == ' ' || source[text] == '\t') {
-			text++
-		}
-		indent := columnOf(source[begin:text]) - columnOf(source[begin:segment.Start]) + segment.Padding
-		if indent >= 4 || listMarkerStart.Match(source[text:segment.Stop]) {
-			table.SetAttribute(blockRowAttr, true)
-			return
-		}
-	}
 }
 
 // wideRowAttr marks a table one of whose body rows holds text in a cell past its delimiter row,

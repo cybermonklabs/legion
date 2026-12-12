@@ -97,9 +97,6 @@ func blockRefusal(node ast.Node, source []byte, firstLine int, htmlFlow map[int]
 		if _, lazy := current.Attribute(lazyRowAttr); lazy {
 			return refuse("a table a line continuing its container lazily would be a row of, which the browser editor's parser reads as ending the table and the container")
 		}
-		if _, block := current.Attribute(blockRowAttr); block {
-			return refuse("a table a line opening another block would be a row of - a list item that cannot interrupt a paragraph, or indented code - which the browser editor's parser reads as that block after the table")
-		}
 		if value, wide := current.Attribute(wideRowAttr); wide {
 			row := value.(wideRow)
 			// Where the table stands is for parseTableRows, which maps only its own table's refusal.
