@@ -392,18 +392,19 @@ export const pl07: Scenario = async (page, source) => {
   ).toContainText(new RegExp(`No estimate|${first.block}`, "i"));
 };
 
-/** Plan's timed rule: no "No estimate" before the plan's blocks read answers. */
+/** Plan's timed rule: no "No estimate" before the frontend's Plan read answers. */
 export const pl07ReadOrder: Scenario = async (page, source) => {
   const fixture = await source.load("plan");
   const plan = planData(fixture);
   await requirePlanView(page, source, fixture);
-  const held = await holdRequest(
-    page,
-    new RegExp(
-      `/api/v[12]/(?:artifacts/${plan.artifact.id}|issues/${fixture.key}/artifacts/[^/]+)/blocks`
-    ),
-    "GET"
-  );
+  const readPath = legacyBaseRenderer
+    ? `/api/v1/artifacts/${plan.artifact.id}/blocks`
+    : `/api/v2/issues/${encodeURIComponent(fixture.key)}/tree`;
+  const escaped = readPath.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const pattern = legacyBaseRenderer
+    ? new RegExp(`^https?://[^/?#]+${escaped}$`)
+    : new RegExp(`^https?://[^/?#]+${escaped}\\?(?:view=plan&frame=1|frame=1&view=plan)$`);
+  const held = await holdRequest(page, pattern, "GET");
   try {
     await page.goto(`/issues/${fixture.key}/plan?issue_page=new`);
     await expect(root(page)).toHaveCount(1);

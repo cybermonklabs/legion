@@ -705,6 +705,9 @@ The attachment holds `head` (`/healthz`'s `commit`), the read's method, path and
 A `/healthz` that fails, or answers with no 40-character lowercase hexadecimal `commit`, fails the case.
 Any other answer runs the case's own Plan assertions, including a 200, another 400 and a body that is not JSON.
 The pinned base sends no such read and keeps its own Plan path.
+`plan/read-order` holds the selected frontend's real initial browser GET: the pinned base's exact `/api/v1/artifacts/<plan.artifact.id>/blocks` with no query, or the current frontend's exact `/api/v2/issues/<encoded-KEY>/tree` with only `view=plan` and `frame=1` in either order.
+It does not hold another issue's or artifact's read, another view's read, or any continuation, history or node read.
+Its before-response absence and after-release visibility assertions require `No estimate`; the pinned base draws `No size` instead, so the case fails there.
 
 Without `PLAYWRIGHT_BASE_URL`, the source identifies the harness stack as `isolated`.
 With `PLAYWRIGHT_BASE_URL`, it defaults to `production`, which refuses fault-injection scenarios.
