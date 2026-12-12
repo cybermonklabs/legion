@@ -164,6 +164,8 @@ type straceLogError struct {
 
 func (e *straceLogError) Error() string { return e.err.Error() }
 
+func (e *straceLogError) Unwrap() error { return e.err }
+
 // programsOfLog is every program strace logged in log as started, with its arguments, with dir,
 // the push's own directory, written <push> in each, and its environment, sorted by the arguments:
 // two pushes that started the same programs give the same list, whatever order their processes
@@ -246,16 +248,19 @@ func programsOfLog(log []byte, dir string) ([]prepushExec, error) {
 }
 
 // supersededAtEnd splits rest, the text of a line of pid, into the leader's unended start and the
-// superseded record strace wrote on its end, where it holds both: the record's own pid prefix,
-// padded as strace pads it, is the whole of pid. A start strace leaves unended ends in `(` or in
-// an argument list's `]`, never in a digit, so a digit before pid makes the prefix another pid.
+// superseded record strace wrote on its end, where it holds both: the record's own pid prefix is
+// exactly the one strace writes for pid, the pid padded to five places and a space (printleader's
+// "%-5u" in src/strace.c). The start cannot be read for that, since an argument list strace could
+// not read is printed as an address, which can end in a digit. A shorter pid's padding sets its
+// prefix apart from another pid's that ends in the same digits; a pid of five digits or more
+// cannot be set apart from a longer one that ends in it.
 func supersededAtEnd(pid, rest string) (start, record string, ok bool) {
 	at := prepushSupersededAtEnd.FindStringIndex(rest)
 	if at == nil || at[0] == 0 {
 		return "", "", false
 	}
-	start, ok = strings.CutSuffix(strings.TrimRight(rest[:at[0]], " "), pid)
-	if !ok || start == "" || start[len(start)-1] >= '0' && start[len(start)-1] <= '9' {
+	start, ok = strings.CutSuffix(rest[:at[0]], fmt.Sprintf("%-5s ", pid))
+	if !ok || start == "" {
 		return "", "", false
 	}
 	return start, rest[at[0]:], true
