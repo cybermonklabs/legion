@@ -14,6 +14,8 @@ import (
 	"time"
 
 	"github.com/nats-io/nats.go"
+
+	"github.com/sjawhar/envoy/infra/writerhold/internal/dialobserve"
 )
 
 func TestUnenforcingReplicaOutcomeKeepsInconclusiveEvidenceUnknown(t *testing.T) {
@@ -392,7 +394,10 @@ func TestUnenforcingReplicaCandidateErrorsConsumeTheSharedAllowanceWithoutRetry(
 		reads++
 		return unenforcingReplicaAdmissionMetric(0), nil
 	})
+	s.authorization, _ = newAuthorizationObserver(t.Context(), s, nil)
 	next := func(context.Context) (*nats.Conn, error) {
+		end := s.authorization.start(dialobserve.Attempt{Connection: 1, Kind: dialobserve.OperatorInitial})
+		defer end(dialobserve.Result{Unattributed: "dial failed before CONNECT"})
 		dials++
 		return nil, nats.ErrDisconnected
 	}
@@ -425,9 +430,12 @@ func TestUnenforcingReplicaHookChecksDeadlineBeforeAndAfterTheRealDial(t *testin
 				s := unenforcingReplicaMetricStack(func(*http.Request) (string, error) {
 					return unenforcingReplicaAdmissionMetric(0), nil
 				})
+				s.authorization, _ = newAuthorizationObserver(ctx, s, nil)
 				remaining, dials := 2, 0
 				operators := &unenforcingReplicaOperators{remaining: &remaining}
 				nc, err := operators.connect(ctx, s, func(context.Context) (*nats.Conn, error) {
+					end := s.authorization.start(dialobserve.Attempt{Connection: 1, Kind: dialobserve.OperatorInitial})
+					defer end(dialobserve.Result{Unattributed: "dial did not complete"})
 					dials++
 					// The production dial does not honor ctx. Check the returned result; do not
 					// assert that the hook can interrupt the call at the one-second deadline.

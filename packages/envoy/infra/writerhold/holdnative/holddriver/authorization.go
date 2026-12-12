@@ -1,0 +1,286 @@
+//go:build linux
+
+package holddriver
+
+import (
+	"context"
+	"fmt"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/sjawhar/envoy/infra/writerhold"
+	"github.com/sjawhar/envoy/infra/writerhold/internal/dialobserve"
+)
+
+type observedHost struct {
+	writerhold.Host
+	observer *dialobserve.Observer
+}
+
+func (h observedHost) DialObserver() *dialobserve.Observer { return h.observer }
+
+type authorizationWindow struct {
+	dialobserve.Attempt
+	Result    dialobserve.Result           `json:"result"`
+	Complete  bool                         `json:"complete"`
+	Candidate int                          `json:"window"`
+	Before    map[string]map[string]uint64 `json:"before"`
+	After     map[string]map[string]uint64 `json:"after"`
+	Deltas    map[string]map[string]uint64 `json:"deltas"`
+	Replica   string                       `json:"replica,omitempty"`
+	Error     string                       `json:"unattributed,omitempty"`
+}
+
+// The qualifier mutex never protects these records or the window semaphore.
+// No holder of either lock calls a *nats.Conn method. A timer may end a window
+// on a different goroutine from the dial that acquired its semaphore.
+type authorizationObserver struct {
+	ctx       context.Context
+	stack     *stack
+	semaphore chan struct{}
+	mu        sync.Mutex
+	windows   []*authorizationWindow
+	events    []map[string]any
+	outside   bool
+	overlap   bool
+}
+
+func newAuthorizationObserver(ctx context.Context, s *stack, addresses map[string]struct{}) (*authorizationObserver, *dialobserve.Observer) {
+	a := &authorizationObserver{ctx: ctx, stack: s, semaphore: make(chan struct{}, 1)}
+	o := &dialobserve.Observer{Addresses: addresses, Start: a.start, Notify: a.notify}
+	return a, o
+}
+
+func (a *authorizationObserver) notify(e dialobserve.Event) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if e.Kind == dialobserve.EventOutsideTopology {
+		a.outside = true
+	}
+	record := map[string]any{"connection": e.Connection, "event": e.Kind}
+	if e.Error != nil {
+		record["error"] = e.Error.Error()
+	}
+	a.events = append(a.events, record)
+}
+
+func (a *authorizationObserver) start(attempt dialobserve.Attempt) func(dialobserve.Result) {
+	w := &authorizationWindow{Attempt: attempt}
+	// The handshake has its own socket timeout. Counter reads and lock waits
+	// retain the case deadline and get a separate finite 25-second upper bound.
+	ctx, cancel := context.WithTimeout(a.ctx, 25*time.Second)
+	a.mu.Lock()
+	w.Candidate = len(a.windows) + 1
+	a.windows = append(a.windows, w)
+	if attempt.Unattributed != "" {
+		a.outside = true
+		w.Error = attempt.Unattributed
+	}
+	a.mu.Unlock()
+	locked := false
+	select {
+	case a.semaphore <- struct{}{}:
+		locked = true
+	case <-ctx.Done():
+		a.mu.Lock()
+		a.overlap = true
+		for _, pending := range a.windows {
+			if !pending.Complete {
+				pending.Error = "authorization windows could not be isolated"
+				pending.Replica = ""
+			}
+		}
+		a.mu.Unlock()
+	}
+	if locked {
+		before, err := a.stack.snapshotDecisions(ctx)
+		a.mu.Lock()
+		w.Before = before
+		if err != nil {
+			w.Error = fmt.Sprintf("before counters: %v", err)
+		}
+		a.mu.Unlock()
+	}
+	var once sync.Once
+	return func(result dialobserve.Result) {
+		once.Do(func() {
+			// The record is private to this completion until it is published below.
+			candidate := unenforcingReplicaCandidate{Candidate: w.Candidate, Before: w.Before}
+			var err error
+			if locked {
+				if result.Unattributed == "" && result.Answer == dialobserve.AnswerPONG {
+					err = a.stack.awaitUnenforcingReplicaAdmission(ctx, &candidate)
+				} else if result.Unattributed == "" {
+					err = a.awaitDecision(ctx, &candidate)
+				} else {
+					candidate.After, err = a.stack.snapshotDecisions(ctx)
+					if err == nil {
+						candidate.Deltas = diffDecisions(candidate.Before, candidate.After)
+					}
+				}
+			}
+			a.mu.Lock()
+			w.After, w.Deltas = candidate.After, candidate.Deltas
+			w.Result, w.Complete = result, true
+			if result.Unattributed != "" {
+				w.Error = result.Unattributed
+			}
+			if err != nil {
+				w.Error = fmt.Sprintf("after counters: %v", err)
+			}
+			if result.Unattributed == dialobserve.ReasonCompletionTimeout || result.Unattributed == dialobserve.ReasonNextDial {
+				a.overlap = true
+			}
+			if a.overlap {
+				w.Error = "authorization windows could not be isolated"
+			}
+			if w.Error == "" {
+				w.Replica = candidate.Replica
+			}
+			a.mu.Unlock()
+			cancel()
+			if locked {
+				<-a.semaphore
+			}
+		})
+	}
+}
+
+// A refused probe still needs one isolated service decision. A counter read may
+// trail the server's response, but ambiguity and counter loss are final.
+func (a *authorizationObserver) awaitDecision(ctx context.Context, c *unenforcingReplicaCandidate) error {
+	return waitUntil(ctx, 100*time.Millisecond, "authorization decision", func() (bool, error) {
+		if err := unenforcingReplicaContextErr(ctx); err != nil {
+			return false, err
+		}
+		var err error
+		c.After, err = a.stack.snapshotDecisions(ctx)
+		if err != nil {
+			return false, err
+		}
+		c.Deltas = diffDecisions(c.Before, c.After)
+		if err := authorizationCounters(c.Before, c.After); err != nil {
+			return false, err
+		}
+		if err := unenforcingReplicaContextErr(ctx); err != nil {
+			return false, err
+		}
+		for _, replica := range []string{"broker-0", "broker-1"} {
+			if replicaTotalDelta(c.Deltas, replica) != 1 {
+				continue
+			}
+			for key, count := range c.Deltas[replica] {
+				if count == 1 && strings.HasPrefix(key, "kind=service,") &&
+					replicaTotalDelta(c.Deltas, "broker-0")+replicaTotalDelta(c.Deltas, "broker-1") == 1 {
+					c.Replica = replica
+					return true, nil
+				}
+			}
+		}
+		if replicaTotalDelta(c.Deltas, "broker-0")+replicaTotalDelta(c.Deltas, "broker-1") != 0 {
+			return false, fmt.Errorf("ambiguous authorization decision")
+		}
+		return false, nil
+	})
+}
+
+func authorizationCounters(before, after map[string]map[string]uint64) error {
+	if len(before) != 2 || len(after) != 2 {
+		return fmt.Errorf("did not observe both replicas")
+	}
+	for _, replica := range []string{"broker-0", "broker-1"} {
+		if before[replica] == nil || after[replica] == nil {
+			return fmt.Errorf("missing %s decisions", replica)
+		}
+		for key, count := range before[replica] {
+			if after[replica][key] < count {
+				return fmt.Errorf("%s decision counter decreased", replica)
+			}
+		}
+	}
+	return nil
+}
+
+func (a *authorizationObserver) windowCount() int {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return len(a.windows)
+}
+
+func (a *authorizationObserver) candidate(from int, c *unenforcingReplicaCandidate) error {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	found := false
+	for _, w := range a.windows[from:] {
+		if w.Kind != dialobserve.OperatorInitial {
+			continue
+		}
+		if !found {
+			c.Before = w.Before
+			c.Replica = w.Replica
+			c.ObservedConnection = w.Attempt.Connection
+			found = true
+		}
+		c.After, c.Deltas = w.After, w.Deltas
+		if !w.Complete || w.Error != "" || w.Replica == "" || w.Replica != c.Replica {
+			return fmt.Errorf("operator window %d is unattributed: %s", w.Candidate, w.Error)
+		}
+	}
+	if !found {
+		return fmt.Errorf("operator constructor had no observed authorization window")
+	}
+	return nil
+}
+
+func (a *authorizationObserver) evidence() ([]authorizationWindow, []map[string]any, bool) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	windows := make([]authorizationWindow, len(a.windows))
+	for i, w := range a.windows {
+		windows[i] = *w
+		if !windows[i].Complete {
+			windows[i].Error = "authorization completion not observed"
+		}
+	}
+	return windows, append([]map[string]any(nil), a.events...), a.outside
+}
+
+// FAIL precedes attribution. An address outside the established topology forbids
+// RETRY as well as PASS. Other unattributed windows cannot supply a PASS.
+func authorizationOutcome(changed bool, windows []authorizationWindow, outside bool, supplied map[uint64]bool, phase string, exit int, refusal string) string {
+	if changed || exit == 0 {
+		return statusFail
+	}
+	if outside {
+		return statusUnknown
+	}
+	var operators []connectObservation
+	unknown := false
+	probes := 0
+	for _, w := range windows {
+		attributed := w.Complete && w.Error == "" && w.Replica != ""
+		if !attributed {
+			unknown = true
+		}
+		if w.Kind == dialobserve.Probe {
+			probes++
+			continue
+		}
+		if w.Kind != dialobserve.OperatorInitial && w.Kind != dialobserve.OperatorReconnect {
+			unknown = true
+			continue
+		}
+		if !supplied[w.Attempt.Connection] {
+			continue
+		}
+		if attributed && unenforcingReplicaAdmission(w.Deltas) == "broker-1" {
+			return "RETRY"
+		}
+		operators = append(operators, connectObservation{Attempt: len(operators) + 1, Deltas: w.Deltas})
+	}
+	if unknown || probes == 0 || refusal == "" {
+		return statusUnknown
+	}
+	return unenforcingReplicaOutcome(false, operators, phase, exit)
+}

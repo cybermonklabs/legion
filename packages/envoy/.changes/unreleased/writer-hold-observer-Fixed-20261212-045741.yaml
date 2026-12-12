@@ -1,0 +1,11 @@
+kind: Fixed
+body: |-
+  The unenforcing-replica runtime-exclusion case attributes initial operator authorizations, transparent reconnects and probe dials in separate serialized counter windows.
+  Observation requires the harness's declared literal-IP server configuration and one /varz read from every server.
+  Each response must match the declared server name and client port and list no client URL outside the declared set.
+  Other topologies remain unobserved and UNKNOWN.
+  Missing or ambiguous authorization evidence cannot produce PASS, and only one isolated unaware-operator admission permits RETRY.
+  Production connections keep their existing behavior and cannot enable the internal harness observer.
+time: 2026-12-12T04:57:41Z
+custom:
+    Issue: writer-hold-observer

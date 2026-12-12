@@ -14,6 +14,7 @@ import (
 
 	"github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/infra/writerhold/internal/dialobserve"
 	"github.com/sjawhar/envoy/internal/holdrecord"
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/natscred"
@@ -115,11 +116,21 @@ func (op *Operator) dialProbe(ctx context.Context, url, token string) error {
 	if op.probeDial != nil {
 		return op.probeDial(ctx, url, token)
 	}
-	nc, err := nats.Connect(url, nats.UserInfo(natscred.ServiceUser, token), nats.Name("envoy-infra hold probe"), nats.NoReconnect(), nats.Timeout(ProbeTimeout))
+	timeout := ProbeTimeout
+	options := probeOptions(token, timeout)
+	dialer, observed := op.observer.Options(dialobserve.Probe, []string{url}, timeout)
+	options = append(options, observed...)
+	nc, err := nats.Connect(url, options...)
+	dialer.Connected(err)
 	if err == nil {
 		nc.Close()
 	}
 	return err
+}
+
+func probeOptions(token string, timeout time.Duration) []nats.Option {
+	return []nats.Option{nats.UserInfo(natscred.ServiceUser, token), nats.Name("envoy-infra hold probe"),
+		nats.NoReconnect(), nats.Timeout(timeout)}
 }
 
 // Probe dials url once as the hold's probe (Restart's probe), reading the probe's

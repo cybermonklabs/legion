@@ -20,6 +20,7 @@ import (
 
 	"github.com/sjawhar/envoy/infra/internal/flagerr"
 	"github.com/sjawhar/envoy/infra/seed"
+	"github.com/sjawhar/envoy/infra/writerhold/internal/dialobserve"
 	"github.com/sjawhar/envoy/internal/bus/signedrecord"
 	"github.com/sjawhar/envoy/internal/holdrecord"
 	"github.com/sjawhar/envoy/natscred"
@@ -250,9 +251,23 @@ func openKeys(ctx context.Context) (KeyStore, error) { return seed.OpenGCP(ctx, 
 // natsgrant.OperatorInbox, the one prefix the operator's grant subscribes. The auth service decides
 // it under the hold row's phase at that moment, and decides it again at each reconnect.
 func ConnectOperator(urls []string, tokenFile, name string) (*nats.Conn, error) {
+	return connectObservedOperator(urls, tokenFile, name, nil)
+}
+
+func operatorOptions(tokenFile, name string, timeout time.Duration) []nats.Option {
 	credential, _ := natscred.Service(natscred.ServiceFile(tokenFile, "--token-file"))
-	return nats.Connect(strings.Join(urls, ","), credential, nats.CustomInboxPrefix(natsgrant.OperatorInbox),
-		nats.Name(name), nats.Timeout(10*time.Second), nats.MaxReconnects(-1))
+	return []nats.Option{credential, nats.CustomInboxPrefix(natsgrant.OperatorInbox),
+		nats.Name(name), nats.Timeout(timeout), nats.MaxReconnects(-1)}
+}
+
+func connectObservedOperator(urls []string, tokenFile, name string, observer *dialobserve.Observer) (*nats.Conn, error) {
+	timeout := 10 * time.Second
+	options := operatorOptions(tokenFile, name, timeout)
+	dialer, observed := observer.Options(dialobserve.OperatorInitial, urls, timeout)
+	options = append(options, observed...)
+	nc, err := nats.Connect(strings.Join(urls, ","), options...)
+	dialer.Connected(err)
+	return nc, err
 }
 
 // NewOperator is the operator's reach of the hub h names through host: the hub's client URLs
@@ -260,11 +275,16 @@ func ConnectOperator(urls []string, tokenFile, name string) (*nats.Conn, error) 
 // credential (--probe-token-file), as every run of the hold's commands reads them. It sets no
 // Kubernetes client (Operator.Kube).
 func NewOperator(h HubFlags, host Host) *Operator {
+	var observer *dialobserve.Observer
+	if provider, ok := host.(dialobserve.Provider); ok {
+		observer = provider.DialObserver()
+	}
 	return &Operator{
-		Hub:  Hub{Host: host},
-		URLs: h.NATS,
+		Hub:      Hub{Host: host},
+		URLs:     h.NATS,
+		observer: observer,
 		Connect: func(context.Context) (*nats.Conn, error) {
-			return ConnectOperator(h.NATS, h.TokenFile, "envoy-infra hold")
+			return connectObservedOperator(h.NATS, h.TokenFile, "envoy-infra hold", observer)
 		},
 		ProbeToken: natscred.ServiceFile(h.ProbeTokenFile, "--probe-token-file").Read,
 	}

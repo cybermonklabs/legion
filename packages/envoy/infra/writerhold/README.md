@@ -93,6 +93,46 @@ and `hold abort` are UNKNOWN before the row moves. `cmd/envoy-infra` routes `hol
 `buckets` through `writerhold/heldcmd`, and `NewDeps` and `NewOperator` compose the same commands
 over another `Host`; `envoy-infra` has no flag that selects one.
 
+### Harness authorization observations
+
+The runtime-exclusion harness can give its own host an observer from `writerhold/internal/dialobserve`.
+The production command cannot import that package or set an observer through a flag, exported field or setter.
+`RealDeps()` leaves observation disabled.
+With no observer, operator and probe connections keep their original nats.go options and credential checks.
+
+The `unenforcing-replica` case enables observation only after two topology checks.
+Its immutable server configuration must bind and advertise clients and routes only at declared literal-IP endpoints, with a fixed configured route list.
+`cluster.no_advertise` must suppress advertising client connect URLs.
+It does not disable implicit route discovery.
+The harness also reads each server's `/varz` once and requires `server_name` and client `port` to match that declared server.
+Every listed `connect_urls` entry must belong to the declared client endpoints.
+Matching responses can omit `connect_urls` or return null or an empty list, as client URL advertising is disabled.
+A failed check leaves the original, unobserved constructor path and makes the case UNKNOWN.
+Every observed initial URL must be plain `nats://<literal-IP>:<port>` inside that set.
+On the operator alone, a detection-only reconnect callback checks pool URLs before nats.go resolves a hostname.
+It returns no server and no delay, so nats.go retains its selection and backoff; the operator's unlimited reconnect count prevents callback-driven pool filtering.
+The no-reconnect probe gets no such callback.
+A later dial outside the declared set is still dialled without filtering or rerouting, but makes the case UNKNOWN, never PASS or RETRY.
+The observed dial uses the same timeout and default MPTCP choice as nats.go for those literal-IP TCP endpoints.
+
+One semaphore per case serializes each initial operator dial, each transparent reconnect and each probe dial.
+Each window reads both auth replicas' decision counters before the dial and after authorization completes.
+A connection wrapper ends the window at the complete PONG or `-ERR` after CONNECT, a read or write error, close, the same connection's next dial, or its completion timer.
+The timer allows the TCP timeout and handshake timeout plus one second; it changes no socket deadline.
+Partial protocol reads are joined for observation without changing the bytes returned to nats.go.
+An incomplete handshake, overlapping windows, failed counter read or attribution timeout cannot establish attribution.
+No observer or window-lock holder calls a `*nats.Conn` method.
+
+A rejected initial candidate attributed to the unaware replica is closed before the command can use it and consumes the shared allowance.
+Supplied connections retain nats.go's real reconnect path.
+Changed protected data or command exit 0 is FAIL.
+An isolated initial or reconnect authorization of a supplied operator connection, attributed by exactly one service admission to the unaware replica, is RETRY.
+PASS requires the exact probe-admission refusal, at least one attributed probe window, and every supplied operator authorization attributed to the aware replica.
+Other observations are UNKNOWN.
+Evidence records each window's kind, connection and dial identities, before and after counters, deltas, and attributed replica or missing-attribution reason.
+The command has a one-minute child deadline inside the unchanged four-minute case deadline, leaving time for the protected-state read, status and a retry.
+New stack attempts and rejected candidates still share one allowance of 20.
+
 ### The serving broker's read
 
 `hold set` and `hold broker-check` take the serving broker as the window's selection names it:

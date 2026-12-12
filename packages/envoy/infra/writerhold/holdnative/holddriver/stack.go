@@ -90,35 +90,37 @@ type stackOptions struct {
 }
 
 type stack struct {
-	cfg           driverConfig
-	opts          stackOptions
-	run           *holdnative.Run
-	children      []*holdnative.Process
-	secrets       []string
-	nativeHost    *holdnative.Host
-	host          writerhold.Host
-	servers       []natsServerInfo
-	bootstrapEnds time.Time
-	extraServer   *holdnative.Process
-	peerPorts     []int
-	peerRoutePass string
-	peerRoutes    []string
-	callout       calloutKeys
-	issuer        *holdnative.Process
-	issuerURL     string
-	operatorToken string
-	probeToken    string
-	listenerTokA  string
-	listenerTokB  string
-	verifyKeys    string
-	dbName        string
-	caseDBURL     string
-	brokerPoolURL string
-	brokerDigest  string
-	replicas      []*brokerReplica
-	brokers       holdnative.Brokers
-	httpClient    *http.Client
-	connectHook   func(ctx context.Context, next func(context.Context) (*nats.Conn, error)) (*nats.Conn, error)
+	cfg             driverConfig
+	opts            stackOptions
+	run             *holdnative.Run
+	children        []*holdnative.Process
+	secrets         []string
+	nativeHost      *holdnative.Host
+	host            writerhold.Host
+	servers         []natsServerInfo
+	bootstrapEnds   time.Time
+	extraServer     *holdnative.Process
+	peerPorts       []int
+	peerRoutePass   string
+	peerRoutes      []string
+	callout         calloutKeys
+	issuer          *holdnative.Process
+	issuerURL       string
+	operatorToken   string
+	probeToken      string
+	listenerTokA    string
+	listenerTokB    string
+	verifyKeys      string
+	dbName          string
+	caseDBURL       string
+	brokerPoolURL   string
+	brokerDigest    string
+	replicas        []*brokerReplica
+	brokers         holdnative.Brokers
+	httpClient      *http.Client
+	connectHook     func(ctx context.Context, next func(context.Context) (*nats.Conn, error)) (*nats.Conn, error)
+	authorization   *authorizationObserver
+	observerConfigs []string
 }
 
 // startStack returns a failed setup's error with what each started child left (childEvidence),
@@ -545,6 +547,11 @@ func (s *stack) startNATSCluster(ctx context.Context) error {
 			ClientPort:  srv.clientPort,
 			MonitorPort: srv.monitorPort,
 		}
+	}
+	// Retain exactly the resolved configuration used by each immutable launch.
+	// Observation is enabled only after these and every /varz advertisement pass.
+	for _, server := range declared {
+		s.observerConfigs = append(s.observerConfigs, resolvedObserverConfig(natsConf, authConf, server.Env))
 	}
 
 	host, err := holdnative.NewHost(s.run, holdnative.HostConfig{
