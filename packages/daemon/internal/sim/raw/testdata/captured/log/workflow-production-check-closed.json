@@ -1,0 +1,14 @@
+[
+  {
+    "timestamp": "2026-12-01T20:44:15.778714769Z",
+    "jsonPayload": {
+      "issue": "ACME-293",
+      "level": "INFO",
+      "looks": 1,
+      "mergeCommit": "31ea1907d1ff42fd6ee162e8dee7961df6b980bc",
+      "msg": "workflow: production check closed",
+      "outcome": "recorded",
+      "time": "2026-12-01T20:44:15.778513429Z"
+    }
+  }
+]

@@ -1,0 +1,44 @@
+[
+  {
+    "jsonPayload": {
+      "time": "2001-03-05T11:30:01.000005Z",
+      "level": "INFO",
+      "msg": "admission: the delivery rank state at the daemon's start",
+      "project": "ACME",
+      "at": "2001-03-05T11:30:01Z",
+      "state": "unread",
+      "decision": {
+        "project": "ACME",
+        "rank_order": "board_rank_alone",
+        "bands": [
+          {
+            "band": "all",
+            "returned": [],
+            "starting": [
+              "ACME-1"
+            ]
+          }
+        ],
+        "first": "ACME-1",
+        "holders": [],
+        "read_set": {
+          "issues": {
+            "ACME-1": 4
+          },
+          "projects": {}
+        },
+        "hidden_inputs": false,
+        "read_at": "2001-03-05T09:29:59Z",
+        "requested_at": "2001-03-05T09:29:58Z",
+        "waiting": [
+          "ACME-1"
+        ],
+        "returned": []
+      },
+      "unread": {
+        "reason": "Dispatch has no delivery-rank route: it runs a release before the reader release",
+        "since": "2001-03-05T10:30:00Z"
+      }
+    }
+  }
+]

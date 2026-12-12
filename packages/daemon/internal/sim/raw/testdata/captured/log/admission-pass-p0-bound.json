@@ -1,0 +1,32 @@
+[
+  {
+    "jsonPayload": {
+      "time": "2026-12-02T09:58:46.201040787Z",
+      "level": "INFO",
+      "msg": "admission: a pass moved slots",
+      "slots": 3,
+      "cap": 1,
+      "given": [
+        {
+          "issue": "LEGION-90",
+          "kind": "queued_root"
+        }
+      ],
+      "taken": null,
+      "passed": [
+        {
+          "issue": "LEGION-91",
+          "kind": "queued_root",
+          "place": 2,
+          "reason": "p0_bound"
+        },
+        {
+          "issue": "LEGION-80",
+          "kind": "queued_root",
+          "place": 3,
+          "reason": "cap"
+        }
+      ]
+    }
+  }
+]

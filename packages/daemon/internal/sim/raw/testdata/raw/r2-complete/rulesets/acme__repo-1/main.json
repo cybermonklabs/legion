@@ -1,0 +1,7 @@
+{
+  "readAt": "2001-03-05T13:00:00Z",
+  "branchRules": [{"type":"merge_queue","ruleset_id":100,"parameters":{"merge_method":"SQUASH","max_entries_to_build":5,"min_entries_to_merge":1,"max_entries_to_merge":4,"min_entries_to_merge_wait_minutes":5,"grouping_strategy":"ALLGREEN","check_response_timeout_minutes":60}}],
+  "historyVersions": [
+    {"version_id":1,"updated_at":"2001-03-05T08:00:00Z","state":{"id":100,"name":"main-mq","rules":[{"type":"merge_queue","parameters":{"merge_method":"SQUASH","max_entries_to_build":5,"min_entries_to_merge":1,"max_entries_to_merge":4,"min_entries_to_merge_wait_minutes":5,"grouping_strategy":"ALLGREEN","check_response_timeout_minutes":60}}]}}
+  ]
+}

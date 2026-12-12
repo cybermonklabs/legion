@@ -38,6 +38,8 @@ class Proof(NamedTuple):
     targets: dict[str, list[str]]
     refuse_name_filters: bool
     refuse_test_env: list[str]
+    require_test_env: list[str]
+    refuse_reused: bool
 
 
 class Refused(Exception):
@@ -117,7 +119,8 @@ def load_proofs(path):
         source = f"{path}: proof {proof_id!r}"
         if not isinstance(proof, dict):
             raise Refused(f"{source}: declaration must be an object")
-        unknown = set(proof) - {"name", "unit", "targets", "refuse_name_filters", "refuse_test_env"}
+        unknown = set(proof) - {"name", "unit", "targets", "refuse_name_filters", "refuse_test_env",
+                                "require_test_env", "refuse_reused"}
         if unknown:
             raise Refused(f"{source}: unknown keys: " + ", ".join(sorted(unknown)))
         missing = {"name", "unit", "targets"} - set(proof)
@@ -145,8 +148,18 @@ def load_proofs(path):
         if (not isinstance(variables, list)
                 or any(not isinstance(variable, str) or not variable for variable in variables)):
             raise Refused(f"{source}: refuse_test_env must be a list of nonempty strings")
+        required = proof.get("require_test_env", [])
+        if (not isinstance(required, list)
+                or any(not isinstance(variable, str) or not variable or "=" in variable for variable in required)):
+            raise Refused(f"{source}: require_test_env must be a list of nonempty variable names")
+        if set(variables) & set(required):
+            raise Refused(f"{source}: a variable cannot be both refused and required: "
+                          + ", ".join(sorted(set(variables) & set(required))))
+        reused = proof.get("refuse_reused", False)
+        if not isinstance(reused, bool):
+            raise Refused(f"{source}: refuse_reused must be a boolean")
         proofs[proof_id] = Proof(f"{path} proof {proof_id!r}", proof["name"], unit,
-                                 targets, name_filters, variables)
+                                 targets, name_filters, variables, required, reused)
     return proofs
 
 
@@ -207,6 +220,9 @@ def read_bep(path):
     return events
 
 
+# Bazel marks a result its persistent action cache served cachedLocally, and one a disk or remote
+# cache served executionInfo.cachedRemotely (tools/bazelci/testdata/bazel: action-cache-hit,
+# disk-hit and remote-hit).
 def execution(result):
     if result.get("cachedLocally") is True:
         return "reused-local"
@@ -221,8 +237,25 @@ def sets_env(value, variable):
     return value == variable or (value.startswith(variable + "=") and value != variable + "=")
 
 
-def reject_proof_filter(events, proof):
-    if not proof.refuse_name_filters and not proof.refuse_test_env:
+def client_env(events):
+    """The environment the Bazel client ran in. The BEP's unstructuredCommandLine event, the
+    command line the client handed its server, holds one --client_env=NAME=VALUE for each of its
+    variables; the structured command lines leave those out."""
+    given = [e["unstructuredCommandLine"] for e in events if "unstructuredCommandLine" in e]
+    if len(given) != 1:
+        raise Refused("proof evidence has no unique unstructured Bazel command line")
+    env = {}
+    for argument in given[0].get("args", []):
+        if argument.startswith("--client_env="):
+            name, _, value = argument.removeprefix("--client_env=").partition("=")
+            env[name] = value
+    return env
+
+
+def check_command_line(events, proof):
+    """Judge one leg's canonical Bazel command line, the one with the rc files' options and each
+    --config expanded, against the proof's declared command-line policy."""
+    if not proof.refuse_name_filters and not proof.refuse_test_env and not proof.require_test_env:
         return
     canonical = [e["structuredCommandLine"] for e in events
                  if e.get("structuredCommandLine", {}).get("commandLineLabel") == "canonical"]
@@ -230,6 +263,7 @@ def reject_proof_filter(events, proof):
         raise Refused("proof evidence has no unique canonical Bazel command line")
     options = [option for section in canonical[0].get("sections", [])
                for option in section.get("optionList", {}).get("option", [])]
+    last = {}
     for option in options:
         name, value = option.get("optionName"), option.get("optionValue", "")
         # Go's flag package reads a flag after one dash or two. rules_go's wrapper turns
@@ -242,6 +276,20 @@ def reject_proof_filter(events, proof):
         for variable in proof.refuse_test_env:
             if name == "test_env" and sets_env(value, variable):
                 raise Refused(f"proof evidence sets refused --test_env {variable}")
+        if name == "test_env":
+            last[value.partition("=")[0]] = value
+    # Bazel passes a test the value of the last --test_env of a variable. One that names the
+    # variable alone passes the client's own value, which an unset or empty variable leaves empty.
+    env = client_env(events) if proof.require_test_env else {}
+    for variable in proof.require_test_env:
+        value = last.get(variable)
+        if value is None:
+            raise Refused(f"proof evidence sets no required --test_env {variable}")
+        if value == variable and not env.get(variable):
+            raise Refused(f"proof evidence passes required --test_env {variable} by name, "
+                          f"and the Bazel client's environment holds no nonempty {variable}")
+        if not sets_env(value, variable):
+            raise Refused(f"proof evidence's last --test_env {variable} sets it empty")
 
 
 def report_path(folder, result, name, kind, report):
@@ -376,16 +424,22 @@ def required_missing(plan, required):
 
 def proof_assertions(legs, proof):
     """Judge each target's declared cases from its own native report, after each leg's
-    command-line policy. Return each target's required cases only when all passed."""
+    command-line policy and, for a proof that refuses reuse, after each required result's
+    execution. Return each target's required cases only when all passed."""
     required = proof.targets
     source = proof.source
     assertions = {}
     for folder, events, results in legs:
         if events:
-            reject_proof_filter(events, proof)
+            check_command_line(events, proof)
         for label in sorted(set(required) & set(results)):
             cases, passing = set(required[label]), set()
             for _, payload in results[label]:
+                # A reused result is the evidence of the invocation that executed the test, which
+                # the leg's invocation.json does not name.
+                if proof.refuse_reused and execution(payload) != "executed":
+                    raise Refused(f"{label}: its result is {execution(payload)}, and {source} "
+                                  "refuses a result this invocation did not execute")
                 outputs = {output.get("name") for output in payload.get("testActionOutput", [])}
                 reader = next((reader for name, reader in REPORT_READERS.items() if name in outputs), None)
                 if reader is None:

@@ -474,6 +474,22 @@
       "later": []
     },
     {
+      "id": "D7",
+      "reads": "legion-sim's decoder of a recorded window's artifact.approved and artifact.changes_requested events",
+      "anchors": [
+        [
+          "daemon/internal/sim/raw/dispatch.go",
+          "case \"artifact.approved\", \"artifact.changes_requested\":"
+        ],
+        ["daemon/internal/sim/raw/dispatch.go", "func (e *DispatchEvent) readVerdict("]
+      ],
+      "mode": "go json tolerant",
+      "held": [
+        ["daemon/internal/sim/raw/captured_test.go", "TestTheParsersReadEveryCapturedShape"]
+      ],
+      "later": []
+    },
+    {
       "id": "C1",
       "reads": "ArtifactApprovalSchema, exported and invoked by no deployed reader",
       "anchors": [
@@ -863,6 +879,7 @@
   ],
   "other_approvals": {
     "daemon/internal/intake/decode.go": "an ask's approval request (askPayload), beside D3's decoder",
-    "daemon/internal/record/close_wait.go": "a check's approval (CheckApproval), no document's"
+    "daemon/internal/record/close_wait.go": "a check's approval (CheckApproval), no document's",
+    "daemon/internal/sim/raw/dispatch.go": "an ask's approval request (readAsk), beside D7's decoder"
   }
 }

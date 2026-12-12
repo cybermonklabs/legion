@@ -1,0 +1,11 @@
+[
+  {
+    "jsonPayload": {
+      "time": "2001-03-05T10:00:00Z",
+      "level": "INFO",
+      "msg": "admission orphan",
+      "issue": "ACME-1",
+      "parent": "ACME-9"
+    }
+  }
+]

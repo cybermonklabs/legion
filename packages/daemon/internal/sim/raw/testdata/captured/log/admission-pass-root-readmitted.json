@@ -1,0 +1,23 @@
+[
+  {
+    "jsonPayload": {
+      "time": "2026-12-02T09:58:46.066383149Z",
+      "level": "INFO",
+      "msg": "admission: a pass moved slots",
+      "slots": 0,
+      "cap": 1,
+      "given": null,
+      "taken": [
+        {
+          "issue": "LEGION-300",
+          "reason": "root_readmitted"
+        },
+        {
+          "issue": "LEGION-301",
+          "reason": "root_readmitted"
+        }
+      ],
+      "passed": null
+    }
+  }
+]

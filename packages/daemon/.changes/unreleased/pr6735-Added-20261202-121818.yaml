@@ -1,0 +1,359 @@
+kind: Added
+body: |-
+    `legion-sim` runs a recorded window of a Legion project's work again under one admission rule, one
+    merge rule and one priority rule, each picked by name, so that a rule change is measured on the
+    record before it runs live. It is a development tool of its own under `cmd/legion-sim`, not a
+    command of the `legion` CLI. All of its state is in memory: a run starts no agent, runs no daemon,
+    opens no database and changes nothing live. `legion-sim collect` reads a window from Dispatch,
+    GitHub, the gathered logs and local clones, and sends GET requests alone; with
+    `--dispatch-proxy-socket` it reads Dispatch through `dispatch proxy`, so a pod whose Dispatch
+    credential comes from the secrets broker runs it with no token file; with `--resume` it
+    carries on a collection that stopped and sends no request again for a file it already wrote, and
+    with `--refresh-logs` beside it reads the gathered logs again for the pod starts and teardowns
+    they lacked, the earlier gate history, outstanding pre-reach slot grants and generation-fenced
+    physical phases, keeping every other line of `log.jsonl` and every answer and git verdict it
+    holds. Slot carry preserves each grant's payload bytes and source digest, and the kind an
+    admission pass gave it; it seeds only issues that ordinary inputs identify. Physical phase
+    carry preserves its source bytes and digest, fences later exits and readmissions, and seeds
+    initial work once at the reach without replaying moves. A carried ready move, the merger's
+    `merging` to `awaiting_merge`, also seeds its ready mark at the reach, where its visit starts.
+    The original physical observation stays in the timeline as promotion proof, without an invented
+    handover timestamp or a pre-reach work stretch. A later native handover remains uncleared.
+    Both work readers share that state. A resume or refresh recomputes it and collects git wants
+    again, since corrected phases can change stretch ends. Cached verdicts remain valid for their
+    commit pairs. No carry changes caps, parts or boots. `build` writes
+    the window file, and `score` reads each measure from the record with no simulation. `run`
+    runs the window under rules named as
+    `main+cap=150+p0bound=20`, and `rules` lists every rule with the parameters it takes. `fit` and
+    `forecast` hold one window out and forecast it from models fitted on the other windows. Each run
+    names the assumptions its measures rest on, and the new page "The simulator" says how to collect a
+    window, how to run, fit and forecast it, what each measure means, and what each assumption is,
+    with the evidence for it, the direction it moves each measure in if it is wrong, and the reading
+    of a window that would test it.
+    Release parts begin at the trace's process-start marker, before boot-time admission
+    reconciliation, with readiness as the fallback where no marker was logged. Children waits
+    recognize a parked child's daemon leave without an admission entry, follow explicit tree
+    ownership in wait notices, and end at the root's authoritative exit even if its admitted
+    visit remains open. A waiting parent's own exit uses the same authoritative lifecycle records:
+    a Dispatch-only park reversed by active work in the same generation does not split its wait.
+    Runs carry pre-window link waits through accepting, keep historical arrivals when an issue is
+    reparented, and ignore a Dispatch-only park reversed by active work in the same generation.
+    Under a built-in rule whose link wait keeps the slot, an unfinished link holds no later
+    phase start once worker phases have begun, including a send-back from accepting to
+    implementing. Links still hold an issue at admitted before its first worker phase, even
+    after its architect has run. Opaque caller rules, recorded due offsets and measured link
+    waits keep their existing behavior.
+    Native wait-release exclusions keep a person's resume row, the admitted own-root architect's
+    row before every required step has ever opened in its generation, and a queued root's carried
+    row. They apply before both link and children waits, without making design work slot-free or
+    changing ordinary start eligibility or measured waits. Gate closure and re-registration cannot
+    erase an earlier opening; readmission resets that gate history. Tree and phase releases still
+    take precedence. A carried running root is also a native promotion candidate under a full cap.
+    Its promotion clears the handover mark, writes its active status and opens its own tree without
+    another slot grant, phase piece, work base, due-time change or filing re-anchor.
+    Optional `timeline.handovers` facts preserve each native readmission from another tree and a
+    later own-tree phase move proving the mark was already cleared. That bound is not a promotion
+    timestamp. A fresh orphan root and a root re-admitting itself write no mark, and a re-admitted
+    root keeps an earlier unpromoted one. A simulated promotion clears the mark in its own pass,
+    not at a recorded Dispatch echo. Existing saved files remain readable. Ownership alone cannot
+    establish whether a starting carried root was promoted. Unresolved input is reported as
+    unreadable, and a run or multi-seed report needing that state returns an incomplete-input
+    error rather than a numeric projection.
+    For caller-supplied windows that name physical `held`, initial handover inference resolves
+    its applicable recorded hold or move origin before deciding whether promotion needed a slot.
+    An active hold from accepting, retro or merging leaves promotion uncertain; planning and
+    reviewing retain their slot-keeping proof. An empty active origin remains unknown, while
+    physical `held` with no applicable hold retains the native no-hold reading. Origins cannot
+    cross a reset generation or an expired phase visit. Collected windows keep their existing
+    normalized hold representation.
+    A holder with no active work still reads `issue`, not `idle`, while an unfinished link
+    stands, even when it holds no later start; work, hold and person-wait precedence are unchanged.
+    Link eligibility and holder readings use the same blocker completion as measured link waits.
+    Leaving the workflow without closing does not complete a blocker, and a missing blocker stays
+    unfinished. Recorded-work blockers follow later Dispatch closes and reopenings at their own
+    times. A completion or reopening under a standing link wakes admission for the project's own
+    blocker; unrelated child-only status observations remain measurement-only. Another project's
+    recorded exit is observed without an admission pass. A move to done, its matching workflow
+    leave and a late same-value Dispatch write are one completion and move with simulated work,
+    even when their timestamps differ. A genuine later close after a park or reopening still
+    counts at its own time.
+    Under built-in rules, an ancestor's own worker hold holds neither a descendant's first start
+    nor a later phase start; the issue's own hold still holds it. An admitted descendant waits
+    for an accepted ancestor in its recorded tree, including an ancestor held from retro or
+    merging, but later starts do not. The walk stops at the recorded tree root. Under `main`, a
+    parent held before retro for its children is not accepted and cannot deadlock their starts.
+    Ancestor state follows simulated work where available and recorded phases otherwise.
+    An admitted descendant's wait for an accepted ancestor holds its start alone: a slot holder
+    that waits on it reads `idle`, or `working` while a turn of it runs, as the daemon reads it,
+    not `stopped`, so the idle signal counts it; the issue's own hold still reads `stopped`.
+    Under every built-in rule, `main` included, both read retro and merging as the accepted
+    phases from the simulator's own list, and so does `main`'s hold of a parent before its retro.
+    Under `main`, an ancestor's recorded hold for the reason `children` is not accepted, by a word
+    the simulator also keeps itself, and an open child holds a started parent in planning,
+    implementing, testing, reviewing or accepting, not `step`, from a list the simulator keeps
+    too. A change of the daemon's own list or word changes none of them. A test compares the
+    simulator with the daemon's waiting line under every stand of an ancestor, and fails where
+    the accepted phases or the `children` reason differ from the daemon's. Another compares a
+    started parent in each of those worker phases and in `step` with the daemon's judgement of the
+    started parents an open child holds, and fails where the simulator's list differs from it.
+    Every other phase but `awaiting_children` must also name no native started parent.
+    The past-review binding phases are also the simulator's own list, and a third test compares
+    its release of an unbound holder in every phase the daemon's rule can keep a slot in, so
+    adding a binding phase outside the working line also fails it.
+    The recorded criteria step `criteria` and document-approval kind `approval` are the simulator's
+    own words too. Two native parity tests compare whether a registered row holds a member's
+    first start and whether a document's ask supplies a person wait's sampled answer.
+    A native word change leaves the simulator's reading of identical saved inputs unchanged.
+    The native behavior comparison fails instead.
+    Saved input has no next-change identity, so assumption 7 discloses the unavailable
+    `OnNextChange` exemption instead of claiming full native parity. Opaque caller rules keep
+    their existing ancestor-hold behavior. The ancestor-hold fixture corrects only native
+    `main`'s first-start median and 90th percentile to zero; all recorded facts and record
+    expectations remain unchanged.
+    Stages read exits from their generation's entry, not their first recorded work segment.
+    Late admitted housekeeping after an unreversed exit starts no stage and cannot readmit
+    the tree; a genuine new entry can return it, including a generation with no recorded work.
+    Recorded admission-line waits include a slot's known wait release through its reacquisition
+    during continuing work, without counting a worker start twice. Samples keep their recorded
+    start or reacquisition moment for whole-window and first-day selection, and stale housekeeping
+    after an unreversed generation exit supplies no start or return.
+    Instantaneous worker starts remain samples even when they contribute no time in flight.
+    Recorded occupancy resets its phase at reopened work. A conflict send-back's read decides its
+    own move even without a worker segment in the phase it leaves, at the move's recorded offset.
+    Removing a conflict loop moves a later no-worker send-back's read with its move and never
+    reuses the earlier read, even at equal offsets. The read keeps its original moment, head and base.
+    A built `red_checks_or_conflict` endpoint can be proved clean by its original native git
+    verdict. Such an endpoint remains ordinary rework under its recorded cause, in runtime and in
+    fitting. It is not a removable conflict loop. It supplies one ordinary send-back outcome with
+    the existing segment denominator. It is not a conflict label or a conflict-loop donor.
+    Ordinary draws keep that identity. Earlier merge-forward conflicts remain fitting evidence.
+    Observed mergeability stays authoritative at an unchanged base. Unanswered original git
+    questions keep the disclosed fallback.
+    A run hands an issue whose work went on after it gave its slot back for a wait that slot again
+    when the wait ends, whatever its tree's design gate shows. A tree that stops stops its
+    members' work under the simulator's own rules, and what is left comes back through the line
+    with the tree. No pass runs from a daemon process's start to its first decision, which the
+    boot's reconcile line marks, or failing it the readiness line. A child created early by its
+    parent's work keeps its creation-time status, priority, rank, parent and blocked_by links until its
+    recorded creation. Initial links hold applicable work from its simulated arrival, without
+    moving later links, link removals or blocker completions.
+    Slot-demand measurements exclude work only where its actual rule and known phase, binding,
+    ready mark or stopped tree prove an exemption, while released link waiters still count.
+    Recorded binding and owed-start state remain unknown and conservatively counted; score,
+    run and forecast expose the affected issue-hours as R3 metadata, apart from R4 measures.
+    Recorded demand follows each member's tree history and its root's authoritative stops and
+    real re-entries, without treating Dispatch-only active writes or linger expiry as readmission.
+    Ownership changes through fallback ancestors and changes of root rank keep their recorded
+    moments. Stopped work remains in flight and in the separate slotless and past-review counts.
+    A started parent stopped for its actual children wait is slot-exempt in `awaiting_children`,
+    without changing its flight or started-without-slot counts. Admitted parents and released
+    link waiters gain no exemption from their wait kind alone.
+    Closing the tree's gate does not end a stopped parent's children wait. A held start that has
+    run no work keeps its wait-course identity when its hold is released.
+    A gate-ended course also reopens when a held start stops for children, even while the gate
+    stays closed.
+    A root's own admitted and person-wait housekeeping runs before its design gate opens;
+    members' first worker starts still wait for that gate. Standing asks alone hold no work.
+    Forecasts sample each ask once at its recorded opening plus the fitted response duration.
+    An original person wait binds by exact ask ID, or by one eligible approval of its exact
+    artifact opened by the wait start; the format holds no ask version, so none is inferred.
+    Ambiguous or missing identity keeps the existing Segment model. A bound wait ends at the
+    absolute sampled answer, immediately if it starts later, and draws no separate segment,
+    turns or send-back. External person waits have no in-flight slowdown or modeled worker
+    turns. Replay keeps recorded person-piece lengths and offsets. Approvals share the sampled
+    answer moment, including unanswered and signal-only asks, and wake admission at that close
+    even without periodic ticks.
+    Modeled runs and forecasts drive provider tokens and seeded Poisson memory-guard kills from
+    fitted rates on causal simulated flight. Replay retains recorded signals. Coverage and
+    project limits remain recorded settings, and only pre-window outcomes seed initial state.
+    The straddling provider minute combines fitted tokens on recorded prefix flight and simulated
+    suffix flight. Exact-limit equality binds after integer token rounding, and signal deadlines
+    release held starts without periodic ticks. The numbered assumptions disclose the merge-forward
+    bias: same-phase conflict rework opens no backward round, although the record can show explicit
+    backward conflict returns. This disclosure changes neither runtime conflict behavior nor the
+    definition of a conflict round. Only a run whose own rule keeps a conflicting head in its
+    phase, or a caller's rule whose conflict path is unknown, names that assumption, and a
+    forecast's miss names only assumptions that the forecast's own run rests on.
+    Assumption 36 discloses how the recorded merge rule ends the project's own queue stays. Each
+    stay leaves at the later of its recorded exit and its entry in the run. An entry moved earlier
+    waits longer than the record shows. An entry moved later waits less, and not at all once it
+    enters at or after its recorded exit. Only a run under that rule names the assumption, whatever
+    name a caller's registry gives the rule. The run must also keep the record's own outcomes, and
+    its window must hold such a stay that the record ends after the window's start or never ends:
+    a stay that stood in the queue at the start counts, since it keeps its recorded exit, and one
+    that ended at or before the start does not. A run that draws its stays gives each a drawn
+    length from its entry instead. This disclosure changes no run's outcome.
+    The collector writes `collect.json` and `raw.json` under a `.part` name in the same directory
+    and renames each over the record the directory held once the write is closed whole, so a
+    failed or stopped write leaves the earlier record whole; a failed write tries to remove its
+    part, and the next `--resume` removes a part of either record that a stop left. The bytes of
+    each record, mode 0644, the `collect: write <name>:` errors and the ordered `collectors` list
+    are unchanged, and neither record is among the manifest's files. The collector syncs no file
+    to disk, so a power loss can still cut a record, and a copy of a directory that a collection
+    still writes is not a whole collection.
+    A plain resume follows newly available missing ancestors and their newly discovered links
+    without reading held issue histories again, within the original ancestor-depth bound.
+    For a finished legacy directory, both a plain resume and a log refresh remain offline for
+    Dispatch and report unavailable issue and missing-issue totals on standard output, with known
+    missing ancestors listed separately.
+    With `--native-evidence-manifest <file>` beside `--resume --refresh-logs`, a refresh of a
+    finished collection also restores the original lines of the four native messages an earlier
+    parser omitted: the two queued decisions, `admission hand-over` and `admission orphan`, under
+    the refresh's byte, reach, order and copy rules, and still refuses every other added work line.
+    The caller's manifest binds the saved `raw.json` digest, the window, the ordered sha256
+    inventory of every gathered log, launcher file and log manifest, each restored line and each
+    admission before the reach with their class counts, and the discovery closure of the issues the
+    restored lines newly name, which the saved first-read records and events, or for a finished
+    legacy directory its events alone, must prove. Any mismatch, or a file the saved `raw.json`
+    names that the directory lacks, refuses before the first write and sends no request, so a
+    second migration under the same manifest is refused by its changed base. Admissions before
+    the reach stay in the carried files, and the saved merge queue settings stay byte for byte,
+    with no settings request sent. Each change of `carried/phases.jsonl`, and each phase candidate
+    the carry rejects, is reported with the source line or saved Dispatch event that fenced it.
+    Architect turns no longer manufacture admitted work, a slot or workflow flight. Native
+    queued-decision observations retain their issue/root identities and distinguish positive
+    pre-workflow activity from unestablished start or lifecycle history. Existing earlier and
+    carried starts survive later slot releases. Filing marks resolve their own generation and
+    lifecycle before selecting the first evidenced run start; filings outside such work remain
+    independent recorded arrivals, and gates keep their absolute times. Missing state withholds
+    dependent numeric readings rather than producing passing zeroes; an admission judgement
+    that needs it refuses the run with its missing field and interval. Observed pre-workflow
+    turn and pod spans remain attributable in record and recorded-length output, but never
+    enter forecast costs as held-out observed lengths. Numbered assumption 37 records the
+    source-backed classification, limitations and the comparison evidence still required.
+    Capacity-only waiting excludes a non-running pending piece until its actual due time,
+    without moving that due time, work, admission or causal events. Running slotless work
+    remains eligible between turns. Recorded readiness uses the current visit's native phase
+    entry, carried physical state or work already under way, never its eventual worker or slot
+    start. Missing readiness withholds only overlapping capacity-only readings, with the first
+    day clipped separately. Broad slotless residence, priority pairs, waiting pods, binding
+    diagnostics and line-wait samples retain their definitions. Assumption 37 also discloses
+    the retained piece-offset convention and its counterfactual gaps; that disclosure replaces
+    neither the classifier correction nor comparison evidence.
+    Later physical work cannot replace an unestablished first-run anchor in filing or
+    fresh-admission projections. Unknown flight denominators also withhold fitted load rates
+    and dependent forecast signal readings, rather than fitting or comparing a fabricated zero.
+    An inferred slot ends where the rule in force first gives it back, read in time order, before
+    the window's start as after it: at a move into a phase it keeps no slot in, at a merger's ready
+    mark the rule returns it at, or at a link, children or person wait the rule gives it back for.
+    Every frozen slot rule gives the slot back at a move into done. A build answers no question
+    about a phase its code does not have, so before the first part a move into or out of such a
+    phase, awaiting_children among them, leaves the slot reading or the start unread. A slot
+    inferred at the window's start that a ready mark or wait gave back before it stands again from
+    that visit's or wait's end where a worker's turn after it shows a take; the rule at that start
+    is read only where a wait some rule gives the slot back for stands there, a rule the checks of
+    whether and from when the slot stands cannot read makes it unknown, and a rule read only before
+    an earlier give-back, before a give-back at the reach, or to find where a slot that does not
+    stand would start, is no unreadable input. A slot inferred after a release for a wait was taken
+    again before that turn, so before the window's start, and the line wait stays measured. A slot
+    read again from an earlier slot's end, the issue's own native release among them, asks a ready
+    mark or wait still standing there at that end, of the builds in force there, so no slot is
+    inferred from a release a build wrote at a mark it gives the slot back at; a mark gives the
+    slot back only under a build that reads marks, asked where the slot meets it, so a later build
+    that reads none may take the slot again after a release. Such a slot is a take at that end:
+    whether it stays in its visit's phase is asked there too, never at that visit's entry or an
+    earlier one, so none is inferred from a release a later build wrote in a phase it keeps no slot
+    in. Every standing phase, standing merger ready mark and standing wait of an inferred slot,
+    from the reach or from a later start, is rechecked while it continues (up to its exit or end,
+    bounded by the window's horizon when open) at each completed-boot checkpoint after its own
+    instant: a release-record running span's start that is a `legion daemon started` line (from
+    the log or the release record's `boots`) or a window part's `boot.Started` (never an apply
+    start, an earlier first-line `part.From`, or a paused boot). A build whose boot reconcile does
+    not release that kind of standing slot, or whose candidates disagree, ends nothing there;
+    disagreement or crossing an `unknown` daemon span or uncovered gap before the first part leaves
+    the slot unknown unless a later unambiguous give-back ends it before the window's start.
+    Observed turns belong only to the run containing their original start, even across a reopen.
+    Reading git wants still validates each gathered daemon source and its manifest digest.
+    Before the log reach, `build` reads Dispatch leaves and re-entries under the source commits
+    established by an independent release record. `--release-record` requires its
+    `--release-record-sha256`; the digest is checked before decoding and retained in the window.
+    Candidate builds must agree, stopped-daemon history follows its recorded replay or snapshot
+    path, and no window part extends backward to supply a missing release. Root and orphan
+    label arrivals, live-tree child todos and native adoption retain their own generation
+    transitions. A member's line never numbers its root, and a supervisor's launch count never
+    numbers a run. Unproved generation gaps and disagreements remain incomplete, without dropping
+    work records or choosing a gate registration, opening or grant as a start. A linger close
+    whose opening line falls before the reach bounds the root's run standing at the reach, from
+    that run's applied exit, or from the reach where there is none or an undecided transition
+    follows it. Any native line of the root inside the reach before the close refutes that linger,
+    apart from the slot releases, pod releases, gone pods, suspends and process ends its close-down
+    writes and a merged root's production check, which the close waits for: the check's own lines,
+    other than one saying its issue runs again, and its role's launches, pod starts, turns and
+    claim or start failures. The build in force selects the check role: tester from v19.49.1 on,
+    and for rule `main` at a commit the table does not read, implementer under the a4afc224 family
+    and five early builds; e614c109 has no check. Unread or disagreeing builds prove no check-role
+    exception, and a check's close there leaves `endUnknown` each open turn of the issue whose
+    retirement there cannot be read, reported as a `turn-end` input, until the turn's own end
+    line; a run refuses to read its length, a scorecard withholds it, and `fit` leaves out every
+    segment it may reach. A turn every build reads as no check's stays open. The same check lines
+    do not refute a merged root's pre-reach done exit. A carried phase of its run still refutes
+    it. An orphan takes its former tree from the native leave of the run directly before it, at
+    that leave's instant, and stays incomplete where a native line names a tree that no entry or
+    such leave holds. A native
+    leave naming another tree after its run was sighted in one breaks generation counting as a
+    change of tree does. Under the six early builds, whose readmit records no tree an issue left, a
+    pre-reach orphan leaves no hand-over mark. Those builds still decide orphanhood on the stored
+    tree: when live it keeps the child, and when unproved it leaves the transition incomplete.
+    Candidate builds that differ on that record read the orphan where the stored tree is the
+    entry's tree, leaving only the mark incomplete, and a later reparent where the new parent's
+    stored tree is that same tree; otherwise the transition stays incomplete.
+    With no native membership line, an orphan's former tree, a pre-reach orphan's included,
+    comes from the release's child record, using its parent's
+    stored live tree at that instant and deriving the parent's tree by the same rule. A later
+    Dispatch reparent changes nothing by itself. The fallback requires complete observations with
+    no intervening re-admission or adoption candidate, or native membership that resolves each
+    candidate, and a first observation reads as a fresh root only with no earlier todo before it.
+    Otherwise the orphan remains incomplete. Handover sources distinguish native leaves, other
+    native membership, the stored tree and explicit hand-over lines; an unreadable orphan's reason
+    starts with `orphan former tree incomplete`, and a hand-over line with no generation entry's
+    with `hand-over incomplete`, so the census can count each outcome. `build` reads the bounded
+    history carry as native evidence before the reach for its scoped issues alone, and refuses a
+    carry without its scope record or with a line naming no scoped issue; a carried adoption moves
+    only the scoped members of its tree. A carried leave ends its run at its own time, over the
+    Dispatch write, and its tree serves a later orphan; each carried leave is the leave of the exit
+    of its own status, a later exit's being a re-leave that changes nothing. In a run with a
+    Dispatch exit, a leave of no exit or two leaves of one exit leave the run's end incomplete; in
+    a run with none, the carried leave is its native leave. Another carried line of the issue after
+    a Dispatch exit contradicts that exit. A registration
+    supplies `ran` only; a phase move that the build in force proves its run started by (out of a
+    phase that build's run stands in only after its start, or out of `admitted` into `planning`,
+    or into any first step under `main`), or a first-phase grant, ends the unknown start there with
+    no anchor and no replayed work, and the same rule decides whether a native move inside the
+    reach is work at its instant, within the run's own generation. Run numbers come only from lines
+    whose writer defines them as the issue's run, adoption among them; hand-over and orphan lines
+    number nothing. No line's absence proves anything, and a line also in the gate or phase carry
+    is read once. Every instant before the window's first part reads its build from the release
+    record, never from the first part extended back: each question there, the slot rule, whether
+    a line, or a turn open at a check's close, is the check's (asked of its own role), a tree's
+    liveness at a child's record or re-entry, whether readmit records an orphan's former tree, and
+    the start, goes to every candidate build the record names, and is read only
+    where the reader holds each build's rule, each build's code has the phase asked about, and all
+    give the same answer, whatever their whole rules; the window's `agreedReadings` counts the
+    readings two or more builds decided so, each issue, instant and question once, over distinct
+    commits. A native line inside a stopped span is read under the builds of every process its log
+    may show writing it, by the processes' own boundary lines, a stop line counting as one
+    process's only where no other can have written it, and only where those builds agree;
+    `stoppedSpanLines` counts the instants of such lines a reading asked a rule at: unread where a
+    kept input rests on a reading left unread there, else under an old, a new or a running process
+    or under several where some reading answered there, even one later discarded, else nowhere. A
+    record build's slot rule is the frozen rule that reads its admission code: untagged 9689e2c5
+    its own, which eleven untagged builds with its slot code share; four untagged builds, e614c109
+    among them, keep the slot in every phase they have but done; 356d642d and 8298fc71 have none.
+    Every untagged build's waiting line holds only tree roots, so under one a member of another
+    issue's tree, by the tree its entry stands in, holds no slot, and none is inferred where the
+    reader reads that build's rule; every tagged release holds a child in its line as a root does.
+    A question whose input is a reading the reader could not read stays unread, and where no build
+    can be read each such reading is an unreadable input, a work start keeping its segment with
+    its start unread. A slot some rule would infer there stays an `unknown` slot span with an
+    `unplaced-slot` input until a rule the reader reads gives it back or a slot line, leave or move
+    into done ends it, a rule needed only after that give-back being no input, and none is kept
+    where a later slot line grants one before that give-back. It is no held slot and no missing
+    one, so the score withholds every
+    measure that reads slot holdings over its time, and the line wait where it stands between a
+    release for a wait and a slot line at or after the window's start that takes one again; a run
+    that enters its issue with it standing refuses, and the work it would start keeps its segment,
+    its start unread. The collector's work reader reads no release record, so it keeps every
+    stretch end `build` reads and may merge a head no run reads.
+time: 2026-12-02T12:18:18.246887294Z
+custom:
+    Issue: pr6735

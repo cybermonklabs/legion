@@ -1,0 +1,86 @@
+kind: Added
+body: |-
+    The simulator now holds source-proven frozen reader profiles and simulator-owned named
+    admission policies for the four immutable commits `0101acdf` (`legion-v26.39.2`),
+    `9d1aabcf` (`legion-v26.108.2`), `4803fa09` (`legion-v26.112.0`) and `fca92741`
+    (`legion-v26.134.1`).
+
+    `record.MainRule` and the simulator `main` admission/slot rule are unchanged. The raw
+    reader's HEAD `mainRule` now enables `taskPhases: true` and `nextChanges: true` to read
+    HEAD's multi-task phase lines and next-change starts instead of refusing them;
+    `markedNextChange` stays false, so a marked write is refused.
+
+    Before the first window part, full commits in the independent release record select reader
+    semantics. Inside parts, reader semantics still use the commit, the existing older-release
+    mapping or the main fallback; only slot policy is selected by `part.Rule`. The four new
+    release labels infer no build. Phase/start and slot rules remain frozen and simulator-owned.
+    Task transitions retain their own start proof while physical moves and initial carry use
+    aggregate `issuePhase`, so a completed task does not close an open issue or fence its members.
+    Next-change openings are numbered from the native line; only an independently matched
+    marked-write UUID and sequence suppress a status echo, including delayed echoes.
+    Retro reports and bound endings close only the corresponding run and agent, preserving
+    configurable production-check role and claim-retirement fences.
+
+    The reader distinguishes lifecycle authority/cleanup from physical visits and from native
+    queued-root/person-wait proofs. Missing lifecycle facts stay incomplete. The four policies
+    retain criteria-gate joining, started-parent and acceptance holds, and tree-slot release on
+    readmission. `legion-v26.108.2` adds step slots and verifying-child exclusion;
+    `legion-v26.112.0` adds approval-bound slots and per-run retro-line shaping.
+    Frozen v26 conflict handling is event-triggered at qualified merge-state reads and actual
+    native phase entries rather than arming the legacy round-end rework loop. Confirmation
+    requires a second `CONFLICTING` read on the same head and base branch name after one minute
+    or an already-confirmed head, and each act checks native `ConflictNeedsMerge`,
+    `MergeForwardStands` (phase position in `legion-v26.39.2`; task placement rank in
+    `legion-v26.108.2`, `legion-v26.112.0` and `legion-v26.134.1`),
+    open-PR, open-ask and `TreeLingers` fences over independently matched `conflict.state` and
+    `conflictEntry` inputs. Only `legion-v26.134.1` delays the required-not-green branch while the
+    head's checks run; merging, technical-review, unread-rule and strict-base branches keep their
+    native precedence. Acceptance waits for merge by the immediate-retro successor predicate
+    in `legion-v26.39.2` and `legion-v26.108.2`, or by the last-step predicate in
+    `legion-v26.112.0` and `legion-v26.134.1`, which removes only one trailing merge and one
+    trailing retro from the task line.
+    Held-for-children conflict readings in `legion-v26.39.2` and `legion-v26.108.2` use the hold's
+    from phase rather than `held`.
+    Stale-head and explicitly out-of-order reads, including clean answers, change neither
+    tracked PR state nor conflict work. Qualified native read stamps govern their own per-head
+    lifetime, including zero after a head move or reopen; cached stamps never override them.
+    Unqualified reads reuse cached freshness only at the same head with no retained head move.
+    Where a same-head reopen would change a cached-time rejection, missing reopen history
+    refuses rather than guessing whether the native stamp was cleared.
+    Implementing entries clear only the exact task's current PR ask, never another task's.
+    Conflict scope follows membership generation changes at recorded application coordinates,
+    expires earlier-generation state and refuses unknown generation where action needs it.
+    `legion-v26.134.1` reads the native post-release rank line: continuing holders are out except
+    answered roots, queued roots awaiting promotion and admitted first phases carrying `Holds`;
+    due link-blocked queued roots, started work released for links and released child-waiting
+    admitted roots are in, while started parents stopped for children are out, including
+    same-pass releases. Rank holds stop neither continuing holders' due starts on existing rows
+    nor starts in phases that need no slot; both bypass promotion in each round, including
+    members released when a carried root opens its tree in that pass.
+    Started link waiters with no slot or wait-release mark stay in the returned part at their
+    owed-start time with a positive native ID. A started parent's stop for children writes no
+    wait-release mark: its return enters that part at the return instant with a positive owed
+    ID, even while a link holds it. Admitted roots released for first-phase children waits keep
+    their release time and zero ID.
+    Returns are recorded only once the tree runs; queued-tree members wait for the first pass
+    after promotion and stay out of both the rank line and independent starts until then.
+    Native generation and tree-membership fences expire stopped-parent provenance. If an active
+    rank read needs current-generation admission/owed-start or children-return time and ID facts
+    that saved inputs do not establish, replay refuses with
+    `missing-current-generation-return-provenance`, not the shared wait-release fallback.
+    Native line exclusions that read only facts standing after the fence apply first: a stopped,
+    lingering or queued new tree, and open children of a member of another tree, leave it out.
+    The fence also expires the simulated phase: a phase that needed no slot excludes nothing.
+    Unread or expired rank holds do not request that provenance.
+    Equal-time returns use native entry IDs before keys: zero-ID wait releases, answered roots
+    and established gate-opening first phases precede positive-ID owed starts. Missing owed-row
+    IDs or unestablished first-phase provenance in a tie refuse with
+    `unknown-returned-tie-order`, including on the no-route fallback.
+    Unread or expired rank decisions hold promotion but not releases and do not read the
+    tie order; only explicit no-route permits the frozen fallback. Missing rank,
+    conflict-state or entry inputs refuse rather than inventing history. The collector now also
+    keeps the daemon's five conflict and delivery-rank decision lines; a window of a build that
+    writes none of them still holds none of these facts.
+time: 2026-12-11T06:55:00Z
+custom:
+    Issue: pr6735

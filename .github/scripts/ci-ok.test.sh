@@ -614,10 +614,32 @@ check "keeps it a failure" \
 
 # A split caller carries native failures without another aggregate runner. The actual measured
 # placement reader validates every permanent guard, fast sibling and receipt relation first.
+# A stable proof job (.github/ci-notes/ci.md#the-stable-proof-names-and-what-each-one-covers) is
+# the one other job such a file may hold an `if:` on: it declares no configured group, its steps
+# are the checkout and the evaluation of .github/actions/ci-unit-result alone, and its `if:` is
+# `!cancelled()` and a producing job of the file planning its proof, an output that job writes from
+# a ci-unit-result step in plan mode. That plan step names the evaluation's own proof (or unit) and
+# `changes` input, carries no `continue-on-error`, and runs with no `if:` or with `!cancelled()`.
+# Both steps name exactly one of proof and unit, as a literal string with no expression in it, and
+# both pass `changes` as `${{ inputs.ci-ok-changes }}` itself: an expression is evaluated in each
+# job's own step context, so two equal texts, such as one that reads a step only the producing job
+# has, can give the two jobs different values, and only a literal or the one input both jobs read
+# proves them equal. So the job is skipped only where its producer did not plan its proof: the
+# plan left a required target unselected, the producer did not run, or the plan step refused the
+# plan and so failed the producer and the caller with it. With no configured group the job has
+# nothing to run then; a job with one is held to the whole rule.
+# gate_facts <caller> <legs job> <removed job> [<workflows directory>]: one line of facts read off
+# ci.yaml and the file the caller calls: whether ci-ok needs the caller, the file, the job ids of
+# the file whose `if:` is anything but a test of its own units' presence in `bazel_units` (each a
+# CONFIGURED_GROUP or CONFIGURED_GROUP_<n> of the job's env:) beside, at most, the caller's
+# fail-open term and its validated placement guard or projection, stable proof jobs apart, whether
+# the removed job is still in it, and the check runs of the legs job's first two legs. A workflows
+# directory given is a scratch checkout's, which holds no placement policy, so no job of it is held.
 gate_facts() {
-  PYTHONDONTWRITEBYTECODE=1 python3 - "$script_dir" "$script_dir/../workflows" "$1" "$2" "$3" <<'PY'
+  PYTHONDONTWRITEBYTECODE=1 python3 - "$script_dir" "${4:-$script_dir/../workflows}" "$1" "$2" "$3" <<'PY'
 import json, pathlib, re, sys, yaml
-sys.path.insert(0, sys.argv.pop(1))
+scripts = sys.argv.pop(1)
+sys.path.insert(0, scripts)
 from ci_ok_classes import pull_request_held_back
 from workflow_expressions import Evaluator, resolved_matrix
 from workflow_conditions import condition_text, enclosed, top_level_conjuncts
@@ -627,7 +649,8 @@ jobs = ci["jobs"]
 needed = caller in (jobs["ci-ok"].get("needs") or [])
 uses = str(jobs[caller].get("uses", ""))
 called = yaml.safe_load((root.parent.parent / uses.removeprefix("./")).read_text())["jobs"]
-policy = pull_request_held_back(root.parent.parent, {"event_name": "merge_group"}, {})["policy"]
+scratch = root != (pathlib.Path(scripts) / ".." / "workflows").resolve()
+policy = {} if scratch else pull_request_held_back(root.parent.parent, {"event_name": "merge_group"}, {})["policy"]
 holds = policy.get(caller) or {}
 if not isinstance(holds, dict):
     holds = {}
@@ -637,7 +660,48 @@ FAIL_OPEN = "fromJSON(inputs.ci-ok-changes || '{}').result != 'success'"
 def units(job):
     return {str(value).split("/", 1)[1] for key, value in (job.get("env") or {}).items()
             if re.fullmatch(r"CONFIGURED_GROUP(_[2-9])?", str(key)) and str(value).startswith(f"{caller}/")}
+PROOF_ACTION = "./.github/actions/ci-unit-result"
+CHECKOUT = re.compile(r"actions/checkout@[0-9a-f]{40}")
+PROOF_IF = re.compile(r"!cancelled\(\) && needs\.([A-Za-z0-9_-]+)\.outputs\.([A-Za-z0-9_-]+) == 'planned'")
+STEP_KEYS = {"name", "uses", "with"}
+PLAN_IFS = {"", "!cancelled()"}
+# The one `changes` value both steps may pass, as an expression of the caller's input.
+CHANGES = "inputs.ci-ok-changes"
+def names(step):
+    given = step.get("with") or {}
+    return str(given.get("proof") or ""), str(given.get("unit") or ""), str(given.get("changes") or "")
+def literal(evaluation):
+    proof, unit, changes = names(evaluation)
+    value = changes.strip()
+    return (bool(proof) != bool(unit) and "${{" not in proof + unit
+            and value.startswith("${{") and value.endswith("}}")
+            and value.removeprefix("${{").removesuffix("}}").strip() == CHANGES)
+def plans(producer, output, evaluation):
+    job = called.get(producer) or {}
+    written = re.fullmatch(r"\$\{\{ steps\.([A-Za-z0-9_-]+)\.outputs\.state \}\}",
+                           str((job.get("outputs") or {}).get(output, "")))
+    return bool(written) and literal(evaluation) and any(
+        isinstance(step, dict) and step.get("id") == written[1] and step.get("uses") == PROOF_ACTION
+        and (step.get("with") or {}).get("mode") == "plan" and names(step) == names(evaluation)
+        and condition_text(step.get("if", "")) in PLAN_IFS and step.get("continue-on-error", False) is False
+        for step in job.get("steps") or [])
+def stable_proof(job):
+    steps = job.get("steps") or []
+    if (any(re.fullmatch(r"CONFIGURED_GROUP(_[2-9])?", str(key)) for key in (job.get("env") or {}))
+            or len(steps) != 2 or not all(isinstance(step, dict) for step in steps)):
+        return False
+    checkout, evaluation = steps
+    if (set(checkout) - STEP_KEYS or not CHECKOUT.fullmatch(str(checkout.get("uses", "")))
+            or set(evaluation) - STEP_KEYS or evaluation.get("uses") != PROOF_ACTION
+            or (evaluation.get("with") or {}).get("mode", "evaluate") != "evaluate"):
+        return False
+    read = PROOF_IF.fullmatch(condition_text(job.get("if", "")))
+    needs = job.get("needs") or []
+    return (bool(read) and read[1] in ([needs] if isinstance(needs, str) else needs)
+            and plans(read[1], read[2], evaluation))
 def own_if(job_id, job):
+    if stable_proof(job):
+        return False
     condition = condition_text(job.get("if", ""))
     if not condition:
         return False
@@ -729,7 +793,7 @@ for gate in envoy-go:envoy-go-legs:envoy-go daemon-go:daemon-go-legs:daemon-go \
   echo "case: a failing leg of $removed fails ci-ok through $caller, with no job between them"
   check "ci-ok needs $caller" "$(contains "$facts" '^needed=True|')"
   check "the file $caller calls holds no job $removed" "$(contains "$facts" '|removed_present=False|')"
-  check "every gate preserves its source units or the exact validated placement guard/projection" \
+  check "every gate but a stable proof job's preserves its source units or the exact validated placement guard/projection" \
     "$(contains "$facts" '|if=none|')"
   check_runs changes lint "$leg" "$leg2"
   annotations "$leg" 'Process completed with exit code 1.'
@@ -754,6 +818,112 @@ for gate in envoy-go:envoy-go-legs:envoy-go daemon-go:daemon-go-legs:daemon-go \
   run_real_classes "$caller" success
   check "passes" "$(is "$status" 0)"
 done
+
+# plan_step <if:> <proof> <changes> [<key line>]: gate-legs' plan step, with that condition (none
+# where it is empty), proof and changes input, and one more key line where one is given.
+plan_step() {
+  printf '      - id: proof-plan\n'
+  [ -z "$1" ] || printf '        if: %s\n' "$1"
+  [ -z "${4:-}" ] || printf '        %s\n' "$4"
+  printf '        uses: ./.github/actions/ci-unit-result\n        with:\n          proof: %s\n' "$2"
+  printf '          changes: %s\n          mode: plan\n' "$3"
+}
+# The condition daemon-go-legs' plan step carries, and the changes input it and the evaluation name.
+guard='${{ !cancelled() }}'
+changes='${{ inputs.ci-ok-changes }}'
+
+# proof_gate <case> <job> [<plan step>]: gate_facts' line for a scratch ci.yaml whose ci-ok needs
+# `gate`, which calls a file of gate-legs, one unit's legs that plan a proof in the ci-unit-result
+# step given (output proof; by default the plan of a-proof under that condition) and write another
+# output from a step of their own (output other), and of the job given, its YAML indented as a job
+# of that file.
+proof_gate() {
+  local root="$work/proof-gate-$1/.github/workflows"
+  mkdir -p "$root"
+  cat > "$root/ci.yaml" <<'YAML'
+jobs:
+  gate:
+    uses: ./.github/workflows/ci-job-gate.yaml
+  ci-ok:
+    needs: [gate]
+YAML
+  cat > "$root/ci-job-gate.yaml" <<'YAML'
+jobs:
+  gate-legs:
+    name: gate (share ${{ matrix.leg }})
+    if: fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['gate']['legs'] != null
+    strategy:
+      matrix:
+        leg: [1, 2]
+    outputs:
+      proof: ${{ steps.proof-plan.outputs.state }}
+      other: ${{ steps.other.outputs.state }}
+    env:
+      CONFIGURED_GROUP: gate/legs
+    steps:
+      - id: other
+        run: echo state=planned >> "$GITHUB_OUTPUT"
+YAML
+  printf '%s\n' "${3:-$(plan_step "$guard" a-proof "$changes")}" "$2" >> "$root/ci-job-gate.yaml"
+  gate_facts gate gate-legs gate-removed "$root"
+}
+proof_job=$(cat <<'YAML'
+  unit-proof:
+    name: unit gate/a-proof
+    needs: gate-legs
+    if: ${{ !cancelled() && needs.gate-legs.outputs.proof == 'planned' }}
+    runs-on: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          sparse-checkout: .github
+          persist-credentials: false
+      - uses: ./.github/actions/ci-unit-result
+        with:
+          proof: a-proof
+          changes: ${{ inputs.ci-ok-changes }}
+          result: ${{ needs.gate-legs.result }}
+YAML
+)
+other_step=$'\n      - run: echo more'
+unit_env=$'    env:\n      CONFIGURED_GROUP: gate/proof\n    steps:'
+
+echo "case: a stable proof job, skipped where its producer planned no proof, is the one other if: a legs file holds"
+check "a unit-less job of the checkout and the evaluation, run where its producer's plan step planned it, carries no other if:" \
+  "$(contains "$(proof_gate accepted "$proof_job")" '|if=none|')"
+check "  but not with a step of any other kind" \
+  "$(contains "$(proof_gate other-step "$proof_job$other_step")" '|if=unit-proof|')"
+check "  nor with an if: that reads no plan output" \
+  "$(contains "$(proof_gate no-plan "${proof_job/" && needs.gate-legs.outputs.proof == 'planned'"/}")" '|if=unit-proof|')"
+check "  nor with an if: that reads an output no plan step writes" \
+  "$(contains "$(proof_gate other-output "${proof_job/outputs.proof/outputs.other}")" '|if=unit-proof|')"
+check "  nor with a unit of its own, which the whole rule holds" \
+  "$(contains "$(proof_gate with-unit "${proof_job/"    steps:"/"$unit_env"}")" '|if=unit-proof|')"
+check "  and a plan step with no if: carries none either" \
+  "$(contains "$(proof_gate plain-plan "$proof_job" "$(plan_step '' a-proof "$changes")")" '|if=none|')"
+check "  but not where the plan step plans another proof" \
+  "$(contains "$(proof_gate other-proof "$proof_job" "$(plan_step "$guard" another-proof "$changes")")" '|if=unit-proof|')"
+check "  nor where it reads another changes input" \
+  "$(contains "$(proof_gate other-changes "$proof_job" "$(plan_step "$guard" a-proof "'{}'")")" '|if=unit-proof|')"
+check "  nor where its if: is false, so it never writes the plan" \
+  "$(contains "$(proof_gate false-plan "$proof_job" "$(plan_step '${{ false }}' a-proof "$changes")")" '|if=unit-proof|')"
+check "  nor where its if: is any other condition" \
+  "$(contains "$(proof_gate other-condition "$proof_job" "$(plan_step "\${{ !cancelled() && github.event_name == 'merge_group' }}" a-proof "$changes")")" '|if=unit-proof|')"
+check "  nor where it carries continue-on-error: true" \
+  "$(contains "$(proof_gate continue-plan "$proof_job" "$(plan_step "$guard" a-proof "$changes" 'continue-on-error: true')")" '|if=unit-proof|')"
+# A step only gate-legs has, so an expression that reads it gives gate-legs that step's value and
+# the proof job its fallback.
+identity_step=$(cat <<'YAML'
+      - id: identity
+        run: printf 'proof=component-inputs\nchanges={}\n' >> "$GITHUB_OUTPUT"
+YAML
+)
+proof_expression="\${{ steps.identity.outputs.proof || 'a-proof' }}"
+changes_expression="\${{ steps.identity.outputs.changes || inputs.ci-ok-changes }}"
+check "  nor where both steps name the proof by one expression text, which each job evaluates in its own steps" \
+  "$(contains "$(proof_gate expression-proof "${proof_job/"proof: a-proof"/"proof: $proof_expression"}" "$identity_step"$'\n'"$(plan_step "$guard" "$proof_expression" "$changes")")" '|if=unit-proof|')"
+check "  nor where both steps pass changes as one expression text other than the caller's input" \
+  "$(contains "$(proof_gate expression-changes "${proof_job/"changes: $changes"/"changes: $changes_expression"}" "$identity_step"$'\n'"$(plan_step "$guard" a-proof "$changes_expression")")" '|if=unit-proof|')"
 
 echo "case: a train retains its actual workflow_dispatch event"
 event_of() {

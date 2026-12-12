@@ -1,0 +1,100 @@
+[
+  {
+    "jsonPayload": {
+      "time": "2001-03-05T10:15:00.000002Z",
+      "level": "INFO",
+      "msg": "workflow: the conflict rule was evaluated",
+      "site": "merge-state-read",
+      "project": "ACME",
+      "issue": "ACME-1",
+      "tree": "ACME-1",
+      "generation": 2,
+      "task": "a",
+      "phase": "reviewing",
+      "heldForChildren": false,
+      "repo": "acme/repo-1",
+      "pullRequest": 10,
+      "state": "open",
+      "head": "1111111111111111111111111111111111111111",
+      "base": "main",
+      "read": {
+        "head": "1111111111111111111111111111111111111111",
+        "base": "main",
+        "baseSha": "4444444444444444444444444444444444444444",
+        "readAt": "2001-03-05T10:15:00Z"
+      },
+      "rules": {
+        "required": [
+          "ci"
+        ],
+        "strict": false
+      },
+      "headChecks": "concluded",
+      "checkedHead": "1111111111111111111111111111111111111111",
+      "checkRuns": [
+        {
+          "name": "ci",
+          "id": 7,
+          "head": "1111111111111111111111111111111111111111",
+          "conclusion": "failed",
+          "githubConclusion": "failure"
+        },
+        {
+          "name": "lint",
+          "id": 5,
+          "head": "3333333333333333333333333333333333333333",
+          "conclusion": "succeeded",
+          "githubConclusion": "success"
+        }
+      ],
+      "statuses": [
+        {
+          "context": "deploy",
+          "state": "success",
+          "created_at": "2001-03-05T10:10:00Z",
+          "head": "1111111111111111111111111111111111111111"
+        }
+      ],
+      "green": [
+        "deploy"
+      ],
+      "conflictingHead": "1111111111111111111111111111111111111111",
+      "mergeForward": {
+        "head": "3333333333333333333333333333333333333333",
+        "base": "main",
+        "role": "implementer",
+        "phase": "implementing",
+        "why": "required-check-not-green",
+        "checks": [
+          "ci"
+        ],
+        "askedAt": "2001-03-05T09:30:00Z",
+        "landed": "1111111111111111111111111111111111111111",
+        "earlier": [],
+        "withdrawn": false
+      },
+      "stateReadAt": "2001-03-05T10:15:00Z",
+      "line": [
+        "implementing",
+        "testing",
+        "reviewing",
+        "retro",
+        "merging"
+      ],
+      "place": {
+        "kind": "step",
+        "position": 3
+      },
+      "treeLingers": false,
+      "reviewer": {
+        "handoffRecord": "review-1",
+        "handoffCommit": "1111111111111111111111111111111111111111",
+        "decision": {
+          "state": "changes_requested",
+          "head": "1111111111111111111111111111111111111111"
+        }
+      },
+      "why": "none"
+    }
+  }
+]

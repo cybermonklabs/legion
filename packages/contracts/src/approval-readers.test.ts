@@ -13,7 +13,7 @@ import * as contract from "./dispatch-api";
  * describes each of its other members, every path in them relative to `packages/`:
  *
  * - `readers`: the entries. The ids are the inventory's: G for Dispatch's own Go shapes, writers
- *   and wrappers, D for the Legion daemon's reads, C for this package's contracts and the
+ *   and wrappers, D for the Legion daemon module's reads, C for this package's contracts and the
  *   published OpenAPI documents, T for the deployed TypeScript readers. Each entry names what it
  *   reads (`reads`), the source it describes (`anchors`, each `[file, text]`: the file and the
  *   text it cites there), how it parses (`mode`), the tests in this tree that hold the entry
@@ -285,13 +285,13 @@ function refused(
 
 const ENTRIES = [
   ...Array.from({ length: 22 }, (_, index) => `G${index + 1}`),
-  ...Array.from({ length: 6 }, (_, index) => `D${index + 1}`),
+  ...Array.from({ length: 7 }, (_, index) => `D${index + 1}`),
   ...Array.from({ length: 10 }, (_, index) => `C${index + 1}`),
   ...Array.from({ length: 12 }, (_, index) => `T${index + 1}`),
 ];
 
 describe("the approval reader inventory", () => {
-  test("names every reader once, G1 to G22, D1 to D6, C1 to C10 and T1 to T12", () => {
+  test("names every reader once, G1 to G22, D1 to D7, C1 to C10 and T1 to T12", () => {
     expect(READERS.map((reader) => reader.id)).toEqual(ENTRIES);
   });
 

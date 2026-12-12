@@ -87,6 +87,17 @@
           "TestSchemaServesTheDispatchComponentWithItsSecrets"
         ]
       }
+    },
+    "admit-fixed-trace": {
+      "name": "daemon-go / unit daemon-go/admit-fixed-trace",
+      "unit": "daemon-go/legs",
+      "refuse_reused": true,
+      "require_test_env": ["LEGION_TEST_PG_DSN"],
+      "targets": {
+        "//packages/daemon/internal/admit:admit_test": [
+          "TestTheSimulatorStartsAndReleasesAsTheDaemonOnAFixedTrace"
+        ]
+      }
     }
   }
 }

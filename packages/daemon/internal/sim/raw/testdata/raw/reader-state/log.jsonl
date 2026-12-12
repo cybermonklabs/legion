@@ -1,0 +1,6 @@
+{"time":"2001-03-05T09:00:05Z","level":"INFO","msg":"legion daemon started","project":"ACME","admissionCap":4}
+{"time":"2001-03-05T09:00:00Z","level":"INFO","msg":"workflow: design gate registered","issue":"ACME-1","artifact":"art-1","version":1,"open":true,"policy":"root-issues"}
+{"time":"2001-03-05T11:00:00Z","level":"INFO","msg":"workflow: design gate closed","issue":"ACME-1","artifact":"art-1","version":2,"event":"version"}
+{"time":"2001-03-05T09:10:00Z","level":"INFO","msg":"admission: an issue waits for the Dispatch children under it","issue":"ACME-3","tree":"ACME-3","generation":1,"children":1}
+{"time":"2001-03-05T10:30:00Z","level":"INFO","msg":"admission: an issue waits for the Dispatch children under it","issue":"ACME-3","tree":"ACME-3","generation":1,"children":1}
+{"time":"2001-03-05T09:30:00Z","level":"INFO","msg":"supervise: a turn started","claim":"legion-acme-acme-5-architect","generation":1}

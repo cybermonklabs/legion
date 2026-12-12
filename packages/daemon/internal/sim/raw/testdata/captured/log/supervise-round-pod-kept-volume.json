@@ -1,0 +1,1 @@
+[{"jsonPayload":{"time":"2001-03-05T10:30:00Z","level":"WARN","msg":"supervise: the pod of an open update round is gone; its disk is a kept volume, so what the roles that had not answered did not push is still on it","issue":"ACME-1","round":"pod:00000000-0000-4000-8000-000000000011","pod":"00000000-0000-4000-8000-000000000012","lost":["implementer"]}}]

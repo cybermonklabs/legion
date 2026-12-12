@@ -1,0 +1,22 @@
+{
+  "format": 1,
+  "project": "ACME",
+  "from": "2001-03-05T10:00:00Z",
+  "to": "2001-03-05T12:00:00Z",
+  "before": "1h0m0s",
+  "parts": [
+    {
+      "start": "2001-03-05T09:00:00Z",
+      "release": "legion-v20.42.5",
+      "commit": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "rule": "legion-v20.42.5"
+    }
+  ],
+  "tickInterval": "5m0s",
+  "files": {
+    "events/ACME-1.jsonl": "69af2a8d9839f03529c05ac3f9448e08742c57d0ce0b064a8b52ed5b1cd467ab",
+    "log.jsonl": "74c2031a53c18f6f185b121acc31b55faf9c5736f095c709ecf09334ca1ae853",
+    "pulls/acme__repo-1/10.json": "7a010a7f32d0502b7ce059303196d5df217fbbb5053b1acc7059e2cc0d182ea7",
+    "timelines/acme__repo-1/10.jsonl": "2155ec08ffe522a4621d13ecfb19619d1b8fefdcd39d05600aca212a29125bfc"
+  }
+}
