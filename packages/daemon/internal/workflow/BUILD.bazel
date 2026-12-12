@@ -1,7 +1,12 @@
-load("//bazel/go:defs.bzl", "go_library", "go_test", "go_test_part")
+load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
 load("//bazel/go:required_cases.bzl", "required_cases_check")  # keep
 load("//bazel/go:srcs.bzl", "go_srcs")  # keep
 load("//bazel/sh:defs.bzl", "harness_test")  # keep
+
+_SOURCE_WALK = [
+    "TestEveryHandlerThatLeavesAFactUnspentRetriesIt",
+    "TestUnspentPolicyWalkResolvesAliasedFactTypes",
+]
 
 go_library(
     name = "workflow",
@@ -556,6 +561,10 @@ go_test(
     ],
     # After its tests pass, check the held-merge-close and workflow-regression cases.
     check = ":held_merge_close_check",  # keep
+    args = [
+        "-test.skip",
+        anchored(_SOURCE_WALK),
+    ],  # keep
     data = [
         "//packages/contracts:files_fixtures_hash_gate_all",  # keep
         "//packages/daemon/cmd/legion:main.go",  # keep
@@ -662,6 +671,25 @@ go_test_part(
     services = [],
     tags = ["manual"],
     visibility = ["//packages/daemon:__pkg__"],
+)
+
+# keep
+go_test_part(
+    name = "workflow_source_walk_test",
+    of = "workflow_test",
+    args = [
+        "-test.run",
+        anchored(_SOURCE_WALK),
+    ],
+    data = [
+        "//:go_work",
+        "//packages/daemon:tree",
+        "//packages/envoy:tree",
+    ],
+    tags = [
+        "no-sandbox",
+        "requires-network",
+    ],
 )
 
 # The sources of this package's test binary and of everything it imports, which
