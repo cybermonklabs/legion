@@ -322,8 +322,11 @@ func resolveDispatch(name string, args *DispatchArgs) (dispatchSettings, error) 
 			return dispatchSettings{}, core.InputErrorf("tailnet.dnsName", "tailnet.dnsName %q is not tailnet.hostname %q's MagicDNS name, <hostname>.<tailnet>.ts.net", t.DnsName, t.Hostname)
 		}
 	}
-	if len(args.SubnetIds) == 0 && args.VpcId != nil {
-		return dispatchSettings{}, core.InputErrorf("subnetIds", "subnetIds names no subnet, and vpcId is given: give both, or neither for the component's own network")
+	if args.SubnetIds != nil && len(args.SubnetIds) == 0 {
+		return dispatchSettings{}, core.InputErrorf("subnetIds", "subnetIds names no subnet: give one entry per subnet with vpcId, or leave both unset for the component's own network")
+	}
+	if args.SubnetIds == nil && args.VpcId != nil {
+		return dispatchSettings{}, core.InputErrorf("subnetIds", "vpcId is given without subnetIds: give both, or neither for the component's own network")
 	}
 	if len(args.SubnetIds) > 0 && args.VpcId == nil {
 		return dispatchSettings{}, core.InputErrorf("vpcId", "subnetIds is given without vpcId: give both, or neither for the component's own network")

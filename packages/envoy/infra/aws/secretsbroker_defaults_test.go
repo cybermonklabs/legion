@@ -251,6 +251,7 @@ func TestSecretsBrokerRefusals(t *testing.T) {
 		{"a vpc with an empty subnet list", "subnetIds", func(a *envoyaws.SecretsBrokerArgs) {
 			a.VpcId, a.SubnetIds = pulumi.String("vpc-named"), pulumi.StringArray{}
 		}},
+		{"an empty subnet list without a vpc", "subnetIds", func(a *envoyaws.SecretsBrokerArgs) { a.SubnetIds = pulumi.StringArray{} }},
 		{"an existing database beside a capacity", "databaseMaxCapacity", func(a *envoyaws.SecretsBrokerArgs) {
 			a.DatabaseMaxCapacity = &capacity
 			a.ExistingDatabase = &envoyaws.SecretsBrokerDatabaseArgs{

@@ -245,3 +245,64 @@ func TestTailnetComponentsRefuseASubnetListNotKnownUntilTheUpdate(t *testing.T) 
 		})
 	}
 }
+
+// tailnetComponents are aws:Dispatch and aws:SecretsBroker with their required inputs, as sent
+// through Construct; vpcId is set only when withVpc.
+func tailnetComponents(withVpc bool) []struct {
+	typ, name string
+	args      any
+} {
+	dispatch, broker := minimalDispatchArgs(), minimalBrokerArgs()
+	if withVpc {
+		dispatch.VpcId, broker.VpcId = pulumi.String("vpc-example"), pulumi.String("vpc-example")
+	}
+	return []struct {
+		typ, name string
+		args      any
+	}{{dispatchType, "dispatch", *dispatch}, {secretsBrokerType, "agent-secrets", *broker}}
+}
+
+// A subnetIds naming no subnet is refused naming subnetIds, with or without vpcId, whether sent as
+// an empty list or as one known output of an empty list: it never stands for the component's own
+// network, which leaving subnetIds unset asks for.
+func TestTailnetComponentsRefuseASubnetListNamingNoSubnet(t *testing.T) {
+	empty := property.New(property.NewArray(nil))
+	for _, withVpc := range []bool{false, true} {
+		for _, c := range tailnetComponents(withVpc) {
+			for _, sent := range []struct {
+				how   string
+				value property.Value
+			}{{"an empty list", empty}, {"an empty list sent whole", empty.WithDependencies([]resource.URN{upstream})}} {
+				t.Run(c.typ+"/"+sent.how+map[bool]string{false: "", true: "/with vpcId"}[withVpc], func(t *testing.T) {
+					m, err := constructWithSubnets(t, c.typ, c.name, c.args, sent.value, false)
+					require.ErrorContains(t, err, c.typ+" "+c.name+": subnetIds names no subnet")
+					for _, typ := range m.Types() {
+						require.NotEqual(t, "aws:ec2/vpc:Vpc", typ, "no network is made")
+					}
+				})
+			}
+		}
+	}
+}
+
+// A component name holding an nkey seed is refused without echoing it, however subnetIds is sent:
+// as one known list carrying a dependency, or as one not known until the update.
+func TestTailnetComponentsRefuseASeededNameWithAWholeSubnetList(t *testing.T) {
+	for _, c := range tailnetComponents(true) {
+		for _, sent := range []struct {
+			how    string
+			value  property.Value
+			dryRun bool
+		}{
+			{"known, from another resource", wholeSubnetList(false), false},
+			{"not known until the update", property.New(property.Computed).WithDependencies([]resource.URN{upstream}), true},
+		} {
+			t.Run(c.typ+"/"+sent.how, func(t *testing.T) {
+				m, err := constructWithSubnets(t, c.typ, "d"+lowerSeed, c.args, sent.value, sent.dryRun)
+				require.ErrorContains(t, err, c.typ+": the component's name holds an nkey seed (not echoed)")
+				require.False(t, holdsTestSeed(err.Error()), "the refusal quotes the seed: %v", err)
+				require.Empty(t, m.Types(), "nothing is registered")
+			})
+		}
+	}
+}

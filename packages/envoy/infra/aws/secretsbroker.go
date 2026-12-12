@@ -302,8 +302,11 @@ func resolveSecretsBroker(name string, args *SecretsBrokerArgs) (brokerSettings,
 			return fail("tailnet.dnsName", "tailnet.dnsName %q is not tailnet.hostname %q's MagicDNS name, <hostname>.<tailnet>.ts.net", t.DnsName, t.Hostname)
 		}
 	}
-	if len(args.SubnetIds) == 0 && args.VpcId != nil {
-		return fail("subnetIds", "subnetIds names no subnet, and vpcId is given: give both, or neither for the component's own network")
+	if args.SubnetIds != nil && len(args.SubnetIds) == 0 {
+		return fail("subnetIds", "subnetIds names no subnet: give one entry per subnet with vpcId, or leave both unset for the component's own network")
+	}
+	if args.SubnetIds == nil && args.VpcId != nil {
+		return fail("subnetIds", "vpcId is given without subnetIds: give both, or neither for the component's own network")
 	}
 	if len(args.SubnetIds) > 0 && args.VpcId == nil {
 		return fail("vpcId", "subnetIds is given without vpcId: give both, or neither for the component's own network")

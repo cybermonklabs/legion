@@ -491,6 +491,7 @@ func TestDispatchRefusals(t *testing.T) {
 		{"a vpc with an empty subnet list", "subnetIds", func(a *envoyaws.DispatchArgs) {
 			a.VpcId, a.SubnetIds = pulumi.String("vpc-example"), pulumi.StringArray{}
 		}},
+		{"an empty subnet list without a vpc", "subnetIds", func(a *envoyaws.DispatchArgs) { a.SubnetIds = pulumi.StringArray{} }},
 		{"a client id of no GitHub shape", "githubAppClientId", func(a *envoyaws.DispatchArgs) {
 			a.GithubAppPemSecretArn, a.GithubAppClientId = pulumi.String("arn:p"), "Iv1example0000000000"
 		}},

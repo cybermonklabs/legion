@@ -4330,7 +4330,7 @@ before the component exists, passes the policy in `secretPolicies`, and checks i
 Before it registers anything, each naming its input: `listener` and `tailnet` together, or neither;
 `existingDatabaseServer` beside `databaseMinCapacity` or `databaseMaxCapacity`; an `image` not by
 digest; a missing `natsUrl`, `envoyUrl` or `envoyApiTokenSecretArn`; `vpcId` or `subnetIds` alone,
-or a `subnetIds` naming no subnet; `subnetIds` as one list not known until the update, since the
+or a `subnetIds` naming no subnet, with or without `vpcId`; `subnetIds` as one list not known until the update, since the
 component counts the subnets it mounts its file system in;
 `listener`, `existingDatabaseServer` or `peers` without `vpcId` and `subnetIds`, since each names a
 group in your VPC; `githubAppPemSecretArn` or `githubAppClientId` alone, or a client id of neither GitHub
@@ -4464,7 +4464,7 @@ neither; an `existingDatabase` field left out, or `existingDatabase` beside
 `existingDatabase` or `peers` without `vpcId` and `subnetIds`, since each
 names a group in your VPC; a peer key as `aws:Dispatch` refuses one (not lowercase letters, digits
 and hyphens, or repeated, `database` or `https`), or a peer with no group or port; an `image`
-not by digest; `vpcId` or `subnetIds` alone, a `subnetIds` naming no subnet, or one list not known
+not by digest; `vpcId` or `subnetIds` alone, a `subnetIds` naming no subnet (with or without `vpcId`), or one list not known
 until the update; `existingDatabase` beside `databaseMaxCapacity`, or a
 master user that is not a PostgreSQL role; the sign-in trio incomplete; `apiAccounts`, `services`,
 `serviceLogins` or `podTokenAudience` without `eksOidcIssuerUrl`, or an entry that is not a

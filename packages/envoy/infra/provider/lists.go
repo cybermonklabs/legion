@@ -51,11 +51,17 @@ func spreadKnownLists(prov p.Provider) p.Provider {
 	construct := prov.Construct
 	prov.Construct = func(ctx context.Context, req p.ConstructRequest) (p.ConstructResponse, error) {
 		typ, name := string(req.Urn.Type()), req.Urn.Name()
-		// A name holding an nkey seed is the component's own to refuse without quoting it.
-		if bus.HoldsSeed(name) {
+		lists, ok := knownLengthLists[typ]
+		if !ok {
 			return construct(ctx, req)
 		}
-		for _, input := range knownLengthLists[typ] {
+		// A name holding an nkey seed is refused first, with the component's own words
+		// (refuseSeededName) and without quoting it: past this point the SDK's input copy, which
+		// runs before the component, quotes the name in any refusal of its own.
+		if bus.HoldsSeed(name) {
+			return p.ConstructResponse{}, fmt.Errorf("%s: %w", typ, core.SeedRefusal("the component's name"))
+		}
+		for _, input := range lists {
 			v, ok := req.Inputs.GetOk(input)
 			if !ok {
 				continue
