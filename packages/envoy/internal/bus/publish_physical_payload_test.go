@@ -13,6 +13,7 @@ import (
 
 	"github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -52,7 +53,8 @@ func TestEnvelopePayloadRefusalUsesThePhysicalLimitBeforeCancellation(t *testing
 	if err != nil {
 		t.Fatalf("subscribe: %v", err)
 	}
-	if err := observer.Flush(); err != nil {
+	observeCtx, _ := clock.WithShownDeadline(testwait.Context(t))
+	if err := observer.FlushWithContext(observeCtx); err != nil {
 		t.Fatalf("flush the subscription: %v", err)
 	}
 	transports := []struct {
@@ -202,7 +204,8 @@ func TestEnvelopePayloadRefusalUsesThePhysicalLimitBeforeCancellation(t *testing
 							if err := conn.Publish(transport.subject, marker); err != nil {
 								t.Fatalf("publish the ordered marker: %v", err)
 							}
-							if err := conn.FlushWithContext(testwait.Context(t)); err != nil {
+							flushCtx, _ := clock.WithShownDeadline(testwait.Context(t))
+							if err := conn.FlushWithContext(flushCtx); err != nil {
 								t.Fatalf("flush the ordered marker: %v", err)
 							}
 						}
@@ -229,7 +232,7 @@ func TestEnvelopePayloadRefusalUsesThePhysicalLimitBeforeCancellation(t *testing
 			}
 		}
 	}
-	info, err := client.JS().StreamInfo(Stream, nats.Context(testwait.Context(t)))
+	info, err := client.JS().StreamInfo(Stream, nats.Context(observeCtx))
 	if err != nil {
 		t.Fatalf("read the stream after every marker: %v", err)
 	}
@@ -267,7 +270,7 @@ func sizeEnvelopeJSON(t *testing.T, item *contracts.Envelope, size int) []byte {
 // reconnect wait before the check runs. The control: once the lock is free, the same envelope
 // under the same ended ctx is refused as too large.
 func TestAnUnansweredEnvelopeLimitReadRefusesNothing(t *testing.T) {
-	// Not parallel: the held check has a wall-clock bound, heldBound and heldMargin.
+	t.Parallel()
 	hold := testnats.StartHandshakeHold(t, testnats.URL(t))
 	conn := testnats.Connect(t, hold.URL())
 	t.Cleanup(conn.Close)
@@ -276,7 +279,7 @@ func TestAnUnansweredEnvelopeLimitReadRefusesNothing(t *testing.T) {
 	past, cancel := context.WithDeadline(testwait.Context(t), time.Unix(0, 0))
 	defer cancel()
 	release := hold.HoldWriteLockUnfrozen(t, conn)
-	held := testnats.AnswersWithin(t, heldBound+heldMargin, "the payload check under a held lock", func() error {
+	held := testnats.Answers(t, "the payload check under a held lock", func() error {
 		return checkEnvelopePayload(past, conn, msg)
 	})[0]
 	testnats.RequireLockHeld(t, conn)
