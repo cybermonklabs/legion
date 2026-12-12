@@ -2781,7 +2781,8 @@ func (c *Client) Close() {
 // watchers with requests of their own while the connection still carries them, even when the
 // deliveries ran out their share of the timeout (drainHookReserve) or failed to drain. Only then
 // does it drain the connection, whose Drain only starts the drain, and waits for it to close
-// itself. A connection that is reconnecting is closed at once, once the hooks have run on a
+// itself; a connection whose drain failed before that close (drainFailure) is a failed drain.
+// A connection that is reconnecting is closed at once, once the hooks have run on a
 // context that has already ended: nothing it sends reaches the server, so no subscription would
 // drain and a reconnect would re-send them, but each hook still ends what it holds and says what
 // it left to the server. A bind in flight at the stop is not waited for: one that ends while the
@@ -2839,6 +2840,7 @@ func (c *Client) Drain(timeout time.Duration) error {
 	// closes.
 	closed := conn.StatusChanged(nats.CLOSED)
 	defer conn.RemoveStatusListener(closed)
+	before := conn.LastError()
 	if err := conn.Drain(); err != nil {
 		return err
 	}
@@ -2846,10 +2848,24 @@ func (c *Client) Drain(timeout time.Duration) error {
 	defer expired.Stop()
 	select {
 	case <-closed:
-		return nil
+		return drainFailure(before, conn.LastError())
 	case <-expired.C():
 		return fmt.Errorf("drain NATS: %w", context.DeadlineExceeded)
 	}
+}
+
+// drainFailure is the error of a connection's drain that closed it, from its last error before the
+// drain and after the close. nats.go closes a connection whose drain failed as it closes one that
+// drained: a subscription still undrained at its DrainTimeout, or the flush of what was published
+// unanswered for 5 s, as from a server that stopped answering. It reports that failure only to the
+// async error callback, after recording it as the connection's last error (drainConnection), so a
+// last error that changed across the drain is the drain's own failure. An error another goroutine
+// caused during the drain, such as a slow consumer that dropped messages, fails the drain too.
+func drainFailure(before, after error) error {
+	if after == nil || after == before {
+		return nil
+	}
+	return fmt.Errorf("drain NATS: %w", after)
 }
 
 // drainHookReserve is the part of Drain's timeout kept from the delivery subscriptions for the

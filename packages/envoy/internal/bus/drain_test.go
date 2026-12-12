@@ -114,6 +114,33 @@ func TestDrainClosesTheConnectionAtItsDeadline(t *testing.T) {
 	}
 }
 
+// A drain whose server stops answering fails, though nats.go then closes the connection as it
+// closes one that drained: with the relay frozen, nats.go's drain of its request subscription and
+// its flush of what was published both go unanswered, and it records the flush's timeout as the
+// connection's last error before its close. Drain's deadline runs on a fake that stands still
+// until the test's give-up (bus.MovedAtTheGiveUp), so only nats.go's own close, after its two
+// real-time flush timeouts, ends this drain.
+func TestADrainTheServerNeverAnswersFails(t *testing.T) {
+	t.Parallel()
+	server, url := testnats.Start(t)
+	client, err := bus.Connect([]string{url}, bus.Answered(t, bus.WithClock(bus.MovedAtTheGiveUp(t, clocktest.New(time.Now()))))...)
+	if err != nil {
+		t.Fatalf("connect: %v", err)
+	}
+	t.Cleanup(client.Close)
+	resume := server.Freeze(t)
+	t.Cleanup(resume)
+	drained := make(chan error, 1)
+	go func() { drained <- client.Drain(time.Minute) }()
+	err = testwait.Receive(t, "the drain of a connection whose server stopped answering", drained)
+	if !errors.Is(err, natsgo.ErrTimeout) {
+		t.Fatalf("drain error = %v, want nats.go's flush timeout", err)
+	}
+	if !client.Conn.IsClosed() {
+		t.Fatal("Drain returned with the connection still open")
+	}
+}
+
 // The drain's close is a shutdown, not a lost connection: the client does not reconnect and
 // re-subscribe afterwards, which would hand deliveries to a process that is about to exit. The
 // close starts a recovery as every close does (onClosed), and Drain stopped the client before it
