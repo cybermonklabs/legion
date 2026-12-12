@@ -30,32 +30,19 @@ const (
 	unlockDaemon      = `select pg_advisory_unlock(hashtextextended('legion.daemon:' || $1::text, 0))`
 )
 
+// TakeLock takes key, a transaction key of the registry, in q's transaction.
 func TakeLock(ctx context.Context, q pgx.Tx, key Key, params ...any) error {
-	var sql string
-	switch key {
-	case KeyApplyFact:
-		if !factCounted(q) {
-			return fmt.Errorf("pg: fact lock requires a connection counted in facts")
-		}
-		sql = takeApplyFact
-	case KeyIntakeGiveUpNotice:
-		sql = takeGiveUp
-	case KeyOutboxLifecycle:
-		sql = takeLifecycle
-	case KeyOutboxCatchUp:
-		sql = takeCatchUp
-	case KeyHookPromptsMessage:
-		sql = takeHookPrompts
-	case KeyPauseIssue:
-		sql = takePause
-	case KeyMigrate:
-		sql = takeMigrate
-	case KeyLeader:
-		sql = takeLeader
-	default:
-		return fmt.Errorf("pg: key %q is not a transaction lock", key.Name())
+	if key == KeyApplyFact && !factCounted(q) {
+		return fmt.Errorf("pg: fact lock requires a connection counted in facts")
 	}
-	_, err := q.Exec(ctx, sql, params...)
+	sql, err := takeSQL(key)
+	if err != nil {
+		return err
+	}
+	if err := checkLockArgs(key, sql, params); err != nil {
+		return err
+	}
+	_, err = q.Exec(ctx, sql, params...)
 	return err
 }
 
@@ -71,23 +58,63 @@ func factCounted(q pgx.Tx) bool {
 	return inner != nil && inner.Conn() == q.Conn() && factCounted(inner)
 }
 
+// takeSQL is the statement that takes key in a transaction: one constant for each transaction key
+// of the registry, picked by key, so that the static walk of the daemon's SQL (claimwalk) reads
+// each text.
+func takeSQL(key Key) (string, error) {
+	switch key {
+	case KeyApplyFact:
+		return takeApplyFact, nil
+	case KeyIntakeGiveUpNotice:
+		return takeGiveUp, nil
+	case KeyOutboxLifecycle:
+		return takeLifecycle, nil
+	case KeyOutboxCatchUp:
+		return takeCatchUp, nil
+	case KeyHookPromptsMessage:
+		return takeHookPrompts, nil
+	case KeyPauseIssue:
+		return takePause, nil
+	case KeyMigrate:
+		return takeMigrate, nil
+	case KeyLeader:
+		return takeLeader, nil
+	default:
+		return "", fmt.Errorf("pg: key %q is not a transaction lock", key.Name())
+	}
+}
+
+// TakeLockEach takes the registry's per-row lock for key in q's transaction.
 func TakeLockEach(ctx context.Context, q pgx.Tx, key Key, args ...any) error {
-	var sql string
+	sql, err := takeEachByKey(key)
+	if err != nil {
+		return err
+	}
+	if err := checkLockArgs(key, sql, args); err != nil {
+		return err
+	}
+	_, err = q.Exec(ctx, sql, args...)
+	return err
+}
+
+// takeEachByKey selects the registered per-row statement for a key.
+func takeEachByKey(key Key) (string, error) {
 	switch key {
 	case KeyOutboxLifecycle:
-		sql = takeEachLifecycle
+		return takeEachLifecycle, nil
 	case KeyOutboxCatchUp:
-		sql = takeEachCatchUp
+		return takeEachCatchUp, nil
 	default:
-		return fmt.Errorf("pg: unsupported lock selection for %q", key.Name())
+		return "", fmt.Errorf("pg: key %q has no per-row lock", key.Name())
 	}
-	_, err := q.Exec(ctx, sql, args...)
-	return err
 }
 
 func TryLock(ctx context.Context, q Querier, key Key, params ...any) (bool, error) {
 	if key != KeyMergeRead {
 		return false, fmt.Errorf("pg: key %q is not a try lock", key.Name())
+	}
+	if err := checkLockArgs(key, tryMergeRead, params); err != nil {
+		return false, err
 	}
 	var took bool
 	err := q.QueryRow(ctx, tryMergeRead, params...).Scan(&took)
@@ -103,6 +130,9 @@ func Unlock(ctx context.Context, q Querier, key Key, params ...any) (bool, error
 		sql = unlockDaemon
 	default:
 		return false, fmt.Errorf("pg: key %q is not a session lock", key.Name())
+	}
+	if err := checkLockArgs(key, sql, params); err != nil {
+		return false, err
 	}
 	var unlocked bool
 	err := q.QueryRow(ctx, sql, params...).Scan(&unlocked)

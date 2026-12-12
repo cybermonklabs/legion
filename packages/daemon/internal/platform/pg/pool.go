@@ -341,7 +341,7 @@ func (p *Pool) BeginRaw(ctx context.Context, options pgx.TxOptions) (pgx.Tx, err
 		}
 		tx, err := conn.BeginTx(writing, options)
 		if err == nil {
-			return &storeTx{Tx: tx, conn: conn, handout: handed, handedOut: handedOut}, nil
+			return &storeTx{Tx: tx, conn: conn, handout: handed, handedOut: handedOut, readOnly: options.AccessMode == pgx.ReadOnly}, nil
 		}
 		closed := conn.Conn().IsClosed()
 		// pgxpool destroys a connection given back closed, and pools again one that a non-fatal
@@ -375,11 +375,15 @@ func (p *Pool) BeginRaw(ctx context.Context, options pgx.TxOptions) (pgx.Tx, err
 // handedOut is the moment the pool handed the transaction its first connection (BeginTx), which a
 // bounded transaction's write bound counts from (BoundAfterAcquire), so a BEGIN tried again on
 // another connection does not extend it; zero for a savepoint.
+//
+// readOnly is whether the transaction began READ ONLY, which its savepoints keep, so that a typed
+// transaction over it (FromRaw) refuses a write before it sends it.
 type storeTx struct {
 	pgx.Tx
 	conn      *pgxpool.Conn
 	handout   *handout
 	handedOut time.Time
+	readOnly  bool
 }
 
 func (t *storeTx) Begin(ctx context.Context) (pgx.Tx, error) {
@@ -387,7 +391,7 @@ func (t *storeTx) Begin(ctx context.Context) (pgx.Tx, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &storeTx{Tx: savepoint, handout: t.handout}, nil
+	return &storeTx{Tx: savepoint, handout: t.handout, readOnly: t.readOnly}, nil
 }
 
 func (t *storeTx) release() {
