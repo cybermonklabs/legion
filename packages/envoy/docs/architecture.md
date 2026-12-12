@@ -1356,7 +1356,8 @@ A start commit made before the evidence is complete can still keep awaited seque
 ### The counting listener
 
 A listener runs the census only when it is no edge listener and its NATS user holds the session-consumer calls (`natsgrant.Listener`).
-It starts the census only once `sessionDelivery.holdsConsumerGrant` answers yes.
+It makes no census call, the probe of those calls included, until its first bind of its own durable (`bindListenerDurable`) has succeeded, so a listener whose bind fails asks the server nothing of the census.
+From that bind on, it starts the census only once `sessionDelivery.holdsConsumerGrant` answers yes.
 While it answers no, the listener serves no `envoy_stream_` series and no `envoy_service_durable_` series except `envoy_service_durable_acknowledgements_total`.
 Its process lifetime and census-record sequence metrics remain served.
 A listener that connects as a Host or Dispatch user holds none of those calls, so it never creates or pulls the census.

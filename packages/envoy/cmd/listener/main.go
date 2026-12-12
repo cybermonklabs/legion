@@ -2235,9 +2235,12 @@ func main() {
 		repositories.refresh(context.Background())
 	}
 	// The census store holds the stream census's committed records in the private bucket
-	// envoy_census. It opens the bucket only once this listener gives consumer delivery, the
-	// evidence of a listener grant that carries the bucket, and then registers the bucket with this
-	// client's keeper; nothing it meets ends the start or reaches the self-health monitor
+	// envoy_census. It is built here and makes no census call, the probe of the session consumers'
+	// grant included, until this listener's first bind of its own durable below has succeeded
+	// (censusStore.startAfterBind), so a listener whose bind fails asks the server nothing of the
+	// census. From the bind on it opens the bucket only once this listener gives consumer delivery,
+	// the evidence of a listener grant that carries the bucket, and then registers the bucket with
+	// this client's keeper; nothing it meets ends the start or reaches the self-health monitor
 	// (startCensusStore). The same evidence registers the stream-census and floor series on met and
 	// starts the census's frontier engine, which pulls the census durable, counts each stored message
 	// once while the server pins this listener, and reads the stream's consumer list every
@@ -2347,6 +2350,8 @@ func main() {
 		}
 		shutdownListener(logger, parts, listenerLoops{})
 	}
+	// The durable is bound: the census store makes its first call from here (startCensusStore).
+	census.startAfterBind()
 	deps.Store(ready)
 	logger.Info("envoy-listener ready (NATS connected)")
 	// This task holds its machine's durable binding: among the tasks of one machine id, it alone
