@@ -32,6 +32,8 @@ go_library(
         "dispatch_tool_dispatch_handoff_read_generated.go",
         "dispatch_tool_dispatch_handoff_write_generated.go",
         "dispatch_tool_dispatch_inbox_generated.go",
+        "dispatch_tool_dispatch_issue_blocker_add_generated.go",
+        "dispatch_tool_dispatch_issue_blocker_remove_generated.go",
         "dispatch_tool_dispatch_issue_generated.go",
         "dispatch_tool_dispatch_issue_update_generated.go",
         "dispatch_tool_dispatch_issues_generated.go",
