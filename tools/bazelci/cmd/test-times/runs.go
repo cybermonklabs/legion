@@ -17,9 +17,13 @@ import (
 	"time"
 
 	"github.com/sjawhar/legion/tools/bazelci/bep"
+	"gopkg.in/yaml.v3"
 )
 
 const workflowPath = ".github/workflows/ci.yaml"
+
+// legPath is the script every step of a test leg runs: the leg's body, and part of its definition.
+const legPath = ".github/scripts/ci-leg.sh"
 
 var fullSHA = regexp.MustCompile(`^[0-9a-f]{40}$`)
 
@@ -81,8 +85,9 @@ func executed(t bep.TestResult) bool {
 
 // readRun reads every bep.json under the run's directory. The profile of a stream is the artifact
 // it came in, the first directory under the run's. strict refuses a stream that does not read to
-// its end; otherwise its events before the fault are read and the fault is reported on warn.
-func readRun(artifacts, id, event string, strict bool, warn io.Writer) (*runRead, error) {
+// its end; otherwise its events before the fault are read and the fault is reported on warn. keep,
+// where it is not nil, says which profiles to read; the others are passed over.
+func readRun(artifacts, id, event string, strict bool, warn io.Writer, keep func(profile string) (bool, error)) (*runRead, error) {
 	info, err := readRunInfo(artifacts, id, event)
 	if err != nil {
 		return nil, err
@@ -112,6 +117,15 @@ func readRun(artifacts, id, event string, strict bool, warn io.Writer) (*runRead
 			return nil, err
 		}
 		profile, _, _ := strings.Cut(filepath.ToSlash(rel), "/")
+		if keep != nil {
+			read, err := keep(profile)
+			if err != nil {
+				return nil, err
+			}
+			if !read {
+				continue
+			}
+		}
 		file, err := os.Open(path)
 		if err != nil {
 			return nil, fmt.Errorf("run %s: %w", id, err)
@@ -156,7 +170,110 @@ func readRun(artifacts, id, event string, strict bool, warn io.Writer) (*runRead
 	return r, nil
 }
 
-// job is the part of a job of the jobs API the limits read.
+// sampledConclusions are the conclusions of a job whose time a p90 counts: the job ran to its end,
+// passing or failing. A cancelled, skipped, timed-out, neutral or action_required job did not, and
+// its artifacts may hold a part of its tests alone.
+var sampledConclusions = map[string]bool{"success": true, "failure": true}
+
+// legJob names the job of a test leg's artifact: bazel-bep-<family>-<leg> is the artifact of the
+// leg GitHub shows as `<family> (<leg>)`. Any other artifact is no test leg's.
+func legJob(profile string) (family, name string, ok bool) {
+	rest, ok := strings.CutPrefix(profile, "bazel-bep-")
+	if !ok {
+		return "", "", false
+	}
+	for _, family := range families {
+		if leg, ok := strings.CutPrefix(rest, family+"-"); ok && leg != "" && strings.Trim(leg, "0123456789") == "" {
+			return family, family + " (" + leg + ")", true
+		}
+	}
+	return "", "", false
+}
+
+// definitions reads each test leg family's definition at a commit, once a commit: its job block of
+// ci.yaml, decoded with its anchors, aliases and merge keys resolved, and the leg script, legPath.
+// A commit whose ci.yaml has no job of a family has no definition of it ("").
+type definitions struct {
+	show func(sha, path string) ([]byte, error)
+	at   map[string]map[string]string
+}
+
+func (d *definitions) of(sha, family string) (string, error) {
+	if byFamily, ok := d.at[sha]; ok {
+		return byFamily[family], nil
+	}
+	text, err := d.show(sha, workflowPath)
+	if err != nil {
+		return "", fmt.Errorf("%s at %s: %w", workflowPath, sha, err)
+	}
+	var ci struct {
+		Jobs map[string]any `yaml:"jobs"`
+	}
+	if err := yaml.Unmarshal(text, &ci); err != nil {
+		return "", fmt.Errorf("%s at %s: %w", workflowPath, sha, err)
+	}
+	byFamily := map[string]string{}
+	var leg []byte
+	for _, name := range families {
+		block, ok := ci.Jobs[name]
+		if !ok {
+			continue
+		}
+		if leg == nil {
+			if leg, err = d.show(sha, legPath); err != nil {
+				return "", fmt.Errorf("%s at %s: %w", legPath, sha, err)
+			}
+		}
+		encoded, err := json.Marshal(block)
+		if err != nil {
+			return "", fmt.Errorf("%s at %s: job %s: %w", workflowPath, sha, name, err)
+		}
+		byFamily[name] = string(encoded) + "\n" + string(leg)
+	}
+	d.at[sha] = byFamily
+	return byFamily[family], nil
+}
+
+// sampledLegs says which artifacts of a pull-request run a p90 may sample: each a test leg's whose
+// job concluded success or failure and ran its current form, the definition its family has at the
+// table's head (current). The run's jobs.json must hold the job of each test leg's artifact; it
+// reports each artifact it passes over on warn.
+func sampledLegs(artifacts, id, head string, defs *definitions, current map[string]string, warn io.Writer) (func(string) (bool, error), error) {
+	jobs, err := readJobs(artifacts, id)
+	if err != nil {
+		return nil, err
+	}
+	conclusions := map[string]string{}
+	for _, j := range jobs {
+		conclusions[j.Name] = j.Conclusion
+	}
+	return func(profile string) (bool, error) {
+		family, name, ok := legJob(profile)
+		if !ok {
+			fmt.Fprintf(warn, "test-times: run %s: %s is no test leg's artifact, so no current form ran it; not sampled\n", id, profile)
+			return false, nil
+		}
+		conclusion, ok := conclusions[name]
+		if !ok {
+			return false, fmt.Errorf("run %s: jobs.json holds no job %q, whose artifact %s the run has", id, name, profile)
+		}
+		if !sampledConclusions[conclusion] {
+			fmt.Fprintf(warn, "test-times: run %s: job %q concluded %q, neither success nor failure; not sampled\n", id, name, conclusion)
+			return false, nil
+		}
+		definition, err := defs.of(head, family)
+		if err != nil {
+			return false, fmt.Errorf("run %s: the definition of %s at its head (fetch the head where the checkout lacks it): %w", id, family, err)
+		}
+		if definition == "" || definition != current[family] {
+			fmt.Fprintf(warn, "test-times: run %s: job %q ran another definition of %s than the table's head holds; not sampled\n", id, name, family)
+			return false, nil
+		}
+		return true, nil
+	}, nil
+}
+
+// job is the part of a job of the jobs API the limits and the p90's samples read.
 type job struct {
 	Name        string    `json:"name"`
 	Conclusion  string    `json:"conclusion"`
@@ -224,7 +341,9 @@ func familyOf(name string) string {
 }
 
 // legTimes reads each run's jobs and returns, per family, the longest successful leg in seconds
-// (its start to its end) and the longest time a leg spent outside its ordinary test step.
+// (its start to its end) and the longest time a leg spent outside its ordinary test step. A limit
+// is a maximum, not a p90, so the p90's rule of success or failure does not apply: a leg that
+// failed may have ended early, so it reads only the legs that concluded success.
 func legTimes(artifacts string, ids []string) (longest, setup map[string]float64, err error) {
 	longest, setup = map[string]float64{}, map[string]float64{}
 	for _, id := range ids {

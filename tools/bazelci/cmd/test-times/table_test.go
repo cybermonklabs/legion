@@ -16,7 +16,37 @@ const (
 	startHeadSHA = "1111111111111111111111111111111111111111"
 	candidate    = "2222222222222222222222222222222222222222"
 	mainHead     = "3333333333333333333333333333333333333333"
+	mainHead2    = "7777777777777777777777777777777777777777"
 )
+
+// lintHeads are the heads of the cut's own draft runs.
+var lintHeads = []string{"4444444444444444444444444444444444444444", "5555555555555555555555555555555555555555", "6666666666666666666666666666666666666666"}
+
+// currentCI is ci.yaml at every head of the test legs' current form: the three families share
+// their steps through an anchor, as ci.yaml's do, beside a job that is no test leg.
+const currentCI = `
+jobs:
+  targets:
+    runs-on: ubuntu-24.04-arm
+  test-arm64:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 40
+    strategy: {matrix: {leg: [1, 2, 3]}}
+    steps: &leg
+      - run: bash .github/scripts/ci-leg.sh ordinary
+  test-x86_64:
+    runs-on: ubuntu-24.04
+    strategy: {matrix: {leg: [1, 2]}}
+    steps: *leg
+  test-browser:
+    runs-on: ubuntu-24.04
+    container: browser
+    strategy: {matrix: {leg: [1, 2]}}
+    steps: *leg
+`
+
+// legScript is ci-leg.sh at every head of the current form.
+const legScript = "#!/usr/bin/env bash\n# A test leg's steps.\n"
 
 // result is one TestResult event of a fixture stream.
 type result struct {
@@ -58,14 +88,19 @@ type fixture struct {
 	artifacts string
 	plan      string
 	// root is the checkout, whose .github/ci/test-times.json is the previous table when it holds one.
-	root  string
+	root string
+	// files are the start head's files; trees are those of the other commits, by commit.
 	files map[string]string
+	trees map[string]map[string]string
 }
 
 func newFixture(t *testing.T) *fixture {
 	t.Helper()
 	dir := t.TempDir()
-	f := &fixture{t: t, artifacts: filepath.Join(dir, "runs"), plan: filepath.Join(dir, "plan", "configured-plan.json"), root: filepath.Join(dir, "checkout"), files: map[string]string{}}
+	f := &fixture{t: t, artifacts: filepath.Join(dir, "runs"), plan: filepath.Join(dir, "plan", "configured-plan.json"), root: filepath.Join(dir, "checkout"), files: map[string]string{}, trees: map[string]map[string]string{}}
+	for _, head := range append([]string{candidate, mainHead, mainHead2}, lintHeads...) {
+		f.trees[head] = map[string]string{workflowPath: currentCI, legPath: legScript}
+	}
 	// The start head's plan: lint's go-notices, daemon-go's legs 1 and 2 (leg 1 held by the
 	// policy), the always-run test job, the step-models-chain job its caller holds off pull
 	// requests, and envoy-go's alone unit, whose own job refuses pull requests.
@@ -78,7 +113,7 @@ func newFixture(t *testing.T) *fixture {
 		{"envoy-go", "alone", 1, ".github/workflows/ci-job-envoy-go.yaml", "envoy-go-alone", nil, []string{"//e:alone_test"}},
 		{"dispatch-two-builds", "basebuild", 1, ".github/workflows/ci-job-dispatch-two-builds.yaml", "dispatch-two-builds", nil, []string{"//p:old_test"}},
 	})
-	f.files[heldBackPath] = `{"daemon-go": {"daemon-go-legs": [1, 3]}, "lint": {"lint": null}}`
+	f.files[startHeadHeldBackPath] = `{"daemon-go": {"daemon-go-legs": [1, 3]}, "lint": {"lint": null}}`
 	f.files[workflowPath] = `
 jobs:
   lint:
@@ -198,6 +233,16 @@ func (f *fixture) jobs(id int64, legs map[string][2]int) {
 	f.write(filepath.Join(f.artifacts, fmt.Sprint(id), "jobs.json"), string(first)+"\n"+string(second)+"\n")
 }
 
+// concluded writes a pull-request run's jobs.json: each job's conclusion.
+func (f *fixture) concluded(id int64, conclusions map[string]string) {
+	f.t.Helper()
+	var jobs []any
+	for name, conclusion := range conclusions {
+		jobs = append(jobs, map[string]any{"name": name, "conclusion": conclusion})
+	}
+	f.writeJSON(filepath.Join(f.artifacts, fmt.Sprint(id), "jobs.json"), map[string]any{"total_count": len(jobs), "jobs": jobs})
+}
+
 func (f *fixture) deps() deps {
 	return deps{
 		resolve: func(rev string) (string, error) {
@@ -207,10 +252,15 @@ func (f *fixture) deps() deps {
 			return startHeadSHA, nil
 		},
 		show: func(sha, path string) ([]byte, error) {
+			files := f.files
 			if sha != startHeadSHA {
-				return nil, fmt.Errorf("show of %s", sha)
+				tree, ok := f.trees[sha]
+				if !ok {
+					return nil, fmt.Errorf("fatal: bad object %s", sha)
+				}
+				files = tree
 			}
-			text, ok := f.files[path]
+			text, ok := files[path]
 			if !ok {
 				return nil, fmt.Errorf("%s: no such file at %s", path, sha)
 			}
@@ -260,19 +310,22 @@ func (f *fixture) standard() {
 		"bazel-bep-test-x86_64-1": {{label: "//d:one_test", seconds: 700}, {label: "//s:chain_test", seconds: 90}},
 		"bazel-bep-test-x86_64-2": {{label: "//d:two_test", seconds: 60}, {label: "//p:new_test", seconds: 120}},
 	})
-	// Main's pull-request runs: sampled_test executed in both, fast_test served from the cache in
-	// one; one_test, which pull requests held, never ran there.
+	// Main's pull-request runs at two heads: sampled_test executed in both, fast_test served from
+	// the cache in one; one_test, which pull requests held, never ran there.
 	f.run(200, "pull_request", mainHead, map[string][]result{
-		"bazel-bep-test-1": {{label: "//t:sampled_test", seconds: 610}, {label: "//t:fast_test", seconds: 4, remote: true}},
+		"bazel-bep-test-arm64-1": {{label: "//t:sampled_test", seconds: 610}, {label: "//t:fast_test", seconds: 4, remote: true}},
 	})
-	f.run(201, "pull_request", mainHead, map[string][]result{
-		"bazel-bep-test-2": {{label: "//t:sampled_test", seconds: 300}, {label: "//t:fast_test", seconds: 6}},
+	f.concluded(200, map[string]string{"test-arm64 (1)": "success", "ci-ok": "success"})
+	f.run(201, "pull_request", mainHead2, map[string][]result{
+		"bazel-bep-test-arm64-2": {{label: "//t:sampled_test", seconds: 300}, {label: "//t:fast_test", seconds: 6}},
 	})
+	f.concluded(201, map[string]string{"test-arm64 (2)": "success"})
 	// The cut's own draft runs, at three heads: the lint check and a test only main's runs place.
-	for i, head := range []string{"4444444444444444444444444444444444444444", "5555555555555555555555555555555555555555", "6666666666666666666666666666666666666666"} {
+	for i, head := range lintHeads {
 		f.run(int64(300+i), "pull_request", head, map[string][]result{
 			"bazel-bep-test-arm64-1": {{label: "//:lint_check", seconds: float64(100 * (i + 1))}, {label: "//e:alone_test", seconds: 5}},
 		})
+		f.concluded(int64(300+i), map[string]string{"test-arm64 (1)": "success"})
 	}
 	f.run(400, "workflow_dispatch", candidate, map[string][]result{"bazel-bep-test-arm64-1": {{label: "//t:fast_test", seconds: 5, cached: true}}})
 	f.jobs(400, map[string][2]int{"test-arm64 (1)": {21, 15}, "test-arm64 (2)": {12, 9}, "test-x86_64 (1)": {40, 31}, "ci-ok": {59, 1}})
@@ -334,17 +387,19 @@ func TestTableFromRuns(t *testing.T) {
 		t.Errorf("shared_test packs %v from %v, want the sum of its shards' attempts, 55, from run 100", shared.PackS, shared.PackRuns)
 	}
 
-	// A target with pull-request samples takes the nearest-rank p90 of one sample a run.
+	// A target with pull-request samples takes the nearest-rank p90 of one sample a run, and names
+	// the first head of the current form it read from.
 	sampled := got.Targets["//t:sampled_test"]
 	if sampled.Placement != "pull_request" || sampled.PRP90S == nil || *sampled.PRP90S != 610 || !sampled.Slow ||
 		sampled.PRSamples != 2 || !reflect.DeepEqual(sampled.PRRuns, []string{"200", "201"}) ||
-		!reflect.DeepEqual(sampled.PRHeads, []string{mainHead}) ||
-		!reflect.DeepEqual(sampled.PRProfiles, []string{"bazel-bep-test-1", "bazel-bep-test-2"}) {
+		!reflect.DeepEqual(sampled.PRHeads, []string{mainHead, mainHead2}) ||
+		!reflect.DeepEqual(sampled.PRProfiles, []string{"bazel-bep-test-arm64-1", "bazel-bep-test-arm64-2"}) ||
+		sampled.PRSince != mainHead {
 		t.Errorf("sampled_test %+v", *sampled)
 	}
 	// A served result is no sample.
 	fast := got.Targets["//t:fast_test"]
-	if fast.Placement != "pull_request" || fast.PRSamples != 1 || *fast.PRP90S != 6 || fast.Slow {
+	if fast.Placement != "pull_request" || fast.PRSamples != 1 || *fast.PRP90S != 6 || fast.Slow || fast.PRSince != mainHead2 {
 		t.Errorf("fast_test %+v", *fast)
 	}
 
@@ -365,12 +420,12 @@ func TestTableFromRuns(t *testing.T) {
 			}
 			continue
 		}
-		if r.Placement != "pre-cut" || r.PRP90S != nil || r.Slow != want {
+		if r.Placement != "pre-cut" || r.PRP90S != nil || r.PRSince != "" || r.Slow != want {
 			t.Errorf("%s: placement %s, slow %v, want pre-cut and slow %v: %+v", label, r.Placement, r.Slow, want, r.Owners)
 		}
 	}
 	if owners := got.Targets["//d:shared_test"].Owners; len(owners) != 2 || !owners[0].Held || owners[1].Held ||
-		!strings.Contains(owners[0].Why, heldBackPath) {
+		!strings.Contains(owners[0].Why, startHeadHeldBackPath) {
 		t.Errorf("shared_test owners %+v", owners)
 	}
 	if owners := got.Targets["//p:new_test"].Owners; len(owners) != 1 || owners[0].Caller != "dispatch-two-builds" || owners[0].Unit != "basebuild" ||
@@ -383,7 +438,8 @@ func TestTableFromRuns(t *testing.T) {
 
 	// Lint's check target takes the cut's own pull-request runs; no other target does.
 	lint := got.Targets["//:lint_check"]
-	if lint.Placement != "pull_request" || *lint.PRP90S != 300 || lint.PRSamples != 3 || lint.Slow || len(lint.PRHeads) != 3 {
+	if lint.Placement != "pull_request" || *lint.PRP90S != 300 || lint.PRSamples != 3 || lint.Slow || len(lint.PRHeads) != 3 ||
+		lint.PRSince != lintHeads[0] {
 		t.Errorf("lint_check %+v", *lint)
 	}
 	if alone := got.Targets["//e:alone_test"]; alone.PRSamples != 0 {
@@ -419,7 +475,7 @@ func TestLintTargetsStayPreCutWithoutTheirRuns(t *testing.T) {
 		t.Fatalf("status %d: %s", status, stderr)
 	}
 	lint := got.Targets["//:lint_check"]
-	if lint.Placement != "pre-cut" || !lint.Slow || lint.Owners[0].Why != heldBackPath+" holds lint's job lint" {
+	if lint.Placement != "pre-cut" || !lint.Slow || lint.Owners[0].Why != startHeadHeldBackPath+" holds lint's job lint" {
 		t.Errorf("lint_check %+v", *lint)
 	}
 }
@@ -441,6 +497,7 @@ func (f *fixture) later(t *testing.T, edit func(*table)) (*table, string) {
 	f.run(210, "pull_request", mainHead, map[string][]result{
 		"bazel-bep-test-x86_64-1": {{label: "//t:fast_test", seconds: 900}, {label: "//s:chain_test", seconds: 800}, {label: "//d:one_test", seconds: 30}},
 	})
+	f.concluded(210, map[string]string{"test-x86_64 (1)": "success"})
 	return first, string(data)
 }
 
@@ -466,8 +523,9 @@ func TestLaterTableKeepsEachHoldAndStartsNone(t *testing.T) {
 	sampled := got.Targets["//t:sampled_test"]
 	if !sampled.Slow || sampled.Placement != "pull_request" || sampled.PRP90S == nil || *sampled.PRP90S != 610 ||
 		sampled.PRSamples != 2 || !reflect.DeepEqual(sampled.PRRuns, []string{"200", "201"}) ||
-		!reflect.DeepEqual(sampled.PRHeads, []string{mainHead}) ||
-		!reflect.DeepEqual(sampled.PRProfiles, []string{"bazel-bep-test-1", "bazel-bep-test-2"}) {
+		!reflect.DeepEqual(sampled.PRHeads, []string{mainHead, mainHead2}) ||
+		!reflect.DeepEqual(sampled.PRProfiles, []string{"bazel-bep-test-arm64-1", "bazel-bep-test-arm64-2"}) ||
+		sampled.PRSince != mainHead {
 		t.Errorf("sampled_test %+v", *sampled)
 	}
 	// A fast new sample ends no hold either: one_test keeps its pre-cut placement and owners.
@@ -478,7 +536,8 @@ func TestLaterTableKeepsEachHoldAndStartsNone(t *testing.T) {
 	}
 	// A row never held is not held by a p90 above 600 s: fast_test runs on pull requests.
 	fast := got.Targets["//t:fast_test"]
-	if fast.Slow || fast.Placement != "pull_request" || fast.PRP90S == nil || *fast.PRP90S != 900 || !reflect.DeepEqual(fast.PRRuns, []string{"210"}) {
+	if fast.Slow || fast.Placement != "pull_request" || fast.PRP90S == nil || *fast.PRP90S != 900 || !reflect.DeepEqual(fast.PRRuns, []string{"210"}) ||
+		fast.PRSince != mainHead {
 		t.Errorf("fast_test %+v", *fast)
 	}
 	// A removed hold stays removed, whatever the new runs measure.
@@ -506,6 +565,86 @@ func TestTheCheckoutsTableIsThePrevious(t *testing.T) {
 	}
 	if sampled := got.Targets["//t:sampled_test"]; sampled.PRP90S == nil || *sampled.PRP90S != 610 {
 		t.Errorf("sampled_test %+v", *sampled)
+	}
+}
+
+// sampledFrom checks which of main's runs placed sampled_test, its p90 and its first head.
+func sampledFrom(t *testing.T, got *table, runs []string) {
+	t.Helper()
+	sampled := got.Targets["//t:sampled_test"]
+	p90, since, slow := 300.0, mainHead2, false // run 201 alone
+	if len(runs) == 2 {
+		p90, since, slow = 610, mainHead, true
+	}
+	if !reflect.DeepEqual(sampled.PRRuns, runs) || sampled.PRSamples != len(runs) || sampled.PRP90S == nil ||
+		*sampled.PRP90S != p90 || sampled.PRSince != since || sampled.Slow != slow {
+		t.Errorf("sampled_test %+v, want it placed by runs %v", *sampled, runs)
+	}
+}
+
+func TestASampleCountsOnlyAJobThatEnded(t *testing.T) {
+	for conclusion, want := range map[string][]string{
+		"cancelled":       {"201"},
+		"timed_out":       {"201"},
+		"skipped":         {"201"},
+		"neutral":         {"201"},
+		"action_required": {"201"},
+		"failure":         {"200", "201"},
+	} {
+		t.Run(conclusion, func(t *testing.T) {
+			f := newFixture(t)
+			f.standard()
+			f.concluded(200, map[string]string{"test-arm64 (1)": conclusion})
+			got, status, stderr := f.table(f.standardArgs()...)
+			if status != 0 {
+				t.Fatalf("status %d: %s", status, stderr)
+			}
+			sampledFrom(t, got, want)
+			if dropped := strings.Contains(stderr, `job "test-arm64 (1)" concluded "`+conclusion+`"`); dropped != (len(want) == 1) {
+				t.Errorf("stderr %q: names the job %v, want %v", stderr, dropped, len(want) == 1)
+			}
+		})
+	}
+}
+
+func TestASampleCountsOnlyTheJobsCurrentForm(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		edit func(f *fixture)
+		want []string
+	}{
+		{"its job block changed", func(f *fixture) {
+			f.trees[mainHead][workflowPath] = strings.Replace(currentCI, "timeout-minutes: 40", "timeout-minutes: 45", 1)
+		}, []string{"201"}},
+		{"the steps its block shares through an anchor changed", func(f *fixture) {
+			f.trees[mainHead][workflowPath] = strings.Replace(currentCI, "ci-leg.sh ordinary", "ci-leg.sh ordinary --keep-going", 1)
+		}, []string{"201"}},
+		{"the leg script changed", func(f *fixture) {
+			f.trees[mainHead][legPath] = legScript + "echo once more\n"
+		}, []string{"201"}},
+		{"its head has no such job", func(f *fixture) {
+			f.trees[mainHead][workflowPath] = "jobs:\n  test:\n    runs-on: ubuntu-24.04-arm\n"
+		}, []string{"201"}},
+		{"its artifact is no test leg's", func(f *fixture) {
+			if err := os.RemoveAll(filepath.Join(f.artifacts, "200", "bazel-bep-test-arm64-1")); err != nil {
+				f.t.Fatal(err)
+			}
+			f.run(200, "pull_request", mainHead, map[string][]result{"bazel-bep-test-1": {{label: "//t:sampled_test", seconds: 610}}})
+		}, []string{"201"}},
+		{"another job's block changed", func(f *fixture) {
+			f.trees[mainHead][workflowPath] = strings.Replace(currentCI, "container: browser", "container: browser-2", 1)
+		}, []string{"200", "201"}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			f := newFixture(t)
+			f.standard()
+			c.edit(f)
+			got, status, stderr := f.table(f.standardArgs()...)
+			if status != 0 {
+				t.Fatalf("status %d: %s", status, stderr)
+			}
+			sampledFrom(t, got, c.want)
+		})
 	}
 }
 
@@ -568,6 +707,22 @@ func TestTableRefuses(t *testing.T) {
 			f.write(path, `{"base": "x"}`)
 			return append(args, "--previous", path)
 		}, "holds no targets"},
+		{"a leg's job that jobs.json lacks", func(f *fixture, args []string) []string {
+			f.concluded(200, map[string]string{"test-arm64 (9)": "success"})
+			return args
+		}, `run 200: jobs.json holds no job "test-arm64 (1)", whose artifact bazel-bep-test-arm64-1 the run has`},
+		{"a run head the checkout lacks", func(f *fixture, args []string) []string {
+			delete(f.trees, mainHead)
+			return args
+		}, "run 200: the definition of test-arm64 at its head (fetch the head where the checkout lacks it)"},
+		{"a table head without a test leg job", func(f *fixture, args []string) []string {
+			f.trees[candidate][workflowPath] = "jobs:\n  test-arm64:\n    runs-on: ubuntu-24.04-arm\n"
+			return args
+		}, "the table's head " + candidate + ": .github/workflows/ci.yaml holds no job test-x86_64"},
+		{"a lint check at two heads once a cancelled leg is dropped", func(f *fixture, args []string) []string {
+			f.concluded(301, map[string]string{"test-arm64 (1)": "cancelled"})
+			return args
+		}, "//:lint_check (2) rest on the cut's own runs at fewer than 3 heads"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			f := newFixture(t)

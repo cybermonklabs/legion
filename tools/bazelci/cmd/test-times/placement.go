@@ -13,7 +13,9 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-const heldBackPath = ".github/ci/pull-request-held-back.json"
+// startHeadHeldBackPath is the hold policy of the work before the cut. It is read at the start head
+// alone (readStartHead, through show), where the file exists; the cut's tree holds no such file.
+const startHeadHeldBackPath = ".github/ci/pull-request-held-back.json"
 
 // placementCaller is the start head's caller of the two dispatch-two-builds jobs. They ran in the
 // merge group, and their work stays there as a placement, not a hold: its targets carry the tag
@@ -75,13 +77,13 @@ func readStartHead(planPath, sha string, show func(path string) ([]byte, error))
 	if plan.Head != sha {
 		return nil, fmt.Errorf("%s is the configured plan of %q, not of the start head %s", planPath, plan.Head, sha)
 	}
-	raw, err := show(heldBackPath)
+	raw, err := show(startHeadHeldBackPath)
 	if err != nil {
 		return nil, err
 	}
 	var policy map[string]json.RawMessage
 	if err := json.Unmarshal(raw, &policy); err != nil {
-		return nil, fmt.Errorf("%s at %s: %w", heldBackPath, sha, err)
+		return nil, fmt.Errorf("%s at %s: %w", startHeadHeldBackPath, sha, err)
 	}
 	workflows := map[string]*workflowFile{}
 	workflow := func(path string) (*workflowFile, error) {
@@ -164,22 +166,22 @@ func heldBy(policy map[string]json.RawMessage, e planEntry) (string, bool, error
 		return "", false, nil
 	}
 	if isNull(raw) {
-		return fmt.Sprintf("%s holds %s", heldBackPath, e.Caller), true, nil
+		return fmt.Sprintf("%s holds %s", startHeadHeldBackPath, e.Caller), true, nil
 	}
 	var jobs map[string]json.RawMessage
 	if err := json.Unmarshal(raw, &jobs); err != nil {
-		return "", false, fmt.Errorf("%s: %s: %w", heldBackPath, e.Caller, err)
+		return "", false, fmt.Errorf("%s: %s: %w", startHeadHeldBackPath, e.Caller, err)
 	}
 	rawJob, ok := jobs[e.Job]
 	if !ok {
 		return "", false, nil
 	}
 	if isNull(rawJob) {
-		return fmt.Sprintf("%s holds %s's job %s", heldBackPath, e.Caller, e.Job), true, nil
+		return fmt.Sprintf("%s holds %s's job %s", startHeadHeldBackPath, e.Caller, e.Job), true, nil
 	}
 	var legs []json.RawMessage
 	if err := json.Unmarshal(rawJob, &legs); err != nil {
-		return "", false, fmt.Errorf("%s: %s: %s: %w", heldBackPath, e.Caller, e.Job, err)
+		return "", false, fmt.Errorf("%s: %s: %s: %w", startHeadHeldBackPath, e.Caller, e.Job, err)
 	}
 	for _, value := range e.Matrix {
 		encoded, err := json.Marshal(value)
@@ -192,7 +194,7 @@ func heldBy(policy map[string]json.RawMessage, e planEntry) (string, bool, error
 				return "", false, err
 			}
 			if bytes.Equal(compact.Bytes(), encoded) {
-				return fmt.Sprintf("%s holds %s's job %s at %s", heldBackPath, e.Caller, e.Job, encoded), true, nil
+				return fmt.Sprintf("%s holds %s's job %s at %s", startHeadHeldBackPath, e.Caller, e.Job, encoded), true, nil
 			}
 		}
 	}

@@ -9,8 +9,8 @@
 //
 //	<dir>/<run id>/run.json   the run, as GET /repos/{owner}/{repo}/actions/runs/{run id} answers
 //	<dir>/<run id>/jobs.json  its jobs, as GET .../actions/runs/{run id}/jobs answers (gh api
-//	                          --paginate pages, one after another); read for --ordinary-runs and
-//	                          --pair-runs only
+//	                          --paginate pages, one after another); read for --pr-runs,
+//	                          --lint-pr-runs, --ordinary-runs and --pair-runs
 //	<dir>/<run id>/<artifact>/... its bazel-bep-* artifacts (gh run download -p 'bazel-bep-*'), each
 //	                          bep.json under them a Bazel build-event stream
 //
@@ -20,20 +20,27 @@
 //     named-job dispatches at the candidate head: the sum over its shards of each shard's executed
 //     attempts, the load it puts on its leg; the largest where several pack runs executed it. A
 //     result a cache served is no time. Every target a pack run reached must have executed there.
-//   - Placement (placement, pr_p90_s, pr_samples, pr_runs, pr_heads, pr_profiles, owners), the
-//     evidence a hold rests on. A target with executed pull-request samples takes the nearest-rank
-//     90th percentile of them, one sample a run (its longest shard, attempts summed), with
-//     placement "pull_request". The samples are the --pr-runs, pull-request runs of main's
+//   - Placement (placement, pr_p90_s, pr_samples, pr_runs, pr_heads, pr_profiles, pr_since,
+//     owners), the evidence a hold rests on. A target with executed pull-request samples takes the
+//     nearest-rank 90th percentile of them, one sample a run (its longest shard, attempts summed),
+//     with placement "pull_request". The samples are the --pr-runs, pull-request runs of main's
 //     history; for lint's check targets only (the targets every pre-cut owner of which is the lint
-//     caller) also the --lint-pr-runs, the cut's own draft pull-request runs at three heads or more.
-//     A target with none keeps the placement its work had before the cut: placement "pre-cut".
-//     Its owners are the entries of the start head's configured plan (bazel-shards plan,
-//     scheduled, over the whole catalog) that hold it, or, for a target the cut adds, the entries
-//     --replaces names for it. An owner is held where .github/ci/pull-request-held-back.json holds
-//     its caller, its job or its leg, where ci.yaml's job of its caller refuses pull_request in its
-//     `if:`, or where its own job's `if:` in its workflow does; an owner of the dispatch-two-builds
-//     caller never is, since its two jobs' merge-group run is a placement its targets keep through
-//     the tag merge-group-placement, not a hold.
+//     caller) also the --lint-pr-runs, the cut's own draft pull-request runs at three heads or more,
+//     and a lint check target those runs place needs samples at three heads. A p90 takes a sample
+//     only from a test leg's artifact (bazel-bep-<job>-<leg>) whose job concluded success or
+//     failure, never cancelled, skipped, timed_out, neutral or action_required, and ran its job's
+//     current form: the job's definition, its block of ci.yaml with anchors resolved and
+//     .github/scripts/ci-leg.sh, read at the run's head with git show, equals the definition at the
+//     table's head, the head the pack runs measured. pr_since is the first head of that form the
+//     p90 read from. A target with no such sample keeps the placement its work had before the cut:
+//     placement "pre-cut". Its owners are the entries of the start head's configured plan
+//     (bazel-shards plan, scheduled, over the whole catalog) that hold it, or, for a target the cut
+//     adds, the entries --replaces names for it. An owner is held where the start head's
+//     .github/ci/pull-request-held-back.json holds its caller, its job or its leg, where ci.yaml's
+//     job of its caller refuses pull_request in its `if:`, or where its own job's `if:` in its
+//     workflow does; an owner of the dispatch-two-builds caller never is, since its two jobs'
+//     merge-group run is a placement its targets keep through the tag merge-group-placement, not a
+//     hold.
 //   - The hold (slow): true while an open issue, recorded outside the repository, makes the
 //     target fast. The first table, written with no previous one, holds a target whose
 //     pull-request p90 is above 600 s, or a pre-cut target every owner of which was held. A later
@@ -48,8 +55,9 @@
 // excluded), rounded up to 5 minutes: ordinary_minutes from the --ordinary-runs (the named-job
 // dispatches at the candidate head with fresh: false), pair_minutes from the --pair-runs (the
 // scratch rehearsal of the scheduled pair). setup_minutes is the largest time a leg of the family
-// spent outside its ordinary Bazel test step, rounded up to a minute. A limit with no measurement
-// is null, which `targets` reads as pending.
+// spent outside its ordinary Bazel test step, rounded up to a minute. A limit is a maximum, not a
+// p90, and reads the legs that concluded success alone. A limit with no measurement is null, which
+// `targets` reads as pending.
 package main
 
 import (
