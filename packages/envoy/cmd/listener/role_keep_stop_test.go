@@ -442,14 +442,15 @@ func (c *claimContextCapture) claim(t *testing.T) context.Context {
 }
 
 // claimWriteCaller reports whether the publish its caller bounds was made by
-// roleKeepLaneCursor.write called directly from walkKeptRole.
+// roleKeepLaneCursor.write called directly from walkKeptRole. Under go test, package main's
+// functions carry the package's import path, not "main".
 func claimWriteCaller() bool {
 	pcs := make([]uintptr, 64)
 	frames := runtime.CallersFrames(pcs[:runtime.Callers(3, pcs)])
 	previous := ""
 	for {
 		frame, more := frames.Next()
-		if previous == "main.(*roleKeepLaneCursor).write" && frame.Function == "main.walkKeptRole" {
+		if previous == "github.com/sjawhar/envoy/cmd/listener.(*roleKeepLaneCursor).write" && frame.Function == "github.com/sjawhar/envoy/cmd/listener.walkKeptRole" {
 			return true
 		}
 		previous = frame.Function
