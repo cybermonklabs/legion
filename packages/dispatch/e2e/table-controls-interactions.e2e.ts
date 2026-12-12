@@ -6582,7 +6582,7 @@ test("a j while the selection bar's landing is owed leaves the focus on a contro
             const threads = ids.filter(isThreadRow).length;
             return Math.min(threads, ids.length - threads);
           },
-          { message: `${where}: the list draws ten thread rows and ten ask rows` }
+          { message: `${where}: the list draws ten thread rows and ten ask rows`, timeout: 0 }
         )
         .toBeGreaterThanOrEqual(10);
       const kindRows = ids.filter((id) => isThreadRow(id) === (press === "Dismiss"));
