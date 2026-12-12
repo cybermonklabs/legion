@@ -6,6 +6,7 @@ import {
   type CatchupGap,
   type CatchupRefusal,
   type CatchupRegisterResult,
+  type CatchupSettleOutcome,
   type CatchupVerb,
   type CatchupWireTypes,
   decodeCatchup,
@@ -44,15 +45,25 @@ import { mailboxesState, msgHeaders, nativeHeaders } from "./cluster";
  * - it holds one outstanding read per context: a second gets `unavailable` with a one-second
  *   retry until the first is answered or its answer is dropped;
  * - a retry of a registration (its request id again) gets the answer the first got;
- * - after a retirement it answers the context's tail check `retired`, until it registers again.
+ * - after a retirement it answers the context's tail check `retired`, until it registers again;
+ * - it keeps each request it serves under the id the service stores a queued request under, the
+ *   authenticated session and context of its subject with its request id, so two contexts'
+ *   requests that carry one request id are both kept and both served. Made with
+ *   `storeKey: "request_id"` it keeps a request under its request id alone, as an endpoint that
+ *   drops that prefix would: a request whose id another context's request holds is then a
+ *   duplicate store, answered `unavailable` as the service answers one, and never served. It keeps
+ *   them in memory, never in a stream;
+ * - it keeps each sender reservation under its session and publication id: a reservation again of
+ *   a publication it holds reuses it and charges nothing more, and each settle records its
+ *   outcome and gives the charge back once for `refused`, `not_captured` and `duplicate`.
  *
  * It leaves out the rest: no ENVOY_CATCHUP_REQUESTS queue, replicas, Q, D or S; no context,
  * transfer or dead-letter record in any stream (a record's sequence is a count of its own); no
  * topic limit, context cap, scope, transfer key or profile check; no merged-view floor, filter or
  * eligibility (a merged view under another identity is a `stream_replaced` gap from its first
  * copy); no retention gap of its own (a test hands the next read's answer one with
- * `answerGap`), no page bound, and no sender budget (a reservation is always counted, a settle
- * refunds what was not stored). A request of a verb it does not serve
+ * `answerGap`), no page bound, and no sender rate (every reservation is counted, and a test
+ * refuses one with `refuse`). A request of a verb it does not serve
  * (`follow`, `unfollow`, `read`), or one that does not decode, is recorded and not answered.
  */
 
@@ -98,6 +109,33 @@ export interface CatchupRequestRecord {
   /** Why the stand-in answers nothing: an unserved verb, no reply subject, or the decoder's
    *  refusal. */
   readonly unanswered?: string;
+  /** The request whose stored id it duplicated: it was answered `unavailable` and not served. */
+  readonly duplicateOf?: StoredRequest;
+}
+
+/** What a request is kept under: its authenticated session and context with its request id, as
+ *  the catch-up service keeps it, or its request id alone. */
+export type StoreKey = "authenticated" | "request_id";
+
+/** A request the stand-in kept, which it then served. */
+export interface StoredRequest {
+  readonly verb: ServedVerb;
+  readonly sid: string;
+  readonly ctx: string;
+  readonly requestId: string;
+}
+
+/** A sender reservation the stand-in holds. */
+export interface SenderReservation {
+  readonly sid: string;
+  readonly publicationId: string;
+  readonly source: string;
+  /** How many reservations named it: the first made it, and each later one reused it. */
+  readonly reserves: number;
+  /** Each settle's outcome, in order. */
+  readonly settles: readonly CatchupSettleOutcome[];
+  /** Whether a settle gave its charge back. */
+  readonly refunded: boolean;
 }
 
 /** What a tail check of a context answers: its tail (`registered`), `retired` with the
@@ -124,11 +162,17 @@ export interface CatchupStandInOptions {
   /** The stand-in's clock, milliseconds since the Unix epoch: its receive times and the times its
    *  answers return. `Date.now` unless given. */
   readonly now?: () => number;
+  /** What it keeps each request under: `authenticated` unless given. */
+  readonly storeKey?: StoreKey;
 }
 
 export interface CatchupStandIn {
   /** Every request, in the order it arrived. */
   readonly requests: readonly CatchupRequestRecord[];
+  /** Every request it kept, in the order it kept them. */
+  readonly stored: readonly StoredRequest[];
+  /** The reservations of session `sid`'s sends, in the order they were made. */
+  reservations(sid: string): readonly SenderReservation[];
   /** Answers the next `times` requests of `verb` with `refusal`: an `unavailable` or a
    *  `transfer_pending` with its `retry_after_ms`, a retirement that fails, … */
   refuse(verb: ServedVerb, refusal: CatchupRefusal, times?: number): void;
@@ -201,6 +245,17 @@ export async function catchupStandIn(options: CatchupStandInOptions): Promise<Ca
   const tailStates = new Map<string, TailState>();
   const watermarks = new Map<string, Watermark>();
   const registrations = new Map<string, CatchupRegisterResult>();
+  const storeKey = options.storeKey ?? "authenticated";
+  /** Each kept request, by the key `storeKey` names. */
+  const store = new Map<string, StoredRequest>();
+  const stored: StoredRequest[] = [];
+  /** Each reservation, by `<sid>.<publication id>`. */
+  const reservations = new Map<
+    string,
+    { -readonly [K in keyof SenderReservation]: SenderReservation[K] } & {
+      settles: CatchupSettleOutcome[];
+    }
+  >();
   let droppedFrame: DroppedFrame | undefined;
   let answerGap: CatchupGap | undefined;
   let recordSeq = 0;
@@ -360,14 +415,37 @@ export async function catchupStandIn(options: CatchupStandInOptions): Promise<Ca
       case "deadletter":
         recordSeq += 1;
         return { request_id, result: { record_seq: recordSeq } };
-      case "reserve":
+      case "reserve": {
+        const { publication_id, source } = request as CatchupWireTypes["CatchupReserveRequest"];
+        const key = `${sid}.${publication_id}`;
+        const reservation = reservations.get(key);
+        if (reservation === undefined) {
+          reservations.set(key, {
+            sid,
+            publicationId: publication_id,
+            source,
+            reserves: 1,
+            settles: [],
+            refunded: false,
+          });
+        } else {
+          reservation.reserves += 1;
+        }
         return { request_id, result: { counted: true } };
+      }
       case "settle": {
-        const { outcome } = request as CatchupWireTypes["CatchupSettleRequest"];
-        return {
-          request_id,
-          result: { refunded: outcome !== "stored" && outcome !== "uncertain" },
-        };
+        const { publication_id, outcome } = request as CatchupWireTypes["CatchupSettleRequest"];
+        const reservation = reservations.get(`${sid}.${publication_id}`);
+        const refund = outcome !== "stored" && outcome !== "uncertain";
+        let refunded = false;
+        if (reservation !== undefined) {
+          reservation.settles.push(outcome);
+          if (refund && !reservation.refunded) {
+            reservation.refunded = true;
+            refunded = true;
+          }
+        }
+        return { request_id, result: { refunded } };
       }
     }
   }
@@ -402,8 +480,29 @@ export async function catchupStandIn(options: CatchupStandInOptions): Promise<Ca
       });
       return;
     }
-    requests.push({ ...base, request });
     const context = `${sid}.${ctx}`;
+    const key =
+      storeKey === "authenticated" ? `${context}.${request.request_id}` : request.request_id;
+    const holder = store.get(key);
+    if (holder !== undefined && (holder.sid !== sid || holder.ctx !== ctx)) {
+      // A duplicate store: the request is lost, and the service answers it `unavailable`.
+      requests.push({ ...base, request, duplicateOf: holder });
+      const refusal: CatchupRefusal = {
+        code: "unavailable",
+        retry_after_ms: CATCHUP_UNAVAILABLE_RETRY_AFTER_MS,
+      };
+      connection.publish(
+        message.reply,
+        encode(served, { request_id: request.request_id, refusal })
+      );
+      return;
+    }
+    if (holder === undefined) {
+      const kept: StoredRequest = { verb: served, sid, ctx, requestId: request.request_id };
+      store.set(key, kept);
+      stored.push(kept);
+    }
+    requests.push({ ...base, request });
     if (served === "catchup" && reading.has(context)) {
       const refusal: CatchupRefusal = {
         code: "unavailable",
@@ -442,6 +541,11 @@ export async function catchupStandIn(options: CatchupStandInOptions): Promise<Ca
 
   return {
     requests,
+    stored,
+    reservations: (sid) =>
+      [...reservations.values()]
+        .filter((reservation) => reservation.sid === sid)
+        .map((reservation) => ({ ...reservation, settles: [...reservation.settles] })),
     refuse: (verb, refusal, times = 1) => refusals.add(verb, refusal, times),
     hold: (verb, times = 1) => holds.add(verb, true, times),
     release(verb) {

@@ -11,6 +11,7 @@ import {
 import type { NativeClock, NativePeriods } from "./clock";
 import type { ContextInbox } from "./inbox";
 import { readKvKey, writeKvKey } from "./kv-record";
+import { wireText } from "./wire-text";
 
 /**
  * A native context's position record in `envoy_session_positions`, under
@@ -281,13 +282,13 @@ export function natsPositionStore(
       if (read.type === "absent") return undefined;
       if (read.type === "failed") throw new Error(`the position read failed: ${read.reason}`);
       try {
-        const position = decodeEnvoyNativePosition(read.text);
+        const position = decodeEnvoyNativePosition(wireText(read.data));
         return position.mailbox_subject === mailboxSubject
           ? { revision: read.revision, position }
           : { revision: read.revision };
       } catch {
-        // A record no decoder reads (a deleted entry's empty value among them) is no position:
-        // the context starts from 0, and the next write replaces it at its revision.
+        // A record no decoder reads (a deleted entry's empty value, bytes that are no UTF-8) is no
+        // position: the context starts from 0, and the next write replaces it at its revision.
         return { revision: read.revision };
       }
     },

@@ -1,4 +1,5 @@
 import {
+  CATCHUP_RETRY_REFUSALS,
   CATCHUP_VERB_TYPES,
   type CatchupRefusal,
   type CatchupWireTypes,
@@ -9,6 +10,7 @@ import {
 import type { NativePeriods } from "./clock";
 import { type RandomBytes, type RandomId128, randomId128 } from "./ids";
 import type { ContextInbox, InboxOutcome, InboxRead } from "./inbox";
+import { wireText } from "./wire-text";
 
 /**
  * The catch-up service's session verbs as one context sends them: each request a NATS service
@@ -19,11 +21,19 @@ import type { ContextInbox, InboxOutcome, InboxRead } from "./inbox";
  *
  * The answer of every verb comes through the session export, whose response threshold R keeps its
  * reply subject open, so a request waits R (`NativePeriods.catchupAnswerWaitMs`) on the injected
- * clock before its answer counts as lost.
+ * clock before its answer counts as lost, unless its caller gives a shorter wait of its own (a
+ * send's reservation, which answers its caller sooner).
  */
 
 /** The verbs the session sends in this library. */
-export type CatchupClientVerb = "tail" | "catchup" | "register" | "deadletter";
+export type CatchupClientVerb =
+  | "tail"
+  | "catchup"
+  | "register"
+  | "retire"
+  | "deadletter"
+  | "reserve"
+  | "settle";
 
 type RequestType<V extends CatchupClientVerb> = CatchupWireTypes[(typeof CATCHUP_VERB_TYPES)[V][0]];
 type AnswerType<V extends CatchupClientVerb> = CatchupWireTypes[(typeof CATCHUP_VERB_TYPES)[V][1]];
@@ -43,6 +53,17 @@ export type CatchupReply<V extends CatchupClientVerb> =
 
 /** What became of one request. */
 export type CatchupOutcome<V extends CatchupClientVerb> = InboxOutcome<CatchupReply<V>>;
+
+/** Whether `refusal` is one the same request is sent again after: a retry refusal
+ *  (CATCHUP_RETRY_REFUSALS) with the interval it carries. */
+export function isRetryRefusal(
+  refusal: CatchupRefusal
+): refusal is CatchupRefusal & { readonly retry_after_ms: number } {
+  return (
+    (CATCHUP_RETRY_REFUSALS as readonly string[]).includes(refusal.code) &&
+    refusal.retry_after_ms !== undefined
+  );
+}
 
 export interface CatchupClientOptions {
   readonly inbox: ContextInbox;
@@ -73,25 +94,27 @@ export class CatchupClient {
   }
 
   /**
-   * Sends `body` as request `requestId` of `verb` and resolves with what became of it. The publish
-   * is made before this returns, so a caller that must record the attempt first (the
-   * frame-acceptance machine's `catchupSent`) does so before the call.
+   * Sends `body` as request `requestId` of `verb` and resolves with what became of it once its
+   * answer comes or `waitMs` of the injected clock pass, R unless given. The publish is made
+   * before this returns, so a caller that must record the attempt first (the frame-acceptance
+   * machine's `catchupSent`) does so before the call.
    */
   send<V extends CatchupClientVerb>(
     verb: V,
     requestId: RandomId128,
-    body: CatchupRequestBody<V>
+    body: CatchupRequestBody<V>,
+    waitMs: number = this.periods.catchupAnswerWaitMs
   ): Promise<CatchupOutcome<V>> {
     const [requestType, answerType] = CATCHUP_VERB_TYPES[verb];
     const text = encodeCatchup(requestType, { ...body, request_id: requestId } as never);
-    const read = (message: { string(): string }): InboxRead<CatchupReply<V>> => {
+    const read = (message: { readonly data: Uint8Array }): InboxRead<CatchupReply<V>> => {
       let answer: {
         readonly request_id: string;
         readonly result?: unknown;
         readonly refusal?: CatchupRefusal;
       };
       try {
-        answer = decodeCatchup(answerType, message.string());
+        answer = decodeCatchup(answerType, wireText(message.data));
       } catch {
         return { drop: "undecodable_answer" };
       }
@@ -106,7 +129,7 @@ export class CatchupClient {
     return this.inbox.request(
       sessionServiceSubject(verb, this.session, this.context),
       text,
-      this.periods.catchupAnswerWaitMs,
+      waitMs,
       read
     );
   }

@@ -4,12 +4,14 @@ import {
   decodeEnvoyNativePosition,
   ENVOY_MAILBOXES_STREAM,
   ENVOY_POSITIONS_BUCKET,
+  type Envelope,
   type EnvoyNativePosition,
   envoyNativePositionKey,
   formatNatsTimeStamp,
   formatSequence,
   msgIdPublicationId,
   NATS_LAST_SEQUENCE_HEADER,
+  NATS_MSG_ID_HEADER,
   NATS_SEQUENCE_HEADER,
   NATS_STREAM_HEADER,
   NATS_SUBJECT_HEADER,
@@ -20,20 +22,27 @@ import {
   type TokenAnswer,
   tokenAnswerContextId,
 } from "@legion/contracts";
-import { jetstream, jetstreamManager } from "@nats-io/jetstream";
+import { jetstream, jetstreamManager, type MsgRequest } from "@nats-io/jetstream";
 import { Kvm } from "@nats-io/kv";
 import type { ConnectionOptions, NatsConnection } from "@nats-io/nats-core";
 import { type NativePeriods, nativePeriods } from "../../src/native/clock";
 import type { NativeHost } from "../../src/native/host";
-import { cryptoRandomBytes, randomId128 } from "../../src/native/ids";
+import { cryptoRandomBytes, type RandomBytes, randomId128 } from "../../src/native/ids";
 import type { NativePresenceMetadata } from "../../src/native/presence";
+import type { SenderBudget } from "../../src/native/publish";
 import type { NativeRoleReads } from "../../src/native/roles";
 import {
   type AgentStreamControl,
   type NativeSession,
   startNativeSession,
 } from "../../src/native/session";
-import { msgHeaders, type NativeCluster, type NativeSessionUser } from "./cluster";
+import type { NatsDialPlan } from "../../src/nats-connection";
+import {
+  msgHeaders,
+  type NativeCluster,
+  type NativeSessionUser,
+  NOTIFICATIONS_STREAM,
+} from "./cluster";
 import type { DrivenClock } from "./driven-clock";
 
 /**
@@ -178,6 +187,59 @@ export async function readPosition(
   return { position: decodeEnvoyNativePosition(entry.string()), revision: entry.revision };
 }
 
+/** A send's body: the JSON of an envelope on `topic`, an agent's that names `sender` unless
+ *  `fields` say otherwise (a field set to undefined is left out). */
+export function envelopeBody(
+  topic: string,
+  sender: string,
+  fields: Partial<Envelope> = {}
+): Uint8Array {
+  const envelope: Envelope = {
+    event_id: randomId128(),
+    source: "agent",
+    source_event_id: randomId128(),
+    source_session: sender,
+    topic,
+    dedupe_key: `agent.${sender}.${randomId128()}`,
+    issued_at: 1_800_000_000_000,
+    payload_summary: "a native send",
+    trace_id: randomId128(),
+    sender: { session_id: sender },
+    ...fields,
+  };
+  return new TextEncoder().encode(JSON.stringify(envelope));
+}
+
+/** One message ENVOY_NOTIFICATIONS holds: its sequence, its `Nats-Msg-Id` and its body. */
+export interface StoredNotification {
+  readonly seq: number;
+  readonly msgId: string | undefined;
+  readonly data: Uint8Array;
+}
+
+/** The messages ENVOY_NOTIFICATIONS holds on `subject`, in stream order, each read from the
+ *  stream's leader. */
+export async function notificationsOn(
+  harness: NatsConnection,
+  subject: string
+): Promise<StoredNotification[]> {
+  const jsm = await jetstreamManager(harness, { checkAPI: false });
+  const stored: StoredNotification[] = [];
+  for (let seq = 1; ; ) {
+    // The leader's message get takes `next_by_subj` from `seq`, which nats.js's MsgRequest type
+    // leaves out (`catchup-stand-in.ts` reads ENVOY_MAILBOXES the same way).
+    const query = { seq, next_by_subj: subject } as unknown as MsgRequest;
+    const item = await jsm.streams.getMessage(NOTIFICATIONS_STREAM, query);
+    if (item === null) return stored;
+    stored.push({
+      seq: item.seq,
+      msgId: item.header?.get(NATS_MSG_ID_HEADER) || undefined,
+      data: item.data,
+    });
+    seq = item.seq + 1;
+  }
+}
+
 export interface SessionStart {
   readonly cluster: NativeCluster;
   readonly user: NativeSessionUser;
@@ -194,10 +256,16 @@ export interface SessionStart {
   readonly presence?: NativePresenceMetadata;
   /** How the session opens its connection: nats.js's node transport unless given. */
   readonly connect?: (options: ConnectionOptions) => Promise<NatsConnection>;
+  /** How a failed dial is dialed again: the package's NATS_DIAL_PLAN unless given. */
+  readonly dialPlan?: NatsDialPlan;
   /** The token answer the session presents: TOKEN unless given. */
   readonly token?: TokenAnswer;
   /** The role reads the session calls for a role it holds: none answered unless given. */
   readonly roleReads?: NativeRoleReads;
+  /** Whether the deployment sets a sender rate: `unrated` unless given. */
+  readonly senderBudget?: SenderBudget;
+  /** The session's random source: the platform's cryptographic one unless given. */
+  readonly random?: RandomBytes;
 }
 
 /** Role reads that answer nothing, for a session that holds no role. */
@@ -223,9 +291,10 @@ export function startSession(start: SessionStart): Promise<NativeSession> {
     },
     host: start.host,
     ...(start.connect === undefined ? {} : { connect: start.connect }),
+    ...(start.dialPlan === undefined ? {} : { dialPlan: start.dialPlan }),
     clock: start.clock,
     periods: start.periods ?? nativePeriods(),
-    random: cryptoRandomBytes,
+    random: start.random ?? cryptoRandomBytes,
     liveBuffer: start.liveBuffer ?? { frames: 64, bytes: 1 << 20 },
     presence: start.presence ?? PRESENCE,
     onAgentStreamControl: (control) => {
@@ -233,5 +302,6 @@ export function startSession(start: SessionStart): Promise<NativeSession> {
       start.onControl?.(control);
     },
     roleReads: start.roleReads ?? UNANSWERED_ROLE_READS,
+    senderBudget: start.senderBudget ?? "unrated",
   });
 }

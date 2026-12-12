@@ -173,6 +173,9 @@ export interface NativeClusterOptions {
   /** The catch-up export's response threshold, the program's setting R: its default unless
    *  given. */
   readonly responseThresholdMs?: number;
+  /** ENVOY_NOTIFICATIONS' `max_msg_size`, the source admission limit, in bytes: none unless
+   *  given. */
+  readonly notificationsMaxMsgSize?: number;
 }
 
 /**
@@ -803,6 +806,9 @@ export function nativeCluster(directory: string, options: NativeClusterOptions):
         name: NOTIFICATIONS_STREAM,
         subjects: [...sends],
         num_replicas: CLUSTER_SERVERS,
+        ...(options.notificationsMaxMsgSize === undefined
+          ? {}
+          : { max_msg_size: options.notificationsMaxMsgSize }),
       })
     );
     const kvm = new Kvm(jetstream(admin, { timeout: remaining(deadline) }));

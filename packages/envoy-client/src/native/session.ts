@@ -7,7 +7,6 @@ import {
   type AgentStreamHistoryRequest,
   type AgentStreamInterrupt,
   agentStreamControlSubject,
-  CATCHUP_RETRY_REFUSALS,
   type CatchupFramesResult,
   type CatchupRefusal,
   type CatchupTailResult,
@@ -37,7 +36,7 @@ import {
   type NatsDialClock,
   type NatsDialPlan,
 } from "../nats-connection";
-import { CatchupClient, type CatchupOutcome } from "./catchup-client";
+import { CatchupClient, type CatchupOutcome, isRetryRefusal } from "./catchup-client";
 import type { NativeClock, NativePeriods } from "./clock";
 import {
   type AcceptedCopy,
@@ -56,6 +55,7 @@ import { ContextInbox, INBOX_DROP_REASONS, type InboxDropReason } from "./inbox"
 import { copyOrigin } from "./origin";
 import { natsPositionStore, type PositionEvent, PositionKeeper } from "./positions";
 import { type NativePresenceMetadata, presenceEntry, putPresence } from "./presence";
+import { NativeSends, type PreparedSendResult, type SenderBudget } from "./publish";
 import {
   inboxRoleServiceTransport,
   ROLE_RECEIPT_COUNTERS,
@@ -75,6 +75,8 @@ import {
   type RoleReadAnswer,
   type RoleReadToken,
 } from "./roles";
+import { NATIVE_CONTEXT_ENDING, type NativeContextEnding } from "./session-end";
+import { wireText } from "./wire-text";
 
 /**
  * One native session context, started by `startNativeSession`: the order of "Client processing
@@ -117,6 +119,10 @@ import {
  * A changed mailbox stream identity voids the position, reports a `stream_replaced` gap and reads
  * the new stream from its first copy, each copy through the host's durable handling.
  *
+ * The context sends on its own connection (`prepareSend`, `./publish`). The session ends through
+ * `endNativeSession` (`./session-end`), which retires every context of the session; `close()` is
+ * a suspension, which retires nothing.
+ *
  * Every message dropped and every refusal made is counted (`counters`).
  */
 
@@ -143,7 +149,7 @@ export type AgentStreamControl =
 
 /** Why a message of the agent-stream control subject was dropped. */
 export const AGENT_STREAM_CONTROL_DROP_REASONS = [
-  // Its body is no JSON.
+  // Its body is no JSON, or no UTF-8 (`wireText`).
   "not_json",
   // A message with no reply subject that is not exactly the `watch` control.
   "replyless_not_watch",
@@ -174,9 +180,11 @@ export interface NativeSessionCounters {
   readonly positionWriteFailures: number;
 }
 
-/** Why a session stopped: its caller closed it, or it failed. */
+/** Why a session stopped: its caller closed (suspended) it, the end operation ended it, or it
+ *  failed. */
 export type NativeSessionEnd =
   | { readonly reason: "closed" }
+  | { readonly reason: "ended" }
   | { readonly reason: "failed"; readonly error: unknown };
 
 export interface NativeSessionOptions {
@@ -201,6 +209,9 @@ export interface NativeSessionOptions {
   /** The role catch-up read and the committed-position read, which the session calls for each
    *  role it holds. */
   readonly roleReads: NativeRoleReads;
+  /** Whether the deployment sets a sender rate, which makes each counted send reserve first
+   *  (`./publish`). The token answer carries no rate, so the caller supplies it. */
+  readonly senderBudget: SenderBudget;
 }
 
 export interface NativeSession {
@@ -215,9 +226,17 @@ export interface NativeSession {
   releaseRole(project: string, role: string): void;
   /** The receipt queue of a held role's mailbox. */
   roleReceiptQueue(project: string, role: string): RoleReceiptQueueView | undefined;
+  /**
+   * A send of `body` on `subject` from this context, with its publication id drawn; or why the
+   * body cannot be sent, found before anything is reserved or published (`NativeSends.prepare`).
+   */
+  prepareSend(subject: string, body: Uint8Array): PreparedSendResult;
   /** Resolves when the session stops. */
   readonly ended: Promise<NativeSessionEnd>;
-  /** Stops the session and closes its connection; the context stays registered. */
+  /**
+   * Suspends the context: stops it and closes its connection, and sends no retirement, so the
+   * context stays registered. A session that ends goes through `endNativeSession` instead.
+   */
   close(): Promise<void>;
 }
 
@@ -259,15 +278,6 @@ function isExactControl(value: unknown, type: AgentStreamControlMessage["type"])
   );
 }
 
-function isRetryRefusal(
-  refusal: CatchupRefusal
-): refusal is CatchupRefusal & { readonly retry_after_ms: number } {
-  return (
-    (CATCHUP_RETRY_REFUSALS as readonly string[]).includes(refusal.code) &&
-    refusal.retry_after_ms !== undefined
-  );
-}
-
 function zeroCounts<K extends string>(keys: readonly K[]): Record<K, number> {
   return Object.fromEntries(keys.map((key) => [key, 0])) as Record<K, number>;
 }
@@ -297,6 +307,7 @@ class Session implements NativeSession {
   private readonly roles: RoleMailboxes;
   private receipts: RoleReceipts | undefined;
   private inbox: ContextInbox | undefined;
+  private sends: NativeSends | undefined;
   private subscriptions: Subscription[] = [];
   private readonly timers = new Set<() => void>();
   private readonly sleepers = new Set<() => void>();
@@ -370,8 +381,27 @@ class Session implements NativeSession {
     return this.receipts?.queue(project, role);
   }
 
+  prepareSend(subject: string, body: Uint8Array): PreparedSendResult {
+    return (this.sends as NativeSends).prepare(subject, body);
+  }
+
   async close(): Promise<void> {
     await this.stop({ reason: "closed" });
+  }
+
+  /** The end operation's hold of the context (`endNativeSession`): every background step stops
+   *  now, and only the connection and the context inbox stay, for the retirement. Undefined when
+   *  the context had already stopped. */
+  [NATIVE_CONTEXT_ENDING](): NativeContextEnding | undefined {
+    if (!this.halt()) return undefined;
+    const client = this.client as CatchupClient;
+    return {
+      context: this.context,
+      clock: this.clock,
+      newRequestId: () => client.newRequestId(),
+      retire: (requestId) => client.send("retire", requestId, {}),
+      close: () => this.release({ reason: "ended" }),
+    };
   }
 
   /** Steps 1 to 3; the rest runs on from there. */
@@ -413,6 +443,15 @@ class Session implements NativeSession {
         context: this.context,
         periods,
         random: options.random,
+      });
+      this.sends = new NativeSends({
+        inbox,
+        client: this.client,
+        clock: this.clock,
+        periods,
+        random: options.random,
+        senderBudget: options.senderBudget,
+        open: () => !this.stopped,
       });
       this.keeper = new PositionKeeper({
         store: natsPositionStore(inbox, this.session, this.context, periods),
@@ -512,7 +551,7 @@ class Session implements NativeSession {
     if (this.stopped) return;
     let value: unknown;
     try {
-      value = JSON.parse(message.string());
+      value = JSON.parse(wireText(message.data));
     } catch {
       this.controlDrops.not_json += 1;
       return;
@@ -579,6 +618,8 @@ class Session implements NativeSession {
         projects,
         topics,
       });
+      // An answer that comes once the session stopped, or once the end began, registers nothing.
+      if (this.stopped) return false;
       switch (outcome.type) {
         case "answer": {
           const reply = outcome.value;
@@ -1234,22 +1275,40 @@ class Session implements NativeSession {
 
   // ---- the end ----
 
-  private async stop(end: NativeSessionEnd): Promise<void> {
-    if (this.stopped) {
-      await this.ended;
-      return;
-    }
+  /**
+   * Stops every step the session runs on its own: its waits and timers, the registration and the
+   * registration again, the reconnect recovery, catch-up, handing items to the host, the role
+   * receipts, the position writes, the sends and its live and control subscriptions. The
+   * connection and the context inbox stay, for `release` or the end's retirement. False when the
+   * session had stopped already.
+   */
+  private halt(): boolean {
+    if (this.stopped) return false;
     this.stopped = true;
     for (const cancel of this.timers) cancel();
     this.timers.clear();
     for (const wake of [...this.sleepers]) wake();
     this.receipts?.close();
-    this.inbox?.close();
     this.keeper?.close();
     for (const subscription of this.subscriptions) subscription.unsubscribe();
     this.subscriptions = [];
+    return true;
+  }
+
+  /** Closes the context inbox, which ends every request still pending, and the connection, and
+   *  resolves `ended` with `end`. */
+  private async release(end: NativeSessionEnd): Promise<void> {
+    this.inbox?.close();
     await this.connection?.close().catch(() => {});
     this.endWith(end);
+  }
+
+  private async stop(end: NativeSessionEnd): Promise<void> {
+    if (!this.halt()) {
+      await this.ended;
+      return;
+    }
+    await this.release(end);
   }
 }
 

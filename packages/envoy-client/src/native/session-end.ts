@@ -1,0 +1,156 @@
+import { type CatchupOutcome, type CatchupReply, isRetryRefusal } from "./catchup-client";
+import type { NativeClock } from "./clock";
+import type { RandomId128 } from "./ids";
+import type { NativeSession } from "./session";
+
+/**
+ * The one operation that ends a native session (`endNativeSession`). The host calls it when the
+ * session itself ends, with every context the session holds, and never at a suspension: a
+ * context's `close()` suspends it, sends no retirement and leaves the context registered.
+ *
+ * 1. Each context first stops its background registration, its registration again after a
+ *    `retired` or `unknown` tail answer, its reconnect recovery and every other step it runs (the
+ *    heartbeat, the presence, catch-up reads, handing items to its host, role receipts and sends),
+ *    and keeps only its connection and its context inbox, which send the retirement and receive
+ *    its answers. An answer to a request sent before the end, a tail check's `retired` or
+ *    `unknown` among them, then changes nothing, and a reconnect recovers nothing.
+ * 2. It sends the retirement of every context at once, through catch-up's context operation
+ *    (`envoy.catchup.v1.retire.session.<sid>.<ctx>`), each sent before any answer is awaited. A
+ *    retirement answered with a retry refusal (`unavailable`) is sent again, under the same
+ *    request id, after the interval the refusal names, on the context's injected clock.
+ * 3. It reports each context's answers to the caller, every retried one included, each with the
+ *    time its request was sent and the time its answer came. A retirement that fails (a refusal
+ *    that is no retry, no answer within R, no responder) is reported so, and the context stays
+ *    registered until fan-out's absence retirement retires it.
+ * 4. Then it closes each context's connection, and each context's `ended` resolves `ended`.
+ */
+
+/** One retirement request and what came of it, the times on the context's clock. */
+export type RetirementAttempt =
+  | {
+      readonly type: "answer";
+      readonly requestId: RandomId128;
+      readonly sentAt: number;
+      readonly answeredAt: number;
+      readonly reply: CatchupReply<"retire">;
+    }
+  | {
+      /** No answer within R, no responder to the request, or the inbox closed first. */
+      readonly type: "lost" | "no_responders" | "closed";
+      readonly requestId: RandomId128;
+      readonly sentAt: number;
+      /** When the wait for an answer ended. */
+      readonly endedAt: number;
+    };
+
+/** What the end did for one context. */
+export interface ContextRetirement {
+  readonly context: string;
+  /** Each request sent and what came of it, in order. Empty for a context that had already
+   *  stopped (closed, or failed) when the end began: its connection was gone, so nothing went. */
+  readonly attempts: readonly RetirementAttempt[];
+  /** Whether the catch-up service holds the context retired: its last answer a result, or a
+   *  `retired` refusal. Otherwise it stays registered. */
+  readonly retired: boolean;
+}
+
+export interface NativeSessionEndReport {
+  readonly session: string;
+  /** One for each context the end was given, in that order. */
+  readonly contexts: readonly ContextRetirement[];
+}
+
+/** The key of the method by which a context `startNativeSession` made hands itself to the end
+ *  operation. The package's entry does not export it. */
+export const NATIVE_CONTEXT_ENDING: unique symbol = Symbol("native context ending");
+
+/** A context the end operation holds: its background steps stopped, its connection and inbox
+ *  kept. */
+export interface NativeContextEnding {
+  readonly context: string;
+  readonly clock: NativeClock;
+  newRequestId(): RandomId128;
+  /** Sends retirement `requestId` and resolves with what became of it. */
+  retire(requestId: RandomId128): Promise<CatchupOutcome<"retire">>;
+  /** Closes the inbox and the connection, and resolves the context's `ended` as `ended`. */
+  close(): Promise<void>;
+}
+
+/** A context as the end operation reaches it: its background steps stopped and its hold
+ *  returned, or undefined for a context that had already stopped. */
+interface Endable {
+  [NATIVE_CONTEXT_ENDING](): NativeContextEnding | undefined;
+}
+
+function isEndable(context: NativeSession): context is NativeSession & Endable {
+  return NATIVE_CONTEXT_ENDING in context;
+}
+
+/** Resolves after `ms` of `clock`. */
+function after(clock: NativeClock, ms: number): Promise<void> {
+  const { promise, resolve } = Promise.withResolvers<void>();
+  clock.setTimer(ms, resolve);
+  return promise;
+}
+
+/** Retires one context, sending the same request again after each retry refusal's interval. */
+async function retire(ending: NativeContextEnding): Promise<ContextRetirement> {
+  const { clock } = ending;
+  const requestId = ending.newRequestId();
+  const attempts: RetirementAttempt[] = [];
+  for (;;) {
+    const sentAt = clock.now();
+    const outcome = await ending.retire(requestId);
+    if (outcome.type !== "answer") {
+      attempts.push({ type: outcome.type, requestId, sentAt, endedAt: clock.now() });
+      return { context: ending.context, attempts, retired: false };
+    }
+    const reply = outcome.value;
+    attempts.push({ type: "answer", requestId, sentAt, answeredAt: clock.now(), reply });
+    if ("result" in reply) return { context: ending.context, attempts, retired: true };
+    if (!isRetryRefusal(reply.refusal)) {
+      return { context: ending.context, attempts, retired: reply.refusal.code === "retired" };
+    }
+    await after(clock, reply.refusal.retry_after_ms);
+  }
+}
+
+/**
+ * Ends the session whose contexts `contexts` are: every context it holds, each one
+ * `startNativeSession` made, of one session and each once. It throws a TypeError for any other
+ * list, before it stops anything.
+ */
+export async function endNativeSession(
+  contexts: readonly [NativeSession, ...NativeSession[]]
+): Promise<NativeSessionEndReport> {
+  const [first] = contexts;
+  const seen = new Set<string>();
+  const endable: (NativeSession & Endable)[] = [];
+  for (const context of contexts) {
+    if (!isEndable(context)) {
+      throw new TypeError("the end operation takes only contexts startNativeSession made");
+    }
+    if (context.session !== first.session) {
+      throw new TypeError(
+        `context ${context.context} is of session ${context.session}, not ${first.session}`
+      );
+    }
+    if (seen.has(context.context)) {
+      throw new TypeError(`context ${context.context} is given twice`);
+    }
+    seen.add(context.context);
+    endable.push(context);
+  }
+  const endings = endable.map((context) => context[NATIVE_CONTEXT_ENDING]());
+  // Each retirement is published as its `retire` is called, so every one is out before the first
+  // answer is awaited.
+  const retirements = await Promise.all(
+    endings.map((ending, index) =>
+      ending === undefined
+        ? { context: (endable[index] as NativeSession).context, attempts: [], retired: false }
+        : retire(ending)
+    )
+  );
+  await Promise.all(endings.map((ending) => ending?.close()));
+  return { session: first.session, contexts: retirements };
+}

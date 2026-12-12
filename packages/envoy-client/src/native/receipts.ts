@@ -13,6 +13,7 @@ import {
 import { NATIVE_TIMER_MAX_MS, type NativeClock, type NativePeriods } from "./clock";
 import type { ContextInbox, InboxOutcome } from "./inbox";
 import { type RoleEpochPair, type RoleHold, samePair } from "./roles";
+import { wireText } from "./wire-text";
 
 /**
  * The role receipts of one context: for each role mailbox it holds, a queue of receipts in the
@@ -98,7 +99,12 @@ export function inboxRoleServiceTransport(
         encodeRoleReceiptRequest(request),
         periods.requestTimeoutMs,
         (message) => {
-          const answer = decodeRoleReceiptAnswer(message.string());
+          let answer: RoleReceiptAnswer | undefined;
+          try {
+            answer = decodeRoleReceiptAnswer(wireText(message.data));
+          } catch {
+            answer = undefined;
+          }
           if (answer === undefined) return { drop: "undecodable_answer" };
           if (answer.receipt_seq !== request.receipt_seq) return { drop: "wrong_request_id" };
           return { value: answer };
@@ -110,7 +116,12 @@ export function inboxRoleServiceTransport(
         encodeRoleLeaseReadRequest(request),
         periods.requestTimeoutMs,
         (message) => {
-          const read = decodeRoleLeaseRead(message.string());
+          let read: RoleLeaseRead | undefined;
+          try {
+            read = decodeRoleLeaseRead(wireText(message.data));
+          } catch {
+            read = undefined;
+          }
           return read === undefined ? { drop: "undecodable_answer" } : { value: read };
         }
       ),

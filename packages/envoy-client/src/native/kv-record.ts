@@ -6,6 +6,7 @@ import {
 import { JetStreamApiCodes } from "@nats-io/jetstream";
 import { type MsgHdrs, headers as natsHeaders } from "@nats-io/nats-core";
 import type { ContextInbox } from "./inbox";
+import { wireText } from "./wire-text";
 
 /**
  * One KV key of the session account's grant, written and read as plain NATS requests on the
@@ -14,6 +15,7 @@ import type { ContextInbox } from "./inbox";
  * subject and maps the JetStream acknowledgement to the entry's revision; a conditional write
  * carries `Nats-Expected-Last-Subject-Sequence`, and an acknowledgement refusing it for a wrong
  * last sequence is a conflict, never an outage. A read is the direct get of the key's last entry.
+ * The acknowledgement reader (`readPubAck`) is a session send's too (`./publish`).
  */
 
 /** What became of one write. */
@@ -23,13 +25,18 @@ export type KvWriteOutcome =
   | { readonly type: "conflict" }
   | { readonly type: "failed"; readonly reason: string };
 
-/** What one read found. */
+/** What one read found: the entry's bytes, which its reader decodes. */
 export type KvReadOutcome =
-  | { readonly type: "value"; readonly revision: number; readonly text: string }
+  | { readonly type: "value"; readonly revision: number; readonly data: Uint8Array }
   | { readonly type: "absent" }
   | { readonly type: "failed"; readonly reason: string };
 
-type Ack = { readonly seq: number } | { readonly errCode: number; readonly description: string };
+/** A JetStream acknowledgement: the stream and sequence that hold the message, and whether the
+ *  stream answered it as a duplicate of an earlier message under its `Nats-Msg-Id`; or the
+ *  stream's refusal, by nats-server's error code and its description. */
+export type PubAck =
+  | { readonly stream: string; readonly seq: number; readonly duplicate: boolean }
+  | { readonly errCode: number; readonly description: string };
 
 /** The JetStream refusals of a write whose expected last subject sequence is not the key's. */
 const WRONG_LAST_SEQUENCE: readonly number[] = [
@@ -40,16 +47,17 @@ const WRONG_LAST_SEQUENCE: readonly number[] = [
 /** The status of a direct get that found no entry. */
 const NOT_FOUND_STATUS = 404;
 
-/** A JetStream acknowledgement, or undefined for any other message. */
-function readAck(text: string): Ack | undefined {
+/** The JetStream acknowledgement `bytes` hold, or undefined for any other message: bytes that are
+ *  no UTF-8 (`wireText`) or no JSON among them. */
+export function readPubAck(bytes: Uint8Array): PubAck | undefined {
   let value: unknown;
   try {
-    value = JSON.parse(text);
+    value = JSON.parse(wireText(bytes));
   } catch {
     return undefined;
   }
   if (typeof value !== "object" || value === null) return undefined;
-  const { stream, seq, error } = value as Record<string, unknown>;
+  const { stream, seq, duplicate, error } = value as Record<string, unknown>;
   if (typeof error === "object" && error !== null) {
     const { err_code: errCode, description } = error as Record<string, unknown>;
     if (typeof errCode !== "number") return undefined;
@@ -58,7 +66,8 @@ function readAck(text: string): Ack | undefined {
   if (typeof stream !== "string" || typeof seq !== "number" || !Number.isSafeInteger(seq)) {
     return undefined;
   }
-  return { seq };
+  if (duplicate !== undefined && typeof duplicate !== "boolean") return undefined;
+  return { stream, seq, duplicate: duplicate === true };
 }
 
 /**
@@ -78,12 +87,12 @@ export async function writeKvKey(
     block = natsHeaders();
     block.set(NATS_EXPECTED_LAST_SUBJECT_SEQUENCE_HEADER, String(expectedLastSequence));
   }
-  const outcome = await inbox.request<Ack>(
+  const outcome = await inbox.request<PubAck>(
     subject,
     value,
     waitMs,
     (message) => {
-      const ack = readAck(message.string());
+      const ack = readPubAck(message.data);
       return ack === undefined ? { drop: "undecodable_answer" } : { value: ack };
     },
     block
@@ -123,7 +132,7 @@ export async function readKvKey(
     }
     const seq = parseSequence(message.headers?.get(NATS_SEQUENCE_HEADER) ?? "");
     if (seq === undefined) return { drop: "undecodable_answer" };
-    return { value: { type: "value", revision: Number(seq), text: message.string() } };
+    return { value: { type: "value", revision: Number(seq), data: message.data } };
   });
   switch (outcome.type) {
     case "answer":

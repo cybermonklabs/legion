@@ -96,7 +96,8 @@ export class ContextInbox {
   /**
    * Publishes `payload` on `subject` with a reply subject of its own and resolves with the first
    * message `read` takes, or as lost once `waitMs` of the injected clock pass. The publish is made
-   * before this returns.
+   * before this returns. A publish nats.js refuses before sending (a message past the server's
+   * max payload, a closed connection) throws its error here, and leaves no request pending.
    */
   request<T>(
     subject: string,
@@ -118,10 +119,16 @@ export class ContextInbox {
         resolve(outcome as InboxOutcome<T>);
       },
     });
-    this.connection.publish(subject, payload, {
-      reply: `${this.prefix}.${token}`,
-      ...(headers === undefined ? {} : { headers }),
-    });
+    try {
+      this.connection.publish(subject, payload, {
+        reply: `${this.prefix}.${token}`,
+        ...(headers === undefined ? {} : { headers }),
+      });
+    } catch (error) {
+      this.pending.delete(token);
+      cancel();
+      throw error;
+    }
     return promise;
   }
 

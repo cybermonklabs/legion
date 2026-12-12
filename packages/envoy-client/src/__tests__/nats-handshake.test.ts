@@ -1,18 +1,14 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { join } from "node:path";
 import {
   recordTimers,
   type TimerOnTheWay,
   type TimerStep,
 } from "@legion/test-fixtures/timer-record";
 import { settled, span, until } from "@legion/test-fixtures/wait";
-import type { ConnectionOptions, NatsConnection } from "@nats-io/nats-core";
-import {
-  NatsConnectionImpl,
-  setTransportFactory,
-  type Transport,
-} from "@nats-io/nats-core/internal";
+import type { NatsConnection } from "@nats-io/nats-core";
+import { NatsConnectionImpl } from "@nats-io/nats-core/internal";
 import { connect } from "@nats-io/transport-node";
 import { LoggableError } from "../errors";
 import {
@@ -37,6 +33,7 @@ import {
   NATS_CORE_ROOT,
   NATS_ROOTS,
 } from "./held-nats-timers";
+import { nodeResolveHost, connectResolving as resolvingConnect } from "./resolving-connect";
 
 // Real nats.js against a local server that speaks only the handshake, so each row reads what
 // nats.js, as this repository patches it (patches/@nats-io%2Fnats-core@3.5.0.patch), does when a
@@ -225,34 +222,10 @@ function countStatus(
   return { count: () => count };
 }
 
-/** transport-node's own transport and resolver, the ones its `connect` sets: its package exports
- *  neither, and its exports map refuses a static import of the file that holds them, so they are
- *  read from that file by its path, the module its `connect` imports. */
-const { NodeTransport, nodeResolveHost } = (await import(
-  join(dirname(Bun.resolveSync("@nats-io/transport-node", import.meta.dir)), "node_transport.js")
-)) as {
-  readonly NodeTransport: new () => Transport;
-  readonly nodeResolveHost: (host: string) => Promise<string[]>;
-};
-
-/**
- * nats.js's `connect`, with the name of each server resolved by `lookup` in place of the system
- * resolver: nats.js's own `connect` sets its transport (and so its resolver) at every call, so a
- * row that needs a name with two addresses, or a slow lookup, opens its connection through the
- * transport factory itself, as that `connect` does. Each transport a dial makes is marked in the
- * record of a row that records (`TRANSPORT_MADE`).
- */
+/** nats.js's `connect` with `lookup` as its resolver (`./resolving-connect`), each transport a dial
+ *  makes marked in the record of a row that records (`TRANSPORT_MADE`). */
 function connectResolving(lookup: (host: string) => Promise<string[]>) {
-  return (opts: ConnectionOptions): Promise<NatsConnection> => {
-    setTransportFactory({
-      factory: () => {
-        markTransport?.();
-        return new NodeTransport();
-      },
-      dnsResolveFn: lookup,
-    });
-    return NatsConnectionImpl.connect(opts);
-  };
+  return resolvingConnect(lookup, () => markTransport?.());
 }
 
 /** nats.js's `connect` as transport-node makes it, with each transport a dial makes marked in the
