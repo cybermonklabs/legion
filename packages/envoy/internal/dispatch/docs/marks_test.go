@@ -1768,6 +1768,7 @@ func TestWritesBesideALiveRepeatedBlockIDAreTaken(t *testing.T) {
 			return joinedAcceptSuggestion(service, artifactID, "rep", replacement, alice)
 		}
 	}
+	upload, uploaded := ownTextUpload("{#note ")
 	for _, test := range []struct {
 		name string
 		act  func(*testing.T, *Service, string) error
@@ -1784,19 +1785,7 @@ func TestWritesBesideALiveRepeatedBlockIDAreTaken(t *testing.T) {
 			browserMarkWithAttrs(t, service, artifactID, "proofSuggestion", "quick ", testInsertMarkAttrs("ins", "user:bob"))
 			return joinedRejectSuggestion(service, artifactID, "ins", alice)
 		}, want: func(before string) string { return strings.Replace(before, "quick brown", "brown", 1) }},
-		{name: "an upload of the document's own text", act: func(t *testing.T, service *Service, artifactID string) error {
-			current, err := service.Text(context.Background(), artifactID)
-			if err != nil {
-				return err
-			}
-			installCounterIDs(t, "minted")
-			_, err = joinedReplaceText(service, artifactID, current+"\nAn added line.\n", alice)
-			return err
-		}, want: func(before string) string {
-			// The original's paragraph, unchanged, keeps its id, so the copy takes the first id minted.
-			copied := strings.LastIndex(before, "{#note ")
-			return before[:copied] + "{#minted-1 " + before[copied+len("{#note "):] + "\nAn added line.\n"
-		}},
+		{name: "an upload of the document's own text", act: upload, want: uploaded},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			service, artifactID := newTestService(t)

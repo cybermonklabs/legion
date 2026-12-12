@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"maps"
 	"net/http"
 	"os"
@@ -18,6 +19,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -651,22 +653,132 @@ func requireCommittedFixture(t *testing.T, dir, name string, answer []byte, same
 	}
 }
 
-// A version read lists each metadata attribute in the route's canonical text
-// form; the document engine stores duration as whole minutes.
+// sizedPlanLists is the skills and docs attributes of the task of each plan sizedPlanText writes.
+const sizedPlanLists = " skills=\"[&#x22;developing-ci&#x22;]\" docs=\"[&#x22;README.md&#x22;]\""
+
+// sizedPlanText is a plan.md whose one task, task, holds size and sizedPlanLists.
+func sizedPlanText(size string) string {
+	return ":::plan_task{#task size=\"" + size + "\"" + sizedPlanLists + "}\nBody.\n:::\n"
+}
+
+// Each read that lists a typed block's attributes gives a task's size as the JSON number of whole
+// minutes the plan document spells (size="90"), and every other attribute as a JSON string: GET
+// /api/v1/artifacts/{id}/blocks, GET /api/v1/artifacts/{id}/versions/{n}?blocks=true, and /api/v2's
+// version and document reads with include=blocks. This build, at block schema version 16, reads
+// size from version 16 and creates it only from 18 (pmdoc/schema/blocks.json), so the upload is
+// first refused, 400 INVALID_MARKDOWN, saying this build reads the attribute but cannot write it
+// yet. The same server then takes the upload once the process creates what its manifest stages
+// (pmdoc.CreateStagedForTest), as the build that creates size would, and still refuses a size that
+// is no whole number of minutes from 1 to contracts.MinutesAttributeMax, the unit form among them.
 func TestAVersionReadListsTaskSizeSkillsAndDocs(t *testing.T) {
-	t.Parallel()
+	// Not parallel: the hook that lets the second upload create size is process-wide.
 	handler := newTestHandler(t)
 	issue := createArtifactIssue(t, handler)
-	const markdown = ":::plan_task{#task size=\"1h30m\" skills=\"[&#x22;developing-ci&#x22;]\" docs=\"[&#x22;README.md&#x22;]\"}\nBody.\n:::\n"
-	plan := createIssueDocument(t, handler, issue.Key, "plan.md", markdown)
-	version := readVersionBlocks(t, handler, "/api/v1/artifacts/"+plan.ID+"/versions/1?blocks=true")
-	block := onlyBlock(t, version, "plan_task")
-	attributes := blockAttributes(block)
-	for name, want := range map[string]any{
-		"size": "90m", "skills": `["developing-ci"]`, "docs": `["README.md"]`,
+	refused := postUpload(t, handler, issue.Key, map[string]any{"name": "plan.md", "content": sizedPlanText("90")})
+	expectRefusal(t, "the upload of a plan whose task carries a size, at this build", refused, http.StatusBadRequest, "INVALID_MARKDOWN", `this Dispatch build reads attribute "size" of typed block "plan_task" but cannot write it yet`)
+
+	testcleanup.Add(t, pmdoc.CreateStagedForTest())
+	for _, size := range []string{"90m", "1h30m", "30s", "1.5", "-1", "+5", "0", fmt.Sprint(contracts.MinutesAttributeMax + 1)} {
+		refused := postUpload(t, handler, issue.Key, map[string]any{"name": "plan.md", "content": sizedPlanText(size)})
+		expectRefusal(t, "the upload of a task of size "+size, refused, http.StatusBadRequest, "INVALID_MARKDOWN", fmt.Sprintf("must be a whole number of minutes from 1 to %d", contracts.MinutesAttributeMax))
+	}
+	plan := createIssueDocument(t, handler, issue.Key, "plan.md", sizedPlanText("90"))
+	want := map[string]string{"size": `90`, "skills": `"[\"developing-ci\"]"`, "docs": `"[\"README.md\"]"`}
+	for _, target := range []string{
+		"/api/v1/artifacts/" + plan.ID + "/blocks",
+		"/api/v1/artifacts/" + plan.ID + "/versions/1?blocks=true",
+		"/api/v2/artifacts/" + plan.ID + "/versions/1?include=blocks",
+		"/api/v2/artifacts/" + plan.ID + "?include=blocks",
 	} {
-		if !reflect.DeepEqual(attributes[name], want) {
-			t.Errorf("version 1 task %s = %#v, want %#v", name, attributes[name], want)
+		if got := servedTaskAttributes(t, handler, target); !maps.Equal(got, want) {
+			t.Errorf("GET %s lists the task's attributes %v, want %v", target, got, want)
 		}
 	}
+}
+
+// A plan a build of block schema version 16 of the release before stored, at renderer version 9,
+// holds its task's size as the total minutes followed by one `m` (size="90m"), any whole count
+// (pmdoc's parseStoredTypedAttributeValue). Each read of that version lists the size as the JSON
+// number of the count it spells, a count outside 1 to contracts.MinutesAttributeMax among them: GET
+// /api/v1/artifacts/{id}/versions/{n}?blocks=true and /api/v2's version read with include=blocks.
+// This build cannot create size yet, so it writes a size the document holds back in that stored
+// form, and the document's text read spells it so, whether it serves the stored text or renders
+// the document.
+func TestAStoredUnitFormSizeReadsAsTheCountItSpells(t *testing.T) {
+	// Not parallel: the hook that lets the upload create size is process-wide.
+	handler, database, _ := newTestServer(t, testServerOptions{})
+	issue := createArtifactIssue(t, handler)
+	stamp := pmdoc.RendererVersion
+	for _, count := range []string{"90", "0", "12000"} {
+		// Only a build that creates size writes one; the reads below are this build's.
+		restore := pmdoc.CreateStagedForTest()
+		testcleanup.Add(t, restore)
+		plan := createIssueDocument(t, handler, issue.Key, "plan-"+count+".md", sizedPlanText("90"))
+		restore()
+		written := versionText(t, database, plan.ID, 1)
+		stored := strings.Replace(written, `size="90"`, `size="`+count+`m"`, 1)
+		if stored == written {
+			t.Fatalf("version 1 of the plan holds no size=\"90\" to store in the unit form:\n%s", written)
+		}
+		storeVersionAs(t, database, plan.ID, 1, stored, &stamp)
+		want := map[string]string{"size": count, "skills": `"[\"developing-ci\"]"`, "docs": `"[\"README.md\"]"`}
+		for _, target := range []string{
+			"/api/v1/artifacts/" + plan.ID + "/versions/1?blocks=true",
+			"/api/v2/artifacts/" + plan.ID + "/versions/1?include=blocks",
+		} {
+			if got := servedTaskAttributes(t, handler, target); !maps.Equal(got, want) {
+				t.Errorf("GET %s of the version stored with size=\"%sm\" lists the task's attributes %v, want %v", target, count, got, want)
+			}
+		}
+		if count != "90" {
+			continue
+		}
+		if live, _ := documentTexts(t, handler, plan.ID); !strings.Contains(live, ` size="90m" `) {
+			t.Errorf("the text read of the plan stored with size=\"90m\" answers:\n%s\nwant the size written back as size=\"90m\"", live)
+		}
+	}
+}
+
+// servedTaskAttributes is each attribute of the one plan_task block the answer to GET target
+// lists, by its name, as the raw JSON of its value. The answer is a list of blocks, or an object
+// whose blocks member is one.
+func servedTaskAttributes(t *testing.T, handler http.Handler, target string) map[string]string {
+	t.Helper()
+	response := dispatchRequest(t, handler, http.MethodGet, target, nil, "alice")
+	if response.Code != http.StatusOK {
+		t.Fatalf("GET %s: status=%d body=%s", target, response.Code, response.Body.String())
+	}
+	type servedBlock struct {
+		Type       string `json:"type"`
+		Attributes []struct {
+			Name  string          `json:"name"`
+			Value json.RawMessage `json:"value"`
+		} `json:"attributes"`
+	}
+	body := response.Body.Bytes()
+	var blocks []servedBlock
+	if err := json.Unmarshal(body, &blocks); err != nil {
+		var wrapped struct {
+			Blocks *[]servedBlock `json:"blocks"`
+		}
+		if err := json.Unmarshal(body, &wrapped); err != nil || wrapped.Blocks == nil {
+			t.Fatalf("GET %s answers %s, which lists no blocks: %v", target, body, err)
+		}
+		blocks = *wrapped.Blocks
+	}
+	attributes := map[string]string{}
+	tasks := 0
+	for _, block := range blocks {
+		if block.Type != "plan_task" {
+			continue
+		}
+		tasks++
+		for _, attribute := range block.Attributes {
+			attributes[attribute.Name] = string(attribute.Value)
+		}
+	}
+	if tasks != 1 {
+		t.Fatalf("GET %s lists %d plan_task blocks, want one: %s", target, tasks, body)
+	}
+	return attributes
 }

@@ -56,8 +56,9 @@ function versionsOf(element: BlockElementVersions): { creatable: number; since: 
 }
 
 // R is the newest `since` among elements this page may create, not the manifest's
-// version. Task metadata makes version 16 the page's creatable version.
-test("the compiled manifest creates task metadata at 16 but not plan_role or ci_repo", () => {
+// version. Task skills and docs make version 16 the page's creatable version; the task's size,
+// read from 16 and created only from 18, counts for nothing at 16 or 17.
+test("the compiled manifest creates task skills and docs at 16, reads task size from 16 and creates it from 18, and creates neither plan_role nor ci_repo", () => {
   expect(compiledBlockSchema.nodes?.map(({ name }) => name)).toContain("paragraph");
   expect(compiledBlockSchema.types.map(({ name }) => name)).toEqual([
     "callout",
@@ -134,18 +135,28 @@ test("the compiled manifest creates task metadata at 16 but not plan_role or ci_
     withoutAttributes(schema, "plan_task", ["size", "skills", "docs"]);
   const withoutTheStaged = (schema: BlockSchema): BlockSchema =>
     withoutCIRepo(withoutPlanRole(schema));
-  const taskMetadata: [string, BlockAttributeKind][] = [
-    ["size", "minutes"],
-    ["skills", "string[]"],
-    ["docs", "string[]"],
+  const taskMetadata: [string, BlockAttributeKind, number][] = [
+    ["size", "minutes", 18],
+    ["skills", "string[]", version],
+    ["docs", "string[]", version],
   ];
-  for (const [name, kind] of taskMetadata) {
+  for (const [name, kind, creatable] of taskMetadata) {
     expect(task.attributes[name]).toEqual({
       kind,
       since: version,
-      creatable_since: version,
+      creatable_since: creatable,
     });
   }
+  // Without skills and docs, the size the page cannot create yet leaves R at the decision
+  // group's 12, where the manifest without all three has it.
+  expect(
+    schemaCreatable(withoutAttributes(compiledBlockSchema, "plan_task", ["skills", "docs"]))
+  ).toBe(12);
+  expect(
+    schemaCreatable(
+      withoutAttributes(raisedByOne(compiledBlockSchema), "plan_task", ["skills", "docs"])
+    )
+  ).toBe(14);
 
   expect(merges).toMatchObject({ choices: ["true", "false"], kind: "enum" });
   expect(owner.kind).toBe("string");

@@ -199,7 +199,7 @@ func (read *documentRead) measure() int64 {
 		weight += int64(cap(block.Attributes)) * int64(unsafe.Sizeof(model.BlockAttributeValue{}))
 		for index := range block.Attributes {
 			attribute := &block.Attributes[index]
-			weight += int64(len(attribute.Name) + len(attribute.Value) + len(attribute.Kind))
+			weight += int64(len(attribute.Name) + len(attribute.Value) + len(attribute.Kind) + len(attribute.Minutes))
 		}
 		for _, id := range block.DescendantIDs {
 			weight += int64(len(id))

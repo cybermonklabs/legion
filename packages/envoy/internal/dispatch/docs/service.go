@@ -2027,21 +2027,22 @@ func ArtifactVersionEventPayload(
 }
 
 // stampBlockIDs stamps the block ids doc's tree lacks or repeats on the tree as it stands
-// (rewriteLive), and returns the stamped tree, how many ids it minted, and each ask block whose
+// (rewriteLiveWith), and returns the stamped tree, how many ids it minted, and each ask block whose
 // id it changed. Its caller decides from a read of its own whether any id needs repair, so a
 // document that needs none opens no transaction, and records the stamped asks
-// (recordStampedAskBlocks) once it holds the room's state lock, which no Yjs transaction takes.
+// (recordStampedAskBlocks) once it holds the room's state lock, which no Yjs transaction takes. It
+// writes the stamped tree through writeJudged.
 func stampBlockIDs(doc *crdt.Doc, origin any) (*pmdoc.Node, int, []stampedAsk, error) {
 	minted := 0
 	var stamped []stampedAsk
-	tree, err := rewriteLive(doc, origin, func(live *pmdoc.Node) bool {
+	tree, err := rewriteLiveWith(doc, origin, func(live *pmdoc.Node) bool {
 		before := askBlockOrder(live)
 		minted = pmdoc.EnsureBlockIDsCount(live)
 		if minted > 0 && len(before) > 0 {
 			stamped = stampedAskBlocks(before, askBlockOrder(live))
 		}
 		return minted > 0
-	})
+	}, writeJudged)
 	return tree, minted, stamped, err
 }
 

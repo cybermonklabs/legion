@@ -182,11 +182,21 @@ export type BlockContentRule = "paragraph+" | "block+" | "paragraph+ bullet_list
  * points at blocks: canonical block references (parseBlockPointerValue in @legion/contracts'
  * dispatch-block-ref.ts), each making an edge of the attribute's name. An `ask` attribute names one
  * ask of the block's own issue, as `dispatch://<ISSUE>/ask/<id>`, never a part of one. A `minutes`
- * attribute holds a non-negative whole number of minutes, at most 9007199254740991. Its written
- * form is ASCII digits followed by `h`, `m`, or both in that order (45m, 2h, 1h30m), with no
- * spaces, signs, fractions or days; writers normalize it to total minutes followed by `m`. Leading
- * zeros and minute components above 59 are accepted. JSON and Yjs store numeric minute counts, not
- * unit-bearing strings.
+ * attribute holds a whole number of minutes. Its written form is a base-10 integer, ASCII digits
+ * alone (90): leading zeros read as the number they spell, and a unit, a fraction, a sign and a
+ * space are refused. Every read of a stored document also takes ASCII digits followed by exactly
+ * one `m` (90m) as that many minutes, and takes any whole count a document holds as that count. An
+ * API or markdown write keeps a value it leaves unchanged and may remove one. It sets or changes a
+ * value only where the build creates the attribute: there only to a whole number of minutes from 1
+ * to MINUTES_ATTRIBUTE_MAX (@legion/contracts' dispatch-api-limits.ts), and it refuses the `m`
+ * form, as any unit, and writes the plain integer. Where the build reads the attribute but does not
+ * create it yet, as it reads a plan task's `size` before the block schema version that creates it,
+ * every API or markdown write that sets or changes a value is refused, such a write may give a
+ * value it keeps in either form, and the server writes each value back as its count followed by one
+ * `m`. The document's room takes a browser's Yjs update unchecked, though, so a page of an earlier
+ * build may set or change a value, and the server stores each as its count followed by one `m` too.
+ * A stored document may hold the `m` form. JSON and Yjs store the number, and each API read of a
+ * block's attributes gives it as a JSON number.
  */
 export type BlockAttributeKind =
   | "string"

@@ -3,7 +3,7 @@
 # revision: 24a5fc94915cda5704897c497af6312c140db40d
 --- a/src/block-schema.ts
 +++ b/src/block-schema.ts
-@@ -1,27 +1,133 @@
+@@ -1,27 +1,129 @@
 +import type {
 +  BlockAttributeKind,
 +  BlockAttributeSchema,
@@ -29,11 +29,7 @@
 +import { maxDirectiveNesting } from "./directive-container.js";
  import { withBlockIdSpec } from "./editor/schema/block-ids.js";
 +import { withDomAttributes } from "./editor/schema/dom-attributes.js";
-+import {
-+  minutesAttributeText,
-+  parseMinutesAttribute,
-+  validateMinutesAttribute,
-+} from "./minutes-attribute.js";
++import { minutesText, minutesValue, parseMinutesAttribute } from "./minutes-attribute.js";
 +import { firstRefusedParagraphLine } from "./paragraph-lines.js";
 +import { markdownSource } from "./typed-block-drawing.js";
  
@@ -152,12 +148,12 @@
  }
  
  export type HostBlockRenderer = (node: ProseMirrorNode, type: BlockTypeSchema) => DOMOutputSpec;
-@@ -79,27 +185,85 @@ export function validateBlockSchema(schema: BlockSchema): void {
+@@ -79,27 +181,85 @@ export function validateBlockSchema(schema: BlockSchema): void {
            `typed block ${JSON.stringify(type.name)} attribute ${JSON.stringify(name)} enum has no choices`
          );
        }
 +      if (attribute.kind === "minutes" && attribute.default !== undefined) {
-+        validateMinutesAttribute(type.name, name, attribute.default);
++        minutesValue(type.name, name, attribute.default);
 +      }
 +      if (attribute.targets !== undefined && attribute.kind !== "block[]") {
 +        throw new Error(
@@ -239,7 +235,7 @@
      case "enum":
        if (!attribute.choices?.includes(value)) {
          throw new Error(
-@@ -123,29 +287,71 @@ function parseAttribute(
+@@ -123,29 +283,71 @@ function parseAttribute(
        }
        return values;
      }
@@ -319,7 +315,7 @@
    }
    for (const name of Object.keys(attrs ?? {})) {
      if (name !== "id" && name !== "className" && !(name in type.attributes)) {
-@@ -163,6 +369,18 @@ function directiveAttrs(
+@@ -163,6 +365,18 @@ function directiveAttrs(
    return parsed;
  }
  
@@ -329,7 +325,7 @@
 +  attribute: BlockAttributeSchema,
 +  value: unknown
 +): string {
-+  if (attribute.kind === "minutes") return minutesAttributeText(typeName, name, value);
++  if (attribute.kind === "minutes") return minutesText(typeName, name, value);
 +  if (attribute.kind === "string[]") return JSON.stringify(value);
 +  if (attribute.kind === "block[]") return (value as readonly string[]).join(" ");
 +  return String(value);
@@ -338,7 +334,7 @@
  function markdownAttrs(type: BlockTypeSchema, node: ProseMirrorNode): Record<string, string> {
    const attributes: Record<string, string> = {};
    const blockId = node.attrs.blockId;
-@@ -171,74 +389,178 @@ function markdownAttrs(type: BlockTypeSchema, node: ProseMirrorNode): Record<str
+@@ -171,74 +385,178 @@ function markdownAttrs(type: BlockTypeSchema, node: ProseMirrorNode): Record<str
    attributes.id = blockId;
    for (const [name, definition] of Object.entries(type.attributes)) {
      const value = node.attrs[name];
@@ -574,7 +570,7 @@
    }
    for (const child of node.children ?? []) visit(child, schema);
  }
-@@ -246,10 +568,16 @@ function visit(node: MarkdownNode, schema: BlockSchema): void {
+@@ -246,10 +564,16 @@ function visit(node: MarkdownNode, schema: BlockSchema): void {
  /** The document service's reason for refusing a paragraph line that opens with `:`
   *  (pmdoc `unsupportedDirectiveReason`), or undefined when the line is ordinary text. The
   *  parser itself only knows the `:::name{...}` container, so these lines would otherwise
@@ -594,7 +590,7 @@
      return "typed block directives use :::name{...}; Pandoc fenced divs and malformed directives are not supported";
    }
    if (/^::[A-Za-z0-9_-]/.test(line)) return "leaf directives (::name) are not supported";
-@@ -259,29 +587,14 @@ function unsupportedDirectiveReason(line: string): string | undefined {
+@@ -259,29 +583,14 @@ function unsupportedDirectiveReason(line: string): string | undefined {
  }
  
  export function rejectUnsupportedDirectiveSyntax(tree: MarkdownNode, markdown: string): void {

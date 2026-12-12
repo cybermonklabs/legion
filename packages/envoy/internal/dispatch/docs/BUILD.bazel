@@ -330,6 +330,7 @@ go_test(
         "pending_authors_test.go",
         "persist_never_waits_test.go",
         "persistence_test.go",
+        "plan_task_size_test.go",
         "precondition_race_test.go",
         "precondition_token_test.go",
         "process_pair_test.go",

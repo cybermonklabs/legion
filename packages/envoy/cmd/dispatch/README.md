@@ -2490,7 +2490,13 @@ So for each surface the two builds share, this is what build N+1 may change whil
 
   - This build reads and creates `check`'s `subject` and `program`, which manifest version 6 reads and version 7 creates.
     This build reads and creates `plan_task`'s `parent` (read from version 7, created from 8), `owner` (read from 8, created from 9) and `merges` (read from 11, created from 12).
-    Block schema version 16 reads and creates three optional `plan_task` values: `size`, written as `45m`, `2h` or `1h30m` and stored as whole minutes, and `skills` and `docs`, each a list of strings.
+    Block schema version 16 reads three optional `plan_task` values: `skills` and `docs`, each a list of strings, which it creates, and `size`, the task's estimate, a whole number of minutes from 1 to 10000.
+    The plan document writes `size` as a base-10 integer (`size="90"`), the document holds the number, and each read that lists a block's attributes gives it as a JSON number; a build that creates `size` refuses a unit (`90m`), a fraction, a sign, zero and more than 10000 where a write sets or changes the value.
+    A build of 16 of the release before stored a size as its total minutes followed by `m` (`size="90m"`), any whole count from 0, so until the raise that creates `size` converts those documents, a read of a stored document takes that form as the count it spells, a count outside 1 to 10000 among them; this build refuses every API or markdown write that sets or changes a size, in either spelling and in a document that already holds sizes, takes one that removes a size, and writes every size a document holds in its stored form (`90m`), which that build reads.
+    A write that changes a size a task holds is refused naming the task, its type and the count it holds, which the write may give again, as `90` (in markdown, `90` or `90m`), or remove; one that gives a size to a task that holds none is refused as an element this build cannot write yet.
+    The document's room takes a browser's Yjs update unchecked, though: a page built at `6cece6d2` sets and changes sizes until it reloads, and this build stores each such size in that stored form too.
+    This build reads `size` from version 16 and creates it only from 18, the version that creates `check`'s `branches`, so it refuses an API or markdown write that adds `size` to a task that does not already hold it.
+    This build, too, serves only once every Legion daemon that reads plans from this Dispatch runs a release that holds the daemon pull request's numeric attribute decode (cybermonklabs/legion#9125) or a later one: this build gives a stored `size="90m"` as the JSON number 90 on every read that lists a block's attributes, and an older daemon decodes the value as a string, so that number fails its plan read; the same holds for a build that creates `size` (block schema version 18).
     An omitted `size` stays absent; an empty list records no extra skills or documents.
     During the roll from 15 to 16, every document editor is read-only: while one process registers 16/16 and another 15/12, no page meets the fleet's bounds (Stored documents: the document socket, below), so every page of every document is read-only on every process until the last process of 15 stops, and writable again once every process runs 16.
     A later roll between builds of 16 adds no such freeze.
@@ -2501,7 +2507,7 @@ So for each surface the two builds share, this is what build N+1 may change whil
     This build reads the typed block `plan_role` from version 13 and creates it from version 17, so it refuses a write that adds `plan_role` to a document not already holding it.
     It reads `check`'s `ci_repo` from version 14 and creates it from version 17, so it refuses a write that adds `ci_repo` to a document that does not already hold it.
     Manifest version 14, which adds `ci_repo`, moved the `creatable_since` of the other four from 14 to 15, and manifest version 15, which creates `decision`, `reading` and `ask`'s `shaped`, moved that of `plan_role` and `ci_repo` from 15 to 16 (The type migrations of the block schema, below).
-    Version 16 creates the three task values and moves `plan_role` and `ci_repo` from being creatable at 16 to 17, because this release writes neither.
+    Version 16 creates `skills` and `docs` and moves `plan_role` and `ci_repo` from being creatable at 16 to 17, because this release writes neither; migration `20261212000635` moves `size` from being creatable at 16 to 18, for the same reason.
 
   An element stays readable while stored documents may hold it: no release removes a readable element from the manifest.
   A build that still meets an element it does not know answers `409 DOC_NEWER_CONTENT` for that document, and its document socket closes with `4425` (Document errors, below).
@@ -6047,6 +6053,9 @@ Migration `20261210181500` requires `20261203111020` to be applied first, for th
 It adds `plan_task`'s optional `size` (`minutes`), `skills` and `docs` (both `string[]`) attribute nodes, each read and created from version 16: this release writes them.
 It moves `creatable_since` from 16 to 17 on `plan_role` and on `check`'s `ci_repo` attribute node, by the same rule: this release writes neither, so a build at version 16 creates none of them.
 `TestThePlanTaskBumpInstallsFromTheStore` runs it over a backfilled store of the release before, and the store it leaves must build the file's schema.
+Migration `20261212000635` requires `20261210181500` to be applied first: it moves `creatable_since` from 16 to 18 on `plan_task`'s `size` attribute node, leaves its `since` at 16 and every block type at 16, and changes nothing else.
+So a build at version 16 or 17 reads a task's size, a whole number of minutes written as a base-10 integer, and creates none, and no build creates a size before every build that serves the store reads it: the raise that creates `check`'s `branches` makes `size` creatable with it.
+`TestThePlanTaskSizeCreatableMoveInstallsFromTheStore` runs it over a backfilled store of the release before, whose store creates `size` from 16, and the store it leaves must build the file's schema.
 
 ### The view over the store
 

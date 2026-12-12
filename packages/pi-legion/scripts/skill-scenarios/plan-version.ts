@@ -6,7 +6,7 @@
  */
 import { z } from "zod";
 import { parsedJson } from "./json-text";
-import { PlanRequest, positive } from "./scored-runs-contracts";
+import { blockAttributeText, PlanRequest, positive } from "./scored-runs-contracts";
 
 /** What Dispatch's document read answers (`GET /api/v1/artifacts/{id}`), as far as it is read here:
  * the issue the document is on, null for a document on no issue, and its latest version. */
@@ -28,7 +28,9 @@ export const DispatchVersion = z.object({
         type: z.string().min(1),
         from: z.number().int(),
         to: z.number().int(),
-        attributes: z.array(z.object({ name: z.string().min(1), value: z.string() })).nullish(),
+        attributes: z
+          .array(z.object({ name: z.string().min(1), value: blockAttributeText }))
+          .nullish(),
       })
     )
     .nullish(),

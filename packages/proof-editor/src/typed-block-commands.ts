@@ -17,7 +17,7 @@ import {
   creatableValue,
 } from "./block-schema.js";
 import { BLOCK_ID_ATTR, blockIdOf } from "./editor/schema/block-ids.js";
-import { validateMinutesAttribute } from "./minutes-attribute.js";
+import { minutesValue } from "./minutes-attribute.js";
 
 export type TypedBlockAttributeValue = string | boolean | number | readonly string[];
 export type TypedBlockAttributes = Readonly<Record<string, TypedBlockAttributeValue>>;
@@ -103,7 +103,7 @@ function validateValue(
         );
       return;
     case "minutes":
-      validateMinutesAttribute(typeName, name, value);
+      minutesValue(typeName, name, value);
       return;
     case "enum":
       if (typeof value !== "string" || !attribute.choices?.includes(value)) {

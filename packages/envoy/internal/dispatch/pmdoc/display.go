@@ -613,7 +613,8 @@ func drawDisplayHTML(parent ast.Node, block *ast.HTMLBlock, source []byte, mode 
 // (proof-editor's block-schema.ts), which knows the name and reads every attribute the type
 // declares. Unlike typedDirectiveRefusal it asks nothing of where the directive stands, since a
 // reader is shown the block a browser draws, and that engine draws an unclosed directive as the
-// typed block it opened. An attribute the markdown never carries is dropped, as there.
+// typed block it opened. An attribute the markdown never carries is dropped, as there. A display
+// reads a stored document, so it reads each value as parseStoredTypedAttributeValue does.
 func displayTypedValues(directive *typedDirective) (Attrs, bool) {
 	typ, known := typedBlock(directive.Name)
 	if !known {
@@ -632,7 +633,7 @@ func displayTypedValues(directive *typedDirective) (Attrs, bool) {
 		if !definition.InMarkdown() {
 			continue
 		}
-		value, err := parseTypedAttributeValue(directive.Name, name, definition, raw)
+		value, err := parseStoredTypedAttributeValue(directive.Name, name, definition, raw)
 		if err != nil {
 			return Attrs{}, false
 		}

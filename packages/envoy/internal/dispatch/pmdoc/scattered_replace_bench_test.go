@@ -86,8 +86,10 @@ func scatteredReplacement(t testing.TB, markdown string) ValidDocument {
 	return want
 }
 
+// replaceScattered writes want over the document fragment holds, judged against want itself: it
+// holds no typed block, so the judgement reads nothing.
 func replaceScattered(doc *crdt.Doc, fragment *crdt.YXmlFragment, want ValidDocument) error {
-	return doc.TransactE(func(txn *crdt.Transaction) error { return UpdateDocument(txn, fragment, want) })
+	return doc.TransactE(func(txn *crdt.Transaction) error { return UpdateDocument(txn, fragment, want, want.Node()) })
 }
 
 func TestReplacingEveryOtherBlockKeepsTheKeptBlocksItems(t *testing.T) {

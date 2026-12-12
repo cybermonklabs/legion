@@ -742,6 +742,10 @@
       "needs": "a deployed Dispatch and the operator's own credential: the dispatch command on PATH, run in the operator's own shell with its session (DISPATCH_HOST and DISPATCH_SESSION_ID) and the deployed Dispatch and token its envoy.json or DISPATCH_URL and DISPATCH_TOKEN name, a project key, and the key of one issue of that project a deployed Legion ran to done after the release that rates each plan; it reads the project's finished issues and starts nothing, and needs no checkout of this repository, only lib/dispatch-read.sh beside it"
     },
     {
+      "script": "plan-task-size.sh",
+      "needs": "the caller's own builds of Dispatch at 6cece6d2631c, the version-16 release before (LEGION_E2E_SIZE_V16_BINARY), of the ordinary Dispatch and of the overlay-built candidate writer, whose embedded manifest alone is raised to size's creatable_since (LEGION_E2E_SIZE_READER_BINARY and LEGION_E2E_SIZE_WRITER_BINARY), a disposable loopback PostgreSQL with pgvector and permission to create and drop databases (LEGION_TEST_PG_DSN), a writable TMPDIR, go, awk, python3 and libpq. The wrapper uses a native nats-server from LEGION_E2E_NATS_BIN or installs its pinned version. The daemon's boot also needs git and jj 0.38 or later. scripts/e2e/docs/plan-task-size.md gives the build commands"
+    },
+    {
       "script": "role-profile-tmux.sh",
       "needs": "a Legion issue pod, or a devbox: tmux (built under TMPDIR when none is on PATH), the worker image's Oh My Pi (LEGION_OMP_PATH) and Claude Code pin (/opt/legion/claude-code, installed with npm ci), a loopback PostgreSQL (LEGION_TEST_PG_DSN), go, git, jj 0.38 or later, bun, npm, jq, awk, tar, python3 and github.com for git; every model is the driver's own stand-in, so it needs no model route and no secret"
     },

@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
+import { MINUTES_ATTRIBUTE_MAX } from "@legion/contracts/dispatch-api-limits";
 import type { Node as ProseMirrorNode } from "@milkdown/kit/prose/model";
 import { prosemirrorToYXmlFragment } from "y-prosemirror";
 import * as Y from "yjs";
@@ -252,12 +253,22 @@ test("an HTML paste drops each element the editor cannot create yet and keeps it
   );
 });
 
-test("task size, skills and docs are created at 16 and unknown to a version-15 editor", async () => {
+/** The version from which an editor creates a task's size: the version that creates check's
+ *  branches, above this manifest's. */
+const sizeCreatableSince = 18;
+
+test("task skills and docs are created at 16, size is read from 16 and created from 18, and a version-15 editor knows none of them", async () => {
   const task = manifest.types.find((type) => type.name === "plan_task");
   if (task === undefined) throw new Error("the manifest declares no plan_task");
-  for (const name of ["size", "skills", "docs"]) {
+  for (const name of ["skills", "docs"]) {
     expect(task.attributes[name]).toMatchObject({ since: 16, creatable_since: 16 });
   }
+  expect(task.attributes.size).toMatchObject({
+    kind: "minutes",
+    since: 16,
+    creatable_since: sizeCreatableSince,
+  });
+  expect(manifest.version).toBeLessThan(sizeCreatableSince);
   const reader = await createHeadlessProof({ blockSchema: manifest });
   for (const { written, minutes } of minutesAttributeValues.valid) {
     const doc = reader.parseMarkdown(
@@ -267,6 +278,19 @@ test("task size, skills and docs are created at 16 and unknown to a version-15 e
     expect(attrs.size).toBe(minutes);
     expect(attrs.skills).toEqual(["developing-ci"]);
     expect(attrs.docs).toEqual(["README.md"]);
+    expect(reader.serializeMarkdown(doc)).toContain(`size="${minutes}"`);
+  }
+  // A document an earlier build of 16 stored can hold a size as its total minutes followed by one
+  // `m`, any whole count (`0m`, `12000m`), and a later write keeps a count outside the bound as the
+  // plain count (`12000`): the editor reads each as that count and writes the plain count, as
+  // pmdoc's parseStoredTypedAttributeValue reads them.
+  for (const { written, minutes } of [
+    ...minutesAttributeValues.stored,
+    ...minutesAttributeValues.held,
+  ]) {
+    const doc = reader.parseMarkdown(`:::plan_task{#task size="${written}"}\nBody.\n:::`);
+    expect(blockOfType(doc, "plan_task").attrs.size).toBe(minutes);
+    expect(reader.serializeMarkdown(doc)).toContain(`size="${minutes}"`);
   }
   // A block that names none of them holds null for each, which y-prosemirror writes no key for,
   // so a build before 16, which reads plan_task but none of them, still reads the block.
@@ -284,7 +308,7 @@ test("task size, skills and docs are created at 16 and unknown to a version-15 e
       reader.parseMarkdown(
         `:::plan_task{#task size="${size.replaceAll("\n", "&#xA;")}"}\nBody.\n:::`
       )
-    ).toThrow();
+    ).toThrow(`must be a whole number of minutes from 1 to ${MINUTES_ATTRIBUTE_MAX}`);
   }
   const older: BlockSchema = {
     ...manifest,
@@ -316,16 +340,54 @@ test("task size, skills and docs are created at 16 and unknown to a version-15 e
     },
     { blockSchema: older }
   );
+  // This manifest's editor writes skills and docs and refuses a size it cannot create yet.
   await withMarksEditor(
     ":::plan_task{#task}\nBody.\n:::",
     ({ handle, view }) => {
+      expect(() => handle.setBlockAttributes("task", { size: 90 })).toThrow();
       expect(
-        handle.setBlockAttributes("task", {
-          size: 90,
-          skills: ["developing-ci"],
-          docs: ["README.md"],
-        })
+        handle.setBlockAttributes("task", { skills: ["developing-ci"], docs: ["README.md"] })
       ).toBe(true);
+      expect(blockOfType(view.state.doc, "plan_task").attrs.size).toBeNull();
+    },
+    { blockSchema: manifest }
+  );
+  // The editor of the version that creates size writes it, as the plain integer.
+  await withMarksEditor(
+    ":::plan_task{#task}\nBody.\n:::",
+    ({ handle, view }) => {
+      expect(handle.setBlockAttributes("task", { size: 90 })).toBe(true);
+      expect(blockOfType(view.state.doc, "plan_task").attrs.size).toBe(90);
+      expect(handle.getMarkdown()).toContain('size="90"');
+    },
+    { blockSchema: { ...manifest, version: sizeCreatableSince } }
+  );
+  // That editor keeps a stored count outside the bound when it sets another attribute of the task,
+  // writes it as the plain count, and sets no count outside the bound.
+  await withMarksEditor(
+    ':::plan_task{#task size="12000m"}\nBody.\n:::',
+    ({ handle, view }) => {
+      expect(blockOfType(view.state.doc, "plan_task").attrs.size).toBe(12000);
+      expect(handle.setBlockAttributes("task", { skills: ["developing-ci"] })).toBe(true);
+      expect(blockOfType(view.state.doc, "plan_task").attrs.size).toBe(12000);
+      expect(handle.getMarkdown()).toContain('size="12000"');
+      for (const size of [0, MINUTES_ATTRIBUTE_MAX + 1, 12001]) {
+        expect(() => handle.setBlockAttributes("task", { size })).toThrow(
+          `must be a whole number of minutes from 1 to ${MINUTES_ATTRIBUTE_MAX}`
+        );
+      }
+      expect(blockOfType(view.state.doc, "plan_task").attrs.size).toBe(12000);
+    },
+    { blockSchema: { ...manifest, version: sizeCreatableSince } }
+  );
+});
+
+test("an editor of this manifest refuses a change of a size a task holds as a build of 16 stored it, and keeps that size", async () => {
+  await withMarksEditor(
+    ':::plan_task{#task size="90m"}\nBody.\n:::',
+    ({ handle, view }) => {
+      expect(blockOfType(view.state.doc, "plan_task").attrs.size).toBe(90);
+      expect(() => handle.setBlockAttributes("task", { size: 45 })).toThrow();
       expect(blockOfType(view.state.doc, "plan_task").attrs.size).toBe(90);
     },
     { blockSchema: manifest }
