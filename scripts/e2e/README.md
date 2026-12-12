@@ -27,6 +27,8 @@ The older command that [the overview](docs/overview.md) names, `bun scripts/sema
 
 ## [review-clone-refs-job.sh](docs/review-clone-refs-job.md)
 
+## [dispatch-spec-job.sh](docs/dispatch-spec-job.md)
+
 ## [repository-cache-burst-job.sh](docs/repository-cache-burst-job.md)
 
 ## [claude-backend-tmux.sh](docs/claude-backend-tmux.md)
@@ -77,6 +79,8 @@ The older command that [the overview](docs/overview.md) names, `bun scripts/sema
 
 ## [dispatch-search-two-builds.sh](docs/dispatch-search-two-builds.md)
 
+## [dispatch-browser-timing/drive.sh](docs/dispatch-browser-timing.md)
+
 ## [hook-prompt-two-builds.sh](docs/hook-prompt-two-builds.md)
 
 ## [dispatch-github-verified.sh](docs/dispatch-github-verified.md)
@@ -121,11 +125,15 @@ The older command that [the overview](docs/overview.md) names, `bun scripts/sema
 
 ## [live-rig-smoke.sh](docs/live-rig-smoke.md)
 
+## [message-refused-rig.sh](docs/message-refused-rig.md)
+
 ## [mode-switch.sh](docs/mode-switch.md)
 
 ## [stalled-work.sh](docs/stalled-work.md)
 
 ## [handoff-records.sh](docs/handoff-records.md)
+
+## [issue-branch-after-merge.sh](docs/issue-branch-after-merge.md)
 
 ## [left-session-claims.sh](docs/left-session-claims.md)
 
@@ -147,7 +155,11 @@ The older command that [the overview](docs/overview.md) names, `bun scripts/sema
 
 ## [dispatch-broker.sh](docs/dispatch-broker.md)
 
+## [broker-boot-recovery.sh](docs/broker-boot-recovery.md)
+
 ## [issue-create-receiver.sh](docs/issue-create-receiver.md)
+
+## [issue-create-clients.sh](docs/issue-create-clients.md)
 
 ## [step-records.sh](docs/step-records.md)
 
@@ -174,6 +186,8 @@ The older command that [the overview](docs/overview.md) names, `bun scripts/sema
 ## [look-names-its-check.sh](docs/look-names-its-check.md)
 
 ## [production-check-look-id.sh](docs/production-check-look-id.md)
+
+## [c-server-production-route-p90.py](docs/c-server-production-route-p90.md)
 
 ## [owner-steps-client.sh](docs/owner-steps-client.md)
 
@@ -238,6 +252,8 @@ The older command that [the overview](docs/overview.md) names, `bun scripts/sema
 ## [lib/run-verdict.sh](docs/lib/run-verdict.md)
 
 ## [lib/go-tests-passed.sh](docs/lib/go-tests-passed.md)
+
+## [lib/print-log.sh](docs/lib/print-log.md)
 
 ## [lib/daemon-go-job-run.sh](docs/daemon-go-job.md)
 
