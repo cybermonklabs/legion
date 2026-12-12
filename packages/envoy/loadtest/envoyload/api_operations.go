@@ -88,13 +88,14 @@ type APIOperationCoverage struct {
 // report's object, the program's count of its combination across the event's window, and its
 // coverage.
 type APIOperationEvidence struct {
-	Event         string
-	Caller, Kind  string
-	Native        APINativeResult
-	Settled       *APISettledOperation
-	SettledReport *ObjectRef
-	ProgramDelta  *int64
-	Coverage      APIOperationCoverage
+	Event         string               `json:"event"`
+	Caller        string               `json:"caller"`
+	Kind          string               `json:"kind"`
+	Native        APINativeResult      `json:"native"`
+	Settled       *APISettledOperation  `json:"settled"`
+	SettledReport *ObjectRef            `json:"settled_report"`
+	ProgramDelta  *int64                `json:"program_delta"`
+	Coverage      APIOperationCoverage  `json:"coverage"`
 }
 
 // APIOperation is one operation outcome (comparison-v1's $defs.operation): the caller and kind the

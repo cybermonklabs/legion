@@ -1,0 +1,13 @@
+h-v-traffic operation control: run the same native command once and report its result once, but count its operation outcome twice. The measured delta is two, not a request count, and traffic.operation-outcomes fails.
+diff --git a/packages/envoy/internal/bus/jsapi.go b/packages/envoy/internal/bus/jsapi.go
+--- a/packages/envoy/internal/bus/jsapi.go
++++ b/packages/envoy/internal/bus/jsapi.go
+@@ -618,7 +618,8 @@ func (b *JetStreamAPIBank) countOperation(caller JetStreamCaller, kind JetStreamOper
+ 	observeAPIOperationBeforeAccounting(b)
+ 	if !apiCountsOff(b) {
+ 		b.mu.Lock()
+ 		wrapped := b.operations.add(key)
++		wrapped = b.operations.add(key) || wrapped
+ 		b.overflowed = b.overflowed || wrapped
+ 		b.mu.Unlock()
+ 	}
