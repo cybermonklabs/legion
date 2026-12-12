@@ -2296,7 +2296,7 @@ export const legionWorkerMessage = z.object({
             ...workerIdentity,
             // The daemon's requested selector, not the model that answered.
             model: z.string(),
-            release: z.string(),
+            release: nonEmptyString,
             // Tmux runs on the host and has no worker image.
             image: z.string().optional(),
             start: z.enum(["fresh", "resume"]),

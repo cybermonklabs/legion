@@ -104,3 +104,43 @@ test("a resumed launch names its session and a fresh launch resumes none", () =>
     }).success
   ).toBe(true);
 });
+
+test("a launch without its daemon release is rejected", () => {
+  const message = {
+    project: "LEGION",
+    run: "c5f4af24-19b3-48d0-8000-66c3401349ff",
+    at: "2026-01-01T00:00:00Z",
+    events: [
+      {
+        kind: "launch",
+        issue: "LEGION-1",
+        role: "implementer",
+        session: "s1",
+        model: "",
+        release: "",
+        start: "fresh",
+      },
+    ],
+  };
+  expect(api.legionWorkerMessage.safeParse(message).success).toBe(false);
+});
+
+test("prompt results require an outcome", () => {
+  const message = {
+    project: "LEGION",
+    run: "c5f4af24-19b3-48d0-8000-66c3401349ff",
+    at: "2026-01-01T00:00:00Z",
+    events: [
+      { kind: "prompt_result", issue: "LEGION-1", role: "implementer", session: "s1", outcome: "" },
+    ],
+  };
+  expect(api.legionWorkerMessage.safeParse(message).success).toBe(false);
+  for (const outcome of ["sent", "refused", "transport lost"]) {
+    expect(
+      api.legionWorkerMessage.safeParse({
+        ...message,
+        events: [{ ...message.events[0], outcome }],
+      }).success
+    ).toBe(true);
+  }
+});
