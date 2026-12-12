@@ -349,6 +349,7 @@ packages/envoy:
       - httpoutage
       - natsconn
       - natsurl
+      - natsdial
       - pgdsn
       - internal/dispatch/answerswindow
       - internal/dpopproof/dpopprooftest
