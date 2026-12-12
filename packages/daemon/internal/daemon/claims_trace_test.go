@@ -19,6 +19,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/testcheckout"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/textcheck/claimwalk"
 )
@@ -85,7 +86,7 @@ func (c *claimsTrace) since(mark int) []tracedStatement {
 // tracedStore is a store on dsn's database whose every statement trace sees.
 func tracedStore(t *testing.T, dsn string, trace *claimsTrace) *store.Store {
 	t.Helper()
-	st, err := store.OpenTraced(context.Background(), dsn, trace)
+	st, err := store.OpenGated(context.Background(), dsn, pg.Gate{}, trace)
 	if err != nil {
 		t.Fatalf("open the traced store: %v", err)
 	}

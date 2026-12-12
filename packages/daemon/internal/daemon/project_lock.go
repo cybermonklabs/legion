@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/bootprobe"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
@@ -118,6 +119,23 @@ func takeProjectHold(ctx context.Context, st *store.Store, project string, o ove
 	checking, hold.cancel = context.WithCancel(ctx)
 	go hold.watch(checking)
 	return hold, nil
+}
+
+// deposed is the leader gate's Deposed function of the daemon of project: a write of its store
+// found that another boot of the project took a newer leader epoch (pg.ErrDeposed). It logs one
+// ERROR line and ends the process with status 1 through the exit the hold uses
+// (overrides.exitProcess, else os.Exit), so the daemon runs no drain, stamps no boot and makes no
+// other write, as on a lost hold (projectHold.check). The pool calls it once.
+func deposed(project string, o overrides, log *slog.Logger) func(*pg.DeposedError) {
+	exit := o.exitProcess
+	if exit == nil {
+		exit = func(code int, _ string) { os.Exit(code) }
+	}
+	return func(e *pg.DeposedError) {
+		log.Error("legion daemon was deposed: another boot of its project took a newer leader epoch",
+			"project", project, "epoch", e.Epoch, "storedEpoch", e.StoredEpoch, "storedBoot", e.StoredBoot)
+		exit(1, "")
+	}
 }
 
 // watch checks the hold every h.every until ctx ends or a check finds another daemon holding the

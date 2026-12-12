@@ -68,17 +68,18 @@ type Store struct {
 	afterConfirmationClaims func(ctx context.Context)
 }
 
-// Open connects to dsn and waits for the server to answer.
+// Open connects to dsn and waits for the server to answer, with no leader gate.
 // The Postgres layer sets the idle transaction bound and applies the store's text rule.
 func Open(ctx context.Context, dsn string) (*Store, error) {
-	return OpenTraced(ctx, dsn, nil)
+	return OpenGated(ctx, dsn, pg.Gate{}, nil)
 }
 
-// OpenTraced is Open with tracer on every connection of the store's pool (pgx's
-// ConnConfig.Tracer), nil for none: the store a test opens to see each statement its callers send,
-// and the daemon's own store, which opens with none.
-func OpenTraced(ctx context.Context, dsn string, tracer pgx.QueryTracer) (*Store, error) {
-	pool, err := pg.Open(ctx, dsn, pg.WithTracer(tracer))
+// OpenGated is Open with gate, the leader gate of the daemon's project (pg.WithGate; the zero Gate
+// is none), and tracer on every connection of the store's pool (pgx's ConnConfig.Tracer), nil for
+// none: the daemon's own store opens with its project's gate and no tracer, and a test opens one
+// to see each statement its callers send.
+func OpenGated(ctx context.Context, dsn string, gate pg.Gate, tracer pgx.QueryTracer) (*Store, error) {
+	pool, err := pg.Open(ctx, dsn, pg.WithTracer(tracer), pg.WithGate(gate))
 	if err != nil {
 		return nil, pgdsn.ConnectError(DSNSetting, dsn, err)
 	}
@@ -323,11 +324,16 @@ func (s *Store) RecordWorkflowBoot(ctx context.Context, project string, at time.
 	return id, nil
 }
 
-// insertBoot writes the daemon_boot row of a boot of project that started at at,
-// in tx, and returns its id.
+// insertBoot writes the daemon_boot row of a boot of project that started at at, in tx, and
+// returns its id. It names the boot in its project's leader row, where the epoch is still the
+// boot's own: a write of a gated store reads the epoch in its opening batch and commits nothing
+// on another, and a project with no row (an ungated store's) has nothing to name.
 func insertBoot(ctx context.Context, tx pgx.Tx, project string, at time.Time) (int64, error) {
 	var id int64
-	err := tx.QueryRow(ctx, "insert into daemon_boot (project, started_at) values ($1, $2) returning id", project, at).Scan(&id)
+	if err := tx.QueryRow(ctx, "insert into daemon_boot (project, started_at) values ($1, $2) returning id", project, at).Scan(&id); err != nil {
+		return 0, err
+	}
+	_, err := tx.Exec(ctx, "update leader set boot = $1 where project = $2", id, project)
 	return id, err
 }
 

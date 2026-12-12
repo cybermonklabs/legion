@@ -11,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -105,22 +106,39 @@ func TestAReleaseThatWritesNothingNeverWaitsForTheFactLock(t *testing.T) {
 	}
 }
 
-// begins records each transaction a pool's connections begin (pgx.QueryTracer).
+// begins records each transaction a pool's connections begin: a BEGIN sent alone
+// (pgx.QueryTracer), as a read-only transaction's is, and one a batch sends (pgx.BatchTracer), as
+// a write's opening batch sends its own.
 type begins struct {
 	mu   sync.Mutex
 	sent []string
 }
 
-func (b *begins) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
-	if strings.HasPrefix(strings.ToLower(strings.TrimSpace(data.SQL)), "begin") {
+func (b *begins) record(sql string) {
+	if text := strings.ToLower(strings.TrimSpace(sql)); strings.HasPrefix(text, "begin") {
 		b.mu.Lock()
-		b.sent = append(b.sent, strings.ToLower(strings.TrimSpace(data.SQL)))
+		b.sent = append(b.sent, text)
 		b.mu.Unlock()
 	}
+}
+
+func (b *begins) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	b.record(data.SQL)
 	return ctx
 }
 
 func (*begins) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
+
+func (b *begins) TraceBatchStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceBatchStartData) context.Context {
+	for _, query := range data.Batch.QueuedQueries {
+		b.record(query.SQL)
+	}
+	return ctx
+}
+
+func (*begins) TraceBatchQuery(context.Context, *pgx.Conn, pgx.TraceBatchQueryData) {}
+
+func (*begins) TraceBatchEnd(context.Context, *pgx.Conn, pgx.TraceBatchEndData) {}
 
 func (b *begins) take() []string {
 	b.mu.Lock()
@@ -160,7 +178,7 @@ func TestAReleaseThatWritesNothingOpensOnlyItsReadOnlySnapshot(t *testing.T) {
 				c.before(t, st)
 			}
 			sent := &begins{}
-			traced, err := OpenTraced(ctx, st.pool.Config().ConnString(), sent)
+			traced, err := OpenGated(ctx, st.pool.Config().ConnString(), pg.Gate{}, sent)
 			if err != nil {
 				t.Fatal(err)
 			}

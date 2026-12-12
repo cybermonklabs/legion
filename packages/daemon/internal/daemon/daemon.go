@@ -270,7 +270,7 @@ type overrides struct {
 	// storeOpenRetry. A test of the ten attempts shortens the waits between them, so it waits out
 	// milliseconds rather than 95 s.
 	storeOpenRetry *bootprobe.Retry
-	// storeTracer sees each statement the boot's store sends (store.OpenTraced); nil is none, as in
+	// storeTracer sees each statement the boot's store sends (store.OpenGated); nil is none, as in
 	// production. A test that holds the daemon to the claims reads it makes sets it.
 	storeTracer pgx.QueryTracer
 	// projectLockWait is the policy of the boot's tries of its project's hold
@@ -282,8 +282,9 @@ type overrides struct {
 	// whatever it is.
 	projectLockCheck time.Duration
 	// exitProcess ends the process when a check finds another daemon holding the project
-	// (projectHold.check), with code and that daemon's application_name; nil, in production, is
-	// os.Exit(code). A test reads the call in its place.
+	// (projectHold.check), with code and that daemon's application_name, and when a write finds
+	// that another boot of the project took a newer leader epoch (deposed), with code 1 and no
+	// name; nil, in production, is os.Exit(code). A test reads the call in its place.
 	exitProcess func(code int, holder string)
 	// holdStep is told each step of the stop around the project's hold, on the goroutine that runs
 	// it: "stop" once the stop has begun and the hold's check has stopped, before the drain
@@ -578,11 +579,15 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 	log.Info("daemon: opening the store; a connection error that the next attempt can clear is tried again",
 		"attempts", openRetry.Attempts, "attemptLimit", storeOpenAttempt.String(), "firstWait", openRetry.Initial.String(),
 		"longestWait", openRetry.Max.String(), "longestTotal", storeOpenLongest(openRetry).String())
+	// The store's pool holds the leader gate of the project: it refuses each write until the boot
+	// takes the project's next epoch, below, and a write that finds a newer epoch stops the daemon
+	// (deposed).
+	gate := pg.Gate{Project: cfg.Project, Deposed: deposed(cfg.Project, o, log)}
 	var st *store.Store
 	err = bootprobe.Run(pg.Track(ctx, pg.ClassBoot), "Postgres store", openRetry, log,
 		readinessAttempt(func(attempt context.Context) error {
 			var err error
-			st, err = store.OpenTraced(attempt, cfg.PostgresDSN, o.storeTracer)
+			st, err = store.OpenGated(attempt, cfg.PostgresDSN, gate, o.storeTracer)
 			return err
 		}, storeOpenAttempt, store.OpenRetryable))
 	if err != nil {
@@ -628,6 +633,21 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 		st.Close()
 		return err
 	}
+	// The boot takes its project's next leader epoch after the hold and the migrations and before
+	// any other write: the take waits for each open write of the epoch before (pg.Pool.TakeEpoch),
+	// within the span the hold waits for a predecessor.
+	taking, cancelTake := context.WithTimeout(pg.Track(ctx, pg.ClassBoot), projectLockSpan)
+	epoch, err := st.PG().TakeEpoch(taking)
+	cancelTake()
+	if err != nil {
+		st.Close()
+		if ctx.Err() != nil {
+			log.Info("legion daemon stopped while it took its project's leader epoch", "project", cfg.Project)
+			return nil
+		}
+		return err
+	}
+	log.Info("legion daemon took the leader epoch of its project", "project", cfg.Project, "epoch", epoch.Epoch, "previous", epoch.Previous)
 	if cfg.DispatchURL != "" {
 		log.Info("legion workflow boot stage", "stage", "store")
 	}

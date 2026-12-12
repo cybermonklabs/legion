@@ -3,6 +3,7 @@ package pg
 import (
 	"context"
 	"fmt"
+	"runtime/debug"
 
 	"github.com/jackc/pgx/v5"
 )
@@ -30,6 +31,9 @@ type Tx interface {
 	Class() Class
 	// ReadOnly reports whether the transaction began READ ONLY.
 	ReadOnly() bool
+	// Xid is the transaction's id, which a write's opening batch read; "" in a read-only
+	// transaction, and in one a pool that is not this layer's began (FromRaw).
+	Xid() string
 }
 
 // Isolation is a read-only transaction's isolation level (Pool.Read). A write transaction runs at
@@ -80,12 +84,43 @@ func (p *Pool) Read(ctx context.Context, iso Isolation, fn func(ctx context.Cont
 }
 
 // transact runs fn in one transaction of p, opened with options, as TransactRaw runs a store door's
-// body.
+// body. A write transaction it opened, not joined, that commits with no Write, no Batch holding a
+// Write and no Copy sent, its declared first statements (WithFirst) included, counts in its
+// class's WriteNoWrite and is logged once for each calling stack (noteWroteNothing).
 func (p *Pool) transact(ctx context.Context, options pgx.TxOptions, fn func(ctx context.Context, tx Tx) error) error {
 	class := ClassOf(ctx)
-	return TransactRaw(ctx, begins{p}, options, func(ctx context.Context, raw pgx.Tx) error {
-		return fn(ctx, &typedTx{raw: raw, class: class, readOnly: options.AccessMode == pgx.ReadOnly})
+	readOnly := options.AccessMode == pgx.ReadOnly
+	counted := !readOnly && !CommitScoped(ctx) && !declaresWrite(firstOf(ctx))
+	var sent writes
+	err := TransactRaw(ctx, begins{p}, options, func(ctx context.Context, raw pgx.Tx) error {
+		return fn(ctx, &typedTx{raw: raw, class: class, readOnly: readOnly, sent: &sent})
 	})
+	if err == nil && counted && !sent.write {
+		p.noteWroteNothing(class)
+	}
+	return err
+}
+
+// declaresWrite reports whether statements, a transaction's declared first statements, hold a
+// Write.
+func declaresWrite(statements []Statement) bool {
+	for _, s := range statements {
+		if s.kind == KindWrite {
+			return true
+		}
+	}
+	return false
+}
+
+// noteWroteNothing counts a write transaction of class that committed with no write statement,
+// and logs it once for each calling stack of the pool (refusalSites.first): a write transaction
+// takes an id and a commit record whether it writes or not, so its work belongs in a read-only one.
+func (p *Pool) noteWroteNothing(class Class) {
+	p.counts.of(class).wroteNothing.Add(1)
+	if p.wroteNothing.first(1) {
+		p.logger().Warn("legion: a write transaction committed with no write statement; open it read-only",
+			"class", class, "stack", string(debug.Stack()))
+	}
 }
 
 // begins is p as TransactRaw's pool: it begins on p (Pool.BeginRaw), and it is p to a join
@@ -106,18 +141,22 @@ func (b begins) PG() *Pool { return b.pool }
 // is not. The last pull request of INFRA-8411 deletes it, with the old openers.
 func FromRaw(tx pgx.Tx, class Class) Tx {
 	own, ok := tx.(*storeTx)
-	return &typedTx{raw: tx, class: class, readOnly: ok && own.readOnly}
+	return &typedTx{raw: tx, class: class, readOnly: ok && own.readOnly, sent: &writes{}}
 }
 
-// typedTx is Tx over a pgx transaction of this layer.
+// typedTx is Tx over a pgx transaction of this layer. sent is shared with its savepoints.
 type typedTx struct {
 	raw      pgx.Tx
 	class    Class
 	readOnly bool
+	sent     *writes
 }
 
+// writes records whether a transaction sent a Write, a Batch holding a Write or a Copy.
+type writes struct{ write bool }
+
 // admit refuses s before it is sent: a statement of no class, a refusal its constructor found
-// (Lock), and in a read-only transaction a Write.
+// (Lock), and in a read-only transaction a Write. A Write it admits is recorded as sent.
 func (t *typedTx) admit(s Statement) error {
 	switch {
 	case s.kind == 0:
@@ -126,9 +165,9 @@ func (t *typedTx) admit(s Statement) error {
 		return s.err
 	case t.readOnly && s.kind == KindWrite:
 		return fmt.Errorf("%w: %s", ErrStatementClass, s.kind)
-	default:
-		return nil
 	}
+	t.sent.write = t.sent.write || s.kind == KindWrite
+	return nil
 }
 
 func (t *typedTx) Exec(ctx context.Context, s Statement) (CommandTag, error) {
@@ -161,6 +200,7 @@ func (t *typedTx) SendBatch(ctx context.Context, b *Batch) BatchResults {
 	case t.readOnly && b.write:
 		return errBatch{err: fmt.Errorf("%w: a %s that holds a %s", ErrStatementClass, KindBatch, KindWrite)}
 	}
+	t.sent.write = t.sent.write || b.write
 	return t.raw.SendBatch(ctx, &b.queued)
 }
 
@@ -168,6 +208,7 @@ func (t *typedTx) CopyFrom(ctx context.Context, table Identifier, columns []stri
 	if t.readOnly {
 		return 0, fmt.Errorf("%w: %s", ErrStatementClass, KindCopy)
 	}
+	t.sent.write = true
 	return t.raw.CopyFrom(ctx, table, columns, src)
 }
 
@@ -177,13 +218,20 @@ func (t *typedTx) Savepoint(ctx context.Context, fn func(ctx context.Context, tx
 		scope = nil
 	}
 	return inSavepoint(ctx, scope, t.raw, func(ctx context.Context, savepoint pgx.Tx) error {
-		return fn(ctx, &typedTx{raw: savepoint, class: t.class, readOnly: t.readOnly})
+		return fn(ctx, &typedTx{raw: savepoint, class: t.class, readOnly: t.readOnly, sent: t.sent})
 	})
 }
 
 func (t *typedTx) Class() Class { return t.class }
 
 func (t *typedTx) ReadOnly() bool { return t.readOnly }
+
+func (t *typedTx) Xid() string {
+	if own, ok := t.raw.(*storeTx); ok {
+		return own.xid
+	}
+	return ""
+}
 
 // errBatch carries a batch's refusal to each read of its results, as errRow carries a row's: no
 // statement of the batch was sent.

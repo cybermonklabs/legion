@@ -402,6 +402,7 @@ go_test(
         "done_by_checks_rig_test.go",
         "done_by_checks_test.go",
         "earlier_consumer_boot_test.go",
+        "epoch_boot_test.go",
         "every_claim_walk_test.go",
         "experiments_test.go",
         "fence_drop_test.go",

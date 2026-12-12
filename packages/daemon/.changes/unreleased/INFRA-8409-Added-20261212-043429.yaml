@@ -1,0 +1,11 @@
+kind: Added
+body: >-
+  The daemon's boot takes its project's next leader epoch after the project hold and the migrations,
+  and logs `legion daemon took the leader epoch of its project` with the epoch. Each write
+  transaction sends BEGIN, the leader gate and the read of its transaction id in one batch, so it
+  spends two round trips beyond its body. A daemon whose write finds that another boot of its
+  project took a newer epoch commits nothing, logs `legion daemon was deposed`, and exits with
+  status 1.
+time: 2026-12-12T04:34:29Z
+custom:
+    Issue: INFRA-8409

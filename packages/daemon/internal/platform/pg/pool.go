@@ -53,23 +53,28 @@ type refusalSites struct {
 // depth share one line.
 const refusalDepth = 32
 
-// logRefusal logs a refusal once per distinct calling stack, with that stack, which is what names
-// the path to repair. The stack, read into a fixed array, is itself the key (refusalSites): a
-// function that only passes a call on to the pool — TransactRaw, a Store method, intake's
-// ApplyFact or any function of the daemon's own — stands in the stacks of all its callers without
-// making them one, so no caller's refusal silences another's. The stack is formatted only on a
-// stack's first refusal; a refusal of a stack already seen costs the read of its program counters
-// and a map lookup.
-func (p *Pool) logRefusal() {
+// first reports whether the calling stack, from skip frames above first's caller on, is one sites
+// has not recorded, and records it: first(1) in a diagnostic keys the diagnostic's caller's stack.
+// The stack, read into a fixed array, is itself the key: a function that only passes a call on to
+// the pool — TransactRaw, a Store method, intake's ApplyFact or any function of the daemon's own —
+// stands in the stacks of all its callers without making them one, so no caller's line silences
+// another's. A stack already seen costs the read of its program counters and a map lookup.
+func (sites *refusalSites) first(skip int) bool {
 	var stack [refusalDepth]uintptr
-	runtime.Callers(2, stack[:])
-	p.refused.Lock()
-	_, seen := p.refused.seen[stack]
-	if !seen {
-		p.refused.seen[stack] = struct{}{}
+	runtime.Callers(skip+2, stack[:])
+	sites.Lock()
+	defer sites.Unlock()
+	if _, seen := sites.seen[stack]; seen {
+		return false
 	}
-	p.refused.Unlock()
-	if seen {
+	sites.seen[stack] = struct{}{}
+	return true
+}
+
+// logRefusal logs a refusal once per distinct calling stack (refusalSites.first), with that stack,
+// which is what names the path to repair. The stack is formatted only on a stack's first refusal.
+func (p *Pool) logRefusal() {
+	if !p.refused.first(1) {
 		return
 	}
 	p.logger().Error("legion: second pooled connection requested while one is held",
@@ -89,6 +94,15 @@ type Pool struct {
 	refused refusalSites
 	// counts holds each class's connections in use and its waits for a hand-out (Acquire).
 	counts classCounters
+	// gate is the pool's leader gate (WithGate); the zero Gate is none.
+	gate Gate
+	// epoch is the leader epoch the pool took (TakeEpoch), 0 before the take.
+	epoch atomic.Int64
+	// deposed is the deposal a write of the pool found, nil while none has; from it on the pool
+	// refuses each write (admitWrite).
+	deposed atomic.Pointer[DeposedError]
+	// wroteNothing records stacks that logged a write transaction that committed with no write.
+	wroteNothing refusalSites
 }
 
 // Wrap applies the daemon's connection guard and argument rule to an open pgx pool.
@@ -101,8 +115,9 @@ func Wrap(pool *pgxpool.Pool, opts ...Option) *Pool {
 }
 
 func wrap(pool *pgxpool.Pool, o options) *Pool {
-	return &Pool{pool: pool, maxConns: int(pool.Config().MaxConns), log: o.log,
-		refused: refusalSites{seen: map[[refusalDepth]uintptr]struct{}{}}}
+	return &Pool{pool: pool, maxConns: int(pool.Config().MaxConns), log: o.log, gate: o.gate,
+		refused:      refusalSites{seen: map[[refusalDepth]uintptr]struct{}{}},
+		wroteNothing: refusalSites{seen: map[[refusalDepth]uintptr]struct{}{}}}
 }
 
 // logger is the pool's log (Pool.log), the process's default logger where it has none.
@@ -149,9 +164,22 @@ func (p *Pool) guard(ctx context.Context) error {
 	return nil
 }
 
+// ErrWriteOutsideTransaction is a gated pool's refusal of a raw-text statement outside a
+// transaction (QueryText, QueryRowText, ExecText): the layer cannot tell its text's class, and a
+// write outside a transaction would hold no leader gate. Only tests of ungated pools send them.
+var ErrWriteOutsideTransaction = errors.New("platform/pg: a gated pool sends a write only inside a transaction")
+
+// rawText is a connection for a raw-text statement outside a transaction, refused on a gated pool.
+func (p *Pool) rawText(ctx context.Context) (*pgxpool.Conn, func(), error) {
+	if p.gate.Project != "" {
+		return nil, nil, ErrWriteOutsideTransaction
+	}
+	return p.Acquire(ctx)
+}
+
 // QueryText holds a connection until the returned rows close.
 func (p *Pool) QueryText(ctx context.Context, sql string, args ...any) (pgx.Rows, error) {
-	conn, unmark, err := p.Acquire(ctx)
+	conn, unmark, err := p.rawText(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -208,7 +236,7 @@ func (r *trackedRows) Values() ([]any, error) {
 // QueryRowText holds a connection until the returned row is scanned.
 // A refusal is returned from Scan.
 func (p *Pool) QueryRowText(ctx context.Context, sql string, args ...any) pgx.Row {
-	conn, unmark, err := p.Acquire(ctx)
+	conn, unmark, err := p.rawText(ctx)
 	if err != nil {
 		return errRow{err: err}
 	}
@@ -229,7 +257,7 @@ func (r *singleRow) Scan(dest ...any) error {
 
 // ExecText runs a statement and returns its connection before returning.
 func (p *Pool) ExecText(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error) {
-	conn, unmark, err := p.Acquire(ctx)
+	conn, unmark, err := p.rawText(ctx)
 	if err != nil {
 		return pgconn.CommandTag{}, err
 	}
@@ -296,12 +324,31 @@ func (h *handout) release() {
 // acquire bound and the write deadline, so it extends neither; a retry that gets no connection,
 // its wait ended or its dial refused, names the BEGIN that failed before it.
 //
+// A write begins with its opening batch (beginOn), whose failure on a closed connection began
+// nothing either and is tried again the same way. Before it asks for a connection it refuses a
+// write at another level than READ COMMITTED, and on a gated pool one before the take or after a
+// deposal (admitWrite); and it refuses declared first statements (WithFirst) on a read-only
+// transaction (ErrFirstUnsent), and ones that are neither a Write nor a Lock.
+//
 // The transaction it gives is always the store's own (storeTx), so every statement of it passes
 // the argument rule. Its release gives the connection back and then clears the caller's hold mark,
 // which does nothing for a context the pool cannot see, as acquire's does.
 func (p *Pool) BeginRaw(ctx context.Context, options pgx.TxOptions) (pgx.Tx, error) {
 	if err := p.guard(ctx); err != nil {
 		return nil, err
+	}
+	first := firstOf(ctx)
+	if options.AccessMode == pgx.ReadOnly {
+		if first != nil {
+			return nil, ErrFirstUnsent
+		}
+	} else {
+		if err := p.admitWrite(options); err != nil {
+			return nil, err
+		}
+		if err := admitFirst(first); err != nil {
+			return nil, err
+		}
 	}
 	bound := afterAcquireOf(ctx)
 	acquiring, stopAcquiring := bound.acquiring(ctx)
@@ -324,9 +371,10 @@ func (p *Pool) BeginRaw(ctx context.Context, options pgx.TxOptions) (pgx.Tx, err
 			writing, stopWriting = bound.writingFrom(ctx, handedOut)
 			defer stopWriting()
 		}
-		tx, err := conn.BeginTx(writing, options)
+		tx, err := p.beginOn(writing, conn, options, first)
 		if err == nil {
-			return &storeTx{Tx: tx, conn: conn, unmark: unmark, handedOut: handedOut, readOnly: options.AccessMode == pgx.ReadOnly}, nil
+			tx.conn, tx.unmark, tx.handedOut = conn, unmark, handedOut
+			return tx, nil
 		}
 		closed := conn.Conn().IsClosed()
 		// pgxpool destroys a connection given back closed, and pools again one that a non-fatal
@@ -363,12 +411,17 @@ func (p *Pool) BeginRaw(ctx context.Context, options pgx.TxOptions) (pgx.Tx, err
 //
 // readOnly is whether the transaction began READ ONLY, which its savepoints keep, so that a typed
 // transaction over it (FromRaw) refuses a write before it sends it.
+//
+// xid is the id a write's opening batch read, which its savepoints keep; "" in a read-only
+// transaction. opened is the command tag of each first statement it declared (WithFirst).
 type storeTx struct {
 	pgx.Tx
 	conn      *pgxpool.Conn
 	unmark    func()
 	handedOut time.Time
 	readOnly  bool
+	xid       string
+	opened    []CommandTag
 }
 
 func (t *storeTx) Begin(ctx context.Context) (pgx.Tx, error) {
@@ -376,7 +429,7 @@ func (t *storeTx) Begin(ctx context.Context) (pgx.Tx, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &storeTx{Tx: savepoint, readOnly: t.readOnly}, nil
+	return &storeTx{Tx: savepoint, readOnly: t.readOnly, xid: t.xid}, nil
 }
 
 func (t *storeTx) release() {
