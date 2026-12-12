@@ -8,6 +8,7 @@ package main
 import (
 	"context"
 	"fmt"
+	"net"
 	"net/url"
 	"os"
 	"os/exec"
@@ -18,6 +19,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/cipher/ciphertest/pgrelay"
+	"github.com/sjawhar/envoy/internal/cipher/store/advisory"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -77,8 +79,21 @@ func observeMigrationDisposal(t *testing.T, module string) migrationDisposalObse
 	if err != nil {
 		t.Fatal("test database URL does not parse")
 	}
-	relay := pgrelay.Start(t, server.Host)
-	through, err := relay.URL(runnerDSN(t, dsn, "migration-disposal-target"))
+	if server.Hostname() == "localhost" {
+		host := "127.0.0.1"
+		if port := server.Port(); port != "" {
+			host = net.JoinHostPort(host, port)
+		}
+		server.Host = host
+	}
+	query := server.Query()
+	query.Set("sslmode", "disable")
+	server.RawQuery = query.Encode()
+	relay, err := pgrelay.StartCapture(t, server.String(), strings.TrimPrefix(server.Path, "/"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	through, err := relay.URL(runnerDSN(t, server.String(), "migration-disposal-target"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -106,9 +121,19 @@ func observeMigrationDisposal(t *testing.T, module string) migrationDisposalObse
 		}
 		return pid, pid != 0
 	})
-	// After the migration commit, the completed membership phase commits its read-only
-	// readback. The intervening to_regclass SELECT emits no CommandComplete COMMIT.
-	cut, err := relay.ArmAfterCommits(pid, pgrelay.NextDataRows, 2)
+	unlock := ""
+	for _, class := range advisory.Classes() {
+		if class.Name == "migration-runner" {
+			unlock = "select pg_advisory_unlock(" + class.Expression + ")"
+			break
+		}
+	}
+	if unlock == "" {
+		t.Fatal("advisory registry has no migration-runner class")
+	}
+	// Select the owned runner's canonical unlock before forwarding its client
+	// statement. Membership checks and their commits must keep their answers.
+	cut, err := relay.ArmOnStatement(pid, pgrelay.NextDataRows, func(sql string) bool { return sql == unlock })
 	if err != nil {
 		t.Fatal(err)
 	}

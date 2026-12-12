@@ -48,6 +48,11 @@ UNKNOWN, even beside such a failure, so that run never catches a control.
 The disposal target is a compiled test executable of the actual command source.
 It holds the command's existing result writer before deferred `Store.Close`, so outer cleanup
 cannot hide a backend incorrectly returned to a pool.
+The capture relay selects that backend's client statement by the advisory registry's
+migration-runner unlock expression, before forwarding its Parse or Query frame.
+It suppresses only the unlock's result rows, not an ordinal response after a counted commit.
+Membership checks pass unchanged, and CommandComplete, ReadyForQuery and both sockets remain
+intact so that only the command's uncertain-unlock cleanup can dispose of the backend.
 Runner A of the two-command proof is the same kind of target, compiled from the probe source.
 Its writer holds it after it reports every migration applied, which it does only after
 PostgreSQL acknowledged its unlock, so the proof reads A's builder backend still alive without
