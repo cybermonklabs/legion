@@ -377,11 +377,9 @@ type Element struct {
 // BuiltinRoles is Legion's own roles of a step, each with its type and the phase it runs as: the
 // planner, the implementer, the tester, the reviewer and acceptance, the owner's reading of the
 // finished work. Each runs on Oh My Pi, the harness of a role the settings put on no other
-// (config.Config.Deployment gives each the harness `worker_backends` names), so a deployment a
-// caller builds of them alone, as the API's and the workflow's defaults do, judges a key of a
-// Legion role and a role of a plan as one harness. The architect, the merger and the controller
-// are no roles of a step. The answer is a fresh map, so a caller that changes it leaves the next
-// caller's answer whole.
+// (config.Config.Deployment gives each the harness `worker_backends` names). The architect, the
+// merger and the controller are no roles of a step. The answer is a fresh map, so a caller that
+// changes it leaves the next caller's answer whole.
 func BuiltinRoles() map[string]RoleDef {
 	roles := make(map[string]RoleDef, len(builtinRoles))
 	for _, role := range builtinRoles {

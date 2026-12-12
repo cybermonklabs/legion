@@ -157,7 +157,7 @@ var causeWords = [causes]string{
 	slotVolume:             "agents of the plan whose slot would hold a volume of the name of an operator's pod volume",
 	ghDirectory:            "names that would take the path of another agent's GitHub directory",
 	unlistedModel:          "roles whose model the deployment does not list",
-	agentModel:             "steps whose role runs on another model or harness than their agent's",
+	agentModel:             "steps whose role runs on another model than their agent's",
 	missingParent:          "task blocks whose parent no typed block of the version holds",
 	elementNames:           "elements that name steps, owner or merges",
 	elementNeed:            "needs that name an element",
@@ -228,8 +228,8 @@ func (r *reasons) refusals() []Refusal {
 // Legion holds already (IsLegionName), and each role the plan defines that would share a name with
 // an agent of another role (numberedRoleRefusals), in the order of its role blocks; each role whose
 // model the deployment does not list, at the first step of each task that names it, or for the
-// whole plan where no step names it; each agent (AgentOf) whose steps name roles of two models or
-// two harnesses, once, and each role the key owner does at a step of a task whose model is not the
+// whole plan where no step names it; each agent (AgentOf) whose steps name roles of two models,
+// once, and each role the key owner does at a step of a task whose model is not the
 // owner's, at its first such step; each task block whose `parent` names an id of the plan's
 // document that no typed block of the version holds (Task.MissingParent), in the document's order;
 // each element that names `steps`, `owner` or `merges` (Element.Names), in the document's order,
@@ -557,8 +557,7 @@ type keyStep struct {
 }
 
 // keyMismatch is a step whose key names one agent (AgentOf) with the key's first step, and whose
-// role runs on another model or another harness than that step's role: one agent runs on one model
-// and one harness.
+// role runs on another model than that step's role: one agent runs on one model.
 type keyMismatch struct {
 	Key         string
 	First, Step keyStep
@@ -568,18 +567,13 @@ type keyMismatch struct {
 // place and its task, and each word of the plan quoted (quoted).
 func (m keyMismatch) reason() string {
 	at := func(s keyStep) string { return fmt.Sprintf("step %d of task %s", s.Place, s.Task) }
-	var runOn string
-	if m.Step.Def.Model == m.First.Def.Model {
-		runOn = fmt.Sprintf("two harnesses (%s, %s); one agent runs on one harness.", m.First.Def.Backend, m.Step.Def.Backend)
-	} else {
-		runOn = fmt.Sprintf("two models (%s, %s); one agent runs on one model.", quoted(modelName(m.First.Def.Model)), quoted(modelName(m.Step.Def.Model)))
-	}
-	return fmt.Sprintf("the key %s names one agent for %s at %s and %s at %s, whose roles run on %s",
-		quoted(m.Key), quoted(m.First.Role), at(m.First), quoted(m.Step.Role), at(m.Step), runOn)
+	return fmt.Sprintf("the key %s names one agent for %s at %s and %s at %s, whose roles run on two models (%s, %s); one agent runs on one model.",
+		quoted(m.Key), quoted(m.First.Role), at(m.First), quoted(m.Step.Role), at(m.Step),
+		quoted(modelName(m.First.Def.Model)), quoted(modelName(m.Step.Def.Model)))
 }
 
 // agentReasons adds Validate's causes in the agents of p's steps in task and step order. It
-// refuses each key's first model or harness mismatch once, and each task owner's first step of
+// refuses each key's first model mismatch once, and each task owner's first step of
 // each role on a model other than the owner's default. Undefined roles are refused separately.
 func agentReasons(p Plan, roles map[string]RoleDef, found *reasons) {
 	first := map[string]keyStep{}
@@ -606,7 +600,7 @@ func agentReasons(p Plan, roles map[string]RoleDef, found *reasons) {
 					first[step.Key] = at
 					continue
 				}
-				if refused[step.Key] || role.Model == was.Def.Model && role.Backend == was.Def.Backend {
+				if refused[step.Key] || role.Model == was.Def.Model {
 					continue
 				}
 				refused[step.Key] = true
