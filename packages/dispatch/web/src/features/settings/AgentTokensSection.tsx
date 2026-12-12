@@ -124,10 +124,11 @@ function heldScopes(scopes: readonly string[] | null): DispatchTokenScope[] {
  *  still sends the `p0` its token holds, and no change drops it in silence. No token holds
  *  `approve` without `person`, so ticking Approve ticks Act as you and clearing Act as you clears
  *  Approve, and leaves Set P0, which needs no other scope; and no token holds `read` beside
- *  `approve`, `p0` or `settings`, since these scopes allow writes, so ticking Read only clears all
- *  three and ticking any of them clears Read only. The server refuses every such pair (400
- *  TOKEN_SCOPES_INPUT), and a form that offered one would be a refusal waiting to happen. No box
- *  is ever disabled for these rules: each press is taken, and the other boxes follow it. */
+ *  `approve`, `p0` or `settings`, since approving, setting P0 and changing settings are writes,
+ *  so ticking Read only clears all three and ticking any of them clears Read only. The server
+ *  refuses every such pair (400 TOKEN_SCOPES_INPUT), and a form that offered one would be a refusal
+ *  waiting to happen. No box is ever disabled for these rules: each press is taken, and the other
+ *  boxes follow it. */
 function scopesAfterChoice<Id extends DispatchTokenScope>(
   offered: readonly DispatchScopeChoice<Id>[],
   held: readonly Id[],
