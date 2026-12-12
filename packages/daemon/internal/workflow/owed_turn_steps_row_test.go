@@ -121,3 +121,77 @@ func TestAWorkersOwedTurnReadsItsTasksPhaseWhileAnotherTaskRuns(t *testing.T) {
 		})
 	}
 }
+
+// The silence reader matches the swept claim to its stored open run, then reads that task's
+// scope and step row. Both tasks run implementer steps, under distinct numbered claims rather
+// than their plan keys. For each sweep the other task's row is completed: picking its run or row
+// loses the owed turn, while picking the role's own claim finds neither swept worker.
+func TestASilenceReadsEachSweptWorkersOwnTaskAndStepRow(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	engine := returnEngine()
+	root := stepRoot(t, pool, phase.Implementing)
+	seedKeyed(t, pool, root.Key, root.Generation,
+		keyedTask{id: "a", steps: []string{"implementer:impl-a", "tester"}, state: record.TaskRunning, place: stepPlace(1)},
+		keyedTask{id: "b", steps: []string{"tester", "implementer:impl-b"}, state: record.TaskRunning, place: stepPlace(2)})
+	implA := walkSecondAgent(t, root.Key, claim.RoleImplementer)
+	implB := agentClaim(t, root.Key, claim.NumberedAgentName(claim.RoleImplementer, claim.FirstAgentNumber+1))
+	runs := []record.Run{
+		seedRunAt(t, pool, root.Key, root.Generation, record.StepPlace{Task: "a", Kind: record.PlaceStep, Place: 1},
+			implA, record.RunEntry{Entry: 1, Task: "work of a"}, stepClock, true),
+		seedRunAt(t, pool, root.Key, root.Generation, record.StepPlace{Task: "b", Kind: record.PlaceStep, Place: 2},
+			implB, record.RunEntry{Entry: 2, Task: "work of b"}, stepClock.Add(time.Minute), true),
+	}
+	for _, want := range runs {
+		t.Run(want.Ref.Place().Task, func(t *testing.T) {
+			seedRecord(t, pool, func(tx pgx.Tx) error {
+				ctx, records := t.Context(), engine.store
+				for _, run := range runs {
+					place := run.Ref.Place()
+					row := record.PhaseRow{Issue: root.Key, Role: claim.RoleImplementer, Claim: run.Claim,
+						StepTask: place.Task, StepPlace: place.Place, HandoffCommit: "head-" + place.Task}
+					if run.Ref != want.Ref {
+						row.CompletedAt = stepClock
+					}
+					if err := records.PutPhase(ctx, tx, row); err != nil {
+						return err
+					}
+				}
+				read, err := engine.phaseWorkerRecord(ctx, tx, root.Key, root.Generation, claim.RoleImplementer, want.Claim)
+				if err != nil || read == nil {
+					t.Fatalf("the silence reading of %s = %+v (%v), want its own incomplete step", want.Claim, read, err)
+				}
+				place := want.Ref.Place()
+				if read.scope.Task() != place.Task || read.scope.taskID != want.Ref.Task() ||
+					read.scope.walk.Place.StepPlace(read.scope.Task()) != place || read.scope.run != want.Ref {
+					t.Fatalf("the silence reading of %s selects scope %+v, want task %s at %+v on run %+v",
+						want.Claim, read.scope, place.Task, place, want.Ref)
+				}
+				if read.entry.Ref != want.Ref || read.entry.Claim != want.Claim ||
+					read.entry.Entry.Entry != want.Entry.Entry || read.entry.Entry.Task != want.Entry.Task {
+					t.Fatalf("the silence reading of %s selects run %+v, want its stored run %+v", want.Claim, read.entry, want)
+				}
+				row, err := engine.phaseRowOn(ctx, tx, read.scope.issue, read.scope.walk, claim.RoleImplementer)
+				if err != nil || row.StepTask != place.Task || row.StepPlace != place.Place ||
+					row.HandoffCommit != "head-"+place.Task || !row.CompletedAt.IsZero() {
+					t.Fatalf("the silence reading of %s selects row %+v (%v), want task %s's incomplete step %d",
+						want.Claim, row, err, place.Task, place.Place)
+				}
+				for _, run := range runs {
+					if run.Ref == want.Ref {
+						continue
+					}
+					completed, err := engine.phaseWorkerRecord(ctx, tx, root.Key, root.Generation, claim.RoleImplementer, run.Claim)
+					if err != nil || completed != nil {
+						t.Fatalf("the silence reading of completed worker %s = %+v (%v), want no owed turn", run.Claim, completed, err)
+					}
+				}
+				own := wakeTokenOf(t, root.Key, claim.RoleImplementer)
+				if read, err := engine.phaseWorkerRecord(ctx, tx, root.Key, root.Generation, claim.RoleImplementer, own); err != nil || read != nil {
+					t.Fatalf("the silence reading of unrelated role-own claim %s = %+v (%v), want none", own, read, err)
+				}
+				return nil
+			})
+		})
+	}
+}

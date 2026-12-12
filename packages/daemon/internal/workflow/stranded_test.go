@@ -240,6 +240,62 @@ func TestStrandedNamesTheStepsWorkerAndNotAnotherClaimOfItsRole(t *testing.T) {
 	}
 }
 
+// Two running tasks of the implementer's role strand their own failed agents, not the role's own
+// claim. Checking each claim's selected step as well as the report catches a reader that swaps the
+// tasks' runs: the report alone would still contain both claims after such a swap.
+func TestStrandedReadsEachTasksStepsAgent(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	root := stepRoot(t, pool, phase.Implementing)
+	seedKeyed(t, pool, root.Key, root.Generation,
+		keyedTask{id: "a", steps: []string{"implementer:impl-a", "tester"}, state: record.TaskRunning, place: stepPlace(1)},
+		keyedTask{id: "b", steps: []string{"tester", "implementer:impl-b"}, state: record.TaskRunning, place: stepPlace(2)})
+	own := strandedClaim(t, root.Key, root.Key, claim.RoleImplementer, supervise.StateFailed)
+	implA, implB := own, own
+	implA.Token, implB.Token = agentClaim(t, root.Key, "impl-a"), agentClaim(t, root.Key, "impl-b")
+	runs := []record.Run{
+		seedRunAt(t, pool, root.Key, root.Generation, record.StepPlace{Task: "a", Kind: record.PlaceStep, Place: 1},
+			implA.Token, record.RunEntry{Entry: 1}, stepClock, true),
+		seedRunAt(t, pool, root.Key, root.Generation, record.StepPlace{Task: "b", Kind: record.PlaceStep, Place: 2},
+			implB.Token, record.RunEntry{Entry: 2}, stepClock.Add(time.Minute), true),
+	}
+	issue := issueRecord(t, pool, root.Key)
+	if issue == nil || len(issue.Running) != 2 {
+		t.Fatalf("the stored issue = %+v, want both tasks' running steps", issue)
+	}
+	s := &strandedStore{
+		issues: []record.Issue{*issue},
+		slots:  slotsOf(root.Key),
+		runs:   runs,
+		claims: map[claim.Token]supervise.Claim{own.Token: own, implA.Token: implA, implB.Token: implB},
+	}
+	for _, tc := range []struct {
+		worker supervise.Claim
+		task   string
+		place  int
+	}{
+		{implA, "a", 1},
+		{implB, "b", 2},
+	} {
+		step, works, err := strandedStep(t.Context(), nil, s, *issue, tc.worker, runs, map[string]stoppedStep{})
+		if err != nil || !works || step.Task != tc.task || step.Place != stepPlace(tc.place) {
+			t.Fatalf("the stranded step of %s = %+v, works %t (%v), want task %s's step %d",
+				tc.worker.Token, step, works, err, tc.task, tc.place)
+		}
+	}
+	got, err := Stranded(t.Context(), nil, s, "LEGION", nil, []supervise.Claim{own, implB, implA}, nil, strandedNow)
+	if err != nil {
+		t.Fatalf("Stranded: %v", err)
+	}
+	var tokens []claim.Token
+	for _, c := range got {
+		tokens = append(tokens, c.Token)
+	}
+	if want := []claim.Token{implA.Token, implB.Token}; !reflect.DeepEqual(tokens, want) {
+		t.Fatalf("stranded = %v, want each task's failed implementer once and no role-own claim %s: %v", tokens, own.Token, want)
+	}
+}
+
 // strandedRuns is the open runs of key as the store reads them once its tester's step, step 2 of a
 // plan of one task a, `implementer tester`, at generation, runs under token (seedStepRun, over key
 // recorded as strandedIssue records it).
