@@ -136,6 +136,36 @@ harness_test(
     ],
 )
 
+# Job test-arm64: the steps of a test job's leg (ci-leg.sh): the validated empty part and each
+# refusal of the targets job's selection by name, the frozen runtime.bazelrc, the ordinary run, the
+# scheduled daily pair and the leg verdict. A stand-in Bazel answers every Bazel command but
+# `bazel-cache verdict`, which CI_LEG_TEST_BAZEL_CACHE makes the real reader, so the FLAKY control is
+# that reader's judgment of the captured flaky shape.
+harness_test(
+    name = "ci_leg_test",
+    src = "ci-leg.test.sh",
+    data = [
+        "ci-leg.sh",
+        "leg-evidence.sh",
+        "test-lib.sh",
+        "//tools:bazelci_testdata_leg",
+        "//tools/bazelci/cmd/bazel-cache",
+    ],
+    env = {"CI_LEG_TEST_BAZEL_CACHE": "$(rootpath //tools/bazelci/cmd/bazel-cache)"},
+)
+
+# Job test-arm64: the evidence a leg keeps beside a run's BEP (leg-evidence.sh), over the captured
+# cold and flaky shapes.
+harness_test(
+    name = "leg_evidence_test",
+    src = "leg-evidence.test.sh",
+    data = [
+        "leg-evidence.sh",
+        "test-lib.sh",
+        "//tools:bazelci_testdata_leg",
+    ],
+)
+
 # The Go CPU and kept-proof reader over captured artifacts served by a stand-in gh.
 # Cases exercise fixture Go modules and current or historical job evidence without network reads.
 harness_test(

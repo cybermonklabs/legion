@@ -59,6 +59,21 @@ filegroup(
     visibility = ["//tools/bazelci:__subpackages__"],
 )
 
+# Two of those captured shapes, cold and flaky (their bep.json and testlogs), for the harnesses of
+# the test jobs' leg scripts in .github/scripts: ci-leg.test.sh's verdict cases, its FLAKY control
+# among them, and leg-evidence.test.sh's fixture BEPs.
+# keep
+filegroup(
+    name = "bazelci_testdata_leg",
+    srcs = glob([
+        "bazelci/testdata/bazel/cold/bep.json",
+        "bazelci/testdata/bazel/cold/testlogs/**",
+        "bazelci/testdata/bazel/flaky/bep.json",
+        "bazelci/testdata/bazel/flaky/testlogs/**",
+    ]),
+    visibility = ["//.github/scripts:__pkg__"],
+)
+
 # The all_files of every package under this directory, for the tests that read the whole tree:
 # bazel/tree-aggregates.sh writes the list, and the tree-aggregates-complete case of
 # .github/scripts/ci-bazel-jobs.test.sh holds it to the packages under this directory.

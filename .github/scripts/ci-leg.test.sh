@@ -1,0 +1,543 @@
+#!/usr/bin/env bash
+# Tests for .github/scripts/ci-leg.sh, the steps of one leg of a test job of ci.yaml:
+#   - a valid empty part passes and runs no Bazel command, and an empty part whose validation left
+#     no record fails, so a validated empty part is told apart from missing selection evidence;
+#   - a missing, malformed or incomplete manifest, a manifest of another run, attempt or head, one
+#     with no entry for the leg or a malformed one, an entry that differs from the part file, a
+#     missing part file, a daily set outside the part, and a non-empty part whose ordinary run left
+#     no BEP each fail, naming the reason;
+#   - the service step's runtime.bazelrc: its lines, its further lines and their refusals, its
+#     freeze and its recorded SHA-256;
+#   - the ordinary run's command line, the fuzz and property variables reaching Bazel from the
+#     step's environment, a failed run recorded while the step succeeds, and a fresh dispatch;
+#   - the leg verdict reads the reader's judgment, not its exit status: the FLAKY control, Bazel's
+#     captured flaky shape (attempt 1 FAILED, attempt 2 PASSED, overallStatus FLAKY, Bazel's exit
+#     SUCCESS), fails it;
+#   - the scheduled daily pair: one fresh run and one comparator call over the whole set, an empty
+#     set's record, a refused changed runtime.bazelrc, a comparator difference, and a pair owed and
+#     never run;
+#   - prepare's publication of @bun_checkout, and the usage errors.
+#
+# Only Bazel is a stand-in, written below, on PATH ahead of everything else; jq, sha256sum and the
+# rest are the machine's. The checkout the script runs in is written here under $TMPDIR (mktemp -d
+# honours it): its two scripts beside a ci.yaml, ci-images.yaml and ci-tools.yaml of fixed text.
+# The stand-in answers `bazel-cache verdict` with the real reader when the harness has one: the
+# harness_test target passes the built //tools/bazelci/cmd/bazel-cache in CI_LEG_TEST_BAZEL_CACHE,
+# so under Bazel the FLAKY control is the real reader's judgment of the captured shape. Run directly,
+# it answers with the judgments that reader gives the two captured shapes, cold and flaky
+# (tools/bazelci/testdata/bazel/<shape>/bep.json), as verdict_test.go's captured cases state them.
+#
+# Run from anywhere: .github/scripts/ci-leg.test.sh
+set -euo pipefail
+shopt -s inherit_errexit
+
+script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+shapes="$script_dir/../../tools/bazelci/testdata/bazel"
+# shellcheck source=.github/scripts/test-lib.sh
+source "$script_dir/test-lib.sh"
+
+work=$(mktemp -d)
+# One removal, of this harness's own root by its exact path.
+trap 'rm -rf "$work"' EXIT
+
+# has <text> <line>: true when the text holds the line whole.
+has() { grep -qxF -- "$2" <<<"$1" && echo true || echo false; }
+# count <text> <fixed string>: the lines that hold it.
+count() { grep -cF -- "$2" <<<"$1" || true; }
+
+head_sha=0123456789abcdef0123456789abcdef01234567
+root="$work/root"
+mkdir -p "$root/.github/scripts" "$root/.github/workflows"
+cp "$script_dir/ci-leg.sh" "$script_dir/leg-evidence.sh" "$root/.github/scripts/"
+printf 'name: CI\n' > "$root/.github/workflows/ci.yaml"
+printf 'images: {}\n' > "$root/.github/ci-images.yaml"
+printf 'tools: {}\n' > "$root/.github/ci-tools.yaml"
+runtime_id=$(cd "$root" && sha256sum -- .github/workflows/ci.yaml .github/ci-images.yaml .github/ci-tools.yaml | sha256sum)
+runtime_id=${runtime_id%% *}
+
+reader=
+if [ -n "${CI_LEG_TEST_BAZEL_CACHE:-}" ]; then
+  reader="$script_dir/../../$CI_LEG_TEST_BAZEL_CACHE"
+  [ -x "$reader" ] || { echo "ci-leg.test.sh: CI_LEG_TEST_BAZEL_CACHE names no program: $reader" >&2; exit 1; }
+  echo "bazel-cache verdict: the real reader, $CI_LEG_TEST_BAZEL_CACHE"
+else
+  echo "bazel-cache verdict: the reader's judgments of the captured cold and flaky shapes"
+fi
+
+# The judgments `bazel-cache verdict --command test` gives the captured shapes, by their
+# BuildStarted uuid: cold's tests pass (verdict_test.go, "captured complete pass"); flaky's failed
+# first attempt stays a failure (verdict_test.go, "captured flaky attempt never retries to green":
+# FAIL, complete, "attempt 1 reports FAILED").
+mkdir -p "$work/verdicts" "$work/bin"
+cold_uuid=$(jq -r 'select(.started) | .started.uuid' "$shapes/cold/bep.json")
+flaky_uuid=$(jq -r 'select(.started) | .started.uuid' "$shapes/flaky/bep.json")
+cat > "$work/verdicts/$cold_uuid.json" <<'JSON'
+{"outcome":"PASS","complete":true,"reasons":[],"targets":[{"label":"//:pass_test","outcome":"PASS","complete":true,"reasons":[],"configurations":[{"configuration":"c5c171101b26aaaa46afb6c1101587724450fc2447cb97ced43593e790c16a43","outcome":"PASS","complete":true,"reasons":[]}]},{"label":"//:reports_test","outcome":"PASS","complete":true,"reasons":[],"configurations":[{"configuration":"c5c171101b26aaaa46afb6c1101587724450fc2447cb97ced43593e790c16a43","outcome":"PASS","complete":true,"reasons":[]}]}]}
+JSON
+cat > "$work/verdicts/$flaky_uuid.json" <<'JSON'
+{"outcome":"FAIL","complete":true,"reasons":[],"targets":[{"label":"//:flaky_test","outcome":"FAIL","complete":true,"reasons":[],"configurations":[{"configuration":"15645e102c68920be8875ce56059a0a8c2431a56f69c7760459feb147ac748a7","outcome":"FAIL","complete":true,"reasons":["TestResult run 1 shard 1 attempt 1 check action exited 1","TestResult run 1 shard 1 attempt 1 reports FAILED","TestSummary reports FLAKY"]}]}]}
+JSON
+
+# The stand-in Bazel. It logs each call's arguments to $STUB_LOG, one line each, and after a test
+# command the fuzz and property variables of its environment, and answers:
+#   test  copies $STUB_ORDINARY_BEP or $STUB_FRESH_BEP, chosen by the directory of
+#         --build_event_json_file, to that file when set, and exits $STUB_ORDINARY_EXIT or
+#         $STUB_FRESH_EXIT (0 by default);
+#   run //tools/bazelci/cmd/runtime-inputs -- services ... --bazelrc PATH
+#         writes the two service identities to PATH as runtime-inputs does;
+#   run //bazel/tools:publish_bun_checkout   prints that it published;
+#   run //tools/bazelci/cmd/bazel-cache -- verdict ... BEP
+#         runs $STUB_READER where the harness has the real reader, else prints
+#         $STUB_VERDICTS/<the BEP's BuildStarted uuid>.json;
+#   run //tools/bazelci/cmd/bazel-cache -- daily ...
+#         prints `same <label>` for each --target and exits $STUB_DAILY_EXIT (0 by default).
+cat > "$work/bin/bazel" <<'STUB'
+#!/usr/bin/env bash
+set -euo pipefail
+printf '%s\n' "$*" >> "$STUB_LOG"
+while [ "$#" -gt 0 ] && [ "${1#--}" != "$1" ]; do shift; done
+command=$1
+shift
+case "$command" in
+  test)
+    bep=
+    for argument in "$@"; do
+      case "$argument" in --build_event_json_file=*) bep=${argument#*=} ;; esac
+    done
+    printf 'env LEGION_RUN_FUZZ_ITERS=%s LEGION_KEPT_PROPERTY_RUNS=%s\n' \
+      "${LEGION_RUN_FUZZ_ITERS-unset}" "${LEGION_KEPT_PROPERTY_RUNS-unset}" >> "$STUB_LOG"
+    case "$bep" in
+      */ordinary/bep.json) source=${STUB_ORDINARY_BEP:-} status=${STUB_ORDINARY_EXIT:-0} ;;
+      */fresh/bep.json) source=${STUB_FRESH_BEP:-} status=${STUB_FRESH_EXIT:-0} ;;
+      *) echo "stand-in bazel: a test with no leg BEP file" >&2; exit 2 ;;
+    esac
+    [ -z "$source" ] || cp "$source" "$bep"
+    exit "$status"
+    ;;
+  run)
+    target=
+    while [ "$#" -gt 0 ]; do
+      case "$1" in
+        --) shift; break ;;
+        --*) shift ;;
+        *) target=$1; shift ;;
+      esac
+    done
+    case "$target" in
+      //tools/bazelci/cmd/runtime-inputs)
+        rc=
+        while [ "$#" -gt 0 ]; do
+          [ "$1" != --bazelrc ] || rc=$2
+          shift
+        done
+        printf 'test:ci --test_env=LEGION_SERVICE_IMAGES=v1:sha256:%064d\ntest:ci --test_env=LEGION_SERVICE_SETTINGS=v1:sha256:%064d\n' 1 2 > "$rc"
+        ;;
+      //bazel/tools:publish_bun_checkout) echo "stand-in bazel: published @bun_checkout" ;;
+      //tools/bazelci/cmd/bazel-cache)
+        case "$1" in
+          verdict)
+            [ -z "${STUB_READER:-}" ] || exec "$STUB_READER" "$@"
+            uuid=$(jq -r 'select(.started) | .started.uuid' "${!#}")
+            cat "$STUB_VERDICTS/$uuid.json"
+            ;;
+          daily)
+            while [ "$#" -gt 0 ]; do
+              [ "$1" != --target ] || echo "same $2"
+              shift
+            done
+            exit "${STUB_DAILY_EXIT:-0}"
+            ;;
+          *) echo "stand-in bazel: no answer for bazel-cache $1" >&2; exit 2 ;;
+        esac
+        ;;
+      *) echo "stand-in bazel: no answer for run $target" >&2; exit 2 ;;
+    esac
+    ;;
+  *) echo "stand-in bazel: no answer for $command" >&2; exit 2 ;;
+esac
+STUB
+chmod +x "$work/bin/bazel"
+
+# new_case <what it tests>: a fresh runner temporary directory, $temp, holding the targets
+# artifact's directory, a pull-request event, and no stand-in setting left from the case before.
+new_case() {
+  echo "case: $1"
+  temp=$(mktemp -d "$work/temp.XXXXXX")
+  mkdir -p "$temp/ci-targets/parts"
+  unset STUB_ORDINARY_BEP STUB_FRESH_BEP STUB_ORDINARY_EXIT STUB_FRESH_EXIT STUB_DAILY_EXIT \
+    CI_LEG_FRESH CI_LEG_SERVICES_JSON LEGION_RUN_FUZZ_ITERS LEGION_KEPT_PROPERTY_RUNS
+  event=pull_request
+  ref=refs/pull/7/merge
+}
+
+# select_leg <job> <leg> <labels JSON> [<daily JSON>] [<jq edit of the manifest>]: the targets
+# artifact of this run: selection.json, with that leg's entry and an empty leg 9 of the same job,
+# and the leg's part file, its labels one a line.
+select_leg() {
+  local job=$1 leg=$2 labels=$3 daily=${4:-[]} edit=${5:-.}
+  jq -n --arg head "$head_sha" --arg job "$job" --arg leg "$leg" --argjson labels "$labels" --argjson daily "$daily" '
+    {run_id: "4711", run_attempt: "2", head_sha: $head, route: "pull_request", complete: true,
+     legs: {($job): {
+       ($leg): {labels: $labels, bun_checkout: false, playwright: false, machine_watch: false, daily: $daily},
+       "9": {labels: [], bun_checkout: false, playwright: false, machine_watch: false, daily: []}}}}' |
+    jq "$edit" > "$temp/ci-targets/selection.json"
+  jq -r '.[]' <<<"$labels" > "$temp/ci-targets/parts/$job-$leg.txt"
+}
+
+# leg <argument>...: runs ci-leg.sh as run 4711 attempt 2 of $head_sha, with the stand-in Bazel;
+# stdout in $out, stderr in $err, exit status in $status, Bazel's calls so far in $calls.
+leg() {
+  status=0
+  out=$(env RUNNER_TEMP="$temp" GITHUB_RUN_ID=4711 GITHUB_RUN_ATTEMPT=2 GITHUB_SHA="$head_sha" \
+    GITHUB_EVENT_NAME="$event" GITHUB_REF="$ref" PATH="$work/bin:$PATH" STUB_LOG="$temp/bazel.log" \
+    STUB_VERDICTS="$work/verdicts" STUB_READER="$reader" \
+    bash "$root/.github/scripts/ci-leg.sh" "$@" 2> "$work/err") || status=$?
+  err=$(< "$work/err")
+  calls=$(cat "$temp/bazel.log" 2> /dev/null || true)
+}
+
+manifest_sha() {
+  local sum
+  sum=$(sha256sum < "$temp/ci-targets/selection.json")
+  echo "${sum%% *}"
+}
+
+# ------------------------------------------------------------------------------- the empty part
+
+new_case "a valid empty part passes on a scheduled main run, and no step of it runs Bazel"
+event=schedule ref=refs/heads/main
+select_leg test-x86_64 2 '[]'
+check "the part file is empty" "$(is "$(wc -c < "$temp/ci-targets/parts/test-x86_64-2.txt" | tr -d ' ')" 0)"
+leg validate test-x86_64 2
+check "validate exits 0" "$(is "$status" 0)"
+check "leg/empty-part holds the manifest's SHA-256" "$(is "$(cat "$temp/leg/empty-part")" "$(manifest_sha)")"
+check "says the part is a validated empty part" "$(contains "$out" "a validated empty part")"
+for step in prepare service ordinary daily; do
+  leg "$step" test-x86_64 2
+  check "$step exits 0" "$(is "$status" 0)"
+  check "$step runs nothing" "$(contains "$out" "a validated empty part, so $step runs nothing")"
+done
+leg verdict test-x86_64 2
+check "verdict exits 0" "$(is "$status" 0)"
+check "verdict passes it as a validated empty part" "$(contains "$out" "PASS, a validated empty part")"
+check "no step ran Bazel, so no verdict reader read an empty requested set" "$(is "$calls" "")"
+check "no runtime.bazelrc" "$(is "$(test -e "$temp/runtime.bazelrc" && echo yes || echo no)" no)"
+
+new_case "an empty part whose validation left no record fails the verdict"
+select_leg test-browser 1 '[]'
+leg verdict test-browser 1
+check "exits 1" "$(is "$status" 1)"
+check "names the missing record" "$(contains "$err" "an empty part with no record of its validation")"
+leg validate test-browser 1
+select_leg test-browser 1 '[]' '[]' '.route = "full"'
+leg verdict test-browser 1
+check "a record of another manifest fails too" "$(is "$status" 1)"
+
+# ------------------------------------------------------------------------- refusals, by name
+
+# refused <what> <the reason's text>: validate and verdict over $temp's artifact both exit 1 naming
+# the reason, and neither records an empty part.
+refused() {
+  local step
+  for step in validate verdict; do
+    leg "$step" test-arm64 1
+    check "$1: $step exits 1" "$(is "$status" 1)"
+    check "$1: $step names it" "$(contains "$err" "$2")"
+  done
+  check "$1: no empty part is recorded" "$(is "$(test -e "$temp/leg/empty-part" && echo yes || echo no)" no)"
+}
+
+new_case "a missing manifest fails by name"
+refused "missing" "no selection manifest: $temp/ci-targets/selection.json is missing"
+
+new_case "a malformed manifest fails by name"
+select_leg test-arm64 1 '[]'
+printf '{"run_id": "4711",' > "$temp/ci-targets/selection.json"
+refused "cut-off JSON" "malformed selection manifest: $temp/ci-targets/selection.json is not JSON"
+printf '[]\n' > "$temp/ci-targets/selection.json"
+refused "a JSON array" "malformed selection manifest: $temp/ci-targets/selection.json holds 1 JSON value(s), the first array, not one JSON object"
+: > "$temp/ci-targets/selection.json"
+refused "an empty file" "holds 0 JSON value(s)"
+
+new_case "an incomplete manifest fails by name"
+select_leg test-arm64 1 '[]' '[]' '.complete = false'
+refused "complete false" "incomplete selection manifest: $temp/ci-targets/selection.json has complete false, not true"
+select_leg test-arm64 1 '[]' '[]' 'del(.complete)'
+refused "no complete" "has complete null, not true"
+
+new_case "a manifest of another run, attempt or head fails by name"
+select_leg test-arm64 1 '[]' '[]' '.run_id = "4712"'
+refused "another run" "selection manifest of another run: its run_id is 4712, and this leg's is 4711"
+select_leg test-arm64 1 '[]' '[]' '.run_attempt = 1'
+refused "another attempt" "selection manifest of another run: its run_attempt is 1, and this leg's is 2"
+select_leg test-arm64 1 '[]' '[]' '.head_sha = "ffffffffffffffffffffffffffffffffffffffff"'
+refused "another head" "selection manifest of another run: its head_sha is ffffffffffffffffffffffffffffffffffffffff, and this leg's is $head_sha"
+
+new_case "a manifest with no entry for the leg fails by name"
+select_leg test-arm64 3 '[]'
+cp "$temp/ci-targets/parts/test-arm64-3.txt" "$temp/ci-targets/parts/test-arm64-1.txt"
+refused "another leg's entry" "no entry for test-arm64 leg 1 in the selection manifest"
+select_leg test-x86_64 1 '[]'
+refused "another job's entry" "no entry for test-arm64 leg 1 in the selection manifest"
+
+new_case "a malformed entry fails by name"
+select_leg test-arm64 1 '["//:pass_test"]' '[]' '.legs["test-arm64"]["1"].bun_checkout = "yes"'
+refused "a string for a boolean" "malformed entry for test-arm64 leg 1 in the selection manifest"
+
+new_case "an entry that differs from the part file fails by name"
+select_leg test-arm64 1 '["//:pass_test", "//:reports_test"]'
+printf '//:pass_test\n' > "$temp/ci-targets/parts/test-arm64-1.txt"
+refused "a label short" "the selection manifest's entry for test-arm64 leg 1 differs from its part file $temp/ci-targets/parts/test-arm64-1.txt"
+printf '//:reports_test\n//:pass_test\n' > "$temp/ci-targets/parts/test-arm64-1.txt"
+refused "another order" "differs from its part file"
+select_leg test-arm64 1 '[]'
+printf '//:pass_test\n' > "$temp/ci-targets/parts/test-arm64-1.txt"
+refused "an empty entry beside a non-empty part" "differs from its part file"
+rm "$temp/ci-targets/parts/test-arm64-1.txt"
+refused "no part file" "no part file: $temp/ci-targets/parts/test-arm64-1.txt is missing"
+
+new_case "a daily set outside the part fails by name"
+select_leg test-arm64 1 '["//:pass_test"]' '["//:other_test"]'
+refused "a stray daily label" "the daily set of test-arm64 leg 1 names labels its part does not hold: //:other_test"
+select_leg test-arm64 1 '["//:pass_test"]' '["//:pass_test", "//:pass_test"]'
+refused "a daily label twice" "the daily set of test-arm64 leg 1 names a label twice"
+
+new_case "a non-empty part whose ordinary run left no BEP fails by name"
+select_leg test-arm64 1 '["//:pass_test"]'
+leg validate test-arm64 1
+check "validate exits 0" "$(is "$status" 0)"
+check "validate lists the part" "$(has "$out" "  //:pass_test")"
+leg service test-arm64 1
+leg ordinary test-arm64 1
+check "the ordinary step still exits 0" "$(is "$status" 0)"
+leg verdict test-arm64 1
+check "verdict exits 1" "$(is "$status" 1)"
+check "names the missing BEP" "$(contains "$err" "a non-empty part whose ordinary run left no BEP: $temp/leg/ordinary/bep.json is missing")"
+check "reads no verdict" "$(is "$(count "$calls" "bazel-cache -- verdict")" 0)"
+
+# --------------------------------------------------------------------------------- the service
+
+new_case "the service step writes runtime.bazelrc once, with every identity, and freezes it"
+select_leg test-arm64 1 '["//:pass_test"]'
+mkdir -p "$temp/runtime.bazelrc.d"
+printf 'test:ci --test_env=LEGION_ID_ARCHIVE=v1:sha256:abc\n\n' > "$temp/runtime.bazelrc.d/ids.bazelrc"
+export CI_LEG_SERVICES_JSON='{"postgres":{"id":"c0ffee"}}'
+leg service test-arm64 1
+rc="$temp/runtime.bazelrc"
+check "exits 0" "$(is "$status" 0)"
+check "runs runtime-inputs services over the job's services into the file" \
+  "$(has "$calls" "run --config=ci //tools/bazelci/cmd/runtime-inputs -- services --services-json {\"postgres\":{\"id\":\"c0ffee\"}} --images-json  --settings-json  --bazelrc $rc")"
+expected="test:ci --test_env=LEGION_SERVICE_IMAGES=v1:sha256:$(printf '%064d' 1)
+test:ci --test_env=LEGION_SERVICE_SETTINGS=v1:sha256:$(printf '%064d' 2)
+test:ci --test_env=LEGION_TEST_RUNTIME_ID=$runtime_id
+test:ci --test_env=GOCACHE=/home/runner/.cache/go-build
+test:ci --test_env=LEGION_ID_ARCHIVE=v1:sha256:abc"
+check "holds the service identities, the runtime identity of ci.yaml, the fixed GOCACHE and the further line" "$(is "$(cat "$rc")" "$expected")"
+check "is read-only" "$(is "$(stat -c %a "$rc")" 444)"
+sum=$(sha256sum < "$rc")
+check "records its SHA-256 in the leg's evidence" "$(is "$(cat "$temp/leg/runtime.bazelrc.sha256")" "${sum%% *}")"
+leg service test-arm64 1
+check "a second write is refused" "$(is "$status" 1)"
+check "names it" "$(contains "$err" "$rc exists already; the service step writes it once")"
+
+new_case "a test-x86_64 leg's runtime.bazelrc has no GOCACHE line"
+select_leg test-x86_64 1 '["//:pass_test"]'
+leg service test-x86_64 1
+check "exits 0" "$(is "$status" 0)"
+check "three lines, none of them GOCACHE" "$(is "$(wc -l < "$temp/runtime.bazelrc" | tr -d ' ') $(count "$(cat "$temp/runtime.bazelrc")" GOCACHE)" "3 0")"
+check "a services JSON left unset is passed as empty, which runtime-inputs reads as no services" \
+  "$(contains "$calls" "services --services-json  --images-json")"
+
+# refused_line <what> <line> <the reason's text>: a further line the service step refuses.
+refused_line() {
+  new_case "the service step refuses a further line: $1"
+  select_leg test-arm64 1 '["//:pass_test"]'
+  mkdir -p "$temp/runtime.bazelrc.d"
+  printf '%s\n' "$2" > "$temp/runtime.bazelrc.d/extra.bazelrc"
+  leg service test-arm64 1
+  check "exits 1" "$(is "$status" 1)"
+  check "names it" "$(contains "$err" "$3")"
+  check "records no SHA-256" "$(is "$(test -e "$temp/leg/runtime.bazelrc.sha256" && echo yes || echo no)" no)"
+}
+refused_line "not a test:ci line" "build --repo_env=X=1" "runtime.bazelrc.d/extra.bazelrc: \"build --repo_env=X=1\" is no test:ci --<option>=<value> line"
+refused_line "the fuzz count" "test:ci --test_env=LEGION_RUN_FUZZ_ITERS=2000" "names a variable that reaches its targets from the test step's environment alone"
+refused_line "the property count" "test:ci --test_env=LEGION_KEPT_PROPERTY_RUNS=8" "names a variable that reaches its targets from the test step's environment alone"
+refused_line "a name set twice" "test:ci --test_env=GOCACHE=/elsewhere" "runtime.bazelrc would set GOCACHE more than once"
+
+# -------------------------------------------------------------------------- the ordinary run
+
+new_case "the ordinary run reads the frozen file, passes the step's variables, and its verdict passes"
+select_leg test-arm64 1 '["//:pass_test"]'
+leg validate test-arm64 1
+leg service test-arm64 1
+export STUB_ORDINARY_BEP="$shapes/cold/bep.json" LEGION_RUN_FUZZ_ITERS=2000 LEGION_KEPT_PROPERTY_RUNS=8
+leg ordinary test-arm64 1
+check "exits 0" "$(is "$status" 0)"
+check "records Bazel's exit status" "$(is "$(cat "$temp/leg/ordinary/status")" 0)"
+check "runs bazel test over the part with the frozen file and its BEP in the leg" \
+  "$(has "$calls" "--bazelrc=$temp/runtime.bazelrc test --config=ci --build_event_json_file=$temp/leg/ordinary/bep.json --nobuild_event_json_file_path_conversion --nozip_undeclared_test_outputs --target_pattern_file=$temp/ci-targets/parts/test-arm64-1.txt")"
+check "Bazel's client environment holds the step's fuzz and property values" \
+  "$(has "$calls" "env LEGION_RUN_FUZZ_ITERS=2000 LEGION_KEPT_PROPERTY_RUNS=8")"
+leg evidence test-arm64 1 ordinary
+check "evidence exits 0" "$(is "$status" 0)"
+check "evidence writes the ordinary run's test-results.jsonl" "$(is "$(wc -l < "$temp/leg/ordinary/test-results.jsonl" | tr -d ' ')" 3)"
+leg verdict test-arm64 1
+check "verdict exits 0" "$(is "$status" 0)"
+check "verdict passes it" "$(contains "$out" "PASS, every label of its part PASS and complete")"
+check "verdict asks the reader about exactly the part" \
+  "$(has "$calls" "--bazelrc=$temp/runtime.bazelrc run --config=ci //tools/bazelci/cmd/bazel-cache -- verdict --command test --requested $temp/ci-targets/parts/test-arm64-1.txt $temp/leg/ordinary/bep.json")"
+check "keeps the judgment" "$(is "$(jq -r .outcome "$temp/leg/ordinary/verdict.json")" PASS)"
+check "a pull-request run owes no daily pair" "$(is "$(count "$calls" "/fresh/")" 0)"
+
+new_case "a failed ordinary run is recorded and the step succeeds"
+select_leg test-arm64 1 '["//:pass_test"]'
+leg service test-arm64 1
+export STUB_ORDINARY_EXIT=3
+leg ordinary test-arm64 1
+check "exits 0" "$(is "$status" 0)"
+check "records 3" "$(is "$(cat "$temp/leg/ordinary/status")" 3)"
+
+new_case "a fresh named-job dispatch adds --nocache_test_results, and a value it does not know is refused"
+select_leg test-arm64 1 '["//:pass_test"]'
+leg service test-arm64 1
+export CI_LEG_FRESH=true
+leg ordinary test-arm64 1
+check "exits 0" "$(is "$status" 0)"
+check "the run takes --nocache_test_results" "$(contains "$calls" "test --config=ci --nocache_test_results --build_event_json_file=")"
+export CI_LEG_FRESH=yes
+leg ordinary test-arm64 1
+check "CI_LEG_FRESH=yes exits 1" "$(is "$status" 1)"
+check "names it" "$(contains "$err" "CI_LEG_FRESH is yes; want true, false or empty")"
+
+new_case "the ordinary run refuses a runtime.bazelrc the service step did not freeze"
+select_leg test-arm64 1 '["//:pass_test"]'
+leg ordinary test-arm64 1
+check "exits 1" "$(is "$status" 1)"
+check "names it" "$(contains "$err" "no frozen runtime.bazelrc: the service step left no $temp/leg/runtime.bazelrc.sha256")"
+check "runs no test" "$(is "$(count "$calls" " test ")" 0)"
+
+# --------------------------------------------------------------------------- the FLAKY control
+
+new_case "FLAKY control: a flaky test, whose Bazel run exits SUCCESS, fails the leg verdict"
+select_leg test-arm64 2 '["//:flaky_test"]'
+leg validate test-arm64 2
+leg service test-arm64 2
+export STUB_ORDINARY_BEP="$shapes/flaky/bep.json"
+leg ordinary test-arm64 2
+check "Bazel's exit status is 0" "$(is "$(cat "$temp/leg/ordinary/status")" 0)"
+check "the BEP says FLAKY with exit SUCCESS" \
+  "$(is "$(jq -r 'select(.id.testSummary) | .testSummary.overallStatus' "$temp/leg/ordinary/bep.json") $(jq -r 'select(.finished) | .finished.exitCode.name' "$temp/leg/ordinary/bep.json")" "FLAKY SUCCESS")"
+leg verdict test-arm64 2
+check "verdict exits 1" "$(is "$status" 1)"
+check "names the run's FAIL" "$(contains "$err" "the ordinary run is FAIL, complete true")"
+check "names the flaky test and its failed attempt" "$(contains "$err" "//:flaky_test: FAIL, complete true: .*attempt 1 reports FAILED")"
+check "keeps the judgment" "$(is "$(jq -r .outcome "$temp/leg/ordinary/verdict.json")" FAIL)"
+
+# ---------------------------------------------------------------------------- the daily pair
+
+# ready <job> <leg> <labels JSON> <daily JSON>: a scheduled main run's leg through its ordinary
+# evidence, the ordinary run's BEP the captured cold shape.
+ready() {
+  event=schedule ref=refs/heads/main
+  select_leg "$1" "$2" "$3" "$4"
+  leg validate "$1" "$2"
+  leg service "$1" "$2"
+  export STUB_ORDINARY_BEP="$shapes/cold/bep.json" STUB_FRESH_BEP="$shapes/cold/bep.json"
+  export LEGION_RUN_FUZZ_ITERS='' LEGION_KEPT_PROPERTY_RUNS=''
+  leg ordinary "$1" "$2"
+  leg evidence "$1" "$2" ordinary
+}
+
+new_case "the daily pair: one fresh run and one comparator call over the whole set"
+ready test-arm64 1 '["//:pass_test", "//:reports_test"]' '["//:pass_test", "//:reports_test"]'
+leg daily test-arm64 1
+check "exits 0" "$(is "$status" 0)"
+check "writes the set" "$(is "$(cat "$temp/leg/daily/set.txt")" "//:pass_test
+//:reports_test")"
+check "the fresh run reads the frozen file and no cached result, and writes its own BEP" \
+  "$(has "$calls" "--bazelrc=$temp/runtime.bazelrc test --config=ci --nocache_test_results --noremote_accept_cached --noremote_upload_local_results --build_event_json_file=$temp/leg/fresh/bep.json --nobuild_event_json_file_path_conversion --nozip_undeclared_test_outputs --target_pattern_file=$temp/leg/daily/set.txt")"
+check "one fresh run" "$(is "$(count "$calls" "--build_event_json_file=$temp/leg/fresh/bep.json")" 1)"
+check "the fresh run's environment holds the step's empty fuzz and property values" \
+  "$(is "$(count "$calls" "env LEGION_RUN_FUZZ_ITERS= LEGION_KEPT_PROPERTY_RUNS=")" 2)"
+check "records the fresh run's status" "$(is "$(cat "$temp/leg/fresh/status")" 0)"
+check "keeps the fresh run's evidence" "$(is "$(wc -l < "$temp/leg/fresh/test-results.jsonl" | tr -d ' ')" 3)"
+check "one comparator call, a --target for each label of the set" \
+  "$(has "$calls" "--bazelrc=$temp/runtime.bazelrc run --config=ci //tools/bazelci/cmd/bazel-cache -- daily --cached-bep $temp/leg/ordinary/bep.json --fresh-bep $temp/leg/fresh/bep.json --suite test-arm64-1 --target //:pass_test --target //:reports_test --artifacts $temp/leg/daily")"
+check "only one" "$(is "$(count "$calls" "bazel-cache -- daily")" 1)"
+check "records the comparator's status and output" \
+  "$(is "$(cat "$temp/leg/daily/status") $(count "$(cat "$temp/leg/daily/comparison.txt")" "same //:")" "0 2")"
+leg verdict test-arm64 1
+check "verdict exits 0" "$(is "$status" 0)"
+check "verdict judges the fresh run over the set" \
+  "$(has "$calls" "--bazelrc=$temp/runtime.bazelrc run --config=ci //tools/bazelci/cmd/bazel-cache -- verdict --command test --requested $temp/leg/daily/set.txt $temp/leg/fresh/bep.json")"
+
+new_case "a comparator difference fails the leg verdict"
+ready test-arm64 1 '["//:pass_test"]' '["//:pass_test"]'
+export STUB_DAILY_EXIT=1
+leg daily test-arm64 1
+check "the daily step exits 0" "$(is "$status" 0)"
+check "records 1" "$(is "$(cat "$temp/leg/daily/status")" 1)"
+leg verdict test-arm64 1
+check "verdict exits 1" "$(is "$status" 1)"
+check "names the comparator's status" "$(contains "$err" "the daily comparator's status is 1, not 0")"
+
+new_case "an empty daily set writes its record, runs nothing, and owes no comparison"
+ready test-x86_64 2 '["//:pass_test"]' '[]'
+leg daily test-x86_64 2
+check "exits 0" "$(is "$status" 0)"
+check "leg/daily/empty names the leg and its part" \
+  "$(is "$(jq -c '[.leg, .part, .labels]' "$temp/leg/daily/empty")" "[\"test-x86_64-2\",\"$temp/ci-targets/parts/test-x86_64-2.txt\",[\"//:pass_test\"]]")"
+check "no fresh run" "$(is "$(count "$calls" "/fresh/")" 0)"
+check "no comparator call" "$(is "$(count "$calls" "bazel-cache -- daily")" 0)"
+leg verdict test-x86_64 2
+check "verdict exits 0" "$(is "$status" 0)"
+check "verdict reads the record as no comparison owed" "$(contains "$out" "no daily comparison owed")"
+
+new_case "the daily step refuses to start on a runtime.bazelrc changed since its freeze"
+ready test-arm64 1 '["//:pass_test"]' '["//:pass_test"]'
+chmod u+w "$temp/runtime.bazelrc"
+printf 'test:ci --test_env=LATE=1\n' >> "$temp/runtime.bazelrc"
+leg daily test-arm64 1
+check "exits 1" "$(is "$status" 1)"
+check "names the change" "$(contains "$err" "$temp/runtime.bazelrc changed since the service step froze it")"
+check "no fresh run" "$(is "$(count "$calls" "/fresh/")" 0)"
+leg verdict test-arm64 1
+check "verdict exits 1" "$(is "$status" 1)"
+check "names the missing pair" "$(contains "$err" "a daily pair is owed and the daily step left neither")"
+
+new_case "a scheduled main run whose daily step never ran fails the leg verdict"
+ready test-arm64 1 '["//:pass_test"]' '["//:pass_test"]'
+leg verdict test-arm64 1
+check "verdict exits 1" "$(is "$status" 1)"
+check "names the missing pair" "$(contains "$err" "a daily pair is owed and the daily step left neither $temp/leg/daily/empty nor its set")"
+
+new_case "after a failed ordinary run the pair still runs"
+export STUB_ORDINARY_EXIT=1
+ready test-arm64 1 '["//:pass_test"]' '["//:pass_test"]'
+leg daily test-arm64 1
+check "exits 0" "$(is "$status" 0)"
+check "the ordinary status is kept" "$(is "$(cat "$temp/leg/ordinary/status")" 1)"
+check "the fresh run and the comparator ran" \
+  "$(is "$(count "$calls" "--build_event_json_file=$temp/leg/fresh/bep.json") $(count "$calls" "bazel-cache -- daily")" "1 1")"
+
+# ------------------------------------------------------------------------- prepare and usage
+
+new_case "prepare publishes @bun_checkout for a part that holds a bun_checkout test"
+select_leg test-arm64 1 '["//:pass_test"]' '[]' '.legs["test-arm64"]["1"].bun_checkout = true'
+leg prepare test-arm64 1
+check "exits 0" "$(is "$status" 0)"
+check "publishes through Bazel, and runs no other Bazel command" "$(is "$calls" "run --config=ci //bazel/tools:publish_bun_checkout")"
+
+new_case "a job, leg or argument count it does not know is a usage error"
+select_leg test-arm64 1 '[]'
+leg verdict test-gpu 1
+check "an unknown job exits 2" "$(is "$status" 2)"
+leg verdict test-arm64 0
+check "leg 0 exits 2" "$(is "$status" 2)"
+leg evidence test-arm64 1
+check "evidence without its run exits 2" "$(is "$status" 2)"
+leg sweep test-arm64 1
+check "an unknown subcommand exits 2" "$(is "$status" 2)"
+check "names the usage" "$(contains "$err" "usage: ci-leg.sh validate|prepare|service|ordinary|daily|verdict <job> <leg>")"
+
+summary "ci-leg.sh validates the selection, freezes runtime.bazelrc, runs the leg and reads its verdict"
