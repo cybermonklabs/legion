@@ -1,0 +1,27 @@
+load("//bazel/go:defs.bzl", "go_library")
+
+go_library(
+    name = "legiontest",
+    srcs = [
+        "daemon.go",
+        "fixtures.go",
+    ],
+    importpath = "github.com/sjawhar/legion/daemon/internal/app/legiontest",
+    visibility = ["//packages/daemon:__subpackages__"],
+    deps = [
+        "//packages/daemon/internal/api",
+        "//packages/daemon/internal/appauth",
+        "//packages/daemon/internal/claim",
+        "//packages/daemon/internal/config",
+        "//packages/daemon/internal/controller",
+        "//packages/daemon/internal/dispatch",
+        "//packages/daemon/internal/dispatch/dispatchtest",
+        "//packages/daemon/internal/ghrepo",
+        "//packages/daemon/internal/record",
+        "//packages/daemon/internal/registry",
+        "//packages/daemon/internal/runtime",
+        "//packages/daemon/internal/supervise",
+        "@com_github_jackc_pgx_v5//:pgx",
+        "@com_github_jackc_pgx_v5//pgconn",
+    ],
+)
