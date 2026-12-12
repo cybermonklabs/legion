@@ -1,11 +1,19 @@
 # A control of h-v-counters, the owed-age-plus-thirty entry of the counters-values patches:
-# runs/h-v-counters.yaml with the build control controls/h-v-counters-owed-age-plus-thirty.patch
-# on the head's listener, which serves envoy_session_delivery_owed_oldest_seconds 30 seconds older
-# than the oldest owed message. For the messages owed to the live and the unresponsive recipients
-# keep_owed_recipient holds, that series then leaves its 2 seconds, and counters.owed-age fails,
-# with counters.series, its aggregate. It repeats runs/h-v-counters.yaml's schedule, its
-# listener's tags [envoyharnessrefusal], settings and flags among them
-# (TestEachCountersControlRepeatsItsBaseRunsSchedule). COUNTERS.md, "The checks of side B".
+# runs/h-v-counters.yaml's schedule, whole, with the build control
+# controls/h-v-counters-owed-age-plus-thirty.patch on the head's listener. The head's
+# served-series list holds envoy_session_delivery_owed_oldest_seconds and no read counter, so the
+# comparison holds the gauge to the framed rule, and the patch adds 30 seconds on that rule's path,
+# the age of the oldest message a relay framed and saw no completion for, whenever one is owed.
+# keep_owed_recipient keeps a live recipient owing 3 messages from the second phase's start and a
+# held recipient that reads unresponsive and owes the messages of sends_unresponsive and
+# fanout_unresponsive; neither answers a frame, so the samples of both states compare a nonzero
+# age with both ends of the range one message, and the change moves each of them past its
+# 2 seconds. The record shows those moved samples, and counters.owed-age fails, with
+# counters.series, its aggregate; a record of this run that moved no compared sample reads
+# counters.owed-age incomplete, so the control fails as a control. It repeats
+# runs/h-v-counters.yaml's schedule, its listener's tags [envoyharnessrefusal], settings and flags
+# among them (TestEachCountersControlRepeatsItsBaseRunsSchedule). COUNTERS.md, "The checks of
+# side B" and "The oldest owed age".
 checks: [h-v-counters]
 driver: listener
 executor: load
@@ -17,12 +25,12 @@ builds:
   - program: listener
     commit: head
     tags: [envoyharnessrefusal]
-    controls: [controls/h-v-counters-owed-age-plus-thirty.patch]
     settings:
       ENVOY_SESSION_GONE_HORIZON: 14m30s
       ENVOY_SESSION_REAP_INTERVAL: 10s
     flags:
       roleKeepWindowBuild: 30s
+    controls: [controls/h-v-counters-owed-age-plus-thirty.patch]
   - program: dispatch
     commit: head
 programs:

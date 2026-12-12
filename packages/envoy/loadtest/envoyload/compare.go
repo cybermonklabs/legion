@@ -10,9 +10,10 @@ package envoyload
 // Other files of side B add to it, never beside it: each gives its harness values (HarnessValue)
 // to CompareSeries from its own source (receipts.go the split, the open receipts and the machine
 // moves; binding.go R1's binding count; api_*.go the API classes; census_compare.go the census;
-// binding_gauges.go the fresh contributions), registers the rule of each evidence class it owns
-// (RegisterEvidenceClassRule), fills its section of the record (ComparisonRecord) and registers
-// the reader of each clause that section decides (judge_counters.go, RegisterCountersClauseReader).
+// binding_gauges.go the fresh contributions; owed_age.go the oldest owed age), registers the rule
+// of each evidence class it owns (RegisterEvidenceClassRule), fills its section of the record
+// (ComparisonRecord) and registers the reader of each clause that section decides
+// (judge_counters.go, RegisterCountersClauseReader).
 
 import (
 	"bytes"
@@ -61,6 +62,9 @@ const (
 	// ClassPresenceBacklogBound is the presence backlog's class: exactly 0 while the stream holds
 	// no deleted message, else at most the owed messages at or above its first sequence.
 	ClassPresenceBacklogBound ComparisonClass = "presence-backlog-bound"
+	// ClassOwedAge is the oldest owed age's class: each 10-second sample of a recipient state
+	// within 2 s of the range or the expected age of the rule the build serves.
+	ClassOwedAge ComparisonClass = "owed-age"
 )
 
 // RowVerdict is a row's verdict (comparison-v1's $defs.verdict).
@@ -124,6 +128,7 @@ var classOwners = map[ComparisonClass]string{
 	ClassReaderValidatedMetadata:  "api_cuts.go",
 	ClassNativeOperationEvent:     "api_operations.go",
 	ClassOwnHeadJSourceProof:      "api_proof.go",
+	ClassOwedAge:                  "owed_age.go",
 }
 
 // classTolerance is the tolerance each class holds a row to.
@@ -132,7 +137,7 @@ func classTolerance(class ComparisonClass) Tolerance {
 	case ClassOrdinaryCounter, ClassReceiptEndBound, ClassOpenGaugeBound, ClassCountGauge, ClassHistogramCountSum,
 		ClassCommittedMaximum, ClassBindingFreshContribution:
 		return Tolerance{Kind: ToleranceRelative, Value: new(relativeTolerance)}
-	case ClassTimeGauge:
+	case ClassTimeGauge, ClassOwedAge:
 		return Tolerance{Kind: ToleranceSeconds, Value: new(timeGaugeTolerance)}
 	case ClassHistogramBucket:
 		return Tolerance{Kind: ToleranceObservations, Value: new(bucketTolerance)}
@@ -484,7 +489,7 @@ const (
 	srcBindingMoves     = "R1's rule applied to the bind records and the relay starts joined to them by bind_id, each record checked against the harness's reads (H10, binding moves; binding.go)"
 	srcNoOtherMove      = "the harness makes and observes no move of another kind than machine and binding: 0"
 	srcAwaiting         = "the frames the transcripts show sent with no receipt yet, at the scrape's time"
-	srcOwedAge          = "the transcripts' oldest owed message by recipient state, against the harness's clock at the scrape's 10-second sample"
+	srcOwedAge          = "the messages owed to each recipient state by the rule the build serves, at each 10-second sample against the harness's clock: under the framed rule those a running relay sent, from the harness's subscription on the deliver subjects joined to the relay log records, with no acknowledgement, done or removal seen; under the full rule the harness's oldest owed message where the read the sample serves lies in a window in which it did not change (owed_age.go)"
 	srcPresence         = "the transcripts' owed messages and the harness's stream reads at the scrape's time: none waits while the stream holds no deleted message, else at most the owed messages above its first sequence"
 	srcMissingConsumer  = "each consumer the harness deleted (restart_lost, repair_at_confirm), with its delete's answer, its deleted advisory and whether the listener logged the missing-consumer line"
 	srcRestartSum       = "each session consumer's creations after its first, from the servers' consumer advisories (durables.go, SessionRestarts)"
@@ -564,7 +569,7 @@ var seriesInventory = func() []ComparatorRow {
 		l("envoy_session_relay_moves_total", "counter", ClassOrdinaryCounter, FleetSum, srcBindingMoves).with("kind", "binding").clauses("counters.no-move", "events.binding-rule", "probe.moves"),
 		l("envoy_session_relay_moves_total", "counter", ClassOrdinaryCounter, FleetSum, srcNoOtherMove).with("kind", "other").clauses("counters.no-move", "probe.moves"),
 		l("envoy_session_delivery_awaiting_receipt", "gauge", ClassCountGauge, FleetSum, srcAwaiting).clauses("counters.awaiting"),
-		l("envoy_session_delivery_owed_oldest_seconds", "gauge", ClassTimeGauge, FleetMaximum, srcOwedAge).clauses("counters.owed-age"),
+		l("envoy_session_delivery_owed_oldest_seconds", "gauge", ClassOwedAge, FleetMaximum, srcOwedAge).clauses("counters.owed-age"),
 		l("envoy_session_delivery_presence_backlog", "gauge", ClassPresenceBacklogBound, FleetSum, srcPresence),
 		l("envoy_registrations_refused_total", "counter", ClassOrdinaryCounter, FleetSum, srcRefusalEvents).clauses("counters.refusal-causes"),
 		l("envoy_sessions_without_consumer", "gauge", ClassCountGauge, FleetSum, srcMissingConsumer).clauses("counters.missing-consumer"),
@@ -1989,6 +1994,7 @@ type ComparisonRecord struct {
 	Census         json.RawMessage   `json:"census"`
 	BindingGauges  json.RawMessage   `json:"binding_gauges"`
 	Probe          json.RawMessage   `json:"probe"`
+	OwedAge        json.RawMessage   `json:"owed_age"`
 	Minutes        []MinuteReading   `json:"minutes"`
 	RoleSends      *RoleSendLog      `json:"role_sends"`
 	Cardinality    *Cardinality      `json:"cardinality"`
@@ -2008,7 +2014,8 @@ var jsonNull = json.RawMessage("null")
 func NewComparisonRecord(checks, observers []string, beforeCounters bool) *ComparisonRecord {
 	return &ComparisonRecord{Schema: comparisonSchema, Checks: slices.Clone(checks), Observers: slices.Clone(observers), BeforeCounters: beforeCounters,
 		Series: []SeriesRow{}, Alerts: []AlertRow{}, NotAvailable: []NotAvailableRow{},
-		Receipts: jsonNull, Binding: jsonNull, NeverRelayed: jsonNull, API: jsonNull, Census: jsonNull, BindingGauges: jsonNull, Probe: jsonNull}
+		Receipts: jsonNull, Binding: jsonNull, NeverRelayed: jsonNull, API: jsonNull, Census: jsonNull, BindingGauges: jsonNull, Probe: jsonNull,
+		OwedAge: jsonNull}
 }
 
 // Extension is the record as results.json's comparison object.

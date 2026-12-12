@@ -32,7 +32,7 @@ Side B fills side A's registries and writes files of its own; it edits no side A
 | The setup hooks of `workload.go` (`RegisterSetupHook`, `SetupContext`), which run once in every load run before any session starts | `plant_gap`'s setup, which returns at once in a run whose phases name no `plant_gap` | `events_counters.go` |
 | The event bracket hooks of `events.go` (`RegisterEventBracketHook`), which run around every event `RunEvent` makes | The stream reader's readings just before and just after each event of a run of the observer `counters` whose stream reader reads, kept in the event's record | `stream_reader.go` |
 | The run-file rule registry of `run.go`, and a run file's `knobs` | Side B's run rules and its knobs `census_case`, `gauge_case` and `probe_stops` ("Run rules of side B") | `run_rules_counters.go`; `api_proof_job.go` (the rule `api-accounting`) |
-| The check, clause and copy-kind registries of `judge.go`, and `clauses.go` | The verdicts of side B's clauses; the copy kinds `own-moves`, `branch-none`, `zero-delivered`, `added-same` and `drop-move-kind`; the reader copies under `controls/` | `judge_counters.go`, `compare.go`, `receipts.go`, `binding.go`, `durables.go`, `api_cuts.go`, `api_compare.go`, `api_operations.go`, `api_proof.go`, `census_compare.go`, `binding_gauges.go` |
+| The check, clause and copy-kind registries of `judge.go`, and `clauses.go` | The verdicts of side B's clauses; the copy kinds `own-moves`, `branch-none`, `zero-delivered`, `added-same` and `drop-move-kind`; the reader copies under `controls/` | `judge_counters.go`, `compare.go`, `receipts.go`, `binding.go`, `durables.go`, `api_cuts.go`, `api_compare.go`, `api_operations.go`, `api_proof.go`, `census_compare.go`, `binding_gauges.go`, `owed_age.go` |
 | The executor registry and the external-test primitive (README, "External tests") | The executor `api_accounting` and its finalizer `api_accounting.proof` | `api_proof_job.go` |
 | The finalizer hook of `results.go` | The never-relayed admission and the comparison of every shutdown `relay_end` (the counters observer's finalizer `counters.shutdown_relay_end`, `ShutdownRelayEndFinalizer`), after every `process_output` manifest and before the one `results.json` | `r7_evidence.go`, `receipts.go` |
 | The object `comparison` of `results.json`, an extension object | The field contract of "The comparison record" and its schema | `testdata/comparison-v1.schema.json` |
@@ -106,7 +106,8 @@ Each value a check compares comes from a source outside the program that serves 
 | Moves of kind `machine` | The moves the harness caused and observed, each with its kind from the machine id and process id of the relay log records of the two relays. |
 | Moves of kind `binding` | R1's rule applied to the bind records and the relay starts joined to them by `bind_id`, each record checked against the harness's reads ("Binding moves"); the harness's true, false and missed `binding` moves reported beside, not judged. |
 | The move excess | The harness's sum of k − 1 over the pairs of a session and a stored message with an ordinary receipt ("The move excess"). |
-| Frames waiting for a receipt, the age of the oldest owed message, by recipient state | The transcripts and the harness's clock, at the scrape's time. The two recipients of `keep_owed_recipient`, one held unresponsive and one live that keeps its heartbeats, read every frame and answer none, so the messages owed to them stay owed until the settle. |
+| Frames waiting for a receipt | The transcripts and the harness's clock, at the scrape's time. |
+| The age of the oldest owed message, by recipient state | By the rule the build serves ("The oldest owed age"): the framed rule's messages from the harness's own subscription on each session's deliver subject, joined to their relays by the relay log records, with the acknowledgement tap, the sessions' `done` replies and the stream reader's removals; the full rule's from the harness's own record of the messages each session is owed; each against the harness's clock at the driver's 10-second scrapes. The two recipients of `keep_owed_recipient`, one held unresponsive and one live that keeps its heartbeats, read every frame and answer none, so the messages owed to them stay owed until the settle. |
 | Sessions without a consumer, consumer restarts | Each consumer the harness deleted (`restart_lost`, `repair_at_confirm`), with its delete's answer, its deleted advisory and whether the listener logged the missing-consumer line; each session consumer's creations after its first, from the servers' consumer advisories. |
 | The lifecycle counts `envoy_sends_unresponsive_total`, `envoy_fanout_unresponsive_skipped_total`, `envoy_sessions_reaped_total` | The stated events the harness made: `sends_unresponsive`'s sends to a recipient the registry reads unresponsive, less their duplicates; `fanout_unresponsive`'s messages on the one topic such a recipient follows; the sessions `reap_sessions` silenced and then saw the registry read gone, with their consumers' `DELETED` advisories. |
 | Recipients, stored size and stored identities by family and kind | An independent ordered stream consumer and deliberately scripted recipient sets; the stored-row exclusions and actual-subject positive controls of H10B; never a cloned eligibility function or a value derived from a metric. |
@@ -172,7 +173,8 @@ A gauge is also exercised when any of the driver's 10-second scrapes reads it ab
 | --- | --- |
 | `ordinary-counter` | within 1% |
 | `receipt-end-bound`, `open-gauge-bound` | the lower and the upper bound each within 1%, at each end |
-| `time-gauge` (times and ages) | within 2 s, at its 10-second sample |
+| `time-gauge` (times) | within 2 s, at its 10-second sample |
+| `owed-age` | `envoy_session_delivery_owed_oldest_seconds` of `live` and `unresponsive`: each 10-second sample the rule of the build compares within 2 s of its range, or of its expected age ("The oldest owed age"); a row with no compared sample is incomplete; `other`, no recipient state, within 2 s of 0 |
 | `count-gauge` (frames waiting for a receipt; H10C's live-session and role counts of fresh contributing processes) | within 1% |
 | `ack-floor-position` | equal to the independent consumer-info floor at the same settle point |
 | `presence-backlog-bound` | `envoy_session_delivery_presence_backlog`: exactly 0 while the harness's stream read at the scrape's time shows no deleted message (`num_deleted` 0); otherwise from 0 to the owed messages at or above the stream's first sequence, since the presence observer reads at most 256 of them each cycle and the rest wait ("The presence observer" of `docs/architecture.md`); a missing stream read is incomplete |
@@ -230,6 +232,42 @@ The reader cases' identity, reset, erasure and freshness properties are exact; n
 - **`redeliver`.**
   Marked `no-outside-count`, with its measured value and its reason.
   A `redeliver` restart moves neither `lost` nor `repair` on a correct build, so a window needs no condition on paused relays; `runs/controls/counters-redeliver-as-lost.yaml` proves a build that counts one as `lost` fails.
+
+### The oldest owed age
+
+`owed_age.go` compares `envoy_session_delivery_owed_oldest_seconds{recipient_state}` by the rule the build under test serves, at each of the driver's 10-second scrapes, and fills `comparison.owed_age`.
+The served value of a sample is the maximum across the listener processes that have not ended, as the series' aggregation is; the edge listener's value is listed, left out of it, and no run places a consumer-delivery session on the edge listener.
+A process that has not ended with no scrape in the round, or no value of the state, leaves the sample not compared.
+
+- **Which rule.**
+  The listener's served-series list at the build's commit, `cmd/listener/testdata/served-series.txt`, chooses it: a list that holds the counter of the gauge's reads by result, which the build's `docs/architecture.md` names, serves the full gauge (`full`); a list that holds the gauge and not that counter, as this head's does, serves the framed gauge (`framed`).
+  The listener's metrics confirm the choice: under the full gauge a scrape serves the read counter, since it appears after the first read; under the framed gauge the scrapes serve the gauge and no read counter.
+  A list that cannot be read, holds neither, or that the metrics disagree with, or a run with no scrape to confirm it, is `not_compared`, every sample listed with the reason, and never compared by the framed rule.
+  `comparison.owed_age.build` gives the commit, the series that chose the rule, the rule, and the read counter and read deadline the docs give.
+
+- **The framed gauge.**
+  It ages the messages a running relay sent and has not seen completed, from each message's stored time.
+  The harness keys each message by its relay, session, stream identity and stored sequence, across every frame of it: a frame the harness's own subscription on the session's deliver subject took, with its `Envoy-Stream-Id`, `Envoy-Stream-Seq` and `Envoy-Stored-At` headers, given the relay live, at the frame's time, in the process whose connection subscribes its reply inbox, as receipts are given theirs.
+  A frame to an absent recipient is sent though the session reads nothing.
+  An acknowledgement of any of its frames (`+ACK`, `+NXT`, `+TERM`), joined by the acknowledgement tap to the relay live in the process that pulled the delivery, takes the message out of both ends, since the relay takes the `done` before it acknowledges; a `done` on any of its frames takes it out of the low end; a removal the stream reader observed takes it out of the low end at once and leaves it in the high end while its relay runs; the relay's end takes it out of both.
+  The low end is the age of the oldest such message of a relay that has not ended with no `done`, no removal and no acknowledgement; the high end the oldest with no acknowledgement; each of a session's messages counts under its registry state, `live` as `live` and any other state as `unresponsive`.
+  The gauge lies within the range, each end widened by 2 seconds.
+  After a gap in the harness's subscription, or a reconnect of a listener's connection, no sample is compared while a relay that ran during it, of that listener for a reconnect, has not ended; a `done` that answers a frame the subscription did not take, an acknowledgement the tap cannot join, a frame no relay takes, and a session whose registry state is unknown each leave the sample not compared while its relay runs.
+
+- **The full gauge.**
+  It ages the oldest message Envoy owes a live or an unresponsive session, sent or not, from the harness's own record of the messages each session is owed; a gone session adds nothing.
+  With D the read deadline the build's docs give, S1 a sample and S0 the one before it, S1 is compared only where each listener process that has not ended, the edge listener aside, counted at least one complete read and no incomplete read between them by the read counter, and the harness's oldest owed message of the state was one message from S0 less D through S1, with no session that owed a message changing its registry state in that time.
+  There the gauge is that message's age at S1's scrapes, within 2 seconds.
+  Where the docs give no deadline, no sample is compared, and the record says why.
+
+- **Enough evidence.**
+  `counters.owed-age` reads each sample again from its values: a compared sample outside its range fails.
+  `h-v-counters` needs at least 5 compared samples of each of `live` and `unresponsive`, each with a nonzero expected age, and under the framed rule each with both ends of its range at one message; the clause fails below it, and a comparison of zero with zero is no evidence.
+  Other checks compare each sample, and `comparison.owed_age.counts` gives the count of each state.
+
+- **The control.**
+  `controls/h-v-counters-owed-age-plus-thirty.patch` adds 30 seconds to the gauge on the path the build's rule selects, the framed rule's at this head.
+  In its run, `runs/controls/counters-values-owed-age-plus-thirty.yaml`, the record must show at least one compared sample with a message owed whose served value the change moved above its range: then `counters.owed-age` fails; a record that moved none reads it incomplete, and the control fails as a control.
 
 ### The relay log records
 
@@ -1375,6 +1413,7 @@ The three schemas refer to each other by their `$id` (`urn:envoyload:comparison-
 | `census` | the authoritative committed records, each program's observations, per-identity completion, segments and resets | `census_evidence.go`, `census_compare.go`, `settle.go` |
 | `binding_gauges` | each process generation's positive evidence, results that refresh nothing, metric-clock moves, expected and served contributions, and the unchanged checks | `binding_gauges.go`, `binding_gauge_cases.go` |
 | `probe` | the pacer's generations and moves, the stops P1 to P5, the run's evaluator's intervals, and each path's sends, receipts and overdue counts from the probe's lines | `probe_clock.go`, `probe_control.go` |
+| `owed_age` | the rule the build serves, with its commit, the series that chose it, and the read counter and read deadline its docs give; the run's controls; each 10-second sample of `live` and `unresponsive`: its time, state and rule, the served maximum and each listener process's part in it, the range's ends and the message of each, or the full gauge's expected message, whether it is compared, its verdict and why; and the counts by state; `counters.owed-age` is read from the samples' values ("The oldest owed age") | `owed_age.go` |
 | `minutes` | each minute window of each per-minute reading: the reading, the window, the labels, the served increase, the harness's count, the class, tolerance and verdict | `compare.go` |
 | `role_sends` | whether every listener output was read whole, each role send the harness made with its matched log line or none, and each line no send is matched to | `compare.go` |
 | `cardinality` | the two phases with their live sessions and the values the harness offered of each label kept whole, and each program's metric with its series count in each and each series the second added, its labels and the rule that passed each | `compare.go`; the comparison writer fills each phase's `offered` from the run's own script, the values its drivers offered of every label kept whole, and a value it does not write passes no rule |
@@ -1413,6 +1452,8 @@ Downstream readings of the move excess, of the moves and of the API attribution,
 - `comparison.census.authoritative[].baseline_sequence`, `.baseline_written_at`, `.committed_uncounted`, `.nonce`, `comparison.census.segments[].start`, `.uncounted_max`, `.unknown_history_before`, `comparison.census.resets[]`
 
 - `comparison.binding_gauges.processes[].expected[]`, `.samples[]`
+
+- `comparison.owed_age.build.commit`, `.build.rule`, `.build.deciding_series`, `.samples[].at`, `.samples[].state`, `.samples[].rule`, `.samples[].served`, `.samples[].low_s`, `.samples[].high_s`, `.samples[].low_message`, `.samples[].high_message`, `.samples[].expected_message`, `.samples[].compared`, `.samples[].verdict`, `.samples[].reason`, `.counts`
 
 - `comparison.minutes[].reading`, `.from`, `.to`, `.labels`, `.program_value`, `.harness_value`, `.verdict`
 

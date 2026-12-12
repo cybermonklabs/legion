@@ -19,6 +19,7 @@
     "census",
     "binding_gauges",
     "probe",
+    "owed_age",
     "minutes",
     "role_sends",
     "cardinality"
@@ -44,6 +45,7 @@
     "census": { "oneOf": [{ "type": "null" }, { "$ref": "#/$defs/census" }] },
     "binding_gauges": { "oneOf": [{ "type": "null" }, { "$ref": "#/$defs/binding_gauges" }] },
     "probe": { "oneOf": [{ "type": "null" }, { "$ref": "#/$defs/probe" }] },
+    "owed_age": { "oneOf": [{ "type": "null" }, { "$ref": "#/$defs/owed_age" }] },
     "minutes": { "oneOf": [{ "type": "null" }, { "type": "array", "items": { "$ref": "#/$defs/minute_reading" } }] },
     "role_sends": { "oneOf": [{ "type": "null" }, { "$ref": "#/$defs/role_sends" }] },
     "cardinality": { "oneOf": [{ "type": "null" }, { "$ref": "#/$defs/cardinality" }] }
@@ -134,7 +136,8 @@
         "reader-validated-metadata",
         "native-operation-event",
         "own-head-j-source-proof",
-        "no-outside-count"
+        "no-outside-count",
+        "owed-age"
       ]
     },
     "series_row": {
@@ -1750,6 +1753,117 @@
         "sent_at": { "$ref": "#/$defs/time" },
         "at": { "$ref": "#/$defs/nullable_time" },
         "result": { "type": "string" }
+      }
+    },
+    "owed_message": {
+      "$comment": "A message a sample's range end or expectation names: its relay (null under the full rule, whose messages need not have been sent), its session, stream identity, stored sequence and stored time on the server's clock.",
+      "type": "object",
+      "required": ["relay_id", "session_id", "stream_id", "stream_seq", "stored_at"],
+      "properties": {
+        "relay_id": { "type": ["string", "null"] },
+        "session_id": { "type": "string", "minLength": 1 },
+        "stream_id": { "type": "string", "minLength": 1 },
+        "stream_seq": { "$ref": "#/$defs/count" },
+        "stored_at": { "$ref": "#/$defs/time" }
+      }
+    },
+    "nullable_owed_message": { "oneOf": [{ "type": "null" }, { "$ref": "#/$defs/owed_message" }] },
+    "owed_age_count": {
+      "type": "object",
+      "required": ["compared", "qualifying", "not_compared"],
+      "properties": {
+        "compared": { "$ref": "#/$defs/count" },
+        "qualifying": { "$ref": "#/$defs/count" },
+        "not_compared": { "$ref": "#/$defs/count" }
+      }
+    },
+    "owed_age": {
+      "$comment": "The oldest owed age, envoy_session_delivery_owed_oldest_seconds by recipient_state (owed_age.go; COUNTERS.md, \"The oldest owed age\"): the rule the build serves, from its served-series list and confirmed by its listeners' metrics, with the build's commit, the series that chose the rule, and the read counter and read deadline its docs give; the run's controls; each 10-second sample of each recipient state, compared or not with its reason; and the samples' counts by state. The judge decides counters.owed-age from the samples' values, never from a verdict written here.",
+      "type": "object",
+      "required": ["build", "controls", "samples", "counts"],
+      "properties": {
+        "build": {
+          "type": "object",
+          "required": ["commit", "rule", "deciding_series", "read_counter", "read_deadline_s", "reason"],
+          "properties": {
+            "commit": { "type": "string" },
+            "rule": { "enum": ["full", "framed", "not_compared"] },
+            "deciding_series": { "type": ["string", "null"] },
+            "read_counter": { "type": ["string", "null"] },
+            "read_deadline_s": { "type": ["number", "null"], "exclusiveMinimum": 0 },
+            "reason": { "type": ["string", "null"] }
+          },
+          "allOf": [
+            {
+              "$comment": "A build compared by a rule names the series that chose it; a build not compared says why.",
+              "if": { "properties": { "rule": { "const": "not_compared" } }, "required": ["rule"] },
+              "then": { "properties": { "reason": { "type": "string", "minLength": 1 } } },
+              "else": { "properties": { "deciding_series": { "type": "string", "minLength": 1 } } }
+            }
+          ]
+        },
+        "controls": { "type": "array", "items": { "type": "string" } },
+        "samples": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["at", "state", "rule", "served", "processes", "low_s", "high_s", "low_message", "high_message", "expected_message", "compared", "verdict", "reason"],
+            "properties": {
+              "at": { "$ref": "#/$defs/time" },
+              "state": { "enum": ["live", "unresponsive"] },
+              "rule": { "enum": ["full", "framed", "not_compared"] },
+              "served": { "$ref": "#/$defs/nullable_number" },
+              "processes": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "required": ["instance_id", "at", "value", "edge", "counted"],
+                  "properties": {
+                    "instance_id": { "type": "string", "minLength": 1 },
+                    "at": { "$ref": "#/$defs/nullable_time" },
+                    "value": { "$ref": "#/$defs/nullable_number" },
+                    "edge": { "type": "boolean" },
+                    "counted": { "type": "boolean" }
+                  },
+                  "if": { "properties": { "edge": { "const": true } }, "required": ["edge"] },
+                  "then": { "properties": { "counted": { "const": false } } }
+                }
+              },
+              "low_s": { "$ref": "#/$defs/nullable_number" },
+              "high_s": { "$ref": "#/$defs/nullable_number" },
+              "low_message": { "$ref": "#/$defs/nullable_owed_message" },
+              "high_message": { "$ref": "#/$defs/nullable_owed_message" },
+              "expected_message": { "$ref": "#/$defs/nullable_owed_message" },
+              "compared": { "type": "boolean" },
+              "verdict": { "enum": ["pass", "fail", "not_compared"] },
+              "reason": { "type": ["string", "null"] }
+            },
+            "allOf": [
+              {
+                "$comment": "A compared sample has its served maximum and its range; a sample not compared has neither range nor message, and says why.",
+                "if": { "properties": { "compared": { "const": true } }, "required": ["compared"] },
+                "then": { "properties": { "served": { "type": "number" }, "low_s": { "type": "number" }, "high_s": { "type": "number" }, "verdict": { "enum": ["pass", "fail"] } } },
+                "else": {
+                  "properties": {
+                    "low_s": { "type": "null" },
+                    "high_s": { "type": "null" },
+                    "low_message": { "type": "null" },
+                    "high_message": { "type": "null" },
+                    "expected_message": { "type": "null" },
+                    "verdict": { "const": "not_compared" },
+                    "reason": { "type": "string", "minLength": 1 }
+                  }
+                }
+              }
+            ]
+          }
+        },
+        "counts": {
+          "type": "object",
+          "required": ["live", "unresponsive"],
+          "properties": { "live": { "$ref": "#/$defs/owed_age_count" }, "unresponsive": { "$ref": "#/$defs/owed_age_count" } },
+          "additionalProperties": false
+        }
       }
     }
   }

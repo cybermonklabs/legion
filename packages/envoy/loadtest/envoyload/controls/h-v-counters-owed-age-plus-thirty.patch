@@ -1,4 +1,4 @@
-h-v-counters control (runs/controls/counters-values-owed-age-plus-thirty.yaml): the listener serves envoy_session_delivery_owed_oldest_seconds 30 seconds older than the oldest owed message whenever one is owed, so the run must fail counters.owed-age.
+h-v-counters control (runs/controls/counters-values-owed-age-plus-thirty.yaml): on the path the build's rule selects, the framed rule at this head (its served-series list holds the gauge and no read counter), the listener serves envoy_session_delivery_owed_oldest_seconds 30 seconds older than the oldest message a relay framed and saw no completion for, whenever one is owed. The run's record must show a compared sample with a message owed that the change moved, and counters.owed-age fails; a record that moved none reads counters.owed-age incomplete, and the control fails as a control.
 diff --git a/packages/envoy/cmd/listener/delivery_outcomes.go b/packages/envoy/cmd/listener/delivery_outcomes.go
 index c7b8c54..c430811 100644
 --- a/packages/envoy/cmd/listener/delivery_outcomes.go
