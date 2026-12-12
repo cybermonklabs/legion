@@ -300,8 +300,14 @@ Biome formats, lints and organizes the copies as it does every file of `src/`, a
     Its existing fine-pointer, two-editor selectionchange and mouse-overrides-coarse rows run the frame before reading the position.
     The fine-pointer row's name, "fine-pointer selections still appear immediately above their selection", becomes "fine-pointer selections show immediately and are positioned above their selection in the next frame", since the position now comes in the next frame.
 
-82. The selection bar's host, and the words a press of Define hands its host.
+82. The selection bar's host, rebuild focus and pending Comment outcome, and the words a press of Define hands its host.
     `src/dispatch-action-bar.ts`'s constructor puts its bar where the view's bar stands through `placeActionBar` from legion's own `./action-bar-host`, in place of appending it beside the editable, and `destroy` takes it out through what that call answers, in place of removing it.
+    After building its own buttons, the constructor takes a same-task, view-scoped focus request through `takeActionBarFocus` from that module and runs its ordinary `update` if one exists.
+    The fine-pointer update and the existing touch-settlement callback call the returned hand-off only after showing the bar, so it can focus the matching visible, enabled button without changing when a touch selection settles.
+    `placeActionBar`'s cleanup captures the old focused button's label before removal; the controller owns the one-use restoration callback, its bar, buttons and listeners.
+    `hideBar` drops an unfulfilled hand-off, so a later selection cannot revive it.
+    `runAction` removes a rejected provisional Comment through legion's existing `removeRecordMark` from `./record-mark-retype`, which removes that exact id's spans even while the comment body is empty; upstream's `deleteMark` cannot see an empty-body Comment.
+    The Suggest and Ask rejection paths are unchanged.
     Its `act` hands `onDefine` the DOM range of the words it defines, built through `view.domAtPos` from the range `act` validated; `ActionBarOptions.onDefine` takes that range, and the module's doc comment says so and names `./action-bar-host.ts`.
     `src/lib.ts`'s `CreateProofEditorOptions.onDefine` takes the same range, and its handle and its construction gain `setActionBarHost`, routed through that module's `setActionBarHost`, which keeps the host for the view, so the bar of each controller a change of the plugin set builds stands there too, and puts the bar back beside the editable for `null`; `destroy` releases the host before destroying the view.
     `tests/action-bar-host.test.ts` and `tests/define-selection.test.ts` hold both.

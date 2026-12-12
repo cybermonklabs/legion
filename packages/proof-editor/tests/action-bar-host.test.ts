@@ -1,10 +1,11 @@
-import { expect, test } from "bun:test";
+import { expect, spyOn, test } from "bun:test";
 import { Plugin, TextSelection } from "@milkdown/kit/prose/state";
 import type { EditorView } from "@milkdown/kit/prose/view";
+import { until } from "@legion/test-fixtures/wait";
 import type { Window as HappyWindow } from "happy-dom";
 import { prosemirrorToYXmlFragment } from "y-prosemirror";
 import * as Y from "yjs";
-import { placeActionBar, setActionBarHost } from "../src/action-bar-host";
+import { placeActionBar, setActionBarHost, takeActionBarFocus } from "../src/action-bar-host";
 import { constructProofEditor, type MarkAction } from "../src/lib";
 import { createHeadlessProof } from "../src/lib-headless.js";
 import { withDomWindow } from "./dom-window";
@@ -48,6 +49,62 @@ function commentIds(view: EditorView): unknown[] {
  *  destroys the bar's controller and builds the next one. */
 function rebuildPluginViews(view: EditorView): void {
   view.updateState(view.state.reconfigure({ plugins: [...view.state.plugins, new Plugin({})] }));
+}
+
+interface ButtonState {
+  connected: boolean;
+  disabled: boolean;
+  exposed: boolean;
+  tabIndex: number;
+  visible: boolean;
+}
+
+/** Visibility and keyboard reachability at the moment a rebuilt button receives focus. */
+function buttonState(button: HTMLButtonElement): ButtonState {
+  let visible = true;
+  for (let element: HTMLElement | null = button; element !== null; element = element.parentElement) {
+    const style = window.getComputedStyle(element);
+    if (style.display === "none" || style.visibility === "hidden" || style.visibility === "collapse") {
+      visible = false;
+    }
+  }
+  return {
+    connected: button.isConnected,
+    disabled: button.disabled,
+    exposed: button.closest('[hidden], [inert], [aria-hidden="true"]') === null,
+    tabIndex: button.tabIndex,
+    visible,
+  };
+}
+
+/** Rebuilds the real controller with a keyboard-focused button, not a forwarding double. */
+function rebuildWithFocus(view: EditorView, bar: HTMLElement, label: string): HTMLElement {
+  const oldButton = barButton(bar, label);
+  oldButton.focus();
+  expect(document.activeElement === oldButton).toBe(true);
+  const atFocus: ButtonState[] = [];
+  const recordFocus = (event: FocusEvent) => {
+    const button = event.target as HTMLButtonElement;
+    if (button.tagName === "BUTTON" && button.closest(".dispatch-action-bar")) {
+      atFocus.push(buttonState(button));
+    }
+  };
+  document.addEventListener("focusin", recordFocus);
+  try {
+    rebuildPluginViews(view);
+  } finally {
+    document.removeEventListener("focusin", recordFocus);
+  }
+  const [replacement] = bars();
+  if (replacement === undefined) throw new Error("the rebuild drew no bar");
+  const matching = barButton(replacement, label);
+  expect(document.activeElement === matching).toBe(true);
+  expect(replacement === bar).toBe(false);
+  expect(bar.isConnected).toBe(false);
+  const reachable = { connected: true, disabled: false, exposed: true, tabIndex: 0, visible: true };
+  expect(buttonState(matching)).toEqual(reachable);
+  expect(atFocus).toEqual([reachable]);
+  return replacement;
 }
 
 /** An editor of `SENTENCE` constructed in a fresh element of the page and not yet bound, with the
@@ -110,6 +167,7 @@ test("the same bar moves into the host's element and back beside the editable, t
 test("the bar in the host's element acts on the editor's selection, and its action in flight outlives a release, a new host and a rebuild", async () => {
   const actions: MarkAction[] = [];
   const answer = Promise.withResolvers<void>();
+  let settlements = 0;
   await withMarksEditor(
     SENTENCE,
     async ({ handle, view }) => {
@@ -120,34 +178,277 @@ test("the bar in the host's element acts on the editor's selection, and its acti
       if (bar === undefined) throw new Error("the editor drew no bar");
       expect(bar.parentElement === host).toBe(true);
 
-      barButton(bar, "Comment").click();
-      expect(actions.map((action) => action.kind)).toEqual(["comment"]);
-      const written = commentIds(view);
-      expect(written).toHaveLength(1);
+      const dispatch = spyOn(view, "dispatch");
+      try {
+        barButton(bar, "Comment").click();
+        expect(actions.map((action) => action.kind)).toEqual(["comment"]);
+        expect(actions[0]).toMatchObject({ ...RANGE, kind: "comment", quote: "quick brown" });
+        const written = commentIds(view);
+        expect(written).toHaveLength(1);
 
-      handle.setActionBarHost(null);
-      handle.setActionBarHost(host);
-      expect(bars()[0] === bar).toBe(true);
-      rebuildPluginViews(view);
-      // A rebuilt controller uses the host the view keeps.
-      expect(bars()).toHaveLength(1);
-      expect(bars()[0]?.parentElement === host).toBe(true);
-      expect(handle.view === view).toBe(true);
-      expect({ from: view.state.selection.from, to: view.state.selection.to }).toEqual(RANGE);
+        handle.setActionBarHost(null);
+        handle.setActionBarHost(host);
+        expect(bars()[0] === bar).toBe(true);
+        const replacement = rebuildWithFocus(view, bar, "Suggest");
+        // A rebuilt controller uses the host and access the view keeps.
+        expect(bars()).toHaveLength(1);
+        expect(bars()[0]?.parentElement === host).toBe(true);
+        expect(handle.view === view).toBe(true);
+        expect({ from: view.state.selection.from, to: view.state.selection.to }).toEqual(RANGE);
+        expect(view.editable).toBe(true);
+        expect([...replacement.querySelectorAll("button")].every((button) => !button.hidden)).toBe(true);
+        expect(settlements).toBe(0);
 
-      // The action already in flight still settles on the same view, and its mark stays.
-      answer.resolve();
-      await answer.promise;
-      expect(commentIds(view)).toEqual(written);
-      expect(actions).toHaveLength(1);
+        // The action already in flight still settles on the same view, and its mark stays.
+        answer.resolve();
+        await answer.promise;
+        expect(commentIds(view)).toEqual(written);
+        expect(actions).toHaveLength(1);
+        expect(settlements).toBe(1);
+        expect(dispatch.mock.calls.filter(([transaction]) => transaction.docChanged)).toHaveLength(1);
+        expect(bars()).toHaveLength(1);
+        expect(replacement.parentElement === host).toBe(true);
+        expect(handle.view === view).toBe(true);
+        expect({ from: view.state.selection.from, to: view.state.selection.to }).toEqual(RANGE);
+        expect(view.editable).toBe(true);
+      } finally {
+        dispatch.mockRestore();
+      }
     },
     {
       onMarkAction: (action) => {
         actions.push(action);
-        return answer.promise;
+        return answer.promise.then(() => {
+          settlements += 1;
+        });
       },
     }
   );
+});
+
+test("a rejected action rolls back its mark once after rebuilding with matching-button focus", async () => {
+  const actions: MarkAction[] = [];
+  const answer = Promise.withResolvers<void>();
+  const rejection = new Error("composer closed");
+  let pending: Promise<void> | undefined;
+  let settlements = 0;
+  const warn = spyOn(console, "warn").mockImplementation(() => {});
+  try {
+    await withMarksEditor(
+      SENTENCE,
+      async ({ handle, view }) => {
+        const host = document.body.appendChild(document.createElement("div"));
+        handle.setActionBarHost(host);
+        select(view, RANGE.from, RANGE.to);
+        const [bar] = bars();
+        if (bar === undefined) throw new Error("the editor drew no bar");
+        const dispatch = spyOn(view, "dispatch");
+        try {
+          barButton(bar, "Comment").click();
+          expect(actions).toMatchObject([{ ...RANGE, kind: "comment", quote: "quick brown" }]);
+          expect(commentIds(view)).toHaveLength(1);
+          rebuildWithFocus(view, bar, "Ask");
+          expect(bars()).toHaveLength(1);
+          expect(bars()[0]?.parentElement === host).toBe(true);
+          expect(handle.view === view).toBe(true);
+          expect({ from: view.state.selection.from, to: view.state.selection.to }).toEqual(RANGE);
+          expect(view.editable).toBe(true);
+          expect(settlements).toBe(0);
+          if (pending === undefined) throw new Error("the action never started");
+          answer.reject(rejection);
+          await expect(pending).rejects.toBe(rejection);
+          await until("the pending comment reports its rollback", () => warn.mock.calls.length > 0);
+          expect(commentIds(view)).toEqual([]);
+          expect(actions).toHaveLength(1);
+          expect(settlements).toBe(1);
+          expect(bars()).toHaveLength(1);
+          expect(bars()[0]?.parentElement === host).toBe(true);
+          expect(handle.view === view).toBe(true);
+          expect({ from: view.state.selection.from, to: view.state.selection.to }).toEqual(RANGE);
+          expect(view.editable).toBe(true);
+          // One provisional mark and one rollback, with no second action or rollback.
+          expect(dispatch.mock.calls.filter(([transaction]) => transaction.docChanged)).toHaveLength(2);
+          expect(warn).toHaveBeenCalledTimes(1);
+          expect(warn).toHaveBeenCalledWith(
+            "[@sjawhar/proof-editor] onMarkAction(comment) rejected; removed the local mark",
+            rejection
+          );
+        } finally {
+          dispatch.mockRestore();
+        }
+      },
+      {
+        onMarkAction: (action) => {
+          actions.push(action);
+          pending = answer.promise.finally(() => {
+            settlements += 1;
+          });
+          return pending;
+        },
+      }
+    );
+  } finally {
+    warn.mockRestore();
+  }
+});
+
+test("a rejected provisional comment rolls back once without rebuilding", async () => {
+  const answer = Promise.withResolvers<void>();
+  let calls = 0;
+  const rejection = new Error("composer closed without a rebuild");
+  const warn = spyOn(console, "warn").mockImplementation(() => {});
+  try {
+    await withMarksEditor(
+      SENTENCE,
+      async ({ view }) => {
+        select(view, RANGE.from, RANGE.to);
+        const [bar] = bars();
+        if (bar === undefined) throw new Error("the editor drew no bar");
+        const dispatch = spyOn(view, "dispatch");
+        try {
+          barButton(bar, "Comment").click();
+          expect(commentIds(view)).toHaveLength(1);
+          answer.reject(rejection);
+          await until("the unreconstructed action reports its rollback", () => warn.mock.calls.length > 0);
+          expect(commentIds(view)).toEqual([]);
+          expect(calls).toBe(1);
+          expect(dispatch.mock.calls.filter(([transaction]) => transaction.docChanged)).toHaveLength(2);
+          expect(warn).toHaveBeenCalledTimes(1);
+        } finally {
+          dispatch.mockRestore();
+        }
+      },
+      {
+        onMarkAction: () => {
+          calls += 1;
+          return answer.promise;
+        },
+      }
+    );
+  } finally {
+    warn.mockRestore();
+  }
+});
+
+test("matching-button focus survives rebuilds with edit, comment and read access", async () => {
+  const actions: MarkAction[] = [];
+  const definitions: Range[] = [];
+  await withMarksEditor(
+    SENTENCE,
+    ({ handle, view }) => {
+      const host = document.body.appendChild(document.createElement("div"));
+      handle.setActionBarHost(host);
+      select(view, RANGE.from, RANGE.to);
+      const elsewhere = document.body.appendChild(document.createElement("button"));
+      const cases = [
+        { access: "edit", button: "Define", visible: ["Comment", "Suggest", "Ask", "Define"] },
+        { access: "comment", button: "Comment", visible: ["Comment", "Define"] },
+        { access: "read", button: "Define", visible: ["Define"] },
+      ] as const;
+      for (const row of cases) {
+        handle.setAccess(row.access);
+        const [bar] = bars();
+        if (bar === undefined) throw new Error("the editor drew no bar");
+        const replacement = rebuildWithFocus(view, bar, row.button);
+        expect(bars()).toHaveLength(1);
+        expect(replacement.parentElement === host).toBe(true);
+        expect(handle.view === view).toBe(true);
+        expect({ from: view.state.selection.from, to: view.state.selection.to }).toEqual(RANGE);
+        expect(view.editable).toBe(row.access === "edit");
+        expect(
+          [...replacement.querySelectorAll("button")]
+            .filter((button) => !button.hidden)
+            .map((button) => button.textContent)
+        ).toEqual([...row.visible]);
+        elsewhere.focus();
+        view.updateState(view.state);
+        expect(document.activeElement === elsewhere).toBe(true);
+      }
+      expect(actions).toEqual([]);
+      expect(definitions).toEqual([]);
+      expect(commentIds(view)).toEqual([]);
+    },
+    {
+      onDefine: (range) => void definitions.push(range),
+      onMarkAction: (action) => void actions.push(action),
+    }
+  );
+});
+
+test("a coarse-pointer rebuild hands off keyboard focus only when its ordinary touch timer shows the bar", async () => {
+  await withMarksEditor(
+    SENTENCE,
+    async ({ handle, view }) => {
+      const media = spyOn(window, "matchMedia").mockReturnValue({ matches: true } as MediaQueryList);
+      try {
+        const host = document.body.appendChild(document.createElement("div"));
+        handle.setActionBarHost(host);
+        select(view, RANGE.from, RANGE.to);
+        const [bar] = bars();
+        if (bar === undefined) throw new Error("the editor drew no bar");
+        await until("the touch selection bar is shown", () => bar.style.display === "flex");
+        const button = barButton(bar, "Comment");
+        button.focus();
+        expect(document.activeElement === button).toBe(true);
+        const atFocus: ButtonState[] = [];
+        const recordFocus = (event: FocusEvent) => {
+          atFocus.push(buttonState(event.target as HTMLButtonElement));
+        };
+        host.addEventListener("focusin", recordFocus);
+        try {
+          rebuildPluginViews(view);
+          const [replacement] = bars();
+          if (replacement === undefined) throw new Error("the rebuild drew no bar");
+          const matching = barButton(replacement, "Comment");
+          expect(replacement.style.display).toBe("none");
+          expect(document.activeElement === matching).toBe(false);
+          await until("the settled replacement receives focus", () => document.activeElement === matching);
+          expect(replacement.style.display).toBe("flex");
+          expect(atFocus).toEqual([
+            { connected: true, disabled: false, exposed: true, tabIndex: 0, visible: true },
+          ]);
+          expect(bars()).toHaveLength(1);
+          expect(replacement.parentElement === host).toBe(true);
+          expect(handle.view === view).toBe(true);
+          expect({ from: view.state.selection.from, to: view.state.selection.to }).toEqual(RANGE);
+          expect(view.editable).toBe(false);
+        } finally {
+          host.removeEventListener("focusin", recordFocus);
+        }
+      } finally {
+        media.mockRestore();
+      }
+    },
+    { access: "comment" }
+  );
+});
+
+test("a focus hand-off belongs only to the same view's immediate live replacement", async () => {
+  await withDomWindow(async () => {
+    const box = document.body.appendChild(document.createElement("div"));
+    const dom = box.appendChild(document.createElement("div"));
+    const view = { dom, isDestroyed: false } as unknown as EditorView;
+    const other = { dom } as unknown as EditorView;
+    const bar = document.createElement("div");
+    const button = bar.appendChild(document.createElement("button"));
+    button.textContent = "Comment";
+    const unplace = placeActionBar(view, bar);
+    button.focus();
+    expect(document.activeElement === button).toBe(true);
+    unplace();
+    const replacement = document.createElement("div");
+    expect(takeActionBarFocus(other, replacement)).toBeUndefined();
+    await Promise.resolve();
+    expect(takeActionBarFocus(view, replacement)).toBeUndefined();
+
+    const unplaceAgain = placeActionBar(view, bar);
+    button.focus();
+    unplaceAgain();
+    Object.defineProperty(view, "isDestroyed", { value: true });
+    expect(takeActionBarFocus(view, replacement)).toBeUndefined();
+    expect(bars()).toHaveLength(0);
+    expect(document.activeElement === button).toBe(false);
+  });
 });
 
 test("a host named on the construction holds the bar through the binding and every rebuild after it, and null puts it back", async () => {
@@ -180,15 +481,22 @@ test("a host named on the construction holds the bar through the binding and eve
 
 test("an editor torn down takes its bar out of the host's element, and its handle hosts nothing after", async () => {
   await withDomWindow(async (window) => {
-    const { construction } = await constructed(window);
+    const { construction, view } = await constructed(window);
     const handle = await construction.bind();
     const host = document.body.appendChild(document.createElement("div"));
     handle.setActionBarHost(host);
     expect(host.querySelectorAll(".dispatch-action-bar")).toHaveLength(1);
+    select(view, RANGE.from, RANGE.to);
+    const bar = host.querySelector<HTMLElement>(".dispatch-action-bar");
+    if (bar === null) throw new Error("the editor drew no bar");
+    const button = barButton(bar, "Comment");
+    button.focus();
+    expect(document.activeElement === button).toBe(true);
 
     await handle.destroy();
     expect(bars()).toHaveLength(0);
     expect(host.childNodes).toHaveLength(0);
+    expect(document.activeElement === button).toBe(false);
     handle.setActionBarHost(host);
     expect(host.childNodes).toHaveLength(0);
   });

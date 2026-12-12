@@ -13,6 +13,9 @@ import type { EditorView } from "@milkdown/kit/prose/view";
  * Why the view keeps the host rather than the bar. A change of the editor's plugin set destroys the
  * bar's controller and builds a new one with a bar of its own (`./view-container.ts` says when),
  * and that bar stands in the host the view keeps.
+ * If an old bar's button holds keyboard focus, its removal records only that button's label for
+ * this view. The next controller takes it in the same task and restores focus once its own bar
+ * is shown. Neither the old bar nor its buttons or listeners outlive their controller.
  *
  * The bar is `position: fixed`, so the element a host names must be no containing block of a fixed
  * descendant, and no ancestor of it inside the page either (no `transform`, `filter`, `contain` or
@@ -29,6 +32,9 @@ const placed = new WeakMap<EditorView, Set<HTMLElement>>();
 /** The place each bar left beside the editable for a host, held by an empty comment node, so the
  *  bar goes back to that very place, before any control added after it meanwhile. */
 const places = new WeakMap<HTMLElement, Comment>();
+
+/** A button to focus in the controller rebuilt in this task, never in another view or a later task. */
+const focusedButtons = new WeakMap<EditorView, { label: string | null }>();
 
 /** Where `view`'s bar stands while its host names no element: the box the editable stands in. Both
  *  the first placing of a bar and its return read it, so the two never part. */
@@ -79,10 +85,54 @@ export function placeActionBar(view: EditorView, bar: HTMLElement): () => void {
   if (host !== undefined) moveBar(view, bar, host);
   const own = bars;
   return () => {
+    const focused = document.activeElement;
+    if (focused?.tagName === "BUTTON" && bar.contains(focused) && !view.isDestroyed) {
+      const button = { label: focused.textContent };
+      focusedButtons.set(view, button);
+      // Plugin views rebuild synchronously. A removal without a replacement must not leave a
+      // focus request for a controller installed later.
+      queueMicrotask(() => {
+        if (focusedButtons.get(view) === button) focusedButtons.delete(view);
+      });
+    }
     own.delete(bar);
     places.get(bar)?.remove();
     places.delete(bar);
     bar.remove();
+  };
+}
+
+/**
+ * Takes this rebuild's focus request for the new controller. Its answer runs once, when that
+ * controller shows its bar through its ordinary update or touch-settlement path. A changed
+ * action set or focus moved elsewhere must not focus a hidden button or steal the reader's focus.
+ */
+export function takeActionBarFocus(
+  view: EditorView,
+  bar: HTMLElement
+): (() => void) | undefined {
+  const focused = focusedButtons.get(view);
+  focusedButtons.delete(view);
+  if (focused === undefined || view.isDestroyed) return;
+  let pending = true;
+  return () => {
+    if (!pending) return;
+    pending = false;
+    if (view.isDestroyed || !bar.isConnected || bar.style.display === "none") return;
+    const active = bar.ownerDocument.activeElement;
+    if (active?.isConnected && active !== bar.ownerDocument.body) return;
+    for (const button of bar.querySelectorAll("button")) {
+      if (button.textContent !== focused.label) continue;
+      if (
+        button.disabled ||
+        button.tabIndex < 0 ||
+        button.closest('[hidden], [inert], [aria-hidden="true"]')
+      ) {
+        return;
+      }
+      button.focus({ preventScroll: true });
+      return;
+    }
   };
 }
 

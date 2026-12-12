@@ -53,13 +53,13 @@ import type { EditorView } from "@milkdown/kit/prose/view";
 import { $prose } from "@milkdown/kit/utils";
 import type { MarkRange } from "proof-sdk-upstream/src/editor/plugins/marks";
 import { comment, deleteMark, suggestReplace } from "proof-sdk-upstream/src/editor/plugins/marks";
-import { placeActionBar } from "./action-bar-host";
+import { placeActionBar, takeActionBarFocus } from "./action-bar-host";
 import { pressOnDefinedWords, selectionToDefine } from "./define-press";
 import type { MarkAction, SelectionBarActionKind } from "./dispatch-marks";
 import { createAskMark, removeAskMark } from "./dispatch-marks";
 import { createFrameRead } from "./frame-read";
 import { coordsOutsideFolds } from "./outliner-folds";
-import { placementOf } from "./record-mark-retype";
+import { placementOf, removeRecordMark } from "./record-mark-retype";
 
 const actionBarKey = new PluginKey("dispatch-action-bar");
 const MARGIN = 12;
@@ -204,6 +204,7 @@ class ActionBarController {
   private definedRange: MarkRange | null = null;
   /** Takes the bar out of the place it stands in (`placeActionBar`). */
   private readonly unplace: () => void;
+  private restoreFocus: (() => void) | undefined;
   private readonly positionRead = createFrameRead(() => {
     if (
       this.destroyed ||
@@ -290,6 +291,7 @@ class ActionBarController {
     this.unplace = placeActionBar(view, this.bar);
     controllers.set(view, this);
     this.buildButtons();
+    this.restoreFocus = takeActionBarFocus(view, this.bar);
 
     document.addEventListener("selectionchange", this.handleSelectionChange);
     document.addEventListener("pointerup", this.handlePointerUp);
@@ -302,6 +304,7 @@ class ActionBarController {
     view.dom.addEventListener("focusout", this.handleEditorFocusOut);
     window.addEventListener("scroll", this.handleScroll, true);
     window.addEventListener("resize", this.handleScroll);
+    if (this.restoreFocus) this.update(view);
   }
 
   destroy(): void {
@@ -354,6 +357,7 @@ class ActionBarController {
     this.clearSelectionSettleTimer();
     delete this.bar.dataset.touch;
     this.bar.style.display = "flex";
+    this.restoreFocus?.();
     this.positionRead.schedule();
   }
 
@@ -399,6 +403,7 @@ class ActionBarController {
         this.bar.style.left = "";
         this.bar.style.top = "";
         this.bar.style.display = "flex";
+        this.restoreFocus?.();
       },
       Math.max(0, TOUCH_SELECTION_SETTLE_DELAY - elapsed)
     );
@@ -414,6 +419,7 @@ class ActionBarController {
     this.positionRead.cancel();
     this.clearSelectionSettleTimer();
     this.bar.style.display = "none";
+    this.restoreFocus = undefined;
   }
 
   /** The one path from a selection to an action, for the bar's buttons, `commentOnSelection` and
@@ -495,6 +501,7 @@ class ActionBarController {
       await onMarkAction(action);
     } catch (error) {
       if (kind === "ask") removeAskMark(this.view, markId);
+      else if (kind === "comment") removeRecordMark(this.view, markId);
       else deleteMark(this.view, markId);
       console.warn(
         `[@sjawhar/proof-editor] onMarkAction(${kind}) rejected; removed the local mark`,
