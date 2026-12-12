@@ -4,9 +4,9 @@ package main
 // (bus.KeyValue.CreateWithin, UpdateWithin, PutWithin, DeleteWithin), which sends them through the
 // handle's jetstream handle rather than its legacy one. So each legacy wrapper below that holds a
 // write fault has a jetstream twin holding the same fault over the wrapper's own state, and the
-// swaps that install a wrapper (swapSessionBucket, setRegistryRoleKV, raceInterestWrites, and the
-// bucket wraps bucketWriteProbe.wrap gives the registries) install its twin as the handle's
-// jetstream handle (watchHandleFor).
+// swaps that install a wrapper (swapSessionBucket, setRegistryRoleKV, raceInterestWrites,
+// refuseWatcherWrites, refuseLegionWrites, and the bucket wraps bucketWriteProbe.wrap gives the
+// registries) install its twin as the handle's jetstream handle (watchHandleFor).
 
 import (
 	"context"

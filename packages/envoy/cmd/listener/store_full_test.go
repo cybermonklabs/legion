@@ -18,6 +18,7 @@ import (
 	"unsafe"
 
 	natsgo "github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
@@ -45,7 +46,9 @@ import (
 // makes, whatever the size of the record it would replace: the real server takes a write that
 // replaces a larger record of the same key even when the bucket is full, so a fill cannot refuse
 // a delete or a write that shrinks its record. bucket names the bucket where KeyValue is nil, a
-// stand-in no read reaches.
+// stand-in no read reaches. A write under its caller's context (bus.KeyValue.CreateWithin,
+// UpdateWithin, PutWithin, DeleteWithin) goes through the handle's jetstream handle instead of
+// this legacy one, so a handle built over fullBucket takes its twin (watching) as that handle.
 type fullBucket struct {
 	natsgo.KeyValue
 	bucket   string
@@ -55,6 +58,13 @@ type fullBucket struct {
 // fullStoreAnswer is nats-server's answer to a write a full bucket refused.
 func fullStoreAnswer() error {
 	return &natsgo.APIError{Code: http.StatusServiceUnavailable, ErrorCode: 10077, Description: "maximum bytes exceeded"}
+}
+
+// fullStoreJetStreamAnswer is fullStoreAnswer as the bucket's jetstream handle reports it: a
+// *jetstream.APIError of the same status, code and description.
+func fullStoreJetStreamAnswer() error {
+	answer := fullStoreAnswer().(*natsgo.APIError)
+	return &jetstream.APIError{Code: answer.Code, ErrorCode: jetstream.ErrorCode(answer.ErrorCode), Description: answer.Description}
 }
 
 func (b fullBucket) Bucket() string {
@@ -81,6 +91,49 @@ func (fullBucket) Delete(string, ...natsgo.DeleteOpt) error { return fullStoreAn
 
 func (fullBucket) Purge(string, ...natsgo.DeleteOpt) error { return fullStoreAnswer() }
 
+// watching is fullBucket's jetstream twin over inner (watchHandleFor): fullBucketJS, running the
+// same onCreate.
+func (b fullBucket) watching(inner jetstream.KeyValue) jetstream.KeyValue {
+	return fullBucketJS{KeyValue: inner, onCreate: b.onCreate}
+}
+
+// fullBucketJS is fullBucket's jetstream twin: every write a caller bounds by its context
+// answers the full bucket's refusal as the jetstream handle reports it (fullStoreJetStreamAnswer),
+// a put, a create, an update, a delete and a purge alike, and onCreate runs before each create as
+// fullBucket's does. Its reads and its watches are inner's; inner is nil beside a fullBucket that
+// names its bucket alone, a stand-in no read or watch reaches.
+type fullBucketJS struct {
+	jetstream.KeyValue
+	onCreate func(string)
+}
+
+func (fullBucketJS) Put(context.Context, string, []byte) (uint64, error) {
+	return 0, fullStoreJetStreamAnswer()
+}
+
+func (fullBucketJS) PutString(context.Context, string, string) (uint64, error) {
+	return 0, fullStoreJetStreamAnswer()
+}
+
+func (b fullBucketJS) Create(_ context.Context, key string, _ []byte, _ ...jetstream.KVCreateOpt) (uint64, error) {
+	if b.onCreate != nil {
+		b.onCreate(key)
+	}
+	return 0, fullStoreJetStreamAnswer()
+}
+
+func (fullBucketJS) Update(context.Context, string, []byte, uint64) (uint64, error) {
+	return 0, fullStoreJetStreamAnswer()
+}
+
+func (fullBucketJS) Delete(context.Context, string, ...jetstream.KVDeleteOpt) error {
+	return fullStoreJetStreamAnswer()
+}
+
+func (fullBucketJS) Purge(context.Context, string, ...jetstream.KVDeleteOpt) error {
+	return fullStoreJetStreamAnswer()
+}
+
 // fullBucketError is the error bucket's handle (bus.KeyValue) answers a write a full bucket
 // refused: bus.ErrStoreFull naming KV_<bucket>, over nats-server's refusal.
 func fullBucketError(t *testing.T, bucket string) error {
@@ -100,7 +153,8 @@ func watcherOf(holder any) *kvwatch.Watcher {
 }
 
 // refuseWatcherWrites makes every write through watcher's bucket handle answer as a full bucket
-// answers it (fullBucket), keeping the handle's reads, its watch, its streams and the watcher's
+// answers it, through its legacy handle (fullBucket) and its jetstream one (fullBucketJS,
+// watchHandleFor) alike, keeping the handle's reads, its watch, its streams and the watcher's
 // epoch, so the store over it still reads and judges as it did; restore puts the handle back. The
 // handle is written under the watcher's own mutex, which every reader of it takes (Handle, KV).
 func refuseWatcherWrites(t *testing.T, watcher *kvwatch.Watcher, onCreate ...func(string)) (restore func()) {
@@ -119,7 +173,7 @@ func refuseWatcherWrites(t *testing.T, watcher *kvwatch.Watcher, onCreate ...fun
 	if len(onCreate) != 0 {
 		refusing.onCreate = onCreate[0]
 	}
-	handle.Set(reflect.ValueOf(bus.NewKeyValue(refusing, old.WatchHandle(), old.Streams())))
+	handle.Set(reflect.ValueOf(bus.NewKeyValue(refusing, watchHandleFor(refusing, old.WatchHandle()), old.Streams())))
 	mu.Unlock()
 	return func() {
 		mu.Lock()
@@ -129,8 +183,9 @@ func refuseWatcherWrites(t *testing.T, watcher *kvwatch.Watcher, onCreate ...fun
 }
 
 // refuseLegionWrites makes every write of the Legion agent registry's store answer as a full
-// bucket answers it (fullBucket), keeping its reads: the store's handle is written under the
-// mutex every call of the store reads it under (legionagents.Store's kvMu).
+// bucket answers it, through its legacy handle (fullBucket) and its jetstream one (fullBucketJS,
+// watchHandleFor) alike, keeping its reads: the store's handle is written under the mutex every
+// call of the store reads it under (legionagents.Store's kvMu).
 func refuseLegionWrites(t *testing.T, agents *legionagents.Store) {
 	t.Helper()
 	value := reflect.ValueOf(agents).Elem()
@@ -144,7 +199,8 @@ func refuseLegionWrites(t *testing.T, agents *legionagents.Store) {
 	mu.Lock()
 	defer mu.Unlock()
 	old := handle.Interface().(bus.KeyValue)
-	handle.Set(reflect.ValueOf(bus.NewKeyValue(fullBucket{KeyValue: old.Legacy()}, old.WatchHandle(), old.Streams())))
+	refusing := fullBucket{KeyValue: old.Legacy()}
+	handle.Set(reflect.ValueOf(bus.NewKeyValue(refusing, watchHandleFor(refusing, old.WatchHandle()), old.Streams())))
 }
 
 // storeFullSeries is store's series of envoy_listener_store_full_refusals_total as /metrics
@@ -519,12 +575,14 @@ func TestEveryRouteThatWritesAStoreAnswersAFullStoreAsFull(t *testing.T) {
 	}
 
 	// Every authenticated request: a broker token whose DPoP proof a full spent-proof bucket
-	// cannot record.
+	// cannot record. The store sends its create under the request's context
+	// (bus.KeyValue.CreateWithin), through the bucket's jetstream handle, the full bucket's twin.
 	broker := ciphertokentest.NewStubBroker(t)
 	caller := ciphertokentest.NewCaller(t)
 	const token = "access-token-whose-proof-a-full-store-refused"
 	broker.Says(token, sessionAnswer("ses_full_proofs", "ada@example.com", caller.JKT()))
-	tokens := listenerBrokerTokensOver(t, broker.Server.URL, spentProofs{kv: bus.NewKeyValue(fullBucket{bucket: bus.DPoPProofBucket}, nil, nil)})
+	spent := fullBucket{bucket: bus.DPoPProofBucket}
+	tokens := listenerBrokerTokensOver(t, broker.Server.URL, spentProofs{kv: bus.NewKeyValue(spent, spent.watching(nil), nil)})
 	served := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) })
 	authenticated := withStoreFullRefusals(refusals, apiAuth(listenerAPIAuth{brokers: tokens, logger: logging.NewWithWriter("test-machine", io.Discard)}, served))
 
