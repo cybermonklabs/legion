@@ -39,9 +39,13 @@
 #             part: it writes leg/empty-part, the manifest's SHA-256, and the leg runs no test.
 #             bazel-cache verdict refuses an empty requested set as INCOMPLETE, so the proof that an
 #             empty leg is legitimate is the selection's, never that reader's.
-#   prepare   Prepares the part's tests, before any test runs: the user-namespace sysctl the machine
-#             watch's tests need where the entry says machine_watch; in every leg that runs a test,
-#             whatever its job, the checkout's node_modules (bun on PATH), which repository checks
+#   prepare   Prepares the part's tests, before any test runs: first, where the part holds
+#             //.github/scripts:gh_read_test, that harness's real Runner.Worker case
+#             (gh-read.test.sh --runner-worker) on this step's shell, which under Bazel has no
+#             Runner.Worker among its parents, failing the leg by name when it fails; the
+#             user-namespace sysctl the machine watch's tests need where the entry says
+#             machine_watch; in every leg that runs a test, whatever its job, the checkout's
+#             node_modules (bun on PATH), which repository checks
 #             and Bun tests read, published from @bun_checkout where the entry says bun_checkout
 #             (`bazel run //bazel/tools:publish_bun_checkout`), since its with_tools_test refuses
 #             any other install, else the plain `bun install --frozen-lockfile --ignore-scripts`;
@@ -61,9 +65,20 @@
 #             the leg by name when a build fails, and recorded with the tests it is built for in
 #             leg/images, one `<variable>=<tag> <label>...` line each; every later subcommand
 #             exports each variable leg/images records, so the ordinary and daily runs pass it to
-#             the tests that inherit it; and, in a test-x86_64 or test-browser leg,
-#             dispatch-e2e-prepare.sh over the part, which prepares only what the part's
-#             Playwright tests read and uses the node_modules already there.
+#             the tests that inherit it; where the part holds
+#             //packages/envoy/internal/dispatch/api:api_group2_test, whose restore test dumps the
+#             PostgreSQL 18 service, the PostgreSQL 18 client (install-postgresql-client.sh),
+#             failing the leg by name when the install fails; where a target of the part, or the
+#             inner test of a wrapper it holds, links the daemon API's contract order (x_defs
+#             naming STABLE_DAEMON_CONTRACT_ORDER, a bazel query), the stamp daemon-go's
+#             merge-order unit gave its run: the whole history of HEAD without its files, which
+#             bazel/go/contract-order-status.sh reads (origin/main stays the change base), and
+#             runtime.bazelrc.d/stamp.bazelrc, two lines, `test:ci --stamp=true` and
+#             `test:ci --workspace_status_command=bazel/go/contract-order-status.sh`, which the
+#             service step adds to runtime.bazelrc, recorded with those targets in leg/stamp; and,
+#             in a test-x86_64 or test-browser leg, dispatch-e2e-prepare.sh over the part, which
+#             prepares only what the part's Playwright tests read and uses the node_modules
+#             already there.
 #   service   Writes $RUNNER_TEMP/runtime.bazelrc once, after the leg's services started, as
 #             `test:ci --test_env=NAME=value` lines (test:ci, since --config=ci expands .bazelrc's
 #             test:ci --test_env=NAME after every plain test line): LEGION_SERVICE_IMAGES and
@@ -252,6 +267,15 @@ cmd_validate() {
 }
 
 cmd_prepare() {
+  # gh-read.sh reads the job's start off the Runner.Worker process among its parents. A test under
+  # Bazel has none (the Bazel server is no child of this step), so gh_read_test skips that case;
+  # this step's shell is a child of the Runner.Worker, so the case runs here, first, early in the
+  # job, where its check that the job started less than 30 minutes ago holds.
+  if holds //.github/scripts:gh_read_test; then
+    echo "ci-leg: $job leg $leg: the part holds //.github/scripts:gh_read_test, so its real Runner.Worker case runs on this step's shell"
+    bash "$script_dir/gh-read.test.sh" --runner-worker ||
+      fail "gh-read.test.sh --runner-worker failed: gh-read.sh did not read this job's start off its Runner.Worker (its output above)"
+  fi
   if [ "$machine_watch" = true ]; then
     # The machine watch's tests start user namespaces, which the runner's AppArmor refuses an
     # unprivileged process by default.
@@ -299,21 +323,81 @@ cmd_prepare() {
       --test_timeout=900 --test_env=ENVOY_SMOKE_IMAGE --test_env=ENVOY_SMOKE_HELD_PORT_IMAGE \
       //packages/envoy/infra/host/heldportwrapper:heldport_image
   fi
+  # The API's restore test (TestAPastTimeSearchAnswersTheSameWithTheSpecVectorStoredOnce, which
+  # api_group2_test's group of packages/envoy/internal/dispatch/api/test_groups.bzl holds) dumps the
+  # PostgreSQL 18 service, which takes the PostgreSQL 18 client the runner image lacks.
+  if holds //packages/envoy/internal/dispatch/api:api_group2_test; then
+    echo "ci-leg: $job leg $leg: the part holds //packages/envoy/internal/dispatch/api:api_group2_test, so it installs the PostgreSQL 18 client"
+    timeout -k 5 300 bash "$script_dir/install-postgresql-client.sh" ||
+      fail "installing the PostgreSQL 18 client failed, so api_group2_test's restore test cannot dump the service (its output above)"
+  fi
+  # The targets that link the daemon API's contract order (x_defs naming
+  # STABLE_DAEMON_CONTRACT_ORDER): a test of the part, or the inner test a wrapper holds in its data.
+  local stamped
+  stamped=$(query_part "the part's targets that link the contract order" \
+    "attr(x_defs, \"\\bSTABLE_DAEMON_CONTRACT_ORDER\\b\", deps($(part_set), 1))")
+  if [ -n "$stamped" ]; then
+    stamp_leg "$stamped"
+  fi
   case "$job" in
     test-x86_64 | test-browser) bash "$script_dir/dispatch-e2e-prepare.sh" "$part" ;;
   esac
+}
+
+# holds <label>: true when the part holds the label.
+holds() {
+  local label
+  for label in "${labels[@]}"; do
+    [ "$label" != "$1" ] || return 0
+  done
+  return 1
+}
+
+# part_set: the part as a query's set, set("<label>" ...).
+part_set() {
+  local quoted=() label
+  for label in "${labels[@]}"; do
+    quoted+=("\"$label\"")
+  done
+  printf 'set(%s)' "${quoted[*]}"
+}
+
+# query_part <what> <query>: the labels the bazel query prints, one a line. The query goes through
+# a file, since a part's set can outgrow a command line, and a failed query fails the leg, naming
+# what it asked for.
+query_part() {
+  local file="$RUNNER_TEMP/ci-leg-part.query"
+  printf '%s\n' "$2" > "$file"
+  bazel query --query_file="$file" --output=label || fail "the query of $1 failed"
 }
 
 # inheritors <variable>: the labels of the part whose env_inherit names the variable, one a line.
 # The query reads each test's env_inherit, so a test that declares the variable later needs no
 # edit here.
 inheritors() {
-  local query="$RUNNER_TEMP/ci-leg-inherit.query" quoted=() label
-  for label in "${labels[@]}"; do
-    quoted+=("\"$label\"")
-  done
-  printf 'attr(env_inherit, "\\b%s\\b", set(%s))\n' "$1" "${quoted[*]}" > "$query"
-  bazel query --query_file="$query" --output=label || fail "the query of the part's tests that inherit $1 failed"
+  query_part "the part's tests that inherit $1" "attr(env_inherit, \"\\b$1\\b\", $(part_set))"
+}
+
+# stamp_leg <targets, one a line>: stamps the leg's test runs with the daemon API's contract order,
+# as daemon-go's merge-order unit stamped its run (--stamp
+# --workspace_status_command=bazel/go/contract-order-status.sh), and records the targets in
+# leg/stamp. The two options go in runtime.bazelrc.d/stamp.bazelrc, which the service step adds to
+# the frozen runtime.bazelrc, so the ordinary and the daily runs take them and no other leg does.
+# The status command runs scripts/daemon-contract-order.sh, which refuses a shallow clone and reads
+# main's first-parent line from origin/main, so this first fetches the whole history of HEAD,
+# without its files, as that unit did; HEAD's history holds the change base, and origin/main stays
+# the base validate pointed it at.
+stamp_leg() {
+  local stamped=$1
+  echo "ci-leg: $job leg $leg: stamping the leg's test runs with the contract order, for:"
+  sed 's/^/  /' <<<"$stamped"
+  if [ "$(git rev-parse --is-shallow-repository)" = true ]; then
+    timeout -k 5 180 git fetch --no-tags --filter=blob:none --unshallow origin "$GITHUB_SHA" ||
+      fail "fetching the history of $GITHUB_SHA failed, so bazel/go/contract-order-status.sh cannot read the contract order for $(paste -sd ' ' - <<<"$stamped")"
+  fi
+  mkdir -p "$rc_lines" "$legdir"
+  printf '%s\n' "test:ci --stamp=true" "test:ci --workspace_status_command=bazel/go/contract-order-status.sh" > "$rc_lines/stamp.bazelrc"
+  printf '%s\n' "$stamped" > "$legdir/stamp"
 }
 
 # build_image <variable> <tag> <labels, one a line> <bazel test argument>...: builds the image the
