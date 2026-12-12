@@ -14,7 +14,12 @@
 #   flags of the group's catalog entry: the command line bazel-shards prints, the arguments Bazel
 #   was called with and the markers the test writes (its output base, a --test_env of the
 #   group's) all say so, and no Bazel process of that output base is left once the run ends. Its
-#   BEP file and verdict.json land in the leg's directory, and the start keeps no evidence.
+#   BEP file and verdict.json land in the leg's directory, and the start keeps no evidence. The
+#   queued run reads the start's own copy of the downloaded plan and its label files, kept outside
+#   the leg's directory: the queued command's --plan and Bazel's --target_pattern_file name that
+#   copy, which holds the downloaded bytes, and with the job's downloaded plan deleted while the
+#   test waits, as a later step's download rewrites it in place, the run's verdict reader still
+#   reads the leg's labels, and the pool's wait and collect pass with the leg's evidence complete.
 # - run and list-only, the foreground while that start runs: the run step sets the outputs labels
 #   and command, writes targets.txt and selection.json and prints the leg's line of targets, and
 #   exits with the run's status; list-only runs nothing, and a later run takes its selection; a
@@ -692,10 +697,13 @@ check "  in the entry's own session, which still runs, with no exit status" \
 read -r recorder_pid _ < "$pool_dir/000.pid" || recorder_pid=
 tr '\0' '\n' < "/proc/$recorder_pid/environ" > "$job_dir/recorder.environment" 2> /dev/null || true
 started_call=$(call_of shards run --source fixture/started)
-check "the queued command is the built bazel-shards' run of the leg, with the list's selection, the leg's directory and the workspace" \
-  "$(is "$(arguments "$started_call")" "$(printf '%s\n' run --plan "$RUNNER_TEMP/configured-plan/configured-plan.json" \
+started_plan="$RUNNER_TEMP/bazel-test-plan/fixture-started-1"
+check "the queued command is the built bazel-shards' run of the leg from the start's copy of the plan, with the list's selection, the leg's directory and the workspace" \
+  "$(is "$(arguments "$started_call")" "$(printf '%s\n' run --plan "$started_plan/configured-plan.json" \
     --workflow .github/workflows/fixture.yaml --source fixture/started --leg 1 --selection "$(jq -r .selection "$out/selection.json")" \
     --keep "$out" --verdict-reader "$reader_bin" --root "$fixture")")"
+check "  a copy that holds the downloaded plan and its label files, byte for byte" \
+  "$(yes_if diff -r "$RUNNER_TEMP/configured-plan" "$started_plan")"
 check "bazel-shards printed the Bazel command of the group's catalog entry: its startup flags, then test and its flags" \
   "$(printed_line started "$(cat "$pool_dir/000.log")")"
 started_bazel=$(call_of bazel "--output_base=$work/units/started/bazel-base")
@@ -703,6 +711,8 @@ check "  and Bazel was called with them, once" \
   "$(is "$(calls bazel "--output_base=$work/units/started/bazel-base")/$(starts_with "$(arguments "$started_bazel")" "$(group_args started)")" 1/true)"
 check "  with the evidence flags naming the leg's directory" \
   "$(yes_if grep -qzxF -- "--build_event_json_file=$out/bep.json" "$started_bazel.args")"
+check "  and the target pattern file of the start's copy of the plan" \
+  "$(yes_if grep -qzxF -- "--target_pattern_file=$started_plan/$(jq -r '.entries[] | select(.entry == "fixture-started-1") | .groups[0].labels_file' "$plan")" "$started_bazel.args")"
 check "the test ran under the group's own output base, with the --test_env of its flags" \
   "$(is "$(cat "$started_control/block.group")/$(yes_if grep -q "^$(cd "$work/units/started/bazel-base" && pwd -P)/execroot/" "$started_control/block.where")" fixture-started/true)"
 check "  and the start step's GOCACHE and runtime identity" \
@@ -793,9 +803,15 @@ check "  and keeps no pass" "$(no_pass)"
 HARNESS_POOL_DIR="$job_dir/another-pool" collect started 1
 expect 1 "collect of a leg whose pool holds no entry of its queued name fails"
 check "  saying so" "$(contains "$output" "but the pool under $job_dir/another-pool holds no entry of that name")"
+# A later step of the job downloads the plan in place again while the started run still runs;
+# deleting the job's downloaded plan stands for that. After its test ends, the run reads the leg's
+# labels once more, as the verdict reader's --requested, so it passes only from a copy of its own.
+rm -rf -- "$RUNNER_TEMP/configured-plan"
+check "the job's downloaded plan is deleted while the started test waits, the start's copy kept" \
+  "$(is "$(absent "$RUNNER_TEMP/configured-plan" "$started_control/block.ended")/$(yes_if test -s "$started_plan/configured-plan.json")" true/true)"
 touch "$started_control/release"
 wait_pool
-expect 0 "the pool's wait passes once the released test ends"
+expect 0 "the pool's wait passes once the released test ends, with the job's downloaded plan gone"
 check "the started test began before the foreground test ended, and ended after it" \
   "$(awk -v a="$(cat "$started_control/block.started")" -v b="$foreground_ended" -v c="$(cat "$started_control/block.ended")" \
     'BEGIN { print (a < b && b < c) ? "true" : "false" }')"
@@ -915,8 +931,8 @@ for leg_out in "$run_out" "$started_out"; do
         run_attempt: "2", plan_sha256: $digest, workflow: ".github/workflows/fixture.yaml", entry: "fixture-\($unit)-1",
         configuration: "fixture-\($unit)"}')")"
 done
-check "the start listed and queued one digest, the downloaded plan's" \
-  "$(is "$(jq -r .selection "$started_out/selection.json")/$(calls shards run --source fixture/started --selection "$plan_digest")/$(sha256sum < "$started_temp/configured-plan/configured-plan.json" | cut -d ' ' -f 1)" \
+check "the start listed and queued one digest, the downloaded plan's, which the queued run's copy holds" \
+  "$(is "$(jq -r .selection "$started_out/selection.json")/$(calls shards run --source fixture/started --selection "$plan_digest")/$(sha256sum < "$started_plan/configured-plan.json" | cut -d ' ' -f 1)" \
     "$plan_digest/1/$plan_digest")"
 job other-run
 GITHUB_RUN_ID=10 action started 1 mode=start

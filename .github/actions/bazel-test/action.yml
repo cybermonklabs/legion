@@ -11,7 +11,9 @@ description: >-
   action's step. `start` lists it in the same way, with the same outputs, lists and failures,
   builds bazel-shards and the bazel-cache verdict reader on the job's Bazel server, queues the
   same `bazel-shards run` in the job's harness pool (.github/scripts/harness-pool.sh) as the
-  entry `bazel <job>/<unit> leg <leg>`, writes that name to the leg's `queued` record and
+  entry `bazel <job>/<unit> leg <leg>`, over a copy of the plan and its label files of its own
+  under $RUNNER_TEMP/bazel-test-plan/ (the job's later steps download the plan again in place
+  while it runs), writes that name to the leg's `queued` record and
   returns, keeping no evidence. The queued run takes this step's environment and working
   directory and runs beside the job's next steps, so its group's catalog startup flags give it
   an output base of its own, with --batch; otherwise it waits for the job's Bazel server. A leg
@@ -180,9 +182,14 @@ runs:
             bazel build --config=ci //tools/bazelci/cmd/bazel-shards
             shards=("$(bazel info bazel-bin)/tools/bazelci/cmd/bazel-shards/bazel-shards_/bazel-shards")
           fi
+          # The queued run reads a copy: later steps download the plan in place again while it runs.
+          copy="$RUNNER_TEMP/bazel-test-plan/$JOB-$UNIT-$LEG"
+          rm -rf -- "$copy"
+          mkdir -p -- "$copy"
+          cp -R -- "$RUNNER_TEMP/configured-plan/." "$copy/"
           entry="bazel $JOB/$UNIT leg $LEG"
           "$GITHUB_ACTION_PATH/../../scripts/harness-pool.sh" start "$entry" \
-            "${shards[@]}" run --plan "$plan" --workflow "$WORKFLOW_FILE" --source "$JOB/$UNIT" --leg "$LEG" \
+            "${shards[@]}" run --plan "$copy/configured-plan.json" --workflow "$WORKFLOW_FILE" --source "$JOB/$UNIT" --leg "$LEG" \
             --selection "$(jq -er .selection "$out/selection.json")" --keep "$out" --verdict-reader "$reader" \
             --root "$GITHUB_WORKSPACE"
           printf '%s\n' "$entry" > "$out/queued"
