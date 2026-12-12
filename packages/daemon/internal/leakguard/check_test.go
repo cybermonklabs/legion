@@ -791,7 +791,7 @@ func TestAReadASignalEndedKeepsWhatItPrinted(t *testing.T) {
 		{"the curl read", "curl", toStderr, []string{"GH_TOKEN=" + theToken}, func(g *Guard) error { _, err := g.curlVisibility(bound(t), slug); return err }},
 		{"the read with no credential", "git", toStderr, nil, func(g *Guard) error { _, err := g.lsRemote(bound(t), githubOrigin, slug); return err }},
 		{"a git read of a push's records", "git", "echo '+the pushed line'\n" + toStderr, nil, func(g *Guard) error { _, err := g.git(bound(t), t.TempDir(), "rev-list", "HEAD"); return err }},
-		{"the token read", "gh", "echo 'password=" + theToken + "'\n" + toStderr, nil, func(g *Guard) error { _, err := g.ghToken(bound(t), slug); return err }},
+		{"the token read", "gh", "echo 'password=" + theToken + "'\n" + toStderr, nil, func(g *Guard) error { _, err := g.ghToken(bound(t), slug, TokenOf(g.base())); return err }},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			err := row.read(killsItself(t, row.program, row.script, row.env...))
@@ -892,7 +892,7 @@ func TestEveryReadOfTheGuardAnswersFromItsStandardOutputAlone(t *testing.T) {
 			stdout:  "printf 'protocol=https\\nhost=github.com\\nusername=x-access-token\\npassword=%s\\n' " + shQuote(theToken) + "\n",
 			stderr:  diagnostics,
 			read: func(g *Guard) (string, error) {
-				return g.ghToken(bound(t), slug)
+				return g.ghToken(bound(t), slug, TokenOf(g.base()))
 			},
 		},
 		{

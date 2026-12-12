@@ -1,6 +1,13 @@
 package main
 
 import (
+	"bytes"
+	"context"
+	"crypto/x509"
+	"encoding/pem"
+	"net/http"
+	"net/url"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -8,7 +15,11 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/cipheraddr"
+	"github.com/sjawhar/legion/daemon/internal/execfile"
 	"github.com/sjawhar/legion/daemon/internal/ghconfig"
+	"github.com/sjawhar/legion/daemon/internal/ghrepo"
+	"github.com/sjawhar/legion/daemon/internal/leakguard"
+	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
 )
 
 // In the environment `agent-secrets NAME -- git push` gives a command whose NAME the secrets
@@ -137,6 +148,151 @@ func TestGhKeepsTheAirlocksProxyAndBundleForAPlaceholderDirectoryToken(t *testin
 						t.Errorf("gh was handed %s=%q, want %q", name, got, want)
 					}
 				}
+			}
+		})
+	}
+}
+
+// Under `agent-secrets NAME=GH_TOKEN -- git push`, HTTPS_PROXY and https_proxy name the secrets
+// broker's airlock, a proxy that reads TLS with a CA of its own (here the capture proxy), every
+// trust-bundle variable names that CA's bundle, and the caller's GH_TOKEN is the airlock's
+// placeholder. The guard's own visibility read of a repository, which the guards of `legion
+// leak-check pre-push` and `legion gh` run through ghGuardRead (ghVisibilityReadChild), then takes
+// no caller's token (leakguard.VisibilityTokenOf): gh is handed neither GH_TOKEN nor GITHUB_TOKEN,
+// its directory is the one ghroute.DirFor picks for the repository, and it keeps neither the
+// airlock's proxy, nor ALL_PROXY or all_proxy, nor a trust store, so the relay that carries its
+// requests connects to GitHub directly and does not trust the airlock's CA. HTTP_PROXY and
+// http_proxy, which name no airlock, are kept. The call's record names the repository and that
+// directory's owner. So it is for a placeholder in GITHUB_TOKEN alone, and for one in GH_TOKEN
+// beside a token in GITHUB_TOKEN, since gh sends GH_TOKEN first. A caller's token that is no
+// placeholder, in GH_TOKEN alone or beside a placeholder in GITHUB_TOKEN, keeps the caller's path:
+// gh is handed the caller's variables and GH_CONFIG_DIR, and keeps the airlock's proxy and
+// ALL_PROXY and no trust store, and the record names neither repository nor owner. The shared
+// check's fork-parent lookup (answerParentLookup) runs its gh under the caller's placeholder in
+// GH_TOKEN, with GH_CONFIG_DIR and the airlock's proxy.
+func TestUnderTheAirlockTheGuardsVisibilityReadTakesTheRoutedDirectoryInPlaceOfACallersPlaceholder(t *testing.T) {
+	t.Parallel()
+	root, defaultDir := gitCredentialBundle(t)
+	routed := ghconfig.Dir(root, "sjawhar")
+	repo := ghrepo.MustParse("sjawhar/legion-smoke")
+	proxy := startCaptureProxy(t)
+	airlockURL, err := url.Parse(proxy.url)
+	if err != nil {
+		t.Fatal(err)
+	}
+	airlockURL.User = url.UserPassword(cipheraddr.AirlockProxyUser, "fixture-password")
+	airlock := airlockURL.String()
+	const (
+		placeholder = cipheraddr.PlaceholderPrefix + "callers-not-a-secret"
+		callers     = "ghs_callers_not_a_secret"
+	)
+	stub := filepath.Join(t.TempDir(), "gh")
+	record := filepath.Join(t.TempDir(), "env")
+	if err := execfile.Write(stub, []byte("#!/bin/sh\nenv > "+shellprefix.Literal(record)+"\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	base := []string{
+		"PATH=/usr/bin:/bin", "HOME=/home/example", "LEGION_GH_PATH=" + stub, "GH_CONFIG_DIR=" + defaultDir, "LEGION_GH_OWNERS_DIR=" + root,
+		"HTTPS_PROXY=" + airlock, "https_proxy=" + airlock, "ALL_PROXY=http://127.0.0.1:1", "all_proxy=http://127.0.0.1:2",
+		"HTTP_PROXY=http://127.0.0.1:3", "http_proxy=http://127.0.0.1:4", "NO_PROXY=localhost,.internal", "no_proxy=localhost,.svc",
+		"SSL_CERT_FILE=" + proxy.caFile, "CURL_CA_BUNDLE=" + proxy.caFile, "GIT_SSL_CAINFO=" + proxy.caFile,
+	}
+	always := map[string]string{
+		"NO_PROXY": "localhost,.internal", "no_proxy": "localhost,.svc", "HTTP_PROXY": "http://127.0.0.1:3", "http_proxy": "http://127.0.0.1:4",
+		"SSL_CERT_FILE": "unset", "CURL_CA_BUNDLE": "unset", "GIT_SSL_CAINFO": "unset",
+	}
+	pods := map[string]string{
+		"GH_TOKEN": "unset", "GITHUB_TOKEN": "unset", ghRoutedDirVar: routed,
+		"HTTPS_PROXY": "unset", "https_proxy": "unset", "ALL_PROXY": "unset", "all_proxy": "unset",
+	}
+	caller := func(ghToken, githubToken string) map[string]string {
+		return map[string]string{
+			"GH_TOKEN": ghToken, "GITHUB_TOKEN": githubToken, ghRoutedDirVar: defaultDir,
+			"HTTPS_PROXY": airlock, "https_proxy": airlock, "ALL_PROXY": "http://127.0.0.1:1", "all_proxy": "http://127.0.0.1:2",
+		}
+	}
+	for _, tc := range []struct {
+		name  string
+		extra []string
+		// lookup is whether the row runs the shared check's fork-parent lookup rather than the
+		// guard's visibility read; want what gh is handed; direct whether the read names its
+		// repository and goes to GitHub with no proxy.
+		lookup, direct bool
+		want           map[string]string
+	}{
+		{name: "a placeholder in GH_TOKEN", extra: []string{"GH_TOKEN=" + placeholder}, want: pods, direct: true},
+		{name: "a placeholder in GITHUB_TOKEN alone", extra: []string{"GITHUB_TOKEN=" + placeholder}, want: pods, direct: true},
+		{name: "a placeholder in GH_TOKEN and a token in GITHUB_TOKEN", extra: []string{"GH_TOKEN=" + placeholder, "GITHUB_TOKEN=" + callers}, want: pods, direct: true},
+		{name: "a token in GH_TOKEN that is no placeholder", extra: []string{"GH_TOKEN=" + callers}, want: caller(callers, "unset")},
+		{name: "a token in GH_TOKEN and a placeholder in GITHUB_TOKEN", extra: []string{"GH_TOKEN=" + callers, "GITHUB_TOKEN=" + placeholder}, want: caller(callers, placeholder)},
+		{name: "the shared check's fork-parent lookup under a placeholder in GH_TOKEN", extra: []string{"GH_TOKEN=" + placeholder}, lookup: true, want: caller(placeholder, "unset")},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			environ := slices.Concat(base, tc.extra)
+			call := ghCallForTest(t, environmentOf(environ))
+			var handed map[string]string
+			if tc.lookup {
+				var stdout, stderr bytes.Buffer
+				if code := answerParentLookup(context.Background(), time.Now(), environ, "/invented/wrapper/gh", leakguard.ParentLookupArgs(repo.String()), repo, &stdout, &stderr, call); code != 0 {
+					t.Fatalf("answerParentLookup = exit %d, stderr %q; want exit 0", code, stderr.String())
+				}
+				printed, err := os.ReadFile(record)
+				if err != nil {
+					t.Fatal(err)
+				}
+				handed = environmentOf(strings.Split(strings.TrimSuffix(string(printed), "\n"), "\n"))
+			} else {
+				read, err := ghVisibilityReadChild(environ, "/invented/wrapper/gh", repo, call.relays)
+				if err != nil {
+					t.Fatalf("ghVisibilityReadChild refused the read: %v", err)
+				}
+				call.guardReads(repo, read.Env)
+				handed = environmentOf(read.Env)
+				wantRepository, wantOwner := "", ""
+				if tc.direct {
+					wantRepository, wantOwner = repo.String(), "sjawhar"
+				}
+				if call.repository != wantRepository || call.owner != wantOwner {
+					t.Errorf("the read's record names %q of %q, want %q of %q", call.repository, call.owner, wantRepository, wantOwner)
+				}
+			}
+			for _, want := range []map[string]string{always, tc.want} {
+				for name, want := range want {
+					if got := valueOr(handed, name); got != want {
+						t.Errorf("gh was handed %s=%q, want %q", name, got, want)
+					}
+				}
+			}
+			if len(call.relays.children) != 1 {
+				t.Fatalf("the read made %d relays, want one", len(call.relays.children))
+			}
+			transport := call.relays.children[0].transport
+			request, err := http.NewRequest(http.MethodGet, "https://api.github.com/repos/"+repo.String(), nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			switch through, err := transport.Proxy(request); {
+			case err != nil:
+				t.Fatalf("the relay's proxy for GitHub: %v", err)
+			case tc.direct && through != nil:
+				t.Errorf("the relay reaches GitHub through %s, want no proxy", through.Redacted())
+			case !tc.direct && (through == nil || through.User.Username() != cipheraddr.AirlockProxyUser):
+				t.Errorf("the relay reaches GitHub through %v, want the airlock's proxy", through)
+			}
+			data, err := os.ReadFile(proxy.caFile)
+			if err != nil {
+				t.Fatal(err)
+			}
+			block, _ := pem.Decode(data)
+			if block == nil {
+				t.Fatal("the airlock's bundle holds no certificate")
+			}
+			authority, err := x509.ParseCertificate(block.Bytes)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := authority.Verify(x509.VerifyOptions{Roots: transport.TLSClientConfig.RootCAs}); err == nil {
+				t.Error("the relay trusts the airlock's CA")
 			}
 		})
 	}

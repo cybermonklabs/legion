@@ -1,0 +1,16 @@
+kind: Fixed
+body: |-
+    The pre-push leak guard reads a push's visibility inside `agent-secrets NAME=GH_TOKEN -- git
+    push`. There HTTPS_PROXY and https_proxy name the secrets broker's airlock and GH_TOKEN holds
+    the airlock's placeholder. The guard's gh and curl reads sent that placeholder through the
+    airlock with no trust bundle, failed verifying the airlock, and refused every push as a setup
+    error. Under the airlock, the guard's own visibility reads now treat a GH_TOKEN or GITHUB_TOKEN
+    that starts with the placeholder prefix as no caller's token. They read with the pod's directory
+    token, routed and kept as a read with no caller's token is, on the pod's own path, and the call
+    record names that directory's owner. A real token in either variable, and every token with no
+    airlock proxy, keep the caller's path. A read that fails still refuses the push. The guard's
+    fork-parent lookup, the shared check's lookup and the gh that `legion gh` runs for a caller's
+    own command still send the caller's token.
+time: 2026-12-12T01:01:38Z
+custom:
+    Issue: INFRA-8089

@@ -302,10 +302,10 @@ func curlTime(deadline time.Time) (time.Duration, bool) {
 const curlProgram = "/usr/bin/curl"
 
 // curlVisibility is gh's REST read of slug made through curl, whose TLS is OpenSSL's: the same
-// request (GET /repos/<slug> at gitHubAPI, which Guard.CurlGet makes) with the same token
-// (Guard.ghToken), read by curlAnswer. Its bound is curlBound, or the caller's own deadline where
-// that is sooner, and the token read runs inside it, so curl's --max-time is what the token read
-// left of it.
+// request (GET /repos/<slug> at gitHubAPI, which Guard.CurlGet makes) with the token gh's read
+// sends (VisibilityTokenOf, Guard.ghToken), read by curlAnswer. Its bound is curlBound, or the
+// caller's own deadline where that is sooner, and the token read runs inside it, so curl's
+// --max-time is what the token read left of it.
 //
 // Less than curlLeast left, before the token read or after it, is errNoTimeForCurl, and no curl
 // runs; the first check also spares the token read, and so does the check that the guard's curl
@@ -322,14 +322,15 @@ func (g *Guard) curlVisibility(ctx context.Context, slug string) (Visibility, er
 	if err := g.curlMissing(); err != nil {
 		return "", err
 	}
-	token, err := g.ghToken(bounded, slug)
+	source := VisibilityTokenOf(g.base())
+	token, err := g.ghToken(bounded, slug, source)
 	switch {
 	case err != nil && ctx.Err() != nil:
 		return "", err
 	case err != nil:
 		return "", fmt.Errorf("%w: %w", errNoCurlRead, err)
 	}
-	response, err := g.CurlGet(bounded, "repos/"+slug, token, TokenOf(g.base()))
+	response, err := g.CurlGet(bounded, "repos/"+slug, token, source)
 	if err != nil {
 		if stopped, own := stoppedByItsOwnBound(ctx, err); own {
 			return "", &transportError{program: "curl", said: stopped.Error()}
@@ -499,20 +500,59 @@ const (
 	// placeholder there instead, which TokenChildKeeps tells by the token's own text.
 	DirectoryToken TokenSource = iota
 	// CallersToken is the caller's own GH_TOKEN or GITHUB_TOKEN, which gh sends in place of any
-	// directory's token. Under `agent-secrets GH_TOKEN -- command` it is the airlock's placeholder.
+	// directory's token. Under `agent-secrets GH_TOKEN -- command` it is the airlock's placeholder,
+	// which the guard's own visibility reads leave unsent: under the airlock they send the
+	// directory's token in its place (VisibilityTokenOf).
 	CallersToken
 )
 
 // TokenOf is whose token a program run with environ sends to GitHub: the caller's where environ
 // sets GH_TOKEN or GITHUB_TOKEN to a value, as gh reads them (each where exec would read it, the
-// last entry of its name), and the gh directory's otherwise. It is the one place that decides
-// whose token it is. Guard.ghToken reads the caller's variables only where it answers CallersToken.
-// Guard.curlVisibility and Guard.publicParentURL give CurlGet its answer for that environment.
+// last entry of its name), and the gh directory's otherwise. It decides whose token every program
+// of `legion gh` and of the guard carries but the guard's own visibility reads, which take
+// VisibilityTokenOf's answer: Guard.publicParentURL gives Guard.ghToken and CurlGet this answer,
+// and cmd/legion's ghChildKeeps decides with it what the gh of a caller's own command keeps.
 func TokenOf(environ []string) TokenSource {
 	if value(environ, "GH_TOKEN") != "" || value(environ, "GITHUB_TOKEN") != "" {
 		return CallersToken
 	}
 	return DirectoryToken
+}
+
+// VisibilityTokenOf is whose token the guard's own visibility reads of a repository send, run with
+// environ: gh's REST and GraphQL reads (cmd/legion's ghVisibilityReadChild) and the read through
+// curl (Guard.curlVisibility). It is TokenOf's answer, but the gh directory's where HTTPS_PROXY or
+// https_proxy names the secrets broker's airlock (NamesAirlock) and the caller's token gh sends,
+// GH_TOKEN where it holds a value and else GITHUB_TOKEN, is the airlock's placeholder: it starts
+// with cipheraddr.PlaceholderPrefix.
+//
+// Under `agent-secrets NAME=GH_TOKEN -- git push` the caller's token is that placeholder, which
+// only the airlock swaps for the real token. For a caller's token TokenChildKeeps keeps the
+// airlock's proxy and no trust store, so gh and curl fail verifying the airlock wherever the
+// machine's store lacks its roots, and the guard would refuse every push. The visibility is the
+// repository's own, so the pod's own token answers it as well, under TokenChildKeeps' rule for a
+// directory's token: one that is no placeholder takes the pod's own path, with neither the airlock
+// nor its bundle. A repository that only the caller's token can read is then refused, as every
+// read that fails is.
+//
+// The placeholder is told by the token's own text, as TokenChildKeeps tells a directory's: a token
+// that is no placeholder keeps the caller's path, and so does every token where no proxy variable
+// names the airlock. Every other reader of the caller's token takes TokenOf's answer, so the
+// guard's fork-parent lookup (Guard.publicParentURL) and the gh `legion gh` runs for a caller's
+// own command still send the placeholder.
+func VisibilityTokenOf(environ []string) TokenSource {
+	source := TokenOf(environ)
+	if source == DirectoryToken || !NamesAirlock(environ) {
+		return source
+	}
+	token := value(environ, "GH_TOKEN")
+	if token == "" {
+		token = value(environ, "GITHUB_TOKEN")
+	}
+	if strings.HasPrefix(token, cipheraddr.PlaceholderPrefix) {
+		return DirectoryToken
+	}
+	return CallersToken
 }
 
 // TokenChildKeeps is which entries of environ, each a variable's name and its value, a program
@@ -583,7 +623,9 @@ func TokenOf(environ []string) TokenSource {
 //     store holds the airlock's roots, where agent-secrets writes no trust bundle, and fails
 //     verifying the airlock where it does not. token is not read for it: the placeholder rule
 //     above is a gh directory's, so a placeholder in the caller's own token keeps what any
-//     caller's token keeps.
+//     caller's token keeps. The guard's own visibility reads never come here with such a
+//     placeholder: they read with the directory's token in its place (VisibilityTokenOf), under
+//     the first two rules.
 //
 // The predicate takes the name and the value apart, so a predicate of the earlier shape, which
 // took a name or a whole entry, does not compile in its place. token is the token's own text,
@@ -680,11 +722,12 @@ func curlAnswer(status int, stdout, stderr, slug string) (Visibility, error) {
 	}
 }
 
-// ghToken is the token that gh sends with its reads of slug, which the curl read sends in gh's
-// place. Where the caller's own token is the one gh sends (TokenOf), it is the caller's GH_TOKEN,
-// else its GITHUB_TOKEN: gh sends either one first, in that order, and `legion gh` runs the
-// guard's reads under it (cmd/legion's ghVisibilityRead). Else it is the password that `gh auth
-// git-credential get` answers for the repository's URL.
+// ghToken is the token that gh sends with its reads of slug, which a read through curl sends in
+// gh's place. source is whose token gh sends for that read: VisibilityTokenOf's answer for the
+// visibility read (Guard.curlVisibility), TokenOf's for the fork lookup (Guard.publicParentURL).
+// For CallersToken it is the caller's GH_TOKEN, else its GITHUB_TOKEN: gh sends either one first,
+// in that order, and `legion gh` runs the guard's reads under it (cmd/legion's ghVisibilityRead).
+// Else it is the password that `gh auth git-credential get` answers for the repository's URL.
 //
 // In a pod, that gh is `legion gh`. It answers this request before anything else (cmd/legion's
 // runGh) with runGitCredential: it reads the hosts.yml of the bundle's directory for the repository
@@ -706,9 +749,9 @@ func curlAnswer(status int, stdout, stderr, slug string) (Visibility, error) {
 // error, and no error quotes it. A token that holds a line break, a carriage return included, is
 // refused wherever it comes from: curl reads the header on its standard input a line at a time, so
 // the token would put a header of its own on the request.
-func (g *Guard) ghToken(ctx context.Context, slug string) (string, error) {
+func (g *Guard) ghToken(ctx context.Context, slug string, source TokenSource) (string, error) {
 	base := g.base()
-	if TokenOf(base) == CallersToken {
+	if source == CallersToken {
 		for _, name := range []string{"GH_TOKEN", "GITHUB_TOKEN"} {
 			switch token := value(base, name); {
 			case token == "":
