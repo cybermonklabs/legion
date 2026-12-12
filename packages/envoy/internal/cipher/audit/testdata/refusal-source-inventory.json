@@ -233,7 +233,7 @@
       "legacy": "MINT_FAILED; REQUEST_ENDED; INTERNAL",
       "stage": "operational, not a completed decided-refusal sentinel",
       "site": "requests/machine_read.go:release and values; requests/airlock.go:airlockRelease; api/handlers_requests.go:createRequest and grantValues",
-      "inputs": "Upstream or stored-value mint failure including release no-installation; Azure not approval; missing minter or malformed persisted source; forbidden bare App JWT; bad airlock split/fill; SQL/read/commit error; caller cancellation versus deadline expiry",
+      "inputs": "Upstream or stored-value mint failure including release no-installation; the configured Azure secret (BROKER_AZURE_LOGIN_SECRET) released without approval; missing minter or malformed persisted source; forbidden bare App JWT; bad airlock split/fill; SQL/read/commit error; caller cancellation versus deadline expiry",
       "current": "Values returns MINT_FAILED for upstream failures, REQUEST_ENDED when its caller cancelled, and INTERNAL for remaining errors. Create's unresolved operational errors use INTERNAL. Mint stored-value refusal can also change shared policy state and log even after caller cancellation.",
       "required": "Preserve operational/count-only classification and existing separate error lines, cancelled counts and actual best-effort give-back. No completed refused/use row or value claim; new audit-failure internal outcomes must not unwrap as a successfully completed decided refusal.",
       "holder": "contract-refusals/operational-release-failure; native requests/caller_gone_test.go, requests/mint_line_test.go and api/handlers_requests.go:grantValues"
@@ -584,11 +584,11 @@
       "route": "Credential-values and shared airlock releases",
       "legacy": "MINT_FAILED or the later release outcome",
       "stage": "actual AzureLogin path without a registered give-back",
-      "site": "secrets/azurelogin.go:AzureLogin.Mint; requests/machine_read.go:release Azure approval guard; cmd/cipherd/main.go:typeMinters and GiveBacks",
-      "inputs": "Configured token file and bound secret name, actual stored application/tenant document, human approval and tier; automatic grant must not bypass the release guard",
-      "current": "AzureLogin uses its configured real token-file path; the broker registers no Azure give-back. release refuses a non-approval decision before calling this minter.",
+      "site": "secrets/azurelogin.go:AzureLogin.Mint; requests/machine_read.go:release Azure approval guard and mintSource; cmd/cipherd/main.go:typeMinters and GiveBacks",
+      "inputs": "Configured token file, bound secret name (BROKER_AZURE_LOGIN_SECRET, Machine.AzureLoginSecret) and cluster issuer (BROKER_AZURE_ISSUER), actual stored application/tenant document, human approval and tier; automatic grant of the configured secret must not bypass the release guard",
+      "current": "AzureLogin mints by the stored secret the value is read from (mintSource). The configured secret, and each profile of it, gets the broker's projected token from the configured token file, at human tier alone; every other azure-login secret gets a token of its own Kubernetes ServiceAccount through the cluster's TokenRequest API, at the tier its owner chose. The broker registers no Azure give-back. release refuses a non-approval decision of the configured secret before calling this minter.",
       "required": "Exercise the actual file-backed minter and stand inputs, approval refusal and later use/audit failure without adding a fake revoke path or claiming SQL undoes the returned credential.",
-      "holder": "contract-refusals/mint-and-give-back, AzureLogin cases; native requests/azurelogin_test.go::TestAzureLoginReleaseIsDisabledWithoutConfiguredSecret and TestAzureLoginReleaseUsesThePolicySecretNameAndTier"
+      "holder": "contract-refusals/mint-and-give-back, AzureLogin cases; native requests/azurelogin_test.go::TestAzureLoginReleasesNoProjectedTokenWithoutAConfiguredSecret, TestAzureLoginReleaseUsesThePolicySecretNameAndTier and TestOnlyTheConfiguredAzureSecretNeedsAPersonsApproval"
     },
     {
       "member": "mint-and-give-back/google-service-account",
