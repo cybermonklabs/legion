@@ -520,7 +520,8 @@ jobs:
           - { family: go-envoy-darwin-vet, cache: go-build-darwin, goflags: '' }
           - { family: go-envoy-darwin-vet-trimpath, cache: go-build-darwin-trimpath, goflags: -trimpath }
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    # Scratch only (INFRA-8855 row F1): room for each leg's reader after its fill.
+    timeout-minutes: 60
     env:
       FAMILY: ${{ matrix.family }}
     outputs:
@@ -594,6 +595,80 @@ jobs:
         env:
           KEY: ${{ steps.vet-cache.outputs.cache-primary-key }}-${{ github.sha }}
         run: echo "$FAMILY-${RUNNER_ARCH,,}=$KEY" >>"$GITHUB_OUTPUT"
+
+      # Scratch only (INFRA-8855 row F1): read the entry this leg just saved back from GitHub's
+      # store, seconds after the save, and run envoy-go-build's darwin vet on it the way the pull
+      # request that declares that vet runs it (.github/scripts/f1-vet.sh). The leg's own files are
+      # deleted first, and the restore fails the leg on a miss, so the reader never reads them.
+      - name: F1 delete this leg's cache directory before reading the entry back
+        run: |
+          rm -rf -- "$RUNNER_TEMP/${{ matrix.cache }}"
+          test ! -e "$RUNNER_TEMP/${{ matrix.cache }}"
+          echo "F1 deleted $RUNNER_TEMP/${{ matrix.cache }}"
+      - id: f1-restore
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/${{ matrix.cache }}
+          key: ${{ matrix.family }}-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}-${{ github.sha }}
+          fail-on-cache-miss: true
+      # envoy-go-build's setup-bazel, without the cache secrets: the remote cache stays off.
+      - name: Set up Bazel
+        uses: ./.github/actions/setup-bazel
+        with:
+          job: envoy-go-build
+          export-go-env: 'true'
+      - name: F1 vet envoy for darwin under the wrapper on the restored entry
+        env:
+          GOCACHE: ${{ runner.temp }}/${{ matrix.cache }}
+          KEY: ${{ steps.f1-restore.outputs.cache-matched-key }}
+          LEG: ${{ matrix.family == 'go-envoy-darwin-vet-trimpath' && 'positive' || 'negative' }}
+        run: .github/scripts/f1-vet.sh "$LEG" "$KEY"
+      - if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: f1-vet-${{ matrix.family }}
+          path: ${{ runner.temp }}/f1-out
+          if-no-files-found: ignore
+
+  # Scratch only (INFRA-8855 row F1): the cold leg, the same vet and reader on an empty GOCACHE,
+  # with no needs since it restores no darwin family.
+  f1-vet-cold:
+    if: (inputs.only || 'all') == 'all'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: setup-go
+        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: packages/envoy/go.mod
+          go-download-base-url: https://go.dev/dl
+          token: ''
+          cache: false
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/go/pkg/mod
+            ~/.cache/go-build
+          key: go-envoy-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}
+          restore-keys: go-envoy-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}-
+      - name: Set up Bazel
+        uses: ./.github/actions/setup-bazel
+        with:
+          job: envoy-go-build
+          export-go-env: 'true'
+      - name: F1 vet envoy for darwin under the wrapper on an empty GOCACHE
+        env:
+          GOCACHE: ${{ runner.temp }}/go-build-cold
+        run: .github/scripts/f1-vet.sh cold ''
+      - if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: f1-vet-cold
+          path: ${{ runner.temp }}/f1-out
+          if-no-files-found: ignore
 
   # go-envoy-linux-vet: the envoy module's linux vet, in a build cache directory of its own, on
   # ubuntu-24.04, envoy-go-build's runner.
