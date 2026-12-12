@@ -10,15 +10,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// tinyScale is the --scale both tests of the report take, the smallest the command takes: each
-// profile seeds two issues there, neither of them with a parent, so several figures of the report
-// read no row.
-const tinyScale = minScale
-
-// TestRunSeedsATinyScaleUnderEachProfile holds the command to exiting 0 at tinyScale under each
-// profile it offers, each run on a database of its own: the run writes every row and then its
-// report, and a figure of the report that reads no row must print a line rather than fail the run
-// after every row is written.
+// TestRunSeedsATinyScaleUnderEachProfile holds the command to exiting 0 at minScale under each
+// profile it offers, each run on a database of its own: each profile seeds two issues there,
+// neither of them with a parent, so several figures of the report read no row, and such a figure
+// must print a line rather than fail the run after every row is written.
 //
 // Negative control: with max(children) concatenated into the children-per-parent figure without
 // orNone, both runs exit 1 on `children per parent: can't scan into dest[0]: cannot scan NULL into
@@ -36,11 +31,11 @@ func TestRunSeedsATinyScaleUnderEachProfile(t *testing.T) {
 			t.Parallel()
 			database := storetest.Open(t)
 			args := append([]string{"--database-url", databaseURLOf(t, database),
-				"--scale", fmt.Sprint(tinyScale), "--no-migrate"}, profile.args...)
+				"--scale", fmt.Sprint(minScale), "--no-migrate"}, profile.args...)
 			var stdout, stderr bytes.Buffer
 			if code := run(t.Context(), args, &stdout, &stderr); code != 0 {
 				t.Fatalf("dispatch-seed at --scale %v, profile %s, exited %d: %s\n%s",
-					tinyScale, profile.name, code, stderr.String(), stdout.String())
+					minScale, profile.name, code, stderr.String(), stdout.String())
 			}
 		})
 	}
@@ -64,8 +59,8 @@ func TestReportDistributionsReadsEveryFigureOfAnEmptyDatabase(t *testing.T) {
 		name  string
 		sizes sizes
 	}{
-		{"default", newSizes(tinyScale)},
-		{expertPressProfile, newExpertPressSizes(tinyScale)},
+		{"default", newSizes(minScale)},
+		{expertPressProfile, newExpertPressSizes(minScale)},
 	} {
 		t.Run(profile.name, func(t *testing.T) {
 			t.Parallel()

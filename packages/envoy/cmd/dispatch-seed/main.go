@@ -65,12 +65,13 @@ func main() {
 
 // minScale and maxScale are the smallest and the largest --scale run takes. minScale is the
 // scale the command's tests seed under each profile (TestRunSeedsATinyScaleUnderEachProfile),
-// where the default profile seeds two issues. Well below it the default profile seeds a single
-// issue, since newSizes holds each count at one, and the hub's first blocked_by link that
-// blockedByLinks plans names the issue after the hub, which is not there: at 0.00003
+// where each profile seeds two issues, neither of them with a parent. Below 0.000075 the default
+// profile seeds a single issue: newSizes rounds its 20,000 issues times the scale to the nearest
+// row and holds the count at one (scaled), and the hub's first blocked_by link that
+// blockedByLinks plans names the issue after the hub, which is not there. At 0.00003
 // writeIssueLinks indexes past the end of the issues and the run panics after it has committed
-// the projects and that one issue. run refuses a scale outside the two before Seed connects, so
-// such a run writes no row.
+// the projects, their architecture and that one issue. run refuses a scale outside the two
+// before Seed connects, so such a run writes no row.
 const (
 	minScale float64 = 0.0001
 	maxScale float64 = 1000

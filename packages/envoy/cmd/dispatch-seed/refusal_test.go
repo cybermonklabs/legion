@@ -108,8 +108,8 @@ func TestRunNamesAFlagItRefusesWithoutItsValue(t *testing.T) {
 // TestRunRefusesAScaleBelowItsFloorBeforeWritingARow holds the command to refusing a --scale
 // below minScale with status 2, on a refusal that names the range it takes, before it writes a
 // row: a scale at which the default profile would seed a single issue, and one just below the
-// floor, each run on a migrated database of its own, which must hold no row in either table
-// refuseFilledDatabase reads (seedTables) afterwards.
+// floor, each run on a migrated database of its own, which refuseFilledDatabase must still find
+// empty afterwards.
 //
 // Negative control: with run's check refusing only a --scale of 0 or below,
 // `!(*scale > 0) || *scale > 1000`, the run at 0.00003 panics in writeIssueLinks on `index out of
@@ -129,13 +129,8 @@ func TestRunRefusesAScaleBelowItsFloorBeforeWritingARow(t *testing.T) {
 			if want := "dispatch-seed: --scale must be at least 0.0001 and at most 1000"; !strings.HasPrefix(stderr.String(), want) {
 				t.Errorf("stderr = %q, want %q", stderr.String(), want)
 			}
-			var projects, issues int
-			if err := database.Pool.QueryRow(t.Context(),
-				`select (select count(*) from projects), (select count(*) from issues)`).Scan(&projects, &issues); err != nil {
-				t.Fatalf("count the projects and issues rows: %v", err)
-			}
-			if projects != 0 || issues != 0 {
-				t.Errorf("after the run at --scale %s the database holds %d projects and %d issues rows, want none", scale, projects, issues)
+			if err := refuseFilledDatabase(t.Context(), database); err != nil {
+				t.Errorf("after the run at --scale %s: %v", scale, err)
 			}
 		})
 	}

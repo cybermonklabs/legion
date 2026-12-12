@@ -4,9 +4,9 @@ body: |-
   a line also when no row feeds it. At that scale no issue has a parent, so the report's
   "children per parent" read a NULL maximum and the run failed after every row was written.
   `dispatch-seed` refuses a `--scale` below 0.0001 with exit 2 before it writes a row, as it
-  refuses one above 1000. Well below 0.0001 the default profile seeds a single issue, and at
+  refuses one above 1000. Below 0.000075 the default profile seeds a single issue, and at
   `--scale 0.00003` the run panicked while it wrote the issue links, after it had written the
-  projects and that issue.
+  projects, their architecture and that issue.
 time: 2026-12-12T16:21:24Z
 custom:
     Issue: INFRA-9046
