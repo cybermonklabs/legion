@@ -14881,7 +14881,8 @@ interface StackedPage {
  *  `left` sets their shared left edge, 0 unless given. The page's placing port is the window
  *  (`document.documentElement.clientHeight`, which happy-dom lays out as 0). `read`, where given,
  *  is called at each read of a row's box or the port's height. `restore` gives back the boxes,
- *  the scroll and the port. */
+ *  the scroll and the port. `keepTheReadersRow` reads the `role="tree"` element's box, which spans
+ *  the rows' height from 300 px down the window, less the page's scroll. */
 function rowsStackedOnThePage({
   heightOf = () => 100,
   left = 0,
@@ -14893,19 +14894,24 @@ function rowsStackedOnThePage({
 } = {}): StackedPage {
   let scrolledTo = 0;
   const boxes = htmlBoxes(function (this: HTMLElement) {
-    const isTree = this.getAttribute("role") === "tree";
-    const pending = this.firstElementChild?.hasAttribute(ROW_PAINT_PENDING_ATTRIBUTE) === true;
-    if (!isTree && !pending && !this.matches("[data-node-row]")) return new DOMRect();
-    if (!isTree && !pending) read?.();
-    const container = isTree ? this : this.parentElement;
-    const rows = [...(container?.querySelectorAll<HTMLElement>("[data-node-row]") ?? [])];
-    if (isTree) {
+    if (this.getAttribute("role") === "tree") {
+      const rows = [...this.querySelectorAll<HTMLElement>("[data-node-row]")];
       const height = rows.reduce((sum, row) => sum + heightOf(row), 0);
       return new DOMRect(left, 300 - scrolledTo, 800, height);
     }
-    const above = pending ? rows : rows.slice(0, rows.indexOf(this));
+    if (this.firstElementChild?.hasAttribute(ROW_PAINT_PENDING_ATTRIBUTE) === true) {
+      const rows = [
+        ...(this.parentElement?.querySelectorAll<HTMLElement>("[data-node-row]") ?? []),
+      ];
+      const top = rows.reduce((sum, row) => sum + heightOf(row), 300);
+      return new DOMRect(left, top - scrolledTo, 800, 28);
+    }
+    if (!this.matches("[data-node-row]")) return new DOMRect();
+    read?.();
+    const rows = [...(this.parentElement?.querySelectorAll<HTMLElement>("[data-node-row]") ?? [])];
+    const above = rows.slice(0, rows.indexOf(this));
     const top = above.reduce((sum, row) => sum + heightOf(row), 300);
-    return new DOMRect(left, top - scrolledTo, 800, pending ? 28 : heightOf(this));
+    return new DOMRect(left, top - scrolledTo, 800, heightOf(this));
   });
   const scrolled = spyOn(window, "scrollBy").mockImplementation(((_x: number, y: number) => {
     scrolledTo += y;
@@ -15602,16 +15608,12 @@ test.each(["taken", "dropped"] as const)(
       expect(line.style.transform).toBe("translate(12px, 300px)");
       if (read === "taken") {
         await act(async () => {
-          for (const [timer, delay] of heldTimers.due()) {
-            if (delay === 0) heldTimers.run(timer);
-          }
+          for (const id of heldTimers.due()) heldTimers.run(id);
         });
       }
-      const beforeFrame = heldTimers.due();
+      const beforeFrame = new Set(heldTimers.due());
       await frames.run();
-      const task = [...heldTimers.due()].find(
-        ([timer, delay]) => delay === 0 && !beforeFrame.has(timer)
-      )?.[0];
+      const task = heldTimers.due().find((id) => !beforeFrame.has(id));
       if (task === undefined) throw new Error("the drawing frame scheduled no task");
       await act(async () => heldTimers.run(task));
       expect(drawnRowIds(view.container)).toEqual(["first", "target", "last"]);
@@ -15778,7 +15780,7 @@ test.each(["frame", "task"] as const)(
       const heldTimers = stepPageTasks();
       timers = heldTimers;
       if (pending === "task") await frames.run(queuedFrames);
-      const queuedTasks = [...heldTimers.due().keys()];
+      const queuedTasks = heldTimers.due();
       if (pending === "task") {
         expect(queuedTasks, "the drawing frame queued no task").not.toEqual([]);
       }
@@ -15787,18 +15789,16 @@ test.each(["frame", "task"] as const)(
       );
       old.unmount();
       expect(frames.asked(), "the old outline still owns a frame after unmount").toEqual([]);
+      const remainingTasks = heldTimers.due();
       expect(
-        queuedTasks.filter((timer) => heldTimers.due().has(timer)),
+        queuedTasks.filter((timer) => remainingTasks.includes(timer)),
         "the old outline still owns a drawing task after unmount"
       ).toEqual([]);
       // Cancelled work cannot schedule another slice when the held turn is released.
       await frames.run(queuedFrames);
       for (const timer of queuedTasks) heldTimers.run(timer);
       expect(frames.asked(), "cancelled work queued another frame").toEqual([]);
-      expect(
-        [...heldTimers.due().values()].filter((delay) => delay === 0),
-        "cancelled work queued another drawing task"
-      ).toEqual([]);
+      expect(heldTimers.pending(), "cancelled work queued another drawing task").toBe(0);
       heldTimers.restore();
       timers = undefined;
 

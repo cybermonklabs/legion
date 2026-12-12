@@ -9,7 +9,7 @@ import { ROW_PAINT_PENDING_ATTRIBUTE } from "./row-paint";
 /**
  * What the outline's unit tests share (`IssueTree.test.tsx`, `outline-reads.test.tsx`, and the
  * stage's tests): frames run by hand (`framesByHand`), the comments the comments' read answers
- * for the fixtures' issue (`issueDetails`), a wait inside
+ * for the fixtures' issue (`readComment`, `TWO_THREADS`), a wait inside
  * `act`, the boxes of a page happy-dom lays nothing out for (`htmlBoxes`, and `layOut` for a
  * row's cut), the wait for the outline's drawing queue (`waitForRows`), for a test that reads
  * the outline's rows once all of them are drawn, and the ordered cleanup (`cleanUpInOrder`).

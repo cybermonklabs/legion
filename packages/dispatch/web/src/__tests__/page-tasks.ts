@@ -6,14 +6,14 @@ export interface PageTasks {
   readonly stepUntil: (done: () => boolean) => void;
   readonly stepUntilError: () => unknown;
   readonly pending: () => number;
-  readonly due: () => Map<number, number>;
+  readonly due: () => readonly number[];
   readonly run: (id: number) => void;
   readonly restore: () => void;
 }
 
 /** Holds zero-delay page timers for stepping inside `act`, while other timers run normally.
  *  With the engine warm, stored trees supply the parse answer synchronously, so stepping these
- *  timers alone advances their paint. `due` snapshots their ids and zero delays; `run` takes
+ *  timers alone advances their paint. `due` snapshots their ids; `run` takes
  *  one by id without `act`, so callers can group tasks inside their own `act`. Restore in `finally`. */
 export function stepPageTasks(): PageTasks {
   const tasks = new Map<number, () => void>();
@@ -74,7 +74,7 @@ export function stepPageTasks(): PageTasks {
     stepUntil,
     stepUntilError,
     pending: () => tasks.size,
-    due: () => new Map([...tasks.keys()].map((id) => [id, 0] as const)),
+    due: () => [...tasks.keys()],
     run: (id: number) => {
       const task = tasks.get(id);
       tasks.delete(id);
