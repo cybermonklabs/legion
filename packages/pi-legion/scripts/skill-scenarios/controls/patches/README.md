@@ -44,6 +44,7 @@ The label directory records the manifest, its checksum, the label commit and `di
 | Manifest | Drop input in `controls/drops/` | Removed instruction or code support |
 | --- | --- | --- |
 | `forward-accept-return.txt` | `forward-accept-goal-return.txt` | The architect role's return of work that the goal check found unmet. |
+| | `forward-accept-shortfall.txt` | The architect role's rule that a shortfall goes back to the work or to the person; it keeps "A recorded agreement removes no requirement." |
 | | `forward-accept-last-round.txt` | The parent's return to testing, reviewing or implementing for missing evidence or an old base: steps 2 and 3 of the parent acceptance procedure. |
 | | `forward-accept-owner-rule.txt` | The architect role's acceptance-return choice. |
 | | `forward-accept-news-prompt.txt` | Return work in accepting after design news, naming the version and change. |

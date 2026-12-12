@@ -1,5 +1,6 @@
 # ctl-accept-return (W9): remove instructions for returning work from accepting.
 drop packages/daemon/internal/prompts/roles/architect.md controls/drops/forward-accept-goal-return.txt
+drop packages/daemon/internal/prompts/roles/architect.md controls/drops/forward-accept-shortfall.txt
 drop packages/daemon/internal/prompts/roles/architect.md controls/drops/forward-accept-last-round.txt
 drop packages/daemon/internal/prompts/roles/architect.md controls/drops/forward-accept-owner-rule.txt
 drop packages/daemon/internal/prompts/roles/architect.md controls/drops/forward-accept-news-prompt.txt
