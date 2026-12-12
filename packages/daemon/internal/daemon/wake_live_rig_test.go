@@ -333,20 +333,18 @@ func (r *pacingLive) boot() {
 // clock, as a deployment's restart does. The ledger starts an epoch of its own at the clock's
 // moment: the new daemon's pacer has let out no turn yet, its log goes to a buffer of its own,
 // and each wake it raises is a join of its own. seed runs while no daemon runs, after that
-// epoch begins: a held catch-up it writes is restored before any relaunch, so the new bucket's
-// burst lets it out (burstOut). Every launch that waited in the pacing when the daemon stopped
-// waits again in the new daemon, in the queue it waited in: a restart keeps its class, and a
-// first start stays one, as the claim's store record says (supervise.Claim.ProcessRun). It
-// answers those launches, as the ledger now holds them, in the order of their keys.
+// epoch begins. Every launch that waited in the pacing when the daemon stopped waits again in
+// the new daemon, in the queue it waited in: a restart keeps its class, and a first start stays
+// one, as the claim's store record says (supervise.Claim.ProcessRun). So does every catch-up
+// that waited, whose row stays held: the boot restores each held row, one seed writes among
+// them, into the second queue before any relaunch, in the order of their ids, so the new
+// bucket's burst lets out the held row of the lowest id (burstOut). It answers the carried
+// wakes, as the ledger now holds them, in the order of their keys.
 func (r *pacingLive) reboot(seed func()) []*pacingWake {
 	r.t.Helper()
 	var carried []*pacingWake
 	for _, key := range r.waitingKeys() {
-		w := r.wakes[key]
-		if w.key.kind == supervise.WakeCatchUp {
-			r.t.Fatalf("catch-up %s still waits as the daemon stops; the rig carries launches alone across a boot", w.name)
-		}
-		carried = append(carried, w)
+		carried = append(carried, r.wakes[key])
 	}
 	r.d.stop()
 	// The stopped daemon's timers end with its process: none of them fires into the clock the
@@ -360,7 +358,7 @@ func (r *pacingLive) reboot(seed func()) []*pacingWake {
 	r.wakes = map[pacingKey]*pacingWake{}
 	waiting := make([]*pacingWake, 0, len(carried))
 	for _, w := range carried {
-		waiting = append(waiting, r.expect(w.name, w.key, w.issue, w.queue, 0))
+		waiting = append(waiting, r.expect(w.name, w.key, w.issue, w.queue, w.row))
 	}
 	seed()
 	// The port is held for the top-level test, which the daemon booted on it belongs to: a hold

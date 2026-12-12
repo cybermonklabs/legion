@@ -388,17 +388,16 @@ func (p *firstStartProof) secondBoot() {
 	waiting := p.firstStart("first start waiting as the daemon stops", firstStartLater+2)
 	r.checkpoint("a first start waits behind the backlog")
 	p.judgeTurns()
-	var burst *pacingWake
-	carried := r.reboot(func() {
-		issue := r.key(firstStartSecondBurst)
-		burst = r.expect("the second boot's burst catch-up", r.architectKey(issue), issue, pacingSecond, r.catchUp(issue))
-	})
+	carried, burst := p.reboot(firstStartSecondBurst, nil)
 	p.judged = 0
 	r.lineOf(r.burstOut(burst))
 	p.displacedAgain(carried)
 	r.checkpoint("the second boot's backlog")
 	var relaunched *pacingWake
 	for _, w := range carried {
+		if w.key.kind == supervise.WakeCatchUp {
+			continue
+		}
 		p.joinedIn(w)
 		if w.key == waiting.key {
 			relaunched = w
@@ -422,7 +421,9 @@ func (p *firstStartProof) secondBoot() {
 // first queue, where its charged death puts it, behind the first starts that wait and behind the
 // first-queue wakes that joined before it, here two restarts a message moved there. A claim that
 // ran a process in the run and is started for a later step is a restart, and so is the later
-// relaunch of a claim whose process was alive when its issue was re-admitted.
+// relaunch of a claim whose process was alive when its issue was re-admitted: the re-admission's
+// start finds that process running and writes the architect's catch-up, which waits in the second
+// queue (readmitted), and the process dies after it.
 func (p *firstStartProof) relaunchesAreRestarts() {
 	r := p.r
 	t := r.t
@@ -541,10 +542,8 @@ func (p *firstStartProof) refusedLaunchesKeepTheirClass() {
 	r.checkpoint("the first start refused before the stop waits")
 	p.refuse(stopped)
 	p.judgeTurns()
-	var burst, relaunched *pacingWake
-	carried := r.reboot(func() {
-		issue := r.key(firstStartThirdBurst)
-		burst = r.expect("the third boot's burst catch-up", r.architectKey(issue), issue, pacingSecond, r.catchUp(issue))
+	var relaunched *pacingWake
+	carried, burst := p.reboot(firstStartThirdBurst, func() {
 		relaunched = r.expect("the boot's relaunch of the refused first start", stopped.key, stopped.issue, pacingNew, 0)
 	})
 	p.judged = 0
@@ -682,15 +681,17 @@ func (p *firstStartProof) joined(name string, key pacingKey, issue, queue string
 	return r.expect(name, key, issue, queue, 0)
 }
 
-// dueNow brings issue's supervise rows due by the outbox's wall clock. The workflow writes a row
-// due at its own clock, the proof's, which stands ahead of the wall clock the outbox reads by the
-// turns the proof has moved it; this moves when the row falls due and nothing of what it does, as
-// makeDue does for a catch-up's row.
+// dueNow brings issue's outbox rows due by the outbox's wall clock, but for a catch-up the pacing
+// holds (record.CatchUpHeldAt). The workflow writes a row due at its own clock, the proof's, which
+// stands ahead of the wall clock the outbox reads by the turns the proof has moved it: a start of
+// the issue's role, and the issue_branch row a start waits behind (record's outboxInOrder), would
+// otherwise run once that wall clock caught up, minutes into the steps after. This moves when a
+// row falls due and nothing of what it does, as makeDue does for a released catch-up's row.
 func (p *firstStartProof) dueNow(issue string) {
 	r := p.r
 	if _, err := r.st.Pool().Exec(context.Background(), `update outbox set next_at = now()
-		where issue = $1 and kind = 'supervise' and next_at > now()`, issue); err != nil {
-		r.t.Fatalf("bring the supervise rows of %s due: %v", issue, err)
+		where issue = $1 and next_at > now() and next_at < $2`, issue, record.CatchUpHeldAt); err != nil {
+		r.t.Fatalf("bring the outbox rows of %s due: %v", issue, err)
 	}
 }
 
@@ -839,6 +840,30 @@ func (p *firstStartProof) process(w *pacingWake) supervise.Claim {
 	return supervise.Claim{Token: w.key.claim, Issue: w.issue, Locator: located}
 }
 
+// reboot boots the daemon again over the same store (pacingLive.reboot) and answers the wakes the
+// boot carries and the one the new bucket's burst lets out: the held catch-up of the lowest row,
+// which the boot restores first. Where no catch-up waited as the daemon stopped, the proof writes
+// one for issue n's architect while no daemon runs, so the burst goes to a wake no relaunch is. also,
+// where set, runs then too.
+func (p *firstStartProof) reboot(n int, also func()) (carried []*pacingWake, burst *pacingWake) {
+	r := p.r
+	carried = r.reboot(func() {
+		for _, key := range r.waitingKeys() {
+			if w := r.wakes[key]; w.key.kind == supervise.WakeCatchUp && (burst == nil || w.row < burst.row) {
+				burst = w
+			}
+		}
+		if burst == nil {
+			issue := r.key(n)
+			burst = r.expect("the boot's burst catch-up", r.architectKey(issue), issue, pacingSecond, r.catchUp(issue))
+		}
+		if also != nil {
+			also()
+		}
+	})
+	return carried, burst
+}
+
 // displacedAgain reports again, to the daemon booted now, the end of the displaced process whose
 // relaunch waited as the daemon before it stopped, where the boot carried that relaunch
 // (pacingLive.reboot). A runtime reports a process that ended gone to the daemon that boots after
@@ -864,14 +889,31 @@ func (p *firstStartProof) handOver(n int) string {
 	return (&p0StartLive{liveProof: p.r.liveProof}).handOver(n, "", firstStartPriority)
 }
 
-// readmitted waits for admission to re-admit issue at generation 2, and for the outbox to run
-// every start that re-admission wrote.
-func (p *firstStartProof) readmitted(issue string) {
+// readmitted waits for admission to re-admit issue at generation 2 and for the outbox to run the
+// architect's start that re-admission wrote, behind the issue's branch row (dueNow). The architect's
+// process runs, so the start writes the architect's catch-up in place of a launch, held in the
+// pacing's second queue (workflow's claimReady, the catch-up lane), which it answers as the ledger
+// holds it, with its row for the outbox's wall clock (makeDue).
+func (p *firstStartProof) readmitted(issue string) *pacingWake {
 	r := p.r
-	testwait.Eventually(r.t, issue+"'s re-admission and its starts", func() bool {
+	key := r.architectKey(issue)
+	testwait.Eventually(r.t, issue+"'s re-admission and its architect's catch-up", func() bool {
 		p.dueNow(issue)
-		return r.d.state().Issues[issue].Generation == 2 && outboxRowsOfKind(r.t, r.st.Pool(), issue, record.OutboxKindSupervise) == 0
+		if r.d.state().Issues[issue].Generation != 2 {
+			return false
+		}
+		_, waits := r.waitingNow()[key]
+		return waits
 	})
+	// Only the row id is read: makeDue needs it to bridge the outbox's wall clock, as laterCatchUp's.
+	var row int64
+	if err := r.st.Pool().QueryRow(context.Background(), `select id from outbox
+		where issue = $1 and kind = 'notice' and payload->>'kind' = 'catch-up'`, issue).Scan(&row); err != nil {
+		r.t.Fatalf("locate the re-admitted architect's catch-up for its wall-clock publication: %v", err)
+	}
+	w := r.expect("catch-up of the architect running as its root was re-admitted", key, issue, pacingSecond, row)
+	r.checkpoint("the re-admitted architect's catch-up joined")
+	return w
 }
 
 // signOffIntoMerging moves issue n, which stands at its owner's acceptance, into merging as the
