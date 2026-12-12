@@ -63,6 +63,7 @@ go_test(
         "ssa_test.go",
         "ssa_types_doc_test.go",
         "superset_test.go",
+        "typed_statement_test.go",
         "values_test.go",
     ],
     # The test that runs the host's go (packages.Load of go/ssa) is claimwalk_go_list_test's (below).

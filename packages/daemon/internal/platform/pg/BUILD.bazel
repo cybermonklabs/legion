@@ -8,6 +8,7 @@ _SOURCE_WALK = [
 go_library(
     name = "pg",
     srcs = [
+        "aliases.go",
         "class.go",
         "codecs.go",
         "commit.go",
@@ -18,6 +19,8 @@ go_library(
         "open.go",
         "pool.go",
         "retry.go",
+        "statement.go",
+        "tx.go",
     ],
     importpath = "github.com/sjawhar/legion/daemon/internal/platform/pg",
     visibility = ["//packages/daemon:__subpackages__"],
@@ -45,6 +48,8 @@ go_test(
         "lock_boundary_test.go",
         "retry_test.go",
         "row_test.go",
+        "statement_test.go",
+        "tx_test.go",
     ],
     args = [
         "-test.skip",
