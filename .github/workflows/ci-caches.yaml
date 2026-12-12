@@ -289,7 +289,7 @@ jobs:
         runner: [ubuntu-24.04, ubuntu-24.04-arm]
     runs-on: ${{ matrix.runner }}
     # Warm: 2.9 and 2.7 min a leg, save included. Cold: 4.5 and 4.2 min before an 8 s save (x64,
-    # arm64; scratch run 45722872215). 30 is about six times the cold job.
+    # arm64; scratch run 45722872215, before the arm64 counted build). 30 was about six times that cold job.
     timeout-minutes: 30
     outputs:
       # The key each leg saved, named by family and architecture as the daemon job's are.
@@ -329,21 +329,20 @@ jobs:
         run: go build -o "$RUNNER_TEMP/envoy-bin/" ./cmd/listener ./internal/testnats/cmd/natsd
         working-directory: packages/envoy
 
-      # envoy-go's set, each binary built and started; `-run '^$'` runs no test, so no Postgres or
-      # image is needed. The jobs that restore this entry run their tests as Bazel runs, whose
-      # test binaries Bazel's caches hold, so their host go reads this build's package objects
-      # (the commands cmdtest and go build make, go run, go vet, go list -export) and, in envoy-go's
-      # skips unit, the test binaries of the five packages database-skips.test.sh runs a go test on.
-      # Whether the three counted `go test -c` readers (internal/dispatch/api, specform and pmdoc)
-      # read the test variants it compiles is not measured. A fill of only what the readers read,
-      # a plain build of the module's packages and then those five test binaries, built from
-      # nothing in 450 s in the pod, saves a download nobody has measured, so the fill stays one
-      # `go test` of every package. No natslive build: envoy-go's natslive unit is a Bazel run
-      # (--config=natslive), and no reader's host go builds under that tag.
+      # Build and start envoy's test binaries, running no test and needing no Postgres or image.
+      # The notes derive the host-Go readers and broad build; no reader makes a natslive host build.
       # why: .github/ci-notes/ci-caches.md#why-the-go-envoy-test-fill-starts-each-test-binary
       - name: Build and start the test binary of every package of the envoy module, running no test
         run: go test -count=1 -run '^$' ./...
         working-directory: packages/envoy
+
+      # The API's counted coverage binary, in spec_form_terms_counted_test.go's command.
+      # Only arm64: the envoy-go reader that builds it runs there.
+      # why: .github/ci-notes/ci-caches.md#why-the-go-envoy-test-fill-builds-the-apis-counted-test-binary
+      - name: Build the counted test binary of internal/dispatch/api, running no test
+        if: runner.arch == 'ARM64'
+        working-directory: packages/envoy/internal/dispatch/api
+        run: go test -c -o "$RUNNER_TEMP/counted-api.test" -vet=off -covermode=atomic -coverpkg=github.com/sjawhar/envoy/internal/dispatch/api,slices,sort,maps .
 
       # agent-secrets as cmd/cipher's tests build it through cmdtest, which no test binary holds:
       # TestTheAgentSecretsBinaryBuildsWithoutThePrompt's three targets, and
@@ -354,15 +353,7 @@ jobs:
       # why: .github/ci-notes/ci-caches.md#why-the-go-envoy-test-fill-builds-agent-secrets
       - name: Build agent-secrets as cmd/cipher's tests build it
         if: runner.arch == 'ARM64'
-        run: |
-          CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -buildvcs=false -o /dev/null ./cmd/cipher
-          CGO_ENABLED=0 GOOS=freebsd GOARCH=amd64 go build -buildvcs=false -o /dev/null ./cmd/cipher
-          CGO_ENABLED=0 GOOS=linux GOARCH=386 go build -buildvcs=false -o /dev/null ./cmd/cipher
-          CGO_ENABLED=0 GOOS=linux go build -buildvcs=false -o /dev/null ./cmd/cipher
-          stores=$(sed -n 's|^//go:build !cipher_no_\(.*\)$|\1|p' internal/cipher/secretstore/backends/*.go)
-          for store in $stores; do
-            CGO_ENABLED=0 GOOS=linux go build -buildvcs=false -tags="cipher_no_$store" -o /dev/null ./cmd/cipher
-          done
+        run: ../../.github/scripts/go-envoy-test-fill-agent-secrets.sh
         working-directory: packages/envoy
 
       - name: Delete the build cache's entries neither envoy build used, and the module zips
@@ -497,9 +488,7 @@ jobs:
       # packages the trial compiled, 39.1 s of command CPU, in the pod), and the download it saves
       # is not measured, so the fill stays the lane's race build.
       - name: Build what the envoy race lane builds
-        run: |
-          go test -count=1 -race -run '^$' ./internal/dispatch/delivery/... ./internal/dispatch/store/... ./internal/bus/ ./cmd/listener/ ./internal/store/ ./internal/session/ ./internal/kvwatch/... ./natscred/ ./internal/cipher/natscallout/ ./internal/oidc/ ./internal/testnats/ ./internal/dispatch/api/ ./internal/dispatch/docs/
-          go run ./internal/dispatch/store/cmd/connections
+        run: ../../.github/scripts/go-envoy-race-fill-build.sh
         working-directory: packages/envoy
 
       - name: Delete the build cache's entries the builds did not use, and the module zips
@@ -852,15 +841,7 @@ jobs:
       # envoy-infra-go's natslive tests are Bazel runs, whose objects Bazel's caches hold.
       - name: Build what envoy-infra-build and envoy-infra-go build
         if: steps.go-envoy-infra.outputs.cache-hit != 'true'
-        run: |
-          flags=$(python3 ../../../.github/scripts/go_build_tags.py . darwin arm64)
-          go vet -tags pulumilive,natslive ./...
-          while IFS= read -r flag; do
-            GOOS=darwin GOARCH=arm64 go vet "$flag" ./...
-          done <<< "$flags"
-          if [ "$RUNNER_ARCH" = X64 ]; then
-            go test -c -o /dev/null ./...
-          fi
+        run: ../../../.github/scripts/go-envoy-infra-fill-build.sh
         working-directory: packages/envoy/infra
 
       # This fill builds from nothing, so it runs no `begin`/`end` pair, only the zips half of `end`.
@@ -911,7 +892,7 @@ jobs:
           REF: ${{ github.ref }}
         run: .github/scripts/cache-superseded.sh hash go-envoy-infra
 
-  # The two earlier Dispatch builds dispatch-two-builds restores, filled in main's scope.
+  # The earlier Dispatch builds dispatch-two-builds restores, filled in main's scope.
   # why: .github/ci-notes/ci-caches.md#the-two-dispatch-builds
   dispatch-builds:
     # Main alone: a dispatched run on another branch would save the builds in that branch's scope,
@@ -919,12 +900,14 @@ jobs:
     if: github.ref == 'refs/heads/main' && inputs.only != 'bazel'
     runs-on: ubuntu-24.04
     # One build of a release on a miss: 107 s at the median, 118 s at the 90th percentile, in
-    # dispatch-two-builds (2026-11-22); two misses at most per run.
+    # dispatch-two-builds (2026-11-22), and 84 s for the base release (job 149133679547 of run
+    # 48539021097). Three misses at most per run: about 320 s by those times, which no run measured.
     timeout-minutes: 30
     outputs:
       # The key of each build's entry, which dispatch-builds-superseded keeps.
       previous: ${{ steps.dispatch-previous.outputs.cache-primary-key }}
       first-rollout: ${{ steps.dispatch-first-rollout.outputs.cache-primary-key }}
+      base: ${{ steps.dispatch-base.outputs.cache-primary-key }}
     steps:
       # The whole history and the tags: build-dispatch-build.sh resolves the release from them.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -974,13 +957,7 @@ jobs:
       # that the release's tag names it.
       - name: Read the first-rollout build's commit from dispatch-two-builds' pin
         id: first-rollout
-        run: |
-          commit=$(yq -r '.jobs["dispatch-two-builds"].env.FIRST_ROLLOUT_COMMIT' .github/workflows/ci-job-dispatch-two-builds.yaml)
-          if ! [[ $commit =~ ^[0-9a-f]{40}$ ]]; then
-            echo "::error::.github/workflows/ci-job-dispatch-two-builds.yaml's dispatch-two-builds job sets FIRST_ROLLOUT_COMMIT to '$commit', not a full commit sha"
-            exit 1
-          fi
-          echo "commit=$commit" >> "$GITHUB_OUTPUT"
+        run: .github/scripts/dispatch-build-pin.sh FIRST_ROLLOUT_COMMIT commit >> "$GITHUB_OUTPUT"
 
       - id: dispatch-first-rollout
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -1004,7 +981,29 @@ jobs:
             ${{ runner.temp }}/dispatch-first-rollout
           key: ${{ steps.dispatch-first-rollout.outputs.cache-primary-key }}
 
-  # The entries of the two Dispatch builds this repository keeps no more.
+      - name: Read the base release's commit from dispatch-two-builds' pin
+        run: .github/scripts/dispatch-build-pin.sh BASE_COMMIT >> "$GITHUB_ENV"
+
+      - id: dispatch-base
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ${{ runner.temp }}/dispatch-base
+          key: dispatch-base-build-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('packages/envoy/scripts/build-dispatch-build.sh') }}-${{ env.BASE_COMMIT }}
+          lookup-only: true
+
+      - name: Build the base release
+        if: steps.dispatch-base.outputs.cache-hit != 'true'
+        run: packages/envoy/scripts/build-dispatch-build.sh --commit "$BASE_COMMIT" --out "$RUNNER_TEMP/dispatch-base"
+
+      - if: steps.dispatch-base.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ${{ runner.temp }}/dispatch-base
+          key: ${{ steps.dispatch-base.outputs.cache-primary-key }}
+
+  # The entries of the Dispatch builds this repository keeps no more.
   # why: .github/ci-notes/ci-caches.md#what-dispatch-builds-superseded-deletes
   dispatch-builds-superseded:
     needs: dispatch-builds
@@ -1012,7 +1011,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        build: [previous, first-rollout]
+        build: [previous, first-rollout, base]
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 5
     env:
