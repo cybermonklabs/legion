@@ -930,11 +930,11 @@ None of them holds a session id, a role name, a topic or a hook URL, and each ha
 
 | Label | Its values | Expected count |
 | --- | --- | --- |
-| `plugin` | the plugin a registration names | 3 today, the deployed plugins (dispatch://INFRA-6725/artifact/measure-md, 3.7) |
+| `plugin` | the plugin a registration names | 3: the deployed plugins |
 | `plugin_version` | the build of its plugin a registration names | one for each deployed version of each plugin |
 | `route` | the webhook route: `github` or `slack` | 2 |
 | `event` | a GitHub delivery's `X-GitHub-Event`; a Slack delivery's kind, `contracts.SlackKind`: `mention` or `message` | 19: the 17 events of the action list (below) and the 2 Slack kinds |
-| `hook` | a GitHub delivery's `X-GitHub-Hook-ID`; `none` for a Slack delivery | 2: the App's one webhook (dispatch://INFRA-8421/spec) and `none` |
+| `hook` | a GitHub delivery's `X-GitHub-Hook-ID`, a header the signature does not cover; `none` for a Slack delivery | 2 expected: the App's one webhook and `none`; a verified body sent with another hook id adds that id |
 
 A registration from a client that predates the plugin fields names no plugin and no version, and counts under the empty value of each; the listener trims both before it counts or stores them, so a value of spaces alone is the empty value too.
 `envoy_live_sessions` reads the plugin and version the session's stored registration names, the same trimmed values.
@@ -949,7 +949,7 @@ An event outside the action list, and a Slack kind, serve `none` and `other` alo
 ### Webhook deliveries
 
 `envoy_webhook_deliveries_total{route, event, action, hook, result}` counts each delivery whose signature verifies, once, in the webhook handler (`internal/webhook`).
-It counts before the CI branch returns, the branch where a pull request's check events update the CI record and publish nothing (`contracts.GithubCIObservations`), so the deliveries that feed the CI record, about 91% of all deliveries (dispatch://INFRA-6725/artifact/measure-md, 7.5), count too.
+It counts before the CI branch returns, the branch where a pull request's check events update the CI record and publish nothing (`contracts.GithubCIObservations`), so the deliveries that feed the CI record, about 91% of all deliveries, count too.
 `action` is the payload's `action`, read for every verified GitHub delivery, through the action list (below): `none` for a delivery that carries no action, as one of an event whose schema names no action, such as `push`, `status` and `ping`, never does, and `other` for an action the list does not hold for the delivery's event, an event outside the list included.
 A Slack delivery's `action` and `hook` are `none`.
 `result` says what the handler did with the delivery:
@@ -966,8 +966,9 @@ A Slack delivery's `action` and `hook` are `none`.
 
 - `other`: a result outside the list.
 
-A delivery that the route refuses before its signature verifies counts in `envoy_webhook_refused_total{route, reason}` instead, with no event and no hook, so no unsigned header becomes a label value.
+A delivery that the route refuses before its signature verifies counts in `envoy_webhook_refused_total{route, reason}` instead, with no event and no hook, so a refused delivery adds no event or hook value.
 Its `reason` is `missing_headers` for a GitHub delivery with no `X-GitHub-Delivery` or no `X-GitHub-Event` header (400), `invalid_signature` for a signature that does not check (401, `verify.Github` or `verify.Slack`), or `other`.
+The signature covers the body alone, so a delivery whose signature verifies counts under the event and the hook its unsigned `X-GitHub-Event` and `X-GitHub-Hook-ID` headers give, kept whole: a verified body sent again with other headers counts under the values those headers give.
 `envoy_webhook_body_bytes{route}` observes the body size of each delivery that `envoy_webhook_deliveries_total` counts.
 
 `envoy_ci_observations_total{outcome}` counts each check observation of a webhook delivery that the CI record folds (`cistore.Store.Record` for a check run, `cistore.Store.RecordSuite` for a check suite), by what the record's rules decided (`cistore.Decision`): `new` for a check run or a suite the record did not hold, `transition` for a held one whose state the record took as new (a newer run of the check's name, or a later state of the same run or suite), `repeat` for an observation the record holds already or holds a newer one of, a redelivery, a duplicate or a late copy, and one that restores only a field an earlier writer dropped (a run's App, a suite's pull request listing), and `other` for a decision outside the list.
@@ -975,14 +976,14 @@ An observation whose write fails counts nothing here; its delivery counts as `fa
 
 ### The action list
 
-The `action` label takes its values from one list in code (`internal/webhook/githubactions.go`): for each event of `appEvents`, every action that `octokit/webhooks`' schema names at commit `aa80c24a3f55354465b8b1438d33dd5602956d0d`, the commit dispatch://INFRA-8421 pins.
+The `action` label takes its values from one list in code (`internal/webhook/githubactions.go`): for each event of `appEvents`, every action that `octokit/webhooks`' schema names at the pinned commit `aa80c24a3f55354465b8b1438d33dd5602956d0d`.
 An event's actions are the names of its files `payload-schemas/api.github.com/<event>/<action>.schema.json`, and an event whose directory holds only `event.schema.json` has no action, so its deliveries count as `none`.
 An action outside the list counts as `other`, so `other` takes only an action that the schema does not name.
 `appEvents` is the union of the events that the App's webhook delivers and the events that an approved spec subscribes the App to, each entry with its source beside it:
 
 | Event | Source |
 | --- | --- |
-| `check_run` | the App's live events (`gh api /apps/legion-envoy --jq .events`, read on 2026-12-10) |
+| `check_run` | the App's live events (`gh api /apps/legion-envoy --jq .events`, kept in `internal/webhook/testdata/legion-envoy-app-events.json`) |
 | `check_suite` | the App's live events |
 | `issues` | the App's live events |
 | `issue_comment` | the App's live events |
@@ -998,16 +999,16 @@ An action outside the list counts as `other`, so `other` takes only an action th
 | `installation_repositories` | the events GitHub sends every App |
 | `github_app_authorization` | the events GitHub sends every App |
 | `ping` | the events GitHub sends every App |
-| `workflow_job` | the approved spec that subscribes the App to it: R7 of dispatch://INFRA-8063/spec; its actions at the commit are `completed`, `in_progress`, `queued` and `waiting` |
+| `workflow_job` | an approved spec that subscribes the App to it, outside the App's live events; its actions at the commit are `completed`, `in_progress`, `queued` and `waiting` |
 
 The schema's event directories and action files at that commit are committed fixtures, and a test reads the list in code against them: it fails, naming the event and the action, for an action the schema names that the list lacks and for one the list holds that the schema does not name.
 The App's manifest, `scripts/github-apps/envoy.json`, subscribes 9 of these events (`default_events`), each among the App's live events, and a test holds that.
-dispatch://INFRA-8421's corpus takes its mix of events and actions from this list, so the label and the corpus read one source.
+A corpus of webhook deliveries that takes its mix of events and actions from this list reads the same source as the label.
 
 ### Registrations and live sessions
 
 `envoy_registrations_total{plugin, plugin_version, resume}` counts each registration the listener admits, where it answers it 200 (`answerRegistration`), so each request counts once on the listener that answers it, and each renewal counts as a registration; `resume` is `yes` for a registration that carries a resume point (`delivery.resume`) and `no` for one that does not.
-`envoy_session_topics` observes, at the same answer, the topic count of the interest row the registration stored, the session's agent subject among them (dispatch://INFRA-6725/artifact/measure-md, 3.6 counts 2,169 `agent` topics, one per session); a session registers about every 103 s (the same measure, 6.4), so each session weighs alike.
+`envoy_session_topics` observes, at the same answer, the topic count of the interest row the registration stored, the session's agent subject among them, one `agent` topic for each session; a session registers about every 103 s, so each session weighs alike.
 
 `envoy_session_starts_total` counts each registration write that landed where no registration of the session stood: the write's winning attempt read an absent key, a delete or purge marker, or a stored value that is no registration (`session.SessionRegistry.PutWithin`).
 A renewal, whose winning attempt read the session's registration, counts none, and so does a write the bucket refused.
@@ -1371,7 +1372,9 @@ The census holds at most 256 unacknowledged messages (`MaxAckPending`), and its 
 The holder fetches at most 256 messages at a time with `Fetch`, and asks the server to wait at most a third of `PinnedTTL` (`FetchMaxWait`).
 nats.go ends a fetch at most one second past that wait, so a fetch returns within a third of `PinnedTTL` and a second.
 It uses no `Consume` and no prefetch, so no message waits in a client buffer, and each fetch has at most one commit.
-A holder with nothing to read pulls again before its pin can lapse, since the server keeps a pin only while the pinned client pulls.
+A holder with nothing to read pulls again as soon as its fetch returns, since the server keeps a pin only while the pinned client pulls.
+Between two fetches the holder makes each read of the consumer list that is due (`censusFrontier.pullBatches`, `listTick`), and the floor counting runs at that read (`floorCounter.tick`).
+The floor counting's read of the stream may take up to one minute (`floorReadWait`), longer than the 30 s `PinnedTTL`, so a long floor read, such as the first over a long retained stream, can let the holder's pin lapse, and the lapse then runs as the paragraphs below say.
 The server pins a listener only when it delivers a message, so after a pin lapses on a quiet stream no listener holds the count until the next message is stored.
 Positions are served only while a listener holds the pin, so in that gap no listener serves `envoy_service_durable_ack_floor`, and the samples come back from the next stored message on.
 A reading takes a missing `envoy_service_durable_ack_floor` sample as no observation, never as a zero or as a durable that stopped.
@@ -1756,7 +1759,7 @@ No other line is added.
 
 ## Census records
 
-The listener writes four kinds of INFO record for the count of registrations that name no client instance (dispatch://INFRA-7049's R6b): registration records, relay-socket records, process records and a stopping record (`cmd/listener/census_records.go`).
+The listener writes four kinds of INFO record for the count of registrations that name no client instance: registration records, relay-socket records, process records and a stopping record (`cmd/listener/census_records.go`).
 They are always written, with no setting, and they stay apart from the relay log records above: their own message, `envoy census record`, and their own keys.
 No record carries a payload, a request body, a frame, a token or a DPoP proof.
 No record changes a request, a delivery, a wait, a role outcome, the panic handling of `net/http` or a close frame.
@@ -1776,7 +1779,7 @@ The lifetime id is the one the relay log records name as their `process_id`: the
 The record sequence is apart from the relay sockets' pairing number.
 A record's number is issued before the record exists: one atomic step takes the next number and raises the served number to it, and only then is the record written, with no lock held across the write.
 Each process serves the highest number it issued as the gauge `envoy_census_record_sequence_issued`, and beside it its lifetime from the same identity: the id as `envoy_jetstream_api_lifetime_id{part}`, four unsigned 32-bit parts with the fixed parts `0` to `3` (part 0 the id's first 8 hexadecimal digits), and the start as `envoy_jetstream_api_lifetime_start_seconds`, in Unix seconds, each registered once (`metrics.RegisterProcessLifetime`), the names the JetStream API counter bank serves its lifetime under.
-The id and start never change within a lifetime, so a scrape reads the sequence with the lifetime that issued it; dispatch://INFRA-8418's scrape reads them each minute, on a path apart from the log store.
+The id and start never change within a lifetime, so a scrape reads the sequence with the lifetime that issued it; a scrape that reads them each minute does so on a path apart from the log store.
 Since the number is issued first, the served number is never below the number of a record a reader can see, and at a quiet moment it equals the number of the last record the process wrote.
 A served number above the last kept record shows the records above it as missing until they are kept.
 
@@ -1823,20 +1826,20 @@ Each producer of records joins one count of pending producers when it starts, a 
 | `shutdown_completed` | whether the HTTP server's `Shutdown` returned with no error, so every request that was not hijacked had returned |
 | `final` | true only when `Shutdown` completed, the process-record ticker stopped with its last write finished, and `pending` is zero |
 
-With `final` true the stopping record is the process's last record and carries its final record sequence number, and dispatch://INFRA-8418 takes it, or the start of the replica's next lifetime, as the lifetime's end.
+With `final` true the stopping record is the process's last record and carries its final record sequence number, and a reading takes it, or the start of the replica's next lifetime, as the lifetime's end.
 With `final` false a record can follow it, and it ends nothing.
 A killed process writes no stopping record.
 
 ### Where the records are kept, and how they are read
 
-The records are kept in the `_Default` Cloud Logging bucket of the project that runs the envoy cluster, with a retention of 30 days, as its configuration read on 2026-12-08 showed.
-dispatch://INFRA-8418's measurement Job is their exporter: each UTC day it exports the records, whole for every process and with coverage, before they expire, and those exports are the source a later reading keeps.
+The records are kept in the `_Default` Cloud Logging bucket of the project that runs the envoy cluster, whose retention is 30 days.
+A measurement Job outside this repository is their exporter: each UTC day it exports the records, whole for every process and with coverage, before they expire, and those exports are the source a later reading keeps.
 
 A reading takes the kept records of each lifetime (`lifetime_id`) in `record_seq` order, which runs 1, 2, 3 and so on, and the scraped `envoy_census_record_sequence_issued` of each lifetime:
 
 - A number missing between two kept records of a lifetime is a gap: a record that was not kept.
 - A tail after a lifetime's last kept record stays unproven until a later kept record, or a scraped number at or above the tail's numbers, bounds it; a scraped number above the last kept record shows the records up to it as missing.
-- The rest of a lifetime after its last scrape stays unproven to the end of R6b's window, unless a stopping record with `final` true or the replica's next lifetime ends it.
+- The rest of a lifetime after its last scrape stays unproven to the end of the reading's window, unless a stopping record with `final` true or the replica's next lifetime ends it.
 - A lifetime that the scrape shows and no kept record names is a missing lifetime.
 - Each UTC day that such a part reaches is unproven.
 
