@@ -1,12 +1,18 @@
 import { expect, test } from "bun:test";
+import { randomUUID } from "node:crypto";
+import { copyFileSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import * as path from "node:path";
 import { deliverSubject } from "@legion/envoy-client/consumer-delivery";
 import { RelayHeader } from "@legion/envoy-client/relay-frame";
+import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
 import { timeLeft, until } from "@legion/test-fixtures/wait";
 import {
+  isRequestOf,
   isSelfCheck,
   newestMessage,
   ownMessages,
   type RelayFrame,
+  type Request,
   STANDIN_STREAM_ID,
   sendRelayFrame,
   transcriptRecordsIn,
@@ -215,4 +221,94 @@ test("a request that ended at its own timeout is not sent again", async () => {
   rig.end(ended);
   await expect(sending).rejects.toBe(ended);
   expect(rig.sent).toHaveLength(1);
+});
+
+/** The repository, and the two directories of prompts a pane's requests carry: the agent
+ *  definitions whose bodies Oh My Pi puts in a `task` subagent's system prompt, and the role
+ *  prompts the daemon embeds. Both are listed when a row runs, so a row names no prompt. */
+const REPOSITORY = path.resolve(import.meta.dir, "..", "..", "..");
+const AGENTS = path.join(REPOSITORY, "packages", "pi-legion", "agents");
+const ROLES = path.join(REPOSITORY, "packages", "daemon", "internal", "prompts", "roles");
+
+/** Where the matcher rows put the copies of the real agent files, as a run hands the matcher a
+ *  copy under its scratch workspace (`scripts/e2e/codegraph-text.ts`). */
+const copies = temporaryDirectory("omp-harness-agent-copies");
+
+/** Where the matcher rows write an agent file of their own. */
+const made = temporaryDirectory("omp-harness-made-agent");
+
+/** The `*.md` files under `directory`, at any depth, sorted; throws when there are fewer than
+ *  `least`, so a row over them cannot pass on a directory that moved or emptied. */
+function promptFiles(directory: string, least: number): string[] {
+  const files = readdirSync(directory, { recursive: true, encoding: "utf8" })
+    .filter((name) => name.endsWith(".md"))
+    .sort()
+    .map((name) => path.join(directory, name));
+  if (files.length < least) {
+    throw new Error(`${directory} holds ${files.length} *.md files, and the row needs ${least}`);
+  }
+  return files;
+}
+
+/** The text of an agent file below its frontmatter: the system prompt of its subagent. */
+function definitionBody(file: string): string {
+  const text = readFileSync(file, "utf8");
+  const frontmatter = /^---\n[\s\S]*?\n---\n/.exec(text);
+  if (frontmatter === null) throw new Error(`${file} has no frontmatter`);
+  return text.slice(frontmatter[0].length);
+}
+
+/** A Messages request whose system prompt is `text`, in one text block. */
+function systemRequest(text: string): Request {
+  return { path: "/v1/messages", body: { system: [{ type: "text", text }] } };
+}
+
+// A role's turn carries its role prompt and a subagent's request its agent's body, so a line of the
+// body that a role prompt or another agent file also holds would take their requests for the
+// subagent's.
+test("an agent's matcher takes its own subagent's request and no other agent's or role's", () => {
+  const agents = promptFiles(AGENTS, 2);
+  const roles = promptFiles(ROLES, 1);
+  const requests = [
+    ...agents.map((file) => ({ file, request: systemRequest(definitionBody(file)) })),
+    ...roles.map((file) => ({ file, request: systemRequest(readFileSync(file, "utf8")) })),
+  ];
+  /** The repository-relative paths of the prompts whose requests `agentFile`'s matcher takes. */
+  const takenBy = (agentFile: string) => {
+    const matches = isRequestOf(agentFile);
+    return requests
+      .filter(({ request }) => matches(request))
+      .map(({ file }) => path.relative(REPOSITORY, file));
+  };
+
+  // One line for each request a matcher takes, of the file itself and of a copy under the same
+  // name elsewhere, so a failure names every matcher that takes another's request, and what.
+  const taken: string[] = [];
+  const own: string[] = [];
+  for (const agent of agents) {
+    const name = path.relative(REPOSITORY, agent);
+    const copy = path.join(copies, path.basename(agent));
+    copyFileSync(agent, copy);
+    for (const [matcher, file] of [
+      [name, agent],
+      [`${name}, copied,`, copy],
+    ] as const) {
+      taken.push(...takenBy(file).map((request) => `${matcher} takes ${request}`));
+      own.push(`${matcher} takes ${name}`);
+    }
+  }
+  expect(taken).toEqual(own);
+});
+
+test("an agent file whose every line is a heading or a line another prompt holds is refused", () => {
+  const [agent] = promptFiles(AGENTS, 2);
+  const [role] = promptFiles(ROLES, 1);
+  // A heading no prompt holds, then a real agent's body and a whole role prompt, under a name no
+  // real agent file has.
+  const file = path.join(made, "no-line-of-its-own.md");
+  writeFileSync(
+    file,
+    `---\nname: no-line-of-its-own\n---\n\n# ${randomUUID()}\n\n${definitionBody(agent)}\n${readFileSync(role, "utf8")}`
+  );
+  expect(() => isRequestOf(file)).toThrow();
 });
