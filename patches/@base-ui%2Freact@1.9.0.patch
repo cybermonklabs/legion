@@ -476,3 +476,43 @@ diff --git a/internals/composite/composite.js b/internals/composite/composite.js
    scrollContainer.scrollTo({
      left: targetX,
      top: targetY,
+diff --git a/tabs/panel/TabsPanel.mjs b/tabs/panel/TabsPanel.mjs
+--- a/tabs/panel/TabsPanel.mjs
++++ b/tabs/panel/TabsPanel.mjs
+@@ -27,6 +27,7 @@
+   const {
+     className,
+     value,
++    id: idProp,
+     render,
+     keepMounted = false,
+     style,
+@@ -39,7 +40,7 @@
+     tabActivationDirection,
+     registerMountedTabPanel
+   } = useTabsRootContext();
+-  const id = useBaseUiId();
++  const id = useBaseUiId(idProp);
+   const {
+     ref: listItemRef,
+     index
+diff --git a/tabs/panel/TabsPanel.js b/tabs/panel/TabsPanel.js
+--- a/tabs/panel/TabsPanel.js
++++ b/tabs/panel/TabsPanel.js
+@@ -33,6 +33,7 @@
+   const {
+     className,
+     value,
++    id: idProp,
+     render,
+     keepMounted = false,
+     style,
+@@ -45,7 +46,7 @@
+     tabActivationDirection,
+     registerMountedTabPanel
+   } = (0, _TabsRootContext.useTabsRootContext)();
+-  const id = (0, _useBaseUiId.useBaseUiId)();
++  const id = (0, _useBaseUiId.useBaseUiId)(idProp);
+   const {
+     ref: listItemRef,
+     index
