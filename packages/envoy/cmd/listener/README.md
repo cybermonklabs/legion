@@ -472,8 +472,8 @@ the lease holder stamps the rest of the policy onto it and subscribes.
 
 The two-process and two-build tests start real listener binaries against one in-process NATS server, each behind a relay that can cut, freeze or delay its link.
 They carry the build tag `multiprocess`, and CI runs them in the `listener-multiprocess` job of `.github/workflows/ci.yaml`, whose steps are in `.github/workflows/ci-job-broker-multiprocess.yaml`.
-The job runs when Bazel's dependency graph (`bazel/affected.sh`) reaches unit `listener-multiprocess` (`//packages/envoy/cmd/listener:listener_test`), and on a pull request only when the pull request carries `lane:listener_multiprocess` (or on an approval's `pull_request_review` run).
-The job runs `//packages/envoy/cmd/listener:listener_test` with `--config=multiprocess` and the `--test_filter` printed by `.github/scripts/go-tagged-tests.sh multiprocess packages/envoy/cmd/listener`.
+Its configured group, `listener-multiprocess/listener-multiprocess` in `.github/ci/configurations.json`, runs `//packages/envoy/cmd/listener:listener_test` with `--config=multiprocess`, and `bazel-shards plan` computes the `--test_filter` that takes only the tagged tests.
+The plan runs the job when Bazel's dependency graph reaches that group; on a pull request, `.github/ci/pull-request-held-back.json` holds it for the merge queue (`.github/ci-notes/ci.md`, "The listener's two-process and two-build tests").
 To run the same suite locally with `go test`:
 
 ```bash

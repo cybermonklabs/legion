@@ -9,11 +9,12 @@ name: CI job broker-multiprocess
 # .github/scripts/check-workflow-files.sh allows it
 # (.github/ci-notes/ci.md#two-jobs-that-call-one-file).
 #
-# Keeping these steps in a file of their own keeps ci.yaml within its size cap. On a pull
-# request a change to this file runs both callers whole, subject to their lane labels, and
-# envoy-go-build, ci-filters and test run the targets that read every workflow file
-# (//:github_workflows); a change to ci.yaml runs every job whole.
-# (.github/ci-notes/ci.md#a-lane-label-turns-on-one-slow-suite-on-a-pull-request).
+# Keeping these steps in a file of their own keeps ci.yaml within its size cap.
+# On pull requests, a workflow edit requests its configured populations whole before measured
+# placement in .github/ci/pull-request-held-back.json holds named slow producers and legs.
+# An edit of ci.yaml requests every eligible configured population before that placement.
+# Merge groups request the full required eligible population; native fallbacks run whole.
+# (.github/ci-notes/ci.md#how-a-slow-suite-is-held-back-on-a-pull-request).
 #
 # Each job's last step reports ci-ok for its caller: on a merge-group run the job's own result
 # decides, it posts the failing ci-ok at once (.github/actions/ci-ok-report), as every job of
@@ -76,10 +77,7 @@ jobs:
     env:
       JOB_TIMEOUT_MINUTES: 30 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
       BROKER_TEST_DATABASE_URL: postgres://postgres:ci@localhost:5432/postgres?sslmode=disable
-      BAZEL_UNIT: broker-multiprocess/broker-multiprocess
-      BAZEL_TARGETS: >-
-        //packages/envoy/cmd/cipherd:cipherd_test
-        //.github/ci/jobs:broker-multiprocess_steps
+      CONFIGURED_GROUP: broker-multiprocess/broker-multiprocess
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -106,14 +104,9 @@ jobs:
           cache-region: ${{ secrets.LEGION_CACHE_REGION }}
           cache-role: ${{ secrets.LEGION_CACHE_WRITER_ROLE }}
           export-go-env: 'true'
-      # Only what the multiprocess tag adds: envoy-go runs cmd/cipherd's untagged tests, so the
-      # filter comes from go-tagged-tests.sh at run time
+      # Only what the multiprocess tag adds: envoy-go runs cmd/cipherd's untagged tests, so
+      # the plan's --test_filter for the tag (configurations.TaggedFilter) takes the tagged tests alone
       # (.github/ci-notes/ci.md#how-the-changes-job-selects-jobs-and-targets-with-bazel).
-      - name: List the multiprocess-tagged tests to run
-        id: tagged-tests
-        run: |
-          filter=$(.github/scripts/go-tagged-tests.sh multiprocess packages/envoy/cmd/cipherd)
-          echo "filter=$filter" >> "$GITHUB_OUTPUT"
       - name: Two-process tests of the secrets broker
         uses: ./.github/actions/bazel-test
         with:
@@ -121,7 +114,6 @@ jobs:
           job: broker-multiprocess
           changes: ${{ inputs.ci-ok-changes }}
           unit: broker-multiprocess
-          flags: --config=multiprocess --test_filter=${{ steps.tagged-tests.outputs.filter }} --test_timeout=1200
       - name: Report ci-ok when this job decides a merge-group run
         if: always()
         uses: ./.github/actions/ci-ok-report
@@ -136,10 +128,7 @@ jobs:
     timeout-minutes: 30
     env:
       JOB_TIMEOUT_MINUTES: 30 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
-      BAZEL_UNIT: listener-multiprocess/listener-multiprocess
-      BAZEL_TARGETS: >-
-        //packages/envoy/cmd/listener:listener_test
-        //.github/ci/jobs:listener-multiprocess_steps
+      CONFIGURED_GROUP: listener-multiprocess/listener-multiprocess
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -167,12 +156,9 @@ jobs:
         with:
           job: listener-multiprocess
           export-go-env: 'true'
-      # Only what the multiprocess tag adds: envoy-go-race runs the untagged tests.
-      - name: List the multiprocess-tagged tests to run
-        id: tagged-tests
-        run: |
-          filter=$(.github/scripts/go-tagged-tests.sh multiprocess packages/envoy/cmd/listener)
-          echo "filter=$filter" >> "$GITHUB_OUTPUT"
+      # Only what the multiprocess tag adds: envoy-go-race runs the untagged tests, so the plan's
+      # --test_filter for the tag (configurations.TaggedFilter) takes the tagged tests alone
+      # (.github/ci-notes/ci.md#how-the-changes-job-selects-jobs-and-targets-with-bazel).
       - name: Two-process and two-build tests of the listener
         uses: ./.github/actions/bazel-test
         with:
@@ -180,7 +166,6 @@ jobs:
           job: listener-multiprocess
           changes: ${{ inputs.ci-ok-changes }}
           unit: listener-multiprocess
-          flags: --config=multiprocess --test_filter=${{ steps.tagged-tests.outputs.filter }} --test_timeout=1200
 
       # Keep each Go run's test2json events, including on failure.
       # why: docs/testing/which-tests-a-ci-job-ran.md
