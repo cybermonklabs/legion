@@ -43,8 +43,8 @@
 // after each writer hold. A duplicate answer counts as stored only once a read at the stream's
 // leader finds the write's own message at the answered sequence; otherwise the write is stored
 // again under a nonce whose own key of envoy_fanout, nonce.<partition>.<copy id>, the owner creates
-// first and deletes once its checkpoint settles the source that owed the write, so no count of
-// such nonces stalls a partition.
+// first and purges, by a marker that leaves after a second, once its checkpoint settles the source
+// that owed the write, so no count of such nonces stalls a partition.
 //
 // # Stops
 //

@@ -5,7 +5,7 @@ It must fail TestEverySessionCopyAndMarkerCarriesTheTTLAndFencesCarryNone:
 
 --- a/packages/envoy/internal/fanout/store/copy.go
 +++ b/packages/envoy/internal/fanout/store/copy.go
-@@ -338,6 +338,8 @@ func (w *CopyWriter) storeUnder(ctx context.Context, mw mailboxWrite, nonce stri
+@@ -354,6 +354,8 @@ func (w *CopyWriter) storeUnder(ctx context.Context, mw mailboxWrite, nonce stri
  	if w.ttl != "" {
  		h.Set(native.HeaderNatsTTL, w.ttl)
  	}

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"strconv"
+	"time"
 
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
@@ -22,18 +23,21 @@ const (
 	batchCommitHeader   = "Nats-Batch-Commit"
 )
 
-// batchEntry is one key of envoy_fanout a state batch writes, and its value; or, with del, deletes.
+// batchEntry is one key of envoy_fanout a state batch writes, and its value; or, where purgeTTL is
+// not 0, a purge marker of the key that leaves the stream purgeTTL after the stream stores it.
 type batchEntry struct {
-	key   string
-	value []byte
-	del   bool
+	key      string
+	value    []byte
+	purgeTTL time.Duration
 }
 
-// The header and value by which a KV message deletes its key, as nats.go's KeyValue.Delete writes
-// it: readers of the bucket take the key as holding no value.
+// The header and value by which a KV message purges its key, as nats.go's KeyValue.Purge writes it
+// with jetstream.PurgeTTL: the marker rolls up the key's subject (jetstream.MsgRollup naming the
+// subject), so the stream drops the key's value as it stores the marker, readers of the bucket
+// take the key as holding no value, and the marker leaves the stream after its Nats-TTL.
 const (
 	kvOperationHeader = "KV-Operation"
-	kvOperationDelete = "DEL"
+	kvOperationPurge  = "PURGE"
 )
 
 // commitBatch writes entries to envoy_fanout's stream as one NATS atomic batch under a fresh
@@ -62,8 +66,10 @@ func commitBatch(ctx context.Context, js jetstream.JetStream, ownerSubject strin
 		header.Set(jetstream.ExpectedLastSubjSeqHeader, strconv.FormatUint(ownerRevision, 10))
 		header.Set(jetstream.ExpectedLastSubjSeqSubjHeader, ownerSubject)
 		commit := i == len(entries)-1
-		if entry.del {
-			header.Set(kvOperationHeader, kvOperationDelete)
+		if entry.purgeTTL != 0 {
+			header.Set(kvOperationHeader, kvOperationPurge)
+			header.Set(jetstream.MsgRollup, jetstream.MsgRollupSubject)
+			header.Set(jetstream.MsgTTLHeader, entry.purgeTTL.String())
 		}
 		if commit {
 			header.Set(batchCommitHeader, "1")

@@ -176,8 +176,10 @@ func (c comparison[C]) differences(stream, consumer string) []Difference {
 // compareStream compares held, the raw configuration of store's stream on the hub, with store's
 // row. A row that declares atomic batch publishes (topology.Store.AllowAtomic), which its create
 // sends (makeStream) and nats.go's StreamConfig cannot hold, holds allow_atomic at true in place of
-// the server's default, absent: Check names its stream where it lacks the key, Apply sets it there,
-// and Apply never sets it back to absent on such a row's stream.
+// the server's default, absent; and a row whose stream takes per-message TTLs (its Config's
+// AllowMsgTTL, which a bucket row states in topology.Store.AllowMsgTTL) holds allow_msg_ttl at true
+// in place of false. Check names its stream where it lacks either, Apply sets it there, and Apply
+// never sets it back on such a row's stream.
 func compareStream(store topology.Store, held rawConfig) (comparison[nats.StreamConfig], error) {
 	declared := store.Config()
 	deployed, err := legacyConfig[nats.StreamConfig](held)
@@ -185,9 +187,14 @@ func compareStream(store topology.Store, held rawConfig) (comparison[nats.Stream
 		return comparison[nats.StreamConfig]{}, err
 	}
 	rules := streamRules
-	if store.AllowAtomic {
+	if store.AllowAtomic || declared.AllowMsgTTL {
 		rules = maps.Clone(rules)
+	}
+	if store.AllowAtomic {
 		rules["allow_atomic"] = serverDefault(`true`)
+	}
+	if declared.AllowMsgTTL {
+		rules["allow_msg_ttl"] = serverDefault(`true`)
 	}
 	keys, err := keyDifferences(rules, held, declared.Metadata)
 	if err != nil {
@@ -615,8 +622,8 @@ const (
 // returns it (server.StreamConfig, server/stream.go:52-130). A default is the value
 // checkStreamCfgLocked (server/stream.go:1915) gives a create that omits the key: no consumer
 // limit, -1 (:1992-1997), and otherwise the zero value, which the server reports where the key's
-// field is not omitempty, but allow_atomic, which is true on the stream of a row that declares it
-// (compareStream). A refusal quotes configUpdateCheckLocked (server/stream.go:2554), which
+// field is not omitempty, but allow_atomic and allow_msg_ttl, each true on the stream of a row that
+// declares it (compareStream). A refusal quotes configUpdateCheckLocked (server/stream.go:2554), which
 // refuses to unseal a stream (:2579-2581), to turn per-message TTLs (:2607-2609) or message
 // schedules (:2617-2619) off, and to change the message counter (:2612-2614) or the persist mode
 // (:2621-2623). A stream's other keys an update sets back in place.

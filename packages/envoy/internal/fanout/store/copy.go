@@ -56,8 +56,8 @@ type WriterConfig struct {
 // Otherwise the writer records a 128-bit nonce in its own key of envoy_fanout, which it creates
 // first (nonce.go), stores the write again under its id and that nonce, and counts the event
 // (ForeignDuplicates). A source's Nats-Msg-Id the digest function refuses counts as no id: the copy
-// takes the source's stream position as its publication id, and the writer counts it
-// (MsgIDRefused). A store refused for a passing cause (a full stream, no leader, no
+// takes the source's stream position as its publication id, and the writer counts the source once,
+// by that position (MsgIDRefused). A store refused for a passing cause (a full stream, no leader, no
 // acknowledgement) answers its error, and its caller stores the same write again, under the same
 // id, its source unsettled meanwhile. Its stores are serialized.
 type CopyWriter struct {
@@ -75,6 +75,8 @@ type CopyWriter struct {
 	identity   string
 	reconnects uint64
 	violation  error
+	// refusedThrough is the newest source position the writer counted in MsgIDRefused.
+	refusedThrough protocol.Position
 
 	foreignDuplicates atomic.Uint64
 	msgIDRefused      atomic.Uint64
@@ -116,10 +118,24 @@ func (w *CopyWriter) MailboxStreamID(ctx context.Context) (string, error) {
 // that is not their own, each of which it stored again under a nonce.
 func (w *CopyWriter) ForeignDuplicates() uint64 { return w.foreignDuplicates.Load() }
 
-// MsgIDRefused is how many copies the writer built of a source whose Nats-Msg-Id the digest
-// function refuses, each taking the source's stream position as its publication id: the count the
-// series' msg_id_refused reads.
+// MsgIDRefused is how many sources whose Nats-Msg-Id the digest function refuses the writer built
+// copies of, each taking the source's stream position as its publication id: the count the series'
+// msg_id_refused reads. A source counts once, by its position, however many copies of it the
+// writer builds and stores again (countRefused).
 func (w *CopyWriter) MsgIDRefused() uint64 { return w.msgIDRefused.Load() }
+
+// countRefused counts the source at position in MsgIDRefused unless the writer counted it already.
+// An owner writes the copies of its sources in their order, so a source at or below the newest one
+// the writer counted on the same stream is one it counted, and the writer keeps that one alone.
+func (w *CopyWriter) countRefused(position protocol.Position) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if position.StreamID == w.refusedThrough.StreamID && position.Seq <= w.refusedThrough.Seq {
+		return
+	}
+	w.refusedThrough = position
+	w.msgIDRefused.Add(1)
+}
 
 // Store stores write, a copy or marker the protocol core owed, into its session mailbox, and
 // answers the sequence of ENVOY_MAILBOXES that holds it. A copy copies src, the source at
@@ -224,7 +240,7 @@ type mailboxWrite struct {
 
 // copyOf is the copy write owes of src. A Nats-Msg-Id of src's that the digest function refuses
 // counts as none: the copy takes src's stream position as its publication id, and the writer
-// counts it (MsgIDRefused).
+// counts src once (countRefused).
 func (w *CopyWriter) copyOf(write protocol.Write, src protocol.Source) (mailboxWrite, error) {
 	if src.Seq != write.Source.Seq {
 		return mailboxWrite{}, fmt.Errorf("store: a copy of the source at %d is given the source at %d", write.Source.Seq, src.Seq)
@@ -246,7 +262,7 @@ func (w *CopyWriter) copyOf(write protocol.Write, src protocol.Source) (mailboxW
 		position := native.PositionPublicationID(write.Source.StreamID, write.Source.Seq)
 		if digest, err = native.ComputePublicationDigest(in.Sender, position, in.SourceSubject); err == nil {
 			in.PublicationID = position
-			w.msgIDRefused.Add(1)
+			w.countRefused(write.Source)
 		}
 	}
 	if err != nil {

@@ -43,17 +43,18 @@ func TestFanoutFixedSettingsStayOutsideTheProvisionedTable(t *testing.T) {
 }
 
 // envoy_fanout is a three-copy bucket on file storage keeping one version of each key with no age
-// limit, taking atomic batch publishes, whose largest value is the largest encoded maximum of the
-// records it stores, the owner, the checkpoint, the nonce and the authority state; the context
-// state is held and stores nothing. It is made as nats.go makes such a bucket.
+// limit, taking atomic batch publishes and per-message TTLs, whose largest value is the largest
+// encoded maximum of the records it stores, the owner, the checkpoint, the nonce and the authority
+// state; the context state is held and stores nothing. It is made as nats.go makes such a bucket,
+// with per-message TTLs allowed.
 func TestFanoutStateFixedSettingsContract(t *testing.T) {
 	t.Parallel()
 	largest := max(listenerwire.FanoutOwnerMaxBytes, listenerwire.FanoutCheckpointMaxBytes, listenerwire.FanoutNonceMaxBytes, listenerwire.FanoutAuthorityStateMaxBytes)
 	store := topology.FanoutStateFixedSettings()
 	bucket := nats.KeyValueConfig{Bucket: "envoy_fanout", History: 1, MaxValueSize: int32(largest), Storage: nats.FileStorage, Replicas: 3}
-	if store.Bucket == nil || !reflect.DeepEqual(*store.Bucket, bucket) || len(store.Consumers) != 0 || !store.AllowAtomic {
-		t.Fatalf("the state bucket's fixed settings are %+v with consumers %+v and atomic publishes %t, want %+v, none and true",
-			store.Bucket, store.Consumers, store.AllowAtomic, bucket)
+	if store.Bucket == nil || !reflect.DeepEqual(*store.Bucket, bucket) || len(store.Consumers) != 0 || !store.AllowAtomic || !store.AllowMsgTTL {
+		t.Fatalf("the state bucket's fixed settings are %+v with consumers %+v, atomic publishes %t and per-message TTLs %t, want %+v, none, true and true",
+			store.Bucket, store.Consumers, store.AllowAtomic, store.AllowMsgTTL, bucket)
 	}
 	want := nats.StreamConfig{
 		Name:              "KV_envoy_fanout",
@@ -70,6 +71,7 @@ func TestFanoutStateFixedSettingsContract(t *testing.T) {
 		MaxConsumers:      -1,
 		AllowDirect:       true,
 		Discard:           nats.DiscardNew,
+		AllowMsgTTL:       true,
 	}
 	if got := store.Config(); !reflect.DeepEqual(got, want) {
 		t.Fatalf("the state bucket's stream is %+v, want %+v", got, want)

@@ -99,6 +99,10 @@ type Store struct {
 	// (allow_atomic). nats.go v1.55.0's StreamConfig has no such field, so the row states it here
 	// and Config does not render it: a create of the store sends it beside Config.
 	AllowAtomic bool
+	// AllowMsgTTL is whether a bucket row's stream takes per-message TTLs (allow_msg_ttl), which
+	// nats.go v1.55.0's KeyValueConfig cannot state; Config renders it into the bucket's stream,
+	// whose StreamConfig carries it. A stream row states it in Stream.
+	AllowMsgTTL bool
 }
 
 // Consumer is one declared consumer of a store, with its owner and the source of its settings.
@@ -248,10 +252,12 @@ func (s Store) Name() string {
 }
 
 // Config is the stream configuration the row declares: Stream, or for a bucket the stream nats.go
-// makes for it (bucketStream).
+// makes for it (bucketStream), taking per-message TTLs where the row allows them (AllowMsgTTL).
 func (s Store) Config() nats.StreamConfig {
 	if s.Bucket != nil {
-		return bucketStream(s.Bucket)
+		config := bucketStream(s.Bucket)
+		config.AllowMsgTTL = s.AllowMsgTTL
+		return config
 	}
 	return *s.Stream
 }

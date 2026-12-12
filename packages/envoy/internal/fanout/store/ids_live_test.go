@@ -173,7 +173,7 @@ func TestEveryFanoutWriteKindHasItsIdFormAndCondition(t *testing.T) {
 // names the source as the one that settles it, before the copy is stored again under the copy id
 // and that nonce, which the test holds back to read the key first; the event is counted; and B's
 // mailbox holds the copy once. A retry of the store goes under the recorded nonce and finds the
-// copy, so B still holds it once, and the checkpoint that passes the source deletes the key.
+// copy, so B still holds it once, and the checkpoint that passes the source purges the key.
 func TestADuplicateAnswerFromAForeignMessageIsStoredAgainUnderARecordedNonce(t *testing.T) {
 	w := startWorld(t)
 	const p = 0
@@ -250,6 +250,75 @@ func TestADuplicateAnswerFromAForeignMessageIsStoredAgainUnderARecordedNonce(t *
 	w.advanceTo(t, a, src.Seq)
 	if nonces := w.nonceKeys(t, p); len(nonces) != 0 {
 		t.Fatalf("once the checkpoint passes the source, partition %d's nonce keys are %+v, want none", p, nonces)
+	}
+}
+
+// A settled nonce key leaves envoy_fanout whole. A copy's store is answered as a duplicate of a
+// role copy, so the owner creates the copy's nonce key and stores the copy again under its nonce.
+// The checkpoint that passes the source sends, in a state batch conditional on the owner key's
+// revision, a purge marker of the key that rolls up its subject and carries Nats-TTL 1s, and the
+// key's value is gone from the stream once the checkpoint commits. Once the TTL passes, the marker
+// is gone too: envoy_fanout holds no message on the key's subject, read at its leader.
+func TestASettledNonceKeysPurgeMarkerLeavesAfterItsTTL(t *testing.T) {
+	w := startWorld(t)
+	const p = 0
+	a, _, _ := w.acquire(t, 0, config(p, holderA))
+	cw := writerOf(t, a, 0)
+	src := w.storedSource(t, w.source(t, p))
+	w.advanceTo(t, a, src.Seq-1)
+	write := copyTo(src, sid(p), ctxN(1))
+	digest := digestOf(t, "", native.PositionPublicationID(src.StreamID, src.Seq), src.Subject)
+	copyID := copyIDOf(t, digest, write.Mailbox)
+	w.roleCopy(t, w.roleService(t, 1), native.FanoutMsgIDPrefix+copyID)
+	storeOne(t, cw, write, src)
+	key := store.NonceKey(p, copyID)
+	if _, ok := w.nonceKeys(t, p)[copyID]; !ok {
+		t.Fatalf("the copy's nonce key %s holds no value before the checkpoint passes the source", key)
+	}
+	_, valueSeq, _ := w.stateAt(t, key)
+
+	subject := stateSubject(key)
+	sent := make(chan *natsgo.Msg, 1)
+	sub, err := w.operatorConn.ChanSubscribe(subject, sent)
+	if err != nil {
+		t.Fatalf("subscribe to %s: %v", subject, err)
+	}
+	defer func() { _ = sub.Unsubscribe() }()
+	if err := w.operatorConn.Flush(); err != nil {
+		t.Fatalf("flush the subscription to %s: %v", subject, err)
+	}
+	w.advanceTo(t, a, src.Seq)
+	marker := testwait.Receive(t, "the message the checkpoint's batch sends on the nonce key", sent)
+	for name, want := range map[string]string{
+		"KV-Operation":                          "PURGE",
+		jetstream.MsgRollup:                     jetstream.MsgRollupSubject,
+		jetstream.MsgTTLHeader:                  "1s",
+		jetstream.ExpectedLastSubjSeqSubjHeader: stateSubject(store.OwnerKey(p)),
+	} {
+		if got := marker.Header.Get(name); got != want {
+			t.Fatalf("the message the checkpoint sends on %s carries %s %q, want %q", subject, name, got, want)
+		}
+	}
+	if marker.Header.Get("Nats-Batch-Id") == "" {
+		t.Fatalf("the message the checkpoint sends on %s belongs to no atomic batch", subject)
+	}
+	if w.stored(t, stateStream, valueSeq) {
+		t.Fatalf("the nonce key's value at %d is stored still once the checkpoint that purges it committed", valueSeq)
+	}
+	testwait.Until(t, "the purge marker to leave the key's subject", func() (uint64, bool) {
+		_, seq, held := w.stateAt(t, key)
+		return seq, !held
+	})
+	stream, err := w.operator.Stream(testnats.Context(t), stateStream)
+	if err != nil {
+		t.Fatalf("open %s: %v", stateStream, err)
+	}
+	info, err := stream.Info(testnats.Context(t), jetstream.WithSubjectFilter(subject))
+	if err != nil {
+		t.Fatalf("read %s's state on %s: %v", stateStream, subject, err)
+	}
+	if held := info.State.Subjects[subject]; held != 0 {
+		t.Fatalf("%s holds %d messages on %s after the marker's TTL, want none", stateStream, held, subject)
 	}
 }
 
@@ -399,44 +468,64 @@ func TestThreeHundredForeignDuplicatesOfOneSourceSettleAcrossATakeover(t *testin
 	}
 }
 
-// A Nats-Msg-Id the digest function refuses counts as no id. A source carries a Nats-Msg-Id that is
-// not UTF-8: its copy is stored at once, with the digest of its stream position as a publication id
-// of the position kind, and the writer counts it; an owner that takes the partition over and
-// stores the copy again, as a rebuild does, computes the same digest and copy id and finds the copy
-// stored.
+// A Nats-Msg-Id the digest function refuses counts as no id, and the writer counts each such source
+// once, by its stream position. A source carries a Nats-Msg-Id that is not UTF-8: its copy is
+// stored at once, with the digest of its stream position as a publication id of the position kind;
+// its copy into a second mailbox and its first copy stored again leave the count at one, and a
+// second such source raises it to two. An owner that takes the partition over and stores both
+// copies of the first source again, as a rebuild does, computes the same digest and copy ids, finds
+// the copies stored, and counts the source once.
 func TestAMessageIdTheDigestRefusesCountsAsNoMessageId(t *testing.T) {
 	w := startWorld(t)
 	const p = 0
 	a, _, _ := w.acquire(t, 0, config(p, holderA))
 	aw := writerOf(t, a, 0)
 	const sender = "ses_stated_sender"
-	header := natsgo.Header{}
-	header.Set(jetstream.MsgIDHeader, "refused-\xff\xfe-id")
-	src := w.storedSource(t, w.publishMsg(t, &natsgo.Msg{Subject: sourceSubjectOf(p), Header: header, Data: envelope(sender)}))
-	if got := natsgo.Header(src.Header).Get(jetstream.MsgIDHeader); got != "refused-\xff\xfe-id" {
-		t.Fatalf("the stored source carries Nats-Msg-Id %q, want the one it was published with", got)
+	refused := func(msgID string) protocol.Source {
+		t.Helper()
+		header := natsgo.Header{}
+		header.Set(jetstream.MsgIDHeader, msgID)
+		src := w.storedSource(t, w.publishMsg(t, &natsgo.Msg{Subject: sourceSubjectOf(p), Header: header, Data: envelope(sender)}))
+		if got := natsgo.Header(src.Header).Get(jetstream.MsgIDHeader); got != msgID {
+			t.Fatalf("the stored source carries Nats-Msg-Id %q, want the one it was published with, %q", got, msgID)
+		}
+		if _, err := native.ComputePublicationDigest(sender, native.MsgIDPublicationID(msgID), src.Subject); err == nil {
+			t.Fatalf("the digest function takes the Nats-Msg-Id %q", msgID)
+		}
+		return src
 	}
-	if _, err := native.ComputePublicationDigest(sender, native.MsgIDPublicationID("refused-\xff\xfe-id"), src.Subject); err == nil {
-		t.Fatal("the digest function takes the source's Nats-Msg-Id")
+	requireRefused := func(cw *store.CopyWriter, when string, want uint64) {
+		t.Helper()
+		if got := cw.MsgIDRefused(); got != want {
+			t.Fatalf("%s, the writer counted %d sources whose message id the digest refuses, want %d", when, got, want)
+		}
 	}
 
-	write := copyTo(src, sid(p), ctxN(1))
+	src := refused("refused-\xff\xfe-id")
+	writes := []protocol.Write{copyTo(src, sid(p), ctxN(1)), copyTo(src, "ses_refused_second", ctxN(1))}
 	want := digestOf(t, sender, native.PositionPublicationID(src.StreamID, src.Seq), src.Subject)
-	seq := storeOne(t, aw, write, src)
-	msg := w.requireOneMessage(t, write.Mailbox, seq)
-	requireHeader(t, "the copy", msg, native.HeaderPublicationDigest, want.String())
-	requireHeader(t, "the copy", msg, jetstream.MsgIDHeader, native.FanoutMsgIDPrefix+copyIDOf(t, want, write.Mailbox))
-	if got := aw.MsgIDRefused(); got != 1 {
-		t.Fatalf("the writer counted %d refused message ids, want 1", got)
+	seqs := make([]uint64, len(writes))
+	for i, write := range writes {
+		seqs[i] = storeOne(t, aw, write, src)
+		msg := w.requireOneMessage(t, write.Mailbox, seqs[i])
+		requireHeader(t, "the copy", msg, native.HeaderPublicationDigest, want.String())
+		requireHeader(t, "the copy", msg, jetstream.MsgIDHeader, native.FanoutMsgIDPrefix+copyIDOf(t, want, write.Mailbox))
 	}
+	if again := storeOne(t, aw, writes[0], src); again != seqs[0] {
+		t.Fatalf("the first copy stored again is at %d, want the one at %d", again, seqs[0])
+	}
+	requireRefused(aw, "after two copies of the source and one stored again", 1)
+	second := refused("refused-\xc0-second")
+	storeOne(t, aw, copyTo(second, "ses_refused_third", ctxN(1)), second)
+	requireRefused(aw, "after the copy of a second such source", 2)
 
 	b, _, _ := w.acquire(t, 1, config(p, holderB))
 	bw := writerOf(t, b, 0)
-	if again := storeOne(t, bw, write, src); again != seq {
-		t.Fatalf("the copy the owner after the takeover stores is at %d, want the one at %d", again, seq)
+	for i, write := range writes {
+		if again := storeOne(t, bw, write, src); again != seqs[i] {
+			t.Fatalf("the copy into %s the owner after the takeover stores is at %d, want the one at %d", write.Mailbox, again, seqs[i])
+		}
+		w.requireOneMessage(t, write.Mailbox, seqs[i])
 	}
-	w.requireOneMessage(t, write.Mailbox, seq)
-	if got := bw.MsgIDRefused(); got != 1 {
-		t.Fatalf("the writer after the takeover counted %d refused message ids, want 1", got)
-	}
+	requireRefused(bw, "after the takeover", 1)
 }

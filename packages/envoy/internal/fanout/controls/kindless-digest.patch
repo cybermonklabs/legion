@@ -6,7 +6,7 @@ It must fail TestAPositionAndAMessageIdOfTheSameTextGetDifferentCopyIds (case 3)
 
 --- a/packages/envoy/internal/fanout/store/copy.go
 +++ b/packages/envoy/internal/fanout/store/copy.go
-@@ -294,7 +294,9 @@ func publicationID(position protocol.Position, header map[string][]string) nativ
+@@ -310,7 +310,9 @@ func publicationID(position protocol.Position, header map[string][]string) nativ
  	if msgID := nats.Header(header).Get(jetstream.MsgIDHeader); msgID != "" {
  		return native.MsgIDPublicationID(msgID)
  	}

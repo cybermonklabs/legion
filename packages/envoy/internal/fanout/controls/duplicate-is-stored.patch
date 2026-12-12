@@ -5,7 +5,7 @@ It must fail TestADuplicateAnswerFromAForeignMessageIsStoredAgainUnderARecordedN
 
 --- a/packages/envoy/internal/fanout/store/copy.go
 +++ b/packages/envoy/internal/fanout/store/copy.go
-@@ -345,7 +345,9 @@ func (w *CopyWriter) storeUnder(ctx context.Context, mw mailboxWrite, nonce stri
+@@ -361,7 +361,9 @@ func (w *CopyWriter) storeUnder(ctx context.Context, mw mailboxWrite, nonce stri
  	if ack.Stream != native.MailboxStream {
  		return 0, fmt.Errorf("store: %s on %s was stored in %s, not %s", mw.id, mw.mailbox, ack.Stream, native.MailboxStream)
  	}

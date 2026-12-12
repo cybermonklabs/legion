@@ -46,11 +46,12 @@ const fanoutLivenessAge = 10 * time.Second
 
 // FanoutStateFixedSettings declares FanoutStateBucket without capacity: one version of each key on
 // file storage at three replicas, no age limit, values up to the largest record's encoded maximum,
-// and atomic batch publishes, which a partition owner's state batch is. It is not a row of
-// Declared: its byte limit is capacity sized from the reviewed partition count and the live and
-// absent contexts at fan-out's encoded maxima, inputs not yet measured, so production provisions
-// none of it until the provisioning table's owner adds a row derived from this value. Each call
-// returns fresh values, which a caller may change.
+// atomic batch publishes, which a partition owner's state batch is, and per-message TTLs, which the
+// purge marker of each settled nonce key carries so that it leaves the bucket rather than stay for
+// good under no age limit. It is not a row of Declared: its byte limit is capacity sized from the
+// reviewed partition count and the live and absent contexts at fan-out's encoded maxima, inputs not
+// yet measured, so production provisions none of it until the provisioning table's owner adds a row
+// derived from this value. Each call returns fresh values, which a caller may change.
 func FanoutStateFixedSettings() Store {
 	return Store{
 		Bucket: &nats.KeyValueConfig{
@@ -61,8 +62,9 @@ func FanoutStateFixedSettings() Store {
 			Replicas:     3,
 		},
 		AllowAtomic: true,
+		AllowMsgTTL: true,
 		Owner:       "INFRA-8633",
-		Source:      "dispatch://INFRA-8633/spec#b-fanout-engine (R5: the owner revision and the state batches of envoy_fanout); dispatch://INFRA-8633/artifact/plan-md, Names (the keys of envoy_fanout) and task f-wire (one history, no age, allow_atomic, max_value_size from the encoded maxima); capacity is the provisioning table's row, from dispatch://INFRA-7052/spec#b-storage-bytes",
+		Source:      "dispatch://INFRA-8633/spec#b-fanout-engine (R5: the owner revision and the state batches of envoy_fanout); dispatch://INFRA-8633/artifact/plan-md, Names (the keys of envoy_fanout) and task f-wire (one history, no age, allow_atomic, max_value_size from the encoded maxima); allow_msg_ttl for the expiring purge markers of settled nonce keys; capacity is the provisioning table's row, from dispatch://INFRA-7052/spec#b-storage-bytes",
 	}
 }
 

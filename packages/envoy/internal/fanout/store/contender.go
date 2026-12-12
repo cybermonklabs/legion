@@ -232,7 +232,7 @@ func (c *Contender) Activate(ctx context.Context) (*Owner, error) {
 		return refused(fmt.Errorf("the owner key (revision %d), the copy fence (at %d) and the mailbox fence (at %d) are not all this term's",
 			c.revision, c.copySeq, c.mailboxSeq))
 	}
-	nonces, err := readNonces(ctx, c.h.state, c.cfg.Partition)
+	nonces, err := readNonces(ctx, c.h.js, c.cfg.Partition)
 	if err != nil {
 		return refused(fmt.Errorf("read the partition's nonce keys: %w", err))
 	}

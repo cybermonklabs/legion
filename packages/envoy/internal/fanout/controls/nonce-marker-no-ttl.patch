@@ -1,0 +1,17 @@
+Control nonce-marker-no-ttl of fanout-v-ids: the purge marker of a settled nonce key carries no
+Nats-TTL, so it stays in envoy_fanout, which has no age limit, for good.
+It must fail TestASettledNonceKeysPurgeMarkerLeavesAfterItsTTL:
+  go -C packages/envoy test -tags natslive -count=1 -run '^TestASettledNonceKeysPurgeMarkerLeavesAfterItsTTL$' ./internal/fanout/store/
+
+--- a/packages/envoy/internal/fanout/store/batch.go
++++ b/packages/envoy/internal/fanout/store/batch.go
+@@ -69,7 +69,8 @@ func commitBatch(ctx context.Context, js jetstream.JetStream, ownerSubject strin
+ 		if entry.purgeTTL != 0 {
+ 			header.Set(kvOperationHeader, kvOperationPurge)
+ 			header.Set(jetstream.MsgRollup, jetstream.MsgRollupSubject)
+-			header.Set(jetstream.MsgTTLHeader, entry.purgeTTL.String())
++			// Control nonce-marker-no-ttl: the purge marker carries no Nats-TTL, so it stays in
++			// envoy_fanout, which has no age limit, for good.
+ 		}
+ 		if commit {
+ 			header.Set(batchCommitHeader, "1")

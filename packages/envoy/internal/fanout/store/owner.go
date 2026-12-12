@@ -235,8 +235,8 @@ func (o *Owner) Hold(seq uint64, ack func() error) error {
 // order, then the checkpoint, each message conditional on the owner key's last sequence being the
 // owner's revision, so the stream commits all of it only while the owner key is the owner's, and
 // none of it otherwise. A batch the stream does not commit stops the owner (ErrStateWriteRefused).
-// Then it deletes each nonce key whose source the committed checkpoint has settled
-// (deleteSettledNoncesLocked).
+// Then it purges each nonce key whose source the committed checkpoint has settled
+// (purgeSettledNoncesLocked).
 func (o *Owner) Checkpoint(ctx context.Context) error {
 	o.mu.Lock()
 	defer o.mu.Unlock()
@@ -272,7 +272,7 @@ func (o *Owner) commitLocked(ctx context.Context) error {
 		}
 	}
 	o.held = kept
-	return o.deleteSettledNoncesLocked(ctx)
+	return o.purgeSettledNoncesLocked(ctx)
 }
 
 // RefreshFences stores a new version of both fences, the copy fence and then the mailbox fence,

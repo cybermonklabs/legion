@@ -217,8 +217,8 @@ func (r *Rig) ConnectFanout(t testing.TB, member int, opts ...natsgo.Option) (*n
 //     acknowledgements, in both of nats-server's acknowledgement subject forms;
 //   - the ordered consumers it reads envoy_presence and envoy_session_positions through;
 //   - envoy_fanout's writes (compare-and-set puts and atomic batches), direct gets, information and
-//     an ordered consumer, the liveness bucket's writes, direct gets and information, and the
-//     direct gets and information of envoy_private_projects;
+//     the stored-message reads its leader answers, the liveness bucket's writes, direct gets and
+//     information, and the direct gets and information of envoy_private_projects;
 //   - the router arm's route requests and their answers, under fanoutInboxPrefix.
 //
 // It subscribes to its own inbox prefix and to the route requests.
@@ -254,13 +254,15 @@ func fanoutGrant(durables []string) (publish, subscribe []string) {
 			"$JS.ACK.*.*."+notifications+"."+durable+".>",
 		)
 	}
-	for _, bucket := range []string{"KV_" + native.PresenceBucket, "KV_" + native.PositionsBucket, state} {
+	for _, bucket := range []string{"KV_" + native.PresenceBucket, "KV_" + native.PositionsBucket} {
 		publish = append(publish, orderedReads(bucket)...)
 	}
 	publish = append(publish,
 		"$KV."+topology.FanoutStateBucket+".>",
 		jetStreamAPI+"DIRECT.GET."+state,
 		jetStreamAPI+"DIRECT.GET."+state+".>",
+		jetStreamAPI+"STREAM.INFO."+state,
+		jetStreamAPI+"STREAM.MSG.GET."+state,
 		"$KV."+topology.FanoutLivenessBucket+".>",
 		jetStreamAPI+"DIRECT.GET."+liveness,
 		jetStreamAPI+"DIRECT.GET."+liveness+".>",

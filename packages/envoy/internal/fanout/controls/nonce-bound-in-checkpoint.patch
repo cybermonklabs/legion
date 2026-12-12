@@ -6,7 +6,7 @@ It must fail TestThreeHundredForeignDuplicatesOfOneSourceSettleAcrossATakeover:
 
 --- a/packages/envoy/internal/fanout/store/nonce.go
 +++ b/packages/envoy/internal/fanout/store/nonce.go
-@@ -108,6 +108,11 @@ func (o *Owner) recordNonce(ctx context.Context, id, nonce string, source uint64
+@@ -140,6 +140,11 @@ func (o *Owner) recordNonce(ctx context.Context, id, nonce string, source uint64
  	if n, ok := o.nonces[id]; ok {
  		return n.nonce, nil
  	}
@@ -16,5 +16,5 @@ It must fail TestThreeHundredForeignDuplicatesOfOneSourceSettleAcrossATakeover:
 +		return "", fmt.Errorf("store: partition %d's checkpoint holds 256 nonces, as many as it takes", o.cfg.Partition)
 +	}
  	key := NonceKey(o.cfg.Partition, id)
- 	record := listenerwire.FanoutNonce{Nonce: nonce, SettleSeq: max(source, o.settleFloorLocked())}
- 	value, err := listenerwire.EncodeFanout(record)
+ 	record := recordedNonce{nonce: nonce, settleSeq: max(source, o.settleFloorLocked())}
+ 	value, err := listenerwire.EncodeFanout(listenerwire.FanoutNonce{Nonce: record.nonce, SettleSeq: record.settleSeq})

@@ -65,8 +65,10 @@ func (r *Refusal) Error() string {
 // nats-server v2.15.1 promotes a mirror to a normal stream with its stored messages when an update
 // removes it (configUpdateCheckLocked, server/stream.go:2591-2592).
 // A row that declares atomic batch publishes (topology.Store.AllowAtomic) has its stream made with
-// allow_atomic on, which nats.go's StreamConfig cannot carry (createConfig); a stream of such a row
-// that lacks the key gets it, and Apply never turns it off there (compareStream).
+// allow_atomic on, which nats.go's StreamConfig cannot carry (createConfig), and a row whose stream
+// takes per-message TTLs (topology.Store.AllowMsgTTL for a bucket) has it made with allow_msg_ttl
+// on, which its Config carries; a stream of such a row that lacks either gets it, and Apply never
+// turns it off there (compareStream).
 //
 // It never lowers a byte limit, a message limit, a per-subject message limit (a bucket's history),
 // an age, a replica count or a consumer's limit of unacknowledged deliveries, where a limit of 0 or
