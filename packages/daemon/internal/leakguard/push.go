@@ -732,27 +732,29 @@ func (g *Guard) gitWith(ctx context.Context, dir string, stdout func(io.Reader) 
 	return g.gitFed(ctx, child{dir: dir}, stdout, args...)
 }
 
-// gitFed runs git with the given child settings. It sets the child's command and captures
-// standard error separately, and writes it to c.stderr too where the caller set that, which reads
-// it once git has ended (gitBatch). Like gitWith, it passes standard output to stdout if set and
-// returns it whole otherwise. The diffs of a merge against its parents, which bring a standard
-// input of their own (Guard.mergeLines), and git's line counts of files with a zero byte, which
-// bring an environment of their own (Guard.binaries), are read through it by stdout. Where the
-// caller sets c.stdout instead, standard output goes to c.stdout as git writes it, and gitFed then
-// answers none of it (blobBatch).
+// gitFed runs git with the given child settings and the content-scan pins (gitArgv), through
+// gitRun. The diffs of a merge against its parents, which bring a standard input of their own
+// (Guard.mergeLines), and git's line counts of files with a zero byte, which bring an environment
+// of their own (Guard.binaries), are read through it by stdout.
 func (g *Guard) gitFed(ctx context.Context, c child, stdout func(io.Reader) error, args ...string) (string, error) {
 	c.argv = gitArgv(args...)
-	return g.gitRun(ctx, c, stdout, args...)
+	return g.gitRun(ctx, c, stdout)
 }
 
 // gitPushSource is git with gitCommonPins alone, for the reread of a push's sources: git's push
 // resolves a source with replacement objects, and so does this. GIT_NO_REPLACE_OBJECTS from the
 // push is inherited, as git's push inherits it.
 func (g *Guard) gitPushSource(ctx context.Context, dir string, args ...string) (string, error) {
-	return g.gitRun(ctx, child{dir: dir, argv: slices.Concat([]string{"git"}, gitCommonPins, args)}, nil, args...)
+	return g.gitRun(ctx, child{dir: dir, argv: slices.Concat([]string{"git"}, gitCommonPins, args)}, nil)
 }
 
-func (g *Guard) gitRun(ctx context.Context, c child, stdout func(io.Reader) error, args ...string) (string, error) {
+// gitRun runs c, a git whose argv c already holds, and captures its standard error separately,
+// writing it to c.stderr too where the caller set that, which reads it once git has ended
+// (gitBatch). It passes standard output to stdout as git writes it (Guard.readOutput) where stdout
+// is not nil, and answers it whole otherwise; where the caller sets c.stdout instead, standard
+// output goes to c.stdout as git writes it, and gitRun then answers none of it (blobBatch). A git
+// that exits nonzero is named by its command (gitCommand), which skips git's own options and pins.
+func (g *Guard) gitRun(ctx context.Context, c child, stdout func(io.Reader) error) (string, error) {
 	var stderr bytes.Buffer
 	if c.stderr == nil {
 		c.stderr = &stderr
@@ -771,7 +773,7 @@ func (g *Guard) gitRun(ctx context.Context, c child, stdout func(io.Reader) erro
 		return "", procgroup.Said(err, gitSaid(stderr.String()))
 	}
 	if status != 0 {
-		return "", gitExited("git "+gitCommand(args), status, stderr.String())
+		return "", gitExited("git "+gitCommand(c.argv[1:]), status, stderr.String())
 	}
 	return out, nil
 }

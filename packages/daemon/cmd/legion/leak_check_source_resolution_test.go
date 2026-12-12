@@ -2,7 +2,6 @@ package main
 
 import (
 	"bytes"
-	"context"
 	"net/http/cgi"
 	"net/http/httptest"
 	"os"
@@ -10,13 +9,13 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/execfile"
 	"github.com/sjawhar/legion/daemon/internal/fixturegit"
 	"github.com/sjawhar/legion/daemon/internal/leakguard"
 	"github.com/sjawhar/legion/daemon/internal/leakguard/leakguardtest"
 	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 // sourceCommits are the commits of one row's repository: three commits on main, and a commit
@@ -30,11 +29,17 @@ type sourceCommits struct{ first, second, third, replacement string }
 // after the trusted destination's push step, and refuses one that names another object then:
 // the refusal names the source's object when checked and now, says nothing was sent and to push
 // again, and the remote receives nothing. A source that names what it named when checked goes
-// out as checked. Each row pushes its source to refs/heads/result while a check, or the push
-// step of a trusted destination, holds the push, and changes the repository in that time.
+// out as checked, and a source that two refs of the class that decides now match, which git's
+// push refuses as well, is refused as a setup failure. Each row pushes its source to
+// refs/heads/result while a check, or the push step of a trusted destination, holds the push, and
+// changes the repository in that time. The trusted rows share one `legion`, whose push step and
+// trusted list are files at fixed paths that each such row writes.
 func TestPrePushResolvesTheSourceAfterEveryCheck(t *testing.T) {
 	t.Parallel()
 	head := func(sourceCommits) string { return "HEAD" }
+	shared := t.TempDir()
+	step, list := filepath.Join(shared, "prepush-check"), filepath.Join(shared, "prepush-repositories.txt")
+	trustedLegion := prepushLegion(t, step, list)
 	for _, tc := range []struct {
 		name string
 		// source is the push's source.
@@ -44,6 +49,8 @@ func TestPrePushResolvesTheSourceAfterEveryCheck(t *testing.T) {
 		// what it named when checked.
 		before func(git fixturegit.Runner, repo string, c sourceCommits)
 		during func(git fixturegit.Runner, repo string, c sourceCommits) (now string)
+		// ambiguous is a during after which two refs of the class that decides match the source.
+		ambiguous bool
 		// trusted lists the destination, so the push step holds the push after a check that
 		// passes at once.
 		trusted bool
@@ -107,6 +114,29 @@ func TestPrePushResolvesTheSourceAfterEveryCheck(t *testing.T) {
 			},
 		},
 		{
+			name: "HEAD gains a remote-tracking ref refs/remotes/HEAD/HEAD", source: head,
+			during: func(git fixturegit.Runner, repo string, c sourceCommits) string {
+				git.Run(repo, "git", "update-ref", "refs/remotes/HEAD/HEAD", c.first)
+				return c.first
+			},
+		},
+		{
+			// git's push sends the one strong match, the branch, and passes the weak one over.
+			name: "HEAD gains a branch named HEAD at the checked commit and refs/remotes/HEAD/HEAD at another", source: head,
+			during: func(git fixturegit.Runner, repo string, c sourceCommits) string {
+				git.Run(repo, "git", "update-ref", "refs/heads/HEAD", c.third)
+				git.Run(repo, "git", "update-ref", "refs/remotes/HEAD/HEAD", c.first)
+				return ""
+			},
+		},
+		{
+			name: "HEAD gains two remote-tracking refs, refs/remotes/HEAD and refs/remotes/HEAD/HEAD", source: head, ambiguous: true,
+			during: func(git fixturegit.Runner, repo string, c sourceCommits) string {
+				packTwoWeakRefs(git, repo, "HEAD", c.first, c.second)
+				return ""
+			},
+		},
+		{
 			name: "ORIG_HEAD gains a branch named ORIG_HEAD", source: func(sourceCommits) string { return "ORIG_HEAD" },
 			before: func(git fixturegit.Runner, repo string, c sourceCommits) {
 				git.Run(repo, "git", "update-ref", "ORIG_HEAD", c.second)
@@ -148,7 +178,7 @@ func TestPrePushResolvesTheSourceAfterEveryCheck(t *testing.T) {
 			checked := git.Run(repo, "git", "-c", "core.warnAmbiguousRefs=false", "rev-parse", "--verify", source)
 			backend := filepath.Join(git.Run(repo, "git", "--exec-path"), "git-http-backend")
 			server := httptest.NewServer(&cgi.Handler{Path: backend, Root: "/", Env: []string{"GIT_PROJECT_ROOT=" + root, "GIT_HTTP_EXPORT_ALL=1"}})
-			defer server.Close()
+			t.Cleanup(server.Close)
 			url := server.URL + "/remote.git"
 			git.Run(repo, "git", "remote", "add", "origin", url)
 			marker, release := filepath.Join(root, "holding"), filepath.Join(root, "release")
@@ -157,21 +187,18 @@ func TestPrePushResolvesTheSourceAfterEveryCheck(t *testing.T) {
 			binary := buildLegion(t)
 			if tc.trusted {
 				check = leakguardtest.Write(t, t.TempDir(), leakguardtest.Passes)
-				step, list := filepath.Join(root, "step"), filepath.Join(root, "trusted")
 				if err := execfile.Write(step, []byte("#!/bin/sh\n"+holds), 0o700); err != nil {
 					t.Fatal(err)
 				}
 				if err := os.WriteFile(list, []byte(url+"\n"), 0o600); err != nil {
 					t.Fatal(err)
 				}
-				binary = prepushLegion(t, step, list)
+				binary = trustedLegion
 			}
 			if err := execfile.Write(filepath.Join(repo, ".git", "hooks", "pre-push"), []byte("#!/bin/sh\nexec "+shellprefix.Literal(binary)+" leak-check pre-push \"$@\"\n"), 0o700); err != nil {
 				t.Fatal(err)
 			}
-			ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
-			defer cancel()
-			cmd := exec.CommandContext(ctx, "git", "push", "origin", source+":refs/heads/result")
+			cmd := exec.CommandContext(testwait.Context(t), "git", "push", "origin", source+":refs/heads/result")
 			cmd.Dir = repo
 			cmd.Env = append(git.Env, "GIT_ALLOW_PROTOCOL=http:file", leakguard.CheckVar+"="+check)
 			var output bytes.Buffer
@@ -179,26 +206,28 @@ func TestPrePushResolvesTheSourceAfterEveryCheck(t *testing.T) {
 			if err := cmd.Start(); err != nil {
 				t.Fatal(err)
 			}
-			defer func() { _ = os.WriteFile(release, nil, 0o600) }()
-			done := make(chan error, 1)
-			go func() { done <- cmd.Wait() }()
-			for {
-				if _, err := os.Stat(marker); err == nil {
-					break
-				}
+			ended := make(chan struct{})
+			var pushed error
+			go func() {
+				pushed = cmd.Wait()
+				close(ended)
+			}()
+			// The push is released and has ended before the row ends, so the next trusted row's step
+			// and list meet no push of this row's, and the server closes after it.
+			t.Cleanup(func() {
+				_ = os.WriteFile(release, nil, 0o600)
+				testwait.Receive(t, "the push to end", ended)
+			})
+			line := testwait.Until(t, "the push to be held", func() (string, bool) {
 				select {
-				case err := <-done:
-					t.Fatalf("the push ended before it was held: %v: %s", err, output.String())
-				case <-ctx.Done():
-					t.Fatalf("the push was not held: %v", ctx.Err())
-				case <-time.After(20 * time.Millisecond):
+				case <-ended:
+					t.Fatalf("the push ended before it was held: %v: %s", pushed, output.String())
+				default:
 				}
-			}
-			line, err := os.ReadFile(marker)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if fields := strings.Fields(string(line)); len(fields) != 4 || fields[1] != checked {
+				line, err := os.ReadFile(marker)
+				return string(line), err == nil
+			})
+			if fields := strings.Fields(line); len(fields) != 4 || fields[1] != checked {
 				t.Fatalf("the push was held at %q, want object %s", line, checked)
 			}
 			now := ""
@@ -208,20 +237,26 @@ func TestPrePushResolvesTheSourceAfterEveryCheck(t *testing.T) {
 			if err := os.WriteFile(release, nil, 0o600); err != nil {
 				t.Fatal(err)
 			}
-			err = <-done
-			if now == "" {
-				if err != nil {
-					t.Fatalf("a source that names what was checked: push %v: %s", err, output.String())
+			testwait.Receive(t, "the push to end", ended)
+			var words []string
+			switch {
+			case tc.ambiguous:
+				words = []string{"LEAK CHECK SETUP ERROR: the push to origin: the source ref " + source + " could not be reread", "the source matches more than one ref"}
+			case now == "":
+				if pushed != nil {
+					t.Fatalf("a source that names what was checked: push %v: %s", pushed, output.String())
 				}
 				if got := git.Run(remote, "git", "rev-parse", "refs/heads/result"); got != checked {
 					t.Errorf("the remote received %s, want the checked %s", got, checked)
 				}
 				return
+			default:
+				words = []string{source + " was " + checked + " and now names " + now, "nothing was sent", "push again"}
 			}
-			if err == nil {
-				t.Errorf("a source that moved to %s: the push succeeded: %s", now, output.String())
+			if pushed == nil {
+				t.Errorf("a source that the reread refuses: the push succeeded: %s", output.String())
 			}
-			for _, word := range []string{source + " was " + checked + " and now names " + now, "nothing was sent", "push again"} {
+			for _, word := range words {
 				if !strings.Contains(output.String(), word) {
 					t.Errorf("the push printed %q, which lacks %q", output.String(), word)
 				}
@@ -230,5 +265,24 @@ func TestPrePushResolvesTheSourceAfterEveryCheck(t *testing.T) {
 				t.Errorf("the remote received %s, want no ref", got)
 			}
 		})
+	}
+}
+
+// packTwoWeakRefs makes git's two weak matches of source, refs/remotes/<source> at first and
+// refs/remotes/<source>/HEAD at second, as the packed-refs file of repo, which packs no ref of its
+// own: no ref update makes both, since the name of the one is a directory of the other's, but git
+// reads both from that file, and its push then refuses the source as matching more than one ref.
+func packTwoWeakRefs(git fixturegit.Runner, repo, source, first, second string) {
+	git.TB.Helper()
+	packed := filepath.Join(repo, ".git", "packed-refs")
+	if _, err := os.Stat(packed); err == nil {
+		git.TB.Fatalf("%s packs refs of its own, which this file would drop", repo)
+	}
+	body := "# pack-refs with: peeled fully-peeled sorted \n" + first + " refs/remotes/" + source + "\n" + second + " refs/remotes/" + source + "/HEAD\n"
+	if err := os.WriteFile(packed+".new", []byte(body), 0o600); err != nil {
+		git.TB.Fatal(err)
+	}
+	if err := os.Rename(packed+".new", packed); err != nil {
+		git.TB.Fatal(err)
 	}
 }

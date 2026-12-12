@@ -82,12 +82,23 @@ const noRoleState = "/nonexistent/legion-test-names-no-role-state"
 
 // noPrepushList and noPrepushCheck are the push step's trusted list (prepushRepositoriesFile) and
 // script (prepushCheckPath) of every in-process test and every run of this binary as `legion`
-// (TestMain), and of every `legion` these tests build (legionLinkFlags): paths with no directory,
-// so no such run reads the pod's real /var/run/legion/gh/prepush-repositories.txt or runs the
-// image's /opt/legion/githooks/prepush-check, which a pod that ships them holds.
+// (TestMain) that names no list and step of its test's own (testPrepushListEnv,
+// testPrepushCheckEnv), and of every `legion` these tests build (legionLinkFlags): paths with no
+// directory, so no such run reads the pod's real /var/run/legion/gh/prepush-repositories.txt or
+// runs the image's /opt/legion/githooks/prepush-check, which a pod that ships them holds.
 const (
 	noPrepushList  = "/nonexistent/legion-test-names-no-prepush-repositories.txt"
 	noPrepushCheck = "/nonexistent/legion-test-names-no-prepush-check"
+)
+
+// testPrepushListEnv and testPrepushCheckEnv name, to this package's test binary run as `legion`
+// (TestMain), a test's own trusted list and push step, for a push step that runs under what only
+// this binary run as `legion` gives a test: the stand-in shim and the GitHub relay's stand-ins
+// (TestThePrePushCallRecordEndsBeforeThePushStep). Only this test binary reads the variables; the
+// legion binary moves neither path but at link time.
+const (
+	testPrepushListEnv  = "LEGION_TEST_PREPUSH_LIST"
+	testPrepushCheckEnv = "LEGION_TEST_PREPUSH_CHECK"
 )
 
 // builtPrepushRepositoriesFile and builtPrepushCheckPath are prepushRepositoriesFile and
@@ -182,8 +193,13 @@ func TestMain(m *testing.M) {
 			ghRoleStateBase = noRoleState
 		}
 		// No run as `legion` reads the pod's trusted list or runs the image's push step
-		// (noPrepushList, noPrepushCheck). The legion binary moves neither but at link time.
+		// (noPrepushList, noPrepushCheck); a test that names a list and a step of its own
+		// (testPrepushListEnv, testPrepushCheckEnv) gets those. The legion binary moves neither but
+		// at link time.
 		prepushRepositoriesFile, prepushCheckPath = noPrepushList, noPrepushCheck
+		if list, step := os.Getenv(testPrepushListEnv), os.Getenv(testPrepushCheckEnv); list != "" && step != "" {
+			prepushRepositoriesFile, prepushCheckPath = list, step
+		}
 		// A test's bounds of the jj step, of its words of ids and of the push's command, low
 		// enough that a push of a few commits reaches them. Only this test binary reads the
 		// variables; the legion binary has no such hook, and its bounds stay 100,000 and
