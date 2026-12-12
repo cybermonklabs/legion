@@ -109,5 +109,7 @@ body: |-
   at one moment.
   Relay-end log tests give only receipt-registration setup the test binary's remaining budget
   and restore the usual registration budgets before each row's run end.
+  Intake delivery tests wait for the processor's post-acknowledgement processed and held
+  counters to reach their exact expected values.
 custom:
   Issue: pr7752
