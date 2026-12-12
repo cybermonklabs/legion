@@ -1,6 +1,7 @@
 package record
 
 import (
+	"bytes"
 	"encoding"
 	"encoding/json"
 	"reflect"
@@ -22,13 +23,14 @@ import (
 // the type of the field each exact name selects.
 type aliasFields struct {
 	byName map[string]reflect.Type
-	names  []string
+	names  [][]byte
 }
 
 var (
 	aliasFieldCache sync.Map // reflect.Type -> *aliasFields
 	jsonUnmarshaler = reflect.TypeFor[json.Unmarshaler]()
 	textUnmarshaler = reflect.TypeFor[encoding.TextUnmarshaler]()
+	critKey         = []byte("crit")
 )
 
 // outboxAlias answers the path of the first aliased key in payload, read as encoding/json decodes
@@ -114,39 +116,40 @@ func (s *aliasScan) object(t reflect.Type, top bool) ([]string, bool) {
 			s.at++
 			continue
 		}
-		key := s.text()
+		key := s.key()
 		s.space()
 		s.at++ // ':'
 		field := elem
 		if fields != nil {
-			if top && key == "crit" {
+			if top && string(key) == "crit" {
 				field = nil
-			} else if exact, ok := fields.byName[key]; ok {
+			} else if exact, ok := fields.byName[string(key)]; ok {
 				field = exact
-			} else if fields.folds(key) || top && strings.EqualFold(key, "crit") {
-				return []string{"." + key}, true
+			} else if fields.folds(key) || top && bytes.EqualFold(key, critKey) {
+				return []string{"." + string(key)}, true
 			} else {
 				field = nil
 			}
 		}
 		if segments, found := s.value(field, false); found {
-			return append(segments, "."+key), true
+			return append(segments, "."+string(key)), true
 		}
 	}
 }
 
-func (f *aliasFields) folds(key string) bool {
+func (f *aliasFields) folds(key []byte) bool {
 	for _, name := range f.names {
-		if strings.EqualFold(key, name) {
+		if bytes.EqualFold(key, name) {
 			return true
 		}
 	}
 	return false
 }
 
-// text reads the JSON string at the scan's position and answers its value.
-func (s *aliasScan) text() string {
-	start := s.at
+// text steps over the JSON string at the scan's position and answers its bytes between the
+// quotes, and whether they hold an escape.
+func (s *aliasScan) text() ([]byte, bool) {
+	start := s.at + 1
 	escaped := false
 	for s.at++; s.data[s.at] != '"'; s.at++ {
 		if s.data[s.at] == '\\' {
@@ -155,25 +158,39 @@ func (s *aliasScan) text() string {
 		}
 	}
 	s.at++
-	quoted := s.data[start:s.at]
+	return s.data[start : s.at-1], escaped
+}
+
+// key reads the object key at the scan's position: its bytes, unescaped when it holds an escape.
+func (s *aliasScan) key() []byte {
+	raw, escaped := s.text()
 	if !escaped {
-		return string(quoted[1 : len(quoted)-1])
+		return raw
 	}
 	var value string
-	_ = json.Unmarshal(quoted, &value) // valid JSON, so a valid string
-	return value
+	_ = json.Unmarshal(s.data[s.at-len(raw)-2:s.at], &value) // valid JSON, so a valid string
+	return []byte(value)
 }
 
 // scalar steps over a number, true, false or null.
 func (s *aliasScan) scalar() {
-	for s.at < len(s.data) && !strings.ContainsRune(",]} \t\r\n", rune(s.data[s.at])) {
+	for s.at < len(s.data) {
+		switch s.data[s.at] {
+		case ',', ']', '}', ' ', '\t', '\r', '\n':
+			return
+		}
 		s.at++
 	}
 }
 
 func (s *aliasScan) space() {
-	for s.at < len(s.data) && strings.ContainsRune(" \t\r\n", rune(s.data[s.at])) {
-		s.at++
+	for s.at < len(s.data) {
+		switch s.data[s.at] {
+		case ' ', '\t', '\r', '\n':
+			s.at++
+		default:
+			return
+		}
 	}
 }
 
@@ -273,9 +290,9 @@ func fieldsOf(t reflect.Type) *aliasFields {
 		default:
 			continue
 		}
-		fields.names = append(fields.names, name)
+		fields.names = append(fields.names, []byte(name))
 	}
-	slices.Sort(fields.names)
+	slices.SortFunc(fields.names, bytes.Compare)
 	cached, _ := aliasFieldCache.LoadOrStore(t, fields)
 	return cached.(*aliasFields)
 }
