@@ -29,6 +29,8 @@ type inlineContext struct {
 	// firstLineHTML reports whether the run opens its textblock's first line with an html node an
 	// empty link keeps there (firstLineInline), whose line endLine judges (keepFirstLineHTML).
 	firstLineHTML bool
+	// A footnote's indentation can hide a block opener, so substitutions retain both readers' guard.
+	fromHTML bool
 }
 
 // setextInline writes a setext heading's children, each line of which may open a block.
@@ -89,6 +91,7 @@ func (r *renderer) firstLineInline(nodes []*Node, prefix string, context inlineC
 		return
 	}
 	r.b.Truncate(from)
+	context.fromHTML = true
 	r.inlineWithEscapes(firstLineAsText(nodes), prefix, context)
 }
 
@@ -310,6 +313,7 @@ type inlinePosition struct {
 	afterLine bool
 	// afterMarker reports whether a mark's marker is written on this line before its text.
 	afterMarker bool
+	fromHTML    bool
 }
 
 // lineCandidate is a line's first text character, when it is one that can begin a block form
@@ -337,6 +341,7 @@ type lineCandidate struct {
 	// paragraph reports whether the line is a paragraph's, which the browser editor's reading
 	// refuses where it reads as a directive (refusedByTheBrowserReading).
 	paragraph bool
+	fromHTML  bool
 }
 
 // markRun is a delimiter run the marks of an inline run wrote beside a text: where it stands in the
@@ -718,7 +723,7 @@ func (r *renderer) writeInlineNodes(nodes []*Node, prefix string, context inline
 	r.htmlLine = 0
 	r.firstLineHTML = context.firstLineHTML
 	var active []Mark
-	position := inlinePosition{atLineStart: context.startsLine, atTextStart: true}
+	position := inlinePosition{atLineStart: context.startsLine, atTextStart: true, fromHTML: context.fromHTML}
 	segment := 0
 	for index, n := range nodes {
 		if r.err != nil {
@@ -897,6 +902,8 @@ func (r *renderer) writeInlineNodes(nodes []*Node, prefix string, context inline
 // escaped, too, where the browser editor's reading refuses its line (refusedByTheBrowserReading).
 // A line inline HTML opens after a hard break is judged first, as a whole (indentHTMLLine), and so
 // is the first line of a run that opens with an html node an empty link keeps (keepFirstLineHTML).
+// A substituted HTML first line is checked in both readers before a footnote's indentation can
+// hide its block start.
 // A line right after a line of inline HTML that needs the paragraph above it (htmlLine) is read
 // after that line as written, in its containers, behind a paragraph line no table heads
 // (htmlProbeHead): that line may stand four columns in or continue its containers lazily, which no
@@ -926,6 +933,9 @@ func (r *renderer) endLine(continues bool) {
 			judged, rewritten = judged+"\nx", rewritten+"\nx"
 		}
 		htmlBlock := candidate.char == '<' && candidate.firstOnLine && htmlBlockStart(line[offset:], candidate.afterLine)
+		if candidate.fromHTML && !candidate.afterLine && candidate.char == '<' && candidate.firstOnLine {
+			htmlBlock = opensHTMLBlockAlone(written[candidate.at:])
+		}
 		var reads bool
 		switch {
 		case htmlBlock:
@@ -1221,5 +1231,6 @@ func (r *renderer) holdLineStart(before string, char rune, position *inlinePosit
 		closesTyped: typed != nil && (typed.prefix == prefix || typed.colons == 3 && typedFenceReach(typed.prefix, prefix)),
 		prefix:      prefix,
 		paragraph:   paragraph,
+		fromHTML:    position.fromHTML,
 	}
 }
