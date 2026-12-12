@@ -276,14 +276,13 @@ func viewedListingAnswer(t *testing.T, ctx context.Context, s *server, target, s
 }
 
 // servedListingAnswer is the answer the route of target wrote as body, with its issues' keys and
-// its count: an /api/v2 page's items and total, or /api/v1's listing (listAnswerKeys).
+// its count: an /api/v2 page's items and total, or /api/v1's listing (answerOf).
 func servedListingAnswer(t *testing.T, target string, body []byte) listAnswer {
 	t.Helper()
-	answer := listAnswer{body: body}
 	if !strings.HasPrefix(target, "/api/v2/") {
-		answer.keys, answer.total = listAnswerKeys(t, body, strings.Contains(target, "limit="))
-		return answer
+		return answerOf(t, body, strings.Contains(target, "limit="))
 	}
+	answer := listAnswer{body: body}
 	var served page[model.IssueSummary]
 	if err := json.Unmarshal(body, &served); err != nil {
 		t.Fatalf("decode the page %s answered: %v", target, err)
