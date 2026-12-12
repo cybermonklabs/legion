@@ -170,9 +170,7 @@ func run(c clock.Clock, flushed func(error), args []string, getenv func(string) 
 	}
 }
 
-// say writes a line of the probe's report on w and drops the write's error: the exit status is the
-// probe's answer whether or not w takes the line, and a writer that fails leaves the probe no
-// channel to report that on.
+// The exit status carries the hub's answer even when the report's writer fails.
 func say(w io.Writer, format string, args ...any) {
 	_, _ = fmt.Fprintf(w, format, args...)
 }

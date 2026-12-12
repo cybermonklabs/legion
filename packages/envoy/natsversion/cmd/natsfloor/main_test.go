@@ -40,15 +40,11 @@ func TestNatsfloorAnswersWithNatsversionsRule(t *testing.T) {
 	}
 }
 
-// refusingWriter is a stdout that takes nothing, as a full disk's does.
 type refusingWriter struct{ err error }
 
 func (w refusingWriter) Write([]byte) (int, error) { return 0, w.err }
 
-// A caller reads natsfloor's answer and not its exit, so a stdout that does not take the answer
-// makes natsfloor exit 1, not 0, and name the write's error on stderr: an exit of 0 would pass the
-// missing answer off as whole. The control is a run on a stdout that takes it, which exits 0
-// (TestNatsfloorAnswersWithNatsversionsRule).
+// A successful exit must not pass a missing answer off as complete.
 func TestNatsfloorExitsOneWhenStdoutDoesNotTakeTheAnswer(t *testing.T) {
 	t.Parallel()
 	refused := errors.New("no space left on device")

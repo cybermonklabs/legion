@@ -15,7 +15,6 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"strings"
 
 	"github.com/sjawhar/envoy/natsversion"
 )
@@ -26,32 +25,32 @@ func main() {
 
 func run(args []string, stdout, stderr io.Writer) int {
 	if len(args) == 1 && args[0] == "-releases" {
-		return answer(stdout, stderr, natsversion.FixedReleases+"\n")
+		if _, err := fmt.Fprintln(stdout, natsversion.FixedReleases); err != nil {
+			return writeFailed(stderr, err)
+		}
+		return 0
 	}
 	if len(args) == 0 {
 		// Exit 2 says the call named nothing, whether or not stderr takes the usage line.
 		_, _ = fmt.Fprintln(stderr, "usage: natsfloor VERSION... | natsfloor -releases")
 		return 2
 	}
-	var answers strings.Builder
 	for _, version := range args {
-		if err := natsversion.Refusal(version); err != nil {
-			fmt.Fprintf(&answers, "refused\t%s\t%s\n", version, err)
-			continue
+		var err error
+		if refusal := natsversion.Refusal(version); refusal != nil {
+			_, err = fmt.Fprintf(stdout, "refused\t%s\t%s\n", version, refusal)
+		} else {
+			_, err = fmt.Fprintf(stdout, "taken\t%s\n", version)
 		}
-		fmt.Fprintf(&answers, "taken\t%s\n", version)
-	}
-	return answer(stdout, stderr, answers.String())
-}
-
-// answer writes text, the whole answer, on stdout and exits 0, or exits 1 when stdout does not take
-// it: a caller reads the answer and not the exit, so a 0 would pass a missing or cut answer off as
-// whole.
-func answer(stdout, stderr io.Writer, text string) int {
-	if _, err := io.WriteString(stdout, text); err != nil {
-		// Exit 1 says the answer is not whole, whether or not stderr takes this line.
-		_, _ = fmt.Fprintf(stderr, "natsfloor: could not write the answer: %v\n", err)
-		return 1
+		if err != nil {
+			return writeFailed(stderr, err)
+		}
 	}
 	return 0
+}
+
+func writeFailed(stderr io.Writer, err error) int {
+	// The failure exit does not depend on whether stderr accepts the diagnostic.
+	_, _ = fmt.Fprintf(stderr, "natsfloor: could not write the answer: %v\n", err)
+	return 1
 }
