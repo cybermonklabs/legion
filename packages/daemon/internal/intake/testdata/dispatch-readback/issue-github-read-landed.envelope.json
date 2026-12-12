@@ -1,0 +1,11 @@
+{
+  "event_id": "dispatch-6",
+  "source": "dispatch",
+  "source_event_id": "6",
+  "topic": "notifications.dispatch.issue.ACME-1.issue.github_read_landed",
+  "dedupe_key": "dispatch-6",
+  "issued_at": 1796947132845,
+  "payload_summary": "ACME-1 issue github_read_landed",
+  "payload": "{\"id\":6,\"issue_key\":\"ACME-1\",\"artifact_id\":null,\"project\":\"ACME\",\"seq\":4,\"type\":\"issue.github_read_landed\",\"actor\":{\"kind\":\"system\",\"id\":\"delivery-github-reads\"},\"notify\":false,\"created_at\":\"2026-12-10T23:58:52.845359Z\",\"payload\":{\"kind\":\"default_branch\",\"repo\":\"acme/widgets\"},\"quiet\":false}",
+  "trace_id": "dispatch-6"
+}

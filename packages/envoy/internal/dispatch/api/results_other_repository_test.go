@@ -152,11 +152,11 @@ func (g *otherRepositoryGitHub) serve(t *testing.T) (http.Handler, *store.Store)
 		fmt.Fprint(w, `{"status":"diverged"}`)
 	})
 	upstream := githubtest.Server(t, githubtest.Spec{Handle: mux.ServeHTTP})
-	handler, database, _, _ := newRegisteredTestServer(t, testServerOptions{
+	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{
 		app:           &auth.AppConfig{ClientID: "Iv1.test", PEM: pemText},
 		githubAPIBase: upstream,
 	})
-	return handler, database
+	return comparisonTestHandler{Handler: handler, server: served}, database
 }
 
 // otherRepositoryBasis is one basis of a check as the results read answers it, with only the
@@ -434,6 +434,12 @@ func TestAResultStandsOnlyAtAHeadOfItsOwnRepository(t *testing.T) {
 	ownID := decodeBody[recordedResult](t, own).Result.ID
 	writeHead(t, database, "acme/infra", 9, otherRepositoryS, "open", issue.Key)
 
+	// A missing read of acme/app's default branch and this commit's pull requests is unknown
+	// until the background pass stores its answers. Neither can make S an acme/app head.
+	if got := otherRepositoryStandingOf(t, handler, issue.Key).results[ownID]; got.Answer != "unknown" {
+		t.Fatalf("before the owed reads land, the pass stands %+v, want unknown", got)
+	}
+	readResultsAfterDrain(t, handler, issue.Key)
 	standing := otherRepositoryStandingOf(t, handler, issue.Key)
 	if got := standing.results[ownID]; got.Answer != "other_commit" {
 		t.Fatalf("the pass of acme/app at S stands %+v, want other_commit: S is the head of acme/infra#9, another repository's pull request", got)

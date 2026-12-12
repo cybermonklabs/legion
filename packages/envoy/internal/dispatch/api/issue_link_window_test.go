@@ -28,7 +28,7 @@ import (
 // an event the window judges again on. The pull request's head row stores none of the other facts
 // its attribution reads (its body, its commit messages, its
 // head repository), so the link reaches the row through one read of the pull request through the
-// App (delivery.Attributor.RefreshPullRequestHead), and until that read the row keeps the issue its
+// App (delivery.Attributor.refreshPullRequestHead), and until that read the row keeps the issue its
 // last read gave it.
 //
 // Through the issue PATCH route, with the window's reconcile running as the server runs it (a

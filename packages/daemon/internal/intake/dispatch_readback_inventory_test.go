@@ -164,6 +164,8 @@ func TestEveryDispatchFactIsReadBackBeforeItApplies(t *testing.T) {
 			})},
 		{name: "issue.pull_request_attribution_changed", eventType: "issue.pull_request_attribution_changed", want: "DispatchResultChanged",
 			variant: "issue-pull-request-attribution-changed", fields: []string{"Seq"}, diverge: seqAlone},
+		{name: "issue.github_read_landed", eventType: "issue.github_read_landed", want: "DispatchResultChanged",
+			variant: "issue-github-read-landed", fields: []string{"Seq"}, diverge: seqAlone},
 		{name: "deploy.recorded", eventType: "deploy.recorded", want: "DispatchResultChanged", variant: "deploy-recorded",
 			fields: []string{"Seq"}, diverge: seqAlone},
 	}

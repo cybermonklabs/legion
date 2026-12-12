@@ -210,6 +210,7 @@ var checkKinds = map[string]checkClass{
 	"comments.comments_one_owner":                                                     rowInvariant,
 	"comments.comments_turn_requires_ask":                                             rowInvariant,
 	"comments.comments_turn_value":                                                    onlySQL("writers choose the turn literal from the author; no Go set for the persisted turn"),
+	"comparison_reads_owed.comparison_reads_owed_kind_check":                          onlySQL("no Go list holds the five kinds; each owe names one delivery.OwedReadKind constant, which delivery.OweComparisonReads writes"),
 	"definitions.definitions_one_subject":                                             rowInvariant,
 	"delivery_pull_requests.delivery_pull_requests_attribution_inputs":                onlySQL("all four attribution inputs are present together or all absent; ANY counts null columns, not enum values"),
 	"delivery_session_groups.delivery_session_groups_name_check":                      canonicalText,

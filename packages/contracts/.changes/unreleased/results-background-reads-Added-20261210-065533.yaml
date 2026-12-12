@@ -1,0 +1,8 @@
+kind: Added
+body: |-
+  Dispatch's issue event contract includes issue.github_read_landed, with the GitHub read's kind
+  and canonical lowercased repository. It tells a client to refetch results after an owed
+  comparison answer becomes available or changes. The event carries no result verdict.
+time: 2026-12-10T06:55:33Z
+custom:
+  Issue: results-background-reads

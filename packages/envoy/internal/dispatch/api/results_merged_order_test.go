@@ -163,8 +163,17 @@ type mergedOrderCheck struct {
 	} `json:"pass_stands"`
 }
 
-// read is each check of one results read of the rig's issue, by its block id.
+// read answers once the delivery reconcile has read the merge times the earlier reads owed.
 func (r mergedOrderRig) read(t *testing.T) map[string]mergedOrderCheck {
+	t.Helper()
+	fixture := r.handler.(comparisonTestHandler)
+	var checks map[string]mergedOrderCheck
+	readOnceOwedReadsLand(t, fixture.server, func() { checks = r.readNow(t) })
+	return checks
+}
+
+// readNow is each check of one results read from the stored rows, by its block id.
+func (r mergedOrderRig) readNow(t *testing.T) map[string]mergedOrderCheck {
 	t.Helper()
 	response := dispatchRequest(t, r.handler, http.MethodGet, "/api/v1/issues/"+r.issue+"/results", nil, "alice")
 	if response.Code != http.StatusOK {
@@ -196,6 +205,9 @@ func (r mergedOrderRig) read(t *testing.T) map[string]mergedOrderCheck {
 func TestTheNewestMergedSubjectIsTheLastToMerge(t *testing.T) {
 	t.Parallel()
 	rig := newMergedOrderRig(t, false)
+	if first := rig.readNow(t)["k1"]; first.PassStands.Answer != "unknown" || first.PassStands.Reason != "read_failed" {
+		t.Fatalf("before the merge times are read, k1 answers %+v, want unknown for read_failed", first.PassStands)
+	}
 	k1 := rig.read(t)["k1"]
 	if subjects := k1.PassStands.Subjects; len(subjects) != 1 || subjects[0].Basis.Commit != mergedOrderF70 {
 		t.Fatalf("k1's subjects are %+v, want #70's final head %s alone: #70 merged last", subjects, mergedOrderF70)
@@ -209,6 +221,9 @@ func TestTheNewestMergedSubjectIsTheLastToMerge(t *testing.T) {
 func TestTheCIReadWithNoOpenHeadReadsTheLastToMerge(t *testing.T) {
 	t.Parallel()
 	rig := newMergedOrderRig(t, false)
+	if first := rig.readNow(t)["c1"]; first.CI["case"] != "read_failed" || rig.runs.allReads() != 0 {
+		t.Fatalf("before the merge times are read, c1 is %+v with %d check-run reads, want read_failed with none", first.CI, rig.runs.allReads())
+	}
 	c1 := rig.read(t)["c1"]
 	if commit := c1.CI["commit"]; commit != mergedOrderF70 {
 		t.Fatalf("c1's read is %v, want the read at #70's final head %s: #70 merged last", c1.CI, mergedOrderF70)
@@ -312,8 +327,8 @@ func wantMergeNotKnown(t *testing.T, what string, a1 afterMergeCheck, pass strin
 }
 
 // TestTwoMergesWithNoTimeAreReadInTheOrderTheyMerged: #5 and #6 are stored with no time of merge.
-// The read learns both times, so the merge on main is #5's, the one that merged last, and a pass at
-// a commit that holds #6's merge alone is at another commit.
+// The delivery reconcile learns both times the reads owe, so the merge on main is #5's, the one
+// that merged last, and a pass at a commit that holds #6's merge alone is at another commit.
 func TestTwoMergesWithNoTimeAreReadInTheOrderTheyMerged(t *testing.T) {
 	t.Parallel()
 	rig, issue := newMergeOrderBranchRig(t)
@@ -327,13 +342,42 @@ func TestTwoMergesWithNoTimeAreReadInTheOrderTheyMerged(t *testing.T) {
 	}
 }
 
+// TestEveryMergeWithNoTimeAnOlderRuleJudgedIsOwedByOneRead: #5 and #6 are stored with no time of
+// merge, each judged by the rule before this build's. One read of the stored rows owes a read of
+// each of them, so one reconcile pass can learn both times, and it asks GitHub for neither itself;
+// until those reads land, main names no merge.
+func TestEveryMergeWithNoTimeAnOlderRuleJudgedIsOwedByOneRead(t *testing.T) {
+	t.Parallel()
+	rig, issue := newMergeOrderBranchRig(t)
+	storeDefaultBranch(t, rig.database, "acme/widgets", "main", time.Now())
+	writeMergeWithNoTime(t, rig.database, 5, mergeOrderF5, issue)
+	writeMergeWithNoTime(t, rig.database, 6, mergeOrderF6, issue)
+	wantBases(t, "two merges with no time before their reads land", rig.readNow(t, issue)["a1"], branchBasis("main", ""))
+	requireOwed(t, "one read of two merges an older rule judged with no time", rig.database, issue,
+		owedRead{kind: "merged_pull_request", repo: "acme/widgets", number: 5},
+		owedRead{kind: "merged_pull_request", repo: "acme/widgets", number: 6})
+	for _, number := range []int{5, 6} {
+		if reads := rig.github.pullReadsOf(number); reads != 0 {
+			t.Fatalf("the request read #%d %d times, want none", number, reads)
+		}
+	}
+}
+
 // TestAFilledMergeAndAnUnfilledOneAreReadInTheOrderTheyMerged: #6's row holds the time it merged,
-// and #5's, which merged after it, holds none. The read learns #5's, so the merge on main is #5's,
-// and not #6's, which a row with no time ordered last would make it.
+// and #5's, which merged after it, holds its merge commit and no time, judged by the rule before
+// this build's. The read owes #5's time though its merge commit is stored, and asks GitHub nothing
+// itself; once the delivery reconcile has read #5, the merge on main is #5's, and not #6's, which a
+// row with no time ordered last would make it.
 func TestAFilledMergeAndAnUnfilledOneAreReadInTheOrderTheyMerged(t *testing.T) {
 	t.Parallel()
 	rig, issue := newMergeOrderBranchRig(t)
 	writeMergeWithNoTime(t, rig.database, 5, mergeOrderF5, issue)
+	storeDefaultBranch(t, rig.database, "acme/widgets", "main", time.Now())
+	if _, err := rig.database.Pool.Exec(t.Context(), `
+		update pull_request_heads set merge_commit_sha = $1
+		where repo = 'acme/widgets' and number = 5`, mergeOrderM5); err != nil {
+		t.Fatalf("store #5's merge commit without its merge time: %v", err)
+	}
 	sixMerged, err := time.Parse(time.RFC3339, mergedOrderT1)
 	if err != nil {
 		t.Fatalf("read #6's time of merge: %v", err)
@@ -347,7 +391,16 @@ func TestAFilledMergeAndAnUnfilledOneAreReadInTheOrderTheyMerged(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("store the merge of acme/widgets#6: %v", err)
 	}
+	wantBases(t, "the stored rows before the owed time is read", rig.readNow(t, issue)["a1"], branchBasis("main", ""))
+	requireOwed(t, "an older rule's row with a known merge commit and no merge time", rig.database, issue,
+		owedRead{kind: "merged_pull_request", repo: "acme/widgets", number: 5})
+	if reads := rig.github.pullReadsOf(5); reads != 0 {
+		t.Fatalf("the request read #5 %d times, want none", reads)
+	}
 	wantBases(t, "a filled merge and an unfilled one", rig.read(t, issue)["a1"], branchBasis("main", mergeOrderM5))
+	if reads := rig.github.pullReadsOf(5); reads != 1 {
+		t.Fatalf("the background pass read #5 %d times, want once", reads)
+	}
 }
 
 // TestAMergeTimeThatCannotBeReadLeavesTheMergeNotKnown: #5 and #6 are stored with no time of
@@ -363,22 +416,32 @@ func TestAMergeTimeThatCannotBeReadLeavesTheMergeNotKnown(t *testing.T) {
 	wantMergeNotKnown(t, "#5's time cannot be read", rig.read(t, issue)["a1"], pass)
 }
 
-// TestAMergeGitHubNoLongerAnswersLeavesTheOrderNotKnown: #5 and #6 are stored with no time of
-// merge, and #5's row is stamped at this build's rule, as the reconcile stamps a pull request
-// GitHub answers 404 for (delivery.MarkPullRequestHeadChecked). The read does not ask GitHub for
-// #5 again, and the order stays not known: main names no merge, and the check never answers from
-// #6's merge.
+// TestAMergeGitHubNoLongerAnswersLeavesTheOrderNotKnown: #5 is stored with no time of merge and
+// stamped at this build's rule, as the reconcile stamps a pull request GitHub answers 404 for
+// (delivery.MarkPullRequestHeadChecked), and #6 holds its merge and its time. The read owes no read
+// of #5, since the current rule's read of it already had GitHub's answer, and the order stays not
+// known: main names no merge, and the check never answers from #6's merge. Neither the request nor
+// the reconcile pass after it asks GitHub for #5.
 func TestAMergeGitHubNoLongerAnswersLeavesTheOrderNotKnown(t *testing.T) {
 	t.Parallel()
 	rig, issue := newMergeOrderBranchRig(t)
+	rig.github.setPull(5, nil, http.StatusNotFound)
+	storeDefaultBranch(t, rig.database, "acme/widgets", "main", time.Now())
+	writeBranchAnswer(t, rig.database, "acme/widgets", "main", mergeOrderP, true)
 	writeMergeWithNoTime(t, rig.database, 5, mergeOrderF5, issue)
-	writeMergeWithNoTime(t, rig.database, 6, mergeOrderF6, issue)
+	writeKnownMergeOnBase(t, rig.database, "acme/widgets", 6, mergeOrderF6, issue, "main", mergeOrderM6)
 	if err := delivery.MarkPullRequestHeadChecked(context.Background(), rig.database.Pool, "acme/widgets", 5, time.Now()); err != nil {
 		t.Fatalf("stamp #5 at this build's rule: %v", err)
 	}
 	pass := rig.record(t, issue, "a1", "tester", "pass", mergeOrderP)
-	wantMergeNotKnown(t, "#5 stamped with no time", rig.read(t, issue)["a1"], pass)
+	wantMergeNotKnown(t, "#5 stamped with no time", rig.readNow(t, issue)["a1"], pass)
+	requireOwed(t, "a read of a row the current rule judged with no merge time", rig.database, issue)
 	if reads := rig.github.pullReadsOf(5); reads != 0 {
-		t.Fatalf("the read asked GitHub for #5 %d times, want none: the current rule already offered it", reads)
+		t.Fatalf("the request read #5 %d times, want none", reads)
+	}
+	drainResultsComparisonPass(t, rig.served)
+	wantMergeNotKnown(t, "#5 after a reconcile pass", rig.readNow(t, issue)["a1"], pass)
+	if reads := rig.github.pullReadsOf(5); reads != 0 {
+		t.Fatalf("GitHub was asked for #5 %d times, want none: the current rule's read of it already had GitHub's answer", reads)
 	}
 }

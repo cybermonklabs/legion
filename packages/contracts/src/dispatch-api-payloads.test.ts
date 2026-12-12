@@ -69,6 +69,7 @@ const PAYLOAD_TYPES = [
   "IssueDeployedEventPayload",
   "IssueEventChanges",
   "IssueEventPayload",
+  "IssueGitHubReadLandedEventPayload",
   "IssuePullRequestAttributionEventPayload",
   "IssuePullRequestClosedEventPayload",
   "IssueReleasedEventPayload",

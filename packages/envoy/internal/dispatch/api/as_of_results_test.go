@@ -110,10 +110,10 @@ func newPastResultsRig(t *testing.T, statements *markedStatements) (http.Handler
 	return handler, github, served
 }
 
-// pastResultsChecks is the Verification document's two recorded checks: k1, which its pull request
-// heads answer, and k2, which the default branch answers, so the present read compares k2's
-// commit with the default branch and stores that branch's answer (branch_commits). An after-merge
-// check is compared with a merged pull request alone, which this issue has none of.
+// pastResultsChecks holds one check compared with pull request heads and one compared with the
+// default branch. A present read owes missing answers; the delivery reconcile stores the default
+// branch and its commit's branch answer. An after-merge check would wait for a merged pull request,
+// which this issue has none of.
 const pastResultsChecks = ":::check{#k1 surface=\"cli\" run=\"go test ./...\" negative_control=\"Break it and watch it fail.\"}\n" +
 	"The server records a result against a check.\n" +
 	":::\n\n" +
@@ -121,19 +121,13 @@ const pastResultsChecks = ":::check{#k1 surface=\"cli\" run=\"go test ./...\" ne
 	"The default branch answers at the merged commit.\n" +
 	":::\n"
 
-// TestPastTimeResultsWriteNothingAndAskGitHubNothing: a read of an issue's results at a cut asks
-// GitHub nothing and writes nothing (decision 11), though the same read at the present asks GitHub
-// and writes on the same state. The issue's Verification document holds a check its pull request
-// heads answer, a check its default branch answers and a check CI proves. A result of the first
-// stands at the head of a pull request that no row holds, and a result of the second at a commit
-// the default branch carries, which no row records. So the present read asks GitHub for the
-// commit's pull requests, for a compare and for check runs, and stores a pull request head, a
-// branch answer and the head's attribution event. The read at the cut is a writer's read, made
-// with GitHub shut: it answers each check and result of the cut, leaves out every field of the
-// comparison and of CI's run, each check's version and digest and whether the words of each
-// result moved, and names each in Dispatch-As-Of-Absent. The tracer finds no write of it to
-// pull_request_heads, branch_commits or events, and the counts of those rows do not move. ?at=
-// with a cut is refused 400 AS_OF_NOT_SERVED naming at, and asks GitHub nothing either.
+// TestPastTimeResultsWriteNothingAndAskGitHubNothing: a read at a cut asks GitHub nothing and
+// writes nothing, including no comparison_reads_owed row. The present read still reads check runs
+// and owes the missing commit-pulls and default-branch answers. The delivery reconcile stores them,
+// and a later read owes the missing branch answer, which the next pass stores.
+// The read at the cut is made with GitHub shut: it answers the cut's checks and results, leaves
+// comparison and CI fields out, and names them in Dispatch-As-Of-Absent. ?at= with a cut is refused
+// 400 AS_OF_NOT_SERVED naming at, without a GitHub request.
 func TestPastTimeResultsWriteNothingAndAskGitHubNothing(t *testing.T) {
 	t.Parallel()
 	statements := &markedStatements{}
@@ -219,7 +213,7 @@ func TestPastTimeResultsWriteNothingAndAskGitHubNothing(t *testing.T) {
 		readResults = readResults || strings.Contains(statement, "from check_results")
 		writes, _ := writesOf(statement)
 		for _, write := range writes {
-			if _, table, _ := strings.Cut(write, " "); table == "pull_request_heads" || table == "branch_commits" || table == "events" {
+			if _, table, _ := strings.Cut(write, " "); table == "pull_request_heads" || table == "branch_commits" || table == "events" || table == "comparison_reads_owed" {
 				t.Errorf("the read at the cut wrote %s: %s", table, abbreviateAnswer([]byte(statement)))
 			}
 		}
@@ -234,14 +228,30 @@ func TestPastTimeResultsWriteNothingAndAskGitHubNothing(t *testing.T) {
 		t.Errorf("the read at the cut asked GitHub %d times, want none", more)
 	}
 
-	// The control: the present read on the same state asks GitHub and stores what it learns.
+	if owed := owedReads(t, database); len(owed) != 0 {
+		t.Errorf("the read at the cut owed %v, want no background read", owed)
+	}
+
+	// The control: the present read may read check runs, but stores no comparison answer. It
+	// owes the missing answers, which only the delivery reconcile stores.
 	github.shut.Store(false)
 	if present := read(results); present.Code != http.StatusOK {
 		t.Fatalf("the present read: status=%d body=%s", present.Code, present.Body.String())
 	}
+	if stored := countStoredRows(t, database); stored != before {
+		t.Errorf("the present read moved the stored comparison rows from %+v to %+v", before, stored)
+	}
+	requireOwedSet(t, "the present read", database, issue.Key,
+		owedRead{kind: "commit_pulls", repo: "acme/widgets", sha: newHeadCommit},
+		owedRead{kind: "default_branch", repo: "acme/widgets"})
+	readOnceOwedReadsLand(t, served, func() {
+		if present := read(results); present.Code != http.StatusOK {
+			t.Fatalf("the present read after a pass: status=%d body=%s", present.Code, present.Body.String())
+		}
+	})
 	stored := countStoredRows(t, database)
 	if github.asked.Load() == asked || stored.heads <= before.heads || stored.branches <= before.branches || stored.events <= before.events {
-		t.Errorf("the present read asked GitHub %d times and moved the stored rows from %+v to %+v, want GitHub asked and a head, a branch answer and an event stored",
+		t.Errorf("the present reads and delivery reconcile asked GitHub %d times and moved the stored rows from %+v to %+v, want a head, a branch answer and events stored",
 			github.asked.Load()-asked, before, stored)
 	}
 }

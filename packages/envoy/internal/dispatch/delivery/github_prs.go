@@ -169,7 +169,7 @@ func FetchPullRequest(ctx context.Context, waits pageClock, client *githubapp.Cl
 // its repository is gone — and every other failure is githubapp.CheckRepositoryResponse's,
 // wrapped naming the pull request, so a 403 the installation is refused is
 // githubapp.ErrRepositoryUnreadable, which a caller stamps the row for rather than retrying it
-// every pass (RefreshPullRequestHead).
+// every pass (refreshPullRequestHead).
 func fetchPullRequestPayload(ctx context.Context, waits pageClock, client *githubapp.Client, token, owner, repo string, number int) (pullRequestPayload, error) {
 	pullPath := fmt.Sprintf("/repos/%s/%s/pulls/%d", url.PathEscape(owner), url.PathEscape(repo), number)
 	body, status, header, err := readGitHubPage(ctx, waits, client, token, pullPath)

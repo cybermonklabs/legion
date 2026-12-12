@@ -45,8 +45,13 @@ const tables = [
   "deploys",
   "applied_deliveries",
   // pull_request_heads and check_results are reached by the cascade below (both carry a
-  // foreign key into issues); branch_commits carries none, so it is named here.
+  // foreign key into issues); branch_commits carries none, so it is named here, and so are the
+  // other stored answers about GitHub the results read answers from and the GitHub reads it owes
+  // the delivery reconcile, under repository names and issue keys the next scenario uses again.
   "branch_commits",
+  "branch_compare_refusals",
+  "repository_default_branches",
+  "comparison_reads_owed",
   "user_issue_state",
   "user_agent_state",
   // The agents a person pinned (migration 20261106215223), a table of its own that no foreign

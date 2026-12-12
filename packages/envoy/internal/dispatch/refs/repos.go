@@ -27,7 +27,7 @@ import (
 // canonicalises the repository of a check's issue before it asks GitHub anything
 // (api/issue_repo.go, server.checkIssueRepository); the three writers of a
 // pull_request_heads row key the row by it (delivery/pull_request_heads.go:
-// Attributor.RefreshPullRequestHead, Attributor.ReadThroughCommitPulls and
+// Attributor.refreshPullRequestHead, Attributor.ReadThroughCommitPulls and
 // Intake.recordPullRequestHead); and GET /api/v1/issues/resolve finds a link under either name
 // (api/issue_refs.go, resolveIssueRef).
 //
