@@ -2,7 +2,7 @@
 
 The Go module `github.com/sjawhar/envoy`:
 Legion's event transport (webhooks in, NATS JetStream routing, delivery to agent sessions), the Dispatch server and the secrets broker.
-`AGENTS.md` says how to work in it, and `docs/architecture.md` describes the transport, the listener's API and each session's state.
+`AGENTS.md` says how to work in it, and `docs/architecture.md` holds the listener's design until the listener is deleted.
 
 ## Principles
 
@@ -86,7 +86,8 @@ Legion's event transport (webhooks in, NATS JetStream routing, delivery to agent
 - The root `go.work` binds this module with `packages/daemon`, `packages/envoy` and `tools`.
   Go and Bazel resolve one version of each dependency across those four modules; there is no nested workspace.
 
-- It imports packages of this module, `internal/bus` and `internal/contracts` among them, but builds apart from it.
+- It imports packages of this module, `internal/bus` and `internal/contracts` among them, from this checkout: its `go.mod` replaces `github.com/sjawhar/envoy` with `../`.
+  A build, vet or test of this module's `./...` does not reach it, since it is a module of its own.
 
 - Each Envoy package that `infra/core` imports becomes a release input of the plugin, so `core` copies small listener rules rather than import them.
 
@@ -112,9 +113,21 @@ The notes in `.dispatch/architecture/` at the repository root that describe this
 
 - `.dispatch/architecture/envoy-listener.md`: the Envoy listener.
 
+- `.dispatch/architecture/envoy-infra.md`: the Pulumi components of `infra/` and the `envoy-infra` command.
+
+- `.dispatch/architecture/envoy-ci-evidence.md`: the CI evidence contract, `cievidence`.
+
+- `.dispatch/architecture/clock.md`: the clock interface, `internal/clock`.
+
+- `.dispatch/architecture/weborigin.md`: the web origin rules, `internal/weborigin`.
+
+- `.dispatch/architecture/pgmigrate.md`: what the Dispatch and broker Postgres migration runners share, `internal/pgmigrate`.
+
 - `.dispatch/architecture/mcp-bridge.md`: the generic MCP ingestion bridge.
 
 - `.dispatch/architecture/contracts.md`: the contracts, whose Go package is `internal/contracts`.
+
+- `.dispatch/architecture/architecture-check.md`: the architecture note checker, `cmd/architecture-check`, and its composite action.
 
 - `.dispatch/architecture/dispatch-server.md`: the Dispatch server, the parent of the notes below.
 
