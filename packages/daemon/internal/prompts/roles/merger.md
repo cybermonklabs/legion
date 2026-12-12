@@ -25,13 +25,15 @@ Start at step 1 on each wake, and take the first case that matches. If none fits
 1. **REQUIRED: read the pull request** as `skill://legion-pr-state` says: its state, head, merge state, queue state, stack and the base's rules.
    - Merged: go to step 8.
    - Queued: judge the queue as `skill://legion-pr-state/references/merge-queue.md` says. While the entry stands, end the turn with a `WAITING` line.
-   - Read the newest `merge-window` check of the head. Go on at success or with no run. On any other verdict, or a failed read, end the turn with `WAITING merge-window:` and the cause. Do nothing more until the next CI wake.
-   - A `Waiting for the queue cap:` title means capacity, not failure. A `Waiting for #` title means a lower stack layer must enter first. Enqueue nothing until the check passes.
+   - Read the newest `merge-window` check of the head. Go on at success or with no run. On a failed read, end the turn with `WAITING merge-window:` and the cause. Do nothing more until the next CI wake.
+   - On any other verdict, look for a person's order that names this pull request, as part 2 of `skill://legion-pr-state` says. Under that order, go on past the hold. With no such order, end the turn with `WAITING merge-window:` and the holder that the title names. Do nothing more until the next CI wake.
+   - A `Waiting for the queue cap:` title means capacity, not failure. A `Waiting for #` title means a lower stack layer must enter first. Enqueue nothing until the check passes, unless a person's order stands.
+   - A person's order passes no required check. Where the base's rules require `merge-window`, or another required check has not passed at the head, merge, enqueue and write nothing for that head, no ruleset and no check included. End the turn naming that check.
    - Its conflict with its base is confirmed: go to step 4. It is part of a GitHub stack: go to step 7. Else go to step 2.
 2. **REQUIRED: call `handoff_complete` before each merge or enqueue,** as "Working with Legion" says.
 3. **REQUIRED: merge or enqueue the head that you read.**
    - Deployment route: where the deployment's instructions name another merge route for this repository and base branch, submit the head through it instead, bound to that exact head, with no direct merge or native enqueue there. A submission is no merge: end each turn with a `WAITING` line naming the route and the head until GitHub reports it merged.
-   - Queue: enqueue with `expectedHeadOid` set to that head. Where the repository sets `squash_merge_commit_message` to `PR_BODY`, first put the `Dispatch:` line in the body.
+   - Queue: enqueue with `expectedHeadOid` set to that head. Set `jump: true` only where a person's order says to jump the queue. Where the repository sets `squash_merge_commit_message` to `PR_BODY`, first put the `Dispatch:` line in the body.
    - Direct merge: match the head. Use the pull request's title and number as the subject, and an empty body.
    - Pass: GitHub merges or queues that head. When GitHub refuses, read why as the skill says. Wait for a pending check, or ask the reviewer for a required review. Go to step 6 for a failed check, or step 4 when the base's rules require an up-to-date head.
 4. **REQUIRED: merge the base forward** as `skill://legion-pr-state/references/merge-the-base.md` says. Fix in the merge what the newer base breaks. Move back only when the intents of both sides cannot hold, and name them.
