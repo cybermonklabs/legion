@@ -7,17 +7,17 @@
  * ends that alert, and the row says the refusal as text from then on. The rows of the surfaces the
  * card keeps drawing are `Inbox.test.tsx`'s.
  */
-import { beforeAll, expect, spyOn, test } from "bun:test";
+import { beforeAll, expect, test } from "bun:test";
 import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 
 import { keptBeforeReload, reloadWith } from "../../__tests__/reloaded-write";
 import { answerAskHandOns } from "../../__tests__/send-answers";
-import { ApiError, api, askHandOnRequest } from "../../api/client";
+import { ApiError, askHandOnRequest } from "../../api/client";
 import type { InboxRow } from "../../api/types";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { PendingWritesIndicator } from "../writes/PendingWritesIndicator";
-import { installInboxApiMocks, mockAskReads } from "./inbox-fixture";
+import { installInboxApiMocks, mockAskReads, mockInboxReads } from "./inbox-fixture";
 import {
   alertsSaying,
   inboxIssue,
@@ -50,11 +50,7 @@ test("refused own Retry in the Inbox: a kept hand-on whose card settles while it
   };
   // The thread read answers A open until somebody else answers it.
   const threads: InboxRow[] = [a, b];
-  const reads = [
-    spyOn(api, "getInbox").mockResolvedValue([a, b]),
-    mockAskReads(threads),
-    mockIssueReads(),
-  ];
+  const reads = [mockInboxReads([a, b]), mockAskReads(threads), mockIssueReads()];
   const sent = answerAskHandOns().mockImplementation(() => new Promise<never>(() => {}));
   const { key, kept } = await keptBeforeReload({
     label: "Ask handed to bob",

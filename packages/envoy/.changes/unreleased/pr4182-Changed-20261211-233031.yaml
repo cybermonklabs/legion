@@ -1,0 +1,11 @@
+kind: Changed
+body: |-
+  The Inbox Type filter has four entries: Question, Decision, Approval and Threads.
+  Threads combines comment threads, issue message threads and conversations with agents in the
+  filter, its chips, Type bands and row icon labels, with their counts added together. Ask threads
+  keep their ask's type, open or answered. Saved addresses with type=reply, type=comment,
+  type=message or type=agent, and /replies, select Threads; the page writes type=reply.
+  Mark all read and paged selection writes over Threads send comment, message and agent server types.
+time: 2026-12-11T23:30:31Z
+custom:
+  Issue: pr4182

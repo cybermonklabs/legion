@@ -17,8 +17,9 @@
  *
  * @stack real every row writes a record through the API and reads it back on a page the server
  * builds from that write - the Answers rows are its `/me/answers` over the asks alice answered and
- * replied on, the Reply thread is its `/me/replies` - and each key, address and party draws with
- * the title and name the server's issue summaries and agent registry answer
+ * replied on, the Reply thread is its `/me/inbox`, the person page row is its
+ * `/people/{login}/nodes` over the records alice wrote - and each key, address and party draws
+ * with the title and name the server's issue summaries and agent registry answer
  */
 import { answerAsk, createAsk, createComment } from "./api";
 import { inboxPane, selectRow } from "./inbox-pane";
@@ -155,13 +156,13 @@ test("my-reply-subject: a Reply thread's subject line draws every form of a stor
     roots.push(root.id);
   }
 
-  // `/replies` lands on the Inbox's Comment and Message rows. The address is read parameter by
+  // `/replies` selects Threads. The address is read parameter by
   // parameter, since the reading column writes the row it selects into it the moment it opens
   // (`?item=`). At this project's width the Inbox draws that column, which opens the selected
   // thread under its subject line: a heading, not a control, so its references are links.
   await page.goto("/replies");
   await expect(page).toHaveURL(
-    (url) => url.pathname === "/" && url.searchParams.get("type") === "comment,message"
+    (url) => url.pathname === "/" && url.searchParams.get("type") === "reply"
   );
   for (const [index, forms] of groups.entries()) {
     await selectRow(page, replyRowId(roots[index] ?? ""));

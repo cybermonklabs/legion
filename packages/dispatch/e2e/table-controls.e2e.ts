@@ -48,9 +48,9 @@ import {
   createProjectDocument,
   editArtifact,
   getArtifact,
-  getInbox,
   listIssueArtifacts,
-  listMyReplies,
+  listOpenAsks,
+  meInboxThreads,
   mintAgentToken,
   patchIssue,
   putAgentState,
@@ -92,6 +92,7 @@ import {
   openFilterPanel,
   pickFilterOption,
   pickFromList,
+  rowControls,
   shutDisplayMenu,
 } from "./filters";
 import { focusHolder } from "./focus";
@@ -130,6 +131,7 @@ import { openIssueDetails } from "./issue-details";
 import { modKey } from "./keyboard-palette";
 import { seedLegionDaemon } from "./legion-seed";
 import { isLiveSocketUrl } from "./live-socket-watch";
+import { inboxRead } from "./pick-writes";
 import { sql } from "./psql";
 import { searchable } from "./search";
 import { sessionIds } from "./session-ids";
@@ -759,17 +761,9 @@ test("each page's own parameters open the rows they name", async ({ page }) => {
   // A band heading reads its plural and its count in brackets.
   await expect(page.locator("[data-inbox-row]")).toHaveCount(rows.length);
   expect(await bandHeadings(page), "?group=type bands by type").toEqual(
-    valuesOf(rows, "type").map((value) => {
-      const plural = {
-        agent: "Agent messages",
-        approval: "Approvals",
-        comment: "Comments",
-        decision: "Decisions",
-        message: "Messages",
-        question: "Questions",
-      }[value];
-      return `${plural} (${rows.filter((row) => row.type === value).length})`;
-    })
+    valuesOf(rows, "type").map(
+      (value) => `${bandLabel("type", value)} (${countsOf(rows, "type").get(value)})`
+    )
   );
   // `?section=needs-you` is the asks waiting on the reader; `?agent=` one session's asks.
   await page.goto("/?section=needs-you");
@@ -1091,7 +1085,7 @@ const INBOX_FIELD_OPTIONS = {
   assignee: ["unassigned", "alice", "bob", "carol"],
   priority: ["P0", "P1", "P2", "P3", "none"],
   project: ["CORE", "MIRROR", "none"],
-  type: ["question", "decision", "approval", "comment", "message", "agent"],
+  type: ["question", "decision", "approval", "reply"],
   urgency: ["blocking", "high", "med", "low", "none"],
 } as const;
 
@@ -1349,7 +1343,7 @@ test("k-keep: the Inbox keeps every field, sort, grouping, view, Mark all read a
   ).toBeChecked();
   await escapeToRow(decision);
   await walkRowRange(page, rowOf, order, control(page, CONTROL.selectionBar));
-  const thread = rowOf(seeded((row) => row.type === "comment").id);
+  const thread = rowOf(seeded((row) => row.iconType === "comment").id);
   await thread.focus();
   await page.keyboard.press("e");
   await expect(thread, "the e key").toHaveCount(0);
@@ -2995,17 +2989,15 @@ test("k-keep: the Inbox drawer keeps every field, sort, grouping, count, view, b
   await expect(markAll, "Mark all read is offered over a list with nothing unread").toHaveCount(0);
   await more.click();
   await expect
-    .poll(
-      async () =>
-        ((await listMyReplies({ kind: ["reply", "agent"], state: "unread" })).rows ?? []).length,
-      { message: "Mark all read" }
-    )
+    .poll(async () => (await meInboxThreads({ state: "unread" })).rows.length, {
+      message: "Mark all read",
+    })
     .toBe(0);
 
   // The selection bar: two marks, Select all, Clear selection.
   const clock = seeded((row) => row.type === "question" && row.priority === "P3");
-  const comment = seeded((row) => row.type === "comment" && row.priority === "P3");
-  const message = seeded((row) => row.type === "message" && row.project === "MIRROR");
+  const comment = seeded((row) => row.iconType === "comment" && row.priority === "P3");
+  const message = seeded((row) => row.iconType === "message" && row.project === "MIRROR");
   await rowOf(clock.id).getByRole("checkbox").first().check();
   await rowOf(comment.id).getByRole("checkbox").first().check();
   await expect(bar, "two marks").toContainText("2 selected");
@@ -3020,7 +3012,7 @@ test("k-keep: the Inbox drawer keeps every field, sort, grouping, count, view, b
   await expect(rowOf(clock.id), "Snooze selected asks").toHaveCount(0);
   await expect
     .poll(
-      async () => (await getInbox()).find((row) => row.id === clock.id)?.snoozed_until ?? null,
+      async () => (await listOpenAsks()).find((row) => row.id === clock.id)?.snoozed_until ?? null,
       { message: "Snooze selected asks wrote no snooze" }
     )
     .not.toBeNull();
@@ -3031,7 +3023,7 @@ test("k-keep: the Inbox drawer keeps every field, sort, grouping, count, view, b
   await page.keyboard.press("e");
   await expect(rowOf(message.id), "the e key").toHaveCount(0);
   const dismissed = async () =>
-    ((await listMyReplies({ kind: ["reply", "agent"], state: "dismissed" })).rows ?? [])
+    (await meInboxThreads({ state: "dismissed" })).rows
       .map((thread) => `reply:${thread.thread_id}`)
       .sort();
   await expect
@@ -5522,17 +5514,13 @@ test("the Delivery page's Filter panel draws no count beside a verdict before th
 // INFRA-3135, round 25 (the tester's), by the architect's ruling of 2026-11-24 08:07Z: a count
 // beside a value is drawn only once the data it counts has answered, never as a 0 that stands for
 // "not read yet" (B2 of dispatch://INFRA-3135/artifact/t23-class-search-md, moved into this pull
-// request). Measured in builds Job infra-3135-b2-h-lrxq6 (head 683f1fdf), in Chromium, Firefox and
-// WebKit at 1440x900: with the reader's thread read (/api/v1/me/replies?state=inbox) held or
-// answered 500, the Filter panel's Type list read "Reply, 0 rows" and "Agent message, 0 rows"
-// while two reply threads waited, because the counts were taken over the rows read so far. A
-// thread row takes the type of the item its thread starts from, so every Type value counts
-// threads - an answered question's thread is a Question - and while the thread read is out or
-// refused no value carries a count, the questions' included. With the read answered the list
-// reads "Comment, 2 rows", which this row reads too, so it can tell a count from a placeholder.
+// request). Every Type value can count threads, including a Question whose thread starts at an
+// answered ask. The reader's asks and threads share `GET /api/v1/me/inbox?state=inbox`, so no
+// field counts either set while it is out or refused. With the read answered the Type list
+// counts both questions and both comment threads.
 // Its engines: the clause of the `webkit` and `firefox` projects that names the rows
 // INFRA-3135's round-25 tester pinned (e2e/README.md, "The Playwright configuration").
-test("the Inbox's Type list draws no count for any type while the thread read is out or refused @firefox @webkit", async ({
+test("no Type value in the Inbox draws a count while the one read is out or refused @firefox @webkit", async ({
   page,
 }) => {
   await page.setViewportSize({ height: 900, width: 1440 });
@@ -5551,12 +5539,22 @@ test("the Inbox's Type list draws no count for any type while the thread read is
   }
   const main = page.getByTestId("main-content");
   const rows = main.locator("[data-inbox-row]");
-  /** Each option of the Type list, by its accessible name, read once the list holds all six. */
+  /** Each option's accessible name once all four are present, or none while the one read's
+   *  loading or refusal leaves the page with no Filter control. */
   const typeOptions = async (): Promise<string[]> => {
+    if (
+      (await settledState("the Inbox", [
+        ["filter", control(rowControls(main), CONTROL.panelTrigger)],
+        ["loading", main.getByLabel("Loading your inbox")],
+        ["refused", main.getByText("Could not load your inbox.")],
+      ])) !== "filter"
+    ) {
+      return [];
+    }
     await openFilterPanel(page, main);
     await page.getByRole("button", { name: "Filter by type" }).click();
     const options = page.getByRole("listbox", { name: "Type options" }).getByRole("option");
-    await expect(options).toHaveCount(6);
+    await expect(options).toHaveCount(4);
     // An option with a count is named by its label; one with none by its own text.
     const names = await options.evaluateAll((elements) =>
       elements.map(
@@ -5567,12 +5565,12 @@ test("the Inbox's Type list draws no count for any type while the thread read is
     await closeControlPanel(main);
     return names;
   };
-  const threadRead = (url: URL) =>
-    url.pathname === "/api/v1/me/replies" && url.searchParams.get("state") === "inbox";
   const wrong: string[] = [];
   try {
     for (const how of ["held", "refused"] as const) {
-      await page.route(threadRead, async (route) => {
+      const routed = Promise.withResolvers<void>();
+      await page.route(inboxRead, async (route) => {
+        routed.resolve();
         // Held: the read is never answered. Refused: the server answers it 500 every time.
         if (how === "refused") {
           await route.fulfill({
@@ -5583,22 +5581,29 @@ test("the Inbox's Type list draws no count for any type while the thread read is
         }
       });
       await page.goto("/");
-      // The two asks are the Inbox's own read, which answered; the threads are not listed yet.
-      await expect(rows).toHaveCount(2);
+      await routed.promise;
+      // The asks and the threads wait on the same read, so the Inbox lists neither yet: held, it
+      // draws its loading state; refused, its error.
+      await expect(
+        how === "held"
+          ? main.getByLabel("Loading your inbox")
+          : main.getByText("Could not load your inbox.")
+      ).toBeVisible();
+      await expect(rows).toHaveCount(0);
       const names = await typeOptions();
       wrong.push(
         ...names
           .filter((name) => /, \d+ rows?$/u.test(name))
-          .map((name) => `thread read ${how}: the Type list offers "${name}"`)
+          .map((name) => `one read ${how}: the Type list offers "${name}"`)
       );
       await page.unrouteAll({ behavior: "ignoreErrors" });
     }
-    // The control: the same Inbox with its thread read answered counts both comment threads and
-    // both questions.
+    // The control: the same Inbox with its one read answered counts both asks and both comment
+    // threads.
     await page.goto("/");
     await expect(rows).toHaveCount(4);
     expect(await typeOptions()).toEqual(
-      expect.arrayContaining(["Question, 2 rows", "Comment, 2 rows"])
+      expect.arrayContaining(["Question, 2 rows", "Threads, 2 rows"])
     );
   } finally {
     await page.unrouteAll({ behavior: "ignoreErrors" });

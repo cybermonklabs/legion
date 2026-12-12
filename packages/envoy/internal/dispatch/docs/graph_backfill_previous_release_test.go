@@ -35,14 +35,10 @@ import (
 // run - leaves the backfill's mark where it was, and this build's reconciliation still reaches
 // the document.
 //
-// The defect this holds: the backfill used to mark the document by that null version itself.
-// The tester drove it on 2026-11-16 at 5fd216378e30: legion-envoy-v30.35.1 and this build
-// serving one database, a document written through the previous release, then
-// `envoy-dispatch backfill-graph-store` (complete=true, owed=2). The previous release's process
-// logged `block index documents=2 ... owed_documents=0` 40 s later, the four blocks kept an
-// in_document tuple and no part_of, and `census --store` refused with `the row and its node
-// disagree` at each of them minutes later and after every later tick: the document was no
-// longer owed, and a second backfill reads no row that names its node, so it marked nothing.
+// The hazard this holds: a backfill that marked the document by that null version itself would
+// lose its mark to the previous release's drain. The blocks would keep an in_document tuple and no
+// part_of, `census --store` would refuse each of them (`the row and its node disagree`), and a
+// second backfill would mark nothing, since it reads no row that names its node.
 //
 // This test stands in for the previous release's pass with the writes of it that matter here.
 // An edit or a rebuild-refs of either release first owes the backfilled documents a block index
@@ -300,6 +296,16 @@ func TestEveryMarkingStatementKeepsOrRaisesTheRuleAsR13States(t *testing.T) {
 				t.Fatalf("run RebuildAll's mark: %v", err)
 			}
 		}},
+		// The block identity pass marks a document whose blocks a build of a lower rule stated
+		// without the identity mentions they name (identities_stated false) and that holds a block
+		// whose text names an identity, so each run first makes the document one: a block naming
+		// dave and the row false.
+		{"the block identity pass's mark", false, func(t *testing.T, database *store.Store, document string, rule int) {
+			owesBlockIdentities(t, database, document)
+			if _, err := database.Pool.Exec(ctx, graphcensus.BlockIdentitiesMarkStatement, []string{document}, rule); err != nil {
+				t.Fatalf("run the block identity pass's mark: %v", err)
+			}
+		}},
 	} {
 		t.Run(statement.name, func(t *testing.T) {
 			database, lower := blockIndexService(t)
@@ -359,71 +365,42 @@ func TestEveryMarkingStatementKeepsOrRaisesTheRuleAsR13States(t *testing.T) {
 	}
 }
 
-// markingStatementDigests is, for each value refs.BlockIndexMarkingRule has held, the digest of the
-// statements that decide what a build of that rule marks (markingStatements), as TestGoldenDigest
-// (internal/broker/policy/load_test.go) pins its digest. A change to those statements is a change
-// of what a pass owes, which raises the rule and records the new digest here beside the old. The
-// digest is taken over each statement's words joined by single spaces, so a statement's layout -
-// its line breaks and indentation, which the text it splices in from another place gives it -
-// moves no digest, and a change of any word does.
+// markingStatementDigests is, for each value refs.BlockIndexMarkingRule takes, the digest of the
+// statements that decide what a build of that rule marks (markingStatements), taken over each
+// statement's words joined by single spaces: a statement's layout moves no digest, and a change of
+// any word does. The rule is a protocol version: a mark records it (store_owed_rule), and so do the
+// block-index tick's cursor rows and the backfill's horizons (marking_rule), so a build drains, and
+// reads the event log from, only what a build of its own rule wrote
+// (TestABuildOfANewerMarkingRuleReadsFromTheBackfillHorizon,
+// TestAHigherRuleStartsAtItsOwnHorizonAboveALowerRulesBackfill). A change to these statements that
+// moves a document into or out of what a pass owes raises the rule. A change of words that keeps
+// every statement's rows keeps the rule and records its new digest in place of the old, beside the
+// test that shows the rows kept.
 //
-// Rule 1's digest was re-recorded when the node store's project columns joined these statements:
-// they read and write each comment's and each block's project beside what they read before
-// (refs.CommentsNamingNoNode, graphcensus.BlockRowsStatement, the node write of
-// refs.CommentWrite.Queue). Those columns move no row in or out of what a pass owes, and no build
-// of rule 1 has shipped with the statements before them, so the rule stays 1 and its digest is
-// re-recorded rather than raised. It was re-recorded again when the store's write path
-// (graphstore.QueueWrite) began reading the types of the nodes it writes (queueSupertagCheck),
-// which refs.CommentWrite.Queue now sends first, renumbering the statements after it, while its
-// node move and its append changed in whitespace alone: that read writes nothing and refuses a
-// comment write only where the store holds no live supertag row of comment, person or session,
-// rows migration 20261109051232 seeds, so it too moves no row in or out of what a pass owes.
+// Rule 1 states each block's node, part_of and links. Its backfill selections leave out every row
+// of a retired document (refs.DocumentRetired), which takes no new version, so that filter moves no
+// document that is not retired (TestTheBackfillsStaleMarkLeavesARetiredDocumentUnmarked,
+// TestABlockBatchThatWaitedOnARetirementWritesNoRowOfTheRetiredDocument), and the block
+// selection's `materialized` version lookups change its plan and not its rows (graphcensus'
+// TestTheBlockBatchAnswersTheSameRowsWithItsLookupsMaterializedOrNot).
 //
-// It was re-recorded again when main's #4883 made store.LatestEventID a scalar subquery,
-// `(select currval(...))`, which the node write of refs.CommentWrite.Queue names as each comment
-// node's cause: the statement reads the same event id, only through events' primary key, so it
-// moves no row in or out of what a pass owes, and no build of rule 1 has shipped. With the old
-// text of LatestEventID the statements give the digest recorded before.
-//
-// It was re-recorded once more when the digest came to fold each statement's whitespace and to
-// cover OwedMarkListed and the revision fence's statement, which both read store_owed_rule: no
-// statement moved a row in or out of what a pass owes. The digest recorded then on this change,
-// 2f925616f2b946b6c37e9949f50a72ff2ced0050ac34426c0b14efe0b7a0e3cb, holds that change and the
-// supertag read above together: the statements are the folded ones with that read added before
-// the node write of refs.CommentWrite.Queue, and nothing else.
-//
-// A change of words that keeps every statement's rows keeps the rule, and records its digest in
-// place of the rule's old one, with the test that proves the rows unchanged. Rule 1's digest moved
-// once so, from 127c62eb231428cab90c580dacb6d4ceda4f8137e4ac91b2924e982e7e5357ea, main's before
-// #5491, from 62acb9e403b4ee1c6df6a6612723f37403a8eb94040d669e5d58b35946ff3954, #5491's own
-// before the hint below, whose statements also read the project columns above, and from the
-// digest above on this change, whose statements also hold the supertag read: the backfill's block
-// selection (graphcensus.BlockRowsStatement) wrote its version lookups `caused as materialized (`,
-// a planner hint that runs them once per batch, which changes the statement's plan and not its
-// rows (graphcensus' TestTheBlockBatchAnswersTheSameRowsWithItsLookupsMaterializedOrNot walks a
-// seed with the word and without it, under both plan-cache modes, and holds the two to the same
-// rows). The documents a pass of rule 1 marks are the same, so a build of either text beside the
-// other reads rule 1's cursors, horizons and marks as its own rightly. The digest recorded then,
-// 2d31bf086bf3f1960b792517ad5744f180da731f220cb4c48a838b2bf8a03700, holds the word and the
-// supertag read together: the statements are the ones of the digest above with the word added,
-// which are #4173's branch's with the word,
-// c5a0294efa51da0e1fa6da286c3ec33c8020b2a7e807acd39bdb064022f72af3, with the supertag read added,
-// and nothing else.
-//
-// It moved once more when the backfill came to write nothing of a retired document:
-// its block selection (graphcensus.BlockRowsStatement), its read of a batch's rows again under the
-// owner locks (graphcensus.HeldBlockRowsStatement) and its stale mark's selection
-// (graphcensus.StaleDocumentsStatement) leave out every row of a document artifact_retirements
-// holds (RetireDocument). The filter moves only retired documents, which take no new version
-// (retiredWriteRefusal), in or out of what the three statements answer, so the documents a pass of
-// rule 1 marks that are not retired stay the same, and a mark either build writes is one the other
-// build drains the same way: a build of either text beside the other reads rule 1's cursors,
-// horizons and marks rightly. The digest moved from
-// 2d31bf086bf3f1960b792517ad5744f180da731f220cb4c48a838b2bf8a03700 to the one below,
-// 6eecafceb1c70f963f7cb58ffab2b97eec5d006e2d8db2ed27667cfae1fbbd5a: the statements of the digest
-// before with the filter (refs.DocumentRetired) added to those three, and nothing else.
+// Rule 2 adds the block identity pass's mark (graphcensus.BlockIdentitiesMarkStatement, migration
+// 20261122100124): a document a build of rule 1 stated without the mentions of the people, agents'
+// sessions and roles its blocks name is owed this build's pass at the version it stands at, a
+// document no statement of rule 1 marks. That moves documents into what a pass owes, so the rule is
+// raised and rule 1's digest kept. A build of rule 1 lists such a mark only where the store last
+// stated the document below its version and clears none of it, so the pass that drains it is rule
+// 2's, which states the mentions (TestALowerRulesDrainLeavesAHigherRulesMark,
+// TestAHigherRulesPassListsAndClearsALowerRulesMark,
+// TestEveryMarkingStatementKeepsOrRaisesTheRuleAsR13States, graphcensus'
+// TestTheBackfillMarksADocumentAnOlderBuildStatedWithoutItsIdentityMentions). Its backfill
+// selections and the block identity pass's mark also leave out every row of a retired document
+// (refs.DocumentRetired), which takes no new version, so that filter moves no document that is not
+// retired (graphcensus' TestTheBackfillsIdentityPassLeavesARetiredDocumentUnmarked,
+// TestAnIdentityBatchThatWaitedOnARetirementMarksNothingOfTheRetiredDocument).
 var markingStatementDigests = map[int]string{
 	1: "6eecafceb1c70f963f7cb58ffab2b97eec5d006e2d8db2ed27667cfae1fbbd5a",
+	2: "0678bf2cfad2294180572e6b01f190586fea07a5253272396519bb569cd7cd13",
 }
 
 // The marking rule is held to the statements whose results decide which documents a build marks
@@ -453,7 +430,8 @@ type namedStatement struct{ name, sql string }
 // write's statements (refs.CommentWrite.Queue), the backfill's block selection
 // (graphcensus.BlockRowsStatement) and its read of a batch's rows again under the locks
 // (graphcensus.HeldBlockRowsStatement), the backfill's marks (graphcensus.BlockBatchMarkStatement,
-// graphcensus.StaleDocumentsStatement, graphcensus.StaleBatchMarkStatement), the two marks of
+// graphcensus.StaleDocumentsStatement, graphcensus.StaleBatchMarkStatement), the block identity
+// pass's mark (graphcensus.BlockIdentitiesMarkStatement), the two marks of
 // a debt (oweDocumentIndexStatement, refs.RebuildMarkStatement), the condition under which a build
 // lists a marked document as owed (refs.OwedMarkListed), which the owed listing, its re-read under
 // the owner's lock and the backlog all read, and the revision fence that decides whether a pass
@@ -502,6 +480,7 @@ func markingStatements(t *testing.T) []namedStatement {
 		namedStatement{"graphcensus.BlockBatchMarkStatement", graphcensus.BlockBatchMarkStatement},
 		namedStatement{"graphcensus.StaleDocumentsStatement", graphcensus.StaleDocumentsStatement},
 		namedStatement{"graphcensus.StaleBatchMarkStatement", graphcensus.StaleBatchMarkStatement},
+		namedStatement{"graphcensus.BlockIdentitiesMarkStatement", graphcensus.BlockIdentitiesMarkStatement},
 		namedStatement{"docs.oweDocumentIndexStatement", oweDocumentIndexStatement},
 		namedStatement{"refs.RebuildMarkStatement", refs.RebuildMarkStatement},
 		namedStatement{"refs.OwedMarkListed", refs.OwedMarkListed("b", "$1::integer")},
@@ -599,6 +578,62 @@ func markableDocument(t *testing.T, database *store.Store, slug string) string {
 		t.Fatalf("write version 1 of %s: %v", slug, err)
 	}
 	return document
+}
+
+// owesBlockIdentities makes document one the block identity pass marks
+// (graphcensus.BlockIdentitiesMarkStatement): a block of it whose node the store holds and whose
+// text at the version the store stands at names dave, and its document_block_versions row holding
+// identities_stated false, as a build of a lower rule leaves a document it stated. A document with
+// no block takes one.
+func owesBlockIdentities(t *testing.T, database *store.Store, document string) {
+	t.Helper()
+	ctx := context.Background()
+	var refKey, block string
+	if err := database.Pool.QueryRow(ctx, `
+		select a.ref_key, coalesce((select b.block_id from document_blocks b
+		                            where b.artifact_id = a.id and b.node_kind is not null order by b.block_id limit 1), '')
+		from artifacts a where a.id = $1::uuid
+	`, document).Scan(&refKey, &block); err != nil {
+		t.Fatalf("read the blocks of %s: %v", document, err)
+	}
+	if block == "" {
+		block = "identities"
+		address := refKey + "#" + block
+		tx, err := database.Pool.Begin(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer tx.Rollback(ctx)
+		if err := graphstore.Write(ctx, tx, []graphstore.Node{{
+			Kind: graphstore.KindBlock, ID: address, Supertag: graphstore.KindBlock, Visibility: graphstore.VisibilityProject,
+			State: graphstore.StateLive, Project: "CORE", MadeAt: time.Now(), MadeBy: model.Actor{Kind: "user", ID: "alice"},
+			SourceEvent: graphstore.NoEvent,
+		}}, nil); err != nil {
+			t.Fatalf("state the block node of %s: %v", document, err)
+		}
+		if _, err := tx.Exec(ctx, `
+			insert into document_blocks (artifact_id, block_id, node_id, type, text_sha256, excerpt, changed_version, changed_at, node_kind, node_address)
+			values ($1::uuid, $2, $3, 'paragraph', '', 'A paragraph.', 1, now(), $4, $3)
+		`, document, block, address, graphstore.KindBlock); err != nil {
+			t.Fatalf("write the block of %s: %v", document, err)
+		}
+		if err := tx.Commit(ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := database.Pool.Exec(ctx, `
+		insert into document_block_texts (artifact_id, block_id, version, text)
+		select $1::uuid, $2, coalesce(v.store_version, 1), 'Over to dispatch://person/dave@example.com.'
+		from document_block_versions v where v.artifact_id = $1::uuid
+		on conflict (artifact_id, block_id, version) do update set text = excluded.text
+	`, document, block); err != nil {
+		t.Fatalf("name dave in the block of %s: %v", document, err)
+	}
+	if _, err := database.Pool.Exec(ctx, `
+		update document_block_versions set identities_stated = false where artifact_id = $1::uuid
+	`, document); err != nil {
+		t.Fatalf("leave the identities of %s unstated: %v", document, err)
+	}
 }
 
 // setBlockRow sets document's document_block_versions row to stand at a version above its store,

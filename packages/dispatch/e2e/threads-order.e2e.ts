@@ -1,9 +1,8 @@
 /** @stack real two live documents, each with its own room; the margin sits on the live document;
  *  the reading pane draws the anchored comment thread inside its document's live room, which the
  *  stub layer does not serve */
-import { INBOX_THREAD_KINDS } from "@legion/contracts";
 import { openAgents } from "./agents";
-import { listMyReplies } from "./api";
+import { meInboxThreads } from "./api";
 import { drawer } from "./inbox-drawer";
 import { inboxPane, selectRow } from "./inbox-pane";
 import { holdReadMarks, replyRowId } from "./inbox-threads";
@@ -232,8 +231,8 @@ test("an unread reply is never folded: with 3 to 6 unread the fold holds only 1 
   // The comment thread read through its second reply, which the server counts as four unread.
   const scene = await seedThreads();
   await readThrough(scene.commentIssue, scene.comment, 2);
-  const { rows } = await listMyReplies({ kind: INBOX_THREAD_KINDS, state: "unread" });
-  expect(rows?.find((row) => row.thread_id === scene.comment)?.unread_count).toBe(4);
+  const { rows } = await meInboxThreads({ state: "unread" });
+  expect(rows.find((row) => row.thread_id === scene.comment)?.unread_count).toBe(4);
   const alice = await asUser(browser, "alice");
   try {
     const page = await alice.newPage();

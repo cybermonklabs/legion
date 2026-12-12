@@ -1011,7 +1011,7 @@ test.each(["before the visit starts", "while the watch is running"] as const)(
   }
 );
 
-// The Inbox's Comment and Message rows (`/?type=comment,message`, also reached from `/replies`)
+// The Inbox's Threads rows (`/?type=reply`, also reached from `/replies`)
 // can draw their first row twice, and Chromium can deliver the first paint's Element Timing entry
 // after the row is drawn again, with `element` null, because its element is no longer connected.
 // A mark of the redraw overstates the first screen, so the mark keeps the paint of the first

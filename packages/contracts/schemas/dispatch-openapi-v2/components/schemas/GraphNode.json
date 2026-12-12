@@ -59,6 +59,7 @@
         "comment_block",
         "component",
         "constraint",
+        "delivery_attempt",
         "interaction",
         "issue",
         "lens",

@@ -1,6 +1,7 @@
 package api
 
 import (
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -9,6 +10,8 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 // threadTypeSeed is one of alice's Inbox threads of each item a thread starts from, each holding
@@ -69,13 +72,28 @@ func (seed threadTypeSeed) wantTypes() map[string][2]string {
 	}
 }
 
-// threadRowsOf reads alice's threads in one state through the /api/v1 or the /api/v2 read.
+// threadRowsOf reads alice's threads in one state through the one read or either retained read.
 func threadRowsOf(t *testing.T, handler http.Handler, route, state string) []displaymodel.MyReplyRow {
 	t.Helper()
-	target := route + "?kind=reply,agent&state=" + state
+	target := route + "?state=" + state
+	if route != "/api/v1/me/inbox" {
+		target += "&kind=reply,agent"
+	}
 	response := dispatchRequest(t, handler, http.MethodGet, target, nil, "alice")
 	if response.Code != http.StatusOK {
 		t.Fatalf("GET %s: status=%d body=%s", target, response.Code, response.Body.String())
+	}
+	if route == "/api/v1/me/inbox" {
+		var rows []displaymodel.MyReplyRow
+		for _, entry := range decodeBody[meInboxResponse](t, response).Entries {
+			if entry.Thread != nil {
+				rows = append(rows, *entry.Thread)
+			}
+			if entry.Agent != nil {
+				rows = append(rows, entry.Agent.MyReplyRow)
+			}
+		}
+		return rows
 	}
 	if route == "/api/v2/me/threads" {
 		return decodeBody[struct {
@@ -93,7 +111,7 @@ func TestAThreadRowCarriesTheTypeOfTheItemItsThreadStartsFrom(t *testing.T) {
 	want := seed.wantTypes()
 	read := func(state string) {
 		t.Helper()
-		for _, route := range []string{"/api/v1/me/replies", "/api/v2/me/threads"} {
+		for _, route := range []string{"/api/v1/me/inbox", "/api/v1/me/replies", "/api/v2/me/threads"} {
 			got := map[string][2]string{}
 			for _, row := range threadRowsOf(t, seed.handler, route, state) {
 				got[row.ThreadID] = [2]string{row.Kind, row.AskType}
@@ -175,6 +193,12 @@ func TestAWriteNarrowedByTypeTakesOnlyTheThreadsOfThoseTypes(t *testing.T) {
 	if marked := markedByType(t, seed.handler, "alice", time.Now(), replies); marked != 2 {
 		t.Fatalf("Mark all read under Comment and Message marked %d threads, want the comment and the message thread", marked)
 	}
+	readEvent := newestEventOf(t, seed.database, "user_thread_state.updated", "alice")
+	for _, thread := range []struct{ kind, id string }{{graphstore.KindComment, seed.comment}, {graphstore.KindMessage, seed.message}} {
+		requireMarkMatchesRow(t, seed.database, graphstore.TupleReadThrough, thread.kind+":"+thread.id,
+			readEvent,
+			threadRowMark(t, seed.database, "read_through", thread.id))
+	}
 	if got, want := unread(), sorted(seed.question, seed.approval, seed.decision, seed.agent); !slices.Equal(got, want) {
 		t.Fatalf("after Mark all read under Comment and Message, unread = %v, want the three ask threads and the agent thread %v", got, want)
 	}
@@ -187,6 +211,12 @@ func TestAWriteNarrowedByTypeTakesOnlyTheThreadsOfThoseTypes(t *testing.T) {
 
 	if dismissed := dismissedByType(t, seed.handler, "alice", time.Now(), replies); dismissed != 2 {
 		t.Fatalf("a dismissal under Comment and Message took %d threads, want the comment and the message thread", dismissed)
+	}
+	dismissEvent := newestEventOf(t, seed.database, "user_thread_state.updated", "alice")
+	for _, thread := range []struct{ kind, id string }{{graphstore.KindComment, seed.comment}, {graphstore.KindMessage, seed.message}} {
+		requireMarkMatchesRow(t, seed.database, graphstore.TupleDismissed, thread.kind+":"+thread.id,
+			dismissEvent,
+			threadRowMark(t, seed.database, "dismissed_at", thread.id))
 	}
 	if got, want := threadsInState(t, seed.handler, "alice", myRepliesStateInbox),
 		sorted(seed.question, seed.approval, seed.decision, seed.agent); !slices.Equal(got, want) {
@@ -204,6 +234,44 @@ func TestAWriteNarrowedByTypeTakesOnlyTheThreadsOfThoseTypes(t *testing.T) {
 	if got, want := threadsInState(t, seed.handler, "alice", myRepliesStateDismissed), []string{seed.comment}; !slices.Equal(got, want) {
 		t.Fatalf("after the restore under Message, the Dismissed view holds %v, want the comment thread %v", got, want)
 	}
+}
+
+// Agent type writes use the same row markers, tuples and retractions as their routes by kind.
+func TestAgentTypeWritesStateTheirReadAndDismissalMarks(t *testing.T) {
+	t.Parallel()
+	f := newOwnDismissFixture(t)
+	root, first := agentThread(t, f.handler, "btw", "Is it green?", "Checking.")
+	agents := map[string]any{"type": []string{"agent"}}
+	if marked := markedByType(t, f.handler, "alice", time.Now(), agents); marked != 1 {
+		t.Fatalf("Mark all read under Agent marked %d threads, want 1", marked)
+	}
+	readEvent := newestEventOf(t, f.database, "user_agent_state.updated", "alice")
+	requireMarkMatchesRow(t, f.database, graphstore.TupleReplyRead, graphstore.KindMessage+":"+first.ID,
+		readEvent, storedMarks(t, f.database, `
+			select tuples_stored_at, tuples_stored_at from user_agent_reply_read
+			where login = 'alice' and reply_id = $1::uuid`, first.ID))
+
+	second := decodeBody[model.Message](t, created(t, "write another session reply",
+		replyTo(t, f.handler, root.ID, "Green.")))
+	if dismissed := dismissedByType(t, f.handler, "alice", time.Now(), agents); dismissed != 1 {
+		t.Fatalf("Dismiss under Agent changed %d threads, want 1", dismissed)
+	}
+	dismissEvent := newestEventOf(t, f.database, "user_agent_state.updated", "alice")
+	requireMarkMatchesRow(t, f.database, graphstore.TupleDismissed, graphstore.KindMessage+":"+root.ID,
+		dismissEvent, storedMarks(t, f.database, `
+			select dismissed_at, tuples_stored_at from user_agent_thread_dismissed
+			where login = 'alice' and message_id = $1::uuid`, root.ID))
+	requireMarkMatchesRow(t, f.database, graphstore.TupleReplyRead, graphstore.KindMessage+":"+second.ID,
+		dismissEvent, storedMarks(t, f.database, `
+			select tuples_stored_at, tuples_stored_at from user_agent_reply_read
+			where login = 'alice' and reply_id = $1::uuid`, second.ID))
+	if restored := dismissedByType(t, f.handler, "alice", time.Now(),
+		map[string]any{"type": []string{"agent"}, "restore": true}); restored != 1 {
+		t.Fatalf("Move to Inbox under Agent changed %d threads, want 1", restored)
+	}
+	restoreEvent := newestEventOf(t, f.database, "user_agent_state.updated", "alice")
+	requireMarkHistory(t, f.database, graphstore.TupleDismissed, graphstore.KindMessage+":"+root.ID,
+		fmt.Sprintf("@%d", dismissEvent), fmt.Sprintf("@%d retracted", restoreEvent))
 }
 
 // A write narrowed to one ask type takes the threads of that type's asks and no other ask's: Mark

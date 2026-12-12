@@ -32,7 +32,7 @@ func TestExpertPressSeedProfile(t *testing.T) {
 	}
 	for table, want := range map[string]int{
 		"issues": 16, "artifacts": 110, "asks": 12, "comments": 211, "messages": 35,
-		"refs": 992, "block_refs": 1303, "events": 1671,
+		"refs": 991, "block_refs": 1303, "events": 1671,
 		"document_blocks": 4460, "artifact_versions": 602,
 	} {
 		if got := counts[table]; got != want {
@@ -53,9 +53,23 @@ func TestExpertPressSeedProfile(t *testing.T) {
 		from refs`).Scan(&docRefs, &askRefs, &commentRefs, &messageRefs, &repeats); err != nil {
 		t.Fatal(err)
 	}
-	if docRefs != 900 || askRefs != 10 || commentRefs != 65 || messageRefs != 17 || repeats != 403 {
-		t.Errorf("stored refs: document=%d ask=%d comment=%d message=%d repeat=%d; want 900, 10, 65, 17, 403",
+	if docRefs != 900 || askRefs != 10 || commentRefs != 65 || messageRefs != 16 || repeats != 403 {
+		t.Errorf("stored refs: document=%d ask=%d comment=%d message=%d repeat=%d; want 900, 10, 65, 16, 403",
 			docRefs, askRefs, commentRefs, messageRefs, repeats)
+	}
+
+	// The first message names the first session in its body. The item index states that
+	// identity mention in the graph, not as an extra source-level refs row.
+	var sessionMention bool
+	if err := database.Pool.QueryRow(ctx, `
+		select exists (
+		    select 1 from (`+refs.IdentityMentionsRead(`'message'`, `$1`, `$2`)+`) mentioned
+		    where mentioned.to_kind = 'session' and mentioned.to_id = $3)
+	`, uuidFor("message", 0), refs.IdentityKinds, "seed-session-00001").Scan(&sessionMention); err != nil {
+		t.Fatalf("read the first message's session mention: %v", err)
+	}
+	if !sessionMention {
+		t.Error("the first message's graph node does not mention seed-session-00001")
 	}
 
 	rows, err := database.Pool.Query(ctx, `select distinct to_kind, to_id from refs order by 1, 2`)

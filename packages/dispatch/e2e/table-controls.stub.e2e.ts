@@ -385,15 +385,13 @@ async function expectOneRowAndBarOnEachPage(
         }
         await expectOneBarOn(page, name, scene, size, phone, { spot, surface });
         if (!headed) continue;
-        // `expectOneBarOn` ends with the bar's six narrowings on (`narrowBar`): the six of the
-        // Inbox's address, or the drawer's six picks of `INBOX_PICKS`. Filter counts the six again
-        // before the line is measured under them, so a narrowing left off fails here rather than
-        // passing as a line measured under fewer.
-        const six = line.under("6 narrowings on");
+        // The Inbox and drawer finish with all four Type entries and one project selected.
+        // Count those five again before measuring the header line.
+        const five = line.under("5 narrowings on");
         await expect(surface.firstRow).toBeVisible();
-        six.ran("the first row is drawn");
-        await settledBar(page, name, surface.row, 6, `${where}, six narrowings on`, six);
-        await expectInboxHeaderLine(name, surface, `${where}, six narrowings on`, six);
+        five.ran("the first row is drawn");
+        await settledBar(page, name, surface.row, 5, `${where}, five narrowings on`, five);
+        await expectInboxHeaderLine(name, surface, `${where}, five narrowings on`, five);
       }
     }
   } finally {
@@ -686,7 +684,7 @@ test("the Inbox is rows with their marks and no table, and opening one opens the
 });
 
 // SLOW(>=2s): eight pages at each width with and without narrowings, including the Inbox header
-// checks and six Filter panel picks in the drawer at each width.
+// checks and five Filter panel picks in the drawer at each width.
 test("k-one-row: each page on the bar's slots draws one bar of one line above its list or table, its search box first or in the Inbox's header line, its placeholder whole @phone @pr", async ({
   page,
   scene,
@@ -701,7 +699,7 @@ test("k-one-row: each page on the bar's slots draws one bar of one line above it
   }
 });
 
-// SLOW(>=2s): eight pages, each read at rest and under one, two, three or six narrowings, and the
+// SLOW(>=2s): eight pages, each read at rest and under one, two, three or up to six narrowings, and the
 // priorities page's three issue-list bars read at rest and with their chips.
 test("k-bar: each page on the bar's slots draws its design's controls and no other, quiet at rest, with its trigger's count, its chips and its panel's list @phone @pr", async ({
   page,

@@ -24,14 +24,22 @@
  * the package index: either would bring the area modules' schemas with the value.
  */
 
-// `outage` and the event type registry build no schemas. Type imports are erased
-// by the compiler, so they build no edge a bundler would follow to the schemas.
+// `outage`, the event type registry and the four helpers re-exported from `dispatch-api-inbox`
+// build no schemas. The Inbox module has only type imports, erased by the compiler, so its
+// runtime edge and the imports below give a bundler no path to the schemas.
 import type { CredentialPendingRow, MyReplyRow } from "./dispatch-api.generated";
 import type { DispatchScope } from "./dispatch-api-core";
 import { EVENT_TYPE_MEMBERS } from "./dispatch-api-event-members";
 import type { EventType } from "./dispatch-api-events";
 import type { MyReplyAgentRow, MyReplyThreadRow } from "./dispatch-api-inbox";
 import { outage } from "./http-status";
+
+export {
+  inboxEntryRow,
+  inboxEntryThread,
+  meInboxAsks,
+  meInboxThreads,
+} from "./dispatch-api-inbox";
 
 /** The OAuth scopes a Dispatch credential can hold, mirroring Go's `model.ScopePerson`,
  *  `model.ScopeApprove`, `model.ScopeP0` and `model.ScopeIssueCreate` and the agent token check.

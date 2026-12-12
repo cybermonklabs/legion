@@ -1197,7 +1197,8 @@ export const DISPATCH_READING_SURFACES: readonly DispatchReadingSurfaceRow[] = [
     surface: "artifacts-reference-name",
   },
   // A person's page: each node they wrote or that reached them, by the first line of its text,
-  // which the person nodes read cuts and sends with its tree (`title_tree`).
+  // which the person nodes read cuts and sends with its tree (`first_line_tree`, and again as
+  // `title_tree`, the name the release before reads).
   {
     files: ["packages/dispatch/web/src/features/people/PersonPage.tsx"],
     proof: [

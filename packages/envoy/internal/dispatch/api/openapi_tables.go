@@ -41,6 +41,10 @@ var schemaNames = map[reflect.Type]string{
 	// what the TypeScript OpenAskOwner says. This one carries the issue's assignee besides, so the
 	// two are not one schema.
 	reflect.TypeOf(openAskOwner{}): "OpenAskItemOwner",
+	// Full-card ask reads share the row and owners the Inbox first published.
+	reflect.TypeOf(openAskRow{}):       "InboxRow",
+	reflect.TypeOf(askOwnerIssue{}):    "InboxIssue",
+	reflect.TypeOf(askOwnerDocument{}): "InboxDocument",
 	// Both API versions keep their published answer type names. The v1 row embeds
 	// the frozen item and adds context, while v2 reflects only that item.
 	reflect.TypeOf(displaymodel.MyAnswerItem{}):       "MyAnswerRow",
@@ -56,7 +60,6 @@ var schemaNames = map[reflect.Type]string{
 	reflect.TypeOf(commentInput{}):             "CreateCommentInput",
 	reflect.TypeOf(createAgentTokenResponse{}): "CreatedAgentToken",
 	reflect.TypeOf(documentSummary{}):          "DocumentReferenceSummary",
-	reflect.TypeOf(inboxAsk{}):                 "InboxRow",
 	reflect.TypeOf(issueDetail{}):              "IssueDetails",
 	reflect.TypeOf(rankInput{}):                "IssueRankInput",
 	reflect.TypeOf(issueSummaryDocument{}):     "IssueReferenceSummaryDocument",

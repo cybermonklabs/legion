@@ -35,6 +35,7 @@ const ASK = {
   created_at: "2026-09-08T00:00:00Z",
 };
 const QUERY = "json api";
+const INBOX_CUT = "2026-09-09T00:00:00Z";
 
 /** A picture version's route, and its bytes: a PNG's signature, then two bytes no UTF-8 text
  *  holds, which a round trip through text would change. */
@@ -61,9 +62,11 @@ const TOKEN = fixtureSecret("dsp");
 
 /** Every request the stub served, as `METHOD /path?query`, since the last test began. */
 let requests: string[] = [];
+let historicalInboxScopeRefused = false;
 
 beforeEach(() => {
   requests = [];
+  historicalInboxScopeRefused = false;
 });
 
 const server = Bun.serve({
@@ -73,6 +76,46 @@ const server = Bun.serve({
     requests.push(`${request.method} ${url.pathname}${url.search}`);
     if (request.method !== "GET") return Response.json({ error: "unexpected" }, { status: 500 });
     if (asksWhoami(url.pathname)) return Response.json(WHOAMI_NO_CUT);
+    if (url.pathname === "/api/v1/asks/open") {
+      return historicalInboxScopeRefused
+        ? Response.json(
+            { code: "OAUTH_SCOPE_REQUIRED", error: "this credential lacks the person scope" },
+            { status: 403 }
+          )
+        : Response.json(
+            {
+              code: "AUTHOR_SESSION_OR_PROJECT_REQUIRED",
+              error: "exactly one of author_session or project is required",
+            },
+            { status: 400 }
+          );
+    }
+    if (
+      url.pathname === "/api/v1/inbox" &&
+      url.searchParams.get("assignee") === "me" &&
+      url.searchParams.get("as_of") === INBOX_CUT
+    ) {
+      return Response.json(
+        [
+          {
+            ...ASK,
+            kind: "question",
+            state: "open",
+            answer: null,
+            priority: 1,
+            resolved_priority: 1,
+            // The base server answers null where the priority is the issue's own
+            // (model.Issue.PriorityFrom at 760ef63c).
+            priority_from: null,
+            waiting_on: "human",
+            waiting_on_person: WHOAMI_NO_CUT.owner,
+            issue: { key: "CORE-7", title: "Public API", assignee: WHOAMI_NO_CUT.owner },
+            thread: { replies: [], edits: [], answers: [], followers: [] },
+          },
+        ],
+        { headers: { "Dispatch-As-Of": INBOX_CUT } }
+      );
+    }
     if (url.pathname === "/api/v1/projects") {
       return Response.json(
         Array.from({ length: PROJECTS }, (_, index) => ({
@@ -206,6 +249,33 @@ describe("the dispatch entry", () => {
       `GET /api/v1/references?${new URLSearchParams({ to: ASK_REF })}`,
       "GET /api/v1/whoami",
     ]);
+  });
+
+  test("dispatch inbox --as-of prints the historical ask when an older server refuses scopeless open asks", async () => {
+    const { code, stdout, stderr } = await runEntry(["inbox", "--as-of", INBOX_CUT], OMP);
+    const text = new TextDecoder().decode(stdout);
+    expect(text).toContain("Needs you 1\n");
+    expect(text).toContain(`- CORE-7 · P1 · question · Which API should ship first? · ${ASK_REF}`);
+    expect(text).toContain("Waiting on agents 0");
+    expect(text).toContain(`Later left out at ${INBOX_CUT}`);
+    expect(text).not.toContain("Unread threads");
+    expect(text).not.toContain("Credential requests");
+    expect({ code, stderr }, text).toEqual({ code: 0, stderr: "" });
+    const legacyRead = requests
+      .map((request) => new URL(request.slice("GET ".length), "http://dispatch.test"))
+      .find((url) => url.pathname === "/api/v1/inbox");
+    expect(legacyRead?.searchParams.get("assignee")).toBe("me");
+    expect(legacyRead?.searchParams.get("as_of")).toBe(INBOX_CUT);
+  });
+
+  test("dispatch inbox --as-of preserves a person-scope refusal instead of falling back", async () => {
+    historicalInboxScopeRefused = true;
+    const { code, stdout, stderr } = await runEntry(["inbox", "--as-of", INBOX_CUT], OMP);
+    const text = new TextDecoder().decode(stdout);
+    expect(code).toBe(1);
+    expect(text + stderr).toContain("OAUTH_SCOPE_REQUIRED");
+    expect(text).not.toContain("Needs you");
+    expect(requests.some((request) => request.startsWith("GET /api/v1/inbox?"))).toBe(false);
   });
 
   test("dispatch search prints an answer whose selected is null, and exits 0", async () => {

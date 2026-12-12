@@ -9,6 +9,7 @@ import { liveSocketFor } from "../api/live-socket";
 import type { Agent, Comment, IssueDetails, MessageRead, MyReplyThreadRow } from "../api/types";
 import { AuthGate } from "../app";
 import { DocumentRuntime } from "../features/doc/runtime";
+import { answerOneRead, answerOpenAsks } from "../features/inbox/inbox-fixture";
 import { comment, issue, specArtifact } from "../features/margin/margin-fixture";
 import { replyRow } from "../features/threads/replies-fixture";
 import { LIVE_FRONT, LIVE_TURN_CONTENT } from "../lib/browser-timing-live";
@@ -46,7 +47,7 @@ import { warmMarkdownRenderer } from "../features/refs/markdown-engine";
 // - An issue item's link replaces itself once the item is read: an anchored comment's link with
 //   its document's address, a short id's link with the whole id, and the link of an item under
 //   another issue's key with the owner issue's address (`features/issue/useItemLanding.ts`).
-// - `/replies` replaces itself with the Inbox's Reply rows.
+// - `/replies` replaces itself with the Inbox's Threads rows.
 //
 // The page each one lands on is timed from the load or the press that opened the entry, and sends
 // one first-screen mark. Only a replace hands the start on, and a new press wins over it. Back, and
@@ -146,7 +147,7 @@ interface Held {
   readonly commentRead?: Promise<void>;
   /** The node `GET /api/v1/references` answers for a reference that writes an id short. */
   readonly resolved?: { readonly reference: string; readonly node: GraphNode };
-  /** The person's unread Reply rows (`GET /api/v1/me/replies`). */
+  /** The person's unread Reply rows, as the one read lists them (`GET /api/v1/me/inbox`). */
   readonly replies?: readonly MyReplyThreadRow[];
 }
 
@@ -196,19 +197,13 @@ async function onTimedShell(
       rumSpies,
       spyOn(api, "whoAmI").mockResolvedValue({ event_head: "0", kind: "user", login: LOGIN }),
       spyOn(api, "getCredentialPending").mockResolvedValue(null),
-      spyOn(api, "getInbox").mockResolvedValue([]),
+      answerOpenAsks([]),
       spyOn(api, "getMyAgentState").mockResolvedValue({}),
       spyOn(api, "getMyState").mockResolvedValue({}),
-      spyOn(api, "listAgentMessages").mockResolvedValue(conversation),
+      spyOn(api, "getAgentConversation").mockResolvedValue(conversation),
       spyOn(api, "listAgents").mockResolvedValue([...(held.agents ?? [agent])]),
       spyOn(api, "listIssues").mockResolvedValue([]),
-      spyOn(api, "listMyReplies").mockImplementation(async (query) => ({
-        as_of: "2026-10-12T00:00:00Z",
-        limit: query.limit ?? 0,
-        offset: 0,
-        rows: [...(held.replies ?? [])],
-        total: held.replies?.length ?? 0,
-      })),
+      answerOneRead({ threads: held.replies ?? [] }, { person: LOGIN }),
       spyOn(api, "listProjects").mockResolvedValue([]),
       // The front live view marks the session's reply read.
       answerAgentStates().mockImplementation(async (_session, input) => ({
@@ -562,12 +557,12 @@ test("on today's page an item's link under another issue's key, its read answeri
   );
 });
 
-test("a load of the old Replies address times the Inbox's Comment and Message rows from the load", async () => {
+test("a load of the old Replies address times the Inbox's Threads rows from the load", async () => {
   await onTimedShell(
     "/replies",
     async ({ mark, paint, startView }) => {
       const content = await inboxContent();
-      expect(`${location.pathname}${location.search}`).toBe("/?type=comment%2Cmessage");
+      expect(`${location.pathname}${location.search}`).toBe("/?type=reply");
       expect(startView).toHaveBeenLastCalledWith("/");
       expect(firstScreenMarks(mark)).toEqual([]);
 

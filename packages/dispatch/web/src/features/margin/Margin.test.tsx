@@ -22,11 +22,12 @@ import { answerAskAnswers } from "../../__tests__/send-answers";
 import { specFormRefusal, specFormRefusalBody } from "../../__tests__/spec-form-fixture";
 import { stopTheLateWrite } from "../../__tests__/stop-late-write";
 import { ApiError, api, commentBodyRequest } from "../../api/client";
-import type { Ask, AskRead, Comment, IssueAskRow, IssueDetails } from "../../api/types";
+import { openAsksQuery } from "../../api/queries";
+import type { Ask, AskRead, Comment, InboxRow, IssueAskRow, IssueDetails } from "../../api/types";
 import { heldSends } from "../conversation/held-sends";
 import { SendMovedError } from "../conversation/send-request";
 import type { RetypeOutcome } from "../doc/editor";
-import { issueAsk } from "../inbox/inbox-fixture";
+import { answerOneRead, answerOpenAsks, issueAsk } from "../inbox/inbox-fixture";
 import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { DetailsDrawerShell, detailsDrawerClient } from "../issue-page/details-drawer-fixture";
 import { type MarginFill, useFillMarginSlot } from "../issue-page/margin-slot";
@@ -217,7 +218,7 @@ test("clicking a document mark opens its thread in the margin and stays on the d
     },
   });
   queryClient.setQueryData(["issue", issue.key], issue);
-  queryClient.setQueryData(["inbox"], []);
+  queryClient.setQueryData(openAsksQuery().queryKey, []);
   queryClient.setQueryData(["asks", issue.key], []);
   queryClient.setQueryData(["user-state"], {});
   queryClient.setQueryData(["comments", issue.key], [comment]);
@@ -287,7 +288,7 @@ test("the margin of a document opened at its current name, not its slug, lists t
     ...issue,
     artifacts: [...(issue.artifacts ?? []), notes],
   });
-  queryClient.setQueryData(["inbox"], []);
+  queryClient.setQueryData(openAsksQuery().queryKey, []);
   queryClient.setQueryData(["asks", issue.key], []);
   queryClient.setQueryData(["user-state"], {});
   queryClient.setQueryData(["comments", issue.key], [comment, notesComment]);
@@ -322,7 +323,7 @@ test("focusItemForMark opens the matching thread in the compact sheet", async ()
     },
   });
   queryClient.setQueryData(["issue", issue.key], issue);
-  queryClient.setQueryData(["inbox"], []);
+  queryClient.setQueryData(openAsksQuery().queryKey, []);
   queryClient.setQueryData(["asks", issue.key], []);
   queryClient.setQueryData(["user-state"], {});
   queryClient.setQueryData(["comments", issue.key], [comment]);
@@ -366,7 +367,7 @@ test("Margin hides an open ask composer when its issue closes", async () => {
     },
   });
   queryClient.setQueryData(["issue", issue.key], issue);
-  queryClient.setQueryData(["inbox"], []);
+  queryClient.setQueryData(openAsksQuery().queryKey, []);
   queryClient.setQueryData(["asks", issue.key], []);
   queryClient.setQueryData(["user-state"], {});
   queryClient.setQueryData(["comments", issue.key], []);
@@ -413,18 +414,18 @@ test("Margin keeps an open comment composer when its issue closes, and it sends"
     },
   });
   queryClient.setQueryData(["issue", issue.key], issue);
-  queryClient.setQueryData(["inbox"], []);
+  queryClient.setQueryData(openAsksQuery().queryKey, []);
   queryClient.setQueryData(["asks", issue.key], []);
   queryClient.setQueryData(["user-state"], {});
   queryClient.setQueryData(["comments", issue.key], []);
   const createComment = spyOn(api, "createComment").mockResolvedValue(undefined as never);
-  // The send refetches the issue, its inbox and its comments; each answers the seeded set, and
+  // The send refetches the issue, the open asks and its comments; each answers the seeded set, and
   // the refetch comes after the close, so the issue it answers is the closed one.
   const getIssue = spyOn(api, "getIssue").mockResolvedValue({
     ...issue,
     closed_at: "2026-09-09T01:00:00Z",
   });
-  const getInbox = spyOn(api, "getInbox").mockResolvedValue([]);
+  const listOpenAsks = answerOpenAsks([]);
   const listComments = spyOn(api, "listComments").mockResolvedValue([]);
   const view = render(
     <MemoryRouter initialEntries={[buildIssuePath({ key: issue.key, kind: "issue" })]}>
@@ -462,7 +463,7 @@ test("Margin keeps an open comment composer when its issue closes, and it sends"
     view.unmount();
     createComment.mockRestore();
     getIssue.mockRestore();
-    getInbox.mockRestore();
+    listOpenAsks.mockRestore();
     listComments.mockRestore();
   }
 });
@@ -477,7 +478,7 @@ test("Margin hides an open composer when navigating to a different artifact", as
   const getIssue = spyOn(api, "getIssue").mockImplementation(async (key) =>
     key === "CORE-2" ? secondIssue : issue
   );
-  const getInbox = spyOn(api, "getInbox").mockResolvedValue([]);
+  const listOpenAsks = answerOpenAsks([]);
   const listIssueAsks = spyOn(api, "listIssueAsks").mockResolvedValue([]);
   const getMyState = spyOn(api, "getMyState").mockResolvedValue({});
   const listComments = spyOn(api, "listComments").mockResolvedValue([]);
@@ -506,7 +507,7 @@ test("Margin hides an open composer when navigating to a different artifact", as
   } finally {
     view.unmount();
     getIssue.mockRestore();
-    getInbox.mockRestore();
+    listOpenAsks.mockRestore();
     listIssueAsks.mockRestore();
     getMyState.mockRestore();
     listComments.mockRestore();
@@ -522,7 +523,7 @@ test("Margin surfaces and retries a failed fetch for the issue's asks", async ()
     },
   });
   queryClient.setQueryData(["issue", issue.key], issue);
-  queryClient.setQueryData(["inbox"], []);
+  queryClient.setQueryData(openAsksQuery().queryKey, []);
   queryClient.setQueryData(["user-state"], {});
   queryClient.setQueryData(["comments", issue.key], [comment]);
   const getAsk = answerAskThreads(anchoredAsk);
@@ -571,15 +572,15 @@ test("Margin puts an unanchored open ask under Needs you and sends its answer", 
     state: "answered",
   };
   queryClient.setQueryData(["issue", issue.key], issue);
-  queryClient.setQueryData(["inbox"], [unanchoredAsk]);
+  queryClient.setQueryData(openAsksQuery().queryKey, [unanchoredAsk] as InboxRow[]);
   queryClient.setQueryData(["asks", issue.key], []);
   queryClient.setQueryData(["user-state"], {});
   queryClient.setQueryData(["comments", issue.key], []);
-  // The answer refetches the issue, its asks and the inbox. The inbox lists open asks, and this
-  // one has just been answered, so it is no longer in it.
+  // The answer refetches the issue, its asks and the open asks. The read of the open asks lists
+  // open asks, and this one has just been answered, so it is no longer in it.
   const getAsk = answerAskThreads(unanchoredAsk);
   const getIssue = spyOn(api, "getIssue").mockResolvedValue(issue);
-  const getInbox = spyOn(api, "getInbox").mockResolvedValue([]);
+  const listOpenAsks = answerOpenAsks([]);
   const listIssueAsks = spyOn(api, "listIssueAsks").mockResolvedValue([]);
   const answerAsk = answerAskAnswers().mockResolvedValue(answeredAsk);
   const view = render(
@@ -621,7 +622,7 @@ test("Margin puts an unanchored open ask under Needs you and sends its answer", 
     answerAsk.mockRestore();
     getAsk.mockRestore();
     getIssue.mockRestore();
-    getInbox.mockRestore();
+    listOpenAsks.mockRestore();
     listIssueAsks.mockRestore();
   }
 });
@@ -629,8 +630,9 @@ test("Margin puts an unanchored open ask under Needs you and sends its answer", 
 // Dispatch refuses a person's Approve when the document breaks the form of The Spec. The card in
 // the issue page's Needs you shows that refusal, picks Request changes with the reason Dispatch
 // wrote for the author, and gives the focus back to Answer, so one more press sends the findings.
-// The answer takes the ask's row out of the Inbox read while it is out, and the refusal puts the
-// row back, which draws the card again: the refusal, the pick and the focus survive that redraw.
+// The answer takes the ask's row out of the open asks' read while it is out, and the refusal puts
+// the row back, which draws the card again: the refusal, the pick and the focus survive that
+// redraw.
 test("Margin's Needs you card keeps Dispatch's form refusal of Approve through its redraw, with Request changes picked and the reason filled", async () => {
   const user = userEvent.setup();
   const queryClient = new QueryClient({
@@ -647,14 +649,14 @@ test("Margin's Needs you card keeps Dispatch's form refusal of Approve through i
     question: "Approve spec.md (version 12)?",
   });
   queryClient.setQueryData(["issue", issue.key], issue);
-  queryClient.setQueryData(["inbox"], [approval]);
+  queryClient.setQueryData(openAsksQuery().queryKey, [approval]);
   queryClient.setQueryData(["asks", issue.key], []);
   queryClient.setQueryData(["user-state"], {});
   queryClient.setQueryData(["comments", issue.key], []);
   const getAsk = answerAskThreads(approval);
   const getIssue = spyOn(api, "getIssue").mockResolvedValue(issue);
-  // The refusal reads the Inbox again, and the request is still open in it.
-  const getInbox = spyOn(api, "getInbox").mockResolvedValue([approval]);
+  // The refusal reads the open asks again, and the request is still open in them.
+  const listOpenAsks = answerOpenAsks([approval]);
   const listIssueAsks = spyOn(api, "listIssueAsks").mockResolvedValue([]);
   const answerAsk = answerAskAnswers().mockRejectedValue(specFormRefusal());
   const view = render(
@@ -693,7 +695,7 @@ test("Margin's Needs you card keeps Dispatch's form refusal of Approve through i
     answerAsk.mockRestore();
     getAsk.mockRestore();
     getIssue.mockRestore();
-    getInbox.mockRestore();
+    listOpenAsks.mockRestore();
     listIssueAsks.mockRestore();
   }
 });
@@ -720,7 +722,7 @@ test("Margin moves an answered anchored ask out of Needs you in place, without t
     state: "answered",
   };
   queryClient.setQueryData(["issue", issue.key], issue);
-  queryClient.setQueryData(["inbox"], [anchoredAsk]);
+  queryClient.setQueryData(openAsksQuery().queryKey, [anchoredAsk] as InboxRow[]);
   queryClient.setQueryData(["asks", issue.key], [anchoredAsk]);
   queryClient.setQueryData(["user-state"], {});
   queryClient.setQueryData(["comments", issue.key], []);
@@ -728,8 +730,8 @@ test("Margin moves an answered anchored ask out of Needs you in place, without t
   const refetched = Promise.withResolvers<IssueAskRow[]>();
   const getAsk = answerAskThreads(anchoredAsk);
   const getIssue = spyOn(api, "getIssue").mockResolvedValue(issue);
-  // The inbox lists open asks, and this one has just been answered.
-  const getInbox = spyOn(api, "getInbox").mockResolvedValue([]);
+  // The read of the open asks lists open asks, and this one has just been answered.
+  const listOpenAsks = answerOpenAsks([]);
   const listIssueAsks = spyOn(api, "listIssueAsks").mockImplementation(() => refetched.promise);
   const view = render(
     <MemoryRouter initialEntries={[buildIssuePath({ key: issue.key, kind: "issue" })]}>
@@ -772,7 +774,7 @@ test("Margin moves an answered anchored ask out of Needs you in place, without t
     listIssueAsks.mockRestore();
     getAsk.mockRestore();
     getIssue.mockRestore();
-    getInbox.mockRestore();
+    listOpenAsks.mockRestore();
   }
 });
 
@@ -790,7 +792,7 @@ test("a reply typed into an answered ask's thread survives leaving the Comments 
     state: "answered",
   };
   queryClient.setQueryData(["issue", issue.key], issue);
-  queryClient.setQueryData(["inbox"], [anchoredAsk]);
+  queryClient.setQueryData(openAsksQuery().queryKey, [anchoredAsk] as InboxRow[]);
   queryClient.setQueryData(["asks", issue.key], [anchoredAsk]);
   queryClient.setQueryData(["user-state"], {});
   queryClient.setQueryData(["comments", issue.key], []);
@@ -808,8 +810,8 @@ test("a reply typed into an answered ask's thread survives leaving the Comments 
     replies: [],
   });
   const getIssue = spyOn(api, "getIssue").mockResolvedValue(issue);
-  // The inbox lists open asks, and this one has just been answered.
-  const getInbox = spyOn(api, "getInbox").mockResolvedValue([]);
+  // The read of the open asks lists open asks, and this one has just been answered.
+  const listOpenAsks = answerOpenAsks([]);
   const listIssueAsks = spyOn(api, "listIssueAsks").mockResolvedValue([askRow(answeredAsk)]);
   const view = render(
     <MemoryRouter initialEntries={[buildIssuePath({ key: issue.key, kind: "issue" })]}>
@@ -850,7 +852,7 @@ test("a reply typed into an answered ask's thread survives leaving the Comments 
     getAsk.mockRestore();
     listIssueAsks.mockRestore();
     getIssue.mockRestore();
-    getInbox.mockRestore();
+    listOpenAsks.mockRestore();
   }
 });
 
@@ -862,7 +864,7 @@ test("Margin leaves an unanchored root out of document review", async () => {
     },
   });
   queryClient.setQueryData(["issue", issue.key], issue);
-  queryClient.setQueryData(["inbox"], []);
+  queryClient.setQueryData(openAsksQuery().queryKey, []);
   queryClient.setQueryData(["asks", issue.key], []);
   queryClient.setQueryData(["user-state"], {});
   queryClient.setQueryData(["comments", issue.key], [unanchoredRootComment]);
@@ -960,7 +962,7 @@ test("a viewer who mounts after the answer sees the answered anchored ask", asyn
   // This viewer's tab never had either ask open in its inbox or query cache - unlike a tab
   // that was present when they were created, both queries start empty.
   queryClient.setQueryData(["issue", issue.key], issue);
-  queryClient.setQueryData(["inbox"], []);
+  queryClient.setQueryData(openAsksQuery().queryKey, []);
   queryClient.setQueryData(["user-state"], {});
   queryClient.setQueryData(["comments", issue.key], []);
   const getAsk = answerAskThreads(answeredAsk, openAsk);
@@ -1022,7 +1024,7 @@ test("a reply to an ask renders exactly once in the margin, not also as a standa
     ...commentDeliveryFields(),
   };
   queryClient.setQueryData(["issue", issue.key], issue);
-  queryClient.setQueryData(["inbox"], []);
+  queryClient.setQueryData(openAsksQuery().queryKey, []);
   queryClient.setQueryData(["asks", issue.key], [anchoredAsk]);
   queryClient.setQueryData(["user-state"], {});
   queryClient.setQueryData(["comments", issue.key], [askReply]);
@@ -1068,14 +1070,14 @@ test("composeForMark opens the composer with the mark anchor and resolves when i
     },
   });
   queryClient.setQueryData(["issue", issue.key], issue);
-  queryClient.setQueryData(["inbox"], []);
+  queryClient.setQueryData(openAsksQuery().queryKey, []);
   queryClient.setQueryData(["asks", issue.key], []);
   queryClient.setQueryData(["user-state"], {});
   queryClient.setQueryData(["comments", issue.key], []);
   const createComment = spyOn(api, "createComment").mockResolvedValue(undefined as never);
-  // The send refetches the issue, its inbox and its comments; each answers the seeded set.
+  // The send refetches the issue, the open asks and its comments; each answers the seeded set.
   const getIssue = spyOn(api, "getIssue").mockResolvedValue(issue);
-  const getInbox = spyOn(api, "getInbox").mockResolvedValue([]);
+  const listOpenAsks = answerOpenAsks([]);
   const listComments = spyOn(api, "listComments").mockResolvedValue([]);
   const view = render(
     <MemoryRouter initialEntries={[buildIssuePath({ key: issue.key, kind: "issue" })]}>
@@ -1104,7 +1106,7 @@ test("composeForMark opens the composer with the mark anchor and resolves when i
     view.unmount();
     createComment.mockRestore();
     getIssue.mockRestore();
-    getInbox.mockRestore();
+    listOpenAsks.mockRestore();
     listComments.mockRestore();
   }
 });
@@ -1118,7 +1120,7 @@ test("composeForMark rejects when the composer is dismissed unsaved", async () =
     },
   });
   queryClient.setQueryData(["issue", issue.key], issue);
-  queryClient.setQueryData(["inbox"], []);
+  queryClient.setQueryData(openAsksQuery().queryKey, []);
   queryClient.setQueryData(["asks", issue.key], []);
   queryClient.setQueryData(["user-state"], {});
   queryClient.setQueryData(["comments", issue.key], []);
@@ -1231,15 +1233,15 @@ function renderMarginWithBridge(
   queryClient = marginQueryClient()
 ) {
   queryClient.setQueryData(["issue", issue.key], issue);
-  queryClient.setQueryData(["inbox"], []);
+  queryClient.setQueryData(openAsksQuery().queryKey, []);
   queryClient.setQueryData(["asks", issue.key], []);
   queryClient.setQueryData(["user-state"], {});
   queryClient.setQueryData(["comments", issue.key], []);
-  // A send from this margin refetches the issue, its inbox and its comments; each answers the
+  // A send from this margin refetches the issue, the open asks and its comments; each answers the
   // seeded set, so the margin stays as the test set it up.
   const reads = [
     spyOn(api, "getIssue").mockResolvedValue(issue),
-    spyOn(api, "getInbox").mockResolvedValue([]),
+    answerOpenAsks([]),
     spyOn(api, "listComments").mockResolvedValue([]),
   ];
   const view = render(
@@ -1527,7 +1529,7 @@ test("a compose after leaving a document mid-send opens, and that send's landing
   const getIssue = spyOn(api, "getIssue").mockImplementation(async (key) =>
     key === "CORE-2" ? secondIssue : issue
   );
-  const getInbox = spyOn(api, "getInbox").mockResolvedValue([]);
+  const listOpenAsks = answerOpenAsks([]);
   const listIssueAsks = spyOn(api, "listIssueAsks").mockResolvedValue([]);
   const getMyState = spyOn(api, "getMyState").mockResolvedValue({});
   const listComments = spyOn(api, "listComments").mockResolvedValue([]);
@@ -1577,7 +1579,7 @@ test("a compose after leaving a document mid-send opens, and that send's landing
   } finally {
     view.unmount();
     getIssue.mockRestore();
-    getInbox.mockRestore();
+    listOpenAsks.mockRestore();
     listIssueAsks.mockRestore();
     getMyState.mockRestore();
     listComments.mockRestore();
@@ -1615,7 +1617,7 @@ test("a compose left mid-send keeps its draft, its refusal and its mark for the 
   const getIssue = spyOn(api, "getIssue").mockImplementation(async (key) =>
     key === "CORE-2" ? secondIssue : issue
   );
-  const getInbox = spyOn(api, "getInbox").mockResolvedValue([]);
+  const listOpenAsks = answerOpenAsks([]);
   const listIssueAsks = spyOn(api, "listIssueAsks").mockResolvedValue([]);
   const getMyState = spyOn(api, "getMyState").mockResolvedValue({});
   const listComments = spyOn(api, "listComments").mockResolvedValue([]);
@@ -1666,7 +1668,7 @@ test("a compose left mid-send keeps its draft, its refusal and its mark for the 
   } finally {
     view.unmount();
     getIssue.mockRestore();
-    getInbox.mockRestore();
+    listOpenAsks.mockRestore();
     listIssueAsks.mockRestore();
     getMyState.mockRestore();
     listComments.mockRestore();
@@ -1693,7 +1695,7 @@ test("a newer compose on a document whose send is out waits on it, after visits 
   const getIssue = spyOn(api, "getIssue").mockImplementation(async (key) =>
     key === "CORE-2" ? secondIssue : issue
   );
-  const getInbox = spyOn(api, "getInbox").mockResolvedValue([]);
+  const listOpenAsks = answerOpenAsks([]);
   const listIssueAsks = spyOn(api, "listIssueAsks").mockResolvedValue([]);
   const getMyState = spyOn(api, "getMyState").mockResolvedValue({});
   const listComments = spyOn(api, "listComments").mockResolvedValue([]);
@@ -1779,7 +1781,7 @@ test("a newer compose on a document whose send is out waits on it, after visits 
   } finally {
     view.unmount();
     getIssue.mockRestore();
-    getInbox.mockRestore();
+    listOpenAsks.mockRestore();
     listIssueAsks.mockRestore();
     getMyState.mockRestore();
     listComments.mockRestore();
@@ -1809,7 +1811,7 @@ test("a compose on another document leaves the first open with its mark, and eac
   const getIssue = spyOn(api, "getIssue").mockImplementation(async (key) =>
     key === "CORE-2" ? secondIssue : issue
   );
-  const getInbox = spyOn(api, "getInbox").mockResolvedValue([]);
+  const listOpenAsks = answerOpenAsks([]);
   const listIssueAsks = spyOn(api, "listIssueAsks").mockResolvedValue([]);
   const getMyState = spyOn(api, "getMyState").mockResolvedValue({});
   const listComments = spyOn(api, "listComments").mockResolvedValue([]);
@@ -1881,7 +1883,7 @@ test("a compose on another document leaves the first open with its mark, and eac
   } finally {
     view.unmount();
     getIssue.mockRestore();
-    getInbox.mockRestore();
+    listOpenAsks.mockRestore();
     listIssueAsks.mockRestore();
     getMyState.mockRestore();
     listComments.mockRestore();
@@ -2177,7 +2179,7 @@ async function orphanedAskHref(id: string): Promise<string> {
     id,
   };
   queryClient.setQueryData(["issue", issue.key], issue);
-  queryClient.setQueryData(["inbox"], [orphanedAsk]);
+  queryClient.setQueryData(openAsksQuery().queryKey, [orphanedAsk] as InboxRow[]);
   queryClient.setQueryData(["asks", issue.key], [orphanedAsk]);
   queryClient.setQueryData(["user-state"], {});
   queryClient.setQueryData(["comments", issue.key], []);
@@ -2219,7 +2221,7 @@ test("the desktop margin takes no width on a route that has no margin", async ()
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
   });
-  queryClient.setQueryData(["inbox"], []);
+  queryClient.setQueryData(openAsksQuery().queryKey, []);
   queryClient.setQueryData(["user-state"], {});
   // This margin's issue is never seeded: it reads the issue, its asks and its comments, and
   // each of them is empty here.
@@ -2296,7 +2298,7 @@ test("desktop margin resize handle supports keyboard adjustments and reset", asy
     defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
   });
   queryClient.setQueryData(["issue", issue.key], issue);
-  queryClient.setQueryData(["inbox"], []);
+  queryClient.setQueryData(openAsksQuery().queryKey, []);
   queryClient.setQueryData(["asks", issue.key], []);
   queryClient.setQueryData(["user-state"], {});
   queryClient.setQueryData(["comments", issue.key], []);
@@ -2371,7 +2373,7 @@ test("margin keeps an ask draft through parent, width, and viewport layout updat
     defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
   });
   queryClient.setQueryData(["issue", issue.key], issue);
-  queryClient.setQueryData(["inbox"], []);
+  queryClient.setQueryData(openAsksQuery().queryKey, []);
   queryClient.setQueryData(["asks", issue.key], []);
   queryClient.setQueryData(["user-state"], {});
   queryClient.setQueryData(["comments", issue.key], []);
@@ -2512,7 +2514,7 @@ function renderDocumentMargin(comments: Comment[]) {
       queries: { retry: false, staleTime: Number.POSITIVE_INFINITY },
     },
   });
-  queryClient.setQueryData(["inbox"], []);
+  queryClient.setQueryData(openAsksQuery().queryKey, []);
   queryClient.setQueryData(["whoami"], { kind: "user", login: "alice" });
   queryClient.setQueryData(
     ["artifact-ref", `${documentArtifact.project}/${documentArtifact.slug}`],
@@ -2532,9 +2534,9 @@ function renderDocumentMargin(comments: Comment[]) {
     },
     etag: '"0"',
   }));
-  // A save refetches the margin's own reads: the document's asks and the viewer's inbox, both
+  // A save refetches the margin's own reads: the document's asks and the open asks, both
   // empty here as the cache was seeded.
-  const getInbox = spyOn(api, "getInbox").mockResolvedValue([]);
+  const listOpenAsks = answerOpenAsks([]);
   const listArtifactAsks = spyOn(api, "listArtifactAsks").mockResolvedValue([]);
   const view = render(
     <MemoryRouter
@@ -2553,7 +2555,7 @@ function renderDocumentMargin(comments: Comment[]) {
       </QueryClientProvider>
     </MemoryRouter>
   );
-  return { getCommentBody, getInbox, listArtifactAsks, listArtifactComments, view };
+  return { getCommentBody, listOpenAsks, listArtifactAsks, listArtifactComments, view };
 }
 
 async function expandThreadCard(user: UserEvent, card: HTMLElement): Promise<void> {
@@ -2583,7 +2585,7 @@ test("Margin keeps sibling edit controls hidden while an owner save is pending",
   const sibling = documentComment("sibling-comment", "Sibling comment");
   const save = Promise.withResolvers<Comment>();
   const editComment = spyOn(api, "saveCommentBody").mockImplementation(() => save.promise);
-  const { getCommentBody, getInbox, listArtifactAsks, listArtifactComments, view } =
+  const { getCommentBody, listOpenAsks, listArtifactAsks, listArtifactComments, view } =
     renderDocumentMargin([saving, sibling]);
 
   try {
@@ -2618,7 +2620,7 @@ test("Margin keeps sibling edit controls hidden while an owner save is pending",
     editComment.mockRestore();
     listArtifactComments.mockRestore();
     getCommentBody.mockRestore();
-    getInbox.mockRestore();
+    listOpenAsks.mockRestore();
     listArtifactAsks.mockRestore();
   }
 });
@@ -2629,7 +2631,7 @@ test("Margin restores edit controls and the draft when an owner save rejects", a
   const reply = documentComment("reply-comment", "Reply comment", root.id);
   const save = Promise.withResolvers<Comment>();
   const editComment = spyOn(api, "saveCommentBody").mockImplementation(() => save.promise);
-  const { getCommentBody, getInbox, listArtifactAsks, listArtifactComments, view } =
+  const { getCommentBody, listOpenAsks, listArtifactAsks, listArtifactComments, view } =
     renderDocumentMargin([root, reply]);
 
   try {
@@ -2670,7 +2672,7 @@ test("Margin restores edit controls and the draft when an owner save rejects", a
     editComment.mockRestore();
     listArtifactComments.mockRestore();
     getCommentBody.mockRestore();
-    getInbox.mockRestore();
+    listOpenAsks.mockRestore();
     listArtifactAsks.mockRestore();
   }
 });
@@ -2780,7 +2782,7 @@ test("a held compose whose threads come in after the reader acted elsewhere open
   const threads = Promise.withResolvers<Comment[]>();
   const reads = [
     spyOn(api, "getIssue").mockResolvedValue(issue),
-    spyOn(api, "getInbox").mockResolvedValue([]),
+    answerOneRead({}),
     spyOn(api, "listComments").mockImplementation(() => threads.promise),
   ];
   const restoreCompose = await holdRefusedCompose(queryClient);
@@ -2836,7 +2838,7 @@ test("a held compose whose composer appears at the column's width after the read
   const issueRead = Promise.withResolvers<IssueDetails>();
   const reads = [
     spyOn(api, "getIssue").mockImplementation(() => issueRead.promise),
-    spyOn(api, "getInbox").mockResolvedValue([]),
+    answerOneRead({}),
     spyOn(api, "listComments").mockResolvedValue([]),
   ];
   const restoreCompose = await holdRefusedCompose(queryClient);
@@ -2881,7 +2883,7 @@ test.each(["a compact viewport", "the column's width"] as const)(
     const queryClient = marginClient([]);
     const reads = [
       spyOn(api, "getIssue").mockResolvedValue(issue),
-      spyOn(api, "getInbox").mockResolvedValue([]),
+      answerOneRead({}),
       spyOn(api, "listComments").mockResolvedValue([]),
     ];
     const compact = at === "a compact viewport";
@@ -2927,7 +2929,7 @@ test.each(["compact panel", "column rail", "compact Comments tab", "column Comme
     const read = Promise.withResolvers<IssueDetails>();
     const reads = [
       spyOn(api, "getIssue").mockImplementation(() => read.promise),
-      spyOn(api, "getInbox").mockResolvedValue([]),
+      answerOneRead({}),
       spyOn(api, "listComments").mockResolvedValue([]),
     ];
     const restoreCompose = await holdRefusedCompose(client);
@@ -3029,7 +3031,7 @@ test.each(["removed", "disabled", "hidden", "focus moved", "own compact dialog"]
     const read = Promise.withResolvers<IssueDetails>();
     const reads = [
       spyOn(api, "getIssue").mockImplementation(() => read.promise),
-      spyOn(api, "getInbox").mockResolvedValue([]),
+      answerOneRead({}),
       spyOn(api, "listComments").mockResolvedValue([]),
     ];
     const compact = loss === "own compact dialog";

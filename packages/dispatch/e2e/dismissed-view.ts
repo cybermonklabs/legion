@@ -1,6 +1,6 @@
 import { expect, type Locator, type Page } from "@playwright/test";
 
-import type { MyRepliesResponse } from "../web/src/api/types";
+import type { MeInboxResponse } from "../web/src/api/types";
 import { isDismissedPage, pageIds } from "./dismissed-seed";
 import { frameAndTask } from "./focus";
 import { inboxList } from "./inbox-pane";
@@ -27,7 +27,7 @@ export async function openDismissed(page: Page): Promise<Opening> {
   const ms = await page.evaluate(() =>
     Number(document.documentElement.dataset.firstInboxRowAt ?? Number.NaN)
   );
-  const answer = JSON.parse(body.toString("utf8")) as MyRepliesResponse;
+  const answer = JSON.parse(body.toString("utf8")) as MeInboxResponse;
   return {
     bytes: body.byteLength,
     cursor: answer.next_cursor ?? undefined,

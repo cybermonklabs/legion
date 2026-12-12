@@ -1,9 +1,9 @@
 /** @stack real
  * The Inbox page on a phone (`PhoneInboxBar`, `PhoneReadingView`): how much of the screen the
  * list and an opened item give to their words, what holds still, and how the page's one bar and
- * an item's one strip reach every control by touch and by key. Each row but the last runs at a
- * phone's whole screen in `iphone` and `webkit-iphone`, not at desktop width (`@phone-only`); the
- * last is a `@firefox` row that sets a short phone's screen itself.
+ * an item's one strip reach every control by touch and by key. Each row but the `@firefox` row
+ * runs at a phone's whole screen in `iphone` and `webkit-iphone`, not at desktop width
+ * (`@phone-only`); the `@firefox` row sets a short phone's screen itself.
  */
 import { CONTROL } from "../web/src/components/control-names";
 import {
@@ -29,6 +29,7 @@ import { replyRowId, seedCommentThread, THREAD_SESSION } from "./inbox-threads";
 import { drawnIds } from "./inbox-view";
 import { modKey } from "./keyboard-palette";
 import { keyboardFollowsFocus, PHONE_KEYBOARD } from "./phone-keyboard";
+import { inboxRead } from "./pick-writes";
 import { expectNoUnnamedScrollStop, expectRunsPast, walkTabStops } from "./scroll-box-stops";
 import { type BrowserContext, expect, type Locator, type Page, type TestInfo, test } from "./test";
 import { assertPageFits } from "./unclipped";
@@ -54,8 +55,6 @@ const CONTENT_STARTS_BY = 56;
 const FROZEN_AT_MOST = 44;
 /** The opened item's one scroller, which moves its words and its box (`PANE_SCROLLER_SELECTOR`). */
 const ITEM_SCROLLER = '[data-testid="inbox-pane-scroller"]';
-/** The Inbox's one read, which the shell's count and the page share. */
-const INBOX_READ = /\/api\/v1\/inbox(\?|$)/;
 
 /** Where an element's edges are on the screen. */
 function edges(locator: Locator): Promise<{ bottom: number; top: number }> {
@@ -436,7 +435,8 @@ test("on a phone the navigation is one tap away while the Inbox loads and after 
   try {
     const page = await phonePage(alice);
     const failing = Promise.withResolvers<void>();
-    await page.route(INBOX_READ, async (route) => {
+    // The Inbox's one read (`inboxRead`), which the shell's count and the page share.
+    await page.route(inboxRead, async (route) => {
       await failing.promise;
       await route.fulfill({
         body: JSON.stringify({ code: "INTERNAL", error: "The Inbox is down." }),

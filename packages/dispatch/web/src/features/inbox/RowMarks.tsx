@@ -17,6 +17,7 @@ import { badgeBlocking } from "../../theme/shell-classes";
 import { APPROVAL_NOT_REQUESTED_LABEL, approvalLabel } from "../doc/ApprovalChip";
 import { gateStepLabel } from "../issue/gated-steps";
 import { inheritedPriorityWords, type PriorityView } from "../issue/issue-priority";
+import { inboxFilterType } from "../refs/routes";
 import { URGENCY_LABELS } from "./ask-urgency";
 import { TYPE_LABELS } from "./grouping";
 
@@ -46,7 +47,7 @@ const URGENCY_BADGES: Record<AskUrgency, { bg: string; text: string }> = {
 export function RowKindIcon({ type }: { type: InboxThreadType }): ReactNode {
   return (
     <span
-      aria-label={TYPE_LABELS[type]}
+      aria-label={TYPE_LABELS[inboxFilterType(type)]}
       className={`grid size-5 shrink-0 place-items-center rounded text-xs leading-none ${badgeMed.bg} ${badgeMed.text}`}
       data-inbox-kind={type}
       role="img"

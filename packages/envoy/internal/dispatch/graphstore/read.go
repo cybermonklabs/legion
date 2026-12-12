@@ -26,6 +26,7 @@ const tupleColumns = `seq, from_kind, from_id, kind, to_kind, to_id, at, who, so
 // claims the publisher's record restates, the parents a block index compares and the backlink
 // counts' read of the relations into a node - and the rule written out in each of them was
 // several readings to keep in step, as prioritystore.AdvancesTupleRead's own store found.
+// For a bounded probe of one non-value, non-delivery relation key, see CurrentRelationRead.
 //
 // It reads graph_tuples as t (CurrentTupleReadIn). relation is the columns of t that tell one
 // relation from another among the rows narrow keeps - the relation's key, (from_kind, from_id,
@@ -40,6 +41,38 @@ const tupleColumns = `seq, from_kind, from_id, kind, to_kind, to_id, at, who, so
 // value a request carried.
 func CurrentTupleRead(relation, columns, narrow string) string {
 	return CurrentTupleReadIn(`graph_tuples`, relation, columns, narrow)
+}
+
+// CurrentRelationRead answers at most one row: the newest tuple by seq of the whole relation
+// key (fromKind, fromID, kind, toKind, toID) among the rows narrow keeps, read as graph_tuples t.
+// It is CurrentTupleRead for one relation, with the same cut after the read: the caller keeps
+// only an asserted answer with `where asserted`, so a retraction hides the relation rather than
+// exposing an older assertion. It never answers value or delivered_to tuples: it writes both
+// exclusions itself so the planner can always prove graph_tuples_current's predicate. The five
+// key expressions, columns and narrow are SQL text the caller writes, never a request's values.
+//
+// The range over (from_id, kind, to_kind, to_id) is a pair of row comparisons, not equalities.
+// A generic plan can choose graph_tuples_as_of_out for an equality probe and then filter the
+// node's other targets. Without an equality on from_id, the range's estimate is large;
+// graph_tuples_current alone yields the full-key order below, so any other index must sort
+// that estimate while this one stops at its first tuple under limit 1.
+//
+// On PostgreSQL 18, src/backend/access/nbtree/nbtpreprocesskeys.c's
+// _bt_mark_scankey_required marks every adjacent index column of the row comparison required,
+// so its upper bound stops at this relation's last tuple. PostgreSQL 17's implementation in
+// src/backend/access/nbtree/nbtutils.c marks only the first member (from_id) required; a probe of
+// an absent relation there can read the rest of the node's tuples. The answer remains correct
+// there, but the work can grow.
+func CurrentRelationRead(fromKind, fromID, kind, toKind, toID, columns, narrow string) string {
+	return `select ` + columns + `
+			from graph_tuples t
+			where t.from_kind = ` + fromKind + `
+			  and (t.from_id, t.kind, t.to_kind, t.to_id) >= (` + fromID + `, ` + kind + `, ` + toKind + `, ` + toID + `)
+			  and (t.from_id, t.kind, t.to_kind, t.to_id) <= (` + fromID + `, ` + kind + `, ` + toKind + `, ` + toID + `)
+			  and t.to_kind <> '` + KindValue + `' and t.kind <> '` + TupleDeliveredTo + `'
+			  and (` + narrow + `)
+			order by t.from_id, t.kind, t.to_kind, t.to_id, t.seq desc
+			limit 1`
 }
 
 // CurrentTupleReadIn is CurrentTupleRead over table, read as t: graph_tuples under the name the
@@ -449,6 +482,55 @@ func scanNode(row pgx.Row, pick shapePick, allowUnknown bool, more ...any) (Node
 		return Node{}, fmt.Errorf("decode writer of node %s/%s: %w", node.Kind, node.ID, err)
 	}
 	return node, nil
+}
+
+// HeldNodeColumns is a node read's columns (ReadNode) off alias, a graph_nodes row a caller's
+// statement left-joins beside a row it reads already, so one statement answers both; HeldNode
+// scans them, and a row the join found no node for reads as no node.
+func HeldNodeColumns(alias string) string { return NodeColumnsOf(alias) }
+
+// HeldNode is a node as HeldNodeColumns answers it, every column nullable: scanned into by its
+// Targets, and read as ReadNode answers it by HeldNodeOf.
+type HeldNode struct {
+	kind, id, supertag, visibility, state, project *string
+	attributes, madeBy                             []byte
+	madeAt                                         *time.Time
+	sourceEvent                                    *int64
+	parties                                        []string
+}
+
+// Targets are the scan targets of the node's columns, in nodeColumns' order.
+func (h *HeldNode) Targets() []any {
+	return []any{&h.kind, &h.id, &h.supertag, &h.visibility, &h.state, &h.attributes, &h.madeAt, &h.madeBy,
+		&h.sourceEvent, &h.project, &h.parties}
+}
+
+// HeldNodeOf is the node held scanned, its attributes decoded strictly into A as ReadNode decodes
+// them, and whether the store holds it: no node where the columns were null.
+func HeldNodeOf[A Attributes](held HeldNode) (Node, bool, error) {
+	return held.node(pickShapeOf[A])
+}
+
+// node is HeldNodeOf's reading of the scanned columns, the attributes decoded strictly through the
+// shape pick answers for the node's supertag (decodeNodeAttributes).
+func (h HeldNode) node(pick shapePick) (Node, bool, error) {
+	if h.kind == nil {
+		return Node{}, false, nil
+	}
+	node := Node{Kind: *h.kind, ID: *h.id, Supertag: *h.supertag, Visibility: *h.visibility, State: *h.state,
+		MadeAt: *h.madeAt, SourceEvent: *h.sourceEvent, Parties: h.parties}
+	if h.project != nil {
+		node.Project = *h.project
+	}
+	decoded, err := decodeNodeAttributes(pick, node.Supertag, h.attributes, false)
+	if err != nil {
+		return Node{}, false, fmt.Errorf("decode attributes of node %s/%s: %w", node.Kind, node.ID, err)
+	}
+	node.Attributes = decoded
+	if err := json.Unmarshal(h.madeBy, &node.MadeBy); err != nil {
+		return Node{}, false, fmt.Errorf("decode writer of node %s/%s: %w", node.Kind, node.ID, err)
+	}
+	return node, true, nil
 }
 
 // kindList is the kinds parameter a read binds: the empty list is sent as null, which is how

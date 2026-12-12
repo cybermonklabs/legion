@@ -146,9 +146,10 @@ Project and Assignee. Each opens a list you can search, and every value in it ca
 rows it holds, counted inside what the other four fields have already narrowed — so a value that
 reads 3 has three rows behind it, and picking it never empties the list.
 
-Type is the field that tells the kinds apart: Question, Decision, Approval, Comment, Message and
-Agent message. A thread row takes the type of the item its thread starts from, so the thread of an
-answered question is a Question, and an approval request's thread is an Approval.
+Type offers four entries: Question, Decision, Approval and Threads.
+Threads combines comment threads, issue message threads and conversations with agents, and their counts add together.
+An ask's thread keeps its ask's type, open or answered: Question, Decision or Approval.
+The filter option, its chip, the Type band and each row icon's accessible name all say **Threads**.
 
 When the bar is at least 640 px wide, the values you pick appear as chips after **Filter · N**, and a **+N more** chip holds any that do not fit.
 Use **Clear filters**, the × beside **Filter** on the wide bar, to remove all five field filters and any agent narrowing at once.
@@ -190,6 +191,17 @@ people as you like; the button then names the one you picked, or how many.
   every project names a default assignee, so it shows an empty list.
 - Clear the filter to see every open ask.
 
+Your own asks are read with your threads, and anybody else's with every open ask at once, which
+Dispatch reads on every page; each pick in the filter, between one person and another, narrows
+what the Inbox holds and asks the server nothing.
+
+The browser gets your own asks, threads and Agent conversations from one server read,
+`GET /api/v1/me/inbox`.
+Each entry carries the node, the relations tying it to you and the row the list draws.
+The same route serves the Inbox, unread counts and the paged Dismissed view.
+The older Inbox, replies and agent-message reads remain served for one release.
+The browser falls back to the older Inbox and replies reads only when the new route is missing during a roll or after rollback.
+
 The **Assign to me** button is on an ask Dispatch names no person for, so no ask carries it while
 every project names a default assignee. Choosing it makes the issue yours, so the ask is in your
 own list, and your counts, from then on. An ask on a project document belongs to no issue and
@@ -213,12 +225,10 @@ who runs it. An ask on a project document, which belongs to no issue, matches th
 too. Capitals make no difference. The `f` key puts the focus in the box from anywhere on the
 page, and `Escape` there puts it back on the selected row, or on the first row when no row is selected.
 
-The box narrows the list the Inbox already holds, as the **Assignee** filter does: nothing is
-asked of the server again, so the sections, their counts and the keys that walk the list all
-follow what you typed. An ask the text hides drops out of the count of ticked asks and out of the
-snooze that acts on them, and keeps its tick for when it comes back. The credential requests above
-the list and the **Blocked on you** count are not narrowed. When no ask holds every word, the list
-reads **Nothing matches this text**.
+The box narrows the list the Inbox already holds: nothing is asked of the server again, so the sections, their counts and the keys that walk the list all follow what you typed.
+An ask the text hides drops out of the count of ticked asks and out of the snooze that acts on them, and keeps its tick for when it comes back.
+The credential requests above the list and the **Blocked on you** count are not narrowed.
+When no ask holds every word, the list reads **Nothing matches this text**.
 
 The text is part of the address too, as `?q=`, so a link carries what you searched for as well as
 whose asks you were looking at.
@@ -284,11 +294,10 @@ shift-click selects no text on the page.
 Some rows in the Inbox are threads rather than open questions:
 
 - A thread you wrote in — an ask, a comment thread, a message thread on an issue — that somebody
-  else has written in too, whether you have read it or not. Its row has the type of the item the
-  thread starts from: an ask's thread is a **Question**, a **Decision** or an **Approval**, as its
-  ask is, a comment thread is a **Comment**, and a message thread on an issue is a **Message**.
-- An **Agent message** row is a one-off message you sent an agent session that the session has
-  answered.
+  else has written in too, whether you have read it or not.
+  An ask's thread stays a **Question**, a **Decision** or an **Approval**, as its ask is.
+  Comment threads and message threads on an issue are both **Threads**.
+- A conversation with an agent session that has answered a message you sent it is also **Threads**.
 
 A thread row shows what the thread is about, who it belongs to, and when it was last written in,
 with a dot while it holds something you have not read. Open the row and the thread is drawn
@@ -297,8 +306,8 @@ A reply you write here goes exactly where one written on the thread's own page g
 
 Reading a thread marks it read and leaves its row in place.
 **Mark all read**, in the bar's **More** (⋯) or in **Inbox options** on a phone, marks every thread the filtered list shows.
-Under the **Type** filter it marks only the threads of the types you picked, so **Comment** and
-**Message** leave every ask's thread unread.
+Under the **Type** filter it marks only the threads of the types you picked.
+With only **Threads** picked, it marks comment threads, issue message threads and conversations with agents, and leaves every ask's thread unread.
 The marks change at once.
 If the server refuses the request, the marks come back and the line under the bar says `Nothing was marked read.`
 A reply that arrived after the list loaded stays unread.
@@ -322,13 +331,26 @@ Choose **Move to Inbox** to put a thread back.
 A new reply from somebody else brings the thread back unread.
 Your reply from the **Dismissed** view leaves the thread there.
 
+The writes by type are `POST /api/v1/me/inbox/read-by-type` for **Mark all read** and
+`POST /api/v1/me/inbox/dismiss-by-type` for a paged selection's **Dismiss** or **Move to Inbox**.
+They carry `type` instead of `kind`, with the same priority, urgency and project narrowing and
+the list's read mark.
+With **Threads** selected, `type` contains `comment`, `message` and `agent`, plus any other selected types.
+Selecting all four Type entries leaves the write unnarrowed by type.
+A press that names loaded rows still uses `POST /api/v1/me/inbox/dismiss`, with each row's id
+and the version or replies it showed.
+An older server that has no by-type route refuses that press; the browser does not fall back to
+marking or dismissing every thread of the same kind.
+
 When **Dismiss**, **Snooze**, or **Move to Inbox** on the selection bar removes rows, keyboard focus moves to the row after the last one you acted on.
 If no row follows, focus moves to the nearest row before it that you did not act on.
 If no row remains, focus moves to the empty message.
 **Clear selection** returns focus to the last checkbox you marked if its row is still listed.
 
-The **Type** filter has a value for each type, so **Comment** and **Message** narrow the list to
-the comment threads and the issue message threads, which is also what the address `/replies` opens.
+The **Threads** value narrows the list to comment threads, issue message threads and conversations with agents.
+The address `/replies` opens that same list, with only **Threads** selected.
+Saved addresses with `type=reply`, `type=comment`, `type=message` or `type=agent` all select **Threads**.
+The page writes `type=reply` for that selection.
 
 In the drawer each thread row is a card, with **Open**, which goes to the thread's own page,
 **Mark read** and **Dismiss**.
@@ -363,7 +385,7 @@ anything.
 
 With no issue picked, a message to one recipient goes to the session directly. A message to two
 or more is a broadcast to at most 100 sessions. Each session gets a copy and replies in its own
-thread, which appears as an **Agent message** row. References in a broadcast's text do not add
+thread, which appears as a **Threads** row. References in a broadcast's text do not add
 recipients. Your message stays as you add or remove recipients, or pick or clear the issue.
 If you close the dialog with **Cancel**, `Escape` or a click outside it while it holds a message,
 it asks **Discard draft?** first, and **Keep** leaves the message as it was.

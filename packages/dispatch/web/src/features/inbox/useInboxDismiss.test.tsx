@@ -5,7 +5,7 @@
  * out after it.
  */
 
-import { afterEach, beforeAll, expect, spyOn, test } from "bun:test";
+import { afterEach, beforeAll, expect, test } from "bun:test";
 import { type QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, renderHook, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -13,7 +13,7 @@ import type { ReactNode } from "react";
 
 import { keptWriteOf, reloadWith, signedInClient } from "../../__tests__/reloaded-write";
 import { answerInboxDismisses } from "../../__tests__/send-answers";
-import { ApiError, api } from "../../api/client";
+import { ApiError } from "../../api/client";
 import type { InboxDismissResponse } from "../../api/types";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { replyRow } from "../threads/replies-fixture";
@@ -21,6 +21,7 @@ import { SendInterruptedError } from "../writes/keyed-write";
 import { PendingWritesIndicator } from "../writes/PendingWritesIndicator";
 import { writesOf } from "../writes/write-store";
 import { AS_OF, renderInbox, seedInbox } from "./dismiss-fixture";
+import { answerOpenAsks } from "./inbox-fixture";
 import {
   dismissKeptText,
   dismissThreadRow,
@@ -56,8 +57,8 @@ function seededPage(client: QueryClient): QueryClient {
     mutations: { retry: false },
     queries: { retry: false, staleTime: Number.POSITIVE_INFINITY },
   });
-  // A kept write's landing reads every query again, the Inbox's asks among them.
-  restores.push(spyOn(api, "getInbox").mockResolvedValue([]));
+  // A kept write's landing reads every query again, the Inbox's open asks among them.
+  restores.push(answerOpenAsks([]));
   return seedInbox(client, [replyRow("c1"), replyRow("c9")], [], restores);
 }
 

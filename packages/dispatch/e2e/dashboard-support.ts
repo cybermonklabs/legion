@@ -162,7 +162,7 @@ export function namedByR8(seed: DashboardSeed, method: string, sent: URL): boole
       return query === "";
     case `${issue}/asks`:
       return query === "state=open";
-    case "/api/v1/me/replies":
+    case "/api/v1/me/inbox":
       return query === `issue=${seed.key}&state=unread`;
     case `${issue}/comments`:
       return query === `artifact=${seed.decisionsDocumentId}`;

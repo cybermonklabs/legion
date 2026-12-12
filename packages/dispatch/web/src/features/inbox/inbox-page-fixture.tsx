@@ -11,7 +11,7 @@ import { MemoryRouter } from "react-router-dom";
 
 import type { Commits } from "../../__tests__/commits";
 import { api } from "../../api/client";
-import type { InboxRow, Issue, IssueDetails, MyRepliesResponse, MyReplyRow } from "../../api/types";
+import type { InboxRow, Issue, IssueDetails } from "../../api/types";
 import { useHistoryEntry, usePageAddress } from "../../lib/page-address";
 import { DocumentRuntime, type DocumentRuntimeValue } from "../doc/runtime";
 import { MarginProvider } from "../margin/margin-context";
@@ -19,7 +19,7 @@ import { KeymapProvider } from "../shell/KeymapProvider";
 import { DIALOG_SCOPE } from "../shell/keymap";
 import { READING_PANE_QUERY } from "../shell/useDialog";
 import { Inbox } from "./Inbox";
-import { issueAsk } from "./inbox-fixture";
+import { issueAsk, type OneReadHeld, oneReadReply } from "./inbox-fixture";
 import { type InboxRoute, parseInboxSearch } from "./inbox-route";
 
 export function inboxIssue(
@@ -276,62 +276,68 @@ export function mockIssueReads() {
   return spyOn(api, "getIssue").mockResolvedValue({ closed_at: null } as unknown as IssueDetails);
 }
 
-/** A read of the reader's threads as `GET /api/v1/me/replies` answers it. */
-function threadsReadOf(rows: readonly MyReplyRow[]): MyRepliesResponse {
-  return {
-    as_of: "2026-10-12T02:00:00Z",
-    limit: 0,
-    offset: 0,
-    rows: [...rows],
-    total: rows.length,
-  };
+/** One read of the one read's `inbox` state a hold has armed (`holdOneRead`'s `nextRead`):
+ *  whether it has been asked, and its own landing, which stays addressable after another read is
+ *  armed. */
+export interface HeldOneRead {
+  readonly requested: Promise<void>;
+  readonly land: (held: OneReadHeld) => Promise<void>;
 }
 
-/** The Inbox's own thread read (`inboxThreadsQuery`), held until the test lands it: the read the
- *  page makes once the sign-in read has answered, which a reload or a link can see land after
- *  the asks'. Every other replies read - an owner's unread set - answers at once with nothing. */
-export function holdThreadsRead(): {
-  land: (rows: readonly MyReplyRow[]) => Promise<void>;
+/** The one read's `inbox` state (`meInboxQuery`), which the page draws every row of the reader's
+ *  own Inbox from, their asks and their threads alike, held until the test lands it with what it
+ *  holds, or refuses it: until then the page draws none of those rows. Every other state of the
+ *  one read - an owner's unread set, the unread count - answers at once from what has landed,
+ *  which is nothing before the landing. `land` and `refuse` answer the newest `inbox` read the
+ *  hold has armed; `nextRead` arms the next one, which `requested` says has been asked. Given
+ *  `first`, the hold starts landed with it: the first read answers it at once, and so does every
+ *  read until `nextRead` arms one. */
+export function holdOneRead(first?: OneReadHeld): {
+  land: (held: OneReadHeld) => Promise<void>;
   refuse: (error: Error) => Promise<void>;
-  nextRead: () => {
-    requested: Promise<void>;
-    land: (rows: readonly MyReplyRow[]) => Promise<void>;
-  };
+  nextRead: () => HeldOneRead;
   restore: () => void;
 } {
-  let held = Promise.withResolvers<MyRepliesResponse>();
-  let handled = held.promise.catch(() => undefined);
+  let landed: OneReadHeld = first ?? {};
+  let pending = Promise.withResolvers<void>();
+  if (first !== undefined) pending.resolve();
+  let handled = pending.promise.catch(() => undefined);
   let requested = Promise.withResolvers<void>();
-  const read = spyOn(api, "listMyReplies").mockImplementation((page) => {
-    if (page.state !== "inbox") return Promise.resolve(threadsReadOf([]));
-    requested.resolve();
-    return held.promise;
+  const read = spyOn(api, "getMeInboxPage").mockImplementation(async (query) => {
+    if (query.state === "inbox") {
+      requested.resolve();
+      await pending.promise;
+    }
+    return oneReadReply(query, landed);
   });
   return {
-    land: async (rows) => {
+    land: async (held) => {
+      const response = pending;
       await act(async () => {
-        held.resolve(threadsReadOf(rows));
-        await held.promise;
+        landed = held;
+        response.resolve();
+        await response.promise;
       });
     },
     restore: () => read.mockRestore(),
     refuse: async (error) => {
       await act(async () => {
-        held.reject(error);
+        pending.reject(error);
         await handled;
       });
     },
     nextRead: () => {
-      held = Promise.withResolvers<MyRepliesResponse>();
-      handled = held.promise.catch(() => undefined);
+      pending = Promise.withResolvers<void>();
+      handled = pending.promise.catch(() => undefined);
       requested = Promise.withResolvers<void>();
-      const response = held;
+      const response = pending;
       return {
         requested: requested.promise,
         // Keep this response addressable after another read is armed, including after a cancel.
-        land: async (rows) => {
+        land: async (held) => {
           await act(async () => {
-            response.resolve(threadsReadOf(rows));
+            landed = held;
+            response.resolve();
             await response.promise;
           });
         },

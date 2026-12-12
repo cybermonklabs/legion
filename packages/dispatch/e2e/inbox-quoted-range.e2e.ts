@@ -1,7 +1,6 @@
 /** @stack real the pane draws each document from its live room with the comment's mark lit in it,
  *  and the anchor the server orphans when another session deletes the quoted words is what the pane
  *  falls back to */
-import { INBOX_THREAD_KINDS } from "@legion/contracts";
 import {
   createArtifactComment,
   createComment,
@@ -9,7 +8,7 @@ import {
   createProject,
   createProjectDocument,
   editArtifact,
-  listMyReplies,
+  meInboxThreads,
 } from "./api";
 import { inboxList, inboxPane, selectRow } from "./inbox-pane";
 import { asSession, holdReadMarks, replyRowId } from "./inbox-threads";
@@ -136,8 +135,8 @@ test("the reading pane marks the quoted range of a comment on document text", as
   );
   await expect
     .poll(async () => {
-      const { rows } = await listMyReplies({ kind: INBOX_THREAD_KINDS, state: "inbox" });
-      return rows?.find((row) => row.thread_id === orphanRoot.id)?.anchor?.orphaned;
+      const { rows } = await meInboxThreads({ state: "inbox" });
+      return rows.find((row) => row.thread_id === orphanRoot.id)?.anchor?.orphaned;
     })
     .toBe(true);
 

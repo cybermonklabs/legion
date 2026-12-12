@@ -50,6 +50,9 @@ const NODE_LABELS: Record<GraphEdge["node"]["kind"], string> = {
   // lens and a risk read under the kind's own name until cybermonklabs/legion#2813 gives them the
   // words a person reads.
   constraint: "constraint",
+  // One attempt to reach one session or role; nothing points at one today, so it is named for the
+  // day an edge does rather than left out.
+  delivery_attempt: "Delivery attempt",
   interaction: "interaction",
   issue: "Issue",
   lens: "lens",

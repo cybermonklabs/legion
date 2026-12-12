@@ -20,7 +20,7 @@ import {
   createProjectDocument,
   disconnectLiveSockets,
   editArtifact,
-  getInbox,
+  listOpenAsks,
   patchIssue,
   requestApproval,
   withOpenedAsk,
@@ -118,7 +118,7 @@ async function indexedRow(match: (row: InboxRow) => boolean): Promise<InboxRow> 
   let found: InboxRow | undefined;
   await expect
     .poll(async () => {
-      found = (await getInbox()).find(match);
+      found = (await listOpenAsks()).find(match);
       return found !== undefined;
     }, INDEX_PROBE)
     .toBe(true);

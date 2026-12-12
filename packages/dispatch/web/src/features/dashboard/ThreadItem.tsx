@@ -9,7 +9,7 @@ import {
 import { type ReactNode, useId, useMemo, useState } from "react";
 import { Link } from "react-router-dom";
 
-import { askThreadQuery, myRepliesKey } from "../../api/queries";
+import { askThreadQuery, meInboxKey } from "../../api/queries";
 import type {
   Actor,
   AskRead,
@@ -266,7 +266,7 @@ function ReplyThread({
             onClose={noReturn}
             onSent={() => {
               void queryClient.invalidateQueries({ queryKey: readQuery.queryKey });
-              void queryClient.invalidateQueries({ queryKey: myRepliesKey });
+              void queryClient.invalidateQueries({ queryKey: meInboxKey });
             }}
             owner={{ issueKey, kind: "issue" }}
             palette={palette}

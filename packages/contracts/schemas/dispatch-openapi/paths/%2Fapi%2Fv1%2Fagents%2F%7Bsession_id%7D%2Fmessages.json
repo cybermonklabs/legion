@@ -1,6 +1,6 @@
 {
   "get": {
-    "description": "A session's targeted messages, newest first. This route keeps no history and answers the present only. It refuses as_of with 400 AS_OF_NOT_SERVED, and a read-only token that carries a cut with 403 AS_OF_TOKEN_NOT_SERVED.",
+    "description": "A session's targeted messages, newest first: the rows GET /api/v1/agents/{session_id}/conversation answers, kept for the clients of the release before it. This route keeps no history and answers the present only. It refuses as_of with 400 AS_OF_NOT_SERVED, and a read-only token that carries a cut with 403 AS_OF_TOKEN_NOT_SERVED.",
     "operationId": "getApiV1AgentsBySessionIdMessages",
     "parameters": [
       {

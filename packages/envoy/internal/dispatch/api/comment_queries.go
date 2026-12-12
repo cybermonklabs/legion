@@ -765,6 +765,38 @@ func (s *server) rereadDeletedComment(w http.ResponseWriter, r *http.Request, id
 	s.writeRefreshed(w, r, status, stored, comment)
 }
 
+// commentMentionsQuery is every mention the comments $1 names (uuid[]) hold, each comment's in
+// target order, one row per mention (scanCommentMention). GET /api/v1/me/inbox splices it into its
+// one statement over the replies of its page; hydrateCommentSideTables reads the same rows in the
+// mention arm of commentSideTablesQuery.
+const commentMentionsQuery = `
+		select comment_id::text, target, delivery, resolved_session_id
+		from comment_mentions
+		where comment_id = any($1::uuid[])
+		order by comment_id, target
+	`
+
+// scanCommentMention reads one row of commentMentionsQuery: the comment's id and the mention.
+func scanCommentMention(row pgx.Row) (string, model.Mention, error) {
+	var commentID string
+	var mention model.Mention
+	if err := row.Scan(&commentID, &mention.Target, &mention.Delivery, &mention.SessionID); err != nil {
+		return "", model.Mention{}, err
+	}
+	return commentID, mention, nil
+}
+
+// commentDeliveriesQuery is every delivery attempt of the comments $1 names (uuid[]), each
+// comment's by target and attempt, one row per attempt (scanCommentDelivery). GET /api/v1/me/inbox
+// splices it into its one statement over the replies of its page; hydrateCommentSideTables reads
+// the same rows in the attempt arm of commentSideTablesQuery.
+const commentDeliveriesQuery = `
+		select ` + commentDeliveryColumns + `
+		from comment_deliveries
+		where comment_id = any($1::uuid[])
+		order by comment_id, target, attempt
+	`
+
 // commentSideTablesQuery reads the mentions and the delivery attempts of the comments $1 names, in
 // one statement. Both tables can have rows without a match in the other. Keep them separate so an
 // attempt neither duplicates a mention nor needs one to be returned: an attempt's row selects

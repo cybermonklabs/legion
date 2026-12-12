@@ -3,6 +3,7 @@ package outbox
 import (
 	"context"
 	"fmt"
+	"log/slog"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
@@ -30,16 +31,57 @@ type threadRecipient struct {
 // on no document), then every session that follows the thread and is neither, each once and marked
 // fromThread unless the thread's document alone credits it.
 // A session that left the thread is read all the same and left out by the caller (threadLeave). A
-// session the
-// thread's document credits alone is left out by the caller where the comment is a person's on an
-// issue a session claims (addAuthorRoutes), by the rule takesClaimantRoute states. People are left
-// out, since a person has no Envoy topic. A comment that has no row has no entry. The actor and the
-// sessions the reply's mentions reach are skipped by the caller too.
+// session the thread's document credits alone is left out by the caller where the comment is a
+// person's on an issue a session claims (addAuthorRoutes), by the rule takesClaimantRoute states.
+// People are left out, since a person has no Envoy topic. A comment that has no row has no entry.
+// The actor and the sessions the reply's mentions reach are skipped by the caller too.
+//
+// A comment whose walk the depth bound cut (walkCommentThreads) is logged, one line naming it and
+// the bound: the reply then reaches only the sessions the walk found inside the bound, and the
+// log is the one place that says so.
 func loadCommentRecipients(ctx context.Context, db store.Queryer, commentIDs []string) (map[string][]threadRecipient, error) {
 	if len(commentIDs) == 0 {
 		return map[string][]threadRecipient{}, nil
 	}
-	return loadThreadRecipients(ctx, db, "load comment recipients", threadreach.RecipientsQuery, commentIDs, threadreach.MaxDepth)
+	recipients, cut, err := walkCommentThreads(ctx, db, commentIDs)
+	if err != nil {
+		return nil, err
+	}
+	for _, comment := range cut {
+		slog.Warn("dispatch outbox: the comment thread walk stopped at its depth bound, so a reply under the comment reaches only the sessions the walk found inside it",
+			"comment", comment, "depth", threadreach.MaxDepth)
+	}
+	return recipients, nil
+}
+
+// walkCommentThreads runs threadreach.RecipientsQuery over commentIDs, one statement for a whole
+// batch, and answers each comment's recipients in the order of their rows, and the comments whose
+// walk the depth bound cut, in the order of their ids. A cut comment's recipients are those the
+// walk reached inside the bound.
+func walkCommentThreads(ctx context.Context, db store.Queryer, commentIDs []string) (map[string][]threadRecipient, []string, error) {
+	rows, err := db.Query(ctx, threadreach.RecipientsQuery, commentIDs, threadreach.MaxDepth)
+	if err != nil {
+		return nil, nil, fmt.Errorf("load comment recipients: %w", err)
+	}
+	recipients := map[string][]threadRecipient{}
+	var cut []string
+	var key string
+	var sessionID pgtype.Text
+	// how is read as the driver's bytes, which no row copies into a string of its own: the
+	// comparison below is all this read needs of it.
+	var how pgtype.DriverBytes
+	var stopped bool
+	if _, err := pgx.ForEachRow(rows, []any{&key, &sessionID, &how, &stopped}, func() error {
+		if stopped {
+			cut = append(cut, key)
+			return nil
+		}
+		recipients[key] = append(recipients[key], threadRecipient{sessionID: sessionID.String, fromThread: string(how) != threadreach.HowDocument})
+		return nil
+	}); err != nil {
+		return nil, nil, fmt.Errorf("load comment recipients: %w", err)
+	}
+	return recipients, cut, nil
 }
 
 // loadPrimaryDocumentAuthors reads, in one query for a whole batch, the sessions the primary
@@ -56,7 +98,9 @@ func loadPrimaryDocumentAuthors(ctx context.Context, db store.Queryer, issueKeys
 
 // loadKeyedSessions runs query, one statement for a whole batch whose every row is a key and a
 // session id, and returns each key's sessions in the order of its rows. what names the load in its
-// error.
+// error. It reads the two recipient reads whose rows carry no mark beside the session; the
+// comment recipients' rows also say where the walk found each session, and whether the walk was
+// cut (walkCommentThreads).
 func loadKeyedSessions(ctx context.Context, db store.Queryer, what, query string, args ...any) (map[string][]string, error) {
 	rows, err := db.Query(ctx, query, args...)
 	if err != nil {
@@ -71,30 +115,6 @@ func loadKeyedSessions(ctx context.Context, db store.Queryer, what, query string
 		return nil, fmt.Errorf("%s: %w", what, err)
 	}
 	return sessions, nil
-}
-
-// loadThreadRecipients runs query, loadCommentRecipients' one statement for a whole batch, whose
-// every row is a key, a session id and how that session follows the thread
-// (threadreach.RecipientsQuery), and returns each key's recipients in the order of its rows. The
-// other two recipient reads carry no such mark and run through loadKeyedSessions. what names the
-// load in its error.
-func loadThreadRecipients(ctx context.Context, db store.Queryer, what, query string, args ...any) (map[string][]threadRecipient, error) {
-	rows, err := db.Query(ctx, query, args...)
-	if err != nil {
-		return nil, fmt.Errorf("%s: %w", what, err)
-	}
-	recipients := map[string][]threadRecipient{}
-	var key, sessionID string
-	// how is read as the driver's bytes, which no row copies into a string of its own: the
-	// comparison below is all this read needs of it.
-	var how pgtype.DriverBytes
-	if _, err := pgx.ForEachRow(rows, []any{&key, &sessionID, &how}, func() error {
-		recipients[key] = append(recipients[key], threadRecipient{sessionID: sessionID, fromThread: string(how) != threadreach.HowDocument})
-		return nil
-	}); err != nil {
-		return nil, fmt.Errorf("%s: %w", what, err)
-	}
-	return recipients, nil
 }
 
 // takesPrimaryAuthors reports whether a person's comment event reaches the sessions of its issue's
@@ -134,12 +154,13 @@ func takesClaimantRoute(event model.Event, claimant string) bool {
 	return false
 }
 
-// recipientFilter keeps, of the sessions one route of a notifying event reaches on their own
-// topics, each one once, and none that is the event's actor. Whether a session is left to its
-// own mention of a new comment is the destination build's own rule, asked of the comment's
+// recipientFilter keeps, of the sessions one route of an event reaches on their own topics, each
+// one once, and none that is the event's actor (R3's own-event rule). Whether a session is left to
+// its own mention of a new comment is the destination build's own rule, asked of the comment's
 // attempt rows where every copy bound for a session's own topic asks it
-// (destinations.addSession, destinations.leftToMention). addAuthorRoutes and
-// addPrimaryDocumentAuthors both filter through this.
+// (destinations.addSession, destinations.leftToMention). addAuthorRoutes,
+// addPrimaryDocumentAuthors and the sessions a comment's mentions name (eventDestinations) all
+// filter through this.
 type recipientFilter struct {
 	actor model.Actor
 	seen  map[string]bool

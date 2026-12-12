@@ -13,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
+	"github.com/sjawhar/envoy/internal/dispatch/failpoint"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -59,6 +60,15 @@ type Change struct {
 	// once the event exists where nothing queues, in the same transaction.
 	Event int64
 	Held  *graphstore.Uncaused
+	// TuplesStored says the caller states the answer this change writes in the node and tuple
+	// store in the same transaction - who answered took part in the ask's thread, and the answer
+	// reached everyone else in it (inboxwrite.Record) - so Settled.Queue sets the ask's row of
+	// ask_tuples_stored to the answer's own moment right before the update that writes the answer
+	// (migration 20261116140001). That is the marker the trigger user_threads_ask reads
+	// (20261116160001): an answer whose moment the marker holds is this release's and passes it
+	// by, and any other answer is an older build's, which that trigger projects and the backfill
+	// takes. Only a change that writes an answer moves it.
+	TuplesStored bool
 }
 
 // Answered is the change an answer makes: the ask is answered with answer, and keeps the
@@ -128,7 +138,7 @@ func Settle(ctx context.Context, tx pgx.Tx, askID string, change Change) (model.
 	if change.From != "" && held.state != change.From {
 		return model.Ask{}, fmt.Errorf("settle ask %s from %s: it is %s: %w", askID, change.From, held.state, ErrStateMoved)
 	}
-	settled, err := planSettle(askID, change, held)
+	settled, err := planSettle(ctx, askID, change, held)
 	if err != nil {
 		return model.Ask{}, err
 	}
@@ -158,6 +168,19 @@ type Settled struct {
 	// leaves is the row and the node as the change leaves them once written, which a later change
 	// of the same ask in the same transaction is planned from (PlanSettleAfter).
 	leaves heldAnswer
+	// fails is whether the write is the one a test armed a failure for between the node write of
+	// the answer and the asks row (failpoint.AskAnswer), decided as it was planned.
+	fails bool
+	// Raw plans are kept until the Inbox answer joins its part index, before Queue runs.
+	nodes  []graphstore.Node
+	tuples []graphstore.Tuple
+}
+
+// storesAnswer is whether the change writes an answer this release's writer states in the store,
+// whose settle sets ask_tuples_stored.tuples_stored_at to the answer's own moment
+// (Change.TuplesStored).
+func (c Change) storesAnswer() bool {
+	return c.TuplesStored && !c.KeepAnswer && c.Answer != nil
 }
 
 // PlanSettle plans change on the ask askID, as Settle writes it, for a transaction that queues
@@ -176,7 +199,14 @@ func PlanSettle(ctx context.Context, q store.Queryer, askID string, change Chang
 	if err != nil {
 		return Settled{}, err
 	}
-	return planSettle(askID, change, held)
+	return planSettle(ctx, askID, change, held)
+}
+
+// failsBetween is whether a test armed a failure for this change between the node write of the
+// answer and the asks row (failpoint.AskAnswer): only a change that writes an answer this
+// release's writer states in the store has that point, so no other change disarms it.
+func failsBetween(ctx context.Context, change Change) bool {
+	return change.storesAnswer() && failpoint.Planned(ctx, failpoint.AskAnswer)
 }
 
 // PlanSettleAfter plans change on the ask earlier settled, as earlier leaves the row and the node
@@ -184,14 +214,17 @@ func PlanSettle(ctx context.Context, q store.Queryer, askID string, change Chang
 // of an approval request its follow then answers, a settlement's retraction of an ask whose block
 // returns. It reads nothing: what the second change keeps of the answer and the resolution, and
 // what it retracts on the node, is what the first leaves, which no read of the tables answers
-// before the write phase has run.
-func PlanSettleAfter(earlier Settled, change Change) (Settled, error) {
-	return planSettle(earlier.askID, change, earlier.leaves)
+// before the write phase has run. It decides, as PlanSettle does, whether a test armed the failure
+// between the node write of the answer and the asks row for it (failpoint.AskAnswer), so every
+// answer path carries that point.
+func PlanSettleAfter(ctx context.Context, earlier Settled, change Change) (Settled, error) {
+	return planSettle(ctx, earlier.askID, change, earlier.leaves)
 }
 
 // planSettle is PlanSettle over held, the row and the node as they were read, or as an earlier
-// change of this transaction leaves them.
-func planSettle(askID string, change Change, held heldAnswer) (Settled, error) {
+// change of this transaction leaves them. Once the change is planned it decides whether a test
+// armed the failure for it (failsBetween), so a change whose plan fails disarms nothing.
+func planSettle(ctx context.Context, askID string, change Change, held heldAnswer) (Settled, error) {
 	settled := Settled{
 		Ask:    model.Ask{ID: askID, State: change.State, Answer: change.Answer, Resolution: change.Resolution},
 		askID:  askID,
@@ -214,6 +247,7 @@ func planSettle(askID string, change Change, held heldAnswer) (Settled, error) {
 			tuples[index].Changes = true
 		}
 		settled.Held = graphstore.PlanUncaused(nodes, tuples)
+		settled.nodes, settled.tuples = nodes, tuples
 	}
 	settled.leaves = leftBy(held, settled.Ask, tuples)
 	if change.Held != nil {
@@ -230,6 +264,7 @@ func planSettle(askID string, change Change, held heldAnswer) (Settled, error) {
 		}
 		settled.resolution = encoded
 	}
+	settled.fails = failsBetween(ctx, change)
 	return settled, nil
 }
 
@@ -266,6 +301,14 @@ func leftBy(held heldAnswer, ask model.Ask, tuples []graphstore.Tuple) heldAnswe
 	return left
 }
 
+// WithInboxParts joins the raw answer plan with its part index before either node write is
+// queued. The answer's caller queues Queue through a closure that reads this final plan, before
+// the asks update, and queues only the index's projection afterwards. Both hold one event.
+func (s *Settled) WithInboxParts(indexed graphstore.Uncaused) {
+	s.Held = graphstore.PlanInboxItem(indexed, s.nodes, s.tuples)
+	*s.change.Held = s.Held
+}
+
 // Queue puts the change's statements on b (store.WriteBatch), in Settle's order: the node write
 // of what it states on the ask's node, then, where the change names its cause rather than holding
 // its facts for a later event, those facts under that cause, then the asks row. The row's update
@@ -276,6 +319,17 @@ func (s Settled) Queue(b *store.WriteBatch) error {
 	graphstore.QueueNodes(b, s.Held)
 	if s.change.Held == nil {
 		graphstore.QueueCaused(b, s.Held, s.change.Event)
+	}
+	// The point a test injects a failure through between the node write of the answer and the
+	// asks row (failpoint.AskAnswer), for an answer this release's writer writes: every such
+	// writer holds the answer's tuples for its later event (Change.Held), so they come after it.
+	failpoint.Queue(b, s.fails)
+	if s.change.storesAnswer() {
+		b.Queue("mark the answer of ask "+s.askID+" stored", `
+			insert into ask_tuples_stored (ask_id, tuples_stored_at)
+			values ($1::uuid, ($2::jsonb->>'at')::timestamptz)
+			on conflict (ask_id) do update set tuples_stored_at = excluded.tuples_stored_at
+		`, s.askID, s.answer)
 	}
 	b.Queue("write the answer state of ask "+s.askID, `
 		update asks

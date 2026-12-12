@@ -14,6 +14,7 @@ package api
 import (
 	"context"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 
@@ -22,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
+	"github.com/sjawhar/envoy/internal/dispatch/inboxwrite"
 	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -164,8 +166,15 @@ func (s *server) editMessageAs(w http.ResponseWriter, r *http.Request, actor mod
 	// excerpt kept of a block this edit removed still hold parts of it. The update is queued
 	// below, so the index is planned from the body it writes, as the comment edit's is
 	// (planEditedItem).
-	referenceChanges, index, err := s.planEditedItem(
+	referenceChanges, index, indexed, err := s.planEditedItem(
 		r.Context(), tx, message.Author, refs.ItemMessage, message.ID, previousBody, message.Body, editedAt, nil)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	// Each person the edit newly mentions takes part in the message's thread from it, as the
+	// comment edit's does (editMentionParticipation).
+	mentionedIn, err := editMentionParticipation(r.Context(), tx, graphstore.KindMessage, message.ID, indexed, actor, editedAt)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -196,7 +205,8 @@ func (s *server) editMessageAs(w http.ResponseWriter, r *http.Request, actor mod
 	// The history row, the update, the index, the message's node, the event, its stamp and what
 	// the node states go in one batch: the event's id is the one the stamp and the node's cause
 	// name as the id sequence left it (refs.QueueStamp, graphstore.LatestEvent), since the stamp
-	// appends no event.
+	// appends no event. What the edit's index states follows that event too, under it, and then the
+	// participation of each person it newly mentions, as the comment edit queues them.
 	var event model.Event
 	if err := store.RunWrite(r.Context(), tx, func(b *store.WriteBatch) error {
 		if err := history(b); err != nil {
@@ -214,7 +224,9 @@ func (s *server) editMessageAs(w http.ResponseWriter, r *http.Request, actor mod
 		if err := s.queueLoggedEventOn(b, correction, logins, "message", message.ID, func(appended model.Event) { event = appended }); err != nil {
 			return err
 		}
+		graphstore.QueueCaused(b, indexed, graphstore.LatestEvent)
 		graphstore.QueueCaused(b, messageNode, graphstore.LatestEvent)
+		graphstore.QueueToPerson(b, mentionedIn)
 		return nil
 	}); err != nil {
 		s.writeHandlerError(w, r, err)
@@ -226,6 +238,34 @@ func (s *server) editMessageAs(w http.ResponseWriter, r *http.Request, actor mod
 	}
 	s.publish(r.Context(), event)
 	WriteJSON(w, http.StatusOK, message)
+}
+
+// editMentionParticipation is the participation of each person an edit of the post kind/id newly
+// mentions (indexed, what the edit's index states) in the post's thread, from the edit's moment
+// (R4's mention arm), with no delivery, since an edit delivers nothing; nil for an edit that names
+// nobody new. The thread's root is read in tx, in the read phase, only for an edit that names
+// somebody new: a mention the edit retracts, of a person its text no longer names, ends no
+// participation it caused. Where that root is an open ask that falls through to its project's
+// default assignee, that project's owner lock is taken shared there too (inboxwrite.HoldAskDefault):
+// a move of the default reads who else holds a person in the ask's thread before it ends their
+// part, so it either committed before this edit, or waits for it and then finds the participation
+// this edit states. editCommentAs and editMessageAs queue it last in their write.
+func editMentionParticipation(
+	ctx context.Context, tx pgx.Tx, kind, id string, indexed graphstore.Uncaused, actor model.Actor, at time.Time,
+) ([]graphstore.Tuple, error) {
+	if !slices.ContainsFunc(indexed.People, func(tuple graphstore.Tuple) bool { return tuple.Asserted }) {
+		return nil, nil
+	}
+	rootKind, rootID, err := inboxwrite.ThreadRoot(ctx, tx, kind, id)
+	if err != nil {
+		return nil, err
+	}
+	if rootKind == graphstore.KindAsk {
+		if err := inboxwrite.HoldAskDefault(ctx, tx, rootID); err != nil {
+			return nil, err
+		}
+	}
+	return inboxwrite.MentionParticipation(rootKind, rootID, indexed, actor, at, graphstore.LatestEvent), nil
 }
 
 // deleteMessage answers DELETE /api/v1/messages/{id}: the delete deleteMessageAs makes, by the
@@ -267,7 +307,7 @@ func (s *server) deleteMessageAs(w http.ResponseWriter, r *http.Request, actor m
 	if !ok {
 		return
 	}
-	referenceChanges, clear, err := s.clearDeletedPostBody(
+	referenceChanges, clear, cleared, err := s.clearDeletedPostBody(
 		r.Context(), tx, refs.ItemMessage, message.ID, message.Body, false, message.Author, actor, deletedAt)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -275,9 +315,9 @@ func (s *server) deleteMessageAs(w http.ResponseWriter, r *http.Request, actor m
 	}
 	// A delete made for a run (store.WithRun, which withinGoingRun puts on a request naming its
 	// run) names the message as changed by that run (spec requirement r-interaction), as a
-	// comment's delete does (deleteComment): the clear writes the message's row alone and no node
-	// (clearDeletedPostBody), so the delete writes the message's node for the run
-	// (planMessageChangedForRun), planned here in the read phase.
+	// comment's delete does (deleteComment): the clear writes the message's row and the index of
+	// its empty body, and not the message's own node (clearDeletedPostBody), so the delete writes
+	// the message's node for the run (planMessageChangedForRun), planned here in the read phase.
 	messageNode, err := planMessageChangedForRun(r.Context(), tx, message, deletedAt, actor)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -312,9 +352,10 @@ func (s *server) deleteMessageAs(w http.ResponseWriter, r *http.Request, actor m
 	}
 	// The clear, the settle, the message's node, the receipts, the event, its stamp and what the
 	// node states go in one batch, in the order the delete makes them: the node after the rows
-	// the delete writes and before any event, and what it states right after message.deleted,
-	// whose id the id sequence still names there (graphstore.LatestEvent), since the stamp appends
-	// no event.
+	// the delete writes and before any event, each receipt with what the settle left on its
+	// attempt's row under it (graphstore.QueueAttempted), and the event with what the empty body's
+	// index takes out of the store and what the node states right after message.deleted, whose id
+	// the id sequence still names there (graphstore.LatestEvent), since the stamp appends no event.
 	appended := make([]model.Event, 0, len(receipts)+1)
 	collect := func(event model.Event) { appended = append(appended, event) }
 	if err := store.RunWrite(r.Context(), tx, func(b *store.WriteBatch) error {
@@ -323,14 +364,16 @@ func (s *server) deleteMessageAs(w http.ResponseWriter, r *http.Request, actor m
 		}
 		queueDeletedPostSettlement(b, message.ID, messageAttemptsRead(pending))
 		graphstore.QueueNodes(b, messageNode)
-		for _, receipt := range receipts {
+		for index, receipt := range receipts {
 			if err := s.deps.Events.QueueAppend(b, receipt, collect); err != nil {
 				return err
 			}
+			graphstore.QueueAttempted(b, message.Author, graphstore.LatestEvent, graphstore.MessageAttempt(message.ID, pending[index].Attempt))
 		}
 		if err := s.queueLoggedEventOn(b, correction, logins, "message", message.ID, collect); err != nil {
 			return err
 		}
+		graphstore.QueueCaused(b, cleared, graphstore.LatestEvent)
 		graphstore.QueueCaused(b, messageNode, graphstore.LatestEvent)
 		return nil
 	}); err != nil {

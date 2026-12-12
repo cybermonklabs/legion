@@ -26,10 +26,10 @@ import { answerAskAnswers, answerIssueComments } from "../../__tests__/send-answ
 import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, REQUEST_DEADLINE_MS, requestTimeoutMessage } from "../../api/client";
 import {
-  dismissedThreadsQuery,
-  inboxQuery,
-  inboxThreadsQuery,
-  myRepliesCountQuery,
+  meInboxCountQuery,
+  meInboxDismissedQuery,
+  meInboxQuery,
+  openAsksQuery,
 } from "../../api/queries";
 import { DispatchQueryClient } from "../../api/query-client";
 import type {
@@ -38,7 +38,7 @@ import type {
   Comment,
   CreateCommentInput,
   InboxRow,
-  MyRepliesResponse,
+  MeInboxResponse,
 } from "../../api/types";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { replyRow } from "../threads/replies-fixture";
@@ -46,7 +46,7 @@ import { AskCard } from "./AskCard";
 import { AskThread, type AskThreadQuery } from "./AskThread";
 import { answerDraftsSignedIn } from "./answer-drafts";
 import { answeredAsk, installAskCardApiMocks, renderCard, thread } from "./ask-card-fixture";
-import { issueAsk } from "./inbox-fixture";
+import { issueAsk, oneReadAnswer } from "./inbox-fixture";
 import { type InboxListRow, rowId } from "./list-row";
 import {
   AskAnswerWritesContext,
@@ -140,8 +140,13 @@ function InboxWrites({
 
 const inboxNotRefreshed = `The Inbox has not refreshed. ${requestTimeoutMessage(REQUEST_DEADLINE_MS)}.`;
 
-function InboxAnswerRead({ read }: { read: () => Promise<InboxRow[]> }) {
-  useQuery({ ...inboxQuery(), queryFn: read });
+/** The one read's answer that lists nothing. */
+const emptyInbox: MeInboxResponse = oneReadAnswer([]);
+
+/** The one read's `inbox` state, the reader's own list, answered by `read`: the read an Inbox
+ *  Answer's landing reads again and holds its form through (`readInboxAfterSend`). */
+function InboxAnswerRead({ read }: { read: () => Promise<MeInboxResponse> }) {
+  useQuery({ ...meInboxQuery(), queryFn: read });
   return null;
 }
 
@@ -151,7 +156,7 @@ function InboxAnswerRead({ read }: { read: () => Promise<InboxRow[]> }) {
 async function answerWithEnter(
   answerAsk: (id: string, input: AnswerAskInput) => Promise<Ask>,
   user: UserEvent,
-  read?: () => Promise<InboxRow[]>,
+  read?: () => Promise<MeInboxResponse>,
   Recorded?: Commits<null>["Recorded"],
   open = answeredAsk({ answer: null, state: "open" })
 ) {
@@ -238,7 +243,7 @@ test("a press on the held Send sends nothing", async () => {
 test("a press on the held Send sends nothing once its answer has landed", async () => {
   const user = userEvent.setup();
   const out = Promise.withResolvers<Ask>();
-  const nextRead = Promise.withResolvers<InboxRow[]>();
+  const nextRead = Promise.withResolvers<MeInboxResponse>();
   const sent: AnswerAskInput[] = [];
   let reads = 0;
   const { send, view } = await answerWithEnter(
@@ -247,7 +252,7 @@ test("a press on the held Send sends nothing once its answer has landed", async 
       return out.promise;
     },
     user,
-    () => (reads++ === 0 ? Promise.resolve([]) : nextRead.promise)
+    () => (reads++ === 0 ? Promise.resolve(emptyInbox) : nextRead.promise)
   );
   try {
     await waitFor(() => expect(heldNotDisabled(send, "Answer")).toBe(true));
@@ -262,7 +267,7 @@ test("a press on the held Send sends nothing once its answer has landed", async 
     await user.click(send);
     expect(sent).toHaveLength(1);
 
-    await act(async () => nextRead.resolve([]));
+    await act(async () => nextRead.resolve(emptyInbox));
     await waitFor(() => expect(heldNotDisabled(send, "Answer")).toBe(false));
     expect(reads).toBe(2);
     expect(sent).toHaveLength(1);
@@ -279,13 +284,13 @@ test("an answered ask's pick goes when its card leaves after the Inbox's read, a
   answerDraftsSignedIn("alice");
   const user = userEvent.setup();
   const out = Promise.withResolvers<Ask>();
-  const nextRead = Promise.withResolvers<InboxRow[]>();
+  const nextRead = Promise.withResolvers<MeInboxResponse>();
   let reads = 0;
   const kept = () => window.sessionStorage.getItem("dispatch.draft:answer:ask-1");
   const { send, setAnswerVisible, view } = await answerWithEnter(
     () => out.promise,
     user,
-    () => (reads++ === 0 ? Promise.resolve([]) : nextRead.promise)
+    () => (reads++ === 0 ? Promise.resolve(emptyInbox) : nextRead.promise)
   );
   try {
     await act(async () => out.resolve(null as unknown as Ask));
@@ -294,7 +299,7 @@ test("an answered ask's pick goes when its card leaves after the Inbox's read, a
     expect(heldNotDisabled(send, "Answer")).toBe(true);
     expect(kept()).not.toBeNull();
 
-    await act(async () => nextRead.resolve([]));
+    await act(async () => nextRead.resolve(emptyInbox));
     await waitFor(() => expect(heldNotDisabled(send, "Answer")).toBe(false));
     expect(send.textContent).toBe("Answer");
     // The read the Inbox adopted drops the answered ask's row, and its card with it.
@@ -308,17 +313,17 @@ test("an answered ask's pick goes when its card leaves after the Inbox's read, a
 test("words typed after a bodyless answer lands survive leaving and returning to the card", async () => {
   const user = userEvent.setup();
   const out = Promise.withResolvers<Ask>();
-  const nextRead = Promise.withResolvers<InboxRow[]>();
+  const nextRead = Promise.withResolvers<MeInboxResponse>();
   let reads = 0;
   const { send, setAnswerVisible, view } = await answerWithEnter(
     () => out.promise,
     user,
-    () => (reads++ === 0 ? Promise.resolve([]) : nextRead.promise)
+    () => (reads++ === 0 ? Promise.resolve(emptyInbox) : nextRead.promise)
   );
   try {
     await act(async () => out.resolve(null as unknown as Ask));
     await waitFor(() => expect(reads).toBe(2));
-    await act(async () => nextRead.resolve([]));
+    await act(async () => nextRead.resolve(emptyInbox));
     await waitFor(() => expect(heldNotDisabled(send, "Answer")).toBe(false));
     const box = view.getByLabelText("Your answer");
     await user.click(box);
@@ -338,12 +343,12 @@ test("words typed after a bodyless answer lands survive leaving and returning to
 test("an Inbox Answer drawn again after its write landed and before the Inbox's read is adopted still reads Answer", async () => {
   const user = userEvent.setup();
   const out = Promise.withResolvers<Ask>();
-  const nextRead = Promise.withResolvers<InboxRow[]>();
+  const nextRead = Promise.withResolvers<MeInboxResponse>();
   let reads = 0;
   const { send, setAnswerVisible, view } = await answerWithEnter(
     () => out.promise,
     user,
-    () => (reads++ === 0 ? Promise.resolve([]) : nextRead.promise)
+    () => (reads++ === 0 ? Promise.resolve(emptyInbox) : nextRead.promise)
   );
   try {
     await act(async () => out.resolve(null as unknown as Ask));
@@ -354,7 +359,7 @@ test("an Inbox Answer drawn again after its write landed and before the Inbox's 
     const again = view.getByRole("button", { name: "Answer" });
     expect(again).not.toBe(send);
     expect(view.queryByRole("button", { name: "Ask back" })).toBeNull();
-    await act(async () => nextRead.resolve([]));
+    await act(async () => nextRead.resolve(emptyInbox));
   } finally {
     view.unmount();
   }
@@ -363,12 +368,12 @@ test("an Inbox Answer drawn again after its write landed and before the Inbox's 
 test("the answer's read hold, after the write lands, ends at the write deadline", async () => {
   jest.useFakeTimers();
   const out = Promise.withResolvers<Ask>();
-  const read = Promise.withResolvers<InboxRow[]>();
+  const read = Promise.withResolvers<MeInboxResponse>();
   let reads = 0;
   const { send, view } = await answerWithEnter(
     () => out.promise,
     userOnFakeClock(),
-    () => (reads++ === 0 ? Promise.resolve([]) : read.promise)
+    () => (reads++ === 0 ? Promise.resolve(emptyInbox) : read.promise)
   );
   try {
     await tick(20);
@@ -385,7 +390,7 @@ test("the answer's read hold, after the write lands, ends at the write deadline"
     expect(heldNotDisabled(send, "Answer")).toBe(false);
     expect(send).toHaveFocus();
     expect(view.getByText(inboxNotRefreshed)).toBeVisible();
-    await act(async () => read.resolve([]));
+    await act(async () => read.resolve(emptyInbox));
     await tick(20);
     expect(view.queryByText(inboxNotRefreshed)).not.toBeInTheDocument();
   } finally {
@@ -397,7 +402,7 @@ test("the answer's read hold, after the write lands, ends at the write deadline"
 test("an Inbox Answer remounted during its POST says Answering until the write succeeds", () =>
   onFakeClock(async () => {
     const post = Promise.withResolvers<Ask>();
-    const read = Promise.withResolvers<InboxRow[]>();
+    const read = Promise.withResolvers<MeInboxResponse>();
     // A bodiless success leaves the form mounted to show its label during the read.
     const written = null as unknown as Ask;
     const user = userOnFakeClock();
@@ -419,7 +424,7 @@ test("an Inbox Answer remounted during its POST says Answering until the write s
         return post.promise;
       },
       user,
-      () => (reads++ === 0 ? Promise.resolve([]) : read.promise),
+      () => (reads++ === 0 ? Promise.resolve(emptyInbox) : read.promise),
       commits.Recorded,
       open
     );
@@ -456,7 +461,7 @@ test("an Inbox Answer remounted during its POST says Answering until the write s
       expect(heldNotDisabled(send, "Answer")).toBe(true);
       expect(field.readOnly).toBe(true);
 
-      await act(async () => read.resolve([]));
+      await act(async () => read.resolve(emptyInbox));
       expect(notifications.held()).toBeGreaterThan(0);
       notifications.tell();
       await tick(20);
@@ -470,7 +475,7 @@ test("an Inbox Answer remounted during its POST says Answering until the write s
       view.unmount();
       await act(async () => {
         post.resolve(written);
-        read.resolve([]);
+        read.resolve(emptyInbox);
       });
     }
   }));
@@ -480,7 +485,7 @@ test.each(["read completes", "read deadline expires"] as const)(
   (mode) =>
     onFakeClock(async () => {
       const post = Promise.withResolvers<Ask>();
-      const read = Promise.withResolvers<InboxRow[]>();
+      const read = Promise.withResolvers<MeInboxResponse>();
       // A bodiless success leaves the button mounted while the Inbox reads again.
       const written = null as unknown as Ask;
       let reads = 0;
@@ -497,7 +502,7 @@ test.each(["read completes", "read deadline expires"] as const)(
         const { send, view } = await answerWithEnter(
           () => post.promise,
           userOnFakeClock(),
-          () => (reads++ === 0 ? Promise.resolve([]) : read.promise),
+          () => (reads++ === 0 ? Promise.resolve(emptyInbox) : read.promise),
           commits.Recorded
         );
         button = send;
@@ -516,7 +521,7 @@ test.each(["read completes", "read deadline expires"] as const)(
         send.dispatchEvent(new Event("end-read-hold"));
         notifications = holdNotifications();
         if (mode === "read completes") {
-          await act(async () => read.resolve([]));
+          await act(async () => read.resolve(emptyInbox));
           expect(notifications.held()).toBeGreaterThan(0);
         } else {
           await jump(REQUEST_DEADLINE_MS);
@@ -537,7 +542,7 @@ test.each(["read completes", "read deadline expires"] as const)(
         unmount?.();
         await act(async () => {
           post.resolve(written);
-          read.resolve([]);
+          read.resolve(emptyInbox);
         });
       }
     })
@@ -564,25 +569,17 @@ const ownReply: Comment = {
   ...commentDeliveryFields(),
 };
 
-const emptyReplies: MyRepliesResponse = {
-  as_of: "2026-10-12T00:00:00Z",
-  limit: 0,
-  offset: 0,
-  rows: [],
-  total: 0,
-};
-
 /** What Dispatch answers a reply to the ask with (`answerIssueComments`), called with the ask's
  *  issue and the comment the reply posts. */
 type ReplyAnswer = (issueKey: string, input: CreateCommentInput) => Promise<Comment>;
 
 /** Draws the settled ask's thread in the Inbox's reading column, on the row of the ask's thread,
- *  with the Inbox's reads a Send reads again (`readInboxAfterSend`): its asks, its threads, and
- *  the replies reads beside them. The first read of each answers at once; the asks' second read
- *  waits on `askRead` and every later one on `followUp`, and the threads' second waits on
- *  `threadRead`. `outside`, where given, is drawn beside the Inbox, under none of its writes.
- *  `createReply` answers every reply to the ask that a composer posts, the Inbox's and the one
- *  `outside` draws alike. */
+ *  with the Inbox's reads a Send reads again (`readInboxAfterSend`): the reads of the open asks,
+ *  the one read's `inbox` state, and the one read's Dismissed view and unread count beside them.
+ *  The first read of each answers at once; the open asks' second read waits on `askRead` and
+ *  every later one on `followUp`, and the one read's second waits on `threadRead`. `outside`,
+ *  where given, is drawn beside the Inbox, under none of its writes. `createReply` answers every
+ *  reply to the ask that a composer posts, the Inbox's and the one `outside` draws alike. */
 function renderInboxReply(
   createReply: ReplyAnswer,
   Recorded?: Commits<null>["Recorded"],
@@ -591,7 +588,7 @@ function renderInboxReply(
   answerIssueComments().mockImplementation((issueKey, input) => createReply(issueKey, input));
   const askRead = Promise.withResolvers<InboxRow[]>();
   const followUp = Promise.withResolvers<InboxRow[]>();
-  const threadRead = Promise.withResolvers<MyRepliesResponse>();
+  const threadRead = Promise.withResolvers<MeInboxResponse>();
   let askReads = 0;
   let threadReads = 0;
   let dismissedReads = 0;
@@ -599,7 +596,7 @@ function renderInboxReply(
   const replied: string[] = [];
   function InboxReads() {
     useQuery({
-      ...inboxQuery(),
+      ...openAsksQuery(),
       queryFn: () => {
         askReads += 1;
         if (askReads === 1) return Promise.resolve([]);
@@ -607,18 +604,18 @@ function renderInboxReply(
       },
     });
     useQuery({
-      ...inboxThreadsQuery(),
-      queryFn: () => (threadReads++ === 0 ? Promise.resolve(emptyReplies) : threadRead.promise),
+      ...meInboxQuery(),
+      queryFn: () => (threadReads++ === 0 ? Promise.resolve(emptyInbox) : threadRead.promise),
     });
     useInfiniteQuery({
-      ...dismissedThreadsQuery(),
+      ...meInboxDismissedQuery(),
       queryFn: async () => {
         dismissedReads += 1;
-        return emptyReplies;
+        return emptyInbox;
       },
     });
     useQuery({
-      ...myRepliesCountQuery(),
+      ...meInboxCountQuery(),
       queryFn: async () => {
         countReads += 1;
         return 0;
@@ -693,7 +690,7 @@ test.each([false, true])(
       expect(field).toHaveValue("");
       expect(field.readOnly).toBe(true);
 
-      await act(async () => threadRead.resolve(emptyReplies));
+      await act(async () => threadRead.resolve(emptyInbox));
       await waitFor(() => expect(field.readOnly).toBe(false));
       await user.type(field, "More");
       expect(field).toHaveValue("More");
@@ -738,7 +735,7 @@ test("an answered ask's Reply in an Inbox is held no longer at the write deadlin
     await act(async () => askRead.resolve([]));
     await tick(20);
     expect(view.getByText(inboxNotRefreshed)).toBeVisible();
-    await act(async () => threadRead.resolve(emptyReplies));
+    await act(async () => threadRead.resolve(emptyInbox));
     await tick(20);
     expect(view.queryByText(inboxNotRefreshed)).not.toBeInTheDocument();
   } finally {
@@ -797,7 +794,7 @@ test("an Inbox Reply remounted during its POST says Replying until the write suc
 
       await act(async () => {
         askRead.resolve([]);
-        threadRead.resolve(emptyReplies);
+        threadRead.resolve(emptyInbox);
       });
       expect(notifications.held()).toBeGreaterThan(0);
       notifications.tell();
@@ -813,7 +810,7 @@ test("an Inbox Reply remounted during its POST says Replying until the write suc
       await act(async () => {
         post.resolve(ownReply);
         askRead.resolve([]);
-        threadRead.resolve(emptyReplies);
+        threadRead.resolve(emptyInbox);
       });
     }
   }));
@@ -860,7 +857,7 @@ test.each(["read completes", "read deadline expires"] as const)(
         if (mode === "read completes") {
           await act(async () => {
             askRead.resolve([]);
-            threadRead.resolve(emptyReplies);
+            threadRead.resolve(emptyInbox);
           });
           expect(notifications.held()).toBeGreaterThan(0);
         } else {
@@ -883,7 +880,7 @@ test.each(["read completes", "read deadline expires"] as const)(
         await act(async () => {
           post.resolve(ownReply);
           askRead.resolve([]);
-          threadRead.resolve(emptyReplies);
+          threadRead.resolve(emptyInbox);
         });
       }
     })
@@ -895,7 +892,7 @@ test("the Inbox Reply waits for an offline read and its queued follow-up", async
   const { askRead, followUp, queryClient, reads, replied, threadRead, view } = renderInboxReply(
     async () => ownReply
   );
-  const queryKey = inboxQuery().queryKey;
+  const queryKey = openAsksQuery().queryKey;
   try {
     await waitFor(() => expect(reads()).toEqual([1, 1]));
     await waitFor(() => expect(queryClient.getQueryState(queryKey)?.fetchStatus).toBe("idle"));
@@ -919,7 +916,7 @@ test("the Inbox Reply waits for an offline read and its queued follow-up", async
     await waitFor(() => expect(reads()).toEqual([2, 2]));
     await act(async () => {
       askRead.resolve([]);
-      threadRead.resolve(emptyReplies);
+      threadRead.resolve(emptyInbox);
     });
     await waitFor(() => expect(reads()).toEqual([3, 2]));
     expect(heldNotDisabled(send, "Reply")).toBe(true);

@@ -282,7 +282,7 @@ test("a session's live view offers no Quote reply", async () => {
   const spies = [
     spyOn(api, "whoAmI").mockResolvedValue({ event_head: "0", kind: "user", login: "sami" }),
     spyOn(api, "listAgents").mockResolvedValue([sessionAgent]),
-    spyOn(api, "listAgentMessages").mockResolvedValue([]),
+    spyOn(api, "getAgentConversation").mockResolvedValue([]),
     spyOn(api, "getMyAgentState").mockResolvedValue({}),
     answerAgentStates().mockImplementation(async (_session, input) => ({
       cleared_before: input.cleared_before ?? undefined,

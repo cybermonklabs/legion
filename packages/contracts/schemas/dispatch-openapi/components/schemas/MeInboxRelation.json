@@ -1,0 +1,24 @@
+{
+  "properties": {
+    "at": {
+      "format": "date-time",
+      "type": "string"
+    },
+    "direction": {
+      "enum": [
+        "inbound",
+        "outbound"
+      ],
+      "type": "string"
+    },
+    "kind": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "kind",
+    "direction",
+    "at"
+  ],
+  "type": "object"
+}

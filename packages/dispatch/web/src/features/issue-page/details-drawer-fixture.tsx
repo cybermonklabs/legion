@@ -2,6 +2,7 @@ import { QueryClient } from "@tanstack/react-query";
 import { type ReactNode, useCallback, useState } from "react";
 import { createPortal } from "react-dom";
 
+import { openAsksQuery } from "../../api/queries";
 import { Margin } from "../margin/Margin";
 import { MarginProvider } from "../margin/margin-context";
 import { issue } from "../margin/margin-fixture";
@@ -21,7 +22,7 @@ export function detailsDrawerClient(): QueryClient {
     },
   });
   queryClient.setQueryData(["issue", issue.key], issue);
-  queryClient.setQueryData(["inbox"], []);
+  queryClient.setQueryData(openAsksQuery().queryKey, []);
   queryClient.setQueryData(["asks", issue.key], []);
   queryClient.setQueryData(["user-state"], {});
   queryClient.setQueryData(["comments", issue.key], []);

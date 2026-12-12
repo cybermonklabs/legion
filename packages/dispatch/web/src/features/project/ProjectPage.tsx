@@ -3,8 +3,12 @@ import type { ReactNode } from "react";
 
 import { Link, useNavigate } from "react-router-dom";
 
-import { api } from "../../api/client";
-import { projectArchitectureSourcesQuery, projectsQuery, whoAmIQuery } from "../../api/queries";
+import {
+  openAsksQuery,
+  projectArchitectureSourcesQuery,
+  projectsQuery,
+  whoAmIQuery,
+} from "../../api/queries";
 import { QueryError } from "../../components/QueryError";
 import { type TabDefinition, Tabs } from "../../components/Tabs";
 import { AddressRedirect, usePageAddress } from "../../lib/page-address";
@@ -71,9 +75,9 @@ export function ProjectPage(): ReactNode {
   );
   const route = parseProjectPath(address.pathname, address.search);
   const projectKey = route?.project;
-  const inbox = useQuery({
-    queryKey: ["inbox", projectKey],
-    queryFn: () => api.getInbox(projectKey),
+  // The project's own open asks, which its Blocked on you pill counts.
+  const openAsks = useQuery({
+    ...openAsksQuery(projectKey ?? ""),
     enabled: projectKey !== undefined,
   });
   // Whose questions the pill counts, read as every other surface that counts work waiting on
@@ -187,7 +191,11 @@ export function ProjectPage(): ReactNode {
         {/* The reader's own questions on this project, and no credential request: the pending
             list is global (a request belongs to no project), so counting one here would make
             this project's number partly about another page. */}
-        <BlockedOnYou asks={inbox.data ?? []} className="shrink-0 md:order-last" viewer={viewer} />
+        <BlockedOnYou
+          asks={openAsks.data ?? []}
+          className="shrink-0 md:order-last"
+          viewer={viewer}
+        />
         <div aria-hidden className="basis-full md:hidden" />
         <div className="flex max-w-full flex-wrap items-center gap-x-3 gap-y-1">
           <Tabs

@@ -59,10 +59,9 @@ export const ROUTES = [
     module: "route-redirect.tsx",
     component: "RouteRedirect",
     load: "eager",
-    redirectTo: "/?type=comment%2Cmessage",
-    // The Replies page is the Inbox's comment and message threads now, and an old link lands on
-    // them. Its screen is the Inbox's, so its visit keeps the start the Inbox is timed from
-    // (`visitStart`).
+    redirectTo: "/?type=reply",
+    // The Replies address opens the Inbox with only Threads selected. Its screen is the
+    // Inbox's, so its visit keeps the start the Inbox is timed from (`visitStart`).
     screen: "inbox",
   },
   {

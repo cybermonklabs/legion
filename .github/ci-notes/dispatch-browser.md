@@ -248,7 +248,11 @@ dispatch, dev-oidc-issuer, requestseed and natsd; a second build names the broke
 rather than left to the runner's default, so each binary is static by construction: the
 shard and alone jobs run them in a container of this repository's own image, and a
 binary with a PT_INTERP has a glibc there to disagree with. They are written under
-$RUNNER_TEMP, so the checkout stays clean.
+$RUNNER_TEMP, so the checkout stays clean. The server is stamped with this checkout's
+commit, as e2e/run-server.sh stamps the build it makes when no binary is given (its
+comment says why a server must carry one). -ldflags reaches every binary of the build,
+and -X sets main.buildCommit only where a main package declares it: cmd/dispatch alone,
+since the linker passes over a name a binary does not have.
 
 `-ldflags='-s -w'` leaves out the symbol table and the DWARF debug information, which no
 leg reads: a panic's stack trace still names each function, file and line (Go keeps its own
@@ -1467,7 +1471,7 @@ the job budget's section counts.
 
 ## Multiprocess cache
 
-go-envoy-test, restored only: this job's `go build -o ./dispatch-e2e ./cmd/dispatch` builds with
+go-envoy-test, restored only: this job's build of the Dispatch server runs with
 cgo on, as go-envoy-test's fill does, so that family's entry holds its closure. Measured in the
 4-CPU build-cluster pod of .github/ci-notes/ci-caches.md#the-go-browser-binaries-family (main
 1cd586b462b): 6.2 s and 1 compile on a go-envoy-test entry, against 26.7 s and 250 compiles on a
@@ -1546,7 +1550,9 @@ budget above re-derives from the first runs after that change.
 
 run-server.sh builds it too, inside the harness's boot wait for each server
 (e2e/harness-start.ts, bounded by the listener's bootMs); built here, both servers find it
-current and start in seconds.
+current and start in seconds. It is stamped with this checkout's commit, as run-server.sh
+stamps its own build (whose comment says why a server must carry one), so that build finds
+it current rather than linking again.
 
 ## Chromium install
 
@@ -1711,8 +1717,9 @@ runs, makes both (packages/dispatch/package.json).
 ## Embedder server
 
 run-server.sh builds it too, inside the harness's boot wait; built here, the server
-finds it current and starts in seconds. The name carries the lane to distinguish it from the
-multiprocess job's step that builds the same binary.
+finds it current and starts in seconds, stamped with this checkout's commit as the
+multiprocess job's step of the same build is. The name carries the lane to distinguish it from
+the multiprocess job's step that builds the same binary.
 
 ## Ask card
 
@@ -1746,7 +1753,7 @@ The job's budget is 4 + 5 + 2 + 2 + 2 min plus 171 s and 120 s = 19 min 51 s -> 
 
 ## Ask card server
 
-run-server.sh builds it too, inside the harness's boot wait; built here, the server finds it current and starts in seconds.
+run-server.sh builds it too, inside the harness's boot wait; built here, the server finds it current and starts in seconds, stamped with this checkout's commit as the multiprocess and embedder jobs' steps of the same build are.
 The name carries the lane to distinguish this server build in the logs from the multiprocess and embedder jobs' builds of the same binary.
 
 ## Ask card rows
@@ -1851,8 +1858,8 @@ The browser step's bound is 4 minutes, and with the two Bazel steps the job's su
 ## Visual cache
 
 go-envoy-test, restored only, for the reason the two-process job's step of this name gives:
-this job's run-server.sh builds the Dispatch server with `go build -o ./dispatch-e2e
-./cmd/dispatch`, cgo on, the same build. It saves none.
+this job's run-server.sh builds the Dispatch server with cgo on, the same build. It saves
+none.
 
 ## Visual contracts
 

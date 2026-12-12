@@ -4,6 +4,11 @@ In this file, a path is from `packages/dispatch` where that directory holds it a
 
 ## Acceptance drivers
 
+`e2e/acceptance/one-inbox-callers.sh` checks callers of the reads that the Inbox and conversation reads replaced.
+Its `callers` section checks the search against planted reads and sends.
+The expert-path timing tests keep historical request-log inputs in `e2e/__tests__/expert-path-timing-{bound,delivery,press,source}-cases.ts`.
+The search exempts those exact data-module paths, not the tests that import them.
+
 `e2e/acceptance/block-graph.sh` drives the block graph end to end against a running server, as an
 agent sees it, through the HTTP API and the real `dispatch` CLI
 (`packages/envoy-client/bin/dispatch.ts`, run in an environment the script builds, so a calling

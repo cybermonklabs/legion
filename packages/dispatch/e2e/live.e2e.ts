@@ -170,7 +170,10 @@ test("live: a message on another issue reads neither the Inbox nor the pinned li
   page.on("request", (request) => {
     if (request.method() !== "GET") return;
     const url = new URL(request.url());
-    if (url.pathname === "/api/v1/inbox") inboxReads += 1;
+    // The Inbox's reads: the one read, whichever state, and the open asks.
+    if (url.pathname === "/api/v1/me/inbox" || url.pathname === "/api/v1/asks/open") {
+      inboxReads += 1;
+    }
     if (url.pathname === "/api/v1/issues" && url.searchParams.get("pinned") === "true") {
       pinnedReads += 1;
     }

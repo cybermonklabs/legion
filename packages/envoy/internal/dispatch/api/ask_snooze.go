@@ -2,12 +2,15 @@ package api
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/failpoint"
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -78,9 +81,9 @@ func (s *server) putAskSnooze(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer tx.Rollback(r.Context())
-	stored, event, err := s.snoozeAskIn(r.Context(), tx, actor, askID, snoozedUntil)
+	stored, event, at, err := s.snoozeAskIn(r.Context(), tx, actor, askID, snoozedUntil)
 	if err == nil {
-		err = s.commitAskSnooze(r.Context(), tx, event)
+		err = s.announceAskSnooze(r.Context(), tx, event, at)
 	}
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -91,11 +94,12 @@ func (s *server) putAskSnooze(w http.ResponseWriter, r *http.Request) {
 
 // snoozeAskIn folds, in tx, the ask askID names away from actor's Inbox until snoozedUntil,
 // replacing the snooze it held, and answers the snooze as stored and, where it moved, the event
-// that announces it (askSnoozeEvent), for its caller to append: the work of PUT
-// /api/v1/me/asks/{id}/snooze and of an ask mark's write under /api/v2 once each has read the
-// moment. A moment that has passed is 400 SNOOZE_INPUT and an ask that does not exist 404
-// NOT_FOUND, each writing nothing.
-func (s *server) snoozeAskIn(ctx context.Context, tx pgx.Tx, actor model.Actor, askID string, snoozedUntil time.Time) (time.Time, *model.Event, error) {
+// that announces it (askSnoozeEvent) with the snoozed tuple the write states from actor's node
+// (inboxEvent), for its caller to append, and the transaction's now(), the moment that node is
+// made at: the work of PUT /api/v1/me/asks/{id}/snooze and of an ask mark's write under /api/v2
+// once each has read the moment. A moment that has passed is 400 SNOOZE_INPUT and an ask that does
+// not exist 404 NOT_FOUND, each writing nothing.
+func (s *server) snoozeAskIn(ctx context.Context, tx pgx.Tx, actor model.Actor, askID string, snoozedUntil time.Time) (time.Time, *inboxEvent, time.Time, error) {
 	// A snooze that has already passed would fold nothing away, so it is refused. "Passed" is
 	// judged against the database's now(), in the statement that reads the ask: each process's
 	// host keeps its own clock, and the Inbox compares a snooze with now when it reads it. The
@@ -113,43 +117,59 @@ func (s *server) snoozeAskIn(ctx context.Context, tx pgx.Tx, actor model.Actor, 
 	var future bool
 	var project *string
 	if err := tx.QueryRow(ctx, `select $2::timestamptz > now(), (`+askProjectRead+`)`, askID, snoozedUntil).Scan(&future, &project); err != nil {
-		return time.Time{}, nil, err
+		return time.Time{}, nil, time.Time{}, err
 	}
 	if !future {
-		return time.Time{}, nil, errorf(apicode.SnoozeInput, "snoozed_until must be in the future")
+		return time.Time{}, nil, time.Time{}, errorf(apicode.SnoozeInput, "snoozed_until must be in the future")
 	}
 	if project == nil {
-		return time.Time{}, nil, errorf(apicode.NotFound, "no ask %s", askID)
+		return time.Time{}, nil, time.Time{}, errorf(apicode.NotFound, "no ask %s", askID)
 	}
 	if err := store.LockOwner(ctx, tx, store.ProjectOwner(*project)); err != nil {
-		return time.Time{}, nil, err
+		return time.Time{}, nil, time.Time{}, err
 	}
 	// The ask is selected rather than its id inserted, so an ask gone since that read stores
-	// nothing and reads as absent - a 404 - instead of the foreign key's 500. previous is read
-	// from the statement's own snapshot, before the write, so a snooze to the moment the row
-	// already holds is known to move nothing.
+	// nothing and reads as absent - a 404 - instead of the foreign key's 500. previous is the row
+	// as it stands once locked `for no key update`, which the insert's own select reads before it
+	// writes (the join), so it is the version the conflict arm then compares with and updates: a
+	// snooze another request committed after this statement's snapshot was taken is waited for and
+	// read, rather than the snapshot's older row, so a snooze to the moment the row already holds is
+	// known to move nothing and every other one states its tuple. A snooze that moves the row marks
+	// it at its snoozed_until, the moment of its snoozed tuple (decision 13), where the mark fits the
+	// store ($4, markFits); one that moves nothing leaves the row's marker as it was, since it states
+	// no tuple.
 	var stored, previous *time.Time
+	var ask *string
+	var at time.Time
 	if err := tx.QueryRow(ctx, `
 		with previous as (
 			select snoozed_until from user_ask_snooze where login = $1 and ask_id = $2
+			for no key update
 		), snoozed as (
-			insert into user_ask_snooze (login, ask_id, snoozed_until)
-			select $1, id, $3::timestamptz from asks where id = $2
-			on conflict (login, ask_id) do update set snoozed_until = excluded.snoozed_until
-			returning snoozed_until
+			insert into user_ask_snooze (login, ask_id, snoozed_until, tuples_stored_at)
+			select $1, a.id, $3::timestamptz, case when $4::boolean then $3::timestamptz end
+			from asks a left join previous on true
+			where a.id = $2
+			on conflict (login, ask_id) do update set
+				snoozed_until = excluded.snoozed_until,
+				tuples_stored_at = case when user_ask_snooze.snoozed_until is distinct from excluded.snoozed_until
+				                        then excluded.tuples_stored_at else user_ask_snooze.tuples_stored_at end
+			returning snoozed_until, ask_id::text
 		)
-		select (select snoozed_until from snoozed), (select snoozed_until from previous)
-	`, model.CanonicalLogin(actor.ID), askID, snoozedUntil).Scan(&stored, &previous); err != nil {
-		return time.Time{}, nil, err
+		select (select snoozed_until from snoozed), (select snoozed_until from previous), (select ask_id from snoozed), now()
+	`, model.CanonicalLogin(actor.ID), askID, snoozedUntil, markFits(actor)).Scan(&stored, &previous, &ask, &at); err != nil {
+		return time.Time{}, nil, time.Time{}, err
 	}
 	if stored == nil {
-		return time.Time{}, nil, errorf(apicode.NotFound, "no ask %s", askID)
+		return time.Time{}, nil, time.Time{}, errorf(apicode.NotFound, "no ask %s", askID)
 	}
 	if previous != nil && previous.Equal(*stored) {
-		return *stored, nil, nil
+		return *stored, nil, at, nil
 	}
-	event := askSnoozeEvent(actor, *project)
-	return *stored, &event, nil
+	return *stored, &inboxEvent{
+		event: askSnoozeEvent(actor, *project),
+		marks: []graphstore.Tuple{personMark(actor, graphstore.TupleSnoozed, graphstore.KindAsk, *ask, *stored, true, graphstore.LatestEvent)},
+	}, at, nil
 }
 
 // DELETE /api/v1/me/asks/{id}/snooze
@@ -169,9 +189,9 @@ func (s *server) deleteAskSnooze(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer tx.Rollback(r.Context())
-	event, err := s.unsnoozeAskIn(r.Context(), tx, actor, askID)
+	event, at, err := s.unsnoozeAskIn(r.Context(), tx, actor, askID)
 	if err == nil {
-		err = s.commitAskSnooze(r.Context(), tx, event)
+		err = s.announceAskSnooze(r.Context(), tx, event, at)
 	}
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -180,37 +200,57 @@ func (s *server) deleteAskSnooze(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
-// unsnoozeAskIn ends, in tx, actor's snooze of the ask askID names, and answers the event that
-// announces it where there was one: the work of DELETE /api/v1/me/asks/{id}/snooze and of an ask
-// mark's write under /api/v2 that writes snoozed_until null. Un-snoozing a row that is not snoozed
-// is the state the caller asked for, so it is no refusal, and it announces nothing.
-func (s *server) unsnoozeAskIn(ctx context.Context, tx pgx.Tx, actor model.Actor, askID string) (*model.Event, error) {
+// unsnoozeAskIn ends, in tx, actor's snooze of the ask askID names, and answers, where there was
+// one, the event that announces it with the retraction of its snoozed tuple at the moment of the
+// delete (inboxEvent), and the transaction's now(), the moment the person node of that retraction
+// is made at: the work of DELETE /api/v1/me/asks/{id}/snooze and of an ask mark's write under
+// /api/v2 that writes snoozed_until null. Un-snoozing a row that is not snoozed is the state the
+// caller asked for, so it is no refusal, and it announces nothing.
+func (s *server) unsnoozeAskIn(ctx context.Context, tx pgx.Tx, actor model.Actor, askID string) (*inboxEvent, time.Time, error) {
 	// The ask's project's owner lock before the row, as snoozeAskIn takes it. An ask that does not
 	// exist holds no snooze to end.
 	var project *string
 	if err := tx.QueryRow(ctx, `select (`+askProjectRead+`)`, askID).Scan(&project); err != nil || project == nil {
-		return nil, err
+		return nil, time.Time{}, err
 	}
 	if err := store.LockOwner(ctx, tx, store.ProjectOwner(*project)); err != nil {
-		return nil, err
+		return nil, time.Time{}, err
 	}
-	removed, err := tx.Exec(ctx, `
+	var ask string
+	var at time.Time
+	err := tx.QueryRow(ctx, `
 		delete from user_ask_snooze where login = $1 and ask_id = $2
-	`, model.CanonicalLogin(actor.ID), askID)
-	if err != nil || removed.RowsAffected() == 0 {
-		return nil, err
+		returning ask_id::text, now()
+	`, model.CanonicalLogin(actor.ID), askID).Scan(&ask, &at)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, time.Time{}, nil
 	}
-	event := askSnoozeEvent(actor, *project)
-	return &event, nil
+	if err != nil {
+		return nil, time.Time{}, err
+	}
+	return &inboxEvent{
+		event: askSnoozeEvent(actor, *project),
+		marks: []graphstore.Tuple{personMark(actor, graphstore.TupleSnoozed, graphstore.KindAsk, ask, at, false, graphstore.LatestEvent)},
+	}, at, nil
 }
 
-// commitAskSnooze ends a snooze's or an un-snooze's own transaction: it appends event in tx where
-// the write moved anything, commits, and publishes the event.
-func (s *server) commitAskSnooze(ctx context.Context, tx pgx.Tx, event *model.Event) error {
+// announceAskSnooze ends a snooze's or an un-snooze's own transaction: where the write moved
+// anything it appends event's event in tx, and its marks, the snoozed tuple or its retraction the
+// write states, caused by graphstore.LatestEvent, under that event (graphstore.QueueFromPerson),
+// in one batch whose person node is made at at, the transaction's now(); the failure point between
+// the snooze's row and the mark (failpoint.AskSnooze) is decided before the batch is sent and
+// queued between the two. It then commits and publishes the event. An ask mark's write under
+// /api/v2 appends the same event and marks with its other marks' (writeMarksIn).
+func (s *server) announceAskSnooze(ctx context.Context, tx pgx.Tx, event *inboxEvent, at time.Time) error {
 	if event == nil {
 		return tx.Commit(ctx)
 	}
-	written, err := s.appendEvent(ctx, tx, *event)
+	fails := failpoint.Planned(ctx, failpoint.AskSnooze)
+	written, err := s.appendEventThen(ctx, tx, event.event, func(b *store.WriteBatch) error {
+		failpoint.Queue(b, fails)
+		graphstore.QueueFromPerson(b, at, event.marks)
+		return nil
+	})
 	if err == nil {
 		err = tx.Commit(ctx)
 	}

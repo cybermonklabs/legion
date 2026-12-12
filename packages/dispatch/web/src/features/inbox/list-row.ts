@@ -1,12 +1,11 @@
 /**
  * What a row of the Inbox is, now that the list holds two kinds of them.
  *
- * Every Inbox helper used to be typed on `InboxRow`, the open ask the server lists. The list
- * also holds the reader's own threads - a reply somebody wrote where they wrote, and an agent's
- * answer to a message they sent - which are `MyReplyRow`s from another route entirely. The two
- * share nothing but the fields the list sorts, groups, filters and draws by, so those fields are
- * read through the accessors below and nowhere else: the bar's counts, the grouping, the sort,
- * the selection and the row itself all ask the same seven questions of whichever row they hold.
+ * A row is an open ask (`InboxRow`) or one of the reader's own threads - a reply somebody wrote
+ * where they wrote, or an agent's answer to a message they sent - a `MyReplyRow`. The two share
+ * nothing but the fields the list sorts, groups, filters and draws by, so those fields are read
+ * through the accessors below and nowhere else: the bar's counts, the grouping, the sort, the
+ * selection and the row itself all ask the same seven questions of whichever row they hold.
  */
 
 import type { InboxThreadKind } from "@legion/contracts";
@@ -118,13 +117,11 @@ export function rowAssignee(row: InboxListRow, viewer: string): string | null {
   return row.kind === "ask" ? askWaitingOnPerson(row.ask) : viewer;
 }
 
-/** What type of row this is, as the Type filter, the Type grouping and the row's own icon name
- *  it (`INBOX_THREAD_TYPES`): the type of the item the row starts from. An ask is a decision when
- *  it was written as a document's typed block, an approval when it is a document review, and a
- *  question otherwise - today's `askKind` rule, which named the row's badge before it named its
- *  icon. A thread takes the type of the item it starts from (`threadType`): an ask's thread its
- *  ask's, else a comment thread, an issue message thread or a message the reader sent an agent
- *  session. */
+/** The server type of the item the row starts from. An ask is a decision when it was written
+ *  as a document's typed block, an approval when it is a document review, and a question
+ *  otherwise. A thread keeps its root's type (`threadType`). The row icon keeps that type's
+ *  glyph and data attribute; `inboxFilterType` combines comment, issue-message and Agent threads for
+ *  filtering, grouping and labels. */
 export function rowType(row: InboxListRow): InboxThreadType {
   if (row.kind === "thread") return threadType(row.thread);
   if (isDecisionAsk(row.ask)) return "decision";

@@ -80,7 +80,7 @@ test("a row wears its marks without overlap, shows its issue key whole, and the 
   for (const row of geometry) {
     const seeded = byId.get(row.id);
     expect(seeded, row.id).toBeDefined();
-    expect(row.kind, row.id).toBe(seeded?.type);
+    expect(row.kind, row.id).toBe(seeded?.iconType ?? seeded?.type);
     expect(row.icon, row.id).not.toBeNull();
     lefts.add(Math.round(row.icon?.left ?? -1));
     expect((row.icon?.left ?? 0) < (row.title?.left ?? 0), row.id).toBe(true);

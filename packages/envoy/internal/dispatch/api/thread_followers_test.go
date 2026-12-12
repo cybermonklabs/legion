@@ -324,6 +324,43 @@ func TestTheThreadFollowersReadListsEachSessionTheThreadReachesToTheSharedToken(
 	}
 }
 
+// The downward walk of a legacy nested thread includes a writer at MaxDepth but not one a reply
+// deeper. Both followers routes list the bounded writer, not an empty session from the cut row.
+// Neither writer has a document or spec credit that could reach it outside the thread walk.
+func TestTheThreadFollowersReadListsOnlyWritersWithinTheDepthBound(t *testing.T) {
+	t.Parallel()
+	f := newAnswersFixture(t)
+	root := f.comment(t, map[string]any{"body": "Which day do we cut the release?"}, "alice")
+	ctx := context.Background()
+	deepest := root
+	for depth := 1; depth <= threadreach.MaxDepth+1; depth++ {
+		kind, author := "user", "alice"
+		switch depth {
+		case threadreach.MaxDepth:
+			kind, author = "session", answersSession
+		case threadreach.MaxDepth + 1:
+			kind, author = "session", answersOther
+		}
+		if err := f.database.Pool.QueryRow(ctx, `
+			insert into comments (issue_key, author, body, reply_to)
+			values ($1, jsonb_build_object('kind', $2::text, 'id', $3::text), 'A legacy nested reply.', $4)
+			returning id::text
+		`, f.issue, kind, author, deepest).Scan(&deepest); err != nil {
+			t.Fatalf("seed a nested reply at depth %d: %v", depth, err)
+		}
+	}
+
+	want := []commentThreadFollower{{SessionID: answersSession, How: threadreach.HowWriter}}
+	for _, version := range []string{"/api/v1", "/api/v2"} {
+		if got := f.threadFollowersOf(t, version, root); !slices.EqualFunc(got, want, func(got, want commentThreadFollower) bool {
+			return got.SessionID == want.SessionID && got.How == want.How
+		}) {
+			t.Errorf("%s/comments/%s/followers lists %+v, want %+v: the writer beyond the depth bound and the cut row name no follower",
+				version, root, got, want)
+		}
+	}
+}
+
 // The followers read refuses, on both versions, a comment in an ask's thread with 409 ASK_THREAD
 // naming the ask's followers route, and a comment no row holds with 404 COMMENT_NOT_FOUND. Once the
 // comment's project is private and the shared token does not read it, a comment of it, one in an

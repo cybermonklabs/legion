@@ -6,7 +6,6 @@
  * page's address imports that module and not this one.
  */
 import { shortSessionId } from "@legion/contracts/actor-label";
-import { INBOX_THREAD_TYPES } from "@legion/contracts/dispatch-api-constants";
 import { decodeBlockId } from "@legion/contracts/dispatch-block-ref";
 import { hasControlCharacter, itemFromSearch } from "@legion/contracts/dispatch-href";
 import {
@@ -19,7 +18,7 @@ import type { DOMOutputSpec } from "@legion/proof-editor/display";
 
 import type { ArtifactOwner } from "../../api/client";
 import { dispatchOrigins } from "../../api/origins";
-import type { Artifact } from "../../api/types";
+import type { Artifact, InboxThreadType } from "../../api/types";
 import { addressPath } from "../../lib/page-address";
 import { agentsAddress } from "../agents/agent-search";
 import { artifactSlugPattern } from "./artifact-slug";
@@ -117,6 +116,15 @@ export const NO_FILTER_VALUE = "none";
 export const INBOX_PRIORITY_VALUES = ["P0", "P1", "P2", "P3", NO_FILTER_VALUE] as const;
 export const INBOX_URGENCY_VALUES = [...ASK_URGENCIES, NO_FILTER_VALUE] as const;
 
+/** The Type filter's four values, in display order. Threads keeps `reply` in the address. */
+export const INBOX_TYPE_VALUES = ["question", "decision", "approval", "reply"] as const;
+export type InboxFilterType = (typeof INBOX_TYPE_VALUES)[number];
+
+/** Comment, issue-message and Agent threads share one filter value; ask types stay distinct. */
+export function inboxFilterType(type: InboxThreadType): InboxFilterType {
+  return type === "comment" || type === "message" || type === "agent" ? "reply" : type;
+}
+
 /** Each filter field's vocabulary, the one table both the address and the Filter panel read:
  *  the words the address keeps for the field (`features/inbox/inbox-route.ts` drops any other,
  *  which would match no row), and the values the field's control lists, in that order. `project`
@@ -127,7 +135,7 @@ export const INBOX_FILTER_VOCABULARY: Readonly<
 > = {
   priority: INBOX_PRIORITY_VALUES,
   project: undefined,
-  type: INBOX_THREAD_TYPES,
+  type: INBOX_TYPE_VALUES,
   urgency: INBOX_URGENCY_VALUES,
 };
 

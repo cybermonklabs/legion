@@ -15,7 +15,8 @@ import (
 
 // text_rewrites.go reads the `rewrite` every read of an ask carries (model.TextRewrite). It is
 // read beside the rest of what a read attaches, never by a write, never into an event payload,
-// and never at a cut (queueAskReadDetails, loadAskEditsAndRewrite):
+// and never at a cut (queueAskReadDetails, loadAskEditsAndRewrite, and GET /api/v1/me/inbox's one
+// statement, meInboxPageReads):
 //
 //   - A rewritten ask's comes from its newest ask.edited, where that edit is a rewrite; an edit
 //     after the rewrite that is no rewrite of its own leaves the wording the agent's again, and
@@ -165,20 +166,30 @@ func applyAskRewrites(asks []*model.Ask, rewrites map[string]model.TextRewrite) 
 func scanAskRewrites(rows pgx.Rows, bound time.Duration, into map[string]model.TextRewrite) error {
 	defer rows.Close()
 	for rows.Next() {
-		var row askRewriteRow
-		if err := rows.Scan(&row.id, &row.editedAt, &row.previous, &row.rewrite, &row.state, &row.startedAt,
-			&row.finishedAt, &row.runOriginal, &row.reason, &row.fresh); err != nil {
+		if err := scanAskRewrite(rows, bound, into); err != nil {
 			return err
-		}
-		rewrite, err := row.textRewrite(bound)
-		if err != nil {
-			return err
-		}
-		if rewrite != nil {
-			into[row.id] = *rewrite
 		}
 	}
 	return rows.Err()
+}
+
+// scanAskRewrite reads one row of askRewritesStatement, whose bound was bound, into into by ask id:
+// a row the statement answered, or a record of it that GET /api/v1/me/inbox's one statement
+// answered (meInboxPageReads).
+func scanAskRewrite(source pgx.Row, bound time.Duration, into map[string]model.TextRewrite) error {
+	var row askRewriteRow
+	if err := source.Scan(&row.id, &row.editedAt, &row.previous, &row.rewrite, &row.state, &row.startedAt,
+		&row.finishedAt, &row.runOriginal, &row.reason, &row.fresh); err != nil {
+		return err
+	}
+	rewrite, err := row.textRewrite(bound)
+	if err != nil {
+		return err
+	}
+	if rewrite != nil {
+		into[row.id] = *rewrite
+	}
+	return nil
 }
 
 // askRewriteRow is one row of askRewritesStatement.

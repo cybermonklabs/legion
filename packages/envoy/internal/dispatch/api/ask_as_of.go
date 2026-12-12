@@ -79,27 +79,10 @@ func (s *server) issueAsksAtTheCut(ctx context.Context, asks []model.Ask, rows [
 	return s.threadsAtTheCut(ctx, threads, places, trees)
 }
 
-// openAsksAtTheCut names what open asks at a cut leave out of each of asks: the person an ask
-// waits on, where it rests on a project default that the records at the cut do not give (reason
-// D). The answer's as_of and each ask's age count from the cut in the read itself (listOpenAsks).
-// Each ask is open at the cut, where the record gives its question and its urgency (the comment of
-// the route's entry in asof.AbsentFields says why), so neither is left out.
-func openAsksAtTheCut(ctx context.Context, asks []openAsk) {
-	if _, atCut := asof.CutFrom(ctx); !atCut {
-		return
-	}
-	at := elementsOf("/asks")
-	for index := range asks {
-		if asks[index].WaitingOnPerson == "" {
-			leaveOut(ctx, at(index)+"/waiting_on_person")
-		}
-	}
-}
-
 // inboxAtTheCut names what the inbox at a cut leaves out of each of rows (decision 10): the
 // caller's snooze, which keeps no history, the fields of askFieldsAtTheCut, and of the row's
 // thread what threadsAtTheCut names. trees is whether the rows carry display trees.
-func (s *server) inboxAtTheCut(ctx context.Context, rows []inboxAsk, trees bool) error {
+func (s *server) inboxAtTheCut(ctx context.Context, rows []openAskRow, trees bool) error {
 	if _, atCut := asof.CutFrom(ctx); !atCut {
 		return nil
 	}

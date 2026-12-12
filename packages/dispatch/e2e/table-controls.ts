@@ -1387,23 +1387,16 @@ function faultAddress(fault: (typeof PRIORITY_FAULTS)[number], count: number): s
 }
 
 /** The narrowings each page that keeps them in its address is read under, as the address writes
- *  them, in the order a row takes them: the first one, two, three or all six, each one chip.
- *  Every page keeps its bar under all six, and the seed keeps rows under the first three. The
- *  Inbox keeps every row under all six: each of its asks is a question on CORE, and its one
- *  thread a comment thread on CORE. The Board narrows by every label it names at once and each
+ *  them, in the order a row takes them: the first one, two, three or every narrowing, each one
+ *  chip. The seed keeps rows under the first three. The Inbox keeps every row under its five:
+ *  each ask is a question on CORE, and its one thread is a comment thread on CORE.
+ *  The Board narrows by every label it names at once and each
  *  seeded issue carries one, so its last two leave it no card; a priority's own issue has no ask,
  *  so `needs-you` leaves its table no row; the Agents page's role and the Delivery page's last four
  *  name nothing the seed holds; no reading of a bar needs a row. The search bar keeps its
  *  narrowings in its dialog, and an issue's Artifacts tab has none but its words (`narrowBar`). */
 const BAR_NARROWINGS: Partial<Record<SurfaceName, readonly string[]>> = {
-  Inbox: [
-    "type=question",
-    "type=comment",
-    "type=decision",
-    "type=approval",
-    "type=agent",
-    "project=CORE",
-  ],
+  Inbox: ["type=question", "type=reply", "type=decision", "type=approval", "project=CORE"],
   "project List": [
     "needs-you=1",
     "label=frontend",
@@ -1448,13 +1441,12 @@ const BAR_NARROWINGS: Partial<Record<SurfaceName, readonly string[]>> = {
   ],
 };
 
-/** The Inbox's six, as a reader picks them from its Filter panel: a field, and its option. */
+/** The Inbox's five narrowings: four Type entries and one project. */
 const INBOX_PICKS: readonly (readonly [string, RegExp])[] = [
   ["type", /^Question,/],
-  ["type", /^Comment,/],
+  ["type", /^Threads,/],
   ["type", /^Decision,/],
   ["type", /^Approval,/],
-  ["type", /^Agent message,/],
   ["project", /^CORE,/],
 ];
 
@@ -2010,7 +2002,7 @@ export async function expectOneBarOn(
   // `narrowBar` reads that the bar stands for exactly the narrowings it put on, at this width,
   // before the bar is measured under them: the trigger's count, or - on the priorities table,
   // which has no trigger and filters four columns - its chips, with the N of its `+N more`.
-  const wanted = name === "priorities page" ? 4 : 6;
+  const wanted = name === "priorities page" ? 4 : INBOXES.includes(name) ? INBOX_PICKS.length : 6;
   const on = await narrowBar(page, name, scene, surface, wanted, phone, where, spot);
   await expectOneBar(page, name, surface.row, `${where}, ${on}`, spot?.under(on));
   if (phone && name === "priorities page") {
@@ -2726,12 +2718,18 @@ export async function expectBarDesign(
     );
   }
 
-  // Six at 1280x800 (the search bar's four), three at the phone width: in the wide layout the
-  // chips that do not fit stand behind one `+N more`, and in the narrow one none stands in the
+  // Up to six at 1280x800 (five on the Inbox, four on search), three at the phone width.
+  // Chips that do not fit stand behind one `+N more`, and in the narrow layout none stands in the
   // line, the trigger's badge says their number and no Clear filters is drawn; at every width the
   // panel lists them all.
   const wanted = phone ? 3 : 6;
-  const count = name === "search bar" ? Math.min(wanted, SEARCH_BAR_PICKS.length) : wanted;
+  const limit =
+    name === "search bar"
+      ? SEARCH_BAR_PICKS.length
+      : INBOXES.includes(name)
+        ? INBOX_PICKS.length
+        : wanted;
+  const count = Math.min(wanted, limit);
   const on = await narrowBar(page, name, scene, surface, count, phone, where, spot);
   const at = `${where}, ${on}`;
   if (phone) await closeControlPanel(surface.root);

@@ -1,5 +1,8 @@
 /** @stack real the answer is a write; approval is the server's computation; the withdrawal is the
  *  server's */
+import { meInboxAsks } from "@legion/contracts/dispatch-api-constants";
+
+import type { MeInboxResponse } from "../web/src/api/types";
 import {
   createAsk,
   createIssue,
@@ -8,8 +11,8 @@ import {
   editArtifact,
   getArtifact,
   getAsk,
-  getInbox,
   getIssue,
+  listOpenAsks,
   patchIssue,
   requestApproval,
   resolveAsk,
@@ -151,7 +154,7 @@ test("the Inbox shows a decision block in the reading pane and answers it in two
     await expect(list.locator(`[data-inbox-row="${seed.decisionAskId}"]`)).toHaveCount(0);
     await expect(selectedRow(page)).toHaveAttribute("data-inbox-row", seed.approvalAskId);
     await expect
-      .poll(async () => (await getInbox()).some((row) => row.id === seed.decisionAskId))
+      .poll(async () => (await listOpenAsks()).some((row) => row.id === seed.decisionAskId))
       .toBe(false);
   } finally {
     await alice.close();
@@ -254,8 +257,9 @@ async function openQuestionInColumns(context: BrowserContext, askId: string) {
   return { card, page, row };
 }
 
-function omitsAsk(body: unknown, askId: string): boolean {
-  return Array.isArray(body) && !body.some((ask: { id: string }) => ask.id === askId);
+/** Whether an answer of the Inbox's one read (`inboxRead`) holds no row of the ask `askId`. */
+function omitsAsk(answer: MeInboxResponse, askId: string): boolean {
+  return !meInboxAsks(answer).some((ask) => ask.id === askId);
 }
 
 function retractQuestion(askId: string, reason = "No longer needed.") {
@@ -520,7 +524,7 @@ test("an options-only answer the server refuses keeps its question in the column
     await expect(list.locator(`[data-inbox-row="${seed.decisionAskId}"]`)).toHaveCount(1);
     await expect(selectedRow(page)).toHaveAttribute("data-inbox-row", seed.decisionAskId);
     await expect
-      .poll(async () => (await getInbox()).some((row) => row.id === seed.decisionAskId))
+      .poll(async () => (await listOpenAsks()).some((row) => row.id === seed.decisionAskId))
       .toBe(true);
   } finally {
     await alice.close();
@@ -790,14 +794,14 @@ test("Open page opens the document of the question, at its section, for each kin
     seed.runbookDecision,
     seed.beforeHeading,
   ];
-  const inbox = await getInbox();
+  const open = await listOpenAsks();
   expect(
-    inbox.find((row) => row.id === seed.talkDecision),
+    open.find((row) => row.id === seed.talkDecision),
     "question 1's Inbox row names no project document"
   ).not.toHaveProperty("document");
   expect(
     questions.map((id) => {
-      const row = inbox.find((listed) => listed.id === id);
+      const row = open.find((listed) => listed.id === id);
       return { id, waiting_on: row?.waiting_on, waiting_on_person: row?.waiting_on_person };
     }),
     "items 1 to 7 each wait on alice"
@@ -941,7 +945,7 @@ test("on a phone the reading view answers a decision block, steps and approves a
     await card.getByRole("radio", { exact: true, name: "Ledger first" }).click();
     await card.getByRole("button", { exact: true, name: "Answer" }).click();
     await expect
-      .poll(async () => (await getInbox()).some((row) => row.id === seed.decisionAskId))
+      .poll(async () => (await listOpenAsks()).some((row) => row.id === seed.decisionAskId))
       .toBe(false);
 
     // The view reads the next row, the request to approve version 4: Next change steps to its
@@ -1761,7 +1765,7 @@ test("an approval whose document changed after the Inbox drew it stores no revie
     // From here every read of the Inbox waits, so the head keeps the revision it drew while the
     // Verification document takes version 3 and the request moves to it.
     let held = 0;
-    await page.route("**/api/v1/inbox", async (route) => {
+    await page.route(inboxRead, async (route) => {
       held += 1;
       await release.promise;
       await route.continue();

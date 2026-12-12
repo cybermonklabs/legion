@@ -19,10 +19,10 @@ import {
   createProjectDocument,
   editArtifact,
   getArtifactText,
-  getInbox,
   handAskOn,
   latestVersion,
-  listMyReplies,
+  listOpenAsks,
+  meInboxThreads,
   patchIssue,
   requestApproval,
   withOpenedAsk,
@@ -156,7 +156,7 @@ async function indexedRow(match: (row: InboxRow) => boolean): Promise<InboxRow> 
   let found: InboxRow | undefined;
   await expect
     .poll(async () => {
-      found = (await getInbox()).find(match);
+      found = (await listOpenAsks()).find(match);
       return found !== undefined;
     }, INDEX_PROBE)
     .toBe(true);
@@ -477,7 +477,10 @@ export async function seedOpenPage(): Promise<OpenPageSeed> {
   );
   await expect
     .poll(
-      async () => ((await listMyReplies()).rows ?? []).some((row) => row.thread_id === answered.id),
+      async () =>
+        (await meInboxThreads({ state: "unread" })).rows.some(
+          (row) => row.thread_id === answered.id
+        ),
       { ...INDEX_PROBE, message: "item 8 is alice's Reply thread" }
     )
     .toBe(true);

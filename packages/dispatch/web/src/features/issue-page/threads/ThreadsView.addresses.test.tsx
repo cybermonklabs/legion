@@ -19,7 +19,7 @@ import { answerThreads, drawThreads, KEY, stubWindow, threadsAt } from "./thread
 
 /**
  * The addresses of Threads (dispatch://INFRA-5704/spec#b-r-addresses, R12, R15) over the server's
- * answers captured at the stack base (`fixtures/README.md`): a row pressed, Back, Escape with no
+ * answers captured at the head the fixtures' README names (`fixtures/README.md`): a row pressed, Back, Escape with no
  * caret and with one, a cold load of `/threads/<id>`, and how lookups draw in the view (the
  * record a lookup gives under its own choice, and the line for an address that names no record).
  */

@@ -3,7 +3,7 @@ import { type ReactNode, type RefObject, useLayoutEffect, useRef, useState } fro
 import { useLocation, useNavigate } from "react-router-dom";
 
 import { primarySpec } from "../../../api/issue-cache";
-import { myRepliesOwnerQuery } from "../../../api/queries";
+import { meInboxOwnerQuery } from "../../../api/queries";
 import type { Message } from "../../../api/types";
 import { useIsHuman } from "../../../hooks/useIsHuman";
 import { focusVisibleRing, pageLineBorder, pageMutedText } from "../../../theme/shell-classes";
@@ -135,7 +135,7 @@ export function ThreadsView({
   const [marking, setMarking] = useState(false);
   if (opened !== undefined && !marking) setMarking(true);
   useQuery({
-    ...myRepliesOwnerQuery({ issue: issue.key }),
+    ...meInboxOwnerQuery({ issue: issue.key }),
     ...EVENT_FRESH,
     enabled: marking && human,
   });

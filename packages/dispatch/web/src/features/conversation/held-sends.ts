@@ -22,7 +22,7 @@ import {
 
 import { api, isRefusal, type WriteRequest } from "../../api/client";
 import { readAfterOwnEdit } from "../../api/corrected-post";
-import { agentMessagesQuery, inboxQuery } from "../../api/queries";
+import { agentConversationQuery, openAsksKey } from "../../api/queries";
 import { holdReadThrough } from "../../api/read-bound";
 import type { Actor } from "../../api/types";
 import { pressOfWrite, type WritePress } from "../../components/focus-place";
@@ -30,6 +30,7 @@ import { pastDeadlineKey } from "../../hooks/useSending";
 import { newSendKey } from "../../lib/send-key";
 import { readInboxAfterSend } from "../inbox/inbox-read-back";
 import { inboxThreadSentBy } from "../inbox/inbox-row";
+import { invalidateMeInbox } from "../inbox/one-read-cache";
 import { partyMention } from "../refs/party-mention";
 import {
   endedWithoutVerdict,
@@ -198,7 +199,11 @@ export type HeldSendOutcome =
   | { readonly kind: "discarded" | "refused"; readonly send: HeldSend };
 
 /** What a send that landed wrote, refreshed whether or not its composer is still on screen: the
- * caches it is named by its own request. An Inbox reply shares the completion with its host. */
+ *  caches it is named by its own request, and the one read, which the Inbox draws the reader's
+ *  own rows from - an Agent row's conversation with the session, and the asks and Reply rows a
+ *  comment moves - with the open asks, whose threads a comment moves too. An Inbox reply shares
+ *  the completion with its host: it reads the Inbox again once (`readInboxAfterSend`), and its
+ *  send stays pending until that read has answered (`holdReadThrough`). */
 function refreshAfter(
   client: QueryClient,
   { detail: { focus, mutationKey, request } }: Write<ComposerSend>
@@ -207,18 +212,16 @@ function refreshAfter(
   const inInbox = inboxThreadSentBy(mutationKey) !== undefined;
   const keys: QueryKey[] = [];
   if (owner.kind === "session") {
-    keys.push(agentMessagesQuery(owner.sessionId).queryKey);
+    keys.push(agentConversationQuery(owner.sessionId).queryKey);
   } else {
     const comments = commentListKey(owner);
-    // Dispatch has answered an edit by now, so this read reads it, and the edit's own event,
-    // arriving while the read is out, writes its mark without giving the read up
-    // (`readAfterOwnEdit`).
+    // An edit's event can mark this read without cancelling the read of the edit it answered.
     if (request.edit === undefined) {
       keys.push(comments);
     } else {
       void readAfterOwnEdit(client, comments, request.edit.id);
     }
-    if (!inInbox) keys.push(inboxQuery().queryKey);
+    if (!inInbox) keys.push(openAsksKey);
     if (anchor !== undefined) keys.push(["artifact", anchor.artifact, "blocks"]);
     if (owner.kind === "issue") {
       // The Conversation lists the issue's messages itself, and comments in the read above.
@@ -236,6 +239,7 @@ function refreshAfter(
     const read = readInboxAfterSend(client, owner.kind !== "session");
     return holdReadThrough(client, mutationKey, read, focus ?? null);
   }
+  void invalidateMeInbox(client);
 }
 
 /** An ask's fields (`SentRequest.ask`). This shape and the draft's, the anchor's, the kind's, the

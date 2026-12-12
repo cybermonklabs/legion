@@ -34,7 +34,7 @@ type analyzedNode struct {
 	CTEName          string         `json:"CTE Name,omitempty"`
 	ScanDirection    string         `json:"Scan Direction,omitempty"`
 	IndexCond        string         `json:"Index Cond,omitempty"`
-	Filter           string         `json:"Filter,omitempty"`
+	Filter           string         `json:"Filter,omitempty"` // the filter a scan applies (walkScaleAgentArm)
 	SortKey          []string       `json:"Sort Key,omitempty"`
 	Rows             float64        `json:"Actual Rows"`
 	Loops            float64        `json:"Actual Loops"`

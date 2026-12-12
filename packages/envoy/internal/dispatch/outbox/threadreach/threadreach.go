@@ -11,9 +11,11 @@
 // by these rules. It imports neither package: the outbox's tests import the API.
 package threadreach
 
-// MaxDepth bounds every walk along comments.reply_to, up to a thread's root and down from it, so a
-// malformed cycle (comments.reply_to has no acyclicity constraint) ends at the bound rather than
-// spinning the recursive query.
+// MaxDepth bounds each walk along comments.reply_to to at most this many reply steps.
+// RecipientsQuery answers a chain this deep whole and reports each comment whose longer chain it
+// cuts with a cut row.
+// Its visited guard ends a cycle before it revisits a row.
+// Root walks without that guard end a cycle at this bound and find no root.
 const MaxDepth = 32
 
 // How a session follows a thread: RecipientsQuery's third column names the first three, and the
@@ -63,22 +65,43 @@ const DocumentCreditsSQL = `
 const SessionCreditSQL = `author->>'kind' = 'session' and coalesce(author->>'id', '') <> ''`
 
 // RecipientsQuery reads the sessions a person's reply under each comment of $1 (a uuid[]) reaches
-// by the comment's thread, $2 being MaxDepth. Each row is the comment's id, a session's id and how
-// the session follows the thread (HowExplicit, HowWriter, HowDocument). The walk up (up) finds
-// each comment's thread root. comments.reply_to has no acyclicity constraint, so the walk unions on
-// the visited row and stops at the depth bound: a cycle then has no reply_to-is-null row and gives
-// no root, rather than spinning. The walk down (thread) reads every comment under that root, to the
-// same depth, for legacy nested rows. The thread's members are both walks' comments, so a cycle
-// still reaches the authors of the comments the walk up visited, the replied-to comment's among
-// them. The thread's document is the root's anchor's artifact, or the root's own artifact for a
-// comment on a whole project artifact, since a reply carries no anchor.
+// by the comment's thread, $2 being MaxDepth.
+// Each recipient row is the comment's id, a session's id, how the session follows the thread
+// (HowExplicit, HowWriter, HowDocument), and cut=false.
+// Each comment whose walk the depth bound cut has one cut row: its id, null session and how, and
+// cut=true.
+// The walk up (up) finds each comment's thread root.
+// The walk down (thread) reads every comment under that root, for legacy nested rows.
+// The walk stops at two limits.
 //
-// The rows of one comment come in this order: every session that wrote a comment in the thread
-// (its root's writer first, then each reply's in the order it was written), then every session
-// the thread's document credits (DocumentCreditsSQL; none when the thread is on no document),
-// then every session that follows the thread and is neither, in the order the follows were made;
-// each once. A member of the thread ranks array[0, ...] and a credit of the document
-// array[1, ...], and the group's min(rank) decides, so a session that is both comes out a writer.
+//   - The visited guard stops a cycle at its first repeat.
+//     comments.reply_to has no acyclicity constraint, so the walk up carries the ids it has
+//     visited and never steps onto one again (c.id <> all(u.visited)).
+//     Each row also carries its depth, so another lap would otherwise be a row the union has not
+//     seen and the walk would continue until the depth bound stopped it.
+//     A cycle has no reply_to-is-null row and gives no root.
+//     The walk down needs no visited guard: it starts from a root whose reply_to is null, and
+//     each row it reaches replies to the row it came from, so it reaches no row twice.
+//   - The depth bound stops a chain of replies that never repeats a row.
+//     Neither walk takes more than $2 steps, so a chain that deep is answered whole and a longer
+//     one is cut at the bound.
+//     The walk up is cut when a row at the bound still replies to a row it has not visited
+//     (reply_to <> all(visited)).
+//     A row that replies to one already visited closes a cycle and cuts nothing.
+//     The walk down is cut when a row at the bound has a reply.
+//
+// The thread's members are both walks' comments, so a cycle or a cut chain still reaches the
+// authors of the comments the walk up visited, the replied-to comment's among them.
+// The thread's document is the root's anchor's artifact, or the root's own artifact for a comment
+// on a whole project artifact, since a reply carries no anchor.
+//
+// The recipient rows of one comment come in this order: every session that wrote a comment in the
+// thread (its root's writer first, then each reply's in the order it was written), then every
+// session the thread's document credits (DocumentCreditsSQL; none when the thread is on no
+// document), then every session that follows the thread and is neither, in the order the follows
+// were made; each once.
+// A member of the thread ranks array[0, ...] and a credit of the document array[1, ...].
+// The group's min(rank) decides, so a session that is both comes out a writer.
 // A Postgres array is 1-indexed, so that first element is (min(rank))[1].
 //
 // A session that left the thread is still read here: LeavesQuery reads who left. People are left
@@ -86,14 +109,14 @@ const SessionCreditSQL = `author->>'kind' = 'session' and coalesce(author->>'id'
 const RecipientsQuery = `
 	with recursive
 	up as (
-		select c.id as key, c.id, c.reply_to, c.anchor, c.artifact_id, 0 as depth
+		select c.id as key, c.id, c.reply_to, c.anchor, c.artifact_id, 0 as depth, array[c.id] as visited
 		from comments c
 		where c.id = any($1::uuid[])
 		union
-		select u.key, c.id, c.reply_to, c.anchor, c.artifact_id, u.depth + 1
+		select u.key, c.id, c.reply_to, c.anchor, c.artifact_id, u.depth + 1, u.visited || c.id
 		from up u
 		join comments c on c.id = u.reply_to
-		where u.depth < $2
+		where u.depth < $2 and c.id <> all(u.visited)
 	),
 	roots as (
 		select key, id, coalesce((anchor->>'artifact_id')::uuid, artifact_id) as artifact_id
@@ -137,17 +160,30 @@ const RecipientsQuery = `
 		select r.key, f.session_id, f.since
 		from roots r
 		join comment_thread_follows f on f.comment_id = r.id and f.follows
+	),
+	cuts as (
+		select key from up where depth = $2 and reply_to is not null and reply_to <> all(visited)
+		union
+		select t.key from thread t
+		where t.depth = $2 and exists (select 1 from comments c where c.reply_to = t.id)
 	)
-	select coalesce(found.key, followed.key)::text,
-		coalesce(found.session_id, followed.session_id),
-		case
-			when followed.session_id is not null then '` + HowExplicit + `'
-			when (found.rank)[1] = 0 then '` + HowWriter + `'
-			else '` + HowDocument + `'
-		end as how
-	from found
-	full join followed on followed.key = found.key and followed.session_id = found.session_id
-	order by 1, found.rank nulls last, followed.since, 2
+	select key::text, session_id, how, cut
+	from (
+		select coalesce(found.key, followed.key) as key,
+			coalesce(found.session_id, followed.session_id) as session_id,
+			case
+				when followed.session_id is not null then '` + HowExplicit + `'
+				when (found.rank)[1] = 0 then '` + HowWriter + `'
+				else '` + HowDocument + `'
+			end as how,
+			false as cut, found.rank, followed.since
+		from found
+		full join followed on followed.key = found.key and followed.session_id = found.session_id
+		union all
+		select key, null, null, true, null, null
+		from cuts
+	) walked
+	order by key, rank nulls last, since, session_id
 `
 
 // LeavesQuery reads, for each comment of $1 (a uuid[]), the sessions whose leave of its thread

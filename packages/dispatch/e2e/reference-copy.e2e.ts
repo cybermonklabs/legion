@@ -3,7 +3,7 @@
  *  named by the live session list, and the pasted reply is a write the server stores and the
  *  thread then reads back and draws: a read of the row's own write. */
 import { setLiveSessions } from "./agents";
-import { createComment, createIssue, createProject, listMyReplies } from "./api";
+import { createComment, createIssue, createProject, meInboxThreads } from "./api";
 import { literal, waitingOf } from "./dashboard-support";
 import { inboxRow, selectRow } from "./inbox-pane";
 import {
@@ -107,7 +107,7 @@ test("a copied sentence citing a comment holds the comment's address, and pasted
   // fresh load of the Inbox.
   const rowId = replyRowId(root);
   const listed = async () =>
-    ((await listMyReplies({ kind: ["reply"], state: "inbox" })).rows ?? []).find(
+    ((await meInboxThreads({ state: "inbox" })).rows ?? []).find(
       (thread) => thread.thread_id === root
     )?.unread;
   expect(await listed(), "alice's row of the thread before her reply").toBe(true);
@@ -300,7 +300,7 @@ test("a copy of a thread's words on the issue's Dashboard holds the address of e
   await expect
     .poll(
       async () =>
-        ((await listMyReplies({ issue: issue.key, state: "unread" })).rows ?? []).map(
+        (await meInboxThreads({ issue: issue.key, state: "unread" })).rows.map(
           (row) => row.thread_id
         ),
       { message: "the reader's thread is not unread" }

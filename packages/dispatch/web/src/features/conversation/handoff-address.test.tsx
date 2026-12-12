@@ -11,6 +11,7 @@ import { api } from "../../api/client";
 import type { Handoff, HandoffSummary } from "../../api/types";
 import * as readersPlace from "../doc/readers-place";
 import { DocumentRuntime } from "../doc/runtime";
+import { answerOpenAsks } from "../inbox/inbox-fixture";
 import { IssuePage } from "../issue-page/IssuePage";
 import { MarginProvider } from "../margin/margin-context";
 import { DESKTOP_WIDTH, issue, stubViewport } from "../margin/margin-fixture";
@@ -50,7 +51,7 @@ test("the address of a handoff opens the Conversation tab with that handoff's ca
   const reads = [
     spyOn(api, "getIssue").mockResolvedValue(issue),
     spyOn(api, "getMyState").mockResolvedValue({ [issue.key]: state }),
-    spyOn(api, "getInbox").mockResolvedValue([]),
+    answerOpenAsks([]),
     spyOn(api, "getIssueEvents").mockResolvedValue([]),
     spyOn(api, "listIssueAsks").mockResolvedValue([]),
     spyOn(api, "listIssueAskThreads").mockResolvedValue([]),

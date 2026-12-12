@@ -1,0 +1,23 @@
+load("//bazel/go:defs.bzl", "go_library")
+
+go_library(
+    name = "inboxwrite",
+    srcs = [
+        "ask.go",
+        "older.go",
+        "record.go",
+        "thread.go",
+        "waiting.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/internal/dispatch/inboxwrite",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/internal/dispatch/asks",
+        "//packages/envoy/internal/dispatch/failpoint",
+        "//packages/envoy/internal/dispatch/graphstore",
+        "//packages/envoy/internal/dispatch/model",
+        "//packages/envoy/internal/dispatch/refs",
+        "//packages/envoy/internal/dispatch/store",
+        "@com_github_jackc_pgx_v5//:pgx",
+    ],
+)

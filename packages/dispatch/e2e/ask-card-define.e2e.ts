@@ -7,11 +7,11 @@ import {
   createAgentMessage,
   createProjectDocument,
   editArtifact,
+  getAgentConversation,
   getArtifactText,
   getEventLog,
   getIssueEvents,
   getReaderWords,
-  listAgentMessages,
   listMyDefinitions,
   replyToMessageDelivery,
 } from "./api";
@@ -137,7 +137,7 @@ async function defineOn(page: Page, surface: Surface): Promise<void> {
   expect(asked[0]).toMatchObject({ actor: { kind: "system" }, id, mode: "btw" });
   expect(asked[0]?.body).toContain(WORDS);
   expect(asked[0]?.body).toContain(SIDE_QUESTION);
-  const messages = JSON.stringify(await listAgentMessages(TESTER.session_id));
+  const messages = JSON.stringify(await getAgentConversation(TESTER.session_id));
   expect(messages).toContain(NOTE);
   expect(messages).not.toContain(id);
   expect(messages).not.toContain(SIDE_QUESTION);

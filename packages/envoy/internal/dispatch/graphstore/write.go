@@ -56,7 +56,10 @@ func queueRefusal(b *store.WriteBatch, err error) {
 const LatestEvent int64 = -1
 
 // causeOf is the SQL a source_event or legacy_source_seq column is written through: the column's
-// own value, or the latest event's id for LatestEvent.
+// own value, or the latest event's id for LatestEvent. store.LatestEventID reads that id in a
+// scalar subquery, which Postgres runs once per statement rather than once per row. No statement
+// that writes through it appends an event of its own, so the latest event is one id for all of its
+// rows.
 func causeOf(column string) string {
 	return `(case when ` + column + ` = ` + strconv.FormatInt(LatestEvent, 10) + ` then ` + store.LatestEventID + ` else ` + column + ` end)`
 }
@@ -133,7 +136,9 @@ func WriteState(ctx context.Context, tx pgx.Tx, roots []Node, state string, at t
 // node, or in a value tuple of tuples - is refused with an InvalidAttributeValueError, and a node
 // reserved for its author whose kind takes no such node with a VisibilityNotAdmittedError
 // (checkBaseValues), as it is queued, so it queues its refusal alone (queueRefusal) and stores
-// nothing. That holds for a write with no node too.
+// nothing. That holds for a write with no node too. A tuple of ToPerson's three kinds naming a
+// person, and a mark from a person, which is FromPerson's, are refused so too
+// (refusePersonTuples), so neither reaches the store through any writer but its own.
 //
 // Every relation the write appends whose kind the pointer type rules hold (pointerRules) is held
 // to its rule, and every part_of it places at a kind that takes a node reserved for its author to
@@ -154,6 +159,10 @@ func WriteState(ctx context.Context, tx pgx.Tx, roots []Node, state string, at t
 // which therefore answers nothing, as a refusal of a rule fails Send too.
 func QueueWrite(b *store.WriteBatch, nodes []Node, tuples []Tuple) {
 	if err := checkBaseValues(nodes, tuples, nil); err != nil {
+		queueRefusal(b, err)
+		return
+	}
+	if err := refusePersonTuples(tuples, nil); err != nil {
 		queueRefusal(b, err)
 		return
 	}
@@ -196,6 +205,13 @@ type Uncaused struct {
 	// Tuples are the facts the write states, each appended under the event by Caused, the base
 	// attributes its node write stated among them, which stand after the first baseAt of these.
 	Tuples []UncausedTuple
+	// People are the facts of the write that name a person - a mentions tuple from the write's
+	// node to a person its text names, or the retraction of one its text no longer names - which
+	// only ToPerson appends (ErrPersonTupleOutsideToPerson): QueueCaused hands them to
+	// QueueToPerson under the event, each with the event as its legacy_source_seq where it carries
+	// none of its own, after Tuples, so each person's node is written beside them as every such
+	// fact's is. A late index's mention carries its publication position (DatesByLatestEvent).
+	People []Tuple
 	// changes are the nodes PlanChangedForRun names changed by the run, each dated and signed as
 	// its change was made, for which QueueCaused appends a changed_by_run under the event.
 	changes []runChange
@@ -222,14 +238,82 @@ func Counting(write Uncaused, appended *int64) Uncaused {
 }
 
 // UncausedTuple is one fact an Uncaused write holds for its cause. LegacyFromCause marks a fact
-// whose projection row takes the cause's own id as its source_seq in the same transaction.
-// A late index instead supplies its publication event as LegacySourceSeq, separately from the
-// version's cause. KeepsCause preserves Tuple.SourceEvent when reasserting an unpublished
-// tuple at its original cause.
+// whose projection row takes the cause's own id as its source_seq in the same transaction: a
+// block_refs row a request's block index inserts outside a first indexing is written with none,
+// and refs.QueueStamp fills it with that event, so the tuple's legacy_source_seq is that event's
+// id, which the writer cannot read back once the tuple is appended. A session's or a role's
+// mention is marked so too (refs' stateMention, CommentMentionFacts), which graph_edges dates by
+// that id as a mention of a person is dated (QueueCaused), but for one a late index asserts. A
+// fact no row dates that way keeps the legacy_source_seq its writer gave it, as a late index's
+// block link and identity mention do: each carries the late index's own publication position as
+// its LegacySourceSeq, apart from the version's cause (DatesByLatestEvent).
+// KeepsCause marks a fact that keeps its own Tuple.SourceEvent rather than the cause's: a late
+// index's reassertion of an unpublished tuple at that tuple's original cause.
 type UncausedTuple struct {
 	Tuple
 	LegacyFromCause bool
 	KeepsCause      bool
+}
+
+// DatesByLatestEvent is whether write holds a fact its writer dated at LatestEvent itself: a held
+// tuple or a fact of People whose LegacySourceSeq is LatestEvent, as a late index dates each
+// mention it publishes by the references.published event its pass appends (docs'
+// indexStoredVersion). QueueCaused writes such a fact with the id of the event its write phase
+// appended last (causeOf), so a writer that appends its event only where a fact needs one
+// appends it wherever this holds. A fact QueueCaused dates by the cause is not one of these.
+func DatesByLatestEvent(write Uncaused) bool {
+	latest := func(tuple Tuple) bool {
+		return tuple.LegacySourceSeq != nil && *tuple.LegacySourceSeq == LatestEvent
+	}
+	return slices.ContainsFunc(write.Tuples, func(held UncausedTuple) bool { return latest(held.Tuple) }) ||
+		slices.ContainsFunc(write.People, latest)
+}
+
+// A Cause is the event a write's facts are stated under, as QueueCaused states them, held once
+// for all of them. Each fact carries the event as its source_event, and a fact a ?since= read
+// dates by that event - one marked LegacyFromCause, or a mention of a person a text names
+// (Uncaused.People) - opts in to carrying it as its legacy_source_seq too, where it carries none
+// of its own (State's dated). No fact is dated by NoEvent, and LatestEvent dates each with the
+// event the write phase appended right before, which the append writes into both columns
+// (causeOf). A writer with no write phase to queue QueueCaused on states such facts through it as
+// well (Append), so every writer of them stamps them one way, and the builders of those facts
+// (refs.ItemIdentityMentions, refs.ItemUnnamedMentions, CommentMentionFacts) state none of it.
+type Cause struct {
+	event int64
+	// legacy is event as a legacy_source_seq, nil under NoEvent: one value, which every fact the
+	// cause dates points at.
+	legacy *int64
+}
+
+// CauseOf is the Cause of event: an event's id, LatestEvent or NoEvent.
+func CauseOf(event int64) Cause {
+	cause := Cause{event: event}
+	if event != NoEvent {
+		legacy := event
+		cause.legacy = &legacy
+	}
+	return cause
+}
+
+// State is tuple stated under the cause: the cause's event as its source_event, and, where dated
+// is true and tuple carries no legacy_source_seq of its own, that event as its legacy_source_seq
+// too, none under NoEvent. A fact that is not dated - a delivery, a participation, a comment's
+// delivery mode - keeps whatever legacy_source_seq it carries.
+func (c Cause) State(tuple Tuple, dated bool) Tuple {
+	tuple.SourceEvent = c.event
+	if dated && tuple.LegacySourceSeq == nil {
+		tuple.LegacySourceSeq = c.legacy
+	}
+	return tuple
+}
+
+// Append is dst with each of tuples appended stated under the cause (State), dated as dated
+// says, as the builtin append answers it; tuples is left as it was.
+func (c Cause) Append(dst []Tuple, dated bool, tuples ...Tuple) []Tuple {
+	for _, tuple := range tuples {
+		dst = append(dst, c.State(tuple, dated))
+	}
+	return dst
 }
 
 // PlanUncaused is a write whose nodes are written before the event that causes it exists, held
@@ -262,6 +346,35 @@ func PlanUncaused(nodes []Node, stated []Tuple) Uncaused {
 		write.Tuples = append(write.Tuples, UncausedTuple{Tuple: tuple})
 	}
 	return write
+}
+
+// PlanInboxItem adds an Inbox item's raw node and fact plans to its block index's unqueued
+// write. The item, its blocks and any opening attempts have disjoint addresses and one event.
+// None of their nodes may have been queued yet: they share the index's mark, or a new mark when
+// the index has none. The index keeps its private changes, count, sentinel and base-attribute
+// position; prepending the item's facts moves that position by the same number of facts.
+// This is not a composition of independently queued Uncaused writes, whose marks must stay apart.
+func PlanInboxItem(indexed Uncaused, nodes []Node, stated []Tuple) Uncaused {
+	if len(nodes) > 0 {
+		for index := range nodes {
+			nodes[index].SourceEvent = NoEvent
+		}
+		indexed.Nodes = append(nodes, indexed.Nodes...)
+		if indexed.mark == 0 {
+			indexed.mark = nextNodeMark()
+		}
+		indexed.sentinel = true
+	}
+	if len(stated) > 0 {
+		tuples := make([]UncausedTuple, len(stated)+len(indexed.Tuples))
+		for index, tuple := range stated {
+			tuples[index] = UncausedTuple{Tuple: tuple}
+		}
+		copy(tuples[len(stated):], indexed.Tuples)
+		indexed.Tuples = tuples
+		indexed.baseAt += len(stated)
+	}
+	return indexed
 }
 
 // QueueNodes queues the node write of write (PlanUncaused) on b: every node now, at the sentinel,
@@ -325,24 +438,33 @@ func Caused(ctx context.Context, tx pgx.Tx, write Uncaused, event int64) error {
 // a second node write per node for one column, and the upsert's own guard would refuse it, since
 // nothing else about the node moved.
 //
-// Each tuple is stated under event as the append binds it, unless KeepsCause preserves its own
-// SourceEvent. It is read from write where it stands when the write phase sends the statements,
-// rather than copied here: a version's block index holds a tuple a block.
-// The writer does not change write after this call, and a tuple that cannot be
-// encoded fails Send rather than this call, which answers nothing (QueueWrite).
+// Each tuple is stated under event as the append binds it (Cause.State), dated where it is marked
+// LegacyFromCause, but for one marked KeepsCause, which keeps its own SourceEvent. It is read from
+// write where it stands when the write phase sends the statements, rather than copied here: a
+// version's block index holds a tuple a block. The writer does not change write after this call,
+// and a tuple that cannot be encoded fails Send rather than this call, which answers nothing
+// (QueueWrite). The facts that name a person (Uncaused.People) go to QueueToPerson under the same
+// event, after the append, each dated by it, as a session's or a role's mention marked
+// LegacyFromCause is: every one of them is the mention of a person a text names (refs'
+// stateMention), and graph_edges answers a mention's legacy_source_seq as its source_seq, so a
+// ?since= read of References whose window holds the event lists it. Under NoEvent it takes none,
+// as no fact of Tuples does. A fact of either that carries a legacy_source_seq of its own keeps it
+// (Cause.State): a late index's mention carries its publication position, and at LatestEvent the
+// append and QueueToPerson both write the latest event's id (causeOf).
 //
 // A held tuple that states a node's state or visibility at a value that attribute does not take
-// is refused (checkHeldValues) as the write is queued, which queues the refusal alone
-// (queueRefusal): a writer appends facts of its own to what PlanUncaused answered (refs'
-// BlockIndexing does), and those reach the store through here alone. For the same reason a held
-// relation whose kind the pointer type rules hold is held to its rule here, and a held part_of to
-// the visibility of its ends (pointerCheck), every end of either read from the store, before the
-// append. Those checks, and the run, read the held tuples each stated under event, which are
-// copied for them only where the write holds a tuple one of them reads (heldTuplesRead): a
-// relation the pointer type rules hold, asserted or retracted, such as a prevented_by or a
-// constrained_by a version's block index retracts; a part_of at a kind that takes a node reserved
-// for its author or out of a lens; or a fact marked as changing its node (Tuple.Changes), on a
-// batch made for no run too. A write that holds none of them copies nothing.
+// is refused (checkHeldValues) as the write is queued, and so is a held tuple of ToPerson's three
+// kinds naming a person, or a mark from a person, which is FromPerson's (refusePersonTuple): each
+// queues the refusal alone (queueRefusal), since a writer appends facts of its own to what
+// PlanUncaused answered (refs' BlockIndexing does), and those reach the store through here alone.
+// For the same reason a held relation whose kind the pointer type rules hold is held to its rule
+// here, and a held part_of to the visibility of its ends (pointerCheck), every end of either read
+// from the store, before the append. Those checks, and the run, read the held tuples each stated
+// under event, which are copied for them only where the write holds a tuple one of them reads
+// (heldTuplesRead): a relation the pointer type rules hold, asserted or retracted, such as a
+// prevented_by or a constrained_by a version's block index retracts; a part_of at a kind that
+// takes a node reserved for its author or out of a lens; or a fact marked as changing its node
+// (Tuple.Changes), on a batch made for no run too. A write that holds none of them copies nothing.
 //
 // On a batch made for a run (store.WriteBatch's Run), it appends with them one changed_by_run
 // tuple from each node the write marks changed (Node.Changed, Tuple.Changes) or names changed
@@ -355,15 +477,18 @@ func QueueCaused(b *store.WriteBatch, write Uncaused, event int64) {
 		queueRefusal(b, err)
 		return
 	}
-	legacy := event
+	for index := range write.Tuples {
+		if err := refusePersonTuple("", write.Tuples[index].Tuple); err != nil {
+			queueRefusal(b, err)
+			return
+		}
+	}
+	cause := CauseOf(event)
 	stated := func(index int) Tuple {
 		held := write.Tuples[index]
-		tuple := held.Tuple
-		if !held.KeepsCause {
-			tuple.SourceEvent = event
-		}
-		if held.LegacyFromCause && tuple.LegacySourceSeq == nil && event != NoEvent {
-			tuple.LegacySourceSeq = &legacy
+		tuple := cause.State(held.Tuple, held.LegacyFromCause)
+		if held.KeepsCause {
+			tuple.SourceEvent = held.SourceEvent
 		}
 		return tuple
 	}
@@ -391,6 +516,10 @@ func QueueCaused(b *store.WriteBatch, write Uncaused, event int64) {
 		cause: &event, sentinel: write.sentinel, appended: write.appended,
 		run: b.Run(), changes: changes,
 	})
+	if len(write.People) == 0 {
+		return
+	}
+	QueueToPerson(b, cause.Append(make([]Tuple, 0, len(write.People)), true, write.People...))
 }
 
 // The base attributes, as the kind of the tuple that states each spells it. graph_nodes carries a

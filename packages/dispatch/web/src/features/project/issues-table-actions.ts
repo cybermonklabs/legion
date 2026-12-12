@@ -10,7 +10,7 @@ import {
   type WriteRequest,
 } from "../../api/client";
 import { mergeIssue } from "../../api/issue-cache";
-import { everyAdvancesIssue, issueListingQuery } from "../../api/queries";
+import { everyAdvancesIssue, issueListingQuery, openAsksKey } from "../../api/queries";
 import { invalidateWaitingForPaused } from "../../api/query-client";
 import { useReadBound } from "../../api/read-bound";
 import type { IssueSummary, UpdateIssueInput } from "../../api/types";
@@ -23,6 +23,7 @@ import {
 import { issueProject } from "../../lib/issue-key";
 import { newSendKey } from "../../lib/send-key";
 import { settledWithLimit } from "../../lib/settled";
+import { invalidateMeInbox } from "../inbox/one-read-cache";
 import {
   cardHasOpenChild,
   dryRunStatusChange,
@@ -417,7 +418,9 @@ export function useIssueTableActions({
       // of its own (`invalidateWaitingForPaused`, `useReadBound`).
       const listed = invalidateWaitingForPaused(client, ["issues"]);
       void client.invalidateQueries({ queryKey: ["issue"] });
-      void client.invalidateQueries({ queryKey: ["inbox"] });
+      void client.invalidateQueries({ queryKey: openAsksKey });
+      // The Inbox draws the reader's own asks, which carry their issue's fields, from the one read.
+      void invalidateMeInbox(client);
       if (mayHaveChanged) await holdThrough(listed, press);
       // The bar's going and its hand-off are one render. This line runs outside any event of the
       // reader's - the turn a write's answer takes, or the read's own bound - so React would

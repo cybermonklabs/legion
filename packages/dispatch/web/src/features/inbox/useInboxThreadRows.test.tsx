@@ -7,6 +7,8 @@
  * (`motion-hold.ts`), so a flatten made afresh on every render sets state on every render and
  * never settles - React ends that loop by throwing "Maximum update depth exceeded" and the page
  * draws its error boundary instead of the reader's dismissed threads.
+ *
+ * The Inbox draws these rows from the one read alone.
  */
 
 import { afterEach, expect, spyOn, test } from "bun:test";
@@ -19,21 +21,21 @@ import { type ReactNode, useRef } from "react";
 import { correction, correctionFeed, DELETION } from "../../__tests__/correction-feed";
 import { ApiError, api } from "../../api/client";
 import { useEventFeed } from "../../api/event-feed";
-import {
-  dismissedThreadsQuery,
-  inboxThreadsKey,
-  inboxThreadsQuery,
-  whoAmIQuery,
-} from "../../api/queries";
-import type { MyRepliesResponse, MyReplyRow } from "../../api/types";
+import { meInboxDismissedQuery, meInboxQuery, whoAmIQuery } from "../../api/queries";
+import type { MeInboxResponse, MyReplyRow } from "../../api/types";
 import type { InboxShow } from "../refs/routes";
 import { replyRow } from "../threads/replies-fixture";
-import { holdThreadsRead } from "./inbox-page-fixture";
+import {
+  answerOneRead,
+  ONE_READ_AS_OF,
+  oneReadAnswer,
+  oneReadDismissedPages,
+} from "./inbox-fixture";
+import { holdOneRead } from "./inbox-page-fixture";
 import { rowId } from "./list-row";
+import { meInboxCachedRows } from "./one-read-rows";
 import { ThreadTitle } from "./ThreadTitle";
 import { useInboxThreadRows } from "./useInboxThreadRows";
-
-const AS_OF = "2026-10-12T02:00:00Z";
 
 /** Every API mock a test installed, restored after it. */
 const restores: { mockRestore: () => void }[] = [];
@@ -43,22 +45,15 @@ afterEach(() => {
   for (const mock of restores.splice(0)) mock.mockRestore();
 });
 
-function dismissedPage(rows: readonly MyReplyRow[]): MyRepliesResponse {
-  return { as_of: AS_OF, limit: 0, offset: 0, rows: [...rows], total: rows.length };
-}
-
-/** A client holding the sign-in read and one settled page of the Dismissed read, so the hook
- *  renders over pages it never has to fetch. */
+/** A client holding the sign-in read and one settled page of the one read's Dismissed view, so
+ *  the hook renders over pages it never has to fetch. */
 function seeded(rows: readonly MyReplyRow[]): QueryClient {
-  restores.push(spyOn(api, "listMyReplies").mockResolvedValue(dismissedPage(rows)));
+  restores.push(answerOneRead({ dismissed: rows }));
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
   });
   client.setQueryData(whoAmIQuery().queryKey, { event_head: "0", kind: "user", login: "alice" });
-  client.setQueryData(dismissedThreadsQuery().queryKey, {
-    pageParams: [undefined],
-    pages: [dismissedPage(rows)],
-  });
+  client.setQueryData(meInboxDismissedQuery().queryKey, oneReadDismissedPages(rows));
   return client;
 }
 
@@ -68,7 +63,13 @@ let renders = 0;
 
 /** One of the reader's two lists: its thread rows by id, under a list that says whether its read
  *  stands refused (`data-refused`). */
-function Harness({ asksOnly = false, show }: { asksOnly?: boolean; show: InboxShow }): ReactNode {
+function Harness({
+  asksOnly = false,
+  show = "dismissed",
+}: {
+  asksOnly?: boolean;
+  show?: InboxShow;
+}): ReactNode {
   renders += 1;
   const listRef = useRef<HTMLUListElement>(null);
   const threads = useInboxThreadRows({ asksOnly, listRef, show });
@@ -76,6 +77,7 @@ function Harness({ asksOnly = false, show }: { asksOnly?: boolean; show: InboxSh
     <ul
       data-adopting={String(threads.adopting)}
       data-answered={String(threads.answered)}
+      data-as-of={threads.asOf}
       data-ready={String(threads.ready)}
       data-refused={String(threads.refused)}
       ref={listRef}
@@ -84,6 +86,15 @@ function Harness({ asksOnly = false, show }: { asksOnly?: boolean; show: InboxSh
         <li data-inbox-row={rowId(row)} key={rowId(row)} />
       ))}
     </ul>
+  );
+}
+
+/** The harness under `client`, showing `show`. */
+function page(client: QueryClient, show?: InboxShow): ReactNode {
+  return (
+    <QueryClientProvider client={client}>
+      <Harness show={show} />
+    </QueryClientProvider>
   );
 }
 
@@ -102,11 +113,7 @@ function drawn(): { refused: string | null; rows: string[] } {
 test("the Dismissed pages are flattened once, so a second render over them sets no state", async () => {
   const client = seeded([replyRow("c1"), replyRow("c9")]);
   renders = 0;
-  const view = render(
-    <QueryClientProvider client={client}>
-      <Harness show="dismissed" />
-    </QueryClientProvider>
-  );
+  const view = render(page(client));
 
   try {
     await waitFor(() => expect(rowIds()).toEqual(["reply:c1", "reply:c9"]));
@@ -114,13 +121,33 @@ test("the Dismissed pages are flattened once, so a second render over them sets 
 
     // One render asked for, one render made: the rows the hold compares are the same array, so
     // its layout effect has nothing to adopt and asks for no render of its own.
-    view.rerender(
-      <QueryClientProvider client={client}>
-        <Harness show="dismissed" />
-      </QueryClientProvider>
-    );
+    view.rerender(page(client));
     expect(renders).toBe(settled + 1);
     expect(rowIds()).toEqual(["reply:c1", "reply:c9"]);
+  } finally {
+    view.unmount();
+  }
+});
+
+test("the Inbox's threads and its dismissed ones are the one read's", async () => {
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  client.setQueryData(whoAmIQuery().queryKey, { event_head: "0", kind: "user", login: "alice" });
+  const getMeInbox = answerOneRead({
+    dismissed: [replyRow("c7")],
+    threads: [replyRow("c1"), replyRow("c9")],
+  });
+  restores.push(getMeInbox);
+
+  const view = render(page(client, "inbox"));
+  try {
+    await waitFor(() => expect(rowIds()).toEqual(["reply:c1", "reply:c9"]));
+    expect(document.querySelector("ul")?.getAttribute("data-as-of")).toBe(ONE_READ_AS_OF);
+    view.rerender(page(client, "dismissed"));
+    await waitFor(() => expect(rowIds()).toEqual(["reply:c7"]));
+    expect(getMeInbox.mock.calls.map(([query]) => query)).toEqual([
+      { state: "inbox" },
+      { limit: 200, state: "dismissed" },
+    ]);
   } finally {
     view.unmount();
   }
@@ -134,23 +161,19 @@ test("a refused thread read stays refused through a write by hand, a refetch and
   const refuse = () =>
     Promise.reject(new ApiError(500, { code: "TEST_REFUSED", error: "test refusal" }));
   // What the next thread read does: answer, be refused, or wait until the row answers it.
-  let reply: () => Promise<MyRepliesResponse> = refuse;
+  let reply: () => Promise<MeInboxResponse> = refuse;
   const hold = () => {
-    const held = Promise.withResolvers<MyRepliesResponse>();
+    const held = Promise.withResolvers<MeInboxResponse>();
     reply = () => held.promise;
     return held;
   };
-  restores.push(spyOn(api, "listMyReplies").mockImplementation(() => reply()));
+  restores.push(answerOneRead({}).mockImplementation(() => reply()));
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
   });
   client.setQueryData(whoAmIQuery().queryKey, { event_head: "0", kind: "user", login: "alice" });
-  const { queryKey } = inboxThreadsQuery();
-  const view = render(
-    <QueryClientProvider client={client}>
-      <Harness show="inbox" />
-    </QueryClientProvider>
-  );
+  const { queryKey } = meInboxQuery();
+  const view = render(page(client, "inbox"));
 
   try {
     await waitFor(() => expect(drawn()).toEqual({ refused: "true", rows: [] }));
@@ -163,7 +186,7 @@ test("a refused thread read stays refused through a write by hand, a refetch and
     });
     expect(drawn()).toEqual({ refused: "true", rows: [] });
     await act(async () => {
-      held.resolve(dismissedPage([replyRow("c1"), replyRow("c2")]));
+      held.resolve(oneReadAnswer([replyRow("c1"), replyRow("c2")]));
       await asked;
     });
     expect(drawn()).toEqual({ refused: "false", rows: ["reply:c1", "reply:c2"] });
@@ -177,7 +200,7 @@ test("a refused thread read stays refused through a write by hand, a refetch and
 
     // The dismiss's optimistic apply takes a row out of the answer by hand.
     act(() => {
-      client.setQueryData(queryKey, dismissedPage([replyRow("c2")]));
+      client.setQueryData(queryKey, oneReadAnswer([replyRow("c2")]));
     });
     expect(drawn()).toEqual({ refused: "true", rows: ["reply:c2"] });
 
@@ -191,7 +214,7 @@ test("a refused thread read stays refused through a write by hand, a refetch and
     // next dismiss's apply gives the refetch up: TanStack puts back the state the write left, now
     // settled, with nothing failed in it, though no fetch has answered.
     act(() => {
-      client.setQueryData(queryKey, dismissedPage([replyRow("c1"), replyRow("c2")]));
+      client.setQueryData(queryKey, oneReadAnswer([replyRow("c1"), replyRow("c2")]));
     });
     expect(drawn()).toEqual({ refused: "true", rows: ["reply:c1", "reply:c2"] });
     await act(async () => {
@@ -206,7 +229,7 @@ test("a refused thread read stays refused through a write by hand, a refetch and
     });
     expect(drawn()).toEqual({ refused: "true", rows: ["reply:c1", "reply:c2"] });
     await act(async () => {
-      held.resolve(dismissedPage([replyRow("c2")]));
+      held.resolve(oneReadAnswer([replyRow("c2")]));
       await asked;
     });
     expect(drawn()).toEqual({ refused: "false", rows: ["reply:c2"] });
@@ -220,7 +243,7 @@ test("a refused thread read stays refused through a write by hand, a refetch and
 // its own facts into the rows the cache holds (`markCorrectedPost`). A row whose root is the post
 // reads as edited, then, once deleted, as the deleted line with no word of its subject; a row whose
 // latest reply is the post keeps no first line of it. The Inbox list holds a comment thread's row
-// and the Dismissed list a message thread's, and every refetch fails.
+// and the Dismissed list a message thread's, both from the one read, and every refetch fails.
 
 const COMMENT_ROOT = "a1b2c3d4-e5f6-4a7b-8c9d-0e1f2a3b4c5d";
 const MESSAGE_ROOT = "b2c3d4e5-f6a7-4b8c-9d0e-1f2a3b4c5d6e";
@@ -255,9 +278,9 @@ test("a thread row whose refetch fails after its post's edit and delete reads as
   });
   let failing = false;
   restores.push(
-    spyOn(api, "listMyReplies").mockImplementation(async (page) => {
+    answerOneRead(() => {
       if (failing) throw new Error("the Inbox read failed");
-      return dismissedPage([page.state === "dismissed" ? messageThread : commentThread]);
+      return { dismissed: [messageThread], threads: [commentThread] };
     })
   );
   const client = new QueryClient({
@@ -281,6 +304,7 @@ test("a thread row whose refetch fails after its post's edit and delete reads as
   );
   const title = (id: string) =>
     document.querySelector(`[data-inbox-row="reply:${id}"]`)?.textContent ?? null;
+  const inboxRead = meInboxQuery().queryKey;
 
   try {
     await waitFor(() =>
@@ -292,23 +316,24 @@ test("a thread row whose refetch fails after its post's edit and delete reads as
     feed.start();
     failing = true;
 
-    await feed.deliver(correction("comment", COMMENT_ROOT, true), [inboxThreadsKey]);
-    await feed.deliver(correction("message", MESSAGE_ROOT, true), [inboxThreadsKey]);
+    await feed.deliver(correction("comment", COMMENT_ROOT, true), [inboxRead]);
+    await feed.deliver(correction("message", MESSAGE_ROOT, true), [inboxRead]);
     expect([title(COMMENT_ROOT), title(MESSAGE_ROOT)]).toEqual([
       "Hold the deploy. · edited",
       "Ship on Friday. · edited",
     ]);
 
-    await feed.deliver(correction("comment", COMMENT_ROOT, false), [inboxThreadsKey]);
-    await feed.deliver(correction("message", MESSAGE_ROOT, false), [inboxThreadsKey]);
+    await feed.deliver(correction("comment", COMMENT_ROOT, false), [inboxRead]);
+    await feed.deliver(correction("message", MESSAGE_ROOT, false), [inboxRead]);
     expect([title(COMMENT_ROOT), title(MESSAGE_ROOT)]).toEqual([
       "Deleted by alice",
       "Deleted by alice",
     ]);
 
     // The delete of the row's latest reply takes its first line, which the row's card prints.
-    await feed.deliver(correction("comment", LAST_REPLY, false), [inboxThreadsKey]);
-    expect(client.getQueryData(inboxThreadsQuery().queryKey)?.rows?.[0]?.reply).toEqual({
+    await feed.deliver(correction("comment", LAST_REPLY, false), [inboxRead]);
+    const [row] = meInboxCachedRows(client.getQueryData(inboxRead));
+    expect(row?.kind === "thread" ? row.thread.reply : undefined).toEqual({
       ...commentThread.reply,
       ...DELETION,
       first_line: "",
@@ -327,8 +352,8 @@ test("a thread row whose refetch fails after its post's edit and delete reads as
 test("a sign-in that is no person answers the thread side with none, once the sign-in read says so", async () => {
   const whoAmI = Promise.withResolvers<{ event_head: string; kind: string; login: string }>();
   restores.push(spyOn(api, "whoAmI").mockReturnValue(whoAmI.promise as never));
-  const listMyReplies = spyOn(api, "listMyReplies");
-  restores.push(listMyReplies);
+  const getMeInbox = spyOn(api, "getMeInboxPage");
+  restores.push(getMeInbox);
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const view = render(
     <QueryClientProvider client={client}>
@@ -343,7 +368,7 @@ test("a sign-in that is no person answers the thread side with none, once the si
       await whoAmI.promise;
     });
     await waitFor(() => expect(answered()).toBe("true"));
-    expect(listMyReplies).not.toHaveBeenCalled();
+    expect(getMeInbox).not.toHaveBeenCalled();
   } finally {
     view.unmount();
     client.clear();
@@ -351,7 +376,7 @@ test("a sign-in that is no person answers the thread side with none, once the si
 });
 
 test("a first refusal and the first rows after it adopt their readiness and refusal with the rows", async () => {
-  const threads = holdThreadsRead();
+  const threads = holdOneRead();
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   client.setQueryData(whoAmIQuery().queryKey, { event_head: "0", kind: "user", login: "alice" });
   const view = render(
@@ -379,10 +404,10 @@ test("a first refusal and the first rows after it adopt their readiness and refu
     await userEvent.setup().pointer({ keys: "[MouseLeft>]", target: list });
     let refetched = Promise.resolve();
     await act(async () => {
-      refetched = client.invalidateQueries({ queryKey: inboxThreadsQuery().queryKey });
+      refetched = client.invalidateQueries({ queryKey: meInboxQuery().queryKey });
       await fresh.requested;
     });
-    await threads.land([replyRow("c1")]);
+    await threads.land({ threads: [replyRow("c1")] });
     await act(() => refetched);
     expect(list).toHaveAttribute("data-adopting", "true");
     expect(list).toHaveAttribute("data-ready", "true");
@@ -408,7 +433,7 @@ test.each([
 ])(
   "a list with person=$person and asksOnly=$asksOnly is ready without a thread query",
   async ({ asksOnly, person }) => {
-    const read = spyOn(api, "listMyReplies").mockResolvedValue(dismissedPage([]));
+    const read = answerOneRead({});
     const signIn = spyOn(api, "whoAmI").mockRejectedValue(
       new ApiError(401, { error: "not a person" })
     );

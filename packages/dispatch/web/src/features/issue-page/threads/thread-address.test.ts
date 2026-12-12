@@ -10,11 +10,11 @@ import { threadRecords } from "./thread-records";
 
 /**
  * Where an address opens a record of Threads (dispatch://INFRA-5704/spec#b-r-addresses, R12),
- * over the server's answers captured at the stack base (`fixtures/README.md`): the choice a record
+ * over the server's answers captured at the head the fixtures' README names (`fixtures/README.md`): the choice a record
  * opens under, and the record `/messages/<id>` opens in Threads.
  */
 
-const PROJECT = "PDFD720CB";
+const PROJECT = "PC361E948";
 /** The issue's conversation as the outline reads it: every root with its replies. */
 const CONVERSATION = messagesBareBody as unknown as MessageRead[];
 const AGENTS_PAGE = messagesNoneBody as unknown as MessageThreadPage;

@@ -1,22 +1,31 @@
 /**
  * How a field of an issue that a pick changes - its priority, its assignee, its repository, its due
  * date - shows on each cache that draws the issue (`cacheOf`: its detail, its row of each list of
- * issues, each Inbox row of it), as a pick sets it (`pickLook`) or an answer of Dispatch's carries
- * it (`issueLook`, `answeredLooks`), and each such cache with a look put over it (`shownOn`). It
+ * issues, each row of it each read of the open asks lists, each ask of it the one read's Inbox
+ * answer lists), as a pick sets it (`pickLook`) or an answer of Dispatch's carries it
+ * (`issueLook`, `answeredLooks`), and each such cache with a look put over it (`shownOn`). It
  * keeps nothing: what is live, what Dispatch last answered and when are `issue-field-writes.ts`'s.
  */
 import type { QueryClient, QueryKey } from "@tanstack/react-query";
 
 import { isPages } from "../../api/corrected-post";
-import { inboxQuery, projectDefaultAssigneesQuery } from "../../api/queries";
+import {
+  meInboxQuery,
+  openAsksKey,
+  projectDefaultAssigneesQuery,
+  whoAmIQuery,
+} from "../../api/queries";
 import type {
   InboxRow,
   Issue,
   IssueDetails,
   IssueSummary,
   IssueSummaryPage,
+  MeInboxEntry,
+  MeInboxResponse,
 } from "../../api/types";
 import { issueProject } from "../../lib/issue-key";
+import { meInboxAskEntry } from "../inbox/one-read-cache";
 import type { IssueField, IssueFieldPick } from "./issue-field-writes";
 
 /** Every field of an issue a pick changes. */
@@ -28,8 +37,10 @@ export const everyField: readonly IssueField[] = ["assignee", "due_date", "prior
  *  page of a list read in pages (`listRows`). */
 const issueLists: readonly unknown[] = ["project", "advances"];
 
-/** The key of the Inbox's read, every row of which a pick of its issue shows on. */
-export const inboxKey = inboxQuery().queryKey;
+/** The key of the one read's Inbox answer (`meInboxQuery`), which the Inbox draws the reader's own
+ *  asks from (`useInboxAsks`): each ask it lists a pick of its issue shows on, as on a row of the
+ *  open asks. The one read's other reads, the unread count and the dismissed pages, list no ask. */
+const oneReadKey = meInboxQuery().queryKey;
 
 /** The fields of an issue a pick changes, as its detail and its row of each list of issues carry
  *  them, with the priority and the repository the issue resolves to, which a pick of its own moves
@@ -101,10 +112,10 @@ export function issueLook(field: IssueField, issue: Partial<IssueFields>): Look 
   }
 }
 
-/** Every Inbox row the client holds. */
+/** Every row of the open asks the client holds, of every read of them (`openAsksKey`). */
 function inboxRows(client: QueryClient): InboxRow[] {
   return client
-    .getQueriesData<InboxRow[]>({ queryKey: inboxKey })
+    .getQueriesData<InboxRow[]>({ queryKey: openAsksKey })
     .flatMap(([, rows]) => (Array.isArray(rows) ? rows : []));
 }
 
@@ -253,7 +264,7 @@ export function answeredLooks(queryKey: QueryKey, data: unknown): Map<string, Lo
     }
     return looks;
   }
-  if (cache !== "inbox" || !Array.isArray(data)) return looks;
+  if (cache !== "openAsks" || !Array.isArray(data)) return looks;
   const rows = new Map<string, InboxRow[]>();
   for (const row of data as InboxRow[]) {
     if (row.issue_key === null) continue;
@@ -334,16 +345,101 @@ function defaultAssignee(client: QueryClient, issueKey: string): string | undefi
 }
 
 /** Which of the caches a pick shows on the query under `queryKey` is: an issue's detail, a list
- *  of issues (`issueLists`), or the Inbox; undefined for any other. */
-export function cacheOf(queryKey: QueryKey): "detail" | "inbox" | "list" | undefined {
+ *  of issues (`issueLists`), a read of the open asks (`openAsksKey`, which draws Inbox rows), or
+ *  the one read's Inbox answer (`oneReadKey`); undefined for any other. */
+export function cacheOf(
+  queryKey: QueryKey
+): "detail" | "list" | "oneRead" | "openAsks" | undefined {
   const [head, second] = queryKey;
   if (head === "issue" && queryKey.length === 2) return "detail";
   if (head === "issues" && issueLists.includes(second)) return "list";
-  return head === inboxKey[0] ? "inbox" : undefined;
+  if (head === openAsksKey[0]) return "openAsks";
+  const oneRead =
+    queryKey.length === oneReadKey.length &&
+    oneReadKey.every((part, index) => queryKey[index] === part);
+  return oneRead ? "oneRead" : undefined;
+}
+
+/** Shows every one of `showings` on an Inbox row (`showOnInboxRow`), with the default assignee
+ *  of each assignee shown looked up once, not once a row. */
+function onInboxRow(
+  client: QueryClient,
+  showings: readonly Showing[]
+): (row: InboxRow) => InboxRow {
+  const fallbacks = showings.map((showing) =>
+    showing.field === "assignee" ? defaultAssignee(client, showing.issueKey) : undefined
+  );
+  return (row) =>
+    showings.reduce(
+      (shown, showing, index) => showOnInboxRow(shown, showing, fallbacks[index]),
+      row
+    );
+}
+
+/**
+ * `answer`, the one read's Inbox answer, with every one of `showings` over each ask it lists, as
+ * on an Inbox row of it (`showOnInboxRow`). The one read lists the asks that wait on the reader,
+ * whoever is signed in (`whoAmIQuery`): an ask a showing moves off the reader leaves it, and each
+ * Inbox row an assignee shown makes wait on the reader joins it where it lists no entry of that
+ * ask. Without that, taking an unassigned ask would take its row out of the open asks' list and
+ * put it in no other (`useInboxAsks`, which draws the reader's own asks from the one read alone),
+ * and an assignee put back would leave in the answer a row that no longer waits on the reader.
+ * Each ask that leaves or joins moves `total` with it. `answer` itself where it shows them all
+ * already.
+ */
+function shownOnOneRead(
+  client: QueryClient,
+  answer: MeInboxResponse,
+  showings: readonly Showing[]
+): MeInboxResponse {
+  const show = onInboxRow(client, showings);
+  const viewer = client.getQueryData(whoAmIQuery().queryKey)?.login;
+  const entries = answer.entries ?? [];
+  const listed = new Set<string>();
+  let next: MeInboxEntry[] | undefined;
+  for (const [index, entry] of entries.entries()) {
+    const { ask } = entry;
+    if (ask === undefined) {
+      next?.push(entry);
+      continue;
+    }
+    listed.add(ask.id);
+    const shown = show(ask);
+    if (shown === ask) {
+      next?.push(entry);
+      continue;
+    }
+    next ??= entries.slice(0, index);
+    const left =
+      viewer !== undefined &&
+      ask.waiting_on_person === viewer &&
+      shown.waiting_on_person !== viewer;
+    if (!left) next.push({ ...entry, ask: shown });
+  }
+  const assigned = new Set(
+    showings.flatMap((showing) => (showing.field === "assignee" ? [showing.issueKey] : []))
+  );
+  const joined: MeInboxEntry[] = [];
+  if (viewer !== undefined && assigned.size > 0) {
+    for (const row of inboxRows(client)) {
+      if (row.issue_key === null || !assigned.has(row.issue_key) || listed.has(row.id)) continue;
+      const shown = show(row);
+      if (shown.waiting_on_person !== viewer) continue;
+      listed.add(row.id);
+      joined.push(meInboxAskEntry(shown));
+    }
+  }
+  if (next === undefined && joined.length === 0) return answer;
+  const kept = next ?? entries;
+  return {
+    ...answer,
+    entries: [...kept, ...joined],
+    total: Math.max(0, answer.total - (entries.length - kept.length) + joined.length),
+  };
 }
 
 /** `data`, which the query under `queryKey` holds, with every one of `showings` over it: the
- *  same value where it shows them all already, or where the query is none of the three a pick
+ *  same value where it shows them all already, or where the query is none of the four a pick
  *  shows on. */
 export function shownOn(
   client: QueryClient,
@@ -359,6 +455,10 @@ export function shownOn(
         showing.issueKey === queryKey[1] ? withFields(issue, showing.look.fields) : issue,
       data as IssueDetails
     );
+  }
+  if (cache === "oneRead") {
+    if (typeof data !== "object" || data === null) return data;
+    return shownOnOneRead(client, data as MeInboxResponse, showings);
   }
   if (cache === "list") {
     const shown = (rows: readonly IssueSummary[]) =>
@@ -383,17 +483,6 @@ export function shownOn(
     return data;
   }
   if (!Array.isArray(data)) return data;
-  if (cache === "inbox") {
-    // Looked up once for each assignee shown on this cache, not once a row.
-    const fallbacks = showings.map((showing) =>
-      showing.field === "assignee" ? defaultAssignee(client, showing.issueKey) : undefined
-    );
-    return mapRows(data as InboxRow[], (row) =>
-      showings.reduce(
-        (shown, showing, index) => showOnInboxRow(shown, showing, fallbacks[index]),
-        row
-      )
-    );
-  }
+  if (cache === "openAsks") return mapRows(data as InboxRow[], onInboxRow(client, showings));
   return data;
 }

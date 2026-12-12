@@ -161,6 +161,7 @@ import {
 import { sentRequest, stopSend } from "../../__tests__/stop-late-write";
 import { ApiError, api, commentBodyRequest, type WriteRequest } from "../../api/client";
 import type { Comment } from "../../api/types";
+import { answerOpenAsks } from "../inbox/inbox-fixture";
 import { DESKTOP_WIDTH, issue, PHONE_WIDTH, stubViewport } from "../margin/margin-fixture";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { PendingWritesIndicator } from "../writes/PendingWritesIndicator";
@@ -394,7 +395,7 @@ async function openMargin(
   let queryClient = signedInAsReader(marginClient(comments));
   const reads = [
     spyOn(api, "getIssue").mockResolvedValue(issue),
-    spyOn(api, "getInbox").mockResolvedValue([]),
+    answerOpenAsks([]),
     spyOn(api, "listComments").mockImplementation(async () => [...comments]),
     spyOn(api, "getCommentBody").mockImplementation(async (id) => {
       const comment = comments.find((row) => row.id === id);

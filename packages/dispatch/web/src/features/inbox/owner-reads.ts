@@ -1,6 +1,6 @@
 import type { QueryClient, QueryKey } from "@tanstack/react-query";
 
-import { inboxQuery, projectsQuery } from "../../api/queries";
+import { meInboxKey, openAsksKey, projectsQuery } from "../../api/queries";
 import type { Ask } from "../../api/types";
 import { askArtifactId } from "./ask-comment";
 
@@ -13,16 +13,17 @@ export function ownerListKeys(ask: Ask): QueryKey[] {
 }
 
 /**
- * The reads that carry an ask besides its own thread: the Inbox, and the lists of whatever owns
- * it - its issue, or the project document it is written on.
+ * The reads that carry an ask besides its own thread: the Inbox's - the open asks, and the one
+ * read the page draws the reader's own asks from (`one-read-cache.ts`) - and the lists of whatever
+ * owns it - its issue, or the project document it is written on.
  */
 export function ownerReadKeys(ask: Ask): QueryKey[] {
-  return [inboxQuery().queryKey, ...ownerListKeys(ask)];
+  return [openAsksKey, meInboxKey, ...ownerListKeys(ask)];
 }
 
 /**
- * An answer, clarification or hand-on can change whose turn it is. Refresh the Inbox and the
- * owner's reads so the issue page, document margin and ask block show the same turn.
+ * An answer, clarification or hand-on can change whose turn it is. Refresh the Inbox's reads and
+ * the owner's reads so the issue page, document margin and ask block show the same turn.
  */
 export function invalidateOwnerReads(queryClient: QueryClient, ask: Ask): void {
   for (const queryKey of ownerReadKeys(ask)) {

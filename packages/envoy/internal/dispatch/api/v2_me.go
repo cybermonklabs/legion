@@ -764,8 +764,9 @@ func markItemWrite(item markItemV2) (markWrite, error) {
 // markStep is one write of a mark that is no dismissal, run in the transaction of every write of its
 // request once each has been read, with the threads that transaction took before its item writes
 // (markHeld): it answers how many marks it changed and the events, not yet appended, that announce
-// them.
-type markStep func(ctx context.Context, tx pgx.Tx, held markHeld) (int, []model.Event, error)
+// them, each with the tuples its write states from the caller's person node under it (inboxEvent),
+// as the mark's /api/v1 route states them.
+type markStep func(ctx context.Context, tx pgx.Tx, held markHeld) (int, []inboxEvent, error)
 
 // markHeld is the threads step 2 of writeMarksIn took (lockMarkThreads): those of the threads the
 // request names that the caller has a user_threads row for as that step reads them, whose owner
@@ -773,12 +774,12 @@ type markStep func(ctx context.Context, tx pgx.Tx, held markHeld) (int, []model.
 // one of a thread the caller has no row for does (planThreadMark, writeMarksIn).
 type markHeld map[string]struct{}
 
-// markEvents is the one event of a step that announces one, or none.
-func markEvents(event *model.Event) (int, []model.Event) {
+// markEvents is the one event of a step that announces one, with its tuples, or none.
+func markEvents(event *inboxEvent) (int, []inboxEvent) {
 	if event == nil {
 		return 0, nil
 	}
-	return 1, []model.Event{*event}
+	return 1, []inboxEvent{*event}
 }
 
 // markDismissals are the thread and message dismissals and restores one request writes, each
@@ -881,7 +882,9 @@ func (s *server) writeMarks(w http.ResponseWriter, r *http.Request, actor model.
 //     /api/v1/me/threads/{id}/read keeps the old order, the owner and then the project only once
 //     its mark moves (moveThreadReadIn), and waits on no project for a revisit.
 //  5. each item write that is no dismissal, in order, over the caller's own rows; then the project
-//     of every event, held too (LockOwners), and the appends.
+//     of every event, held too (LockOwners), and the appends, each event followed by the tuples its
+//     write states from the caller's person node, in one batch (commitInboxMarks), as POST
+//     /api/v1/me/inbox/read appends its own.
 //
 // Two people's writes take no row of each other's.
 func (s *server) writeMarksIn(ctx context.Context, actor model.Actor, steps []markStep, dismissals markDismissals) (int, []model.Event, error) {
@@ -892,8 +895,11 @@ func (s *server) writeMarksIn(ctx context.Context, actor model.Actor, steps []ma
 	defer tx.Rollback(ctx)
 	// The transaction holds the owners of the threads it names (step 2 above) while its writes
 	// run, as the dismissal holds its own, so every comment, answer and issue message on those
-	// owners waits behind it: it is held to the dismissal's bound (boundInboxStatements).
-	if _, err := tx.Exec(ctx, s.boundInboxStatements()); err != nil {
+	// owners waits behind it: it is held to the dismissal's bound (boundInboxStatements), which
+	// answers the transaction's now(), the moment the person node of every tuple the request states
+	// is made at.
+	at, err := s.boundInboxStatements(ctx, tx)
+	if err != nil {
 		return 0, nil, fmt.Errorf("bound the marks' statements: %w", err)
 	}
 	login := model.CanonicalLogin(actor.ID)
@@ -937,7 +943,7 @@ func (s *server) writeMarksIn(ctx context.Context, actor model.Actor, steps []ma
 	dismissals.dismiss.roots = roots
 	updated := 0
 	dismissed := 0
-	var events []model.Event
+	var events []inboxEvent
 	for _, pass := range []struct {
 		rows    inboxDismissRows
 		restore bool
@@ -945,7 +951,9 @@ func (s *server) writeMarksIn(ctx context.Context, actor model.Actor, steps []ma
 		if !pass.rows.named() {
 			continue
 		}
-		changed, newlyDismissed, announced, err := s.dismissInboxThreadsIn(ctx, tx, actor,
+		// What a restore's settle of its Agent roots wrote (the fourth answer) is committed below
+		// whatever else changed, so this transaction reads it no further.
+		changed, newlyDismissed, announced, _, err := s.dismissInboxThreadsIn(ctx, tx, actor,
 			inboxDismissPlanOf(inboxDismissRequest{Restore: pass.restore}), pass.rows, namedRowsScope)
 		if err != nil {
 			return 0, nil, err
@@ -965,26 +973,27 @@ func (s *server) writeMarksIn(ctx context.Context, actor model.Actor, steps []ma
 		updated += changed
 		events = append(events, announced...)
 	}
-	appended := make([]model.Event, 0, len(events))
-	if len(events) > 0 {
-		if err := s.deps.Events.LockOwners(ctx, tx, events...); err != nil {
-			return 0, nil, fmt.Errorf("lock the changed marks' projects: %w", err)
+	if len(events) == 0 {
+		if err := tx.Commit(ctx); err != nil {
+			return 0, nil, err
 		}
-		for _, event := range events {
-			written, err := s.appendEvent(ctx, tx, event)
-			if err != nil {
-				return 0, nil, err
-			}
-			appended = append(appended, written)
+		if asked {
+			accesslog.NoteInboxDismissed(ctx, dismissed)
 		}
+		return updated, nil, nil
 	}
-	if err := tx.Commit(ctx); err != nil {
+	// The projects of the events, held too, and the appends, each event followed by the tuples its
+	// write states, in one batch, and the commit, as the Inbox's Mark all read and its dismissal
+	// end. The request names no failure point of its own: failpoint.Writers names the /api/v1
+	// routes whose writes these steps run.
+	answered, appended, err := s.commitInboxMarks(ctx, tx, "", at, updated, events, true)
+	if err != nil {
 		return 0, nil, err
 	}
 	if asked {
 		accesslog.NoteInboxDismissed(ctx, dismissed)
 	}
-	return updated, appended, nil
+	return answered, appended, nil
 }
 
 // lockMarkThreads takes steps 1 to 3 of the Inbox's lock order (markInboxReadThreads) over the
@@ -1096,7 +1105,7 @@ func (s *server) planMarkWrite(w http.ResponseWriter, r *http.Request, actor mod
 			warnOfALoneCR(r, "pinned_items", (*input.PinnedItems)...)
 		}
 		state := userIssueStateInput{Pinned: input.Pinned, LastReadSeq: input.LastReadSeq, Dismissed: input.PinnedItems, Seq: input.Seq}
-		return func(ctx context.Context, tx pgx.Tx, _ markHeld) (int, []model.Event, error) {
+		return func(ctx context.Context, tx pgx.Tx, _ markHeld) (int, []inboxEvent, error) {
 			_, event, err := s.writeUserIssueStateIn(ctx, tx, acting, write.id, state)
 			var stale *userStateStale
 			if errors.As(err, &stale) {
@@ -1105,7 +1114,7 @@ func (s *server) planMarkWrite(w http.ResponseWriter, r *http.Request, actor mod
 			if err != nil {
 				return 0, nil, err
 			}
-			return 1, []model.Event{event}, nil
+			return 1, []inboxEvent{{event: event}}, nil
 		}, true
 	case agentMarkV2Input:
 		parsed, err := parseUserAgentStateInput(s.clock().Now(), write.id, userAgentStateInput(input))
@@ -1113,12 +1122,10 @@ func (s *server) planMarkWrite(w http.ResponseWriter, r *http.Request, actor mod
 			s.writeHandlerError(w, r, err)
 			return nil, false
 		}
-		return func(ctx context.Context, tx pgx.Tx, _ markHeld) (int, []model.Event, error) {
-			announced, err := s.writeUserAgentStateIn(ctx, tx, actor, write.id, parsed)
-			if err != nil || !announced {
-				return 0, nil, err
-			}
-			return 1, []model.Event{userAgentStateEvent(actor, write.id)}, nil
+		return func(ctx context.Context, tx pgx.Tx, _ markHeld) (int, []inboxEvent, error) {
+			event, _, err := s.writeUserAgentStateIn(ctx, tx, actor, write.id, parsed)
+			changed, events := markEvents(event)
+			return changed, events, err
 		}, true
 	case documentMarkV2Input:
 		// read_version is the column PUT /api/v1/me/documents/{id}/read writes
@@ -1128,7 +1135,7 @@ func (s *server) planMarkWrite(w http.ResponseWriter, r *http.Request, actor mod
 			writeError(w, r, apicode.InvalidState, fmt.Sprintf("read_version must be a whole number from 0 to %d", maxIntegerColumn))
 			return nil, false
 		}
-		return func(ctx context.Context, tx pgx.Tx, _ markHeld) (int, []model.Event, error) {
+		return func(ctx context.Context, tx pgx.Tx, _ markHeld) (int, []inboxEvent, error) {
 			_, err := writeDocumentRead(ctx, tx, model.CanonicalLogin(actor.ID), write.id, *input.ReadVersion)
 			return 1, nil, err
 		}, true
@@ -1174,7 +1181,7 @@ func (s *server) planThreadMark(w http.ResponseWriter, r *http.Request, actor mo
 		return nil, true
 	}
 	dismissals.read = append(dismissals.read, id)
-	return func(ctx context.Context, tx pgx.Tx, held markHeld) (int, []model.Event, error) {
+	return func(ctx context.Context, tx pgx.Tx, held markHeld) (int, []inboxEvent, error) {
 		// A thread step 2 of writeMarksIn did not take is written nothing, as one the caller has no
 		// row for: a row of the caller's that landed after that step read them names an owner this
 		// transaction does not hold, and taking it here, after the projects (lockMarkProjects),
@@ -1182,7 +1189,7 @@ func (s *server) planThreadMark(w http.ResponseWriter, r *http.Request, actor mo
 		if _, taken := held[id]; !taken {
 			return 0, nil, nil
 		}
-		event, err := s.moveThreadReadIn(ctx, tx, actor, id, *input.ReadThrough)
+		event, _, err := s.moveThreadReadIn(ctx, tx, actor, id, *input.ReadThrough)
 		changed, events := markEvents(event)
 		return changed, events, err
 	}, true
@@ -1225,15 +1232,16 @@ func planMessageMark(w http.ResponseWriter, r *http.Request, id string, input me
 }
 
 // planAskMark reads an ask mark's write: a time snoozes the ask until it (snoozeAskIn), and null
-// un-snoozes it (unsnoozeAskIn).
+// un-snoozes it (unsnoozeAskIn), each with the snoozed tuple or its retraction it states, which
+// writeMarksIn appends under its event.
 func (s *server) planAskMark(w http.ResponseWriter, r *http.Request, actor model.Actor, id string, input askMarkV2Input) (markStep, bool) {
 	if len(input.SnoozedUntil) == 0 {
 		writeError(w, r, apicode.SnoozeInput, "snoozed_until is required: the time to snooze the ask until, or null to un-snooze it")
 		return nil, false
 	}
 	if string(input.SnoozedUntil) == "null" {
-		return func(ctx context.Context, tx pgx.Tx, _ markHeld) (int, []model.Event, error) {
-			event, err := s.unsnoozeAskIn(ctx, tx, actor, id)
+		return func(ctx context.Context, tx pgx.Tx, _ markHeld) (int, []inboxEvent, error) {
+			event, _, err := s.unsnoozeAskIn(ctx, tx, actor, id)
 			changed, events := markEvents(event)
 			return changed, events, err
 		}, true
@@ -1248,8 +1256,8 @@ func (s *server) planAskMark(w http.ResponseWriter, r *http.Request, actor model
 		writeError(w, r, apicode.SnoozeInput, "snoozed_until must be an RFC3339 timestamp, or null to un-snooze the ask")
 		return nil, false
 	}
-	return func(ctx context.Context, tx pgx.Tx, _ markHeld) (int, []model.Event, error) {
-		_, event, err := s.snoozeAskIn(ctx, tx, actor, id, until)
+	return func(ctx context.Context, tx pgx.Tx, _ markHeld) (int, []inboxEvent, error) {
+		_, event, _, err := s.snoozeAskIn(ctx, tx, actor, id, until)
 		changed, events := markEvents(event)
 		return changed, events, err
 	}, true

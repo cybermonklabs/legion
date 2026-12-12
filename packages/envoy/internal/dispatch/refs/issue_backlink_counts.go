@@ -1,11 +1,23 @@
 package refs
 
-// IS TRUE keeps the generic plan from turning pair membership into repeated scans of links.
+// Reading the matching markers as one set avoids one index probe per legacy link.
+// The comment and block bounds constrain both leading columns of the marker primary key.
+// IS TRUE keeps the generic plan from turning membership into repeated scans of either link set.
 func issueCommentBlockArm(target backlinkTarget, exclude string) string {
+	addressed := target.addressed()
 	return `select r.to_id from (
-		with links as materialized (
-			select r.to_id, r.comment_id, r.block_id, r.from_node from comment_block_refs r
-			where r.to_kind = 'issue' and r.to_id` + target.addressed() + exclude + `
+		with addressed_links as materialized (
+			select r.comment_id, r.block_id, r.to_kind, r.to_id, r.kind, r.from_node from comment_block_refs r
+			where r.to_kind = 'issue' and r.to_id` + addressed + exclude + `
+		), link_nodes as materialized (
+			select rn.comment_id, rn.block_id, rn.to_kind, rn.to_id, rn.kind from comment_block_ref_nodes rn
+			where rn.to_kind = 'issue' and rn.to_id` + addressed + `
+			and rn.comment_id = any(array(select comment_id from addressed_links))
+			and rn.block_id = any(array(select distinct block_id from addressed_links))
+			and ((rn.comment_id, rn.block_id, rn.to_kind, rn.to_id, rn.kind) in (select comment_id, block_id, to_kind, to_id, kind from addressed_links)) is true
+		), links as materialized (
+			select a.to_id, a.comment_id, a.block_id, a.from_node from addressed_links a
+			where (a.comment_id, a.block_id, a.to_kind, a.to_id, a.kind) not in (select comment_id, block_id, to_kind, to_id, kind from link_nodes)
 		), current_blocks as materialized (
 			select b.comment_id, b.block_id from comment_blocks b
 			where b.position is not null and b.comment_id = any(array(select comment_id from links))
@@ -40,7 +52,7 @@ func heldIssueMentionsArm(target backlinkTarget, exclude string) string {
 	}
 	rows := `with candidates as materialized (
 		select r.to_id, r.from_kind, r.from_id, r.kind from refs r
-		where r.to_kind = 'issue' and r.to_id` + addressed + ` and r.from_kind = any($2)` + exclude + `
+		where r.to_kind = 'issue' and r.to_id` + addressed + ` and r.from_kind = any($2) and ` + RefNotStored("r") + exclude + `
 	), held as materialized (` + held + `)
 	select r.to_id, r.from_kind, r.from_id from candidates r where r.kind <> 'mentions'
 	union all

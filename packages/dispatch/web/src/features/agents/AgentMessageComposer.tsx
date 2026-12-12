@@ -10,7 +10,7 @@ import {
 } from "react";
 
 import { api } from "../../api/client";
-import { agentMessagesQuery } from "../../api/queries";
+import { agentConversationQuery } from "../../api/queries";
 import type { Agent } from "../../api/types";
 import { MultiSelect } from "../../components/MultiSelect";
 import { useLeavingWatch } from "../../hooks/useFocusHandOff";
@@ -271,7 +271,7 @@ export function AgentMessageComposer({
             // Direct sends are already refreshed by the held-send store.
             if (!useDirectChannel) {
               void queryClient.invalidateQueries({
-                queryKey: agentMessagesQuery(agent.session_id).queryKey,
+                queryKey: agentConversationQuery(agent.session_id).queryKey,
               });
             }
             // Outside an Inbox thread, `refocusComposer` gives the field back a focus its own send

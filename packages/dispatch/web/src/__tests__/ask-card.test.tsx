@@ -8,6 +8,7 @@ import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 
 import { ApiError, api } from "../api/client";
+import { openAsksQuery } from "../api/queries";
 import type {
   AnswerAskInput,
   Artifact,
@@ -25,6 +26,7 @@ import { AskCard } from "../features/inbox/AskCard";
 import { AskReplyComposer } from "../features/inbox/AskThread";
 import type { OwnedAsk } from "../features/inbox/ask-name";
 import { Inbox } from "../features/inbox/Inbox";
+import { answerOpenAsks } from "../features/inbox/inbox-fixture";
 import { emulateChromiumFocusFixup } from "../features/issue-page/chromium-focus-fixup";
 import { NoTooltips } from "../features/issue-page/NoTooltips";
 import { warmMarkdownRenderer } from "../features/refs/markdown-engine";
@@ -2316,16 +2318,18 @@ test("AskCard restores its inbox entry if an optimistic answer fails", async () 
       route_status_reason: null,
     },
   };
-  queryClient.setQueryData<InboxRow[]>(["inbox"], [inboxInput]);
+  queryClient.setQueryData<InboxRow[]>(openAsksQuery().queryKey, [inboxInput]);
 
   try {
     await user.click(await view.findByRole("radio", { name: "Ship" }));
     await user.click(view.getByRole("button", { name: "Answer" }));
 
-    await waitFor(() => expect(queryClient.getQueryData<InboxRow[]>(["inbox"])).toEqual([]));
+    await waitFor(() =>
+      expect(queryClient.getQueryData<InboxRow[]>(openAsksQuery().queryKey)).toEqual([])
+    );
     rejectAnswer(new Error("offline"));
     await waitFor(() =>
-      expect(queryClient.getQueryData<InboxRow[]>(["inbox"])).toEqual([inboxInput])
+      expect(queryClient.getQueryData<InboxRow[]>(openAsksQuery().queryKey)).toEqual([inboxInput])
     );
   } finally {
     view.unmount();
@@ -3267,7 +3271,7 @@ test("a document ask links its project and document page", async () => {
     document: { name: "Design notes", project: "CORE", slug: "design-notes" },
     issue_key: null,
   });
-  const getInbox = spyOn(api, "getInbox").mockResolvedValue([
+  const listOpenAsks = answerOpenAsks([
     {
       ...input,
       last_reply: null,
@@ -3314,7 +3318,7 @@ test("a document ask links its project and document page", async () => {
     );
   } finally {
     view.unmount();
-    getInbox.mockRestore();
+    listOpenAsks.mockRestore();
     whoAmI.mockRestore();
     getArtifactSubscribers.mockRestore();
   }

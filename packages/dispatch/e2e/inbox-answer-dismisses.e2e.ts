@@ -3,7 +3,9 @@
  *  their own reply, and lists a dismissed thread again, unread, after someone else writes. The
  *  page re-reads those writes and moves focus after its held Send completes. */
 import { inboxThreadRow } from "@legion/contracts";
-import type { InboxRow, MyRepliesResponse } from "../web/src/api/types";
+import { meInboxAsks } from "@legion/contracts/dispatch-api-constants";
+
+import type { MeInboxResponse } from "../web/src/api/types";
 import { setLiveSessions } from "./agents";
 import {
   createAsk,
@@ -11,7 +13,7 @@ import {
   createIssue,
   createProject,
   dismissInbox,
-  listMyReplies,
+  meInboxThreads,
   replyToMessageDelivery,
   requestApproval,
   withOpenedAsk,
@@ -39,6 +41,7 @@ import {
   sessionActor,
   THREAD_SESSION,
 } from "./inbox-threads";
+import { inboxRead } from "./pick-writes";
 import { sql } from "./psql";
 import { READING_PANE_WIDTH } from "./reading-pane";
 import { type BrowserContext, expect, type Locator, type Page, type Request, test } from "./test";
@@ -89,7 +92,7 @@ async function expectNotDismissed(context: BrowserContext, ids: readonly string[
     await dismissed.goto("/?show=dismissed");
     const response = await read;
     expect(response.ok()).toBe(true);
-    const listed = pageIds((await response.json()) as MyRepliesResponse);
+    const listed = pageIds((await response.json()) as MeInboxResponse);
     await expect(inboxList(dismissed)).toBeVisible();
     await frameAndTask(dismissed);
     for (const id of ids) {
@@ -101,7 +104,7 @@ async function expectNotDismissed(context: BrowserContext, ids: readonly string[
   }
 }
 
-/** Resolves once the page's own read of its Inbox's rows (`GET /api/v1/me/replies?state=inbox`),
+/** Resolves once the page's own read of its Inbox's rows (`GET /api/v1/me/inbox?state=inbox`),
  *  asked once `after` has resolved, has answered: the page's refresh after a write. */
 function inboxReadAfter(page: Page, after: Promise<unknown>): Promise<void> {
   let asking = false;
@@ -110,13 +113,7 @@ function inboxReadAfter(page: Page, after: Promise<unknown>): Promise<void> {
   });
   const read = Promise.withResolvers<void>();
   page.on("request", (request) => {
-    const url = new URL(request.url());
-    if (
-      asking &&
-      request.method() === "GET" &&
-      url.pathname === "/api/v1/me/replies" &&
-      url.searchParams.get("state") === "inbox"
-    ) {
+    if (asking && request.method() === "GET" && inboxRead(new URL(request.url()))) {
       void request
         .response()
         .then((response) => response?.finished())
@@ -145,7 +142,7 @@ async function holdCommittedPost(page: Page, path: string) {
 
 /** The reader's own Inbox row of thread `id` as the server lists it now, under `state=inbox`. */
 async function listedThread(id: string) {
-  const { rows } = await listMyReplies({ kind: ["reply", "agent"], state: "inbox" });
+  const { rows } = await meInboxThreads({ state: "inbox" });
   return (rows ?? []).map(inboxThreadRow).find((listed) => listed.thread_id === id);
 }
 
@@ -505,12 +502,14 @@ test("the focus after an own Answer goes to the column's own stop, and after an 
     const withoutAsk = page.waitForResponse(async (response) => {
       if (
         response.request().method() !== "GET" ||
-        new URL(response.url()).pathname !== "/api/v1/inbox" ||
+        !inboxRead(new URL(response.url())) ||
         !response.ok()
       ) {
         return false;
       }
-      return !((await response.json()) as InboxRow[]).some((row) => row.id === first);
+      return !meInboxAsks((await response.json()) as MeInboxResponse).some(
+        (ask) => ask.id === first
+      );
     });
     await page.keyboard.press("Enter");
     await expectHeldWithTheFocus(page, send, "the answer's Send");

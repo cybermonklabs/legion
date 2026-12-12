@@ -19,10 +19,10 @@ import {
   createIssue,
   createProject,
   getAsk,
-  getInbox,
   getIssueDecisions,
   listComments,
   listMyAnswers,
+  listOpenAsks,
   mintAgentToken,
 } from "./api";
 import { pressMenuItem } from "./ask-card";
@@ -1498,7 +1498,7 @@ async function collectInventory(page: Page, data: AskTodaySeed): Promise<Invento
     replied: data.asks.replied,
   };
   const all = Object.entries(seeded);
-  const inboxIds = new Set((await getInbox()).map((row) => row.id));
+  const inboxIds = new Set((await listOpenAsks()).map((row) => row.id));
   const open = all.filter(([, id]) => inboxIds.has(id));
   const capture = async (part: string, root: Locator, composer = false) => {
     await root.waitFor({ state: "visible" });

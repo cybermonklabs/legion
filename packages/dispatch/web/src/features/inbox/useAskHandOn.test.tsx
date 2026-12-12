@@ -1,6 +1,6 @@
 /**
- * The hand-on (`useAskHandOn`) against the Inbox read it moves the ask in: a read asked while the
- * hand-on is out waits for Dispatch's answer.
+ * The hand-on (`useAskHandOn`) against the Inbox's read of the open asks it moves the ask in: a
+ * read asked while the hand-on is out waits for Dispatch's answer.
  */
 
 import { expect, spyOn, test } from "bun:test";
@@ -16,37 +16,37 @@ import { pickNamed } from "../../__tests__/list-picks";
 import { keptWriteOf, reloadWith, signedInClient } from "../../__tests__/reloaded-write";
 import { answerAskHandOns } from "../../__tests__/send-answers";
 import { ApiError, api } from "../../api/client";
-import { inboxQuery, whoAmIQuery } from "../../api/queries";
+import { openAsksQuery, whoAmIQuery } from "../../api/queries";
 import { DispatchQueryClient, hearLiveEvent } from "../../api/query-client";
 import type { Ask, DispatchEvent, InboxRow } from "../../api/types";
 import { AskHandOn } from "../ask-body/AskHandOn";
 import { PendingWritesIndicator } from "../writes/PendingWritesIndicator";
 import { writesOf } from "../writes/write-store";
-import { issueAsk } from "./inbox-fixture";
+import { answerOpenAsks, issueAsk } from "./inbox-fixture";
 import { useAskHandOn } from "./useAskHandOn";
 
-/** Whom each ask of an Inbox read waits on. */
+/** Whom each ask of a read of the open asks waits on. */
 function waitingOn(rows: readonly InboxRow[] | undefined): (string | undefined)[] | undefined {
   return rows?.map((row) => row.waiting_on_person);
 }
 
-// A read of the Inbox asked while a hand-on is out - an event's refresh, another surface - can
+// A read of the open asks asked while a hand-on is out - an event's refresh, another surface - can
 // reach Dispatch before the hand-on does, and its answer would put the ask back on the person the
 // reader just handed it away from while the card still says it is handing on.
-test("a read of the Inbox asked while a hand-on is out waits for its answer, and never puts back the person from before the press", async () => {
+test("a read of the open asks asked while a hand-on is out waits for its answer, and never puts back the person from before the press", async () => {
   const client = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
   client.setQueryData(whoAmIQuery().queryKey, { event_head: "0", kind: "user", login: "alice" });
   const ask = issueAsk({ id: "ask-1" });
   // What Dispatch holds: the ask waits on alice, who holds its issue, until it takes the hand-on.
   let served: InboxRow[] = [ask];
-  const getInbox = spyOn(api, "getInbox").mockImplementation(async () => served);
+  const listOpenAsks = answerOpenAsks(() => served);
   const handOn = Promise.withResolvers<InboxRow>();
   const handAskTo = answerAskHandOns().mockReturnValue(handOn.promise);
   const wrapper = ({ children }: { children: ReactNode }) => (
     <QueryClientProvider client={client}>{children}</QueryClientProvider>
   );
   const { result, unmount } = renderHook(
-    () => ({ handOn: useAskHandOn(ask), inbox: useQuery(inboxQuery()).data }),
+    () => ({ handOn: useAskHandOn(ask), inbox: useQuery(openAsksQuery()).data }),
     { wrapper }
   );
   try {
@@ -59,10 +59,10 @@ test("a read of the Inbox asked while a hand-on is out waits for its answer, and
 
     // Dispatch has not taken the hand-on, so a read that reached it now would answer alice.
     await act(async () => {
-      void client.invalidateQueries({ queryKey: inboxQuery().queryKey });
+      void client.invalidateQueries({ queryKey: openAsksQuery().queryKey });
       await settle();
     });
-    expect(getInbox).toHaveBeenCalledTimes(1);
+    expect(listOpenAsks).toHaveBeenCalledTimes(1);
     expect(waitingOn(result.current.inbox)).toEqual(["bob"]);
 
     // Dispatch takes it, stamped with its own moment: the read goes now, and draws what it holds.
@@ -78,11 +78,11 @@ test("a read of the Inbox asked while a hand-on is out waits for its answer, and
       handOn.resolve(handed);
       await settle();
     });
-    await waitFor(() => expect(getInbox.mock.calls.length).toBeGreaterThan(1));
+    await waitFor(() => expect(listOpenAsks.mock.calls.length).toBeGreaterThan(1));
     await waitFor(() => expect(result.current.inbox).toEqual([handed]));
   } finally {
     unmount();
-    getInbox.mockRestore();
+    listOpenAsks.mockRestore();
     handAskTo.mockRestore();
   }
 });
@@ -110,23 +110,23 @@ function askEvent(
 // `ask.asked_of` for its ask - says Dispatch has taken it: the held read goes then, and draws the
 // ask on bob beside the new question while the hand-on's answer is still out. Another ask's
 // hand-on, an answer of this ask, or carol's hand-on of this ask leaves the read held.
-test("a read of the Inbox held behind a hand-on goes on the hand-on's own event, and shows a question asked meanwhile before its answer", async () => {
+test("a read of the open asks held behind a hand-on goes on the hand-on's own event, and shows a question asked meanwhile before its answer", async () => {
   const client = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
   client.setQueryData(whoAmIQuery().queryKey, { event_head: "0", kind: "user", login: "alice" });
   const ask = issueAsk({ id: "ask-1" });
   let served: InboxRow[] = [ask];
-  const getInbox = spyOn(api, "getInbox").mockImplementation(async () => served);
+  const listOpenAsks = answerOpenAsks(() => served);
   const handOn = Promise.withResolvers<InboxRow>();
   const handAskTo = answerAskHandOns().mockReturnValue(handOn.promise);
   const wrapper = ({ children }: { children: ReactNode }) => (
     <QueryClientProvider client={client}>{children}</QueryClientProvider>
   );
   const { result, unmount } = renderHook(
-    () => ({ handOn: useAskHandOn(ask), inbox: useQuery(inboxQuery()).data }),
+    () => ({ handOn: useAskHandOn(ask), inbox: useQuery(openAsksQuery()).data }),
     { wrapper }
   );
   const readInboxAgain = () => {
-    void client.invalidateQueries({ queryKey: inboxQuery().queryKey });
+    void client.invalidateQueries({ queryKey: openAsksQuery().queryKey });
   };
   try {
     await waitFor(() => expect(waitingOn(result.current.inbox)).toEqual(["alice"]));
@@ -141,7 +141,7 @@ test("a read of the Inbox held behind a hand-on goes on the hand-on's own event,
       readInboxAgain();
       await settle();
     });
-    expect(getInbox).toHaveBeenCalledTimes(1);
+    expect(listOpenAsks).toHaveBeenCalledTimes(1);
 
     // Neither another ask's hand-on, nor an answer of this one, nor carol's hand-on of this one
     // is alice's hand-on.
@@ -152,7 +152,7 @@ test("a read of the Inbox held behind a hand-on goes on the hand-on's own event,
       readInboxAgain();
       await settle();
     });
-    expect(getInbox).toHaveBeenCalledTimes(1);
+    expect(listOpenAsks).toHaveBeenCalledTimes(1);
     expect(waitingOn(result.current.inbox)).toEqual(["bob"]);
 
     // Dispatch takes the hand-on, and somebody asks alice a new question meanwhile: the hand-on's
@@ -170,7 +170,7 @@ test("a read of the Inbox held behind a hand-on goes on the hand-on's own event,
       readInboxAgain();
       await settle();
     });
-    expect(getInbox.mock.calls.length).toBeGreaterThan(1);
+    expect(listOpenAsks.mock.calls.length).toBeGreaterThan(1);
     await waitFor(() => expect(result.current.inbox).toEqual(served));
     expect(result.current.handOn.pending).toBe(true);
 
@@ -183,7 +183,7 @@ test("a read of the Inbox held behind a hand-on goes on the hand-on's own event,
     expect(result.current.inbox).toEqual(served);
   } finally {
     unmount();
-    getInbox.mockRestore();
+    listOpenAsks.mockRestore();
     handAskTo.mockRestore();
   }
 });

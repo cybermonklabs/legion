@@ -17,6 +17,7 @@ import { messageCorrectionFields } from "../../__tests__/message-fixture";
 import { installResizeObserver } from "../../__tests__/scroll-box";
 import { answerAskAnswers, answerAskHandOns, answerAskSnoozes } from "../../__tests__/send-answers";
 import { ApiError, api } from "../../api/client";
+import { openAsksQuery } from "../../api/queries";
 import type {
   Agent,
   Anchor,
@@ -41,7 +42,7 @@ import { DOCUMENT_DRAWN_ATTRIBUTE } from "../doc/ProofDocument";
 import { DocumentRuntime } from "../doc/runtime";
 import { MarginProvider } from "../margin/margin-context";
 import { loadedEngine, warmMarkdownRenderer } from "../refs/markdown-engine";
-import { agentRow, plannerAgentRow } from "../threads/replies-fixture";
+import { agentRow, plannerAgentRow, withConversation } from "../threads/replies-fixture";
 import { SendStoppedError } from "../writes/keyed-write";
 import { AskAssignWritesProvider } from "./AssignToMe";
 import { SnoozeWrites } from "./ask-snooze-fixture";
@@ -1168,7 +1169,8 @@ test("an approval of two documents answers the ask at the revision shown", async
     await waitFor(() => expect(client.isFetching()).toBe(0));
     const keys = invalidateQueries.mock.calls.map(([filters]) => filters?.queryKey);
     const expected = [
-      ["inbox"],
+      ["open-asks"],
+      ["me", "inbox"],
       ["asks", "CORE-1"],
       ["issue", "CORE-1"],
       ["issues"],
@@ -1239,7 +1241,8 @@ test("an Inbox approval refreshes the project document list and reference card",
     }).toEqual({ projectList: true, referenceCard: true });
     const keys = invalidateQueries.mock.calls.map(([filters]) => filters?.queryKey);
     const expected = [
-      ["inbox"],
+      ["open-asks"],
+      ["me", "inbox"],
       ["projects"],
       projectList,
       referenceCard,
@@ -1391,14 +1394,14 @@ test("a whole-request approval stays pending when the reader leaves its pane and
     ask,
     seed: (client) => {
       seedTwoDocuments(client);
-      client.setQueryData(["inbox"], [ask, next]);
+      client.setQueryData(openAsksQuery().queryKey, [ask, next]);
     },
   });
 
   try {
     await userEvent.setup().click(await screen.findByRole("button", { name: "Approve" }));
     await waitFor(() => expect(answerAsk).toHaveBeenCalledTimes(1));
-    expect(client.getQueryData<InboxRow[]>(["inbox"])).toEqual([next]);
+    expect(client.getQueryData<InboxRow[]>(openAsksQuery().queryKey)).toEqual([next]);
 
     rerender(next);
     expect(screen.queryByRole("button", { name: "Approving…" })).not.toBeInTheDocument();
@@ -1411,7 +1414,7 @@ test("a whole-request approval stays pending when the reader leaves its pane and
       answer.reject(new ApiError(403, { code: "FORBIDDEN", error: "Not a reviewer." }));
     });
     expect(await screen.findByRole("alert")).toHaveTextContent("Not a reviewer.");
-    expect(client.getQueryData<InboxRow[]>(["inbox"])).toEqual([ask, next]);
+    expect(client.getQueryData<InboxRow[]>(openAsksQuery().queryKey)).toEqual([ask, next]);
     expect(answered).toEqual([]);
   } finally {
     view.unmount();
@@ -3100,10 +3103,12 @@ test("an issue message conversation reads the issue's messages", async () => {
   }
 });
 
-test("an Agent row shows the session's name and reads that session's messages", async () => {
-  const listAgentMessages = spyOn(api, "listAgentMessages").mockResolvedValue([]);
+test("an Agent row shows the session's name and draws the conversation its row carries, reading none", async () => {
+  const getAgentConversation = spyOn(api, "getAgentConversation").mockResolvedValue([]);
   const listAgents = spyOn(api, "listAgents").mockResolvedValue([]);
-  const { view } = renderThread(plannerAgentRow());
+  const { view } = renderThread(
+    withConversation(plannerAgentRow(), plannerExchange("message-1", "reply-1"))
+  );
   try {
     expect(await paneBody()).toHaveAttribute("data-inbox-pane-body", "agent");
     const pane = screen.getByTestId("inbox-pane");
@@ -3115,11 +3120,12 @@ test("an Agent row shows the session's name and reads that session's messages", 
       "/agents/planner/live"
     );
     await waitFor(() =>
-      expect(listAgentMessages.mock.calls.map(([id]) => id)).toContain("planner")
+      expect(pane.querySelector('[data-inbox-thread-turn="reply-1"]')).not.toBeNull()
     );
+    expect(getAgentConversation).not.toHaveBeenCalled();
   } finally {
     view.unmount();
-    listAgentMessages.mockRestore();
+    getAgentConversation.mockRestore();
     listAgents.mockRestore();
   }
 });
@@ -3491,16 +3497,12 @@ function plannerExchange(id: string, reply: string): MessageRead {
 // there - and what that box sends is its own reply, under its own thread's newest message.
 test("the next Agent thread of a session shows nothing of a reply refused in the thread before it", async () => {
   const listAgents = spyOn(api, "listAgents").mockResolvedValue([planner]);
-  const listAgentMessages = spyOn(api, "listAgentMessages").mockResolvedValue([
-    plannerExchange("message-1", "reply-1"),
-    plannerExchange("message-2", "reply-2"),
-  ]);
   const createAgentMessage = spyOn(api, "createAgentMessage")
     .mockRejectedValueOnce(
       new ApiError(400, { code: "MESSAGE_INPUT", error: "Dispatch refused the message" })
     )
     .mockResolvedValue({} as never);
-  const first = plannerAgentRow();
+  const first = withConversation(plannerAgentRow(), plannerExchange("message-1", "reply-1"));
   const { rerender, view } = renderThread(first);
   try {
     const user = userEvent.setup();
@@ -3511,12 +3513,15 @@ test("the next Agent thread of a session shows nothing of a reply refused in the
     await within(pane).findByText("Couldn't send — Dispatch refused the message");
 
     rerender(
-      agentRow("message-2", {
-        ...first,
-        reply: { ...first.reply, id: "reply-2" },
-        thread_id: "message-2",
-        unread_reply_ids: ["reply-2"],
-      })
+      withConversation(
+        agentRow("message-2", {
+          ...first,
+          reply: { ...first.reply, id: "reply-2" },
+          thread_id: "message-2",
+          unread_reply_ids: ["reply-2"],
+        }),
+        plannerExchange("message-2", "reply-2")
+      )
     );
     expect(pane.querySelector('[data-inbox-thread="message-2"]')).not.toBeNull();
     const next = within(pane).getByRole<HTMLTextAreaElement>("textbox", { name: "Comment" });
@@ -3541,7 +3546,6 @@ test("the next Agent thread of a session shows nothing of a reply refused in the
   } finally {
     view.unmount();
     listAgents.mockRestore();
-    listAgentMessages.mockRestore();
     createAgentMessage.mockRestore();
   }
 });

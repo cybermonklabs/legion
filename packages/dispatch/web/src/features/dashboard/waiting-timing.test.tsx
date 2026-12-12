@@ -1,4 +1,5 @@
 import { afterEach, beforeAll, expect, spyOn, test } from "bun:test";
+import { inboxEntryThread, meInboxThreads } from "@legion/contracts/dispatch-api-constants";
 import { QueryClient, useQuery } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -9,7 +10,7 @@ import { displayTree } from "../../__tests__/display-trees";
 import { answerArtifactReviews, answerAskAnswers } from "../../__tests__/send-answers";
 import { ApiError, api } from "../../api/client";
 import { legionIssueQuery } from "../../api/legion-issue";
-import { handoffsQuery, myRepliesKey } from "../../api/queries";
+import { handoffsQuery, meInboxKey } from "../../api/queries";
 import type {
   Comment,
   DecisionEntry,
@@ -19,7 +20,7 @@ import type {
   IssueDecisions,
   IssueDetails,
   LegionIssueResponse,
-  MyRepliesResponse,
+  MeInboxResponse,
 } from "../../api/types";
 import { anchorQuote, decisionBlockId } from "../decision-card/change-anchor";
 import { decisionHeading } from "../issue/decision-heading";
@@ -36,7 +37,7 @@ import decisionsBody from "./fixtures/decisions.json";
 import handoffsBody from "./fixtures/handoffs.json";
 import issueBody from "./fixtures/issue.json";
 import planningBody from "./fixtures/legion-issue/planning.json";
-import myRepliesBody from "./fixtures/my-replies.json";
+import meInboxUnreadBody from "./fixtures/me-inbox-unread.json";
 import { PhaseTrack } from "./PhaseTrack";
 import { useDashboardNames } from "./useDashboardNames";
 import { useWaitingItems, waitingItems } from "./useWaitingItems";
@@ -61,7 +62,7 @@ interface Store {
   decisions: IssueDecisions;
   changes: Comment[];
   coverage: IssueCoverage;
-  replies: MyRepliesResponse;
+  replies: MeInboxResponse;
 }
 
 function fixtures(): Store {
@@ -71,7 +72,7 @@ function fixtures(): Store {
     coverage: coverageBody as unknown as IssueCoverage,
     decisions: decisionsBody as unknown as IssueDecisions,
     issue: issueBody as unknown as IssueDetails,
-    replies: myRepliesBody as unknown as MyRepliesResponse,
+    replies: meInboxUnreadBody as unknown as MeInboxResponse,
   });
 }
 
@@ -95,7 +96,7 @@ function questions(count: number): Store {
     last_reply: null,
   })) as IssueAskRow[];
   store.decisions = { ...store.decisions, entries: [] };
-  store.replies = { ...store.replies, rows: [] };
+  store.replies = { ...store.replies, entries: [] };
   store.issue = {
     ...store.issue,
     artifacts: (store.issue.artifacts ?? []).map((artifact) => ({
@@ -133,7 +134,7 @@ function serve(store: Store): void {
     spyOn(api, "getIssueDecisions").mockImplementation(async () => store.decisions),
     spyOn(api, "listComments").mockImplementation(async () => store.changes as never),
     spyOn(api, "getIssueCoverage").mockImplementation(async () => store.coverage),
-    spyOn(api, "listMyReplies").mockImplementation(async () => store.replies),
+    spyOn(api, "getMeInboxPage").mockImplementation(async () => store.replies),
     spyOn(api, "getComment").mockImplementation(async () => {
       throw new Error("no thread read here");
     }),
@@ -271,7 +272,7 @@ test("K2 and K3: a question stays while its answer is out, and stays with the re
 test("K4: a kept decision leaves even where a decisions read still out answers it waiting", async () => {
   const store = fixtures();
   store.asks = [];
-  store.replies = { ...store.replies, rows: [] };
+  store.replies = { ...store.replies, entries: [] };
   const { client, view } = draw(store);
   try {
     const before = expected(store);
@@ -328,7 +329,7 @@ test("K5: a thread leaves once the reply lands and the event refreshes the repli
   store.decisions = { ...store.decisions, entries: [] };
   const { client, view } = draw(store);
   try {
-    const rows = (store.replies.rows ?? []).filter(
+    const rows = meInboxThreads(store.replies).filter(
       (row) => !(row.root_author?.kind === "session" && row.root_author.id === "legion-daemon:ACME")
     );
     await expectCount(rows.length + 1);
@@ -336,9 +337,11 @@ test("K5: a thread leaves once the reply lands and the event refreshes the repli
     if (answered === undefined) throw new Error("the replies fixture holds no thread");
     store.replies = {
       ...store.replies,
-      rows: (store.replies.rows ?? []).filter((row) => row.thread_id !== answered.thread_id),
+      entries: (store.replies.entries ?? []).filter(
+        (entry) => inboxEntryThread(entry)?.thread_id !== answered.thread_id
+      ),
     };
-    await refresh(client, myRepliesKey);
+    await refresh(client, meInboxKey);
     await expectCount(rows.length);
     expect(screen.queryByTestId(`dashboard-item-thread-${answered.thread_id}`)).toBeNull();
     expect(mismatches).toEqual([]);
@@ -351,7 +354,7 @@ test("K6: a stale approval leaves once the issue read says approved, and holds u
   const store = fixtures();
   store.asks = [];
   store.decisions = { ...store.decisions, entries: [] };
-  store.replies = { ...store.replies, rows: [] };
+  store.replies = { ...store.replies, entries: [] };
   const stale = (store.issue.artifacts ?? []).find(
     (artifact) => artifact.approval?.state === "stale"
   );
@@ -389,7 +392,7 @@ test("K6: a stale approval leaves once the issue read says approved, and holds u
 test("K7: a decision leaves once a Change lands and the comment event refreshes the comments", async () => {
   const store = fixtures();
   store.asks = [];
-  store.replies = { ...store.replies, rows: [] };
+  store.replies = { ...store.replies, entries: [] };
   store.issue = {
     ...store.issue,
     artifacts: (store.issue.artifacts ?? []).map((artifact) => ({
@@ -632,7 +635,7 @@ test("a decision the next decisions read answers unchanged at another place keep
   const store = fixtures();
   store.asks = [];
   store.changes = [];
-  store.replies = { ...store.replies, rows: [] };
+  store.replies = { ...store.replies, entries: [] };
   store.issue = {
     ...store.issue,
     artifacts: (store.issue.artifacts ?? []).map((artifact) => ({

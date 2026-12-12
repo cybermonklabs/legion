@@ -17,6 +17,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -597,8 +598,14 @@ func TestCommentBodyReadPairsTheBodyWithItsOwnRevisionWhileASaveCommits(t *testi
 				comment.ID, saved).Scan(&editedAt); err != nil {
 				t.Fatalf("write the saved body: %v", err)
 			}
-			if _, err := refs.IndexItem(ctx, save, refs.ItemComment, comment.ID, saved, testOrigins, editedAt, nil, nil); err != nil {
+			// What the index states is handed over at the sentinel, in the save's transaction, as
+			// a pass no event records hands it over (refs.IndexItem, graphstore.NoEvent).
+			_, indexed, err := refs.IndexItem(ctx, save, refs.ItemComment, comment.ID, saved, testOrigins, editedAt, nil, nil)
+			if err != nil {
 				t.Fatalf("index the saved body: %v", err)
+			}
+			if err := graphstore.Caused(ctx, save, indexed, graphstore.NoEvent); err != nil {
+				t.Fatalf("state the saved body's index: %v", err)
 			}
 
 			answered := startRead(t, handler, path)

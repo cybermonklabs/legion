@@ -28,10 +28,10 @@ test("the drawer's own bar filters the drawer alone, and the Inbox page keeps it
   const alice = await asUser(browser, "alice");
   try {
     const page = await alice.newPage();
-    // The Inbox page, narrowed to its Comment and Message rows - the two comment threads and the
-    // message thread: the list the drawer must not touch.
-    await page.goto("/?type=comment,message");
-    await expect(page.locator("[data-inbox-row]")).toHaveCount(3);
+    // The Inbox page shows all six Threads rows, including its three Agent conversations:
+    // the list the drawer must not touch.
+    await page.goto("/?type=reply");
+    await expect(page.locator("[data-inbox-row]")).toHaveCount(6);
 
     // The drawer is offered on every page but the Inbox itself, so the reader opens it with `i`
     // from a page of its own.
@@ -46,19 +46,24 @@ test("the drawer's own bar filters the drawer alone, and the Inbox page keeps it
     await openFilterPanel(page, drawer);
     await page.getByRole("button", { name: "Filter by type" }).click();
     const options = page.getByRole("listbox", { name: "Type options" });
-    await options.getByRole("option", { name: /^Agent message, / }).click();
-    await expect(drawerRows).toHaveCount(3);
+    await options.getByRole("option", { name: /^Threads, / }).click();
+    await expect(drawerRows).toHaveCount(6);
+    await expect(drawer.locator('[data-inbox-kind="comment"]')).toHaveCount(2);
+    await expect(drawer.locator('[data-inbox-kind="message"]')).toHaveCount(1);
+    await expect(drawer.locator('[data-inbox-kind="agent"]')).toHaveCount(3);
+    await options.getByRole("option", { name: /^Threads, / }).click();
+    await expect(drawerRows).toHaveCount(12);
+    await options.getByRole("option", { name: /^Approval, / }).click();
+    await expect(drawerRows).toHaveCount(2);
     // The drawer's pick is its own: the address under it never moved.
     await expect(page).toHaveURL(/\/agents$/);
 
     await page.keyboard.press("Escape");
     await drawer.getByRole("button", { name: "Close" }).click();
     await expect(drawer).toHaveCount(0);
-    await page.goto("/?type=comment,message");
-    await expect(page.locator("[data-inbox-row]")).toHaveCount(3);
-    await expect(
-      page.getByRole("button", { name: "Remove Type: Agent message filter" })
-    ).toHaveCount(0);
+    await page.goto("/?type=reply");
+    await expect(page.locator("[data-inbox-row]")).toHaveCount(6);
+    await expect(page.getByRole("button", { name: "Remove Type: Approval filter" })).toHaveCount(0);
   } finally {
     await alice.close();
   }

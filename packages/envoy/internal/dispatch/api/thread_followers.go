@@ -10,6 +10,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgtype"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
@@ -318,6 +319,7 @@ const commentIssueReachQuery = `
 // the first way that names it. The thread's recipients, its leaves and its issue's reach go in one
 // batch, each read from root; the spec's read follows it, since its issue and whether it runs at
 // all are the batch's answer. It answers an empty list, never nil, for a thread nobody follows.
+// A cut row names no session, so the list leaves it out.
 func readCommentThreadFollowers(ctx context.Context, q queryer, root string) ([]commentThreadFollower, error) {
 	followers := []commentThreadFollower{}
 	left := map[string]bool{}
@@ -326,9 +328,13 @@ func readCommentThreadFollowers(ctx context.Context, q queryer, root string) ([]
 	thread := []string{root}
 	batch := &pgx.Batch{}
 	batch.Queue(threadreach.RecipientsQuery, thread, threadreach.MaxDepth).Query(func(rows pgx.Rows) error {
-		var follower commentThreadFollower
-		_, err := pgx.ForEachRow(rows, []any{nil, &follower.SessionID, &follower.How}, func() error {
-			followers = append(followers, follower)
+		var sessionID, how pgtype.Text
+		var cut bool
+		_, err := pgx.ForEachRow(rows, []any{nil, &sessionID, &how, &cut}, func() error {
+			if cut {
+				return nil
+			}
+			followers = append(followers, commentThreadFollower{SessionID: sessionID.String, How: how.String})
 			return nil
 		})
 		return err

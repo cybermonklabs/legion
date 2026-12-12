@@ -488,6 +488,9 @@ var (
 	VersionNotFound  = both("VERSION_NOT_FOUND", http.StatusNotFound)
 	WaitInput        = both("WAIT_INPUT", http.StatusBadRequest)
 	WebBuildRequired = both("WEB_BUILD_REQUIRED", http.StatusBadRequest)
+	// WriterInput is a fail-between test hook's {writer} that names no writer the census holds to
+	// the store (failpoint.Writers).
+	WriterInput = both("WRITER_INPUT", http.StatusBadRequest)
 )
 
 // The refusals of an opened hit, POST /api/v1/search-records/{id}/opened-hits and its /api/v2

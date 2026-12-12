@@ -43,7 +43,7 @@ import {
   REQUEST_DEADLINE_MS,
   requestTimeoutMessage,
 } from "../../api/client";
-import { inboxQuery } from "../../api/queries";
+import { openAsksQuery } from "../../api/queries";
 import type {
   Agent,
   AskRead,
@@ -5422,7 +5422,7 @@ test("an already-landed Inbox Send releases its read hold at the write deadline"
   const { queryClient, rerender, view } = renderComposer({ mutationKey });
   const reason = `The Inbox has not refreshed. ${requestTimeoutMessage(REQUEST_DEADLINE_MS)}.`;
   const asks = new QueryObserver(queryClient, {
-    queryKey: inboxQuery().queryKey,
+    queryKey: openAsksQuery().queryKey,
     initialData: [],
     queryFn: () => read.promise,
     staleTime: Infinity,

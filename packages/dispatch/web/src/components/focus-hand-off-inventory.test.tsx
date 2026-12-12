@@ -36,6 +36,7 @@ import type {
 } from "../api/types";
 import { AgentsPage } from "../features/agents/AgentsPage";
 import { DeliveryPage } from "../features/delivery/DeliveryPage";
+import { answerOpenAsks } from "../features/inbox/inbox-fixture";
 import { idlePriorityWrite, mockHeaderReads } from "../features/issue/header-fixture";
 import { IssueHeader } from "../features/issue/IssueHeader";
 import { stateForIssue } from "../features/issue/pins";
@@ -555,9 +556,9 @@ const AGENTS = [
 async function drawAgents(): Promise<HTMLElement> {
   answering(
     spyOn(api, "whoAmI").mockResolvedValue({ event_head: "0", kind: "user", login: "alice" }),
-    spyOn(api, "getInbox").mockResolvedValue([]),
+    answerOpenAsks([]),
     spyOn(api, "listAgents").mockResolvedValue(AGENTS),
-    spyOn(api, "listAgentMessages").mockResolvedValue([]),
+    spyOn(api, "getAgentConversation").mockResolvedValue([]),
     spyOn(api, "listIssues").mockResolvedValue([]),
     spyOn(api, "listProjects").mockResolvedValue([]),
     spyOn(api, "getMyAgentState").mockResolvedValue({})

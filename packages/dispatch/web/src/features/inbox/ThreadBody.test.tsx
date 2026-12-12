@@ -6,7 +6,7 @@ import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
 import { ApiError, api } from "../../api/client";
-import { agentMessagesQuery, inboxThreadsQuery, issueQuery } from "../../api/queries";
+import { agentConversationQuery, issueQuery, meInboxQuery, openAsksKey } from "../../api/queries";
 import type {
   Agent,
   Comment,
@@ -19,14 +19,16 @@ import type {
 import { messageDeliveryFields } from "../agents/delivery-fixture";
 import { thePageLeftItThere } from "../doc/readers-place";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
+import { SEARCH_DEBOUNCE_MS } from "../refs/useRefPicker";
 import { KeymapProvider } from "../shell/KeymapProvider";
 import { useKeymapScope } from "../shell/keymap";
 import { OrderPicker } from "../threads/order-picker-fixture";
 import { useSelectionBarKeys } from "../threads/quote-reply";
-import { agentRow, plannerAgentRow } from "../threads/replies-fixture";
+import { agentRow, plannerAgentRow, withConversation } from "../threads/replies-fixture";
 import { SelectedWordsBar } from "../threads/SelectedWordsBar";
 import { AskCard } from "./AskCard";
 import { answeredAsk, thread as askRead } from "./ask-card-fixture";
+import { answerOneRead, answerOpenAsks } from "./inbox-fixture";
 import { renderInbox, rowIds, shortRow } from "./inbox-page-fixture";
 import { ThreadBody } from "./ThreadBody";
 import { ThreadRowCard } from "./ThreadRowCard";
@@ -268,8 +270,9 @@ test("a thread opened at its first unread message is the page's own move", async
 
 test("an Agent row's card draws the message, the session's reply and the composer", async () => {
   spy("listAgents", [session]);
-  spy("listAgentMessages", [
-    {
+  // The row carries its conversation with the session, as the one read answers it.
+  renderCard(
+    withConversation(plannerAgentRow(), {
       message: message("message-1", "Have a look at the build"),
       replies: [
         message("reply-1", "Looked at it.", {
@@ -278,9 +281,8 @@ test("an Agent row's card draws the message, the session's reply and the compose
           in_reply_to: "message-1",
         }),
       ],
-    } satisfies MessageRead,
-  ]);
-  renderCard(plannerAgentRow());
+    })
+  );
 
   const body = await screen.findByTestId("inbox-thread-agent");
   // Every message is drawn whole, by the one markdown renderer, which warms asynchronously.
@@ -300,8 +302,8 @@ test("an Agent row's card draws the message, the session's reply and the compose
 
 function readReplyAcceptedAsTurn(withdrawnAt?: string): void {
   spy("listAgents", [session]);
-  spy("listAgentMessages", [
-    {
+  renderCard(
+    withConversation(plannerAgentRow({ unread_reply_ids: [] }), {
       message: message("message-1", "Have a look at the build"),
       replies: [
         message("reply-1", "Running it now.", {
@@ -326,9 +328,8 @@ function readReplyAcceptedAsTurn(withdrawnAt?: string): void {
           in_reply_to: "message-1",
         }),
       ],
-    } satisfies MessageRead,
-  ]);
-  renderCard(plannerAgentRow({ unread_reply_ids: [] }));
+    })
+  );
 }
 
 test("a reply the session took as a user turn says so and links the live view", async () => {
@@ -357,8 +358,8 @@ test("a session the live list no longer holds says so and offers no composer", a
   // then (`MarkdownBody`): the first body of a file takes the asynchronous path.
   await warmMarkdownRenderer();
   spy("listAgents", []);
-  spy("listAgentMessages", [
-    {
+  renderCard(
+    withConversation(plannerAgentRow(), {
       message: message("message-1", "Have a look at the build"),
       replies: [
         message("reply-1", "Looked at it.", {
@@ -366,9 +367,8 @@ test("a session the live list no longer holds says so and offers no composer", a
           in_reply_to: "message-1",
         }),
       ],
-    } satisfies MessageRead,
-  ]);
-  renderCard(plannerAgentRow());
+    })
+  );
 
   const ended = await screen.findByTestId("agent-session-ended");
   expect(ended.textContent).toBe("Not in the live session list — it may have ended.");
@@ -379,10 +379,12 @@ test("a session the live list no longer holds says so and offers no composer", a
 
 test("a listed session that advertises no delivery mode warns above its composer", async () => {
   spy("listAgents", [{ ...session, capabilities: [] }]);
-  spy("listAgentMessages", [
-    { message: message("message-1", "Have a look"), replies: [] } satisfies MessageRead,
-  ]);
-  renderCard(plannerAgentRow({ unread_reply_ids: [] }));
+  renderCard(
+    withConversation(plannerAgentRow({ unread_reply_ids: [] }), {
+      message: message("message-1", "Have a look"),
+      replies: [],
+    })
+  );
 
   await screen.findByTestId("inbox-thread-agent");
   await waitFor(() => expect(screen.getByText("Takes no messages")).toBeTruthy());
@@ -395,10 +397,12 @@ test("a listed session that advertises no delivery mode warns above its composer
 // warning says that is why, not that the plugin cannot reach the conversation.
 test("a listed session whose capabilities hold no delivery mode warns the same way", async () => {
   spy("listAgents", [{ ...session, capabilities: ["future-capability"] }]);
-  spy("listAgentMessages", [
-    { message: message("message-1", "Have a look"), replies: [] } satisfies MessageRead,
-  ]);
-  renderCard(plannerAgentRow({ unread_reply_ids: [] }));
+  renderCard(
+    withConversation(plannerAgentRow({ unread_reply_ids: [] }), {
+      message: message("message-1", "Have a look"),
+      replies: [],
+    })
+  );
 
   await screen.findByTestId("inbox-thread-agent");
   await waitFor(() => expect(screen.getByText("Takes no messages")).toBeTruthy());
@@ -526,8 +530,9 @@ test("a comment thread on a project document heads each turn with the document's
 
 test("an Agent thread heads each turn with the author and the time, and names nothing it is on", async () => {
   spy("listAgents", [session]);
-  spy("listAgentMessages", [
-    {
+  // The row carries its conversation with the session, as the one read answers it.
+  renderCard(
+    withConversation(plannerAgentRow(), {
       message: message("message-1", "Have a look at the build"),
       replies: [
         message("reply-1", "Looked at it.", {
@@ -536,9 +541,8 @@ test("an Agent thread heads each turn with the author and the time, and names no
           in_reply_to: "message-1",
         }),
       ],
-    } satisfies MessageRead,
-  ]);
-  renderCard(plannerAgentRow());
+    })
+  );
 
   const body = await screen.findByTestId("inbox-thread-agent");
   await waitFor(() => expect(turnHeads(body)).toHaveLength(2));
@@ -653,13 +657,12 @@ test("an Inbox thread box, comment or Agent, draws no Cancel reply", async () =>
   cleanup();
 
   spy("listAgents", [session]);
-  spy("listAgentMessages", [
-    {
+  renderCard(
+    withConversation(plannerAgentRow(), {
       message: message("message-1", "Have a look at the build"),
       replies: [],
-    } satisfies MessageRead,
-  ]);
-  renderCard(plannerAgentRow());
+    })
+  );
   const agent = await screen.findByTestId("inbox-thread-agent");
   await waitFor(() => expect(agent.querySelector("[data-inbox-agent-composer]")).not.toBeNull());
   expect(within(agent).queryAllByRole("button", { name: "Cancel reply" }).length).toBe(0);
@@ -745,35 +748,34 @@ function cardOf(id: string): HTMLElement {
 // card's Retry replies under its own thread's newest message.
 test("an Agent card shows nothing of a reply refused in another card of its session", async () => {
   spy("listAgents", [session]);
-  spy(
-    "listAgentMessages",
-    ["1", "2"].map(
-      (n) =>
-        ({
-          message: message(`message-${n}`, `Question ${n}`),
-          replies: [
-            message(`reply-${n}`, `Answer ${n}`, {
-              author: { id: "planner", kind: "session" },
-              created_at: "2026-10-12T01:00:00Z",
-              in_reply_to: `message-${n}`,
-            }),
-          ],
-        }) satisfies MessageRead
-    )
-  );
+  // Each row carries its own thread's conversation, as the one read answers it.
+  const conversation = (n: string): MessageRead => ({
+    message: message(`message-${n}`, `Question ${n}`),
+    replies: [
+      message(`reply-${n}`, `Answer ${n}`, {
+        author: { id: "planner", kind: "session" },
+        created_at: "2026-10-12T01:00:00Z",
+        in_reply_to: `message-${n}`,
+      }),
+    ],
+  });
   const createAgentMessage = spyOn(api, "createAgentMessage")
     .mockRejectedValueOnce(
       new ApiError(400, { code: "MESSAGE_INPUT", error: "Dispatch refused the message" })
     )
     .mockResolvedValue({} as never);
   restores.push(createAgentMessage);
-  const first = plannerAgentRow();
-  const second = agentRow("message-2", {
-    ...first,
-    reply: { ...first.reply, id: "reply-2" },
-    thread_id: "message-2",
-    unread_reply_ids: ["reply-2"],
-  });
+  const planner = plannerAgentRow();
+  const first = withConversation(planner, conversation("1"));
+  const second = withConversation(
+    agentRow("message-2", {
+      ...planner,
+      reply: { ...planner.reply, id: "reply-2" },
+      thread_id: "message-2",
+      unread_reply_ids: ["reply-2"],
+    }),
+    conversation("2")
+  );
   const show = renderCards([first]);
   const user = userEvent.setup();
 
@@ -811,34 +813,32 @@ test("an Agent reply on a phone keeps its row, drawn read, and its reading view,
   };
   const oldWidth = phone.innerWidth;
   phone.happyDOM.setViewport({ width: 390 });
-  const first = plannerAgentRow();
-  const next = agentRow("message-2", {
-    ...first,
-    reply: { ...first.reply, created_at: "2026-10-12T00:30:00Z", id: "reply-2" },
+  const planner = plannerAgentRow();
+  const first = withConversation(planner, {
+    message: message("message-1", "Question one"),
+    replies: [],
+  });
+  const nextRow = agentRow("message-2", {
+    ...planner,
+    reply: { ...planner.reply, created_at: "2026-10-12T00:30:00Z", id: "reply-2" },
     thread_id: "message-2",
     unread: false,
     unread_count: 0,
     unread_reply_ids: [],
   });
+  const next = withConversation(nextRow, {
+    message: message("message-2", "Question two"),
+    replies: [],
+  });
   let served = [first, next];
   spy("whoAmI", { event_head: "0", kind: "user", login: "alice" });
   spy("getCredentialPending", { pending: [] });
   spy("listAgents", [session]);
-  const listAgentMessages = spyOn(api, "listAgentMessages").mockResolvedValue([
-    { message: message("message-1", "Question one"), replies: [] },
-    { message: message("message-2", "Question two"), replies: [] },
-  ]);
-  const getInbox = spyOn(api, "getInbox").mockResolvedValue([]);
-  const listMyReplies = spyOn(api, "listMyReplies").mockImplementation(async (input) => ({
-    as_of: "2026-10-12T01:00:00Z",
-    limit: 200,
-    offset: 0,
-    rows: input?.state === "inbox" ? served : [],
-    total: input?.state === "inbox" ? served.length : 0,
-  }));
+  const listOpenAsks = answerOpenAsks([]);
+  const getMeInbox = answerOneRead(() => ({ threads: served }));
   const sent = Promise.withResolvers<Message>();
   const createAgentMessage = spyOn(api, "createAgentMessage").mockReturnValue(sent.promise);
-  restores.push(getInbox, listAgentMessages, listMyReplies, createAgentMessage);
+  restores.push(listOpenAsks, getMeInbox, createAgentMessage);
   const { queryClient, unmount } = renderInbox();
   const invalidate = spyOn(queryClient, "invalidateQueries");
   const user = userEvent.setup();
@@ -847,7 +847,7 @@ test("an Agent reply on a phone keeps its row, drawn read, and its reading view,
   try {
     await waitFor(() => expect(rowIds()).toEqual(["agent:message-1", "agent:message-2"]));
     const inboxThreadReads = () =>
-      listMyReplies.mock.calls.filter(([input]) => input?.state === "inbox").length;
+      getMeInbox.mock.calls.filter(([input]) => input?.state === "inbox").length;
     expect(inboxThreadReads()).toBe(1);
     await user.click(shortRow("agent:message-1"));
     const view = within(await screen.findByTestId("inbox-reading-view"));
@@ -858,9 +858,7 @@ test("an Agent reply on a phone keeps its row, drawn read, and its reading view,
     await user.click(send);
     await waitFor(() => expect(createAgentMessage).toHaveBeenCalledTimes(1));
     // A live read while the reply is out still lists the row.
-    await act(async () =>
-      queryClient.invalidateQueries({ queryKey: inboxThreadsQuery().queryKey })
-    );
+    await act(async () => queryClient.invalidateQueries({ queryKey: meInboxQuery().queryKey }));
     await waitFor(() => expect(inboxThreadReads()).toBe(2));
     expect(rowIds()).toEqual(["agent:message-1", "agent:message-2"]);
     expect(readingRow()).toBe("agent:message-1");
@@ -878,12 +876,18 @@ test("an Agent reply on a phone keeps its row, drawn read, and its reading view,
     expect(screen.queryByText("This item left your Inbox.")).not.toBeInTheDocument();
     expect(rowIds()).toEqual(["agent:message-1", "agent:message-2"]);
     expect(shortRow("agent:message-1").querySelector('[aria-label="Unread"]')).toBeNull();
-    expect(getInbox).toHaveBeenCalledTimes(1);
+    // The direct reply's read-back reads the one read alone, never the open asks.
+    expect(
+      invalidate.mock.calls.filter(
+        ([filters]) => JSON.stringify(filters?.queryKey) === JSON.stringify(openAsksKey)
+      )
+    ).toHaveLength(0);
+    expect(inboxThreadReads()).toBe(3);
     expect(
       invalidate.mock.calls.filter(
         ([filters]) =>
           JSON.stringify(filters?.queryKey) ===
-          JSON.stringify(agentMessagesQuery(session.session_id).queryKey)
+          JSON.stringify(agentConversationQuery(session.session_id).queryKey)
       )
     ).toHaveLength(1);
     expect(createAgentMessage).toHaveBeenCalledTimes(1);
@@ -906,28 +910,30 @@ test("an Agent card whose thread moves on under a refused reply says what its bo
       created_at: at,
       in_reply_to: "message-1",
     });
-  const thread = (replies: Message[]): MessageRead[] => [
-    { message: message("message-1", "Have a look at the build"), replies },
-  ];
+  const thread = (replies: Message[]): MessageRead => ({
+    message: message("message-1", "Have a look at the build"),
+    replies,
+  });
+  // The row carries its conversation, as the one read answers it.
+  const row = (replies: Message[]) => withConversation(plannerAgentRow(), thread(replies));
   const first = answer("reply-1", "Looked at it.", "2026-10-12T01:00:00Z");
-  const list = spyOn(api, "listAgentMessages").mockResolvedValue(thread([first]));
-  restores.push(list);
   const createAgentMessage = spyOn(api, "createAgentMessage").mockRejectedValue(
     new ApiError(400, { code: "MESSAGE_INPUT", error: "Dispatch refused the message" })
   );
   restores.push(createAgentMessage);
-  const client = renderCard(plannerAgentRow());
+  const show = renderCards([row([first])]);
   const user = userEvent.setup();
 
   await user.click(await screen.findByRole("textbox", { name: "Comment" }));
   await user.paste("Reply to the first answer");
+  // The box's reference search reads what was pasted once it settles; it settles here, before
+  // the press, rather than in the middle of what the press draws.
+  await act(() => new Promise<void>((resolve) => setTimeout(resolve, SEARCH_DEBOUNCE_MS)));
   await user.click(screen.getByRole("button", { name: "Send" }));
   await screen.findByText("Couldn't send — Dispatch refused the message");
 
-  list.mockResolvedValue(
-    thread([first, answer("reply-2", "And one more thing.", "2026-10-12T02:00:00Z")])
-  );
-  await act(() => client.invalidateQueries());
+  // The one read answers again, its row carrying the thread with a newer message in it.
+  show([row([first, answer("reply-2", "And one more thing.", "2026-10-12T02:00:00Z")])]);
   expect(
     await screen.findByText(
       "This message was written as a reply to an earlier message, and this box now replies to a newer one. Discard it to write a reply here."
@@ -940,18 +946,17 @@ test("an Agent card whose thread moves on under a refused reply says what its bo
 
 test("a selection in an Agent card's turns offers Quote reply and q puts it in the composer", async () => {
   spy("listAgents", [session]);
-  spy("listAgentMessages", [
-    {
-      message: message("message-1", "Which checks have you read?"),
-      replies: [
-        message("reply-1", "Both hold: the mirror keeps **one lease per shard**.", {
-          author: { id: "planner", kind: "session" },
-          created_at: "2026-10-12T01:00:00Z",
-          in_reply_to: "message-1",
-        }),
-      ],
-    } satisfies MessageRead,
-  ]);
+  // The row carries its conversation with the session, as the one read answers it.
+  const row = withConversation(plannerAgentRow(), {
+    message: message("message-1", "Which checks have you read?"),
+    replies: [
+      message("reply-1", "Both hold: the mirror keeps **one lease per shard**.", {
+        author: { id: "planner", kind: "session" },
+        created_at: "2026-10-12T01:00:00Z",
+        in_reply_to: "message-1",
+      }),
+    ],
+  });
   const user = userEvent.setup();
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   client.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });
@@ -961,7 +966,7 @@ test("a selection in an Agent card's turns offers Quote reply and q puts it in t
     useSelectionBarKeys("inbox");
     return (
       <>
-        <ThreadRowCard thread={plannerAgentRow()} />
+        <ThreadRowCard thread={row} />
         <SelectedWordsBar />
       </>
     );

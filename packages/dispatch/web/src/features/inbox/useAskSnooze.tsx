@@ -1,4 +1,4 @@
-import { type QueryClient, type QueryKey, useQueryClient } from "@tanstack/react-query";
+import { type QueryClient, useQueryClient } from "@tanstack/react-query";
 import { createContext, type ReactNode, useMemo, useState } from "react";
 
 import {
@@ -7,7 +7,6 @@ import {
   type WriteMethod,
   type WriteRequest,
 } from "../../api/client";
-import { inboxQuery } from "../../api/queries";
 import { holdBackReads } from "../../api/query-client";
 import type { InboxRow } from "../../api/types";
 import { snoozeWritten } from "../../api/write-events";
@@ -16,6 +15,15 @@ import { refusedByDispatch, SendStoppedError } from "../writes/keyed-write";
 import { keptNote, stoppedNote } from "../writes/useKeyedWrite";
 import { plainWrite, useWrites } from "../writes/write-store";
 import { type AskRetryRefusals, useAskWrites, useInboxSubject, useInboxWrites } from "./ask-writes";
+import { invalidateMeInbox, patchMeInboxAsks } from "./one-read-cache";
+import {
+  cancelInboxAsks,
+  inboxAsksKeys,
+  invalidateOpenAsks,
+  type OpenAsksSnapshot,
+  openAsksSnapshot,
+  patchOpenAsks,
+} from "./open-asks-cache";
 
 export interface AskSnoozeWrite {
   /** The server's reason after a refused save, or what one the reader stopped may have done and
@@ -83,15 +91,42 @@ function snoozeAsk({ askId }: AskSnoozePress): string {
   return askId;
 }
 
+/** The moments a snooze press found on the inbox caches before it moved them, for the rollback:
+ *  every read of the open asks as it stood, and the moment each ask it moved had in the one
+ *  read. */
+interface SnoozesBefore {
+  readonly openAsks: OpenAsksSnapshot;
+  readonly oneRead: ReadonlyMap<string, string | null | undefined>;
+}
+
+/** Moves each of `asks` to `until` on every inbox cache at once - the open asks' reads
+ *  (`open-asks-cache.ts`) and the one read (`one-read-cache.ts`) - and answers what each held
+ *  before, which `putSnoozesBack` reads. */
+function moveSnoozes(
+  queryClient: QueryClient,
+  asks: ReadonlySet<string>,
+  until: string | null
+): SnoozesBefore {
+  const openAsks = openAsksSnapshot(queryClient);
+  const oneRead = new Map<string, string | null | undefined>();
+  patchOpenAsks(queryClient, (row) => (asks.has(row.id) ? { ...row, snoozed_until: until } : row));
+  patchMeInboxAsks(queryClient, (row) => {
+    if (!asks.has(row.id)) return row;
+    oneRead.set(row.id, row.snoozed_until);
+    return { ...row, snoozed_until: until };
+  });
+  return { oneRead, openAsks };
+}
+
 /** Puts back on each inbox cache in `previous` - the caches as they stood before the press - the
  *  moment each of `asks` had there, or none (`null`) where that cache held no row for it, and
  *  leaves every other row as it is now. */
 function putSnoozesBack(
   queryClient: QueryClient,
-  previous: readonly (readonly [QueryKey, InboxRow[] | undefined])[],
+  previous: SnoozesBefore,
   asks: ReadonlySet<string>
 ): void {
-  for (const [key, data] of previous) {
+  for (const [key, data] of previous.openAsks) {
     const before = new Map((data ?? []).map((row) => [row.id, row.snoozed_until]));
     queryClient.setQueryData<InboxRow[]>(key, (current) =>
       current?.map((row) =>
@@ -99,6 +134,9 @@ function putSnoozesBack(
       )
     );
   }
+  patchMeInboxAsks(queryClient, (row) =>
+    asks.has(row.id) ? { ...row, snoozed_until: previous.oneRead.get(row.id) ?? null } : row
+  );
 }
 
 /** What every control drawn for one ask in an Inbox shows of the Inbox's snooze write of it
@@ -190,7 +228,8 @@ export function useAskSnooze(askId: string): AskSnoozeWrite {
 
 /**
  * The one way the SPA writes a row's snooze, for every row of one Inbox. The new moment lands on
- * every inbox cache at once, the ask's own moment is put back if the server refuses, and the list
+ * every inbox cache at once - the open asks' reads (`open-asks-cache.ts`) and the one read
+ * (`one-read-cache.ts`) - the ask's own moment is put back if the server refuses, and the list
  * refetches once the save settles - the same shape as the issue field writes, without their
  * cross-surface caches: a snooze is on the ask and shows nowhere else.
  *
@@ -220,31 +259,26 @@ export function useAskSnooze(askId: string): AskSnoozeWrite {
  */
 export function useAskSnoozeWrites(): AskSnoozeWrites {
   const queryClient = useQueryClient();
-  const inboxKey = inboxQuery().queryKey;
-  // A read of the Inbox asked while a snooze is out waits until Dispatch has taken it (its answer
-  // or the viewer's snooze event): Dispatch can answer it before, with the row's moment from
-  // before the press.
+  // A read of the open asks or of the one read asked while a snooze is out waits until Dispatch
+  // has taken it (its answer or the viewer's snooze event): Dispatch can answer it before, with
+  // the row's moment from before the press.
   const writes = useAskWrites(snoozeAsk, {
-    holds: () => ({ endsOn: snoozeWritten, keys: [inboxKey] }),
+    holds: () => ({ endsOn: snoozeWritten, keys: inboxAsksKeys(queryClient) }),
     // The row says why its snooze was refused, not the shell's pending-writes notice.
     inline: true,
     label: ({ until }: AskSnoozePress) => (until === null ? "Ask brought back now" : "Ask snoozed"),
     made: SNOOZE_STOPPED_WORDS.made,
     onMutate: async (press) => {
-      await queryClient.cancelQueries({ queryKey: inboxKey });
-      const previous = queryClient.getQueriesData<InboxRow[]>({ queryKey: inboxKey });
-      queryClient.setQueriesData<InboxRow[]>({ queryKey: inboxKey }, (current) =>
-        current?.map((row) =>
-          row.id === press.askId ? { ...row, snoozed_until: press.until } : row
-        )
-      );
-      return previous;
+      await cancelInboxAsks(queryClient);
+      return moveSnoozes(queryClient, new Set([press.askId]), press.until);
     },
     onError: (_error, press, previous) => {
-      putSnoozesBack(queryClient, previous ?? [], new Set([press.askId]));
+      if (previous === undefined) return;
+      putSnoozesBack(queryClient, previous, new Set([press.askId]));
     },
     onSettled: () => {
-      void queryClient.invalidateQueries({ queryKey: inboxKey });
+      void invalidateOpenAsks(queryClient);
+      void invalidateMeInbox(queryClient);
     },
     // A snooze is a `PUT`, and bringing the row back a `DELETE` (`snoozeMethod`).
     request: (press): WriteRequest =>
@@ -316,15 +350,14 @@ export interface AskSnoozeManyWrite {
  * a transport failure is tried again rather than counted a refusal, and each settles on its own:
  * a refusal rolls back that row alone - to the moment it had before, not to null, which would
  * un-snooze a row that was already deferred - and the ones the server took stay where they
- * landed. A read of the Inbox asked while the set is out waits until the last of them is decided,
- * or until as many snooze events as asks have come, as a row's own snooze's does; an ask
- * Dispatch refused with no earlier attempt of its snooze that may have landed unseen publishes no
- * event, and the hold waits for none of it.
+ * landed. A read of the open asks or of the one read asked while the set is out waits until the
+ * last of them is decided, or until as many snooze events as asks have come, as a row's own
+ * snooze's does; an ask Dispatch refused with no earlier attempt of its snooze that may have
+ * landed unseen publishes no event, and the hold waits for none of it.
  */
 export function useAskSnoozeMany(): AskSnoozeManyWrite {
   const queryClient = useQueryClient();
   const writes = useWrites();
-  const inboxKey = inboxQuery().queryKey;
   const [pending, setPending] = useState(0);
   return {
     pending: pending > 0,
@@ -338,19 +371,15 @@ export function useAskSnoozeMany(): AskSnoozeManyWrite {
       const release = holdBackReads(queryClient, {
         endsOn: snoozeWritten,
         events: ids.length,
-        keys: [inboxKey],
+        keys: inboxAsksKeys(queryClient),
       });
       let failed: AskSnoozeFailure[];
       // How many of the asks Dispatch refused with no earlier attempt of their snooze that may
       // have landed unseen (`refusedByDispatch`), which publish no event.
       let refusals = 0;
       try {
-        await queryClient.cancelQueries({ queryKey: inboxKey });
-        const previous = queryClient.getQueriesData<InboxRow[]>({ queryKey: inboxKey });
-        const marked = new Set(ids);
-        queryClient.setQueriesData<InboxRow[]>({ queryKey: inboxKey }, (current) =>
-          current?.map((row) => (marked.has(row.id) ? { ...row, snoozed_until: until } : row))
-        );
+        await cancelInboxAsks(queryClient);
+        const previous = moveSnoozes(queryClient, new Set(ids), until);
         const results = await Promise.allSettled(
           writeOf.map(({ id, request }) =>
             writes.run({
@@ -389,7 +418,8 @@ export function useAskSnoozeMany(): AskSnoozeManyWrite {
         // Whatever happens above: a hold left on would keep every read of the Inbox waiting.
         release(refusals);
       }
-      void queryClient.invalidateQueries({ queryKey: inboxKey });
+      void invalidateOpenAsks(queryClient);
+      void invalidateMeInbox(queryClient);
       setPending((count) => count - 1);
       return { failed };
     },

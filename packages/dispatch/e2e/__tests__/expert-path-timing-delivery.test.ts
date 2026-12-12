@@ -3,14 +3,10 @@ import { join } from "node:path";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { displayMilliseconds } from "../../scripts/expert-path/expert-path-browser";
 import { deliveryMatches } from "../../scripts/expert-path/expert-path-delivery";
-import {
-  logsFromFile,
-  projectMark,
-  ROUTES,
-  stamp,
-} from "../../scripts/expert-path/expert-path-inputs";
+import { logsFromFile, projectMark, stamp } from "../../scripts/expert-path/expert-path-inputs";
 import { checkRecord, renderReport } from "../../scripts/expert-path/expert-path-record";
 import { makeReport } from "../../scripts/expert-path/expert-path-report";
+import { v1Send } from "./expert-path-timing-delivery-cases";
 import {
   allSteps,
   build,
@@ -239,8 +235,7 @@ test("a keyed replay cannot time delivery when the original Send is outside the 
     timestamp: original.timestamp,
     jsonPayload: {
       ...original.jsonPayload,
-      route: ROUTES.live,
-      path: "/api/v1/agents/session-1/messages",
+      ...v1Send,
       message_id: undefined,
       envoy_envelope_id: undefined,
     },

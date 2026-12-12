@@ -1,8 +1,7 @@
-import { INBOX_THREAD_KINDS } from "@legion/contracts/dispatch-api-constants";
 import type { Request, Response } from "@playwright/test";
 
-import type { MyRepliesResponse } from "../web/src/api/types";
-import { dismissInbox, listMyReplies } from "./api";
+import type { MeInboxResponse } from "../web/src/api/types";
+import { dismissInbox, meInboxThreads } from "./api";
 import { agentRowId, replyRowId, seedBulkReplyThreads } from "./inbox-threads";
 
 /**
@@ -44,11 +43,12 @@ export async function seedDismissedThreads({
   }
 }
 
-/** The parameters of a Dismissed page request, or null for another request. */
+/** The parameters of a Dismissed page request, a read of the one read's `dismissed` state, or
+ *  null for another request. */
 export function dismissedPageQuery(request: Request): URLSearchParams | null {
   const url = new URL(request.url());
   return request.method() === "GET" &&
-    url.pathname === "/api/v1/me/replies" &&
+    url.pathname === "/api/v1/me/inbox" &&
     url.searchParams.get("state") === "dismissed"
     ? url.searchParams
     : null;
@@ -59,23 +59,26 @@ export function isDismissedPage(response: Response, cursor?: string): boolean {
   return dismissedPageQuery(response.request())?.get("cursor") === (cursor ?? null);
 }
 
-/** The row ids one page of the Dismissed view's read answers, in its order. */
-export function pageIds(answer: MyRepliesResponse): string[] {
-  return (answer.rows ?? []).map((row) =>
-    row.kind === "agent" ? agentRowId(row.thread_id) : replyRowId(row.thread_id)
-  );
+/** The row ids one page of the Dismissed view's read answers, in its order: each entry's Reply
+ *  or Agent row. */
+export function pageIds(answer: MeInboxResponse): string[] {
+  return (answer.entries ?? []).flatMap((entry) => {
+    if (entry.thread !== undefined) return [replyRowId(entry.thread.thread_id)];
+    return entry.agent === undefined ? [] : [agentRowId(entry.agent.thread_id)];
+  });
 }
 
-/** Count the reader's dismissed threads through the view's own cursor, without a `limit`. */
+/** Count the reader's dismissed threads through the view's own cursor, without a `limit`: the one
+ *  read answers its `dismissed` state a page at a time. */
 export async function countDismissedThreads(login = "alice"): Promise<number> {
   let counted = 0;
   let cursor: string | undefined;
   do {
-    const page = await listMyReplies(
-      { kind: INBOX_THREAD_KINDS, state: "dismissed", ...(cursor === undefined ? {} : { cursor }) },
+    const page = await meInboxThreads(
+      { state: "dismissed", ...(cursor === undefined ? {} : { cursor }) },
       { login }
     );
-    counted += page.rows?.length ?? 0;
+    counted += page.rows.length;
     cursor = page.next_cursor ?? undefined;
   } while (cursor !== undefined);
   return counted;

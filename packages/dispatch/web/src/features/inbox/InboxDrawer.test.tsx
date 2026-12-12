@@ -13,7 +13,14 @@ import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { KeymapProvider } from "../shell/KeymapProvider";
 import { appKeymap, DIALOG_SCOPE } from "../shell/keymap";
 import { InboxDrawer } from "./InboxDrawer";
-import { installInboxApiMocks, issueAsk, mockAskReads } from "./inbox-fixture";
+import {
+  answerOneRead,
+  answerOpenAsks,
+  installInboxApiMocks,
+  issueAsk,
+  mockAskReads,
+  mockInboxReads,
+} from "./inbox-fixture";
 
 // The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
 // random order, so the file loads the engine before its first row, whichever row that is.
@@ -60,7 +67,7 @@ function renderDrawer() {
 
 test("opens over the triggering control, moves initial focus to Close, and returns it on close", async () => {
   const user = userEvent.setup();
-  const getInbox = spyOn(api, "getInbox").mockResolvedValue([issueAsk()]);
+  const listOpenAsks = mockInboxReads([issueAsk()]);
   const getAsk = mockAskReads([issueAsk()]);
   const view = renderDrawer();
   try {
@@ -80,7 +87,7 @@ test("opens over the triggering control, moves initial focus to Close, and retur
   } finally {
     view.unmount();
     getAsk.mockRestore();
-    getInbox.mockRestore();
+    listOpenAsks.mockRestore();
   }
 });
 
@@ -94,7 +101,7 @@ test("picking an assignee inside the drawer lists that person there, writes noth
     question: "Bob's question?",
   });
   const rows = [mine, bobs];
-  const getInbox = spyOn(api, "getInbox").mockResolvedValue(rows);
+  const listOpenAsks = mockInboxReads(rows);
   const getAsk = mockAskReads(rows);
   const listUsers = spyOn(api, "listUsers").mockResolvedValue([
     { login: "alice" },
@@ -128,7 +135,7 @@ test("picking an assignee inside the drawer lists that person there, writes noth
   } finally {
     view.unmount();
     getAsk.mockRestore();
-    getInbox.mockRestore();
+    listOpenAsks.mockRestore();
     listUsers.mockRestore();
   }
 });
@@ -136,7 +143,7 @@ test("picking an assignee inside the drawer lists that person there, writes noth
 test("Snooze inside the drawer folds the row into Later, same as the Inbox page", async () => {
   const user = userEvent.setup();
   let served: InboxRow[] = [issueAsk()];
-  const getInbox = spyOn(api, "getInbox").mockImplementation(async () => served);
+  const listOpenAsks = mockInboxReads(() => served);
   const snoozeAsk = answerAskSnoozes().mockImplementation(async (id, { snoozed_until: until }) => {
     served = served.map((row) => (row.id === id ? { ...row, snoozed_until: until } : row));
     return { snoozed_until: until };
@@ -163,7 +170,7 @@ test("Snooze inside the drawer folds the row into Later, same as the Inbox page"
   } finally {
     view.unmount();
     getAsk.mockRestore();
-    getInbox.mockRestore();
+    listOpenAsks.mockRestore();
     snoozeAsk.mockRestore();
   }
 });
@@ -172,7 +179,7 @@ test("Answering an ask inside the drawer submits and removes it from the list, s
   const user = userEvent.setup();
   const withOptions = issueAsk({ options: [{ label: "Ship" }, { label: "Hold" }] });
   let served = [withOptions];
-  const getInbox = spyOn(api, "getInbox").mockImplementation(async () => served);
+  const listOpenAsks = mockInboxReads(() => served);
   const getAsk = mockAskReads([withOptions]);
   const answerAsk = answerAskAnswers().mockImplementation(async () => {
     served = [];
@@ -197,13 +204,13 @@ test("Answering an ask inside the drawer submits and removes it from the list, s
     view.unmount();
     answerAsk.mockRestore();
     getAsk.mockRestore();
-    getInbox.mockRestore();
+    listOpenAsks.mockRestore();
   }
 });
 
 test("Escape with a row focused backs out of the row first; only a second Escape closes the drawer", async () => {
   const user = userEvent.setup();
-  const getInbox = spyOn(api, "getInbox").mockResolvedValue([issueAsk()]);
+  const listOpenAsks = mockInboxReads([issueAsk()]);
   const getAsk = mockAskReads([issueAsk()]);
   const view = renderDrawer();
   try {
@@ -229,7 +236,7 @@ test("Escape with a row focused backs out of the row first; only a second Escape
   } finally {
     view.unmount();
     getAsk.mockRestore();
-    getInbox.mockRestore();
+    listOpenAsks.mockRestore();
   }
 });
 
@@ -243,7 +250,7 @@ test("at 1440 px the drawer is still today's Inbox: the card in the row, no read
   };
   const was = window_.innerWidth;
   window_.happyDOM.setViewport({ width: 1440 });
-  const getInbox = spyOn(api, "getInbox").mockResolvedValue([issueAsk()]);
+  const listOpenAsks = mockInboxReads([issueAsk()]);
   const getAsk = mockAskReads([issueAsk()]);
   const view = renderDrawer();
   try {
@@ -260,7 +267,7 @@ test("at 1440 px the drawer is still today's Inbox: the card in the row, no read
     view.unmount();
     window_.happyDOM.setViewport({ width: was });
     getAsk.mockRestore();
-    getInbox.mockRestore();
+    listOpenAsks.mockRestore();
   }
 });
 
@@ -283,7 +290,7 @@ test("on a phone, the drawer holds no two bindings of a key that act at once, an
   const was = window_.innerWidth;
   window_.happyDOM.setViewport({ width: 390 });
   const ask = issueAsk({ options: [{ label: "Ship" }, { label: "Hold" }] });
-  const getInbox = spyOn(api, "getInbox").mockResolvedValue([ask]);
+  const listOpenAsks = mockInboxReads([ask]);
   const getAsk = mockAskReads([ask]);
   const view = renderDrawer();
   try {
@@ -327,7 +334,7 @@ test("on a phone, the drawer holds no two bindings of a key that act at once, an
     view.unmount();
     window_.happyDOM.setViewport({ width: was });
     getAsk.mockRestore();
-    getInbox.mockRestore();
+    listOpenAsks.mockRestore();
   }
 });
 
@@ -343,7 +350,7 @@ test("in the drawer, a card's Decline dialog takes Escape before the list's way 
   const was = window_.innerWidth;
   window_.happyDOM.setViewport({ width: 390 });
   const ask = issueAsk({ options: [{ label: "Ship" }, { label: "Hold" }] });
-  const getInbox = spyOn(api, "getInbox").mockResolvedValue([ask]);
+  const listOpenAsks = mockInboxReads([ask]);
   const getAsk = mockAskReads([ask]);
   const view = renderDrawer();
   try {
@@ -377,7 +384,7 @@ test("in the drawer, a card's Decline dialog takes Escape before the list's way 
     view.unmount();
     window_.happyDOM.setViewport({ width: was });
     getAsk.mockRestore();
-    getInbox.mockRestore();
+    listOpenAsks.mockRestore();
   }
 });
 
@@ -393,7 +400,9 @@ test("in the drawer, n declines the question in hand, and with none in hand writ
   const was = window_.innerWidth;
   window_.happyDOM.setViewport({ width: 390 });
   const ask = issueAsk({ options: [{ label: "Ship" }, { label: "Hold" }] });
-  const getInbox = spyOn(api, "getInbox").mockResolvedValue([ask]);
+  let served: InboxRow[] = [ask];
+  const listOpenAsks = answerOpenAsks(() => served);
+  const getMeInbox = answerOneRead(() => ({ asks: served }));
   const getAsk = mockAskReads([ask]);
   let view = renderDrawer();
   try {
@@ -414,11 +423,12 @@ test("in the drawer, n declines the question in hand, and with none in hand writ
     view.unmount();
 
     // With no question in the drawer: `n` writes a new message.
-    getInbox.mockResolvedValue([]);
+    served = [];
+    getMeInbox.mockClear();
     view = renderDrawer();
     await user.click(screen.getByRole("button", { name: "Open inbox" }));
     await screen.findByRole("dialog", { name: "Inbox" });
-    await waitFor(() => expect(getInbox).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(getMeInbox).toHaveBeenCalled());
     expect(screen.queryByTestId("ask-ask-a")).not.toBeInTheDocument();
     expect(appKeymap.conflicts()).toEqual([]);
     expect(bindingApplies(DIALOG_SCOPE, "compose")).toBe(true);
@@ -429,6 +439,7 @@ test("in the drawer, n declines the question in hand, and with none in hand writ
     view.unmount();
     window_.happyDOM.setViewport({ width: was });
     getAsk.mockRestore();
-    getInbox.mockRestore();
+    listOpenAsks.mockRestore();
+    getMeInbox.mockRestore();
   }
 });

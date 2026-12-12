@@ -52,6 +52,7 @@ import type {
   UserAgentStates,
 } from "../../api/types";
 import { AuthGate } from "../../app";
+import { answerOpenAsks } from "../inbox/inbox-fixture";
 import type { BroadcastRequest } from "./broadcast-plan";
 import { messageDeliveryFields } from "./delivery-fixture";
 // The live view and the broadcast page are lazy routes of the app, and the margin a lazy part of
@@ -262,7 +263,7 @@ function renderAgents({
   queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } }),
 }: {
   agentState?: UserAgentStates;
-  /** The inbox read's answer, or a promise a test resolves itself to hold that read out. */
+  /** The open asks read's answer, or a promise a test resolves itself to hold that read out. */
   inboxRows?: InboxRow[] | Promise<InboxRow[]>;
   initialEntry?: string;
   listedAgents?: Agent[];
@@ -276,9 +277,9 @@ function renderAgents({
     kind: "user",
     login: "alice",
   });
-  const getInbox = spyOn(api, "getInbox").mockReturnValue(Promise.resolve(inboxRows));
+  const listOpenAsks = answerOpenAsks(() => inboxRows);
   const listAgents = spyOn(api, "listAgents").mockResolvedValue(listedAgents);
-  const listAgentMessages = spyOn(api, "listAgentMessages").mockResolvedValue(messages);
+  const getAgentConversation = spyOn(api, "getAgentConversation").mockResolvedValue(messages);
   const listIssues = spyOn(api, "listIssues").mockResolvedValue(issues);
   const listProjects = spyOn(api, "listProjects").mockResolvedValue([]);
   // A box with no issue offers everyone who has signed in instead of an issue's people.
@@ -386,7 +387,7 @@ function renderAgents({
     createMessageDelivery,
     createMessage,
     getBroadcast,
-    getInbox,
+    listOpenAsks,
     getMyAgentState,
     /** Holds every agent-state read from here on, and answers the function that lets them go:
      *  it answers each with the state as it stands then, inside an awaited `act`, since each
@@ -400,7 +401,7 @@ function renderAgents({
           for (const answer of answers) answer();
         });
     },
-    listAgentMessages,
+    getAgentConversation,
     listAgents,
     listIssues,
     listProjects,
@@ -423,9 +424,9 @@ function renderAgents({
       getArchitecture.mockRestore();
       listUsers.mockRestore();
       listIssues.mockRestore();
-      listAgentMessages.mockRestore();
+      getAgentConversation.mockRestore();
       listAgents.mockRestore();
-      getInbox.mockRestore();
+      listOpenAsks.mockRestore();
       whoAmI.mockRestore();
     },
     view,
@@ -652,7 +653,7 @@ test("Agents collapses every card by default and expands each one independently"
     expect(
       within(region).queryByRole("textbox", { hidden: true, name: "Comment" })
     ).not.toBeInTheDocument();
-    expect(page.listAgentMessages).not.toHaveBeenCalled();
+    expect(page.getAgentConversation).not.toHaveBeenCalled();
     const planner = card(region, "Planner");
     const toggle = within(planner).getByRole("button", { name: "Planner" });
     expect(toggle).toHaveAttribute("aria-expanded", "false");
@@ -660,7 +661,7 @@ test("Agents collapses every card by default and expands each one independently"
     await expand(user, planner, "Planner");
     expect(toggle).toHaveAttribute("aria-expanded", "true");
     expect(within(planner).getByRole("textbox", { name: "Comment" })).toBeTruthy();
-    await waitFor(() => expect(page.listAgentMessages).toHaveBeenCalledWith("planner-session"));
+    await waitFor(() => expect(page.getAgentConversation).toHaveBeenCalledWith("planner-session"));
     const reviewer = card(region, "Reviewer");
     expect(
       within(reviewer).queryByRole("textbox", { hidden: true, name: "Comment" })
@@ -2010,7 +2011,7 @@ test.each([
         buttons: drawn.map((name) => `${name}: held`),
         focus: `button ${pressedName}`,
       };
-      const reads = page.listAgentMessages.mock.calls.length;
+      const reads = page.getAgentConversation.mock.calls.length;
       jest.useFakeTimers();
       const onClock = userOnFakeClock();
       /** Presses the held button again, by key and by pointer, and lets what it set off run. */
@@ -2038,7 +2039,7 @@ test.each([
       });
       await tick(1_000);
       expect(
-        page.queryClient.getQueryState(["agents", "planner-session", "messages"])?.fetchStatus
+        page.queryClient.getQueryState(["agents", "planner-session", "conversation"])?.fetchStatus
       ).toBe("paused");
       // The retry landed and its read is paused: the row is still held, with the focus.
       expect(row()).toEqual(held);
@@ -2054,14 +2055,14 @@ test.each([
         buttons: drawn.map((name) => `${name}: free`),
         focus: `button ${pressedName}`,
       });
-      expect(page.listAgentMessages.mock.calls.length).toBe(reads);
+      expect(page.getAgentConversation.mock.calls.length).toBe(reads);
       expect(within(planner).getByText(/^Could not load this conversation\./).textContent).toBe(
         "Could not load this conversation. Dispatch could not be reached."
       );
 
       act(() => onlineManager.setOnline(true));
       await tick(0);
-      expect(page.listAgentMessages.mock.calls.length).toBeGreaterThan(reads);
+      expect(page.getAgentConversation.mock.calls.length).toBeGreaterThan(reads);
       expect(within(planner).queryByText(/^Could not load this conversation\./)).toBeNull();
     } finally {
       stopFocusFixup();
@@ -4706,7 +4707,7 @@ test("an open row a collapsed group hides marks nothing read, and opening the gr
       createdAt: "2026-09-14T01:05:00Z",
       unread: true,
     });
-    page.listAgentMessages.mockResolvedValue([
+    page.getAgentConversation.mockResolvedValue([
       {
         ...answered,
         replies: (answered.replies ?? []).map((reply) => ({
@@ -6207,7 +6208,7 @@ test("a reply refused before a reload quotes no word of its message until the co
   const after = renderAgents();
   // The session's conversation is read only once the row opens, and that read is held.
   const conversation = Promise.withResolvers<AgentConversationRead[]>();
-  after.listAgentMessages.mockReturnValue(conversation.promise);
+  after.getAgentConversation.mockReturnValue(conversation.promise);
   try {
     const planner = card(await screen.findByRole("region", { name: "Agents" }), "Planner");
     await expand(user, planner, "Planner");

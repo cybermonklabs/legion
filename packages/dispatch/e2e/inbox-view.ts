@@ -16,9 +16,9 @@ import {
   createComment,
   createIssue,
   createProject,
-  getInbox,
-  listMyReplies,
+  listOpenAsks,
   markThreadRead,
+  meInboxThreads,
   patchIssue,
   requestApproval,
 } from "./api";
@@ -44,6 +44,8 @@ export const INBOX = "/?assignee=everyone";
 export interface ViewRow {
   readonly assignee: string;
   readonly id: string;
+  /** The icon's server type where Threads combines three types in the filter. */
+  readonly iconType?: "comment" | "message" | "agent";
   readonly issueKey: string | undefined;
   readonly priority: string;
   readonly project: string;
@@ -68,10 +70,15 @@ const decisionSpec = [
 
 /** The Inbox row `match` names, once the server has indexed the block that carries it. */
 async function indexedRow(match: (row: InboxRow) => boolean): Promise<InboxRow> {
-  await expect.poll(async () => (await getInbox()).some(match)).toBe(true);
-  const row = (await getInbox()).find(match);
-  if (row === undefined) throw new Error("the seeded question left the Inbox before it was read");
-  return row;
+  let found: InboxRow | undefined;
+  await expect
+    .poll(async () => {
+      found = (await listOpenAsks()).find(match);
+      return found !== undefined;
+    })
+    .toBe(true);
+  if (found === undefined) throw new Error("the seeded question was never listed");
+  return found;
 }
 
 /**
@@ -187,10 +194,11 @@ export async function seedEveryField(): Promise<{
   rows.push({
     assignee: "alice",
     id: replyRowId(comment),
+    iconType: "comment",
     issueKey: commentIssue.key,
     priority: "P3",
     project: "CORE",
-    type: "comment",
+    type: "reply",
     urgency: "none",
   });
 
@@ -203,10 +211,11 @@ export async function seedEveryField(): Promise<{
   rows.push({
     assignee: "alice",
     id: replyRowId(message),
+    iconType: "message",
     issueKey: mirrorIssue.key,
     priority: "none",
     project: "MIRROR",
-    type: "message",
+    type: "reply",
     urgency: "none",
   });
 
@@ -214,10 +223,11 @@ export async function seedEveryField(): Promise<{
   rows.push({
     assignee: "alice",
     id: agentRowId(agent),
+    iconType: "agent",
     issueKey: undefined,
     priority: "none",
     project: "none",
-    type: "agent",
+    type: "reply",
     urgency: "none",
   });
 
@@ -228,17 +238,18 @@ export async function seedEveryField(): Promise<{
     "Is the nightly mirror job still at 02:00?",
     "It moved to 03:00 last week."
   );
-  const listed = await listMyReplies({ state: "unread" });
-  const readRow = (listed.rows ?? []).find((row) => row.thread_id === read);
+  const listed = await meInboxThreads({ state: "unread" });
+  const readRow = listed.rows.find((row) => row.thread_id === read);
   if (readRow === undefined) throw new Error("the thread to mark read was never listed");
   await markThreadRead(read, readRow.reply.created_at);
   rows.push({
     assignee: "alice",
     id: replyRowId(read),
+    iconType: "comment",
     issueKey: readIssue.key,
     priority: "none",
     project: "CORE",
-    type: "comment",
+    type: "reply",
     urgency: "none",
   });
 
@@ -248,11 +259,10 @@ export async function seedEveryField(): Promise<{
 /** When each row was last written in, as the two reads answer it: what `newest` orders by. */
 export async function lastActivity(): Promise<ReadonlyMap<string, string>> {
   const at = new Map<string, string>();
-  for (const ask of await getInbox()) {
+  for (const ask of await listOpenAsks()) {
     at.set(ask.id, ask.last_reply?.created_at ?? ask.created_at);
   }
-  for (const thread of (await listMyReplies({ kind: ["reply", "agent"], state: "inbox" })).rows ??
-    []) {
+  for (const thread of (await meInboxThreads({ state: "inbox" })).rows) {
     at.set(
       `${thread.kind === "agent" ? "agent" : "reply"}:${thread.thread_id}`,
       thread.reply.created_at
@@ -266,32 +276,28 @@ const VALUE_ORDER: Record<string, readonly string[]> = {
   assignee: [],
   priority: ["P0", "P1", "P2", "P3"],
   project: [],
-  type: ["question", "decision", "approval", "comment", "message", "agent"],
+  type: ["question", "decision", "approval", "reply"],
   urgency: ["blocking", "high", "med", "low"],
 };
 
 /** What each value is called where the reader reads it: a Filter row and a filter token. */
 const VALUE_LABELS: Record<string, string> = {
-  agent: "Agent message",
   approval: "Approval",
   blocking: "Blocking",
-  comment: "Comment",
   decision: "Decision",
   high: "High",
   low: "Low",
   med: "Medium",
-  message: "Message",
   question: "Question",
+  reply: "Threads",
 };
 
 /** The plural each Type band is headed by. */
 const TYPE_BANDS: Record<string, string> = {
-  agent: "Agent messages",
   approval: "Approvals",
-  comment: "Comments",
   decision: "Decisions",
-  message: "Messages",
   question: "Questions",
+  reply: "Threads",
 };
 
 export function valueLabel(field: string, value: string): string {

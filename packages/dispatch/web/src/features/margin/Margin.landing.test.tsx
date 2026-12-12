@@ -25,10 +25,11 @@ import {
 import { quietConsoleError } from "../../__tests__/act-warnings";
 import { nextFrame as oneFrame } from "../../__tests__/frames";
 import { ApiError, api } from "../../api/client";
-import { whoAmIQuery } from "../../api/queries";
-import type { Artifact, Ask, Comment } from "../../api/types";
+import { openAsksQuery, whoAmIQuery } from "../../api/queries";
+import type { Artifact, Ask, Comment, InboxRow } from "../../api/types";
 import { DISCARD_DRAFT_LABEL } from "../conversation/composer-words";
 import { heldSends } from "../conversation/held-sends";
+import { answerOpenAsks } from "../inbox/inbox-fixture";
 import { useIssuePageChoice } from "../issue-page/choice";
 import { useDrawerPage } from "../issue-page/drawer-page";
 import { IssueIdentityRow } from "../issue-page/IssueIdentityRow";
@@ -151,7 +152,7 @@ function landingClient(comments: Comment[], asks: Ask[] = []): QueryClient {
     },
   });
   queryClient.setQueryData(["issue", issue.key], issue);
-  queryClient.setQueryData(["inbox"], asks);
+  queryClient.setQueryData(openAsksQuery().queryKey, asks as InboxRow[]);
   queryClient.setQueryData(["asks", issue.key], asks);
   queryClient.setQueryData(["user-state"], {});
   queryClient.setQueryData(["comments", issue.key], comments);
@@ -889,7 +890,7 @@ test("a desktop comment deep link activates Comments and scrolls its card from P
     defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
   });
   const getIssue = spyOn(api, "getIssue").mockResolvedValue(issue);
-  const getInbox = spyOn(api, "getInbox").mockResolvedValue([]);
+  const listOpenAsks = answerOpenAsks([]);
   const listIssueAsks = spyOn(api, "listIssueAsks").mockResolvedValue([]);
   const getMyState = spyOn(api, "getMyState").mockResolvedValue({});
   const listComments = spyOn(api, "listComments").mockResolvedValue([comment]);
@@ -930,7 +931,7 @@ test("a desktop comment deep link activates Comments and scrolls its card from P
     view.unmount();
     restoreMatchMedia();
     getIssue.mockRestore();
-    getInbox.mockRestore();
+    listOpenAsks.mockRestore();
     listIssueAsks.mockRestore();
     getMyState.mockRestore();
     listComments.mockRestore();

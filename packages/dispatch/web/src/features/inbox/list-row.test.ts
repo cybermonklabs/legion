@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 
 import type { MyReplyRow } from "../../api/types";
+import { inboxFilterType } from "../refs/routes";
 import { agentRow, replyRow } from "../threads/replies-fixture";
 import { type InboxListRow, rowId, rowType } from "./list-row";
 
@@ -8,9 +9,8 @@ function threadRow(thread: MyReplyRow): InboxListRow {
   return { kind: "thread", thread };
 }
 
-// A thread row takes the type of the item its thread starts from: an ask's thread its ask's type,
-// which the thread read carries as `ask_type`, a comment thread Comment, an issue message thread
-// Message, and a direct message thread with a session Agent message.
+// A row keeps its server type for its glyph and data attribute: an ask's thread its `ask_type`,
+// a comment thread `comment`, an issue message thread `message`, and a direct thread `agent`.
 test.each([
   [
     "an answered question's thread",
@@ -31,6 +31,17 @@ test.each([
   ["a direct message thread", "agent", agentRow("t")],
 ] as const)("%s is typed %p", (_name, type, thread) => {
   expect(rowType(threadRow(thread))).toBe(type);
+});
+
+test.each([
+  ["question", "question"],
+  ["decision", "decision"],
+  ["approval", "approval"],
+  ["comment", "reply"],
+  ["message", "reply"],
+  ["agent", "reply"],
+] as const)("the server type %s maps to filter type %s", (type, filterType) => {
+  expect(inboxFilterType(type)).toBe(filterType);
 });
 
 // The row's id is what `?item=` carries, what `data-inbox-row` names and what the dismiss route

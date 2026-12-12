@@ -232,6 +232,9 @@ export type {
   LiveUnsubscribe,
   LiveView,
   MarkInboxReadPriority,
+  MeInboxAgentRow,
+  MeInboxEntry,
+  MeInboxResponse,
   Message,
   MessageDelivery,
   MessageDeliveryEventPayload,
@@ -241,6 +244,7 @@ export type {
   MessageWithTrees,
   MyAnswerRow,
   MyAnswersResponse,
+  // kept for one release: inbox-old-reads
   MyRepliesResponse,
   MyReplyAgentRow,
   MyReplyRow,
