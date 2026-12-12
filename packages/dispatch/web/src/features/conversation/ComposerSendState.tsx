@@ -14,16 +14,14 @@ import type { SentDraft } from "./send-request";
 import type { AwayDraft } from "./unsent-drafts";
 import type { DraftHomes } from "./useDraftHomes";
 
-export type ComposerRefusalMessage =
-  | {
-      readonly message: string;
-      readonly retry?: {
-        readonly label?: string;
-        readonly onRetry: () => void;
-        readonly retrying: boolean;
-      };
-    }
-  | null;
+export type ComposerRefusalMessage = {
+  readonly message: string;
+  readonly retry?: {
+    readonly label?: string;
+    readonly onRetry: () => void;
+    readonly retrying: boolean;
+  };
+} | null;
 
 export type ParkedReplyNotice =
   | { readonly kind: "kept"; readonly actor: Actor }

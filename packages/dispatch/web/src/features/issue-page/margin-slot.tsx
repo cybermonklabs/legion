@@ -25,9 +25,9 @@ export interface MarginRegistration {
 const MarginRegistrationContext = createContext<MarginRegistration | undefined>(undefined);
 
 /** Registration cleanup releases only the registration that made it. */
-const MarginRegistry = createContext<
-  (registration: MarginRegistration) => void | (() => void)
->(() => {});
+const MarginRegistry = createContext<(registration: MarginRegistration) => void | (() => void)>(
+  () => {}
+);
 
 /** Whether the shell's margin has a column of its own at this width that draws what the page
  *  put in the slot. False outside the provider, and false while the margin is collapsed to its

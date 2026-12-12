@@ -4806,7 +4806,9 @@ test("a refused upload pasted elsewhere offers no Retry until the composer is ba
     expect(uploadArtifact.mock.calls[0]?.[0]).toEqual({ issue: "CORE-1" });
 
     await act(async () => {
-      refused.reject(new ApiError(400, { code: "INVALID_INPUT", error: "The file is not allowed." }));
+      refused.reject(
+        new ApiError(400, { code: "INVALID_INPUT", error: "The file is not allowed." })
+      );
     });
     const refusal = await screen.findByRole("alert");
     expect(refusal.textContent).toBe(

@@ -46,6 +46,7 @@ import { useDwell } from "../shell/useDwell";
 import { PHONE_VIEWPORT_QUERY } from "../shell/viewport-queries";
 import { quoteInto } from "../threads/quote-reply";
 import { useSendMarkOnce } from "../writes/useSendMarkOnce";
+import type { ParkedReplyNotice } from "./ComposerSendState";
 import { CommentTurn } from "./ConversationCards";
 import type { QuoteReply } from "./ConversationThreads";
 import {
@@ -75,7 +76,6 @@ import {
   useHeldSends,
   useHeldSendsUnder,
 } from "./held-sends";
-import type { ParkedReplyNotice } from "./ComposerSendState";
 import { MentionComposer } from "./MentionComposer";
 import { useNearCards } from "./near-cards";
 import { TabAgents, TabValuesContext, useTabValuesStore } from "./tab-values";

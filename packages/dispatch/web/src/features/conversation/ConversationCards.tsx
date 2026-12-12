@@ -9,12 +9,7 @@ import { type ReactNode, useCallback, useMemo, useState } from "react";
 import { Link } from "react-router-dom";
 import { api } from "../../api/client";
 import { readAfterOwnEdit } from "../../api/corrected-post";
-import type {
-  Actor,
-  Artifact,
-  CommentWithTrees,
-  MessageDeliveryMode,
-} from "../../api/types";
+import type { Actor, Artifact, CommentWithTrees, MessageDeliveryMode } from "../../api/types";
 import { PinButton } from "../../components/PinButton";
 import { useSending } from "../../hooks/useSending";
 import { useSubmitGuard } from "../../hooks/useSubmitGuard";
@@ -38,13 +33,6 @@ import { quoteInto } from "../threads/quote-reply";
 import { QuotableText } from "../threads/SelectedWordsBar";
 import { useKeyedWrite } from "../writes/useKeyedWrite";
 import { Avatar } from "./Avatar";
-import type { ReplyTarget } from "./composer-model";
-import {
-  type CommentDeliveryAttempt,
-  type Conversation,
-  commentDeliveries,
-  type MessageConversation,
-} from "./conversation-model";
 import {
   ConversationThread,
   type ConversationThreadData,
@@ -53,6 +41,13 @@ import {
   replyTargetFor,
   targetPart,
 } from "./ConversationThreads";
+import type { ReplyTarget } from "./composer-model";
+import {
+  type CommentDeliveryAttempt,
+  type Conversation,
+  commentDeliveries,
+  type MessageConversation,
+} from "./conversation-model";
 import { MODE_LABELS } from "./delivery";
 import { ReplyButton } from "./ReplyButton";
 import { TurnActions } from "./ReplyTurn";

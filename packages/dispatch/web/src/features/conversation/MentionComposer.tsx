@@ -1557,21 +1557,22 @@ export function MentionComposer({
   // nothing, its frame with it.
   if (dormant) return null;
   // Keep the excerpt and tree explicit through the fixed quote row for the reading-list check.
-  const replyQuote: ComposerQuoteData = !outlined && replyTo !== null && {
-    agentNames,
-    author: replyTo.actor,
-    deleted: postDeletion(replyParent),
-    edited: replyParent?.edited_at,
-    excerpt: replyParent === undefined ? "" : replyTo.excerpt,
-    excerptTree: replyParent === undefined ? undefined : replyTo.excerptTree,
-    palette,
-    source: textSourceOf(
-      replyTo.parentKind,
-      replyTo.id,
-      owner.kind === "issue" ? owner.issueKey : undefined
-    ),
-    to: replyTo.to,
-  };
+  const replyQuote: ComposerQuoteData = !outlined &&
+    replyTo !== null && {
+      agentNames,
+      author: replyTo.actor,
+      deleted: postDeletion(replyParent),
+      edited: replyParent?.edited_at,
+      excerpt: replyParent === undefined ? "" : replyTo.excerpt,
+      excerptTree: replyParent === undefined ? undefined : replyTo.excerptTree,
+      palette,
+      source: textSourceOf(
+        replyTo.parentKind,
+        replyTo.id,
+        owner.kind === "issue" ? owner.issueKey : undefined
+      ),
+      to: replyTo.to,
+    };
   const formPresentation = composerFormPresentation(
     outline,
     compact,

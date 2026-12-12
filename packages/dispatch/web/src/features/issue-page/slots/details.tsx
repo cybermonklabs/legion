@@ -10,11 +10,7 @@ import { useMargin } from "../../margin/margin-context";
 import { DETAILS_ROW_ATTRIBUTE, useOpenDetailsAt } from "../details-rows";
 import type { IssueField } from "../IssueFieldForms";
 import { IssueMarginPanel } from "../IssueMargin";
-import {
-  DETAILS_ATTRIBUTE,
-  type MarginRegistration,
-  useRegisterMarginSlot,
-} from "../margin-slot";
+import { DETAILS_ATTRIBUTE, type MarginRegistration, useRegisterMarginSlot } from "../margin-slot";
 import { NoTooltips, PAGE_WORDS } from "../NoTooltips";
 import { PAGE_SURFACE_LOOKS } from "../page-looks";
 import { ANSWER_LINES, CONTROL_LABELS } from "../page-words";
@@ -136,11 +132,7 @@ export function DetailsSlot({ issue }: SlotProps): ReactNode {
  * The page's authoritative document visibility, separate from its panel: margin hover,
  * selection and placement changes redraw this subscriber, not the panel.
  */
-function DetailsRegistration({
-  panelHost,
-}: {
-  panelHost: MarginRegistration["panelHost"];
-}): null {
+function DetailsRegistration({ panelHost }: { panelHost: MarginRegistration["panelHost"] }): null {
   const documentUp = useMargin().documentBridge !== undefined;
   const registration = useMemo(
     () => ({ documentUp, looks: PAGE_SURFACE_LOOKS, panelHost, words: PAGE_WORDS }),

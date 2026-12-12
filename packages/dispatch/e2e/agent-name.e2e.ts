@@ -213,7 +213,10 @@ test("on a phone the ask card's asker reads its whole name beside the live link,
     await expect(
       card.getByRole("link", { exact: true, name: `Open live conversation with ${runCurrent}` })
     ).toBeVisible();
-    const trigger = card.getByRole("button", { expanded: false, name: /Running agent \(current\)/ });
+    const trigger = card.getByRole("button", {
+      expanded: false,
+      name: /Running agent \(current\)/,
+    });
     const name = trigger.locator("[data-ask-asker-name]");
     await expect(name).toHaveText(runCurrent);
     // The asker's whole label, the session's full id with it, is the name's tooltip (a native

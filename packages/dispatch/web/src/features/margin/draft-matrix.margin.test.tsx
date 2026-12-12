@@ -150,10 +150,7 @@ import { api } from "../../api/client";
 import type { IssueDetails } from "../../api/types";
 import type { ComposerAnchor, ComposerKind } from "../conversation/composer-model";
 import type { SentRequest } from "../conversation/send-request";
-import {
-  DETAILS_REGISTRATION,
-  DetailsDrawerShell,
-} from "../issue-page/details-drawer-fixture";
+import { DETAILS_REGISTRATION, DetailsDrawerShell } from "../issue-page/details-drawer-fixture";
 import { useMarginDrawer, useRegisterMarginSlot } from "../issue-page/margin-slot";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { buildIssuePath } from "../refs/page-routes";

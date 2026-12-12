@@ -2773,8 +2773,7 @@ test("an unregistered Details drawer commits no conversation or composer before 
           onRender={() => {
             commits.push({
               composer: document.querySelector("[data-margin-composer]") !== null,
-              conversation:
-                screen.queryByRole("tab", { hidden: true, name: "Comments" }) !== null,
+              conversation: screen.queryByRole("tab", { hidden: true, name: "Comments" }) !== null,
             });
           }}
         >

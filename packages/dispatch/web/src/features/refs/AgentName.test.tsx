@@ -257,7 +257,9 @@ test("AgentControl keeps a person's act-aware name and its author and page marks
     <>
       <AgentControl subject={{ actor }}>{control}</AgentControl>
       <NoTooltips>
-        <AgentControl author subject={{ actor }}>{control}</AgentControl>
+        <AgentControl author subject={{ actor }}>
+          {control}
+        </AgentControl>
       </NoTooltips>
     </>
   );
