@@ -810,7 +810,7 @@ func (z *summarizer) ask(logger *logging.Logger, key string, head contracts.CIHe
 			return
 		}
 		if err == nil && revision == 0 {
-			if !wait.fresh {
+			if false {
 				z.giveUp(logger, key, cachedOf(state, 0), wait, now, "the existing claim has no original verify request or publication receipt")
 				return
 			}
