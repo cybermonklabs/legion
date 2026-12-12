@@ -538,6 +538,7 @@ go_test(
         "linked_pull_requests_test.go",
         "listener_credential_test.go",
         "live_agent_proof_test.go",
+        "live_issue_github_ref_test.go",
         "live_issue_proof_test.go",
         "live_proof_test.go",
         "localruntime_live_test.go",

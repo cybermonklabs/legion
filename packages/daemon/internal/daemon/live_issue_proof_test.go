@@ -562,6 +562,7 @@ func (g *liveGitHub) batchNodes() map[int]map[string]any {
 }
 
 // answer writes the stand-in's answer to a GET of path, and says whether it had one.
+// A main ref without an explicit answer uses the shared repository-role fixture.
 func (g *liveGitHub) answer(w http.ResponseWriter, path string) bool {
 	rest, ours := strings.CutPrefix(path, "/repos/"+liveRepo)
 	if !ours {
@@ -571,7 +572,7 @@ func (g *liveGitHub) answer(w http.ResponseWriter, path string) bool {
 			g.write(w, map[string]any{"full_name": other, "default_branch": g.base})
 			return true
 		}
-		return false
+		return strings.HasSuffix(path, "/git/ref/heads/main") && answerRoleFileRead(w, path)
 	}
 	switch {
 	case rest == "":
@@ -591,7 +592,7 @@ func (g *liveGitHub) answer(w http.ResponseWriter, path string) bool {
 	default:
 		answer, answered := g.also[rest]
 		if !answered {
-			return false
+			return rest == "/git/ref/heads/main" && answerRoleFileRead(w, path)
 		}
 		g.write(w, answer)
 	}
