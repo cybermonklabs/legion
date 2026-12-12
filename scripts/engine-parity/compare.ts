@@ -31,6 +31,7 @@
 // where that kind counts nothing: the negative control requires (c).
 import { parseArgs } from "node:util";
 import { autolinkEnds } from "./autolink-ends.ts";
+import { type BlockCutRecord, compareBlockCuts } from "./block-cuts.ts";
 import { canonicalTree, stableJSON, treeDifference } from "./canonical.ts";
 import {
   closedField,
@@ -39,13 +40,20 @@ import {
   closedRefusal,
   vocabularyOf,
 } from "./closed.ts";
+import { closingTagListItem } from "./closing-tag-item.ts";
 import { Counts, type Kind, type RecordResult } from "./counts.ts";
-import { createParityEngine, type JSONNode } from "./engine.ts";
-import { htmlAfterBreak } from "./html-after-break.ts";
-import { tagAlone } from "./html-paragraph.ts";
+import { tagClasses } from "./data-proof.ts";
+import { createParityEngine, type JSONNode, readBlockSchema } from "./engine.ts";
+import { feffUnderscore } from "./feff-underscore.ts";
+import { htmlAfterBreak, htmlBlockLine } from "./html-after-break.ts";
+import { holdsStandaloneBR, type ReplacementConsequence, tagAlone } from "./html-paragraph.ts";
+import { htmlSlashPositions } from "./html-slash.ts";
 import { jsonlWriter, records } from "./jsonl.ts";
+import { type FieldAnswer, mainRefusals, mixedBuild } from "./main-refusals.ts";
 import { nelBoundaryRanges } from "./nel-boundary.ts";
+import { renderingOverLimit } from "./rendering-limit.ts";
 import { serve } from "./serve.ts";
+import { snippetFence } from "./snippet-fence.ts";
 import { tableRowLine } from "./table-row-line.ts";
 
 const { values } = parseArgs({
@@ -63,6 +71,13 @@ const { values } = parseArgs({
     "ops-inputs": { type: "string" },
     "ops-reference": { type: "string" },
     "ops-candidate": { type: "string" },
+    "replacement-reference": { type: "string" },
+    "replacement-candidate": { type: "string" },
+    "spec-reference": { type: "string" },
+    "spec-candidate": { type: "string" },
+    "cut-reference": { type: "string" },
+    "cut-candidate": { type: "string" },
+    mixed: { type: "string" },
     serve: { type: "boolean", default: false },
   },
 });
@@ -80,6 +95,25 @@ const stage = values.stage === "2" ? 2 : 1;
 const countsOnly = values["counts-only"];
 const { schema } = await createParityEngine(values.root, "headless");
 const vocabulary = vocabularyOf(schema);
+const blockSchema = readBlockSchema(values.root as string);
+const typedBlocks = new Set<string>(
+  blockSchema !== null &&
+    typeof blockSchema === "object" &&
+    "types" in blockSchema &&
+    Array.isArray(blockSchema.types)
+    ? blockSchema.types.flatMap((type: unknown) =>
+        type !== null && typeof type === "object" && "name" in type && typeof type.name === "string"
+          ? [type.name]
+          : []
+      )
+    : []
+);
+const replacementReference = values["replacement-reference"]
+  ? records<EditRecord>(values["replacement-reference"]).next().value
+  : undefined;
+const replacementCandidate = values["replacement-candidate"]
+  ? records<EditRecord>(values["replacement-candidate"]).next().value
+  : undefined;
 
 interface Refusal {
   classes?: string[];
@@ -112,12 +146,13 @@ interface DumpRecord {
   write?: Write;
   decode?: Refusal;
 }
+/** Facts a class finds its texts by (html-slash.ts), not a caller's answer: never compared. */
+const CLASS_FACTS = new Set(["html_ranges"]);
 interface Input {
   id: string;
   source: string;
   md?: string;
   tree?: JSONNode;
-  expect?: { reading?: unknown; readsBack?: unknown };
   op?: unknown;
 }
 
@@ -204,21 +239,6 @@ function readings(tree: JSONNode): { blocks: string; readings: Reading[] } {
   };
   walk(tree);
   return { blocks: shape.join(" "), readings: out };
-}
-
-/** `reading` less each strong, emphasis or strikethrough range whose delimiter run stands right
- *  beside U+000B or U+0085: a character just outside or just inside either end. */
-function lessMarksBesideControls(reading: Reading): Reading {
-  const points = [...reading.text];
-  const control = (index: number) => points[index] === "\u000b" || points[index] === "\u0085";
-  return {
-    text: reading.text,
-    marks: reading.marks.filter(
-      ([name, from, to]) =>
-        !DELIMITER_MARKS[name] ||
-        !(control(from - 1) || control(from) || control(to - 1) || control(to))
-    ),
-  };
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -316,20 +336,6 @@ function writerRule(
     if (replaced) return fffd;
     const requirement = writerRequirement(written);
     return requirement ? `writer keeps what the base loses: ${requirement}` : undefined;
-  }
-  if (!candidateKeeps) {
-    // R2: the writer writes U+000B and U+0085 themselves, so the character survives where the
-    // mark whose delimiter run stands beside it cannot; every other mark and all text stay.
-    const want = readings(written);
-    const have = readings(candidate);
-    const less = want.readings.map(lessMarksBesideControls);
-    if (
-      want.blocks === have.blocks &&
-      stableJSON(less) === stableJSON(have.readings) &&
-      stableJSON(less) !== stableJSON(want.readings)
-    ) {
-      return replaced ? fffd : "R2 U+000B or U+0085 written as itself, the mark beside it lost";
-    }
   }
   return undefined;
 }
@@ -765,24 +771,43 @@ function compareWrites(written: JSONNode | undefined, reference?: Write, candida
   ]);
   for (const name of [...names].sort()) {
     let left = reference.facts?.[name];
+    let right = candidate.facts?.[name];
     if (
       stage === 1 &&
       name === "offsets" &&
       left?.value !== null &&
       typeof left?.value === "object" &&
       "offsets" in left.value &&
-      Array.isArray(left.value.offsets)
+      (Array.isArray(left.value.offsets) || left.value.offsets === null)
     ) {
+      // Offsets index each side's own writing, so where the bytes differ (a difference
+      // write:markdown counts) they are not comparable.
+      if (markdownLeft !== markdownRight) {
+        outcomes.push([
+          `write:${name}`,
+          { uncompared: "the writings differ, so their offsets index different bytes" },
+        ]);
+        continue;
+      }
       // The engine answers each identified block's id, type and span, and not the attributes its
-      // opening line wrote, so those alone are compared at stage 1.
-      left = {
-        value: left.value.offsets.map((offset) => {
-          const { ID, Type, From, To } = offset;
-          return { ID, Type, From, To };
-        }),
-      };
+      // opening line wrote; it also identifies block types pmdoc's writer never identifies (list
+      // items), which the stage-2 run compares through pmdoc's own offsets. So stage 1 compares
+      // the id, type and span of the block types the base identifies; pmdoc's null is none.
+      const offsets = (left.value.offsets ?? []) as {
+        ID: unknown;
+        Type: string;
+        From: number;
+        To: number;
+      }[];
+      const types = new Set(offsets.map((offset) => offset.Type));
+      left = { value: offsets.map(({ ID, Type, From, To }) => ({ ID, Type, From, To })) };
+      if (Array.isArray(right?.value)) {
+        right = {
+          value: (right.value as { Type: string }[]).filter((offset) => types.has(offset.Type)),
+        };
+      }
     }
-    outcomes.push([`write:${name}`, compareFacts(left, candidate.facts?.[name])]);
+    outcomes.push([`write:${name}`, compareFacts(left, right)]);
   }
   return outcomes;
 }
@@ -826,10 +851,11 @@ function compareRecord(
       compareReads(input, reference.reads?.[name], candidate.reads?.[name], writeCheck),
     ]);
   }
-  const factNames = new Set([
-    ...Object.keys(reference.facts ?? {}),
-    ...Object.keys(candidate.facts ?? {}),
-  ]);
+  const factNames = new Set(
+    [...Object.keys(reference.facts ?? {}), ...Object.keys(candidate.facts ?? {})].filter(
+      (name) => !CLASS_FACTS.has(name)
+    )
+  );
   for (const name of [...factNames].sort()) {
     const field = `fact:${name}`;
     if (stage === 1 && name.startsWith("display_json_")) {
@@ -893,8 +919,14 @@ function readTree(record: DumpRecord | undefined): JSONNode | undefined {
   return record?.reads?.parse?.tree ?? record?.reads?.display_latest?.tree;
 }
 
-/** The stored-text classes of a text in both parsers' trees at the base. */
-function treeClasses(markdown: string, reference: DumpRecord, engineTree?: JSONNode) {
+/** The stored-text classes of a text in both parsers' trees at the base, and the head's writing of
+ *  it where the head wrote one. */
+function treeClasses(
+  markdown: string,
+  reference: DumpRecord,
+  engineTree?: JSONNode,
+  headWriting?: string
+) {
   const pmdocTree = readTree(reference);
   const blockHtml = reference.reads?.parse?.refusal?.classes?.includes("ErrBlockHTML") ?? false;
   return {
@@ -903,12 +935,19 @@ function treeClasses(markdown: string, reference: DumpRecord, engineTree?: JSONN
       engine: engineTree ? nelBoundaryRanges(engineTree) : [],
     },
     html: htmlAfterBreak(pmdocTree, engineTree),
+    htmlBlockLine: htmlBlockLine(pmdocTree, engineTree),
     autolink: {
       pmdoc: autolinkEnds(markdown, pmdocTree),
       engine: autolinkEnds(markdown, engineTree),
     },
     tagAlone: tagAlone(blockHtml, pmdocTree, engineTree),
+    brReplacement: holdsStandaloneBR(pmdocTree, engineTree)
+      ? replacementConsequence(replacementReference?.edit, replacementCandidate?.edit)
+      : undefined,
     tableRowLine: tableRowLine(markdown, pmdocTree, engineTree),
+    ...tagClasses(pmdocTree, engineTree, headWriting),
+    feffUnderscore: feffUnderscore(markdown, pmdocTree, engineTree),
+    closingTagItem: closingTagListItem(pmdocTree, engineTree),
   };
 }
 
@@ -987,11 +1026,47 @@ function compareEdit(reference?: EditOutcome, candidate?: EditOutcome): [string,
   ];
 }
 
+function replacementConsequence(left?: EditOutcome, right?: EditOutcome): ReplacementConsequence {
+  if (!left || !right) return "uncompared";
+  if (left.refusal && right.refusal) return "both-refuse";
+  if (left.tree && right.tree) return "both-store";
+  if (left.refusal && right.tree?.content?.some((node) => node.type === "paragraph")) {
+    return "refusal-to-stored-paragraph";
+  }
+  if (right.refusal && left.tree?.content?.some((node) => node.type === "paragraph")) {
+    return "stored-paragraph-to-refusal";
+  }
+  return "other";
+}
+
 interface DumpFiles {
   inputs: string;
   reference: string;
   candidate: string;
   browser?: string;
+  specReference?: string;
+  specCandidate?: string;
+  cutReference?: string;
+  cutCandidate?: string;
+  /** Main's dump of the head's stored bytes of the texts the head stores otherwise
+   *  (mixed-inputs.ts), keyed by id: a subset of the inputs, so not read line for line. */
+  mixed?: string;
+}
+
+function compareSpecExtract(reference?: Fact, candidate?: Fact): Outcome {
+  if (
+    !reference ||
+    !candidate ||
+    reference.refusal ||
+    candidate.refusal ||
+    reference.unsupported ||
+    candidate.unsupported
+  ) {
+    return compareFacts(reference, candidate);
+  }
+  return reference.value === candidate.value
+    ? EQUAL
+    : { kind: "c", class: "broker extract text differs" };
 }
 
 /** Compares one set of dumps of the same inputs, adding each input's result to the counts and
@@ -1000,16 +1075,35 @@ function compareFiles(files: DumpFiles, results?: ReturnType<typeof jsonlWriter>
   const inputs = records<Input>(files.inputs);
   const candidates = records<DumpRecord>(files.candidate);
   const browsers = files.browser ? records<DumpRecord>(files.browser) : undefined;
+  const specReferences = files.specReference ? records<DumpRecord>(files.specReference) : undefined;
+  const specCandidates = files.specCandidate ? records<DumpRecord>(files.specCandidate) : undefined;
+  const cutReferences = files.cutReference
+    ? records<BlockCutRecord>(files.cutReference)
+    : undefined;
+  const cutCandidates = files.cutCandidate
+    ? records<BlockCutRecord>(files.cutCandidate)
+    : undefined;
+  const mixed = files.mixed
+    ? new Map([...records<DumpRecord>(files.mixed)].map((record) => [record.id, record]))
+    : undefined;
   for (const reference of records<DumpRecord>(files.reference)) {
     const input = inputs.next().value as Input | undefined;
     const candidate = candidates.next().value as DumpRecord | undefined;
     const browser = browsers?.next().value as DumpRecord | undefined;
+    const specReference = specReferences?.next().value as DumpRecord | undefined;
+    const specCandidate = specCandidates?.next().value as DumpRecord | undefined;
+    const cutReference = cutReferences?.next().value as BlockCutRecord | undefined;
+    const cutCandidate = cutCandidates?.next().value as BlockCutRecord | undefined;
     if (
       !input ||
       !candidate ||
       input.id !== reference.id ||
       candidate.id !== reference.id ||
-      (browsers && browser?.id !== reference.id)
+      (browsers && browser?.id !== reference.id) ||
+      (specReferences && specReference?.id !== reference.id) ||
+      (specCandidates && specCandidate?.id !== reference.id) ||
+      (cutReferences && cutReference?.id !== reference.id) ||
+      (cutCandidates && cutCandidate?.id !== reference.id)
     ) {
       console.error("compare: the dumps do not follow the inputs line for line");
       process.exit(1);
@@ -1022,9 +1116,61 @@ function compareFiles(files: DumpFiles, results?: ReturnType<typeof jsonlWriter>
     // candidate.
     const engine = browsers ? browser : stage === 1 ? candidate : undefined;
     if (engine && input.md !== undefined) {
-      Object.assign(result, treeClasses(input.md, reference, readTree(engine)));
+      Object.assign(
+        result,
+        treeClasses(input.md, reference, readTree(engine), candidate.write?.markdown)
+      );
     }
-    sortOutcomes(input, compareRecord(input, reference, candidate), result);
+    if (input.md !== undefined) {
+      const fieldsOf = (record: DumpRecord): Record<string, FieldAnswer | undefined> => {
+        const answers: Record<string, FieldAnswer | undefined> = {};
+        for (const [policy, read] of Object.entries(record.reads ?? {})) {
+          answers[countsOnly ? closedField(`read:${policy}`) : `read:${policy}`] = read;
+        }
+        for (const [name, fact] of Object.entries(record.facts ?? {})) {
+          if (CLASS_FACTS.has(name)) continue;
+          answers[countsOnly ? closedField(`fact:${name}`) : `fact:${name}`] = fact;
+        }
+        return answers;
+      };
+      const refusals = mainRefusals(fieldsOf(reference), fieldsOf(candidate), typedBlocks);
+      if (refusals.length > 0) result.mainRefusals = refusals;
+      const rendering = renderingOverLimit(
+        input.md,
+        reference.write?.markdown,
+        candidate.write?.markdown
+      );
+      if (rendering) result.rendering = rendering;
+      const mixedRecord = mixed?.get(input.id);
+      if (mixedRecord) result.mixedBuild = mixedBuild(fieldsOf(reference), fieldsOf(mixedRecord));
+      const fence = snippetFence(
+        input.md,
+        reference.facts?.code_ranges?.value,
+        candidate.facts?.code_ranges?.value,
+        reference.facts?.snippet_fence_hits?.value,
+        candidate.facts?.snippet_fence_hits?.value
+      );
+      if (fence) result.snippetFence = fence;
+      const slash = htmlSlashPositions(input.md, candidate.facts?.html_ranges?.value);
+      if (slash?.length) result.htmlSlash = slash;
+    }
+    const outcomes = compareRecord(input, reference, candidate);
+    if (input.md !== undefined && specReference) {
+      outcomes.push([
+        "fact:spec_extract",
+        specCandidate
+          ? compareSpecExtract(specReference.facts?.spec_extract, specCandidate.facts?.spec_extract)
+          : { uncompared: "the head's broker extract was not run" },
+      ]);
+    }
+    if (cutReference && cutCandidate) {
+      const cuts = compareBlockCuts(cutReference, cutCandidate);
+      result.blockCuts = cuts.counts;
+      for (const [field, difference] of cuts.fields) {
+        outcomes.push([field, difference === undefined ? EQUAL : { kind: "c", class: difference }]);
+      }
+    }
+    sortOutcomes(input, outcomes, result);
     counts.add(group, result);
     results?.write(result);
   }
@@ -1047,6 +1193,11 @@ compareFiles(
     reference: values.reference as string,
     candidate: values.candidate as string,
     browser: values.browser,
+    specReference: values["spec-reference"],
+    specCandidate: values["spec-candidate"],
+    cutReference: values["cut-reference"],
+    cutCandidate: values["cut-candidate"],
+    mixed: values.mixed,
   },
   results
 );

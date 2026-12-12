@@ -17,7 +17,7 @@ import type { Node as ProseMirrorNode, Schema } from "prosemirror-model";
 
 export type SoftBreaks = "space" | "line" | "inline";
 export type RawHtml = "refuse" | "text";
-export type TypedBlocks = "strict" | "readOnly" | "none";
+export type TypedBlocks = "strict" | "readOnly" | "live" | "none";
 
 export interface ReadPolicy {
   softBreaks: SoftBreaks;
@@ -27,7 +27,24 @@ export interface ReadPolicy {
   /** False reads a leading `---` block as ordinary Markdown, as a fragment written after a
    *  document's start is read. Absent means true. */
   frontMatter?: boolean;
+  /** Latest and Version trim block HTML's terminal line feeds; Body keeps its own HTML policy. */
+  displayHTML?: boolean;
+  /** Only the host can return parser-native source places before schema conversion. */
+  syntaxOnly?: boolean;
 }
+
+const display: ReadPolicy = {
+  softBreaks: "space",
+  rawHtml: "refuse",
+  typedBlocks: "readOnly",
+  mintIds: false,
+  displayHTML: true,
+};
+export const DISPLAY_POLICIES: Record<string, ReadPolicy> = {
+  display_latest: display,
+  display_version: { ...display, typedBlocks: "live" },
+  display_body: { ...display, rawHtml: "text", displayHTML: false },
+};
 
 export interface JSONMark {
   type: string;
@@ -72,13 +89,20 @@ export function readBlockSchema(root: string): unknown {
 
 interface HeadlessEditor {
   schema: Schema;
-  parseMarkdown(markdown: string, softBreaks?: SoftBreaks, rawHtml?: RawHtml): ProseMirrorNode;
+  parseMarkdown(
+    markdown: string,
+    softBreaks?: SoftBreaks,
+    rawHtml?: RawHtml,
+    mintIds?: boolean,
+    options?: { displayHTML?: boolean }
+  ): ProseMirrorNode;
   serializeMarkdown(doc: ProseMirrorNode): string;
 }
 
 type HeadlessFactory = (options: {
   blockSchema?: unknown;
   readOnly?: boolean;
+  typedBlocks?: "live";
   blockId?: () => string;
 }) => Promise<HeadlessEditor>;
 
@@ -87,10 +111,39 @@ interface EngineHost {
   call(request: unknown): Record<string, unknown>;
 }
 
-/** A host answer that is no read or write answer ({error}) as the refusal it stands for. */
+/** A host answer as the run's shape: the host's refusal `{message, line?, kind?}` and its error
+ *  `{message, stack}` are each their message, so a refusal compares by its words as the headless
+ *  entry point's thrown message does. A head before the host's structured refusal answers the
+ *  message alone. */
 function hostAnswer<Answer>(answer: Record<string, unknown>): Answer | { refusal: string } {
-  if ("error" in answer) return { refusal: `host error: ${String(answer.error)}` };
+  const message = (value: unknown) =>
+    typeof value === "object" && value !== null && "message" in value
+      ? String(value.message)
+      : String(value);
+  if ("error" in answer) return { refusal: `host error: ${message(answer.error)}` };
+  if ("refusal" in answer) return { refusal: message(answer.refusal) };
   return answer as Answer;
+}
+
+/** `doc` with each block id that `markdown` does not hold renamed, in document order, to the
+ *  run's counter: the host mints random ids, which no two runs or readers mint alike, while the
+ *  comparison holds every id of that counter as one (compare.ts, MINTED). An id the Markdown
+ *  names is kept. */
+function renumberMinted(doc: JSONNode, markdown: string): JSONNode {
+  let minted = 0;
+  const walk = (node: JSONNode): JSONNode => {
+    const id = node.attrs?.blockId;
+    const attrs =
+      typeof id === "string" && !markdown.includes(id)
+        ? { ...node.attrs, blockId: `engine-minted-${String(++minted).padStart(6, "0")}` }
+        : node.attrs;
+    return {
+      ...node,
+      ...(attrs === undefined ? {} : { attrs }),
+      ...(node.content === undefined ? {} : { content: node.content.map(walk) }),
+    };
+  };
+  return walk(doc);
 }
 
 export async function createParityEngine(
@@ -117,7 +170,8 @@ export async function createParityEngine(
       schema: strict.schema,
       read(markdown, { frontMatter, ...policy }, syntax) {
         if (frontMatter === false) return { unsupported: "front matter off" };
-        return hostAnswer<ReadAnswer>(host.call({ op: "read", markdown, policy, syntax }));
+        const answer = hostAnswer<ReadAnswer>(host.call({ op: "read", markdown, policy, syntax }));
+        return "doc" in answer ? { ...answer, doc: renumberMinted(answer.doc, markdown) } : answer;
       },
       write: (doc) => hostAnswer<WriteAnswer>(host.call({ op: "write", doc })),
     };
@@ -125,6 +179,7 @@ export async function createParityEngine(
   const editors: Record<TypedBlocks, HeadlessEditor> = {
     strict,
     readOnly: await headless({ blockSchema, readOnly: true, blockId }),
+    live: await headless({ blockSchema, typedBlocks: "live", blockId }),
     none: await headless({ blockId }),
   };
   // A document to write is built as the editor and the host build one from JSON
@@ -138,12 +193,15 @@ export async function createParityEngine(
     schema: strict.schema,
     read(markdown, policy) {
       if (policy.frontMatter === false) return { unsupported: "front matter off" };
+      if (policy.syntaxOnly) return { unsupported: "the headless entry gives no syntax tree" };
       minted = 0;
       try {
         const doc = editors[policy.typedBlocks].parseMarkdown(
           markdown,
           policy.softBreaks,
-          policy.rawHtml
+          policy.rawHtml,
+          policy.mintIds,
+          { displayHTML: policy.displayHTML }
         );
         return { doc: doc.toJSON() as JSONNode };
       } catch (error) {

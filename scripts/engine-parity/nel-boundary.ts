@@ -64,7 +64,7 @@ function reading(block: JSONNode): { points: string[]; ranges: [BoundaryMark, nu
     for (const mark of held) if (!open.has(mark)) open.set(mark, points.length);
     const text =
       child.type === "text" ? (child.text ?? "") : child.type === "hardbreak" ? "\n" : "\ufffc";
-    points.push(...text);
+    for (const point of text) points.push(point);
   }
   for (const [mark, start] of open) ranges.push([mark, start, points.length]);
   return { points, ranges };

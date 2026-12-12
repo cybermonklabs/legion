@@ -14,7 +14,7 @@
 //       refusal none→ErrBlockHTML+ErrSchema  a refusal's kind before→after (closedRefusal)
 //       fact field Headings.Start            the field of a source fact that changed (FACT_FIELDS)
 //       spelling escape/literal              the kinds of a writing's differing places
-//       rule R3, rule R2 U+0085, rule R7     the requirement of a kind (b) rule
+//       rule R3, rule R2 U+FFFD, rule R7      the requirement of a kind (b) rule
 //       text changed, value changed, ...     the fixed labels of FIXED
 //
 // A refusal's kind is pmdoc's exported sentinel errors (`ErrSchema`), else the Go type of the
@@ -60,6 +60,14 @@ const FIXED: Record<string, string> = {
   "the base refuses to write": "writing refused at the base",
   "the candidate refuses to write": "writing refused at the candidate",
   "the candidate cannot take the tree": "tree refused at the candidate",
+  "broker extract text differs": "broker extract changed",
+  "cut split refusal changed": "cut split refusal changed",
+  "cut block split changed": "cut block split changed",
+  "cut refusal changed": "cut refusal changed",
+  "cut text tree changed": "cut text tree changed",
+  "cut typed block fields changed": "cut typed block fields changed",
+  "cut in-place tree changed": "cut in-place tree changed",
+  "cut trailing whitespace-only code lines": "cut trailing whitespace-only code lines",
 };
 
 /** The field names of the source facts the dumps write (dump_test.go's api files): the Go
@@ -70,7 +78,7 @@ const FACT_FIELDS = new Set([
   ...["ID", "CopiedFrom", "card", "found", "Position", "Done", "Total", "marker", "width"],
   ...["Kind", "Level", "Number", "Other", "checked", "Bytes", "Elements", "Counted", "Block"],
   ...["Offset", "InCode", "Item", "IssueKey", "Project", "Session", "Document", "Pin"],
-  ...["offsets", "same_markdown", "ends", "flags", "span_cells", "incremental"],
+  ...["offsets", "same_markdown", "ends", "flags", "span_cells", "incremental", "Line", "Answer"],
   ...["24", "80", "280"],
 ]);
 
@@ -108,7 +116,6 @@ function ruleLabel(rule: string): string | undefined {
   let variant = "";
   if (requirement === "R2") {
     if (rule.includes("U+FFFD")) variant = " U+FFFD";
-    else if (rule.includes("U+000B or U+0085")) variant = " U+0085";
     else if (rule.includes("held with _")) variant = " underscore";
   }
   return `rule ${requirement}${variant}${check}`;
@@ -207,8 +214,9 @@ export const PRODUCTION_CLASSES = [
   "production:priority-description",
 ];
 
-const INPUT_CLASS = /^(corpus|corpus-display|corpus-errors|splices|tests:(go|json|ts))$/;
-const GENERATED_CLASS = /^(fixture|probe|gen):[a-z0-9:-]+$/;
+const INPUT_CLASS =
+  /^(corpus|corpus-display|corpus-errors|splices|tests:(go|json|ts)|item-corpus:(openers|tabs|random))$/;
+const GENERATED_CLASS = /^(fixture|probe|gen|attention):[a-z0-9:-]+$/;
 
 /** An input class as a counts-only report prints it. */
 export function closedInputClass(name: string): string {
@@ -218,5 +226,5 @@ export function closedInputClass(name: string): string {
 
 /** A field as a counts-only report prints it: a name the dumps' own code wrote. */
 export function closedField(name: string): string {
-  return /^((read|fact|write|edit):[a-z0-9_]+|decode)$/.test(name) ? name : OTHER;
+  return /^((read|fact|write|edit|cut):[a-z0-9_]+|decode)$/.test(name) ? name : OTHER;
 }

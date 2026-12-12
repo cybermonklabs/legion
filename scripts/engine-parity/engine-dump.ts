@@ -16,11 +16,13 @@ import { BLOCK_ID, canonicalTree, dropMintedIds, stableJSON, treeDifference } fr
 import {
   type BlockSpan,
   createParityEngine,
+  DISPLAY_POLICIES,
   type JSONNode,
   type ReadAnswer,
   type ReadPolicy,
   type SoftBreaks,
 } from "./engine.ts";
+import { htmlRanges } from "./html-slash.ts";
 import { jsonlWriter, records } from "./jsonl.ts";
 import { serve } from "./serve.ts";
 
@@ -48,20 +50,7 @@ const softBreaks = values["strict-soft-breaks"] as SoftBreaks;
 const only = values.reads ? new Set(values.reads.split(",")) : undefined;
 const engine = await createParityEngine(values.root, values.engine as "auto" | "host" | "headless");
 
-/** Each read policy of pmdoc's API and the engine read its caller moves to. A whole-document
- *  read, a write and a version's display read are the strict read, which refuses what the
- *  document service refuses (the editing engine, as pmdoc/gen/differential.sh holds the version
- *  display to); a document's display read is the read-only read, and a body's is the read-only
- *  read with raw HTML as text. `written` adds the write's read-back check. A fragment read after
- *  a document's start reads no front matter, which only an engine with that policy answers; the
- *  engine has no read inside a typed block's children and no inline-only read. */
 const strict: ReadPolicy = { softBreaks, rawHtml: "refuse", typedBlocks: "strict", mintIds: true };
-const readOnly: ReadPolicy = {
-  softBreaks: "space",
-  rawHtml: "refuse",
-  typedBlocks: "readOnly",
-  mintIds: false,
-};
 const POLICIES: Record<string, ReadPolicy | "written" | "unsupported"> = {
   parse: strict,
   parse_rendering: strict,
@@ -72,9 +61,7 @@ const POLICIES: Record<string, ReadPolicy | "written" | "unsupported"> = {
   fragment_into_ask: "unsupported",
   fragment_into_decision: "unsupported",
   inline: "unsupported",
-  display_latest: readOnly,
-  display_version: { ...strict, softBreaks: "space" },
-  display_body: { ...readOnly, rawHtml: "text" },
+  ...DISPLAY_POLICIES,
 };
 
 /** The marks pmdoc's writer writes (renderedMarkTypes): its Render strips every other mark (the
@@ -226,9 +213,20 @@ function textRecord(input: Input, markdown: string): Record<string, unknown> {
     }
   }
   if (only) return { id: input.id, source: input.source, reads };
+  const syntax =
+    "doc" in parsed && parsed.syntax !== undefined
+      ? parsed
+      : engine.kind === "host"
+        ? engine.read(
+            markdown,
+            { ...strict, typedBlocks: "none", mintIds: false, syntaxOnly: true },
+            true
+          )
+        : undefined;
   const facts: Record<string, unknown> = {
     tasks:
       "doc" in parsed ? { value: tasksOf(parsed.doc) } : { unsupported: "the strict read refuses" },
+    display_exact: { value: "doc" in parsed },
     source_starts:
       "doc" in parsed && parsed.blocks
         ? {
@@ -238,6 +236,10 @@ function textRecord(input: Input, markdown: string): Record<string, unknown> {
           }
         : { unsupported: "the engine gives no block starts" },
   };
+  facts.html_ranges =
+    syntax && "doc" in syntax && syntax.syntax !== undefined
+      ? { value: htmlRanges(syntax.syntax as Parameters<typeof htmlRanges>[0]) }
+      : { unsupported: "the engine gives no HTML source ranges" };
   const record: Record<string, unknown> = { id: input.id, source: input.source, reads, facts };
   if (written) record.write = written;
   return record;

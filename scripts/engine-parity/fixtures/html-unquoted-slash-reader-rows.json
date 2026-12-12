@@ -1,0 +1,285 @@
+{
+  "source": "c-html-unquoted-slash (1) to (3): the reader rows SlashFix constructed (the six slash values and <kbd a=//b> in each position, and the block-path rows with their controls)",
+  "readerRows": [
+    {
+      "tag": "<div class=a/b>",
+      "position": "mid-line",
+      "markdown": "before <div class=a/b> tail\n"
+    },
+    {
+      "tag": "<div class=a/b>",
+      "position": "guarded first line",
+      "markdown": "[]()<div class=a/b> tail\n"
+    },
+    {
+      "tag": "<div class=a/b>",
+      "position": "first line before a blank line",
+      "markdown": "<div class=a/b>\n\nAfter\n"
+    },
+    {
+      "tag": "<div class=a/b>",
+      "position": "first line with a tail",
+      "markdown": "<div class=a/b> tail\n\nAfter\n"
+    },
+    {
+      "tag": "<div class=a/b>",
+      "position": "later line after a soft break",
+      "markdown": "before\n<div class=a/b> tail\n"
+    },
+    {
+      "tag": "<div class=a/b>",
+      "position": "later line after a hard break",
+      "markdown": "before\\\n<div class=a/b> tail\n"
+    },
+    {
+      "tag": "<DIV CLASS=A/B>",
+      "position": "mid-line",
+      "markdown": "before <DIV CLASS=A/B> tail\n"
+    },
+    {
+      "tag": "<DIV CLASS=A/B>",
+      "position": "guarded first line",
+      "markdown": "[]()<DIV CLASS=A/B> tail\n"
+    },
+    {
+      "tag": "<DIV CLASS=A/B>",
+      "position": "first line before a blank line",
+      "markdown": "<DIV CLASS=A/B>\n\nAfter\n"
+    },
+    {
+      "tag": "<DIV CLASS=A/B>",
+      "position": "first line with a tail",
+      "markdown": "<DIV CLASS=A/B> tail\n\nAfter\n"
+    },
+    {
+      "tag": "<DIV CLASS=A/B>",
+      "position": "later line after a soft break",
+      "markdown": "before\n<DIV CLASS=A/B> tail\n"
+    },
+    {
+      "tag": "<DIV CLASS=A/B>",
+      "position": "later line after a hard break",
+      "markdown": "before\\\n<DIV CLASS=A/B> tail\n"
+    },
+    {
+      "tag": "<a href=/docs/x>",
+      "position": "mid-line",
+      "markdown": "before <a href=/docs/x> tail\n"
+    },
+    {
+      "tag": "<a href=/docs/x>",
+      "position": "guarded first line",
+      "markdown": "[]()<a href=/docs/x> tail\n"
+    },
+    {
+      "tag": "<a href=/docs/x>",
+      "position": "first line before a blank line",
+      "markdown": "<a href=/docs/x>\n\nAfter\n"
+    },
+    {
+      "tag": "<a href=/docs/x>",
+      "position": "first line with a tail",
+      "markdown": "<a href=/docs/x> tail\n\nAfter\n"
+    },
+    {
+      "tag": "<a href=/docs/x>",
+      "position": "later line after a soft break",
+      "markdown": "before\n<a href=/docs/x> tail\n"
+    },
+    {
+      "tag": "<a href=/docs/x>",
+      "position": "later line after a hard break",
+      "markdown": "before\\\n<a href=/docs/x> tail\n"
+    },
+    {
+      "tag": "<img src=img/a.png>",
+      "position": "mid-line",
+      "markdown": "before <img src=img/a.png> tail\n"
+    },
+    {
+      "tag": "<img src=img/a.png>",
+      "position": "guarded first line",
+      "markdown": "[]()<img src=img/a.png> tail\n"
+    },
+    {
+      "tag": "<img src=img/a.png>",
+      "position": "first line before a blank line",
+      "markdown": "<img src=img/a.png>\n\nAfter\n"
+    },
+    {
+      "tag": "<img src=img/a.png>",
+      "position": "first line with a tail",
+      "markdown": "<img src=img/a.png> tail\n\nAfter\n"
+    },
+    {
+      "tag": "<img src=img/a.png>",
+      "position": "later line after a soft break",
+      "markdown": "before\n<img src=img/a.png> tail\n"
+    },
+    {
+      "tag": "<img src=img/a.png>",
+      "position": "later line after a hard break",
+      "markdown": "before\\\n<img src=img/a.png> tail\n"
+    },
+    {
+      "tag": "<link href=/css/a.css>",
+      "position": "mid-line",
+      "markdown": "before <link href=/css/a.css> tail\n"
+    },
+    {
+      "tag": "<link href=/css/a.css>",
+      "position": "guarded first line",
+      "markdown": "[]()<link href=/css/a.css> tail\n"
+    },
+    {
+      "tag": "<link href=/css/a.css>",
+      "position": "first line before a blank line",
+      "markdown": "<link href=/css/a.css>\n\nAfter\n"
+    },
+    {
+      "tag": "<link href=/css/a.css>",
+      "position": "first line with a tail",
+      "markdown": "<link href=/css/a.css> tail\n\nAfter\n"
+    },
+    {
+      "tag": "<link href=/css/a.css>",
+      "position": "later line after a soft break",
+      "markdown": "before\n<link href=/css/a.css> tail\n"
+    },
+    {
+      "tag": "<link href=/css/a.css>",
+      "position": "later line after a hard break",
+      "markdown": "before\\\n<link href=/css/a.css> tail\n"
+    },
+    {
+      "tag": "<iframe src=//x.test/e>",
+      "position": "mid-line",
+      "markdown": "before <iframe src=//x.test/e> tail\n"
+    },
+    {
+      "tag": "<iframe src=//x.test/e>",
+      "position": "guarded first line",
+      "markdown": "[]()<iframe src=//x.test/e> tail\n"
+    },
+    {
+      "tag": "<iframe src=//x.test/e>",
+      "position": "first line before a blank line",
+      "markdown": "<iframe src=//x.test/e>\n\nAfter\n"
+    },
+    {
+      "tag": "<iframe src=//x.test/e>",
+      "position": "first line with a tail",
+      "markdown": "<iframe src=//x.test/e> tail\n\nAfter\n"
+    },
+    {
+      "tag": "<iframe src=//x.test/e>",
+      "position": "later line after a soft break",
+      "markdown": "before\n<iframe src=//x.test/e> tail\n"
+    },
+    {
+      "tag": "<iframe src=//x.test/e>",
+      "position": "later line after a hard break",
+      "markdown": "before\\\n<iframe src=//x.test/e> tail\n"
+    },
+    {
+      "tag": "<kbd a=//b>",
+      "position": "mid-line",
+      "markdown": "before <kbd a=//b> tail\n"
+    },
+    {
+      "tag": "<kbd a=//b>",
+      "position": "guarded first line",
+      "markdown": "[]()<kbd a=//b> tail\n"
+    },
+    {
+      "tag": "<kbd a=//b>",
+      "position": "first line before a blank line",
+      "markdown": "<kbd a=//b>\n\nAfter\n"
+    },
+    {
+      "tag": "<kbd a=//b>",
+      "position": "first line with a tail",
+      "markdown": "<kbd a=//b> tail\n\nAfter\n"
+    },
+    {
+      "tag": "<kbd a=//b>",
+      "position": "later line after a soft break",
+      "markdown": "before\n<kbd a=//b> tail\n"
+    },
+    {
+      "tag": "<kbd a=//b>",
+      "position": "later line after a hard break",
+      "markdown": "before\\\n<kbd a=//b> tail\n"
+    },
+    {
+      "tag": "<img src=img/a.png>",
+      "position": "block path first line",
+      "markdown": "<img src=img/a.png>\ntail\n"
+    },
+    {
+      "tag": "<a href=/about>",
+      "position": "block path first line",
+      "markdown": "<a href=/about>\ntail\n"
+    },
+    {
+      "tag": "<img src=/logo.png>",
+      "position": "block path first line",
+      "markdown": "<img src=/logo.png>\ntail\n"
+    },
+    {
+      "tag": "<kbd a=/b>",
+      "position": "block path first line",
+      "markdown": "<kbd a=/b>\ntail\n"
+    },
+    {
+      "tag": "<a href=/docs/x>",
+      "position": "block path first line",
+      "markdown": "<a href=/docs/x>\ntail\n"
+    },
+    {
+      "tag": "<kbd a=//b>",
+      "position": "block path first line",
+      "markdown": "<kbd a=//b>\ntail\n"
+    },
+    {
+      "tag": "<kbd a=/>",
+      "position": "block path first line",
+      "markdown": "<kbd a=/>\ntail\n"
+    },
+    {
+      "tag": "<img src=img/a.png>",
+      "position": "block path first line",
+      "markdown": "<img src=img/a.png>\n- item\n"
+    },
+    {
+      "tag": "<a href=/about>",
+      "position": "block path first line",
+      "markdown": "<a href=/about>\n- item\n"
+    },
+    {
+      "tag": "<img src=/logo.png>",
+      "position": "block path first line",
+      "markdown": "<img src=/logo.png>\n- item\n"
+    },
+    {
+      "tag": "<kbd a=/b>",
+      "position": "block path first line",
+      "markdown": "<kbd a=/b>\n- item\n"
+    },
+    {
+      "tag": "<a href=/docs/x>",
+      "position": "block path first line",
+      "markdown": "<a href=/docs/x>\n- item\n"
+    },
+    {
+      "tag": "<kbd a=//b>",
+      "position": "block path first line",
+      "markdown": "<kbd a=//b>\n- item\n"
+    },
+    {
+      "tag": "<kbd a=/>",
+      "position": "block path first line",
+      "markdown": "<kbd a=/>\n- item\n"
+    }
+  ]
+}

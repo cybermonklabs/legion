@@ -191,6 +191,11 @@ if [ "$production" = 1 ]; then
       checkout head "$head"
     fi
   fi
+  if [ ! -x "$out/head-api.test" ]; then
+    [ $((SECONDS - started)) -lt "$budget" ] || resumable
+    (cd "$head_tree/packages/proof-editor" && bun run build:engine) > "$out/engine-build.log" 2>&1 ||
+      { echo "production: the head engine build failed" >&2; exit 1; }
+  fi
   head_test=()
   if [ "$stage" = 2 ]; then
     if [ ! -x "$out/head.test" ]; then
@@ -205,12 +210,47 @@ if [ "$production" = 1 ]; then
     checkout base "$base"
     echo "production: installed the base's worktree in $((SECONDS - started)) s" >&2
   fi
+  replacement=()
+  if [ ! -s "$out/replacement-base.jsonl" ]; then
+    [ $((SECONDS - started)) -lt "$budget" ] || resumable
+    build_ops_dump base
+    ops_dump "$out/base-ops.test" "$tool/fixtures/html-replacement.jsonl" "$out/replacement-base.tmp"
+    mv "$out/replacement-base.tmp" "$out/replacement-base.jsonl"
+  fi
+  replacement+=(--replacement-reference "$out/replacement-base.jsonl")
+  if [ "$stage" = 2 ]; then
+    if [ ! -s "$out/replacement-head.jsonl" ]; then
+      [ $((SECONDS - started)) -lt "$budget" ] || resumable
+      build_ops_dump head cgo
+      ops_dump "$out/head-ops.test" "$tool/fixtures/html-replacement.jsonl" "$out/replacement-head.tmp"
+      mv "$out/replacement-head.tmp" "$out/replacement-head.jsonl"
+    fi
+    replacement+=(--replacement-candidate "$out/replacement-head.jsonl")
+  fi
+  if [ ! -x "$out/base-api.test" ]; then
+    [ $((SECONDS - started)) -lt "$budget" ] || resumable
+    build_caller_dump base "$base" api
+  fi
+  if [ ! -x "$out/head-api.test" ]; then
+    [ $((SECONDS - started)) -lt "$budget" ] || resumable
+    build_caller_dump head "$head_tree" api cgo
+  fi
+  if [ ! -x "$out/base-judge.test" ]; then
+    [ $((SECONDS - started)) -lt "$budget" ] || resumable
+    build_caller_dump base "$base" judge
+  fi
+  if [ ! -x "$out/head-judge.test" ]; then
+    [ $((SECONDS - started)) -lt "$budget" ] || resumable
+    build_caller_dump head "$head_tree" judge cgo
+  fi
   left=$((budget - (SECONDS - started)))
   [ "$left" -gt 0 ] || resumable
   # In the background, so that a signal reaches the trap while it runs.
   bun "$tool/production.ts" --scratch "$scratch" --stage "$stage" --root "$head_tree" \
     --base-test "$out/base.test" "${head_test[@]}" --browser-root "$out/base-worktree" \
-    --engine "$engine" --budget "$left" --workers "$workers" &
+    --cut-base-test "$out/base-api.test" --cut-head-test "$out/head-api.test" \
+    --spec-base-test "$out/base-judge.test" --spec-head-test "$out/head-judge.test" \
+    --engine "$engine" --budget "$left" --workers "$workers" "${replacement[@]}" &
   worker=$!
   status=0
   wait "$worker" || status=$?
@@ -244,6 +284,9 @@ else
   head_tree=$out/head-worktree
   checkout head "$head"
 fi
+(cd "$head_tree/packages/proof-editor" && bun run build:engine) > "$out/engine-build.log" 2>&1 ||
+  { echo "engine-parity: the head engine build failed ($out/engine-build.log)" >&2; exit 1; }
+build_caller_dump base "$base" api
 
 # The inputs: texts and trees in inputs.jsonl, document-edit operations apart in
 # ops-inputs.jsonl, which the operation dumps take.
@@ -252,6 +295,8 @@ if [ -n "$inputs" ]; then
   cp "$inputs" "$out/inputs.jsonl"
 else
   mkdir -p "$out/sets"
+  bun "$tool/test-sources.ts" --root "$head_tree" --base "$base" \
+    --sources "$tool/test-sources.txt" > "$out/test-sources.txt"
   base_tests=()
   if [[ ",$sets," == *,tests,* ]]; then
     # The tests set reads its files at the base too, so a test the change deletes or rewrites
@@ -260,10 +305,18 @@ else
     while read -r pattern; do
       path=$(sed -E 's#/[^/]*[][*?].*$##' <<< "$pattern")
       { git -C "$repo" archive "$base" -- "$path" 2> /dev/null | tar -x -C "$out/tests-base-tree" 2> /dev/null; } || true
-    done < <(grep -vE '^[[:space:]]*(#|$)' "$tool/test-sources.txt")
+    done < "$out/test-sources.txt"
     base_tests=(--base-root "$out/tests-base-tree")
   fi
-  bun "$tool/collect-inputs.ts" --root "$repo" "${base_tests[@]}" --out "$out/sets" --sets "$sets"
+  generators=()
+  if [[ ",$sets," == *,generated,* ]]; then
+    mkdir -p "$out/generators-base-tree"
+    git -C "$repo" archive "$base" packages/envoy/internal/dispatch/pmdoc/gen |
+      tar -x -C "$out/generators-base-tree"
+    generators=(--generator-root "$out/generators-base-tree")
+  fi
+  bun "$tool/collect-inputs.ts" --root "$head_tree" "${base_tests[@]}" "${generators[@]}" \
+    --test-sources "$out/test-sources.txt" --out "$out/sets" --sets "$sets"
   : > "$out/inputs.jsonl"
   for set in ${sets//,/ }; do
     if [ "$set" = operations ]; then
@@ -272,6 +325,10 @@ else
       cat "$out/sets/$set.jsonl" >> "$out/inputs.jsonl"
     fi
   done
+  if [[ ",$sets," == *,tests,* ]]; then
+    caller_dump "$out/base-api.test" TestEngineParityItemCorpora /dev/null "$out/item-corpus.jsonl"
+    cat "$out/item-corpus.jsonl" >> "$out/inputs.jsonl"
+  fi
 fi
 echo "run.sh: $(wc -l < "$out/inputs.jsonl") inputs, $(wc -l < "$out/ops-inputs.jsonl") operations" >&2
 
@@ -283,19 +340,36 @@ else
   build_dump head "$head_tree" cgo
   go_dump "$out/head.test" "$out/inputs.jsonl" "$out/candidate.jsonl"
 fi
+# The mixed build: main's dump of the bytes the head stores each text as, where they differ.
+bun "$tool/mixed-inputs.ts" "$out/inputs.jsonl" "$out/candidate.jsonl" "$out/mixed-inputs.jsonl"
+: > "$out/mixed.jsonl"
+[ -s "$out/mixed-inputs.jsonl" ] && go_dump "$out/base.test" "$out/mixed-inputs.jsonl" "$out/mixed.jsonl"
+
+build_caller_dump base "$base" judge
+caller_dump "$out/base-judge.test" TestEngineParitySpecExtract "$out/inputs.jsonl" "$out/base-spec.jsonl"
+build_caller_dump head "$head_tree" api cgo
+caller_dump "$out/head-api.test" TestEngineParitySpecOutlines "$out/inputs.jsonl" "$out/spec-inputs.jsonl"
+build_caller_dump head "$head_tree" judge cgo
+caller_dump "$out/head-judge.test" TestEngineParitySpecExtract "$out/spec-inputs.jsonl" "$out/candidate-spec.jsonl"
+caller_dump "$out/base-api.test" TestEngineParityBlockCuts "$out/inputs.jsonl" "$out/base-cuts.jsonl"
+caller_dump "$out/head-api.test" TestEngineParityBlockCuts "$out/inputs.jsonl" "$out/candidate-cuts.jsonl"
 
 compare=(bun "$tool/compare.ts" --stage "$stage" --root "$head_tree" --inputs "$out/inputs.jsonl"
-  --reference "$out/base.jsonl" --candidate "$out/candidate.jsonl")
+  --reference "$out/base.jsonl" --candidate "$out/candidate.jsonl"
+  --spec-reference "$out/base-spec.jsonl" --spec-candidate "$out/candidate-spec.jsonl"
+  --cut-reference "$out/base-cuts.jsonl" --cut-candidate "$out/candidate-cuts.jsonl"
+  --mixed "$out/mixed.jsonl")
+build_ops_dump base
+ops_dump "$out/base-ops.test" "$tool/fixtures/html-replacement.jsonl" "$out/replacement-base.jsonl"
+compare+=(--replacement-reference "$out/replacement-base.jsonl")
+build_ops_dump head cgo
+ops_dump "$out/head-ops.test" "$tool/fixtures/html-replacement.jsonl" "$out/replacement-head.jsonl"
+compare+=(--replacement-candidate "$out/replacement-head.jsonl")
 if [ -s "$out/ops-inputs.jsonl" ]; then
-  # An operation is answered by the docs package at each revision; the engine has none (stage 1).
-  build_ops_dump base
   ops_dump "$out/base-ops.test" "$out/ops-inputs.jsonl" "$out/base-ops.jsonl"
   compare+=(--ops-inputs "$out/ops-inputs.jsonl" --ops-reference "$out/base-ops.jsonl")
-  if [ "$stage" = 2 ]; then
-    build_ops_dump head cgo
-    ops_dump "$out/head-ops.test" "$out/ops-inputs.jsonl" "$out/candidate-ops.jsonl"
-    compare+=(--ops-candidate "$out/candidate-ops.jsonl")
-  fi
+  ops_dump "$out/head-ops.test" "$out/ops-inputs.jsonl" "$out/candidate-ops.jsonl"
+  compare+=(--ops-candidate "$out/candidate-ops.jsonl")
 fi
 if [ "$counts_only" = 1 ]; then
   # Counts per input class, field and kind alone: no class, id, text or example.
