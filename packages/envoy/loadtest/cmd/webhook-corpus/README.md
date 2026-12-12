@@ -100,7 +100,10 @@ Before it writes anything it reads every payload the mix needs and refuses, nami
 field (a jq path) and what it found:
 
 - a host other than `example.invalid`: a URL's, an email's or a git address's host, a name ending
-  in a public suffix outside them, or an IP address;
+  in a public suffix outside them, right after a bare `@` too (`<name>@github.com`), or an IP
+  address; a URL's host is its authority as a URL parser reads it, up to its path, query or
+  fragment, with trailing sentence punctuation left out, so `https://example.invalid_site.de/x`
+  and `https://example.invalid,github.com/x` are refused;
 - a string shaped as a credential its issuer marks (a GitHub, Slack, Google, AWS, OpenAI,
   Dispatch, Datadog, GitLab or npm token, or a PEM private key), named by its kind and never
   printed; no refusal prints a URL's userinfo;
@@ -523,11 +526,11 @@ Whole-package suites run in CI, not an issue pod.
 | `TestTheSlackMentionRequiresItsDocumentedFields` | Refusal, naming the field, of a derived mention that lacks a required `AppMentionEvent` string field (`channel`, `text`, `ts` or `event_ts`) or gives one a non-string value, and of a non-string `user`; an absent `user` passes. |
 | `TestAMixFileUsesTheListenersLabels` | The committed provisional mix parses. Copies relabelled in its decoded JSON and encoded by `encodeMix` are refused, naming the pair, with no manifest written: `github/push/` (empty action), `slack/event_callback/reaction_added`, `slack/event_callback/none`, `slack/message/reaction_added`, `slack/message/` and an excluded `github/issues/` (empty action). A copy with `slack/mention/none` parses. |
 | `TestThePinnedInventoryDistinguishesMissingAndUnvendoredSchemas` | Complete pinned inventory identity and distinct missing/unvendored schema errors. |
-| `TestTheGeneratorRefusesARealHost` | Refuse unsanitized hosts. |
+| `TestTheGeneratorRefusesARealHost` | Refuse a host other than `example.invalid`, naming it as the refusal prints it: a URL's, an email's, a bot noreply email's and a text's host; a URL's host as a URL parser reads its authority: with an `_`, a `%2E`, a leading `-` or `.` or a comma in it, a longer name that starts with `example.invalid`, an IPv4 or IPv6 address, in parentheses, before a sentence's period or a backtick, before a space and another host, or with text after its colon or port; and a host right after a bare `@`. |
 | `TestTheGitHubPayloadMatchesItsActionLabel` | The action `none` requires an absent payload `action`, not `none`, an empty string or null; other actions must be present and equal the label. |
 | `TestTheGeneratorRefusesATokenShapedString` | Refuse credentials without printing them. |
-| `TestTheGeneratorRefusesAURLThatCarriesUserinfo` | Refuse URL userinfo without printing its user or password, each row's user its own: a user alone, a user and password, a port, an email as the user, a raw `@` in the password and a URL in a login field. |
-| `TestTheScanPassesTheScrubsURLsInText` | Accept scrubbed URLs in parentheses, brackets or backticks, or followed by a comma, a semicolon or a sentence's period, plus SSH URLs and git addresses. |
+| `TestTheGeneratorRefusesAURLThatCarriesUserinfo` | Refuse URL userinfo without printing its user or password, each row's user its own: a user alone, a user and password, a port, an email as the user, a raw `@` in the password, punctuation before the `@` with a real host after it, an upper-case URL with a port and a URL in a login field. |
+| `TestTheScanPassesTheScrubsURLsInText` | Accept scrubbed URLs in parentheses, brackets or backticks, as a markdown autolink, in upper case, with a path or a port, or followed by a comma, a semicolon, an exclamation mark or a sentence's period, plus SSH URLs and git addresses. |
 | `TestTheGeneratorRefusesAnUnscrubbedLogin` | Refuse unsanitized logins. |
 | `TestADerivedPayloadThatFailsItsSchemaIsRefused` | Validate derivations and reject missing required fields or absent upstream schemas. |
 | `TestTheManifestNamesEachDerivedPayload` | Source hashes, exact transformations and schema validation for all eight derivations. |

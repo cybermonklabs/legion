@@ -15,7 +15,12 @@ This model specifies the delivery promise of Envoy's native delivery: fan-out's 
 
 - A change of scope: the library registers the wider context N, stops O's handler, and N reads its merged view (O's mailbox above O's floor, and its own) until `read_seq` reaches its registration marker, its activation point; the library then retires O.
 
-- A restore of ENVOY_MAILBOXES under a new `mailbox_stream_id` whose next messages reuse lost sequences, with a `stream_replaced` marker in each registered mailbox.
+- A restore, in one of two forms.
+  A restore of ENVOY_MAILBOXES under a new `mailbox_stream_id` whose next messages reuse lost sequences comes together with a restore of ENVOY_NOTIFICATIONS that loses its newest message records, and each registered mailbox gets a `stream_replaced` marker, whose `store_loss` gap covers only the messages whose source and copy are both lost.
+  A restore of `envoy_fanout` returns its checkpoint and its context and follow state to an older checkpoint, stops the old writers and starts the owner's process again from that checkpoint.
+  After either, fan-out rebuilds from a source at or before the oldest source whose copies the mailbox stream may lack, never from a newer checkpoint or position, and writes new records only after the rebuild.
+  The rebuild applies again the context records it passes, and it stores once more a copy that the mailbox stream holds, a repeat that the receiver's digest record answers as already applied.
+  Once the rebuild passes the restore boundary, fan-out writes a `rebuild_complete` marker in each registered mailbox, the context's new activation point where ENVOY_MAILBOXES was restored.
 
 - Retention: copies expire by their TTL, and a read whose watermark is older than the retention clock reports a `retention` gap.
 
@@ -34,7 +39,7 @@ A run takes each environment event at most as many times as the profile's `budge
 | `window` | O (s1) and R (s2), both on topic A | two A messages, one lost live frame, one stalled handler |
 | `takeover` | O on A | a follow of B by O, B messages, one takeover by term 2, one optional authority pass |
 | `move` | O on A; N registers on A and B | two A or B messages, N's registration, O's retirement |
-| `restore` | O on A, after it handled two direct messages | one direct message, N's registration, one restore |
+| `restore` | O on A, after it handled two direct messages | one direct message, N's registration, one restore of both streams or of `envoy_fanout` |
 | `authority` | R on the repository topic G | two G messages, one clock tick, one optional pass |
 | `absence` | O on A | two A messages, one absence, one tick, one expiry, one absence retirement |
 
@@ -51,8 +56,8 @@ Each property is a non-temporal invariant with no `stage`, so `simulate` samples
 | `windowNoLoss` | hold | No context's `mailbox_seq` passes a copy of its own mailbox that its session neither handled nor has a gap for. |
 | `quietFollowApplies` | hold | Each process that believes it is active holds every follow record below its position, so an accepted quiet follow applies after takeover. |
 | `formerOwnerRefused` | hold | The checkpoint stored after the owner key's last write is the owner's, and each fan-out write in either stream carries the term of the fence in force where it landed. |
-| `ackAfterDurable` | hold | The acknowledged sources are at or below the checkpoint, and their copy steps completed. |
-| `sourceOrder` | hold | Each session's copies and source markers appear in its mailboxes in source order. |
+| `ackAfterDurable` | hold | The acknowledged sources are at or below the newest checkpoint stored, which a restore of `envoy_fanout` can return to an older one, and their copy steps completed. |
+| `sourceOrder` | hold | Each session's copies and source markers appear in its mailboxes in source order, apart from the repeats a rebuild stores. |
 | `deliveredSeen` and the four `...GapSeen` | witness | A settled state with a delivered message, or with a gap of each kind. |
 | `quietFollowAfterTakeoverSeen` | witness | The new owner copied a message that only the quiet follow admits, and s1 holds it. |
 | `mergedViewSeen` | witness | N delivered, through its merged view, a copy only O's mailbox holds and O never handled. |
@@ -60,7 +65,7 @@ Each property is a non-temporal invariant with no `stage`, so `simulate` samples
 
 ## Assumptions
 
-Fairness: the fan-out processes' copy, commit and acquisition steps, a pass while a repository source waits for one, and each client's reads, live frames, heartbeat, reconnection, recovery from a stalled handler and the library's completion of a change of scope are weakly fair.
+Fairness: the fan-out processes' copy, commit and acquisition steps, the rebuild after a restore, a pass while a repository source waits for one, and each client's reads, live frames, heartbeat, reconnection, recovery from a stalled handler and the library's completion of a change of scope are weakly fair.
 Publishing, frame loss, stalls, absence, takeover, restore, expiry, the clock, the absence retirement and passes no source waits for are not.
 A run is quiescent where no fair action is enabled, and `deliveredOrGap` and `othersUndelayed` check the promise there, so each is an invariant that stands for the promise under that fairness.
 `settled` and `quiescentFor` read the guards the fair actions use, so a fault that changes a guard changes quiescence with it.
@@ -71,7 +76,8 @@ A read spans no tick, standing for the margins D and 2S of the watermark rule, a
 A new context takes the older watermark of its registration's and O's, and none when O's position names an old stream.
 
 Message ids: a copy's id is its mailbox, its kind and its source, and fan-out drops a write the mailbox stream already holds, as the stream's duplicate window drops a copy with the same deterministic id.
-Each session's digest record is keyed by the source, so a copy handled through another mailbox is a repeat.
+The rebuild after a restore is the exception: it stores each copy of the sources it passes once more, as a rebuild can.
+Each session's digest record is keyed by the source, so a copy handled through another mailbox, or handled again after a rebuild, is a repeat.
 The records fan-out stores carry no message id; the fences condition them instead.
 
 Repository authority: an epoch of the clock is the 60 seconds of the freshness rule, so a pass in the source's epoch before it was stored at most 60 seconds before the source.
@@ -80,8 +86,9 @@ The set in force maps the repository to project P, which R's scope sees.
 ## What it leaves out
 
 The model has one partition, one repository, two sessions and three contexts, and no role mailboxes.
-A restore loses the copies stored after its snapshot and fan-out does not rebuild them: the `stream_replaced` marker covers them as `store_loss`, and stands for the `rebuild_complete` marker as the new activation point.
-It does not restore ENVOY_NOTIFICATIONS or `envoy_fanout`, and no source expires before fan-out copies it.
+A restore of ENVOY_NOTIFICATIONS loses only message records, never a registration, follow or retirement record.
+A restore of `envoy_fanout` returns the checkpoint and the context and follow state, not the KV revisions: the restore profile takes no takeover, so the owner key of each older checkpoint is the one in force, and the restore stops every writer that holds a revision.
+No source expires before fan-out copies it.
 Moves only widen scope, and no context unfollows.
 It leaves out the 24-hour context rewrite, fence refresh, liveness, AckWait and outstanding pulls, the catch-up service's admission queue and context cap, dead letters, the `outcome` and `repeats` fields and the crash of a host handler between its effect and its receipt.
 The authority writer's change records and repositories that share a key are not modelled.
@@ -102,9 +109,10 @@ Each patch under [`faults/`](faults/) applies with `-p1` and gives a counterexam
 | `inherited-source-seq-skip` | `deliveredOrGap` | N inherits O's `source_seq` and skips copies at or below it. |
 | `live-before-activation` | `deliveredOrGap` | N handles a live frame before its activation point. |
 | `floor-under-old-stream-id` | `deliveredOrGap` | The merged view takes O's `mailbox_seq` as its floor under an old `mailbox_stream_id`. |
+| `rebuild-from-newer-checkpoint` | `deliveredOrGap` | The rebuild after a restore starts from fan-out's checkpoint, newer than the restored mailbox stream, so a lost copy whose source survived is never written again. |
+| `fanout-rebuild-from-newer-position` | `deliveredOrGap` | After a restore of `envoy_fanout`, the owner's process goes on from its newer pre-restore position with the restored, older context state, so a registration applied after the restored checkpoint is lost. |
 
-Simulation at the `ci` seed reaches each fault's counterexample, eight of them within the first few hundred runs.
-`inherited-source-seq-skip` needs O to handle a source after N's registration before the library stops O, and the `ci` seed reaches it after about 15,000 runs; TLC decides it wherever a sampled run misses it.
+Simulation at the `ci` seed reaches each fault's counterexample within the first 2,000 runs.
 
 ## Traces
 
@@ -117,16 +125,19 @@ Install the pinned Quint tools as [Tools](../README.md#tools) says, then run `go
 
 The window holds one frame, two owner terms exist, the clock ticks at most once, and each profile's budgets cap its environment events.
 Every sampled run stops within 30 steps, at quiescence once the budgets run out.
-These counts of distinct states that sampled runs of each profile visited are a lower bound on what TLC explores, about 21,000 states in all.
-The `window`, `move` and `absence` counts had stopped growing; the others still grew slowly at the last batch of runs.
+These counts of distinct states that sampled runs of each profile visited are a lower bound on what TLC explores, about 36,000 states in all.
+Each `restore` row samples that profile with one form of restore, and counts the states before the restore too.
+The `window`, `move`, `absence` and `envoy_fanout` counts had stopped growing; the others still grew slowly at the last batch of runs.
 
 | Profile | Sampled runs | Distinct states |
 | --- | --- | --- |
 | `window` | 8,000 | 1,469 |
 | `takeover` | 8,000 | 4,189 |
 | `move` | 8,000 | 3,238 |
-| `restore` | 4,000 | 4,387 |
+| `restore`, both streams | 6,000 | 15,814 |
+| `restore`, `envoy_fanout` | 6,000 | 3,761 |
 | `authority` | 2,000 | 5,936 |
 | `absence` | 6,000 | 2,228 |
 
-The `ci` depth samples 20,000 runs of 40 steps at seed `0x51a7` and runs TLC with two workers and a 2G heap; `deep` samples 200,000 runs at a new seed each time.
+The `ci` depth samples 10,000 runs of 40 steps at seed `0x51a7` and runs TLC with two workers and a 2G heap; at that seed every planted fault gives its counterexample within the first 2,000 samples, and TLC, not the sample, decides each property.
+`deep` samples 200,000 runs at a new seed each time.
