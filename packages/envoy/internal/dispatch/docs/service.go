@@ -776,17 +776,35 @@ type artifactOwner struct {
 // lock, so it serialises this writer against every other writer of the owner without taking a row
 // lock, and so without giving the transaction a transaction id or blocking the `for key share` a
 // child insert takes - see lockDocumentRoom for why that is the rule. Whether the issue is open,
-// whether the document is marked deleted (its row of artifact_deletions) or its row has gone (Removed), and whether
-// it is retired (Retired) are read in the statement after the lock, sent with it
-// (store.LockOwnerAndRead), so a close, delete or retirement committed while this waited is seen.
+// whether the document is marked deleted (its row of artifact_deletions) or its row has gone
+// (Removed), and whether it is retired (Retired) are read in the statement after the lock, sent with
+// it (store.LockOwnerAndRead), so a close, delete or retirement committed while this waited is seen.
+//
+// On a ledger that queues tx's writes (queueFor), the owner is the row the read phase registered
+// beside the document's ask where it did (Ledger.RegisterArtifactOwner), else the stored row's,
+// and what the lock's read answered is kept (Ledger.holdOwner), so a later call in the same
+// transaction answers it with no statement. That answer holds until the transaction ends: the
+// owner's lock is held until then, and taking it again would return at once; beside an earlier
+// build the owner's rows were taken with it; another transaction closes the issue, deletes or
+// restores the document, or retires it only under that lock; and this one's own writes are queued
+// for its write phase, after which the ledger answers nothing (queueFor), but for a close a route
+// stamps once its document work is done (api's writeIssue) and a retirement, which forgets the
+// answer (retireDocument).
 func lockArtifactOwner(ctx context.Context, tx pgx.Tx, artifactID string) (artifactOwner, bool, error) {
-	var owner artifactOwner
-	if err := tx.QueryRow(ctx, `
-		select issue_key, coalesce(project_key, ''), slug, name, is_primary
-		from artifacts where id = $1
-	`, artifactID).Scan(&owner.IssueKey, &owner.Project, &owner.Slug, &owner.Name, &owner.Primary); err != nil {
-		return artifactOwner{}, false, fmt.Errorf("load document owner: %w", err)
+	ledger := queueFor(ctx, tx)
+	if held, locked := ledger.heldOwner(artifactID); locked {
+		return held.owner, held.open, nil
 	}
+	owner, registered := ledger.registeredOwner(artifactID)
+	if !registered {
+		if err := tx.QueryRow(ctx, `
+			select issue_key, coalesce(project_key, ''), slug, name, is_primary
+			from artifacts where id = $1
+		`, artifactID).Scan(&owner.IssueKey, &owner.Project, &owner.Slug, &owner.Name, &owner.Primary); err != nil {
+			return artifactOwner{}, false, fmt.Errorf("load document owner: %w", err)
+		}
+	}
+	open := true
 	if owner.IssueKey == nil {
 		if err := store.LockOwnerAndRead(ctx, tx, store.ArtifactOwner(artifactID), `
 			select exists (select 1 from artifact_deletions d where d.artifact_id = a.id and d.deleted_at is not null),
@@ -795,10 +813,7 @@ func lockArtifactOwner(ctx context.Context, tx pgx.Tx, artifactID string) (artif
 		`, []any{artifactID}, &owner.Removed, &owner.Retired); err != nil {
 			return artifactOwner{}, false, fmt.Errorf("lock and read document artifact: %w", err)
 		}
-		return owner, true, nil
-	}
-	var open bool
-	if err := store.LockOwnerAndRead(ctx, tx, store.IssueOwner(*owner.IssueKey), `
+	} else if err := store.LockOwnerAndRead(ctx, tx, store.IssueOwner(*owner.IssueKey), `
 		select closed_at is null,
 			not exists (select 1 from artifacts a where a.id = $2
 				and not exists (select 1 from artifact_deletions d where d.artifact_id = a.id and d.deleted_at is not null)),
@@ -807,6 +822,7 @@ func lockArtifactOwner(ctx context.Context, tx pgx.Tx, artifactID string) (artif
 	`, []any{*owner.IssueKey, artifactID}, &open, &owner.Removed, &owner.Retired); err != nil {
 		return artifactOwner{}, false, fmt.Errorf("lock and read document issue: %w", err)
 	}
+	ledger.holdOwner(artifactID, owner, open)
 	return owner, open, nil
 }
 

@@ -518,7 +518,7 @@ var documentAsksOf = `
 // document: its blocks keep showing each ask as it stood, for the restore.
 //
 // Another document of the owner that shows a copy of an open block ask withdrawn here owes its
-// settlement, which the delete marks and arms once it commits (docs.SettleCopiesOf). That
+// settlement, which the delete marks and arms once it commits (docs.SettleCopiesOfWithdrawn). That
 // settlement finds the withdrawn ask no source (readCopiedAskSources), so the copy opens an ask
 // of its own, which it keeps after the restore. Every ask's copies are marked in one call, before
 // every resolution and every event, so every copy lock comes before the first pending row, and a
@@ -539,7 +539,7 @@ func (s *server) withdrawDocumentAsks(ctx context.Context, tx pgx.Tx, ledger *do
 			copied = append(copied, read.ask)
 		}
 	}
-	if err := s.deps.Docs.SettleCopiesOf(ctx, copied...); err != nil {
+	if err := s.deps.Docs.SettleCopiesOfWithdrawn(ctx, copied...); err != nil {
 		return nil, err
 	}
 	reason := deleteWithdrawnReason(artifact.Name)

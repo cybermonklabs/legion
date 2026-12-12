@@ -1552,34 +1552,58 @@ var (
 // refresh - holds its owner's lock first, so two transitions of the same ask, and a reply against
 // a transition, run one after the other, and the ask read here holds still until this transaction
 // ends. (The boot's restoration of decided wordings, docs.RestoreDecidedWordings, runs before the
-// server serves anything.) Beside the ask it reads, in the same statement, the document a write of
+// server serves anything.) A transition reads the same row in a batch of its own reads
+// (readTransitionAsk). Beside the ask it reads, in the same statement, the document a write of
 // the ask would write (askDocument), whose refusal a caller that writes it answers (deletedError).
 func (s *server) readAskForTransition(ctx context.Context, tx pgx.Tx, id string) (model.Ask, *askDocument, string, error) {
 	var block, approval askDocument
 	var scope *string
-	ask, err := scanAskRow(tx.QueryRow(ctx, `
-		select `+askRowColumns+`,
-			ba.id is not null, ba.slug, ba.name, ba_deletion.deleted_at, ba_deletion.deleted_by,
-			pa.id is not null, pa.slug, pa.name, pa_deletion.deleted_at, pa_deletion.deleted_by,
-			`+askScopeColumn+`
-		`+askRowFrom+askScopeJoin+`
-		left join artifact_deletions ba_deletion on ba_deletion.artifact_id = ba.id
-		left join artifact_deletions pa_deletion on pa_deletion.artifact_id = pa.id
-		where a.id = $1
-	`, id), append(append(block.targets(), approval.targets()...), &scope)...)
+	ask, err := scanAskRow(tx.QueryRow(ctx, askForTransitionSelect+askForTransitionFrom, id),
+		append(askDocumentTargets(&block, &approval), &scope)...)
 	if err != nil {
 		return model.Ask{}, nil, "", err
 	}
 	if err := s.attachOpenedEventIDs(ctx, tx, []*model.Ask{&ask}); err != nil {
 		return model.Ask{}, nil, "", err
 	}
+	return ask, documentOfAsk(ask, &block, &approval), deref(scope), nil
+}
+
+// askForTransitionSelect and askForTransitionFrom are readAskForTransition's statement either side
+// of where a caller adds a column of its own: the ask's row, the two documents a write of it could
+// write (its block's and its approval request's, each with its deleted mark, askDocumentTargets)
+// and its scope, $1 the ask's id.
+var (
+	askForTransitionSelect = `
+		select ` + askRowColumns + `,
+			ba.id is not null, ba.slug, ba.name, ba_deletion.deleted_at, ba_deletion.deleted_by,
+			pa.id is not null, pa.slug, pa.name, pa_deletion.deleted_at, pa_deletion.deleted_by,
+			` + askScopeColumn
+	askForTransitionFrom = `
+		` + askRowFrom + askScopeJoin + `
+		left join artifact_deletions ba_deletion on ba_deletion.artifact_id = ba.id
+		left join artifact_deletions pa_deletion on pa_deletion.artifact_id = pa.id
+		where a.id = $1
+	`
+)
+
+// askDocumentTargets are the scan destinations of askForTransitionSelect's two documents, block's
+// columns and then approval's.
+func askDocumentTargets(block, approval *askDocument) []any {
+	return append(block.targets(), approval.targets()...)
+}
+
+// documentOfAsk is the document a write of ask would write, of the two read beside it: its block's
+// document for a block ask, its approval request's document for one, and nil for an ask on no
+// document.
+func documentOfAsk(ask model.Ask, block, approval *askDocument) *askDocument {
 	switch {
 	case ask.BlockArtifactID != nil:
-		return ask, &block, deref(scope), nil
+		return block
 	case ask.Approval != nil:
-		return ask, &approval, deref(scope), nil
+		return approval
 	}
-	return ask, nil, deref(scope), nil
+	return nil
 }
 
 func (s *server) attachOpenedEventIDs(

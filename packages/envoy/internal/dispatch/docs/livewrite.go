@@ -57,11 +57,11 @@ type liveWrite struct {
 	artifactID string
 	state      *roomState
 	// ownerClosed is whether the read beside the document owner's lock, which this transaction
-	// took and holds (joinLiveWrite, lockArtifactOwner), said its issue is closed. A comment's
-	// anchor on a closed issue forks cold for it (closedIssueCommentMark, readFork): the room's
-	// updates a warm fork would store ahead of its own are what the append gate refuses on a
-	// closed issue (gateAppend, appendBrowser). A write that never read the owner holds the zero
-	// value, which forks as every write does.
+	// took and holds (joinLiveWrite, lockArtifactOwner), said its issue is closed. The fork read
+	// refuses a write on a closed issue by it (readFork, allowWriteInject), and a comment's anchor
+	// on a closed issue forks cold for it (closedIssueCommentMark, readFork): the room's updates a
+	// warm fork would store ahead of its own are what the append gate refuses on a closed issue
+	// (gateAppend, appendBrowser). Every write reads the owner as it opens (joinLiveWrite).
 	ownerClosed bool
 	// deletes is the document's count of deletes (artifact_deletions.delete_count) the transaction's one
 	// read of the document found, under the document's advisory lock the transaction holds from
@@ -265,7 +265,7 @@ func (s *Service) joinLiveWrite(ctx context.Context, ledger *Ledger, artifactID 
 	}
 	// The flush runs before any lock of the document's: a per-document gate that orders this
 	// process's writers goes ahead of it, never after the owner row or the advisory lock.
-	if err := s.flushOtherRooms(ctx, ledger.tx, artifactID); err != nil {
+	if err := s.flushOtherRooms(ctx, ledger, artifactID); err != nil {
 		return nil, err
 	}
 	owner, open, err := lockArtifactOwner(ctx, ledger.tx, artifactID)
@@ -535,8 +535,9 @@ func (s *Service) rebuildFork(ctx context.Context, write *liveWrite) (*crdt.Doc,
 func (s *Service) readFork(ctx context.Context, write *liveWrite) (*crdt.Doc, error) {
 	tx, _ := txFromContext(ctx)
 	// What the room's Apply checks before it serves an injection: the document is not shutting
-	// down or being rebuilt, its room has not failed, and its issue is open.
-	if err := s.allowInject(ctx, websocket.InjectInfo{Room: write.artifactID, Op: websocket.OpApply}); err != nil {
+	// down or being rebuilt, its room has not failed, and its issue is open, as the read beside the
+	// owner's lock this write holds found it (joinLiveWrite) and as the room's own record has it.
+	if err := s.allowWriteInject(ctx, websocket.InjectInfo{Room: write.artifactID, Op: websocket.OpApply}, !write.ownerClosed); err != nil {
 		return nil, fmt.Errorf("%w: %w", websocket.ErrInjectRefused, err)
 	}
 	head, deletes, err := headUnderDocumentLock(ctx, tx, write.artifactID)

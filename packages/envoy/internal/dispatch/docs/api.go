@@ -55,7 +55,8 @@ type API interface {
 	KeptText(ctx context.Context, artifactID string, withBlocks bool) (AskedText, error)
 	VersionAskedText(ctx context.Context, artifactID, markdown string, withBlocks, kept bool) (AskedText, error)
 	ScheduleSettlement(artifactID string)
-	SettleCopiesOf(ctx context.Context, asks ...model.Ask) error
+	SettleCopiesOf(ctx context.Context, ask model.Ask) error
+	SettleCopiesOfWithdrawn(ctx context.Context, asks ...model.Ask) error
 	CopiesOf(ctx context.Context, ask model.Ask) ([]string, error)
 	MarkQuote(ctx context.Context, artifactID string, mark MarkSpec, quote string, occurrence *int) (Anchored, error)
 	VerifyMark(ctx context.Context, artifactID string, kind MarkKind, id string) (Anchored, error)
