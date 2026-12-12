@@ -36,7 +36,7 @@ import { answerArtifactReviews, answerIssuePatches } from "../../__tests__/send-
 import { stopTheLateWrite } from "../../__tests__/stop-late-write";
 import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api, NetworkError } from "../../api/client";
-import { issueQuery } from "../../api/queries";
+import { issueQuery, userStateQuery } from "../../api/queries";
 import type {
   ApprovalGateLine,
   ArtifactReview,
@@ -47,6 +47,7 @@ import type {
   UserIssueState,
 } from "../../api/types";
 import { subsetRanges } from "../../fonts/inter/subset-script";
+import * as waitingItems from "../dashboard/useWaitingItems";
 import { decision } from "../decision-card/decision-fixture";
 import {
   answerStatusChanges,
@@ -67,6 +68,7 @@ import { HEADER_SCROLLS_QUERY } from "./identity-block";
 import { CONTROL_LABELS } from "./page-words";
 import { PULL_REQUEST_STATE_WORDS } from "./page-words-n";
 import { HeaderSlot } from "./slots/header";
+import { renderAtBrowserEntry } from "./slots/stage-fixtures";
 import { titleWrittenElsewhere } from "./title-elsewhere-fixture";
 
 // The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
@@ -282,6 +284,20 @@ function renderHeader(path = "/issues/CORE-1", queryClient = headerClient()) {
   return render(headerTree(path, queryClient));
 }
 
+/** `renderHeader` at a browser entry, which a case that follows another address needs. */
+function renderHeaderAtBrowserEntry(path: string, queryClient: QueryClient) {
+  queryClient.setQueryData(["whoami"], { kind: "user", login: "alice" });
+  return renderAtBrowserEntry(
+    path,
+    <QueryClientProvider client={queryClient}>
+      <KeymapProvider>
+        <IssueScope />
+        <HeaderAlone />
+      </KeymapProvider>
+    </QueryClientProvider>
+  );
+}
+
 /** Opens the header's one actions control, which is where the pin, close, reopen and the control
  *  that sets the parent live (row one holds the actions, never a property). */
 async function openIssueActions(): Promise<void> {
@@ -293,6 +309,41 @@ async function openIssueActions(): Promise<void> {
     await user.click(control);
   }
 }
+
+test("the header follows issue and user-state cache updates after a preset-only address change", async () => {
+  const restore = stubHeader(issue);
+  const queryClient = headerClient();
+  const view = renderHeaderAtBrowserEntry("/issues/CORE-1/plan", queryClient);
+  try {
+    await screen.findByRole("heading", { level: 1, name: issue.title });
+    await waitFor(() => expect(queryClient.isFetching()).toBe(0));
+    expect(screen.getByText(CONTROL_LABELS.not_requested)).toBeInTheDocument();
+    await openIssueActions();
+    expect(screen.getByRole("button", { name: CONTROL_LABELS.pin_issue })).toBeInTheDocument();
+
+    view.follow("/issues/CORE-1/spec");
+    act(() => {
+      queryClient.setQueryData(issueQuery(issue.key).queryKey, {
+        ...issue,
+        primary_artifact_id: "",
+        title: "Review the updated spec",
+      });
+    });
+    await screen.findByRole("heading", { level: 1, name: "Review the updated spec" });
+    await openIssueActions();
+    expect(screen.getByRole("button", { name: CONTROL_LABELS.pin_issue })).toBeInTheDocument();
+    act(() => {
+      queryClient.setQueryData(userStateQuery().queryKey, {
+        [issue.key]: { dismissed: [], last_read_seq: 0, pinned: true, seq: 1 },
+      });
+    });
+    await screen.findByRole("button", { name: CONTROL_LABELS.unpin_issue });
+    expect(screen.queryByText(CONTROL_LABELS.not_requested)).not.toBeInTheDocument();
+  } finally {
+    view.unmount();
+    restore();
+  }
+});
 
 test("the header updates whose turn when a human clarification is latest", async () => {
   const waitingIssue = {
@@ -594,6 +645,34 @@ test("the count draws no control where nothing waits", async () => {
     restore();
   }
 });
+
+// A press of the view row changes the address alone, and the header's properties line reads none
+// of it: the count's press reads it in the count's own control (`WaitingCount`), and the hold of a
+// press whose focus is owed in a component of its own (`WaitingPressHold`), so a preset switch
+// draws the count again and neither the line nor its other controls. The case counts the line's
+// draws by its read of what waits on the reader (`useWaitingItems`), which it makes once in each
+// draw and which nothing else in the header makes. With the line reading the address itself, the
+// switch draws it again and the case fails.
+test("a preset switch draws the header's properties line no more", async () => {
+  const restore = stubThreadAndStaleApproval();
+  const queryClient = headerClient();
+  const draws = spyOn(waitingItems, "useWaitingItems");
+  const view = renderHeaderAtBrowserEntry("/issues/CORE-1/plan", queryClient);
+  try {
+    const count = await screen.findByTestId("issue-whose-turn");
+    await waitFor(() => expect(count.textContent).toBe("Waiting on you (2)"));
+    await waitFor(() => expect(queryClient.isFetching()).toBe(0));
+    const drawn = draws.mock.calls.length;
+    view.follow("/issues/CORE-1/spec");
+    expect(draws.mock.calls.length, "the preset switch drew the properties line again").toBe(drawn);
+    expect(screen.getByTestId("issue-whose-turn"), "the switch drew a new count").toBe(count);
+  } finally {
+    view.unmount();
+    draws.mockRestore();
+    restore();
+  }
+});
+
 test("the header keeps state actions available while approval awaits", async () => {
   // The request waits on the reader, so its chip carries Approve in the header.
   const restore = stubHeader({
