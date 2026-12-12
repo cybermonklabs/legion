@@ -16,13 +16,13 @@
  *  In an inventory member held to a part whose drawing names `words` (the status mark), each
  *  source of that part's words must stand in an accepted position. A source is a reference,
  *  outside imports, type queries (`typeof name.field` and a query's type arguments included) and
- *  the names declarations give, that resolves to one of the words' functions: each call of one,
- *  and each such function not called. The local name of an `export {name}` that names no module
- *  is such a reference where the local it exports resolves to one. A field read off a source is
- *  that source, not a second one. Every other source is one outside-the-set hit on its own
- *  line. A call of a source is judged where its value stands, a source not called where the
- *  reference stands, each up to parentheses. The accepted positions, and why each hands no
- *  words on:
+ *  the names declarations give, that resolves to one of the words' functions, by its own binding
+ *  or through the fixed-name chain below: each call of one, and each such function not called.
+ *  The local name of an `export {name}` that names no module is such a reference where the local
+ *  it exports resolves to one. A field read off a source is that source, not a second one. Every
+ *  other source is one outside-the-set hit on its own line. A call of a source is judged where
+ *  its value stands, a source not called where the reference stands, each up to parentheses. The
+ *  accepted positions, and why each hands no words on:
  *  1. the whole value or child of an element of the part's mark: the mark's element is a module
  *     of the part, and its values are the mark's wherever it hands them on;
  *  2. a whole child of an <option>: its native control draws the text;
@@ -81,23 +81,28 @@
  *  initializer, an export, a literal a name holds (`in a literal in the initializer of box`),
  *  an exported `const` whose references are all accepted (`in the exported const todoWord`),
  *  and so on.
+ *  The fixed-name chain is followed in every inventory member held to the status part, inside a
+ *  declared view or not. It is a chain of identifiers, fixed property names and string-literal
+ *  keys that the lexical resolver follows through imports, exports, barrels, namespaces, default
+ *  exports and `const` aliases, including namespaces held in fixed fields and fixed-key `const`
+ *  object destructuring (renamed and nested bindings included). It selects properties of `const`
+ *  object literals at any depth (a method, an arrow, a function, a shorthand property or a named
+ *  initializer) and static class members. The last fixed key of an object literal wins. A static
+ *  field wins over a static method of the same name wherever either is written, since fields
+ *  initialize after methods. A later explicit fixed member fixes a name after an unread spread or
+ *  computed member. Where the chain holds one of the words' functions itself (a `const` alias, or
+ *  a field of an exported `const` object or a static member of an exported class that names it),
+ *  the reference at its end is a source as the function's own reference is, judged where it
+ *  stands. A field read off a binding that a part's own module exports stays that module's
+ *  binding, as an import does. A call that only the chain resolves (through a field or a static
+ *  member, for example) is not thereby a words call for positions 4 and 5.
  *  In a declared view's inventory members held to the status part, a helper is also a source
  *  where its selected written body uses status words outside the accepted positions above,
  *  even if it returns plain text. This includes entry and member files, but not view files
- *  outside that inventory. A helper is a function the source writes and fixes by name: a chain
- *  of identifiers, fixed property names and string-literal keys that the lexical resolver follows
- *  through imports, exports, barrels, namespaces, default exports and `const` aliases, including
- *  namespaces held in fixed fields and fixed-key `const` object destructuring (renamed and nested
- *  bindings included). It selects properties of `const` object literals at any depth (a method,
- *  an arrow, a function, a shorthand property or a named initializer) and static class members.
- *  The last fixed key of an object literal wins. A static field wins over a static method of the
- *  same name wherever either is written, since fields initialize after methods. A later explicit
- *  fixed member fixes a name after an unread spread or computed member. The chain ends at a
- *  function declaration, function expression, arrow or method,
- *  async and generator functions included. Where such a chain holds one of the words' functions
- *  itself (a `const` alias or a field that names it), its reference in these files and in the
- *  bodies selected for them is a source as the function's own reference is. A field read off a
- *  binding that a part's own module exports stays that module's binding, as an import does.
+ *  outside that inventory. A helper is a function the source writes and fixes by name through
+ *  the same chain, which for a helper ends at a function declaration, function expression, arrow
+ *  or method, async and generator functions included. In the bodies selected for these files, a
+ *  reference through which the chain holds one of the words' functions is a source too.
  *  Rendered imported JSX components can also be helper sources: their selected bodies are read
  *  by the same rule, and their tag references use the same accepted positions.
  *  A body in a declared-view inventory member held to this part is judged by that file's own
@@ -121,10 +126,13 @@
  *  Spread values and runtime initialization are not read.
  *  Each helper reference uses the same positions above. Its call is not thereby a known scalar
  *  for positions 4 and 5: its body could return a function or object.
- *  Outside declared views, another module's helper bodies remain a documented limit.
- *  Otherwise each source is judged where it stands, without following parameters, runs, fields,
- *  writes, state or instances. A value outside the accepted positions is a hit even where it
- *  would never be drawn (a field beside the field drawn, an argument of a function that drops it).
+ *  A member outside declared views reads no helper's body: there a call of another module's
+ *  wrapper (a function that calls a words function and hands on its result) is no source, and
+ *  that stays a documented limit.
+ *  Otherwise each source is judged where it stands, without following parameters, runs, writes,
+ *  state, instances or fields the chain does not fix. A value outside the accepted positions is a
+ *  hit even where it would never be drawn (a field beside the field drawn, an argument of a
+ *  function that drops it).
  *  A hit names the source's position, not a later drawing. A words function read at a key the
  *  resolver cannot name (`model[key]`) is invisible. This is no complete analysis of JavaScript.
  *  view-draws-frame refuses intrinsic overflow-auto/overflow-y-auto and ViewportAnchor in a

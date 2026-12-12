@@ -325,19 +325,22 @@ export function statusWordRules({
     };
     /** Whether a binding is one of the words' functions: the `reaches` test, made once. */
     const isWords = (binding: Origin): boolean => named(words, binding);
-    /** A direct words reference. When the view rule asks, also a reference that holds a words
-     *  function through fixed names (`reaches`), such as a `const` alias or an object or class
-     *  field that names it, and a helper with an unaccepted body source. A helper call is not
-     *  thereby `plain` or `resolved`: its body may return a function or object, including one
-     *  handed beside a choice-label callback. */
-    const wordSource = (node: ts.Node, followHelpers = false): boolean => {
+    /** A reference whose own binding (`origin`) is one of the words' functions: a call of it is
+     *  a string, as `plain` and `resolved` read it. */
+    const wordsBinding = (node: ts.Node): boolean => {
       if (!sourceReference(node)) return false;
       const binding = origin(node);
-      return (
-        (binding !== undefined && named(words, binding)) ||
-        (followHelpers && (reaches(node, isWords) || helperWords(node)))
-      );
+      return binding !== undefined && isWords(binding);
     };
+    /** A source of the words in a status member: a reference that holds one of the words'
+     *  functions through fixed names (`reaches`, which tests the reference's own binding first),
+     *  such as the function's own name, a `const` alias, or an object or class field that names
+     *  it. When the view rule asks (`followHelpers`), also a helper with an unaccepted body
+     *  source. A call is not thereby `plain` or `resolved` unless its callee is a `wordsBinding`:
+     *  a helper's body may return a function or object, including one handed beside a
+     *  choice-label callback. */
+    const wordSource = (node: ts.Node, followHelpers: boolean): boolean =>
+      sourceReference(node) && (reaches(node, isWords) || (followHelpers && helperWords(node)));
     const helpersWithWords = new Set<ts.FunctionLikeDeclaration>();
     /** Whether a written helper's body, async and generator bodies included, has a words source
      *  outside the accepted positions. Read the selected body, every nested written body except
@@ -404,7 +407,7 @@ export function statusWordRules({
       )
         return true;
       if (ts.isBinaryExpression(inner)) return arithmeticOperators.has(inner.operatorToken.kind);
-      if (ts.isCallExpression(inner)) return wordSource(unwrapped(inner.expression));
+      if (ts.isCallExpression(inner)) return wordsBinding(unwrapped(inner.expression));
       const declaration = ts.isIdentifier(inner) ? constOf(inner) : undefined;
       if (!declaration?.initializer || seen.has(declaration)) return false;
       seen.add(declaration);
@@ -448,7 +451,7 @@ export function statusWordRules({
           arithmeticOperators.has(inner.operatorToken.kind) ||
           comparisonOperators.has(inner.operatorToken.kind)
         );
-      if (ts.isCallExpression(inner)) return wordSource(unwrapped(inner.expression));
+      if (ts.isCallExpression(inner)) return wordsBinding(unwrapped(inner.expression));
       const declaration = ts.isIdentifier(inner) ? constOf(inner) : undefined;
       if (!declaration?.initializer) return false;
       const known = resolvedConsts.get(declaration);
@@ -687,6 +690,8 @@ export function statusWordRules({
       const wordParts = wordPositions.filter(
         ({ part }) => !part.files.includes(file) && memberParts.get(file)?.includes(part.part)
       );
+      // Helper bodies are read only in a declared view's members; the fixed-name chain to a words
+      // function is followed in every member (`wordSource`).
       const followHelpers = allViewFiles.has(file);
       return (node) => {
         if (wordParts.length === 0) return;
