@@ -36,6 +36,52 @@ func returnedInFact(t *testing.T, pool *pgxpool.Pool, key, id string) {
 	}
 }
 
+// assertRowKept fails unless the project's rows still hold row as it was, at its index and with
+// its admission: act, another run's return, displaced no run that held a row.
+func assertRowKept(t *testing.T, pool *pgxpool.Pool, row record.Slot, act string) {
+	t.Helper()
+	if !slices.ContainsFunc(slots(t, pool), func(s record.Slot) bool {
+		return s.Issue == row.Issue && s.Index == row.Index && s.AdmittedAt.Equal(row.AdmittedAt)
+	}) {
+		t.Fatalf("%s displaced the other run", act)
+	}
+}
+
+// assertOnlyStarts fails unless every supervise request queued for key is a start: act, another
+// run's return, stopped and changed nothing of key's run.
+func assertOnlyStarts(t *testing.T, pool *pgxpool.Pool, key, act string) {
+	t.Helper()
+	for _, request := range superviseRequests(t, pool, key) {
+		if request.Op != "start" {
+			t.Fatalf("%s queued %+v for the unchanged other run", act, request)
+		}
+	}
+}
+
+// parentWaitsOn seeds spParent as a permitted run in implementing that holds a row, with its
+// implementer's phases row and an open pull request, and runs a pass; then it files each of
+// children under spParent as a Dispatch child in backlog and runs another pass, which moves
+// spParent to awaiting_children holding no row. It answers the permit spParent held after the
+// first pass.
+func parentWaitsOn(t *testing.T, pool *pgxpool.Pool, a *Admission, children ...string) *record.RunPermit {
+	t.Helper()
+	spSeedParent(t, pool, spParent, phase.Implementing, true, nil)
+	seedPullRequest(t, pool, spParent, 42, record.PullRequestOpen)
+	spSeedPhase(t, pool, record.PhaseRow{Issue: spParent, Role: claim.RoleImplementer, Claim: "implementer", Entry: 3,
+		EntryTask: "Continue LEGION-300. Issue: LEGION-300. Phase: implementing.", EntryRaisedAt: fixedNow.Add(-time.Hour)})
+	spPass(t, pool, a)
+	permit := issue(t, pool, spParent).RunPermit
+	for _, child := range children {
+		seedMirrorChild(t, pool, child, "backlog", spParent)
+	}
+	spPass(t, pool, a)
+	if got := issue(t, pool, spParent); got.Phase != phase.AwaitingChildren || !record.Continues(got) || holdsSlot(t, pool, spParent) {
+		t.Fatalf("%s = phase %s, permit %+v, holding a row %t; want a permitted run waiting on its children with no row",
+			spParent, got.Phase, got.RunPermit, holdsSlot(t, pool, spParent))
+	}
+	return permit
+}
+
 // A wait gives back capacity, not permission. Each return commits its next start without a
 // free row or a new rank answer, including above the ceiling, without displacing another run.
 func TestAContinuationNeedsNoFreeSlot(t *testing.T) {
@@ -88,27 +134,13 @@ func TestAContinuationNeedsNoFreeSlot(t *testing.T) {
 		if len(starts) != 1 || starts[0].role != claim.RoleImplementer || !starts[0].needsSlot || !starts[0].claimable {
 			t.Fatalf("next starts = %+v, want the implementer's task claimable in the completion's commit", starts)
 		}
-		for _, request := range superviseRequests(t, pool, fresh) {
-			if request.Op != "start" {
-				t.Fatalf("the prerequisite return queued %+v for the unchanged other run", request)
-			}
-		}
+		assertOnlyStarts(t, pool, fresh, "the prerequisite return")
 	})
 	t.Run("a child's completion returns its parent above a full ceiling", func(t *testing.T) {
 		pool := migratedPool(t)
 		admission := quiet(t, 1)
-		spSeedParent(t, pool, spParent, phase.Implementing, true, nil)
-		seedPullRequest(t, pool, spParent, 42, record.PullRequestOpen)
-		spSeedPhase(t, pool, record.PhaseRow{Issue: spParent, Role: claim.RoleImplementer, Claim: "implementer", Entry: 3,
-			EntryTask: "Continue LEGION-300. Issue: LEGION-300. Phase: implementing.", EntryRaisedAt: fixedNow.Add(-time.Hour)})
-		spPass(t, pool, admission)
-		permit := issue(t, pool, spParent).RunPermit
-		seedMirrorChild(t, pool, spChild, "backlog", spParent)
 		seedWaiting(t, pool, spFiller, "A")
-		spPass(t, pool, admission)
-		if got := issue(t, pool, spParent); got.Phase != phase.AwaitingChildren || !record.Continues(got) {
-			t.Fatalf("parent = phase %s, permit %+v; want a permitted child wait", got.Phase, got.RunPermit)
-		}
+		permit := parentWaitsOn(t, pool, admission, spChild)
 		assertRowHolders(t, pool, spFiller)
 		held := slots(t, pool)[0]
 		// The completion's own pass reads the project twice: its first read and the re-read after
@@ -131,52 +163,71 @@ func TestAContinuationNeedsNoFreeSlot(t *testing.T) {
 			got.RunPermit == nil || permit == nil || *got.RunPermit != *permit {
 			t.Fatalf("returned parent = phase %s, wait %+v, permit %+v; want its original run implementing", got.Phase, got.ChildrenWait, got.RunPermit)
 		}
-		if !slices.ContainsFunc(slots(t, pool), func(s record.Slot) bool {
-			return s.Issue == held.Issue && s.Index == held.Index && s.AdmittedAt.Equal(held.AdmittedAt)
-		}) {
-			t.Fatal("the child return displaced the other run")
-		}
+		assertRowKept(t, pool, held, "the child return")
 		onItsSlot(t, pool, spParent, claim.RoleImplementer, "the child's completion releases the parent's start in this commit")
-		for _, request := range superviseRequests(t, pool, spFiller) {
-			if request.Op != "start" {
-				t.Fatalf("the child return queued %+v for the unchanged other run", request)
-			}
-		}
+		assertOnlyStarts(t, pool, spFiller, "the child return")
 	})
-	t.Run("a person's answer returns the architect above a full ceiling", func(t *testing.T) {
-		pool := migratedPool(t)
-		admission := awaitingRig(t, pool, 1)
-		tick(t, pool, admission, "person-waits")
-		permit := issue(t, pool, "LEGION-208").RunPermit
-		assertRowHolders(t, pool, "LEGION-300")
-		held := slots(t, pool)[0]
-		answerWait(t, pool, "LEGION-208", record.AnsweredByAsk, "ask-q")
-		result, err := intake.ApplyFact(t.Context(), pool, "controller", "person-answered", intake.ControllerTick{}, engineStub{}, admission)
-		if err != nil || result.Refusal != nil {
-			t.Fatalf("apply the answer = %+v, %v", result.Refusal, err)
-		}
-		assertRowHolders(t, pool, "LEGION-208", "LEGION-300")
-		if got := issue(t, pool, "LEGION-208"); got.Awaiting != nil || got.Phase != phase.Admitted ||
-			got.RunPermit == nil || permit == nil || *got.RunPermit != *permit {
-			t.Fatalf("answered root = phase %s, wait %+v, permit %+v; want the same permitted run resumed", got.Phase, got.Awaiting, got.RunPermit)
-		}
-		if !slices.ContainsFunc(slots(t, pool), func(s record.Slot) bool {
-			return s.Issue == held.Issue && s.Index == held.Index && s.AdmittedAt.Equal(held.AdmittedAt)
-		}) {
-			t.Fatal("the person's answer displaced the other run")
-		}
-		if starts := startsOf(t, pool, "LEGION-208"); len(starts) != 1 || starts[0].role != claim.RoleArchitect || !starts[0].claimable {
-			t.Fatalf("the architect's resume starts = %+v, want one claimable in the answer's commit", starts)
-		}
-		for _, request := range superviseRequests(t, pool, "LEGION-300") {
-			if request.Op != "start" {
-				t.Fatalf("the person's answer queued %+v for the unchanged other run", request)
+	for _, act := range []struct {
+		name string
+		// answer answers LEGION-208's wait on its question, with what the act itself asserts of
+		// its own transaction.
+		answer func(t *testing.T, pool *pgxpool.Pool, admission *Admission)
+	}{
+		{name: "a person's answer returns the architect above a full ceiling", answer: func(t *testing.T, pool *pgxpool.Pool, admission *Admission) {
+			answerWait(t, pool, "LEGION-208", record.AnsweredByAsk, "ask-q")
+			result, err := intake.ApplyFact(t.Context(), pool, "controller", "person-answered", intake.ControllerTick{}, engineStub{}, admission)
+			if err != nil || result.Refusal != nil {
+				t.Fatalf("apply the answer = %+v, %v", result.Refusal, err)
 			}
-		}
-		if !runQueuedArchitectStarts(t, pool, "LEGION-208") {
-			t.Fatal("the live architect's next task was not deliverable in the answer's commit")
-		}
-	})
+		}},
+		{name: "a person's answer returns its run above a full ceiling", answer: func(t *testing.T, pool *pgxpool.Pool, admission *Admission) {
+			// The answer's own pass reads the project once: its first read, then the root it resumed
+			// on its permit read again by key (refreshWritten). main's pass over the same answer
+			// reads it once, its first read, and resumes the root, on the row it kept through the
+			// wait, in a later rank answer's pass, which reads it once as well.
+			reads := countReads(admission)
+			result, err := intake.ApplyFact(t.Context(), pool, "dispatch", "person-answers", intake.DispatchAskClosed{Key: "LEGION-208",
+				Ask: "ask-q", Kind: "question", State: "answered", Actor: alice, Mark: seqMark(6)},
+				Handlers(record.NewStore(), testProject, admission.engine, admission)...)
+			if err != nil || result.Refusal != nil {
+				t.Fatalf("apply the answer = %+v, %v", result.Refusal, err)
+			}
+			answerReads := reads.live
+			// A pass the answer owed runs now, as the daemon's timer runs it; the root's row must
+			// still be the one the answer's own transaction wrote.
+			settleOwedPasses(t, pool, admission)
+			returnedInFact(t, pool, "LEGION-208", "person-answers")
+			if answerReads != 1 {
+				t.Fatalf("the person's answer read the project %d times, want 1 (main's pass for the same steps: 1)", answerReads)
+			}
+		}},
+	} {
+		t.Run(act.name, func(t *testing.T) {
+			pool := migratedPool(t)
+			admission := awaitingRig(t, pool, 1)
+			tick(t, pool, admission, "person-waits")
+			permit := issue(t, pool, "LEGION-208").RunPermit
+			if permit == nil || holdsSlot(t, pool, "LEGION-208") {
+				t.Fatalf("waiting root has permit %+v and holds a row %t, want permission without capacity", permit, holdsSlot(t, pool, "LEGION-208"))
+			}
+			assertRowHolders(t, pool, "LEGION-300")
+			held := slots(t, pool)[0]
+			act.answer(t, pool, admission)
+			assertRowHolders(t, pool, "LEGION-208", "LEGION-300")
+			if got := issue(t, pool, "LEGION-208"); got.Awaiting != nil || got.Phase != phase.Admitted ||
+				got.RunPermit == nil || *got.RunPermit != *permit {
+				t.Fatalf("answered root = phase %s, wait %+v, permit %+v; want the same permitted run resumed", got.Phase, got.Awaiting, got.RunPermit)
+			}
+			assertRowKept(t, pool, held, "the person's answer")
+			if starts := startsOf(t, pool, "LEGION-208"); len(starts) != 1 || starts[0].role != claim.RoleArchitect || !starts[0].claimable {
+				t.Fatalf("the architect's resume starts = %+v, want one claimable in the answer's commit", starts)
+			}
+			assertOnlyStarts(t, pool, "LEGION-300", "the person's answer")
+			if !runQueuedArchitectStarts(t, pool, "LEGION-208") {
+				t.Fatal("the live architect's next task was not deliverable in the answer's commit")
+			}
+		})
+	}
 	t.Run("acceptance sends work back above the ceiling without another grant", func(t *testing.T) {
 		pool := migratedPool(t)
 		admission := quiet(t, 1)
@@ -194,11 +245,7 @@ func TestAContinuationNeedsNoFreeSlot(t *testing.T) {
 			t.Fatalf("sent-back run = phase %s, permit %+v; want its existing run", got.Phase, got.RunPermit)
 		}
 		onItsSlot(t, pool, back, claim.RoleImplementer, "the send-back's start is claimable before another admission pass")
-		for _, request := range superviseRequests(t, pool, holder) {
-			if request.Op != "start" {
-				t.Fatalf("the send-back queued %+v for the unchanged other run", request)
-			}
-		}
+		assertOnlyStarts(t, pool, holder, "the send-back")
 	})
 	t.Run("a send-back waits on a prerequisite and returns above a full ceiling", func(t *testing.T) {
 		pool := migratedPool(t)
@@ -303,60 +350,9 @@ func TestAContinuationNeedsNoFreeSlot(t *testing.T) {
 		if got, _ := keptWorkerStart(t, pool, back, claim.RoleImplementer); got != originalStartID {
 			t.Fatalf("the resumed implementer start id = %d, want the original start %d", got, originalStartID)
 		}
-		for _, request := range superviseRequests(t, pool, holder) {
-			if request.Op != "start" {
-				t.Fatalf("the prerequisite close queued %+v for the unchanged other run", request)
-			}
-		}
+		assertOnlyStarts(t, pool, holder, "the prerequisite close")
 		if afterRank := readRank(); !reflect.DeepEqual(afterRank.Decision, beforeRank.Decision) {
 			t.Fatalf("the prerequisite close changed the accepted rank decision: got %+v, want %+v", afterRank.Decision, beforeRank.Decision)
-		}
-	})
-	t.Run("a person's answer returns its run above a full ceiling", func(t *testing.T) {
-		pool := migratedPool(t)
-		admission := awaitingRig(t, pool, 1)
-		tick(t, pool, admission, "person-waits")
-		permit := issue(t, pool, "LEGION-208").RunPermit
-		if permit == nil || holdsSlot(t, pool, "LEGION-208") {
-			t.Fatalf("waiting root has permit %+v and holds a row %t, want permission without capacity", permit, holdsSlot(t, pool, "LEGION-208"))
-		}
-		assertRowHolders(t, pool, "LEGION-300")
-		held := slots(t, pool)[0]
-		// The answer's own pass reads the project once: its first read, then the root it resumed on
-		// its permit read again by key (refreshWritten). main's pass over the same answer reads it
-		// once, its first read, and resumes the root, on the row it kept through the wait, in a
-		// later rank answer's pass, which reads it once as well.
-		reads := countReads(admission)
-		result, err := intake.ApplyFact(t.Context(), pool, "dispatch", "person-answers", intake.DispatchAskClosed{Key: "LEGION-208",
-			Ask: "ask-q", Kind: "question", State: "answered", Actor: alice, Mark: seqMark(6)},
-			Handlers(record.NewStore(), testProject, admission.engine, admission)...)
-		if err != nil || result.Refusal != nil {
-			t.Fatalf("apply the answer = %+v, %v", result.Refusal, err)
-		}
-		answerReads := reads.live
-		// A pass the answer owed runs now, as the daemon's timer runs it; the root's row must still
-		// be the one the answer's own transaction wrote.
-		settleOwedPasses(t, pool, admission)
-		returnedInFact(t, pool, "LEGION-208", "person-answers")
-		if answerReads != 1 {
-			t.Fatalf("the person's answer read the project %d times, want 1 (main's pass for the same steps: 1)", answerReads)
-		}
-		assertRowHolders(t, pool, "LEGION-208", "LEGION-300")
-		if got := issue(t, pool, "LEGION-208"); got.Awaiting != nil || got.Phase != phase.Admitted || got.RunPermit == nil || *got.RunPermit != *permit {
-			t.Fatalf("answered root = phase %s, wait %+v, permit %+v; want its original run resumed", got.Phase, got.Awaiting, got.RunPermit)
-		}
-		if !slices.ContainsFunc(slots(t, pool), func(s record.Slot) bool {
-			return s.Issue == held.Issue && s.Index == held.Index && s.AdmittedAt.Equal(held.AdmittedAt)
-		}) {
-			t.Fatal("the person's answer displaced the other run")
-		}
-		if starts := startsOf(t, pool, "LEGION-208"); len(starts) != 1 || starts[0].role != claim.RoleArchitect || !starts[0].claimable {
-			t.Fatalf("the architect's resume starts = %+v, want one claimable in the answer's commit", starts)
-		}
-		for _, request := range superviseRequests(t, pool, "LEGION-300") {
-			if request.Op != "start" {
-				t.Fatalf("the person's answer queued %+v for the unchanged other run", request)
-			}
 		}
 	})
 	t.Run("a design approval returns its run above a full ceiling", func(t *testing.T) {
@@ -394,11 +390,7 @@ func TestAContinuationNeedsNoFreeSlot(t *testing.T) {
 		if got := issue(t, pool, "LEGION-100"); got.Awaiting != nil || got.Phase != phase.Planning || got.RunPermit == nil || *got.RunPermit != *permit {
 			t.Fatalf("approved root = phase %s, wait %+v, permit %+v; want its original run resumed into its first phase", got.Phase, got.Awaiting, got.RunPermit)
 		}
-		if !slices.ContainsFunc(slots(t, pool), func(s record.Slot) bool {
-			return s.Issue == held.Issue && s.Index == held.Index && s.AdmittedAt.Equal(held.AdmittedAt)
-		}) {
-			t.Fatal("the design approval displaced the other run")
-		}
+		assertRowKept(t, pool, held, "the design approval")
 		if starts := startsOf(t, pool, "LEGION-100"); len(starts) != 2 || starts[0].role != claim.RoleArchitect || !starts[0].claimable {
 			t.Fatalf("the resumed root's starts = %+v, want its architect's resume claimable in the approval's commit, ahead of its planner's", starts)
 		}
@@ -409,11 +401,7 @@ func TestAContinuationNeedsNoFreeSlot(t *testing.T) {
 		}
 		runBranchRows(t, pool, "LEGION-100")
 		onItsSlot(t, pool, "LEGION-100", claim.RolePlanner, "the approval's commit releases the planner's start on the row it gave back")
-		for _, request := range superviseRequests(t, pool, "LEGION-755") {
-			if request.Op != "start" {
-				t.Fatalf("the design approval queued %+v for the unchanged other run", request)
-			}
-		}
+		assertOnlyStarts(t, pool, "LEGION-755", "the design approval")
 	})
 }
 
