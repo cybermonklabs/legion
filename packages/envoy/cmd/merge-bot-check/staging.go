@@ -35,8 +35,7 @@ func bazelJob(name string) bool {
 	return name == "changes" || name == "browser-report" || name == "lint" || strings.HasPrefix(name, "shard (") || strings.HasPrefix(name, "browser (")
 }
 
-func collectStaging(ctx context.Context, c *apiClient, o options, data any) error {
-	r := data.(*stagingRecord)
+func collectStaging(ctx context.Context, c *apiClient, o options, r *stagingRecord) error {
 	r.Repo = o.repo
 	r.ExpectedSHA = o.sha
 	if err := c.get(ctx, fmt.Sprintf("/repos/%s/actions/runs/%d/attempts/1", o.repo, o.run), &r.Run); err != nil {
@@ -134,8 +133,7 @@ func collectStaging(ctx context.Context, c *apiClient, o options, data any) erro
 	return nil
 }
 
-func checkStaging(data any, o options) result {
-	r := data.(*stagingRecord)
+func checkStaging(r *stagingRecord, o options) result {
 	var out result
 	if len(r.Jobs) == 0 {
 		out.unread("run %d enumerated no attempt-1 jobs", r.Run.ID)

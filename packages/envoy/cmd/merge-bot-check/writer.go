@@ -10,8 +10,7 @@ import (
 	"time"
 )
 
-func collectWriter(ctx context.Context, c *apiClient, o options, data any) error {
-	r := data.(*writerRecord)
+func collectWriter(ctx context.Context, c *apiClient, o options, r *writerRecord) error {
 	r.Repo = o.repo
 	r.Day = o.day
 	if err := c.get(ctx, "/repos/"+o.repo+"/rulesets/12331919", &r.Ruleset); err != nil {
@@ -48,8 +47,7 @@ func collectWriter(ctx context.Context, c *apiClient, o options, data any) error
 	return nil
 }
 
-func checkWriter(data any, _ options) result {
-	r := data.(*writerRecord)
+func checkWriter(r *writerRecord, _ options) result {
 	var out result
 	if len(r.Events) == 0 {
 		out.unread("queue timeline enumerated no events")

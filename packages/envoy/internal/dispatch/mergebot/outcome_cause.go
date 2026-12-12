@@ -18,7 +18,7 @@ func (b *Bot) recordCause(ctx context.Context, repo, group string, run GroupRun,
 		cause.Unknown = "a cause read still failed when the recovery reach ended"
 		cause.Complete = false
 	}
-	record := runCauseOf(RunCause{Repo: repo, Run: run.ID, Attempt: key.attempt, GroupSHA: group, At: run.CompletedAt}, cause)
+	record, _ := runCauseOf(RunCause{Repo: repo, Run: run.ID, Attempt: key.attempt, GroupSHA: group, At: run.CompletedAt}, cause)
 	if _, err := b.Store.RecordRunCause(ctx, record); err != nil {
 		return err
 	}

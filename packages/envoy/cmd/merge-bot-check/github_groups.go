@@ -20,14 +20,13 @@ func requiredEnqueueIdentity(pr pullRequest) bool {
 	return pr.Head != "" && check != nil && check.ID > 0 && check.Name == "merge-bot" && check.HeadSHA == pr.Head && check.App.ID == queueWriterAppID
 }
 
-func collectGithubGroups(ctx context.Context, c *apiClient, o options, data any) error {
+func collectGithubGroups(ctx context.Context, c *apiClient, o options, r *githubGroupsRecord) error {
 	if strings.EqualFold(o.repo, "cybermonklabs/legion") {
 		return fmt.Errorf("github-groups refuses the production repository")
 	}
 	if c.githubToken == "" {
 		return fmt.Errorf("GH_TOKEN is required for scratch repository writes")
 	}
-	r := data.(*githubGroupsRecord)
 	r.Repo = o.repo
 	r.Entries = o.entries
 	r.LastGroupDiffers = o.lastGroupDiffers
@@ -341,8 +340,7 @@ func (c *apiClient) queuedMeasurementGroups(ctx context.Context, repo string) ([
 	return groups, nil
 }
 
-func checkGithubGroups(data any, o options) result {
-	r := data.(*githubGroupsRecord)
+func checkGithubGroups(r *githubGroupsRecord, o options) result {
 	var out result
 	if len(r.PullRequests) == 0 || len(r.Groups) == 0 || len(r.Timeline) == 0 {
 		out.unread("measurement enumerated no pull requests, merge groups or timeline events")

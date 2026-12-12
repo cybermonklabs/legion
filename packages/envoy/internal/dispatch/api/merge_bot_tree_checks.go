@@ -55,7 +55,7 @@ func mergeBotTreeCheckDay(ctx context.Context, reads mergeBotTreeCheckReads, rep
 	}
 	answer := mergeBotTreeChecksV2{TreeChecks: make([]mergeBotTreeCheckV2, len(checks))}
 	for i, c := range checks {
-		row := mergeBotTreeCheckV2{ID: c.ID.String(), Kind: c.Kind, HeadSHA: c.HeadSHA, HeadRef: c.HeadRef, BaseSHA: c.BaseSHA, Verdict: c.Verdict,
+		row := mergeBotTreeCheckV2{ID: c.ID.String(), Kind: string(c.Kind), HeadSHA: c.HeadSHA, HeadRef: c.HeadRef, BaseSHA: c.BaseSHA, Verdict: string(c.Verdict),
 			Staging: mergeBotID(c.Staging), State: string(c.State), CheckRun: c.CheckRun, CIRun: c.CIRun, CISends: c.CISends, Conclusion: c.Conclusion,
 			IntendedAt: c.IntendedAt.UTC(), SendingAt: mergeBotTime(c.SendingAt)}
 		if c.Members != nil {

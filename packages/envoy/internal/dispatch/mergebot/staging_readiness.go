@@ -28,7 +28,7 @@ func (b *Bot) stagingReadyAtConclusion(ctx context.Context, s Staging) (ready, j
 	for _, member := range s.Members {
 		index := slices.IndexFunc(seen.snapshot.PullRequests, func(pr mergewindow.PullRequest) bool { return pr.Number == member.Number })
 		if index < 0 {
-			if b.Modes[s.Repo] == ModeStage {
+			if b.Modes.Of(s.Repo) == ModeStage {
 				continue
 			}
 			return false, true
@@ -40,7 +40,7 @@ func (b *Bot) stagingReadyAtConclusion(ctx context.Context, s Staging) (ready, j
 		if pr.Head != member.Head {
 			continue
 		}
-		if b.Modes[s.Repo] == ModeStage && pr.Queued && pr.QueueHead == member.Head {
+		if b.Modes.Of(s.Repo) == ModeStage && pr.Queued && pr.QueueHead == member.Head {
 			continue
 		}
 		index = slices.IndexFunc(seen.evaluation.Admissions, func(a mergewindow.Admission) bool { return a.Number == member.Number && a.Head == member.Head })

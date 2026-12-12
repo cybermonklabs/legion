@@ -143,7 +143,7 @@ func TestMergeBotTreeChecksRouteAnswersEachRowOfTheDay(t *testing.T) {
 	} {
 		seedExec(t, db, "tree check", `insert into merge_bot_tree_checks
    (repo,id,kind,head_sha,head_ref,base_sha,members,verdict,state,check_run,ci_run,ci_sends,intended_at,sending_at)
-   values ($1,$2::uuid,'merge_group',$2::uuid::text,'refs/heads/queue','base','[{"Number":7,"Head":"head-seven","Position":1}]','runs_ci','ci_running',501,601,2,$3,$3)`, row.repo, row.id, row.at)
+   values ($1,$2::uuid,'merge_group',$2::uuid::text,'refs/heads/queue','base','[{"number":7,"head":"head-seven","position":1}]','runs_ci','ci_running',501,601,2,$3,$3)`, row.repo, row.id, row.at)
 	}
 	report := botDayJSON(t, handler, "tree-checks", "alice", "repo=ACME/Widgets&day=2026-12-07")
 	rows := report["tree_checks"].([]any)

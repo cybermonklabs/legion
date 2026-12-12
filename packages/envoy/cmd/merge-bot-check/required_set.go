@@ -6,8 +6,7 @@ import (
 	"slices"
 )
 
-func collectRequiredSet(ctx context.Context, c *apiClient, o options, data any) error {
-	r := data.(*requiredSetRecord)
+func collectRequiredSet(ctx context.Context, c *apiClient, o options, r *requiredSetRecord) error {
 	r.Repo = o.repo
 	return c.get(ctx, "/repos/"+o.repo+"/rulesets/12331919", &r.Ruleset)
 }
@@ -30,9 +29,8 @@ func requiredContexts(rules ruleset) ([]string, error) {
 	return contexts, nil
 }
 
-func checkRequiredSet(data any, _ options) result {
+func checkRequiredSet(r *requiredSetRecord, _ options) result {
 	var out result
-	r := data.(*requiredSetRecord)
 	contexts, err := requiredContexts(r.Ruleset)
 	if err != nil {
 		out.unread("%v", err)

@@ -186,10 +186,11 @@ type Teller interface {
 
 // FailureContext is the staging's first red run, stored once and kept across retries.
 // StartedAt is GitHub's start of that attempt, or its created_at when no start is given.
+// merge_bot_stagings.first_failure stores it under these exact keys; a renamed field must keep them.
 type FailureContext struct {
-	Run       int64
-	Attempt   int
-	StartedAt time.Time
+	Run       int64     `json:"Run"`
+	Attempt   int       `json:"Attempt"`
+	StartedAt time.Time `json:"StartedAt"`
 }
 
 // FlakyRecord reads confirmations of flaky targets at complete input keys.
@@ -374,20 +375,22 @@ func (b *Bot) Step(ctx context.Context) {
 		if claimed {
 			b.recordOutcomes(ctx, repo, now)
 		}
-		if mode == ModeStage || mode == ModeLand {
+		// A stage or land bot built without its staging or tree store stays dormant, as stageStep
+		// and treeStep do, rather than calling a method of a nil interface.
+		if (mode == ModeStage || mode == ModeLand) && b.Stagings != nil {
 			claimed, err := b.Stagings.ClaimStagingStep(ctx, repo, StagingInterval)
 			if err != nil {
 				b.log().Warn("dispatch: merge bot: claim the staging step", "repo", repo, "error", err)
 			} else if claimed {
 				b.stageStep(ctx, repo)
 			}
-			if mode == ModeLand {
-				claimed, err := b.TreeChecks.ClaimTreeStep(ctx, repo, TreeInterval)
-				if err != nil {
-					b.log().Warn("dispatch: merge bot: claim the tree step", "repo", repo, "error", err)
-				} else if claimed {
-					b.treeStep(ctx, repo)
-				}
+		}
+		if mode == ModeLand && b.TreeChecks != nil {
+			claimed, err := b.TreeChecks.ClaimTreeStep(ctx, repo, TreeInterval)
+			if err != nil {
+				b.log().Warn("dispatch: merge bot: claim the tree step", "repo", repo, "error", err)
+			} else if claimed {
+				b.treeStep(ctx, repo)
 			}
 		}
 	}
@@ -419,7 +422,7 @@ func (b *Bot) recordGroup(ctx context.Context, repo string, seen evaluated) bool
 	}
 	var excluded map[int][]string
 	mode := b.Modes.Of(repo)
-	if mode == ModeStage || mode == ModeLand {
+	if (mode == ModeStage || mode == ModeLand) && b.Stagings != nil {
 		candidates := make([]Member, len(seen.snapshot.PullRequests))
 		for i, pr := range seen.snapshot.PullRequests {
 			candidates[i] = Member{Number: pr.Number, Head: pr.Head}

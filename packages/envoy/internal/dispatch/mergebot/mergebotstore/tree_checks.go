@@ -74,7 +74,7 @@ func (s *Store) NewMergeGroups(ctx context.Context, repo string, limit int) ([]m
 func (s *Store) StartTreeCheck(ctx context.Context, c mergebot.TreeCheck) (bool, error) {
 	result, err := s.pool.Exec(ctx, `insert into merge_bot_tree_checks(repo,id,kind,head_sha,head_ref,base_sha,members,verdict,staging,state,check_run,ci_run,ci_sends,conclusion,claimant,number,check_runs,sending_at)
  values($1,$2,$3,$4,$5,$6,$7,nullif($8,''),$9,$10,nullif($11,0),nullif($12,0),$13,nullif($14,''),$15,$16,coalesce($17,'[]'::jsonb),case when $10='post_sending' then clock_timestamp() end) on conflict do nothing`,
-		c.Repo, c.ID, c.Kind, c.HeadSHA, c.HeadRef, c.BaseSHA, c.Members, c.Verdict, optionalUUID(c.Staging), c.State, c.CheckRun, c.CIRun, c.CISends, c.Conclusion, optionalUUID(c.Claimant), c.Number, c.CheckRuns)
+		c.Repo, c.ID, c.Kind, c.HeadSHA, c.HeadRef, c.BaseSHA, queueEntryRowsOf(c.Members), c.Verdict, optionalUUID(c.Staging), c.State, c.CheckRun, c.CIRun, c.CISends, c.Conclusion, optionalUUID(c.Claimant), c.Number, c.CheckRuns)
 	return result.RowsAffected() == 1, err
 }
 func optionalUUID(id uuid.UUID) any {
@@ -84,14 +84,40 @@ func optionalUUID(id uuid.UUID) any {
 	return id
 }
 
+// queueEntryRowsOf keeps a tree check's members under the queue reads' lowercase keys, so SQL
+// that reads number or head finds them. Nil stays nil: an unbound check has no members.
+func queueEntryRowsOf(entries []mergebot.QueueEntry) []queueEntryRow {
+	if entries == nil {
+		return nil
+	}
+	rows := make([]queueEntryRow, len(entries))
+	for i, e := range entries {
+		rows[i] = queueEntryRow{Number: e.Number, Head: e.Head, Position: e.Position}
+	}
+	return rows
+}
+
+func queueEntriesOf(rows []queueEntryRow) []mergebot.QueueEntry {
+	if rows == nil {
+		return nil
+	}
+	entries := make([]mergebot.QueueEntry, len(rows))
+	for i, r := range rows {
+		entries[i] = mergebot.QueueEntry{Number: r.Number, Head: r.Head, Position: r.Position}
+	}
+	return entries
+}
+
 const treeCheckColumns = `c.repo,c.id,c.kind,c.head_sha,c.head_ref,c.base_sha,c.members,coalesce(c.verdict,''),c.staging,c.state,
  coalesce(c.check_run,0),coalesce(c.ci_run,0),c.ci_sends,coalesce(c.conclusion,''),c.intended_at,c.sending_at,c.claimant,c.number,c.check_runs`
 
 func scanTreeCheck(row pgx.Row, now *time.Time) (mergebot.TreeCheck, error) {
 	var c mergebot.TreeCheck
+	var members []queueEntryRow
 	var staging, claimant *uuid.UUID
 	var sending *time.Time
-	err := row.Scan(now, &c.SubjectActive, &c.Repo, &c.ID, &c.Kind, &c.HeadSHA, &c.HeadRef, &c.BaseSHA, &c.Members, &c.Verdict, &staging, &c.State, &c.CheckRun, &c.CIRun, &c.CISends, &c.Conclusion, &c.IntendedAt, &sending, &claimant, &c.Number, &c.CheckRuns)
+	err := row.Scan(now, &c.SubjectActive, &c.Repo, &c.ID, &c.Kind, &c.HeadSHA, &c.HeadRef, &c.BaseSHA, &members, &c.Verdict, &staging, &c.State, &c.CheckRun, &c.CIRun, &c.CISends, &c.Conclusion, &c.IntendedAt, &sending, &claimant, &c.Number, &c.CheckRuns)
+	c.Members = queueEntriesOf(members)
 	if staging != nil {
 		c.Staging = *staging
 	}
@@ -144,7 +170,7 @@ func (s *Store) AdvanceTreeCheck(ctx context.Context, repo string, id uuid.UUID,
  ($3<>'post_sending' or ($7<>'post_sending' and claimant=$11) or
  ($7='post_sending' and coalesce(sending_at,'-infinity'::timestamptz)<=clock_timestamp()-$13::bigint*interval '1 microsecond'))
  and ($7<>'ci_intended' or $3 not in ('ci_sending','ci_dispatched') or ci_sends=$14)`,
-		repo, id, from, to.Members, to.Verdict, optionalUUID(to.Staging), to.State, to.CheckRun, to.CIRun, to.Conclusion, optionalUUID(to.Claimant), to.CheckRuns, mergebot.PostClaimGrace.Microseconds(), to.CISends)
+		repo, id, from, queueEntryRowsOf(to.Members), to.Verdict, optionalUUID(to.Staging), to.State, to.CheckRun, to.CIRun, to.Conclusion, optionalUUID(to.Claimant), to.CheckRuns, mergebot.PostClaimGrace.Microseconds(), to.CISends)
 	return result.RowsAffected() == 1, err
 }
 

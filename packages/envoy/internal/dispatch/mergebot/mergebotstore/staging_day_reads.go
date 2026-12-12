@@ -22,9 +22,11 @@ func (s *Store) DayTreeChecks(ctx context.Context, repo string, day time.Time) (
 	}
 	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (mergebot.TreeCheck, error) {
 		var c mergebot.TreeCheck
+		var members []queueEntryRow
 		var sent pgtype.Timestamptz
-		err := row.Scan(&c.Repo, &c.ID, &c.Kind, &c.HeadSHA, &c.HeadRef, &c.BaseSHA, &c.Members,
+		err := row.Scan(&c.Repo, &c.ID, &c.Kind, &c.HeadSHA, &c.HeadRef, &c.BaseSHA, &members,
 			&c.Verdict, &c.Staging, &c.State, &c.CheckRun, &c.CIRun, &c.CISends, &c.Conclusion, &c.IntendedAt, &sent)
+		c.Members = queueEntriesOf(members)
 		c.SendingAt = sent.Time
 		return c, err
 	})
