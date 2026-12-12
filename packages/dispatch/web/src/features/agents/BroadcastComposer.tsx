@@ -204,6 +204,45 @@ export function BroadcastComposer({
   // The notice is a warning when it refuses Send or names an excluded agent; a notice that is
   // only the Not confirmed line is context, as the mode's own line is.
   const noticeWarns = sendState.refusalOnNotice || hasExclusions;
+  // A notice that is only the Not confirmed line leaves room for why the selection goes as an
+  // Aside; the limit and the Excluded line take the slot themselves.
+  const noticeTakesAside = !sendState.refusalOnNotice && !hasExclusions && asideOnly.length > 0;
+  // On a narrow or short screen the notice slot scrolls, and Firefox makes a box that scrolls a
+  // Tab stop of its own, as every engine does for one that holds no control. A line that names an
+  // agent takes no stop (-1): each agent it names is a link (`AgentName`), the Tab stop that
+  // brings that part of the line into view, and the arrow keys scroll the line from it. A line of
+  // words alone, as the recipient limit's is, keeps the stop, the one way a keyboard reader
+  // scrolls it, as a region named for what it holds. The name is on a box around the words and
+  // never on the words `noticeId` names, which describe Send: named, they would be read as their
+  // name in place of their words.
+  const noticeNamesAgent =
+    noticeTakesAside || sendState.notice?.some((part) => typeof part !== "string") === true;
+  const noticeClass = `${composerLineLayout} ${noticeWarns ? dangerText : textMutedOnSurface}`;
+  const notice =
+    sendState.notice === null ? (
+      asideOnly.length > 0 ? (
+        // The Aside line names each agent it is about, a link each: no stop of its own (above).
+        <p className={`${composerLineLayout} ${textMutedOnSurface}`} tabIndex={-1}>
+          <AgentParts parts={asideLine} />
+        </p>
+      ) : null
+    ) : noticeNamesAgent ? (
+      <p className={noticeClass} id={noticeId} tabIndex={-1}>
+        <AgentParts parts={sendState.notice} />
+        {noticeTakesAside ? (
+          <>
+            {" "}
+            <AgentParts parts={asideLine} />
+          </>
+        ) : null}
+      </p>
+    ) : (
+      <section aria-label="Notice for this send" className={noticeClass}>
+        <p id={noticeId}>
+          <AgentParts parts={sendState.notice} />
+        </p>
+      </section>
+    );
   const chipOnOneLine = compact && !chosenOpen;
   // On a narrow or short screen the heading shares its line and ends in an ellipsis, so its
   // whole words are its title too.
@@ -317,26 +356,7 @@ export function BroadcastComposer({
         rows={3}
         writing={dispatchWritingBox("broadcast", isBroadcast ? "broadcast" : "comment")}
       />
-      {sendState.notice !== null ? (
-        <p
-          className={`${composerLineLayout} ${noticeWarns ? dangerText : textMutedOnSurface}`}
-          id={noticeId}
-        >
-          <AgentParts parts={sendState.notice} />
-          {/* A notice that is only the Not confirmed line leaves room for why the selection goes
-              as an Aside; the limit and the Excluded line take the slot themselves. */}
-          {!sendState.refusalOnNotice && !hasExclusions && asideOnly.length > 0 ? (
-            <>
-              {" "}
-              <AgentParts parts={asideLine} />
-            </>
-          ) : null}
-        </p>
-      ) : asideOnly.length > 0 ? (
-        <p className={`${composerLineLayout} ${textMutedOnSurface}`}>
-          <AgentParts parts={asideLine} />
-        </p>
-      ) : null}
+      {notice}
       <RefusableButton
         busy={held ? "Sending…" : undefined}
         className="mt-2 narrow-or-short:order-2 narrow-or-short:col-start-3 narrow-or-short:mt-0 narrow-or-short:justify-self-end short:col-start-4"
