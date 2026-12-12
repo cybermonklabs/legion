@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -143,10 +144,10 @@ func TestAReplayOfARunSkipsAnEventOlderThanAnAppliedEventOfItsIssue(t *testing.T
 	}
 }
 
-// An own-project event of a run that does not decode is given up at the bound as a failing event
-// is, and the replay goes on past it: with events 5 and 6 unreadable and event 5 undecodable once
-// the log answers, the replay of the run gives event 5 up with a record of its own and applies
-// event 6.
+// An own-project event of a run that does not decode is given up at once, whatever the bound, since
+// no later try of its bytes decodes, and the replay goes on past it: with events 5 and 6 unreadable
+// and event 5 undecodable once the log answers, one replay under the production bound gives event 5
+// up with a record of its own and applies event 6.
 func TestAReplayOfARunGivesUpAnEventThatDoesNotDecode(t *testing.T) {
 	t.Parallel()
 	r := newLossRig(t)
@@ -161,26 +162,25 @@ func TestAReplayOfARunGivesUpAnEventThatDoesNotDecode(t *testing.T) {
 	})
 	id := runGiveUpID(t, r, "dispatch-log:5-6")
 	// Event 5 now reads, and is of this project, and does not decode.
-	r.h.put(5, "CAPTURE-3", json.RawMessage(`{"id":5,"issue_key":"CAPTURE-3","project":"CAPTURE","seq":5,"type":"issue.updated","created_at":"`+nowStamp()+`","payload":"not an object"}`))
+	r.h.put(5, "CAPTURE-3", undecodableIssueEvent(5))
 	broken.from, broken.to = 0, 0
-	answer, err := giveUpsOf(t, r.pool, r.spec, seqWrites()).Replay(t.Context(), record.IntakeSelector{ID: id}, "operator")
+	answer, err := giveUpsOf(t, r.pool, productionBound(r.spec), seqWrites()).Replay(t.Context(), record.IntakeSelector{ID: id}, "operator")
 	if err != nil || len(answer.Replayed) != 1 || answer.Replayed[0].Outcome != ReplayApplied {
 		t.Fatalf("the replay of the run answered %+v (%v), want it applied: event 5 is given up and event 6 applies", answer, err)
 	}
 	if got := writeHandlers(t, r.pool); !slices.Contains(got, "6") || slices.Contains(got, "5") {
 		t.Fatalf("applied %v, want event 6 among them and event 5 left out", got)
 	}
-	var reason string
-	if err := r.pool.QueryRow(t.Context(), `select coalesce(give_up_reason, '') from intake_failures
-		where consumer = $1 and origin = 'repair' and stream_seq = 5 and stored_at <> $2`, r.name, unreadAt).Scan(&reason); err != nil || reason != "bound" {
-		t.Fatalf("event 5's own record holds give-up %q, %v; want it given up at the bound", reason, err)
+	if reason, tries := repairRecordOf(t, r, 5); reason != string(record.GiveUpUndecodable) || tries != 1 {
+		t.Fatalf("event 5's own record holds give-up %q after %d tries; want it given up as undecodable at its first", reason, tries)
 	}
 }
 
-// An own-project event that does not decode is given up on its own record wherever it sits in the
-// run, the run's last event among them, and the run's record is closed in that same replay: with
-// events 5 and 6 unreadable and event 6 undecodable once the log answers, one replay applies event
-// 5, gives event 6 up and leaves no open record of the run behind.
+// An own-project event that does not decode is given up on its own record at once wherever it sits
+// in the run, the run's last event among them, and the run's record is closed in that same replay:
+// with events 5 and 6 unreadable and event 6 undecodable once the log answers, one replay under the
+// production bound (21 tries and an hour) applies event 5, gives event 6 up and leaves no open
+// record of the run behind.
 func TestAReplayOfARunGivesUpItsLastEventThatDoesNotDecode(t *testing.T) {
 	t.Parallel()
 	r := newLossRig(t)
@@ -195,9 +195,9 @@ func TestAReplayOfARunGivesUpItsLastEventThatDoesNotDecode(t *testing.T) {
 	})
 	id := runGiveUpID(t, r, "dispatch-log:5-6")
 	// Event 6, the run's last, now reads, and is of this project, and does not decode.
-	r.h.put(6, "CAPTURE-3", json.RawMessage(`{"id":6,"issue_key":"CAPTURE-3","project":"CAPTURE","seq":6,"type":"issue.updated","created_at":"`+nowStamp()+`","payload":"not an object"}`))
+	r.h.put(6, "CAPTURE-3", undecodableIssueEvent(6))
 	broken.from, broken.to = 0, 0
-	answer, err := giveUpsOf(t, r.pool, r.spec, seqWrites()).Replay(t.Context(), record.IntakeSelector{ID: id}, "operator")
+	answer, err := giveUpsOf(t, r.pool, productionBound(r.spec), seqWrites()).Replay(t.Context(), record.IntakeSelector{ID: id}, "operator")
 	if err != nil || len(answer.Replayed) != 1 || answer.Replayed[0].Outcome != ReplayApplied {
 		t.Fatalf("the replay of the run answered %+v (%v), want it applied: event 5 applies and event 6 is given up", answer, err)
 	}
@@ -208,10 +208,8 @@ func TestAReplayOfARunGivesUpItsLastEventThatDoesNotDecode(t *testing.T) {
 	if got := writeHandlers(t, r.pool); !slices.Contains(got, "5") || slices.Contains(got, "6") {
 		t.Fatalf("applied %v, want event 5 among them and event 6 left out", got)
 	}
-	var reason string
-	if err := r.pool.QueryRow(t.Context(), `select coalesce(give_up_reason, '') from intake_failures
-		where consumer = $1 and origin = 'repair' and stream_seq = 6 and stored_at <> $2`, r.name, unreadAt).Scan(&reason); err != nil || reason != "bound" {
-		t.Fatalf("event 6's own record holds give-up %q, %v; want it given up at the bound", reason, err)
+	if reason, tries := repairRecordOf(t, r, 6); reason != string(record.GiveUpUndecodable) || tries != 1 {
+		t.Fatalf("event 6's own record holds give-up %q after %d tries; want it given up as undecodable at its first", reason, tries)
 	}
 }
 
@@ -243,37 +241,76 @@ func TestARunRecordClosesWhenItsRunIsMeasuredAgain(t *testing.T) {
 	}
 }
 
-// A run longer than the search reaches is given up in parts, so the repair goes on instead of
-// holding the gap with no bound while Dispatch answers its other reads: with events 5 to 1100
-// unreadable, the first part is the search's own reach, and the second is the rest of the run.
-func TestARunLongerThanTheSearchIsGivenUpInParts(t *testing.T) {
+// A run longer than a page, the most one read of the log serves, is given up in parts of a page,
+// so the repair goes on instead of holding the gap while Dispatch answers a read past the run,
+// whatever the log's first event does: with events 5 to 1100 unreadable, the repair gives up 5-1004
+// and then 1005-1100, the first part starting below event 9, the first event the stream holds past
+// the gap, and applies the events after the run. With event 1, the log's first, unreadable too, it
+// gives event 1 up alone first. The gap's end is the first message past the gap that names a
+// Dispatch event, so one that names none ahead of event 9 (the live path gives it up as
+// undecodable) does not hide it.
+func TestARunLongerThanAPageIsGivenUpInParts(t *testing.T) {
 	t.Parallel()
-	r := newLossRig(t)
-	r.spec.NakDelay, r.spec.NakDelayCap = 20*time.Millisecond, 50*time.Millisecond
-	r.spec.GiveUpDeliveries, r.spec.GiveUpAfter = 1, time.Nanosecond
-	losePastThree(t, r, seqWrites())
-	for id := int64(1101); id <= 1105; id++ {
-		r.h.put(id, "CAPTURE-3", r.h.issueEvent(id, "CAPTURE-3", time.Now()))
-	}
-	broken := &brokenLog{h: r.h, from: 5, to: 1100}
-	r.spec.ReadDispatchLog = broken.read
-	defer runConsumers(t, r.open(t), seqWrites())()
-	testwait.WithinPolling(t, testwait.Bounded(t, 30*time.Second, 10*time.Second), 50*time.Millisecond, "the gap closed", func() bool {
-		return openGaps(t, r.pool, r.name) == 0
-	})
-	capped := fmt.Sprintf("dispatch-log:5-%d", 4+repairPage)
-	want := map[string]bool{capped: true, fmt.Sprintf("dispatch-log:%d-1100", 5+repairPage): true}
-	if got := runRecords(t, r); !equalRecords(got, want) {
-		t.Fatalf("run records = %v, want %v: the run is given up in parts, the first the search's own reach", got, want)
-	}
-	applied := writeHandlers(t, r.pool)
-	for id := 1101; id <= 1105; id++ {
-		if !slices.Contains(applied, strconv.Itoa(id)) {
-			t.Fatalf("applied %v, want every event after the run (1101 to 1105) among them", applied)
-		}
-	}
-	if note, givenUp := latestGap(t, r.pool, r.name); !givenUp || !strings.Contains(note, "2 given up") {
-		t.Fatalf("the gap closed with note %q, given up %t; want it given up, its note counting both parts of the run", note, givenUp)
+	for _, row := range []struct {
+		name string
+		// first is whether event 1, the log's first, cannot be read either.
+		first bool
+		// poison is whether a message that names no Dispatch event comes first past the gap.
+		poison bool
+	}{
+		{name: "events 5 to 1100 cannot be read"},
+		{name: "event 1, the log's first, cannot be read either", first: true},
+		{name: "a message that names no event comes first past the gap", first: true, poison: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			r := newLossRig(t)
+			r.spec.NakDelay, r.spec.NakDelayCap = 20*time.Millisecond, 50*time.Millisecond
+			r.spec.GiveUpDeliveries, r.spec.GiveUpAfter = 1, time.Nanosecond
+			r.checkpoint(t, r.name, seqWrites(), func() uint64 { return r.publishEvents(t, "CAPTURE-3", 1, 3).Sequence })
+			r.lose(t, r.name, func() uint64 {
+				r.publishEvents(t, "CAPTURE-3", 4, 8)
+				nine := func() uint64 { return r.publishEvents(t, "CAPTURE-3", 9, 9).Sequence }
+				if !row.poison {
+					return nine()
+				}
+				keep := publish(t, r.js, issueSubject("CAPTURE-3"), []byte(`{`)).Sequence
+				nine()
+				return keep
+			})
+			for id := int64(1101); id <= 1105; id++ {
+				r.h.put(id, "CAPTURE-3", r.h.issueEvent(id, "CAPTURE-3", time.Now()))
+			}
+			run := &brokenLog{h: r.h, from: 5, to: 1100}
+			r.spec.ReadDispatchLog = run.read
+			want := map[string]bool{fmt.Sprintf("dispatch-log:5-%d", 4+repairPage): true, fmt.Sprintf("dispatch-log:%d-1100", 5+repairPage): true}
+			if row.first {
+				first := &brokenLog{h: r.h, from: 1, to: 1}
+				r.spec.ReadDispatchLog = func(ctx context.Context, after int64, limit int) ([]json.RawMessage, error) {
+					if _, err := first.read(ctx, after, limit); err != nil {
+						return nil, err
+					}
+					return run.read(ctx, after, limit)
+				}
+				want["dispatch-log:1"] = true
+			}
+			defer runConsumers(t, r.open(t), seqWrites())()
+			closed := testwait.Holds(testwait.Bounded(t, 30*time.Second, 10*time.Second), 50*time.Millisecond, func() bool {
+				return openGaps(t, r.pool, r.name) == 0
+			})
+			if got := runRecords(t, r); !closed || !equalRecords(got, want) {
+				t.Fatalf("gap closed %t, run records %v; want it closed with %v: the run given up a page at a time", closed, got, want)
+			}
+			applied := writeHandlers(t, r.pool)
+			for id := 1101; id <= 1105; id++ {
+				if !slices.Contains(applied, strconv.Itoa(id)) {
+					t.Fatalf("applied %v, want every event after the run (1101 to 1105) among them", applied)
+				}
+			}
+			if note, givenUp := latestGap(t, r.pool, r.name); !givenUp || !strings.Contains(note, fmt.Sprintf("%d given up", len(want))) {
+				t.Fatalf("the gap closed with note %q, given up %t; want it given up, its note counting the %d records", note, givenUp, len(want))
+			}
+		})
 	}
 }
 
@@ -288,4 +325,170 @@ func equalRecords(got, want map[string]bool) bool {
 		}
 	}
 	return true
+}
+
+// undecodableIssueEvent is issue event id of CAPTURE-3 as the log holds it, created now, whose
+// payload is no object, so it does not decode as an event of this project.
+func undecodableIssueEvent(id int64) json.RawMessage {
+	return json.RawMessage(fmt.Sprintf(`{"id":%d,"issue_key":"CAPTURE-3","project":"CAPTURE","seq":%d,"type":"issue.updated","created_at":"%s","payload":"not an object"}`,
+		id, id, nowStamp()))
+}
+
+// productionBound is spec with the bound a failed message is given up at in production (21 tries
+// and an hour), which a give-up at once must not wait for.
+func productionBound(spec ConsumerSpec) ConsumerSpec {
+	spec.GiveUpDeliveries, spec.GiveUpAfter = defaultGiveUpDeliveries, defaultGiveUpAfter
+	return spec
+}
+
+// repairRecordOf is the reason and try count of the repair record of event id itself, not of a run
+// holding it (unreadAt).
+func repairRecordOf(t *testing.T, r *lossRig, id int64) (reason string, tries int) {
+	t.Helper()
+	if err := r.pool.QueryRow(t.Context(), `select coalesce(give_up_reason, ''), deliveries from intake_failures
+		where consumer = $1 and origin = 'repair' and stream_seq = $2 and stored_at <> $3`, r.name, id, unreadAt).Scan(&reason, &tries); err != nil {
+		t.Fatalf("read the repair record of event %d: %v", id, err)
+	}
+	return reason, tries
+}
+
+// A log that answers only reads near its start is down as far as the repair can tell, however its
+// first event reads: the gap is kept with no record, the failure named at each try, and it closes
+// once the log answers. Dispatch answers every read of events 1 to 4 and fails every read reaching
+// past event 4, past the log's end among them; once it answers again, the repair applies events 5
+// to 8 and gives nothing up. A repair that judged the log by its first event gave up part after
+// part of ids past the log's end.
+func TestALogThatAnswersOnlyNearItsStartKeepsTheGapWithNoRecord(t *testing.T) {
+	t.Parallel()
+	r := newLossRig(t)
+	r.spec.NakDelay, r.spec.NakDelayCap = 20*time.Millisecond, 50*time.Millisecond
+	r.spec.GiveUpDeliveries, r.spec.GiveUpAfter = 1, time.Nanosecond
+	losePastThree(t, r, seqWrites())
+	var answering atomic.Bool
+	r.spec.ReadDispatchLog = func(ctx context.Context, after int64, limit int) ([]json.RawMessage, error) {
+		if !answering.Load() && after+int64(limit) > 4 {
+			return nil, fmt.Errorf("Dispatch answered 503 for the page of its log after event %d", after)
+		}
+		return r.h.log(ctx, after, limit)
+	}
+	defer runConsumers(t, r.open(t), seqWrites())()
+	const failed = "intake: coverage repair failed; the gap remains open and the repair is tried again"
+	testwait.WithinPolling(t, testwait.Bounded(t, 20*time.Second, 5*time.Second), 20*time.Millisecond, "three tries of the repair, or a record", func() bool {
+		return strings.Count(r.logs.String(), failed) >= 3 || len(runRecords(t, r)) != 0
+	})
+	if got := runRecords(t, r); len(got) != 0 {
+		t.Fatalf("run records = %v, want none: no read past event 4 answers, so the log is down as far as the repair can tell", got)
+	}
+	if open := openGaps(t, r.pool, r.name); open != 1 {
+		t.Fatalf("open gaps = %d, want the gap kept while the log answers no read past event 4", open)
+	}
+	answering.Store(true)
+	testwait.WithinPolling(t, testwait.Bounded(t, 20*time.Second, 5*time.Second), 50*time.Millisecond, "the gap closed", func() bool {
+		return openGaps(t, r.pool, r.name) == 0
+	})
+	if got := runRecords(t, r); len(got) != 0 {
+		t.Fatalf("run records = %v, want none once the log answers", got)
+	}
+	if note, givenUp := latestGap(t, r.pool, r.name); givenUp {
+		t.Fatalf("the gap closed as given up, note %q; want it closed with every lost event applied", note)
+	}
+	if got := sortedWrites(t, r.pool); !slices.Equal(got, numbers(1, 9)) {
+		t.Fatalf("applied %v, want events 1 to 9", got)
+	}
+}
+
+// Every run record holds a run one read of the log serves: a replay reads its run in one read, and
+// Dispatch serves at most a page (dispatch.HTTPClient.EventLogPage refuses more). Events 5 to 1010
+// are unreadable, a run the search measures longer than a page: the repair gives it up as 5-1004
+// and 1005-1010, and once the log answers, a replay of each ends without failing, event 5 to 8
+// applied.
+func TestEveryRunRecordHoldsARunOneReadServes(t *testing.T) {
+	t.Parallel()
+	r := newLossRig(t)
+	r.spec.NakDelay, r.spec.NakDelayCap = 20*time.Millisecond, 50*time.Millisecond
+	r.spec.GiveUpDeliveries, r.spec.GiveUpAfter = 1, time.Nanosecond
+	losePastThree(t, r, seqWrites())
+	for id := int64(1011); id <= 1015; id++ {
+		r.h.put(id, "CAPTURE-3", r.h.issueEvent(id, "CAPTURE-3", time.Now()))
+	}
+	broken := &brokenLog{h: r.h, from: 5, to: 1010}
+	r.spec.ReadDispatchLog = broken.read
+	stop := runConsumers(t, r.open(t), seqWrites())
+	closed := testwait.Holds(testwait.Bounded(t, 30*time.Second, 10*time.Second), 50*time.Millisecond, func() bool {
+		return openGaps(t, r.pool, r.name) == 0
+	})
+	stop()
+	want := map[string]bool{fmt.Sprintf("dispatch-log:5-%d", 4+repairPage): true, fmt.Sprintf("dispatch-log:%d-1010", 5+repairPage): true}
+	if got := runRecords(t, r); !closed || !equalRecords(got, want) {
+		t.Fatalf("gap closed %t, run records %v; want it closed with %v: a run is given up a page at a time", closed, got, want)
+	}
+	broken.from, broken.to = 0, 0
+	for subject := range want {
+		answer, err := giveUpsOf(t, r.pool, r.spec, seqWrites()).Replay(t.Context(), record.IntakeSelector{ID: runGiveUpID(t, r, subject)}, "operator")
+		if err != nil || len(answer.Replayed) != 1 || answer.Replayed[0].Outcome == ReplayFailed {
+			t.Fatalf("the replay of %s answered %+v (%v), want it to end: its run is one read of the log", subject, answer, err)
+		}
+	}
+	if got := sortedWrites(t, r.pool); len(got) < 9 || !slices.Equal(got[:9], numbers(1, 9)) {
+		t.Fatalf("applied %v, want events 1 to 9 first, events 5 to 8 by the replay", got)
+	}
+}
+
+// No part of a run starts past the first event the stream holds past the gap: beyond it the repair
+// reads only for an event Dispatch published late, and a search fooled by reads far past the log's
+// end would give up part after part of ids the log does not hold. Dispatch fails every read
+// reaching past event 4 that starts below id 1<<20, and answers those above it, as a log may answer
+// reads far past its end apart from the rest: the repair gives up the part 5-1004, which starts
+// below event 9, and then keeps the gap, saying why, rather than give up a part past it.
+func TestNoPartOfARunStartsPastTheGapsEnd(t *testing.T) {
+	t.Parallel()
+	r := newLossRig(t)
+	r.spec.NakDelay, r.spec.NakDelayCap = 20*time.Millisecond, 50*time.Millisecond
+	r.spec.GiveUpDeliveries, r.spec.GiveUpAfter = 1, time.Nanosecond
+	losePastThree(t, r, seqWrites())
+	const far = 1 << 20
+	r.spec.ReadDispatchLog = func(ctx context.Context, after int64, limit int) ([]json.RawMessage, error) {
+		if after < far && after+int64(limit) > 4 {
+			return nil, fmt.Errorf("Dispatch answered 503 for the page of its log after event %d", after)
+		}
+		return r.h.log(ctx, after, limit)
+	}
+	defer runConsumers(t, r.open(t), seqWrites())()
+	const kept = "event 9 is the first event the stream holds past the gap"
+	testwait.WithinPolling(t, testwait.Bounded(t, 20*time.Second, 5*time.Second), 20*time.Millisecond, "two tries kept the gap, or a second part", func() bool {
+		return strings.Count(r.logs.String(), kept) >= 2 || len(runRecords(t, r)) > 1
+	})
+	want := map[string]bool{fmt.Sprintf("dispatch-log:5-%d", 4+repairPage): true}
+	if got := runRecords(t, r); !equalRecords(got, want) {
+		t.Fatalf("run records = %v, want %v: no part starts past event 9", got, want)
+	}
+	if open := openGaps(t, r.pool, r.name); open != 1 {
+		t.Fatalf("open gaps = %d, want the gap kept", open)
+	}
+	requireLogLine(t, r.logs, "intake: coverage repair failed; the gap remains open and the repair is tried again", kept)
+}
+
+// A repair gives up at once an event of this project that does not decode, rather than holding the
+// gap, and Dispatch's fetch with it, until the bound: its bytes are what every try reads. Under the
+// production bound, with event 6 undecodable as the log holds it, the gap closes with event 6 given
+// up as undecodable on its own record and events 4, 5, 7 and 8 applied.
+func TestARepairGivesUpAtOnceAnEventThatDoesNotDecode(t *testing.T) {
+	t.Parallel()
+	r := newLossRig(t)
+	r.spec.NakDelay, r.spec.NakDelayCap = 50*time.Millisecond, 200*time.Millisecond
+	r.spec = productionBound(r.spec)
+	losePastThree(t, r, seqWrites())
+	r.h.put(6, "CAPTURE-3", undecodableIssueEvent(6))
+	defer runConsumers(t, r.open(t), seqWrites())()
+	if !testwait.Holds(testwait.Bounded(t, 20*time.Second, 5*time.Second), 50*time.Millisecond, func() bool {
+		return openGaps(t, r.pool, r.name) == 0
+	}) {
+		t.Fatalf("the gap is still open, want it closed with event 6 given up at once; logs:\n%s", r.logs)
+	}
+	if reason, tries := repairRecordOf(t, r, 6); reason != string(record.GiveUpUndecodable) || tries != 1 {
+		t.Fatalf("event 6's record holds give-up %q after %d tries; want it given up as undecodable at its first", reason, tries)
+	}
+	if got := sortedWrites(t, r.pool); !slices.Equal(got, []string{"1", "2", "3", "4", "5", "7", "8", "9"}) {
+		t.Fatalf("applied %v, want events 1 to 9 but event 6", got)
+	}
 }

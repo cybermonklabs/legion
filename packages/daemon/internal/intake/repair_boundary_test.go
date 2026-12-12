@@ -124,7 +124,7 @@ func TestRepairGiveUpKeepsAttemptsAcrossRestart(t *testing.T) {
 	// answers the context's error instead of hanging the package to its timeout.
 	repairCtx, cancel := context.WithTimeout(ctx, testwait.Bounded(t, 30*time.Second, 30*time.Second))
 	defer cancel()
-	outcome, err := consumers.repairDispatchEvent(repairCtx, message.Consumer, event, raw, []Handler{handler})
+	outcome, err := consumers.repairDispatchEvent(repairCtx, message.Consumer, consumers.repairItemOf(event, raw), []Handler{handler})
 	if err != nil || outcome != repairGivenUp {
 		t.Fatalf("repair = %v, %v after %d handler runs; want the event given up", outcome, err, calls)
 	}

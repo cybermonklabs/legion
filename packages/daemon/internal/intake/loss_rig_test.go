@@ -118,8 +118,12 @@ func issueSubject(key string) string {
 	return "notifications.dispatch.issue." + key + ".issue.updated"
 }
 
-// log is the global log: the events after after, in id order, at most limit.
+// log is the global log: the events after after, in id order, at most limit. It refuses the reads
+// Dispatch's client refuses (dispatch.HTTPClient.EventLogPage), more than a page among them.
 func (h *dispatchHistory) log(_ context.Context, after int64, limit int) ([]json.RawMessage, error) {
+	if after < 0 || limit < 1 || limit > repairPage {
+		return nil, fmt.Errorf("read Dispatch event log: after %d and limit %d are invalid", after, limit)
+	}
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	h.afters = append(h.afters, after)

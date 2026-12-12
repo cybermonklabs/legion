@@ -31,9 +31,14 @@ module: packages/daemon
   consumer would apply (decoded as its live delivery is) and close the gap as given up, never skip
   it in silence.
   GitHub gaps use the daemon's start read, counting a pull request GitHub answers 404 or 410 for as
-  covered. Never give a Dispatch gap up while no read of its log answers: its events would be lost
-  with no record; back off and keep the gate shut. Give up only a failing event, or the whole run
-  of events a failing page narrows to, each with its own record that counts its tries.
+  covered. Never give a Dispatch gap up while no read of its log past the failing events answers:
+  its events would be lost with no record; back off and keep the gate shut. Judge that by a read
+  past the run, never by the log's first event, which answers through a partial outage and fails
+  for one bad event. Give up only a failing event, or the run of events a failing page narrows to,
+  each with its own record that counts its tries: a run longer than a page in parts of a page, since
+  a replay reads its run in one read, and no part starting past the first Dispatch event the stream
+  holds after the gap. Give up at once a stored event that does not decode: every try reads the
+  same bytes.
   A GitHub repair that keeps failing is given up, and the state shows the given-up gap for a day.
   A Dispatch gap with no event cursor stops intake; the restart's boot listing and catch-up cover it.
 - Start a durable's fetch and register its stop under the mutex that closes its gate: a gap closed

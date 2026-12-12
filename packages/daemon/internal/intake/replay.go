@@ -174,15 +174,13 @@ func (g *GiveUps) replayOne(ctx context.Context, given record.IntakeFailure, cal
 		if run, ok := unreadableRunOf(given); ok {
 			return g.replayUnreadableRun(ctx, given, run, caller)
 		}
-		payload := given.Payload
 		var event repairEvent
-		if err := json.Unmarshal(payload, &event); err != nil {
+		if err := json.Unmarshal(given.Payload, &event); err != nil {
 			return g.failed(ctx, replayed, err)
 		}
-		kind, key := event.kind(g.spec.Project)
-		decoded, err = storedDispatchFact(g.spec, kind, key, payload)
-		if err != nil && kind == foreignKind {
-			// Another project's event that does not decode is no fact here (repairDispatchEvent).
+		var fact bool
+		decoded, fact, err = repairFactOf(g.spec, g.repairItemOf(event, given.Payload))
+		if err == nil && !fact {
 			return g.noFact(ctx, replayed, caller)
 		}
 	} else {
@@ -223,17 +221,17 @@ func (g *GiveUps) replayOne(ctx context.Context, given record.IntakeFailure, cal
 
 // replayUnreadableRun replays given, the record of run, events of Dispatch's global log no read of
 // which answered (unreadableRunMessage). It reads the run alone — one read of the ids the run
-// holds, never the pages past it, so an event above the run that the log still cannot read does
-// not fail this replay — and applies each of its events but the last as the repair does, each in a
-// transaction of its own that leaves the record open (applyRepairEvent), then replays the last as a
-// record of that one event, whose close the record takes (replayOne). An event an earlier replay
-// applied is a duplicate by its mark; an issue event older than an issue event of its issue the
-// daemon applied is skipped, as the repair skips it (repairItem.superseded); an event of this
-// project that does not decode is given up on its own record at the bound and passed over, as a
-// failing repaired event is, wherever it sits in the run: a last event that applies nothing is
-// given up first, and the event before it closes the run's record. A read that fails, and an event
-// whose apply fails, leave the record open with that error; a run whose every event is gone,
-// skipped or given up is no fact.
+// holds, at most a page (readLogPage gives no record a longer run), never the pages past it, so an
+// event above the run that the log still cannot read does not fail this replay — and applies each
+// of its events but the last as the repair does, each in a transaction of its own that leaves the
+// record open (applyRepairEvent), then replays the last as a record of that one event, whose close
+// the record takes (replayOne). An event an earlier replay applied is a duplicate by its mark; an
+// issue event older than an issue event of its issue the daemon applied is skipped, as the repair
+// skips it (repairItem.superseded); an event of this project that does not decode is given up on
+// its own record at once and passed over, as a repaired one is, wherever it sits in the run: a
+// last event that applies nothing is given up first, and the event before it closes the run's
+// record. A read that fails, and an event whose apply fails, leave the record open with that
+// error; a run whose every event is gone, skipped or given up is no fact.
 func (g *GiveUps) replayUnreadableRun(ctx context.Context, given record.IntakeFailure, run unreadableRun, caller string) ReplayedGiveUp {
 	replayed := ReplayedGiveUp{ID: given.ID, Consumer: given.Consumer, StreamSeq: given.StreamSeq}
 	page, err := g.spec.ReadDispatchLog(ctx, run.after, int(run.through-run.after))
@@ -306,9 +304,10 @@ func (g *GiveUps) appliedIssueSeqs(ctx context.Context, items []repairItem) (map
 
 // applyRepairEvent applies item, an event of a run a replay read again, as a repair applies it
 // (repairFactOf, applyStored), in a transaction of its own that leaves given's record open. An
-// event that is no fact here applies nothing. An event of this project that does not decode, and
-// one whose apply fails, is noted on its own repair record and given up at the bound, as a failing
-// repaired event is (noteRepairFailure): it then answers no error, and the replay goes on past it.
+// event that is no fact here applies nothing. An event of this project that does not decode is
+// noted on its own repair record and given up at once, and one whose apply fails is given up at
+// the bound, as a repaired event is (noteRepairFailure): a given-up event answers no error, and
+// the replay goes on past it.
 func (g *GiveUps) applyRepairEvent(ctx context.Context, given record.IntakeFailure, item repairItem) error {
 	decoded, fact, err := repairFactOf(g.spec, item)
 	if err == nil && !fact {
@@ -327,9 +326,6 @@ func (g *GiveUps) applyRepairEvent(ctx context.Context, given record.IntakeFailu
 		}
 		err = outcome.err
 	}
-	message := record.IntakeMessage{Project: g.spec.Project, Consumer: given.Consumer, Origin: record.IntakeOriginRepair,
-		Subject: fmt.Sprintf("dispatch-log:%d", item.event.ID), StreamSeq: uint64(item.event.ID), StoredAt: item.event.CreatedAt,
-		Payload: item.raw, EventSource: "dispatch", EventID: DispatchEventID(item.event.ID)}
 	attempt, givenUp, readErr := repairAttempt(ctx, g.pool, g.spec.Project, given.Consumer, uint64(item.event.ID), item.event.CreatedAt)
 	if readErr != nil {
 		return readErr
@@ -337,7 +333,7 @@ func (g *GiveUps) applyRepairEvent(ctx context.Context, given record.IntakeFailu
 	if givenUp {
 		return nil
 	}
-	gaveUp, writeErr := noteRepairFailure(ctx, g.pool, g.spec, message, attempt, err)
+	gaveUp, writeErr := noteRepairFailure(ctx, g.pool, g.spec, repairEventMessage(g.spec.Project, given.Consumer, item), attempt, err)
 	if writeErr != nil {
 		return writeErr
 	}

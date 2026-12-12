@@ -94,8 +94,9 @@ func LatestOpenedIntakeEpoch(ctx context.Context, tx pg.Tx, consumer string) (In
 		where consumer = $1 and opened_at is not null order by epoch desc limit 1`, consumer)
 }
 
-func oneIntakeEpoch(ctx context.Context, tx pg.Tx, statement, consumer string) (IntakeEpoch, bool, error) {
-	epoch, err := scanIntakeEpoch(tx.QueryRow(ctx, pg.Read(statement, consumer)))
+// oneIntakeEpoch reads the one epoch statement selects with args, and false for none.
+func oneIntakeEpoch(ctx context.Context, tx pg.Tx, statement string, args ...any) (IntakeEpoch, bool, error) {
+	epoch, err := scanIntakeEpoch(tx.QueryRow(ctx, pg.Read(statement, args...)))
 	if errors.Is(err, pg.ErrNoRows) {
 		return IntakeEpoch{}, false, nil
 	}
@@ -210,13 +211,9 @@ func ResolveIntakeGap(ctx context.Context, tx pg.Tx, consumer string, epoch int6
 // LatestGivenUpIntakeGap reads the consumer's gap given up most recently, if it was resolved at
 // since or later.
 func LatestGivenUpIntakeGap(ctx context.Context, tx pg.Tx, consumer string, since time.Time) (IntakeEpoch, bool, error) {
-	epoch, err := scanIntakeEpoch(tx.QueryRow(ctx, pg.Read(`select `+intakeEpochColumns+` from intake_epochs
+	return oneIntakeEpoch(ctx, tx, `select `+intakeEpochColumns+` from intake_epochs
 		where consumer = $1 and gap_given_up and gap_resolved_at >= $2 order by gap_resolved_at desc, epoch desc limit 1`,
-		consumer, since)))
-	if errors.Is(err, pg.ErrNoRows) {
-		return IntakeEpoch{}, false, nil
-	}
-	return epoch, err == nil, err
+		consumer, since)
 }
 
 // UnresolvedIntakeGaps returns each unresolved gap of the selected consumers in epoch order.
