@@ -529,6 +529,20 @@ func (p *protocolStream) toBoundary(data []byte) int {
 
 // wrote records the next piece of a client's stream, which reached the server.
 func (p *protocolStream) wrote(piece []byte) {
+	p.lines(piece, func(line []byte) {
+		switch operation(line) {
+		case "CONNECT":
+			p.connected = true
+		case "PING":
+			p.pings++
+		}
+	})
+}
+
+// lines reads piece, the next bytes of the stream, and hands whole each control line it reads
+// whole, LF included, before it passes over the message that follows the line, if any
+// (payloadAfter). A stream that cannot be read is read no further (broken).
+func (p *protocolStream) lines(piece []byte, whole func(line []byte)) {
 	for len(piece) > 0 && p.broken == nil {
 		if p.payload > 0 {
 			taken := min(p.payload, len(piece))
@@ -536,17 +550,12 @@ func (p *protocolStream) wrote(piece []byte) {
 			piece = piece[taken:]
 			continue
 		}
-		rest, whole := p.read(piece)
+		rest, done := p.read(piece)
 		piece = rest
-		if !whole {
+		if !done {
 			return
 		}
-		switch operation(p.line) {
-		case "CONNECT":
-			p.connected = true
-		case "PING":
-			p.pings++
-		}
+		whole(p.line)
 		p.payload, p.broken = payloadAfter(p.line, p.fromServer)
 		p.line = p.line[:0]
 	}
@@ -623,7 +632,7 @@ func payloadAfter(line []byte, fromServer bool) (int, error) {
 	arguments := len(fields) - 1
 	switch op := strings.ToUpper(string(fields[0])); {
 	case !fromServer && (op == "PUB" || op == "HPUB"):
-		_, size, err := messageLine(line)
+		_, _, size, err := messageLine(line)
 		if err != nil {
 			return 0, err
 		}
