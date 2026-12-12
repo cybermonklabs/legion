@@ -38,9 +38,17 @@ func wantScopes() map[string][]scopeCase {
 	one := func(fact Fact, want treelock.Scope) []scopeCase { return []scopeCase{{fact: fact, want: want}} }
 	return map[string][]scopeCase{
 		// The ten pull request events, each by its repository and number.
-		"PullRequestOpened":           one(PullRequestOpened{Repo: scopeRepo, Number: 7}, pr),
-		"PullRequestSynchronized":     one(PullRequestSynchronized{Repo: scopeRepo, Number: 7}, pr),
-		"PullRequestReview":           one(PullRequestReview{Repo: scopeRepo, Number: 7}, pr),
+		"PullRequestOpened":       one(PullRequestOpened{Repo: scopeRepo, Number: 7}, pr),
+		"PullRequestSynchronized": one(PullRequestSynchronized{Repo: scopeRepo, Number: 7}, pr),
+		// A review takes its pull request's tree; an approval runs exclusive: the review App's
+		// approval moves its issue out of reviewing, which reads across trees (the load cell's
+		// smoke at 27e85b77: each such approval refused under its tree, "needs exclusive").
+		"PullRequestReview": {
+			{name: "a comment", fact: PullRequestReview{Repo: scopeRepo, Number: 7, State: "commented"}, want: pr},
+			{name: "a change request", fact: PullRequestReview{Repo: scopeRepo, Number: 7, State: "changes_requested"}, want: pr},
+			{name: "an approval", fact: PullRequestReview{Repo: scopeRepo, Number: 7, State: "approved"}, want: exclusive},
+			{name: "an approval in GitHub's case", fact: PullRequestReview{Repo: scopeRepo, Number: 7, State: "APPROVED"}, want: exclusive},
+		},
 		"PullRequestChecks":           one(PullRequestChecks{Repo: scopeRepo, Number: 7}, pr),
 		"PullRequestMergeability":     one(PullRequestMergeability{Repo: scopeRepo, Number: 7}, pr),
 		"PullRequestMergeStateUnread": one(PullRequestMergeStateUnread{Repo: scopeRepo, Number: 7}, pr),
@@ -68,7 +76,16 @@ func wantScopes() map[string][]scopeCase {
 		"DefectReport":     one(DefectReport{Issue: scopeIssue}, issue),
 		"DefectWithdrawal": one(DefectWithdrawal{Issue: scopeIssue}, issue),
 		"Handover":         one(Handover{Issue: scopeIssue}, issue),
-		"DispatchIssue":    one(DispatchIssue{Key: scopeIssue}, issue),
+		// An update of an issue at work that carries the legion label takes its tree; an update
+		// that shows the issue accepted or not carrying the label is a cue whose read of the steps
+		// resting on it crosses trees (workflow's readBasisOnCue), so it runs exclusive.
+		"DispatchIssue": {
+			{name: "a labelled issue at work", fact: DispatchIssue{Key: scopeIssue, Status: "in_progress", HandedOver: true}, want: issue},
+			{name: "a labelled issue in todo", fact: DispatchIssue{Key: scopeIssue, Status: "todo", HandedOver: true}, want: issue},
+			{name: "an issue without the label", fact: DispatchIssue{Key: scopeIssue, Status: "in_progress"}, want: exclusive},
+			{name: "a labelled issue Dispatch shows done", fact: DispatchIssue{Key: scopeIssue, Status: "done", HandedOver: true}, want: exclusive},
+			{name: "a labelled issue Dispatch shows in retro", fact: DispatchIssue{Key: scopeIssue, Status: "retro", HandedOver: true}, want: exclusive},
+		},
 		// An artifact event reads the steps of other roots resting on the document (exclusive).
 		"DispatchArtifact":          one(DispatchArtifact{Key: scopeIssue}, exclusive),
 		"GateAboveDispatch":         one(GateAboveDispatch{Read: DispatchArtifact{Key: scopeIssue}}, issue),
