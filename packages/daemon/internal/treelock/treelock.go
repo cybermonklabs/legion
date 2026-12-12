@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
@@ -35,18 +36,33 @@ type PullRequestRef struct {
 	Number int
 }
 
+// HeadRef names the head branch of every pull request recorded on it in a repository. A branch
+// can hold several pull requests, of one tree or of several, so a head resolves to the tree of
+// each recorded pull request on it, and to LGT03 where none is recorded.
+type HeadRef struct{ Repo, Branch string }
+
+// BaseRef names a branch whose open pull requests a scope may read across trees
+// (ProjectReadOfBase): the base a linked head's push moves, since that push is also the base push
+// of its branch.
+type BaseRef struct{ Repo, Branch string }
+
 // Scope is what a write locks: its mode, and for KindTrees what it names, which the take resolves
 // to tree roots (legion_tree_scope).
 type Scope struct {
 	Kind                                  Kind
 	Issues, OptionalIssues, Trees, Claims []string
 	PullRequests                          []PullRequestRef
+	Heads                                 []HeadRef
+	Base                                  *BaseRef
+	// unfenced is SharedUnfencedForTests: the shared barrier with no write fence and no read
+	// fence.
+	unfenced bool
 }
 
 // needsResolve is whether the scope names something other than tree roots, which a take reads
-// the issues, pull requests or claims to resolve.
+// the issues, pull requests, heads or claims to resolve.
 func (s Scope) needsResolve() bool {
-	return len(s.Issues) != 0 || len(s.OptionalIssues) != 0 || len(s.PullRequests) != 0 || len(s.Claims) != 0
+	return len(s.Issues) != 0 || len(s.OptionalIssues) != 0 || len(s.PullRequests) != 0 || len(s.Claims) != 0 || len(s.Heads) != 0
 }
 
 // Exclusive is the scope of a write that crosses trees: the barrier exclusive.
@@ -72,6 +88,26 @@ func ForClaims(tokens ...string) Scope { return Scope{Kind: KindTrees, Claims: t
 // an unknown claim gives none.
 func ForIssueIfRecorded(issue string) Scope {
 	return Scope{Kind: KindTrees, OptionalIssues: []string{issue}}
+}
+
+// ForPullRequestHead is the scope of a push to branch, the head branch of a pull request an
+// issue links in repo: the tree of every pull request recorded on that head, or LGT03 where none
+// is. The push is also the base push of branch in baseRepo, the repository GitHub sent it in, so
+// the scope allows that base's read of its open pull requests (ProjectReadOfBase); a write that
+// read leads to on a pull request of another tree trips the write fence.
+func ForPullRequestHead(repo, branch, baseRepo string) Scope {
+	return Scope{Kind: KindTrees, Heads: []HeadRef{{Repo: repo, Branch: branch}}, Base: &BaseRef{Repo: baseRepo, Branch: branch}}
+}
+
+// SharedUnfencedForTests is the shared barrier with no tree key, no write fence and no read
+// fence: what a fact would run under if the fences and the exclusive scopes were gone. A test's
+// control runs a fact under it to show what an order kept by the exclusive barrier keeps. It
+// panics outside a test binary, so production can never take it.
+func SharedUnfencedForTests() Scope {
+	if !testing.Testing() {
+		panic("treelock: SharedUnfencedForTests outside a test binary")
+	}
+	return Scope{Kind: KindNone, unfenced: true}
 }
 
 var (
@@ -122,8 +158,10 @@ type allowReadKey struct{}
 
 // hold is a transaction's one successful take: its mode and the roots it resolved.
 type hold struct {
-	kind  Kind
-	roots []string
+	kind     Kind
+	roots    []string
+	base     *BaseRef
+	unfenced bool
 }
 
 // covers is whether the hold has the key of every root.
@@ -173,7 +211,7 @@ func (h *Held) Mark() bool { return h.taken != nil }
 // Rewind forgets a take made after mark: a savepoint rolled back to releases what it took.
 func (h *Held) Rewind(mark bool) {
 	if !mark && h.taken != nil {
-		endFlight(h.taken.kind)
+		endFlight(h.taken.kind, h.taken.roots)
 		h.taken = nil
 	}
 }
@@ -230,6 +268,9 @@ func Take(ctx context.Context, tx pgx.Tx, scope Scope) error {
 		if scope.Kind == KindExclusive {
 			return ErrNeedsExclusive
 		}
+		if current.unfenced {
+			return runAfterTake(ctx, scope, current.roots)
+		}
 		roots := scope.Trees
 		if scope.needsResolve() {
 			if roots, err = resolve(ctx, tx, scope); err != nil {
@@ -254,13 +295,21 @@ func Take(ctx context.Context, tx pgx.Tx, scope Scope) error {
 		if err != nil {
 			return err
 		}
-		if err := tx.QueryRow(ctx, "select legion_take_trees($1, $2::text[], $3::text[], $4::text[], $5::text[], $6::int[], $7::text[])",
-			h.project, scope.Issues, scope.OptionalIssues, scope.Trees, repos, numbers, scope.Claims).Scan(&roots); err != nil {
+		headRepos, headBranches := headArgs(scope.Heads)
+		if err := tx.QueryRow(ctx, "select legion_take_trees($1, $2::text[], $3::text[], $4::text[], $5::text[], $6::int[], $7::text[], $8::text[], $9::text[])",
+			h.project, scope.Issues, scope.OptionalIssues, scope.Trees, repos, numbers, scope.Claims, headRepos, headBranches).Scan(&roots); err != nil {
 			return fmt.Errorf("take tree barrier and keys: %w", err)
 		}
+		if scope.unfenced {
+			// The test-only scope clears the fence legion_take_trees set, so no row write is
+			// refused.
+			if _, err := tx.Exec(ctx, "select set_config('legion.fence', '', true)"); err != nil {
+				return fmt.Errorf("clear the write fence: %w", err)
+			}
+		}
 	}
-	h.taken = &hold{kind: scope.Kind, roots: roots}
-	startFlight(scope.Kind)
+	h.taken = &hold{kind: scope.Kind, roots: roots, base: scope.Base, unfenced: scope.unfenced}
+	startFlight(scope.Kind, roots)
 	return runAfterTake(ctx, scope, roots)
 }
 
@@ -294,14 +343,25 @@ func pullRequestArgs(refs []PullRequestRef) ([]string, []int32, error) {
 	return repos, numbers, nil
 }
 
+// headArgs is heads as the two parallel arrays legion_tree_scope takes.
+func headArgs(heads []HeadRef) ([]string, []string) {
+	repos := make([]string, len(heads))
+	branches := make([]string, len(heads))
+	for i, head := range heads {
+		repos[i], branches[i] = head.Repo, head.Branch
+	}
+	return repos, branches
+}
+
 func resolve(ctx context.Context, tx pgx.Tx, scope Scope) ([]string, error) {
 	repos, numbers, err := pullRequestArgs(scope.PullRequests)
 	if err != nil {
 		return nil, err
 	}
+	headRepos, headBranches := headArgs(scope.Heads)
 	var roots []string
-	err = tx.QueryRow(ctx, "select legion_tree_scope($1::text[], $2::text[], $3::text[], $4::text[], $5::int[], $6::text[])",
-		scope.Issues, scope.OptionalIssues, scope.Trees, repos, numbers, scope.Claims).Scan(&roots)
+	err = tx.QueryRow(ctx, "select legion_tree_scope($1::text[], $2::text[], $3::text[], $4::text[], $5::int[], $6::text[], $7::text[], $8::text[])",
+		scope.Issues, scope.OptionalIssues, scope.Trees, repos, numbers, scope.Claims, headRepos, headBranches).Scan(&roots)
 	return roots, err
 }
 
@@ -322,7 +382,7 @@ func RequireTrees(ctx context.Context, tx pgx.Tx, roots ...string) error {
 	if h == nil || h.taken == nil {
 		return Take(ctx, tx, Exclusive())
 	}
-	if h.taken.kind == KindExclusive || h.taken.covers(roots) {
+	if h.taken.kind == KindExclusive || h.taken.unfenced || h.taken.covers(roots) {
 		return nil
 	}
 	return ErrNeedsExclusive
@@ -353,17 +413,34 @@ func RequireIssues(ctx context.Context, tx pgx.Tx, issues ...string) error {
 	return RequireTrees(ctx, tx, roots...)
 }
 
-// ProjectRead is ErrNeedsExclusive under a KindTrees or KindNone hold and nil otherwise, and nil
-// under a context AllowProjectRead marked: a project-wide read of tree state needs the exclusive
-// barrier.
+// ProjectRead guards a read of tree state across the whole project: ErrNeedsExclusive under a
+// tree scope or no tree, so the runner reads it again under the exclusive barrier; nil under the
+// exclusive barrier, with nothing taken, under a context AllowProjectRead marked, and under
+// SharedUnfencedForTests.
 func ProjectRead(ctx context.Context) error {
 	if reason, _ := ctx.Value(allowReadKey{}).(string); reason != "" {
 		return nil
 	}
-	if h := HeldOf(ctx); h != nil && h.taken != nil && h.taken.kind != KindExclusive {
+	if h := HeldOf(ctx); h != nil && h.taken != nil && h.taken.kind != KindExclusive && !h.taken.unfenced {
 		return ErrNeedsExclusive
 	}
 	return nil
+}
+
+// ProjectReadOfBase guards the read of the open pull requests on base branch of repo: nil where
+// the held scope names that base (ForPullRequestHead's Base, the repository compared without
+// case), and ProjectRead otherwise. The read crosses trees, so the writes it leads to on a pull
+// request of a tree the scope does not hold trip the write fence (LGT01), and the merge-state
+// read a shared fact owes for a pull request it moves onto that base or reopens on it is asked
+// in the same write (workflow's putPullRequest), so a pull request this read missed is read after
+// both commit.
+func ProjectReadOfBase(ctx context.Context, repo, branch string) error {
+	if h := HeldOf(ctx); h != nil && h.taken != nil {
+		if base := h.taken.base; base != nil && strings.EqualFold(base.Repo, repo) && base.Branch == branch {
+			return nil
+		}
+	}
+	return ProjectRead(ctx)
 }
 
 // AllowProjectRead is ctx under which ProjectRead allows a project-wide read for reason, which the

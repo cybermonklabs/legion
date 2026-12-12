@@ -1,0 +1,109 @@
+package intake
+
+import (
+	"sync/atomic"
+	"testing"
+
+	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
+)
+
+// ScopeOf is the barrier and keys fact's transaction takes (treelock.Take, through ApplyFact):
+// the project barrier in shared mode and the keys of the trees the fact names, or the barrier in
+// exclusive mode.
+//
+//   - A pull request event (the ten types that name a pull request by its repository and number)
+//     takes the tree of that pull request's issue. A pull request that is not recorded raises
+//     LGT03 at the take, and the fact runs exclusive.
+//   - A push to an issue's branch (claim.BranchIssue) takes that issue's tree, or no tree where the
+//     issue is not recorded, since no recorded pull request is then on the branch and the push
+//     writes nothing.
+//   - Any other push is a push to the head branch of a pull request an issue links (decodePush):
+//     it takes the tree of every pull request recorded on that head, or runs exclusive where none
+//     is (LGT03). It is also the base push of that branch (workflow's push), so the scope allows
+//     that base's read of the open pull requests on it; a stacked pull request of another tree
+//     trips the write fence and the push runs again exclusive.
+//   - A listener's report of a role message takes the tree of the claim it names, or no tree where
+//     no claim of that token is recorded.
+//   - A fact that names its issue (IssueOf) takes that issue's tree; an unrecorded issue raises
+//     LGT03 and the fact runs exclusive.
+//   - Every other fact runs exclusive: the admission passes and the facts whose own transaction
+//     runs one (the end of a root's boot catch-up, CatchUpApplied, among them, though it names its
+//     root), the rank read and its expiry, a base push, an adoption, the boot and the daemon's own
+//     sweeps. The daemon package's TestNoTreeScopedFactTypeFallsBack applies one fact of each type
+//     and fails naming a type that falls back from the tree scope this function gives it.
+//
+// A fact that writes outside the trees it holds, or reads tree state across the project, under a
+// shared scope is refused by the fences and runs again exclusive (store.TransactScoped).
+func ScopeOf(fact Fact) treelock.Scope {
+	if override := scopeOverride.Load(); override != nil {
+		if scope, ok := (*override)(fact); ok {
+			return scope
+		}
+	}
+	switch f := fact.(type) {
+	case PullRequestOpened:
+		return pullRequestScope(f.Repo, f.Number)
+	case PullRequestSynchronized:
+		return pullRequestScope(f.Repo, f.Number)
+	case PullRequestReview:
+		return pullRequestScope(f.Repo, f.Number)
+	case PullRequestChecks:
+		return pullRequestScope(f.Repo, f.Number)
+	case PullRequestMergeability:
+		return pullRequestScope(f.Repo, f.Number)
+	case PullRequestMergeStateUnread:
+		return pullRequestScope(f.Repo, f.Number)
+	case PullRequestReviewRequests:
+		return pullRequestScope(f.Repo, f.Number)
+	case PullRequestMerged:
+		// Its handler tells every open pull request based on the merged branch, of any tree, of the
+		// merge (workflow's tellBaseMerged), reading them across the project.
+		return treelock.Exclusive()
+	case PullRequestClosed:
+		return pullRequestScope(f.Repo, f.Number)
+	case PullRequestDequeued:
+		return pullRequestScope(f.Repo, f.Number)
+	case Push:
+		if issue, ok := claim.BranchIssue(f.Branch); ok {
+			return treelock.ForIssueIfRecorded(issue)
+		}
+		return treelock.ForPullRequestHead(f.Repo, f.Branch, f.BaseRepository())
+	case ListenerWake:
+		if f.Kind == ListenerWakeRole {
+			return treelock.ForClaims(f.Role)
+		}
+		return treelock.Exclusive()
+	case CatchUpApplied:
+		// Its own transaction runs admission's promotion pass (admit's passFact), which reads the
+		// whole project.
+		return treelock.Exclusive()
+	case DispatchArtifact:
+		// Its handler reads every step of another root that rests on the document (workflow's
+		// basisArtifact), across the project.
+		return treelock.Exclusive()
+	}
+	if issue, ok := IssueOf(fact); ok {
+		return treelock.ForIssues(issue)
+	}
+	return treelock.Exclusive()
+}
+
+func pullRequestScope(repo string, number int) treelock.Scope {
+	return treelock.ForPullRequests(treelock.PullRequestRef{Repo: repo, Number: number})
+}
+
+// scopeOverride is the test seam UseScopeOverride sets; nil in production.
+var scopeOverride atomic.Pointer[func(Fact) (treelock.Scope, bool)]
+
+// UseScopeOverride makes ScopeOf answer override's scope for each fact override accepts, until
+// the returned restore runs. A test's control runs a fact under a scope its type does not get (an
+// exclusive push, a shared unfenced pass). It panics outside a test binary, so production can
+// never set it.
+func UseScopeOverride(override func(Fact) (treelock.Scope, bool)) (restore func()) {
+	if !testing.Testing() {
+		panic("intake: UseScopeOverride outside a test binary")
+	}
+	previous := scopeOverride.Swap(&override)
+	return func() { scopeOverride.Store(previous) }
+}

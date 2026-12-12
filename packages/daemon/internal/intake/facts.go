@@ -3657,20 +3657,26 @@ func LookIDLine(id string) string {
 // fact commits through store.TransactScoped, so a fact whose commit's reply is lost is reported by
 // what the store says of it.
 //
-// A fact runs under the project barrier held exclusive (treelock.Exclusive), so the facts of a
-// project apply one at a time: handlers read and rewrite whole records, and admission's slots span
-// every tree, so two facts in flight together would each act on what the other is about to change.
-// The runner takes the pool's fact gate (store.Pool.FactGate) before it asks the pool for a
-// connection, and releases it at the fact's COMMIT, as the first of its commit hooks, so the facts
-// of one process wait for each other outside the pool rather than each on a connection of its own,
-// and a fact whose ctx ends while it waits for the gate leaves the line holding nothing. A fact
-// applied inside a transaction already open on ctx joins that transaction and takes no gate:
-// taking one there could wait on the very fact whose transaction it joins. The hooks a handler asks
-// to run before the next fact (OnCommitBeforeNextFact) run within that release, before the gate is
-// released. A fact whose commit's outcome the store cannot say releases the gate when the runner
-// returns, without waiting for the store's answer, and its commit hooks, those among them, wait for
-// that answer; the hooks a handler registered for that outcome (pg.OnCommitOutcomeUnknown), which
-// the runner's transaction runs before it returns, run while the fact still holds the gate.
+// A fact runs under the scope of what it names (ScopeOf): the project barrier in shared mode and
+// the keys of its trees, so facts of different trees apply at the same time and facts of one tree
+// one at a time, or the barrier in exclusive mode for a fact that spans trees (an admission pass,
+// an adoption, a base push), which waits for every shared fact and holds back every later one. A
+// shared fact whose handlers write a row of a tree it does not hold, or read tree state across
+// the project, is refused by the fences (LGT01, treelock.ProjectRead) and runs again exclusive,
+// which is how every fact ran before scopes; so a scope that names too little costs a second run,
+// never a wrong write. The runner takes the pool's fact gate (store.Pool.FactGate), shared or
+// exclusive as the scope is, before it asks the pool for a connection, and releases it at the
+// fact's COMMIT, as the first of its commit hooks, so the facts of one process wait for each other
+// outside the pool rather than each on a connection of its own, and a fact whose ctx ends while it
+// waits for the gate leaves the line holding nothing. A fact applied inside a transaction already
+// open on ctx joins that transaction and takes no gate: taking one there could wait on the very
+// fact whose transaction it joins; its scope must be held already, else the open transaction's
+// runner runs it again exclusive. The hooks a handler asks to run before the next fact
+// (OnCommitBeforeNextFact) run within that release, before the gate is released. A fact whose
+// commit's outcome the store cannot say releases the gate when the runner returns, without
+// waiting for the store's answer, and its commit hooks, those among them, wait for that answer;
+// the hooks a handler registered for that outcome (pg.OnCommitOutcomeUnknown), which the runner's
+// transaction runs before it returns, run while the fact still holds the gate.
 //
 // Before anything else, source, eventID and every string fact carries are given through the
 // store's own rule (storetext.Text, storetext.Strings), so MarkProcessed, settleObserved and every
@@ -3688,13 +3694,23 @@ func LookIDLine(id string) string {
 // no connection and no barrier. The context they answer carries what they read into the gate
 // and the transaction. A fact that joins a transaction already open on ctx is read by none.
 func ApplyFact(ctx context.Context, pool store.TxPool, source, eventID string, fact Fact, handlers ...Handler) (Result, error) {
+	result, _, err := applyFact(ctx, pool, source, eventID, fact, handlers...)
+	return result, err
+}
+
+// applyFact is ApplyFact, and also answers whether the transaction that committed wrote the fact's
+// processed_events mark and kept it: false for a duplicate, and for a fact whose mark the same
+// transaction removed (Unspent, a refused production check report). The consumers count a message
+// applied by it, after the commit (unfinished's applied).
+func applyFact(ctx context.Context, pool store.TxPool, source, eventID string, fact Fact, handlers ...Handler) (Result, bool, error) {
 	source, eventID, fact = storetext.Text(source), storetext.Text(eventID), storetext.Strings(fact)
 	if !pg.CommitScoped(ctx) {
 		ctx = readFact(ctx, pool, fact, handlers)
 	}
 	var result Result
-	if err := store.TransactScoped(ctx, pool, fmt.Sprintf("apply fact %s/%s (%T)", source, eventID, fact), treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
-		result = Result{}
+	var marked bool
+	if err := store.TransactScoped(ctx, pool, fmt.Sprintf("apply fact %s/%s (%T)", source, eventID, fact), ScopeOf(fact), func(ctx context.Context, tx pgx.Tx) error {
+		result, marked = Result{}, false
 		firstSeen, err := record.NewStore().MarkProcessed(ctx, tx, source, eventID)
 		if err != nil {
 			return err
@@ -3744,26 +3760,30 @@ func ApplyFact(ctx context.Context, pool store.TxPool, source, eventID string, f
 		// unmarked again: a PlanGiven applies whatever its mark (factApplies), and its mark from a
 		// give taken stays, for a release before, which reads the give as one applied.
 		_, report := fact.(CheckReport)
+		marked = firstSeen
 		if firstSeen && ((report && result.Refusal != nil) || result.Unspent) {
 			if err := record.NewStore().ForgetProcessed(ctx, tx, source, eventID); err != nil {
 				return err
 			}
+			marked = false
 		}
 		return closeReplayed(ctx, tx, record.IntakeApplied)
 	}); err != nil {
-		return Result{}, err
+		return Result{}, false, err
 	}
-	return result, nil
+	return result, marked, nil
 }
 
-// OnCommitBeforeNextFact runs fn once ctx's fact has committed and before the next fact of the
-// process can take the pool's gate: ApplyFact runs it within the release of the fact's gate, its
-// first commit hook (pg.OnCommitBeforeRelease), while every hook of pg.OnCommit runs after that
-// release, when the next fact may already hold the gate and the barrier. So what fn records in
-// memory is there for the next fact to read under the barrier. A transaction that holds no gate
-// runs fn as a hook of pg.OnCommit. A commit whose outcome was unknown runs it late, with the rest
-// of its hooks, after the next fact may have taken the gate, so fn must be safe to run late as
-// every commit hook must; what the next fact must read in that case is registered with
+// OnCommitBeforeNextFact runs fn once ctx's fact has committed and before any later exclusive
+// fact of the process can take the pool's gate: ApplyFact runs it within the release of the fact's
+// gate, its first commit hook (pg.OnCommitBeforeRelease), while every hook of pg.OnCommit runs
+// after that release. An exclusive holder of the gate waits for every shared holder to leave, so
+// what fn records in memory is there for every later exclusive fact to read under the barrier;
+// shared facts already inside the gate may run before it. Its users record what only admission
+// passes read, and every pass runs exclusive, so that is the order they need. A transaction that
+// holds no gate runs fn as a hook of pg.OnCommit. A commit whose outcome was unknown runs it late,
+// with the rest of its hooks, after the next fact may have taken the gate, so fn must be safe to
+// run late as every commit hook must; what the next fact must read in that case is registered with
 // pg.OnCommitOutcomeUnknown, which runs before ApplyFact releases the gate. It holds the gate while
 // it runs, so it does no I/O and waits on nothing.
 func OnCommitBeforeNextFact(ctx context.Context, fn func()) {
@@ -3859,17 +3879,19 @@ var errFoundUnmarked = errors.New("the fact's id was found unmarked")
 
 // recordDuplicate does for a fact of source's eventID that Applied read as applied what ApplyFact
 // does for a duplicate, and runs no handler: no Reader reads the fact and no Apply applies it, so
-// a delivered Dispatch fact already recorded is not read back (readDispatchFact). It runs, as
-// ApplyFact does, through store.TransactScoped under the exclusive barrier, and in that one
-// transaction finds the id marked (MarkProcessed answers it not first seen), records the stream
-// position ctx carries (recordStreamPosition) and closes the replay ctx carries as already applied
-// (closeReplayed). It answers whether it found the id marked. A committed processed_events row goes
-// away only inside the transaction of the fact that marked it (ApplyFact, ForgetProcessed), so an
-// id Applied read is still marked here; one found unmarked all the same rolls the transaction back,
-// its mark with it, and answers false, for the caller to handle the fact as one not applied.
+// a delivered Dispatch fact already recorded is not read back (readDispatchFact). It runs through
+// store.TransactScoped under the shared barrier and no tree (treelock.None): it writes only the
+// fact mark, the stream position and the replay's close, none of them a row of a tree, so it
+// waits on no tree and only for an exclusive fact. In that one transaction it finds the id marked
+// (MarkProcessed answers it not first seen), records the stream position ctx carries
+// (recordStreamPosition) and closes the replay ctx carries as already applied (closeReplayed). It
+// answers whether it found the id marked. A committed processed_events row goes away only inside
+// the transaction of the fact that marked it (ApplyFact, ForgetProcessed), so an id Applied read
+// is still marked here; one found unmarked all the same rolls the transaction back, its mark with
+// it, and answers false, for the caller to handle the fact as one not applied.
 func recordDuplicate(ctx context.Context, pool store.TxPool, source, eventID string) (bool, error) {
 	source, eventID = storetext.Text(source), storetext.Text(eventID)
-	err := store.TransactScoped(ctx, pool, "record duplicate fact "+source+"/"+eventID, treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
+	err := store.TransactScoped(ctx, pool, "record duplicate fact "+source+"/"+eventID, treelock.None(), func(ctx context.Context, tx pgx.Tx) error {
 		firstSeen, err := record.NewStore().MarkProcessed(ctx, tx, source, eventID)
 		if err != nil {
 			return err
