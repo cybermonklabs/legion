@@ -28,5 +28,9 @@ rather than failing the step by name. `Build this tree as the previous build`, i
 `dispatch-two-builds-same` job, runs the same script over the tree and carries the same 37
 minutes.
 
+`Build the basebuild unit's base release` runs the same script over the basebuild unit's pin,
+`BASE_COMMIT`, so it has the same arithmetic. No run has measured it yet, and like the two Bazel
+steps that build the earlier releases it carries 34 minutes of the job's 45.
+
 Both builds are restored and never saved here: `.github/workflows/ci-caches.yaml#dispatch-builds`
 job builds them and saves them on a push to main, under the keys these restores read.

@@ -228,7 +228,7 @@ case "$mode" in
   build)
     : "${SHA:?"SHA must name this run's commit (github.sha)"}"
     # KEEP's shape, which an entry's key needs for its last 40 hex to be the commit it built.
-    shape='^dispatch-(previous|first-rollout)-build-[A-Za-z0-9]+-[A-Za-z0-9]+-'
+    shape='^dispatch-(previous|first-rollout|base)-build-[A-Za-z0-9]+-[A-Za-z0-9]+-'
     shape+='[0-9a-f]{64}-[0-9a-f]{40}$'
     if ! [[ $KEEP =~ $shape ]]; then
       echo "::error::the kept key does not have the shape dispatch-builds gives it, so nothing is deleted" >&2
