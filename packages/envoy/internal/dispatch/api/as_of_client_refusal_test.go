@@ -83,6 +83,11 @@ func (row clientRefusalRow) message() string {
 	return clientRefusalMessages[row.client]
 }
 
+// skillScenariosUserAgent is the program and pi-legion package release sent by
+// packages/pi-legion/scripts/skill-scenarios/production-dispatch.ts (SKILL_SCENARIOS_USER_AGENT).
+// Keep this served-client fixture in sync with that value and packages/pi-legion/package.json.
+const skillScenariosUserAgent = "legion-skill-scenarios/18.14.1"
+
 // clientRefusalInventory is one row per User-Agent header: each form of each plugin (the plugin's
 // own, its hooks' and its dispatch command's) at the first release that named itself (21.39.0,
 // 6.39.0), the release below its first fixed one, its first fixed release and a later one; Bun's
@@ -141,6 +146,7 @@ var clientRefusalInventory = []clientRefusalRow{
 	{classServed, "Mozilla/5.0", false, "", ""},
 	{classServed, "", false, "", ""},
 	{classServed, "dispatch-client/1.4.2", false, "", ""},
+	{classServed, skillScenariosUserAgent, false, "", ""},
 	{classServed, "dispatch/21.39.0 (@acme/release-tools)", false, "", ""},
 	// A plugin's form whose release does not read as three numbers.
 	{classServed, "pi-envoy/main", false, "pi-envoy", "plugin"},
@@ -406,8 +412,9 @@ func TestEachRefusedFormIsRefusedOnOneRouteAndServedOutsideThem(t *testing.T) {
 }
 
 // TestTheFirstFixedReleaseOfEachPluginIsServedAtACut: each form of each plugin at its first fixed
-// release reads each of the six reads at the cut as a read with no User-Agent does: 200, naming
-// the cut, and naming absent the members that read names, the unknown kind among them.
+// release, and the skill-scenarios capture program, read each of the six reads at the cut as a read
+// with no User-Agent does, via both as_of and a cut token: 200, naming the cut, and naming absent
+// the members that read names, the unknown kind among them.
 func TestTheFirstFixedReleaseOfEachPluginIsServedAtACut(t *testing.T) {
 	t.Parallel()
 	w := newClientRefusalWorld(t, "ACRD", nil)
@@ -420,23 +427,34 @@ func TestTheFirstFixedReleaseOfEachPluginIsServedAtACut(t *testing.T) {
 	if len(fixed) != 8 {
 		t.Fatalf("the inventory holds %d first fixed releases, want one for each of the 8 forms", len(fixed))
 	}
-	for _, read := range w.reads() {
-		reference := w.readAtCut(t, "", read.target)
-		if problem := w.servedAtCutProblem(reference, read.kind); problem != "" {
-			t.Fatalf("%s with no User-Agent at the cut: %s", read.route, problem)
-		}
-		want := absentPointers(reference.header.Get(contracts.DispatchAsOfAbsentHeader))
-		for _, row := range fixed {
-			answer := w.readAtCut(t, row.header, read.target)
-			if problem := w.servedAtCutProblem(answer, read.kind); problem != "" {
-				t.Errorf("%s with User-Agent %q, a first fixed release, at the cut: %s", read.route, row.header, problem)
-				continue
+	served := append(fixed, inventoryRow(t, skillScenariosUserAgent))
+	for _, source := range []struct {
+		name string
+		read func(t *testing.T, userAgent, target string) asOfAnswer
+	}{
+		{"as_of", w.readAtCut},
+		{"token", w.readWithCutToken},
+	} {
+		t.Run(source.name, func(t *testing.T) {
+			for _, read := range w.reads() {
+				reference := source.read(t, "", read.target)
+				if problem := w.servedAtCutProblem(reference, read.kind); problem != "" {
+					t.Fatalf("%s with no User-Agent at the cut: %s", read.route, problem)
+				}
+				want := absentPointers(reference.header.Get(contracts.DispatchAsOfAbsentHeader))
+				for _, row := range served {
+					answer := source.read(t, row.header, read.target)
+					if problem := w.servedAtCutProblem(answer, read.kind); problem != "" {
+						t.Errorf("%s with User-Agent %q (%s) at the cut: %s", read.route, row.header, row.class, problem)
+						continue
+					}
+					if got := absentPointers(answer.header.Get(contracts.DispatchAsOfAbsentHeader)); !slices.Equal(got, want) {
+						t.Errorf("%s with User-Agent %q at the cut names %q absent, want %q, what a read with no User-Agent names",
+							read.route, row.header, got, want)
+					}
+				}
 			}
-			if got := absentPointers(answer.header.Get(contracts.DispatchAsOfAbsentHeader)); !slices.Equal(got, want) {
-				t.Errorf("%s with User-Agent %q at the cut names %q absent, want %q, what a read with no User-Agent names",
-					read.route, row.header, got, want)
-			}
-		}
+		})
 	}
 }
 

@@ -1,6 +1,10 @@
 import { afterEach, beforeAll, expect, test } from "bun:test";
 import { mkdir, readFile } from "node:fs/promises";
-import { DISPATCH_AS_OF_HEADER, DISPATCH_ASKS_HEADER } from "@legion/contracts/dispatch-api-limits";
+import {
+  DISPATCH_AS_OF_ABSENT_HEADER,
+  DISPATCH_AS_OF_HEADER,
+  DISPATCH_ASKS_HEADER,
+} from "@legion/contracts/dispatch-api-limits";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { loopbackHost } from "@legion/test-fixtures/loopback-host";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
@@ -102,9 +106,8 @@ function world(): Map<string, unknown> {
   return answers;
 }
 
-async function stage(dispatchReads: string[] = []) {
+async function stage(dispatchReads: string[] = [], answers = world()) {
   const directory = fresh();
-  const answers = world();
   const requested: { route: string; at: string | null; asks: string | null }[] = [];
   const server = Bun.serve({
     hostname: loopbackHost(),
@@ -118,9 +121,12 @@ async function stage(dispatchReads: string[] = []) {
       if (url.pathname === "/api/v1/projects/DEMO/plans") {
         return Response.json({ issues: [], total: 0 });
       }
-      return Response.json(answers.get(route) ?? [], {
-        headers: cut === null ? {} : { [DISPATCH_AS_OF_HEADER]: cut },
-      });
+      const answer = answers.get(route);
+      return answer instanceof Response
+        ? answer
+        : Response.json(answer ?? [], {
+            headers: cut === null ? {} : { [DISPATCH_AS_OF_HEADER]: cut },
+          });
     },
   });
   servers.push(server);
@@ -196,6 +202,128 @@ test("the stage captures each followed document's blocks and each followed issue
   expect(requested.some(({ route }) => route.includes("ancestor-document/text"))).toBe(false);
   expect(requested.some(({ route }) => route.includes("file-21/text"))).toBe(false);
   expect(requested.some(({ route }) => route.startsWith("/api/v1/issues/DEMO-22"))).toBe(false);
+});
+
+// Catches an omitted historical kind refusing the issue, losing its other follow reads, or being
+// treated as a document or a file. The same issue's known document must still be followed.
+test("the stage keeps an issue's raw answer and other follow reads when an artifact kind is unknown", async () => {
+  const answers = world();
+  const issuePath = "/api/v1/issues/DEMO-21";
+  const absent = "/artifacts/*/kind, /artifacts/*/role";
+  const artifacts = [
+    { id: "unknown-21", slug: "old-md", name: "old.md", versions: [{ number: 1 }] },
+    document("art-21"),
+    document("file-21", "file"),
+  ];
+  const issueBody = `${JSON.stringify(
+    dispatchIssue("DEMO-21", "DEMO-20", {
+      artifacts,
+      last_seq: 17,
+      created_at: "2025-12-01T00:00:00Z",
+    }),
+    null,
+    2
+  )}\n`;
+  answers.set(
+    issuePath,
+    new Response(issueBody, {
+      headers: {
+        "content-type": "application/json",
+        [DISPATCH_AS_OF_HEADER]: at,
+        [DISPATCH_AS_OF_ABSENT_HEADER]: absent,
+        "x-unrelated": "not-captured",
+      },
+    })
+  );
+  answers.set(`${issuePath}/artifacts`, artifacts);
+  answers.set(`${issuePath}/events?after=7&limit=10`, []);
+  const { bundle, requested } = await stage([], answers);
+  expect(bundle.dispatch.find(({ path }) => path === issuePath)).toEqual({
+    path: issuePath,
+    status: 200,
+    contentType: "application/json",
+    asOfAbsent: absent,
+    body: issueBody,
+  });
+  for (const route of [
+    `${issuePath}/comments`,
+    `${issuePath}/asks`,
+    `${issuePath}/artifacts`,
+    `${issuePath}/events?after=7&limit=10`,
+    "/api/v1/issues/DEMO-20",
+    "/api/v1/issues/DEMO-1/asks",
+    "/api/v1/artifacts/art-21/text",
+    "/api/v1/artifacts/art-21/text?blocks=true",
+    "/api/v1/artifacts/file-21/versions/1",
+  ]) {
+    expect(requested.find((read) => read.route === route)?.at).toBe(at);
+    expect(bundle.dispatch.find((read) => read.path === route)).toMatchObject({
+      status: 200,
+      body: JSON.stringify(answers.get(route)),
+    });
+  }
+  expect(requested.some(({ route }) => route.includes("/unknown-21"))).toBe(false);
+  const legacyRead = {
+    path: "/api/v1/issues/DEMO-20",
+    status: 200,
+    contentType: "application/json",
+    body: JSON.stringify(answers.get("/api/v1/issues/DEMO-20")),
+  };
+  expect(bundle.dispatch.find(({ path }) => path === legacyRead.path)).toEqual(legacyRead);
+  const writes = new ReplayWrites(bundle.dispatch, { at }, parser);
+  const server = await dispatchReplayStandIn(fresh(), {
+    issueReadCounts: true,
+    reads: bundle.dispatch,
+    withheld: [],
+    at,
+    session: "ses-owner",
+    writes,
+    onFault(fault) {
+      throw new Error(fault.fault);
+    },
+  });
+  servers.push(server);
+  for (const query of ["", `?as_of=${encodeURIComponent(at)}`]) {
+    const replayed = await fetch(new URL(`${issuePath}${query}`, server.url));
+    expect(replayed.status).toBe(200);
+    expect(replayed.headers.get(DISPATCH_AS_OF_HEADER)).toBe(query === "" ? null : at);
+    expect(replayed.headers.get(DISPATCH_AS_OF_ABSENT_HEADER)).toBe(absent);
+    expect(await replayed.text()).toBe(issueBody);
+    const legacy = await fetch(new URL(`${legacyRead.path}${query}`, server.url));
+    expect(legacy.status).toBe(200);
+    expect(legacy.headers.get(DISPATCH_AS_OF_HEADER)).toBe(query === "" ? null : at);
+    expect(legacy.headers.get(DISPATCH_AS_OF_ABSENT_HEADER)).toBeNull();
+    expect(await legacy.text()).toBe(legacyRead.body);
+  }
+  const updated = await fetch(new URL(issuePath, server.url), {
+    method: "PATCH",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({
+      title: "The run's title",
+      actor: { kind: "session", id: "ses-owner" },
+    }),
+  });
+  expect(updated.status).toBe(200);
+  expect(updated.headers.get(DISPATCH_AS_OF_ABSENT_HEADER)).toBeNull();
+  expect(await updated.json()).toMatchObject({ title: "The run's title" });
+  const written = await fetch(new URL(`${issuePath}?as_of=${encodeURIComponent(at)}`, server.url));
+  expect(written.status).toBe(200);
+  expect(written.headers.get(DISPATCH_AS_OF_HEADER)).toBe(at);
+  expect(written.headers.get(DISPATCH_AS_OF_ABSENT_HEADER)).toBeNull();
+  expect(await written.json()).toMatchObject({ title: "The run's title" });
+});
+
+test.each([null, 42])("a historical artifact kind of %j still refuses the issue", (kind) => {
+  expect(() =>
+    caseWorldReads(input, [
+      {
+        path: "/api/v1/issues/DEMO-21",
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({ last_seq: 0, artifacts: [{ id: "invalid-kind", kind }] }),
+      },
+    ])
+  ).toThrow("Dispatch GET /api/v1/issues/DEMO-21 answered no issue");
 });
 
 // Catches companion reads being restricted to fixed planning keys instead of the turn's own reads.

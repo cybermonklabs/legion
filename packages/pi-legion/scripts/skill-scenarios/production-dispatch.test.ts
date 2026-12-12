@@ -5,6 +5,7 @@ import { bearerCredential } from "@legion/envoy-client/bearer";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { loopbackHost } from "@legion/test-fixtures/loopback-host";
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
+import pkg from "../../package.json";
 import {
   checkoutAbove,
   type DispatchCredentials,
@@ -108,7 +109,10 @@ test("no Dispatch configuration stops the run and names what is missing", async 
   );
 });
 
-test("a read is one GET with the bearer and nothing else", async () => {
+/** The headers a request sent, by lower-case name, as `Headers` keeps them. */
+const sentHeaders = (sent: Sent | undefined) => Object.fromEntries(new Headers(sent?.init.headers));
+
+test("a read is one GET with the bearer and the rig's own name, and follows no redirect", async () => {
   const { fetch, sent } = fakeFetch(() => json([{ id: "c1" }]));
   const dispatch = new ProductionDispatch(credentials, fetch, noSleep);
   expect(await dispatch.comments("ACME-1")).toEqual([{ id: "c1" }] as never);
@@ -117,10 +121,28 @@ test("a read is one GET with the bearer and nothing else", async () => {
   expect(sent[0]?.init.method).toBe("GET");
   expect(sent[0]?.init.body).toBeUndefined();
   expect(sent[0]?.init.redirect).toBe("manual");
-  expect(sent[0]?.init.headers).toEqual({
-    Accept: "application/json",
-    Authorization: `Bearer ${DISPATCH_TOKEN}`,
+  expect(sentHeaders(sent[0])).toEqual({
+    accept: "application/json",
+    authorization: `Bearer ${DISPATCH_TOKEN}`,
+    "user-agent": `legion-skill-scenarios/${pkg.version}`,
   });
+});
+
+test("a credential's own User-Agent does not replace the rig's name", async () => {
+  const bearer = bearerCredential(DISPATCH_TOKEN);
+  const naming: DispatchCredentials = {
+    url: "http://dispatch.test",
+    credential: {
+      ...bearer,
+      headers: async (...args: Parameters<typeof bearer.headers>) => ({
+        ...(await bearer.headers(...args)),
+        "User-Agent": "Bun/1.3.4",
+      }),
+    },
+  };
+  const { fetch, sent } = fakeFetch(() => json([]));
+  await new ProductionDispatch(naming, fetch, noSleep).comments("ACME-1");
+  expect(sentHeaders(sent[0])["user-agent"]).toBe(`legion-skill-scenarios/${pkg.version}`);
 });
 
 test("the issue list is one GET with no query, and a paged answer is refused", async () => {

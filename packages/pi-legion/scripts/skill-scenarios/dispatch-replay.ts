@@ -11,7 +11,10 @@
 import { appendFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { IDEMPOTENCY_KEY_HEADER } from "@legion/contracts/dispatch-api-constants";
-import { DISPATCH_AS_OF_HEADER } from "@legion/contracts/dispatch-api-limits";
+import {
+  DISPATCH_AS_OF_ABSENT_HEADER,
+  DISPATCH_AS_OF_HEADER,
+} from "@legion/contracts/dispatch-api-limits";
 import { goBlankPattern } from "@legion/contracts/go-blank";
 import { z } from "zod";
 import { readPaths } from "./approval-paths";
@@ -494,6 +497,9 @@ export async function dispatchReplayStandIn(directory: string, replay: DispatchR
         headers: {
           "content-type": answer.contentType,
           ...(namesCut ? { [DISPATCH_AS_OF_HEADER]: replay.at } : {}),
+          ...(answer.asOfAbsent === undefined
+            ? {}
+            : { [DISPATCH_AS_OF_ABSENT_HEADER]: answer.asOfAbsent }),
         },
       });
     }

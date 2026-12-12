@@ -494,11 +494,13 @@ const capturedAnswer = {
   // any other.
   status: z.number().int().min(200).max(499),
   contentType: z.string(),
+  // The exact Dispatch-As-Of-Absent header, when the captured answer named omitted members.
+  asOfAbsent: z.string().optional(),
 };
 /** One of a case's captured Dispatch answers: as the stage's capture records it, as the staged case
  * holds it, and as `captured-reads.json` quotes it. The path the CLI sends (ReadPath), the status
- * and content type Dispatch answered, and its body as text when it is UTF-8, else its bytes in
- * base64. */
+ * and content type Dispatch answered, its optional omission header, and its body as text when it
+ * is UTF-8, else its bytes in base64. Older captures name no omission header. */
 export const CapturedRead = z.union([
   z.strictObject({ ...capturedAnswer, body: z.string() }),
   z.strictObject({ ...capturedAnswer, bodyBase64: z.base64() }),
