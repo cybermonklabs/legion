@@ -1,6 +1,6 @@
 //go:build twobuild
 
-// The order of releases for an element a manifest stages: read in one release, created in a later
+// The release order for an element a manifest stages: read in one release, created in a later
 // one (twobuild_harness_test.go holds the previous build this reads).
 
 package main
