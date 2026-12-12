@@ -1470,6 +1470,14 @@ func TestEveryWriteToolsSchemaTakesOnlyWhatItsRouteTakes(t *testing.T) {
 				_ = response.Body.Close()
 				var refusal errorBody
 				_ = json.Unmarshal(answer.Bytes(), &refusal)
+				if response.StatusCode == http.StatusBadRequest && refusal.Code == "GOING_INPUT" &&
+					goingUnsendable(spec.Name, set.arguments) != "" {
+					// The one call the bar can never send that Do answers with a refusal rather
+					// than an error, as the catalogue's contract states: remove_external_link
+					// (GoingCaller.Do).
+					answered["never sent, by design"]++
+					continue
+				}
 				if response.StatusCode < http.StatusMultipleChoices {
 					answered["2xx"]++
 					continue

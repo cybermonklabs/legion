@@ -6,7 +6,7 @@ package contracts
 import "encoding/json"
 
 var tool_dispatch_list_ask_followers = dispatchToolEntry{
-	next: &tool_dispatch_decline_ask,
+	next: &tool_dispatch_list_comment_followers,
 	tool: DispatchTool{
 		Name:        "dispatch_list_ask_followers",
 		Description: "List the sessions that follow an ask, whom its answer and its replies reach.",

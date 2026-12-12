@@ -491,10 +491,14 @@ func TestAPromptResultNamesTheDeliveryItsRequestIDCarries(t *testing.T) {
 	}
 	p.send(shimwire.AgentEnd{})
 	p.send(shimwire.PromptResult{ID: "a-request-no-prompt-carried", AgentInvoked: true})
+	p.send(shimwire.PromptResult{ID: frame.ID, AgentInvoked: true, Status: "completed"})
+	p.send(shimwire.PromptResult{ID: frame.ID, AgentInvoked: true, Status: "aborted"})
 	p.send(shimwire.PromptResult{ID: frame.ID, AgentInvoked: true})
 	p.send(shimwire.PromptResult{ID: frame.ID, AgentInvoked: false, Error: &shimwire.PromptError{Message: "no model"}})
 	want := []Event{
 		TurnEnd{Claim: testClaim},
+		PromptResult{Claim: testClaim, DeliveryID: "delivery-1", AgentInvoked: true, Status: "completed"},
+		PromptResult{Claim: testClaim, DeliveryID: "delivery-1", AgentInvoked: true, Status: "aborted"},
 		PromptResult{Claim: testClaim, DeliveryID: "delivery-1", AgentInvoked: true},
 		PromptResult{Claim: testClaim, DeliveryID: "delivery-1", Error: "no model", Outcome: runtime.OutcomeNoTurnRun},
 	}
@@ -527,7 +531,7 @@ func TestATurnThatEndedInAProviderErrorStillReportsItsResult(t *testing.T) {
 		"\"sessionSettled\":true}\n")
 	for _, want := range []Event{
 		TurnEnd{Claim: testClaim},
-		PromptResult{Claim: testClaim, DeliveryID: "delivery-1", AgentInvoked: true, Error: "429 Too Many Requests",
+		PromptResult{Claim: testClaim, DeliveryID: "delivery-1", AgentInvoked: true, Status: "error", Error: "429 Too Many Requests",
 			Retryable: true, HTTPStatus: 429, Provider: "anthropic", Model: "claude-opus-4-5"},
 	} {
 		if got := h.next(); got != want {
@@ -562,7 +566,7 @@ func TestAPromptResultCarriesItsCodeToTheSupervisor(t *testing.T) {
 		`"error":{"message":"503 cyber_policy: synthetic refusal text","provider":"openai","model":"gpt-5.5","retryable":false,"code":"cyber_policy","httpStatus":503}}` + "\n")
 	for _, want := range []Event{
 		TurnEnd{Claim: testClaim},
-		PromptResult{Claim: testClaim, DeliveryID: "delivery-1", AgentInvoked: true, Error: "503 cyber_policy: synthetic refusal text",
+		PromptResult{Claim: testClaim, DeliveryID: "delivery-1", AgentInvoked: true, Status: "error", Error: "503 cyber_policy: synthetic refusal text",
 			HTTPStatus: 503, Provider: "openai", Model: "gpt-5.5", Code: "cyber_policy"},
 	} {
 		if got := h.next(); got != want {

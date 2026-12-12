@@ -3,7 +3,7 @@ import { gatedWriteRefusal } from "./api";
 import type { CommandContext, DispatchToolResult, ToolArguments } from "./context";
 import { withWriteRecipients } from "./results";
 
-/** The value of an argument a call names, or undefined for one it leaves out or names as "". */
+/** A path argument's value, or undefined when absent or explicitly empty. */
 function named(args: ToolArguments, name: string): unknown {
   const value = args[name];
   return value === undefined || value === "" ? undefined : value;
@@ -60,7 +60,7 @@ export async function callBoundRoute(
     });
   const query: Record<string, unknown> = {};
   for (const name of route.query ?? []) {
-    const value = named(args, name);
+    const value = args[name];
     if (value !== undefined) query[name] = value;
   }
   let body: Record<string, unknown> | undefined;
