@@ -1133,16 +1133,6 @@ type compactRun struct {
 	err error
 }
 
-// deliver gives the claim one task of the operator's own, which carries no phase.
-func (r *claimCompactionLive) deliver(token claim.Token, task string) {
-	r.t.Helper()
-	status, body := r.d.request(http.MethodPost, "/legion/v1/operator/claims/"+string(token)+"/deliver",
-		api.DeliverRequest{Task: task}, true)
-	if status != http.StatusOK {
-		r.t.Fatalf("deliver %q to %s = %d %s, want 200", task, token, status, body)
-	}
-}
-
 // answeredTurn gives the claim one task its stand-in answers, and waits for the turn to end with
 // the task retired. It is how a step puts turns in a session before compacting it — a session of
 // nothing has nothing to summarize — and how it clears a task a provider error kept.

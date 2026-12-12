@@ -108,7 +108,8 @@ var podUpdateStart = time.Date(2026, 10, 29, 9, 0, 0, 0, time.UTC)
 // phase entry the claim was last given work of (supervise.Claim.GivenEntry), which a start weighs
 // against the entry its role's phases row names (workflow.OwedEntry); agent is the role whose own
 // token the claim holds where that is not role, as a claim that took another role since it was
-// made does.
+// made does; secret is the secret its registration was issued, whose hash the claim is seeded with
+// (capabilityOf), so a call its process makes through the API authenticates, and none where empty.
 type podUpdateRole struct {
 	role        claim.Role
 	state       supervise.ClaimState
@@ -126,6 +127,7 @@ type podUpdateRole struct {
 	serving     uint64
 	given       int64
 	agent       claim.Role
+	secret      string
 }
 
 // readyWorker is the ordinary case: a registered worker of the issue's pod, on this daemon's
@@ -258,6 +260,9 @@ func newPodUpdateRigWith(t *testing.T, opts podUpdateRigOptions, roles ...podUpd
 			Generation: 1, State: role.state, PluginContract: role.contract, SuspendedBy: role.suspendedBy,
 			ServingGeneration: role.serving, GivenEntry: role.given,
 		}
+		if role.secret != "" {
+			c.CapabilityHash = capabilityOf(role.secret)
+		}
 		if role.session {
 			c.Session = "ses_" + string(role.role)
 			c.SessionFile = "/sessions/" + string(role.role) + ".jsonl"
@@ -346,11 +351,14 @@ func newPodUpdateRigWith(t *testing.T, opts podUpdateRigOptions, roles ...podUpd
 		// read the roles a pod lacks through it (runtime.IssuePodRoles).
 		Runtime: swept, Conns: conns, Store: st, Specs: recordSpecs{read: w.recordedIssue}, Clock: clock, Log: quietLogger(),
 		// The store's read of a launch's activity report, as openSupervision wires it: what a
-		// relaunch records the background work it ended from (supervise's recordEnd).
-		ClaimActivity:  st.ClaimActivity,
-		Limits:         supervise.Limits{LaunchFailures: 2, PromptFailures: 2, PromptRetires: 2},
-		Timeouts:       supervise.Timeouts{Boot: time.Second, RegistrationIntervals: 2, RPC: time.Second, Probe: time.Second, Stop: time.Second, LaunchBackoff: time.Millisecond},
-		PluginContract: api.DaemonAPIVersion(),
+		// relaunch records the background work it ended from (supervise's recordEnd), and what the
+		// replacement hold reads. Its write is the one a stale claim's report takes through the
+		// machine (supervise.RequestActivity).
+		ClaimActivity:    st.ClaimActivity,
+		PutClaimActivity: st.PutClaimActivity,
+		Limits:           supervise.Limits{LaunchFailures: 2, PromptFailures: 2, PromptRetires: 2},
+		Timeouts:         supervise.Timeouts{Boot: time.Second, RegistrationIntervals: 2, RPC: time.Second, Probe: time.Second, Stop: time.Second, LaunchBackoff: time.Millisecond},
+		PluginContract:   api.DaemonAPIVersion(),
 		// This daemon can relaunch a stale process onto a plugin, as the supervision's own plan
 		// says it can: a registration's relaunch and its refusal are decided by this field alone
 		// (staleRegistration), and a rig that left it false would accept every stale registration
@@ -2599,6 +2607,9 @@ func TestStalePluginLeavesAClaudeWorkerAloneUnderKubernetesAndRelaunchesItUnderT
 			)
 			rig.s.cfg.Runtime = config.Runtime{Name: tc.runtimeName}
 			rig.s.cfg.WorkerBackends = map[claim.Role]runtime.Backend{claim.RoleImplementer: runtime.BackendClaude}
+			for _, role := range tc.relaunched {
+				rig.reportsNothingRunning(role)
+			}
 			claims, err := rig.sup.EveryClaimOfProject(rig.ctx)
 			if err != nil {
 				t.Fatalf("read the claims for the sweep: %v", err)

@@ -40,6 +40,8 @@ bun_test(
         "//packages/pi-envoy:reads_scripts_e2e_lib_shell",
         "//packages/pi-legion:reads_scripts_e2e_lib",
         "//packages/test-fixtures:srcs",
+        "//scripts:daemon-contract-order.sh",
+        "//scripts:daemon-contract.sh",
         "//scripts:e2e_files",
     ],
     directory = "",
@@ -134,6 +136,7 @@ exports_files(
     [
         "dispatch-read.sh",
         "pack-plugin.sh",
+        "stale-plugin-interruption.fixture.json",  # keep
         "step-models-check.ts",
     ],
     visibility = [

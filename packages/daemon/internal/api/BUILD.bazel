@@ -4,6 +4,7 @@ load("//bazel/go:srcs.bzl", "go_srcs")  # keep
 go_library(
     name = "api",
     srcs = [
+        "activity.go",
         "agentactions.go",
         "agentdoor.go",
         "answers.go",
@@ -73,6 +74,7 @@ go_library(
         "contract_20261208050656_unread-merger-completion.go",
         "contract_20261209115026_watched-workflows-alert-route.go",
         "contract_20261209150614_retired-merger-retries.go",
+        "contract_20261210095826_stale-plugin-drain.go",
         "contract_20261211120656_retired-activity.go",
         "contracts.go",
         "controller.go",
@@ -317,6 +319,7 @@ go_test(
         "shaped_answers_test.go",
         "slots_reading_test.go",
         "spawn_pod_wait_test.go",
+        "stale_drain_test.go",
         "stale_plugin_test.go",
         "stall_record_test.go",
         "state_blocked_test.go",

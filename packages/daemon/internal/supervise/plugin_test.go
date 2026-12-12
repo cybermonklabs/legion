@@ -32,6 +32,7 @@ func TestAStalePluginRelaunchesTheClaimChargingNothing(t *testing.T) {
 			stale := h.locator()
 			h.m.deps.PluginContract = 25
 
+			h.reportActivity()
 			if err := h.handle(StalePlugin{Claim: h.token}); err != nil {
 				t.Fatalf("StalePlugin while %s = %v, want nil", state, err)
 			}
@@ -193,6 +194,7 @@ func TestAStalePluginRefusedByTheLaunchPathChangesNothing(t *testing.T) {
 	}
 	h.wantCalls("Resume", 0)
 
+	h.reportActivity()
 	if err := h.handle(StreamTurnEnd{Claim: h.token}); !errors.Is(err, treelifecycle.ErrCleanupReserved) {
 		t.Fatalf("the held relaunch refused by the launch path = %v, want the reservation's wait", err)
 	}

@@ -231,9 +231,17 @@ func (s *server) promptAgentsList() []string {
 // ready and sends the first task; the daemon queues none for an issue of another project, whose
 // rows only that project's daemon runs. A queue the daemon could not write refuses the ready with
 // 503, so no task goes before the publication is queued, and the plugin tries the ready again.
+//
+// A claim on another plugin contract than this daemon's is served here as any other, and a body
+// the route cannot decode is refused 400 naming why, from it as from anyone. The plugin stops its
+// process on a 4xx answer to the boot's ready, as it does on one to its registration, and the
+// automatic refresh of such a claim waits for the work its process reported
+// (supervise.ReplacementHold), so a refused ready would end the very work the refresh waits for.
+// The ready changes no work: the machine holds a stale claim's task back from its process
+// (supervise's staleRefusesClaim, sendPending).
 func (s *server) ready(w http.ResponseWriter, r *http.Request) {
 	var req claim.ReadyRequest
-	if !s.readBody(w, r, &req, s.claimSecretCheck) || !s.requireFields(w, r,
+	if !s.readBody(w, r, &req, nil) || !s.requireFields(w, r,
 		field{"claimToken", string(req.ClaimToken)}, field{"sessionId", req.SessionID}, field{"secret", req.Secret},
 	) || !s.requireGeneration(w, r, req.Generation) {
 		return
@@ -241,9 +249,6 @@ func (s *server) ready(w http.ResponseWriter, r *http.Request) {
 	m, _, ok := s.authenticated(req.ClaimToken, req.Secret)
 	if !ok {
 		s.writeAnswer(w, r, AnswerRefusal, claim.InvalidSecret.Status, claim.InvalidSecret)
-		return
-	}
-	if s.refuseIfStaleClaim(w, r, m.Claim()) {
 		return
 	}
 	ctx, decided := s.decision(r, req.ClaimToken)
@@ -473,66 +478,6 @@ func (s *server) turnOutcomeBySecret(w http.ResponseWriter, r *http.Request, cal
 		return "", nil, false
 	}
 	return caller.ClaimToken, m, true
-}
-
-// activity is a live role's session reporting what it is doing, after each of its turns and
-// whenever the report's content changes (INFRA-945), so the idle rule can decide whether the
-// session's pod may be released. It decides nothing about the claim, so it posts no request to
-// the claim's machine: the report is written onto the claim's row alone
-// (store.Store.PutClaimActivity, reached through Options.ClaimActivity), where a machine's own
-// write never carries it and a launch's write clears it, and where a report older than the one
-// recorded is dropped rather than written. It is written onto the launch whose secret
-// authenticated it — the generation read with the capability check — and nowhere else.
-//
-// A retired claim answers 409 CLAIM_RETIRED, even after its machine has left memory. Retirement
-// clears the capability, so after authentication fails the machine's state decides the refusal,
-// or the stored claim does when no machine exists. Other unknown claims and wrong secrets answer
-// claim.InvalidSecret; a stale plugin gets the stale-contract 409. A successful report answers
-// 204, as ready and exit do. A relaunch can move the claim on after the check, while the report
-// is on its way to the store, and what it is answered
-// then depends on when the store's statement began (store.Store.PutClaimActivity). One that began
-// after the launch's write committed finds no row at its launch and is refused with
-// claim.InvalidSecret too, since its secret was that launch's. One whose update waited behind the
-// row lock that write held writes nothing, since the update checks the generation again against
-// the row the launch committed, and answers 204, since the store answers from the row as the
-// statement found it. Neither is written onto the new launch. A report the daemon cannot write is
-// a 500 the session's next one replaces: a claim with no report after its last turn is never
-// released, so nothing lost here costs anything but a release.
-func (s *server) activity(w http.ResponseWriter, r *http.Request) {
-	var req claim.ActivityRequest
-	if !s.readBody(w, r, &req, s.claimSecretCheck) || !s.requireFields(w, r,
-		field{"claimToken", string(req.ClaimToken)}, field{"sessionId", req.SessionID}, field{"secret", req.Secret},
-	) {
-		return
-	}
-	if req.Activity.At.IsZero() {
-		s.refuse(w, r, http.StatusBadRequest, "activity.at is required")
-		return
-	}
-	m, held, ok := s.authenticated(req.ClaimToken, req.Secret)
-	if !ok {
-		s.refuseReportClaim(w, r, req.ClaimToken)
-		return
-	}
-	if s.refuseIfStaleClaim(w, r, m.Claim()) {
-		return
-	}
-	if s.claimActivity == nil {
-		s.refuse(w, r, http.StatusInternalServerError, "the daemon has no store to record session activity in")
-		return
-	}
-	known, err := s.claimActivity.PutClaimActivity(r.Context(), req.ClaimToken, held.Generation, req.Activity)
-	if err != nil {
-		s.logRequestFailure(r, err, "api: a session's activity report was not recorded", "claim", req.ClaimToken,
-			"session", req.SessionID)
-		s.refuse(w, r, http.StatusInternalServerError, "record session activity: "+err.Error())
-		return
-	}
-	if !known {
-		s.writeAnswer(w, r, AnswerRefusal, claim.InvalidSecret.Status, claim.InvalidSecret)
-		return
-	}
-	w.WriteHeader(http.StatusNoContent)
 }
 
 const claimRetired = "CLAIM_RETIRED"
@@ -797,9 +742,10 @@ func (s *server) refuseBadBody(w http.ResponseWriter, r *http.Request, err error
 // identityCheck is readBody's lenient fallback for a route family that has a caller to name: it
 // reads body's identity fields leniently (unknown fields ignored) and, when they authenticate a
 // caller whose recorded contract differs from this daemon's, writes the stale-plugin refusal and
-// reports true. A route with no stale identity (register, the operator routes, the
-// controller secret and GitHub-credential routes) passes no check: any undecodable body there
-// gets refuseBadBody.
+// reports true. A route with no stale identity (register, the operator routes, the controller
+// secret and GitHub-credential routes) passes no check, and neither do ready and activity, which
+// serve a stale claim: any undecodable body there gets refuseBadBody, from a stale caller as from
+// any other.
 type identityCheck func(w http.ResponseWriter, r *http.Request, body []byte) bool
 
 // readBody decodes the request's one JSON object strictly, refusing a member the route does not
@@ -857,7 +803,7 @@ func (s *server) readRegisterBody(w http.ResponseWriter, r *http.Request, into *
 // sweep would ever make it true. Only a new image moves such a worker's plugin, and the pod the
 // issue gets after its idle release is what brings one: a pod on an older image opens no update
 // round and keeps working (dispatch://INFRA-4754), so a refusal here would hold the worker's
-// grants, its handoff_complete and its ready for as long as its pod runs. The round term is
+// grants and its handoff_complete for as long as its pod runs. The round term is
 // there for the same reason read the other way: the round's whole point is that the worker
 // pushes its work before its process is replaced, and it cannot push without the daemon it
 // already speaks to, so while the round is open the daemon serves the claim on its previous
@@ -891,9 +837,9 @@ func (s *server) logStaleRefusal(r *http.Request, identityKey, identityValue str
 		"route", r.URL.Path, identityKey, identityValue, "pluginContract", got, "daemonApiVersion", DaemonAPIVersion())
 }
 
-// refuseIfStaleClaim is the claim-route refusal shape (ready, exit): the sentence-only refusal
-// naming both contracts, by way of claim.Refusal, which a claim route already answers with on any
-// other refusal.
+// refuseIfStaleClaim is the claim-route refusal shape (exit, the secret form of turn-outcome,
+// release-records, owed): the sentence-only refusal naming both contracts, by way of
+// claim.Refusal, which a claim route already answers with on any other refusal.
 func (s *server) refuseIfStaleClaim(w http.ResponseWriter, r *http.Request, c supervise.Claim) bool {
 	got, stale := s.staleClaim(c)
 	if !stale {
@@ -917,8 +863,9 @@ func (s *server) refuseIfStaleClaimFailure(w http.ResponseWriter, r *http.Reques
 	return true
 }
 
-// claimSecretCheck is readBody's identity check for ready and exit: {claimToken, secret},
-// authenticated exactly as authenticated does.
+// claimSecretCheck is readBody's identity check for the claim routes that refuse a stale caller
+// (exit, the secret form of turn-outcome, release-records, owed) and for ready-for-update:
+// {claimToken, secret}, authenticated exactly as authenticated does.
 func (s *server) claimSecretCheck(w http.ResponseWriter, r *http.Request, body []byte) bool {
 	var id struct {
 		ClaimToken claim.Token `json:"claimToken"`

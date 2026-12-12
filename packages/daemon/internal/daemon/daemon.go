@@ -2931,6 +2931,7 @@ func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, 
 		WorkingCopy:               p.workingCopy,
 		TreeClosable:              p.treeClosable,
 		ClaimActivity:             st.ClaimActivity,
+		PutClaimActivity:          st.PutClaimActivity,
 		TaskConfirmed:             p.taskConfirmed,
 		LaunchStarted:             p.launchStarted,
 		SessionLost:               p.sessionLost,
@@ -3556,16 +3557,30 @@ func (s *supervision) endPluginRounds(claims []supervise.Claim) {
 // it holds none of what the gate counts, and it is the one session an operator's own reading of a
 // running wave relies on. It is posted mid-turn as well, since its turn is never waited out
 // (refreshPlugin).
+//
+// A claim the replacement hold holds is posted with no credit too (supervise.ReplacementHold, read
+// once over the published claim with the store row's report merged in where the two are at the
+// same launch, withRowActivity): a claim in a turn, whose relaunch takes no wake until that turn's
+// end, where it asks the gate itself, and a claim whose process's report holds its refresh — a
+// report that names work of the process's own running, no report since its last turn began, or
+// none at all. Its machine reads the report again from the store and holds the refresh, so a
+// credit taken for it would be one of the K spent on a claim that raises nothing, while a settled
+// claim behind it waits a sweep. The pass reads the report for its pacing alone: the machine
+// decides from its own read.
+//
+// A pass that posts at least one claim writes one line naming its trigger and how many claims it
+// posted, with a credit and with none: the operator's sign that the lane still has claims, held
+// ones among them, and a reader's sign that a sweep ran.
 func (s *supervision) refreshStalePlugins(claims []supervise.Claim, trigger string) {
-	noInstall := func(c supervise.Claim) bool { return noPluginInstall(s.cfg, c) }
 	parked, refreshes := s.parkedWakes()
 	s.refreshGate.Correct(refreshes)
-	refused := 0
-	for _, c := range claims {
-		if m, supervised := s.supervisor.Machine(c.Token); supervised {
-			c = m.Published()
+	refused, posted, credited := 0, 0, 0
+	for _, row := range claims {
+		c := row
+		if m, supervised := s.supervisor.Machine(row.Token); supervised {
+			c = withRowActivity(m.Published(), row)
 		}
-		if !staleForTheLane(c, noInstall) {
+		if !s.laneTakes(c) {
 			continue
 		}
 		if !s.plan.pluginRelaunchable {
@@ -3578,11 +3593,14 @@ func (s *supervision) refreshStalePlugins(claims []supervise.Claim, trigger stri
 		if parked[c.Token] {
 			continue
 		}
-		// The two posts that take no credit, each for the reason above it: the controller's
-		// claim, whose relaunch is outside the pacing the gate bounds, and a claim in a turn,
-		// whose relaunch takes no wake until that turn's end, where it asks the gate itself.
-		if claim.IsController(c.Role, c.Issue, c.Tree) || c.State == supervise.StateWorking {
-			s.supervisor.post(c.Token, supervise.StalePlugin{Claim: c.Token, Trigger: trigger})
+		// The posts that take no credit, each for the reason above it: the controller's claim,
+		// whose relaunch is outside the pacing the gate bounds, and a claim the replacement hold
+		// holds, for its turn or for its process's report.
+		report := supervise.ActivityReport{At: c.ActivityAt, Background: c.ActivityBackground, Kinds: c.ActivityKinds}
+		if claim.IsController(c.Role, c.Issue, c.Tree) || supervise.ReplacementHold(c, report, nil) != supervise.HoldNone {
+			if s.supervisor.post(c.Token, supervise.StalePlugin{Claim: c.Token, Trigger: trigger}) {
+				posted++
+			}
 			continue
 		}
 		credit := s.refreshGate.Admit()
@@ -3595,21 +3613,63 @@ func (s *supervision) refreshStalePlugins(claims []supervise.Claim, trigger stri
 		}
 		if !s.supervisor.post(c.Token, supervise.StalePlugin{Claim: c.Token, Trigger: trigger, Credit: credit}) {
 			credit.Release()
+			continue
 		}
+		posted++
+		credited++
 	}
 	if refused > 0 {
 		s.log.Info("supervise: the stale-plugin refresh gate is full; these claims are left to a later sweep",
 			"claims", refused, "trigger", trigger)
 	}
+	if posted > 0 {
+		s.log.Info("daemon: the stale-plugin pass posted its claims",
+			"trigger", trigger, "posted", posted, "credited", credited, "uncredited", posted-credited)
+	}
 }
 
-// staleForTheLane is the stale-plugin lane's own stale claim, in the five terms its two readers
+// raiseStaleRefresh posts token's claim its stale-plugin refresh, with trigger and no credit of the
+// refresh gate, where the stale-plugin lane takes the claim by the pass's own rule: the API's
+// raise (api.Options.RaiseStaleRefresh), which internal/api's activity route calls with trigger
+// `activity` after each settled report of a stale claim, the report that the work its automatic
+// refresh waits for has ended (supervise.ReplacementHold).
+//
+// It reads the claim as its machine last published it (supervise.Machine.Published, which waits
+// for no decision) and posts only a claim the pass would post (laneTakes), on a daemon that can
+// relaunch onto a plugin at all (plan.pluginRelaunchable). It reads no turn state and no report:
+// the machine decides the post as it decides the pass's (refreshPlugin), holding the refresh of a
+// claim in a turn for that turn's end (holdStaleRelaunch) and replacing an idle one where nothing
+// its process reported runs. The post carries no credit: a report is one claim's, outside the pass
+// whose pacing the credits are, and the machine asks the gate itself where it lets the replacement
+// through. A claim already holding a wake is posted all the same, and its machine decides the post
+// nothing (refreshPlugin).
+func (s *supervision) raiseStaleRefresh(token claim.Token, trigger string) {
+	if !s.plan.pluginRelaunchable {
+		return
+	}
+	m, supervised := s.supervisor.Machine(token)
+	if !supervised || !s.laneTakes(m.Published()) {
+		return
+	}
+	s.supervisor.post(token, supervise.StalePlugin{Claim: token, Trigger: trigger})
+}
+
+// laneTakes is whether the stale-plugin lane takes c, read through the lane's one predicate over
+// this deployment's configuration (staleForTheLane, noPluginInstall): the rule the pass and the
+// raise both read (refreshStalePlugins, raiseStaleRefresh), so neither can read it differently
+// from the other.
+func (s *supervision) laneTakes(c supervise.Claim) bool {
+	return staleForTheLane(c, func(c supervise.Claim) bool { return noPluginInstall(s.cfg, c) })
+}
+
+// staleForTheLane is the stale-plugin lane's own stale claim, in the five terms its three readers
 // read alike: a recorded session, a process that holds a capability, a recorded plugin contract
 // that is not this daemon's, no pod update round, and a launch that installs a plugin at all.
-// The readers are the pass that posts the lane's relaunches (refreshStalePlugins) and the count
-// of what the lane still has to do (claimsToRefresh), and they are one predicate because a term
-// added to one of them alone makes the count name work the lane never does or hide work it will
-// — which is the one thing the count exists not to do.
+// The readers are the pass that posts the lane's relaunches (refreshStalePlugins), the raise a
+// stale claim's settled report makes (raiseStaleRefresh), and the count of what the lane still has
+// to do (claimsToRefresh), and they are one predicate because a term added to one of them alone
+// makes the count name work the lane never does or hide work it will — which is the one thing the
+// count exists not to do — or has a report relaunch a claim the pass leaves to another replacement.
 //
 // A claim in a pod round is out of the set, whatever contract it records (InPodRound). That
 // round is carrying it, and the process is replaced when the round ends (reconcilePodUpdates),
@@ -3634,9 +3694,9 @@ func (s *supervision) refreshStalePlugins(claims []supervise.Claim, trigger stri
 // contract term above passes over it.
 //
 // noPluginInstall nil is every launch installing a plugin, which only a source a test builds by
-// hand holds: serve gives the state's source the rule over this deployment's configuration and
-// the lane's own pass builds a closure of it at every sweep, so no daemon reads this term as
-// nil, a tmux daemon included (noPluginInstall, serve, refreshStalePlugins).
+// hand holds: serve gives the state's source the rule over this deployment's configuration, and
+// the lane's own pass and its raise read it over the same configuration at every call (laneTakes),
+// so no daemon reads this term as nil, a tmux daemon included (noPluginInstall, serve, laneTakes).
 func staleForTheLane(c supervise.Claim, noPluginInstall func(supervise.Claim) bool) bool {
 	if c.Session == "" || c.PluginContract == api.DaemonAPIVersion() || !supervise.HoldsCapability(c.State) || c.InPodRound() {
 		return false
@@ -3722,12 +3782,12 @@ func (s *supervision) parkedWakes() (map[claim.Token]bool, int) {
 // it is enough.
 //
 // It is one rule read in three places, each of which would otherwise act on a claim no install
-// of this deployment can move: this package's own stale-plugin pass (refreshStalePlugins); the
-// machine's stale registration, which supervise cannot decide for itself because a role's
-// backend is the daemon's configuration (supervise.Deps.NoPluginInstall, handed this same
-// function); and the API's stale-caller refusal, which would otherwise hold such a worker's
-// grants, its handoff_complete and its ready on a relaunch that never comes
-// (api.Options.NoPluginInstall, api's staleClaim).
+// of this deployment can move: this package's own stale-plugin lane (staleForTheLane, which its
+// pass and its raise read through laneTakes); the machine's stale registration, which supervise
+// cannot decide for itself because a role's backend is the daemon's configuration
+// (supervise.Deps.NoPluginInstall, handed this same function); and the API's stale-caller
+// refusal, which would otherwise hold such a worker's grants and its handoff_complete on a
+// relaunch that never comes (api.Options.NoPluginInstall, api's staleClaim).
 func noPluginInstall(cfg config.Config, c supervise.Claim) bool {
 	return cfg.Runtime.Name == "kubernetes" && runtime.Of(cfg.BackendFor(c.Role)) == runtime.BackendClaude
 }
@@ -4052,6 +4112,7 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
 		AwaitStream:          s.awaitStream,
 		PodUpdateRounds:      s.podUpdateRoundsView,
 		RequestPodUpdate:     s.requestPodUpdate,
+		RaiseStaleRefresh:    s.raiseStaleRefresh,
 		BootTokens:           s.tokens,
 		Project:              p.project,
 		DispatchProject:      cfg.Project,

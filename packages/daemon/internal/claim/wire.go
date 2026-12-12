@@ -242,10 +242,12 @@ type TurnOutcomeResponse struct {
 
 // ActivityRequest is a live role's session reporting what it is doing, after each of its turns
 // and whenever the report's content changes, so the idle rule can decide whether the session's
-// pod may be released (INFRA-945). It carries no generation: it decides nothing about the claim,
-// and a relaunch mints a secret of its own, so the secret the registration issued is the whole
-// fence. A claim with no report after its last turn is never released, which is what makes a host
-// that cannot report safe.
+// pod may be released and, for a claim whose plugin speaks another contract than the daemon's,
+// whether its automatic refresh may replace the process (supervise.ReplacementHold). It carries
+// no generation: a relaunch mints a secret of its own, so the secret the registration issued
+// fences the report to its launch, and the claim's machine also refuses such a stale claim's
+// report from a session the claim does not record. A claim with no report after its last turn is
+// never released, which is what makes a host that cannot report safe.
 type ActivityRequest struct {
 	ClaimToken Token           `json:"claimToken"`
 	SessionID  string          `json:"sessionId"`

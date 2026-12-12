@@ -484,6 +484,12 @@ func (h *harness) wantNoTaskSentInterruptedWithoutItsRecord(cause string, letGo 
 //   - A stall backstop in no turn and idle with its task's result to come: the table ignores the
 //     backstop outside StateWorking (fillTable's onStallBackstop rows).
 //
+// The cells the table leaves out: a stale-plugin relaunch in no turn and idle with its task's
+// result to come, each with a report naming a subagent running. An automatic stale-plugin
+// relaunch replaces no process whose report names running work (ReplacementHold), so no let-go
+// lands there; the row `sweep/background` of TestEveryAutomaticReplacementPathReadsTheHold holds
+// that case. The stale-plugin relaunch over the idle claim whose report says nothing runs stays.
+//
 // Two let-gos record nothing, both over the idle claim whose task's result is still to come and
 // whose report says nothing runs: the operator's stop and the operator's suspension, each of which
 // takes nothing back (stop, suspendNow) and so cuts off no turn, no task's turn and no reported
@@ -560,9 +566,9 @@ func TestARelaunchRecordsEveryLetGoKindInEveryClaimState(t *testing.T) {
 		{kind: repoint, state: compaction, record: recorded{cause: endRepointed}, sent: sentRecordAlone, says: saysNoTurn},
 		{kind: repoint, state: turnUnderCompaction, record: recorded{cause: endRepointed, turn: true}, sent: sentRecordAlone, says: saysTurnCut},
 
-		{kind: stalePlugin, state: noTurn, record: recorded{cause: endStalePlugin}, sent: sentRecordAlone, says: saysNoTurn},
+		// The stale-plugin relaunch over no turn and over the idle claim whose report names a
+		// subagent are left out: see the list above.
 		{kind: stalePlugin, state: inATurn, keeps: StateWorking},
-		{kind: stalePlugin, state: resultToCome, record: recorded{cause: endStalePlugin, taskTurn: true}, sent: sentTaskTakenBack, says: saysTaskTurn},
 		{kind: stalePlugin, state: resultToComeQuiet, record: recorded{cause: endStalePlugin, taskTurn: true}, sent: sentTaskTakenBack, says: saysTaskTurn},
 		{kind: stalePlugin, state: compaction, keeps: StateWorking},
 		{kind: stalePlugin, state: turnUnderCompaction, keeps: StateWorking},

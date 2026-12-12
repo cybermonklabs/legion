@@ -575,7 +575,7 @@ type archSession struct {
 // session reads token's session file as it stands now; an empty session where the claim names no
 // file yet.
 func (w *archWorld) session(token claim.Token) archSession {
-	held, ok := w.heldClaim(token)
+	held, ok := w.d.heldClaim(token)
 	if !ok || held.SessionFile == "" {
 		return archSession{}
 	}
@@ -588,7 +588,7 @@ func (w *archWorld) session(token claim.Token) archSession {
 // names no session file, and any read or write of the copy that fails, fails the running test
 // (Errorf, so every other copy is still made and the evidence kept).
 func (w *archWorld) keepSession(token claim.Token, label string) {
-	held, ok := w.heldClaim(token)
+	held, ok := w.d.heldClaim(token)
 	if !ok || held.SessionFile == "" {
 		w.t.Errorf("keep the transcript of %s: the claim names no session file", token)
 		return

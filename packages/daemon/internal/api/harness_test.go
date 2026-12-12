@@ -104,6 +104,13 @@ type testSupervisor struct {
 	beforeCreate, beforeMachine func()
 }
 
+// raisedRefresh is one stale-plugin refresh a route raised (Options.RaiseStaleRefresh): the claim
+// and the trigger.
+type raisedRefresh struct {
+	token   claim.Token
+	trigger string
+}
+
 // noteRead records one claims read a route made (testSupervisor.read).
 func (s *testSupervisor) noteRead(format string, args ...any) {
 	s.mu.Lock()
@@ -275,6 +282,10 @@ type harness struct {
 	handoffs *statusRecorder
 	// serverLog is every line the server's own logger wrote (Options.Log), as text.
 	serverLog *lockedLog
+	// raised is each stale-plugin refresh a route raised (Options.RaiseStaleRefresh), in order. The
+	// daemon's raise posts the claim's machine its refresh; this one hands it to no machine, so a
+	// test reads what the route asked of the daemon, and no decision of the machine's follows.
+	raised *[]raisedRefresh
 }
 
 // lockedLog is a text log a handler writes while a test reads it.
@@ -362,6 +373,7 @@ func newHarnessIn(t *testing.T, relaunchable bool, deployment plan.Deployment) *
 	roleHolders, roleHoldersErr := &[]supervise.Claim{}, new(error)
 	rounds := &PodUpdateRounds{}
 	serverLog := &lockedLog{}
+	raised := &[]raisedRefresh{}
 	h := &harness{
 		t: t, ctx: ctx, store: st, runtime: rt, conns: conns, tokens: tokens, supervisor: sup,
 		readied:            readied,
@@ -371,6 +383,7 @@ func newHarnessIn(t *testing.T, relaunchable bool, deployment plan.Deployment) *
 		roleHoldersErr:     roleHoldersErr,
 		podUpdateRounds:    rounds,
 		serverLog:          serverLog,
+		raised:             raised,
 	}
 	server := NewServer("127.0.0.1", 8437, Options{
 		Steps:      config.DesignGateRootIssues.Steps(),
@@ -381,6 +394,9 @@ func newHarnessIn(t *testing.T, relaunchable bool, deployment plan.Deployment) *
 		ClaimReady:      func(c supervise.Claim) { *readied = append(*readied, c) },
 		PromptAgents:    testPromptAgents,
 		PodUpdateRounds: func() PodUpdateRounds { return *rounds },
+		RaiseStaleRefresh: func(token claim.Token, trigger string) {
+			*raised = append(*raised, raisedRefresh{token: token, trigger: trigger})
+		},
 		CapabilityReported: func(ctx context.Context, _ supervise.Claim, report capabilities.Report) {
 			*reported = append(*reported, report)
 			*reportedContextErr = append(*reportedContextErr, ctx.Err())

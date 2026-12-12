@@ -14,7 +14,7 @@ package supervise
 //
 // Beside the credit runs the re-read the admitted wake makes when its turn comes (R2): a refresh
 // can wait tens of minutes in a wave, and a claim that has registered on this daemon's contract
-// meanwhile, or started a turn, is relaunched by that wake not at all (refreshOverturned,
+// meanwhile, or started a turn, is relaunched by that wake not at all (staleReplacementOverturned,
 // runWake). Those two tests are here rather than in plugin_refresh_wake_test.go because what the
 // aborted wake owes is the credit, and the proof that it is given back is the same assertion.
 //
@@ -160,6 +160,7 @@ func TestARefreshAdmittedWhileIdleIsRelaunchedAtItsWakeAndGivesItsCreditBackTher
 	h.m.deps.PluginContract = refreshContract
 	replaced := h.locator()
 
+	h.reportActivity()
 	h.mustRefreshPass(gate, "boot")
 
 	waiting := h.wantWaitingWake(WakePluginRefresh)
@@ -186,7 +187,7 @@ func TestARefreshAdmittedWhileIdleIsRelaunchedAtItsWakeAndGivesItsCreditBackTher
 // The wake is spent, the claim keeps the turn and the task that turn is working, the credit goes
 // back, and the next sweep admits the claim again once it is idle — which is the whole of what
 // the wait for a turn protects, carried into a wake that can be tens of minutes late
-// (refreshOverturned, runWake, dispatch://INFRA-2712 R2).
+// (staleReplacementOverturned, runWake, dispatch://INFRA-2712 R2).
 //
 // The negative control is the re-read taken out of runWake: the turn is then cut by a relaunch
 // raised while the claim was idle, and this test reads it at the state, at the starts and at the
@@ -198,6 +199,7 @@ func TestARefreshWhoseClaimIsInATurnAtItsTurnRelaunchesNothingAndIsAdmittedAgain
 	h.m.deps.PluginContract = refreshContract
 	kept := h.locator()
 
+	h.reportActivity()
 	h.mustRefreshPass(gate, "sweep")
 	waiting := h.wantWaitingWake(WakePluginRefresh)
 
@@ -256,6 +258,7 @@ func TestARefreshWhoseClaimRegisteredCurrentInsideTheWaitRelaunchesNothing(t *te
 	h.must(RequestDeliver{Claim: h.token, Task: "implement the plan", Row: 7})
 	acked := h.wantPrompts(1)[0].DeliveryID
 
+	h.reportActivity()
 	h.mustRefreshPass(gate, "sweep")
 	waiting := h.wantWaitingWake(WakePluginRefresh)
 	if _, awaiting := h.m.timers[TimerTurn]; awaiting {
@@ -321,6 +324,7 @@ func TestEveryRefreshThatRaisesNoRelaunchGivesItsCreditBack(t *testing.T) {
 			// machine whose refresh is already waiting.
 			h.reach(StateIdle)
 			h.m.deps.PluginContract = refreshContract
+			h.reportActivity()
 			h.mustRefreshPass(gate, "boot")
 			h.wantWaitingWake(WakePluginRefresh)
 		}, func(h *harness) {
@@ -399,6 +403,7 @@ func TestAnUncreditedRelaunchAsksTheGateAndRelaunchesNothingWhenItIsFull(t *test
 	h.m.deps.PluginContract = refreshContract
 	starts := h.starts(h.token)
 
+	h.reportActivity()
 	// Every credit is out over other claims of the same wave by the time this post is decided.
 	gate.refusing(true)
 	// Credit is omitted, as the daemon's pass omits it for a claim its snapshot read in a turn
@@ -473,6 +478,7 @@ func TestTheRelaunchHeldForATurnAsksTheGateAtThatTurnsEnd(t *testing.T) {
 	}
 	gate.wantAsks(t, "the relaunch held for the turn", refreshAsks{asked: 1, granted: 1, released: 1})
 
+	h.reportActivity()
 	h.must(StreamTurnEnd{Claim: h.token})
 
 	waiting := h.wantWaitingWake(WakePluginRefresh)
@@ -507,6 +513,7 @@ func TestAHeldRelaunchTheGateRefusesAtTheTurnsEndWaitsForTheNextSweep(t *testing
 	// The gate is at its K by the time the turn ends: every credit is out over other claims of
 	// the same wave.
 	gate.refusing(true)
+	h.reportActivity()
 	h.must(StreamTurnEnd{Claim: h.token})
 
 	h.wantState(StateIdle)
@@ -553,6 +560,7 @@ func TestARefreshWhoseWakeIsLetGoWithTheClaimsProcessGivesItsCreditBack(t *testi
 	h.reach(StateIdle)
 	h.m.deps.PluginContract = refreshContract
 
+	h.reportActivity()
 	h.mustRefreshPass(gate, "sweep")
 	h.wantWaitingWake(WakePluginRefresh)
 
@@ -586,6 +594,7 @@ func TestARefreshWhoseTurnEndsAHeldSuspensionGivesItsCreditBack(t *testing.T) {
 	h.reach(StateIdle)
 	h.m.deps.PluginContract = refreshContract
 
+	h.reportActivity()
 	h.mustRefreshPass(gate, "sweep")
 	waiting := h.wantWaitingWake(WakePluginRefresh)
 
@@ -656,6 +665,7 @@ func TestARefreshTheLaunchPathRefusesGivesItsCreditBack(t *testing.T) {
 	kept := h.locator()
 	h.m.deps.Store = &cleanupReservedAfterFirstCheckStore{memStore: h.store}
 
+	h.reportActivity()
 	// The pass's own admission, as refreshPass makes it: the event is posted carrying the credit
 	// the gate granted for it (refreshStalePlugins in internal/daemon, StalePlugin.Credit).
 	// The post is handled here rather than through that helper because the refusal hands its
@@ -772,7 +782,7 @@ func (h *harness) wantTakeBackRefused(gate *fakeAdmitter, kept runtime.Locator, 
 // before this daemon's contract moves, so the relaunch's own take-back finds it unconfirmed and
 // takes nothing (replaceNow, taskTheAgentTook); the turn that confirms it starts inside the
 // refresh's wait and ends before Oh My Pi says which turn its prompt's was, which leaves the
-// claim idle — a working one the wake's own re-read would overturn instead (refreshOverturned) —
+// claim idle — a working one the wake's own re-read would overturn instead (staleReplacementOverturned) —
 // with the task still in the worker's hands (turnEndsWithItsResultToCome). The wake's turn then
 // reaches the take-back the store refuses.
 func TestATakeBackTheStoreRefusesAtTheRefreshsTurnGivesTheCreditBack(t *testing.T) {
@@ -783,6 +793,7 @@ func TestATakeBackTheStoreRefusesAtTheRefreshsTurnGivesTheCreditBack(t *testing.
 
 	// The daemon's contract moves between the task and the sweep, as it does in life.
 	h.m.deps.PluginContract = refreshContract
+	h.reportActivity()
 	h.mustRefreshPass(gate, "sweep")
 	waiting := h.wantWaitingWake(WakePluginRefresh)
 	h.turnEndsWithItsResultToCome(sent)
@@ -812,6 +823,7 @@ func TestATakeBackTheStoreRefusesAtTheRelaunchsOwnDecisionGivesTheCreditBack(t *
 	h.turnEndsWithItsResultToCome(sent)
 	h.m.deps.PluginContract = refreshContract
 
+	h.reportActivity()
 	// The pass's own admission, as refreshPass makes it (refreshStalePlugins in internal/daemon,
 	// StalePlugin.Credit). The post is handled here rather than through that helper because the
 	// refused take-back hands its error back to the caller.

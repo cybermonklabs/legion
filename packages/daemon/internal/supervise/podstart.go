@@ -593,11 +593,11 @@ func (m *Machine) adoptPodLoad() {
 // the hold the gate granted where it asked, or nil for a claim the gate does not hold, with false;
 // or true where the try waits — another role of the pod starts or loads, or one ahead of this
 // start in the order waits — and is parked on the machine until its grant, and launchTries
-// returns. A load this machine still records is its earlier process's, which this launch has let
-// go, so it ends first, as that process's end (podProcessEnded); and an earlier park this machine
-// still records, whose wake this launch dropped as it let the claim's process go (letGo), leaves
-// the gate first (endPodPark), so a claim asks for one start at a time. The phase is read only for
-// a start no request raised, since the order reads it of no other (podQueue.next).
+// returns. The load of the claim's earlier process has ended before the ask (launchTries); an
+// earlier park this machine still records, whose wake this launch dropped as it let the claim's
+// process go (letGo), leaves the gate first (endPodPark), so a claim asks for one start at a time.
+// The phase is read only for a start no request raised, since the order reads it of no other
+// (podQueue.next).
 //
 // A try that waits stops the process its launch let go as it parks (stopLetGo), as a try whose
 // start failed stops it: that process is let go and still running (letGo, previous), and what
@@ -652,9 +652,6 @@ func (m *Machine) adoptPodLoad() {
 func (m *Machine) askPod(ctx context.Context, l launchTry, token string) (*podHold, bool) {
 	if !m.gated() {
 		return nil, false
-	}
-	if m.podLoad != nil {
-		m.endLoad(podProcessEnded)
 	}
 	m.endPodPark()
 	ask := podAsk{pod: m.claim.Issue, token: m.claim.Token, role: m.claim.Role, generation: m.claim.Generation,

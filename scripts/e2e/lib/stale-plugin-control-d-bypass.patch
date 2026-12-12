@@ -1,0 +1,15 @@
+diff --git a/packages/daemon/internal/api/claims.go b/packages/daemon/internal/api/claims.go
+index 624479f..9b7b6d2 100644
+--- a/packages/daemon/internal/api/claims.go
++++ b/packages/daemon/internal/api/claims.go
+@@ -796,8 +796,8 @@ func (s *server) readRegisterBody(w http.ResponseWriter, r *http.Request, into *
+ // asked has answered it already: a pending delivery is handed to no claim that is not ready or
+ // idle (supervise's staleRefusesClaim, sendPending).
+ func (s *server) staleClaim(c supervise.Claim) (int, bool) {
+-	return c.PluginContract, supervise.StaleRefusesCalls(c, DaemonAPIVersion(), s.pluginRelaunchable, s.noPluginInstall) &&
+-		c.State != supervise.StateWorking
++	// Control arm d-bypass: no claim is stale to the routes.
++	return c.PluginContract, false
+ }
+ 
+ // logStaleRefusal is the one log line every stale-caller refusal writes: never the body,

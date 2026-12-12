@@ -87,6 +87,7 @@ func refreshParkedAt(t *testing.T, rate int, state ClaimState) (*harness, WakeWa
 	h.reach(state)
 	h.m.deps.PluginContract = refreshContract
 
+	h.reportActivity()
 	h.must(StalePlugin{Claim: h.token, Trigger: "sweep"})
 
 	waiting := h.wantWaitingWake(WakePluginRefresh)
@@ -131,6 +132,7 @@ func TestAStaleRegistrationsRelaunchWaitsUnderTheLaunchKind(t *testing.T) {
 	h.m.deps.PluginRelaunchable = true
 	replaced := h.locator()
 
+	h.reportActivity()
 	err := h.handle(RequestRegister{Claim: h.token, Generation: h.generation(), Session: session,
 		SessionFile: sessionFile, CapabilityHash: []byte("capability"), PluginContract: staleContract})
 

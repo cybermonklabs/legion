@@ -1,0 +1,15 @@
+diff --git a/packages/daemon/internal/supervise/plugin.go b/packages/daemon/internal/supervise/plugin.go
+index 51408e9..c8520b6 100644
+--- a/packages/daemon/internal/supervise/plugin.go
++++ b/packages/daemon/internal/supervise/plugin.go
+@@ -197,7 +197,9 @@ func (m *Machine) refreshPlugin(ctx context.Context, trigger string, credit *Ref
+ 	if !HoldsCapability(m.claim.State) {
+ 		return nil
+ 	}
+-	if m.holdsReplacement(ctx, trigger) {
++	// Control arm m-sweep: the turn guard of before the hold, in place of holdsReplacement.
++	if m.claim.State == StateWorking && !claim.IsController(m.claim.Role, m.claim.Issue, m.claim.Tree) {
++		m.holdStaleRelaunch(trigger)
+ 		return nil
+ 	}
+ 	controller := claim.IsController(m.claim.Role, m.claim.Issue, m.claim.Tree)
