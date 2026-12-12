@@ -399,17 +399,24 @@ func withoutRunsFailing(nodes []*Node, holds func(nodes []*Node, outer, inner in
 	return kept, true
 }
 
-// goldmarkHoldsRun reports whether a run of a mark that opens (opening) or closes at the edge of
-// the text nodes[inner] next to nodes[outer] can do so for goldmark as far as U+000B and U+0085
-// decide it: not where the mark's character there is one (whitespaceAsIs), whitespace to goldmark,
-// which opens no run right before whitespace and closes none right after it, unless a link holds
-// both texts and the run opens there: goldmark's read-back then turns the writer to a spelling
-// that opens the mark outside the link (reopening), closing the link and opening it again, so the
-// run stands between the link's syntax, punctuation to both readers. A run of another mark between
-// them does not hold it either: that run then stands beside the character, and its mark goes too.
-func goldmarkHoldsRun(nodes []*Node, outer, inner int, _ string, opening bool) bool {
+// goldmarkHoldsRun reports whether a run of a mark of markType that opens (opening) or closes at
+// the edge of the text nodes[inner] next to nodes[outer] can do so for goldmark as far as U+000B
+// and U+0085 decide it: not where the mark's character there is one (whitespaceAsIs), whitespace
+// to goldmark, which opens no run right before whitespace and closes none right after it, unless a
+// link holds both texts and the writer can write the run outside the link: goldmark's read-back
+// then turns the writer to a spelling that closes the link and opens it again (reopening) around
+// each mark a text opens inside it, so the run stands between the link's syntax, punctuation to
+// both readers. That spelling opens a mark outside a link that holds the text before the mark's
+// first text, and closes it outside the link where that first text is also its last: at a later
+// text it opens the marks the text keeps in their written order, which can put the mark inside the
+// link. A run of another mark between them does not hold it either: that run then stands beside
+// the character, and its mark goes too.
+func goldmarkHoldsRun(nodes []*Node, outer, inner int, markType string, opening bool) bool {
 	_, insideEdge := runEdges(opening)
-	return !whitespaceAsIs(runSideChar(nodes, inner, insideEdge)) || opening && linked(nodes, outer) && linked(nodes, inner)
+	if !whitespaceAsIs(runSideChar(nodes, inner, insideEdge)) {
+		return true
+	}
+	return linked(nodes, outer) && linked(nodes, inner) && (opening || linked(nodes, inner-1) && !markedText(nodes, inner-1, markType))
 }
 
 // engineHoldsRun reports whether a run of a mark of markType that opens (opening) or closes at the
@@ -418,12 +425,13 @@ func goldmarkHoldsRun(nodes []*Node, outer, inner int, _ string, opening bool) b
 // the engine's flanking rules (engineFlanks) with the mark's character inside, so not where that
 // is whitespace or punctuation, but for a run of `*` next to a `*`, `_` or `~` as written: the
 // writer escapes a `*` or `_` there, so a run opening before one stands before the backslash, and
-// one closing after one stands after the character the escape writes. It holds wherever the
-// writer writes something else between the run and U+0085: a link's syntax (linkSyntaxBetween),
-// or the run of a mark written with the other delimiter character that starts or ends at that
-// edge (otherRunAt), which the writer writes outside a run of `~`, and inside a run of `*` as the
-// `~` the engine opens and closes it beside. U+000B outside the run is whitespace to both readers,
-// as a space is, and holds it.
+// one closing after one stands after the character the escape writes, as it does after a `~`,
+// which the writer escapes there as `\~` (tildeBeforeAsIs). It holds wherever the writer writes
+// something else between the run and U+0085: a link's syntax (linkSyntaxBetween), or the run of a
+// mark written with the other delimiter character that starts or ends at that edge (otherRunAt),
+// which the writer writes outside a run of `~`, and inside a run of `*` as the `~` the engine
+// opens and closes it beside. U+000B outside the run is whitespace to both readers, as a space is,
+// and holds it.
 func engineHoldsRun(nodes []*Node, outer, inner int, markType string, opening bool) bool {
 	delimiter := markDelimiter(Mark{Type: markType})
 	outsideEdge, insideEdge := runEdges(opening)
@@ -449,22 +457,38 @@ func engineHoldsRun(nodes []*Node, outer, inner int, markType string, opening bo
 // linkSyntaxBetween reports whether the writer writes a link's syntax between the texts
 // nodes[left] and nodes[right], next to each run there: where a link holds one of them alone, as
 // the writer opens a link outside the marks of the text it starts at and closes it outside those
-// of the text it ends at; and where links hold both and a mark opens at nodes[right] beside
-// U+000B or U+0085, which only a spelling that closes the link and opens it again writes
-// (goldmarkHoldsRun). Elsewhere a link that holds both texts holds every run between them.
+// of the text it ends at; and where links hold both and a mark opens at nodes[right] or closes at
+// nodes[left] beside U+000B or U+0085 there, which only a spelling that closes the link and opens
+// it again writes (goldmarkHoldsRun). Elsewhere a link that holds both texts holds every run
+// between them.
 func linkSyntaxBetween(nodes []*Node, left, right int) bool {
 	if linked(nodes, left) != linked(nodes, right) {
 		return true
 	}
-	if !linked(nodes, left) || !whitespaceAsIs(runSideChar(nodes, right, firstRune)) {
+	if !linked(nodes, left) {
 		return false
 	}
+	opensAsIs, closesAsIs := whitespaceAsIs(runSideChar(nodes, right, firstRune)), whitespaceAsIs(runSideChar(nodes, left, lastRune))
 	for _, markType := range delimitedMarks {
-		if markedText(nodes, right, markType) && !markedText(nodes, left, markType) {
+		atLeft, atRight := markedText(nodes, left, markType), markedText(nodes, right, markType)
+		if opensAsIs && atRight && !atLeft || closesAsIs && atLeft && !atRight {
 			return true
 		}
 	}
 	return false
+}
+
+// tildeBeforeAsIs reports whether the text nodes[index], written under next before the text after
+// it, written under following, ends in a `~` right before a delimiter run of `*` alone with U+0085
+// (apartAsIs) right after it. The browser editor's engine, which takes U+0085 for a letter, closes
+// that run only beside a `~` (engineFlanks), as engineHoldsRun judges it, so the writer writes that
+// `~`, where it escapes it, as `\~`, never as its reference, whose `;` would cost the engine the
+// run and its mark; goldmark takes the run beside either for one beside punctuation, which closes
+// before U+0085, whitespace to it.
+func tildeBeforeAsIs(nodes []*Node, index int, next, following []Mark) bool {
+	shared := sharedMarks(next, following)
+	return lastRune(nodes[index].Text) == '~' && shared < len(next) && writtenWith(next[shared:], '*') &&
+		writtenWith(following[shared:], '*') && apartAsIs(firstAfterDelimiters(nodes, index, next, following))
 }
 
 // runEdges is how a run that opens (opening) or closes reads the text outside it and the text

@@ -1053,11 +1053,14 @@ type treeMark struct {
 }
 
 // treeRow is a row of the shared trees: its name, the block its paragraph stands in
-// (paragraphBlocks) and the paragraph's runs.
+// (paragraphBlocks), the paragraph's runs and its declared reading. readsBack, where present,
+// differs only by lost marks whose delimiter run stands right beside U+000B or U+0085.
 type treeRow struct {
-	Name  string    `json:"name"`
-	Block string    `json:"block"`
-	Runs  []treeRun `json:"runs"`
+	Name      string            `json:"name"`
+	Block     string            `json:"block"`
+	Runs      []treeRun         `json:"runs"`
+	Reading   *paragraphReading `json:"reading"`
+	ReadsBack *paragraphReading `json:"readsBack"`
 }
 
 // paragraphBlocks is the blocks, outermost first, that a paragraph of the shared trees stands in,
@@ -1117,12 +1120,15 @@ func runsParagraph(t *testing.T, name string, runs []treeRun, block string) *Nod
 // of them over a tab or a space as well as words, which the writer writes alike; chains of three
 // and four touching marks; a literal backslash before a letter at a junction or right before a
 // run; a symbol outside the BMP alone between two marks; a mark nested in another at a junction,
-// its only character beside the joined run; or a byte-order mark at a junction. Its rendering
-// must read back, with Parse and in the engine, as the tree's own reading: its text, and each
-// mark's type over its exact range (paragraphReadingOf), so a marker the tree holds may read back
-// as `*`. Go keeps a space at a mark's edge inside the mark, where Milkdown's writer moves it out,
-// so Go is held to the tree's own reading, not to the row's `reading`, which is the browser
-// writers' and holds such a space outside its mark in some rows.
+// its only character beside the joined run; a byte-order mark at a junction; or `chain5 430`,
+// whose first strong closes after a literal tilde before U+0085, past an emphasis the rule drops,
+// before another strong. Its rendering must read back, with Parse and in the engine, as the tree's
+// own reading: its text, and each mark's type over its exact range (paragraphReadingOf), so a
+// marker the tree holds may read back as `*`. Go keeps a space at a mark's edge inside the mark,
+// where Milkdown's writer moves it out, so Go is held to the tree's own reading, not to the row's
+// `reading`, which is the browser writers' and holds such a space outside its mark in some rows.
+// `readsBack`, where present, holds every writer to the same reading with only marks whose
+// delimiter run stands right beside U+000B or U+0085 lost.
 func TestRenderTouchingEdges(t *testing.T) {
 	t.Parallel()
 	raw, err := os.ReadFile(inlineTouchingEdgesPath)
@@ -1136,10 +1142,18 @@ func TestRenderTouchingEdges(t *testing.T) {
 	names := make([]string, len(rows))
 	blocks := make([]string, len(rows))
 	trees := make([]*Node, len(rows))
+	wants := make([]paragraphReading, len(rows))
 	for index, row := range rows {
 		names[index], blocks[index], trees[index] = row.Name, row.Block, runsParagraph(t, row.Name, row.Runs, row.Block)
+		wants[index], _ = paragraphReadingOf(trees[index], row.Block)
+		if row.ReadsBack != nil {
+			if row.Reading == nil || !wants[index].equal(*row.Reading) {
+				t.Fatalf("%s: readsBack is set, but the row's reading is not its tree's %s", row.Name, wants[index])
+			}
+			wants[index] = *row.ReadsBack
+		}
 	}
-	rendersBackAsItsReading(t, names, blocks, trees, trees)
+	rendersBackAsReadings(t, names, blocks, trees, wants)
 }
 
 // No reference both readers decode stands for U+000B or U+0085, so the writer writes each as it
@@ -1233,21 +1247,29 @@ func TestAMarkWhoseRunCannotOpenOrCloseBesideU000BOrU0085IsWrittenAsNoMark(t *te
 // names, each with a strikethrough the rule keeps across U+0085 and an emphasis opening on U+0085
 // it drops: `F 3573`, a paragraph whose strikethrough goes on over U+0085 past a strong that ends
 // right before it on the one character `q`, and `F 5762`, in a quote, whose strikethrough goes on
-// over U+0085 alone between two strong marks. Each row's rendering must read back, with Parse and
-// in the engine, as the tree's text with each mark at its type and exact range, but the emphasis a
-// row drops from the texts it names.
+// over U+0085 alone between two strong marks. A strong, emphasis or strikethrough mark closing on
+// U+000B or U+0085 inside a link that goes on is kept and written outside the link, which closes
+// and opens again around it (goldmarkHoldsRun): rows hold plain `x`, the link over `A`, the link
+// and the mark, strong or emphasis held with `*` or `_` or strikethrough, over `Zed` and the
+// character, the link over `B`, then plain `y`. And a tilde escaped right before a closing run of
+// `*` with U+0085 after it is written `\~` (tildeBeforeAsIs), since its reference would cost the
+// engine that run and move a later strong: the row `tilde strong before U+0085, later strong`
+// holds plain `x`, a strong over `~a~`, plain U+0085 and `b`, a strong over `d`, then plain `y`.
+// Each row's rendering must read back, with Parse and in the engine, as the tree's text with each
+// mark at its type and exact range, but the emphasis a row drops from the texts it names.
 func TestAMarkKeptBesideU000BOrU0085ReadsBackInBothReaders(t *testing.T) {
 	t.Parallel()
 	strongStar, strongUnder := treeMark{Type: "strong", Marker: "*"}, treeMark{Type: "strong", Marker: "_"}
 	emphasisStar, emphasisUnder := treeMark{Type: "emphasis", Marker: "*"}, treeMark{Type: "emphasis", Marker: "_"}
 	strike := treeMark{Type: "strike_through"}
 	marked := func(text string, marks ...treeMark) treeRun { return treeRun{Text: text, Marks: marks} }
-	rows := []struct {
+	type keptRow struct {
 		name, block string
 		runs        []treeRun
 		// drops is the mark types the rule takes off each run, by the run's index.
 		drops map[int][]string
-	}{
+	}
+	rows := []keptRow{
 		{"plain p q, a strikethrough over an emphasis over q and over U+0085 and x", "", []treeRun{
 			{Text: "p q"}, marked("q", strike, emphasisStar), marked("\u0085x", strike),
 		}, nil},
@@ -1265,6 +1287,18 @@ func TestAMarkKeptBesideU000BOrU0085ReadsBackInBothReaders(t *testing.T) {
 			marked("bZ", emphasisStar, strongStar), marked("\U0001D11E", strongUnder), marked("b!_", strongUnder, strike),
 			marked("\u0085", emphasisUnder, strike), marked("\U0001F469\u200D\U0001F4BB\U0001D11Eq", strongUnder, strike), {Text: "?"},
 		}, map[int][]string{3: {"emphasis"}}},
+		{"tilde strong before U+0085, later strong", "", []treeRun{
+			{Text: "x"}, marked("~a~", strongStar), {Text: "\u0085b"}, marked("d", strongStar), {Text: "y"},
+		}, nil},
+	}
+	link := treeMark{Type: "link", Href: "https://e.x"}
+	for _, char := range []rune{'\v', '\u0085'} {
+		for _, mark := range []treeMark{strongStar, strongUnder, emphasisStar, emphasisUnder, strike} {
+			rows = append(rows, keptRow{
+				name: fmt.Sprintf("%s closing on U+%04X inside a continuing link", strings.TrimSpace(mark.Type+" "+mark.Marker), char),
+				runs: []treeRun{{Text: "x"}, marked("A", link), marked("Zed"+string(char), link, mark), marked("B", link), {Text: "y"}},
+			})
+		}
 	}
 	names := make([]string, len(rows))
 	blocks := make([]string, len(rows))
@@ -1362,10 +1396,21 @@ func TestAJoinedRunBesideASymbolOutsideTheBMPKeepsBothMarks(t *testing.T) {
 // rendering and both readings.
 func rendersBackAsItsReading(t *testing.T, names, blocks []string, trees, wants []*Node) {
 	t.Helper()
+	wanted := make([]paragraphReading, len(wants))
+	for index, doc := range wants {
+		wanted[index], _ = paragraphReadingOf(doc, blocks[index])
+	}
+	rendersBackAsReadings(t, names, blocks, trees, wanted)
+}
+
+// rendersBackAsReadings holds each tree's rendering to its expected paragraph reading in both
+// readers, with the tree's name, rendering and both readings on a failure.
+func rendersBackAsReadings(t *testing.T, names, blocks []string, trees []*Node, wants []paragraphReading) {
+	t.Helper()
 	writings := renderings(t, names, trees)
 	readings := engineReadings(t, writings)
 	for index, name := range names {
-		want, _ := paragraphReadingOf(wants[index], blocks[index])
+		want := wants[index]
 		goRead, err := Parse(writings[index])
 		if err != nil {
 			t.Errorf("%s: Parse(%q): %v", name, writings[index], err)
@@ -1388,6 +1433,27 @@ type paragraphReading struct {
 	text   string
 	marks  []readingMark
 	blocks string
+}
+
+// UnmarshalJSON reads a shared tree's paragraph reading, whose marks are triples of type, start
+// and end, each range counted in code points.
+func (reading *paragraphReading) UnmarshalJSON(raw []byte) error {
+	var row struct {
+		Text  string            `json:"text"`
+		Marks []json.RawMessage `json:"marks"`
+	}
+	if err := json.Unmarshal(raw, &row); err != nil {
+		return err
+	}
+	reading.text = row.Text
+	reading.marks = make([]readingMark, len(row.Marks))
+	for index, fields := range row.Marks {
+		mark := &reading.marks[index]
+		if err := json.Unmarshal(fields, &[3]any{&mark.markType, &mark.from, &mark.to}); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // readingMark is a mark of a paragraphReading: its type and its range [from, to).

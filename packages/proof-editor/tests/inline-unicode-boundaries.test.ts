@@ -135,12 +135,14 @@ const BLOCK_PATH: Readonly<Record<Block, readonly string[]>> = {
 /** A paragraph of `tests/fixtures/inline-writer-trees.json` or
  *  `tests/fixtures/inline-touching-edges.json`: its name, the block it stands in where that is not
  *  the document, its runs as the editor holds them, in order, and the reading both readers must
- *  give back. */
+ *  give back. `readsBack`, where present, is the reading every writer's Markdown gives back
+ *  instead: that reading less marks whose delimiter run stands right beside U+000B or U+0085. */
 interface WriterTree {
   readonly name: string;
   readonly block?: Block;
   readonly runs: readonly TreeRun[];
   readonly reading: Reading;
+  readonly readsBack?: Reading;
 }
 
 /** The shared trees this file reads: the paragraphs of `characters that decode as U+FFFD are
@@ -349,14 +351,15 @@ function spacesOutsideMarks(runs: readonly TreeRun[]): TreeRun[] {
 /** Holds each of `rows`, the paragraphs of `set`, each built as its tree, to its reading: the tree
  *  itself first, or the tree with the spaces at its marks' edges outside them
  *  (`spacesOutsideMarks`), so the writer is held only to the paragraph it is given, then the
- *  engine's reading of the headless writer's Markdown. Each failure names its row, with the
- *  writing and the reading. */
+ *  engine's reading of the headless writer's Markdown to `readsBack`, or else `reading`. Each
+ *  failure names its row, with the writing and the reading. */
 function expectRowsReadBack(rows: readonly WriterTree[], set: string): void {
-  const built = rows.map(({ name, block, runs, reading }) => ({
+  const built = rows.map(({ name, block, runs, reading, readsBack }) => ({
     name,
     block,
     runs,
     declared: reading,
+    readBack: readsBack ?? reading,
     doc: documentFromJSON(engine.schema, paragraphDocument(runs, block)),
   }));
 
@@ -371,10 +374,10 @@ function expectRowsReadBack(rows: readonly WriterTree[], set: string): void {
   });
   expect(inputs, `the input trees of ${set} that are not their declared paragraphs`).toEqual([]);
 
-  const misread = built.flatMap(({ name, block, doc, declared }) => {
+  const misread = built.flatMap(({ name, block, doc, readBack }) => {
     const written = engine.serializeMarkdown(doc);
     const reading = readingOf(engine.parseMarkdown(written), block);
-    return Bun.deepEquals(reading, declared, true) ? [] : [{ name, written, reading }];
+    return Bun.deepEquals(reading, readBack, true) ? [] : [{ name, written, reading }];
   });
   expect(
     misread,

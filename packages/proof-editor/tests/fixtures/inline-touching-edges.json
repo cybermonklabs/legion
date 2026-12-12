@@ -21445,5 +21445,22 @@
       { "text": "😀", "marks": [{ "type": "emphasis", "marker": "*" }] }
     ],
     "reading": { "text": "xy 😀", "marks": [["strong", 0, 2], ["emphasis", 3, 4]] }
+  },
+  {
+    "name": "chain5 430 (0, 3, 2, 1, 0)",
+    "runs": [
+      { "text": "x", "marks": [] },
+      { "text": "~a~", "marks": [{ "type": "strong", "marker": "*" }] },
+      { "text": "\u0085b👩‍💻", "marks": [{ "type": "emphasis", "marker": "_" }] },
+      { "text": "c&", "marks": [{ "type": "emphasis", "marker": "*" }] },
+      { "text": "`d😀", "marks": [{ "type": "strong", "marker": "_" }] },
+      { "text": "_e", "marks": [{ "type": "strong", "marker": "*" }] },
+      { "text": "y", "marks": [] }
+    ],
+    "reading": {
+      "text": "x~a~\u0085b👩‍💻c&`d😀_ey",
+      "marks": [["strong", 1, 4], ["emphasis", 4, 11], ["strong", 11, 16]]
+    },
+    "readsBack": { "text": "x~a~\u0085b👩‍💻c&`d😀_ey", "marks": [["strong", 1, 4], ["strong", 11, 16]] }
   }
 ]

@@ -579,6 +579,7 @@ func (r *renderer) writeInlineNodes(nodes []*Node, prefix string, context inline
 				closer:         adjacentDelimiter(next[sharedMarks(next, following):]),
 				flankFirst:     flankFirst && !r.asIsBeyondRuns(nodes, index, next, following, first.flankingAll || spelling.flankingAll),
 				flankLast:      flankLast && !r.asIsBeyondRuns(nodes, index, next, following, first.flankingAll || spelling.flankingAll),
+				tildeLast:      context.asIs && tildeBeforeAsIs(nodes, index, next, following),
 				cuts:           cuts,
 				segment:        textSegment,
 			}
@@ -939,7 +940,7 @@ func (r *renderer) writeInlineText(node *Node, position *inlinePosition, prefix 
 			segmentStart = byteOffset + width
 		} else if escape {
 			r.writeText(value[segmentStart:byteOffset])
-			r.writeSyntax(textEscape(char, context.tildeBackslash))
+			r.writeSyntax(textEscape(char, context.tildeBackslash || context.tildeLast && byteOffset+width == len(value)))
 			segmentStart = byteOffset + width
 		} else if char == '<' {
 			r.openers = append(r.openers, angleOpener{at: r.b.Len() + byteOffset - segmentStart, node: node, offset: byteOffset})

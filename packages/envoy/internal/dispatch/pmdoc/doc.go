@@ -131,26 +131,29 @@
 //     `unicode` holds a strong over a tab and `Mid` with an emphasis over `Mid`
 //     alone, the tree each writer starts from, built as the editor's document
 //     because a person's edit leaves it so (a paste turns a tab into a space).
-//   - packages/proof-editor/tests/fixtures/inline-touching-edges.json keeps 1,797
+//   - packages/proof-editor/tests/fixtures/inline-touching-edges.json keeps 1,798
 //     paragraphs - touching and nested strong, emphasis and strikethrough
 //     marks, marks whose only text is a delimiter character, marks that
 //     differ only in the marker they hold, chains of three and four touching
 //     marks, a literal backslash at a junction or right before a run, a symbol
 //     outside the Basic Multilingual Plane alone between two runs, a mark
-//     nested at a junction and a byte-order mark at a junction - each as the
-//     tree the editor holds, with the reading both readers must give back from
-//     the browser writers' Markdown, which this package's
+//     nested at a junction, a byte-order mark at a junction and five touching
+//     marks whose first strong closes before U+0085 - each as the tree the
+//     editor holds, with the reading both readers must give back from the
+//     browser writers' Markdown, which this package's
 //     TestRenderTouchingEdges, the row
 //     `touching and nested marks keep their marks at any junction` of
 //     packages/proof-editor/tests/inline-unicode-boundaries.test.ts and the
 //     browser row of that name in
 //     packages/dispatch/e2e/inline-writer-boundaries.e2e.ts read; Go's writer,
 //     which keeps a space at a mark's edge inside the mark, is held to the
-//     tree's own reading. The corpus cannot hold them: many hold marks held
-//     with `_`, which no parse gives, since a parse holds every mark with `*`,
-//     and the set's point is the tree a person's editing leaves, from which
-//     each writer starts, where a corpus file's tree is the engine's parse of
-//     its markdown.
+//     tree's own reading. `readsBack`, where present, instead holds every
+//     writer to the declared reading less marks whose delimiter run stands
+//     right beside U+000B or U+0085. The corpus cannot hold them: many hold
+//     marks held with `_`, which no parse gives, since a parse holds every
+//     mark with `*`, and the set's point is the tree a person's editing leaves,
+//     from which each writer starts, where a corpus file's tree is the
+//     engine's parse of its markdown.
 //
 // testdata/fixtures.json and testdata/splices.json are generated, not
 // hand-written. To add a document fixture, drop a markdown file in

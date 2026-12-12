@@ -252,12 +252,15 @@ const BLOCK_PATH: Readonly<Record<Block, readonly string[]>> = {
 
 /** A paragraph of the shared trees: its name, the block it stands in where that is not the
  *  document, its runs as the editor holds them, in order, and the reading both readers must give
- *  back from the browser writers' Markdown. */
+ *  back from the browser writers' Markdown. `readsBack`, where present, is the reading the
+ *  writers' Markdown gives back instead: that reading less marks whose delimiter run stands right
+ *  beside U+000B or U+0085. */
 interface WriterTree {
   readonly name: string;
   readonly block?: Block;
   readonly runs: readonly TreeRun[];
   readonly reading: Reading;
+  readonly readsBack?: Reading;
 }
 
 /** The paragraphs of the shared trees
@@ -327,11 +330,12 @@ const TOUCHING_EDGES: readonly WriterTree[] = JSON.parse(
 );
 
 /** How many trees `TOUCHING_EDGES` holds: 640 touching and nested marks, 330 marks whose only
- *  text is a delimiter character, 28 of marks that differ only in their stored marker, and 799
+ *  text is a delimiter character, 28 of marks that differ only in their stored marker, and 800
  *  of chains of three or four touching marks, a backslash at a junction or before a run, a mark
- *  nested at a junction, U+FEFF at a junction, and a symbol outside the BMP alone between two
- *  runs. A row over fewer trees would hold fewer and still pass. */
-const TOUCHING_EDGE_TREES = 1797;
+ *  nested at a junction, U+FEFF at a junction, a symbol outside the BMP alone between two runs,
+ *  and five touching marks whose first strong closes before U+0085. A row over fewer trees would
+ *  hold fewer and still pass. */
+const TOUCHING_EDGE_TREES = 1798;
 
 /** The tag each mark stands as in HTML. */
 const MARK_TAGS = { emphasis: "em", strike_through: "del", strong: "strong" } as const;
@@ -1113,15 +1117,17 @@ test("touching underscore marks keep both marks", async ({ browser }) => {
 // second; a mark whose only text is a delimiter character; and marks that differ only in their
 // stored marker, in a paragraph, a quote and a list item. The tree the editor holds is held to the
 // reading each tree's runs build before either writer runs, and each writer's Markdown to the
-// reading each tree declares, in which a U+0020 at a mark's edge stands outside the mark. The
-// report holds each writer's Markdown, Go's rendering of it and both readings, and for each writer
-// and reader how many trees read back otherwise, and which.
-// SLOW(>=2s): a priority written and drawn, 1,797 paragraphs built as its document, two Go
+// reading each tree declares, in which a U+0020 at a mark's edge stands outside the mark, or to its
+// `readsBack` where it has one. The report holds each writer's Markdown, Go's rendering of it and
+// both readings, and for each writer and reader how many trees read back otherwise, and which.
+// SLOW(>=2s): a priority written and drawn, 1,798 paragraphs built as its document, two Go
 // renderings and five bun runs.
 test("touching and nested marks keep their marks at any junction", async ({ browser }) => {
   expect(TOUCHING_EDGES, "the touching and nested trees").toHaveLength(TOUCHING_EDGE_TREES);
   const document = treesDocument(TOUCHING_EDGES);
-  const declared = declaredReadings(TOUCHING_EDGES);
+  const declared = declaredReadings(
+    TOUCHING_EDGES.map((tree) => ({ ...tree, reading: tree.readsBack ?? tree.reading }))
+  );
   await withPriority(
     browser,
     "Touching and nested marks written",

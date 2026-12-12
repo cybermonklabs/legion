@@ -77,9 +77,9 @@ type escapeContext struct {
 	// character references, for the delimiter run beside each to open or close (runSpelling).
 	flankFirst, flankLast bool
 	// pairBackslash reports whether a literal backslash right before a flanking character
-	// reference is written `\\`, and tildeBackslash whether an escaped tilde is written `\~`
-	// (runSpelling).
-	pairBackslash, tildeBackslash bool
+	// reference is written `\\`, tildeBackslash whether an escaped tilde is written `\~`
+	// (runSpelling), and tildeLast whether one that ends the text is (tildeBeforeAsIs).
+	pairBackslash, tildeBackslash, tildeLast bool
 	// cuts advances the escape spelling at each unmarked space of a segmented run.
 	cuts    []runCut
 	segment int
