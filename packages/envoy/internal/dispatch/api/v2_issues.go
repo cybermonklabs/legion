@@ -341,7 +341,8 @@ func (body patchIssueV2Input) statusChangeInput() (statusChangeInput, error) {
 	if body.DesignGates != nil || fields.Title != nil || fields.Rank != nil || fields.Labels != nil ||
 		fields.LabelsAdd != nil || fields.Priority != nil || fields.Route != nil ||
 		fields.ExternalLinks != nil || fields.Assignee != nil || fields.Parent != nil ||
-		fields.BlockedBy != nil || fields.Advances != nil || fields.AdvancesRevision != nil ||
+		fields.BlockedBy != nil || fields.BlockedByAdd != nil || fields.BlockedByRemove != nil ||
+		fields.Advances != nil || fields.AdvancesRevision != nil ||
 		fields.Components != nil || fields.Repo != nil || fields.DueDate != nil || fields.RefuseOpenForeignChildren {
 		return statusChangeInput{}, errorf(apicode.StatusChangeInput, "send status-change options with status, expected_sequence and actor only; send other fields separately")
 	}

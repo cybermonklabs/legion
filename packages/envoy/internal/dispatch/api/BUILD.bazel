@@ -1219,6 +1219,7 @@ go_test(
         "issue_ask_repair_test.go",
         "issue_ask_repair_xid_window_test.go",
         "issue_assignee_test.go",
+        "issue_blocked_by_change_test.go",
         "issue_children_test.go",
         "issue_claim_liveness_test.go",
         "issue_claim_test.go",

@@ -6,7 +6,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 var _ = declareRow(func(s *server) routeRow {
@@ -34,6 +33,16 @@ var _ = declareRow(func(s *server) routeRow {
 			"named twice, "+
 			"or an empty artifact_id, and refuse_open_foreign_children beside any other status, are "+
 			"400 INVALID_ISSUE. "+
+			"blocked_by_add and blocked_by_remove are each a list of issue keys (at most %d) whose blocked-by links "+
+			"the write adds or removes when it commits, keeping every other link the issue holds. Neither goes with "+
+			"blocked_by, and a key in both, or a write that would leave the issue more than %d links, is 400 "+
+			"BLOCKED_BY_INPUT. Only an added key is checked: a key no issue holds or that the request's credential "+
+			"does not see, and the issue itself, are 400 BLOCKED_BY_INPUT, and a key that would make the issue wait "+
+			"on itself is 409 ISSUE_CYCLE; a removed key is not checked. A closed issue refuses both (409 "+
+			"ISSUE_CLOSED), and so do status-change options (400 STATUS_CHANGE_INPUT). A write of either alone that "+
+			"changes no link appends no event. The answer to a write that carries either holds blocked_by_change "+
+			"{added, removed}: the keys the write added and the keys it removed, each sorted, [] when none, also when "+
+			"the write changed nothing. The answer to any other write has no blocked_by_change. "+
 			"Closing the issue (status done) withdraws the open asks it holds, each recorded resolved with resolution "+
 			"kind withdrawn naming the closer, and releases its claim; reopening it opens those asks again. "+
 			"expected_sequence makes the write conditional: 409 ISSUE_CHANGED when the issue's last event is no longer "+
@@ -100,12 +109,12 @@ var _ = declareRow(func(s *server) routeRow {
 			"the documents and then be refused. A write that keeps "+
 			"priority 0 on an issue that holds it, lowers it or sets 1 to 3 needs no scope; a priority that an issue "+
 			"above the issue has is none of its own. "+
-			"404 ISSUE_NOT_FOUND.", contracts.IssueTitleMax),
+			"404 ISSUE_NOT_FOUND.", contracts.IssueTitleMax, contracts.MaxIssueBlockers, contracts.MaxIssueBlockers),
 		Handler:  s.patchIssueV2,
 		Resource: "issues", Kind: kindItem, Key: "{key}",
 		Body: requestBody{Kind: bodyJSON, Type: patchIssueV2Input{}},
 		Shape: routeShape{
-			Status: http.StatusOK, Response: model.Issue{}, Advice: writeAdvice{},
+			Status: http.StatusOK, Response: issuePatchAnswer{}, Advice: writeAdvice{},
 			Also: []routeAnswer{{Status: http.StatusOK, Body: statusChangeAnswer{}}},
 			Refusals: []routeAnswer{
 				{Status: http.StatusConflict, Body: foreignChildOpenError{}},
