@@ -1,0 +1,12 @@
+# stale-owner-commit: the state batch does not check the owner key's revision, so a former owner's commit lands, which violates formerOwnerRefused.
+--- a/tests/models/delivery-promise/delivery_promise.qnt
++++ b/tests/models/delivery-promise/delivery_promise.qnt
+@@ -288,7 +288,7 @@
+     val p = proc(t)
+     all {
+       commitEnabled(t),
+-      fanout' = if (fanout.owner.rev == p.orev) {
++      fanout' = if (true) {
+         ...setProc(t, { ...p, cur: p.cur + 1, step: "copy" }),
+         cp: { seq: p.cur, applied: p.applied, term: t, rev: fanout.kvRev + 1 },
+         kvRev: fanout.kvRev + 1,

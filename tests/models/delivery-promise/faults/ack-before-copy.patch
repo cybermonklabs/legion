@@ -1,0 +1,12 @@
+# ack-before-copy: the state batch and the acknowledgement run before the copy step, which violates ackAfterDurable.
+--- a/tests/models/delivery-promise/delivery_promise.qnt
++++ b/tests/models/delivery-promise/delivery_promise.qnt
+@@ -280,7 +280,7 @@
+       env' = env, stream' = stream, fate' = fate,
+     }
+ 
+-  def commitEnabled(t: int): bool = proc(t).role == "active" and proc(t).step == "commit"
++  def commitEnabled(t: int): bool = proc(t).role == "active" and (proc(t).step == "commit" or proc(t).cur <= stream.length())
+ 
+   // The state batch with the checkpoint, conditional on the owner key's revision, then the
+   // source acknowledgement, which so never passes the process's last accepted checkpoint.

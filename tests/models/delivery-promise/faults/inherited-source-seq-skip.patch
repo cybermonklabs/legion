@@ -1,0 +1,22 @@
+# inherited-source-seq-skip: N inherits O's source_seq and skips copies at or below it, which loses the wider topic's mail and violates deliveredOrGap.
+--- a/tests/models/delivery-promise/delivery_promise.qnt
++++ b/tests/models/delivery-promise/delivery_promise.qnt
+@@ -422,6 +422,9 @@
+       } else if (q == 0) all {
+         clients' = clients.set(c, { ...k, rseq: items.length(), reading: false, gapFlag: false, accAt: now, live: [] }),
+         fate' = f,
++      } else if (itemAt(q).kind == "copy" and itemAt(q).src <= k.srcSeq) all {
++        clients' = clients.set(c, handle(k, c, q)),
++        fate' = f,
+       } else all {
+         clients' = clients.set(c, handle(k, c, q)),
+         fate' = outcome(f, c, q),
+@@ -518,7 +521,7 @@
+       startNEnabled,
+       clients' = clients
+         .set("O", { ...o, st: "stopped", reading: false, live: [] })
+-        .set("N", { ...UP, sid: mailbox.sid, reg: registrationOf("N"), reading: true, gapFlag: now > acc, accAt: acc }),
++        .set("N", { ...UP, sid: mailbox.sid, reg: registrationOf("N"), reading: true, gapFlag: now > acc, accAt: acc, srcSeq: o.srcSeq }),
+       env' = env, stream' = stream, mailbox' = mailbox, fanout' = fanout, fate' = fate,
+     }
+ 
