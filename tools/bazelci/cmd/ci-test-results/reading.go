@@ -12,6 +12,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -32,10 +33,18 @@ var ciReadingV23 []byte
 //go:embed reading-clock.py
 var readingClock []byte
 
-// readingPins are the canonical CI readings this provider runs unchanged, each over one window.
+// readingPins are the canonical CI readings this provider runs, each over one window. Each is a
+// copy of its Dispatch version made by one transform, acmeKeys: every issue key of this
+// deployment's projects reads ACME-<n>, and nothing else changes. readingOriginals holds the
+// hash of the version each copy came from.
 var readingPins = map[string]readerPin{
-	"ci-reading-v18": {Profile: "ci-reading-v18", Version: "18", Filename: "ci-reading.py", SHA256: "d44a0e8e17d4aa443c112013744253fd5d1236f73be04951705db959010262d5", Source: "ci-reading.py@18"},
-	"ci-reading-v23": {Profile: "ci-reading-v23", Version: "23", Filename: "ci-reading.py", SHA256: "172515a541f9d06235275bf624fd7989c357b8fcdd21f716e781f01e1fb0577d", Source: "ci-reading.py@23"},
+	"ci-reading-v18": {Profile: "ci-reading-v18", Version: "18", Filename: "ci-reading.py", SHA256: "9e93e81949b295d04398b78540c9fc4418fa98959cb382d0ba97d63146f93007", Source: "ci-reading.py@18, its keys as ACME-<n>"},
+	"ci-reading-v23": {Profile: "ci-reading-v23", Version: "23", Filename: "ci-reading.py", SHA256: "3421405fa3096871173f62d92d9d137a9b1e49b8ef1ad451e4dd3df0a5559e75", Source: "ci-reading.py@23, its keys as ACME-<n>"},
+}
+
+var readingOriginals = map[string]string{
+	"ci-reading-v18": "d44a0e8e17d4aa443c112013744253fd5d1236f73be04951705db959010262d5",
+	"ci-reading-v23": "172515a541f9d06235275bf624fd7989c357b8fcdd21f716e781f01e1fb0577d",
 }
 
 var readingSources = map[string][]byte{"ci-reading-v18": ciReadingV18, "ci-reading-v23": ciReadingV23}
@@ -107,8 +116,18 @@ func (m *proofManifest) validateReading() error {
 	return nil
 }
 
-// trainCommentsPath is the Dispatch read version 23 keeps in its cache beside GitHub's answers.
-const trainCommentsPath = "/api/v1/issues/INFRA-8297/comments"
+// trainIssueLine is the line of a reader's source that names the train's issue.
+var trainIssueLine = regexp.MustCompile(`(?m)^TRAIN_ISSUE = "([A-Z][A-Z0-9]*-[0-9]+)"$`)
+
+// trainCommentsPath is the Dispatch read a reader keeps in its cache beside GitHub's answers, for
+// the train issue its source names; version 18 names none.
+func trainCommentsPath(source []byte) (string, error) {
+	m := trainIssueLine.FindSubmatch(source)
+	if m == nil {
+		return "", fmt.Errorf("the reader names no train issue")
+	}
+	return "/api/v1/issues/" + string(m[1]) + "/comments", nil
+}
 
 // trainLine is one line of the reduced train file: the only forms the private adapter writes.
 var trainLine = regexp.MustCompile(`^(?:(READY|STACKED) #([1-9][0-9]*) ([0-9a-f]{40})|(WITHDRAW) #([1-9][0-9]*)) ([0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z)$`)
@@ -169,41 +188,157 @@ func trainCache(content []byte) ([]byte, error) {
 	return json.Marshal(comments)
 }
 
-// readingMasks are the Dispatch keys and links the reader's own source spells, longest first. The
-// public summary carries each as a marker, which the private adapter restores from the same
-// embedded source.
-func readingMasks(source []byte) []string {
-	var masks []string
-	for _, p := range []*regexp.Regexp{regexp.MustCompile(`dispatch://[^\s)\]"'` + "`" + `,]+`), regexp.MustCompile(`[A-Z]+-[0-9]+`)} {
-		for _, m := range p.FindAll(source, -1) {
-			masks = append(masks, string(m))
+// issueKey is the shape of an issue key; check-private-names.sh rule 6 counts one only with no
+// letter or digit on either side.
+var issueKey = regexp.MustCompile(`[A-Z][A-Z0-9]*-[0-9]+`)
+
+func alnum(c byte) bool {
+	return c >= '0' && c <= '9' || c >= 'A' && c <= 'Z' || c >= 'a' && c <= 'z'
+}
+
+// acmeKeys is the one transform from a reader's Dispatch version to its embedded copy: each issue
+// key of one of the projects, standing alone as rule 6 reads it, becomes ACME-<n>. back maps each
+// ACME key to the key it stands for; two keys with one number refuse the transform.
+func acmeKeys(original []byte, projects []string) ([]byte, map[string]string, error) {
+	if bytes.Contains(original, []byte("ACME-")) {
+		return nil, nil, fmt.Errorf("the reader already holds an ACME key")
+	}
+	var out bytes.Buffer
+	back := map[string]string{}
+	last := 0
+	for _, at := range issueKey.FindAllIndex(original, -1) {
+		key := string(original[at[0]:at[1]])
+		project, n, _ := strings.Cut(key, "-")
+		if project == "LEGION" || !slices.Contains(projects, project) || at[0] > 0 && alnum(original[at[0]-1]) || at[1] < len(original) && alnum(original[at[1]]) {
+			continue
+		}
+		acme := "ACME-" + n
+		if was, ok := back[acme]; ok && was != key {
+			return nil, nil, fmt.Errorf("%s and %s would both read %s", was, key, acme)
+		}
+		back[acme] = key
+		out.Write(original[last:at[0]])
+		out.WriteString(acme)
+		last = at[1]
+	}
+	out.Write(original[last:])
+	return out.Bytes(), back, nil
+}
+
+// originalKeys checks that original is the Dispatch version a reading's copy came from and that
+// the transform turns it into the embedded copy byte for byte, and returns the keys to map back.
+func originalKeys(profile string, original []byte, projects []string) (map[string]string, error) {
+	if digest := fmt.Sprintf("%x", sha256.Sum256(original)); digest != readingOriginals[profile] {
+		return nil, fmt.Errorf("the original of %s: expected sha256 %s, actual %s", profile, readingOriginals[profile], digest)
+	}
+	copied, back, err := acmeKeys(original, projects)
+	if err != nil {
+		return nil, err
+	}
+	if !bytes.Equal(copied, readingSources[profile]) {
+		return nil, fmt.Errorf("the original of %s, its keys as ACME-<n>, is not the embedded copy", profile)
+	}
+	return back, nil
+}
+
+// mapKeysBack turns each ACME key of a printed text back into the key it stands for.
+func mapKeysBack(text string, back map[string]string) string {
+	return issueKey.ReplaceAllStringFunc(text, func(k string) string {
+		if key, ok := back[k]; ok {
+			return key
+		}
+		return k
+	})
+}
+
+// projectsOf lists the projects whose keys a key map holds.
+func projectsOf(back map[string]string) []string {
+	var projects []string
+	for _, key := range back {
+		project, _, _ := strings.Cut(key, "-")
+		if !slices.Contains(projects, project) {
+			projects = append(projects, project)
 		}
 	}
-	slices.Sort(masks)
-	masks = slices.Compact(masks)
-	slices.SortStableFunc(masks, func(a, b string) int { return len(b) - len(a) })
-	return masks
+	return projects
 }
 
-func maskMarker(i int) string { return fmt.Sprintf("[[mask %d]]", i) }
-
-// maskLine replaces each of the reader's own Dispatch keys and links in a printed line by its marker.
-func maskLine(line string, masks []string) string {
-	for i, m := range masks {
-		line = strings.ReplaceAll(line, m, maskMarker(i))
+// dispatchProjects lists this deployment's Dispatch projects, which only the issue pod can read.
+func dispatchProjects(ctx context.Context) ([]string, error) {
+	out, err := exec.CommandContext(ctx, "dispatch", "api", "--path", "/api/v1/projects").Output()
+	if err != nil {
+		return nil, fmt.Errorf("dispatch api --path /api/v1/projects: %w", err)
 	}
-	return line
-}
-
-func unmaskLine(line string, masks []string) string {
-	for i := len(masks) - 1; i >= 0; i-- {
-		line = strings.ReplaceAll(line, maskMarker(i), masks[i])
+	type project struct {
+		Key string `json:"key"`
 	}
-	return line
+	var list []project
+	if err := json.Unmarshal(out, &list); err != nil {
+		var wrapped struct {
+			Projects []project `json:"projects"`
+		}
+		if err := json.Unmarshal(out, &wrapped); err != nil {
+			return nil, fmt.Errorf("the projects are no list: %w", err)
+		}
+		list = wrapped.Projects
+	}
+	var keys []string
+	for _, p := range list {
+		if p.Key != "" {
+			keys = append(keys, p.Key)
+		}
+	}
+	if len(keys) == 0 {
+		return nil, fmt.Errorf("dispatch lists no project")
+	}
+	return keys, nil
 }
 
-// readingSummary is the public, Dispatch-key-free summary of one reading: every line the reader
-// printed, its own Dispatch citations masked, and the window's merges into main.
+// readKeys reads a key map a recording wrote.
+func readKeys(name string) (map[string]string, error) {
+	raw, err := os.ReadFile(name)
+	if err != nil {
+		return nil, err
+	}
+	var back map[string]string
+	if err := decodeStrict(raw, &back); err != nil {
+		return nil, fmt.Errorf("keys %s: %w", name, err)
+	}
+	return back, nil
+}
+
+// summaryLeaks are what a public summary line may hold only where the embedded copy's own source
+// spells the same text: the copy holds no key of this deployment's projects, so any other
+// key-shaped text may be one. A hostname here ends in a host suffix, so file names pass.
+var summaryLeaks = []struct {
+	kind    string
+	pattern *regexp.Regexp
+}{
+	{"an issue key", issueKey},
+	{"a hostname", regexp.MustCompile(`(?i)\b(?:[a-z0-9-]+\.)+(?:com|net|org|io|dev|app|ai|co|cloud|internal|local|lan|corp|example)\b`)},
+	{"a session id", regexp.MustCompile(`(?i)[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}`)},
+}
+
+func summaryLeak(line string, source []byte) string {
+	for _, l := range summaryLeaks {
+		for _, m := range l.pattern.FindAllString(line, -1) {
+			if !bytes.Contains(source, []byte(m)) {
+				return l.kind
+			}
+		}
+	}
+	return ""
+}
+
+func printedLines(raw string) []string {
+	if raw == "" {
+		return []string{}
+	}
+	return strings.Split(strings.TrimSuffix(raw, "\n"), "\n")
+}
+
+// readingSummary is the public summary of one reading: every line the embedded copy printed, which
+// holds no key of this deployment's projects, the window's merges into main, and how long it ran.
 type readingSummary struct {
 	Profile        string        `json:"profile"`
 	Reader         readerPin     `json:"reader"`
@@ -220,6 +355,8 @@ type readingSummary struct {
 	Clock          string        `json:"frozen_clock,omitempty"`
 	Recording      *fileIdentity `json:"recording,omitempty"`
 	Python         string        `json:"python"`
+	Seconds        float64       `json:"seconds"`
+	Differential   string        `json:"differential,omitempty"`
 }
 
 // readingHeader is the reader's own first line, which names the window it computed.
@@ -239,27 +376,18 @@ func readingState(code int) string {
 	return "failed"
 }
 
-// runReading runs one pinned reading over the manifest's window. proof runs it in Actions with
-// the job's own token; diagnose replays a recorded gh session under the clock it froze; record
-// runs it live in the issue pod and records every gh call, and the Dispatch read when no train
-// lines are bound, into sessionPath.
+const refuseDispatch = "#!/bin/sh\necho 'the public reading reads no Dispatch' >&2\nexit 1\n"
+
+// runReading runs one pinned reading over the manifest's window. proof runs the embedded copy in
+// Actions with the job's own token; diagnose replays a recorded gh session under the clock it
+// froze. record runs the reader's Dispatch version live in the issue pod, once its transform is the
+// embedded copy, records every gh call, and the Dispatch read when no train lines are bound, into
+// sessionPath, and writes the keys to map back. A diagnose given that version and those keys also
+// replays the version and requires its report to equal the copy's with the keys mapped back.
 func runReading(ctx context.Context, mode string, m *proofManifest, capturesPath, sessionPath, scratch string, r *invocation) (int, error) {
 	pin := readingPins[m.Profile]
 	source := readingSources[m.Profile]
 	if err := validateReader(pin, source); err != nil {
-		return 1, err
-	}
-	work := filepath.Join(scratch, "reading")
-	bin := filepath.Join(work, "bin")
-	cache := filepath.Join(work, "cache")
-	for _, d := range []string{work, bin, cache} {
-		if err := os.MkdirAll(d, 0o700); err != nil {
-			return 1, err
-		}
-	}
-	script := filepath.Join(work, pin.Filename)
-	clock := filepath.Join(work, "reading-clock.py")
-	if err := errors.Join(writePrivate(script, source), writePrivate(clock, readingClock)); err != nil {
 		return 1, err
 	}
 	self, err := os.Executable()
@@ -270,35 +398,80 @@ func runReading(ctx context.Context, mode string, m *proofManifest, capturesPath
 	if err != nil {
 		return 2, err
 	}
-	// Version 23 asks Dispatch for the train's lines; the public reading reads none, and says so
-	// the same way in proof and diagnose.
-	refuse := "#!/bin/sh\necho 'the public reading reads no Dispatch' >&2\nexit 1\n"
-	shims := map[string]string{"dispatch": refuse}
-	path := "PATH=" + bin + string(os.PathListSeparator) + os.Getenv("PATH")
-	gh := "gh"
-	var env []string
 	summary := readingSummary{Profile: m.Profile, Reader: pin, Arguments: m.Reading.arguments(), Merges: []windowMerge{}}
+	var trainLines []byte
+	if t := m.Reading.TrainLines; t != nil {
+		if mode == "proof" {
+			trainLines, err = manifestBlob(ctx, scratch, r.SourceCommit, t.Path)
+		} else {
+			trainLines, err = os.ReadFile(captures[t.Path])
+		}
+		if err != nil {
+			return 1, fmt.Errorf("train lines: %w", err)
+		}
+		if digest := fmt.Sprintf("%x", sha256.Sum256(trainLines)); digest != t.SHA256 || int64(len(trainLines)) != t.Bytes {
+			return 1, fmt.Errorf("train lines: expected %s/%d, actual %s/%d", t.SHA256, t.Bytes, digest, len(trainLines))
+		}
+		if err := scanTrainLines(trainLines); err != nil {
+			return 1, fmt.Errorf("train lines: %w", err)
+		}
+		summary.TrainLines, summary.TrainLineCount = t, bytes.Count(trainLines, []byte("\n"))
+	}
+	var original []byte
+	var back map[string]string
+	if name, ok := captures["original"]; ok {
+		if original, err = os.ReadFile(name); err != nil {
+			return 1, err
+		}
+		var projects []string
+		if mode == "record" {
+			projects, err = dispatchProjects(ctx)
+		} else if back, err = readKeys(captures["keys"]); err == nil {
+			projects = projectsOf(back)
+		}
+		if err != nil {
+			return 1, err
+		}
+		got, err := originalKeys(m.Profile, original, projects)
+		if err != nil {
+			return 1, err
+		}
+		if mode != "record" && !maps.Equal(got, back) {
+			return 1, fmt.Errorf("the keys file is not the keys of the original")
+		}
+		back = got
+	}
+	python, err := exec.CommandContext(ctx, "python3", "-I", "-c", "import sys; print(sys.version.split()[0])").Output()
+	if err != nil {
+		return 1, fmt.Errorf("python3: %w", err)
+	}
+	summary.Python = strings.TrimSpace(string(python))
+	work := filepath.Join(scratch, "reading")
+	replayShim := fmt.Sprintf("#!/bin/sh\nexec '%s' replay-call gh \"$@\"\n", self)
+	shims := map[string]string{"dispatch": refuseDispatch}
+	script, gh := source, "gh"
+	var env []string
 	switch mode {
 	case "proof":
 		// The reading's gh calls are the job's own: its token goes to gh alone.
-		env = append(childEnv(path), "GH_TOKEN="+os.Getenv("GITHUB_TOKEN"))
+		env = append(childEnv(), "GH_TOKEN="+os.Getenv("GITHUB_TOKEN"))
 	case "diagnose":
-		index := filepath.Join(work, "session")
+		index := filepath.Join(scratch, "session")
 		frozen, identity, err := indexSession(captures["gh-session"], index)
 		if err != nil {
 			return 1, fmt.Errorf("gh session %s: %w", captures["gh-session"], err)
 		}
 		summary.Clock, summary.Recording = frozen, &identity
 		r.Files = append(r.Files, identity)
-		shims["gh"] = fmt.Sprintf("#!/bin/sh\nexec '%s' replay-call gh \"$@\"\n", self)
-		gh = filepath.Join(bin, "gh")
-		env = append(childEnv(path), "CI_READING_NOW="+frozen, "CI_READING_SESSION="+index)
+		shims["gh"], gh = replayShim, filepath.Join(work, "bin", "gh")
+		env = append(childEnv(), "CI_READING_NOW="+frozen, "CI_READING_SESSION="+index)
 	case "record":
+		script = original
 		frozen := time.Now().UTC().Format("2006-01-02T15:04:05Z")
 		summary.Clock = frozen
-		recording := []string{"CI_READING_NOW=" + frozen, "CI_READING_RECORDING=" + sessionPath, "CI_READING_RECORD_STATE=" + filepath.Join(work, "record")}
+		env = append(os.Environ(), "CI_READING_NOW="+frozen, "CI_READING_RECORDING="+sessionPath, "CI_READING_RECORD_STATE="+filepath.Join(scratch, "record"))
 		tools := []string{"gh"}
-		if m.Reading.TrainLines == nil {
+		if trainLines == nil {
 			tools = append(tools, "dispatch")
 		}
 		for _, tool := range tools {
@@ -307,9 +480,9 @@ func runReading(ctx context.Context, mode string, m *proofManifest, capturesPath
 				return 1, err
 			}
 			shims[tool] = fmt.Sprintf("#!/bin/sh\nexec '%s' record-call %s \"$@\"\n", self, tool)
-			recording = append(recording, "CI_READING_REAL_"+strings.ToUpper(tool)+"="+real)
+			env = append(env, "CI_READING_REAL_"+strings.ToUpper(tool)+"="+real)
 		}
-		gh = filepath.Join(bin, "gh")
+		gh = filepath.Join(work, "bin", "gh")
 		line, err := json.Marshal(sessionCall{Tool: "clock", Now: frozen})
 		if err != nil {
 			return 1, err
@@ -322,68 +495,28 @@ func runReading(ctx context.Context, mode string, m *proofManifest, capturesPath
 		if err := errors.Join(err, f.Close()); err != nil {
 			return 1, err
 		}
-		// The pod's own gh and dispatch keep the credentials they read from the environment.
-		env = append(append(os.Environ(), path), recording...)
 	}
-	for tool, content := range shims {
-		if err := writeShim(filepath.Join(bin, tool), content); err != nil {
-			return 1, err
-		}
-	}
-	if t := m.Reading.TrainLines; t != nil {
-		var content []byte
-		if mode == "proof" {
-			content, err = manifestBlob(ctx, scratch, r.SourceCommit, t.Path)
-		} else {
-			content, err = os.ReadFile(captures[t.Path])
-		}
-		if err != nil {
-			return 1, fmt.Errorf("train lines: %w", err)
-		}
-		if digest := fmt.Sprintf("%x", sha256.Sum256(content)); digest != t.SHA256 || int64(len(content)) != t.Bytes {
-			return 1, fmt.Errorf("train lines: expected %s/%d, actual %s/%d", t.SHA256, t.Bytes, digest, len(content))
-		}
-		answer, err := trainCache(content)
-		if err != nil {
-			return 1, fmt.Errorf("train lines: %w", err)
-		}
-		name := filepath.Join(cache, fmt.Sprintf("%x.json", sha1.Sum([]byte("dispatch\n"+trainCommentsPath))))
-		if err := writePrivate(name, answer); err != nil {
-			return 1, err
-		}
-		summary.TrainLines, summary.TrainLineCount = t, bytes.Count(content, []byte("\n"))
-	}
-	python, err := exec.CommandContext(ctx, "python3", "-I", "-c", "import sys; print(sys.version.split()[0])").Output()
-	if err != nil {
-		return 1, fmt.Errorf("python3: %w", err)
-	}
-	summary.Python = strings.TrimSpace(string(python))
-	args := append([]string{"python3", "-I", clock, script}, summary.Arguments...)
-	args = append(args, "--cache-dir", cache)
 	r.Readers, r.Arguments = []readerPin{pin}, append(append([]string{"python3", "-I", "reading-clock.py", pin.Filename}, summary.Arguments...), "--cache-dir", "<private scratch>")
 	if err := r.save(); err != nil {
 		return 1, err
 	}
-	var stdout, stderr bytes.Buffer
-	cmd := exec.CommandContext(ctx, args[0], args[1:]...)
-	cmd.Dir, cmd.Env, cmd.Stdout, cmd.Stderr = work, env, &stdout, &stderr
-	runErr := cmd.Run()
-	status := 0
-	var exit *exec.ExitError
-	switch {
-	case runErr == nil:
-	case errors.As(runErr, &exit) && exit.ExitCode() >= 0:
-		status = exit.ExitCode()
-	default:
-		return -1, fmt.Errorf("reading did not run: %w", runErr)
+	started := time.Now()
+	run, env, err := runScript(ctx, work, script, summary.Arguments, shims, env, trainLines)
+	if err != nil {
+		return -1, err
 	}
+	summary.Seconds = time.Since(started).Seconds()
+	status := run.status
 	summary.ExitCode, summary.State = status, readingState(status)
-	masks := readingMasks(source)
-	if summary.Report, err = maskOutput("report", stdout.String(), masks); err != nil {
-		return status, err
-	}
-	if summary.Stderr, err = maskOutput("stderr", stderr.String(), masks); err != nil {
-		return status, err
+	summary.Report, summary.Stderr = printedLines(run.stdout), printedLines(run.stderr)
+	if mode != "record" {
+		for name, lines := range map[string][]string{"report": summary.Report, "stderr": summary.Stderr} {
+			for i, line := range lines {
+				if kind := summaryLeak(line, source); kind != "" {
+					return status, fmt.Errorf("the reading's %s line %d holds %s that the embedded copy does not spell; nothing is published", name, i+1, kind)
+				}
+			}
+		}
 	}
 	if len(summary.Report) > 0 {
 		if h := readingHeader.FindStringSubmatch(summary.Report[0]); h != nil {
@@ -397,33 +530,138 @@ func runReading(ctx context.Context, mode string, m *proofManifest, capturesPath
 			return status, fmt.Errorf("the window's merges into main: %w", err)
 		}
 	}
+	if mode == "diagnose" && original != nil {
+		index := filepath.Join(scratch, "session-original")
+		if _, _, err := indexSession(captures["gh-session"], index); err != nil {
+			return status, err
+		}
+		env := append(childEnv(), "CI_READING_NOW="+summary.Clock, "CI_READING_SESSION="+index)
+		was, _, err := runScript(ctx, filepath.Join(scratch, "reading-original"), original, summary.Arguments, map[string]string{"dispatch": refuseDispatch, "gh": replayShim}, env, trainLines)
+		if err != nil {
+			return status, err
+		}
+		summary.Differential = differential(was, run, back)
+		if err := writePrivate(filepath.Join(r.output, "original-report.txt"), []byte(was.stdout)); err != nil {
+			return status, err
+		}
+	}
+	if mode == "record" && back != nil {
+		keys, err := json.MarshalIndent(back, "", "  ")
+		if err != nil {
+			return status, err
+		}
+		if err := writePrivate(filepath.Join(r.output, "keys.json"), append(keys, '\n')); err != nil {
+			return status, err
+		}
+	}
 	content, err := json.MarshalIndent(summary, "", "  ")
 	if err != nil {
 		return status, err
 	}
-	report := []byte(strings.Join(summary.Report, "\n") + "\n")
 	if err := errors.Join(
 		writePrivate(filepath.Join(r.output, "reading.json"), append(content, '\n')),
-		writePrivate(filepath.Join(r.output, "report.txt"), report),
-		writePrivate(filepath.Join(r.output, "reader.stderr"), []byte(strings.Join(summary.Stderr, "\n")+"\n")),
+		writePrivate(filepath.Join(r.output, "report.txt"), []byte(run.stdout)),
+		writePrivate(filepath.Join(r.output, "reader.stderr"), []byte(run.stderr)),
 	); err != nil {
 		return status, err
 	}
-	return status, r.inventory("reading-summary", "", "reading.json", filepath.Join(r.output, "reading.json"))
+	if err := r.inventory("reading-summary", "", "reading.json", filepath.Join(r.output, "reading.json")); err != nil {
+		return status, err
+	}
+	if summary.Differential != "" && summary.Differential != "equal" {
+		return 1, fmt.Errorf("differential: %s", summary.Differential)
+	}
+	return status, nil
 }
 
-// readingCaptures reads the local inputs of a diagnostic or a recording: diagnose names the
-// recorded gh session, and each mode but proof names the local file of the bound train lines.
+// differential compares a replay of the reader's Dispatch version with a replay of its copy: the
+// same exit and the same printed text once the copy's keys are mapped back.
+func differential(was, run readingRun, back map[string]string) string {
+	copied := mapKeysBack(run.stdout, back)
+	if was.status == run.status && was.stdout == copied {
+		return "equal"
+	}
+	a, b := printedLines(was.stdout), printedLines(copied)
+	line := 0
+	for line < len(a) && line < len(b) && a[line] == b[line] {
+		line++
+	}
+	return fmt.Sprintf("the Dispatch version exits %d and the copy %d; their reports first differ at line %d", was.status, run.status, line+1)
+}
+
+// readingRun is what one run of a reader printed and how it exited.
+type readingRun struct {
+	stdout, stderr string
+	status         int
+}
+
+// runScript runs a reader's bytes once over the window in dir, with its own cache, the shims
+// first on its PATH, and the train lines seeded at the Dispatch path its source names. It returns
+// the environment the run had, which the window's merges read with too.
+func runScript(ctx context.Context, dir string, script []byte, arguments []string, shims map[string]string, env []string, trainLines []byte) (readingRun, []string, error) {
+	bin, cache := filepath.Join(dir, "bin"), filepath.Join(dir, "cache")
+	for _, d := range []string{dir, bin, cache} {
+		if err := os.MkdirAll(d, 0o700); err != nil {
+			return readingRun{}, nil, err
+		}
+	}
+	name, clock := filepath.Join(dir, "ci-reading.py"), filepath.Join(dir, "reading-clock.py")
+	if err := errors.Join(writePrivate(name, script), writePrivate(clock, readingClock)); err != nil {
+		return readingRun{}, nil, err
+	}
+	for tool, content := range shims {
+		if err := writeShim(filepath.Join(bin, tool), content); err != nil {
+			return readingRun{}, nil, err
+		}
+	}
+	if trainLines != nil {
+		path, err := trainCommentsPath(script)
+		if err != nil {
+			return readingRun{}, nil, err
+		}
+		answer, err := trainCache(trainLines)
+		if err != nil {
+			return readingRun{}, nil, err
+		}
+		if err := writePrivate(filepath.Join(cache, fmt.Sprintf("%x.json", sha1.Sum([]byte("dispatch\n"+path)))), answer); err != nil {
+			return readingRun{}, nil, err
+		}
+	}
+	// The last PATH in the environment is the one the run sees.
+	env = append(env, "PATH="+bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	args := append(append([]string{"-I", clock, name}, arguments...), "--cache-dir", cache)
+	var stdout, stderr bytes.Buffer
+	cmd := exec.CommandContext(ctx, "python3", args...)
+	cmd.Dir, cmd.Env, cmd.Stdout, cmd.Stderr = dir, env, &stdout, &stderr
+	run := readingRun{}
+	var exit *exec.ExitError
+	switch err := cmd.Run(); {
+	case err == nil:
+	case errors.As(err, &exit) && exit.ExitCode() >= 0:
+		run.status = exit.ExitCode()
+	default:
+		return run, env, fmt.Errorf("reading did not run: %w", err)
+	}
+	run.stdout, run.stderr = stdout.String(), stderr.String()
+	return run, env, nil
+}
+
+// readingCaptures reads the local inputs of a diagnostic or a recording. diagnose names the
+// recorded gh session, and may name the reader's Dispatch version as original with the keys its
+// recording wrote; record names that version; each names the local file of bound train lines.
 func readingCaptures(mode string, m *proofManifest, capturesPath, output string) (map[string]string, error) {
-	var want []string
-	if mode == "diagnose" {
-		want = append(want, "gh-session")
-	}
-	if t := m.Reading.TrainLines; t != nil && mode != "proof" {
-		want = append(want, t.Path)
-	}
-	if len(want) == 0 && capturesPath == "" {
+	if mode == "proof" {
 		return nil, nil
+	}
+	want := []string{"original"}
+	if mode == "diagnose" {
+		want = []string{"gh-session"}
+	}
+	if t := m.Reading.TrainLines; t != nil {
+		if slices.Contains([]string{"gh-session", "original", "keys"}, t.Path) {
+			return nil, fmt.Errorf("train lines may not be named %s", t.Path)
+		}
+		want = append(want, t.Path)
 	}
 	if capturesPath == "" {
 		return nil, fmt.Errorf("captures must name %v", want)
@@ -435,6 +673,9 @@ func readingCaptures(mode string, m *proofManifest, capturesPath, output string)
 	var captures map[string]string
 	if err := decodeStrict(raw, &captures); err != nil {
 		return nil, err
+	}
+	if _, ok := captures["original"]; ok && mode == "diagnose" {
+		want = append(want, "original", "keys")
 	}
 	if len(captures) != len(want) {
 		return nil, fmt.Errorf("captures must name exactly %v", want)
@@ -453,23 +694,6 @@ func readingCaptures(mode string, m *proofManifest, capturesPath, output string)
 		captures[k] = p
 	}
 	return captures, nil
-}
-
-// maskOutput masks the reader's own Dispatch citations in each printed line, and refuses the
-// whole reading when any other issue key or Dispatch link is left: nothing of it is published.
-func maskOutput(name, raw string, masks []string) ([]string, error) {
-	lines := []string{}
-	if raw == "" {
-		return lines, nil
-	}
-	for i, line := range strings.Split(strings.TrimSuffix(raw, "\n"), "\n") {
-		masked := maskLine(line, masks)
-		if kind := publicLeak(masked, "an issue key", "a Dispatch link"); kind != "" {
-			return nil, fmt.Errorf("the reading's %s line %d holds %s that is not one of the reader's own citations; nothing is published", name, i+1, kind)
-		}
-		lines = append(lines, masked)
-	}
-	return lines, nil
 }
 
 func writeShim(name, content string) error {

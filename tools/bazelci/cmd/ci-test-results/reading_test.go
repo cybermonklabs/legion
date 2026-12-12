@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"encoding/json"
 	"slices"
 	"strings"
@@ -48,7 +49,7 @@ func TestReduceTrainCommentsKeepsOnlyTheLineForms(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	content, left, err := reduceTrainComments(raw)
+	content, left, err := reduceTrainComments(raw, "KEY-1")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -57,8 +58,8 @@ func TestReduceTrainCommentsKeepsOnlyTheLineForms(t *testing.T) {
 		t.Errorf("reduced lines:\n%s\nwant:\n%s", content, want)
 	}
 	wantLeft := []leftOutLine{
-		{"dispatch://INFRA-8297/comment/e", "it names a pull request but no full head SHA"},
-		{"dispatch://INFRA-8297/comment/f", "it names no pull request"},
+		{"dispatch://KEY-1/comment/e", "it names a pull request but no full head SHA"},
+		{"dispatch://KEY-1/comment/f", "it names no pull request"},
 	}
 	if !slices.Equal(left, wantLeft) {
 		t.Errorf("left out %v, want %v", left, wantLeft)
@@ -76,23 +77,52 @@ func TestReduceTrainCommentsKeepsOnlyTheLineForms(t *testing.T) {
 	}
 }
 
-func TestMaskOutputRestoresOnlyTheReadersOwnCitations(t *testing.T) {
+func TestAcmeKeysChangesOnlyTheProjectsStandaloneKeys(t *testing.T) {
 	t.Parallel()
+	got, back, err := acmeKeys([]byte("KEYA-12 xKEYA-3 KEYA-4x _KEYA-5 LEGION-6 KEYB-7 OTHER-8\n"), []string{"KEYA", "KEYB", "LEGION"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := "ACME-12 xKEYA-3 KEYA-4x _ACME-5 LEGION-6 ACME-7 OTHER-8\n"; string(got) != want {
+		t.Errorf("transformed %q, want %q", got, want)
+	}
+	if mapKeysBack(string(got), back) != "KEYA-12 xKEYA-3 KEYA-4x _KEYA-5 LEGION-6 KEYB-7 OTHER-8\n" {
+		t.Errorf("mapped back %q", mapKeysBack(string(got), back))
+	}
+	if _, _, err := acmeKeys([]byte("KEYA-12 KEYB-12"), []string{"KEYA", "KEYB"}); err == nil {
+		t.Error("two keys with one number are accepted")
+	}
+	if _, _, err := acmeKeys([]byte("ACME-1 KEYA-2"), []string{"KEYA"}); err == nil {
+		t.Error("a reader that already holds an ACME key is accepted")
+	}
 	for profile, source := range readingSources {
-		masks := readingMasks(source)
-		if len(masks) == 0 {
-			t.Fatalf("%s: the reader's source holds no citation", profile)
+		if _, err := originalKeys(profile, source, nil); err == nil {
+			t.Errorf("%s: the copy is accepted as its own original", profile)
 		}
-		line := "a row citing " + masks[0] + " and " + masks[len(masks)-1]
-		got, err := maskOutput("report", line+"\n", masks)
-		if err != nil {
-			t.Fatalf("%s: %v", profile, err)
+		if bytes.Contains(source, []byte("dispatch://ACME")) && !bytes.Contains(source, []byte("ACME-")) {
+			t.Errorf("%s: a link without its key", profile)
 		}
-		if strings.Contains(got[0], masks[0]) || unmaskLine(got[0], masks) != line {
-			t.Errorf("%s: masked %q, restored %q", profile, got[0], unmaskLine(got[0], masks))
-		}
-		if _, err := maskOutput("report", "a title naming KEY-7\n", masks); err == nil {
-			t.Errorf("%s: an issue key the reader does not cite is published", profile)
+	}
+	if path, err := trainCommentsPath(readingSources["ci-reading-v23"]); err != nil || path != "/api/v1/issues/ACME-8297/comments" {
+		t.Errorf("version 23's train path is %q (%v)", path, err)
+	}
+	if _, err := trainCommentsPath(readingSources["ci-reading-v18"]); err == nil {
+		t.Error("version 18 names a train issue")
+	}
+}
+
+func TestSummaryLeakRefusesWhatTheCopyDoesNotSpell(t *testing.T) {
+	t.Parallel()
+	source := readingSources["ci-reading-v23"]
+	for _, c := range []struct{ line, want string }{
+		{"lines read from dispatch://ACME-8297's comments", ""},
+		{"see https://docs.github.com/ for the budget; ci.yaml and go_legs.py ran", ""},
+		{"a title naming KEY-7", "an issue key"},
+		{"a runner on reader.internal", "a hostname"},
+		{"session 00000000-0000-4000-8000-000000000000", "a session id"},
+	} {
+		if got := summaryLeak(c.line, source); got != c.want {
+			t.Errorf("%q: %q, want %q", c.line, got, c.want)
 		}
 	}
 }
@@ -103,17 +133,17 @@ func TestReadingReportChecksEachConcurrentChange(t *testing.T) {
 	summary := readingSummary{Profile: pin.Profile, Reader: pin, State: "complete", WindowStart: "2026-12-01T00:00:00Z", WindowEnd: "2026-12-08T00:00:00Z",
 		Report: []string{"# CI and merge-path reading of cybermonklabs/legion, 2026-12-01T00:00:00Z to 2026-12-08T00:00:00Z"},
 		Merges: []windowMerge{{Number: 12, MergedAt: "2026-12-02T00:00:00Z"}}}
-	lines, err := readingReport(summary, []byte("#12 KEY-7\n"), nil)
+	lines, err := readingReport(summary, []byte("#12 KEY-7\n"), nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if !slices.Contains(lines, "- #12 dispatch://KEY-7, merged 2026-12-02T00:00:00Z") {
 		t.Errorf("report %q names no concurrent change", lines)
 	}
-	if _, err := readingReport(summary, []byte("#13 KEY-8\n"), nil); err == nil {
+	if _, err := readingReport(summary, []byte("#13 KEY-8\n"), nil, nil); err == nil {
 		t.Error("a change that did not merge in the window is accepted")
 	}
-	if _, err := readingReport(summary, []byte("12 KEY-7\n"), nil); err == nil {
+	if _, err := readingReport(summary, []byte("12 KEY-7\n"), nil, nil); err == nil {
 		t.Error("a line without #<pull request> <issue key> is accepted")
 	}
 }

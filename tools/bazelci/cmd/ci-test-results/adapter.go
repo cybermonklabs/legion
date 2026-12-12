@@ -1,11 +1,13 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
 	"os"
+	"os/exec"
 	"regexp"
 	"strconv"
 	"strings"
@@ -13,8 +15,9 @@ import (
 
 // The private adapter runs in the issue pod, never in Actions. train-lines reduces the train's
 // Dispatch comments to the public file a version 23 reading reads; reading-report turns a public
-// reading summary back into the full report, with the reader's links, the consumer's concurrent CI
-// changes and the train lines left out of the public file. Neither posts anything.
+// reading summary into the full report, its ACME keys mapped back to the deployment's keys, with
+// the consumer's concurrent CI changes and the train lines left out of the public file, and posts
+// it to the consumer's issue when asked.
 
 // The train's line forms, as ci-reading.py version 23 reads a comment's first line.
 var (
@@ -31,9 +34,10 @@ type leftOutLine struct {
 	Reason  string `json:"reason"`
 }
 
-// reduceTrainComments writes each train line of the comments in the only public forms, in the
-// comments' order, and names each comment that begins as a train line but does not reduce.
-func reduceTrainComments(raw []byte) ([]byte, []leftOutLine, error) {
+// reduceTrainComments writes each train line of the comments of the train issue in the only
+// public forms, in the comments' order, and names each comment that begins as a train line but
+// does not reduce.
+func reduceTrainComments(raw []byte, issue string) ([]byte, []leftOutLine, error) {
 	var comments []struct {
 		ID        string `json:"id"`
 		Body      string `json:"body"`
@@ -45,7 +49,7 @@ func reduceTrainComments(raw []byte) ([]byte, []leftOutLine, error) {
 	var out strings.Builder
 	var left []leftOutLine
 	for _, c := range comments {
-		link := "dispatch://INFRA-8297/comment/" + c.ID
+		link := "dispatch://" + issue + "/comment/" + c.ID
 		first, _, _ := strings.Cut(c.Body, "\n")
 		first = strings.TrimSpace(first)
 		kind, number, head := "", "", ""
@@ -83,22 +87,33 @@ func reduceTrainComments(raw []byte) ([]byte, []leftOutLine, error) {
 	return content, left, nil
 }
 
+// writeNew writes a file that must not exist yet.
+func writeNew(name string, data []byte) error {
+	f, err := os.OpenFile(name, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if err != nil {
+		return err
+	}
+	_, err = f.Write(data)
+	return errors.Join(err, f.Close())
+}
+
 func trainLinesCommand(args []string) (int, error) {
 	flags := flag.NewFlagSet("train-lines", flag.ContinueOnError)
-	comments := flags.String("comments", "", "the train issue's comments, as `dispatch api --path "+trainCommentsPath+"` answers")
+	issue := flags.String("issue", "", "the train's issue key, which names each left-out comment's link")
+	comments := flags.String("comments", "", "the train issue's comments, as `dispatch api --path /api/v1/issues/<issue>/comments` answers")
 	output := flags.String("output", "", "new public file of reduced train lines")
 	leftOut := flags.String("left-out", "", "new private JSON file naming each comment left out, with its link")
 	if err := flags.Parse(args); err != nil {
 		return 2, err
 	}
-	if flags.NArg() != 0 || *comments == "" || *output == "" || *leftOut == "" {
-		return 2, fmt.Errorf("train-lines needs --comments, --output and --left-out")
+	if flags.NArg() != 0 || *issue == "" || *comments == "" || *output == "" || *leftOut == "" {
+		return 2, fmt.Errorf("train-lines needs --issue, --comments, --output and --left-out")
 	}
 	raw, err := os.ReadFile(*comments)
 	if err != nil {
 		return 1, err
 	}
-	content, left, err := reduceTrainComments(raw)
+	content, left, err := reduceTrainComments(raw, *issue)
 	if err != nil {
 		return 1, err
 	}
@@ -109,17 +124,8 @@ func trainLinesCommand(args []string) (int, error) {
 	if err != nil {
 		return 1, err
 	}
-	for name, data := range map[string][]byte{*output: content, *leftOut: append(record, '\n')} {
-		f, err := os.OpenFile(name, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
-		if err != nil {
-			return 1, err
-		}
-		if _, err := f.Write(data); err != nil {
-			return 1, errors.Join(err, f.Close())
-		}
-		if err := f.Close(); err != nil {
-			return 1, err
-		}
+	if err := errors.Join(writeNew(*output, content), writeNew(*leftOut, append(record, '\n'))); err != nil {
+		return 1, err
 	}
 	fmt.Printf("%d train lines written, %d comments left out\n", strings.Count(string(content), "\n"), len(left))
 	return 0, nil
@@ -128,23 +134,22 @@ func trainLinesCommand(args []string) (int, error) {
 // concurrentChange is one line of the consumer's list: `#<pull request> <issue key>`.
 var concurrentChange = regexp.MustCompile(`^#([1-9][0-9]*) ([A-Z][A-Z0-9]*-[1-9][0-9]*)$`)
 
-// readingReport is the full private report of a public reading summary: the reader's printed
-// lines with its own citations restored, then the consumer's concurrent CI changes, each checked
-// to have merged into main inside the window, and the train lines left out of the public file.
-func readingReport(summary readingSummary, concurrent []byte, leftOut []leftOutLine) ([]string, error) {
+// readingReport is the full private report of a public reading summary: the copy's printed lines
+// with its ACME keys mapped back, then the consumer's concurrent CI changes, each checked to have
+// merged into main inside the window, and the train lines left out of the public file.
+func readingReport(summary readingSummary, concurrent []byte, leftOut []leftOutLine, back map[string]string) ([]string, error) {
 	pin, ok := readingPins[summary.Profile]
 	if !ok || pin != summary.Reader {
 		return nil, fmt.Errorf("the summary's reader is not one this provider pins")
 	}
-	masks := readingMasks(readingSources[summary.Profile])
 	var lines []string
 	for _, l := range summary.Report {
-		lines = append(lines, unmaskLine(l, masks))
+		lines = append(lines, mapKeysBack(l, back))
 	}
 	if summary.State != "complete" {
 		lines = append(lines, "", fmt.Sprintf("The reading is %s (exit %d):", summary.State, summary.ExitCode), "")
 		for _, l := range summary.Stderr {
-			lines = append(lines, "    "+unmaskLine(l, masks))
+			lines = append(lines, "    "+mapKeysBack(l, back))
 		}
 		if len(strings.TrimSpace(string(concurrent))) > 0 {
 			return nil, fmt.Errorf("the reading is %s, so it has no window to check concurrent CI changes against", summary.State)
@@ -189,17 +194,19 @@ func readingReport(summary readingSummary, concurrent []byte, leftOut []leftOutL
 	return lines, nil
 }
 
-func readingReportCommand(args []string) (int, error) {
+func readingReportCommand(ctx context.Context, args []string) (int, error) {
 	flags := flag.NewFlagSet("reading-report", flag.ContinueOnError)
 	summaryPath := flags.String("summary", "", "the public reading.json of the reading")
+	keysPath := flags.String("keys", "", "the keys.json a recording of the reader wrote: each ACME key and the key it stands for")
 	concurrentPath := flags.String("concurrent", "", "the consumer's concurrent CI changes, one `#<pull request> <issue key>` a line")
 	leftOutPath := flags.String("left-out", "", "train-lines' private record of the comments left out (version 23 with train lines)")
 	output := flags.String("output", "", "new file for the full private report")
+	post := flags.String("post-issue", "", "the consumer's issue key: post the report there as a comment")
 	if err := flags.Parse(args); err != nil {
 		return 2, err
 	}
-	if flags.NArg() != 0 || *summaryPath == "" || *concurrentPath == "" || *output == "" {
-		return 2, fmt.Errorf("reading-report needs --summary, --concurrent and --output")
+	if flags.NArg() != 0 || *summaryPath == "" || *keysPath == "" || *concurrentPath == "" || *output == "" {
+		return 2, fmt.Errorf("reading-report needs --summary, --keys, --concurrent and --output")
 	}
 	raw, err := os.ReadFile(*summaryPath)
 	if err != nil {
@@ -208,6 +215,10 @@ func readingReportCommand(args []string) (int, error) {
 	var summary readingSummary
 	if err := decodeStrict(raw, &summary); err != nil {
 		return 1, fmt.Errorf("summary: %w", err)
+	}
+	back, err := readKeys(*keysPath)
+	if err != nil {
+		return 1, err
 	}
 	concurrent, err := os.ReadFile(*concurrentPath)
 	if err != nil {
@@ -228,17 +239,20 @@ func readingReportCommand(args []string) (int, error) {
 			return 1, fmt.Errorf("left-out: %w", err)
 		}
 	}
-	lines, err := readingReport(summary, concurrent, left)
+	lines, err := readingReport(summary, concurrent, left, back)
 	if err != nil {
 		return 1, err
 	}
-	f, err := os.OpenFile(*output, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
-	if err != nil {
+	if err := writeNew(*output, []byte(strings.Join(lines, "\n")+"\n")); err != nil {
 		return 1, err
 	}
-	_, err = f.WriteString(strings.Join(lines, "\n") + "\n")
-	if err := errors.Join(err, f.Close()); err != nil {
-		return 1, err
+	if *post == "" {
+		return 0, nil
+	}
+	cmd := exec.CommandContext(ctx, "dispatch", "comment", "--issue", *post, "--body-file", *output)
+	cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
+	if err := cmd.Run(); err != nil {
+		return 1, fmt.Errorf("dispatch comment --issue %s: %w", *post, err)
 	}
 	return 0, nil
 }

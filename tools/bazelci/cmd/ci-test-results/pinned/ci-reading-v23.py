@@ -3,49 +3,49 @@
 
 Usage:
   ci-reading.py [--end 2026-12-04T05:00:00Z] [--days 7] [--seed 6469] [--sample-pr-runs 400]
-  ci-reading.py --start 2026-12-07T04:00:00Z --merges 100 [...]   (a window counted in merges, INFRA-6469 R1)
+  ci-reading.py --start 2026-12-07T04:00:00Z --merges 100 [...]   (a window counted in merges, ACME-6469 R1)
                 [--sample-minutes-runs 600] [--cache-dir DIR] [--log-dir DIR] [--skip-logs]
                 [--floor 2500] [--graphql-floor 1000] [--extra-pr N ...] > reading.md
 
 It reads GitHub only: REST through `gh api`, GraphQL through `gh api graphql`, never more than 4 calls at once.
 It stops with exit 3 when the core budget (X-RateLimit-Remaining) or the GraphQL budget falls below its floor.
-With --cache-dir, every REST answer is kept as <sha1(path)>.json, which is the layout of the INFRA-6469 review's
+With --cache-dir, every REST answer is kept as <sha1(path)>.json, which is the layout of the ACME-6469 review's
 `ghc` cache, and every GraphQL batch as <sha1(query and variables)>.json. A second run reads the cache and
 makes no call. Answers never expire, so a fresh reading of a recent window needs an empty directory.
 Job logs are kept gzipped as <log-dir>/<job id>.log.gz (default <cache-dir>/logs), the layout of the review's
 queue-churn/logs.
 
-Methods (from the INFRA-6469 review's scripts; the report states each one where it prints it):
+Methods (from the ACME-6469 review's scripts; the report states each one where it prints it):
 - The window holds runs created, pull requests merged and queue removals made in [start, end). By default
   start = end - days. With --start, the window starts there; with --merges N as well, it ends one second after
   the merge of the Nth pull request merged into main strictly after start (a pull request merged at start, the
-  change's own, is in the window but not counted) (INFRA-6469 spec v45, R1), and the
+  change's own, is in the window but not counted) (ACME-6469 spec v45, R1), and the
   reading refuses (exit 4) while fewer than N have merged.
 - The run listing is the review's runner-capacity listing: `actions/runs?created=a..b`, cut into 3-hour
   slices and halved while a slice holds more than the 1,000 runs that GitHub lists.
 - Merge-group runs (the root spec v55's "a merge-group or train group run"): every `merge_group` run, and every
   train group run, a `workflow_dispatch` run of ci.yaml on a force-march/<group> or automation/merge-bot/<group>
-  branch (INFRA-8297's merge train, through which merges go since 2026-12-08T15:08:03Z). The day before the window,
+  branch (ACME-8297's merge train, through which merges go since 2026-12-08T15:08:03Z). The day before the window,
   for the merges early in it, is listed for both: ci.yaml's `merge_group` runs and its `workflow_dispatch` runs, one
   call each per 3-hour slice and page, the latter kept only on those two prefixes (GitHub filters a branch by its
   whole name). A train group run's branch names no pull request, so a branch maps it to none (its head's chain
   names its pull requests, see "Merge train"). Each run counts once: a train group run as a merge-group run, never
   as a pull-request or other run. A `workflow_dispatch` run on a gh-readonly-queue/ branch stays a replacement run
-  (dispatch://INFRA-7797 R2), not a merge-group run. The report counts the runs of each event and branch prefix
+  (dispatch://ACME-7797 R2), not a merge-group run. The report counts the runs of each event and branch prefix
   apart, and --runs-out keeps train group runs in its merge_group cohort.
 - Jobs: `runs/<id>/jobs?filter=latest` for attempt-1 runs and `filter=all` for later attempts. Re-run copies
   (the same name, start and end) are dropped. A job's runner-minutes are its seconds rounded up to a whole minute.
 - Last push = the first `pull_request` workflow run on the PR's final head commit; green = the first
   successful `ci-ok` check run of a CI pull-request run on that commit; merge = `MergedEvent`; GitHub's queue's
   merging merge-group run is the `merge_group` run whose head is the merge commit. Percentiles are nearest-rank.
-- Merge train (INFRA-8297): a train group run's head is a first-parent chain of merges titled `Merge #<pr> at <sha>
+- Merge train (ACME-8297): a train group run's head is a first-parent chain of merges titled `Merge #<pr> at <sha>
   into merge group <label>`, each with the pull request's head as its second parent. Walking first parents from each
   train group head, one step of every chain at a time, down to the chain's base, the first commit that is no such
   merge (a rebuilt group starts from main), whatever its age, gives the run's chain; a chain still on train merges
   after TRAIN_CAP links, or stopped by a commit that could not be read, is UNKNOWN with its run. Each step's commits
   are read in GraphQL queries of at most 100 `object(oid:)`, and each commit is kept in the cache by its SHA, so groups
   stacked on others' heads share their reads. The run holds each pull request of its chain that had not merged when
-  the run was created. The train's lines are the first lines of the comments on dispatch://INFRA-8297, read once with
+  the run was created. The train's lines are the first lines of the comments on dispatch://ACME-8297, read once with
   `dispatch api` and kept in the cache: `READY #<pr> <full head SHA> <key>` or `STACKED #<pr> <full head SHA>` (an
   entry), `WITHDRAW #<pr>` in its spellings (TRAIN_WITHDRAW); the newest line for a pull request wins, and the
   header counts the lines that begin with one of those words and name no pull request or no full head. A merged pull
@@ -65,23 +65,23 @@ Methods (from the INFRA-6469 review's scripts; the report states each one where 
 - Every line whose figures depend on when the reading ran carries the words "at read time", so a replay of the
   same cohorts (`--runs-file`) compares equal on every other line.
 
-Controller input (INFRA-8112's fork route; optional, and without it every byte this reading prints is the same):
+Controller input (ACME-8112's fork route; optional, and without it every byte this reading prints is the same):
   --controller-census FILE  [--controller-journals DIR] [--controller-wake-interval 3600]
   [--background-terms-out TERMS | --background-out OUT --background-terms-ref <dispatch://…/artifact/<slug>>@<version>]
 The controller's requests are read from its published journals (`legion gh-journal`, docs/deployment.md) and given
-as `bounded` background callers of contract v9 (dispatch://INFRA-8063/artifact/api-record-contract-md@v9,
+as `bounded` background callers of contract v9 (dispatch://ACME-8063/artifact/api-record-contract-md@v9,
 "Background manifest" and "Observation coverage"): one per budget owner (`review`, the App installation of the
 read lease, whose requests the `legion gh` relay records with client `gh`; `implement`, the App installation behind
 GITHUB_WRITE, whose requests `legion gh-journal curl` records with client `curl`), per rate_resource and per UTC
 hour of the window, named controller/fork-route/<review|implement>/<rate_resource>/<hour start>. The callers go to
 OUT as JSON, a document of exactly contract v9's keys (schema_version, source_digest, producer_revision, callers), in
-the wire form v9's owner confirmed (dispatch://INFRA-6469/comment/16bf4c49-d36c-4d45-a50b-46921b5253e6): `bound` and
+the wire form v9's owner confirmed (dispatch://ACME-6469/comment/16bf4c49-d36c-4d45-a50b-46921b5253e6): `bound` and
 `content_creating_units` are null unless load_relation is bounded, and content_creating_units is then an integer from
 0 to bound.value; intervals are half-open, [start, end), in UTC RFC 3339; and every file an evidence_ref names is a
 Dispatch artifact at a fixed version with its sha256 digest. A caller's evidence_ref names the day files of its hour,
 the census, and the terms its justification points to (the classes and sources of C_turn and C_event, the units, the
 installations' use, the findings), so the callers are written in two steps
-(dispatch://INFRA-6469/comment/ba1444c7-6955-4d43-a5c8-cf3e439a8356):
+(dispatch://ACME-6469/comment/ba1444c7-6955-4d43-a5c8-cf3e439a8356):
   1. --background-terms-out TERMS writes only the terms, to TERMS. The operator uploads TERMS as a Dispatch artifact.
   2. The same inputs and window with --background-out OUT --background-terms-ref <artifact>@<version> (a positive
      integer; @v<version> reads the same) write the callers to OUT and the terms again beside it to OUT.terms.json,
@@ -121,7 +121,7 @@ installations' use, the findings), so the callers are written in two steps
   runs after duplicates are removed, cap 1, pages the search's pages, its first and each slice's):
     {"list_finding": {"unit": "<unit>", "list": "open|closed|runs|jobs|reviews|checks|rules|ci_fork_runs|run_slices",
                       "total_count": "<n>", "cap": "<n>", "pages": "<n>"}}
-- FILE holds the bound's inputs: the census numbers (dispatch://INFRA-8112/artifact/fork-event-census-md) and the
+- FILE holds the bound's inputs: the census numbers (dispatch://ACME-8112/artifact/fork-event-census-md) and the
   deployment's, each number a JSON integer, and the census artifact at a fixed version (a positive integer) with its
   sha256 digest, which every caller's evidence_ref names; a census with no artifact, version or digest is refused, and
   so is one that is no JSON object, whose budget_owners or an owner's entry is no JSON object, or that lacks
@@ -171,14 +171,14 @@ CONTROL_RUN = 45990383360        # printed: at its head, `dispatch-browser / sha
 # 75-min limit, the deciding job of the removal 1 s later), and #6057's `dispatch-browser / shard (3)`, a lost runner
 # (concluded failure, `Initialize containers` cancelled, the runner's shutdown signal in its log).
 CONTROL_CANCEL = (144773559520, 143634587585, 144788370169, 143030674554)
-# Printed controls of the entry's own fault (dispatch://INFRA-7852/comment/bb854fa9-f684-4e17-980e-ec81e9f727f1): the
+# Printed controls of the entry's own fault (dispatch://ACME-7852/comment/bb854fa9-f684-4e17-980e-ec81e9f727f1): the
 # deciding jobs of 10 failed_checks removals whose named failing test was right to fail on the entry's own change.
 CONTROL_OWN = (141930077019, 142378006153, 140968436076, 140985736518, 142524175984, 144290698039, 144130830539,
                143095061705, 141652473534, 141411149000)
 EVENT_CLASSES = ("pull_request", "merge_group", "push", "schedule", "other")   # `merge_group`: every merge-group run
-TRAIN_PREFIXES = ("force-march/", "automation/merge-bot/")   # INFRA-8297's merge train: a group's ci.yaml branch
+TRAIN_PREFIXES = ("force-march/", "automation/merge-bot/")   # ACME-8297's merge train: a group's ci.yaml branch
 # The routes counted apart, (event, branch prefix): GitHub's merge queue, its `merge_group` runs and the replacement
-# runs dispatched on its branches (dispatch://INFRA-7797 R2), and the merge train's two branch prefixes.
+# runs dispatched on its branches (dispatch://ACME-7797 R2), and the merge train's two branch prefixes.
 ROUTES = (("merge_group", "gh-readonly-queue/"), ("workflow_dispatch", "gh-readonly-queue/"),
           ("workflow_dispatch", "force-march/"), ("workflow_dispatch", "automation/merge-bot/"))
 RUNNING = ("queued", "in_progress", "waiting", "pending", "requested")   # run states with no conclusion yet
@@ -418,7 +418,7 @@ def slim_run(r):
 
 
 def train_group(r):
-    """Whether a run is a train group run of INFRA-8297's merge train: a `workflow_dispatch` run of ci.yaml on a
+    """Whether a run is a train group run of ACME-8297's merge train: a `workflow_dispatch` run of ci.yaml on a
     branch under one of TRAIN_PREFIXES."""
     return r.event == "workflow_dispatch" and r.path.endswith("/ci.yaml") and r.head_branch.startswith(TRAIN_PREFIXES)
 
@@ -1381,9 +1381,9 @@ def first_ready(gh, prs, numbers):
 
 
 # ---------------------------------------------------------------------------------------------- merge train
-# INFRA-8297's merge train (the docstring's "Merge train"): a group's ci.yaml run tests a first-parent chain of merges,
+# ACME-8297's merge train (the docstring's "Merge train"): a group's ci.yaml run tests a first-parent chain of merges,
 # one a pull request, and the train's intake is the first line of each comment on its issue.
-TRAIN_ISSUE = "INFRA-8297"
+TRAIN_ISSUE = "ACME-8297"
 TRAIN_MERGE = re.compile(r"Merge #(\d+) at ([0-9a-f]{7,40}) into merge group (\S+)")
 TRAIN_ENTRY = re.compile(r"(READY|STACKED)\s+#?(\d+)\s+([0-9a-f]{40})\b")
 # A WITHDRAW line names its PR by the number right after the word, else by the first #<n> of the line: `WITHDRAW #7184`,
@@ -1394,7 +1394,7 @@ TRAIN_WORD = re.compile(r"\s*(READY|STACKED|WITHDRAW)")
 
 def train_line(body):
     """(kind, PR, head) of a comment whose first line is one of the train's lines: READY or STACKED with the PR and its
-    full head SHA (`READY #<pr> <full head SHA> <issue key>`, dispatch://INFRA-8297/spec), or WITHDRAW with the PR and
+    full head SHA (`READY #<pr> <full head SHA> <issue key>`, dispatch://ACME-8297/spec), or WITHDRAW with the PR and
     head None (TRAIN_WITHDRAW's spellings); None for any other comment."""
     first = (body or "").split("\n", 1)[0].strip()
     if m := TRAIN_ENTRY.match(first):
@@ -1784,7 +1784,7 @@ def cancelled_jobs(mg, mg_sum, prs, runs, graphs, deciding, lost, pushes):
     PR's next removal is failed_checks and this job decided it. A cancellation where every other unfinished job of
     the run was cancelled within 60 s of it, with neither, is the run cancelled as a whole and only counted. With
     its replacement: a workflow_dispatch run of ci.yaml on the same gh-readonly-queue/ branch at the same head whose
-    run name (ci.yaml's run-name, dispatch://INFRA-7797 R2) names `replaces-run` = that run and `job` = the job's
+    run name (ci.yaml's run-name, dispatch://ACME-7797 R2) names `replaces-run` = that run and `job` = the job's
     ci.yaml id, its caller's, or `changes`; and the entry's next removal, if any. A train group run's job has neither:
     its branch names no PR and is no gh-readonly-queue/ branch. The two exceptions the root's R2 names, a lost runner
     of the verdict job `ci-ok` and a cancelled `pr-title`, are printed again with their removal and the count of
@@ -1853,7 +1853,7 @@ def cancelled_jobs(mg, mg_sum, prs, runs, graphs, deciding, lost, pushes):
             f"with neither (a) nor (b)) and {other:,} other cancellations with neither (a) nor (b). Replacement: a "
             "`workflow_dispatch` run of `ci.yaml` on the same `gh-readonly-queue/` branch at the same head whose run "
             "name names `replaces-run` = that run and `job` = the job's id, its caller's or `changes` "
-            "(dispatch://INFRA-7797 R2); a train group run's job has none, and no PR, since its branch is no "
+            "(dispatch://ACME-7797 R2); a train group run's job has none, and no PR, since its branch is no "
             f"`gh-readonly-queue/` branch. Job end -> replacement created: p50 / p90 {m1(pct(gaps, .5))} / "
             f"{m1(pct(gaps, .9))} min (n={len(gaps)}; {len(rows) - len(gaps)} with none).", ""] + \
         table(["Run", "PR", "Job", "Ended", "Run concluded", "Why listed", "Replacement run", "Entry's next removal"],
@@ -1968,7 +1968,7 @@ def merged_section(merged, elsewhere, split, ready_not_final, fallback, rounds, 
     out = ["## Merged pull requests", "",
            f"**{len(merged):,} pull requests merged into `main`** in the window ({len(elsewhere)} more merged into other "
            f"branches and are left out: {', '.join(f'#{n}' for n in elsewhere) or 'none'}). By the route that merged "
-           f"them: INFRA-8297's merge train {len(t['prs']):,}, GitHub's merge queue {len(q['prs']) - neither:,}, "
+           f"them: ACME-8297's merge train {len(t['prs']):,}, GitHub's merge queue {len(q['prs']) - neither:,}, "
            f"neither {neither:,}. {len(q['totals']) + len(t['totals']):,} of the {len(merged):,} have every point of the "
            "split; the others are UNKNOWN below, with the reason. Each point is clamped to be no earlier than the one "
            "before it, so the parts add up to last push -> merge.", "",
@@ -1976,7 +1976,7 @@ def merged_section(merged, elsewhere, split, ready_not_final, fallback, rounds, 
            "`merge_group` run's head is its merge commit; GitHub's queue merged it when a `merge_group` run's head is "
            "its merge commit. A pull request that neither route merged is read as GitHub's queue is, so it is UNKNOWN.",
            ""]
-    for route, title in (("queue", "GitHub's merge queue"), ("train", "INFRA-8297's merge train")):
+    for route, title in (("queue", "GitHub's merge queue"), ("train", "ACME-8297's merge train")):
         s = split[route]
         S = sum(s["totals"]) or 1
         rows = [[k, p50_90(v), f"{100 * sum(v) / S:.1f}%"] for k, v in s["parts"].items()]
@@ -1994,7 +1994,7 @@ def merged_section(merged, elsewhere, split, ready_not_final, fallback, rounds, 
     by_why = collections.defaultdict(list)
     for n, k in sorted(fallback.items()):
         by_why[k].append(f"#{n}")
-    out += ["The train's points: the entry is the pull request's first READY or STACKED line on dispatch://INFRA-8297 "
+    out += ["The train's points: the entry is the pull request's first READY or STACKED line on dispatch://ACME-8297 "
             "(a comment's first line) that names its final head; the wait for a build slot runs from it to the first "
             "train group run that holds the pull request; earlier train rounds run from that run to the landing run, "
             "which is, of the green train group runs holding its final head that completed before the merge, the one "
@@ -2024,7 +2024,7 @@ def train_removal_section(rows, info):
         by[x["reason"]][1].add(x["pr"])
         if x["reason"] == "failed run":
             failed.setdefault(x["run"].id, (x["run"], x["job"], []))[2].append(x["pr"])
-    out = ["### INFRA-8297's merge train", "",
+    out = ["### ACME-8297's merge train", "",
            f"{len(rows):,} removals in the window. A removal is each pull request a train group run held when the run "
            "concluded failure (with the run's failing job: the first failing leaf job to complete, as for "
            "`failed_checks`) or cancelled, dated at the run's last update, or a WITHDRAW line"
@@ -2043,7 +2043,7 @@ def self_test():
     """Fixtures: a merge-group run whose verdict job `ci-ok` lost its runner, then a failed_checks removal 10 s later,
     then 0, 1 or 2 enqueues with no push between (a push after the removal ends the same head): exactly one passes;
     a push between two enqueues leaves one same-head re-entry, which passes. A cancelled `pr-title` followed by a
-    failed_checks removal within 15 min gets a row; one followed by a merge_conflict removal gets none. INFRA-8297's
+    failed_checks removal within 15 min gets a row; one followed by a merge_conflict removal gets none. ACME-8297's
     merge train: a train group run on force-march/ and one on automation/merge-bot/ are merge-group runs, listed for
     the day before the window and in the `## Merge-group suites` rows; each run counts once, and a train group run
     never as a pull-request run, an other run or a PR's run. The train's route, from fixture chains and pull requests
@@ -2091,7 +2091,7 @@ def self_test():
         got = "no row" if row is None else f"{row.split(' | ')[6]}, {row.rstrip(' |').rsplit(' | ', 1)[-1]}"
         bad += got != "1, passes"
         print(f"self-test two losses on one head, run {rid}: {got} (expected 1, passes)")
-    # The entry's own fault, tight form (dispatch://INFRA-7852/comment/bb854fa9-f684-4e17-980e-ec81e9f727f1, tightened
+    # The entry's own fault, tight form (dispatch://ACME-7852/comment/bb854fa9-f684-4e17-980e-ec81e9f727f1, tightened
     # by Main): (2) a later push changes the failing test's own file or a file the failure names (#4209, #6296); a
     # push into the test's package or spec directory alone does not count; (1) fails again at the head counts only
     # when no other PR fails with the signature; and the two that stay flaky (merged at the failing head, or passed
@@ -2133,7 +2133,7 @@ def self_test():
         bad += got != want
         print(f"self-test entry's own fault, fails again at the head, {label}: {'own fault' if got else 'other rules'} "
               f"(expected {'own fault' if want else 'other rules'})")
-    # Job logs under gh 2.98 (dispatch://INFRA-6469/comment/bc6d5534-45f6-46ae-adbd-9676b8d09ee0): a gh that takes
+    # Job logs under gh 2.98 (dispatch://ACME-6469/comment/bc6d5534-45f6-46ae-adbd-9676b8d09ee0): a gh that takes
     # --allow-escape-sequences gets it and reads the log; a log refused for its escapes reads as refused, not gone;
     # a 404 reads as gone. Fake gh answers; nothing is fetched or written.
     escapes = b"the response contains terminal escape sequences; pass --allow-escape-sequences to output it anyway\n"
@@ -2160,7 +2160,7 @@ def self_test():
             got = "refused"
         bad += got != want
         print(f"self-test job log, {label}: {got} (expected {want})")
-    # INFRA-8297's merge train. A window's listing: a `merge_group` run, a train group run on each prefix, a
+    # ACME-8297's merge train. A window's listing: a `merge_group` run, a train group run on each prefix, a
     # pull-request run, a replacement run on gh-readonly-queue/ and a `workflow_dispatch` run on main; GitHub lists the
     # same ci.yaml runs in the first slice of the day before. Each train group run is in the merge-group cohort, the
     # day-before listing and the suites' rows ((a) force-march/, (b) automation/merge-bot/); each run counts once,
@@ -2234,7 +2234,7 @@ def self_test():
     want = f"{int(LOOKBACK / SLICE)} merge_group and {int(LOOKBACK / SLICE)} workflow_dispatch calls"
     bad += got != want
     print(f"self-test day-before listing, one call per event, slice and page: {got} (expected {want})")
-    # INFRA-8297's merge train. Groups 1 (#1) and 2 (#2, stacked on group 1's head) on main, group 2 run early (2s,
+    # ACME-8297's merge train. Groups 1 (#1) and 2 (#2, stacked on group 1's head) on main, group 2 run early (2s,
     # green, and 2f, failed after #1 merged) and late (failed); group 3 (#3 at one head) run twice: failed, then green;
     # group 4 (#9) green; group 5 (#14) stacked on group 0 (#7), whose merge commit is far older than the lookback. #3
     # posts READY twice (again after the failed round), #4 READY, #5 READY then WITHDRAW twice, #6 STACKED, #8 READY then
@@ -2264,13 +2264,13 @@ def self_test():
             repo[f"p{n}"] = {"number": n, "state": state, "closedAt": closed_at and iso(closed_at), "mergedAt": None}
         return {"data": {"repository": repo}}
     comments = [{"created_at": iso(t), "body": b} for t, b in (
-        (830, f"READY #9 {'9b' * 20} INFRA-5"), (900, f"READY #3 {hx('3')} INFRA-1"),
-        (930, f"READY #9 {'9a' * 20} INFRA-5"), (950, f"READY #1 {hx('1')} INFRA-1"), (1100, f"STACKED #6 {hx('6')}"),
-        (1200, f"READY #4 {hx('4')} INFRA-2"), (1250, f"READY #8 {hx('8')} INFRA-4"),
-        (1300, f"READY #5 {hx('5')} INFRA-3"), (1400, "WITHDRAWN #5 the head moved"), (1450, "WITHDRAW #5"),
-        (1500, f"READY #3 {hx('3')} INFRA-1\n\nAgain, after the failed round."), (1600, "Not a line of the train."),
+        (830, f"READY #9 {'9b' * 20} ACME-5"), (900, f"READY #3 {hx('3')} ACME-1"),
+        (930, f"READY #9 {'9a' * 20} ACME-5"), (950, f"READY #1 {hx('1')} ACME-1"), (1100, f"STACKED #6 {hx('6')}"),
+        (1200, f"READY #4 {hx('4')} ACME-2"), (1250, f"READY #8 {hx('8')} ACME-4"),
+        (1300, f"READY #5 {hx('5')} ACME-3"), (1400, "WITHDRAWN #5 the head moved"), (1450, "WITHDRAW #5"),
+        (1500, f"READY #3 {hx('3')} ACME-1\n\nAgain, after the failed round."), (1600, "Not a line of the train."),
         (1660, "WITHDRAWN as discussed"), (1670, "READY #15 (cybermonklabs/legion#15)"),
-        (1700, f"READY #12 {'12' * 20} INFRA-6"),
+        (1700, f"READY #12 {'12' * 20} ACME-6"),
         (1800, "WITHDRAWN: [pull request #12](https://github.com/cybermonklabs/legion/pull/12) the head moved"))]
     tg = GitHub(None, 0, 0)
     tg.graphql, tg.run = graphql, lambda args, capture_output=True: Done(0, json.dumps(comments).encode(), b"")
@@ -2379,7 +2379,7 @@ def self_test():
 
 
 # ---------------------------------------------------------------------------------------------- controller journals
-# INFRA-8112's fork route: the controller's journals as contract v9's bounded background callers (the docstring's
+# ACME-8112's fork route: the controller's journals as contract v9's bounded background callers (the docstring's
 # "Controller input"). Nothing here reads GitHub, and none of it runs without the controller flags.
 CTL_COLUMNS = frozenset(("schema_version", "observation_id", "kind", "unit_id", "session", "trigger", "subject",
                          "reconcile_unit", "producer_revision", "unit_started_at", "client", "request_seq", "method",
@@ -2413,19 +2413,19 @@ CTL_DOCS = {
                "`last` within 1-100 (docs.github.com/en/graphql/overview/rate-limits-and-query-limits-for-the-graphql-api)",
     "runs": "the runs at a head are read 100 a page, newest first (docs.github.com/en/rest/actions/workflow-runs), and "
             "the bound counts ci_fork_runs_per_head pages: one holds the runs the 9 fork-reachable workflows start on a "
-            "fork head's events; a longer list is read whole and is a finding (dispatch://INFRA-8112/comment/"
+            "fork head's events; a longer list is read whole and is a finding (dispatch://ACME-8112/comment/"
             "4fba3a76-d0f0-473d-a3e3-b668b14ac570); a search that returns 1,000 adds the created slices of legion "
-            "fork-runs, each one page or more, counted above the bound (dispatch://INFRA-8112/comment/"
+            "fork-runs, each one page or more, counted above the bound (dispatch://ACME-8112/comment/"
             "0fb6169b-5ee8-4556-b30d-53d63d21d744)",
     "jobs": "the jobs of each ci-fork.yaml run at the head that is not held, which step 9 reads, 100 a page "
             "(docs.github.com/en/rest/actions/workflow-jobs), jobs_pages_per_run pages a run and at most "
             "ci_fork_jobs_runs_per_head runs a head: the most runs one workflow on ci-fork.yaml's triggers "
             "(large-pr-label.yaml) started at one fork head in the census, base changes counted, with no ten-times "
-            "factor; a longer list or a head with more runs is a finding (dispatch://INFRA-8112/comment/"
+            "factor; a longer list or a head with more runs is a finding (dispatch://ACME-8112/comment/"
             "43018687-4fa7-4f2a-afb2-2448528b8ea3)",
     "checks": "each required check the base's rules name, read by name, check_name and 100 a page "
               "(docs.github.com/en/rest/checks/runs), check_runs_pages_per_check pages; a longer list is a finding "
-              "(dispatch://INFRA-8112/comment/5bba7f9f-a5a9-4e83-9711-f1da58e56af6)",
+              "(dispatch://ACME-8112/comment/5bba7f9f-a5a9-4e83-9711-f1da58e56af6)",
     "reviews": "100 a page (docs.github.com/en/rest/pulls/reviews), reviews_pages_per_pr pages; no step reads one "
                "today, and a longer list is a finding",
     "rules": "the base's rules for the names of the required checks, one page of 100 (docs.github.com/en/rest/repos/"
@@ -2441,7 +2441,7 @@ class CtlRefused(Exception):
     pass
 
 
-# Contract v9's wire form (dispatch://INFRA-6469/comment/16bf4c49-d36c-4d45-a50b-46921b5253e6): every file an
+# Contract v9's wire form (dispatch://ACME-6469/comment/16bf4c49-d36c-4d45-a50b-46921b5253e6): every file an
 # evidence_ref names is a Dispatch artifact at a fixed version with its sha256 digest; one without is refused.
 CTL_UNFIXED = ("names no Dispatch artifact at a fixed version (a positive integer) with its sha256 digest, and a "
                "reference without one is mutable")
@@ -3171,7 +3171,7 @@ def ctl_json(doc):
 
 
 def ctl_v9_broken(cl):
-    """The rules of contract v9's wire form (dispatch://INFRA-6469/comment/16bf4c49-d36c-4d45-a50b-46921b5253e6) a
+    """The rules of contract v9's wire form (dispatch://ACME-6469/comment/16bf4c49-d36c-4d45-a50b-46921b5253e6) a
     caller breaks, none for a caller this reading may write: bound and content_creating_units are null unless
     load_relation is bounded; a bounded caller's bound is an integer value over a half-open UTC RFC 3339 interval with
     its justification, and its content_creating_units an integer from 0 to that value; every file an evidence_ref
@@ -3649,7 +3649,7 @@ def reading(gh, a, start, end, unknown):
     else:
         mg = {i: r for i, r in runs.items() if merge_group_run(r)}
     lookback = {i: r for i, r in list_mg_lookback(gh, start).items() if r.created < start.timestamp()}
-    # INFRA-8297's merge train: the chain of each train group run's head, and the train's lines on its issue.
+    # ACME-8297's merge train: the chain of each train group run's head, and the train's lines on its issue.
     train_runs = {i: r for i, r in {**lookback, **mg}.items() if train_group(r)}
     chains, walk = train_chains(gh, train_runs, unknown)
     info = train_lines(gh)
@@ -3760,7 +3760,7 @@ def reading(gh, a, start, end, unknown):
     conc = collections.Counter(r.conclusion or r.status for r in mg.values())
     mgt = [s["ciok"] - mg[i].created for i in green_mg if (s := mg_sum.get(i)) and s["ciok"]]
     rc = route_counts(mg, runs)
-    seen = [name for name, keys in (("GitHub's merge queue", ROUTES[:2]), ("INFRA-8297's merge train", ROUTES[2:]))
+    seen = [name for name, keys in (("GitHub's merge queue", ROUTES[:2]), ("ACME-8297's merge train", ROUTES[2:]))
             if any(rc[k] for k in keys)]
     out += ["## Merge-group runs", "",
             f"{len(mg):,} merge-group runs, `merge_group` runs and train group runs "
@@ -3772,7 +3772,7 @@ def reading(gh, a, start, end, unknown):
             "prefix, in every state, cancelled runs included: " + routes_text(rc, ROUTES) + ". A train group run, a "
             "`workflow_dispatch` run of `ci.yaml` on `force-march/` or `automation/merge-bot/`, is a merge-group run "
             "and maps to no pull request; a `workflow_dispatch` run on `gh-readonly-queue/` is a replacement run "
-            "(dispatch://INFRA-7797 R2), not a merge-group run.", ""]
+            "(dispatch://ACME-7797 R2), not a merge-group run.", ""]
     verdict_rows = []
     for label, pool in (("merge group, success", [(mg[i], mg_sum.get(i)) for i in green_mg]),
                         ("merge group, failure", [(r, mg_sum.get(i)) for i, r in mg.items()
@@ -3848,7 +3848,7 @@ def reading(gh, a, start, end, unknown):
 
     # Jobs of merge-group runs cancelled on their own
     # Lost runners: a job that concluded failure with no failing step whose log holds the runner's shutdown signal
-    # (INFRA-7800's lost-runner signature) counts as cancelled; its log is read from the cache, else fetched.
+    # (ACME-7800's lost-runner signature) counts as cancelled; its log is read from the cache, else fetched.
     cand = [j for i, s in mg_sum.items() if i in mg for j in s.get("fails") or []
             if j.conclusion == "failure" and not any(st[3] == "failure" for st in j.bad_steps)]
 
@@ -3942,7 +3942,7 @@ def reading(gh, a, start, end, unknown):
                                   for x in sorted(fc_rows, key=lambda x: x["t"]) if x["cause"] == cause]
     out += [""]
     own = {x["job"].id: x for x in fc_rows if x["job"]}
-    out += ["Controls that must read the entry's own fault (dispatch://INFRA-7852/comment/"
+    out += ["Controls that must read the entry's own fault (dispatch://ACME-7852/comment/"
             "bb854fa9-f684-4e17-980e-ec81e9f727f1):", ""]
     out += [f"- job {c}: " + (f"#{own[c]['pr']}, {own[c]['cause']}" + (f", {own[c]['evidence']}" if own[c].get("evidence")
                                                                        else "")
@@ -3959,10 +3959,10 @@ def reading(gh, a, start, end, unknown):
             f"**{p50_90([x for x, _ in q], 3600)} h** (p50 / p90), oldest {m1(q[0][0] / 3600) if q else 'n/a'} h.", "",
             "Entries, oldest first: " + ", ".join(f"#{n} {m1(age / 3600)} h" for age, n in q) + ".", ""]
     if info["lines"] is None:
-        out += [f"INFRA-8297's merge train: unknown, Dispatch's lines were not read ({info['error']}).", ""]
+        out += [f"ACME-8297's merge train: unknown, Dispatch's lines were not read ({info['error']}).", ""]
     else:
         w, unread, closed, unstated = train_waiting(gh, info["lines"], train_prs, end)
-        out += [f"INFRA-8297's merge train: {len(w)} entries waiting at {iso(end)} (the newest READY, STACKED or WITHDRAW "
+        out += [f"ACME-8297's merge train: {len(w)} entries waiting at {iso(end)} (the newest READY, STACKED or WITHDRAW "
                 "line for the pull request before it is READY or STACKED, it had not merged by then, and it was not "
                 f"closed unmerged before then; lines {gh.read_time('lines')}, states at read time). Age since that line: "
                 f"**{p50_90([x for x, _ in w], 3600)} h** (p50 / p90), oldest {m1(w[0][0] / 3600) if w else 'n/a'} h. "
@@ -3993,7 +3993,7 @@ def reading(gh, a, start, end, unknown):
                 f"- UNKNOWN: {len(set(unknown))} (pull requests {sum(1 for k, _ in set(unknown) if k.startswith('PR'))}, "
                 f"runs {sum(1 for k, _ in set(unknown) if k.startswith('run'))}), listed at the end.",
                 f"- Extra pull requests asked for: {', '.join(map(str, a.extra_pr)) or 'none'}.",
-                "- INFRA-8297's merge train (at read time): " + (
+                "- ACME-8297's merge train (at read time): " + (
                     f"{len(info['lines']):,} READY, STACKED and WITHDRAW lines read from dispatch://{TRAIN_ISSUE}'s "
                     f"comments ({gh.read_time('lines')}; of the comments whose first line begins READY, STACKED or "
                     f"WITHDRAW, {info['no_pr']:,} named no pull request and {info['no_head']:,} named one but no full "

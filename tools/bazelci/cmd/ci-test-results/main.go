@@ -100,7 +100,7 @@ func command(ctx context.Context, args []string) (int, error) {
 	case "train-lines":
 		return trainLinesCommand(args[1:])
 	case "reading-report":
-		return readingReportCommand(args[1:])
+		return readingReportCommand(ctx, args[1:])
 	case "proof", "diagnose", "record":
 	default:
 		return 2, fmt.Errorf("unknown command %q", args[0])
