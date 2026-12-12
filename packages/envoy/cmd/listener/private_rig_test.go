@@ -65,8 +65,8 @@ const (
 	// names no envoy_private_projects: the hub refuses the bucket, as a hub with no auth service
 	// does.
 	listenerStaticGrant privateRigGrant = iota
-	// listenerBucketGrant is the static grant and the reads of the bucket (natsgrant.KVRead), as
-	// the auth service grants a listener: no write of a key and no create of the bucket.
+	// listenerBucketGrant is the static grant and the reads of the bucket (privateBucketReads),
+	// as the auth service grants a listener: no write of a key and no create of the bucket.
 	listenerBucketGrant
 	// listenerPrivateGrant is listenerBucketGrant and the private form of what the listener's
 	// grant names (listenerPrivateEntries), which a listener needs to store a closing or private
@@ -91,12 +91,28 @@ func listenerPrivateEntries(grant natsgrant.Permissions) natsgrant.Permissions {
 func privateRigPermissions(grant privateRigGrant) natsgrant.Permissions {
 	permissions := natsgrant.Listener(privateRigMachine)
 	if grant == listenerBucketGrant || grant == listenerPrivateGrant {
-		permissions.Publish = append(permissions.Publish, natsgrant.KVRead(privatebucket.Bucket)...)
+		permissions.Publish = append(permissions.Publish, privateBucketReads(privatebucket.Bucket)...)
 	}
 	if grant == listenerPrivateGrant {
 		permissions = listenerPrivateEntries(permissions)
 	}
 	return permissions
+}
+
+// privateBucketReads is the read of a key-value bucket that the auth service grants a listener
+// beside its static grant: the stream's info, a direct or stream get of a key, a watcher's
+// ephemeral consumer and its flow-control replies. It holds no write to a key and no create or
+// update of the bucket's stream.
+func privateBucketReads(bucket string) []string {
+	stream := "KV_" + bucket
+	return []string{
+		"$JS.API.STREAM.INFO." + stream,
+		"$JS.API.DIRECT.GET." + stream + ".>",
+		"$JS.API.STREAM.MSG.GET." + stream,
+		"$JS.API.CONSUMER.CREATE." + stream + ".>",
+		"$JS.API.CONSUMER.DELETE." + stream + ".>",
+		"$JS.FC." + stream + ".>",
+	}
 }
 
 // allPublicView is a view of envoy_private_projects settled as a listener that connects by an nkey
