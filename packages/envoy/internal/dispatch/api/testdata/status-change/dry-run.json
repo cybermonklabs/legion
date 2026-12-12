@@ -63,6 +63,11 @@
         "parent": null,
         "previous_last_seq": 3
       }
-    ]
+    ],
+    "write_recipients": {
+      "known": true,
+      "items": [],
+      "event_ids": []
+    }
   }
 }

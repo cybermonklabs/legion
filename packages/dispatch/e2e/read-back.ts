@@ -6,10 +6,19 @@ import type { DocumentReading } from "@legion/proof-editor/reading";
 
 import { createIssue, getArtifactText } from "./api";
 
+/** `markdown` uploaded as a new issue's spec, which the server's reader parses and stores, and
+ *  the server's text of that document read back with `options`. */
+export async function uploadedDocument(
+  markdown: string,
+  options?: Parameters<typeof getArtifactText>[1]
+) {
+  const issue = await createIssue({ project: "CORE", spec: markdown, title: "Read back" });
+  return getArtifactText(issue.primary_artifact_id, options);
+}
+
 /** Go's reading of stored markdown: written as a new issue's spec, parsed and rendered again. */
 export async function goReadBack(markdown: string): Promise<string> {
-  const issue = await createIssue({ project: "CORE", spec: markdown, title: "Read back" });
-  return (await getArtifactText(issue.primary_artifact_id)).markdown;
+  return (await uploadedDocument(markdown)).markdown;
 }
 
 /** engine-reading.ts, which runs the headless engine under bun. */

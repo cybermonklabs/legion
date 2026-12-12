@@ -1,4 +1,4 @@
-load("//bazel/bun:defs.bzl", "bun_script_test", "bun_test")
+load("//bazel/bun:defs.bzl", "bun_script_test", "bun_test", "same_test_script")
 
 _PACKAGE = glob(
     ["**"],
@@ -20,7 +20,6 @@ _BUILD_DATA = _PACKAGE + [
     "//packages/envoy-client:srcs",
     "//packages/pi-legion:reads_claude_envoy",
     "//packages/pi-shared:srcs",
-    "//scripts:pi-plugin-prepack.sh",
     "//scripts:third-party-notices.ts",
     "//skills:tree",
 ]
@@ -90,25 +89,83 @@ bun_script_test(
     script = "verify-build",
 )
 
-# Job claude-envoy (unit claude-envoy/claude-envoy): the test script (`bun run test`), after the
-# build its tests read (_BUILT), with LEGION_E2E on, which runs
-# tests/agent-stream-reply-grant.test.ts's NATS image
-# under the runner's Docker. tests/answers-claude.test.ts runs the pinned Claude Code
-# (LEGION_TEST_CLAUDE, which --config=ci passes) and tests/send-arguments.test.ts a row under
-# zsh, each refusing on GitHub Actions without it. The script runs every test file, so
-# tests/build-inputs.test.ts too, which holds the bundles' reads to paths inside the repository's
-# root: the store is inside the copy (store_in_copy), as in bun_test_build_inputs below. Its hard
-# links and the runner's Docker daemon are outside the sandbox's mounts, so the target runs
-# outside it.
+# The package's `test` script is two `bun run`s, and each is a lane of this file, so Bazel's JUnit
+# flags reach both: `test:main` (bun_test) and `test:alone` (bun_test_alone). Each lane's
+# `before` holds the script to those two, so a command the script gains fails here rather than
+# running in no target.
+_SAME_TEST_SCRIPT = same_test_script(
+    "packages/claude-envoy",
+    "bun run test:main && bun run test:alone",
+)
+
+# The test files `test:alone` runs one after another in one process, and `test:main` ignores
+# (--path-ignore-patterns): each runs beside no other test file, for the reasons bun_test_alone's
+# comment gives.
+_ALONE = [
+    "tests/open-asks-hook.test.ts",
+    "tests/answers-claude.test.ts",
+    "tests/legion-phase-hook-claude.test.ts",
+    "tests/stop-open-asks-claude.test.ts",
+    "tests/codex-real.test.ts",
+]
+
+# Job claude-envoy (unit claude-envoy/claude-envoy): the test script's first command
+# (`bun run test:main`): four workers after the build its tests read (_BUILT). With LEGION_E2E on,
+# tests/agent-stream-reply-grant.test.ts runs the NATS image under the runner's Docker.
+# tests/send-arguments.test.ts runs a row under zsh, refusing on GitHub Actions without it. This
+# command excludes the files of _ALONE; bun_test_alone runs them. They stay in this copy because
+# tests/transpiler-cache.test.ts scans every .ts file under tests/ for the Bun processes it starts
+# and expects open-asks-hook.test.ts among them. Both targets reserve all four CPUs (cpu:4), so
+# Bazel cannot run their tests beside each other on the job's four-CPU runner.
+# tests/build-inputs.test.ts holds the bundles' reads to paths inside the repository's root: the
+# store is inside the copy (store_in_copy), as in bun_test_build_inputs below. Its hard links and
+# the runner's Docker daemon are outside the sandbox's mounts, so the target runs outside it.
 bun_test(
     name = "bun_test",
     timeout = "long",
-    srcs = glob(["**/*.test.ts"]),
-    before = _BUILT,
-    data = _TEST_DATA,
+    srcs = glob(
+        ["**/*.test.ts"],
+        exclude = _ALONE,
+    ),
+    before = _SAME_TEST_SCRIPT + _BUILT,
+    data = _TEST_DATA + _ALONE,
     env = {"LEGION_E2E": "1"},
+    script = "test:main",
     store_in_copy = True,
     tags = [
+        "cpu:4",
+        "no-sandbox",
+        "requires-network",
+    ],
+)
+
+# Job claude-envoy (unit claude-envoy/claude-envoy): the test script's second command
+# (`bun run test:alone`): the files of _ALONE one after another in one process, after the build
+# (_BUILT), each beside no other test file and with no bound changed, as the package's `"//"`
+# note sets out.
+# tests/open-asks-hook.test.ts: the hook's Dispatch read ends at 3 s (OPEN_ASKS_TIMEOUT_MS), a
+# production bound; above the file's calibrated rung a starved host may not finish the credential
+# trade (the six broker-route rows) or the 2 MB read (the large-summary row) inside it. It
+# executes hooks from source.
+# tests/answers-claude.test.ts, tests/legion-phase-hook-claude.test.ts and
+# tests/stop-open-asks-claude.test.ts drive the pinned Claude Code (LEGION_TEST_CLAUDE, which
+# --config=ci passes), and tests/codex-real.test.ts the pinned Codex (LEGION_TEST_CODEX, which
+# this job's unit passes): codex-real.test.ts's real-references row hung beside other files in
+# bun_test in CI (job 150545040111) and passed in runs of the files one after another.
+# stop-open-asks-claude.test.ts runs Claude Code with this package as its plugin directory, whose
+# dist/ the build gives; the other three build the plugin they run themselves. The reference rows
+# of answers-claude.test.ts and codex-real.test.ts start a NATS server under the runner's Docker
+# when LEGION_TEST_NATS_URL is unset, and that daemon is outside the sandbox's mounts, so the
+# target runs outside it. None of the five reads LEGION_E2E.
+bun_test(
+    name = "bun_test_alone",
+    timeout = "long",
+    srcs = _ALONE,
+    before = _SAME_TEST_SCRIPT + _BUILT,
+    data = _TEST_DATA,
+    script = "test:alone",
+    tags = [
+        "cpu:4",
         "no-sandbox",
         "requires-network",
     ],
@@ -182,6 +239,19 @@ filegroup(
     visibility = ["//packages/pi-shared:__pkg__"],
 )
 
+# community-packages.test.ts reads this pin and each package's shipped agent definitions.
+filegroup(
+    name = "reads_pi_shared_community",
+    srcs = ["package.json"] + glob(
+        [
+            "agents/**",
+            "profiles/*/agents/**",
+        ],
+        allow_empty = True,
+    ),
+    visibility = ["//packages/pi-shared:__pkg__"],
+)
+
 # The modules the e2e drivers' typecheck compiles (scripts/e2e/lib/dispatch-live-stop.ts imports
 # src/claude-rows.ts, and scripts/e2e/lib/live-stop-claude.ts imports hooks/mod-protocol.ts), for
 # //scripts/e2e/lib:typecheck.
@@ -248,4 +318,10 @@ filegroup(
         ":all_files",
     ],
     visibility = ["//visibility:public"],
+)
+
+# The guides' layout target reads this package's architecture.
+exports_files(
+    ["ARCHITECTURE.md"],
+    visibility = ["//:__pkg__"],
 )

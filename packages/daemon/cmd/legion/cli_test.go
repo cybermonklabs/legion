@@ -55,8 +55,8 @@ func goBuildLegion(dir, binary, ldflags string) error {
 	return nil
 }
 
-// legionLinkFlags is what every `legion` these tests build links, legionBuild's and each build of a
-// test's own that links more beside it: leakguardtest.LegionLinkFlags, with these tests' paths.
+// legionLinkFlags returns the flags for legionBuild's binary using
+// leakguardtest.LegionLinkFlags with these tests' paths.
 // It links leakguardtest.NoCurl as its guards' curl (leakguardtest.NoCurlLinked), as TestMain
 // gives this binary's own: the built binary reads no LEGION_CMD_TEST_CURL, and without the link its
 // guards would run the system's /usr/bin/curl, with a token of the test's bundle, wherever their
@@ -73,9 +73,7 @@ func goBuildLegion(dir, binary, ldflags string) error {
 // It also links in this test binary's deadline (programbound's linkedDeadline, from
 // testDeadlineEnv), so each wait the built binary bounds on a program it starts takes what is left
 // of that deadline, as this binary's own runs as `legion` do; under -timeout 0 it links none, and
-// the product's bounds hold. A build that links more appends its own -X to these, in one -ldflags,
-// since go build takes only the last, and an -X of a name already here wins, the linker taking
-// the last -X of a name (prepushLegion).
+// the product's bounds hold.
 func legionLinkFlags() string {
 	deadline, _ := os.LookupEnv(testDeadlineEnv)
 	return leakguardtest.LegionLinkFlags(noRoleState, tlsTimeoutStamps, noPrepushList, noPrepushCheck, deadline)
@@ -274,7 +272,7 @@ func TestPassThroughCommandsParseNoFlags(t *testing.T) {
 		bin := trailerWrapperDir(t, legion)
 		host := t.TempDir()
 		log := filepath.Join(host, "calls")
-		writeTrailerScript(t, filepath.Join(host, "git"), trailerLogging(log)+"exec '"+git+"' \"$@\"\n")
+		writeTrailerScript(t, filepath.Join(host, "git"), trailerLogging(log)+"exec "+shellprefix.Literal(git)+" \"$@\"\n")
 		repo := trailerRepo(t, git)
 		sh, err := exec.LookPath("sh")
 		if err != nil {
@@ -308,7 +306,7 @@ func TestPassThroughCommandsParseNoFlags(t *testing.T) {
 			t.Fatal(err)
 		}
 		wrappers, state := t.TempDir(), t.TempDir()
-		if err := execfile.Write(filepath.Join(wrappers, "gh"), []byte("#!/bin/sh\nexec '"+legion+"' gh \"$@\"\n"), 0o700); err != nil {
+		if err := execfile.Write(filepath.Join(wrappers, "gh"), []byte("#!/bin/sh\nexec "+shellprefix.Literal(legion)+" gh \"$@\"\n"), 0o700); err != nil {
 			t.Fatal(err)
 		}
 		lsRemote := "#!/bin/sh\nfor a; do if [ \"$a\" = ls-remote ]; then printf '%s\\tHEAD\\n' " + strings.Repeat("1", 40) + "; exit 0; fi; done\n" +
@@ -367,10 +365,10 @@ func TestTheBuiltLegionTakesItsBoundsFromTheTestBinarysDeadline(t *testing.T) {
 		t.Fatal(err)
 	}
 	wrappers := t.TempDir()
-	if err := execfile.Write(filepath.Join(wrappers, "gh"), []byte("#!/bin/sh\nexec '"+legion+"' gh \"$@\"\n"), 0o700); err != nil {
+	if err := execfile.Write(filepath.Join(wrappers, "gh"), []byte("#!/bin/sh\nexec "+shellprefix.Literal(legion)+" gh \"$@\"\n"), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	slowGit := "#!/bin/sh\nfor a; do if [ \"$a\" = --show-origin ]; then sleep " + strconv.Itoa(int(ghroute.GitReadBound/time.Second)+1) + "; break; fi; done\nexec '" + fixturegit.CompiledGit(t) + "' \"$@\"\n"
+	slowGit := "#!/bin/sh\nfor a; do if [ \"$a\" = --show-origin ]; then sleep " + strconv.Itoa(int(ghroute.GitReadBound/time.Second)+1) + "; break; fi; done\nexec " + shellprefix.Literal(fixturegit.CompiledGit(t)) + " \"$@\"\n"
 	if err := execfile.Write(filepath.Join(wrappers, "git"), []byte(slowGit), 0o700); err != nil {
 		t.Fatal(err)
 	}

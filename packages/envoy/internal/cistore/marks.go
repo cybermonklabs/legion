@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/internal/kvwatch"
 )
 
@@ -108,13 +109,13 @@ func (s *KeySpellings) add(key string) {
 }
 
 // Of yields each spelling the keys hold of the repository owner/repo names, letter case aside: each
-// segment is compared as Key writes it (keyCleaner), without letter case, and yielded as it is
-// stored, which holds no character keyCleaner rewrites, so Key spells the stored key from it
+// segment is compared as Key writes it (cievidence.Segment), without letter case, and yielded as
+// stored, which holds no character Segment rewrites, so Key spells the stored key from it
 // unchanged. A record of the repository is under one of them, or under none where the keys hold
 // none, unless it was written since the read, under a spelling the read did not see. The order is
 // no order of preference: a reader that looks for a head's record looks under each.
 func (s KeySpellings) Of(owner, repo string) iter.Seq2[string, string] {
-	wanted := keyCleaner.Replace(owner) + "." + keyCleaner.Replace(repo)
+	wanted := cievidence.Segment(owner) + "." + cievidence.Segment(repo)
 	return func(yield func(owner, repo string) bool) {
 		for segments := range s.segments {
 			if !strings.EqualFold(segments, wanted) {

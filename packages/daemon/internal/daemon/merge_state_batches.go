@@ -625,17 +625,17 @@ type chunkOutcome struct {
 // (queryChunk), applies each answer, and has each pull request leave the batch, move to another
 // base's batch or go on along its climb or its ladder:
 //
-// Each answer goes through applyMergeability, as one GET /pulls/{number} of the pull request would:
-// the same fact, under the same event id, its CONFLICTING answer reading the base's rules, and
-// stamped with the moment its own query was answered, so that an answer read before a newer one
-// the record holds is dropped as older (workflow's mergeability). A pull request a climb of its
-// own, or another batch, took while the query ran has no answer applied. A pull request GitHub
-// answers a state for, or answers closed, leaves the batch; one it answers `unknown` for on another
-// base moves to that base's batch (moveBase), by GitHub's word alone, so no stale record sends it
-// back; and one it answers `unknown` for here goes on along its climb or its ladder. One the answer
-// left out (an error of GitHub's for that pull request alone) goes on along its climb or its ladder
-// too, and so does one whose answer the record did not take (applyMergeability failed, as a write
-// the database fails fails it), whatever GitHub answered: the record holds what it held before, so
+// A merged answer records GitHub's actual merge and leaves the batch without following a head
+// or applying mergeability. Each other answer follows an open newer head, then goes through
+// applyMergeabilityAnswer, its CONFLICTING answer reading the base's rules. The fact is stamped
+// when its query was answered, so an older answer is dropped (workflow's mergeability).
+// A pull request a climb of its own, or another batch, took while the query ran has no answer
+// applied. A pull request GitHub answers a state for, or answers closed, leaves the batch;
+// one it answers `unknown` for on another base moves to that base's batch (moveBase), by GitHub's
+// word alone, so no stale record sends it back; and one it answers `unknown` for here goes on along
+// its climb or its ladder. A pull request the answer left out (a GitHub error for that pull
+// request alone) goes on along its climb or its ladder too, as does one whose answer the record
+// did not take because its apply failed, whatever GitHub answered: the record holds what it held before, so
 // the pull request is owed a read still, and leaving the batch would leave it unread until its next
 // event. A pull request owed one read (baseOwed.once) leaves the batch
 // after its read whatever GitHub answered, an `unknown`, a `blocked` answer missing part of what
@@ -675,7 +675,23 @@ func (w *workflowRuntime) readChunk(ctx context.Context, key string, repo ghrepo
 			continue
 		}
 		answer := node.githubPullRequest()
-		fact, err := w.applyMergeability(ctx, got.github, r.pr, answer, got.readAt, w.mergeabilityEventID(r.pr, got.readAt))
+		if answer.Merged {
+			if err := w.recordReadMerge(ctx, r.pr, answer, "merged:"+w.mergeabilityEventID(r.pr, got.readAt)); err != nil {
+				w.log.Warn("github: record the merge read from a base's batch; the pull request is read again",
+					"issue", r.pr.Issue, "repo", r.pr.Repo, "pullRequest", r.pr.Number, "error", err)
+				w.missed(key, r.pull, &r.pr, r.owed, 0, false, false)
+			} else {
+				w.leaveBase(key, r.pull, r.owed.asked)
+			}
+			continue
+		}
+		current, err := w.followHead(ctx, got.github, r.pr, answer)
+		if err != nil {
+			w.log.Warn("follow the head GitHub shows for a base's batch; this read judges it at the recorded head",
+				"repo", r.pr.Repo, "pullRequest", r.pr.Number, "issue", r.pr.Issue, "error", err)
+		}
+		r.pr = current
+		fact, err := w.applyMergeabilityAnswer(ctx, got.github, r.pr, answer, got.readAt, w.mergeabilityEventID(r.pr, got.readAt))
 		state := fact.MergeState
 		if err != nil {
 			if ctx.Err() == nil {
