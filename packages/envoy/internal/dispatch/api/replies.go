@@ -40,11 +40,11 @@ import (
 // user_agent_thread_dismissed (20261105093505), since an Agent row has no user_threads row to
 // carry one.
 //
-// Marking a thread read changes its unread state, not its Inbox membership. Dismissing it removes
-// it from the Inbox, whether the person presses Dismiss (inbox_dismiss.go) or sends an eligible
-// answer or reply (own_dismiss.go). state=inbox lists threads still in the Inbox, state=dismissed
-// lists threads taken out, and state=unread, the default, answers the unread rows the Inbox's
-// count reads.
+// Marking a thread read changes its unread state, not its Inbox membership, and so does the
+// person's own reply in it. Dismissing it removes it from the Inbox, whether the person presses
+// Dismiss (inbox_dismiss.go) or answers or declines the ask the thread is about (own_dismiss.go).
+// state=inbox lists threads still in the Inbox, state=dismissed lists threads taken out, and
+// state=unread, the default, answers the unread rows the Inbox's count reads.
 //
 // The Agent half's statements and row scan are in replies_agent.go. This file holds the
 // /api/v1 route's handler, listMyReplies (v2_logs.go holds /api/v2's listMyThreadsV2), the Reply
@@ -193,6 +193,18 @@ const myRepliesDismissedCut = `
 		order by u.dismissed_at desc, u.thread_id desc
 		limit $4`
 
+// askThreadTypeOf is the type an ask's thread row carries (displaymodel.MyReplyRow.AskType) for the ask
+// aliased alias, by the rule the Inbox types the ask's own row with (rowType and isDecisionAsk in
+// the web app's features/inbox): a decision is an ask written as a document's ask block, which
+// names its block and that block's document; else an approval request is an approval; else it is
+// a question. The two write routes over these rows narrow by the same expression
+// (inboxReplyMatchQuery, api/inbox_read.go), so a narrowing to one type takes the rows the list
+// draws as that type.
+func askThreadTypeOf(alias string) string {
+	return `case when ` + alias + `.block_id is not null and ` + alias + `.block_artifact_id is not null then 'decision'
+		when ` + alias + `.kind = 'approval' then 'approval' else 'question' end`
+}
+
 // myRepliesPageRestFor is what every state selects over the rows the cut kept. The unread count
 // reads an ask's answer as a write in its thread as the ask's node holds it (asks.NodeAnswererOf,
 // asks.NodeAnsweredAtOf), as every read of an answer reads it (R3). A row carries the priority its
@@ -200,7 +212,8 @@ const myRepliesDismissedCut = `
 // for the page from the issues of its rows (`subjects`), never once per row. The subjects keep the
 // issue of every row, an issue twice where two of its threads are on the page: the terms answer
 // one row per issue whatever they start from, and a distinct here is a sort the planner may put
-// over the page, which no Reply read may make (replies_plan_test.go).
+// over the page, which no Reply read may make (replies_plan_test.go). An ask's thread carries its
+// ask's type (askThreadTypeOf).
 //
 // Each row ends with two scopes for the reader whose credential param binds, the statement's last
 // parameter (refs.ScopeColumnByKind): the document the thread root's text, the row's subject,
@@ -239,7 +252,7 @@ func myRepliesPageRestFor(param string) string {
 	       coalesce(rc.created_at, rm.created_at, p.replied_at, a.created_at, root.created_at, mroot.created_at),
 	       i.priority, ` + refs.IssuePriorityColumns + `, p.project_key, p.read_through, p.unread,
 	       coalesce(counted.unread_count, 0), coalesce(root.anchor, a.anchor), p.dismissed_at,
-	       p.version, coalesce(a.author, root.author, mroot.author),
+	       p.version, coalesce(a.author, root.author, mroot.author), a.ask_type,
 	       ` + refs.ScopeColumnByKind(`p.kind`, `p.thread_id`, param) + `,
 	       ` + refs.ScopeColumnByKind(`case
 	         when p.kind = 'message' then 'message'
@@ -258,7 +271,7 @@ func myRepliesPageRestFor(param string) string {
 	-- person may dismiss any thread they wrote in (PATCH /api/v2/me/marks/thread/{id} under the
 	-- version GET of that mark answers), and a row's reply time is never null.
 	left join lateral (
-		select a.id, a.question, a.anchor, a.created_at, a.author
+		select a.id, a.question, a.anchor, a.created_at, a.author, ` + askThreadTypeOf("a") + ` as ask_type
 		from asks a where p.kind = 'ask' and a.id = p.thread_id
 		offset 0
 	) a on true
@@ -936,7 +949,7 @@ func (s *server) readMyReplyRows(
 	var answered []int
 	for rows.Next() {
 		var row displaymodel.MyReplyRow
-		var issueKey, issueTitle, project, slug, name, replyID *string
+		var issueKey, issueTitle, project, slug, name, replyID, askType *string
 		var subject, body string
 		var author, rootAuthor, anchor, subjectDeletedBy, replyDeletedBy []byte
 		var subjectEditedAt, subjectDeletedAt, replyDeletedAt *time.Time
@@ -953,9 +966,12 @@ func (s *server) readMyReplyRows(
 			&subject, &subjectEditedAt, &subjectDeletedAt, &subjectDeletedBy,
 			&replyID, &answerWrite, &author, &body, &replyDeletedAt, &replyDeletedBy, &row.Reply.CreatedAt,
 			&row.Priority, &row.ResolvedPriority, &row.PriorityFrom, &projectKey, &readThrough, &row.Unread, &row.UnreadCount, &anchor,
-			&row.DismissedAt, &version, &rootAuthor, &rootScope, &replyScope,
+			&row.DismissedAt, &version, &rootAuthor, &askType, &rootScope, &replyScope,
 		); err != nil {
 			return nil, fmt.Errorf("scan my reply: %w", err)
+		}
+		if askType != nil {
+			row.AskType = *askType
 		}
 		// The thread's root post carries the time its author last edited it, and the root and the
 		// reply the row shows each carry the mark of a delete, so a row whose text a delete cleared
