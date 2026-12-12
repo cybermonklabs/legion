@@ -106,13 +106,7 @@ function tools(): Promise<Tools> {
     });
     return {
       engine,
-      htmlLines: (markdown) => {
-        try {
-          return htmlBlockStartLines(syntax.parse(markdown));
-        } catch {
-          return [];
-        }
-      },
+      htmlLines: (markdown) => htmlBlockStartLines(syntax.parse(markdown)),
     };
   })();
   return toolsMade;
