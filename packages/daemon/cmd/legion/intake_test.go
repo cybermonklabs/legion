@@ -205,10 +205,10 @@ func TestIntakeCommandsSendTheirSelector(t *testing.T) {
 				t.Fatalf("%d requests reached the daemon, want one", len(requests))
 			}
 			sent := requests[0]
-			if sent.method != http.MethodPost || sent.path != row.path || sent.authorization != "Bearer "+intakeOperatorToken ||
-				sent.contentType != "application/json" || string(sent.body) != row.body {
+			if sent.Method != http.MethodPost || sent.Path != row.path || sent.Authorization != "Bearer "+intakeOperatorToken ||
+				sent.ContentType != "application/json" || string(sent.Body) != row.body {
 				t.Fatalf("the request = %s %s auth %q type %q body %s; want POST %s under the operator's bearer with %s",
-					sent.method, sent.path, sent.authorization, sent.contentType, sent.body, row.path, row.body)
+					sent.Method, sent.Path, sent.Authorization, sent.ContentType, sent.Body, row.path, row.body)
 			}
 			if calls := stand.made(); !slices.Equal(calls, []string{row.called}) {
 				t.Fatalf("the give-ups were called %v, want %q", calls, row.called)

@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/cipheraddr"
+	"github.com/sjawhar/legion/daemon/internal/app/legiontest"
 	"github.com/sjawhar/legion/daemon/internal/execfile"
 	"github.com/sjawhar/legion/daemon/internal/fixturegit"
 	"github.com/sjawhar/legion/daemon/internal/ghconfig"
@@ -711,7 +712,7 @@ func TestRealGhAndGitSendTheTargetOwnersToken(t *testing.T) {
 	// git config writes no key without a value, so that line is written into the checkout's
 	// configuration file itself.
 	valueless := markedFork()
-	appendTo(t, filepath.Join(valueless, ".git", "config"), "[remote \"upstream\"]\n\tgh-resolved\n")
+	legiontest.AppendTo(t, filepath.Join(valueless, ".git", "config"), "[remote \"upstream\"]\n\tgh-resolved\n")
 	repoView := []string{"repo", "view", "--json", "nameWithOwner"}
 	rows = append(rows,
 		row{marked, nil, repoView, "acme", ""},

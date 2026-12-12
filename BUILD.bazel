@@ -715,6 +715,7 @@ filegroup(
         "//packages/daemon/internal/api:all_files",
         "//packages/daemon/internal/apifixture:all_files",
         "//packages/daemon/internal/app:all_files",
+        "//packages/daemon/internal/app/legiontest:all_files",
         "//packages/daemon/internal/appauth:all_files",
         "//packages/daemon/internal/backoff:all_files",
         "//packages/daemon/internal/blockers:all_files",

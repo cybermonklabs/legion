@@ -18,6 +18,7 @@ import (
 
 	"github.com/sjawhar/envoy/clitest"
 	"github.com/sjawhar/envoy/testcheckout"
+	"github.com/sjawhar/legion/daemon/internal/app/legiontest"
 	"github.com/sjawhar/legion/daemon/internal/execfile"
 	"github.com/sjawhar/legion/daemon/internal/fixturegit"
 	"github.com/sjawhar/legion/daemon/internal/ghroute"
@@ -62,7 +63,7 @@ func goBuildLegion(dir, binary, ldflags string) error {
 // gives this binary's own: the built binary reads no LEGION_CMD_TEST_CURL, and without the link its
 // guards would run the system's /usr/bin/curl, with a token of the test's bundle, wherever their
 // REST read through a stand-in gh fails on its connection or is stopped by its bound. It links the
-// same path as its record's curl and tlsTimeoutStamps as its record's stamps directory, so no
+// same path as its record's curl and legiontest.TLSTimeoutStamps as its record's stamps directory, so no
 // record of a TLS handshake timeout it makes probes a host or keeps a stamp of the machine's, as
 // TestMain gives this binary's own (testTLSStampsEnv). It links noRoleState as its role state
 // volume (ghRoleStateBase), so neither its guards' kept answers nor its copies of gh's help reach
@@ -79,7 +80,7 @@ func goBuildLegion(dir, binary, ldflags string) error {
 // the last -X of a name (prepushLegion).
 func legionLinkFlags() string {
 	deadline, _ := os.LookupEnv(testDeadlineEnv)
-	return leakguardtest.LegionLinkFlags(noRoleState, tlsTimeoutStamps, noPrepushList, noPrepushCheck, deadline)
+	return leakguardtest.LegionLinkFlags(noRoleState, legiontest.TLSTimeoutStamps, noPrepushList, noPrepushCheck, deadline)
 }
 
 var legiondBuild = sync.OnceValues(func() (string, error) {

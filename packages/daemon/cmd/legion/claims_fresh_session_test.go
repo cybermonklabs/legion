@@ -44,8 +44,8 @@ func TestClaimsRetryFreshSessionStartsAStoppedClaimInANewSession(t *testing.T) {
 
 	seen := d.lastOperatorRequest()
 	wantOperatorRequest(t, seen, http.MethodPost, "/legion/v1/operator/claims/"+string(workerClaim)+"/retry")
-	if want := `{"freshSession":true}`; string(seen.body) != want {
-		t.Fatalf("retry --fresh-session sent %q, want %q", seen.body, want)
+	if want := `{"freshSession":true}`; string(seen.Body) != want {
+		t.Fatalf("retry --fresh-session sent %q, want %q", seen.Body, want)
 	}
 	if !strings.Contains(out, " launching ") {
 		t.Fatalf("retry --fresh-session stdout = %q, want the claim launching again", out)

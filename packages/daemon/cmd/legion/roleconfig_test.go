@@ -11,6 +11,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/legion/daemon/internal/app/legiontest"
 	"github.com/sjawhar/legion/daemon/internal/bootprobe"
 )
 
@@ -18,8 +19,8 @@ import (
 // role_config_files names that a pane of the role could not read, naming the role and the file, as
 // boot does before any pane starts; a file that is there passes.
 func TestConfigCheckRefusesARoleOverlayThePaneCannotRead(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (legionState).
-	legionState(t)
+	// Not parallel: it sets environment variables of the whole process (legiontest.LegionState).
+	legiontest.LegionState(t)
 	dir := t.TempDir()
 	present, missing := filepath.Join(dir, "fallback.yml"), filepath.Join(dir, "missing.yml")
 	if err := os.WriteFile(present, []byte("retry:\n  modelFallback: true\n"), 0o644); err != nil {
@@ -47,8 +48,8 @@ func TestConfigCheckRefusesARoleOverlayThePaneCannotRead(t *testing.T) {
 // operator's pod block holds, since no pod could read it, and passes one a mount holds; whether the
 // ConfigMap holds the key is the image probe's to read.
 func TestConfigCheckRefusesARoleOverlayNoPodMountHolds(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (legionState).
-	legionState(t)
+	// Not parallel: it sets environment variables of the whole process (legiontest.LegionState).
+	legiontest.LegionState(t)
 	const pod = "    pod:\n" +
 		"      volumes:\n" +
 		"        - {name: operator-route, config_map: {name: legion-operator-route}}\n" +
@@ -57,14 +58,14 @@ func TestConfigCheckRefusesARoleOverlayNoPodMountHolds(t *testing.T) {
 	const secretsGap = "capability secrets is open: runtime.kubernetes.agent_secrets is not configured; to record a decision, add to legion.yaml: capabilities.decided.secrets: \"<reason>\"\n"
 	const pluginsGap = "plugins: none — set runtime.kubernetes.plugins or run a release build; a daemon that knows none relaunches no process on another plugin contract\n"
 
-	config := kubernetesCheckConfig(t, pod+"role_config_files: {implementer: [/etc/legion-operator/fallback.yml], merger: [/etc/legion-operator/fallback.yml]}\n")
+	config := legiontest.KubernetesCheckConfig(t, pod+"role_config_files: {implementer: [/etc/legion-operator/fallback.yml], merger: [/etc/legion-operator/fallback.yml]}\n")
 	var out, errb bytes.Buffer
 	code := runDaemon(t, context.Background(), []string{"legion", "config", "check", "--config", config}, &out, &errb)
 	if want := demoCheckConfigOK + secretsGap + defaultCacheLine + pluginsGap; code != 0 || out.String() != want || errb.Len() != 0 {
 		t.Fatalf("a mounted overlay: exit code = %d, stdout %q, stderr %q; want 0 and %q", code, out.String(), errb.String(), want)
 	}
 
-	config = kubernetesCheckConfig(t, pod+"role_config_files: {tester: [/etc/legion-fallback/fallback.yml]}\n")
+	config = legiontest.KubernetesCheckConfig(t, pod+"role_config_files: {tester: [/etc/legion-fallback/fallback.yml]}\n")
 	out.Reset()
 	errb.Reset()
 	code = runDaemon(t, context.Background(), []string{"legion", "config", "check", "--config", config}, &out, &errb)

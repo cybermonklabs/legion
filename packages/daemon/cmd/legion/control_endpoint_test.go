@@ -17,6 +17,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/legion/daemon/internal/app/legiontest"
 	"github.com/sjawhar/legion/daemon/internal/control"
 	"github.com/sjawhar/legion/daemon/internal/execfile"
 	"github.com/sjawhar/legion/daemon/internal/registry"
@@ -27,7 +28,7 @@ import (
 
 func TestAReusedProcessIDIsNeverSignalled(t *testing.T) {
 	// Not parallel: the registry home is process-wide.
-	path := legionState(t)
+	path := legiontest.LegionState(t)
 	dir := t.TempDir()
 	binary := filepath.Join(dir, "legiond")
 	executable, err := os.Executable()
@@ -68,7 +69,7 @@ func TestAReusedProcessIDIsNeverSignalled(t *testing.T) {
 	}
 	claim(t, path, registry.Entry{Team: "LEGION", PID: pid, StateDir: dir, ProcessStart: "linux:wrong:1", Control: filepath.Join(dir, "no.sock")})
 	var out, stderr bytes.Buffer
-	code := stopLegion(legionConfig(t, "LEGION", 13370), &out, &stderr)
+	code := stopLegion(legiontest.LegionConfig(t, "LEGION", 13370), &out, &stderr)
 	if code != 0 || !strings.Contains(out.String(), "not running") {
 		t.Fatalf("stop = %d, %q, %q", code, out.String(), stderr.String())
 	}
@@ -107,7 +108,7 @@ func TestReusedPIDChild(t *testing.T) {
 // kept for one release: registry-legacy-process-identity
 func TestAnEntryOfThePreviousReleaseIsReportedAndNeverSignalled(t *testing.T) {
 	// Not parallel: the registry home is process-wide.
-	path := legionState(t)
+	path := legiontest.LegionState(t)
 	pid := runningLegion(t)
 	start, err := registry.ProcessStart(pid)
 	if err != nil {
@@ -115,7 +116,7 @@ func TestAnEntryOfThePreviousReleaseIsReportedAndNeverSignalled(t *testing.T) {
 	}
 	claim(t, path, registry.Entry{Team: "LEGION", PID: pid})
 	var out, stderr bytes.Buffer
-	code := stopLegion(legionConfig(t, "LEGION", 13370), &out, &stderr)
+	code := stopLegion(legiontest.LegionConfig(t, "LEGION", 13370), &out, &stderr)
 	if code != 1 || !strings.Contains(stderr.String(), "previous release") || !strings.Contains(stderr.String(), "supervisor") || !strings.Contains(stderr.String(), "signals no process") {
 		t.Fatalf("stop = %d, %q, %q", code, out.String(), stderr.String())
 	}
@@ -129,7 +130,7 @@ func TestAnEntryOfThePreviousReleaseIsReportedAndNeverSignalled(t *testing.T) {
 
 func TestAnUnreachableCurrentControlEndpointDoesNotSignal(t *testing.T) {
 	// Not parallel: the registry home is process-wide.
-	path := legionState(t)
+	path := legiontest.LegionState(t)
 	pid := runningLegion(t)
 	start, err := registry.ProcessStart(pid)
 	if err != nil {
@@ -138,7 +139,7 @@ func TestAnUnreachableCurrentControlEndpointDoesNotSignal(t *testing.T) {
 	socket := filepath.Join(testtmp.Dir(t, control.SocketName), control.SocketName)
 	claim(t, path, registry.Entry{Team: "LEGION", PID: pid, StateDir: filepath.Dir(socket), ProcessStart: start, Control: socket})
 	var out, stderr bytes.Buffer
-	code := stopLegion(legionConfig(t, "LEGION", 13370), &out, &stderr)
+	code := stopLegion(legiontest.LegionConfig(t, "LEGION", 13370), &out, &stderr)
 	if code != 1 || !strings.Contains(stderr.String(), socket) || !strings.Contains(stderr.String(), "connect:") || !strings.Contains(stderr.String(), "signals no process") {
 		t.Fatalf("stop = %d, %q", code, stderr.String())
 	}
@@ -158,7 +159,7 @@ func assertProcessStaysAlive(t *testing.T, pid int, start string) {
 
 func TestStopRegisteredRemovesTheEntryWhenTheProcessIsGone(t *testing.T) {
 	// Not parallel: the registry home is process-wide.
-	path := legionState(t)
+	path := legiontest.LegionState(t)
 	process := exec.Command("/bin/true")
 	if err := process.Run(); err != nil {
 		t.Fatal(err)
@@ -220,7 +221,7 @@ func TestControlEndpointChild(t *testing.T) {
 
 func TestLegionStopAndRestartUseTheIdentityCheckedControlEndpoint(t *testing.T) {
 	// Not parallel: the registry home is process-wide.
-	path := legionState(t)
+	path := legiontest.LegionState(t)
 	dir := testtmp.Dir(t, control.SocketName)
 	cmd := exec.Command(os.Args[0], "-test.run=^TestControlEndpointChild$")
 	cmd.Env = append(os.Environ(), "CONTROL_ENDPOINT_TEST_CHILD="+dir, "CONTROL_HOLD_STOP=1")
@@ -249,7 +250,7 @@ func TestLegionStopAndRestartUseTheIdentityCheckedControlEndpoint(t *testing.T) 
 	entry := registry.Entry{Team: "OTHER", PID: cmd.Process.Pid, ProcessStart: id.ProcessStart, StateDir: dir, Control: socket, Revision: id.Revision}
 	claim(t, path, entry)
 	var out, stderr bytes.Buffer
-	config := legionConfig(t, "OTHER", 13370)
+	config := legiontest.LegionConfig(t, "OTHER", 13370)
 	if code := stopLegion(config, &out, &stderr); code != 1 || !strings.Contains(stderr.String(), "mismatch") {
 		t.Fatalf("mismatch: %d %q", code, stderr.String())
 	}
@@ -264,7 +265,7 @@ func TestLegionStopAndRestartUseTheIdentityCheckedControlEndpoint(t *testing.T) 
 	claim(t, path, entry)
 	out.Reset()
 	stderr.Reset()
-	config = legionConfig(t, "LEGION", 13370)
+	config = legiontest.LegionConfig(t, "LEGION", 13370)
 	if code := stopLegion(config, &out, &stderr); code != 1 || !strings.Contains(stderr.String(), "mismatch") {
 		t.Fatalf("revision mismatch: %d %q", code, stderr.String())
 	}
@@ -281,7 +282,7 @@ func TestLegionStopAndRestartUseTheIdentityCheckedControlEndpoint(t *testing.T) 
 	claim(t, path, entry)
 	out.Reset()
 	stderr.Reset()
-	config = legionConfig(t, "LEGION", 13370)
+	config = legiontest.LegionConfig(t, "LEGION", 13370)
 	stopped := make(chan int, 1)
 	go func() { stopped <- stopLegion(config, &out, &stderr) }()
 	for {
@@ -316,7 +317,7 @@ func TestLegionStopAndRestartUseTheIdentityCheckedControlEndpoint(t *testing.T) 
 
 func TestRestartWithoutLegiondLeavesDaemonRunning(t *testing.T) {
 	// Not parallel: the registry home is process-wide.
-	path := legionState(t)
+	path := legiontest.LegionState(t)
 	dir := testtmp.Dir(t, control.SocketName)
 	child := exec.Command(os.Args[0], "-test.run=^TestControlEndpointChild$")
 	child.Env = append(os.Environ(), "CONTROL_ENDPOINT_TEST_CHILD="+dir)
@@ -342,7 +343,7 @@ func TestRestartWithoutLegiondLeavesDaemonRunning(t *testing.T) {
 		case <-time.After(10 * time.Millisecond):
 		}
 	}
-	entry := registry.Entry{Team: "LEGION", PID: child.Process.Pid, ProcessStart: id.ProcessStart, StateDir: dir, Control: socket, Revision: id.Revision, ConfigPath: legionConfig(t, "LEGION", 13370)}
+	entry := registry.Entry{Team: "LEGION", PID: child.Process.Pid, ProcessStart: id.ProcessStart, StateDir: dir, Control: socket, Revision: id.Revision, ConfigPath: legiontest.LegionConfig(t, "LEGION", 13370)}
 	claim(t, path, entry)
 	binary := legionForForwardTest(t)
 	restart := exec.CommandContext(ctx, binary, "restart", "LEGION")
@@ -363,9 +364,9 @@ func TestRestartWithoutLegiondLeavesDaemonRunning(t *testing.T) {
 
 func TestAControlSocketPathOverTheLimitIsRefusedBeforeTheStore(t *testing.T) {
 	// Not parallel: the registry home is process-wide.
-	legionState(t)
+	legiontest.LegionState(t)
 	dir := t.TempDir()
-	config := legionConfig(t, "LEGION", 13370)
+	config := legiontest.LegionConfig(t, "LEGION", 13370)
 	state := filepath.Join(dir, strings.Repeat("a", 110))
 	replaceLine(t, config, "state_dir: ", "state_dir: "+state)
 	var stderr bytes.Buffer
@@ -376,7 +377,7 @@ func TestAControlSocketPathOverTheLimitIsRefusedBeforeTheStore(t *testing.T) {
 
 func testRestartStartsTheConfigurationAfterControlStop(t *testing.T) {
 	// Not parallel: the registry home is process-wide.
-	path := legionState(t)
+	path := legiontest.LegionState(t)
 	dir := testtmp.Dir(t, control.SocketName)
 	cmd := exec.Command(os.Args[0], "-test.run=^TestControlEndpointChild$")
 	cmd.Env = append(os.Environ(), "CONTROL_ENDPOINT_TEST_CHILD="+dir, "CONTROL_HOLD_STOP=1")
@@ -455,7 +456,7 @@ func testRestartStartsTheConfigurationAfterControlStop(t *testing.T) {
 
 func TestAStaleSocketOfACrashedDaemonIsReplacedOnlyUnderTheLock(t *testing.T) {
 	// Not parallel: the registry home is process-wide.
-	legionState(t)
+	legiontest.LegionState(t)
 	dir := testtmp.Dir(t, control.SocketName)
 	lock, err := statelock.Acquire(dir, statelock.Holder{PID: os.Getpid(), Project: "FIRST"})
 	if err != nil {
@@ -468,7 +469,7 @@ func TestAStaleSocketOfACrashedDaemonIsReplacedOnlyUnderTheLock(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = server.Close() }()
-	config := legionConfig(t, "SECOND", 13370)
+	config := legiontest.LegionConfig(t, "SECOND", 13370)
 	replaceLine(t, config, "state_dir: ", "state_dir: "+dir)
 	var stderr bytes.Buffer
 	if code := runDaemon(t, context.Background(), []string{"legion", "start", "--config", config}, io.Discard, &stderr); code != 1 || !strings.Contains(stderr.String(), "FIRST") {
