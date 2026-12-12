@@ -754,10 +754,13 @@ Monotonic timestamps share one machine's clock, not a wall-clock epoch.
 Each span start and its record carry `entryResources`, read just before `entryNs`, and each record carries `exitResources`, read just after `exitNs`.
 Only those resource snapshots are outside the timestamps: span-start persistence, load-hook observations and cache hashing still run inside the measured interval.
 A snapshot's `atNs` is read first, on that monotonic nanosecond clock; `cpuUserUs` and `cpuSystemUs` are the whole process's cumulative user and system CPU microseconds (`process.cpuUsage()`); `eventLoop` holds the main thread's cumulative `idleMs` and `activeMs` milliseconds (`performance.eventLoopUtilization()` from `node:perf_hooks`), or is `null` before that loop starts, while Node reports zeros.
-Exit minus entry is a span's CPU and event-loop time; summed over billable spans only, as wall time is, no nested span counts twice, and an entry `eventLoop` of `null` leaves that span's idle time unknown.
+A span's CPU time is exit (user + system) minus entry (user + system), and its event-loop time is exit minus entry.
+Both are summed over billable spans only, as wall time is, so no nested span counts twice.
+An entry `eventLoop` of `null` leaves that span's idle time unknown.
 CPU time includes every thread of the process, so it is not capped at the span's wall time and can exceed it; its resolution is the kernel's, and under gVisor it can advance in 10 ms steps.
+Under gVisor, time can move between the user and system counters, so a per-part delta can be negative while the total is non-decreasing.
 Event-loop idle time is the main thread waiting for I/O or a timer: it shows that other main-thread work could run during an await, not that the process was idle.
-The reader refuses a missing, negative or non-finite counter, a non-integer CPU counter, an entry snapshot after `entryNs` or an exit snapshot before `exitNs`, a counter that decreases from entry to exit, and a span start whose entry snapshot differs from its record's.
+The reader refuses a missing, negative or non-finite counter, a CPU counter that is not a safe integer, an entry snapshot after `entryNs` or an exit snapshot before `exitNs`, a CPU total (user + system) or event-loop counter that decreases from entry to exit, an event loop that becomes unknown after starting, and a span start whose entry snapshot differs from its record's.
 These counters attribute no span's cost to parsing, compilation, garbage collection or any other cause.
 The collector requires Node's synchronous `registerHooks` and Playwright's synchronous transform loader; unsupported loaders remain unknown.
 `bun test e2e/__tests__/module-timing-collector.test.ts`, `e2e/__tests__/module-timing-reader.test.ts` and `e2e/__tests__/module-timing-observer.test.ts` prove the mechanism without browsers: lifecycle and row witnesses, cache, failed, killed and replacement workers, activation modes, the reader's refusals and framing, and observer-only IO failures.
