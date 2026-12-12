@@ -551,7 +551,6 @@ The sections read these fields, the run's from the run and jobs answers and the 
   Every resource ID must match its run-owned name.
   `claimedAt` is not after any recorded Job creation, and the record includes the baseline Job's creation time.
   Equality is allowed because these timestamps have second precision.
-  The settings Jobs precede the baseline Job.
   Each capture's `binding` names this database, private deployment head, images and fixture script.
   The candidate Deployment, pods and versions gate read `DATABASE_URL` from the run-owned binding.
   `lifecycle.quiescence.closed` must be true: ordinary callers were closed during the candidate's use of that isolated database.
