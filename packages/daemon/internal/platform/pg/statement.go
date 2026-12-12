@@ -113,6 +113,23 @@ func LockEach(key Key, args ...any) Statement {
 	return build(KindLock, args, func(args []any) (string, error) { return lockText(key, takeEachByKey, args) })
 }
 
+// MaxEngineLockKeys bounds the number of keys in one engine lock statement.
+const MaxEngineLockKeys = 16
+
+// LockEngineKeys takes the registered engine locks in ascending order of their distinct numeric
+// hash IDs. Text ordering alone cannot prevent deadlocks when two key texts share a hash.
+func LockEngineKeys(keys []string) Statement {
+	return build(KindLock, []any{slices.Clone(keys)}, func(args []any) (string, error) {
+		if !registered(KeyEngine) {
+			return "", fmt.Errorf("%w: engine", ErrUnknownKey)
+		}
+		if len(keys) == 0 || len(keys) > MaxEngineLockKeys {
+			return "", fmt.Errorf("platform/pg: engine keys must number 1 to MaxEngineLockKeys (%d)", MaxEngineLockKeys)
+		}
+		return takeEngineKeys, checkLockArgs(KeyEngine, takeEngineKeys, args)
+	})
+}
+
 // typed is a Write, Read or Observe statement of sql: it takes named-argument binding and refuses
 // every other pgx option and rewriter (checkStatementArgs).
 func typed(kind Kind, sql string, args []any) Statement {

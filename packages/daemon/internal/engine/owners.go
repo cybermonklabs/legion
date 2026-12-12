@@ -86,12 +86,15 @@ var (
 	ErrNoPolicy = errors.New("engine: a fact type has no repeat policy")
 )
 
+// MaxFactKinds bounds the vocabulary and the owner table independently of the task queue.
+const MaxFactKinds = 1024
+
 // NewOwners checks owned against vocabulary, the kind of every fact type there is, and returns the
-// table. Each input is limited to QueueBound entries. Every problem it finds is in the error, each
+// table. Each input is limited to MaxFactKinds entries. Every problem it finds is in the error, each
 // naming its kinds.
 func NewOwners(vocabulary []Kind, owned []Owned) (*Owners, error) {
-	if len(vocabulary) > QueueBound || len(owned) > QueueBound {
-		return nil, fmt.Errorf("engine: owner vocabulary (%d) or rows (%d) exceed QueueBound %d", len(vocabulary), len(owned), QueueBound)
+	if len(vocabulary) > MaxFactKinds || len(owned) > MaxFactKinds {
+		return nil, fmt.Errorf("engine: owner vocabulary (%d) or rows (%d) exceed MaxFactKinds %d", len(vocabulary), len(owned), MaxFactKinds)
 	}
 	known := make(map[Kind]bool, len(vocabulary))
 	for _, kind := range vocabulary {

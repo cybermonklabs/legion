@@ -308,6 +308,9 @@ func TestALockStatementTakesOnlyARegistryKey(t *testing.T) {
 	if statement := LockEach(KeyApplyFact); statement.err == nil {
 		t.Error("LockEach accepted a key without a registered per-row statement")
 	}
+	if statement := LockEngineKeys([]string{"global"}); statement.Kind() != KindLock || statement.err != nil {
+		t.Errorf("LockEngineKeys = %+v, want an admitted lock", statement)
+	}
 }
 
 // The fact lock (KeyApplyFact) is the one registry key whose connection class matters: TakeLock

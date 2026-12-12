@@ -34,7 +34,7 @@ type Config struct {
 	Project string
 	// Owners is the owner table Submit checks each fact against; nil checks none.
 	Owners *Owners
-	// Messages are the handlers of the message kinds the pump delivers, one per kind, at most PumpBatch.
+	// Messages are the handlers of the message kinds the pump delivers, at most MaxMessageHandlers.
 	Messages []MessageHandler
 	// Workers is how many tasks run at once; 0 is Workers, which is also the maximum.
 	Workers int
@@ -113,8 +113,8 @@ func New(cfg Config) (*Engine, error) {
 	if queueBound < 1 || queueBound > QueueBound {
 		return nil, fmt.Errorf("engine: queue bound %d exceeds QueueBound %d or is negative", cfg.QueueBound, QueueBound)
 	}
-	if len(cfg.Messages) > PumpBatch {
-		return nil, fmt.Errorf("engine: %d message handlers exceed PumpBatch %d", len(cfg.Messages), PumpBatch)
+	if len(cfg.Messages) > MaxMessageHandlers {
+		return nil, fmt.Errorf("engine: %d message handlers exceed MaxMessageHandlers %d", len(cfg.Messages), MaxMessageHandlers)
 	}
 	log, now := cfg.Log, cfg.Now
 	if log == nil {

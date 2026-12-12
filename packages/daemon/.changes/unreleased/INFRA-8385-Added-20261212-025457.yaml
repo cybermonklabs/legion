@@ -8,7 +8,7 @@ body: |-
   called), and the engine refuses a fact no owner answers for. `Engine.Resync`
   reconciles each live key on a period, and `Engine.Series` and `TakePeaks` export the busy
   workers, the keys run on two workers (always 0), the queued tasks and the tree commits in
-  flight. The store gains the `messages` table (20261212020413) and the lock registry the
+  flight. The store gains the `messages` table (20261212051248) and the lock registry the
   two-key `engine` lock (namespace 1208003). Nothing in production submits a task yet.
 time: 2026-12-12T02:54:57Z
 custom:
