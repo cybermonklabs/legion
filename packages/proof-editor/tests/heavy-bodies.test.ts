@@ -88,6 +88,9 @@ type HeavyShape = CostShape & {
 /** The typed fence's opener, which its closers stop short by, so the body is twice the brackets. */
 const calloutLabel = ":::callout[";
 
+/** The address the text package's closing-run rows put before each run (`refs_test.go`). */
+const dashboardIssue = "https://dispatch.example/issues/CORE-1";
+
 /** The shapes, at the body cap unless a larger draft or document exercises the cost. */
 const shapes: HeavyShape[] = [
   {
@@ -151,6 +154,34 @@ const shapes: HeavyShape[] = [
       expect(doc.textContent).toBe(")".repeat(65_536));
       expect(doc.lastChild?.childCount).toBe(65_536);
       expect(doc.lastChild?.child(1).marks.map((mark) => mark.type.name)).toEqual(["emphasis"]);
+    },
+  },
+  {
+    name: "a dashboard URL then 65,536 closing brackets",
+    grow: (size) => `${dashboardIssue}${"]".repeat(size)}`,
+    full: 65_536,
+    expectDoc: (doc) => {
+      expect(doc.textContent).toBe(`${dashboardIssue}${"]".repeat(65_536)}`);
+      expect(doc.lastChild?.child(0).marks[0]?.attrs.href).toBe(dashboardIssue);
+    },
+  },
+  {
+    name: "a reference then 524,288 parentheses and underscores",
+    grow: (size) => `dispatch://CORE-1${")_".repeat(size)}`,
+    full: 524_288,
+    expectDoc: (doc) => {
+      expect(doc.textContent).toBe(`dispatch://CORE-1${")".repeat(524_288)}`);
+      expect(doc.lastChild?.child(1).marks.map((mark) => mark.type.name)).toEqual(["emphasis"]);
+    },
+  },
+  {
+    name: "a dashboard URL then 524,288 parentheses and asterisks",
+    grow: (size) => `${dashboardIssue}${")*".repeat(size)}`,
+    full: 524_288,
+    expectDoc: (doc) => {
+      expect(doc.textContent).toBe(`${dashboardIssue}${")".repeat(524_288)}`);
+      expect(doc.lastChild?.child(0).marks[0]?.attrs.href).toBe(dashboardIssue);
+      expect(doc.lastChild?.child(2).marks.map((mark) => mark.type.name)).toEqual(["emphasis"]);
     },
   },
   {

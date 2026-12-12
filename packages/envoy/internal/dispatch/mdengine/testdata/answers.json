@@ -1999,6 +1999,7 @@
  "costReads": [
   {
    "name": "resource titles",
+   "head": "",
    "unit": "[a](x (",
    "tail": " [@Alice](dispatch://agent/x) now.",
    "readings": [
@@ -2028,14 +2029,15 @@
     },
     {
      "repeats": 149791,
-     "bytes": 1048576,
-     "answerBytes": 1048847,
-     "answerSHA256": "af4dea47118c58949773e80f9e596a41faef104436709a2f37eca10b8e9a0a38"
+     "bytes": 1048571,
+     "answerBytes": 1048842,
+     "answerSHA256": "314612295a97d816d811822987ecaea1c6d9433d5f0127b1b5b0a6d92709a1b3"
     }
    ]
   },
   {
    "name": "emphasis delimiters",
+   "head": "",
    "unit": ")_",
    "tail": "",
    "readings": [
@@ -2062,6 +2064,102 @@
      "bytes": 131072,
      "answerBytes": 3506313,
      "answerSHA256": "dd281351fec017094fd3b1074ccc5d100eb77996dcb9923f697f65d52f518ad6"
+    }
+   ]
+  },
+  {
+   "name": "parentheses and underscores after a reference",
+   "head": "dispatch://CORE-1",
+   "unit": ")_",
+   "tail": "",
+   "readings": [
+    {
+     "repeats": 65536,
+     "bytes": 131089,
+     "answerBytes": 3506330,
+     "answerSHA256": "e0291fd600a3ec0276067f3267e9944fe80a14747c1dd0bb2ebca9db486f7aa1"
+    },
+    {
+     "repeats": 131072,
+     "bytes": 262161,
+     "answerBytes": 7012506,
+     "answerSHA256": "6d2274d36788070a4175524ba881c71dd119040c6f8396a66224e8ee626e249c"
+    },
+    {
+     "repeats": 262144,
+     "bytes": 524305,
+     "answerBytes": 14024858,
+     "answerSHA256": "46d98a8da74b402ea87cb96fb7b452ccadc266836976b9497ced35f6d86f6d05"
+    },
+    {
+     "repeats": 524288,
+     "bytes": 1048593,
+     "answerBytes": 28049563,
+     "answerSHA256": "fcc7991f36c0cb8584c6aa04f992fcae00c0111983ab38499da462fdea59307c"
+    }
+   ]
+  },
+  {
+   "name": "parentheses and asterisks after a dashboard URL",
+   "head": "https://dispatch.example/issues/CORE-1",
+   "unit": ")*",
+   "tail": "",
+   "readings": [
+    {
+     "repeats": 65536,
+     "bytes": 131110,
+     "answerBytes": 3506474,
+     "answerSHA256": "4b26891b66b119eeff1befcd68e104a9788e7ede9d81f93365151f9b7926cfb4"
+    },
+    {
+     "repeats": 131072,
+     "bytes": 262182,
+     "answerBytes": 7012650,
+     "answerSHA256": "e5557a606fe839ac30322ada05e26492b483e437577f634191d1868ae1bbef92"
+    },
+    {
+     "repeats": 262144,
+     "bytes": 524326,
+     "answerBytes": 14025002,
+     "answerSHA256": "7364902f2867bbef31614593a952e9b906dd09fbb7cfe468df7ab41d23b77050"
+    },
+    {
+     "repeats": 524288,
+     "bytes": 1048614,
+     "answerBytes": 28049707,
+     "answerSHA256": "90008b82d640bf6ca8bd54082b68381cce407264164f4d9ed7350bf7823cc20d"
+    }
+   ]
+  },
+  {
+   "name": "square brackets after a dashboard URL",
+   "head": "https://dispatch.example/issues/CORE-1",
+   "unit": "]",
+   "tail": "",
+   "readings": [
+    {
+     "repeats": 131072,
+     "bytes": 131110,
+     "answerBytes": 131396,
+     "answerSHA256": "88faf3a712bb926284461b9410852c1cfc623ee1b9a13374a19633d7fdad4358"
+    },
+    {
+     "repeats": 262144,
+     "bytes": 262182,
+     "answerBytes": 262468,
+     "answerSHA256": "f156373a1aa9f6364cdc8557ad4b9cbb348951f7eaa9ae5664d0c56e1de943fc"
+    },
+    {
+     "repeats": 524288,
+     "bytes": 524326,
+     "answerBytes": 524612,
+     "answerSHA256": "2665dc6f564fcd1d247d2b56b28a289e1a48950f917cd79a7d846f154033c8e8"
+    },
+    {
+     "repeats": 1048576,
+     "bytes": 1048614,
+     "answerBytes": 1048901,
+     "answerSHA256": "a8c058b2e493402ad05a9de4d139901469e6c21787c0854c838510954b243d66"
     }
    ]
   }
