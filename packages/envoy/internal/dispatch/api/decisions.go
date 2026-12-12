@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"log/slog"
 	"net/http"
 	"time"
 
@@ -174,7 +173,7 @@ func (s *server) specOpenQuestions(
 	for rows.Next() {
 		ask, reply, err := scanAskRead(rows)
 		if undecodable, ok := errors.AsType[*docs.UndecodableAskError](err); ok {
-			slog.Warn("dispatch: an ask whose stored value does not decode is left out of the issue's open questions",
+			s.log().Warn("dispatch: an ask whose stored value does not decode is left out of the issue's open questions",
 				"ask", undecodable.AskID, "issue", key, "err", err)
 			continue
 		}

@@ -432,7 +432,7 @@ func (s *server) runRelatedCheck(
 	// searchFailed answers a stage 1 read that failed: ended when the allowance context was done
 	// by then, failed otherwise.
 	searchFailed := func(err error) (*model.Suggestions, relatedRecord) {
-		slog.Warn("dispatch: related-item check not made", "error", err)
+		s.log().Warn("dispatch: related-item check not made", "error", err)
 		if bounded.Err() != nil {
 			return ended(timedOut)
 		}
@@ -468,10 +468,10 @@ func (s *server) runRelatedCheck(
 		project, err := s.resolveSuggestionProject(bounded, input.source)
 		switch {
 		case err != nil && bounded.Err() != nil:
-			slog.Warn("dispatch: related-item check not made", "error", err)
+			s.log().Warn("dispatch: related-item check not made", "error", err)
 			return ended("the project lookup behind it did not answer within " + allowance.String())
 		case err != nil:
-			slog.Warn("dispatch: related-item check not made", "error", err)
+			s.log().Warn("dispatch: related-item check not made", "error", err)
 			return notMade(relatedReasonProjectUnresolved, "the project behind it could not be resolved")
 		case project == "":
 			// A document no project holds (a conversation's file): the terms' statistics and the
@@ -490,7 +490,7 @@ func (s *server) runRelatedCheck(
 
 	keywordCtx, err := store.ForConcurrentRead(bounded)
 	if err != nil {
-		slog.Warn("dispatch: related-item check not made", "error", err)
+		s.log().Warn("dispatch: related-item check not made", "error", err)
 		return notMade(relatedReasonSearchFailed, relatedSearchFailedMissing)
 	}
 	exclusion := relatedExclusion{issueKey: cmp.Or(input.source.issueKey, input.excludeIssue), artifactID: input.source.artifactID}
@@ -559,7 +559,7 @@ func (s *server) runRelatedCheck(
 				// that a check offered nothing of another project because the store refused
 				// the leg's connection, and not because no other project held a qualifying
 				// answer.
-				slog.Warn("dispatch: the related-item check offers no answered question of another project",
+				s.log().Warn("dispatch: the related-item check offers no answered question of another project",
 					"reason", "the store refused a connection for the leg", "error", crossErr)
 			}
 			// ForConcurrentRead returns a nil context with its error (store/pool.go), so a
@@ -713,7 +713,7 @@ func (s *server) relatedMeaningStage(
 			reason = relatedReasonMeaningTimeout
 		}
 		if err != nil {
-			slog.Warn("dispatch: related-item check searches by keywords only", "reason", reason, "error", err)
+			s.log().Warn("dispatch: related-item check searches by keywords only", "reason", reason, "error", err)
 		}
 		return relatedStage{reason: reason}
 	}
@@ -735,7 +735,7 @@ func (s *server) relatedMeaningStage(
 		s.goReadWorker(func() {
 			results, err := s.relatedOtherProjects(crossRead, vector, project, s.deps.Embedder.Identity(), viewer)
 			if err != nil {
-				slog.Warn("dispatch: the related-item check offers no answered question of another project",
+				s.log().Warn("dispatch: the related-item check offers no answered question of another project",
 					"reason", crossProjectDropReason(crossRead, err), "error", err)
 			}
 			cross <- results
@@ -822,7 +822,7 @@ func (s *server) relatedMeaningSearch(
 	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
 	// The flag is read only where it can change the statement, as search reads it
 	// (runMeaningSearch): a check naming no project runs the unscoped one either way.
-	filled := project != "" && embeddingProjectKeysFilled(ctx, tx)
+	filled := project != "" && s.embeddingProjectKeysFilled(ctx, tx)
 	return s.relatedSearch(ctx, tx, relatedMeaningStatementFor(project, filled), project, viewer, picked, excluded,
 		embed.Literal(vector), searchMeaningFloor, s.deps.Embedder.Identity())
 }
@@ -994,7 +994,7 @@ func (s *server) fillRelatedItems(
 	picked := related[:min(len(related), suggestionRelatedCount)]
 	states, err := relatedAskStates(ctx, s.deps.Store.Pool, picked)
 	if err != nil {
-		slog.Warn("dispatch: related items carry no ask state", "error", err)
+		s.log().Warn("dispatch: related items carry no ask state", "error", err)
 	}
 	for _, result := range picked {
 		suggestions.Related = append(suggestions.Related, suggestionFromResult(result, states[result.ID]))
@@ -1219,12 +1219,12 @@ func (s *server) recordRelatedChecks(ctx context.Context, rows ...relatedCheckRe
 func (s *server) retryRecord(err error, write func(context.Context) error, message string, attrs ...any) {
 	logged := func(err error) []any { return append(slices.Clip(attrs), "error", err) }
 	if !relatedRecordRetryable(err) {
-		slog.Warn(message, logged(err)...)
+		s.log().Warn(message, logged(err)...)
 		return
 	}
 	if s.relatedRecordRetrying.Add(1) > relatedRecordRetryLimit {
 		s.relatedRecordRetrying.Add(-1)
-		slog.Warn(message+": too many records are already being retried", logged(err)...)
+		s.log().Warn(message+": too many records are already being retried", logged(err)...)
 		return
 	}
 	s.detached.Go(func() {
@@ -1232,7 +1232,7 @@ func (s *server) retryRecord(err error, write func(context.Context) error, messa
 		ctx, cancel := s.clock().WithTimeout(s.lifetime, relatedRecordRetryTimeout)
 		defer cancel()
 		if err := write(ctx); err != nil {
-			slog.Warn(message, logged(err)...)
+			s.log().Warn(message, logged(err)...)
 		}
 	})
 }

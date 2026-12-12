@@ -661,9 +661,9 @@ func TestAnAskWhoseNodeHoldsAValueThatDoesNotParseIsLeftOutOfTheDecisionsRead(t 
 // that names the ask it left out, its issue and the value that does not decode, so an operator can
 // find the row. Of two open asks, one row holds an author written by hand that is no actor.
 func TestASpecAskWhoseRowDoesNotDecodeIsLeftOutOfTheOpenQuestions(t *testing.T) {
-	// Not parallel: it swaps the default logger (captureLogs, logtest.SetDefault).
-	handler, database, _ := newTestServer(t, testServerOptions{settle: 20 * time.Millisecond})
-	logs := captureLogs(t)
+	t.Parallel()
+	logs, logger := serverLog()
+	handler, database, _ := newTestServer(t, testServerOptions{settle: 20 * time.Millisecond, logger: logger})
 	createReferenceAPIProject(t, handler, "CORE")
 	issue := createSpecIssue(t, handler, "CORE", ":::ask{#fine}\nWhich store?\n:::\n\n:::ask{#broken}\nWhich name?\n:::\n")
 	waitForOpenQuestions(t, handler, issue.Key, 2)

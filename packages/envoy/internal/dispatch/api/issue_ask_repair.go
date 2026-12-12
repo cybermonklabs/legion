@@ -306,7 +306,7 @@ func (s *server) repairIssueAsksOf(ctx context.Context, issueKey string) (IssueA
 			return repair, fmt.Errorf("read the issue's closer: %w", err)
 		}
 		if !found {
-			slog.Warn("dispatch: leave the asks of a closed issue with no issue.closed event as they are",
+			s.log().Warn("dispatch: leave the asks of a closed issue with no issue.closed event as they are",
 				"issue", issueKey, "open_asks", open, "owes_settlement", owesSettlement)
 			return repair, nil
 		}
@@ -347,7 +347,7 @@ func (s *server) repairIssueAsksOf(ctx context.Context, issueKey string) (IssueA
 			return repair, fmt.Errorf("read the issue's reopener: %w", err)
 		}
 		if !found {
-			slog.Warn("dispatch: leave the withdrawn asks of an open issue with no event reopening it as they are",
+			s.log().Warn("dispatch: leave the withdrawn asks of an open issue with no event reopening it as they are",
 				"issue", issueKey, "withdrawn_asks", withdrawn)
 			return repair, nil
 		}
@@ -370,7 +370,7 @@ func (s *server) repairIssueAsksOf(ctx context.Context, issueKey string) (IssueA
 	}
 	s.publish(ctx, appendedEvents(events...)...)
 	if repair.Changed() {
-		slog.Info("dispatch: repaired the asks of an issue", append([]any{"issue", issueKey}, repair.LogArgs()...)...)
+		s.log().Info("dispatch: repaired the asks of an issue", append([]any{"issue", issueKey}, repair.LogArgs()...)...)
 	}
 	return repair, nil
 }

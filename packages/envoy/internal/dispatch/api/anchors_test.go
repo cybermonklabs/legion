@@ -3,7 +3,7 @@ package api
 import (
 	"context"
 	"errors"
-
+	"log/slog"
 	"net/http"
 	"regexp"
 	"strings"
@@ -219,11 +219,19 @@ func browserDocumentService(t *testing.T) (*docs.Service, http.Handler, *store.S
 // benchmark that sets one of the fields only test code sets (server.deleteLeavesSettlement).
 func browserDocumentServer(t testing.TB) (*docs.Service, http.Handler, *store.Store, *server) {
 	t.Helper()
+	return browserDocumentServerLoggingTo(t, nil)
+}
+
+// browserDocumentServerLoggingTo is browserDocumentServer whose document service writes its lines
+// to logger (docs.Deps.Logger; nil is the default logger), for a test that reads them beside the
+// others.
+func browserDocumentServerLoggingTo(t testing.TB, logger *slog.Logger) (*docs.Service, http.Handler, *store.Store, *server) {
+	t.Helper()
 	var documentService *docs.Service
 	handler, database, _, served := newInteractionServer(t, func(database *store.Store) docs.API {
 		documentService = docs.New(docs.Deps{
 			Store: database, Settle: time.Hour, MarkWait: 50 * time.Millisecond,
-			Identity: headerIdentity(database),
+			Identity: headerIdentity(database), Logger: logger,
 		})
 		testcleanup.Add(t, func() { _ = docstest.Shutdown(t, context.Background(), documentService) })
 		return documentService

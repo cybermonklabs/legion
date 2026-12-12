@@ -1366,9 +1366,9 @@ func TestSearchFallbackReasonReadsTheContexts(t *testing.T) {
 // embedding, answers. A server that hedges (Deps.SearchHedgeAfter) starts that read beside the
 // meaning statement (runHedgedMeaningSearch), and its record lists the same steps.
 func TestASearchWhoseMeaningStatementTimedOutRecordsItsKeywordFallback(t *testing.T) {
-	// Not parallel: it shortens the package variable searchStatementBound (endSearchStatementsAt).
+	// Not parallel: its hedged row's keyword read must answer inside the 75 ms the 100 ms bound
+	// leaves it after the hedge, a bound of the wall clock that the tests beside it can make it miss.
 	const bound = 100 * time.Millisecond
-	endSearchStatementsAt(t, bound)
 	for _, server := range []struct {
 		name       string
 		hedgeAfter time.Duration
@@ -1384,10 +1384,12 @@ func TestASearchWhoseMeaningStatementTimedOutRecordsItsKeywordFallback(t *testin
 }
 
 // requireTheKeywordFallbackRecorded is TestASearchWhoseMeaningStatementTimedOutRecordsItsKeywordFallback
-// on a server whose Deps.SearchHedgeAfter is hedgeAfter, zero for none, under bound.
+// on a server whose Deps.SearchHedgeAfter is hedgeAfter, zero for none, under bound
+// (endSearchStatementsAt).
 func requireTheKeywordFallbackRecorded(t *testing.T, bound, hedgeAfter time.Duration) {
 	t.Helper()
 	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{embedder: &fakeEmbedder{}, searchHedgeAfter: hedgeAfter})
+	endSearchStatementsAt(t, served, bound)
 	// This test reads the fallback's record, not whether the keyword read meets a deadline.
 	// Keep its allowance past the run while the held meaning statement still runs out at bound.
 	served.searchFallbackBudget = pastTheRun
@@ -1623,7 +1625,7 @@ func TestASearchRecordListsEachStepThatRan(t *testing.T) {
 // waited (canceled, 499, the access log's status for it). A search that failed after runSearch
 // answered keeps in its record what runSearch answered, though its own answer, a 500, is no page.
 func TestARouteSearchRecordsTheHandlersTimeAndStatus(t *testing.T) {
-	// Not parallel: it shortens the package variable searchStatementBound (endSearchStatementsAt).
+	t.Parallel()
 	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{})
 	createInteractionIssue(t, handler, "STATUS", "Lighthouse keeper roster", "The keeper logs the tide at dawn.")
 	requireRecord := func(t *testing.T, words, status string, httpStatus int) storedSearchRecord {
@@ -1724,7 +1726,7 @@ func TestARouteSearchRecordsTheHandlersTimeAndStatus(t *testing.T) {
 
 	t.Run("a statement its bound ended", func(t *testing.T) {
 		const agent = "codex-envoy/1.4.0 (route-statement-bound)"
-		endSearchStatementsAt(t, 100*time.Millisecond)
+		endSearchStatementsAt(t, served, 100*time.Millisecond)
 		release := holdKeywordStatements(t, database)
 		before := time.Now()
 		ended := serveSearch(handler, searchAs(keywords("lighthouse tide"), "alice", agent))
@@ -1766,7 +1768,7 @@ func TestARouteSearchRecordsTheHandlersTimeAndStatus(t *testing.T) {
 // SEARCH_TIMEOUT); and one whose statement fails (failed). The two whose statement ended or failed
 // answered no hits, and their records hold none.
 func TestAnAnswerersSearchStoresItsRecordWhenRunSearchReturns(t *testing.T) {
-	// Not parallel: it shortens the package variable searchStatementBound (endSearchStatementsAt).
+	t.Parallel()
 	answerer := &scriptedAnswerer{searches: map[string][]string{
 		"is the lighthouse lit?":    {"lighthouse"},
 		"is the lighthouse late?":   {"lighthouse late"},
@@ -1795,7 +1797,7 @@ func TestAnAnswerersSearchStoresItsRecordWhenRunSearchReturns(t *testing.T) {
 		ask(t, "is the lighthouse lit?", "lighthouse", "dispatch/1.4.0 (answerer-answered)", searchOutcomeOK)
 	})
 	t.Run("a statement its bound ended", func(t *testing.T) {
-		endSearchStatementsAt(t, 100*time.Millisecond)
+		endSearchStatementsAt(t, served, 100*time.Millisecond)
 		release := holdKeywordStatements(t, database)
 		defer release()
 		ask(t, "is the lighthouse late?", "lighthouse late", "pi-envoy/1.4.0 (answerer-statement-bound)", searchOutcomeTimedOut)
