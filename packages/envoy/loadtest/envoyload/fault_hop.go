@@ -139,10 +139,10 @@ func (h *answerHop) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		answer.Error = fmt.Sprintf("forward the request: %v", err)
 	} else {
-		read, readErr := io.ReadAll(response.Body)
+		read, readErr := io.Copy(io.Discard, response.Body)
 		_ = response.Body.Close()
 		at := time.Now().UTC()
-		answer.Status, answer.AnswerBytes, answer.AnsweredAt = response.StatusCode, len(read), &at
+		answer.Status, answer.AnswerBytes, answer.AnsweredAt = response.StatusCode, int(read), &at
 		if readErr != nil {
 			answer.Error = fmt.Sprintf("read the listener's answer: %v", readErr)
 		}

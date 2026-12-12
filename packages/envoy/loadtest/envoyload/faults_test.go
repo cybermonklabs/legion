@@ -192,17 +192,7 @@ func TestEachPlantedFaultIsMadeAndCompared(t *testing.T) {
 				fake := &storeFaultFake{e: e, name: name, outcomes: []string{outcome}, shown: observed,
 					stored:    []FaultMessage{{StreamSeq: 1, Subject: "notifications.agent.s0", EventID: "effect-1"}},
 					committed: StoreFaultCommitted{Messages: []FaultCommittedRead{{StreamSeq: 1, Found: true, EventID: "effect-1"}}}}
-				switch name {
-				case "lost_publish_answer":
-					faults.LosePublishAnswer = fake.injector()
-				case "paused_former_holder":
-					faults.PauseFormerHolder = fake.injector()
-				case "role_transfer_unread_mail":
-					faults.TransferUnreadMail = fake.injector()
-				case "expired_or_restored_stream":
-					faults.ExpireStream = fake.injector()
-				}
-				e.Faults = faults
+				e.Faults = withStoreFault(faults, fake)
 				if maker, found := LookupEventMaker(name); !found || RegisteredEventMakers()[name] != "fault" {
 					t.Fatalf("fault %s has no registered maker", name)
 				} else if refused, err := maker(context.Background(), e, ScheduledEvent{Name: name}); err == nil || refused.Outcome != "refused" || !strings.Contains(err.Error(), "planted fault") {

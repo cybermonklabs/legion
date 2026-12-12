@@ -175,6 +175,21 @@ func (t *OfferedTracker) StoredAfter(seq uint64) []StoredMessage {
 	return slices.Clone(t.stored[i:])
 }
 
+// storedAfterMatching returns a snapshot of the messages after seq whose subjects match, in stream
+// order. matches runs under t.mu, so it must be a cheap, pure subject predicate.
+func (t *OfferedTracker) storedAfterMatching(seq uint64, matches func(string) bool) []StoredMessage {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	i := sort.Search(len(t.stored), func(i int) bool { return t.stored[i].StreamSeq > seq })
+	var selected []StoredMessage
+	for _, m := range t.stored[i:] {
+		if matches(m.Subject) {
+			selected = append(selected, m)
+		}
+	}
+	return selected
+}
+
 // LastObservedSeq is the stream sequence of the last stored message recorded, 0 before the first.
 func (t *OfferedTracker) LastObservedSeq() uint64 {
 	t.mu.Lock()

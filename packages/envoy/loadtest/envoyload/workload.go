@@ -70,7 +70,6 @@ type WorkloadRuntimeOptions struct {
 	ReadStep       func(context.Context, StepServer, string) ([]byte, error)
 	Schedule       func(ResolvedProfile, int64, time.Duration) (Schedule, error)
 	NATSController NATSClusterController
-	Faults         *FaultContext
 	SampleInterval time.Duration
 	ReadyTimeout   time.Duration
 	// AuditReads, AuditClock and AuditConnect replace the audit run's reads, its clock and its
@@ -2516,14 +2515,12 @@ func (w *loadWorkload) runStep(ctx context.Context, phase EffectivePhase, index 
 	sessions := w.sessions
 	eventContext := &EventContext{Sessions: sessions, Replicas: w.liveReplicas(), SettleBound: w.oc.Run.Settle,
 		ObserverServer: w.oc.Run.Run.ObserverServer, ReplicaController: workloadReplicas{work: w, sessions: sessions},
-		NATSController: w.opts.NATSController, Faults: w.opts.Faults}
+		NATSController: w.opts.NATSController}
 	w.lastEvent = eventContext
 	if eventContext.NATSController == nil {
 		eventContext.NATSController = workloadNodes{w}
 	}
-	if eventContext.Faults == nil {
-		eventContext.Faults = w.faultContext(sessions, eventContext)
-	}
+	eventContext.Faults = w.faultContext(sessions, eventContext)
 	// nojs_requests takes its share of the calls the step has made since its schedule began.
 	var noJSFrom uint64
 	var noJSSince time.Time
@@ -2753,9 +2750,9 @@ func (w *loadWorkload) runStep(ctx context.Context, phase EffectivePhase, index 
 			}
 			break
 		}
-		var fault any
+		var faultName any
 		if phase.Fault != nil {
-			fault = phase.Fault.Name
+			faultName = phase.Fault.Name
 		}
 		var replayRatePerS any
 		if replayRate > 0 {
@@ -2800,7 +2797,7 @@ func (w *loadWorkload) runStep(ctx context.Context, phase EffectivePhase, index 
 			"offered":  w.tracker.MeasureSteadyWindow(rampEnd, ended), "counts": counts,
 			"answers": answers, "request_answers": answerParts, "step": index, "kv_writes_per_s": kvRates,
 			"stream_bytes_read": bytesRead, "stream_bytes_per_delivered": StreamBytesPerDeliveredMessage(bytesRead, counts.Delivered),
-			"events": eventNames, "fault": fault, "session_stops": stops,
+			"events": eventNames, "fault": faultName, "session_stops": stops,
 			"registration_transcripts": registrations, "recipient_transcripts": frames,
 		})
 	}()
@@ -2817,7 +2814,7 @@ func (w *loadWorkload) runStep(ctx context.Context, phase EffectivePhase, index 
 		options.BeforeClock = fault.arm
 		// A store fault is planted from the measured window's start, its later steps at their
 		// offsets after it; another fault answers no act.
-		options.Acts = append(options.Acts, fault.acts(phase.Ramp)...)
+		options.Acts = fault.acts(phase.Ramp)
 	}
 	firstClient := func() (*listenerclient.Client, error) {
 		for _, replica := range eventContext.liveReplicas() {
@@ -3139,10 +3136,7 @@ func (w *loadWorkload) markedMessages(ctx context.Context, fence uint64, marker 
 	if _, err := w.drainStream(ctx); err != nil {
 		return found, err
 	}
-	for _, m := range w.tracker.StoredAfter(fence) {
-		if !on(m.Subject) {
-			continue
-		}
+	for _, m := range w.tracker.storedAfterMatching(fence, on) {
 		raw, err := w.legacy.GetMsg(bus.Stream, m.StreamSeq, nats.Context(ctx))
 		if errors.Is(err, nats.ErrMsgNotFound) {
 			continue
@@ -4397,17 +4391,13 @@ func (s *workloadSessions) drivenRole() (string, string) {
 func (s *workloadSessions) otherSession(except ...string) string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	ids := make([]string, 0, len(s.specs))
+	var first string
 	for id, spec := range s.specs {
-		if !slices.Contains(except, id) && !spec.Policy.Absent {
-			ids = append(ids, id)
+		if id != "" && !slices.Contains(except, id) && !spec.Policy.Absent && (first == "" || id < first) {
+			first = id
 		}
 	}
-	if len(ids) == 0 {
-		return ""
-	}
-	slices.Sort(ids)
-	return ids[0]
+	return first
 }
 
 // The waits and names of the drives that hold a request in process or fail one.

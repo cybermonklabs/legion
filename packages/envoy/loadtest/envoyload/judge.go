@@ -1630,9 +1630,6 @@ func judgeProduction(_ context.Context, in *JudgeInput) ([]ClauseVerdict, error)
 
 // h-v-event-faults, and side A's clauses of the sibling issue's h-v-events
 
-// storeFaultNames are the four store faults that runs/h-v-events-faults.yaml plants.
-var storeFaultNames = []string{"lost_publish_answer", "paused_former_holder", "role_transfer_unread_mail", "expired_or_restored_stream"}
-
 func judgeEventsSideA(ctx context.Context, in *JudgeInput) ([]ClauseVerdict, error) {
 	v := readJudgeView(in.Record)
 	var out verdictList

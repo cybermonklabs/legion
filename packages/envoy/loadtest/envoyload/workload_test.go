@@ -133,7 +133,7 @@ func (r *workloadTestRig) listener(t *testing.T) *httptest.Server {
 			r.mu.Lock()
 			body := r.metrics
 			if r.countAtSend {
-				body = fmt.Appendf(nil, "# TYPE envoy_session_delivery_outcomes_total counter\nenvoy_session_delivery_outcomes_total{outcome=\"received\"} %d\n", r.relayed[req.Host])
+				body = faultTestMetrics(r.relayed[req.Host])
 			}
 			r.mu.Unlock()
 			if body == nil {
@@ -750,8 +750,8 @@ func requireOrderedFaultBoundaries(t *testing.T, b faultBoundaries) {
 }
 
 // drop_after_storage on the normal run path: the step plants it through the workload's own fault
-// context (WorkloadRuntimeOptions.Faults is nil), armed before the schedule's clock, so the session
-// driver's admission filter rejects each second of the fourteen direct deliveries the stubs relay:
+// context, armed before the schedule's clock, so the session driver's admission filter rejects
+// each second of the fourteen direct deliveries the stubs relay:
 // the second of the two sent during the 200 ms ramp, and each second of the twelve after it. The
 // settle waits out its one-second bound for them. The stored record is made: every 2, its drops the
 // distinct pairs it rejected, its loss the phase's own lost count of the measured window and
@@ -766,9 +766,6 @@ func TestDropAfterStorageIsPlantedOnTheNormalRunPath(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
 	run := newWorkloadTestRun(ctx, t, nil)
-	if run.options.Faults != nil {
-		t.Fatal("the rig supplies a fault context; the step must plant through the workload's own")
-	}
 	run.effective.Settle = time.Second
 	phase := &run.effective.Phases[0]
 	phase.Ramp = 200 * time.Millisecond
@@ -877,9 +874,6 @@ func TestDropAfterStorageIsPlantedOnTheNormalRunPath(t *testing.T) {
 func countAtSendRun(ctx context.Context, t *testing.T, runID string, tags []string) (*workloadTestRun, EndRecord) {
 	t.Helper()
 	run := newWorkloadTestRun(ctx, t, nil)
-	if run.options.Faults != nil {
-		t.Fatal("the rig supplies a fault context; the step must plant through the workload's own")
-	}
 	run.rig.countAtSend = true
 	run.effective.Builds[0].Tags = tags
 	phase := &run.effective.Phases[0]
@@ -901,8 +895,8 @@ func countAtSendRun(ctx context.Context, t *testing.T, runID string, tags []stri
 }
 
 // count_at_send on the normal run path: the step checks the listeners' tagged build and plants the
-// fault through the workload's own fault context (WorkloadRuntimeOptions.Faults is nil), reads each
-// listener's raw /metrics before the clock and again before the comparison cut, and compares each
+// fault through the workload's own fault context, reads each listener's raw /metrics before the
+// clock and again before the comparison cut, and compares each
 // listener's delivered delta with its sessions' distinct receipts. The stored record is made: its
 // excess is the delivered delta less the distinct receipts, above 0; the delta is every frame the
 // stubs relayed, the receipts the window's delivered count and the excess its absent count; and

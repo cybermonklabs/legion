@@ -281,6 +281,9 @@ func senderStatus(sends []FaultSend) (string, time.Time) {
 // plantedFaultNames are the planted faults of the catalogue (README.md, "The event catalogue").
 var plantedFaultNames = []string{"drop_after_storage", "count_at_send", "lost_publish_answer", "paused_former_holder", "role_transfer_unread_mail", "expired_or_restored_stream"}
 
+// storeFaultNames is the read-only store-fault suffix of the catalogue.
+var storeFaultNames = plantedFaultNames[2:]
+
 func init() {
 	for _, name := range plantedFaultNames {
 		RegisterEventMaker(name, "fault", refusePlantedFaultAsEvent)
@@ -344,11 +347,7 @@ type faultBoundaries struct {
 
 // isStoreFault is whether name is a store fault, planted by its act at the measured window's start.
 func isStoreFault(name string) bool {
-	switch name {
-	case "lost_publish_answer", "paused_former_holder", "role_transfer_unread_mail", "expired_or_restored_stream":
-		return true
-	}
-	return false
+	return slices.Contains(storeFaultNames, name)
 }
 
 // startPlantedFault begins event's planted fault over e, its record begun and nothing armed yet.
@@ -514,9 +513,10 @@ func (f *dropFault) finalize(_ context.Context, cut faultCut) error {
 	if !f.armed {
 		return f.incomplete(errors.New("drop_after_storage was not armed: the step ended before its schedule's clock started"))
 	}
-	rejected := []RejectedFrame{}
+	allRejected := f.admitter.RejectedFrames()
+	rejected := allRejected[:0]
 	pairs := map[framePair]bool{}
-	for _, r := range f.admitter.RejectedFrames() {
+	for _, r := range allRejected {
 		if !cut.ComparisonCutAt.IsZero() && r.At.After(cut.ComparisonCutAt) {
 			continue
 		}
@@ -531,7 +531,7 @@ func (f *dropFault) finalize(_ context.Context, cut faultCut) error {
 	seen := dropped > 0 && lost > 0
 	f.rec.Fields["dropped"], f.rec.Fields["rejected_attempts"], f.rec.Fields["lost"], f.rec.Fields["lost_share"] = dropped, len(rejected), lost, share
 	f.rec.Fields["fault_seen"] = seen
-	f.e.evidence(&f.rec, "rejected_frames", rejected)
+	f.e.evidence(&f.rec, "rejected_frames", nonNilSlice(rejected))
 	f.e.evidence(&f.rec, "lost_deliveries", nonNilSlice(cut.Lost))
 	f.e.evidence(&f.rec, "window_counts", cut.Counts)
 	if !seen {
@@ -640,6 +640,7 @@ func (f *countAtSendFault) finalize(_ context.Context, cut faultCut) error {
 	observations := []countAtSendListener{}
 	var errs []error
 	var before, afterCount, delta, receipts int64
+	var frames []FrameTranscript
 	for _, b := range f.before {
 		a, ok := after[b.InstanceID]
 		if !ok {
@@ -647,7 +648,7 @@ func (f *countAtSendFault) finalize(_ context.Context, cut faultCut) error {
 			continue
 		}
 		delete(after, b.InstanceID)
-		var frames []FrameTranscript
+		frames = frames[:0]
 		for _, frame := range cut.Frames {
 			if frame.ListenerInstance == b.InstanceID && !frame.AnsweredAt.Before(b.At) && !frame.AnsweredAt.After(a.At) {
 				frames = append(frames, frame)

@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/nats-io/nats.go"
@@ -54,7 +55,7 @@ type ListenerSessions struct {
 	gapBaseline map[string]int
 	// admit is the frame admission filter (SetFrameAdmission), nil for none, and rejected is the
 	// frames it rejected since it was set (RejectedFrames).
-	admit    func(FrameIdentity) bool
+	admit    atomic.Pointer[func(FrameIdentity) bool]
 	rejected []RejectedFrame
 }
 
@@ -352,10 +353,7 @@ func (s *ListenerSessions) frameHandler(sess *listenerSession) nats.MsgHandler {
 			return
 		}
 		frame := listenerclient.ReadRelayFrame(m)
-		// The filter is read before sess.mu is taken, since ResetRecords takes sess.mu under s.mu.
-		s.mu.Lock()
-		admit := s.admit
-		s.mu.Unlock()
+		admit := s.admit.Load()
 		sess.mu.Lock()
 		if sess.disconnected {
 			sess.mu.Unlock()
@@ -371,7 +369,7 @@ func (s *ListenerSessions) frameHandler(sess *listenerSession) nats.MsgHandler {
 		// A frame with no stream sequence is no stored message's, and the filter does not see it.
 		if admit != nil && frame.StreamSeq != 0 {
 			identity := FrameIdentity{SessionID: sess.id, StreamID: frame.StreamID, StreamSeq: frame.StreamSeq, Delivered: frame.Delivered, Reply: frame.Reply}
-			if !admit(identity) {
+			if !(*admit)(identity) {
 				sess.mu.Unlock()
 				rejected := RejectedFrame{FrameIdentity: identity, Subject: frame.Subject, StoredAt: frame.StoredAt, At: s.now()}
 				s.mu.Lock()
@@ -794,8 +792,10 @@ func (s *ListenerSessions) SetFrameAdmission(admit func(FrameIdentity) bool) {
 	defer s.mu.Unlock()
 	if admit != nil {
 		s.rejected = nil
+		s.admit.Store(&admit)
+	} else {
+		s.admit.Store(nil)
 	}
-	s.admit = admit
 }
 
 // RejectedFrames is every frame the admission filter rejected since it was set, in the order the
