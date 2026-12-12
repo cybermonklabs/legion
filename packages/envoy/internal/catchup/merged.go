@@ -30,7 +30,7 @@ func (e *refusedError) Error() string {
 // mergedView is what a merged read of a context N admits from the other mailboxes of N's session,
 // by the merged-view rule of the parent design ("Context admission and eligibility"): a copy of
 // another mailbox X is in the view only when its mailbox sequence is above X's floor, N's scope
-// sees its origin project, and it is direct mail of N's session, or its source is before the cut
+// permits it (scopePermits), and it is direct mail of N's session, or its source is before the cut
 // of N's registration in force with its topic in that registration's accepted set, or its
 // Envoy-Session-Contexts stamp names N. N's own items are always in the view. No eligibility
 // interval and no follow history enters it, so a follow or an unfollow after the registration
@@ -40,9 +40,8 @@ type mergedView struct {
 	sid, ctx, mailbox string
 	// identity is the mailbox stream identity the read captured, which a floor is held to.
 	identity string
-	// projects are the projects N's scope sees, the record's projects, each context record of N
-	// naming the same, since N's id hashes them.
-	projects []string
+	// scope is N's scope, each context record of N naming the same, since N's id hashes it.
+	scope contextScope
 	// cut is the sequence of N's registration in force, and accepted the topics it accepted.
 	cut      uint64
 	accepted []string
@@ -51,7 +50,7 @@ type mergedView struct {
 }
 
 // mergedView reads the view of context cid of session sid under the captured identity: its
-// registration in force (registrationInForce), whose projects, cut and accepted topics the view
+// registration in force (registrationInForce), whose scope, cut and accepted topics the view
 // holds.
 func (s *Service) mergedView(ctx context.Context, sid, cid, identity string) (*mergedView, error) {
 	registration, cut, err := s.registrationInForce(ctx, sid, cid)
@@ -67,7 +66,7 @@ func (s *Service) mergedView(ctx context.Context, sid, cid, identity string) (*m
 		ctx:      cid,
 		mailbox:  mailbox,
 		identity: identity,
-		projects: registration.Projects,
+		scope:    scopeOfRecord(registration),
 		cut:      cut,
 		accepted: registration.Topics,
 		floors:   map[string]uint64{},
@@ -76,9 +75,9 @@ func (s *Service) mergedView(ctx context.Context, sid, cid, identity string) (*m
 
 // admits reports whether frame, the frame built of an item of a session mailbox of v's session, is
 // in v's view. An item of N's own mailbox is. An item of another mailbox X is only when it is a
-// data copy above X's floor (floor) whose origin project N's scope sees (an empty one, of no
-// project, every scope sees), and one of three holds: it is direct mail of N's session (directTo),
-// a copy of the daemon's agent-input family addressed to N's session among them; its source is
+// data copy above X's floor (floor) that N's scope permits by its origin project and subject
+// (contextScope.permits), and one of three holds: it is direct mail of N's session (directTo), a
+// copy of the daemon's agent-input family addressed to N's session among them; its source is
 // before N's cut and its origin subject matches a topic N's registration in force accepted; or its
 // Envoy-Session-Contexts stamp names N. A family copy addressed to another session is in no view,
 // and a family copy never matches a topic. Every other item of X, a marker or gap of X's among
@@ -99,7 +98,7 @@ func (s *Service) admits(ctx context.Context, v *mergedView, frame native.Frame)
 	if err != nil {
 		return false, err
 	}
-	if frame.Sequence <= floor || (item.OriginProject != "" && !slices.Contains(v.projects, item.OriginProject)) {
+	if frame.Sequence <= floor || !v.scope.permits(item.OriginProject, item.OriginSubject) {
 		return false, nil
 	}
 	switch input := native.ParseAgentInputSubject(item.OriginSubject); input.Class {
@@ -192,8 +191,14 @@ func (s *Service) registrationInForce(ctx context.Context, sid, cid string) (lis
 		}
 		return registration, named, nil
 	default:
-		return listenerwire.CatchupContextRecord{}, 0, &refusedError{&listenerwire.CatchupRefusal{Code: listenerwire.CatchupRefusalRetired, RetirementSeq: &seq}}
+		return listenerwire.CatchupContextRecord{}, 0, retired(seq)
 	}
+}
+
+// retired is the refusal of a request of a context whose record in force, at seq, is a
+// retirement: the service's or an owner's.
+func retired(seq uint64) error {
+	return &refusedError{&listenerwire.CatchupRefusal{Code: listenerwire.CatchupRefusalRetired, RetirementSeq: &seq}}
 }
 
 // recordInForce is the record in force on a context's subject, and its sequence, read at the

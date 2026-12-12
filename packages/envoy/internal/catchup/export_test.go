@@ -20,6 +20,12 @@ type Hooks struct {
 	Answering func(ctx context.Context, request listenerwire.CatchupQueuedRequest)
 	// Answered is called after a run's answer is published and before its acknowledgement.
 	Answered func(ctx context.Context, request listenerwire.CatchupQueuedRequest)
+	// ReadWaits is called when a stored or daemon read that found nothing is about to subscribe
+	// the subject it reads for its wait, with that subject.
+	ReadWaits func(ctx context.Context, subject string)
+	// ReadSubscribed is called when such a read holds its subscription and has read the store
+	// again, finding nothing, with the subject it reads.
+	ReadSubscribed func(ctx context.Context, subject string)
 	// RetentionTTL is the session copy TTL the retention rule reads, zero for 72 hours.
 	RetentionTTL time.Duration
 }
@@ -27,11 +33,13 @@ type Hooks struct {
 // SetHooks gives cfg the hooks h, which the service New makes of cfg calls.
 func SetHooks(cfg *Config, h Hooks) {
 	cfg.hooks = hooks{
-		started:      h.Started,
-		captured:     h.Captured,
-		framed:       h.Framed,
-		answering:    h.Answering,
-		answered:     h.Answered,
-		retentionTTL: h.RetentionTTL,
+		started:        h.Started,
+		captured:       h.Captured,
+		framed:         h.Framed,
+		answering:      h.Answering,
+		answered:       h.Answered,
+		readWaits:      h.ReadWaits,
+		readSubscribed: h.ReadSubscribed,
+		retentionTTL:   h.RetentionTTL,
 	}
 }
