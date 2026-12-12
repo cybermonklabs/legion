@@ -219,6 +219,27 @@ func firstMessageAwaitInput(t *testing.T, r *rig, token claim.Token, text string
 	})
 }
 
+// firstMessageInputCount is how many of the inputs in token's transcript carry text: the Envoy
+// messages and user turns firstMessageWorkInput reads, every one of them, not only the first.
+func firstMessageInputCount(t *testing.T, r *rig, token claim.Token, text string) int {
+	t.Helper()
+	view, found := r.heldClaim(token)
+	if !found || view.SessionFile == "" {
+		t.Fatalf("read %s's transcript: no claim with a session file", token)
+	}
+	body, err := os.ReadFile(view.SessionFile)
+	if err != nil {
+		t.Fatalf("read %s's transcript: %v", token, err)
+	}
+	count := 0
+	for _, line := range bytes.Split(body, []byte("\n")) {
+		if input, found := firstMessageWorkInput(line); found && strings.Contains(input, text) {
+			count++
+		}
+	}
+	return count
+}
+
 func firstMessageWorkInput(body []byte) (string, bool) {
 	for _, line := range bytes.Split(body, []byte("\n")) {
 		var entry struct {

@@ -1,24 +1,23 @@
 //go:build e2e
 
-// The live proof of a reviewer's first message waiting for its recorded pull request (INFRA-8837
-// condition 2, Verification v3 c-reviewer-waits). The rig is first_message_live_test.go's: real
-// daemon, listener, Dispatch and OMP. The reviewer's issue has no recorded pull request when the
-// message is sent; the daemon creates the claim at once and starts the reviewer's agent once the
-// pull request is recorded.
+// The live proof of a reviewer's first message waiting for its recorded pull request (INFRA-8837,
+// Verification v4 c-reviewer-waits), run by scripts/e2e/first-message-reviewer-wait.sh. The rig is
+// first_message_live_test.go's: real daemon, this checkout's listener, scratch Dispatch and Oh My
+// Pi panes. The reviewer's issue has no recorded pull request when the message is sent: the daemon
+// creates the claim at once, names the wait on it and starts no process.
 //
-// Subtests in-keep and leaves-workflow run here on the full live rig.
+//   - event: the launch is retried at a bounded interval, each retry logged, and the test reads
+//     those lines (condition 3: the start runs on a bounded retry, not on the pull request's fact).
+//   - in-keep: the pull request is recorded within the message's keep; the reviewer starts, and
+//     its first input is the message, which it receives once.
+//   - leaves-workflow: a second issue leaves the workflow before a pull request is recorded; its
+//     reviewer's claim leaves launching and no process starts.
 //
-// Subtests keep-ends and stale-copy (condition 2: the message's keep ends before the PR is
-// recorded, or becomes stale) need a controlled listener clock, which the live rig does not
-// supply: v3 allows "or a stand-in for it". Their stand-in is the listener suite
-// TestAKeptRoleCopyIsForwardedOrReturned in packages/envoy/cmd/listener/role_keep_hour_test.go:
-//   - subtest "e" (line ~900): a copy past its hour with no holder receives a dead letter.
-//   - subtest "m" (line ~1217): a stale copy (>2 h, no walk claimed it) also receives a dead
-//     letter — the fix this PR makes to keptDropStep (role_keep.go:1790-1799).
-//   - The control (daemon-go-tddtl): on the pre-fix code, subtest "m" failed because stale
-//     copies returned keptCopyEnd and sent no dead letter.
-//
-// Both subtests run with -race in the integration race farm Job at this head.
+// The keep ending, plain or stale, before the pull request is recorded is the listener's to
+// answer with a dead letter. This rig cannot set the listener's clock or shorten a session copy's
+// one-hour keep, so the stand-in is the listener suite, which runs the real kept-copy code with a
+// controlled clock: TestAKeptRoleCopyIsForwardedOrReturned in packages/envoy/cmd/listener, its
+// subtests on a copy past its hour with no holder and on a stale copy no walk claimed.
 package daemon
 
 import (
@@ -85,32 +84,48 @@ func TestAReviewerFirstMessageWaitsForItsPullRequest(t *testing.T) {
 	assertNoFirstMessageClaim(t, r, reviewer)
 	assertNoFirstMessageClaim(t, r, reviewer2)
 
-	// Send the reviewer's first message while no PR exists.
-	r.step("in-keep", func() {
+	// The reviewer's first message, sent while no pull request is recorded.
+	text := "REVIEWER-FIRST-MESSAGE-" + issue
+	r.step("event", func() {
 		r.front.blockRole(reviewer)
-		text := "REVIEWER-FIRST-MESSAGE-" + issue
-		if err := rigPublishKept(testwait.Context(t), r.front.url, r.listenerToken, "notifications.role."+string(reviewer), text, nil, "reviewer-first-"+issue); err != nil {
-			t.Fatal(err)
+		for range 2 {
+			if err := rigPublishKept(testwait.Context(t), r.front.url, r.listenerToken, "notifications.role."+string(reviewer), text, nil, "reviewer-first-"+issue); err != nil {
+				t.Fatal(err)
+			}
 		}
-		// The daemon creates the claim but cannot launch the reviewer: no PR.
 		r.await("the reviewer's claim created and waiting", 3*time.Minute, func() bool {
 			view, found := r.heldClaim(reviewer)
-			if !found {
-				return false
-			}
-			return view.State == string(supervise.StateLaunching) &&
+			return found && view.State == string(supervise.StateLaunching) &&
 				strings.Contains(view.LastStartFailure, "no pull request is recorded")
 		})
-		// No process should have started.
-		if pane := r.rt.current(reviewer); pane != nil {
-			t.Fatalf("the reviewer has a process before its PR: pid %d", pane.pid)
+		// The launch is tried again at most 30 seconds apart, each try logged: the first try and at
+		// least one timer's retry.
+		waits := func() []loggedRecord {
+			return r.daemon.matching(func(rec loggedRecord) bool {
+				return strings.HasPrefix(rec.Message, "supervise: the launch waits for what its spec reads") &&
+					rec.Attrs["claim"] == string(reviewer)
+			})
 		}
+		r.await("two logged tries of the reviewer's waiting launch", 2*time.Minute, func() bool { return len(waits()) >= 2 })
+		for _, rec := range waits() {
+			if rec.Attrs["retryAfter"] != "30s" {
+				t.Fatalf("a try of %s's waiting launch logged retryAfter %v, want 30s: %+v", reviewer, rec.Attrs["retryAfter"], rec.Attrs)
+			}
+		}
+		if pane := r.rt.current(reviewer); pane != nil {
+			t.Fatalf("the reviewer has a process before its pull request: pid %d", pane.pid)
+		}
+	})
 
-		// Record the pull request: the waiting launch starts the reviewer on its next retry.
+	r.step("in-keep", func() {
+		// Record the pull request within the message's keep: the next try starts the reviewer.
 		recordFirstMessagePullRequest(t, r, issue)
 		r.front.unblockRole(reviewer)
 		firstMessageAwaitInput(t, r, reviewer, text)
 		waitFirstMessageStartSettled(t, r, issue, reviewer)
+		if n := firstMessageInputCount(t, r, reviewer, text); n != 1 {
+			t.Fatalf("the reviewer's transcript holds the message %d times, want once", n)
+		}
 		assertOneFirstMessageProcess(t, r, reviewer)
 	})
 
@@ -139,13 +154,15 @@ func TestAReviewerFirstMessageWaitsForItsPullRequest(t *testing.T) {
 				"labels": liveDispatchLabels(true), "last_seq": 2, "project": r.cfg.Project, "resolved_repo": liveRepo,
 			},
 		})
-		r.await("the second reviewer's claim suspended or retired", 2*time.Minute, func() bool {
+		r.await("the second reviewer's claim out of launching", 2*time.Minute, func() bool {
 			view, found := r.heldClaim(reviewer2)
-			if !found {
-				return true
-			}
-			return view.State != string(supervise.StateLaunching)
+			return !found || view.State != string(supervise.StateLaunching)
 		})
+		if view, found := r.heldClaim(reviewer2); found {
+			r.note("the second reviewer's claim is %s after its issue left the workflow", view.State)
+		} else {
+			r.note("the second reviewer's claim is gone after its issue left the workflow")
+		}
 		if pane := r.rt.current(reviewer2); pane != nil {
 			t.Fatalf("the closed issue's reviewer has a process: pid %d", pane.pid)
 		}
