@@ -56,6 +56,7 @@ import type {
   IssueReferenceSummary,
   Message,
 } from "../../api/types";
+import { FOOT_COMPOSER_FRAME_BOUND } from "../../hooks/useFootInset";
 import { useSending } from "../../hooks/useSending";
 import { threadSendKey } from "../inbox/ThreadBody";
 import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
@@ -165,6 +166,8 @@ interface ComposerOptions {
   box?: DispatchWritingBox;
   closed?: boolean;
   edit?: { body: string; id: string };
+  /** The box the host places the composer in (`MentionComposer`'s `frame`). */
+  frame?: string;
   heldSend?: boolean;
   kind?: "ask" | "comment" | "suggestion";
   seedMentions?: readonly { target: string; title: string }[];
@@ -216,6 +219,7 @@ function renderComposer(options: ComposerOptions = {}) {
         box={props.box ?? boxFor(props)}
         closed={props.closed}
         edit={props.edit}
+        frame={props.frame}
         heldSend={props.heldSend}
         kind={props.kind}
         seedMentions={props.seedMentions}
@@ -303,6 +307,23 @@ afterEach(() => {
   searchRead.mockRestore();
   knownRead.mockRestore();
   summaryRead.mockRestore();
+});
+
+// A frame that holds the composer at the foot of the screen scrolls past its bound, and Firefox
+// makes such a box a Tab stop of its own, so it takes -1. A frame that does not scroll (a card's,
+// a block's, a margin's) is no Tab stop in any engine, and keeps no tab index.
+test("only a frame that scrolls at the foot of the screen is out of the tab order", () => {
+  const foot = renderComposer({ frame: `fixed inset-x-0 bottom-0 ${FOOT_COMPOSER_FRAME_BOUND}` });
+  const footFrame = screen.getByRole("form", { name: "Comment composer" }).parentElement;
+  expect(footFrame?.getAttribute("tabindex")).toBe("-1");
+  foot.view.unmount();
+  for (const frame of ["mt-2", "pt-3", "card", "block"]) {
+    const { view } = renderComposer({ frame });
+    const box = screen.getByRole("form", { name: "Comment composer" }).parentElement;
+    expect(box?.className).toBe(frame);
+    expect(box?.hasAttribute("tabindex"), `the frame "${frame}" has a tab index`).toBe(false);
+    view.unmount();
+  }
 });
 
 // Whether a typed `/btw` is a command is decided by the parties the shared reader finds in the

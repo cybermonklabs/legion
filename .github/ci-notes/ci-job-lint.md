@@ -8,57 +8,64 @@ The harness pool itself, its wait and its record, is .github/ci-notes/ci.md#the-
 
 ## Which steps run in the pool, and in which group
 
-lint queues its twenty-six independent check commands through the harness pool, longest first, each multi-line script an exported shell function as in envoy-go-build, in two groups.
-Twenty-one are queued after checkout, Setup Bun, `bun install`, the bun.lock check, the base step
-and the base-commit fetch: the install gives them node_modules; the bun.lock check rewrites
-bun.lock, which check-playwright-version.sh and the tree-wide scans read; on a merge group the base
-step finds main's commit under the group and fetches it; and the fetch step fetches each base commit
-the daemon API contract check, ShellCheck and the quality report compare with that the checkout
-lacks. Those two steps are the job's only fetches with a depth, and they run one after the other, so
-no pooled command fetches with a depth.
-Five are queued after setup-go, the `go-notices` restore and `bun run contracts`.
-Three use host Go: `go-release-notices`, `check-legion-release-paths` and `gofmt`.
+lint queues its twenty-eight independent check commands through the harness pool, longest first, each multi-line script an exported shell function as in envoy-go-build, in two groups.
+Twenty-two are queued after checkout, Setup Bun, `bun install`, the bun.lock check, the base step, the base-commit fetch and setup-bazel:
+the install gives them node_modules; the bun.lock check rewrites bun.lock, which check-playwright-version.sh and the tree-wide scans read;
+on a merge group the base step finds main's commit under the group and fetches it;
+the fetch step fetches each base commit the daemon API contract check, ShellCheck and the quality report compare with that the checkout lacks; and setup-bazel puts bazel on the PATH.
+The two fetch steps are the job's only fetches with a depth, and they run one after the other, so no pooled command fetches with a depth.
+Six are queued after setup-go, the `go-notices` restore and `bun run contracts`.
+Four use host Go: `go-release-notices`, `check-legion-release-paths`, `gofmt` and the Gazelle diff and inventory cases' command below.
 The image-input check reads generated contracts, and the worker-tar test loads the root freshness preload.
 The generation step runs after the restore because it also writes the Go cache.
-The daemon API contract
-check and ShellCheck share one pooled command: the contract check runs only while `JOB_STATUS` is
-`success`, then ShellCheck whatever the contract check did, and the command fails when either
-failed.
+The daemon API contract check and ShellCheck share one pooled command:
+the contract check runs only while `JOB_STATUS` is `success`, then ShellCheck whatever the contract check did, and the command fails when either failed.
 
-The steps after those five are queued are plain steps, and they run while the pool works.
+The steps that ask Bazel about the tree are two of those commands, and each runs its checks one
+after another.
+The image trigger check and `bazel/test-inventory.sh` run no go command, so their command is queued
+in the first group: the graph's first load, most of the image trigger check's time, runs while
+setup-go, the `go-notices` restore and `bun run contracts` run.
+The Gazelle diff and the inventory cases of `.github/scripts/ci-bazel-jobs.test.sh` are the second
+command, queued after the restore: the Go name lists case runs go through
+`.github/scripts/go_build_tags.py`, which can fetch a toolchain into the module cache the restore
+extracts into.
+One Bazel server runs one command at a time, and a second command waits for the first, so a
+bound that started before such a wait would count it.
+So the first command holds `$RUNNER_TEMP/bazel-server.lock` (`flock`) while it runs, and the second
+takes that lock before its first Bazel command; each check's bound (2 minutes for the test
+inventory, 4 for the Gazelle diff, 10 for the inventory cases) is a `timeout` from that check's own
+start, and the second command has no bound of its own, so the wait for the lock is bounded by the
+job's.
+The first command is queued second of the first group and starts at once, long before the second
+is queued, so it takes the lock first.
+Each command fails when any of its checks failed, and runs the checks after a failed one.
+The second command is named by the inventory harness's path, as the pool's harness commands are,
+so its record reads as that harness's verdict (`.github/scripts/go_cpu_record.py#POOL_GROUP`).
+As plain steps after the boundary step, the four ran after every other step: on 40 pull-request
+runs they took 3.4 minutes at the median, the image trigger check 198 seconds of it, while the
+pool had already ended its last command.
+
+The steps after the second group's six commands are queued are plain steps, and they run while the pool works.
 The boundary step, the quality report's build and the report's worktree step come next, and the
 report runs in a second pool of its own (`$RUNNER_TEMP/harness-pool/quality`, `--minutes 15`) with
 its own `continue-on-error` wait after the job pool's wait, so it overlaps the required checks
 without entering their verdict.
-The steps that ask Bazel about the tree come last: setup-bazel, the image trigger check, the
-inventory cases of `.github/scripts/ci-bazel-jobs.test.sh`, the Gazelle diff and
-`bazel/test-inventory.sh`.
-One Bazel server runs one command at a time, and a second command waits for the first, so a
-pooled Bazel command would run no sooner than a plain step does; as plain steps after every pooled
-command is queued, they run one after another while both pools work.
 Both waits come after them, before the quality-report upload and check-run post, and before
 "Keep the bun test reports".
 
 ## Why the quality report reads a worktree of HEAD
 
-The quality report's tools write the tree they read: on a change that reaches the dashboard's
-composite TypeScript programs, tsc's adapter (`tools/quality/internal/tools/tsc.go#tscBuild`) cleans
-and builds `packages/dispatch/.tsbuild/`, and `tools/quality/internal/tools/jsenv.go#PrepareJS` runs
-`bun install --frozen-lockfile` and builds packages/contracts. In the job's checkout, which
-`tools/quality/cmd/quality/report.go#headTree` takes for the head side when HEAD is the head, as on
-a pull request, those writes would race the pooled required checks and the Bazel steps that read
-the checkout: the Bazel graph's `glob(["**"])` of each package's `all_files` reads every file under
-`packages/dispatch`, `packages/dispatch/.tsbuild/` among them once it exists. So the plain step
-`quality-head` makes a worktree of HEAD under `$RUNNER_TEMP/quality-head` before the report is
-queued, and the report reads it through `--repo`. The report takes the worktree for the head, since
-its HEAD is the head, and reads its base, the head's first parent, from the object store the two
-trees share. The step writes the worktree and `.git/worktrees/quality-head`, which no pooled command
-reads. The cost is the worktree's checkout of the tree, in that step, and, when tsc,
-dependency-cruiser or Knip run, an install into the worktree, in the report's pool.
-When tsc runs, it also copies each prepared side, including installed dependencies, into a sibling
-twin (`tools/quality/internal/tools/tsc_identity.go#tscSnapshot`).
-An order that held the report behind the Bazel steps would cover only the readers named today,
-and `.github/scripts/harness-pool.sh` holds no entry behind another.
+The quality report's tools write the tree they read:
+on a change that reaches the dashboard's composite TypeScript programs, tsc's adapter (`tools/quality/internal/tools/tsc.go#tscBuild`) cleans and builds `packages/dispatch/.tsbuild/`, and `tools/quality/internal/tools/jsenv.go#PrepareJS` runs `bun install --frozen-lockfile` and builds packages/contracts.
+In the job's checkout, which `tools/quality/cmd/quality/report.go#headTree` takes for the head side when HEAD is the head, as on a pull request, those writes would race the pooled required checks and the Bazel steps that read the checkout:
+the Bazel graph's `glob(["**"])` of each package's `all_files` reads every file under `packages/dispatch`, `packages/dispatch/.tsbuild/` among them once it exists.
+So the plain step `quality-head` makes a worktree of HEAD under `$RUNNER_TEMP/quality-head` before the report is queued, and the report reads it through `--repo`.
+The report takes the worktree for the head, since its HEAD is the head, and reads its base, the head's first parent, from the object store the two trees share.
+The step writes the worktree and `.git/worktrees/quality-head`, which no pooled command reads.
+The cost is the worktree's checkout of the tree, in that step, and, when tsc, dependency-cruiser or Knip run, an install into the worktree, in the report's pool.
+When tsc runs, it also copies each prepared side, including installed dependencies, into a sibling twin (`tools/quality/internal/tools/tsc_identity.go#tscSnapshot`).
+An order that held the report behind the Bazel steps would cover only the readers named today, and `.github/scripts/harness-pool.sh` holds no entry behind another.
 
 ## Why the boundary step ends before the quality report starts
 
@@ -127,4 +134,4 @@ Lint runs `bazel run --config=ci //:gazelle -- -mode=diff` once, over every Go p
 It does not filter packages by the changed paths and does not write into the checkout.
 A difference or a failed Gazelle command fails lint and therefore ci-ok.
 The fix is `bazel run //:gazelle` from the repository root, followed by committing the BUILD.bazel files it writes.
-The step runs after setup-bazel, with the caches ci-caches.yaml fills, alongside the pooled non-Bazel checks and before their waits.
+It runs in the pool, first in the command queued after the `go-notices` restore and before the inventory cases, with the caches ci-caches.yaml fills, and before the pool's wait.

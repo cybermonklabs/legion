@@ -85,7 +85,9 @@ The payload's `check_runs` names the latest run of each check that has a run id,
 It is left out where the listener's record holds no word for the run, and a listener of an earlier release sends it for no run.
 A consumer shows a check by its word and decides by the groups, not by the word:
 the groups `failed`, `running`, `passed`, `queued`, `cancelled` and `skipped` are the listener's rule, so a word a consumer does not know still lands in one group, and a completed run whose word the listener does not know is in `failed`.
-`skipped` names each check whose run GitHub concluded `skipped`: that check ran nothing on the commit.
+`skipped` names each check whose run GitHub concluded `skipped` or `neutral`, neither of which proves a pass:
+a `skipped` run ran nothing on the commit, and a `neutral` run ran and proved nothing, so a consumer that names them apart reads the word.
+A listener of an earlier release puts a `neutral` run in `passed`.
 
 The payload's `statuses` names each commit status the record holds for that commit, as `{context, state, created_at}` in context order, with `state` one of `success`, `failure` and `error` and `created_at` GitHub's RFC 3339 text of when it created the status.
 The field is left out when the record holds no status.
