@@ -19,7 +19,7 @@ const fixWorkspace = "/work/sjawhar/legion/LEGION-208"
 
 // withWorkspace is engine with the runtime's directory of every issue's working copy.
 func withWorkspace(engine *Engine) *Engine {
-	engine.cfg.WorkspaceDir = func(string, ghrepo.Repository, claim.Role) string { return fixWorkspace }
+	engine.cfg.WorkspaceDir = func(string, ghrepo.Repository) string { return fixWorkspace }
 	return engine
 }
 

@@ -575,8 +575,14 @@ type sentences struct{ abandoned, ended bool }
 // delivery the release before this one stored, whose text can end with words of the same shape
 // that no review recorded, or a task an operator wrote. Its reviewer reads the whole change and
 // keeps the entry of its round. It is the fact and never the task's text that tells the two
-// apart, since two such texts can be the same word for word. The relaunch's record is no task, and
-// is sent as it is.
+// apart, since two such texts can be the same word for word. The relaunch's record is no task,
+// and gets no such sentences.
+//
+// Each prompt to a reviewer names the recorded head its process was launched at
+// (Claim.ReviewLaunchHead, the commit LEGION_REVIEW_HEAD names and the optional `legion
+// review-read` helper reads), where that is a full commit ID: a task names it just before
+// its two closing sentences, which reviewround.Split finds, and the relaunch's record after its
+// sentence, so the process a head move started knows the head it reviews.
 //
 // One case still sends a stale note: the previous release's upsert carries no out_of_memory
 // column, so if an image rollback takes a marked task back again for another end, the row keeps
@@ -587,8 +593,19 @@ func (d Delivery) message(c Claim) (string, sentences) {
 	if relaunch && c.EndedWork.Tells() {
 		text, carried.ended = RelaunchSentence(c.EndedWork), true
 	}
-	if !relaunch && !d.RoundNamed && c.Role == claim.RoleReviewer {
-		text += reviewround.Sentences("", 0)
+	if c.Role == claim.RoleReviewer {
+		if !relaunch && !d.RoundNamed {
+			text += reviewround.Sentences("", 0)
+		}
+		if reviewround.IsHead(c.ReviewLaunchHead) {
+			recorded := "\n\n" + reviewround.LaunchHeadLabel + ": " + c.ReviewLaunchHead + "."
+			if relaunch {
+				text += recorded
+			} else {
+				body, footer, _ := reviewround.Split(text)
+				text = body + recorded + footer
+			}
+		}
 	}
 	again := !relaunch && c.sentAgain(d)
 	var prefix string
@@ -652,11 +669,6 @@ func pendingID(p *Delivery) string {
 // (Claim.Handshake) is written in the same write: a task of another entry starts it afresh at this
 // delivery's queued time, and a second task of the entry it names keeps the time the first was
 // queued at (EntryHandshake.queued).
-//
-// Before a new entry's task can take the slot, its phase, run and entry are judged under the
-// machine's lock (phaseHolds). Once queued, that delivery owns the slot until its turn retires it
-// or its phase or run ends. A later entry of the same phase and run waits behind it rather than
-// discarding the held task; the completion fence judges the entry the worker actually took.
 //
 // One request carrying an entry is not decided by it: one marked a resend
 // (RequestDeliver.ResendEntry), which is the held phase's retry
@@ -841,17 +853,6 @@ func pendingID(p *Delivery) string {
 func (m *Machine) queue(ctx context.Context, request RequestDeliver) error {
 	id := request.ID
 	queued := m.given(request)
-	if !queued && request.Entry > 0 {
-		holds, err := m.phaseHolds(ctx, Delivery{Phase: request.Phase, Generation: request.Generation, Entry: request.Entry, Fix: request.Fix})
-		if err != nil {
-			return err
-		}
-		if !holds {
-			m.log.Info("supervise: the issue has left the phase, run or entry this task was queued for; it is not given to the claim",
-				"delivery", id, "phase", request.Phase, "generation", request.Generation, "entry", request.Entry)
-			return nil
-		}
-	}
 	if pending := m.claim.Pending; pending != nil {
 		if (id != "" && pending.ID == id && pending.Task == request.Task) || queued {
 			return nil
@@ -1225,19 +1226,12 @@ func (m *Machine) sendPending(ctx context.Context) error {
 	if m.staleRefusesClaim() {
 		return nil
 	}
-	// Nor is a claim whose task the daemon holds back for a reason the claim does not record
-	// (Deps.DeliveryWaits): a reviewer whose process runs in a pod below the contract floor is
-	// handed its task in the pod that replaces it, once its process runs there and is ready.
-	if m.deps.DeliveryWaits != nil && m.deps.DeliveryWaits(m.claim) != nil {
-		return nil
-	}
-	// Nor is a reviewer handed anything by a process launched at another head than the one its
-	// record holds now: its clone stands where that launch made it, and a reviewer would read the
-	// old head's files and fetch the new head's history lazily (reviewHeadHolds). The task waits,
-	// unsent and charged nothing, while the process is replaced at the record's head, and goes to
-	// the process that replacement starts once it is ready. A record that does not answer holds the
-	// task too, and the next decision asks again.
-	if holds, err := m.reviewHeadHolds(ctx); err != nil {
+	// Nor is a reviewer handed anything by a process launched for a head other than the one its
+	// record holds now (reviewHeadHolds). The task waits, unsent and charged nothing, while the
+	// process is replaced for the record's head, and goes to the process that replacement starts
+	// once it is ready. A record that does not answer holds the task too, and the next decision
+	// asks again.
+	if holds, err := m.reviewHeadHolds(ctx, false); err != nil {
 		m.log.Warn("supervise: the record did not answer which head the reviewer's task is for; the task waits", "delivery", p.ID, "error", err)
 		return nil
 	} else if !holds {
@@ -1605,12 +1599,13 @@ func unacknowledgedLook(d Delivery) bool { return d.CheckLook.Look > 0 && d.Deli
 // may be a task nobody has sent, a task carrying news no acknowledged prompt carried
 // (unsentNews), a task of a next change, written before the generation's start at the branch ran,
 // whose start no answer was kept for (unsentStart), a production check look task no prompt of its
-// own carried to an acknowledgement (unacknowledgedLook), and an adopting phase task no prompt
-// carried to an acknowledgement. The confirmation of each of the first three tells something — a
-// person's decisions, the news, a task over a working copy it started — so only a turn a send of
-// this machine's own started may confirm it.
+// own carried to an acknowledgement (unacknowledgedLook), and an adopting phase task or a
+// reviewer's phase task no prompt carried to an acknowledgement. The confirmation of each of the
+// first three tells something — a person's decisions, the news, a task over a working copy it
+// started — so only a turn a send of this machine's own started may confirm it.
 func (m *Machine) askFirstNeverTakes(d Delivery) bool {
-	return m.asksRoot(d) || unsentNews(d) || unsentStart(d) || unacknowledgedLook(d) || (m.adopts(d) && d.DeliveredAt.IsZero())
+	review := m.claim.Role == claim.RoleReviewer && d.Phase != ""
+	return m.asksRoot(d) || unsentNews(d) || unsentStart(d) || unacknowledgedLook(d) || ((m.adopts(d) || review) && d.DeliveredAt.IsZero())
 }
 
 // rootHears asks whether the root of this claim's tree has an architect to hear the task now
@@ -2559,11 +2554,12 @@ func (m *Machine) currentWorkingCopy(ctx context.Context) error {
 // controller's start — because the role is not about to commit for a phase, and the working copy
 // is the issue's rather than this claim's: an adoption made for a prompt that writes no phase
 // commit only takes the workspace from whichever role is working in it (dispatch://INFRA-714). A
-// daemon with no GitHub Apps (Deps.Identity nil) adopts nothing at all, and neither does the
-// project's controller, which works no checkout. A fix's task is a phase task too: its commits
-// carry the role's identity, in the fix's working copy the same adoption makes (adopt).
+// daemon with no GitHub Apps adopts nothing. The controller has no checkout,
+// and the reviewer reads evidence without changing the issue's workspace. A fix's task is a phase
+// task too: its commits carry the role's identity, in the fix's working copy the same adoption
+// makes (adopt).
 func (m *Machine) adopts(d Delivery) bool {
-	return m.deps.Identity != nil && m.claim.Role != claim.RoleController && d.Phase != ""
+	return m.deps.Identity != nil && m.claim.Role != claim.RoleController && m.claim.Role != claim.RoleReviewer && d.Phase != ""
 }
 
 // WorkingCopies is a set of an issue's working copies: CopyIssue, the workspace the issue's roles
@@ -3274,10 +3270,8 @@ const outOfMemoryTask = outOfMemoryStatement + outOfMemoryGuidance
 const (
 	outOfMemoryStatement = "Your pod ran out of memory. Kubernetes ended the container that runs " +
 		"every role of this issue, with the reason OOMKilled, and that end is what stopped your turn. "
-	outOfMemoryGuidance = "The work that filled the pod can be another role's, not yours. An issue pod runs no heavy " +
-		"build and no whole test suite, so read skill://legion-worker/references/tools.md before you " +
-		"run such work again, and send it to CI on the pull request or where your deployment's " +
-		"instructions say.\n\n"
+	outOfMemoryGuidance = "The work that filled the pod can be another role's, not yours. Run a heavy build or a whole test " +
+		"suite in CI or where your deployment's instructions say.\n\n"
 )
 
 // outOfMemoryNote is the out-of-memory note in front of a task taken back from a turn its pod's

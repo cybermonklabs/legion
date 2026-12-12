@@ -31,7 +31,7 @@ func TestAFixWorldsTasksAreTheTasksTheEngineWrites(t *testing.T) {
 	const workspace = "/work/a rig's run/LEGION-208"
 	engine := returnEngine()
 	engine.cfg.DefaultSteps = fixWorldSteps
-	engine.cfg.WorkspaceDir = func(string, ghrepo.Repository, claim.Role) string { return workspace }
+	engine.cfg.WorkspaceDir = func(string, ghrepo.Repository) string { return workspace }
 	r := newFixRig(t, engine, nil)
 	completed := intake.HandoffComplete{Generation: 1, Issue: "LEGION-208", Role: claim.RoleImplementer, Claim: claim.Token(treeRoleToken(t, "LEGION-208", claim.RoleImplementer)),
 		Summary: "done", Commit: fixHead, HandoffRecord: "implement-2", HandoffVersion: 2}

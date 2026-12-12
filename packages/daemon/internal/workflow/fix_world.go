@@ -106,7 +106,7 @@ func (world FixWorld) records() (fixWorldAt, error) {
 	if _, err := claim.BesideBranch(world.Issue, world.Generation, defaultTask, 1, claim.RoleImplementer); err != nil {
 		return fixWorldAt{}, fmt.Errorf("the world of %s opens no fix: %w", world.Issue, err)
 	}
-	engine := New(nil, Config{DefaultSteps: fixWorldSteps, WorkspaceDir: func(string, ghrepo.Repository, claim.Role) string { return world.Workspace }},
+	engine := New(nil, Config{DefaultSteps: fixWorldSteps, WorkspaceDir: func(string, ghrepo.Repository) string { return world.Workspace }},
 		slog.New(slog.DiscardHandler))
 	issue := record.Issue{Key: world.Issue, Title: world.Title, Repo: world.Repository, Tree: world.Issue, Generation: world.Generation}
 	version, tasks, steps := engine.defaultRows(issue, nil, nil, nil)

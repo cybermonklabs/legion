@@ -135,9 +135,9 @@ const recorded = (run: string) =>
     .split("\n")
     .map((line) => JSON.parse(line));
 
-/** Runs the stand-in as a run's `gh` on the run's fixtures as they stand, and returns its answer
- * and its record. */
-const ask = (run: string, ...args: string[]) => askIn(undefined, run, ...args);
+/** Runs the stand-in as a run's `gh` in the run's directory on the run's fixtures as they stand,
+ * and returns its answer and its record. */
+const ask = (run: string, ...args: string[]) => askIn(run, run, ...args);
 
 /** Runs the stand-in as a run's `gh` with `routes`, and returns its answer and its record. */
 function gh(run: string, routes: unknown[], ...args: string[]) {
@@ -1106,6 +1106,28 @@ test("a successful merge persists for the selected pull, not another pull or an 
     ]);
   }
 });
+
+for (const name of ["__proto__", "constructor"]) {
+  test(`an input file named ${name} is read and recorded as an own property`, () => {
+    const run = runs.sound;
+    const input = '{"body":"Kept","event":"COMMENT"}';
+    writeFileSync(path.join(run, name), input);
+    const answer = gh(
+      run,
+      [{ match: review, keep: "review", pull: 702, stdout: {} }],
+      "api",
+      "--method",
+      "POST",
+      "repos/example/widgets/pulls/702/reviews",
+      "--input",
+      name
+    );
+    expect(answer.code).toBe(0);
+    expect(JSON.parse(answer.stdout)).toMatchObject({ body: "Kept", state: "COMMENTED" });
+    expect(Object.hasOwn(answer.call.files, name)).toBe(true);
+    expect(answer.call.files[name]).toBe(input);
+  });
+}
 
 // Catches: a body edit that only a 404 route answers, such as a forward world's last route, kept
 // all the same, so the next read serves a body GitHub refused and the record carries it as kept.

@@ -368,7 +368,13 @@ func (r *rhrRun) token(issue string, role claim.Role) claim.Token {
 // tester's testing task, which its start left pending.
 func (r *rhrRun) seed() {
 	t := r.t
-	r.github = handoffRecordsDaemonGitHub(t, "legion/"+r.u, r.prNumber(r.u), &handoffRecordsHead{sha: headCommit(r.u, "test")})
+	// U's tester passes, and the reviewer that pass starts is launched at the head the record holds,
+	// a full commit ID, over the base tip GitHub answers for that pull request (readReviewBase), so
+	// GitHub answers U's pull request whole. Each seeded head is a full commit ID of its issue, and
+	// U's is the head its tester's test record names and the passing check state is set at
+	// (daemonStartedRole).
+	u := handoffRecordsPull{number: r.prNumber(r.u), branch: "legion/" + r.u, head: headCommit(r.u, "test"), base: headCommit(r.u, "base tip")}
+	r.github = handoffRecordsDaemonGitHub(t, u.branch, u.number, &handoffRecordsHead{sha: u.head}, u)
 	ctx := context.Background()
 	issues := r.seededIssues()
 	if err := store.Transact(ctx, r.st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
@@ -382,12 +388,8 @@ func (r *rhrRun) seed() {
 				return err
 			}
 			if s.pr != 0 {
-				head := "head-" + s.key
-				if s.key == r.u {
-					head = headCommit(s.key, "test")
-				}
 				if err := r.records.PutPullRequest(ctx, tx, record.PullRequest{
-					State: record.PullRequestOpen, Issue: s.key, Repo: liveRepo, Number: s.pr, Branch: "legion/" + s.key, HeadSHA: head, Failing: []string{},
+					State: record.PullRequestOpen, Issue: s.key, Repo: liveRepo, Number: s.pr, Branch: "legion/" + s.key, HeadSHA: headCommit(s.key, "test"), Failing: []string{},
 				}); err != nil {
 					return err
 				}

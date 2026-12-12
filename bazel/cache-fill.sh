@@ -11,8 +11,8 @@
 #       Prints, as one JSON array, each job and runner label where a sub-job sets Bazel up and
 #       restores its disk cache (a setup-bazel step with restore-cache: "false" restores none, and
 #       ci.yaml's `changes` job restores only the shared repository cache, so neither gets a disk
-#       fill): the units the workflows write (bazel/bazel-select.sh units, the reader the first
-#       job's answer uses) with each sub-job's runs-on.
+#       fill): configured populations read from .github/ci/configurations.json with their
+#       unchanged executor setup/cache shapes.
 #       Each entry carries the OS and the architecture that runner gives the restore's key
 #       (runner.os, runner.arch): Linux, and ARM64 for a label ending in -arm, X64 otherwise; the
 #       fill checks its runner agrees before it builds. A label of another shape stops it.
@@ -61,7 +61,7 @@ bazel=${BAZEL:-bazel}
 case "${1:-}" in
   matrix)
     [ "$#" -eq 1 ] || { echo "usage: bazel/cache-fill.sh matrix" >&2; exit 2; }
-    "$script_dir/bazel-select.sh" units | jq -c '
+    python3 "$script_dir/bazel_patterns.py" inventory | jq -c '
       [to_entries[] | .key as $job | .value[] | .runs[] | select(.setup_bazel and .restore_cache) | {job: $job, runner: .runs_on}]
       | unique
       | map(if (.runner | test("^ubuntu-[0-9.]+(-arm)?$")) then
@@ -72,7 +72,7 @@ case "${1:-}" in
   platforms)
     [ "$#" -eq 1 ] || { echo "usage: bazel/cache-fill.sh platforms" >&2; exit 2; }
     first=$(python3 -c 'import yaml; print(yaml.safe_load(open(".github/workflows/ci.yaml"))["jobs"]["changes"]["runs-on"])')
-    "$script_dir/bazel-select.sh" units | jq -c --arg first "$first" '
+    python3 "$script_dir/bazel_patterns.py" inventory | jq -c --arg first "$first" '
       [to_entries[] | .key as $job | .value[] | .runs[] | select(.setup_bazel and .restore_cache) | {job: $job, runner: .runs_on}]
       + [{job: "changes", runner: $first}]
       | map(if (.runner | test("^ubuntu-[0-9.]+(-arm)?$")) then
@@ -106,7 +106,7 @@ case "${1:-}" in
       echo "::endgroup::"
     }
     first=$(python3 -c 'import yaml; print(yaml.safe_load(open(".github/workflows/ci.yaml"))["jobs"]["changes"]["runs-on"])')
-    "$script_dir/bazel-select.sh" units > "$work/units.json"
+    python3 "$script_dir/bazel_patterns.py" inventory > "$work/units.json"
     python3 - "$work/units.json" "$first" "$os" "$arch" "$work/fetches.jsonl" <<'PY'
 import json
 import re
@@ -221,7 +221,7 @@ PY
       fi
       echo "::endgroup::"
     }
-    "$script_dir/bazel-select.sh" units > "$work/units.json"
+    python3 "$script_dir/bazel_patterns.py" inventory > "$work/units.json"
     # Batch units that share identical (configs, nobuild) into one `bazel build`, except that each
     # `-pattern` unit after the first builds alone, so each unit keeps its exact target set (no
     # unit's `-pattern` subtracts another unit's targets). For lint,

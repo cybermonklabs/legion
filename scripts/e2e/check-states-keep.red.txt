@@ -38,7 +38,7 @@ bun packages/dispatch ^the\sissue\slog\sline\snames\sthe\sCI\scase\sof\sa\scheck
 bun packages/dispatch ^the\sissue\slog\sline\sreads\seach\sreason\sand\seach\sCI\scase\sas\swords$ packages/dispatch/web/src/features/issue/event-description.test.ts
 bun packages/dispatch ^the\sissue\slog\sline\sof\sa\scheck\swith\sno\sstate\sprints\sno\snull$ packages/dispatch/web/src/features/issue/event-description.test.ts
 cmd packages/dispatch check-state-line packages/dispatch/e2e/check-state-line.e2e.ts -- bun run e2e -- e2e/check-state-line.e2e.ts --project=chromium --workers=1
-cmd . bazel-select bazel/bazel-select.test.sh -- bash bazel/bazel-select.test.sh
-cmd . ci-router-outputs .github/scripts/ci-router-outputs.test.sh -- bash .github/scripts/ci-router-outputs.test.sh
+go tools/bazelci/cmd/bazel-shards ^TestPlanWholeOnceSelectedRunsEveryLabelOnceReachSelectsIt$ tools/bazelci/cmd/bazel-shards/plan_test.go
+cmd . workflow-expressions .github/scripts/workflow-expressions.test.sh -- bash .github/scripts/workflow-expressions.test.sh
 e2e scripts/e2e/dispatch-broker.sh TestARoleWritesEveryKindWithItsOwnToken scripts/e2e/dispatch-broker.sh packages/daemon/internal/daemon/dispatch_broker_live_test.go
 go packages/daemon/internal/intake ^TestEveryDispatchFactIsReadBackBeforeItApplies$ packages/daemon/internal/intake/dispatch_readback_inventory_test.go packages/daemon/internal/intake/dispatch_readback_rig_test.go packages/daemon/internal/intake/decode_check_state_test.go packages/contracts/fixtures/dispatch-events/check-state-changed.json

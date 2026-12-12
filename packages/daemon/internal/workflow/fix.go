@@ -149,7 +149,7 @@ func (e *Engine) ownFacts(issue record.Issue, w Walk, fix record.TaskFix, ciCase
 			if w.Branch != "" {
 				name, _ = workingCopyName(issue.Key, w.Branch)
 			}
-			facts.FixDir = dir(name, repo, claim.RoleImplementer)
+			facts.FixDir = dir(name, repo)
 		}
 	}
 	return facts
@@ -177,7 +177,7 @@ func (e *Engine) unboundFacts(issue record.Issue, w Walk, place int, open record
 // (owedMergeSentence), and how it pushes (fixPushSentence). FixTask composes a world's fix task
 // with it too.
 func fixTaskText(fixing record.Issue, w Walk, rows []record.PhaseRow, pr *record.PullRequest, fix record.TaskFix, facts startFacts) (string, error) {
-	dirOf := func(string, ghrepo.Repository, claim.Role) string { return facts.FixDir }
+	dirOf := func(string, ghrepo.Repository) string { return facts.FixDir }
 	standing, err := standingText(fixing, dirOf, w, rows, pullRequestPart(fixing, pr, scopedPulls{}))
 	if err != nil {
 		return "", err
@@ -622,8 +622,8 @@ func fixDirAt(dir WorkspaceDir) WorkspaceDir {
 	if dir == nil {
 		return nil
 	}
-	return func(key string, repo ghrepo.Repository, role claim.Role) string {
-		return workspace.FixDir(dir(key, repo, role))
+	return func(key string, repo ghrepo.Repository) string {
+		return workspace.FixDir(dir(key, repo))
 	}
 }
 

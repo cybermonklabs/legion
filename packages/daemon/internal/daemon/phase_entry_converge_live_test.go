@@ -95,9 +95,10 @@ const convergeBase = "main"
 
 // The two heads the proof drives: the implementer's seeded head, which the tester's first entry
 // is for, and the head the implementer pushes once the tester has asked for the work back, which
-// the second testing entry is for and the record holds from then on. Each is a full commit id,
-// beginning ce1 and ce2, since the check state the tester's completion is decided by names its
-// head as one.
+// the second testing entry is for and the record holds from then on. Each is a full commit ID, as
+// GitHub spells a head: the reviewer the last testing entry's pass starts is launched at the head
+// the record holds, which its launch refuses to read as anything else (readReviewBase), and the
+// check state the tester's completion is decided by names its head as one.
 const (
 	convergeFirstHead  = "ce10000000000000000000000000000000000000"
 	convergeSecondHead = "ce20000000000000000000000000000000000000"

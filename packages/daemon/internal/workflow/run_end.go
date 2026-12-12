@@ -63,6 +63,7 @@ type factRuns struct {
 	unrested           []string
 	settled            bool
 	owesSlot           bool
+	parentChanged      bool
 }
 
 // factRunsKey is the context key of a fact's factRuns.
@@ -98,6 +99,16 @@ func (e *Engine) OpenFact(ctx context.Context) context.Context {
 		ctx = context.WithValue(ctx, factRunsKey{}, &factRuns{ends: map[runAt]StepEnd{}, closed: map[string]bool{}, deleteAfterOldRuns: map[runAt]record.Issue{}})
 	}
 	return record.WithIssueWrites(ctx)
+}
+
+// DispatchParentChangedInFact says the workflow saw a newer observation change its issue's
+// parent, or first recorded an issue as a child of a live tree. That first recording can make
+// queued roots adoptable even when their Dispatch ancestry is unchanged. Admission reads this
+// after the workflow, when the stored parent and sequence may already be the observation's, so
+// that write cannot hide a synchronous pass.
+func DispatchParentChangedInFact(ctx context.Context) bool {
+	runs, _ := ctx.Value(factRunsKey{}).(*factRuns)
+	return runs != nil && runs.parentChanged
 }
 
 // SettleFact settles the record the fact left, once its last handler has applied it, in its

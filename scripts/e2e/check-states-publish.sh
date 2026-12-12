@@ -203,43 +203,45 @@ note "fake GitHub on $github_url"
 pass
 
 begin dispatch
-# The server gets this environment and nothing else. Identity is the production cookie, minted at
-# the dev sign-in route (DISPATCH_DEV_SIGNIN=1) with a signing key the process generates for itself;
-# HOME and the XDG directories name nothing, so no envoy.json, data directory or AWS profile of the
-# caller's is read. The GitHub App is a throwaway RSA key beside a fake client id, as the browser
-# harness's own server runs with (packages/dispatch/e2e/run-server.sh): it is what makes the
-# delivery intake run at all, and every call it makes goes to the fake GitHub above. No setting
-# and no test hook touches the check states settler: it runs on the schedule a deployment runs,
-# and the test handoff waits the 30 s a deployment waits.
+# The server gets these settings and nothing else (start_held's --setting): they reach it through
+# its environment, so the database URL, the agent token and the App key are in no process's
+# arguments, which every user of the machine reads while it runs. Identity is the production
+# cookie, minted at the dev sign-in route (DISPATCH_DEV_SIGNIN=1) with a signing key the process
+# generates for itself; HOME and the XDG directories name nothing, so no envoy.json, data directory
+# or AWS profile of the caller's is read. The GitHub App is a throwaway RSA key beside a fake client
+# id, as the browser harness's own server runs with (packages/dispatch/e2e/run-server.sh): it is
+# what makes the delivery intake run at all, and every call it makes goes to the fake GitHub above.
+# No setting and no test hook touches the check states settler: it runs on the schedule a
+# deployment runs, and the test handoff waits the 30 s a deployment waits.
 # It serves on a socket held from the kernel's pick of its port until it serves on it
-# (lib/rig.sh's start_held), handed over as descriptor 3: `env -i` clears the DISPATCH_LISTEN_FD
-# the helper sets, so the command names it itself. held-port.py puts the port in for {port}, and
-# start_held sets dispatch_port once the socket is held.
+# (lib/rig.sh's start_held), handed over as descriptor 3, which start_held names in
+# DISPATCH_LISTEN_FD itself. held-port.py puts the port in for {port} in its two --env values,
+# DISPATCH_PORT and DISPATCH_SERVER_URL, which name no secret, since an --env is on held-port.py's
+# command line; start_held sets dispatch_port once the socket is held.
 agent_token=$(openssl rand -hex 24)
 app_pem=$(openssl genrsa 2048 2>/dev/null) || fail "could not generate the throwaway App key"
-start_held dispatch dispatch_port DISPATCH_LISTEN_FD -- env -i \
-  PATH="$PATH" \
-  TMPDIR="$work" \
-  HOME=/nonexistent \
-  XDG_CACHE_HOME=/nonexistent \
-  XDG_CONFIG_HOME=/nonexistent \
-  XDG_DATA_HOME=/nonexistent \
-  DATABASE_URL="$database_url" \
-  DISPATCH_AGENT_TOKEN="$agent_token" \
-  DISPATCH_APP_CLIENT_ID=Iv1.e2efake \
-  DISPATCH_APP_PEM_B64="$app_pem" \
-  DISPATCH_DEV_SIGNIN=1 \
-  DISPATCH_GITHUB_API_BASE="$github_url" \
-  DISPATCH_IDENTITY=cookie \
-  DISPATCH_INSECURE_COOKIE=1 \
-  DISPATCH_LISTEN_FD=3 \
-  DISPATCH_LISTEN_HOST=127.0.0.1 \
-  DISPATCH_PORT='{port}' \
-  DISPATCH_SERVER_URL='http://127.0.0.1:{port}' \
-  DISPATCH_WEB_DIST="$work/web-dist" \
-  ENVOY_URL="http://127.0.0.1:$envoy_port" \
-  NATS_URLS="$nats_url" \
-  "$dispatch_bin"
+start_held dispatch dispatch_port DISPATCH_LISTEN_FD \
+  --setting PATH="$PATH" \
+  --setting TMPDIR="$work" \
+  --setting HOME=/nonexistent \
+  --setting XDG_CACHE_HOME=/nonexistent \
+  --setting XDG_CONFIG_HOME=/nonexistent \
+  --setting XDG_DATA_HOME=/nonexistent \
+  --setting DATABASE_URL="$database_url" \
+  --setting DISPATCH_AGENT_TOKEN="$agent_token" \
+  --setting DISPATCH_APP_CLIENT_ID=Iv1.e2efake \
+  --setting DISPATCH_APP_PEM_B64="$app_pem" \
+  --setting DISPATCH_DEV_SIGNIN=1 \
+  --setting DISPATCH_GITHUB_API_BASE="$github_url" \
+  --setting DISPATCH_IDENTITY=cookie \
+  --setting DISPATCH_INSECURE_COOKIE=1 \
+  --setting DISPATCH_LISTEN_HOST=127.0.0.1 \
+  --setting DISPATCH_WEB_DIST="$work/web-dist" \
+  --setting ENVOY_URL="http://127.0.0.1:$envoy_port" \
+  --setting NATS_URLS="$nats_url" \
+  --env 'DISPATCH_PORT={port}' \
+  --env 'DISPATCH_SERVER_URL=http://127.0.0.1:{port}' \
+  -- "$dispatch_bin"
 dispatch_url=http://127.0.0.1:$dispatch_port
 await_start dispatch "$dispatch_pid" 60 "envoy-dispatch to answer /healthz" \
   curl -fsS --max-time 2 "$dispatch_url/healthz"

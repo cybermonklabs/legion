@@ -434,8 +434,10 @@ export type CheckResultRetractedEventPayload = z.output<
 /** The cases a `check.state_changed` of a check a CI job runs may name in `ci_case` where its job
  *  ended at the head: a conclusion GitHub wrote (`success` is a pass; `neutral`, `skipped` and
  *  `cancelled` prove nothing; the rest are a fail), or `job_recorded`, a run beside which the job
- *  recorded a result of its own for the check. Generated into Go as `contracts.CheckCICasesEnded`,
- *  which `github.com/sjawhar/envoy/cicase` gives a Go module outside envoy. */
+ *  recorded a result of its own for the check. Go generates `job_recorded` alone, as
+ *  `contracts.CheckCICaseJobRecorded`, and reads the conclusions from Envoy's one table of them
+ *  (`cievidence.Conclusion.Ended`); `github.com/sjawhar/envoy/cicase` says whether a case is one
+ *  of these, and a test there holds this list to that table. */
 export const CHECK_CI_CASES_ENDED = [
   "success",
   "failure",

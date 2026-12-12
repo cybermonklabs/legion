@@ -444,11 +444,31 @@ func (r *versionNewsLive) toldByStartPath(ctx context.Context, tx pgx.Tx, engine
 	})
 }
 
-// versionNewsHead is the head of key's pull request: a full commit id, since the check state the
-// tester's completion is decided by names its head as one (versionNewsTesterPass).
-func versionNewsHead(key string) string {
-	sum := sha256.Sum256([]byte("head " + key))
-	return hex.EncodeToString(sum[:])[:40]
+// versionNewsHead is the head of key's pull request: a full commit ID, as GitHub spells a head,
+// since a reviewer the seed starts is launched at the head the record holds, which its launch
+// reads as nothing else (readReviewBase), and the check state the tester's completion is decided
+// by names its head as one (versionNewsTesterPass).
+func versionNewsHead(key string) string { return versionNewsCommit("the head of " + key) }
+
+// versionNewsBase is the base tip key's pull request is on, which GitHub's stand-in answers
+// (versionNewsGitHub) and a reviewer's launch reads its diff from.
+func versionNewsBase(key string) string { return versionNewsCommit("the base tip of " + key) }
+
+// versionNewsCommit is a commit ID of the run's own: the first 40 hexadecimal characters of the
+// SHA-256 of of. It is the scheme of handoff_records_live_test.go's headCommit, written again here
+// because part one's control copies this file onto the base it runs on, and 2a6ff6c03269, the base
+// the plan's control runs used, has no headCommit.
+func versionNewsCommit(of string) string {
+	sum := sha256.Sum256([]byte(of))
+	return hex.EncodeToString(sum[:20])
+}
+
+// reviewerLaunchedFrom is whether a member seeded in p is one a reviewer is launched for while the
+// proof runs: one in reviewing, whose reviewer the boot launches, or one in testing, whose tester's
+// pass launches it. GitHub's stand-in answers the pull requests of these members alone
+// (versionNewsGitHub), in part one and in part two.
+func reviewerLaunchedFrom(p phase.Phase) bool {
+	return p == phase.Testing || p == phase.Reviewing
 }
 
 // dispatchAs sends one request to Dispatch as the person login (dispatchUser), requires a 2xx

@@ -4,11 +4,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"slices"
 	"strconv"
 	"strings"
 	"time"
 
+	"github.com/sjawhar/envoy/cicase"
+	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
@@ -189,7 +190,7 @@ func checkStatesCIAt(ctx context.Context, records delivery.CIRecords, head check
 			}
 		}
 		ci, result := ciAnswerOf(p.check, p.name, at, run, false, words)
-		if ci.State == model.CIStateFail && !slices.Contains(contracts.CheckCICasesEnded, ci.Case) {
+		if ci.State == model.CIStateFail && !cicase.Ended(ci.Case) {
 			// A conclusion the event's cases do not list fails, as the results route reads it,
 			// and the event, whose cases are a closed list, names it failure.
 			ci.Case = ciCaseFailure
@@ -199,9 +200,9 @@ func checkStatesCIAt(ctx context.Context, records delivery.CIRecords, head check
 	return answers, expiry, nil
 }
 
-// ciCaseFailure is the case of a run that failed with a conclusion the event's cases do not list
-// (contracts.CheckCICasesEnded).
-const ciCaseFailure = "failure"
+// ciCaseFailure is the case of a run that failed with a conclusion the event's cases do not list,
+// one cicase.Ended does not take: GitHub's own failure.
+const ciCaseFailure = string(cievidence.ConclusionFailure)
 
 // ciReadSettles reports whether a settle whose read of CI answered err (checkStatesCIAt) settles
 // the marks it read: where the read answered, and where a record overflowed, which no read mends

@@ -113,7 +113,7 @@ var pullRequestReaders = map[readerSite]pullRequestReader{
 		test: "TestTheReadJudgesTheNamedTaskElseTheImplementersElseTheOneThatMerges"},
 	{file: "internal/daemon/ci_news.go", fn: "outbox.ciNewsStale"}: {reads: []string{"PullRequestOfTask"}, class: itsScope, part: "INFRA-5392",
 		test: "TestARowForWorkNoLongerCurrentWakesNothing"},
-	{file: "internal/daemon/specs.go", fn: "workflowRuntime.reviewHead"}: {reads: []string{"PullRequest"}, class: theIssues, part: "P7",
+	{file: "internal/daemon/specs.go", fn: "workflowRuntime.recordedReviewPR"}: {reads: []string{"PullRequest"}, class: theIssues, part: "P7",
 		test: "TestAStartReadsItsTasksPullRequestOnce"},
 	{file: "internal/record/record.go", fn: "FillIdleClaims"}: {reads: []string{"MergePullRequestRow"}, class: theMerge, part: "P2",
 		test: "TestTheIdleViewReadsTheMergingTasksPullRequest"},

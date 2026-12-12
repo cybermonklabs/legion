@@ -12,10 +12,14 @@ body: |-
     which the contracts' schema reads. `model.HandoffSummary` gains the optional
     `check_states_serial`, which no route or column sets, so every handoff omits it. The payload's
     `ci_case` is one of a closed list, which its `enum` tag names and
-    `TestTheCICaseTagIsContractsList` holds to the generated `contracts.CheckCICasesEnded` and
-    `contracts.CheckCICasesNotEnded`. The new package `github.com/sjawhar/envoy/cicase` gives a
-    caller outside the module the two lists (`Ended`, `NotEnded`, `Known`). The keyword fill
-    counts `check.state_changed` among the types that change no searchable text.
+    `TestTheCICaseTagIsContractsList` holds to `CHECK_CI_CASES_ENDED` of `packages/contracts` and
+    the generated `contracts.CheckCICasesNotEnded`, in their order. `cievidence.Conclusion.Ended`
+    says whether a conclusion is one cievidence's table holds whose check has ended. The new
+    package `github.com/sjawhar/envoy/cicase` gives a caller in the module or outside it the two
+    lists (`Ended`, `NotEnded`, `Known`); its `Ended` takes `job_recorded` and each conclusion
+    `cievidence.Conclusion.Ended` takes, and a test there holds `CHECK_CI_CASES_ENDED` of
+    `packages/contracts` to those cases. The keyword fill counts `check.state_changed` among the
+    types that change no searchable text.
     The Dispatch page lists the event in an issue's log (`Check k1 reads no (a fail counts) at
     <head> of acme/widgets#70`; with the CI case of a check CI proves, `Check k1 reads no (no
     result counts; its CI run has not completed) at …`; the set form `Head <head> of

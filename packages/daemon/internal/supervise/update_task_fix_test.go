@@ -30,7 +30,7 @@ func TestAPodUpdateTaskBesideAFixHoldsItsOwnBranchAndItsPushCommand(t *testing.T
 
 	for _, role := range []claim.Role{claim.RoleTester, claim.RoleArchitect, claim.RoleMerger} {
 		own := beside(role)
-		text := UpdateTask(role, testRound, testReasons, endsAt, UpdatePush{Branch: own})
+		text := UpdateTask(testRound, testReasons, endsAt, UpdatePush{Branch: own})
 		if !strings.Contains(text, workspace.BesidePushCommand(own)) {
 			t.Errorf("the ask to the %s beside the fix holds no push of its own branch %s, want BesidePushCommand(%s)", role, own, own)
 		}
@@ -39,7 +39,7 @@ func TestAPodUpdateTaskBesideAFixHoldsItsOwnBranchAndItsPushCommand(t *testing.T
 		}
 	}
 
-	text := UpdateTask(claim.RoleImplementer, testRound, testReasons, endsAt, UpdatePush{Branch: fix, OwnFix: true})
+	text := UpdateTask(testRound, testReasons, endsAt, UpdatePush{Branch: fix, OwnFix: true})
 	if !strings.Contains(text, fix) {
 		t.Errorf("the ask to the fix names no branch %s, want its own", fix)
 	}

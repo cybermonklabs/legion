@@ -9,7 +9,9 @@ body: |-
     last sequence, or to just below a state event that failed to apply, so the next boot reads that
     event again. Each page and its applications have a deadline of their own, the 30 seconds a root
     has, and a retry of the probe reads on from the page it stopped at, so a log too long for one
-    deadline is still read to its end. Migration
+    deadline is still read to its end. An attempt of the probe that reaches its own one-hour bound
+    while the daemon runs waits and runs again, reading on from the pages it applied; a stop ends
+    it, and a TLS refusal joined with that bound refuses the boot. Migration
     `20261207134403_check_states_seq` adds the cursor, 0 on every issue, so the first boot of this
     release reads each such log from the start, and a state Dispatch published while the daemon was
     down, or while a release that took the event as no fact ran, is held. The catch-up applies each

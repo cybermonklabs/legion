@@ -138,6 +138,12 @@ var errWriteNotLanded = errors.New("the CI store did not take a write of what Gi
 // answers 404 for the installation of a repository renamed away, and the request's own name keys
 // the writes of the record that asked and the request's delete.
 //
+// The GitHub calls of a read request count under the CI reconcile's caller kind, ci_reconcile,
+// as the pass's own do, in the rate reading (githubrate). Each answer logs them on its own INFO
+// line, with requests: "ci verify read a held head from GitHub", or, where the pull request moved
+// on while GitHub answered, "ci verify wrote nothing of a held head it read". The verify loop's
+// answers to verify requests count as other.
+//
 // A limit in force on the App's budget ends the pass with the requests it has not reached left in
 // place; a limit on one installation's budget costs that installation's heads alone. A head the
 // loop cannot answer is read again after verifyRetryAfter, a wait that doubles at each failed
