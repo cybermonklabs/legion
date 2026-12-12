@@ -460,7 +460,11 @@ var widestScopeTemplate = storetest.Filled{
 // project's pairs straight into issue_sessions, which no foreign key ties to issues, since the
 // reads under test read the pairs of widestProject's issues alone. The pairs go in in key order,
 // as the boot fill writes them, but for a twentieth of them that go in after the rest in no order,
-// as the trigger writes the pairs of later events.
+// as the trigger writes the pairs of later events. Autovacuum stays off issue_sessions, so no
+// vacuum sets its visibility map between the fill and a clone: the table is analyzed and holds no
+// all-visible page, the state the keys-only statements plan their sequential scan in. With every
+// page all-visible the keys-only readSessionIssues plans an index-only scan of its keys instead,
+// and the fixture would hold no sequential scan for the control to fail on.
 func writeWidestScope(ctx context.Context, database *store.Store) error {
 	statements := []struct {
 		what, sql string
@@ -478,6 +482,7 @@ func writeWidestScope(ctx context.Context, database *store.Store) error {
 				0, '{"kind":"user","id":"alice"}'::jsonb, $4::timestamptz + g * interval '1 minute'
 			from generate_series(1, $2::int) as g`,
 			[]any{widestProject, widestKeys, widestTreeSize, widestAt}},
+		{"keep autovacuum off issue_sessions", `alter table issue_sessions set (autovacuum_enabled = false)`, nil},
 		{"write every project's pairs", `
 			insert into issue_sessions (issue_key, session_id, first_at)
 			select key, session, first_at from (
@@ -507,8 +512,8 @@ type widestScope struct {
 }
 
 // openWidestScope clones widestScopeTemplate and fails t unless the clone holds what its doc says:
-// several projects, widestProject's 40% or more of issue_sessions' rows, the table analyzed, and
-// the issues of the largest tree.
+// several projects, widestProject's 40% or more of issue_sessions' rows, the table analyzed with no
+// all-visible page (writeWidestScope), and the issues of the largest tree.
 func openWidestScope(t *testing.T) (*store.Store, widestScope) {
 	t.Helper()
 	ctx := t.Context()
@@ -526,6 +531,14 @@ func openWidestScope(t *testing.T) (*store.Store, widestScope) {
 	var analyzed bool
 	if err := database.Pool.QueryRow(ctx, `select exists (select from pg_stats where tablename = 'issue_sessions' and attname = 'issue_key')`).Scan(&analyzed); err != nil || !analyzed {
 		t.Fatalf("issue_sessions holds no statistics of issue_key (%v): the fixture is not analyzed", err)
+	}
+	var pages, allVisible int32
+	if err := database.Pool.QueryRow(ctx, `select relpages, relallvisible from pg_class where oid = 'issue_sessions'::regclass`).Scan(&pages, &allVisible); err != nil {
+		t.Fatalf("read issue_sessions' pages and all-visible pages: %v", err)
+	}
+	if pages == 0 || allVisible != 0 {
+		t.Fatalf("issue_sessions holds %d pages, %d of them all-visible, want pages and none all-visible: a vacuum set its visibility map, and the fixture is not the state the keys-only statements plan their sequential scan in",
+			pages, allVisible)
 	}
 	var scope widestScope
 	rows, err := database.Pool.Query(ctx, `select key, number <= $2 from issues where project_key = $1 order by key`, widestProject, widestTreeSize)
