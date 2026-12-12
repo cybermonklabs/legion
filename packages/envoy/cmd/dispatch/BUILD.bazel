@@ -71,6 +71,7 @@ go_library(
         "startup_message_bus.go",
         "startup_outbox.go",
         "startup_preflight.go",
+        "startup_search_indexes.go",
         "startup_service_tokens.go",
         "startup_services.go",
         "startup_state.go",
@@ -222,6 +223,7 @@ go_test(
         "graph_cost_test.go",
         "history_memory_test.go",
         "issue_ask_repair_test.go",
+        "issue_create_receiver_e2e_test.go",
         "issue_sessions_boot_test.go",
         "issuer_down_test.go",
         "keyed_kill_multiprocess_test.go",
@@ -282,6 +284,7 @@ go_test(
         "reviewer_test.go",
         "schema_healthz_test.go",
         "schema_versions_multiprocess_test.go",
+        "search_indexes_boot_test.go",
         "served_addresses_e2e_test.go",
         "served_origins_test.go",
         "service_desc_test.go",
@@ -349,8 +352,8 @@ go_test(
         "write_cost_test.go",
         "writing_settings_test.go",
     ],
-    # The tag units (memory, multiprocess, twobuild) pass their tests as --test_filter; the skip
-    # takes only the alone rows, which are untagged.
+    # Every unit that runs this target under a tag's configuration (.bazelrc) passes its tests as
+    # --test_filter; the skip takes only the alone rows, which are untagged.
     args = [
         "-test.skip",
         anchored(ALONE),
@@ -394,6 +397,7 @@ go_test(
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/bus/bustest",
         "//packages/envoy/internal/cipher/proxyrules/proxyrulestest",
+        "//packages/envoy/internal/cipher/store/storetest",
         "//packages/envoy/internal/ciphertoken",
         "//packages/envoy/internal/ciphertoken/ciphertokentest",
         "//packages/envoy/internal/cistore",
@@ -471,6 +475,7 @@ go_test(
         "//packages/envoy/internal/oidc",
         "//packages/envoy/internal/oidc/oidctest",
         "//packages/envoy/internal/pgmigrate",
+        "//packages/envoy/internal/procgroup",
         "//packages/envoy/internal/redact",
         "//packages/envoy/internal/serverwait",
         "//packages/envoy/internal/session",

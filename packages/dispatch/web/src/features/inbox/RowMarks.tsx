@@ -5,7 +5,12 @@
 
 import type { ReactNode } from "react";
 
-import type { ApprovalGateLine, ArtifactApproval, AskUrgency } from "../../api/types";
+import type {
+  ApprovalGateLine,
+  ArtifactApproval,
+  AskUrgency,
+  InboxThreadType,
+} from "../../api/types";
 import { approvalPillClassName } from "../../components/Pill";
 import { badgeHigh, badgeLow, badgeMed, priorityBadge } from "../../theme/classes";
 import { badgeBlocking } from "../../theme/shell-classes";
@@ -14,15 +19,17 @@ import { gateStepLabel } from "../issue/gated-steps";
 import { inheritedPriorityWords, type PriorityView } from "../issue/issue-priority";
 import { URGENCY_LABELS } from "./ask-urgency";
 import { TYPE_LABELS } from "./grouping";
-import type { InboxRowType } from "./list-row";
 
-/** One character per kind, in place of the word the row used to spend a badge on. */
-const TYPE_GLYPHS: Record<InboxRowType, string> = {
+/** The glyph a row's kind icon draws for each type (`RowKindIcon`), one character, which names
+ *  the type to the eye; the icon's label names it in words. The message's envelope carries the
+ *  text-presentation selector, so no platform draws it as a colour emoji. */
+const TYPE_GLYPHS: Record<InboxThreadType, string> = {
   agent: "✦",
   approval: "✓",
+  comment: "❝",
   decision: "◆",
+  message: "✉\uFE0E",
   question: "?",
-  reply: "↩",
 };
 
 /** The badge tone of each urgency, on the canvas rather than on a decision block's tint, where
@@ -36,7 +43,7 @@ const URGENCY_BADGES: Record<AskUrgency, { bg: string; text: string }> = {
 
 /** What the row is, at the left edge of its first line. The glyph is decoration; the name is
  *  the image's own label, so a reader who cannot see it is told the kind just the same. */
-export function RowKindIcon({ type }: { type: InboxRowType }): ReactNode {
+export function RowKindIcon({ type }: { type: InboxThreadType }): ReactNode {
   return (
     <span
       aria-label={TYPE_LABELS[type]}

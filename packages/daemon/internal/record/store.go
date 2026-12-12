@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/stateevent"
+	"github.com/sjawhar/legion/daemon/internal/store/noticelog"
 	"github.com/sjawhar/legion/daemon/internal/store/storetext"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
@@ -2340,8 +2341,8 @@ func (s *Postgres) PullRequestSetsOf(ctx context.Context, tx pgx.Tx, issues []st
 	return setsOf(byIssue), nil
 }
 
-// PullRequestSetsAndMergesOf is PullRequestSetsOf and PullRequestsOf of issues from one read of
-// their rows, for the state's projection, which serves both of every issue of the project.
+// PullRequestSetsAndMergesOf is PullRequestSetsOf and PullRequestsOf from one read. The state
+// projects all issues; a record projects one.
 func (s *Postgres) PullRequestSetsAndMergesOf(ctx context.Context, tx pgx.Tx, issues []string) (map[string][]PullRequest, map[string]PullRequest, error) {
 	if len(issues) == 0 {
 		return nil, nil, nil
@@ -5732,36 +5733,39 @@ func (s *Postgres) QueuedConflictNotice(ctx context.Context, tx pgx.Tx, issue st
 const outboxColumns = `id, kind, issue, payload, attempts, next_at, last_error, created_at, lease_token, lease_until,
 	coalesce(held_by_pause, 0) as held_by_pause, awaits_pod_since, state_seq, state_at, state_tx`
 
+// Enqueue inserts row (enqueue) with row.CreatedAt as its created_at, or the column's now() where
+// row.CreatedAt is zero, so a caller that dates the row by its own clock, as
+// NameUndeliveredHookPrompt dates the message whose window it reads again, keeps that date.
 func (s *Postgres) Enqueue(ctx context.Context, tx pgx.Tx, row OutboxRow) error {
-	if !json.Valid(row.Payload) {
-		return fmt.Errorf("enqueue %s for %s: payload is not JSON", row.Kind, row.Issue)
+	var createdAt *time.Time
+	if !row.CreatedAt.IsZero() {
+		createdAt = &row.CreatedAt
 	}
-	var err error
-	if row.CreatedAt.IsZero() {
-		_, err = tx.Exec(ctx, `insert into outbox (kind, issue, payload, attempts, next_at, last_error, lease_token, lease_until)
-			values ($1, $2, $3, $4, $5, $6, $7, $8)`,
-			string(row.Kind), row.Issue, string(row.Payload), row.Attempts, row.NextAt, row.LastError, row.LeaseToken, row.LeaseUntil)
-	} else {
-		_, err = tx.Exec(ctx, `insert into outbox (kind, issue, payload, attempts, next_at, last_error, created_at, lease_token, lease_until)
-			values ($1, $2, $3, $4, $5, $6, $7, $8, $9)`,
-			string(row.Kind), row.Issue, string(row.Payload), row.Attempts, row.NextAt, row.LastError, row.CreatedAt, row.LeaseToken, row.LeaseUntil)
-	}
-	if err != nil {
-		return fmt.Errorf("enqueue %s for %s: %w", row.Kind, row.Issue, err)
-	}
-	return nil
+	_, err := s.enqueue(ctx, tx, row, createdAt)
+	return err
 }
 
+// EnqueueID inserts row (enqueue) and answers its id. It passes no created_at, whatever
+// row.CreatedAt holds, so the row takes the column's now().
 func (s *Postgres) EnqueueID(ctx context.Context, tx pgx.Tx, row OutboxRow) (int64, error) {
+	return s.enqueue(ctx, tx, row, nil)
+}
+
+// enqueue is the one insert of an outbox row that Enqueue and EnqueueID make: it refuses a payload
+// that is not JSON, writes row with createdAt as its created_at, the column's own now() where
+// createdAt is nil, answers the row's id, and hands the row to noticelog.Queued, which logs a
+// notice once tx's transaction commits.
+func (s *Postgres) enqueue(ctx context.Context, tx pgx.Tx, row OutboxRow, createdAt *time.Time) (int64, error) {
 	if !json.Valid(row.Payload) {
 		return 0, fmt.Errorf("enqueue %s for %s: payload is not JSON", row.Kind, row.Issue)
 	}
 	var id int64
-	if err := tx.QueryRow(ctx, `insert into outbox (kind, issue, payload, attempts, next_at, last_error, lease_token, lease_until)
-		values ($1, $2, $3, $4, $5, $6, $7, $8) returning id`,
-		string(row.Kind), row.Issue, string(row.Payload), row.Attempts, row.NextAt, row.LastError, row.LeaseToken, row.LeaseUntil).Scan(&id); err != nil {
+	if err := tx.QueryRow(ctx, `insert into outbox (kind, issue, payload, attempts, next_at, last_error, created_at, lease_token, lease_until)
+		values ($1, $2, $3, $4, $5, $6, coalesce($7::timestamptz, now()), $8, $9) returning id`,
+		string(row.Kind), row.Issue, string(row.Payload), row.Attempts, row.NextAt, row.LastError, createdAt, row.LeaseToken, row.LeaseUntil).Scan(&id); err != nil {
 		return 0, fmt.Errorf("enqueue %s for %s: %w", row.Kind, row.Issue, err)
 	}
+	noticelog.Queued(ctx, id, string(row.Kind), row.Issue, row.Payload)
 	return id, nil
 }
 
@@ -5994,6 +5998,10 @@ func (s *Postgres) OwedStarts(ctx context.Context, tx pgx.Tx, project string) ([
 // lane's kinds — so a statement embedding one numbers its own parameters from $8; the pause rule
 // (outboxPauseFree) refers to none. The outer table is `outbox`, unaliased, which the rules'
 // subqueries name.
+//
+// The state lane's list of due rows is the one reader built otherwise (stateHeadSQL): it reads the
+// lane's head alone, which is all these rules admit of a state row, and
+// TestTheStateLanesListOffersWhatTheOutboxRulesOffer holds it to the rows they offer.
 
 // outboxUnleasedDue is a row due at $1 that no live lease holds.
 const outboxUnleasedDue = `outbox.next_at <= $1 and (outbox.lease_until is null or outbox.lease_until <= $1)`
@@ -6170,10 +6178,23 @@ func kindNames(kinds []OutboxKind) []string {
 // split_part scopes it to its own daemon. The scope is in the select, and ClaimRow
 // claims only an id a list gave it, because a lease taken on another project's row is what would
 // take it from its own daemon.
+//
+// A list of one issue's rows of the state lane's kinds alone (onlyStateKinds) reads the lane's head
+// and nothing behind it (stateHeadSQL). The general list of one issue (dueRowsOfIssueSQL) offers
+// the same row, but it reads every state row the lane has queued and probes each for a state row
+// of its project with a lower sequence (outboxInOrder), to keep the lowest alone: each list costs
+// one probe for each queued row, so a lane that drains its backlog one message at a time spends a
+// number of probes that grows with the square of that backlog.
 func (s *Postgres) DueRows(ctx context.Context, tx pgx.Tx, project, issue string, kinds []OutboxKind, now time.Time) ([]OutboxRow, error) {
-	statement, args := dueRowsSQL, outboxDueArgs(now, project, kindNames(kinds))
-	if issue != "" {
-		statement, args = dueRowsOfIssueSQL, append(args, issue)
+	var statement builtSQL
+	var args []any
+	switch {
+	case issue == "":
+		statement, args = dueRowsSQL, outboxDueArgs(now, project, kindNames(kinds))
+	case onlyStateKinds(kinds):
+		statement, args = stateHeadSQL, []any{now, project, issue, kindNames(kinds), stateKindNames}
+	default:
+		statement, args = dueRowsOfIssueSQL, outboxDueArgs(now, project, kindNames(kinds), issue)
 	}
 	rows, err := tx.Query(ctx, string(statement), args...)
 	if err != nil {
@@ -6194,7 +6215,7 @@ func (s *Postgres) DueRows(ctx context.Context, tx pgx.Tx, project, issue string
 	return due, nil
 }
 
-// dueRowsHead is shared by both DueRows statements. Its project scope,
+// dueRowsHead is shared by dueRowsSQL and dueRowsOfIssueSQL. Its project scope,
 // `split_part(outbox.issue, '-', 1) = $8`, keeps each daemon's reads in its own project
 // (claim.KeyOfProject); $9 selects kinds.
 var dueRowsHead builtSQL = `select ` + outboxColumns + ` from outbox
@@ -6213,6 +6234,40 @@ var dueRowsSQL = dueRowsHead + ` order by next_at, id`
 // list again at every call. With `outbox.issue = $10` its generic plan reads the issue's entries of
 // outbox_issue, so after its first executions a connection can reuse that plan.
 var dueRowsOfIssueSQL = dueRowsHead + ` and outbox.issue = $10::text order by next_at, id`
+
+// stateHeadSQL is DueRows' list of the state lane of issue $3: its head, the state row ($5 is the
+// state lane's kinds) with the lowest sequence, kept where its kind is one of the kinds asked for
+// ($4), it is due at $1 and under no live lease (outboxUnleasedDue), and its project is $2, the
+// scope of DueRows' other lists. The inner read takes the first entry of issue $3 in
+// outbox_state_seq_unique (issue, state_seq), whose predicate its `state_seq is not null` matches,
+// so it reads one row however many are queued behind the head, in a generic plan as in a custom
+// one. PostgreSQL pushes no condition into a subquery that has a limit, so the outer tests run on
+// the head alone: a head that is not due, is leased or is of a kind not asked for answers nothing,
+// never the row behind it.
+//
+// That is what outboxClaimable admits of a state row. The state kinds are in neither the lifecycle
+// lane (outboxLaneFree) nor the rows a pause holds (outboxPauseFree), outboxInOrder's other rules
+// name other kinds, and its state rule holds back every state row of the project with a sequence
+// above the head's, whatever the head's own state. That rule would also offer a state row with no
+// sequence, which this read passes over, but a state row lacks one only inside the transaction
+// that queued it: the commit trigger of migration 20261126163320_state_events gives each its
+// sequence when that transaction commits (TestEveryCommittedStateRowCarriesItsSequence).
+var stateHeadSQL builtSQL = `select ` + outboxColumns + ` from (select * from outbox head
+		where head.issue = $3::text and head.kind = any($5::text[]) and head.state_seq is not null
+		order by head.state_seq limit 1) outbox
+		where split_part(outbox.issue, '-', 1) = $2 and outbox.kind = any($4::text[]) and ` + outboxUnleasedDue
+
+func onlyStateKinds(kinds []OutboxKind) bool {
+	if len(kinds) == 0 {
+		return false
+	}
+	for _, kind := range kinds {
+		if !slices.Contains(laneKinds[LaneState], kind) {
+			return false
+		}
+	}
+	return true
+}
 
 // ClaimRow leases row id for leaseFor from now, if a lane may still run it at now: it is in the
 // outbox, due, under no live lease, in order, and no other lifecycle row of its issue is running
@@ -7425,10 +7480,15 @@ func (s *Postgres) StatePublication(ctx context.Context, tx pgx.Tx, project stri
 // the transaction's commit and holds it until the commit ends, so no other transaction's row takes
 // a sequence between them. None of them is leased: the lane rule (outboxInOrder) makes a state row
 // claimable only while no unfinished state row of its project has a lower sequence, and head is
-// one.
+// one. It reads the entries of head's transaction in outbox_state_tx (issue, state_tx, state_seq)
+// from the one above head's sequence, so it reads only the rows it answers: through
+// outbox_state_seq_unique (issue, state_seq) it would test the transaction of every state row the
+// lane has queued after head. That index holds only rows with a transaction, and the statement's
+// `state_tx is not null` is its predicate as written, which a generic plan matches as a custom one
+// does.
 func (s *Postgres) StateRowsAfter(ctx context.Context, tx pgx.Tx, head OutboxRow) ([]OutboxRow, error) {
 	rows, err := tx.Query(ctx, `select `+outboxColumns+` from outbox
-		where issue = $1 and state_tx = $2 and state_seq > $3 order by state_seq`, head.Issue, head.StateTx, head.StateSeq)
+		where issue = $1 and state_tx = $2 and state_seq > $3 and state_tx is not null order by state_seq`, head.Issue, head.StateTx, head.StateSeq)
 	if err != nil {
 		return nil, fmt.Errorf("read the state rows committed with row %d: %w", head.ID, err)
 	}
@@ -7460,8 +7520,8 @@ func (s *Postgres) FinishStateRows(ctx context.Context, tx pgx.Tx, head OutboxRo
 	if through <= head.StateSeq {
 		return nil
 	}
-	if _, err := tx.Exec(ctx, `delete from outbox where issue = $1 and state_tx = $2 and state_seq > $3 and state_seq <= $4`,
-		head.Issue, head.StateTx, head.StateSeq, through); err != nil {
+	if _, err := tx.Exec(ctx, `delete from outbox where issue = $1 and state_tx = $2 and state_seq > $3 and state_seq <= $4
+		and state_tx is not null`, head.Issue, head.StateTx, head.StateSeq, through); err != nil {
 		return fmt.Errorf("finish the state rows of row %d through sequence %d: %w", head.ID, through, err)
 	}
 	return nil
