@@ -26,16 +26,262 @@ type inlineContext struct {
 	// paragraph reports whether the run is a paragraph's text, each line of which the browser
 	// editor's reading refuses where it reads as a directive (paragraphDirectiveReason).
 	paragraph bool
+	// firstLineHTML reports whether the run opens its textblock's first line with an html node an
+	// empty link keeps there (firstLineInline), whose line endLine judges (keepFirstLineHTML).
+	firstLineHTML bool
 }
 
 // setextInline writes a setext heading's children, each line of which may open a block.
 func (r *renderer) setextInline(nodes []*Node, prefix string) {
-	r.inlineWithEscapes(nodes, prefix, inlineContext{startsLine: true})
+	r.firstLineInline(nodes, prefix, inlineContext{startsLine: true})
 }
 
 // paragraphInline writes a paragraph's children.
 func (r *renderer) paragraphInline(nodes []*Node, prefix string) {
-	r.inlineWithEscapes(nodes, prefix, inlineContext{startsLine: true, paragraph: true})
+	r.firstLineInline(nodes, prefix, inlineContext{startsLine: true, paragraph: true})
+}
+
+// emptyLink is the link of no text and no destination that firstLineInline writes before an html
+// node: both readers read it as nothing, and a line it opens opens no block of HTML.
+const emptyLink = "[]()"
+
+// firstLineInline writes the children of a paragraph or of a heading written setext
+// (inlineWithEscapes), whose first line may open with an html node: where the renderer judges such
+// a line (keepsFirstLineHTML), the node's value holds no line ending, and the node is the first
+// thing its line writes past its containers' prefix, with no task item's box before it
+// (firstLineHTMLValue). Where that line, as written from the node to its end, would open a block
+// of HTML in either reader (opensHTMLBlockAlone) - micromark's seven kinds, or one goldmark opens
+// beyond them, which Go's reader refuses - the block would end there, a list item's sublist and
+// later items read as HTML in the browser editor's parser, and Go's reader would refuse the
+// document. So:
+//   - Where Go's inline reader reads an empty link and then the value as one html node of that
+//     value, and the value is no mark span (htmlMarkSpan), the node is kept (firstLineHTMLKept):
+//     the empty link `[]()` is written right before it once the line ends (keepFirstLineHTML).
+//     Both readers read the empty link as nothing, and a line that opens with a link opens no
+//     block, so the node and everything after it stay the textblock's. A line that opens no block
+//     is written as it is.
+//   - Every other value, written so, reads back as no one html node in some reader: a composite
+//     value, which holds more than one construct, or a construct and text, and which Go's reader
+//     reads one construct at a time; an unclosed value, which no reader reads as one construct and
+//     both read inline as text; and a mark span, which a reader takes as a mark's opening and no
+//     node, the empty link then reading as a mark on nothing. No Markdown keeps such a node in
+//     both readers, so where its line opens a block, the run is written again with the node as a
+//     text node of its characters, joined with the text beside it under the same marks as the
+//     readers join it (firstLineAsText): the text writer escapes it as it escapes any text, so
+//     `<div>**x**</div>` keeps its stars as text, and a node after it stays a node of its own.
+//
+// Only the canonical writers judge a first line: the node exchange writes such a node as it is
+// (renderBlocks).
+func (r *renderer) firstLineInline(nodes []*Node, prefix string, context inlineContext) {
+	value, opens := r.firstLineHTMLValue(nodes)
+	if !opens {
+		r.inlineWithEscapes(nodes, prefix, context)
+		return
+	}
+	if firstLineHTMLKept(value) {
+		context.firstLineHTML = true
+		r.inlineWithEscapes(nodes, prefix, context)
+		return
+	}
+	from := r.b.Len()
+	r.inlineWithEscapes(nodes, prefix, context)
+	if r.err != nil || !opensHTMLBlockAlone(firstLineOf(r.b.Bytes()[from:])) {
+		return
+	}
+	r.b.Truncate(from)
+	r.inlineWithEscapes(firstLineAsText(nodes), prefix, context)
+}
+
+// firstLineHTMLValue is the value of the html node nodes open with, where the renderer judges first
+// lines (keepsFirstLineHTML), the value is not empty and holds no line ending, and no task item's
+// box stands before the node on its line (checkboxEnd): the node is then the first thing its line
+// writes past its containers' prefix, since a textblock's first node is written before any mark's
+// marker or text.
+func (r *renderer) firstLineHTMLValue(nodes []*Node) (string, bool) {
+	if !r.keepsFirstLineHTML || len(nodes) == 0 || nodes[0].Type != "html" {
+		return "", false
+	}
+	value := attrsOf[HTMLAttrs](nodes[0].Attrs.Core).Value.Value()
+	if value == "" || strings.ContainsAny(value, "\r\n") || r.checkboxEnd > markdownLineStart(r.b.Bytes(), r.b.Len()) {
+		return "", false
+	}
+	return value, true
+}
+
+// firstLineHTMLKept reports whether an empty link before an html node of value keeps it: Go's
+// inline reader, the one the renderer reads its runs back with (inlineMarkdown), reads the empty
+// link and value as one html node of that value and nothing else, and value is no mark span, which
+// the browser editor's reader may take as a mark's opening where Go's does not (htmlMarkSpan).
+func firstLineHTMLKept(value string) bool {
+	if htmlMarkSpan(value) {
+		return false
+	}
+	nodes, err := readInline(emptyLink+value, inlineMarkdown.run, parser.NewContext(), nil)
+	return err == nil && len(nodes) == 1 && nodes[0].Type == "html" && len(nodes[0].Marks) == 0 &&
+		attrsOf[HTMLAttrs](nodes[0].Attrs.Core).Value.Value() == value
+}
+
+// firstLineAsText is nodes with their first, an html node, a text node of its value, joined with
+// the text after it written under no mark, as the readers join two such texts (joinTexts). The
+// writer writes no mark around an html node, so its text is written under none.
+func firstLineAsText(nodes []*Node) []*Node {
+	text := make([]*Node, 0, len(nodes))
+	text = append(text, &Node{Type: "text", Text: attrsOf[HTMLAttrs](nodes[0].Attrs.Core).Value.Value()})
+	return joinTexts(append(text, nodes[1:]...))
+}
+
+// firstLineOf is written up to its first line feed.
+func firstLineOf(written []byte) []byte {
+	if end := bytes.IndexByte(written, '\n'); end >= 0 {
+		return written[:end]
+	}
+	return written
+}
+
+// opensHTMLBlockAlone reports whether line, a textblock's first line from its first node on,
+// written alone, opens a block of HTML in either reader: one of the seven kinds the browser
+// editor's parser opens (htmlFlowKind), or one Go's reader refuses the line for, goldmark's own
+// beyond them included (refusesBlockHTML).
+func opensHTMLBlockAlone(line []byte) bool {
+	return htmlFlowKind(line, 0) != 0 || refusesBlockHTML(line)
+}
+
+// endHTMLLine ends a line inline HTML opens, where one is waiting for its end: a run's first line
+// an html node opens (keepFirstLineHTML), or the line inline HTML opens after a hard break
+// (indentHTMLLine). The first line ends at the run's first line ending, and the second opens only
+// past a hard break, so the two never wait at once. Every other line asks this one condition alone,
+// so a line's ending costs one test whatever HTML the run holds.
+func (r *renderer) endHTMLLine() {
+	if !r.firstLineHTML && r.htmlLineAt == 0 {
+		return
+	}
+	r.keepFirstLineHTML()
+	r.indentHTMLLine()
+}
+
+// keepFirstLineHTML ends the first line of a run that opens with an html node an empty link keeps
+// (firstLineHTML), the node at textFrom: where the line, from the node to the end of the markdown
+// written or the first line feed in it, opens a block of HTML (opensHTMLBlockAlone), the empty link
+// is written right before the node, and each offset recorded past it (shiftOffsets) moves with it.
+// It runs at the first end of a line after the node (endLine), before any later line is judged, so
+// each later line is read after the line as written; no text character starts the line, so no line
+// start is held on it (heldLineStart).
+func (r *renderer) keepFirstLineHTML() {
+	if !r.firstLineHTML {
+		return
+	}
+	r.firstLineHTML = false
+	at := r.textFrom
+	if !opensHTMLBlockAlone(firstLineOf(r.b.Bytes()[at:])) {
+		return
+	}
+	r.b.WriteString(emptyLink)
+	written := r.b.Bytes()
+	copy(written[at+len(emptyLink):], written[at:len(written)-len(emptyLink)])
+	copy(written[at:], emptyLink)
+	r.shiftOffsets(at-1, len(emptyLink))
+}
+
+// htmlMarkSpan reports whether value is of the mark-span class: an opening `<span>` tag one of the
+// readers' recognizers takes as a mark's opening, so that the reader reads a mark there and no html
+// node. Their union: Go's parseAnchorMark takes a data-proof of comment or suggestion and a
+// data-dispatch of ask, a missing data-id read as an empty one; the browser editor's engine takes
+// any data-proof value that is not empty (parseProofSpanToken, of remarkProofMarks) and any such
+// data-dispatch value (parseDispatchSpanToken, of remarkDispatchMarks), refusing every document
+// whose data-dispatch is not ask. An empty value opens no mark in either reader, and a lone
+// `</span>` opens none, so neither is of the class. testdata/html-mark-spans.json holds the rule
+// to the readers' verdicts.
+func htmlMarkSpan(value string) bool {
+	if _, taken := parseAnchorMark(value); taken {
+		return true
+	}
+	attrs, opens := engineSpanAttributes(value)
+	return opens && (attrs["data-proof"] != "" || attrs["data-dispatch"] != "")
+}
+
+// engineSpanAttributes is the attributes of value as the browser editor's engine reads an opening
+// span (parseProofSpanToken and parseDispatchSpanToken): value without the white space JavaScript's
+// trim takes off matches `^<span\b([^>]*)>$`, its name in either case of ASCII, as the expression's
+// i flag reads it without the u flag, and the attributes inside it read (engineAttributes). It
+// answers false where value is no such span or its attributes do not read.
+func engineSpanAttributes(value string) (map[string]string, bool) {
+	const open = "<span"
+	trimmed := strings.TrimFunc(value, jsWhitespace)
+	if len(trimmed) <= len(open) || trimmed[0] != '<' || trimmed[len(trimmed)-1] != '>' {
+		return nil, false
+	}
+	for index := 1; index < len(open); index++ {
+		if trimmed[index]|0x20 != open[index] {
+			return nil, false
+		}
+	}
+	inside := trimmed[len(open) : len(trimmed)-1]
+	if strings.IndexByte(inside, '>') >= 0 || inside != "" && engineWordByte(inside[0]) {
+		return nil, false
+	}
+	return engineAttributes(strings.TrimFunc(inside, jsWhitespace))
+}
+
+// engineWordByte reports whether char is a word character to a JavaScript regular expression's
+// `\b`, which reads ASCII letters, digits and `_` alone.
+func engineWordByte(char byte) bool {
+	return char == '_' || '0' <= char && char <= '9' || 'a' <= char && char <= 'z' || 'A' <= char && char <= 'Z'
+}
+
+// engineAttributes reads a span's attributes as the engine's parseAttributes does: each a name of
+// characters other than white space and `=`, then, after an `=`, a value in double or single quotes
+// or one of characters other than white space; a name with no `=` holds the empty value, and a
+// later name replaces an earlier one. It answers false where a name is empty or a quote is not
+// closed. White space is JavaScript's `\s` (jsWhitespace), which a character outside the Basic
+// Multilingual Plane, two code units to JavaScript, is never.
+func engineAttributes(input string) (map[string]string, bool) {
+	attrs := map[string]string{}
+	space := func(at int) int {
+		for at < len(input) {
+			char, width := utf8.DecodeRuneInString(input[at:])
+			if !jsWhitespace(char) {
+				break
+			}
+			at += width
+		}
+		return at
+	}
+	until := func(at int, stops func(rune) bool) int {
+		for at < len(input) {
+			char, width := utf8.DecodeRuneInString(input[at:])
+			if stops(char) {
+				break
+			}
+			at += width
+		}
+		return at
+	}
+	for at := space(0); at < len(input); at = space(at) {
+		end := until(at, func(char rune) bool { return char == '=' || jsWhitespace(char) })
+		if end == at {
+			return nil, false
+		}
+		name := input[at:end]
+		at = space(end)
+		value := ""
+		if at < len(input) && input[at] == '=' {
+			at = space(at + 1)
+			if at < len(input) && (input[at] == '"' || input[at] == '\'') {
+				quote := input[at]
+				closing := strings.IndexByte(input[at+1:], quote)
+				if closing < 0 {
+					return nil, false
+				}
+				value = input[at+1 : at+1+closing]
+				at += closing + 2
+			} else {
+				end := until(at, jsWhitespace)
+				value, at = input[at:end], end
+			}
+		}
+		attrs[name] = value
+	}
+	return attrs, true
 }
 
 // headingInline writes a heading's children. The `## ` is already on the line, so nothing in the
@@ -470,6 +716,7 @@ func (r *renderer) escapesOpener(node *Node, offset int) bool {
 func (r *renderer) writeInlineNodes(nodes []*Node, prefix string, context inlineContext, spelling runSpelling) (fused bool) {
 	escapePipes := context.tableCell
 	r.htmlLine = 0
+	r.firstLineHTML = context.firstLineHTML
 	var active []Mark
 	position := inlinePosition{atLineStart: context.startsLine, atTextStart: true}
 	segment := 0
@@ -648,13 +895,14 @@ func (r *renderer) writeInlineNodes(nodes []*Node, prefix string, context inline
 // at a line ending in its text or a hard break (continues), is judged with a line of text after
 // it: a task marker opens a list item only where the paragraph goes on. A paragraph's colon is
 // escaped, too, where the browser editor's reading refuses its line (refusedByTheBrowserReading).
-// A line inline HTML opens after a hard break is judged first, as a whole (indentHTMLLine). A line
-// right after a line of inline HTML that needs the paragraph above it (htmlLine) is read after that
-// line as written, in its containers, behind a paragraph line no table heads (htmlProbeHead): that
-// line may stand four columns in or continue its containers lazily, which no reading of the lines
-// without their containers' prefix keeps.
+// A line inline HTML opens after a hard break is judged first, as a whole (indentHTMLLine), and so
+// is the first line of a run that opens with an html node an empty link keeps (keepFirstLineHTML).
+// A line right after a line of inline HTML that needs the paragraph above it (htmlLine) is read
+// after that line as written, in its containers, behind a paragraph line no table heads
+// (htmlProbeHead): that line may stand four columns in or continue its containers lazily, which no
+// reading of the lines without their containers' prefix keeps.
 func (r *renderer) endLine(continues bool) {
-	r.indentHTMLLine()
+	r.endHTMLLine()
 	candidate := r.heldLineStart
 	if candidate == nil {
 		return

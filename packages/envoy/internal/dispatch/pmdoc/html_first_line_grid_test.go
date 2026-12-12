@@ -219,14 +219,19 @@ type firstLineValue struct {
 // firstLineContainer is a container: its tree, the path to the textblock the text PHX opens in it
 // (each index into the children of the node above), and whether a task item's box stands before
 // that textblock, which no rule judges (taskBox). A container a following block was added to names
-// the container it was added to (base) and the block (block, an index of htmlFirstLineBlocks); both
-// are -1 for the others.
+// the container it was added to (base), the block (block, an index of htmlFirstLineBlocks), the
+// depth along base's path that the block stands after (depth: right after the textblock at the
+// path's last index, after the node holding it one less), and the deepest depth where the tree
+// with the block validates and Go's writing of it reads with the block there (firstDepth): depth is
+// firstDepth unless the probe there is no written container's (withBlock). All four are -1 for the
+// others.
 type firstLineContainer struct {
-	name        string
-	tree        *Node
-	path        []int
-	taskBox     bool
-	base, block int
+	name              string
+	tree              *Node
+	path              []int
+	taskBox           bool
+	base, block       int
+	depth, firstDepth int
 }
 
 // firstLineFollower is what follows the node in its textblock (after), and the blocks the document
@@ -357,26 +362,38 @@ func htmlFirstLineContainerOf(t testing.TB, name, markdown string) firstLineCont
 	parent, at := nodeAtPath(tree, path[:len(path)-1]), path[len(path)-1]
 	_, task := attrsOf[ListItemAttrs](parent.Attrs.Core).Checked.Get()
 	return firstLineContainer{
-		name:    name,
-		tree:    tree,
-		path:    path,
-		taskBox: parent.Type == "list_item" && at == 0 && task,
-		base:    -1,
-		block:   -1,
+		name:       name,
+		tree:       tree,
+		path:       path,
+		taskBox:    parent.Type == "list_item" && at == 0 && task,
+		base:       -1,
+		block:      -1,
+		depth:      -1,
+		firstDepth: -1,
 	}
 }
 
-// withBlock is container base with htmlFirstLineBlocks[block] right after its textblock, or, where
-// the node holding the textblock holds no such block there (a typed block of paragraphs alone),
-// right after the nearest node above that does: the reading of Go's writing of that tree, so that
-// its attributes, a list's spread among them, are what Go's reader gives it, which still holds the
-// block there.
+// withBlock is container base with htmlFirstLineBlocks[block] at the deepest place after its
+// textblock where the document is still a written container: right after the textblock, or, where
+// that does not hold, right after the nearest node above it where it does. A place holds where the
+// tree validates (Validate), Go's reader reads Go's writing of it with the block there, and the
+// writing of its probe (htmlFirstLineProbeOf) is a written container's (htmlFirstLineVerdict.written):
+// a typed block of paragraphs alone holds no list, a reading stands only at its decision's end,
+// and an ask's display draws paragraphs alone, so the block follows the decision or the ask there.
+// The container is the reading of Go's writing of that tree, so that its attributes, a list's
+// spread among them, are what Go's reader gives it, which still holds the block there.
 func (g *firstLineGrid) withBlock(t testing.TB, base, block int) firstLineContainer {
 	t.Helper()
 	container := g.containers[base]
 	name := fmt.Sprintf("%s, before %s", container.name, htmlFirstLineBlocks[block].name)
+	baseVerdict, err := htmlFirstLineContainerVerdict(container)
+	if err != nil {
+		t.Fatalf("%s: the probe of %s: %v", name, container.name, err)
+	}
 	mint := counterBlockIDs()
 	following := func() string { return "f" + mint() }
+	var refused []string
+	firstDepth := -1
 	for depth := len(container.path) - 1; depth >= 0; depth-- {
 		tree := cloneNode(container.tree)
 		parent, at := nodeAtPath(tree, container.path[:depth]), container.path[depth]+1
@@ -389,26 +406,102 @@ func (g *firstLineGrid) withBlock(t testing.TB, base, block int) firstLineContai
 			t.Fatalf("%s: ParseWithBlockIDs(%q): %v", name, markdown, err)
 		}
 		parent.Children = slices.Insert(parent.Children, at, read.Children...)
-		if tree.Validate() != nil {
+		if err := tree.Validate(); err != nil {
+			refused = append(refused, fmt.Sprintf("at depth %d: %v", depth, err))
 			continue
 		}
 		written, err := Render(tree)
 		if err != nil {
 			t.Fatalf("%s: Render: %v", name, err)
 		}
+		reread, err := ParseWithBlockIDs(written, counterBlockIDs())
+		path, found := htmlFirstLinePlaceholderPath(reread)
+		if err != nil || !found || depth >= len(path) {
+			refused = append(refused, fmt.Sprintf("at depth %d: Go writes %q, which Go reads with no textblock opening with PHX that deep (%v)", depth, written, err))
+			continue
+		}
+		if after, again := nodeAtPath(reread, path[:depth]), path[depth]+1; again >= len(after.Children) || after.Children[again].Type != read.Children[0].Type {
+			refused = append(refused, fmt.Sprintf("at depth %d: Go writes %q, which Go reads with no %s after the textblock", depth, written, read.Children[0].Type))
+			continue
+		}
+		if firstDepth < 0 {
+			firstDepth = depth
+		}
 		withBlock := htmlFirstLineContainerOf(t, name, written)
-		if depth >= len(withBlock.path) {
-			t.Fatalf("%s: Go writes the container with %s after its textblock as %q, which Go reads with the textblock less deep", name, htmlFirstLineBlocks[block].name, written)
+		verdict, err := htmlFirstLineContainerVerdict(withBlock)
+		if err != nil || !verdict.written(baseVerdict) {
+			refused = append(refused, fmt.Sprintf("at depth %d: the probe's writing is no written container's: %+v (%v)", depth, verdict, err))
+			continue
 		}
-		after, again := nodeAtPath(withBlock.tree, withBlock.path[:depth]), withBlock.path[depth]+1
-		if again >= len(after.Children) || after.Children[again].Type != read.Children[0].Type {
-			t.Fatalf("%s: Go writes the container with %s after its textblock as %q, which Go reads with no %s there", name, htmlFirstLineBlocks[block].name, written, read.Children[0].Type)
-		}
-		withBlock.base, withBlock.block = base, block
+		withBlock.base, withBlock.block, withBlock.depth, withBlock.firstDepth = base, block, depth, firstDepth
 		return withBlock
 	}
-	t.Fatalf("%s: no node above the textblock holds %s after it", name, htmlFirstLineBlocks[block].name)
+	t.Fatalf("%s: no node above the textblock holds %s after it in a written container: %s", name, htmlFirstLineBlocks[block].name, strings.Join(refused, "; "))
 	return firstLineContainer{}
+}
+
+// htmlFirstLineUnwritable is the one refusal ParseForWrite answers the probe of a container of the
+// grid: this build reads a plan role's typed block and writes none (refuseUncreatable), so it
+// refuses every writing in a plan role, a probe's and a row's alike, for that alone.
+const htmlFirstLineUnwritable = `outside Proof schema: this Dispatch build reads typed block "plan_role" but cannot write it yet. Remove it from your markdown, or write it again after the next release`
+
+// htmlFirstLineDisplayModes are the display reads a writing is drawn in (ReadForDisplay).
+var htmlFirstLineDisplayModes = []struct {
+	name string
+	mode DisplayMode
+}{{"DisplayVersion", DisplayVersion}, {"DisplayLatest", DisplayLatest}}
+
+// htmlFirstLineVerdict is what the checks of a written document answer of a writing that Go's
+// reader reads: ParseForWrite's refusal, "" where it takes the writing, and whether ReadForDisplay
+// draws it, in each of htmlFirstLineDisplayModes, as Parse reads it but for the server-owned
+// attributes the mode strips (displayModeSteps). A row's writing must answer what its probe's does
+// in the same container before the same follower: what those checks refuse there is the
+// container's, not the node's.
+type htmlFirstLineVerdict struct {
+	WriteRefusal string
+	Displays     [2]bool
+}
+
+// written reports whether the verdict is a written container's: ParseForWrite takes the writing,
+// or refuses it as it refuses the probe of the container it was made from (base), and each display
+// read draws it as Parse reads it.
+func (v htmlFirstLineVerdict) written(base htmlFirstLineVerdict) bool {
+	return (v.WriteRefusal == "" || v.WriteRefusal == base.WriteRefusal) && v.Displays == [2]bool{true, true}
+}
+
+// htmlFirstLineVerdictOf is the verdict on written, whose reading by Parse is read.
+func htmlFirstLineVerdictOf(written string, read *Node) htmlFirstLineVerdict {
+	var verdict htmlFirstLineVerdict
+	if _, err := ParseForWrite(written, nil); err != nil {
+		verdict.WriteRefusal = err.Error()
+	}
+	for index, display := range htmlFirstLineDisplayModes {
+		verdict.Displays[index] = ReadForDisplay(written, display.mode).Equal(displayModeSteps(cloneNode(read), display.mode))
+	}
+	return verdict
+}
+
+// htmlFirstLineContainerVerdict is the verdict on Go's writing of container's probe
+// (htmlFirstLineProbeOf), which Go's reader must read.
+func htmlFirstLineContainerVerdict(container firstLineContainer) (htmlFirstLineVerdict, error) {
+	written, err := Render(htmlFirstLineProbeOf(container))
+	if err != nil {
+		return htmlFirstLineVerdict{}, err
+	}
+	read, err := Parse(written)
+	if err != nil {
+		return htmlFirstLineVerdict{}, fmt.Errorf("Go reads its writing %q: %w", written, err)
+	}
+	return htmlFirstLineVerdictOf(written, read), nil
+}
+
+// htmlFirstLineProbeOf is container's tree with the probe's text in the place of the text PHX, and
+// no follower.
+func htmlFirstLineProbeOf(container firstLineContainer) *Node {
+	tree := cloneNode(container.tree)
+	textblock := nodeAtPath(tree, container.path)
+	textblock.Children = slices.Concat([]*Node{{Type: "text", Text: htmlFirstLineProbeText}}, textblock.Children[1:])
+	return tree
 }
 
 // htmlFirstLinePlaceholderPath is the path from tree to the textblock the text PHX opens, each index
@@ -717,14 +810,16 @@ type htmlFirstLineGolden struct {
 }
 
 // htmlFirstLineGoldenContainer is a container (firstLineContainer): taskBox where a task item's box
-// stands before its textblock, and base and block where a following block was added to container
-// base, block naming one of blocks.
+// stands before its textblock, and base, block and depth where a following block was added to
+// container base, block naming one of blocks and depth the place along base's textblock's path the
+// block stands after, which the probe alone chose (withBlock).
 type htmlFirstLineGoldenContainer struct {
 	Name    string    `json:"name"`
 	Tree    *jsonNode `json:"tree"`
 	TaskBox bool      `json:"taskBox,omitempty"`
 	Base    *int      `json:"base,omitempty"`
 	Block   *int      `json:"block,omitempty"`
+	Depth   *int      `json:"depth,omitempty"`
 }
 
 // htmlFirstLineGoldenFollower is a follower (firstLineFollower). breaks marks a soft break or a line
@@ -831,7 +926,7 @@ func (g *firstLineGrid) golden(t testing.TB) *htmlFirstLineGolden {
 	for _, container := range g.containers {
 		entry := htmlFirstLineGoldenContainer{Name: container.name, Tree: container.tree.toJSON(), TaskBox: container.taskBox}
 		if container.block >= 0 {
-			entry.Base, entry.Block = &container.base, &container.block
+			entry.Base, entry.Block, entry.Depth = &container.base, &container.block, &container.depth
 		}
 		golden.Containers = append(golden.Containers, entry)
 	}

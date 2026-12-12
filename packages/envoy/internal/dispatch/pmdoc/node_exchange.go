@@ -261,9 +261,11 @@ func (w *exchangeWriter) body(block *Node) (string, error) {
 		// paragraph and read back as one (ParseExchange), so the HTML after a hard break is
 		// written as a paragraph's is (htmlOnBreakLines). The body holds the written tree's
 		// nodes (RenderExchange), where a line feed in text is a hard break, so the HTML after it
-		// is written so too.
+		// is written so too. An html node opening the body is written as it is, with no empty
+		// link before it and no text in its place (keepsFirstLineHTML): the canonical writers'
+		// judgement of a first line does not reach the exchange's bodies.
 		paragraph := &Node{Type: "doc", Children: []*Node{{Type: "paragraph", Children: block.Children}}}
-		r := renderBlocks(paragraph, w.labels, htmlOnBreakLines(paragraph, paragraph), false, 0, false)
+		r := renderBlocks(paragraph, w.labels, htmlOnBreakLines(paragraph, paragraph), false, false, 0, false)
 		if r.err != nil {
 			return "", r.err
 		}

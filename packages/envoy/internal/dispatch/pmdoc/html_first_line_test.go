@@ -2,6 +2,9 @@ package pmdoc
 
 import (
 	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"maps"
 	"os"
@@ -23,13 +26,17 @@ const htmlFirstLineChunk = 100
 // containers are a paragraph at the top level, in a quote, in a footnote definition, in each typed
 // block of the schema, and the first and a later paragraph of bullet, ordered and task items,
 // nested too, before a sublist, a sibling item and another paragraph, and a heading of level 1 and
-// of level 2 that holds a hard break at the top level, in a quote and in a bullet item. Its
-// followers are nothing, text, text under each mark Markdown writes, a hard break, a soft break, a
-// line feed in text, another html node, an image and a footnote reference. The tree a row's writing
-// must read back as differs from the row's tree only by R1's two exceptions: a soft break or a line
-// feed in text read as hardBreakGridValue.readBack reads it, and a node of an accepted class
-// (htmlFirstLineAccepted) as a text node of its characters. The tree after Enter is the corpus
-// file's tree split before `</kbd>`.
+// of level 2 that holds a hard break at the top level, in a quote and in a bullet item. Each is a
+// written container: Go's reader reads Go's writing of its probe before each follower,
+// ParseForWrite takes it but in a plan role, which this build refuses with htmlFirstLineUnwritable
+// alone, and each display read draws it as Parse reads it; a following block stands where the
+// container's probe alone put it (withBlock), moved from right after the textblock only in a typed
+// block. Its followers are nothing, text, text under each mark Markdown writes, a hard break, a
+// soft break, a line feed in text, another html node, an image and a footnote reference. The tree
+// a row's writing must read back as differs from the row's tree only by R1's two exceptions: a
+// soft break or a line feed in text read as hardBreakGridValue.readBack reads it, and a node of an
+// accepted class (htmlFirstLineAccepted) as a text node of its characters. The tree after Enter is
+// the corpus file's tree split before `</kbd>`.
 func TestTheHTMLFirstLineGridHoldsEveryValueContainerFollowerAndBlock(t *testing.T) {
 	t.Parallel()
 	g := htmlFirstLineGrid(t)
@@ -234,6 +241,36 @@ func TestTheHTMLFirstLineGridHoldsEveryValueContainerFollowerAndBlock(t *testing
 				t.Errorf("%s: its heading is of level %d and holds a hard break: %t, which no writer writes setext", container.name, place.level(), holdsHardBreak(place.textblock.Children))
 			}
 		}
+		// Every container is a written one: Go's reader reads Go's writing of its probe before each
+		// follower, ParseForWrite takes it, and each display read draws it as Parse reads it. The
+		// one refusal allowed is this build's of a plan role, which it reads and does not write,
+		// answered with its exact error (htmlFirstLineUnwritable).
+		for _, probe := range g.probes {
+			place := htmlFirstLinePlaceOf(g.containers[probe.container])
+			planRole := slices.ContainsFunc(place.chain, func(node *Node) bool { return node.Type == "plan_role" })
+			for _, follower := range g.followersOf(probe) {
+				name := g.rowName(probe, follower)
+				written, err := Render(g.probeTree(probe.container, follower))
+				if err != nil {
+					t.Errorf("%s: Go's Render: %v", name, err)
+					continue
+				}
+				read, err := Parse(written)
+				if err != nil {
+					t.Errorf("%s: Go writes %q, which Go's reader refuses: %v", name, written, err)
+					continue
+				}
+				verdict := htmlFirstLineVerdictOf(written, read)
+				if verdict.WriteRefusal != "" && !(planRole && verdict.WriteRefusal == htmlFirstLineUnwritable) {
+					t.Errorf("%s: ParseForWrite refuses Go's writing %q: %s", name, written, verdict.WriteRefusal)
+				}
+				for index, display := range htmlFirstLineDisplayModes {
+					if !verdict.Displays[index] {
+						t.Errorf("%s: ReadForDisplay in %s draws Go's writing %q otherwise than Parse reads it", name, display.name, written)
+					}
+				}
+			}
+		}
 	})
 
 	t.Run("followers", func(t *testing.T) {
@@ -316,6 +353,24 @@ func TestTheHTMLFirstLineGridHoldsEveryValueContainerFollowerAndBlock(t *testing
 				if !added[[2]int{base, block}] {
 					t.Errorf("%s: the grid holds no container where %s follows the textblock", g.containers[base].name, htmlFirstLineBlocks[block].name)
 				}
+			}
+		}
+		// A following block stands where its container's probe alone put it (withBlock), which the
+		// golden records (depth): at the deepest place where the tree validates and Go's writing reads
+		// with the block there (firstDepth), and shallower only in a typed block, where that place's
+		// probe is no written container's (a decision's reading, an ask). A container at the top
+		// level, in a quote or in a list item keeps the block at that deepest place.
+		for _, container := range g.containers {
+			if container.block < 0 || container.depth == container.firstDepth {
+				continue
+			}
+			chain := htmlFirstLinePlaceOf(g.containers[container.base]).chain
+			typed := slices.ContainsFunc(chain, func(node *Node) bool {
+				_, typed := typedBlock(node.Type)
+				return typed
+			})
+			if container.depth > container.firstDepth || !typed {
+				t.Errorf("%s: the block stands after depth %d of its textblock's path, and validates and reads back first after depth %d: only a typed block's container moves it, and only shallower", container.name, container.depth, container.firstDepth)
 			}
 		}
 	})
@@ -504,16 +559,19 @@ func htmlFirstLineJoinedBack(t *testing.T, enter *Node) *Node {
 // in every container, and the tree the live editor holds after Enter right before `</kbd>` in
 // testdata/corpus/inline-html-split-in-a-list-item.md.
 //
-// For each row in R1, Go's reader reads Go's writing back as the tree, ParseForWrite takes it, the
-// display read draws it in DisplayVersion and in DisplayLatest as Parse reads it, but for the
-// server-owned attributes each mode strips (displayModeSteps), and Go writes its reading of it and
-// the tree itself, which the engine's reading must be, as it wrote the row, or, after a soft break
-// or a line feed in text, writes that writing again as it is. Go's reader reads every writing of
-// the browser golden (testdata/html-first-line-grid-browser.json) of a row in R1, the second ones
-// included, back as the tree the browser editor's writers' writing must read back as, and
-// ParseForWrite takes it; packages/proof-editor/tests/html-first-line.test.ts writes that golden in
-// its update mode, has the engine read every writing of both goldens and holds the browser
-// writers' second and third writings.
+// For each row in R1, Go's reader reads Go's writing back as the tree; ParseForWrite and the display
+// read in DisplayVersion and in DisplayLatest, which draws it as Parse reads it but for the
+// server-owned attributes each mode strips (displayModeSteps), answer it as they answer Go's
+// writing of the row's probe in the same container before the same follower (htmlFirstLineVerdict),
+// so that a plan role, which this build reads and does not write, is refused for that alone; and
+// Go writes its reading of it and the tree itself, which the engine's reading must be, as it wrote
+// the row, or, after a soft break or a line feed in text, writes that writing again as it is. Go's
+// reader reads every writing of the browser golden (testdata/html-first-line-grid-browser.json) of
+// a row in R1, the second ones included, back as the tree the browser editor's writers' writing
+// must read back as, and ParseForWrite answers it as it answers that writer's writing of the row's
+// probe; packages/proof-editor/tests/html-first-line.test.ts writes that golden in its update
+// mode, has the engine read every writing of both goldens and holds the browser writers' second
+// and third writings.
 //
 // The rows are the golden htmlFirstLineGridPath: -update writes it, and the test fails where it
 // differs from what it computes, and where the browser golden is missing or was written from other
@@ -522,14 +580,14 @@ func TestEachWriterKeepsABlockThatOpensWithHTML(t *testing.T) {
 	t.Parallel()
 	g := htmlFirstLineGrid(t)
 	golden := g.golden(t)
-	rests := g.writeProbesWithGo(t, golden)
+	probes := g.writeProbesWithGo(t, golden)
 	t.Run("Go's writer", func(t *testing.T) {
 		for start := 0; start < len(g.rows); start += htmlFirstLineChunk {
 			end := min(start+htmlFirstLineChunk, len(g.rows))
 			t.Run(fmt.Sprintf("rows %d to %d", start+1, end), func(t *testing.T) {
 				t.Parallel()
 				for index := start; index < end; index++ {
-					g.writeRowWithGo(t, index, &golden.Rows[index], rests)
+					g.writeRowWithGo(t, index, &golden.Rows[index], probes)
 				}
 			})
 		}
@@ -557,11 +615,42 @@ func TestEachWriterKeepsABlockThatOpensWithHTML(t *testing.T) {
 	}
 }
 
-// writeProbesWithGo writes each probe with Go into golden, and answers what Go writes after the
-// probe's text in each, by container and follower.
-func (g *firstLineGrid) writeProbesWithGo(t *testing.T, golden *htmlFirstLineGolden) map[[2]int]string {
+// htmlFirstLineProbeWriting is what a writer's writing of a probe judges the rows in the same
+// container before the same follower by: what the writer writes after the probe's text on its line
+// (htmlFirstLineRest), and the verdict on the writing (htmlFirstLineVerdict), which each row's
+// writing must answer too.
+type htmlFirstLineProbeWriting struct {
+	rest    string
+	verdict htmlFirstLineVerdict
+}
+
+// htmlFirstLineProbeWritingOf is writing's rest and verdict, writing a writer's writing of a probe,
+// which Go's reader must read.
+func htmlFirstLineProbeWritingOf(writing string) (htmlFirstLineProbeWriting, error) {
+	rest, err := htmlFirstLineRest(writing)
+	if err != nil {
+		return htmlFirstLineProbeWriting{}, err
+	}
+	read, err := Parse(writing)
+	if err != nil {
+		return htmlFirstLineProbeWriting{rest: rest}, fmt.Errorf("Go's reader refuses %q: %w", writing, err)
+	}
+	return htmlFirstLineProbeWriting{rest: rest, verdict: htmlFirstLineVerdictOf(writing, read)}, nil
+}
+
+// htmlFirstLineRefusal is err's text, "" where err is nil.
+func htmlFirstLineRefusal(err error) string {
+	if err == nil {
+		return ""
+	}
+	return err.Error()
+}
+
+// writeProbesWithGo writes each probe with Go into golden, and answers Go's writing of each, by
+// container and follower (htmlFirstLineProbeWriting).
+func (g *firstLineGrid) writeProbesWithGo(t *testing.T, golden *htmlFirstLineGolden) map[[2]int]htmlFirstLineProbeWriting {
 	t.Helper()
-	rests := make(map[[2]int]string)
+	probes := make(map[[2]int]htmlFirstLineProbeWriting)
 	for index, probe := range g.probes {
 		entry := &golden.Probes[index]
 		for _, follower := range g.followersOf(probe) {
@@ -571,20 +660,20 @@ func (g *firstLineGrid) writeProbesWithGo(t *testing.T, golden *htmlFirstLineGol
 				t.Errorf("%s: Go's Render: %v", name, err)
 			}
 			entry.Markdown = append(entry.Markdown, written)
-			rest, err := htmlFirstLineRest(written)
+			writing, err := htmlFirstLineProbeWritingOf(written)
 			if err != nil {
 				t.Errorf("%s, as Go writes it: %v", name, err)
 			}
-			rests[[2]int{probe.container, follower}] = rest
+			probes[[2]int{probe.container, follower}] = writing
 		}
 	}
-	return rests
+	return probes
 }
 
 // writeRowWithGo writes row index of the grid with Go into entry, with Go's verdict on each line
 // and, where it differs, Go's writing of its reading, and holds each writing in R1 to its tree
 // (checkHTMLFirstLineGoWriting).
-func (g *firstLineGrid) writeRowWithGo(t *testing.T, index int, entry *htmlFirstLineGoldenRow, rests map[[2]int]string) {
+func (g *firstLineGrid) writeRowWithGo(t *testing.T, index int, entry *htmlFirstLineGoldenRow, probes map[[2]int]htmlFirstLineProbeWriting) {
 	t.Helper()
 	row := g.rows[index]
 	value, container := g.values[row.value], g.containers[row.container]
@@ -598,11 +687,12 @@ func (g *firstLineGrid) writeRowWithGo(t *testing.T, index int, entry *htmlFirst
 			t.Errorf("%s: Go's Render: %v", name, err)
 		}
 		entry.Markdown = append(entry.Markdown, markdown)
-		r1 := htmlFirstLineR1(container.taskBox, value.html, rests[[2]int{row.container, follower}])
+		probe := probes[[2]int{row.container, follower}]
+		r1 := htmlFirstLineR1(container.taskBox, value.html, probe.rest)
 		inR1 = append(inR1, r1)
 		second := ""
 		if err == nil && r1 {
-			second = checkHTMLFirstLineGoWriting(t, name, markdown, g.want(row, follower, false), g.followers[follower].breaks)
+			second = checkHTMLFirstLineGoWriting(t, name, markdown, g.want(row, follower, false), g.followers[follower].breaks, probe.verdict)
 		}
 		again = append(again, second)
 		written = written || second != ""
@@ -623,11 +713,11 @@ func (g *firstLineGrid) writeEnterWithGo(t *testing.T, entry *htmlFirstLineGolde
 		t.Errorf("%s: Go's Render of its probe: %v", name, err)
 	}
 	entry.Probe = probe
-	rest, err := htmlFirstLineRest(probe)
+	writing, err := htmlFirstLineProbeWritingOf(probe)
 	if err != nil {
 		t.Errorf("%s: %v", name, err)
 	}
-	if entry.R1 = htmlFirstLineR1(false, "</kbd>", rest); !entry.R1 {
+	if entry.R1 = htmlFirstLineR1(false, "</kbd>", writing.rest); !entry.R1 {
 		t.Errorf("%s: Go writes its probe as %q, whose line from </kbd> on opens no block of HTML, so the row holds no shape of R1", name, probe)
 	}
 	written, err := Render(g.enter)
@@ -636,17 +726,18 @@ func (g *firstLineGrid) writeEnterWithGo(t *testing.T, entry *htmlFirstLineGolde
 		return
 	}
 	entry.Markdown = written
-	checkHTMLFirstLineGoWriting(t, name, written, g.enter, false)
+	checkHTMLFirstLineGoWriting(t, name, written, g.enter, false, writing.verdict)
 }
 
 // checkHTMLFirstLineGoWriting holds Go's writing of a row in R1 to its tree: Go's reader reads it
-// back as want, ParseForWrite takes it, the display read draws it in DisplayVersion and in
-// DisplayLatest as Parse reads it, but for the server-owned attributes each mode strips
-// (displayModeSteps), and Go writes its reading and want itself, which the engine's reading of the
-// writing must be, as the writing; or, where a soft break or a line feed in text follows the node
-// (breaks), as one writing that reads back as want and that Go writes again as it is. It answers
-// Go's writing of its reading where that is not the writing, and "" where it is.
-func checkHTMLFirstLineGoWriting(t *testing.T, name, written string, want *Node, breaks bool) string {
+// back as want; ParseForWrite and the display read in DisplayVersion and in DisplayLatest answer it
+// as they answer probe, Go's writing of the row's probe in the same container before the same
+// follower (htmlFirstLineVerdict), so a container this build does not write is refused for that
+// alone; and Go writes its reading and want itself, which the engine's reading of the writing must
+// be, as the writing; or, where a soft break or a line feed in text follows the node (breaks), as
+// one writing that reads back as want and that Go writes again as it is. It answers Go's writing of
+// its reading where that is not the writing, and "" where it is.
+func checkHTMLFirstLineGoWriting(t *testing.T, name, written string, want *Node, breaks bool, probe htmlFirstLineVerdict) string {
 	t.Helper()
 	read, err := Parse(written)
 	if err != nil {
@@ -656,15 +747,13 @@ func checkHTMLFirstLineGoWriting(t *testing.T, name, written string, want *Node,
 	if !read.Equal(want) {
 		t.Errorf("%s: Go writes %q, which Go reads back as%s", name, written, htmlFirstLineDifference(read, want))
 	}
-	if _, err := ParseForWrite(written, nil); err != nil {
-		t.Errorf("%s: ParseForWrite refuses Go's writing %q: %v", name, written, err)
+	if _, err := ParseForWrite(written, nil); htmlFirstLineRefusal(err) != probe.WriteRefusal {
+		t.Errorf("%s: ParseForWrite answers Go's writing %q with the refusal %q, and its probe's with %q", name, written, htmlFirstLineRefusal(err), probe.WriteRefusal)
 	}
-	for _, display := range []struct {
-		name string
-		mode DisplayMode
-	}{{"DisplayVersion", DisplayVersion}, {"DisplayLatest", DisplayLatest}} {
-		if shown, parsed := ReadForDisplay(written, display.mode), displayModeSteps(cloneNode(read), display.mode); !shown.Equal(parsed) {
-			t.Errorf("%s: ReadForDisplay in %s draws Go's writing %q otherwise than Parse reads it:%s", name, display.name, written, htmlFirstLineDifference(shown, parsed))
+	for index, display := range htmlFirstLineDisplayModes {
+		shown, parsed := ReadForDisplay(written, display.mode), displayModeSteps(cloneNode(read), display.mode)
+		if drawn := shown.Equal(parsed); drawn != probe.Displays[index] {
+			t.Errorf("%s: ReadForDisplay in %s draws Go's writing %q as Parse reads it: %t, and its probe's: %t:%s", name, display.name, written, drawn, probe.Displays[index], htmlFirstLineDifference(shown, parsed))
 		}
 	}
 	second, err := Render(read)
@@ -706,20 +795,20 @@ func checkHTMLFirstLineGoWriting(t *testing.T, name, written string, want *Node,
 // reader refuses that line alone for a block of HTML.
 func (g *firstLineGrid) readBrowserWritings(t *testing.T, golden *htmlFirstLineGolden, browser *htmlFirstLineBrowserGolden) {
 	t.Helper()
-	rests := make(map[[2]int][2]string)
+	probes := make(map[[2]int][2]htmlFirstLineProbeWriting)
 	for index, probe := range g.probes {
 		writings := browser.Probes[index]
 		for at, follower := range g.followersOf(probe) {
 			name := g.rowName(probe, follower)
-			live, err := htmlFirstLineRest(writings.Live[at])
+			live, err := htmlFirstLineProbeWritingOf(writings.Live[at])
 			if err != nil {
 				t.Errorf("%s, as the live editor writes it: %v", name, err)
 			}
-			headless, err := htmlFirstLineRest(writings.Headless[at])
+			headless, err := htmlFirstLineProbeWritingOf(writings.Headless[at])
 			if err != nil {
 				t.Errorf("%s, as the headless engine writes it: %v", name, err)
 			}
-			rests[[2]int{probe.container, follower}] = [2]string{live, headless}
+			probes[[2]int{probe.container, follower}] = [2]htmlFirstLineProbeWriting{live, headless}
 		}
 	}
 	t.Run("the browser editor's writers", func(t *testing.T) {
@@ -728,27 +817,32 @@ func (g *firstLineGrid) readBrowserWritings(t *testing.T, golden *htmlFirstLineG
 			t.Run(fmt.Sprintf("rows %d to %d", start+1, end), func(t *testing.T) {
 				t.Parallel()
 				for index := start; index < end; index++ {
-					g.readBrowserRow(t, index, &golden.Rows[index], browser.Rows[index], rests)
+					g.readBrowserRow(t, index, &golden.Rows[index], browser.Rows[index], probes)
 				}
 			})
 		}
 	})
 	const name = "the tree after Enter"
 	enter := browser.Enter
-	for _, probe := range []struct{ writer, writing string }{{"the live editor", enter.ProbeLive}, {"the headless engine", enter.ProbeHeadless}} {
-		rest, err := htmlFirstLineRest(probe.writing)
+	var refusals [2]string
+	for at, probe := range []struct{ writer, writing string }{{"the live editor", enter.ProbeLive}, {"the headless engine", enter.ProbeHeadless}} {
+		writing, err := htmlFirstLineProbeWritingOf(probe.writing)
 		if err != nil {
 			t.Errorf("%s, as %s writes its probe: %v", name, probe.writer, err)
-		} else if !htmlFirstLineR1(false, "</kbd>", rest) {
+		} else if !htmlFirstLineR1(false, "</kbd>", writing.rest) {
 			t.Errorf("%s: %s writes its probe as %q, whose line from </kbd> on opens no block of HTML", name, probe.writer, probe.writing)
 		}
+		refusals[at] = writing.verdict.WriteRefusal
 	}
-	for _, writing := range []struct{ writer, markdown string }{
-		{"the live editor", enter.Live}, {"the live editor, written again,", enter.LiveAgain},
-		{"the headless engine", enter.Headless}, {"the headless engine, written again,", enter.HeadlessAgain},
+	for _, writing := range []struct {
+		writer, markdown string
+		probe            int
+	}{
+		{"the live editor", enter.Live, 0}, {"the live editor, written again,", enter.LiveAgain, 0},
+		{"the headless engine", enter.Headless, 1}, {"the headless engine, written again,", enter.HeadlessAgain, 1},
 	} {
 		if writing.markdown != "" {
-			checkHTMLFirstLineBrowserWriting(t, name, writing.writer, writing.markdown, g.enter)
+			checkHTMLFirstLineBrowserWriting(t, name, writing.writer, writing.markdown, g.enter, refusals[writing.probe])
 		}
 	}
 }
@@ -757,20 +851,20 @@ func (g *firstLineGrid) readBrowserWritings(t *testing.T, golden *htmlFirstLineG
 // writing in R1 to its tree: the first writing of each writer, and its writing of the engine's
 // reading of that where it differs, which only a row with a soft break or a line feed in text after
 // the node may hold.
-func (g *firstLineGrid) readBrowserRow(t *testing.T, index int, entry *htmlFirstLineGoldenRow, writings htmlFirstLineBrowserWritings, rests map[[2]int][2]string) {
+func (g *firstLineGrid) readBrowserRow(t *testing.T, index int, entry *htmlFirstLineGoldenRow, writings htmlFirstLineBrowserWritings, probes map[[2]int][2]htmlFirstLineProbeWriting) {
 	t.Helper()
 	row := g.rows[index]
 	value, container := g.values[row.value], g.containers[row.container]
 	var inR1, opens []bool
 	for at, follower := range g.followersOf(row) {
 		name := g.rowName(row, follower)
-		rest := rests[[2]int{row.container, follower}]
-		r1 := htmlFirstLineR1(container.taskBox, value.html, rest[0])
-		if headless := htmlFirstLineR1(container.taskBox, value.html, rest[1]); headless != r1 {
+		probe := probes[[2]int{row.container, follower}]
+		r1 := htmlFirstLineR1(container.taskBox, value.html, probe[0].rest)
+		if headless := htmlFirstLineR1(container.taskBox, value.html, probe[1].rest); headless != r1 {
 			t.Errorf("%s: the live editor's line puts the row in R1: %t, the headless engine's: %t", name, r1, headless)
 		}
 		inR1 = append(inR1, r1)
-		opens = append(opens, refusesBlockHTML([]byte(value.html+rest[0])))
+		opens = append(opens, refusesBlockHTML([]byte(value.html+probe[0].rest)))
 		if !r1 {
 			continue
 		}
@@ -778,34 +872,36 @@ func (g *firstLineGrid) readBrowserRow(t *testing.T, index int, entry *htmlFirst
 		for _, writer := range []struct {
 			name, first string
 			again       []string
+			probe       htmlFirstLineProbeWriting
 		}{
-			{"the live editor", writings.Live[at], writings.LiveAgain},
-			{"the headless engine", writings.Headless[at], writings.HeadlessAgain},
+			{"the live editor", writings.Live[at], writings.LiveAgain, probe[0]},
+			{"the headless engine", writings.Headless[at], writings.HeadlessAgain, probe[1]},
 		} {
-			checkHTMLFirstLineBrowserWriting(t, name, writer.name, writer.first, want)
+			checkHTMLFirstLineBrowserWriting(t, name, writer.name, writer.first, want, writer.probe.verdict.WriteRefusal)
 			if writer.again == nil || writer.again[at] == "" {
 				continue
 			}
 			if !g.followers[follower].breaks {
 				t.Errorf("%s: %s writes the engine's reading of %q as %q, want the same writing", name, writer.name, writer.first, writer.again[at])
 			}
-			checkHTMLFirstLineBrowserWriting(t, name, writer.name+", written again,", writer.again[at], want)
+			checkHTMLFirstLineBrowserWriting(t, name, writer.name+", written again,", writer.again[at], want, writer.probe.verdict.WriteRefusal)
 		}
 	}
 	entry.EditorR1, entry.GoOpens = hardBreakGridHeld(inR1), hardBreakGridHeld(opens)
 }
 
 // checkHTMLFirstLineBrowserWriting holds a browser writer's writing to want: Go's reader reads it
-// back as want, and ParseForWrite takes it.
-func checkHTMLFirstLineBrowserWriting(t *testing.T, name, writer, written string, want *Node) {
+// back as want, and ParseForWrite answers it with probe, its answer to that writer's writing of the
+// row's probe in the same container before the same follower ("" where it takes it).
+func checkHTMLFirstLineBrowserWriting(t *testing.T, name, writer, written string, want *Node, probe string) {
 	t.Helper()
 	if read, err := Parse(written); err != nil {
 		t.Errorf("%s: %s writes %q, which Go's reader refuses: %v", name, writer, written, err)
 	} else if !read.Equal(want) {
 		t.Errorf("%s: %s writes %q, which Go reads back as%s", name, writer, written, htmlFirstLineDifference(read, want))
 	}
-	if _, err := ParseForWrite(written, nil); err != nil {
-		t.Errorf("%s: ParseForWrite refuses %s's writing %q: %v", name, writer, written, err)
+	if _, err := ParseForWrite(written, nil); htmlFirstLineRefusal(err) != probe {
+		t.Errorf("%s: ParseForWrite answers %s's writing %q with the refusal %q, and its writing of the probe with %q", name, writer, written, htmlFirstLineRefusal(err), probe)
 	}
 }
 
@@ -942,4 +1038,308 @@ func TestTheHTMLFirstLineControlsAreShapesOutsideTheRule(t *testing.T) {
 	if !bytes.Equal(committed, encoded.Bytes()) {
 		t.Errorf("%s differs from the controls this build computes: run `go test ./internal/dispatch/pmdoc/ -run '^%s$' -update`", htmlFirstLineControlsPath, t.Name())
 	}
+}
+
+// Go's writer judges a mark span by one rule (htmlMarkSpan), the union of the readers' recognizers
+// of a mark's opening, which testdata/html-mark-spans.json holds both writers' rules to: each span
+// of the list is of the class exactly where the list says, Go's half of the rule (parseAnchorMark)
+// takes it exactly where the list names parseAnchorMark, and the engine's half
+// (engineSpanAttributes) takes a data-proof value exactly where it names parseProofSpanToken and a
+// data-dispatch value exactly where it names parseDispatchSpanToken. Go's reader reads a span the
+// list names parseAnchorMark for, in the middle of a line, as a mark and no html node, and every
+// other one as an html node of its value; and the writer keeps a node of the span with an empty
+// link before it (firstLineHTMLKept) exactly where the span is of no class, the lone `</span>` and
+// the spans of an empty data-proof or data-dispatch among them.
+func TestTheMarkSpanRuleIsTheUnionOfTheReadersRecognizers(t *testing.T) {
+	t.Parallel()
+	for _, span := range readHTMLMarkSpans(t) {
+		if got := htmlMarkSpan(span.HTML); got != span.MarkSpan {
+			t.Errorf("htmlMarkSpan(%q) = %t, and %s says %t, its recognizers %q", span.HTML, got, htmlMarkSpansPath, span.MarkSpan, span.TakenBy)
+		}
+		_, goTakes := parseAnchorMark(span.HTML)
+		attrs, opens := engineSpanAttributes(span.HTML)
+		for _, recognizer := range []struct {
+			name  string
+			takes bool
+		}{
+			{"parseAnchorMark", goTakes},
+			{"parseProofSpanToken", opens && attrs["data-proof"] != ""},
+			{"parseDispatchSpanToken", opens && attrs["data-dispatch"] != ""},
+		} {
+			if named := slices.Contains(span.TakenBy, recognizer.name); named != recognizer.takes {
+				t.Errorf("%q: the rule's half for %s takes it: %t, and %s names that recognizer for it: %t", span.HTML, recognizer.name, recognizer.takes, htmlMarkSpansPath, named)
+			}
+		}
+		markdown := "x " + span.HTML + " y\n"
+		read, err := Parse(markdown)
+		if err != nil || len(read.Children) != 1 || read.Children[0].Type != "paragraph" {
+			t.Errorf("%q: Go's reader reads %q as %s (%v), want one paragraph", span.HTML, markdown, htmlFirstLineOutline(read), err)
+		} else if node := slices.ContainsFunc(read.Children[0].Children, func(node *Node) bool {
+			return node.Type == "html" && attrsOf[HTMLAttrs](node.Attrs.Core).Value.Value() == span.HTML
+		}); node == goTakes {
+			t.Errorf("%q: Go's reader reads %q as %s, which holds it as an html node: %t, and parseAnchorMark takes it: %t", span.HTML, markdown, inlineShape(read.Children[0]), node, goTakes)
+		}
+		if kept := firstLineHTMLKept(span.HTML); kept == span.MarkSpan {
+			t.Errorf("%q: the writer keeps its node with an empty link before it: %t, and it is a mark span: %t", span.HTML, kept, span.MarkSpan)
+		}
+	}
+}
+
+// htmlFirstLineControlsMainPath pins each control of testdata/html-first-line.json as Go's writer
+// wrote it at main, with Go's reading of that writing or its refusal
+// (TestHTMLOutsideTheFirstLineShapeKeepsMainsBytes), and htmlFirstLineExchangePath the node
+// exchange's writing of every row of the grid, of the tree after Enter and of every control
+// (TestTheExchangeKeepsMainsBytesForABlockThatOpensWithHTML). Both pins are main's bytes: -update
+// wrote them from main's writer, before Go's writer judged a first line, and a writer that changes
+// them changes a shape outside R1.
+var (
+	htmlFirstLineControlsMainPath = filepath.Join("testdata", "html-first-line-controls-main.json")
+	htmlFirstLineExchangePath     = filepath.Join("testdata", "html-first-line-exchange.json")
+)
+
+// htmlFirstLineNamedTree is a control of testdata/html-first-line.json: its name and its tree.
+type htmlFirstLineNamedTree struct {
+	name string
+	tree *Node
+}
+
+// readHTMLFirstLineControls reads the controls of testdata/html-first-line.json, the file
+// gen/compare-writers.ts reads, so that the pins hold the trees that file holds.
+func readHTMLFirstLineControls(t *testing.T) []htmlFirstLineNamedTree {
+	t.Helper()
+	raw, err := os.ReadFile(htmlFirstLineControlsPath)
+	if err != nil {
+		t.Fatalf("read %s: %v", htmlFirstLineControlsPath, err)
+	}
+	var file struct {
+		ComparisonFixtures []struct {
+			Name   string          `json:"name"`
+			PMJSON json.RawMessage `json:"pm_json"`
+		} `json:"comparisonFixtures"`
+	}
+	if err := json.Unmarshal(raw, &file); err != nil {
+		t.Fatalf("decode %s: %v", htmlFirstLineControlsPath, err)
+	}
+	if len(file.ComparisonFixtures) == 0 {
+		t.Fatalf("%s holds no control", htmlFirstLineControlsPath)
+	}
+	controls := make([]htmlFirstLineNamedTree, len(file.ComparisonFixtures))
+	for index, control := range file.ComparisonFixtures {
+		tree, err := FromJSON(control.PMJSON)
+		if err != nil {
+			t.Fatalf("%s: %s: %v", htmlFirstLineControlsPath, control.Name, err)
+		}
+		controls[index] = htmlFirstLineNamedTree{name: control.Name, tree: tree}
+	}
+	return controls
+}
+
+// htmlFirstLinePinsAgree holds encoded, the pins this build computes, to the committed file at
+// path, or writes it with -update. Where the two differ, differ reports each pin that differs, from
+// the committed file's bytes, and answers whether it reported any.
+func htmlFirstLinePinsAgree(t *testing.T, path string, encoded []byte, differ func(committed []byte) bool) {
+	t.Helper()
+	if *updateGoldens {
+		if err := os.WriteFile(path, encoded, 0o644); err != nil {
+			t.Fatalf("write %s: %v", path, err)
+		}
+		return
+	}
+	committed, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read %s: %v", path, err)
+	}
+	if !bytes.Equal(committed, encoded) && !differ(committed) {
+		t.Errorf("%s differs from what this build computes, though no pin in it does", path)
+	}
+}
+
+// htmlFirstLineControlPin is a control's pin: Go's writing of it at main, and Go's reading of that
+// writing (ParseWithBlockIDs, its block ids from a counter, so the pin holds no random id), or the
+// refusal it answered.
+type htmlFirstLineControlPin struct {
+	Name     string    `json:"name"`
+	Markdown string    `json:"markdown"`
+	Read     *jsonNode `json:"read,omitempty"`
+	Refusal  string    `json:"refusal,omitempty"`
+}
+
+// Every shape outside R1 that testdata/html-first-line.json holds keeps the bytes main's Go writer
+// wrote of it, and Go's reading or refusal of them (htmlFirstLineControlsMainPath): HTML in the
+// middle of a line and after a hard break, a value holding a line feed and one holding a carriage
+// return, a task item's first paragraph, an ATX heading of level 3 and a table cell opening with
+// each value the grid holds in every container, the one atom `<kbd>Ctrl</kbd>`, and each mark span
+// in the middle of a line. Render, RenderWithBlockOffsets and RenderWithLayout each write the
+// pinned bytes.
+func TestHTMLOutsideTheFirstLineShapeKeepsMainsBytes(t *testing.T) {
+	t.Parallel()
+	controls := readHTMLFirstLineControls(t)
+	pins := make([]htmlFirstLineControlPin, len(controls))
+	for index, control := range controls {
+		markdown, err := Render(control.tree)
+		if err != nil {
+			t.Errorf("%s: Go's Render: %v", control.name, err)
+		}
+		if offsets, _, err := RenderWithBlockOffsets(control.tree); err != nil || offsets != markdown {
+			t.Errorf("%s: RenderWithBlockOffsets writes %q (%v), and Render %q", control.name, offsets, err, markdown)
+		}
+		if layout, _, _, err := RenderWithLayout(control.tree); err != nil || layout != markdown {
+			t.Errorf("%s: RenderWithLayout writes %q (%v), and Render %q", control.name, layout, err, markdown)
+		}
+		pin := htmlFirstLineControlPin{Name: control.name, Markdown: markdown}
+		if read, err := ParseWithBlockIDs(markdown, counterBlockIDs()); err != nil {
+			pin.Refusal = err.Error()
+		} else {
+			pin.Read = read.toJSON()
+		}
+		pins[index] = pin
+	}
+	var encoded bytes.Buffer
+	encoded.WriteString("{\n  \"controls\": [\n")
+	encodeHardBreakGridLines(t, &encoded, pins)
+	encoded.WriteString("  ]\n}\n")
+	htmlFirstLinePinsAgree(t, htmlFirstLineControlsMainPath, encoded.Bytes(), func(committed []byte) bool {
+		var file struct {
+			Controls []htmlFirstLineControlPin `json:"controls"`
+		}
+		if err := json.Unmarshal(committed, &file); err != nil {
+			t.Fatalf("decode %s: %v", htmlFirstLineControlsMainPath, err)
+		}
+		pinned := make(map[string]htmlFirstLineControlPin, len(file.Controls))
+		for _, pin := range file.Controls {
+			pinned[pin.Name] = pin
+		}
+		reported := len(file.Controls) != len(pins)
+		if reported {
+			t.Errorf("%s pins %d controls, and %s holds %d", htmlFirstLineControlsMainPath, len(file.Controls), htmlFirstLineControlsPath, len(pins))
+		}
+		for _, pin := range pins {
+			was, found := pinned[pin.Name]
+			switch {
+			case !found:
+				t.Errorf("%s: %s pins no writing of it", pin.Name, htmlFirstLineControlsMainPath)
+			case was.Markdown != pin.Markdown:
+				t.Errorf("%s: Go writes %q, and main's writer wrote %q", pin.Name, pin.Markdown, was.Markdown)
+			case was.Refusal != pin.Refusal || !bytes.Equal(encodeHardBreakGridItem(t, was.Read), encodeHardBreakGridItem(t, pin.Read)):
+				t.Errorf("%s: Go reads %q as %s (refusal %q), and read it at main as %s (refusal %q)", pin.Name, pin.Markdown,
+					encodeHardBreakGridItem(t, pin.Read), pin.Refusal, encodeHardBreakGridItem(t, was.Read), was.Refusal)
+			default:
+				continue
+			}
+			reported = true
+		}
+		return reported
+	})
+}
+
+// htmlFirstLineExchangeGolden is testdata/html-first-line-exchange.json: the node exchange's writing
+// of the tree after Enter, and the digest (htmlFirstLineDigest) of its writing of each row of the
+// grid, over the row's followers in order, and of each control.
+type htmlFirstLineExchangeGolden struct {
+	Enter    string                       `json:"enter"`
+	Rows     []string                     `json:"rows"`
+	Controls []htmlFirstLineControlDigest `json:"controls"`
+}
+
+type htmlFirstLineControlDigest struct {
+	Name   string `json:"name"`
+	Digest string `json:"digest"`
+}
+
+// htmlFirstLineDigest names writings in a pin: the first eight bytes of the SHA-256 of the
+// writings, each ended by a U+0000, which no writing holds, in hex.
+func htmlFirstLineDigest(writings []string) string {
+	sum := sha256.New()
+	for _, writing := range writings {
+		sum.Write([]byte(writing))
+		sum.Write([]byte{0})
+	}
+	return hex.EncodeToString(sum.Sum(nil)[:8])
+}
+
+// htmlFirstLineExchange is the node exchange's writing of tree, under one header and one revision
+// for every block.
+func htmlFirstLineExchange(tree *Node) (string, error) {
+	return RenderExchange(tree, ExchangeHeader{Base: "base", Document: "document"}, func(string) string { return "revision" })
+}
+
+// The node exchange writes a paragraph's or a heading's inline body as main wrote it: the first-line
+// judgement runs in the canonical writers alone, and the exchange's writer is left to its own
+// issue. Every row of the grid, a paragraph and a heading of level 1 or 2 opening with each value
+// before each follower in every container, a task item's first paragraph among them, the tree
+// after Enter, and every control of testdata/html-first-line.json, a table cell among them, keep
+// the exchange main's writer wrote (htmlFirstLineExchangePath).
+func TestTheExchangeKeepsMainsBytesForABlockThatOpensWithHTML(t *testing.T) {
+	t.Parallel()
+	g := htmlFirstLineGrid(t)
+	golden := htmlFirstLineExchangeGolden{Rows: make([]string, len(g.rows))}
+	t.Run("rows", func(t *testing.T) {
+		for start := 0; start < len(g.rows); start += htmlFirstLineChunk {
+			end := min(start+htmlFirstLineChunk, len(g.rows))
+			t.Run(fmt.Sprintf("rows %d to %d", start+1, end), func(t *testing.T) {
+				t.Parallel()
+				for index := start; index < end; index++ {
+					row := g.rows[index]
+					var writings []string
+					for _, follower := range g.followersOf(row) {
+						exchange, err := htmlFirstLineExchange(g.rowTree(row, follower))
+						if err != nil {
+							t.Errorf("%s: RenderExchange: %v", g.rowName(row, follower), err)
+						}
+						writings = append(writings, exchange)
+					}
+					golden.Rows[index] = htmlFirstLineDigest(writings)
+				}
+			})
+		}
+	})
+	enter, err := htmlFirstLineExchange(g.enter)
+	if err != nil {
+		t.Errorf("the tree after Enter: RenderExchange: %v", err)
+	}
+	golden.Enter = enter
+	for _, control := range readHTMLFirstLineControls(t) {
+		exchange, err := htmlFirstLineExchange(control.tree)
+		if err != nil {
+			t.Errorf("%s: RenderExchange: %v", control.name, err)
+		}
+		golden.Controls = append(golden.Controls, htmlFirstLineControlDigest{Name: control.name, Digest: htmlFirstLineDigest([]string{exchange})})
+	}
+	var encoded bytes.Buffer
+	encoded.WriteString("{\n  \"enter\": ")
+	encoded.Write(encodeHardBreakGridItem(t, golden.Enter))
+	encoded.WriteString(",\n  \"rows\": [\n")
+	encodeHardBreakGridLines(t, &encoded, golden.Rows)
+	encoded.WriteString("  ],\n  \"controls\": [\n")
+	encodeHardBreakGridLines(t, &encoded, golden.Controls)
+	encoded.WriteString("  ]\n}\n")
+	htmlFirstLinePinsAgree(t, htmlFirstLineExchangePath, encoded.Bytes(), func(committed []byte) bool {
+		var pinned htmlFirstLineExchangeGolden
+		if err := json.Unmarshal(committed, &pinned); err != nil {
+			t.Fatalf("decode %s: %v", htmlFirstLineExchangePath, err)
+		}
+		reported := false
+		if pinned.Enter != golden.Enter {
+			t.Errorf("the tree after Enter: the exchange writes %q, and main's wrote %q", golden.Enter, pinned.Enter)
+			reported = true
+		}
+		if len(pinned.Rows) != len(golden.Rows) || len(pinned.Controls) != len(golden.Controls) {
+			t.Errorf("%s pins %d rows and %d controls, and the grid holds %d rows and %s %d controls", htmlFirstLineExchangePath,
+				len(pinned.Rows), len(pinned.Controls), len(golden.Rows), htmlFirstLineControlsPath, len(golden.Controls))
+			return true
+		}
+		for index, digest := range golden.Rows {
+			if row := g.rows[index]; digest != pinned.Rows[index] {
+				t.Errorf("row %d, %q %s: the exchange writes it otherwise than main's did", index+1, g.values[row.value].html, g.containers[row.container].name)
+				reported = true
+			}
+		}
+		for index, control := range golden.Controls {
+			if control != pinned.Controls[index] {
+				t.Errorf("%s: the exchange writes it otherwise than main's did", control.Name)
+				reported = true
+			}
+		}
+		return reported
+	})
 }
