@@ -340,6 +340,8 @@ go_test(
         "claims_sweep_test.go",
         "claims_to_refresh_test.go",
         "claims_trace_test.go",
+        "claude_plugin_layout_config_test.go",
+        "claude_plugin_layout_kind_live_test.go",
         "clean_session_stop_test.go",
         "cleared_link_read_test.go",
         "clonecredential_test.go",

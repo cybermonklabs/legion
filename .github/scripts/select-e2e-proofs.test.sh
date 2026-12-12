@@ -465,11 +465,32 @@ check "  no traceback" "$(is "$(contains "$out" Traceback)" false)"
 # The real data, through the real script: every hosted row of .github/e2e-scripts.json against the
 # scripts/e2e/ of this repository.
 #
-# The kind proofs that read the worker image of their own head (lib/kind-sandbox.sh's
-# kind_sandbox_worker_image, which names the image by HEAD's commit): each dispatch of one must
-# have its run build that image first, so each row carries head_worker_image true. The last case
-# below holds this list to what scripts/e2e/ calls.
-head_image_rows="automatic-upgrade-kind.sh cache-remake-kind.sh issue-pod-start-kind.sh issue-pod-start-small-kind.sh role-profile-kind.sh shared-clone-kind.sh shared-review-kind.sh"
+# Each scripts/e2e/*.sh that calls kind_sandbox_worker_image outside a comment, or that execs such
+# a script (issue-pod-start-small-kind.sh execs issue-pod-start-kind.sh --small), in name order.
+readers=$(python3 - "$script_dir/../../scripts/e2e" <<'PY'
+import pathlib
+import re
+import sys
+
+code = {
+    path.name: [line for line in path.read_text(encoding="utf-8").splitlines() if not line.lstrip().startswith("#")]
+    for path in pathlib.Path(sys.argv[1]).glob("*.sh")
+}
+readers = {name for name, lines in code.items()
+           if any(re.search(r"\bkind_sandbox_worker_image\b", line) for line in lines)}
+while True:
+    named = [re.compile(rf"(?<![\w.-]){re.escape(reader)}(?![\w.-])") for reader in readers]
+    more = {name for name, lines in code.items() if name not in readers
+            and any(re.search(r"\bexec\b", line) and any(n.search(line) for n in named) for line in lines)}
+    if not more:
+        break
+    readers |= more
+print(" ".join(sorted(readers)))
+PY
+)
+# Derive the head-image readers from the scripts, including wrappers that exec a reader.
+# The registry owns their metadata; no second copied list of proof names is kept here.
+head_image_rows=$readers
 hosted_scripts=$(python3 -c 'import json, pathlib, sys
 rows = json.loads(pathlib.Path(sys.argv[1]).read_text())["hosted"]
 print(" ".join(sorted(row["script"] for row in rows if not row.get("dispatch_only", False))))' "$script_dir/../e2e-scripts.json")
@@ -521,37 +542,5 @@ rows = {row["script"]: row for row in json.loads(pathlib.Path(sys.argv[1]).read_
 print(json.dumps(rows.get(sys.argv[2], {}).get("head_worker_image")))' "$script_dir/../e2e-scripts.json" "$name")
   check "the hosted row $name carries head_worker_image true" "$(is "$carried" true)"
 done
-# Each scripts/e2e/*.sh that calls kind_sandbox_worker_image outside a comment, or that execs such
-# a script (issue-pod-start-small-kind.sh execs issue-pod-start-kind.sh --small), in name order.
-readers=$(python3 - "$script_dir/../../scripts/e2e" <<'PY'
-import pathlib
-import re
-import sys
-
-code = {
-    path.name: [line for line in path.read_text(encoding="utf-8").splitlines() if not line.lstrip().startswith("#")]
-    for path in pathlib.Path(sys.argv[1]).glob("*.sh")
-}
-readers = {name for name, lines in code.items()
-           if any(re.search(r"\bkind_sandbox_worker_image\b", line) for line in lines)}
-while True:
-    named = [re.compile(rf"(?<![\w.-]){re.escape(reader)}(?![\w.-])") for reader in readers]
-    more = {name for name, lines in code.items() if name not in readers
-            and any(re.search(r"\bexec\b", line) and any(n.search(line) for n in named) for line in lines)}
-    if not more:
-        break
-    readers |= more
-print(" ".join(sorted(readers)))
-PY
-)
-for name in $readers; do
-  case " $head_image_rows " in
-    *" $name "*) listed=true ;;
-    *) listed=false ;;
-  esac
-  check "scripts/e2e/$name reads its own head's worker image and is one of them (if not, add it to the list and give its row head_worker_image true)" \
-    "$listed"
-done
-check "and the scan of scripts/e2e/ finds each of them, so it reads what they call" "$(is "$readers" "$head_image_rows")"
 
 summary "select-e2e-proofs.sh"

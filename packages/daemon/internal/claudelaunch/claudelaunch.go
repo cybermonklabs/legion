@@ -28,9 +28,9 @@ import (
 
 // Paths are the absolute paths a Claude Code agent command names, each resolved by the caller: the
 // `legion` executable whose claude-bridge subcommand runs the worker's turns, the `claude`
-// executable it runs, and the claude-envoy plugin's package root, whose `legion/roles/<role>/`
-// directories hold the generated plugins of each role (RolePluginDirs) and whose
-// `dist/envoy-channel.js` is the MCP server every worker runs (MCPConfig).
+// executable it runs, and the claude-envoy plugin's package root. Current images hold generated
+// plugins under `legion/roles/<role>/` (RolePluginDirs); older images hold one `legion/` plugin.
+// The root's `dist/envoy-channel.js` is the MCP server every worker runs (MCPConfig).
 type Paths struct {
 	Legion, Claude, PluginDir string
 }
@@ -66,8 +66,8 @@ func rolePluginDir(pluginDir string, row claim.Role, plugin string) string {
 	return filepath.Join(pluginDir, "legion", "roles", string(row), plugin)
 }
 
-// PluginFiles are the slash-separated files every Claude launch needs under the plugin root:
-// the channel server and every role plugin's manifest.
+// PluginFiles are the slash-separated files a current Claude image must hold under the plugin
+// root: the channel server and every role plugin's manifest.
 func PluginFiles() []string {
 	files := []string{"dist/envoy-channel.js"}
 	for _, role := range claim.Roles {
@@ -92,8 +92,10 @@ type Args struct {
 	Model      string
 }
 
-// Argv is the agent command a Legion phase worker's Claude Code runs under: `legion claude-bridge`
-// around `claude -p` in stream-json both ways, re-emitting each user message it takes from stdin
+// Argv is the current-layout agent command a Legion phase worker's Claude Code runs under.
+// Tmux uses it directly; sandbox launch selects it or LegacyArgv from the worker's files after
+// setup. Both run `legion claude-bridge` around `claude -p` in stream-json both ways, re-emitting
+// each user message taken from stdin
 // (`--replay-user-messages`, which is how the bridge answers an Envoy delivery once Claude Code
 // has taken it), with its thinking summarized rather than withheld
 // (`--thinking-display summarized`, so a worker's thinking reaches the pane and the Agents page
@@ -113,6 +115,16 @@ type Args struct {
 // system prompt file not found"), measured on 2.1.310, the worker image's pin
 // (docker/claude-code), and on 2.1.311, `.claude-code-pin`'s.
 func Argv(paths Paths, args Args) []string {
+	return argv(paths, args, false)
+}
+
+// LegacyArgv is Argv with only the root and its legion/ plugin, as older worker images carry.
+// The sandbox selector uses it only when the current role's manifest is absent.
+func LegacyArgv(paths Paths, args Args) []string {
+	return argv(paths, args, true)
+}
+
+func argv(paths Paths, args Args, legacy bool) []string {
 	flag := "--session-id"
 	if args.Resume {
 		flag = "--resume"
@@ -126,13 +138,15 @@ func Argv(paths Paths, args Args) []string {
 		"--strict-mcp-config", "--mcp-config", args.MCPConfig,
 		"--plugin-dir", paths.PluginDir,
 	}
-	if claim.IsDeploymentRole(args.Role) {
+	if legacy {
+		argv = append(argv, "--plugin-dir", filepath.Join(paths.PluginDir, "legion"))
+	} else if claim.IsDeploymentRole(args.Role) {
 		// Deployment roles have no generated row. The implementer's Legion plugin preserves the
 		// phase hooks and task agents without loading another role's community skills.
 		argv = append(argv, "--plugin-dir", rolePluginDir(paths.PluginDir, claim.RoleImplementer, "legion"))
 	} else {
-		for _, dir := range RolePluginDirs(paths.PluginDir, args.Role) {
-			argv = append(argv, "--plugin-dir", dir)
+		for _, plugin := range rolePlugins {
+			argv = append(argv, "--plugin-dir", rolePluginDir(paths.PluginDir, args.Role, plugin))
 		}
 	}
 	if args.Model != "" {

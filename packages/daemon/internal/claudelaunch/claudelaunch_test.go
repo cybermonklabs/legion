@@ -46,6 +46,46 @@ func TestArgv(t *testing.T) {
 	}
 }
 
+// An older image loads only its Envoy root and Legion plugin, for built-in and
+// deployment roles alike. All other bridge words stay the current launch's.
+func TestLegacyArgv(t *testing.T) {
+	t.Parallel()
+	const session = "11111111-2222-4333-8444-555555555555"
+	for _, role := range []claim.Role{claim.RoleTester, "custom-checker"} {
+		for _, resume := range []bool{false, true} {
+			for _, model := range []string{"", "checker-model"} {
+				flag := "--session-id"
+				if resume {
+					flag = "--resume"
+				}
+				t.Run(string(role)+"/"+flag+"/"+model, func(t *testing.T) {
+					got := LegacyArgv(testPaths, Args{
+						Role: role, MCPConfig: "/state/claude-mcp.json", Session: session,
+						Resume: resume, PromptFile: "/state/system-prompt.md", Model: model,
+					})
+					want := []string{
+						"/opt/legion/bin/legion", "claude-bridge", "--", "/usr/local/bin/claude",
+						"-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose",
+						"--replay-user-messages",
+						"--thinking-display", "summarized",
+						"--permission-mode", "bypassPermissions",
+						"--strict-mcp-config", "--mcp-config", "/state/claude-mcp.json",
+						"--plugin-dir", "/opt/legion/claude-envoy",
+						"--plugin-dir", "/opt/legion/claude-envoy/legion",
+					}
+					if model != "" {
+						want = append(want, "--model", model)
+					}
+					want = append(want, flag, session, "--append-system-prompt-file", "/state/system-prompt.md")
+					if !slices.Equal(got, want) {
+						t.Errorf("legacy argv = %q, want %q", got, want)
+					}
+				})
+			}
+		}
+	}
+}
+
 // A role whose spec names a model runs it on Claude Code: the command names `--model <model>`.
 func TestClaudeCodeRunsADeploymentRoleWithItsModel(t *testing.T) {
 	got := Argv(testPaths, Args{Role: claim.RoleTester, MCPConfig: "/state/claude-mcp.json", Session: "11111111-2222-4333-8444-555555555555",

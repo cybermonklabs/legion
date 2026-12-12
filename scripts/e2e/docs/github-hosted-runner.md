@@ -39,6 +39,8 @@ The job sets the evidence variable of the script it runs, as `.github/e2e-script
 
 - `CLAIM_COMPACTION_EVIDENCE_DIR`
 
+- `CLAUDE_PLUGIN_LAYOUT_KIND_EVIDENCE_DIR`
+
 - `CONFLICT_ACCEPTING_EVIDENCE_DIR`
 
 - `CONFLICT_MERGER_EVIDENCE_DIR`
