@@ -50,6 +50,16 @@ func (m *modernOpsNoStream) Update(ctx context.Context, key string, value []byte
 	return m.KeyValue.Update(ctx, key, value, last)
 }
 
+func (m *modernOpsNoStream) Delete(ctx context.Context, key string, opts ...jetstream.KVDeleteOpt) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if m.rejectFirst("Delete") {
+		return jetstream.ErrNoStreamResponse
+	}
+	return m.KeyValue.Delete(ctx, key, opts...)
+}
+
 func modernNoStreamBucket(t *testing.T, bucket string, opts ...ConnectOption) KeyValue {
 	t.Helper()
 	base := withinBucket(t, testnats.URL(t), bucket, func(config *nats.KeyValueConfig) {
@@ -180,4 +190,51 @@ func TestAnUpdateWithinNoStreamTookIsSentAgainWithItsLastRevision(t *testing.T) 
 		t.Fatalf("L1 UpdateWithin last: retry must retain the stale nonzero revision and leave the current value/revision: revision %d, conflict %v, sends %d, entry %v, read %v", conflictRevision, conflict, conflictFault.sends, kept, keptErr)
 	}
 	modernNoStreamSentinel(t, base)
+}
+
+// A counting handle's UpdateWithin whose first send no stream takes and whose second lands counts
+// both sends on its series, the one no stream took and the one sent again, and stores its value
+// once. The same update through a handle given no series (CountingSends(nil)) counts nothing, and
+// is sent again and stored the same.
+func TestACountingHandleCountsEachSendOfAnUpdateNoStreamTook(t *testing.T) {
+	t.Parallel()
+	base := modernNoStreamBucket(t, "kv_within_no_stream_counted")
+	for _, row := range []struct {
+		name    string
+		key     string
+		counted bool
+		want    int64
+	}{
+		{"counted", "counted.series", true, 2},
+		{"no counter", "counted.none", false, 0},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			key := row.key
+			const value = "updated"
+			current := modernNoStreamSeed(t, base, key, "current")
+			faulted, fault := modernNoStreamHandle(base, "Update")
+			series := &sentCount{}
+			var sent Sent
+			if row.counted {
+				sent = series
+			}
+			ctx := testwait.Context(t)
+			revision, writeErr := faulted.CountingSends(sent).UpdateWithin(ctx, key, []byte(value), current)
+			entry, readErr := base.Legacy().Get(key)
+			if revision != current+1 || writeErr != nil || !modernNoStreamEntry(entry, readErr, base.Bucket(), key, value, revision) {
+				t.Fatalf("UpdateWithin sent again must store its value at the returned revision: revision %d, write %v, sends %d, entry %v, read %v", revision, writeErr, fault.sends, entry, readErr)
+			}
+			if fault.sends != 2 {
+				t.Fatalf("UpdateWithin must drop one modern call and delegate its retry: sends %d, want 2", fault.sends)
+			}
+			if got := series.count.Load(); got != row.want {
+				t.Fatalf("the series counted %d sends of the update, want %d: the send no stream took and the send that landed", got, row.want)
+			}
+			history, err := base.ReadHistory(ctx, key)
+			if err != nil || len(history) != 2 {
+				t.Fatalf("the key holds %d entries (%v), want the seed and the one update that landed", len(history), err)
+			}
+			modernNoStreamSentinel(t, base)
+		})
+	}
 }

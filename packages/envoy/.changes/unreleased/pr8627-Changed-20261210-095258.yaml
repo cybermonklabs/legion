@@ -15,7 +15,9 @@ body: |-
   listener that answers the session runs its next registration in full. New counters:
   `envoy_listener_registrations_total{path}`, `envoy_listener_full_registration_writes_total{bucket}`,
   `envoy_listener_record_writes_total{term}`, `envoy_edge_session_writes_total{kind}`,
-  `envoy_known_session_reap_writes_total` and `envoy_session_consumer_repair_rewrites_total`.
+  `envoy_known_session_reap_writes_total` and `envoy_session_consumer_repair_rewrites_total`. Each
+  write counter, and each of the production check's write counters, counts every send of a write
+  or delete, including each send again of one no stream took.
 time: 2026-12-10T09:52:58Z
 custom:
     Issue: pr8627

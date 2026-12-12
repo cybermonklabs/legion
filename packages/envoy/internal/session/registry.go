@@ -1205,17 +1205,15 @@ func (r *SessionRegistry) writeEntryAt(ctx context.Context, kv bus.KeyValue, epo
 // by one compare-and-swap at revision through kv, waiting no longer than ctx (bus.BoundedOn) and
 // sent under it (bus.KeyValue.UpdateWithin), so no part of it is sent once ctx has ended, while the
 // lag of a deadline's timer stays under 100 ms, and puts entry in the copy through epoch once it
-// lands (kvwatch.Copy.Put). The attempt is counted on sent as it is sent, before its answer and
-// whether or not one comes, unless kv refuses the key before sending anything
-// (bus.KeyValue.RefusesWrite), as kvchunk counts a record's writes; a nil sent counts nothing.
+// lands (kvwatch.Copy.Put). It is sent through kv counting on sent (bus.KeyValue.CountingSends),
+// so each send of it is counted the moment it goes out, each send again of one no stream took
+// included, before its answer and whether or not one comes, as kvchunk counts a record's writes;
+// a key kv refuses before sending anything counts nothing, and a nil sent counts nothing.
 // answered is bus.BoundedOn's: false for a send ctx or the loss of its connection ended before its
 // answer came, which may still land.
 func (r *SessionRegistry) updateEntry(ctx context.Context, kv bus.KeyValue, epoch uint64, sessionID string, entry SessionEntry, value []byte, revision uint64, sent bus.Sent) (written uint64, answered bool, err error) {
 	written, answered, err = bus.BoundedOn(ctx, kv, func() (uint64, error) {
-		if sent != nil && kv.RefusesWrite(sessionID) == nil {
-			sent.Inc()
-		}
-		return kv.UpdateWithin(ctx, sessionID, value, revision)
+		return kv.CountingSends(sent).UpdateWithin(ctx, sessionID, value, revision)
 	})
 	if err != nil {
 		return 0, answered, err

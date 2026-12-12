@@ -324,9 +324,10 @@ func TestADeleteAtReadDeletesACopyAtItsTrueSequence(t *testing.T) {
 	}
 }
 
-type deleteSentCount struct{ count atomic.Int64 }
+// sentCount is a Sent that counts each send a handle counts on it.
+type sentCount struct{ count atomic.Int64 }
 
-func (c *deleteSentCount) Inc(...[2]string) { c.count.Add(1) }
+func (c *sentCount) Inc(...[2]string) { c.count.Add(1) }
 
 func TestADeleteAtReadCountsEachDeleteItSends(t *testing.T) {
 	t.Parallel()
@@ -342,6 +343,9 @@ func TestADeleteAtReadCountsEachDeleteItSends(t *testing.T) {
 		{"delete bound refused key", 0},
 		{"key alphabet refused", 0},
 		{"direct fenced delete", 1},
+		// DeleteAt's fenced delete, answered "no response from stream" once and sent again, counts
+		// the send no stream took and the send that lands.
+		{"fenced delete no stream took once", 2},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			const bucket = "delete_sent_counts"
@@ -380,6 +384,12 @@ func TestADeleteAtReadCountsEachDeleteItSends(t *testing.T) {
 				copying = &copyingOnDelete{KeyValue: kv.Legacy(), t: t, conn: kv.Streams().Conn(), bucket: bucket, source: "ses_source"}
 				deleting = NewKeyValue(copying, copying.watching(kv.WatchHandle()), kv.Streams())
 			}
+			var noStream *modernOpsNoStream
+			if row.name == "fenced delete no stream took once" {
+				// The fault answers the first fenced delete itself and sends nothing, and hands the
+				// delete DeleteAt sends again to the bucket.
+				deleting, noStream = modernNoStreamHandle(kv, "Delete")
+			}
 			observer := testnats.Connect(t, url)
 			var received atomic.Int64
 			if _, err := observer.Subscribe("$KV."+bucket+".>", func(message *nats.Msg) {
@@ -392,9 +402,9 @@ func TestADeleteAtReadCountsEachDeleteItSends(t *testing.T) {
 			if err := observer.FlushWithContext(testwait.Context(t)); err != nil {
 				t.Fatal(err)
 			}
-			sent := &deleteSentCount{}
+			sent := &sentCount{}
 			var err error
-			if row.name == "direct fenced delete" {
+			if row.name == "direct fenced delete" || noStream != nil {
 				_, err = deleting.DeleteAt(testwait.Context(t), key, revision, sent)
 			} else {
 				_, err = deleting.DeleteAtRead(testwait.Context(t), key, sent)
@@ -412,11 +422,24 @@ func TestADeleteAtReadCountsEachDeleteItSends(t *testing.T) {
 				t.Fatal(err)
 			}
 			testwait.Receive(t, "the server's delete observations to finish", delivered)
-			if got := received.Load(); got != row.want {
-				t.Errorf("server received %d deletes, want %d", got, row.want)
+			// A send the fault answered itself reached no server, and is counted all the same.
+			var unsent int64
+			if noStream != nil {
+				unsent = 1
 			}
-			if got := sent.count.Load(); got != row.want || got != received.Load() {
-				t.Errorf("sent counter = %d, want %d deletes received by the server (server received %d)", got, row.want, received.Load())
+			if got := received.Load(); got != row.want-unsent {
+				t.Errorf("server received %d deletes, want %d", got, row.want-unsent)
+			}
+			if got := sent.count.Load(); got != row.want || got != received.Load()+unsent {
+				t.Errorf("sent counter = %d, want %d: the deletes received by the server (%d) and the %d sends no stream took", got, row.want, received.Load(), unsent)
+			}
+			if noStream != nil {
+				if noStream.sends != 2 {
+					t.Errorf("the fault was handed %d fenced deletes, want the one no stream took and the one sent again", noStream.sends)
+				}
+				if _, err := kv.Get(key); !errors.Is(err, nats.ErrKeyNotFound) {
+					t.Errorf("Get(%s) after the delete sent again = %v, want %v", key, err, nats.ErrKeyNotFound)
+				}
 			}
 			if copying != nil && copying.deletes != 2 {
 				t.Errorf("fallback made %d delete calls, want a refused fenced delete and its fallback", copying.deletes)

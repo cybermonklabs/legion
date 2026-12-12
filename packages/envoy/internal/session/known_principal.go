@@ -301,7 +301,7 @@ func (s *KnownSessions) clearPrincipal(ctx context.Context, watcher *kvwatch.Wat
 	if err != nil {
 		return 0, err
 	}
-	written, err := s.writeRecord(ctx, watcher, kv, epoch, sessionID, record, buf, unknown, layout, func(ctx context.Context, value []byte) (uint64, error) {
+	written, err := s.writeRecord(ctx, watcher, kv, epoch, sessionID, record, buf, unknown, layout, func(ctx context.Context, kv bus.KeyValue, value []byte) (uint64, error) {
 		return kv.UpdateWithin(ctx, sessionID, value, stored.Revision)
 	}, sent)
 	if err != nil {

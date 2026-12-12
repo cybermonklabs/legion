@@ -1089,7 +1089,7 @@ func (s *KnownSessions) writeWithin(ctx context.Context, record KnownSession, th
 	}
 	kv, epoch := watcher.Handle()
 	if admission != nil {
-		written, err := s.writeRecord(ctx, watcher, kv, epoch, record.SessionID, record, buf, unknown, held.stored(), func(ctx context.Context, value []byte) (uint64, error) {
+		written, err := s.writeRecord(ctx, watcher, kv, epoch, record.SessionID, record, buf, unknown, held.stored(), func(ctx context.Context, kv bus.KeyValue, value []byte) (uint64, error) {
 			return kv.UpdateWithin(ctx, record.SessionID, value, admission.revision)
 		}, sent)
 		if err != nil {
@@ -1110,7 +1110,7 @@ func (s *KnownSessions) writeWithin(ctx context.Context, record KnownSession, th
 		if buf, err = store.EncodeKeeping(record, unknown); err != nil {
 			return err
 		}
-		head := func(ctx context.Context, value []byte) (uint64, error) {
+		head := func(ctx context.Context, kv bus.KeyValue, value []byte) (uint64, error) {
 			if stored.Kind == bus.LeaderAbsent {
 				return kv.CreateWithin(ctx, record.SessionID, value)
 			}
@@ -1131,16 +1131,16 @@ func (s *KnownSessions) writeWithin(ctx context.Context, record KnownSession, th
 }
 
 // writeRecord writes record, encoded as buf, under key through kv with head, the write of the
-// record's head - a compare-and-swap, or a put (kvchunk.Write) - sent under the context
-// kvchunk.Write hands it, ctx, and replaced the layout of the record head replaces, and puts a
-// record the bucket stored in the copy, with unknown, the keys of it this build does not name that
-// buf carries (store.EncodeKeeping). A head the bucket refused as a compare-and-swap another write
-// beat stores nothing, and is Written.Stored false with no error. sent counts each bucket write the
-// write sends (kvchunk.Sent): each caller passes its own caller's series, and the sweep's touch its
-// Refreshes counter.
+// record's head - a compare-and-swap, or a put (kvchunk.Write) - sent under the context and through
+// the handle kvchunk.Write hands it, ctx and kv counting on sent, and replaced the layout of the
+// record head replaces, and puts a record the bucket stored in the copy, with unknown, the keys of
+// it this build does not name that buf carries (store.EncodeKeeping). A head the bucket refused as
+// a compare-and-swap another write beat stores nothing, and is Written.Stored false with no error.
+// sent counts each send of each bucket write the write sends (kvchunk.Sent): each caller passes its
+// own caller's series, and the sweep's touch its Refreshes counter.
 // key is separate from the record's SessionID so a touch keeps a copied record's stored fields.
 func (s *KnownSessions) writeRecord(ctx context.Context, watcher *kvwatch.Watcher, kv bus.KeyValue, epoch uint64, key string, record KnownSession, buf []byte,
-	unknown map[string]json.RawMessage, replaced kvchunk.Layout, head func(ctx context.Context, value []byte) (uint64, error), sent kvchunk.Sent) (kvchunk.Written, error) {
+	unknown map[string]json.RawMessage, replaced kvchunk.Layout, head func(ctx context.Context, kv bus.KeyValue, value []byte) (uint64, error), sent kvchunk.Sent) (kvchunk.Written, error) {
 	// A chunked record's manifest carries the record with the topics it can fit in place of its
 	// full list (store.ChunkedRecordView), which a listener of an earlier build reads as this
 	// session: such a listener does not join chunks, and would otherwise know nothing of a
@@ -1547,7 +1547,7 @@ func (s *KnownSessions) rewriteLastSeen(ctx context.Context, watcher *kvwatch.Wa
 	if err != nil {
 		return kvchunk.Written{}, false, err
 	}
-	written, err = s.writeRecord(ctx, watcher, kv, epoch, sessionID, record, buf, unknown, layout, func(ctx context.Context, value []byte) (uint64, error) {
+	written, err = s.writeRecord(ctx, watcher, kv, epoch, sessionID, record, buf, unknown, layout, func(ctx context.Context, kv bus.KeyValue, value []byte) (uint64, error) {
 		return kv.UpdateWithin(ctx, sessionID, value, revision)
 	}, sent)
 	return written, true, err

@@ -159,7 +159,7 @@ func (r *Registry) putInterestAt(ctx context.Context, sessionID string, row Inte
 			return json.Marshal(seen)
 		})
 	}
-	written, err := kvchunk.Write(ctx, kv, sessionID, record, view, replaced, func(ctx context.Context, head []byte) (uint64, error) {
+	written, err := kvchunk.Write(ctx, kv, sessionID, record, view, replaced, func(ctx context.Context, kv bus.KeyValue, head []byte) (uint64, error) {
 		return kv.UpdateWithin(ctx, sessionID, head, revision)
 	}, r.now, r.logger(), interestRecord, sent)
 	return written, epoch, err

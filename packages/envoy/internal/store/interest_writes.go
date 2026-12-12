@@ -29,9 +29,10 @@ import (
 // chunks are left to the reaper's collection. A record the read found absent is left alone, delete
 // and all, so a registration that stored the session's row between that read and this delete keeps
 // it; the cache is brought in line with the bucket either way (reconcileDeleted). sent counts each
-// delete it sends as it is sent: the row's - none for a key the read found absent or holding a
-// marker, two where the delete's fallback takes a record the server wrote (DeleteAtRead) - and each
-// chunk's (deleteChunks); nil counts none.
+// send of each delete it sends as it is sent: the row's - one, none for a key the read found absent
+// or holding a marker, one more where the delete's fallback takes a record the server wrote, and
+// one more for each send again of a delete no stream took (DeleteAtRead) - and each chunk's
+// (deleteChunks); nil counts none.
 func (r *Registry) deleteInterest(ctx context.Context, sessionID string, sent kvchunk.Sent) error {
 	// The fence read before the delete is the bucket's this handle reaches only when the read under
 	// way began in its epoch (kvwatch.Copy.FenceFor).
@@ -78,9 +79,10 @@ func rowOf(sessionID string) func(value []byte) bool {
 // of a deadline's timer stays under 100 ms. A delete ctx abandoned once sent may still land after
 // this answer, and that is safe: it deletes the one revision it names, so a write that landed
 // since is kept, and the chunks of the record it deleted are left to the reaper's collection.
-// sent counts each delete it sends, the row's inside its bus.BoundedOn call once the handle's own
-// preflight takes the key (kvchunk.SentDelete) and each chunk's: the reaper's delete passes its
-// Deleted counter, and a removal that empties a row its caller's series (removeInterestTopics).
+// sent counts each delete it sends, the row's through kv counting on it
+// (bus.KeyValue.CountingSends), each send again of one no stream took included, and each chunk's:
+// the reaper's delete passes its Deleted counter, and a removal that empties a row its caller's
+// series (removeInterestTopics).
 //
 // A revision of 0 fences nothing - nats.go sends no expected-last-sequence header for it, so the
 // bucket would take the delete over whatever it holds - and names no row a caller read, since a
@@ -93,8 +95,7 @@ func (r *Registry) deleteInterestAt(ctx context.Context, sessionID string, revis
 	}
 	kv, epoch := r.watcher.Handle()
 	_, answered, err := bus.BoundedOn(ctx, kv, func() (struct{}, error) {
-		kvchunk.SentDelete(sent, kv, sessionID)
-		return struct{}{}, kv.DeleteWithin(ctx, sessionID, jetstream.LastRevision(revision))
+		return struct{}{}, kv.CountingSends(sent).DeleteWithin(ctx, sessionID, jetstream.LastRevision(revision))
 	})
 	if !answered {
 		return false, fmt.Errorf("delete %s's interest record at revision %d: %w", sessionID, revision, err)
