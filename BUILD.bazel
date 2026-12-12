@@ -609,6 +609,19 @@ filegroup(
     ],
 )
 
+# The scratch host-input controls evaluate only the router and its three owning workflows.
+# keep
+filegroup(
+    name = "host_input_capture_workflows",
+    srcs = [
+        ".github/workflows/ci-job-daemon-go.yaml",
+        ".github/workflows/ci-job-sessions-script.yaml",
+        ".github/workflows/ci.yaml",
+        ".github/workflows/docs-site.yaml",
+    ],
+    visibility = ["//.github/scripts:__pkg__"],
+)
+
 # Each Bazel test caller hashes its own workflow, not the full github_workflows filegroup.
 # keep
 exports_files(

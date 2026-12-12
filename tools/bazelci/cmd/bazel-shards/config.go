@@ -9,7 +9,7 @@ import (
 // eventScope preserves existing specialized dispatches. A train is an ordinary
 // workflow_dispatch and therefore has the full population unless its real inputs request one
 // of these existing single-purpose modes. No event is forged to obtain a broader plan.
-func eventScope(event, path string) (only string, deep bool, err error) {
+func eventScope(event, path string, hostInputsCapture bool) (only string, deep bool, err error) {
 	if event != "workflow_dispatch" {
 		return "", false, nil
 	}
@@ -25,6 +25,11 @@ func eventScope(event, path string) (only string, deep bool, err error) {
 	}
 	if labels, ok := payload.Inputs["as-pull-request-labels"]; ok && fmt.Sprint(labels) != "" {
 		return "", false, fmt.Errorf("label-based dispatch admission is retired")
+	}
+	if hostInputsCapture {
+		if err := validateHostInputsInputs(payload.Inputs); err != nil {
+			return "", false, err
+		}
 	}
 	if previous, ok := payload.Inputs["two-builds-previous"]; ok && fmt.Sprint(previous) != "" {
 		only = "dispatch-two-builds"

@@ -34,13 +34,20 @@ bun_script_test(
 # with the job's own), the six commands' go_srcs (each command's whole Go closure, with no binary
 # compiled, since Bazel runs none), and the files of other packages the generator and the
 # screenshot harness read.
+# Scratch-only observation wraps the complete native media command, not Chromium's launch:
+# Playwright still chooses its default payload and options. The narrow helper data also carries
+# process-tree.sh for the in-trace child's existing PID/start-ticks handoff.
 step_test(
     name = "build",
     timeout = "eternal",
     command = [
         "bash",
         "-c",
-        "(cd packages/dispatch && bun run build:web) && bun run docs:media && bun run docs:build && " +
+        "(cd packages/dispatch && bun run build:web) && " +
+        "python3 -B .github/scripts/host_inputs.py run --phase docs-media " +
+        "--tree scripts/e2e/lib/process-tree.sh " +
+        "--out \"$$TEST_UNDECLARED_OUTPUTS_DIR/host-inputs/docs-media.json\" " +
+        "--context-dir \"$$TEST_TMPDIR\" -- bun run docs:media && bun run docs:build && " +
         "ls -l docs/site/dist/THIRD_PARTY_NOTICES.txt",
     ],
     data = glob(
@@ -55,6 +62,7 @@ step_test(
         "//:bun_install_inputs",
         "//:deploy_kubernetes",
         "//.github/scripts:repo-paths.sh",
+        "//.github/scripts:host_input_capture",
         "//:go_work",
         "//packages/contracts:api_documents",
         "//packages/dispatch:build_inputs",
@@ -71,6 +79,7 @@ step_test(
         "//scripts/e2e/lib:held-port.py",
         "//skills:tree",
     ],
+    env_inherit = ["LEGION_HOST_INPUTS_CAPTURE"],
     tags = [
         "no-sandbox",
         "requires-network",

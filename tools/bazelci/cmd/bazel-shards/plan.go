@@ -55,18 +55,20 @@ type comparison struct {
 }
 
 type shardPlan struct {
-	Schema            int                         `json:"schema"`
-	SelectionComplete bool                        `json:"selection_complete"`
-	PlacementError    string                      `json:"placement_error,omitempty"`
-	Head              string                      `json:"head"`
-	Event             string                      `json:"event"`
-	Profile           string                      `json:"profile"`
-	Scope             string                      `json:"scope,omitempty"`
-	RunID             string                      `json:"run_id"`
-	Attempt           string                      `json:"run_attempt"`
-	CIBaseSHA         string                      `json:"ci_base_sha,omitempty"`
-	Comparison        *comparison                 `json:"comparison,omitempty"`
-	RegistryMode      string                      `json:"registry_mode"`
+	Schema            int         `json:"schema"`
+	SelectionComplete bool        `json:"selection_complete"`
+	PlacementError    string      `json:"placement_error,omitempty"`
+	Head              string      `json:"head"`
+	Event             string      `json:"event"`
+	Profile           string      `json:"profile"`
+	Scope             string      `json:"scope,omitempty"`
+	RunID             string      `json:"run_id"`
+	Attempt           string      `json:"run_attempt"`
+	CIBaseSHA         string      `json:"ci_base_sha,omitempty"`
+	Comparison        *comparison `json:"comparison,omitempty"`
+	RegistryMode      string      `json:"registry_mode"`
+	// Scratch instrumentation is part of the persisted plan and its existing SHA-bound identity.
+	HostInputsCapture bool                        `json:"host_inputs_capture,omitempty"`
 	Entries           []entry                     `json:"entries"`
 	Outputs           map[string]string           `json:"outputs"`
 	Requested         map[string]map[string][]int `json:"requested"`
@@ -106,12 +108,12 @@ type dependencies struct {
 }
 
 type planOptions struct {
-	root, base, head, event, mode string
-	noBase, quality               bool
-	only                          string
-	deep                          bool
-	reached                       map[string]bool
-	changedWorkflows              map[string]bool
+	root, base, head, event, mode      string
+	noBase, quality, hostInputsCapture bool
+	only                               string
+	deep                               bool
+	reached                            map[string]bool
+	changedWorkflows                   map[string]bool
 }
 
 func gitOutput(root string, args ...string) (string, error) {
@@ -142,7 +144,14 @@ func runPlan(args []string, stdout, stderr io.Writer, d dependencies) int {
 	if err := flags.Parse(args); err != nil {
 		return 2
 	}
-	only, deep, scopeErr := eventScope(*event, *eventPath)
+	// The workflow passes its typed dispatch input here; eventScope reads other inputs once.
+	capture, captureErr := hostInputsRequested(os.Getenv("GITHUB_EVENT_NAME"), os.Getenv("GITHUB_REF"),
+		os.Getenv("LEGION_HOST_INPUTS_CAPTURE_MODE"))
+	if captureErr != nil {
+		fmt.Fprintln(stderr, captureErr)
+		return 1
+	}
+	only, deep, scopeErr := eventScope(*event, *eventPath, capture)
 	if scopeErr != nil {
 		fmt.Fprintln(stderr, scopeErr)
 		return 2
@@ -180,7 +189,7 @@ func runPlan(args []string, stdout, stderr io.Writer, d dependencies) int {
 	if d.query == nil {
 		d.query = func(expression string) ([]target, error) { return bazelQuery(*bazel, *root, scratch, expression) }
 	}
-	opts := planOptions{root: *root, base: resolvedBase, head: head, event: *event, mode: *mode, noBase: *noBase, quality: *quality, only: only, deep: deep}
+	opts := planOptions{root: *root, base: resolvedBase, head: head, event: *event, mode: *mode, noBase: *noBase, quality: *quality, hostInputsCapture: capture, only: only, deep: deep}
 	// Only pull requests use graph reach. Groups and workflow_dispatch trains request the full
 	// required eligible population; their actual comparison base still reaches history readers.
 	if (*event == "pull_request" || *quality) && !*noBase {
@@ -231,6 +240,14 @@ func runPlan(args []string, stdout, stderr io.Writer, d dependencies) int {
 			err = p.applyPlacement()
 		}
 	}
+	// Scratch admission precedes the normal writer: no consumer can list unmasked labels.
+	if err == nil && capture {
+		if placementErr != nil {
+			err = fmt.Errorf("host-input capture requires successful native placement: %w", placementErr)
+		} else {
+			err = prepareHostInputs(p, file)
+		}
+	}
 	if err == nil {
 		err = writePlan(fromWorkingDirectory(*out), p)
 	}
@@ -265,7 +282,7 @@ func share(labels []string, legs, leg int) []string {
 }
 
 func plan(file *configurations.File, opts planOptions, d dependencies) (*shardPlan, error) {
-	p := &shardPlan{Schema: planSchema, Head: opts.head, Event: opts.event, RunID: os.Getenv("GITHUB_RUN_ID"), Attempt: os.Getenv("GITHUB_RUN_ATTEMPT"), CIBaseSHA: opts.base, RegistryMode: opts.mode, Entries: []entry{}, Outputs: map[string]string{}}
+	p := &shardPlan{Schema: planSchema, Head: opts.head, Event: opts.event, RunID: os.Getenv("GITHUB_RUN_ID"), Attempt: os.Getenv("GITHUB_RUN_ATTEMPT"), CIBaseSHA: opts.base, RegistryMode: opts.mode, HostInputsCapture: opts.hostInputsCapture, Entries: []entry{}, Outputs: map[string]string{}}
 	p.Profile = "full"
 	if opts.event == "pull_request" || opts.quality {
 		p.Profile = "pull-request"
@@ -366,15 +383,15 @@ func plan(file *configurations.File, opts planOptions, d dependencies) (*shardPl
 				units[caller][unit] = append(units[caller][unit], i+1)
 			}
 		}
-		output := callerOutput(caller)
+		output, unitOutput := unitOutputs(caller, unit)
 		if p.Outputs[output] == "" {
 			p.Outputs[output] = "false"
 		}
 		if len(units[caller][unit]) > 0 {
 			p.Outputs[output] = "true"
 		}
-		if unit == "go-notices" || unit == "dispatch-two-builds-go" {
-			p.Outputs[strings.ReplaceAll(unit, "-", "_")] = strconv.FormatBool(len(units[caller][unit]) > 0)
+		if unitOutput != "" {
+			p.Outputs[unitOutput] = strconv.FormatBool(len(units[caller][unit]) > 0)
 		}
 	}
 	if opts.quality && !qualityMarked {
@@ -401,6 +418,13 @@ func callerOutput(caller string) string {
 	default:
 		return strings.ReplaceAll(caller, "-", "_")
 	}
+}
+
+func unitOutputs(caller, unit string) (string, string) {
+	if unit == "go-notices" || unit == "dispatch-two-builds-go" {
+		return callerOutput(caller), strings.ReplaceAll(unit, "-", "_")
+	}
+	return callerOutput(caller), ""
 }
 
 func baseDiffCompatible(root, base, head string) bool {

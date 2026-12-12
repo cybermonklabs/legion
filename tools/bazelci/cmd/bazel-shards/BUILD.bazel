@@ -3,6 +3,7 @@ load("//bazel/go:defs.bzl", "go_binary", "go_library", "go_test")
 go_test(
     name = "bazel-shards_test",
     srcs = [
+        "hostinputs_test.go",
         "plan_test.go",
         "run_test.go",
     ],
@@ -15,6 +16,7 @@ go_library(
     srcs = [
         "config.go",
         "git.go",
+        "hostinputs.go",
         "main.go",
         "plan.go",
         "query.go",

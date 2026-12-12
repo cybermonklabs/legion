@@ -24,7 +24,10 @@ harness_test(
         "//packages/daemon/internal/api:all_files",
         "//scripts/e2e/lib:all_files",
     ],
-    env_inherit = ["LEGION_CHECKOUT_STATE"],
+    env_inherit = [
+        "LEGION_CHECKOUT_STATE",
+        "LEGION_HOST_INPUTS_CAPTURE",
+    ],
     service_aliases = {"LEGION_E2E_PG_DSN": "postgres"},
     services = ["postgres"],
     tags = [

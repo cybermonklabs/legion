@@ -1378,6 +1378,40 @@ exports_files(
     ],
 )
 
+# Scratch file-input observation only. Runtime hooks and owning-workflow finalizers share
+# this narrow source closure; no shared action or unrelated job inherits the collector.
+filegroup(
+    name = "host_input_capture",
+    srcs = [
+        "host-input-exec.sh",
+        "host_inputs.py",
+        "//scripts/e2e/lib:process-tree.sh",
+    ],
+    visibility = [
+        "//.github/ci/jobs:__pkg__",
+        "//bazel/postgres:__pkg__",
+        "//docs/site:__pkg__",
+    ],
+)
+
+# Existing tooling-checks: parser/privacy and ordinary-process lifecycle/drain controls.
+# No real ptrace, PostgreSQL, browser, Docker or hosted capability probe runs in this target.
+harness_test(
+    name = "host_inputs_test",
+    src = "//bazel/sh:python-unittest.sh",
+    args = [
+        ".github/scripts",
+        "host_inputs_test",
+    ],
+    data = [
+        ":host_input_capture",
+        "host_inputs_test.py",
+        "workflow_expressions.py",
+        "//:host_input_capture_workflows",
+        "//bazel/postgres:pg_server.sh",
+    ],
+)
+
 # Every file of this package, for the tree aggregates that hold it (bazel/go/defs.bzl, all_files).
 filegroup(
     name = "all_files",

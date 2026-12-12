@@ -145,6 +145,8 @@ jobs:
           --health-retries 5
     env:
       JOB_TIMEOUT_MINUTES: 88 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
+      # Only Stage 1 inherits this instrumentation input; native leg selection stays unchanged.
+      LEGION_HOST_INPUTS_CAPTURE: ${{ fromJSON(inputs.ci-ok-changes || '{}').outputs.host_inputs_capture == 'true' && '1' || '0' }}
       # One service for all three: the Go daemon's unit tests' Postgres, the broker rig its
       # cipher contract tests drive (ciphertest.NewRig skips without
       # BROKER_TEST_DATABASE_URL; internal/cipher runs in the plain step), and the Stage 1
@@ -259,6 +261,23 @@ jobs:
           changes: ${{ inputs.ci-ok-changes }}
           unit: legs
           leg: ${{ matrix.leg }}
+      # Scratch host-input capture alone: Stage 1's owned PostgreSQL, in the one leg whose native
+      # share holds it, hashed after the leg's targets have ended. Neither step can change a verdict.
+      - name: Finalize typed owned PostgreSQL host inputs
+        if: always() && fromJSON(inputs.ci-ok-changes || '{}').outputs.host_inputs_capture == 'true'
+        continue-on-error: true
+        env:
+          CAPTURE_LEG: ${{ matrix.leg }}
+        run: python3 -B .github/scripts/host_inputs.py finalize --source "$RUNNER_TEMP/bazel-test/daemon-go-legs-$CAPTURE_LEG" --out "$RUNNER_TEMP/host-inputs-safe" --expect-if-stage1-selected
+      - name: Keep typed owned PostgreSQL host inputs
+        if: always() && fromJSON(inputs.ci-ok-changes || '{}').outputs.host_inputs_capture == 'true'
+        continue-on-error: true
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: host-inputs-daemon-go-${{ matrix.leg }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/host-inputs-safe
+          retention-days: 7
+          if-no-files-found: ignore
       - name: Report ci-ok when this job decides a merge-group run
         if: always()
         uses: ./.github/actions/ci-ok-report

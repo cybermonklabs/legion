@@ -15,6 +15,7 @@ bun_test(
         exclude = ["**/*.test.ts"],
     ),
     directory = "",
+    env_inherit = ["LEGION_HOST_INPUTS_CAPTURE"],
     install = False,
     script = None,
     services = ["postgres"],

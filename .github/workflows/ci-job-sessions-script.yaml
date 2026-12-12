@@ -75,6 +75,8 @@ jobs:
           --health-retries 5
     env:
       JOB_TIMEOUT_MINUTES: 10 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
+      # The service-owning target declares this opt-in through env_inherit.
+      LEGION_HOST_INPUTS_CAPTURE: ${{ fromJSON(inputs.ci-ok-changes || '{}').outputs.host_inputs_capture == 'true' && '1' || '0' }}
       # The server the suite creates its own session-store database on, and drops again: the
       # login is the image's superuser, since the test's first statement is a CREATE DATABASE.
       LEGION_TEST_PG_DSN: postgres://postgres:ci@localhost:5432/postgres?sslmode=disable
@@ -110,6 +112,22 @@ jobs:
           job: sessions-script
           changes: ${{ inputs.ci-ok-changes }}
           unit: sessions-script
+
+      # Scratch host-input capture alone: the owned PostgreSQL's typed observations, hashed after
+      # the target has ended. Neither step can change the job's verdict.
+      - name: Finalize typed owned PostgreSQL host inputs
+        if: always() && fromJSON(inputs.ci-ok-changes || '{}').outputs.host_inputs_capture == 'true'
+        continue-on-error: true
+        run: python3 -B .github/scripts/host_inputs.py finalize --source "$RUNNER_TEMP/bazel-test/sessions-script-sessions-script-1" --out "$RUNNER_TEMP/host-inputs-safe" --expect-owned-postgres
+      - name: Keep typed owned PostgreSQL host inputs
+        if: always() && fromJSON(inputs.ci-ok-changes || '{}').outputs.host_inputs_capture == 'true'
+        continue-on-error: true
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: host-inputs-sessions-script-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/host-inputs-safe
+          retention-days: 7
+          if-no-files-found: ignore
 
       - name: Report ci-ok when this job decides a merge-group run
         if: always()
