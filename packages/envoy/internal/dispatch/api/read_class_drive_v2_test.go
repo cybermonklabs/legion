@@ -22,10 +22,10 @@ func init() {
 		"/artifacts/{id}/events", "/artifacts/{id}/reviews", "/artifacts/{id}/subscribers", "/artifacts/{id}/versions/{number}",
 		"/block-links", "/broadcasts", "/broadcasts/{id}", "/credential-requests", "/credential-grants", "/deploys", "/machine-logins",
 		"/handoffs/{id}", "/issues", "/issues/{key}/collaborators", "/issues/{key}/coverage",
-		"/issues/{key}/decisions", "/issues/{key}/references", "/issues/{key}/steps", "/lenses",
+		"/issues/{key}/decisions", "/issues/{key}/references", "/issues/{key}/steps", "/issues/{key}/subscribers", "/lenses",
 		"/me/agent-tokens", "/me/answers", "/me/asks/by-session", "/me/asks/waiting-count", "/near-copy-checks/{id}", "/priorities",
 		"/projects/{key}/architecture", "/projects/{key}/architecture-sources", "/projects/{key}/asks/waiting-count",
-		"/projects/{key}/legion/board", "/projects/{key}/legion/daemon",
+		"/projects/{key}/legion/board", "/projects/{key}/legion/daemon", "/projects/{key}/legion/observations",
 		"/projects/{key}/plans", "/reference-targets", "/search-records", "/settings/delivery", "/settings/new-issue", "/users",
 	} {
 		copyRead(path, path, "")
@@ -39,6 +39,7 @@ func init() {
 	copyRead("/block-schema", "/schema/blocks", "/block-schema")
 	copyRead("/ci-reconcile-passes", "/ci-reconcile/passes", "/ci-reconcile-passes")
 	copyRead("/comments/{id}", "/comments/{id}", "/comments/$comment?include=blocks")
+	copyRead("/comments/{id}/followers", "/comments/{id}/followers", "")
 	// The body read sends the blocks read's one statement (itemBlockRowsQueries), which joins
 	// comment_block_state.
 	copyRead("/comments/{id}/body", "/comments/{id}/blocks", "/comments/$comment/body")
@@ -99,7 +100,6 @@ func init() {
 	read("/issues/{key}/comments", "/issues/$issue/comments", `\bfrom\s+comment_watermarks\b`)
 	read("/issues/{key}/handoffs", "/issues/$issue/handoffs", `\bfrom\s+handoffs\s+where\s+issue_key\s*=\s*\$1\s+and\b`)
 	read("/issues/{key}/messages", "/issues/$issue/messages", `\bfrom\s+messages\b`)
-	read("/issues/{key}/subscribers", "/issues/$issue/subscribers", `\bfrom\s+issues\s+where\b`)
 	read("/me/marks", "/me/marks?kind=issue", `\bfrom\s+user_issue_state\b`)
 	read("/me/marks/{kind}/{id}", "/me/marks/document/$notes", `\bfrom\s+user_document_reads\b`)
 	read("/projects", "/projects?include=default_assignee", `\bfrom\s+projects\b`)
