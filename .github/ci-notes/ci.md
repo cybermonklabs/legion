@@ -3635,7 +3635,7 @@ Neither module has a hosted time yet.
 The approved leg holds all 34 properties, lastStepPass, noLostWork, externalInterruption and defectNotice among them, in one simulator run of plan_workflow.qnt at seed 0x6542, 2,000 samples and 30 steps.
 No fast step expects an R2 property of the approved text to break.
 The leg reports the grouped property-list result, names every property checked and keeps counterexample traces.
-A successful conjunction certifies all listed properties within that run's bounds.
+A successful conjunction shows only that none of the call's seeded runs breaks a listed property: it is a sample, not an exhaustive check, and a change that reorders the model's nondeterministic choices draws other runs at the same seed.
 A failed group does not certify the other properties.
 The approved leg uploads its traces as `trace-plan-workflow-approved-<attempt>`, the trace of a hold run that broke a property.
 The eleven legs of the witness job keep all 43 witness checks, three or four to a leg, grouped so that the slowest measured times of each group's checker steps sum to at most 240 s (the table below).
@@ -3707,8 +3707,8 @@ The last column gives the sum of the same checker steps' times in each of the tw
 | `model-plan-workflow-tests (workflow)` | workflow_test.qnt | 133 | 51 | 10 | 261 of the module before its split; 133 |
 | `model-plan-workflow-tests (rules)` | workflow_rules_test.qnt | 90 | 23 | 10 | no leg; 90 |
 | `model-plan-workflow-tests (faults)` | faults_test.qnt | 191 | 34 | 7 | 191; 188 |
-| `model-plan-workflow-composition-tests (workflow)` | v44_test.qnt, the first 76 tests of the module of 144 | 152 | 41 | 10 | 192 and 264 of the module before its split |
-| `model-plan-workflow-composition-tests (continuation)` | v44_continuation_test.qnt, the other 68 | 148 | 41 | 10 | no leg in either |
+| `model-plan-workflow-composition-tests (workflow)` | v44_test.qnt, 77 tests: the first 76 of the module of 144 it was split from, and one added since | 152 | 41 | 10 | 192 and 264 of the module before its split |
+| `model-plan-workflow-composition-tests (continuation)` | v44_continuation_test.qnt, 72 tests: the other 68 of that module, and four added since | 148 | 41 | 10 | no leg in either |
 | `model-plan-workflow-composition-tests (faults)` | faults_v44_test.qnt | 148 | 33 | 6 | 148; 147 |
 | `model-plan-workflow-witnesses (1)` | didMerge, didAddPart, didStopNoReturn, didConfirm | 52 + 60 + 56 + 56 = 224 | 67 | 10 | 223; 220 |
 | `model-plan-workflow-witnesses (2)` | didReturnAfterAttestation, didFix, didSubReport, didRetro | 55 + 66 + 54 + 55 = 230 | 67 | 10 | 225; 230 |

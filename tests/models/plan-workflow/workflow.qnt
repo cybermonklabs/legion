@@ -2728,12 +2728,15 @@ module workflow {
     else held.filter(x => x.unit == j).map(x => x.with("unit", t))
   // The external interruptions that the state holds, an audit independent of Legion's own diagnosis (`diagnose`):
   // - Delivery: work not delivered whose every selected route to a real merge is closed or has an unreachable wait,
-  //   with a personal close among the causes; finished work included. An open merge carrier with an unreachable
-  //   prerequisite is not a usable route. Its actual wait causes also explain the producer's interruption.
+  //   with a personal close among the causes; finished work included, and work of the person-closed issue itself,
+  //   such as its own task or a sub-owner's task and its parts, whose only route was that issue's merge. An open
+  //   merge carrier with an unreachable prerequisite is not a usable route. Its actual wait causes also explain the
+  //   producer's interruption.
   // - Needs: an unresolved wait whose target milestone the close made unreachable: a start that waits for unfinished
   //   work of a person-closed issue, or for a task that can never start; a merge that waits for such work, or for
   //   the merge of a task that can never merge. A need is interrupted neither because it is unmet nor because its
   //   target's own delivery is: a milestone that the target can still reach without a replan stays usable (R28).
+  // Which issue owns the work, or its ancestry, interrupts nothing by itself.
   pure def interruptions(w: WorkflowState): Set[Interruption] = {
     val closedBy = personClosed(w)
     if (closedBy == Set()) Set() else {
@@ -2750,7 +2753,7 @@ module workflow {
       ))
       val waitInterruptions = waits._1.union(waits._2)
       val waitUnits = waitInterruptions.map(x => x.unit)
-      val delivery = open.filter(t => undelivered(w, t)).map(t => {
+      val delivery = open.union(stopped).filter(t => undelivered(w, t)).map(t => {
         val routes = deliveryRoutes(w, t)
         if (routes == Set() or routes.exists(d => wOpenTask(w, d) and not(waitUnits.contains(d)))) Set()
         else routes.map(d => {
@@ -2763,6 +2766,8 @@ module workflow {
     }
   }
   // Completion excludes only interrupted obligations, not an unrelated unit's waiting defect or person's request.
+  // An open issue reaches this endpoint holding an interrupted unit of its own, or one it commissions at its current
+  // run, with every other close obligation met. The diagnosis does not read who commissions a unit.
   // Audit ordinary close guards without their faults; keep defect-exemption faults observable here.
   // externalInterruption checks that exception independently of this predicate and its implementation helper.
   pure def closedOrInterrupted(w: WorkflowState): bool = {
@@ -2770,7 +2775,8 @@ module workflow {
     val exemptionFaults = Set("defect-exemption-standing", "defect-exemption-scope", "defect-exemption-cached")
     val closeState = if (exemptionFaults.contains(w.info.drop)) w else approved(w)
     participating(w).forall(i => issueClosed(w, i) or
-      (ownTasks(w, i).intersect(units) != Set() and closeEligible(closeState, i, units)))
+      (ownTasks(w, i).union(commissionedRefs(w, i).keys()).intersect(units) != Set() and
+        closeEligible(closeState, i, units)))
   }
   // After each act Legion holds interrupted exactly the units of `interruptions`, while their route or wait stays
   // invalid, a resume included, and tells each one's managing owner, once for each closed issue and merge, which

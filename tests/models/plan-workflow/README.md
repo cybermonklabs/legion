@@ -110,6 +110,7 @@ The `gen` job uses `.github/scripts/bun_test_run.py plan-workflow-gen` around it
 The shared deadline preload supplies one 60-second guard per test.
 The reporting step's grouped result names all checked properties.
 A failed conjunction preserves its counterexample, but certifies none of the other conjuncts.
+A passing simulator hold shows only that none of its seeded runs breaks a listed property: it samples, it does not exhaust, and a change that reorders the model's nondeterministic choices draws other runs at the same seed; the deep run's setups part is the exhaustive check of those setups, within their bounds.
 
 The following inventory describes the current jobs, legs and check declarations.
 It includes all 34 properties and 43 witnesses; no successful 34-property check is inferred from that inventory.
@@ -427,12 +428,12 @@ Lifetime writes and historical authors remain separate from current sessions and
 `graph.interrupted` records `{unit, issue, merge}` causes. `graph.interruptNotices` also names the unit's current managing owner.
 `graph.defectNotices` records `{defect, to}` receipts at the move that records each role-reported defect, with that issue's owner at recording time.
 An old task-level `told` marker and an interruption notice cannot stand in for a different defect's receipt.
-`interruptions` combines `deliveryRoutes`, `startWaits` and `mergeWaits` to find the units whose selected route or actual wait a personal close invalidated.
-An already met or still-reachable readiness milestone stays usable. Parentage alone is not an interruption.
+`interruptions` combines `deliveryRoutes`, `startWaits` and `mergeWaits` to find the units whose selected route or actual wait a personal close invalidated, the closed issue's own unmerged units among them, such as its own task or a sub-owner's task and its parts whose only route was that issue's merge; such a unit stays interrupted while no version gives it another route.
+An already met or still-reachable readiness milestone stays usable. Parentage, or which issue owns a unit, alone is not an interruption.
 Every `applyStep` runs `diagnose`, retains the exact current causes and adds any newly required managing-owner notices.
 A labelled child's `handOver` changes containment, not its selected work or execution. It can follow either kind of ancestor close.
 The recovery scenario uses a valid later selection. It adds integration work over finished original work without editing or silently rerunning it.
-`closedOrInterrupted` is a Completion endpoint, not actual issue closure. `canClose` supplies no interruption exemptions to `closeEligible`.
+`closedOrInterrupted` is a Completion endpoint, not actual issue closure: an open issue reaches it holding an interrupted unit of its own or one it commissions at its current run, with every other close obligation met. `canClose` supplies no interruption exemptions to `closeEligible`.
 `recoveredDefects` is witness-only event history: it records a defect that was waiting on its own actual interruption when a lawful R16 version repaired the route.
 This history identifies the recovery event for `didOwnDefectRecovery`; it grants no execution permission or Completion exemption.
 It is a finite `Set[int]`, initialized empty and preserved except at an accepted R16 route repair by that unit's owner.
@@ -455,7 +456,7 @@ No history-only action is added, and no measured state-count increase is claimed
 | `claim`, `admit` | Assign original ready tasks or consume queued-start reservations without a second execution. | R28–R31 |
 | `fileChild`, `readyChild`, `parkChild`, `invalidateChild` | Capture task-specific child boundaries, release parked holds without removing verification, and invalidate dependent readiness. | R31, Design |
 | `checkEvidence`, `productionEvidence`, `remind` | Consume authoritative outcomes, invalidate agreed passes, reopen only scoped ended looks, and notify the relevant issue. Reopening fabricates no production pass. | R22 |
-| `manualClose(i)`, `diagnose`, `interruptions` | Record the person's close without creating a pass. Diagnose only invalid selected delivery routes and unresolved waits, retain the interrupted work and notify each unit's managing owner. | R22, R28 |
+| `manualClose(i)`, `diagnose`, `interruptions` | Record the person's close without creating a pass. Diagnose only invalid selected delivery routes and unresolved waits, the closed issue's own unmerged units included, retain the interrupted work and notify each unit's managing owner. | R22, R28 |
 | `loseSession`, `canonicalize` | Replace a lost current session with notice, or preserve represented execution across an abstract cutover. | R6, R20, R31 |
 | `resumeAgents(i)` | Spend one resume credit without changing execution, selection or delivery routes. A resume does not repair an interruption. | R6, R17 |
 | `handOver(i)` | Detach a labelled child of a personally or automatically closed tree while preserving selection, execution and evidence. Recompute its interruption causes without treating detachment as delivery. | R30, Design |
@@ -658,7 +659,7 @@ Every test of the second table is in `v44_continuation_test.qnt` but `laterCheck
 | `request-cancel` | `cancelledPersonRequestRequeuesSameObligationTest`, `personClosesCancelledRequestWithoutPassTest` | request-obligation, request-requeue |
 | `controller-cancel` | `controllerCanWithdrawCancelledRequestTest` | requestBroken, defectsBroken |
 | `ordinary-root` | `closedUnmergedRootKeepsCanonicalRunHistoryTest` | run-history |
-| `ordinary-child` | `mergedSiblingDoesNotClassifyUnmergedChildTest` | request-classification |
+| `ordinary-child` | `mergedSiblingDoesNotClassifyUnmergedChildTest`, `closedChildInterruptsTheUnitsItsParentWaitsOnTest`, `closedChildInterruptionStandsAfterItsParentClosesTest` | request-classification; completion, externalInterruption |
 | `detached-child` | `departedTreeChildRunsDetachedFromClosedRootTest` | request-routing, issue-close-scope |
 | `request-empty-selected` | `selectedEmptyPlanRequestStartsNoDefaultTest`, `emptySelectedRequestUsesAuthoritativeOwnerPlanTest`, `personEndsEmptySelectedRequestWithoutPassTest` | request-obligation |
 | `request-absent-plan` | `absentPlanRequestSelectsOriginalDefaultWorkTest` | request classification and ordinary-run audit |

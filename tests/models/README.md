@@ -134,7 +134,7 @@ The model's README gives the same command line, and no other step's id begins `c
   Such a step runs only in CI or in a build Job, after the step that starts the Apalache server, as every TLC step does.
   The script reads the `--out` of Quint's simulator because Quint exits 1 for a violation and for an error alike, prints the trace of a violation, and its header gives each kind's arguments, options and exit statuses.
   A hold check reports the grouped property-list result and names the properties checked.
-  A successful conjunction certifies every listed property within that run's bounds.
+  A successful conjunction shows only that none of that run's seeded samples breaks a listed property: a sample, not an exhaustive check, which a change that reorders the model's nondeterministic choices can move.
   A failed group keeps its counterexample trace but does not certify the other properties.
   A step before the first TLC step starts the pinned `apalache-mc server` on `localhost:8822`, where Quint looks for one before it starts its own.
 - a Lean model: `lake build`; its axioms check; each Go test that compares code with the model; each Go fuzz test for its fast fuzz time; and each mutant applied alone with `git apply` and reverted, whose patch's `# caught-by:` line names what must catch it.

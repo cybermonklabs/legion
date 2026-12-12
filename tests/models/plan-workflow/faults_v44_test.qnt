@@ -268,9 +268,10 @@ module faults_v44_test {
 
   import v44_cases(CASE = named("composition-interruption-defect-route"), FAULT = "defect-exemption-standing")
     as staleDefectExemption from "./v44_cases"
+  // The repaired route leaves only the closed issue's own task 2 interrupted, with no route of its own.
   run repairedRouteKeepsDefectExcludedFaultTest = staleDefectExemption::interruptedRoleDefectBeforeRoute
     .then(staleDefectExemption::version)
-    .expect(staleDefectExemption::state.graph.interrupted == Set() and
+    .expect(staleDefectExemption::state.graph.interrupted == Set({ unit: 2, issue: 0, merge: 2 }) and
       staleDefectExemption::waitingDefects.exists(d => d.id == 0 and d.task == 0 and d.runId == 0) and
       staleDefectExemption::defectExcluded(1, 0) and not(staleDefectExemption::externalInterruption) and
       staleDefectExemption::noLostWork and staleDefectExemption::noSilentStuck and
