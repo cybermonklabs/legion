@@ -1,0 +1,13 @@
+kind: Fixed
+body: |-
+  Schedule pod-update asks and replacement decisions independently of orphan reconciliation,
+  stale-plugin refreshes and other issues' replacements. The full walk keeps its one-minute
+  opening pace, with a half-minute ask-only pass for late-ready claims. Workspace reads and
+  runtime replacements run on supervised per-issue goroutines; active operations keep their
+  durable records protected from recovery through completion and round-end posts. Existing
+  holds, pause clocks, opening limits and runtime last-word checks remain in force. Structured
+  enqueue, decision, completed-pass step and replacement-operation logs distinguish the two-minute
+  enqueue and effective-bound decision deadlines from later replacement completion.
+time: 2026-12-11T10:09:28Z
+custom:
+    Issue: pr8914

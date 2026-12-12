@@ -572,8 +572,25 @@ func TestPodUpdateSuspensionInTheLaunchTurnRefusesTheReplacement(t *testing.T) {
 	if refused := rig.notDue(); len(refused) != 1 {
 		t.Fatalf("the last word refused the replacement %d times, want once: it reads the operator's hold", len(refused))
 	}
-	if lines := loggedLines(t, rig.logs.String(), "an operator's suspension holds tester"); len(lines) != 1 {
-		t.Errorf("the refusal was logged %+v, want one line naming the operator's suspension of the tester", lines)
+	refusals := loggedMessages(t, rig.logs.String(), backgroundNotDueLine)
+	naming := 0
+	for _, refusal := range refusals {
+		if strings.Contains(fmt.Sprint(refusal["reason"]), "an operator's suspension holds tester") {
+			naming++
+		}
+	}
+	if naming != 1 {
+		t.Errorf("the refusal was logged %+v, want one line whose reason names the operator's suspension of the tester", refusals)
+	}
+	completions := loggedMessages(t, rig.logs.String(), "supervise: pod update replacement operation completed")
+	refusedOperations := 0
+	for _, completion := range completions {
+		if completion["outcome"] == "refused" {
+			refusedOperations++
+		}
+	}
+	if refusedOperations != 1 {
+		t.Errorf("the replacement operation's completion was logged %+v, want one line whose outcome is refused, for the refusal", completions)
 	}
 	if c := rig.claimOf(claim.RoleImplementer); c.UpdateRound != podUpdateRound {
 		t.Fatalf("the implementer's round = %q, want it left open", c.UpdateRound)

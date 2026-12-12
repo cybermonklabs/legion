@@ -156,7 +156,7 @@ func (sweep *podUpdateSweep) reposts(issue, round string) (podUpdateOpening, boo
 }
 
 // held names every issue a limit held back at this sweep, with the limit that held it, for the
-// one line the sweep logs of them (reconcilePodUpdates).
+// one line the sweep logs of them (walkPodUpdates).
 func (sweep podUpdateSweep) held() []string {
 	named := make([]string, len(sweep.waiting))
 	for i, h := range sweep.waiting {
@@ -201,16 +201,16 @@ func (sweep podUpdateSweep) asEnded(issue string, group []supervise.Claim) []sup
 // This is the walk's reading, and the only one that prunes: the openings and the ended rounds its
 // claims no longer need go from this daemon's record of them (podUpdateOpenings, endedRounds).
 // The controller's request reads the same sweep and prunes nothing (readPodUpdateSweep). The walk
-// reads its claims before it takes the walk's turn — the sweep reads them (reconcileOrphans) and
-// runs the runtime's orphan reconcile and refreshStalePlugins first — and a request can take the
+// reads its claims before it takes the walk's turn — the scheduler's pass reads them
+// (schedulePodUpdates, sweepClaims) and groups them first — and a request can take the
 // turn in that window with claims read later. Pruned on those newer claims, an entry would be gone
 // from under the walk that follows, which decides from its older read. A round this daemon ended
 // whose end a relaunching member's machine took in that window is still on that member's claim in
 // the walk's read, so the walk would end the round again and write a second lost-work message on
 // the issue (podWentWithoutItsRound); and an opening a claim recorded in that window is no round
 // in the walk's read, so the walk would read the issue as unopened and charge the limits again.
-// The sweeps read their claims one after another, each after the walk before it has ended, so
-// every later walk decides from claims no older than the ones this walk prunes on.
+// The scheduler's passes read their claims one after another, each after the pass before it has
+// ended, so every later walk decides from claims no older than the ones this walk prunes on.
 func (s *supervision) beginPodUpdateSweep(now time.Time, byIssue map[string][]supervise.Claim) podUpdateSweep {
 	return s.podUpdateSweepOf(now, byIssue, true)
 }

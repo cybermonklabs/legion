@@ -34,7 +34,7 @@ import (
 // that process with its pod once every worker of the pod has answered, no turn runs and no
 // claim's activity report holds it (roundEnd.holding), or at the round's bound whatever the
 // workers answered and whatever runs, and tells the controller when something holds it past that
-// bound (reconcilePodUpdates, tellUpdateStalled), so a backstop relaunch under it would replace a
+// bound (walkPodUpdates, tellUpdateStalled), so a backstop relaunch under it would replace a
 // process the round is about to replace and start its clock again.
 //
 // The stop itself is the machine's (supervise's backstopStalledTurn), which re-reads the claim's
