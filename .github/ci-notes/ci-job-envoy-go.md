@@ -1,10 +1,11 @@
-# Notes for the envoy-go job's steps
+# Notes for the envoy-go legs' steps
 
-Derivations of `.github/workflows/ci-job-envoy-go.yaml`.
+Derivations of `.github/workflows/ci-job-envoy-go.yaml`, the five native unit legs that
+`.github/workflows/ci.yaml#envoy-go-legs` calls.
 The `# why:` lines that point here name the sections below that hold the derivations of those steps.
 The workflow's other `# why:` lines name `.github/ci-notes/ci.md`.
 A value's own arithmetic stays beside the value.
-The legs themselves, and the rows that run alone, are .github/ci-notes/ci.md#why-envoys-go-tests-run-in-legs.
+The legs themselves are .github/ci-notes/ci.md#why-envoys-go-tests-run-in-legs.
 
 ## What the unit step counts and skips
 
@@ -16,20 +17,22 @@ The skip counter runs `go test -json -count=1`, keeps its events, and holds the 
 except the airlock's model comparisons named in `EXPECTED_SKIPS`.
 A missing run of a table package is `database_skips=UNKNOWN` and fails.
 A leg holding no table package reports `database_skips=NONE`, while a failed test of any package fails the leg.
-The other units of this workflow keep their Bazel execution.
+Every other Envoy test the workflow's other jobs ran is a Bazel target, which a test leg of ci.yaml
+runs wherever a change reaches it.
 
-The native command's anchored `--skip` leaves the following rows to the existing modelled units:
+The native command's anchored `--skip` leaves the following rows to Bazel targets of their own:
 
 - the two tests of the web app's display-tree fixture: without `--check`
   `TestWebDisplayFixture` writes the committed fixture rather than checking it, so a run here would
   ask nothing of it, and `TestTheWebFixtureFindsItsFilesFromAnyDirectory` stats that same file;
-  envoy-go-build runs both as a `go_test_part`, the first with `--check`;
+  a `go_test_part` runs both, the first with `--check`;
 
-- the backend count's tests of `cmd/cipher` and `internal/cipher/api`, which envoy-go-skips runs as
-  targets of its skips unit, in one build and environment, and whose `test.log` its count step reads
+- the backend count's tests of `cmd/cipher` and `internal/cipher/api`, which run as the targets
+  `cipher_backend_count_test` and its api twin
   ([What the backend count counts](#what-the-backend-count-counts));
 
-- the rows whose bound is on time, which envoy-go-alone runs on a runner nothing else loads.
+- the rows whose bound is on time, which run as targets of their own (each package's
+  `go_test_part` of its alone rows).
 
 ## How the native package assignments are validated
 
@@ -70,15 +73,18 @@ a broker whose settings name each store, each row that runs the command reading 
 that names its store's kind (`source.withSettings`), all in `./cmd/cipher/`; and
 `GET /v1/settings` answering each store's own fields beside the Google exchange audience, in
 `./internal/cipher/api/`.
-The two targets run only those tests, and the step counts the
-passes of each on every store the registry's files name, so a test whose half on one store was
-skipped or removed, or that lives in neither package, reads 0 there and fails, as the
+The two targets run only those tests, and each runs its count after its tests pass, as its `check`
+(bazel/go/defs.bzl): packages/envoy/scripts/backend-count-check.sh converts the target's own log
+and runs `packages/envoy/scripts/backend-count.sh --report` over it, which counts the passes of
+each test on every store the registry's files name, so a test whose half on one store was skipped
+or removed, or that lives in neither package, reads 0 there and fails the target, as the
 verification's check c8 requires.
 
 ## What the database skip counter tests
 
-The unit legs and envoy-go-race-api use the same skip counter for the module's database-backed packages.
-The skip counter job runs `packages/envoy/scripts/database-skips.test.sh` as the Bazel target `//packages/envoy/scripts:database_skips_test` of its skips unit.
+The unit legs use the skip counter for the module's database-backed packages.
+The Bazel target `//packages/envoy/scripts:database_skips_test` runs its harness,
+`packages/envoy/scripts/database-skips.test.sh`, in a test leg of ci.yaml.
 The harness plants a skipped test in ./internal/cipher/api/, ./cmd/cipherd/, ./internal/holdrecord/ and
 ./internal/dispatch/api/ through a Go overlay and
 holds the counter to count it; holds it to database_skips=UNKNOWN with a variable unset
@@ -91,21 +97,10 @@ their failures, and to database_skips=NONE for a run that holds no package of th
 Each control stands beside a run the counter passes, and each run is narrowed with -run to
 the tests it is about.
 
-## Why the race-impossible step and job have these timeouts
-
-`docs_norace_test`'s allowance adds 103 s of measured other work, 88.6 s for settlement past ygo's queue, 35.9 s for upload past the decode cap, and 28.7 s for the two room-heap tests (`TestAnEditedRoomHoldsOneCopyOfItsDocument` 26.97 s and `TestABlocksReadInstallsAndReusesTheResidentEntry` 1.76 s).
-The two room-heap times are per-test times from one build Job with a 4-CPU quota and `GODEBUG=checkfinalizers=1`, not times on a CI runner.
-The sum is about 256 s, not a measured whole-binary duration.
-`api_pg_stat_test` measured up to 223 s.
-`--test_timeout=480`, eight minutes, enforces that test allowance and is about 1.87 times the 256 s sum.
-
-One measurement of the norace-target step, before the two room-heap tests joined `docs_norace_test`, took 322 s with its longest binary at 128 s, leaving about 194 s, about 3.2 minutes, for compilation; the step allows about 4 minutes for it.
-Beside the Bazel step, the job holds about 2 minutes for setup, the second Postgres's 3-minute bound, 3 minutes for the CPU record and the round-trip probe's 7 (5+2).
-
-## What the natslive step runs
+## What the natslive targets run
 
 internal/testnats runs its server in the test process, so its untagged tests, which a unit leg of envoy-go-legs runs, start no container.
-“Test the container-backed NATS matrix (natslive)” runs `internal/testnats`'s tagged tests, including the two-image matrix that proves a rendered authorization on nats:2.15.1 (testnats.Image) and on testnats.HubImage (nats-server 2.15.3, the clustered hub's), which an in-process server cannot reproduce.
+The natslive targets run each package's tagged tests, `internal/testnats`'s among them, including the two-image matrix that proves a rendered authorization on nats:2.15.1 (testnats.Image) and on testnats.HubImage (nats-server 2.15.3, the clustered hub's), which an in-process server cannot reproduce.
 internal/bus has tests of its own there.
 One is the consumer cap: the module links nats-server v2.15.1, the VM hub's, in process, which
 caps a stream that sets no cap at a default of its own and takes a change of MaxConsumers
@@ -128,16 +123,17 @@ send and is reached by a role message through a shared listener under its render
 with no violation, and ends its start, naming its inbox prefix, under a grant without it;
 natsgrant's rows of the `$JS.API.` reaches run on nats-server 2.15.1 (testnats.VMHubImage),
 which has them, and on 2.15.3, which refuses them; a role message of the edge reaches
-no holder of another project's role; and the relay socket's rows, most of the step's
-time, run two edge listeners and the real broker with 30 s tokens, and carry frames and
+no holder of another project's role; and the relay socket's rows, most of the time,
+run two edge listeners and the real broker with 30 s tokens, and carry frames and
 receipts, refuse other sessions' subjects, and close the socket at a token's expiry,
 a revoke, a Reset, a person's removal, a changed answer and an unreachable broker.
 Each package runs only the tests its tag adds: `-tags natslive ./pkg` would re-run
 the package's untagged tests, which already run elsewhere - natsgrant in a unit leg,
-internal/bus and cmd/listener in envoy-go-race, and internal/cipher/natscallout and
+internal/bus and cmd/listener in their race targets, and internal/cipher/natscallout and
 internal/testnats in both -
-so the configured plan gives the unit a `--test_filter` that `bazel-shards plan` reads off the
-source when it plans (`tools/bazelci/configurations/tagged.go#TaggedFilter`), and no test name
-is spelled here.
-A package of the unit with no test of the bare tag, or a file whose constraint names the tag in
-any other shape, fails planning, so the step never runs a filter that matches every test.
+so each package's natslive target is a `go_tagged_test` (bazel/go/defs.bzl), whose wrapper runs
+`//tools/bazelci/cmd/tagged-tests` over the package's test files when the test runs and hands the
+inner test the names it reads off the source
+(`tools/bazelci/cmd/tagged-tests/tagged.go#TaggedFilter`), and no test name is spelled here.
+A package with no test of the bare tag, or a file whose constraint names the tag in any other
+shape, fails the target, so it never runs a filter that matches every test.

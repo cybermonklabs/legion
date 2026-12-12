@@ -1,8 +1,9 @@
-# Notes for the envoy-go-race-api job's steps
+# Notes for the API's race test groups
 
-The derivations and the history of `.github/workflows/ci-job-envoy-go-race-api.yaml`, which points
-into this file. Each `# why:` line of that workflow names the section below that holds the
-derivation or the record its job or step rests on. A value's own arithmetic stays beside the value.
+The envoy-go-race-api job and its workflow are gone: the API's race tests are Bazel targets, which
+the test legs of `.github/workflows/ci.yaml` run wherever a change reaches them
+(.github/ci-notes/ci.md#how-targets-selects-each-legs-tests-from-the-graph). The api entry of
+.github/go-legs.yaml, which points here, keeps the record of the three legs the job ran.
 
 ## Why the API's tests run in three legs
 
@@ -39,24 +40,16 @@ The groups are `packages/envoy/internal/dispatch/api/test_groups.bzl`, one `go_t
 per earlier group and the package's own `api_test` skipping them so it runs the last group and any
 test added later, under the rules in
 [ci-job-daemon-go.md](ci-job-daemon-go.md#why-internaldaemons-tests-run-in-three-legs): each test
-in one target, held by `.github/scripts/go_name_lists.py` (rules 1 and 4); an anchored `-test.run`
-on each part; `bazel-shards plan` spreading the sorted targets across the unit's three legs;
-and ci-ok reads the legs through ci.yaml's caller
-([ci.md](ci.md#a-job-split-into-legs-is-judged-through-its-caller)).
+in one target, held by `.github/scripts/go_name_lists.py` (rules 1 and 4), and an anchored
+`-test.run` on each part. Each group is a test target of its own, so the partition of its class
+can place each in a leg of its own.
 
-What is new here, beside the daemon's: each leg runs under `.github/actions/bazel-test` with
-`-test.v=test2json`, and the job `envoy-go-race-api-database-skips`, once every leg passed, feeds
-each api target's `test.log` from the legs to `packages/envoy/scripts/database-skips.sh --report`
-with that target's own `-test.run` or `-test.skip`, which it reads with `bazel query`. The
-package's `EXPECTED_SKIPS` lines name tests of all three targets, and `--report` holds each line
-whose test the target's pattern takes to a test the report holds, so the job holds the lines of
-every target that ran and none of a target the change did not reach, and a deleted or renamed
-test's line still reads `UNKNOWN` in the report of the target that would take it.
+The package's `EXPECTED_SKIPS` lines name tests of all three targets. Each target runs the count
+the job's `envoy-go-race-api-database-skips` took over the legs' logs after its tests pass, as its
+`check` (bazel/go/defs.bzl): packages/envoy/scripts/database-skips-check.sh feeds the target's own
+`test.log` to `packages/envoy/scripts/database-skips.sh --report` with that target's own
+`-test.run` or `-test.skip`, so a database skip that `EXPECTED_SKIPS` does not name fails it.
 
-Every `packages/envoy` package lands in a Bazel unit: `envoy-go`'s `//packages/envoy/...` takes
-each package no other unit runs (it subtracts the packages of the others, such as `envoy-go-race`,
-`envoy-go-race-api`, `envoy-go-race-docs`, `envoy-go-claim-model`, `envoy-go-checks`,
-`text-checks` and `envoy-go-build`), and `envoy-infra-build`'s `//packages/envoy/infra/...` the
-infra module's, so a package added later is picked up without a hand edit;
-`bazel/test-inventory.sh` holds every test file to a test target, and
-`.github/scripts/ci-bazel-jobs.test.sh` every test target to a unit.
+Every `packages/envoy` package lands in a test target, and `bazel/test-inventory.sh` holds every
+test file to one, so a package added later runs where its class and the partition place it with
+no hand edit.

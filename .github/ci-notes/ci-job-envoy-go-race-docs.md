@@ -33,8 +33,8 @@ Each leg pipes those arguments through `xargs -r` to `.github/scripts/race_memor
 `set -o pipefail` preserves a failed listing, `GODEBUG=checkfinalizers=1` enables the cleanup detector,
 and `RACE_MEM_LIMIT_KB=8388608` gives the sampler its 8 GiB bound.
 The native JSON events are uploaded even on failure.
-The caller retains the existing draft and event rules without a graph-reach prerequisite.
-Pull requests admit only leg 3; merge groups and the daily full run admit all three legs.
+The caller, `.github/workflows/ci.yaml#envoy-go-race-docs`, runs on every route that starts every job and on a dispatch that names it, with no graph-reach prerequisite.
+Leg 3 is the file's job `envoy-go-race-docs-leg-3`, which every admitted call runs; legs 1 and 2 are its job `envoy-go-race-docs-legs`, whose `if:` reads the event alone and leaves out a pull request, so a pull request runs leg 3 and every other admitted run all three.
 
 ## How the native test groups are validated
 
