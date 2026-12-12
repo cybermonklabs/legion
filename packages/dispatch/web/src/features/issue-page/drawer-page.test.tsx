@@ -1,11 +1,19 @@
-import { expect, test } from "bun:test";
+import { expect, jest, spyOn, test } from "bun:test";
 import { act, render, screen } from "@testing-library/react";
 import { Profiler, type ReactNode } from "react";
 
+import { onFakeClock, tick } from "../../__tests__/fake-clock";
 import type { IssueDetails } from "../../api/types";
 import { useOpenDetailsAt } from "./details-rows";
 import { useDrawerPage } from "./drawer-page";
-import { MarginSlotProvider, useDetailsHold, useMarginDrawer } from "./margin-slot";
+import {
+  DETAILS_STAGES,
+  DetailsHold,
+  MarginSlotProvider,
+  useDetailsHold,
+  useMarginDrawer,
+} from "./margin-slot";
+import { framesByHand } from "./outline-fixtures";
 
 /** The issue the page is open on, as far as the root's hand-off to Details reads it. */
 const issue = {
@@ -144,3 +152,82 @@ test("an open or a close of Details draws neither the shell's frame, nor the pag
     view.unmount();
   }
 });
+
+test("a press commits one Details stage per task after its acknowledgment frame", async () => {
+  await onFakeClock(async () => {
+    const hold = new DetailsHold();
+    const frames = framesByHand();
+    const setTimer = spyOn(window, "setTimeout");
+    const drawn: (number | undefined)[] = [];
+    const stop = hold.subscribe(() => drawn.push(hold.held().opening?.drawn));
+    try {
+      hold.setOpen(issue.key, true, true);
+      expect(drawn).toEqual([0]);
+      await frames.run();
+      expect(drawn, "a stage ran in the acknowledgment frame").toEqual([0]);
+      const beforeHistory = setTimer.mock.calls.length;
+      act(() => jest.advanceTimersByTime(0));
+      expect(drawn, "the rows committed in the history's task").toEqual([0, 1]);
+      expect(
+        setTimer.mock.calls.length - beforeHistory,
+        "the next stage did not queue one timer task of its own"
+      ).toBe(1);
+      const beforeRows = setTimer.mock.calls.length;
+      act(() => jest.advanceTimersByTime(0));
+      expect(drawn).toEqual([0, 1, DETAILS_STAGES.length]);
+      expect(
+        setTimer.mock.calls.length - beforeRows,
+        "the completed opening queued another stage timer"
+      ).toBe(0);
+    } finally {
+      hold.setOpen(issue.key, false);
+      stop();
+      setTimer.mockRestore();
+      frames.restore();
+    }
+  });
+});
+
+test.each(["close", "navigation", "takeover"] as const)(
+  "a %s between Details stages cancels the pending rows task",
+  async (how) => {
+    await onFakeClock(async () => {
+      const hold = new DetailsHold();
+      const frames = framesByHand();
+      const setTimer = spyOn(window, "setTimeout");
+      const clearTimer = spyOn(window, "clearTimeout");
+      try {
+        hold.setOpen(issue.key, true, true);
+        await frames.run();
+        const beforeHistory = setTimer.mock.results.length;
+        act(() => jest.advanceTimersByTime(0));
+        expect(hold.held().opening?.drawn).toBe(1);
+        expect(setTimer.mock.results.length - beforeHistory).toBe(1);
+        const rowsTimer = setTimer.mock.results[beforeHistory]?.value;
+        expect(rowsTimer).toBeDefined();
+        clearTimer.mockClear();
+        if (how === "close") hold.setOpen(issue.key, false);
+        else if (how === "navigation") hold.follow("CORE-2");
+        else hold.setOpen(issue.key, true);
+        const held = hold.held();
+        expect(
+          clearTimer.mock.calls.some(([id]) => id === rowsTimer),
+          "the ended opening did not cancel its rows timer"
+        ).toBe(true);
+        if (how === "takeover") {
+          expect(held.opening?.drawn).toBe(DETAILS_STAGES.length);
+          expect(held.opening?.press).toBe(false);
+        } else {
+          expect(held.opening).toBeUndefined();
+        }
+        await tick(0);
+        expect(hold.held(), "a cancelled stage replaced the newer opening").toBe(held);
+      } finally {
+        hold.setOpen(issue.key, false);
+        clearTimer.mockRestore();
+        setTimer.mockRestore();
+        frames.restore();
+      }
+    });
+  }
+);

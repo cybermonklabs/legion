@@ -11,7 +11,7 @@ import {
 import { QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
 import { act, type RenderResult, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { type ComponentProps, type ReactNode, useState } from "react";
+import { type ComponentProps, Profiler, type ReactNode, useState } from "react";
 import { MemoryRouter, type NavigateFunction, useNavigate } from "react-router-dom";
 
 import { commentDeliveryFields } from "../../__tests__/comment-fixture";
@@ -80,6 +80,7 @@ import { AUTHOR_TEXT_ATTRIBUTE, PAGE_CHROME_ATTRIBUTE } from "./page-structure";
 import { ANSWER_LINES, CONTROL_LABELS } from "./page-words";
 import { Publisher, publishedNames } from "./projection-fixture";
 import { failRefreshOverHeld } from "./refresh-over-held-fixture";
+import * as scrollBox from "./scroll-box";
 import { PAGE_SIZE, SHOW_MORE, showMoreName } from "./show-more-fixture";
 
 const KEY = "CORE-1";
@@ -309,6 +310,119 @@ function SlicedHistory(
     />
   );
 }
+
+test("the busy history does not render for read answers and mounts entries over those same answers", async () => {
+  const log = Promise.withResolvers<DispatchEvent[]>();
+  const runs = Promise.withResolvers<IssueSteps>();
+  const handoffs = Promise.withResolvers<HandoffSummary[]>();
+  const { restore: restoreReads } = stubHistoryReads(() => log.promise);
+  const getIssueEvents = api.getIssueEvents as unknown as Mock<typeof api.getIssueEvents>;
+  stepsRead().mockReturnValue(runs.promise);
+  handoffsRead().mockReturnValue(handoffs.promise);
+  const queryClient = new QueryClient({
+    defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
+  });
+  const issue = { artifacts: [], key: KEY, last_seq: 2 } as unknown as IssueDetails;
+  const commits: string[] = [];
+  const draw = (waiting: boolean) => (
+    <MemoryRouter>
+      <QueryClientProvider client={queryClient}>
+        <Profiler id="history" onRender={(_id, phase) => commits.push(phase)}>
+          <HeldHistory
+            activityFollowing={undefined}
+            issue={issue}
+            item={undefined}
+            state={undefined}
+            visitMark={2}
+            waiting={waiting}
+          />
+        </Profiler>
+      </QueryClientProvider>
+    </MemoryRouter>
+  );
+  const view = render(draw(true));
+  try {
+    const waiting = screen.getByTestId("issue-history");
+    expect(waiting).toHaveAttribute("aria-busy", "true");
+    expect(getIssueEvents).toHaveBeenCalledTimes(1);
+    expect(stepsRead()).toHaveBeenCalledTimes(1);
+    expect(handoffsRead()).toHaveBeenCalledTimes(1);
+    const busyCommits = commits.length;
+    await act(async () => log.resolve([claim(2), claim(1)]));
+    expect(commits, "the log answer redrew the busy place").toHaveLength(busyCommits);
+    await act(async () => runs.resolve({ issue: KEY, tasks: [] }));
+    expect(commits, "the runs answer redrew the busy place").toHaveLength(busyCommits);
+    await act(async () => handoffs.resolve([]));
+    expect(commits, "the handoffs answer redrew the busy place").toHaveLength(busyCommits);
+    expect(screen.getByTestId("issue-history")).toBe(waiting);
+    expect(drawnEntries()).toHaveLength(0);
+
+    view.rerender(draw(false));
+    await waitFor(() => expect(drawnEntries()).toHaveLength(2));
+    expect(screen.getByTestId("issue-history")).not.toHaveAttribute("aria-busy");
+    expect(getIssueEvents, "mounting entries read the answered log again").toHaveBeenCalledTimes(1);
+    expect(stepsRead(), "mounting entries restarted the runs' catch-up").toHaveBeenCalledTimes(1);
+    expect(handoffsRead(), "entry mount reread handoffs").toHaveBeenCalledTimes(1);
+  } finally {
+    view.unmount();
+    queryClient.clear();
+    restoreReads();
+  }
+});
+
+test.each(["connected", "detached"] as const)(
+  "a %s history caches its scroll box through the first slices and Show more",
+  async (placement) => {
+    const log = Promise.withResolvers<DispatchEvent[]>();
+    const { restore: restoreReads } = stubHistoryReads(() => log.promise);
+    const box = document.body.appendChild(document.createElement("div"));
+    box.style.overflowY = "auto";
+    const container = placement === "connected" ? box : document.createElement("div");
+    const ancestor = spyOn(scrollBox, "scrollingAncestor");
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
+    });
+    const view = render(
+      <MemoryRouter>
+        <QueryClientProvider client={queryClient}>
+          <SlicedHistory
+            activityFollowing={undefined}
+            issue={{ artifacts: [], key: KEY, last_seq: PAGE_SIZE + 5 } as unknown as IssueDetails}
+            item={undefined}
+            state={undefined}
+            visitMark={PAGE_SIZE + 5}
+          />
+        </QueryClientProvider>
+      </MemoryRouter>,
+      { container }
+    );
+    try {
+      const history = within(container).getByTestId("issue-history");
+      expect(drawnEntries()).toHaveLength(0);
+      expect(ancestor).toHaveBeenCalledTimes(placement === "connected" ? 1 : 0);
+      if (placement === "detached") act(() => box.append(container));
+      await act(async () =>
+        log.resolve(
+          Array.from({ length: PAGE_SIZE + 5 }, (_, index) => claim(PAGE_SIZE + 5 - index))
+        )
+      );
+      await waitFor(() => expect(drawnEntries()).toHaveLength(PAGE_SIZE));
+      expect(ancestor, "a history slice resolved the scroll box again").toHaveBeenCalledTimes(1);
+      expect(ancestor.mock.calls[0]?.[0]).toBe(history);
+      expect(ancestor.mock.results[0]?.value).toBe(box);
+      await userEvent.click(within(history).getByRole("button", { name: SHOW_MORE }));
+      await waitFor(() => expect(drawnEntries()).toHaveLength(PAGE_SIZE + 5));
+      expect(drawnEntries()[PAGE_SIZE]?.contains(document.activeElement)).toBe(true);
+      expect(ancestor, "Show more resolved the scroll box again").toHaveBeenCalledTimes(1);
+    } finally {
+      view.unmount();
+      queryClient.clear();
+      ancestor.mockRestore();
+      box.remove();
+      restoreReads();
+    }
+  }
+);
 
 // After a press's opening the history draws its first page across tasks, from its top
 // (`history-paint.ts`), and lands as it does drawn whole: the heading `/activity` names lands

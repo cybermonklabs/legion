@@ -184,7 +184,6 @@ function prepareHistoryReads(queryClient: QueryClient, issueKey: string): Histor
     unreadBoundary.setOptions(options.unreadBoundary);
     runs.setOptions(options.runs);
     handoffs.setOptions(options.handoffs);
-    publish();
   };
   let subscriptions: (() => void)[] | undefined;
   let stopCatchUp: (() => void) | undefined;
@@ -223,6 +222,7 @@ function prepareHistoryReads(queryClient: QueryClient, issueKey: string): Histor
     update: (lastSeq: number, visitMark: number) => {
       options = historyReadOptions(issueKey, lastSeq, visitMark);
       configure();
+      publish();
     },
     setActive,
   };

@@ -173,8 +173,8 @@ export function ShowMoreWords({ count }: { count: ReactNode }): ReactNode {
 
 /** The attribute of each part of Details under Development (`styles.css`): People, References,
  *  the facts of the focused row and Pinned, named by its value. While the panel carries
- *  `DETAILS_STAGING_ATTRIBUTE` the browser styles, lays out and draws such a part only once it is
- *  on screen or near it. */
+ *  `DETAILS_STAGING_ATTRIBUTE` the browser skips their contents, even in the viewport; dropping
+ *  that mark draws every part normally. */
 export const DETAILS_PART_ATTRIBUTE = "data-details-part";
 
 /** The attribute the panel carries while Details is shut or a press's opening is still drawing

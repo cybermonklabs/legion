@@ -1,17 +1,20 @@
 import { afterEach, expect, type Mock, spyOn, test } from "bun:test";
 import { type QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { render, renderHook, waitFor } from "@testing-library/react";
+import { act, render, renderHook, waitFor } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 
 import { graphNode } from "../../__tests__/graph-fixture";
 import { api } from "../../api/client";
-import type { Artifact } from "../../api/types";
+import { handoffsQuery, issueStepsQuery } from "../../api/queries";
+import type { Artifact, DispatchEvent, IssueDetails } from "../../api/types";
 import { specArtifact } from "../margin/margin-fixture";
 import { type MarginOwner, type MarkPlacement, useMarginItems } from "../margin/useMarginItems";
 import { ReferencedBy } from "../refs/ReferencedBy";
 import { buildDispatchReference } from "../refs/routes";
 import { TestMarginSlotProvider as MarginSlotProvider } from "./details-drawer-fixture";
+import { historyLogKey } from "./history-log";
+import { useHistoryReads } from "./history-reads";
 import type { MarginDrawer } from "./margin-slot";
 import { appClient, focusPastStaleness, restoreWindowFocus } from "./window-focus-fixture";
 
@@ -198,5 +201,45 @@ test("with no drawer, a focus past 30 s reads Referenced by's list again", async
     await waitFor(() => expect(getReferences).toHaveBeenCalledTimes(2));
   } finally {
     view.unmount();
+  }
+});
+
+test("activating an expired history publishes its fetching log without an idle intermediate snapshot", async () => {
+  const log = Promise.withResolvers<DispatchEvent[]>();
+  const getIssueEvents = spyOn(api, "getIssueEvents").mockReturnValue(log.promise);
+  const client = appClient();
+  const issue = { key: OWNER.key, last_seq: 0 } as IssueDetails;
+  const key = historyLogKey(issue.key);
+  client.setQueryData(key, { pageParams: [null], pages: [[]] });
+  client.setQueryData(handoffsQuery(issue.key).queryKey, []);
+  client.setQueryData(issueStepsQuery(issue.key).queryKey, { issue: issue.key, tasks: [] });
+  const view = renderHook(() => useHistoryReads(issue, 0), {
+    wrapper: ({ children }: { children: ReactNode }) => (
+      <QueryClientProvider client={client}>{children}</QueryClientProvider>
+    ),
+  });
+  const owner = view.result.current;
+  const snapshots: string[] = [];
+  const stop = owner.subscribe(() => {
+    const log = owner.getSnapshot().log;
+    snapshots.push(`${log.status}:${log.fetchStatus}`);
+  });
+  try {
+    const initial = owner.getSnapshot().log;
+    expect(initial.status).toBe("success");
+    expect(initial.fetchStatus).toBe("idle");
+    act(() => client.removeQueries({ exact: true, queryKey: key }));
+    act(() => owner.setActive(true, false));
+    expect(getIssueEvents, "activation did not start the log read").toHaveBeenCalledTimes(1);
+    expect(snapshots, "activation published before its observers subscribed").toEqual([
+      "pending:fetching",
+    ]);
+    await act(async () => log.resolve([]));
+    await waitFor(() => expect(snapshots.at(-1)).toBe("success:idle"));
+  } finally {
+    stop();
+    view.unmount();
+    client.clear();
+    getIssueEvents.mockRestore();
   }
 });

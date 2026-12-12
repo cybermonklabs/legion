@@ -113,13 +113,13 @@ export interface MarginDrawerPage {
 /**
  * What Details draws only while it is open, in order after a press
  * (`MarginDrawer.pressed`). The press draws the drawer, the Details control and the history's
- * busy place, and the commit that draws them sends every read of the opening
+ * busy place. Its synchronous opening notification starts every read
  * (`IssueHistory`, `PanelOpeningReads`) in the press's own task, through each read's own key and
- * options. The history's read observers stay mounted while its entries wait. Both stages run
- * in one task after the acknowledgment frame (`afterComponents`), in separate commits so the
- * history mounts before the rows without holding them behind another paint. Pending history
- * reads hold no rows back. Other openings draw every stage at once, including an address or key
- * that takes over a press's unfinished opening.
+ * options. The history's read observers stay active while its entries wait. The first stage
+ * runs after the acknowledgment frame (`afterComponents`); each later stage commits in a
+ * separate timer task, letting the browser paint or handle input between stages. Pending
+ * history reads hold no rows back. Other openings draw every stage at once, including an
+ * address or key that takes over a press's unfinished opening.
  *
  * - `history`: mounts the entries over the history's existing read observers.
  * - `rows`: draws Development and References' deferred rows and mounts the Legion block.
@@ -154,9 +154,9 @@ interface DetailsHeld {
  * nor the new page's root and its slots. Whether it is open is held for the issue it was opened
  * on: the shell makes one hold for its life, so every load opens it shut, and leaving the issue
  * forgets it (`follow`), so coming back to the issue - by a link or by Back - finds it shut, as a
- * load does. A press's opening draws `DETAILS_STAGES` in order in one task after the acknowledgment
- * frame (`afterComponents`), without another frame between their commits. A shut, or a non-press
- * opening that takes over an unfinished press, ends the staged opening.
+ * load does. A press's opening draws `DETAILS_STAGES` in order after the acknowledgment frame
+ * (`afterComponents`), one commit per task. A shut, navigation, or a non-press opening that
+ * takes over an unfinished press cancels the next stage.
  */
 export class DetailsHold {
   #held: DetailsHeld = {};
@@ -196,7 +196,9 @@ export class DetailsHold {
     }
     const opening: DetailsOpening = { drawn: press ? 0 : DETAILS_STAGES.length, issue, press };
     this.#set({ ...this.#held, opening });
-    if (press) this.#stopStage = afterComponents(() => this.#drawStages(opening));
+    if (press && this.#held.opening === opening) {
+      this.#stopStage = afterComponents(() => this.#drawStages(opening));
+    }
   }
 
   /** Sets what the new page's root hands Details, or with `undefined` takes it away. */
@@ -211,17 +213,16 @@ export class DetailsHold {
     if (opening !== undefined && opening.issue !== issue) this.setOpen(opening.issue, false);
   }
 
-  /** Commits the history, then the rows in the same post-acknowledgment task. Each commit checks
-   *  that an address, close or navigation has not replaced this press's opening. */
+  /** Commits one stage, then yields to a timer task for the next. A close, navigation or
+   *  non-press takeover cancels that timer; the identity check also rejects a stale callback. */
   #drawStages(from: DetailsOpening): void {
+    if (this.#held.opening !== from) return;
     this.#stopStage = undefined;
-    let previous = from;
-    for (let drawn = from.drawn + 1; drawn <= DETAILS_STAGES.length; drawn += 1) {
-      if (this.#held.opening !== previous) return;
-      const opening: DetailsOpening = { ...from, drawn };
-      flushSync(() => this.#set({ ...this.#held, opening }));
-      previous = opening;
-    }
+    const opening: DetailsOpening = { ...from, drawn: from.drawn + 1 };
+    flushSync(() => this.#set({ ...this.#held, opening }));
+    if (this.#held.opening !== opening || opening.drawn >= DETAILS_STAGES.length) return;
+    const timer = window.setTimeout(() => this.#drawStages(opening), 0);
+    this.#stopStage = () => window.clearTimeout(timer);
   }
 
   #set(held: DetailsHeld): void {

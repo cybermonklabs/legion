@@ -309,9 +309,9 @@ function AdoptedRead<TQueryFnData, TError, TData, TQueryKey extends QueryKey>({
 
 /**
  * The panel's existing box, marked while Details is shut or a press's opening still has a stage
- * to draw. The browser can then skip its offscreen parts (`styles.css`) when the drawer first
- * gets a box. The mark is removed in the mutation commit that draws Details whole, before any
- * layout effect measures a part. Reading the stage here leaves the panel's children unchanged.
+ * to draw. The browser skips its marked parts' contents even in the viewport (`styles.css`),
+ * leaving Development visible. The mark goes in the mutation commit that draws Details whole,
+ * before any layout effect measures a part. This stage subscription leaves the children unchanged.
  */
 function PanelStaging({
   children,

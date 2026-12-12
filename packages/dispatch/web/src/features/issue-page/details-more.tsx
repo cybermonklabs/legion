@@ -317,7 +317,7 @@ export function DetailsFocusedNode({ issue, state }: DetailsMoreProps): ReactNod
  * history's reads in the press's task. The first deferred task mounts the entries over those
  * same read observers, so even a read that failed before that mount is not sent again. The
  * history draws its first entries across tasks (`IssueHistory`'s `sliced`). Development,
- * References and the Legion block mount after the history in that same post-acknowledgment task
+ * References and the Legion block mount in a separate task after the history
  * (`DETAILS_STAGES`' `rows`), independently of pending history reads. An address that takes over a
  * staged press completes every stage before its history landing is allowed to settle.
  */

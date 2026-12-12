@@ -76,7 +76,7 @@ import { userPreferenceStorageKey } from "../shell/userPreference";
 import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
 import { emulateChromiumFocusFixup } from "./chromium-focus-fixup";
 import { TestMarginSlotProvider as MarginSlotProvider } from "./details-drawer-fixture";
-import { DETAILS_STAGING_ATTRIBUTE } from "./details-leaves";
+import { DETAILS_PART_ATTRIBUTE, DETAILS_STAGING_ATTRIBUTE } from "./details-leaves";
 import { blockedByControlName, referencedByControlName } from "./details-names";
 import { emptyDetailsReads } from "./details-reads-fixture";
 import {
@@ -1067,9 +1067,9 @@ function renderBesideControl(
 }
 
 // The press commits Details open with a busy history. The first task after that frame mounts the
-// history before Development's link rows, with every opening read sent once. The rows share
-// those requests and commit in the same task, without a second frame.
-test("a press opens Details with a busy history, then its first deferred task mounts the history with each opening read sent once before the rows draw", async () => {
+// history before Development's link rows, with every opening read already sent once. The rows
+// share those requests and commit in the next task, leaving a chance to paint or handle input.
+test("a press starts each opening read with a busy history, then mounts history and rows in separate tasks", async () => {
   const { getIssue, restore } = stubIssueApi();
   getIssue.mockResolvedValue({
     ...issue,
@@ -1126,6 +1126,7 @@ test("a press opens Details with a busy history, then its first deferred task mo
     links: number;
     reads: typeof once;
     rows: boolean;
+    staging: boolean;
   }[] = [];
   let firstDeferredTask: typeof stages | undefined;
   const view = renderBesideControl((history, rows) => {
@@ -1135,6 +1136,8 @@ test("a press opens Details with a busy history, then its first deferred task mo
       links: pullRequests().length,
       reads: sent(from),
       rows,
+      staging:
+        screen.getByTestId("issue-history").closest(`[${DETAILS_STAGING_ATTRIBUTE}]`) !== null,
     });
     if (stages.length === 1) {
       queueMicrotask(() => {
@@ -1167,18 +1170,37 @@ test("a press opens Details with a busy history, then its first deferred task mo
       "the press's commit drew the history"
     ).toBe("true");
     expect(pullRequests(), "the press's commit drew Development's links").toEqual([]);
+    expect(sent(from), "an opening read waited past the press's own task").toEqual(once);
+    const development = screen
+      .getByRole("button", { name: MARGIN_SECTION_NAMES.development })
+      .closest("[data-margin-section]");
+    expect(development?.closest(`[${DETAILS_PART_ATTRIBUTE}]`)).toBeNull();
+    expect(development?.closest(`[${DETAILS_STAGING_ATTRIBUTE}]`)).not.toBeNull();
+    expect(
+      screen.getByTestId("issue-history").closest(`[${DETAILS_PART_ATTRIBUTE}]`),
+      "staging hides the history's acknowledgment placeholder"
+    ).toBeNull();
     expect(stages, "a deferred stage ran inside the press").toEqual([]);
 
     await waitFor(() => expect(stages.length).toBeGreaterThan(0));
     expect(
       stages[0],
       "the first task did not mount the history over each opening read sent once, before the rows stage"
-    ).toEqual({ busy: null, links: 0, reads: once, rows: false });
+    ).toEqual({ busy: null, links: 0, reads: once, rows: false, staging: true });
     await waitFor(() =>
       expect(
         firstDeferredTask?.map(({ rows }) => rows),
-        "the rows waited for another frame or task after the history mounted"
-      ).toEqual([false, true])
+        "the rows committed in the history's task without yielding"
+      ).toEqual([false])
+    );
+    await waitFor(() =>
+      expect(
+        stages.map(({ rows, staging }) => ({ rows, staging })),
+        "the rows did not complete the opening in a separate task"
+      ).toEqual([
+        { rows: false, staging: true },
+        { rows: true, staging: false },
+      ])
     );
 
     await waitFor(() =>

@@ -1318,16 +1318,15 @@ html:has([data-issue-page])
 
 /* Details' parts under Development (`data-details-part`: People, References, the facts of the
    focused row and Pinned) while Details is shut or a press's opening is still drawing its stages
-   (`data-details-staging` on the panel, `IssueMargin.tsx`): the browser styles, lays out and
-   draws such a part only once it is on screen or near it, so the frame that answers the press
-   does that work for what it shows. A part holds the height it last drew (`auto`), and its
-   typical height until it has drawn once. Development, the first section, is on screen as Details
-   opens and holds the Add menu that hangs below it, which a part's containment would clip, so it
-   carries no such mark. Once Details stands drawn whole the panel loses the mark and every part
-   is drawn as any element is, so an address, a key or a landing that opens Details measures the
-   parts at their own heights. */
+   (`data-details-staging` on the panel, `IssueMargin.tsx`): the browser skips their contents'
+   style, layout and paint, even in the viewport, through the opening acknowledgment and until
+   the last stage is drawn. Each part keeps its intrinsic block size below. Development carries
+   no such mark, so its heading and controls stay visible as Details opens and its Add menu is
+   not clipped by containment. The header, Close and history's busy place stay visible too.
+   Once Details stands drawn whole the panel loses the staging mark and every part is drawn
+   normally, so an address, a key or a landing that opens Details measures its actual height. */
 [data-details-staging] [data-details-part] {
-  content-visibility: auto;
+  content-visibility: hidden;
   contain-intrinsic-block-size: auto 160px;
 }
 

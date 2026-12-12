@@ -47,7 +47,7 @@ import {
 } from "./history-model";
 import { useHistoryPaint } from "./history-paint";
 import { comparePlaces, type HistoryPlace } from "./history-place";
-import type { HistoryReadOwner, HistoryReads } from "./history-reads";
+import type { HistoryReadOwner } from "./history-reads";
 import { HistoryTasks } from "./history-tasks";
 import { useOutlineWriter } from "./outline-writer";
 import { authorText, pageChrome } from "./page-structure";
@@ -124,10 +124,11 @@ const EMPTY_DAYS: readonly HistoryDay[] = [];
  * Details shut.
  */
 export const IssueHistory = memo(function IssueHistory({
-  reads: owner,
+  reads,
   ...props
 }: IssueHistoryProps & { reads: HistoryReadOwner }): ReactNode {
-  const reads = useSyncExternalStore(owner.subscribe, owner.getSnapshot);
+  // The busy place reads no query fields. Its owner's reads stay active, but only the entries
+  // subscribe to their answers, so separate answers do not redraw an unchanged placeholder.
   return props.waiting ? <HistoryWaiting /> : <HistoryEntries {...props} reads={reads} />;
 });
 
@@ -170,14 +171,17 @@ function HistoryEntries({
   issue,
   item,
   open,
-  reads,
+  reads: owner,
   sliced = false,
   state,
   visitMark,
-}: IssueHistoryProps & { reads: HistoryReads }): ReactNode {
+}: IssueHistoryProps & { reads: HistoryReadOwner }): ReactNode {
   const issueKey = issue.key;
   const queryClient = useQueryClient();
-  const { handoffs, log, runs, unreadFrom } = reads;
+  const { handoffs, log, runs, unreadFrom } = useSyncExternalStore(
+    owner.subscribe,
+    owner.getSnapshot
+  );
   // The outline's own reads the history's threads are drawn from, under its keys, so the threads
   // cost no request of their own: never stale here, since the outline's own reads and every
   // invalidation keep them current, so an open of Details reads the cache however long ago the
@@ -524,12 +528,24 @@ function HistoryEntries({
   // Details' own, or the document outside the shell. It follows each entry's own id
   // (`data-history-entry`), not its `data-event-seq`: every thread carries seq 0, since the
   // filtered log leaves out the events that write a post, so a thread's seq names no one entry.
-  // That box is found once the list is drawn; moving the panel to another host remounts it.
+  // Cache the box when the history's section mounts, before pending reads draw its first slice.
+  // A section mounted in a detached portal stage waits until its list is placed in the drawer.
+  // Null is a resolved box too: it means the document scrolls this mounted history.
   const anchorRoot = useRef<HTMLElement | null>(null);
   const scroller = useRef<HTMLElement | null>(null);
+  const scrollerFor = useRef<HTMLElement | null>(null);
+  const historyContainer = useCallback((element: HTMLElement | null) => {
+    if (element === null) {
+      scroller.current = null;
+      scrollerFor.current = null;
+    } else if (element.isConnected && scrollerFor.current !== element) {
+      scroller.current = scrollingAncestor(element);
+      scrollerFor.current = element;
+    }
+  }, []);
   useLayoutEffect(() => {
-    if (listDrawn) scroller.current = scrollingAncestor(anchorRoot.current);
-  }, [listDrawn]);
+    if (listDrawn) historyContainer(anchorRoot.current?.closest("section") ?? null);
+  }, [historyContainer, listDrawn]);
   // The band of the handoffs' bodies is the view of that box, one screen above and below it.
   useLayoutEffect(() => {
     if (!listDrawn) return;
@@ -788,6 +804,7 @@ function HistoryEntries({
       aria-label={CONTROL_LABELS.history}
       className={HISTORY_SECTION}
       data-testid="issue-history"
+      ref={historyContainer}
       tabIndex={-1}
     >
       <h2 className={HISTORY_HEADING} ref={heading} tabIndex={-1} {...pageChrome}>
