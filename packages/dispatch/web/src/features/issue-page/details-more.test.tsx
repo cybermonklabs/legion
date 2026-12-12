@@ -2216,6 +2216,7 @@ function legionAnswer(revision: number): LegionIssueResponse {
     runs_revision: revision,
     state: {
       blocked_by: [],
+      needs: [],
       phase: "implementing",
       phase_since: "2026-11-19T10:00:00Z",
       phase_start_seen: true,

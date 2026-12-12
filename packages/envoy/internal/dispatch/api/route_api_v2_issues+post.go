@@ -34,7 +34,7 @@ var _ = declareRow(func(s *server) routeRow {
 			"meaning and by its rarest words and waits at most 5 seconds; the advice's suggestions say whether it found "+
 			"related items (outcome found, none or not_made with the reason in missing), how it searched, the three items "+
 			"most like the new issue with each ask item's answer state, words to search with by hand (search_query), and "+
-			"under force the near copies forced past (title_matches). A blocked_by that would make the new issue wait on "+
+			"under force the near copies forced past (title_matches). A dependency in needs or blocked_by that would make the new issue wait on "+
 			"itself through its parent is 409 ISSUE_CYCLE. When Legion runs the new issue, because it or an issue of its "+
 			"own project above it carries the label legion, and once a role-holder publication has marked the project, "+
 			"a create under a parent by a session that is no person and no architect of the parent or of an issue "+
@@ -59,7 +59,10 @@ var _ = declareRow(func(s *server) routeRow {
 			"and writes nothing. A parent that does not exist, or one of a private project that the credential "+
 			"does not name, gets the normal parent refusal. A create with no priority needs no p0 scope if it has no "+
 			"parent or its parent does not resolve to P0. A create from a ref that Dispatch already imported "+
-			"answers that issue and sets no priority.", contracts.IssueTitleMax),
+			"answers that issue and sets no priority. needs and blocked_by name the issue keys it waits on; "+
+			"a null under either name is taken as absent. A non-null needs takes precedence unless both names "+
+			"carry identical JSON bytes, which are read and refused as blocked_by. Equal decoded lists with "+
+			"different whitespace or escape bytes select needs. Invalid selected needs is 400 NEEDS_INPUT.", contracts.IssueTitleMax),
 		// A new child is checked against its parent's status under the same lock as /api/v1.
 		Handler:  s.createIssueV2,
 		Resource: "issues", Kind: kindCollection, Key: "{key}",
