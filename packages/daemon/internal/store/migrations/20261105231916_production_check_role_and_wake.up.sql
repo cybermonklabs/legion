@@ -18,6 +18,9 @@
 -- pending_cause_detail, which this migration drops; going back therefore needs the database
 -- restored from a backup. Several projects' daemons can share one database
 -- (`docs/kubernetes.md`), so those daemons move to this release together.
+--
+-- It carries no way back: this migration is one way, and going back needs the database restored
+-- from a backup.
 alter table production_checks add column role text not null default 'implementer';
 
 -- wake_at is when the check is next looked at: the time the checking agent named for itself on a

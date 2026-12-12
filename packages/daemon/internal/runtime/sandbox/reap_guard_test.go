@@ -3,6 +3,7 @@ package sandbox
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 
@@ -25,11 +26,32 @@ type claimsForReap struct {
 	err    error
 }
 
-func (s *claimsForReap) Claims(context.Context) ([]supervise.Claim, error) {
+func (s *claimsForReap) IssueClaims(_ context.Context, project, issue string) ([]supervise.Claim, error) {
+	s.fakeStore.mu.Lock()
+	s.fakeStore.read = append(s.fakeStore.read, fmt.Sprintf("IssueClaims(%s, %s)", project, issue))
+	s.fakeStore.mu.Unlock()
 	if s.err != nil {
 		return nil, s.err
 	}
-	return s.claims, nil
+	return issueClaimsOf(s.claims, project, issue), nil
+}
+
+func (s *claimsForReap) IssuesClaims(_ context.Context, project string, issues []string) ([]supervise.Claim, error) {
+	if s.err != nil {
+		return nil, s.err
+	}
+	return issueClaimsOf(s.claims, project, issues...), nil
+}
+
+func (s *claimsForReap) ReadClaim(_ context.Context, token claim.Token) (supervise.Claim, bool, error) {
+	s.fakeStore.mu.Lock()
+	s.fakeStore.read = append(s.fakeStore.read, fmt.Sprintf("ReadClaim(%s)", token))
+	s.fakeStore.mu.Unlock()
+	if s.err != nil {
+		return supervise.Claim{}, false, s.err
+	}
+	c, found := claimOfToken(s.claims, token)
+	return c, found, nil
 }
 
 // legacySessionTemplate turns a current controller Sandbox into the

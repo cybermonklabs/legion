@@ -1,0 +1,30 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "hooktest",
+    srcs = ["doc.go"],
+    importpath = "github.com/sjawhar/envoy/internal/testnats/hooktest",
+    visibility = ["//packages/envoy:__subpackages__"],
+)
+
+go_test(
+    name = "hooktest_test",
+    srcs = [
+        "hooks_ack_test.go",
+        "hooks_dedupe_test.go",
+        "hooks_lameduck_test.go",
+        "hooks_resume_test.go",
+        "hooks_signal_test.go",
+        "hooks_test.go",
+    ],
+    embed = [":hooktest"],
+    # forced-order.sh's runs of this package compile its tests (go_srcs of
+    # //packages/envoy/scripts:forced_order_go_srcs and :forced_order_test_go_srcs).
+    visibility = ["//packages/envoy/scripts:__pkg__"],  # keep
+    deps = [
+        "//packages/envoy/internal/testnats",
+        "//packages/envoy/internal/testwait",
+        "@com_github_nats_io_nats_go//:nats_go",
+        "@com_github_nats_io_nats_server_v2//server",
+    ],
+)

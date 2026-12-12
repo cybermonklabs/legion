@@ -1,0 +1,23 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "githubreads",
+    srcs = ["githubreads.go"],
+    importpath = "github.com/sjawhar/envoy/internal/dispatch/githubreads",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/githubrate",
+        "//packages/envoy/internal/dispatch/text",
+    ],
+)
+
+go_test(
+    name = "githubreads_test",
+    srcs = ["githubreads_test.go"],
+    embed = [":githubreads"],
+    deps = [
+        "//packages/envoy/githubrate",
+        "//packages/envoy/internal/logtest",
+        "//packages/envoy/internal/testwait",
+    ],
+)

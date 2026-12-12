@@ -1,0 +1,156 @@
+{
+  "oneOf": [
+    {
+      "allOf": [
+        {
+          "$ref": "#/components/schemas/AgentMarkV2Input"
+        },
+        {
+          "properties": {
+            "kind": {
+              "enum": [
+                "agent"
+              ]
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    {
+      "allOf": [
+        {
+          "$ref": "#/components/schemas/AskMarkV2Input"
+        },
+        {
+          "properties": {
+            "kind": {
+              "enum": [
+                "ask"
+              ]
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    {
+      "allOf": [
+        {
+          "$ref": "#/components/schemas/DocumentMarkV2Input"
+        },
+        {
+          "properties": {
+            "kind": {
+              "enum": [
+                "document"
+              ]
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    {
+      "allOf": [
+        {
+          "$ref": "#/components/schemas/IssueMarkV2Input"
+        },
+        {
+          "properties": {
+            "kind": {
+              "enum": [
+                "issue"
+              ]
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    {
+      "allOf": [
+        {
+          "$ref": "#/components/schemas/MessageMarkV2Input"
+        },
+        {
+          "properties": {
+            "kind": {
+              "enum": [
+                "message"
+              ]
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    {
+      "allOf": [
+        {
+          "$ref": "#/components/schemas/ThreadMarkV2Input"
+        },
+        {
+          "properties": {
+            "kind": {
+              "enum": [
+                "thread"
+              ]
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        }
+      ]
+    }
+  ],
+  "properties": {
+    "id": {
+      "type": "string"
+    },
+    "kind": {
+      "enum": [
+        "issue",
+        "agent",
+        "document",
+        "thread",
+        "message",
+        "ask"
+      ],
+      "type": "string"
+    }
+  },
+  "required": [
+    "kind",
+    "id"
+  ],
+  "type": "object",
+  "x-discriminator": {
+    "mapping": {
+      "agent": "#/components/schemas/AgentMarkV2Input",
+      "ask": "#/components/schemas/AskMarkV2Input",
+      "document": "#/components/schemas/DocumentMarkV2Input",
+      "issue": "#/components/schemas/IssueMarkV2Input",
+      "message": "#/components/schemas/MessageMarkV2Input",
+      "thread": "#/components/schemas/ThreadMarkV2Input"
+    },
+    "propertyName": "kind"
+  }
+}

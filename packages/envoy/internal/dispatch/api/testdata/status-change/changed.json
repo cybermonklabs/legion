@@ -192,6 +192,20 @@
           "last_seq": 5
         }
       }
-    ]
+    ],
+    "write_recipients": {
+      "known": false,
+      "items": [],
+      "event_ids": [
+        10,
+        11,
+        12,
+        13,
+        14,
+        15,
+        16,
+        17
+      ]
+    }
   }
 }

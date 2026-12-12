@@ -1,12 +1,14 @@
 import type { FinishedIssue, PlanRating, PlanRecord, SetModelSteps } from "@legion/contracts";
 import { DISPATCH_PLANS_DEFAULT_COUNT, LEGION_PLAN_RATING_MOST } from "@legion/contracts";
+import { leftOutWords, orLeftOut } from "./as-of";
 import type { CommandContext, DispatchToolResult } from "./context";
 import { optionalString, stringArg } from "./context";
 import { oneLineJson } from "./one-line-json";
 
 /** The plan an issue's newest run ran from: its source, how many tasks it has and the steps of the
- *  first, or `none` for an issue with no plan. */
-function planText(plan: PlanRecord | null): string {
+ *  first, `none` for an issue with no plan, or the words for a plan the answer left out. */
+function planText(plan: PlanRecord | null | undefined): string {
+  if (plan === undefined) return `plan ${leftOutWords(undefined)}`;
   if (plan === null) return "plan none";
   const tasks = plan.tasks ?? [];
   const first = tasks[0]?.steps ?? [];
@@ -14,17 +16,20 @@ function planText(plan: PlanRecord | null): string {
 }
 
 /** Each retro's rating out of the most of the contract's scale (`LEGION_PLAN_RATING_MOST`) with its
- *  reason, in the order the retros ran. The reason is a JSON string with no line break in it, so a
- *  quotation mark or a line break of any kind in the reason keeps the issue on one line. */
-function ratingsText(ratings: readonly PlanRating[] | null): string {
+ *  reason, in the order the retros ran, or the words for ratings the answer left out. The reason
+ *  is a JSON string with no line break in it, so a quotation mark or a line break of any kind in
+ *  the reason keeps the issue on one line. */
+function ratingsText(ratings: readonly PlanRating[] | null | undefined): string {
+  if (ratings === undefined) return `ratings ${leftOutWords(undefined)}`;
   if (ratings === null || ratings.length === 0) return "ratings none";
   return `ratings ${ratings.map((rating) => `${rating.rating}/${LEGION_PLAN_RATING_MOST} ${oneLineJson(rating.reason)}`).join(", ")}`;
 }
 
-/** The issue's time in whole hours and the minutes left, rounded down, or `-` where Dispatch counts
+/** The issue's time in whole hours and the minutes left, rounded down, `-` where Dispatch counts
  *  none: it knows no start of the issue, or no end, or the latest end is before the earliest
- *  start. */
-function timeText(seconds: number | null): string {
+ *  start; or the words for a time the answer left out. */
+function timeText(seconds: number | null | undefined): string {
+  if (seconds === undefined) return `time ${leftOutWords(undefined)}`;
   if (seconds === null) return "time -";
   const minutes = Math.floor(seconds / 60);
   return `time ${Math.floor(minutes / 60)}h${minutes % 60}m`;
@@ -41,22 +46,32 @@ function setModelStepsText(counts: SetModelSteps | undefined): string {
 /** One finished issue: its close, plan, ratings, time, failed steps, its step records counted
  *  against their set model and its count of fixes, and last the experiment a draw put it in with
  *  the variant drawn, where its newest run's records name one. A Dispatch older than those two
- *  fields answers an issue without them, which names none either. */
+ *  fields answers an issue without them, which names none either.
+ *
+ *  An answer built for an earlier time than the read's own (the skill-scenario rig's replay of a
+ *  case) leaves out a member whose value at that time it cannot give, as an answer at a cut does,
+ *  so the plan, the ratings, the time and the count of failed steps each print the words for a
+ *  member left out (`leftOutWords`) where the answer does not carry it; each other member already
+ *  reads its absence as a Dispatch older than it. */
 function issueLine(issue: FinishedIssue): string {
   // A Dispatch older than the count of fixes answers no `fixes` at all, which the read's
   // generated type does not admit, so the count is read as it may arrive: the pair is left out
   // where none came, rather than printed against a value no Dispatch answered. A count of 0 is a
-  // count, and prints.
+  // count, and prints. The members an answer can leave out are read the same way.
   const fixes: number | undefined = issue.fixes;
+  const plan: PlanRecord | null | undefined = issue.plan;
+  const ratings: readonly PlanRating[] | null | undefined = issue.ratings;
+  const seconds: number | null | undefined = issue.duration_seconds;
+  const failed: number | undefined = issue.failed_steps;
   return [
     issue.issue,
     "closed",
     issue.closed_at,
-    planText(issue.plan),
-    ratingsText(issue.ratings),
-    timeText(issue.duration_seconds),
+    planText(plan),
+    ratingsText(ratings),
+    timeText(seconds),
     "failed steps",
-    issue.failed_steps,
+    orLeftOut(failed, undefined),
     setModelStepsText(issue.set_model_steps),
     ...(fixes === undefined ? [] : ["fixes", fixes]),
     ...(issue.experiment == null || issue.variant == null

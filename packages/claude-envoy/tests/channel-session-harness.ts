@@ -9,7 +9,7 @@
 import { randomBytes } from "node:crypto"
 import type { DeliveryCapability } from "@legion/contracts"
 import { deliverSubject } from "@legion/envoy-client/consumer-delivery"
-import { RelayHeader, TaskHeader } from "@legion/envoy-client/relay-frame"
+import { RelayHeader } from "@legion/envoy-client/relay-frame"
 import { sessionConfigFile } from "@legion/envoy-client/session-settings"
 import { consumerDelivery } from "@legion/envoy-client/test/subscribe-answer"
 import type { EnvoyClient, SubscribeResult } from "@legion/envoy-client/transport"
@@ -337,36 +337,6 @@ export class FakeNats implements ChannelConnection {
   }
 
   /**
-   * The owning listener relays a write of the task bucket's key `claim` to `sessionID`'s relay
-   * subject: a put of task `task`, or, with none, a delete, at `revision` of the bucket's `epoch`,
-   * with no reply subject, since the listener's task relay asks nothing of the session.
-   */
-  emitTaskFrame(
-    sessionID: string,
-    frame: {
-      readonly claim: string
-      readonly epoch: string
-      readonly revision: number
-      readonly task?: number
-    },
-  ): void {
-    const subject = deliverSubject(sessionID)
-    const headers = new Map<string, string>([
-      [TaskHeader.claim, frame.claim],
-      [TaskHeader.epoch, frame.epoch],
-      [TaskHeader.revision, String(frame.revision)],
-      [TaskHeader.op, frame.task === undefined ? "delete" : "put"],
-    ])
-    this.enqueue(subject, {
-      subject,
-      data: new TextEncoder().encode(
-        frame.task === undefined ? "" : JSON.stringify({ task: frame.task }),
-      ),
-      headers: { get: (name) => headers.get(name) },
-    })
-  }
-
-  /**
    * The listener's connection probe on `sessionID`'s relay subject: a core request carrying
    * `Envoy-Probe: 1` and no body, never a frame's headers. Answers whether a subscription took
    * it; false is the no-responders a server answers for a subject nothing subscribes, which the
@@ -552,6 +522,12 @@ export function observedClient(client: FakeClient): {
  */
 export function useScratchState(): TemporaryDirectoryMaker {
   return temporaryDirectories("claude-envoy-state")
+}
+
+/** `path` as one single-quoted shell word: each `'` in it closes the quote, is escaped, and
+ * reopens it. */
+export function shellQuote(path: string): string {
+  return `'${path.replaceAll("'", "'\\''")}'`
 }
 
 /**

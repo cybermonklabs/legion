@@ -158,7 +158,7 @@ func (d Dispatch) readIssue(ctx context.Context, endpoint, token, key string, in
 // since an answer's meaning is in the question it answers.
 type Ask struct {
 	// ID, IssueKey and State are the ask as Dispatch shows it. State is one of open,
-	// answered and resolved (model.SearchAsk.State); the model reads it with the rest, and
+	// answered and resolved (displaymodel.SearchAsk.State); the model reads it with the rest, and
 	// a key's guidance says which it needs.
 	ID, IssueKey, State string
 	// Question is the ask's text, Options the labels it offered, AnsweredBy the login of

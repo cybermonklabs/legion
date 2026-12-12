@@ -283,6 +283,34 @@ func redial(t *testing.T, g *rig, token claim.Token, running uint64, hangUp bool
 	return l
 }
 
+// redialWaiting is redial whose launcher hello advertises CredentialWait = waits, so the launch
+// writes its slot's credential and the launcher waits for it before starting a child.
+func redialWaiting(t *testing.T, g *rig, token claim.Token, running uint64, hangUp, waits bool) *redialedLauncher {
+	t.Helper()
+	_, agent, ok := token.Cut()
+	role := claim.Role(agent)
+	if !ok {
+		t.Fatalf("%s names no role", token)
+	}
+	name := SandboxName(token)
+	pod := g.pod(name)
+	if pod == nil || g.secret(roleSecretName(name, role)) == nil {
+		t.Fatalf("%s has no pod or no launcher Secret to say hello from", token)
+	}
+	hello := rigLauncherHello(g, name, string(pod.UID), role)
+	hello.CredentialWait = waits
+	handler, _, reason := g.r.LauncherResolver()(hello)
+	if handler == nil {
+		t.Fatalf("the resolver refused %s's launcher saying hello again from pod %s: %s", token, pod.UID, reason)
+	}
+	server, client := net.Pipe()
+	t.Cleanup(func() { _ = client.Close() })
+	go handler.ServeLauncher(server, bufio.NewReader(server), shimwire.NewWriter(server))
+	l := &redialedLauncher{hungUp: make(chan struct{})}
+	go l.serve(client, running, hangUp)
+	return l
+}
+
 func (l *redialedLauncher) serve(conn net.Conn, running uint64, hangUp bool) {
 	writer := shimwire.NewWriter(conn)
 	if writer.WriteFrame(launcherFirstState(running)) != nil {

@@ -11,7 +11,7 @@ import {
   MENU_CONTROL_GAP,
   type MenuChoice,
   positionMenuControl,
-  registerTableMenuShortcut,
+  registerMenuShortcut,
   sidewaysClip,
 } from "./editor-menu";
 import { insertHostOf } from "./file-insertion";
@@ -236,7 +236,7 @@ class TableMenu {
     this.button = insertControl(box, "Edit table", "M3 4h14v12H3zM3 8h14M8 4v12M12 4v12");
     this.button.addEventListener("click", this.open);
     this.gutters = new ControlGutters(view, box, this.button, () => this.update());
-    this.unregisterShortcut = registerTableMenuShortcut(view, this.open);
+    this.unregisterShortcut = registerMenuShortcut(view, this.open);
     // A freeze or a thaw dispatches no transaction: the open menu draws it at once.
     this.unhearFreezes = hearFreezes(view, () => {
       if (this.opened?.menu.isOpen) this.update();

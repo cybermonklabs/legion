@@ -44,8 +44,9 @@ const packageRoot = fileURLToPath(new URL("..", import.meta.url));
  * have.
  *
  * This reaches only the rows that call `measureDraw`. The rows of
- * `agent-workspace-timing.e2e.ts`, `agent-workspace-budget.e2e.ts` and
- * `markdown-table-speed.e2e.ts` read their own clocks and never call it.
+ * `agent-workspace-timing.e2e.ts`, `agent-workspace-budget.e2e.ts`,
+ * `selection-in-view-cost.e2e.ts`, `block-places.e2e.ts`, `inbox-dismissed-timing.e2e.ts`
+ * and `markdown-table-speed.e2e.ts` read their own clocks and never call it.
  * Their commands name `--workers=1` (`e2e/README.md`, "The Playwright configuration",
  * the `aloneProjects` paragraph). Untimed rows never call it and keep every assertion
  * at any worker count.

@@ -70,7 +70,7 @@
       "issueKey": "CORE-8",
       "priority": "P3",
       "project": "CORE",
-      "type": "reply",
+      "type": "comment",
       "urgency": "none"
     },
     {
@@ -79,7 +79,7 @@
       "issueKey": "MIRROR-1",
       "priority": "none",
       "project": "MIRROR",
-      "type": "reply",
+      "type": "message",
       "urgency": "none"
     },
     {
@@ -96,7 +96,7 @@
       "issueKey": "CORE-9",
       "priority": "none",
       "project": "CORE",
-      "type": "reply",
+      "type": "comment",
       "urgency": "none"
     }
   ],

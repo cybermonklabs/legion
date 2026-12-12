@@ -5,7 +5,7 @@ import type { EditorView } from "@milkdown/kit/prose/view";
 import { yDocToProsemirrorJSON } from "y-prosemirror";
 import type { EditorTableFrame } from "../src/lib";
 import { type MarksEditor, withMarksEditor } from "./marks-editor";
-import { HOST, labels, menu } from "./menu-dom";
+import { control, HOST, items, key, labels, menu } from "./menu-dom";
 import { documentTable, placeInCell, TABLE_ACTIONS, TABLE_DOCUMENT } from "./table-actions";
 import { withTwoEditors } from "./two-editors";
 
@@ -22,23 +22,7 @@ const BODY_ACTIONS = [
 const FROZEN_REASON = "This table is sorted or filtered. Clear gives the edits back.";
 
 function tableButton(view: EditorView): HTMLButtonElement | null {
-  return (
-    view.dom.parentElement?.querySelector('button[aria-label="Edit table"]:not([hidden])') ?? null
-  );
-}
-
-function items(view: EditorView): HTMLButtonElement[] {
-  return Array.from(menu(view)?.querySelectorAll<HTMLButtonElement>('[role="menuitem"]') ?? []);
-}
-
-function key(view: EditorView, key: string, ctrlKey = false): boolean {
-  const event = new window.KeyboardEvent("keydown", {
-    key,
-    ctrlKey,
-    bubbles: true,
-    cancelable: true,
-  });
-  return view.someProp("handleKeyDown", (handle) => handle(view, event)) === true;
+  return control(view, "Edit table");
 }
 
 function inBodyCell(run: (editor: MarksEditor) => void): Promise<void> {

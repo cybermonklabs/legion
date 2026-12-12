@@ -1,0 +1,49 @@
+diff --git a/parser/BUILD.bazel b/parser/BUILD.bazel
+new file mode 100644
+index 0000000..9c632eb
+--- /dev/null
++++ b/parser/BUILD.bazel
+@@ -0,0 +1,43 @@
++load("@io_bazel_rules_go//go:def.bzl", "go_library")
++load("@rules_cc//cc:defs.bzl", "cc_library")
++
++# The include tree that parser.go's `#cgo CFLAGS: -Iinclude -Iinclude/postgres` names. A relative
++# `-I` is relative to the directory a compile runs in, the execution root, so those flags find no
++# tree here; rules_go adds the include directories and files of a cgo library's cdeps to each of
++# its C compiles, and this target is that dependency. The .c files in the tree are C that other C
++# files #include as text.
++cc_library(
++    name = "headers",
++    hdrs = glob(["include/**/*.h"]),
++    includes = [
++        "include",
++        "include/postgres",
++    ],
++    textual_hdrs = glob(["include/**/*.c"]),
++)
++
++# Gazelle does not write this package's rule: the one it writes finds no pg_query.h. The copts are
++# the #cgo CFLAGS of parser.go less their -I flags, which the headers target replaces.
++go_library(
++    name = "parser",
++    srcs = glob(
++        [
++            "*.c",
++            "*.go",
++            "*.h",
++        ],
++        exclude = ["build_cgo.go"],
++    ),
++    cdeps = [":headers"],
++    cgo = True,
++    copts = [
++        "-g",
++        "-fstack-protector",
++        "-std=gnu99",
++        "-Wno-unknown-warning-option",
++        "-Wno-typedef-redefinition",
++        "-DXXH_NAMESPACE=PG_QUERY_",
++    ],
++    importpath = "github.com/pganalyze/pg_query_go/v6/parser",
++    visibility = ["//visibility:public"],
++)

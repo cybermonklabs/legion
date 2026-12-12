@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -76,11 +77,6 @@ const itemOwnerLockRule = "Every writer of a comment, a message, an ask or one o
 // keeps every entry in one of the two. That any of them still takes or holds it is read off no
 // entry here.
 var itemRowWriters = map[string]map[string]string{
-	"cmd/dispatch-seed/write_deliveries.go": {
-		"transitionAsk": "the ask's owner lock, which its one caller holds: the delivery batch " +
-			"takes the owner lock of every ask it answers or declines before any other statement " +
-			"(writeDeliveries, store.LockOwners, through seedRun.askOwner)",
-	},
 	"cmd/dispatch-seed/write_items.go": {
 		"writeAsks":     seedLoaderException,
 		"writeComments": seedLoaderException,
@@ -98,8 +94,10 @@ var itemRowWriters = map[string]map[string]string{
 			"(requireOpenOwner, store.LockOwnerAndRead)",
 	},
 	"internal/dispatch/api/asks.go": {
-		"openAsk":   "the owner's lock (requireOpenOwnerStatus)",
-		"rewordAsk": "the ask's owner lock, taken before the document's (requireOpenOwner)",
+		"openAsk": "the owner's lock (requireOpenOwnerStatus)",
+		"writeAskEdit": "the ask's owner lock, which every caller takes before it reads the ask it " +
+			"hands over: the edit route, before the document's (rewordAsk, requireOpenOwner), and a " +
+			"person's Rewrite as it applies (applyAskRewrite, rewriteDecisionBlock)",
 	},
 	"internal/dispatch/api/broadcasts.go": {
 		"writeBroadcast": "none, and none to take: each copy is a direct message, whose " +
@@ -150,8 +148,9 @@ var itemRowWriters = map[string]map[string]string{
 		"Queue": "the ask's owner lock, which every caller holds before it plans the change " +
 			"(asks.PlanSettle, docs.Ledger.PlanSettle): the answer route (transitionAskTx, " +
 			"requireOpenOwner), an ask's resolution (docs.WriteAskResolution), the reopen's restore " +
-			"(docs.WriteRestoredAsks, under api's lockIssue), and the approval carry and " +
-			"settlement's restore of a retracted ask (lockArtifactOwner)",
+			"(docs.WriteRestoredAsks, under api's lockIssue), the approval carry and " +
+			"settlement's restore of a retracted ask (lockArtifactOwner), and the seed's delivery " +
+			"batch (cmd/dispatch-seed's writeDeliveries, store.LockOwners)",
 	},
 	"internal/dispatch/docs/anchor_blocks.go": {
 		"backfillAnchorBlock": "the row's owner lock, taken in the row's own transaction before " +
@@ -267,20 +266,158 @@ const repoRenamePassException = "none, and none to take: these build the stateme
 // cursorFillException is why a boot fill's batch (store's CursorFill.batch) is on the census with
 // no lock. It advances the fill's cursor and done flag in the fill's progress row, whose table
 // the fill names at run time (CursorFill.table), which is the shape this scan cannot read
-// (unspelledTableWrites), and that table is priority_members_fill, priority_members_fields_fill or
-// issue_resolved_fill, no item row. The batch's other writes are the fill's own statements over its
-// issues: the recompute (priority_members_recompute, issue_resolved_recompute), or the fields
-// fill's update of priority_members' rows and, in its last batch, its delete of the rows whose
-// issue is gone, which write priority_members or issue_resolved, no item row either, so there is
-// no owner lock for the batch to take. The locks it takes are priority_members_lock held
+// (unspelledTableWrites), and that table is one cursorFillTables declares, priority_members_fill,
+// priority_members_fields_fill, priority_members_order_fill or issue_resolved_fill, no item row
+// (requireEveryCursorFillDeclared holds every fill to the list). The batch's other writes are the
+// fill's own statements over its issues: the recompute (priority_members_recompute,
+// issue_resolved_recompute), the fields fill's update of priority_members' rows and, in its last
+// batch, its delete of the rows whose issue is gone, or the order fill's update of
+// priority_members' rows, which write priority_members or issue_resolved, no item row either, so
+// there is no owner lock for the batch to take. The locks it takes are priority_members_lock held
 // exclusive, the advisory lock the projections' triggers take shared or exclusive, and its
 // progress row's, for the length of the batch.
 const cursorFillException = "none, and none to take: its table is a boot fill's progress row " +
-	"(priority_members_fill, priority_members_fields_fill or issue_resolved_fill), no item row, and " +
-	"the batch's other writes are the fill's own statements (priority_members_recompute, " +
-	"issue_resolved_recompute, or the fields fill's update of priority_members' rows and its last " +
-	"batch's delete of the rows whose issue is gone), which write priority_members or " +
+	"(priority_members_fill, priority_members_fields_fill, priority_members_order_fill or " +
+	"issue_resolved_fill), no item row, and the batch's other writes are the fill's own statements " +
+	"(priority_members_recompute, issue_resolved_recompute, the fields fill's update of " +
+	"priority_members' rows and its last batch's delete of the rows whose issue is gone, or the " +
+	"order fill's update of priority_members' rows), which write priority_members or " +
 	"issue_resolved, no item row either"
+
+// cursorFillTables are the progress tables of the boot fills this release declares on store's
+// CursorFill: priority_members_fill (store.PriorityMembersFill), priority_members_fields_fill
+// (store.PriorityMembersFieldsFill), priority_members_order_fill (store.PriorityMembersOrderFill)
+// and issue_resolved_fill (store.IssueResolvedFill). The guards that admit CursorFill.batch's update
+// of a progress row whose table it names at run time admit it
+// for these fills alone: this census (cursorFillException) and
+// TestNoProjectionRowIsWrittenWithoutTheStore (runtimeTableSites) each call
+// requireEveryCursorFillDeclared, which fails a CursorFill on any other table until that table is
+// named here, with its progress row and the tables its recompute and last statements write shown
+// to be no item row and no projected table in the two guards' words.
+var cursorFillTables = []string{"priority_members_fill", "priority_members_fields_fill", "priority_members_order_fill", "issue_resolved_fill"}
+
+// requireEveryCursorFillDeclared holds every CursorFill the store package's non-test sources
+// declare to a table cursorFillTables names, and every table of that list to a fill that declares
+// it, so the list cannot keep a fill nothing declares any longer. It reads the files of
+// internal/dispatch/store among the module's parsed sources (moduleSources), the one package
+// CursorFill is declared in, so the one a fill on it can be declared in.
+//
+// A fill is a composite literal of the type, and the check reads the literal's own `table` field,
+// which must be a string literal: a literal written as CursorFill{…} or &CursorFill{…}, and one
+// whose type is left out as the element of an array or slice literal, or the key or value of a map
+// literal, whose element type is CursorFill or *CursorFill (`[]CursorFill{{…}}`,
+// `map[string]CursorFill{"k": {…}}`), at any depth of such literals. It reads no later assignment
+// to the field (`fill.table = …`), and no literal of a named type defined over CursorFill.
+func requireEveryCursorFillDeclared(t *testing.T) {
+	t.Helper()
+	storeDir := filepath.Join(moduleRoot, "internal", "dispatch", "store")
+	declared := map[string]bool{}
+	var undeclared []string
+	files := 0
+	for _, source := range moduleSources(t) {
+		if filepath.Dir(source.path) != storeDir {
+			continue
+		}
+		files++
+		ast.Inspect(source.file, func(node ast.Node) bool {
+			literal, ok := node.(*ast.CompositeLit)
+			if !ok || literal.Type == nil {
+				return true
+			}
+			for _, fill := range cursorFillLiterals(literal, literal.Type) {
+				at := source.positions.Position(fill.Pos())
+				table, spelled := cursorFillTable(fill)
+				switch {
+				case !spelled:
+					undeclared = append(undeclared, fmt.Sprintf("%s:%d: a CursorFill whose table is no string literal", at.Filename, at.Line))
+				case !slices.Contains(cursorFillTables, table):
+					undeclared = append(undeclared, fmt.Sprintf("%s:%d: a CursorFill on table %q", at.Filename, at.Line, table))
+				default:
+					declared[table] = true
+				}
+			}
+			return true
+		})
+	}
+	if files == 0 {
+		t.Fatalf("the module's sources hold no file of %s, so the scan reads the wrong directory", storeDir)
+	}
+	if len(undeclared) > 0 {
+		t.Errorf("a boot fill on store's CursorFill writes a progress table cursorFillTables does not declare:\n\t%s\n"+
+			"CursorFill.batch updates its fill's progress row by a table it names at run time, which no scan "+
+			"reads, so the guards admit it for the fills cursorFillTables declares alone. Name the table "+
+			"there once its progress row and the tables its recompute and last statements write are shown "+
+			"to be no item row (cursorFillException) and no projected table (runtimeTableSites).", strings.Join(undeclared, "\n\t"))
+	}
+	for _, table := range cursorFillTables {
+		if !declared[table] {
+			t.Errorf("cursorFillTables names %s, and no CursorFill of %s declares it: take it out of the list, or the scan reads the wrong directory",
+				table, storeDir)
+		}
+	}
+}
+
+// cursorFillLiterals are the CursorFill literals of literal, whose type is typ: literal itself
+// where typ is CursorFill or *CursorFill, and each literal with its type left out among its
+// elements, keys and values, read the same way at the array, slice or map type that gives it its
+// type. A literal that spells its own type is no element read here: the scan reaches it itself.
+func cursorFillLiterals(literal *ast.CompositeLit, typ ast.Expr) []*ast.CompositeLit {
+	if namesCursorFill(typ) {
+		return []*ast.CompositeLit{literal}
+	}
+	var fills []*ast.CompositeLit
+	elided := func(element, elementType ast.Expr) {
+		if inner, ok := element.(*ast.CompositeLit); ok && inner.Type == nil {
+			fills = append(fills, cursorFillLiterals(inner, elementType)...)
+		}
+	}
+	for _, element := range literal.Elts {
+		pair, keyed := element.(*ast.KeyValueExpr)
+		switch typ := typ.(type) {
+		case *ast.ArrayType:
+			if keyed {
+				element = pair.Value
+			}
+			elided(element, typ.Elt)
+		case *ast.MapType:
+			if keyed {
+				elided(pair.Key, typ.Key)
+				elided(pair.Value, typ.Value)
+			}
+		}
+	}
+	return fills
+}
+
+// namesCursorFill reports whether typ is CursorFill or *CursorFill.
+func namesCursorFill(typ ast.Expr) bool {
+	if pointer, ok := typ.(*ast.StarExpr); ok {
+		typ = pointer.X
+	}
+	name, ok := typ.(*ast.Ident)
+	return ok && name.Name == "CursorFill"
+}
+
+// cursorFillTable is the table a CursorFill literal names in its `table` field, and false where
+// the field is missing or no string literal.
+func cursorFillTable(literal *ast.CompositeLit) (string, bool) {
+	for _, element := range literal.Elts {
+		field, ok := element.(*ast.KeyValueExpr)
+		if !ok {
+			continue
+		}
+		if key, ok := field.Key.(*ast.Ident); !ok || key.Name != "table" {
+			continue
+		}
+		value, ok := field.Value.(*ast.BasicLit)
+		if !ok || value.Kind != token.STRING {
+			return "", false
+		}
+		table, err := strconv.Unquote(value.Value)
+		return table, err == nil
+	}
+	return "", false
+}
 
 // versionTableException is why the migration runners' writers of their version tables are on the
 // census with no lock. The table is the one each store's runner names at run time, Dispatch's
@@ -355,12 +492,17 @@ const holdTableException = "none, and none to take: the tables are the broker's 
 // writer whatever its label does - and a function on the census for a table that is never an
 // item row says so in its reason.
 //
+// One entry admits a writer on more than its name: store's CursorFill.batch writes the progress
+// row of whichever fill it runs for, so the census admits it for the fills cursorFillTables
+// declares alone, and a CursorFill on any other table reds here (requireEveryCursorFillDeclared).
+//
 // A statement declared outside any function - a package-level const holding SQL - is not a
 // writer, and is passed over: the function that runs it resolves that constant through the same
 // map and is found there, which is how docs/decided_wording.go's restore is found in
 // restoreWordings.
 func TestEveryWriterOfAnItemRowIsOnTheOwnerLockCensus(t *testing.T) {
 	t.Parallel()
+	requireEveryCursorFillDeclared(t)
 	sources := moduleSources(t)
 	constants, err := stringConstants(sources)
 	if err != nil {
@@ -423,15 +565,6 @@ const itemRowCallersTransaction = "runs inside another writer's transaction, whi
 	"it, or the block-index tick - and then telling the callee's statement from its caller's, " +
 	"which one call on one backend does not tell"
 
-// itemRowSeedDeliveryBatch is why the seed's answer or decline of an ask (transitionAsk) has no row
-// of the lock table: it writes inside the transaction of the delivery batch that calls it
-// (writeDeliveries), which takes the ask's owner lock before any other statement, and the seed's
-// own lock-step test, not the lock table, follows that batch.
-const itemRowSeedDeliveryBatch = "writes inside a transaction its caller opened and locked: the " +
-	"seed's delivery batch takes the owner lock of every ask it answers or declines before any " +
-	"other statement (writeDeliveries, store.LockOwners), and cmd/dispatch-seed's own lock-step " +
-	"test follows that batch (TestTheSeedsDeliveryWriteTakesTheStoreLockOrder)"
-
 // itemRowNoOwnerLock is why a writer that takes no owner lock has no row: there is nothing for it
 // to wait for, and the census entry says why it takes none.
 const itemRowNoOwnerLock = "takes no owner lock at all, which is its census entry's exception: " +
@@ -446,7 +579,6 @@ const itemRowNoOwnerLock = "takes no owner lock at all, which is its census entr
 // it needs - and either way nobody has to read the table to find out which writers it left out.
 var itemRowLockNoRow = map[string]map[string]string{
 	// Writers whose statements run in a transaction some other writer opened and locked.
-	"cmd/dispatch-seed/write_deliveries.go":    {"transitionAsk": itemRowSeedDeliveryBatch},
 	"internal/dispatch/api/comment_actions.go": {"recordOrphanedCommentAnchor": itemRowCallersTransaction},
 	"internal/dispatch/api/comment_create.go":  {"queueCommentRow": itemRowCallersTransaction},
 	"internal/dispatch/api/post_history.go":    {"queueDeletedPostSettlement": itemRowCallersTransaction},

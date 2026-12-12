@@ -2,11 +2,10 @@
 
 package core_test
 
-//ci:builds packages/envoy ./cmd/dispatch ./cmd/listener buildEnvoyCommand builds . in ../../cmd/<dispatch|listener> (packages/envoy/go.work)
-
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"os"
@@ -27,21 +26,23 @@ import (
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func TestMain(m *testing.M) { os.Exit(cmdtest.Main(m)) }
 
 // The live tests of the host grant: one nkey user holding HostPermissions, on the plain image and on
 // the hub's, each run with the hub's own server arguments. This branch's listener connects as that
-// user with the environment host:Listener gives it, and a session connects as the same user, as
-// every session on a host does.
+// user with the environment host:Listener gives it (ENVOY_LISTENER_ROLE=host among it, so it reads
+// no cutover marker its user may not read), and a session connects as the same user, as every
+// session on a host does.
 
 const (
 	liveMachineID = "example-host-a"
 	liveSession   = "s1"
 	liveRole      = "example-role"
 	// liveHealthWindow is how long the listener has to answer "healthy" (its durable bound under
-	// the grant), and how long a negative control watches one that must not.
+	// the grant).
 	liveHealthWindow = 60 * time.Second
 )
 
@@ -59,6 +60,7 @@ type natsServer interface {
 }
 
 func TestHostPermissionsOnRealServers(t *testing.T) {
+	t.Parallel()
 	listener := buildEnvoyCommand(t, "listener")
 	for _, image := range testnats.Images {
 		t.Run(image.Name, func(t *testing.T) {
@@ -69,7 +71,7 @@ func TestHostPermissionsOnRealServers(t *testing.T) {
 				held := cmdtest.HoldPort(t)
 				port := held.Port
 				process := startListenerConfig(t, listener, uri, seed, held, core.ListenerConfig{
-					MachineID: liveMachineID,
+					MachineID: liveMachineID, HostListener: true,
 				})
 				t.Logf("healthy /healthz body: %s", requireHealthy(t, process, port, liveHealthWindow, listenerHealthy))
 
@@ -131,8 +133,12 @@ func TestHostPermissionsOnRealServers(t *testing.T) {
 				require.Len(t, grant.Publish.Allow, held-1, "the grant does not hold %s", removed)
 
 				seed, server, uri := startGrantServer(t, image.Ref, grant)
-				process, port := startListener(t, listener, uri, seed)
-				requireNeverHealthy(t, port)
+				served := cmdtest.HoldPort(t)
+				process := startListenerConfig(t, listener, uri, seed, served, core.ListenerConfig{MachineID: liveMachineID, HostListener: true})
+				requireFailedExitNeverHealthy(t, process, served.Port)
+				output := process.Output.String()
+				// The durable-refused alarm pages on this line (cmd/listener's durableRefusedLine).
+				require.Contains(t, output, "subscribe refused, shutting down")
 				// The removed subject is what the server refused, and all it refused: the listener
 				// stopped short of healthy for the grant's reason.
 				logged := violationsOnceLogged(t, server, removed)
@@ -140,11 +146,8 @@ func TestHostPermissionsOnRealServers(t *testing.T) {
 					require.Equal(t, []string{"Publish", removed}, v[1:], "the server refused something else too: %s", v[0])
 				}
 				t.Logf("server violation (%d alike): %s", len(logged), logged[0][0])
-				// No retry gets past the grant, so the start ends at the refusal with the line the
-				// durable-refused alarm pages on, naming the subject, rather than polling the bind.
-				require.Contains(t, process.Output.String(), "subscribe refused, shutting down")
-				require.Contains(t, process.Output.String(), `bus: NATS denied the publish to \"`+removed)
-				require.NotContains(t, process.Output.String(), "subscribe failed, retrying")
+				// The refusal names the subject.
+				require.Contains(t, output, `bus: NATS denied the publish to \"`+removed)
 			})
 		})
 	}
@@ -157,6 +160,7 @@ func TestHostPermissionsOnRealServers(t *testing.T) {
 // stored team topic on its relay subject, is given afterwards a send stored while it was reading
 // no relay subject, and is refused a publish its grant does not hold.
 func TestListenerAndCredentialFreeSessionsOnRealServers(t *testing.T) {
+	t.Parallel()
 	listener := buildEnvoyCommand(t, "listener")
 	for _, image := range testnats.Images {
 		t.Run(image.Name, func(t *testing.T) {
@@ -235,6 +239,7 @@ func TestListenerAndCredentialFreeSessionsOnRealServers(t *testing.T) {
 // refused, on each image of testnats.Images. Every allowed operation comes first, so the refused
 // publish after them is the only violation the server logs.
 func TestListenerPermissionsOpenTheListenerStateBucketOnRealServers(t *testing.T) {
+	t.Parallel()
 	for _, image := range testnats.Images {
 		t.Run(image.Name, func(t *testing.T) {
 			t.Parallel()
@@ -293,6 +298,7 @@ func TestListenerPermissionsOpenTheListenerStateBucketOnRealServers(t *testing.T
 // refused nothing but the publish provoked at the end: under this set, unlike the host's, no
 // session consumer's call is refused.
 func TestListenerHostPermissionsOnRealServers(t *testing.T) {
+	t.Parallel()
 	listener := buildEnvoyCommand(t, "listener")
 	for _, image := range testnats.Images {
 		t.Run(image.Name, func(t *testing.T) {
@@ -351,6 +357,7 @@ func TestListenerHostPermissionsOnRealServers(t *testing.T) {
 // session's relay subject is refused is dispatch://INFRA-840's, not this set's, and is not
 // asserted here.
 func TestSessionPermissionsOnRealServers(t *testing.T) {
+	t.Parallel()
 	for _, image := range testnats.Images {
 		t.Run(image.Name, func(t *testing.T) {
 			t.Parallel()
@@ -466,7 +473,7 @@ func startSplitGrantServer(t *testing.T, image string, grant core.Permissions) (
 }
 
 // buildEnvoyCommand builds packages/envoy/cmd/<name> from this branch as Envoy's own jobs do, in
-// the workspace of packages/envoy/go.work, and returns the binary envoy-<name>.
+// the workspace of the repository's root go.work, and returns the binary envoy-<name>.
 func buildEnvoyCommand(t *testing.T, name string) string {
 	t.Helper()
 	return cmdtest.BuildCommand(t, cmdtest.Command{Name: "envoy-" + name, Dir: filepath.Join("..", "..", "cmd", name)})
@@ -490,8 +497,8 @@ func startGrantServer(t *testing.T, image string, grant core.Permissions) (strin
 }
 
 // startListener runs the listener binary as machine liveMachineID against uri, with the environment
-// host:Listener gives its container and the user's seed, on a held loopback port, and returns it
-// with its port.
+// a listener of no role renders (a hub's, whose user no session shares) and the user's seed, on a
+// held loopback port, and returns it with its port.
 func startListener(t *testing.T, binary, uri, seed string) (*cmdtest.Process, int) {
 	t.Helper()
 	held := cmdtest.HoldPort(t)
@@ -553,17 +560,31 @@ func requireHealthy(t *testing.T, process *cmdtest.Process, port int, window tim
 	return ""
 }
 
-// requireNeverHealthy watches /healthz for liveHealthWindow and fails if it ever answers
-// "healthy".
-func requireNeverHealthy(t *testing.T, port int) {
+// requireFailedExitNeverHealthy waits for the process to exit, and requires that it exited
+// non-zero, never answered "healthy" on /healthz and never logged that it tries the bind again.
+// The wait fails at once on a "healthy" answer or a retry line: such a listener never exits, so
+// its wait would otherwise last until the binary's deadline. Once the process has exited its exit
+// code is set and its output is whole, so the output is read once more for a retry line logged
+// after the wait's last read.
+func requireFailedExitNeverHealthy(t *testing.T, process *cmdtest.Process, port int) {
 	t.Helper()
-	deadline := time.Now().Add(liveHealthWindow)
-	for time.Now().Before(deadline) {
+	testwait.Until(t, "the listener to exit without answering healthy on /healthz", func() (*cmdtest.LockedBuffer, bool) {
+		select {
+		case <-process.Exited:
+			return process.Output, true
+		default:
+		}
 		if status, body, err := healthz(port); err == nil && listenerHealthy(status, body) {
 			t.Fatalf("the listener answered \"healthy\": %s", body)
 		}
-		time.Sleep(time.Second)
-	}
+		if strings.Contains(process.Output.String(), "subscribe failed, retrying") {
+			t.Fatalf("the listener tries the bind again rather than exiting:\n%s", process.Output.String())
+		}
+		return process.Output, false
+	})
+	output := process.Output.String()
+	require.NotEqual(t, 0, process.Cmd.ProcessState.ExitCode(), "the listener exited successfully:\n%s", output)
+	require.NotContains(t, output, "subscribe failed, retrying")
 }
 
 // postListener posts body to one of the listener's /v1 routes, requires a 200 and returns the
@@ -655,28 +676,17 @@ func serverLog(t *testing.T, server natsServer) string {
 	return string(text)
 }
 
-// violations returns each permissions violation the server has logged so far, as the matched
-// text, its kind and its subject.
-func violations(t *testing.T, server natsServer) [][]string {
-	t.Helper()
-	return serverViolation.FindAllStringSubmatch(serverLog(t, server), -1)
-}
-
-// violationsOnceLogged waits up to 10 s for the server to log a violation naming subject, then
-// returns every violation it has logged.
+// violationsOnceLogged waits for the server to log a violation naming subject, then returns all
+// the violations it has logged, each as the matched text, its kind and its subject.
 func violationsOnceLogged(t *testing.T, server natsServer, subject string) [][]string {
 	t.Helper()
-	deadline := time.Now().Add(10 * time.Second)
-	for {
-		logged := violations(t, server)
-		if slices.ContainsFunc(logged, func(v []string) bool { return v[2] == subject }) {
-			return logged
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("the server logged no violation naming %s within 10s:\n%s", subject, serverLog(t, server))
-		}
-		time.Sleep(100 * time.Millisecond)
-	}
+	var logged [][]string
+	testwait.Until(t, fmt.Sprintf("the server to log a violation naming %s", subject), func() (string, bool) {
+		log := serverLog(t, server)
+		logged = serverViolation.FindAllStringSubmatch(log, -1)
+		return log, slices.ContainsFunc(logged, func(v []string) bool { return v[2] == subject })
+	})
+	return logged
 }
 
 // sessionConsumerCall reports whether a refused subject is one of the session consumers' calls
@@ -707,6 +717,7 @@ func sessionConsumerCall(subject string) bool {
 // group, as a listener of an earlier release does, beside the group every listener shares. Those
 // refusals are all the server refused.
 func TestListenerPermissionsManageSessionConsumersOnRealServers(t *testing.T) {
+	t.Parallel()
 	for _, image := range testnats.Images {
 		t.Run(image.Name, func(t *testing.T) {
 			t.Parallel()
@@ -746,7 +757,7 @@ func TestListenerPermissionsManageSessionConsumersOnRealServers(t *testing.T) {
 				TraceID:        "trace-evt-session-consumer",
 			}
 			require.NoError(t, owner.Publish(item))
-			pull, err := consumers.Pull(ctx, liveSession)
+			pull, err := consumers.Pull(ctx, liveSession, start.Name)
 			require.NoError(t, err)
 			msg, err := pull.Next(ctx)
 			require.NoError(t, err)
@@ -768,7 +779,7 @@ func TestListenerPermissionsManageSessionConsumersOnRealServers(t *testing.T) {
 			unacked.SourceEventID = unacked.EventID
 			unacked.DedupeKey = "permissions-live-test." + unacked.EventID
 			require.NoError(t, owner.Publish(unacked))
-			pull, err = consumers.Pull(ctx, liveSession)
+			pull, err = consumers.Pull(ctx, liveSession, restarted.Name)
 			require.NoError(t, err)
 			held, err := pull.Next(ctx)
 			require.NoError(t, err)

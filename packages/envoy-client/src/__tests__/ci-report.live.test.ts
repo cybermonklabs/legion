@@ -52,9 +52,7 @@ import { probeStatesOf } from "../../test/spec-check-scenario";
 
 const { PATH: SHELL_PATH = "" } = process.env;
 
-/** The fixtures. They are outside src/, which every job that compiles envoy-client reads
- *  (envoy_client_dep, .github/scripts/ci_job_reads.py), so a job reads them only where its gate
- *  names test/ or the whole package. */
+/** The fixtures. They are outside src/, which every job that compiles envoy-client reads. */
 const FIXTURES = join(import.meta.dir, "..", "..", "test", "fixtures", "ci-report");
 /** The spec files with both checks of JOB, PROBE and SECOND. */
 const SPEC = join(FIXTURES, "spec");

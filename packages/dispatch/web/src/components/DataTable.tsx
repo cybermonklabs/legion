@@ -84,6 +84,9 @@ export function createHeadlessTable<TData extends RowData>(
   return table;
 }
 
+/** The extra rows drawn past each edge of a virtual window, here and in the Dismissed Inbox. */
+export const WINDOW_OVERSCAN = 12;
+
 const EMPTY_COUNTS: ReadonlyMap<string, number> = new Map();
 const NO_SELECTION: RowSelectionState = {};
 const NONE_UNLOADED: readonly string[] = [];
@@ -349,7 +352,7 @@ export function useDataTable<Row>({
     getItemKey: (index) =>
       `${displayRows[index]?.continued ? "continued-" : ""}${displayRows[index]?.row.id}`,
     initialRect: { width: 1000, height: 600 },
-    overscan: 12,
+    overscan: WINDOW_OVERSCAN,
   });
 
   const focusRow = useRowKeymap({
@@ -424,6 +427,8 @@ export type ColumnFilterRenderer<Row> = (props: {
   readonly column: Column<Row, unknown>;
   readonly open: boolean;
   readonly onOpenChange: (open: boolean) => void;
+  /** The table's `waits`, which the filter adds to its name while it is set. */
+  readonly waits?: string;
 }) => ReactNode;
 
 /** One word a table counts in, singular and plural. Both are spelled out because no rule turns
@@ -520,6 +525,11 @@ export interface DataTableProps<Row> {
    *  hold the row in hand where it stood. A row no press names, taken away by a live update, is
    *  made up for, so the rows in view stay where they were. A table given none names no row. */
   readonly leaving?: (id: string) => boolean;
+  /** When the table's sorts and filters apply, while they wait for rows still loading: words
+   *  each header's sort and filter add to their names, `once every issue is in` on a table read in
+   *  pages (`IssuesTable`). While it is set the pager counts none of the rows, which are part of
+   *  the table's (`Pager`'s `loading`). Unset, they apply as they are set, and say nothing more. */
+  readonly waits?: string;
 }
 
 /** One header cell: its sort control, which doubles as the handle that drags the column
@@ -538,6 +548,7 @@ function TableHeaderCell<TData>({
   setOrder,
   sortOnly,
   stacked,
+  waits,
 }: {
   /** A phone's box (`useTableLayout`'s `compact`), where every header stands on one line at its
    *  column's left edge but the stacked one. */
@@ -562,6 +573,8 @@ function TableHeaderCell<TData>({
   /** Whether this header stacks its sort and its filter one above the other: the caller's
    *  `stackColumn`, in a phone's box. */
   stacked: boolean;
+  /** The table's `waits`. */
+  waits: string | undefined;
 }): ReactNode {
   const column = header.column;
   const pinned = column.getIsPinned() === "left";
@@ -602,9 +615,9 @@ function TableHeaderCell<TData>({
             onClick={column.getToggleSortingHandler()}
             onDragEnd={() => setDragColumn(undefined)}
             onDragStart={() => setDragColumn(column.id)}
-            // The hint opens with "Sort", as main's does, and names the column, which the name's
-            // ellipsis may have cut.
-            title={`Sort${typeof column.columnDef.header === "string" ? ` by ${column.columnDef.header}` : ""} (shift-click to add a second sort)${pinned ? "" : "; drag to move the column"}`}
+            // The title names the column even when its visible name is cut, and says when a
+            // sort applies while rows are loading.
+            title={`Sort${typeof column.columnDef.header === "string" ? ` by ${column.columnDef.header}` : ""}${waits === undefined ? "" : ` ${waits}`} (shift-click to add a second sort)${pinned ? "" : "; drag to move the column"}`}
             wrap={wrap}
           >
             {flexRender(column.columnDef.header, header.getContext())}
@@ -617,6 +630,7 @@ function TableHeaderCell<TData>({
               column,
               onOpenChange: (open) => setOpenFilter(open ? column.id : undefined),
               open: openFilter === column.id,
+              waits,
             })
           : null}
       </span>
@@ -714,6 +728,7 @@ export function DataTable<Row>({
   sortOnlyOnPhone,
   stackColumn,
   trailingWidth = 0,
+  waits,
 }: DataTableProps<Row>): ReactNode {
   const { displayRows, layout, names, table, virtualizer } = model;
   const body = useRef<HTMLTableSectionElement>(null);
@@ -767,7 +782,7 @@ export function DataTable<Row>({
   // handed, in what the caller calls its rows.
   const drawFilter: ColumnFilterRenderer<Row> =
     renderFilter ??
-    (({ column, onOpenChange, open }) => (
+    (({ column, onOpenChange, open, waits: waiting }) => (
       <ColumnFilter
         column={column}
         counted={
@@ -781,6 +796,7 @@ export function DataTable<Row>({
         open={open}
         size={size}
         unloaded={filterUnloaded?.get(column.id) ?? NONE_UNLOADED}
+        waits={waiting}
       />
     ));
 
@@ -797,6 +813,11 @@ export function DataTable<Row>({
           maxHeight: fitRows ? layout.boxHeight : undefined,
           scrollPaddingTop: 64,
         }}
+        // Firefox makes a box that scrolls and holds controls a Tab stop of its own, which
+        // Chromium and WebKit do not: -1 takes that stop away, while the header's controls and
+        // the rows' still take the focus by Tab and are scrolled into view, and the table is the
+        // list's own stop where a hand-off needs one (`IssuesTable`'s `tableStop`).
+        tabIndex={-1}
       >
         <ViewportAnchor
           item={names.rowAttribute}
@@ -836,6 +857,7 @@ export function DataTable<Row>({
                       setOrder={layout.setOrder}
                       sortOnly={layout.responsive.compact && header.column.id === sortOnlyOnPhone}
                       stacked={layout.responsive.compact && header.column.id === stackColumn}
+                      waits={waits}
                     />
                   ))}
                   {trailingWidth === 0 ? null : (
@@ -873,7 +895,14 @@ export function DataTable<Row>({
       </div>
 
       {pager === undefined ? null : (
-        <Pager {...pager} noun={noun} pagerRef={layout.pagerRef} size={size} table={table} />
+        <Pager
+          {...pager}
+          loading={waits !== undefined}
+          noun={noun}
+          pagerRef={layout.pagerRef}
+          size={size}
+          table={table}
+        />
       )}
     </>
   );

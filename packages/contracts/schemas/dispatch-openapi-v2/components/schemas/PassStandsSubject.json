@@ -1,0 +1,48 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "answer": {
+      "enum": [
+        "yes",
+        "no",
+        "unknown"
+      ],
+      "type": "string"
+    },
+    "basis": {
+      "$ref": "#/components/schemas/CheckBasis"
+    },
+    "ci": {
+      "$ref": "#/components/schemas/CheckCI"
+    },
+    "no_role": {
+      "type": "boolean"
+    },
+    "reason": {
+      "enum": [
+        "fail",
+        "no_result",
+        "pass_and_fail",
+        "read_failed"
+      ],
+      "type": "string"
+    },
+    "results": {
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "roles": {
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    }
+  },
+  "required": [
+    "basis",
+    "answer"
+  ],
+  "type": "object"
+}

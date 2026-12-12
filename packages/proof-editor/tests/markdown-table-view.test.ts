@@ -566,23 +566,18 @@ test("frozen table refuses local undo but accepts sync", async () => {
       const table = reported[0];
       const initialKey = table.key;
 
-      // Make a real edit in a body cell while unfrozen so both prosemirror-history and Yjs
-      // UndoManager record it, then undo the prosemirror-history entry after sealing Yjs's capture
-      // window: prosemirror-history is now empty while Yjs holds a real undo item (the fallback
-      // path).
+      // Make a real edit in a body cell while unfrozen and undo it through prosemirror-history,
+      // which is a local editor's only Undo (its Yjs manager captures nothing,
+      // `connectWithLocalUndo`): prosemirror-history's undo stack is now empty and its redo stack
+      // holds the cell edit.
       const alphaRange = findText(view.state.doc, "alpha");
       view.dispatch(view.state.tr.insertText("!", alphaRange.to, alphaRange.to));
       expect(view.state.doc.textContent).toContain("alpha!");
       expect(depths().history).toBe(1);
-      expect(depths().yjs).toBe(1);
 
-      const undoManager = yUndoPluginKey.getState(view.state)?.undoManager;
-      if (undoManager === undefined) throw new Error("Expected yUndoPlugin's UndoManager");
-      undoManager.stopCapturing();
       press("Mod-z");
       expect(view.state.doc.textContent).not.toContain("alpha!");
       expect(depths().history).toBe(0);
-      expect(depths().yjs).toBeGreaterThanOrEqual(1);
 
       // Freeze the table and count every local Yjs update (ignoring our remote peer below).
       table.setActive(true);
@@ -635,8 +630,8 @@ test("frozen table refuses local undo but accepts sync", async () => {
       expect(view.state.doc.eq(frozenDoc)).toBe(true);
       expect(localYUpdates).toBe(0);
 
-      // 5. Mod-z, Mod-Shift-z, Mod-y with empty prosemirror-history and a real Yjs undo item
-      //    must not fall through to y-prosemirror's UndoManager and must send no Yjs update.
+      // 5. Mod-z with prosemirror-history empty, and Mod-Shift-z and Mod-y with its redo stack
+      //    holding the cell edit, change neither the document nor Yjs.
       press("Mod-z");
       expect(view.state.doc.eq(frozenDoc)).toBe(true);
       expect(localYUpdates).toBe(0);
@@ -781,15 +776,19 @@ test("frozen table refuses local undo but accepts sync", async () => {
       expect(view.state.doc.eq(refrozenDoc)).toBe(true);
       expect(localYUpdates).toBe(0);
 
-      // Positive control for step 5: once unfrozen and prosemirror-history is empty again, Mod-z
-      // DOES fall through to y-prosemirror's UndoManager and pops the earlier Yjs item.
+      // Once unfrozen, Mod-z takes back the step the filter refused. With prosemirror-history then
+      // empty, a further Mod-z brings nothing back and writes nothing to Yjs: a local editor never
+      // falls back to Yjs's undo (`connectWithLocalUndo`, `withLocalUndoKeys`). Shared Undo, which
+      // does write Yjs, is held by the frozen-table rows below.
       table.setActive(false);
       press("Mod-z");
+      expect(view.state.doc.textContent).not.toContain("alpha-peer?");
       expect(depths().history).toBe(0);
-      expect(depths().yjs).toBeGreaterThanOrEqual(1);
-      const beforeFallback = view.state.doc;
+      const emptied = view.state.doc;
+      localYUpdates = 0;
       press("Mod-z");
-      expect(view.state.doc.eq(beforeFallback)).toBe(false);
+      expect(view.state.doc.eq(emptied)).toBe(true);
+      expect(localYUpdates).toBe(0);
       expect(stopErrors()).toEqual([]);
     },
     { tableFrame: { onTablesChange: (tables) => (reported = tables) } }

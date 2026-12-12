@@ -135,16 +135,11 @@ func TestARevokeWaitsForAnAdoptionOfTheSessionInFlight(t *testing.T) {
 	}
 }
 
-// TestAnUnmappedPersonsPodsAutomaticGrantNamesNoOperatorOnLiveGrants: dave's pod gets SLACK_TOKEN
-// without asking while BROKER_POD_OPERATORS maps it to dave, then the setting drops the account.
-// The pod acts for no person, so the revoke counts nobody as the grant's operator (operatorOf),
-// and the list says the same: dave's Live grants still holds the grant, which it selects by the
-// enrollment's record, but names no operator and no approver on it, so the page reads "Ends with
-// its machine login" (GrantsSection.tsx's unrevocable) rather than offering a Revoke the broker
-// refuses. The control, in the same row: once the setting maps the account to dave again, the
-// row names him as the operator. That the revoke answers the same is
-// TestOnlyAMappedPersonRevokesTheirPodsAutomaticGrant's.
-func TestAnUnmappedPersonsPodsAutomaticGrantNamesNoOperatorOnLiveGrants(t *testing.T) {
+// TestAnUnmappedPersonsPodsAutomaticGrantLeavesTheirLiveGrants: dave's pod gets SLACK_TOKEN
+// while BROKER_POD_OPERATORS maps it to dave. Once the setting drops that mapping, the session
+// acts for nobody and its automatic grant leaves dave's list. Restoring the mapping lists the
+// same grant again with dave as its operator.
+func TestAnUnmappedPersonsPodsAutomaticGrantLeavesTheirLiveGrants(t *testing.T) {
 	t.Parallel()
 	m, _, _, _ := newProjectFixture(t, proxyrules.Rules{}, publicTeam)
 	dave := personPod{person: "dave@example.com", service: "person-dave", account: "system:serviceaccount:people:dave"}
@@ -170,12 +165,8 @@ func TestAnUnmappedPersonsPodsAutomaticGrantNamesNoOperatorOnLiveGrants(t *testi
 		}
 		return grants[i], true
 	}
-	g, ok := row()
-	if !ok {
-		t.Fatalf("dave's Live grants does not hold grant %s of the pod made for him", grantID)
-	}
-	if g.Approver != "" || g.Enrollment.Operator != "" {
-		t.Errorf("dave's row of grant %s names approver %q and operator %q; want neither, so the page offers no Revoke the broker refuses", grantID, g.Approver, g.Enrollment.Operator)
+	if g, ok := row(); ok {
+		t.Errorf("dave's Live grants holds automatic grant %s of his formerly mapped pod: %+v; want it omitted", grantID, g)
 	}
 	m.PodOperators[dave.account] = dave.person
 	if g, ok := row(); !ok || g.Enrollment.Operator != dave.person {

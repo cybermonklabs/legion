@@ -1,0 +1,8 @@
+kind: Added
+body: |-
+  Add githubDefaultBranchWorkflowAction to read the action from a valid default-branch workflow subject.
+  The reader returns unknown nonempty actions unchanged and undefined for malformed subjects.
+  It shares validation with isGithubDefaultBranchWorkflowSubject.
+time: 2026-12-09T04:34:45Z
+custom:
+  Issue: default-branch-workflow-action

@@ -34,20 +34,16 @@
 // (shownText): as it was written, where that is printable text of at most 200 bytes.
 //
 // The rule pass of a push scans each record as it arrives (pass), and a refusal shows at most
-// maxLinesShown lines, counting the rest (shownReport). A commit of at most one parent is read
-// from its blobs, one changed file at a time (Guard.fileLines), so the pass holds the record in
-// hand, the detector's cost of scanning it, one commit's author, committer and message, and of one
-// file the commit's file whole, the set of its distinct lines and one line of the file it is
-// compared with, at most blobBound bytes of file: a text file above that refuses the push. Whether
-// a file with a zero byte is binary, git's own diff decides (Guard.binaries). A merge is read from
-// its combined diff as git writes it
-// (Guard.addedLines), one line held whole, a few times over (the reader's buffer, the record's
-// text, the detector's lower-cased copy), however long it is: a line is neither split, since a
-// match could cross the split and pass unread, nor refused for its length, which would refuse
-// pushes the rules pass. A push of a 73 MB line took 416 MiB; a hook the kernel stops for its
-// memory refuses the push. What grows with the push is the list of its commits, about one line of
-// a commit's id each, and with one commit the entries of its files with a zero byte git is still
-// to be asked about, never their blobs.
+// maxLinesShown lines, counting the rest (shownReport). A commit is read from its blobs, one
+// changed file at a time, a commit of at most one parent against its parent (Guard.fileLines) and
+// a merge against each of its parents (Guard.mergeLines), so the pass holds the record in hand,
+// the detector's cost of scanning it, one commit's author, committer and message, and of one file
+// the commit's file whole, the set of its distinct lines and one line of a file it is compared
+// with, held whole however long, at most blobBound bytes of file: a text file above that refuses
+// the push. Whether a file with a zero byte is binary, git's own diff decides (Guard.binaries).
+// What grows with the push is the list of its commits, about one line of a commit's id each, with
+// one commit the entries of its files with a zero byte git is still to be asked about, never their
+// blobs, and with one merge the paths its diff against its first parent lists.
 //
 // The guard sets neither PUBLIC_LEAK_CHECK_REPO_NAMES nor PUBLIC_LEAK_CHECK_INTERNAL for the
 // shared check. That is a decision of this issue's approved spec, not an omission: with those two
@@ -147,16 +143,17 @@ type Options struct {
 	OnTLSTimeout func(host string, event tlstimeout.Event)
 	// Env is the environment the guard's children start from: the shared check, the visibility
 	// reads, the read of what a push's destination holds, and the git commands that read the
-	// push's records. Nil means this process's own environment (os.Environ()). Five children
-	// filter it: the anonymous Git reads for visibility and the fork parent (anonymousGit) use
-	// lsRemoteInherits, the curl read (Guard.CurlGet) uses TokenChildKeeps, the destination read
-	// (Guard.advertised) uses heldReadInherits, the read of the push's configuration
-	// (Guard.pushConfiguration) keeps all of it but GIT_CONFIG (withoutConfigFile), and the read of
-	// git's own exec path (Guard.ownExecPath) keeps all of it but GIT_EXEC_PATH (withoutExecPath);
-	// and a gh read GhRead answers runs with that answer's environment alone. The guard adds the
-	// names that make a credential prompt fail closed (promptsNothing), blanks RunByRealGhVar, and
-	// adds each child's own names on top of those. Env is also where the guard reads RulesFileVar
-	// (Guard.rules).
+	// push's records. Nil means this process's own environment (os.Environ()).
+	// Five children filter it. The anonymous Git reads for visibility and the fork parent
+	// (anonymousGit) use lsRemoteInherits. The curl read (Guard.CurlGet) uses TokenChildKeeps.
+	// The destination read (Guard.advertised) uses heldReadInherits for its transport policy and
+	// its GIT_DIR and GIT_CONFIG* exclusions. The read of the push's configuration
+	// (Guard.pushConfiguration) keeps all of it but GIT_CONFIG (withoutConfigFile).
+	// The read of git's own exec path (Guard.ownExecPath) keeps all of it but GIT_EXEC_PATH
+	// (withoutExecPath). A gh read GhRead answers runs with that answer's environment alone.
+	// The guard adds the names that make a credential prompt fail closed
+	// (promptsNothing), blanks RunByRealGhVar, and adds each child's own names on top of those. Env
+	// is also where the guard reads RulesFileVar (Guard.rules).
 	Env []string
 	// Curl is the curl the guard's reads through curl run (Guard.CurlGet). Empty is the ordinary
 	// case, curlProgram: the system's own curl at a fixed path, never the first curl on the

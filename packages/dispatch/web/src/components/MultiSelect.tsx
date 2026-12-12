@@ -90,6 +90,14 @@ export interface ListMarks {
   readonly trigger?: Readonly<Record<`data-${string}`, string>>;
 }
 
+/** The attribute a single pick's trigger carries the words of its name in: the list's name, the
+ *  same words as the hidden element its `aria-labelledby` names first (`triggerName`). Code that
+ *  finds a control by the name its host gave it - the issue page's Add menu (`IssueAddMenu.tsx`'s
+ *  `controlNamed`) - so finds a trigger named by `aria-labelledby` as it finds one named by
+ *  `aria-label`, which a multi-select's trigger carries instead. It is no part of the accessible
+ *  name. */
+export const CONTROL_NAME_ATTRIBUTE = "data-control-name";
+
 /**
  * Each colour the picker draws inside `NoTooltips`, the new issue page's, by the role `main`'s
  * colour has: the trigger is the page's header control (its rule and muted words on the
@@ -820,6 +828,7 @@ export function MultiSelect(props: MultiSelectProps): ReactNode {
         aria-labelledby={namedBy}
         className={trigger}
         data-control={control}
+        {...(single ? { [CONTROL_NAME_ATTRIBUTE]: triggerName } : {})}
         {...marks?.trigger}
         disabled={disabled}
         onClick={() => {

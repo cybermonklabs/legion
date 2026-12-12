@@ -94,7 +94,7 @@ type typedRow struct {
 }
 
 // typedRows is every block_refs row of the document of a kind the typed-node pass states.
-func typedRows(t *testing.T, q Queryer, artifactID string) []typedRow {
+func typedRows(t *testing.T, q store.Queryer, artifactID string) []typedRow {
 	t.Helper()
 	rows, err := q.Query(context.Background(), `
 		select block_id, kind, to_kind, to_id, coalesce(node_kind, '') || ':' || coalesce(node_address, ''), xmin::text
@@ -120,7 +120,7 @@ func typedRows(t *testing.T, q Queryer, artifactID string) []typedRow {
 }
 
 // mentionRows counts the document's block_refs rows of kind mentions.
-func mentionRows(t *testing.T, q Queryer, artifactID string) int {
+func mentionRows(t *testing.T, q store.Queryer, artifactID string) int {
 	t.Helper()
 	var count int
 	if err := q.QueryRow(context.Background(), `select count(*) from block_refs where artifact_id = $1 and kind = 'mentions'`, artifactID).Scan(&count); err != nil {
@@ -383,8 +383,8 @@ func TestAOneWordEditWritesOnlyTheNodesOfTheBlocksItMoved(t *testing.T) {
 	// every block keeps its id.
 	var paragraph string
 	pmdoc.Walk(first.tree, func(node *pmdoc.Node) bool {
-		if node.Type == "decision" && node.Attrs[pmdoc.BlockIDAttr] == "d2" {
-			paragraph, _ = node.Children[0].Attrs[pmdoc.BlockIDAttr].(string)
+		if node.Type == "decision" && node.ID() == "d2" {
+			paragraph = node.Children[0].ID()
 			node.Children[0].Children[0].Text = "We chose SQLite."
 		}
 		return true
@@ -453,7 +453,7 @@ func indexWhole(t *testing.T, database *store.Store, document parentDocument, nu
 
 // typedRowsOf is the document's block_refs rows of the typed kinds as the tests compare them:
 // block, kind, far end and the node the row names.
-func typedRowsOf(t *testing.T, q Queryer, artifactID string) []string {
+func typedRowsOf(t *testing.T, q store.Queryer, artifactID string) []string {
 	t.Helper()
 	var rows []string
 	for _, row := range typedRows(t, q, artifactID) {
@@ -463,7 +463,7 @@ func typedRowsOf(t *testing.T, q Queryer, artifactID string) []string {
 }
 
 // currentTies is each tie of kinds node kind/id states now, as its kind and its far end.
-func currentTies(t *testing.T, q Queryer, kind, id string, kinds ...string) []string {
+func currentTies(t *testing.T, q store.Queryer, kind, id string, kinds ...string) []string {
 	t.Helper()
 	held, err := graphstore.CurrentOut(context.Background(), q, kind, id, kinds)
 	if err != nil {

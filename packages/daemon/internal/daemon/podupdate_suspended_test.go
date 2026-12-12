@@ -127,7 +127,7 @@ func replacedOverPassedOverClaims(t *testing.T, drift string, script func(*podUp
 	slot, _ := replaced[0].Pod.Claim.Slot()
 	through := claim.Role(slot)
 	reads := rig.rt.CallsOf("WorkspaceWork")
-	if reads[0].Issue != podUpdateIssue || reads[0].Role != through || !slices.Contains(passedOverWorkers, through) {
+	if reads[0].Issue != podUpdateIssue || reads[0].Token != replaced[0].Pod.Claim || !slices.Contains(passedOverWorkers, through) {
 		t.Fatalf("the workspace was read as %+v, want the issue %s read through the %s, whose process the pod is replaced through",
 			reads[0], podUpdateIssue, through)
 	}
@@ -507,7 +507,7 @@ func TestAnUpdateRoundReadsTheWorkspaceBeforeEachReplacement(t *testing.T) {
 			t.Fatalf("the workspace was read %d times over %d asks for the replacement, want one read before each", len(reads), asks)
 		}
 		for _, read := range reads {
-			if read.Role != claim.RoleImplementer {
+			if read.Token != mustClaimToken(t, podUpdateIssue, claim.RoleImplementer) {
 				t.Fatalf("the workspace was read %+v, want every read through the implementer, the one role whose process is in the pod", reads)
 			}
 		}

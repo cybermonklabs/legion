@@ -1,0 +1,14 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "runnerlog",
+    srcs = ["runnerlog.go"],
+    importpath = "github.com/sjawhar/envoy/internal/runnerlog",
+    visibility = ["//packages/envoy:__subpackages__"],
+)
+
+go_test(
+    name = "runnerlog_test",
+    srcs = ["runnerlog_test.go"],
+    embed = [":runnerlog"],
+)

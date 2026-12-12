@@ -4,8 +4,9 @@
  * server string and a client pattern that can drift apart. Other readers take some of them:
  * `packages/envoy-client` and `packages/pi-envoy`, and `dispatch-tools.ts`, which reads
  * `SPEC_CHECK_OBSERVED_MAX` and `SPEC_CHECK_RESULT_BOUND_MS`. The dashboard reads build and
- * access log markers, live socket settings and `DISPATCH_ASKS_HEADER` here. Most other constants
- * the dashboard reads are in `dispatch-api-constants.ts`. This module builds no schema either: it
+ * access log markers, live socket settings, timing routes and `DISPATCH_ASKS_HEADER` here. Most
+ * other constants the dashboard reads are in `dispatch-api-constants.ts`. This module builds no
+ * schema either: it
  * imports only types, the ones it derives from that module's constants. The dashboard takes a
  * value of this module through its own subpath, `@legion/contracts/dispatch-api-limits`, never
  * through `@legion/contracts/dispatch-api` or the package index: either would bring the area
@@ -18,6 +19,30 @@ import type {
   IDEMPOTENCY_KEY_COMMITTED,
   SEARCH_OPERATORS,
 } from "./dispatch-api-constants";
+
+/** Request header a dashboard press sends with value `1` to ask for a timing ID. */
+export const DISPATCH_TIMING_HEADER = "Dispatch-Timing";
+
+/** A fresh response UUID, logged as `request_id`, for a timed person request that succeeds
+ * without replay. A timed GET that revalidates with 304 gets a fresh ID too, replacing the ID
+ * on the browser's cached response. */
+export const DISPATCH_TIMING_ID_HEADER = "Dispatch-Timing-Id";
+
+/** GET route patterns the dashboard can time when an Inbox press starts a read. */
+export const DISPATCH_TIMING_GET_ROUTES = {
+  ask: "/api/v1/asks/{id}",
+  issueComments: "/api/v1/issues/{key}/comments",
+  issueMessages: "/api/v1/issues/{key}/messages",
+  artifactComments: "/api/v1/artifacts/{id}/comments",
+  live: "/api/v1/agents/{session_id}/messages",
+} as const;
+
+/** POST route patterns the dashboard can time. */
+export const DISPATCH_TIMING_POST_ROUTES = {
+  live: DISPATCH_TIMING_GET_ROUTES.live,
+  askAnswer: "/api/v1/asks/{id}/answer",
+  issueComments: DISPATCH_TIMING_GET_ROUTES.issueComments,
+} as const;
 
 export type AskTurn = (typeof ASK_TURNS)[number];
 
@@ -68,6 +93,24 @@ export const IDEMPOTENCY_KEY_INVALID = "KEY_INVALID";
 export const DISPATCH_ASKS_HEADER = "Dispatch-Asks";
 
 /**
+ * The response header on Dispatch's read of one document whose retirement record holds it at the
+ * read's cut: `GET /api/v1/artifacts/{id}`, `GET /api/v1/issues/{key}/artifacts/{slug}` and
+ * `GET /api/v1/projects/{key}/artifacts/{slug}`. Its value is `DISPATCH_DOCUMENT_RETIRED_VALUE`,
+ * a structured-field boolean, as `IDEMPOTENCY_REPLAYED_HEADER`'s is. A retired document is in no
+ * list of its owner's documents and takes no new text, and each version it saved stays readable.
+ * The header, not a member of the answer's body, carries the fact, so a client of a release before
+ * it, which reads that body strictly, reads the same answer. An answer of a document that is not
+ * retired, an answer of a Dispatch older than the header, and every refusal carry none, so a
+ * reader says a document is retired only where the header says so. Generated into Go as
+ * `contracts.DispatchDocumentRetiredHeader`.
+ */
+export const DISPATCH_DOCUMENT_RETIRED_HEADER = "Dispatch-Document-Retired";
+
+/** The value `DISPATCH_DOCUMENT_RETIRED_HEADER` carries: a structured-field `true`. Generated into
+ *  Go as `contracts.DispatchDocumentRetiredValue`. */
+export const DISPATCH_DOCUMENT_RETIRED_VALUE = "?1";
+
+/**
  * The code of the `403` for a write by an access token the secrets broker issued that names a
  * session and a service but no person under the project scope `person`: a machine's token, and
  * the machine holding it has signed nobody in, so Dispatch has nobody to record the write under.
@@ -114,6 +157,15 @@ export const SPEC_CHECK_OBSERVED_END =
  */
 export const SPEC_CHECK_RESULT_BOUND_MS = 60_000;
 
+/**
+ * The most writes a write's `WriteAdvice.session_writes_since_human` counts. Dispatch's read of
+ * the count stops at this number and sends it for any count at or above it, so this number means
+ * this many writes or more, and the `dispatch` command's cadence line says "or more" at it
+ * (packages/envoy-client's dispatch-commands/advice.ts). Generated into Go as
+ * `contracts.SessionWritesSinceHumanMax`.
+ */
+export const SESSION_WRITES_SINCE_HUMAN_MAX = 100;
+
 /** The codes of a repeat Dispatch gives no copy of its first answer for: `409 KEY_COMMITTED`, a
  *  write that landed, or a replayed 2xx reading `ANSWER_NOT_KEPT`. A client treats a write's as
  *  landed; a call that writes nothing (`IDEMPOTENCY_ANSWER_NOT_KEPT`) asks again. */
@@ -127,6 +179,19 @@ export type IdempotencyLandedCode =
  *  from the record on the five routes that keep one (`IDEMPOTENCY_KEY_HEADER`), and otherwise
  *  takes the key over and runs the request again. 60 seconds. */
 export const IDEMPOTENCY_LEASE_MS = 60 * 1000;
+
+/**
+ * How long Dispatch runs a keyed handler after taking off its client's cancellation.
+ * Past this limit its context ends, its work rolls back, and the key is released as after a 5xx.
+ * Ten minutes is far past what any route takes (an architecture refresh's imports each end at two
+ * minutes), so the limit only stops a run that would otherwise hold its key, its connections and
+ * the server's shutdown wait for ever.
+ * Lease renewal stops at this limit even if the handler ignores its context, so a run holds its
+ * key for at most this limit and one `IDEMPOTENCY_LEASE_MS` after it began.
+ * Clients waiting for a still-running write use the same limit to collect its stored answer.
+ * Generated into Go as `contracts.IdempotencyRunLimit`.
+ */
+export const IDEMPOTENCY_RUN_LIMIT_MS = 10 * 60 * 1000;
 
 /**
  * The words that open the Envoy listener's refusal of a session it will not answer for, one it

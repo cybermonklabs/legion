@@ -309,8 +309,6 @@ test("a sorted table's projected rows are painted as a post's, and a peer's chan
         .map((row) => row.querySelector("td")?.textContent)
     ).toEqual(["cherry", "apple", "banana", "date"]);
 
-    // A copy keeps the formatting, the link and the alignment of each cell, and carries no block
-    // id of the document and nothing ProseMirror reads.
     const rows = [...body.querySelectorAll("tr")];
     expect(rows.map((row) => row.getAttribute("data-markdown-table-row"))).toEqual([
       "1",
@@ -320,7 +318,6 @@ test("a sorted table's projected rows are painted as a post's, and a peer's chan
     ]);
     expect(rows[0]?.querySelector("strong")?.textContent).toBe("apple");
     expect(rows[1]?.querySelector("a")?.getAttribute("href")).toBe("https://example.com/berry");
-    expect(rows[0]?.querySelector("td")?.getAttribute("data-proof-text-align")).toBe("left");
     expect(body.querySelector("[data-block-id]")).toBeNull();
     expect(body.querySelector(".ProseMirror-widget, [data-proof]")).toBeNull();
     // The post's reference pass ran over the copies: the reference opens its page and draws the

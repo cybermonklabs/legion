@@ -8,6 +8,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/reearth/ygo/crdt"
+
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
@@ -192,7 +194,21 @@ func TestAHeadingClosesTermsByTheLevelPmdocReads(t *testing.T) {
 		{int(2), true}, {float32(2), true},
 	} {
 		e := &extraction{termsLevel: 2}
-		heading := &pmdoc.Node{Type: "heading", Attrs: pmdoc.Attrs{"level": test.level}, Children: []*pmdoc.Node{{Type: "text", Text: "More"}}}
+		doc := crdt.New()
+		fragment := doc.GetXmlFragment("proof")
+		element := crdt.NewYXmlElement("heading")
+		element.SetAttributeValue(nil, "level", test.level)
+		text := crdt.NewYXmlText()
+		text.Insert(nil, 0, "More", nil)
+		element.InsertText(nil, 0, text)
+		doc.Transact(func(txn *crdt.Transaction) {
+			fragment.InsertElement(txn, 0, element)
+		})
+		tree, err := pmdoc.Read(fragment)
+		if err != nil {
+			t.Fatalf("read heading of level %v (%T): %v", test.level, test.level, err)
+		}
+		heading := tree.Children[0]
 		e.heading(heading, nil)
 		if closed := e.termsLevel == 0; closed != test.closes {
 			t.Errorf("a heading of level %v (%T) closed the part of Terms of level 2: %t, want %t", test.level, test.level, closed, test.closes)
