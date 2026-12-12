@@ -52,9 +52,12 @@
 // each site's node replaced by a marker text gives the line and the column it writes the node at
 // (the bytes before it on that line being the line's prefix: the quotes, the list item's marker,
 // a task item's box, a heading's `#`, a cell's pipe), and the base writing must hold the node's
-// value there, after the same prefix. A task item's box, an ATX marker, a table row, a mark or
-// text before the node, or a line whose rest the readers read as no block of HTML, leaves the
-// site out. A difference is
+// value there, after the same prefix. Each such site's line is read in its context: the base
+// writing with every other such site's value written as that site's marker, its line count and
+// prefixes kept, so that a block of HTML another site's base line leaves open (a raw text block,
+// an unclosed comment) neither hides nor decides this one. A task item's box, an ATX marker, a
+// table row, a mark or text before the node, or a line whose rest the readers read as no block of
+// HTML, leaves the site out. A difference is
 //   html-first-line  when at least one site's line opens a block of HTML in either base reader,
 //                    and the head's writing is, byte for byte, the base writing with these edits
 //                    alone: each such site of a value of an accepted class written as a text node
@@ -907,36 +910,63 @@ try {
   setupError(error instanceof Error ? error.message : String(error));
 }
 
+/** `writing` with each of `others` written as its marker in place of its value, after the same
+ *  prefix on the same line: every other byte, the line count and each prefix kept. */
+function withMarkersAt(
+  writing: string,
+  others: { index: number; place: Place; value: string }[]
+): string {
+  const lines = writing.split("\n");
+  // Rightmost first, so that two sites on one line, a table row's cells, keep their places.
+  const rightmostFirst = [...others].sort(
+    (left, right) => right.place.prefix.length - left.place.prefix.length
+  );
+  for (const { index, place, value } of rightmostFirst) {
+    const line = lines[place.line];
+    lines[place.line] =
+      `${place.prefix}${marker(index)}${line.slice(place.prefix.length + value.length)}`;
+  }
+  return lines.join("\n");
+}
+
+/** Go's readings at the base of the Markdown the reader pass did not read: a site's context. */
+const contextReadings = new Map<string, GoReading>();
 const engineLineCache = new Map<string, number[]>();
-/** The lines, from 1, a block of HTML starts on in `markdown`, a base writing, in Go's reader and
- *  in the engine. */
+/** The lines, from 1, a block of HTML starts on in `markdown`, a base writing or a site's context,
+ *  in Go's reader and in the engine at the base. */
 function htmlLinesAtBase(markdown: string): { go: number[]; engine: number[] } {
   const index = readerInputs.get(markdown);
-  if (index === undefined)
-    throw new Error(`no reading of the base writing ${JSON.stringify(markdown)}`);
+  const go = index === undefined ? contextReadings.get(markdown) : goReadings.base[index];
+  if (go === undefined) throw new Error(`no reading of ${JSON.stringify(markdown)} at the base`);
   let engine = engineLineCache.get(markdown);
   if (engine === undefined) {
     engine = tools.base.htmlLines(markdown);
     engineLineCache.set(markdown, engine);
   }
-  return { go: goReadings.base[index].htmlLines, engine };
+  return { go: go.htmlLines, engine };
 }
 
 type Verdict = { kind: Class; detail: string };
+/** A site the base writer wrote as it is, where its probe puts it, and its context: the base
+ *  writing with every other such site's node written as its marker, so that no other site's base
+ *  writing (a raw text or comment block left open) decides whether this site's line opens a block
+ *  of HTML. */
+type Candidate = { site: Site; index: number; place: Place; context: string };
 type Plan = {
   difference: Difference;
   verdict?: Verdict;
-  subs: { site: Site; index: number }[];
-  keeps: { site: Site; index: number; place: Place }[];
+  candidates: Candidate[];
+  subs: Candidate[];
+  keeps: Candidate[];
   key: string;
 };
 
-// Then: which sites' base lines open a block of HTML, and the edits the head may make there.
+// Then: each site the base writer wrote as it is, in its context.
 const plans: Plan[] = [];
-const editedWanted = new Map<OwnWriter, Map<string, DocumentJSON>>();
+const contexts = new Set<string>();
 for (const difference of differences) {
   const { writer, unit, base, head } = difference;
-  const plan: Plan = { difference, subs: [], keeps: [], key: "" };
+  const plan: Plan = { difference, candidates: [], subs: [], keeps: [], key: "" };
   plans.push(plan);
   if (!("markdown" in base && "markdown" in head)) {
     plan.verdict = { kind: "other", detail: "an error at one side, or another error at each" };
@@ -969,19 +999,60 @@ for (const difference of differences) {
     continue;
   }
   const places = placesIn(probe.markdown, sites.length);
-  const lines = htmlLinesAtBase(base.markdown);
-  const qualifying: { site: Site; index: number; place: Place }[] = [];
-  for (const [index, site] of sites.entries()) {
+  const located = sites.flatMap((site, index) => {
     const place = places[index];
-    if (place === undefined || !holdsAt(base.markdown, place, site.value)) continue;
-    const number = place.line + 1;
-    if (lines.go.includes(number) || lines.engine.includes(number))
-      qualifying.push({ site, index, place });
+    return place !== undefined && holdsAt(base.markdown, place, site.value)
+      ? [{ site, index, place, value: site.value }]
+      : [];
+  });
+  plan.candidates = located.map(({ site, index, place }) => ({
+    site,
+    index,
+    place,
+    context: withMarkersAt(
+      base.markdown,
+      located.filter((other) => other.index !== index)
+    ),
+  }));
+  if (plan.candidates.length === 0) {
+    plan.verdict = {
+      kind: "other",
+      detail: "the base writing holds no site's node where the base writer's probe puts it",
+    };
+    continue;
   }
+  for (const { context } of plan.candidates) {
+    if (!readerInputs.has(context)) contexts.add(context);
+  }
+}
+try {
+  const unread = [...contexts];
+  const read = unread.length === 0 ? [] : await readWithGo(checkouts.base, unread);
+  for (const [index, context] of unread.entries()) contextReadings.set(context, read[index]);
+} catch (error) {
+  setupError(error instanceof Error ? error.message : String(error));
+}
+
+// Then: which sites' lines open a block of HTML in their context, and the edits the head may
+// make there.
+const editedWanted = new Map<OwnWriter, Map<string, DocumentJSON>>();
+for (const plan of plans) {
+  if (plan.verdict !== undefined) continue;
+  const { writer, unit } = plan.difference;
+  const judged = plan.candidates.map((candidate) => {
+    const lines = htmlLinesAtBase(candidate.context);
+    const number = candidate.place.line + 1;
+    return {
+      candidate,
+      opens: lines.go.includes(number) || lines.engine.includes(number),
+      shown: `line ${number}: Go ${JSON.stringify(lines.go)}, engine ${JSON.stringify(lines.engine)}`,
+    };
+  });
+  const qualifying = judged.filter(({ opens }) => opens).map(({ candidate }) => candidate);
   if (qualifying.length === 0) {
     plan.verdict = {
       kind: "other",
-      detail: `no site's line, as the base writes it, opens a block of HTML in Go's reader (lines ${JSON.stringify(lines.go)}) or the engine (lines ${JSON.stringify(lines.engine)})`,
+      detail: `no site's line, as the base writes it with every other site's node as its marker, opens a block of HTML in Go's reader or the engine (${judged.map(({ shown }) => shown).join("; ")})`,
     };
     continue;
   }
