@@ -310,6 +310,7 @@ from pathlib import Path
 # downloads, as its header says.
 sys.dont_write_bytecode = True
 from go_build_tags import go_skips_dir  # noqa: E402
+from bazel_test_rules import go_result_labels  # noqa: E402
 
 # go-cpu-runner.py, loaded by its path, since its hyphens keep it from an import. Its row reader,
 # its row classes and IN_TOTAL, the classes its job line adds up, are the ones used here, so a
@@ -1410,11 +1411,13 @@ def bazel_cache_evidence(artifact: Path) -> dict:
         return {}
     reused, executed = 0, 0
     try:
-        names = [json.loads(line)["name"] for line in (root / "invocations.jsonl").read_text().splitlines()]
+        invocations = [json.loads(line) for line in (root / "invocations.jsonl").read_text().splitlines()]
+        names = [invocation["name"] for invocation in invocations]
         if not names or len(names) != len(set(names)) or set(names) != {
                 path.name for path in root.iterdir() if path.is_dir()}:
             raise ValueError("missing or duplicate invocation in the pre-execution ledger")
-        for name in names:
+        for invocation in invocations:
+            name = invocation["name"]
             directory = root / name
             files = {json.dumps(record["id"], sort_keys=True): record["events"]
                      for record in map(json.loads, (directory / "executed.jsonl").read_text().splitlines())}
@@ -1433,9 +1436,13 @@ def bazel_cache_evidence(artifact: Path) -> dict:
                           for event in events if "targetConfigured" in event["id"]}
             if not selected.issubset({label.removeprefix("@@") for label in configured}):
                 raise ValueError(f"{name}: selected target missing from BEP")
-            for label, configured_target in configured.items():
-                if configured_target.get("targetKind") != "go_test rule":
-                    continue
+            metadata = directory / "test-rules.json"
+            version = invocation.get("test_rules")
+            if version is not None and version != 1:
+                raise ValueError(f"{name}: unsupported test_rules version {version}")
+            go_labels = go_result_labels(
+                events, json.loads(metadata.read_text()) if version == 1 or metadata.exists() else None)
+            for label in sorted(go_labels):
                 results = [event for event in events if event["id"].get("testResult", {}).get("label") == label]
                 summaries = [event["testSummary"] for event in events
                              if event["id"].get("testSummary", {}).get("label") == label]
@@ -2291,11 +2298,9 @@ POOL_WAIT_STEP = "Wait for the script harnesses and judge them"
 UPLOAD_EVENTS_STEP = "Upload the go test events"
 # The harnesses a Bazel run runs as steps of their own, outside Bazel, each by its step's
 # name: gh-read.test.sh's --runner-worker case, since a Bazel test has no Runner.Worker among its
-# parents, and lint's ci-bazel-jobs.test.sh. kept judges such a step at head by its conclusion.
+# parents. kept judges such a step at head by its conclusion.
 DIRECT_HARNESS_STEPS = {
     ".github/scripts/gh-read.test.sh": "Test the wait for a spent API budget and the retry ladder (a stand-in GitHub)",
-    ".github/scripts/ci-bazel-jobs.test.sh":
-        "Check every job's units, step files, lock and pin inputs and Go name lists against the Bazel graph",
 }
 
 

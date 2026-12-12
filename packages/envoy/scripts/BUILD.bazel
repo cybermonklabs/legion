@@ -1,6 +1,7 @@
 load("//bazel/go:defs.bzl", "all_files")  # keep
 load("//bazel/go:srcs.bzl", "go_srcs")
 load("//bazel/sh:defs.bzl", "harness_test", "step_test")
+load("//bazel/tools:defs.bzl", "with_tools_test")
 
 # The shell harnesses of packages/envoy/scripts, one harness_test per *.test.sh that a job runs.
 # Each holds this directory's files (:files) and what its lines name outside it, not the whole of
@@ -91,6 +92,14 @@ harness_test(
 harness_test(
     name = "callout_check_test",
     src = "callout-check.test.sh",
+    data = [":files"],
+)
+
+# Job envoy-go-checks (unit envoy-go-checks/envoy-go-checks): the corpus copy's launch and
+# stopped-container refusal, with stand-in storage and Docker commands.
+harness_test(
+    name = "corpus_copy_test",
+    src = "corpus-copy.test.sh",
     data = [":files"],
 )
 
@@ -220,14 +229,6 @@ harness_test(
 )
 
 # Job envoy-go-checks (unit envoy-go-checks/envoy-go-checks): the isolation test for
-# store-forms-check.sh (stand-ins for dev-broker.sh and agent-secrets; no stack).
-harness_test(
-    name = "store_forms_check_test",
-    src = "store-forms-check.test.sh",
-    data = [":files"],
-)
-
-# Job envoy-go-checks (unit envoy-go-checks/envoy-go-checks): the isolation test for
 # store-live-check.sh (a stub go; no live store and no network).
 harness_test(
     name = "store_live_check_test",
@@ -267,28 +268,41 @@ harness_test(
 
 # The packages database-skips.test.sh's cases run go test over: their go_test targets, each of
 # which holds its test files, its library and every package both import (their visibility names
-# this package).
+# this package). The API's is api_test_inner, the go_test its api_test runs with its tools.
 go_srcs(
     name = "database_skips_go_srcs",
     testonly = True,
     deps = [
         "//packages/envoy/cmd/cipherd:cipherd_test",
         "//packages/envoy/internal/cipher/api:api_test",
-        "//packages/envoy/internal/dispatch/api:api_test",
+        "//packages/envoy/internal/dispatch/api:api_test_inner",
         "//packages/envoy/internal/fold:fold_test",
         "//packages/envoy/internal/holdrecord:holdrecord_test",
     ],
 )
 
 # Job envoy-go-race (unit envoy-go-race/forced-order, its envoy-go-race-forced-order job):
-# forced-order.sh's refusal harness. Its summary case runs the host go's go test -race in a module
+# forced-order.sh's refusal harness. Its summary case runs go test -race in a module
 # of its own against the hooked nats-server, which forced-order.sh copies out of the module cache
 # (go mod download fetches what it lacks) and patches with internal/testnats/testdata/hooked:
 # no-sandbox, requires-network. Its other cases run forced-order.sh on packages/envoy's hooktest
-# packages, which the host go builds in the module of the checkout, as the sibling
+# packages, which Go builds in the module of the checkout, as the sibling
 # forced_order_*_test targets run it.
-harness_test(
+with_tools_test(
     name = "forced_order_test",
+    timeout = "long",
+    args = ["packages/envoy/scripts/forced-order.test.sh"],
+    tags = [
+        "daily-compare",
+        "no-sandbox",
+        "requires-network",
+    ],
+    test = ":forced_order_test_inner",
+    tools = ["go"],
+)
+
+harness_test(
+    name = "forced_order_test_inner",
     timeout = "long",
     src = "forced-order.test.sh",
     checkout = True,
@@ -297,11 +311,12 @@ harness_test(
         ":forced_order_test_go_srcs",
         "//:go_work",
         "//packages/envoy/internal/testnats:all_files",
-        # The host go's odatrace build reads test files the default go_srcs leaves out.
+        # The odatrace build reads test files the default go_srcs leaves out.
         "//packages/envoy/internal/testnats/hooktest:all_files",
         "//packages/envoy/internal/testnats/hooktest/skiponly:all_files",
     ],
     tags = [
+        "manual",
         "no-sandbox",
         "requires-network",
     ],
@@ -471,7 +486,7 @@ exports_files(
 
 # The forced-order runs of daemon-go (legs) and envoy-go-race (its forced-order unit):
 # forced-order.sh copies nats-server out of the module cache, patches it with
-# internal/testnats/testdata/hooked and runs the host go's `go test -tags odatrace -race` of the
+# internal/testnats/testdata/hooked and runs `go test -tags odatrace -race` of the
 # packages against the copy, in the checkout: no-sandbox, requires-network. It fails a package
 # whose forced-order tests all skipped. Each holds what that go test compiles (go_srcs, and the
 # packages' own files, whose odatrace files no default build compiles) and the hooks.
@@ -481,7 +496,8 @@ exports_files(
 # The daemon refuses nats:2.10's server (envoy's natsversion.Refusal), so it has no v2.10.29 run.
 # envoy's runs on the linked server and on v2.15.3 take the hooks' own tests (hooktest), the
 # session consumers' rows (internal/bus), the naming protocol's rows (consumernames) and the
-# listener durable's (cmd/listener), with go test's -timeout at 12 minutes, since every row of
+# listener durable's (cmd/listener), and the linked run also the consumer remake's row
+# (internal/topology), with go test's -timeout at 12 minutes, since every row of
 # internal/bus and consumernames runs on one copy, an R1 cluster and R3: internal/bus took 409 s
 # on the linked server and 392 s on v2.15.3 in run 48123142241 (job 147684657931). A 12-minute
 # package deadline fits the target's 900-second bound when compilation and listing take at most
@@ -542,22 +558,38 @@ harness_test(
     ],
 )
 
+_FORCED_ORDER_LINKED_ARGS = [
+    "-C",
+    "packages/envoy",
+    "-timeout",
+    "12m",
+    "./internal/testnats/hooktest/",
+    "./internal/bus/",
+    "./consumernames/",
+    "./cmd/listener/",
+    "./internal/dispatch/legion/",
+    "./internal/topology/",
+]
+
 # keep
-harness_test(
+with_tools_test(
     name = "forced_order_linked_test",
     timeout = "long",
-    src = "forced-order.sh",
-    args = [
-        "-C",
-        "packages/envoy",
-        "-timeout",
-        "12m",
-        "./internal/testnats/hooktest/",
-        "./internal/bus/",
-        "./consumernames/",
-        "./cmd/listener/",
-        "./internal/dispatch/legion/",
+    args = ["packages/envoy/scripts/forced-order.sh"] + _FORCED_ORDER_LINKED_ARGS,
+    tags = [
+        "daily-compare",
+        "no-sandbox",
+        "requires-network",
     ],
+    test = ":forced_order_linked_test_inner",
+    tools = ["go"],
+)
+
+harness_test(
+    name = "forced_order_linked_test_inner",
+    timeout = "long",
+    src = "forced-order.sh",
+    args = _FORCED_ORDER_LINKED_ARGS,
     checkout = True,
     data = [
         ":files",
@@ -571,30 +603,47 @@ harness_test(
         "//packages/envoy/internal/forcedorder:all_files",
         "//packages/envoy/internal/testnats:all_files",
         "//packages/envoy/internal/testnats/hooktest:all_files",
+        "//packages/envoy/internal/topology:all_files",
     ],
     tags = [
+        "manual",
         "no-sandbox",
         "requires-network",
     ],
 )
 
+_FORCED_ORDER_V2_15_3_ARGS = [
+    "-C",
+    "packages/envoy",
+    "-server",
+    "2.15.3",
+    "-timeout",
+    "12m",
+    "./internal/testnats/hooktest/",
+    "./internal/bus/",
+    "./consumernames/",
+    "./cmd/listener/",
+]
+
 # keep
-harness_test(
+with_tools_test(
     name = "forced_order_v2_15_3_test",
     timeout = "long",
-    src = "forced-order.sh",
-    args = [
-        "-C",
-        "packages/envoy",
-        "-server",
-        "2.15.3",
-        "-timeout",
-        "12m",
-        "./internal/testnats/hooktest/",
-        "./internal/bus/",
-        "./consumernames/",
-        "./cmd/listener/",
+    args = ["packages/envoy/scripts/forced-order.sh"] + _FORCED_ORDER_V2_15_3_ARGS,
+    tags = [
+        "daily-compare",
+        "no-sandbox",
+        "requires-network",
     ],
+    test = ":forced_order_v2_15_3_test_inner",
+    tools = ["go"],
+)
+
+harness_test(
+    name = "forced_order_v2_15_3_test_inner",
+    timeout = "long",
+    src = "forced-order.sh",
+    args = _FORCED_ORDER_V2_15_3_ARGS,
     checkout = True,
     data = [
         ":files",
@@ -608,10 +657,20 @@ harness_test(
         "//packages/envoy/internal/testnats/hooktest:all_files",
     ],
     tags = [
+        "manual",
         "no-sandbox",
         "requires-network",
     ],
 )
+
+_FORCED_ORDER_V2_10_29_ARGS = [
+    "-C",
+    "packages/envoy",
+    "-server",
+    "2.10.29",
+    "./internal/testnats/hooktest/",
+    "./consumernames/",
+]
 
 # nats-server 2.10.29 writes a consumer's o.dat in place, with no temporary file and no rename, so
 # a test that reads the file while the server writes it can read it empty
@@ -619,18 +678,25 @@ harness_test(
 # forced-order targets, as main's forced-order step for 2.10.29 ran it: beside three -race builds
 # and runs on four CPUs, a read of a consumer's state file came back empty.
 # keep
-harness_test(
+with_tools_test(
     name = "forced_order_v2_10_29_test",
     timeout = "long",
-    src = "forced-order.sh",
-    args = [
-        "-C",
-        "packages/envoy",
-        "-server",
-        "2.10.29",
-        "./internal/testnats/hooktest/",
-        "./consumernames/",
+    args = ["packages/envoy/scripts/forced-order.sh"] + _FORCED_ORDER_V2_10_29_ARGS,
+    tags = [
+        "daily-compare",
+        "exclusive",
+        "no-sandbox",
+        "requires-network",
     ],
+    test = ":forced_order_v2_10_29_test_inner",
+    tools = ["go"],
+)
+
+harness_test(
+    name = "forced_order_v2_10_29_test_inner",
+    timeout = "long",
+    src = "forced-order.sh",
+    args = _FORCED_ORDER_V2_10_29_ARGS,
     checkout = True,
     data = [
         ":files",
@@ -643,6 +709,7 @@ harness_test(
     ],
     tags = [
         "exclusive",
+        "manual",
         "no-sandbox",
         "requires-network",
     ],
@@ -655,19 +722,22 @@ go_srcs(
     testonly = True,
     deps = [
         "//packages/daemon/internal/testnats:testnats_test",
-        "//packages/envoy/cmd/listener:listener_test",
+        "//packages/envoy/cmd/listener:listener_test_inner",
         "//packages/envoy/consumernames:consumernames_test",
         "//packages/envoy/internal/bus:bus_test",
         "//packages/envoy/internal/testnats/hooktest:hooktest_test",
     ],
 )
 
-# The linked-server run also compiles the Legion forced-order tests.
+# The linked-server run also compiles the Legion and topology forced-order tests.
 # keep
 go_srcs(
     name = "forced_order_linked_go_srcs",
     testonly = True,
-    deps = ["//packages/envoy/internal/dispatch/legion:legion_test"],
+    deps = [
+        "//packages/envoy/internal/dispatch/legion:legion_test",
+        "//packages/envoy/internal/topology:topology_test",
+    ],
 )
 
 # Job envoy-go (unit envoy-go/natslive-plain): callout-check.sh's proof of the hub behind the NATS

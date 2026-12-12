@@ -2,6 +2,7 @@ package bep_test
 
 import (
 	"fmt"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -16,6 +17,16 @@ import (
 // commands.
 func shapeDir(shape string) string {
 	return filepath.Join("..", "testdata", "bazel", shape)
+}
+
+// shapeFile returns the bytes of one file of a captured shape.
+func shapeFile(t *testing.T, shape, name string) []byte {
+	t.Helper()
+	data, err := os.ReadFile(filepath.Join(shapeDir(shape), name))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return data
 }
 
 func readShape(t *testing.T, shape string) *bep.Stream {
@@ -272,5 +283,75 @@ func TestInvocationSetupAcceptsZeroAndLargestRepresentableMilliseconds(t *testin
 				t.Fatalf("valid setup %s: got %v, want %v", encoded, s.ActionsStart, tc.want)
 			}
 		}
+	}
+}
+
+func TestCommandLineKeepsRecordedArguments(t *testing.T) {
+	t.Parallel()
+	c := readShape(t, "cold").CommandLine
+	if c == nil || c.Event != 2 || len(c.Args) != 35 || c.Args[0] != "test" || c.Args[34] != "//:gen" {
+		t.Fatalf("UnstructuredCommandLine %+v, want event 2 with the 35 arguments from test to //:gen", c)
+	}
+	// Four recorded arguments, in their order. Bazel's JSON writes = as \u003d, so the first,
+	// which holds two, also shows the escape decoded.
+	next := 1
+	for _, arg := range []string{"--client_env=USE_BAZEL_VERSION=8.9.0", "--nozip_undeclared_test_outputs", "--nobuild_event_json_file_path_conversion", "//:pass_test"} {
+		i := slices.Index(c.Args[next:], arg)
+		if i < 0 {
+			t.Fatalf("arguments %q hold no %s after argument %d", c.Args, arg, next-1)
+		}
+		next += i + 1
+	}
+}
+
+// editColdCommandLine returns the cold capture's events with its UnstructuredCommandLine line,
+// event 2, replaced by the lines edit returns for it.
+func editColdCommandLine(t *testing.T, edit func(line string) []string) string {
+	t.Helper()
+	data := shapeFile(t, "cold", "bep.json")
+	lines := strings.SplitAfter(string(data), "\n")
+	if !strings.HasPrefix(lines[2], `{"id":{"unstructuredCommandLine":{}},`) {
+		t.Fatalf("cold event 2 is %.80s, not UnstructuredCommandLine", lines[2])
+	}
+	return strings.Join(slices.Concat(lines[:2], edit(lines[2]), lines[3:]), "")
+}
+
+func TestCommandLineRefusesSecondEventAndMissingPayload(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name string
+		edit func(line string) []string
+		want string
+	}{
+		{"second event", func(line string) []string { return []string{line, line} }, "event 3: a second UnstructuredCommandLine, after event 2"},
+		{"id without payload", func(string) []string { return []string{`{"id":{"unstructuredCommandLine":{}}}` + "\n"} }, "event 2: an UnstructuredCommandLine id with no unstructuredCommandLine payload"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			s, err := bep.Read(strings.NewReader(editColdCommandLine(t, row.edit)))
+			if err == nil || s != nil {
+				t.Fatalf("returned a stream (%v) and error %v, want a refusal", s != nil, err)
+			}
+			if !strings.Contains(err.Error(), row.want) {
+				t.Fatalf("refused for another reason than %q: %v", row.want, err)
+			}
+		})
+	}
+}
+
+func TestStreamWithoutCommandLineStillReads(t *testing.T) {
+	t.Parallel()
+	events := editColdCommandLine(t, func(string) []string { return nil })
+	s, err := bep.Read(strings.NewReader(events))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s.CommandLine != nil {
+		t.Errorf("UnstructuredCommandLine %+v from a stream without one", s.CommandLine)
+	}
+	if s.Events != strings.Count(events, "\n") || s.Started == nil || len(s.TestResults) != 3 ||
+		!s.LastMessage || s.Finished == nil || s.Finished.ExitName != "SUCCESS" {
+		t.Errorf("%d events, BuildStarted %+v, %d results, last message %v, BuildFinished %+v; want the rest of the cold capture",
+			s.Events, s.Started, len(s.TestResults), s.LastMessage, s.Finished)
 	}
 }

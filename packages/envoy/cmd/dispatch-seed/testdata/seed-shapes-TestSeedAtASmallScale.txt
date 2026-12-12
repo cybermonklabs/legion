@@ -11,6 +11,14 @@
 # dropped from this list since: they answer only the rows that name no node, the seed names the
 # node of every asks and ask_followers row it writes, and arm 28, the store's own, answers those
 # edges, as it answers the comments' edges of arms 06 and 08.
+# The eleven lines of the tables the Legion history fills (write_legion.go),
+# directly or through the triggers of the events and the stored rows it writes (delivery_changes,
+# issue_facts, issue_facts_computed, issue_filings, issue_sessions, legion_current,
+# legion_observations, legion_settings, session_titles, workflow_nodes and workflow_tuples), were
+# added from the census of a seed at 0.01 on the tree of main's commit
+# fa1a7917626a5fdea86a48cc8f87701ec4958b0d with that writer: a temporary test, removed after the
+# capture, seeded a fresh database as this test seeds its own and wrote
+# formatShapes(seedShapes(t, database, run)), and these are its lines of those tables.
 anchor paragraph in another document asks	45
 anchor paragraph in another document comments	528
 anchor paragraph in the anchored document asks	8
@@ -63,6 +71,7 @@ table comment_watermarks	221
 table comments	3700
 table component_depends	10
 table components	30
+table delivery_changes	74
 table document_block_texts	8000
 table document_block_versions	400
 table document_blocks	8000
@@ -78,8 +87,15 @@ table graph_nodes	13774
 table graph_tuples	63670
 table issue_component_members	100
 table issue_components	50
+table issue_facts	34
+table issue_facts_computed	1
+table issue_filings	40
 table issue_links	198
+table issue_sessions	3598
 table issues	200
+table legion_current	330
+table legion_observations	9913
+table legion_settings	1
 table message_block_refs	50
 table message_block_state	600
 table message_blocks	1512
@@ -96,6 +112,9 @@ table search_coverage_deltas	10955
 table search_coverage_issues	200
 table search_term_stats	133034
 table search_term_totals	10
+table session_titles	204
 table session_titles_backfill	1
 table suggestion_outcome_cursor	1
 table user_threads	3590
+table workflow_nodes	431
+table workflow_tuples	7924

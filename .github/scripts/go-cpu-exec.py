@@ -31,8 +31,9 @@ the form `<this> --bazel <test executable> <args...>`, for every test of the com
 test's runfiles directory. There a Go test is rules_go's `<package>/<name>_/<name>`, and its row
 names the package of the target Bazel runs ($TEST_TARGET, `//<package>:<name>`) as its directory,
 from the workspace's root, and `<the package's last element>.test` as its binary, as go test
-names them, so its readers read the rows of a Bazel run as they read go test's. Any other test
-(a harness, a Bun run), or one with no TEST_TARGET, is run as with no record directory.
+names them, so its readers read the rows of a Bazel run as they read go test's. A verified
+with-tools Go wrapper is recorded under that same identity, without bypassing its tool activation.
+Any other test (a harness, a Bun run), or one with no TEST_TARGET, is run as with no record directory.
 
 Standard library only. Linux only: it reads /proc and uses waitid and PR_SET_PDEATHSIG.
 """
@@ -188,15 +189,25 @@ def end_as(status: int) -> None:
 
 
 def bazel_go_test(executable: str) -> str | None:
-    """The package of the rules_go test executable Bazel runs, from the workspace's root, or None
-    when the executable is none (its directory is not `<name>_`) or TEST_TARGET names no package."""
-    directory, name = os.path.split(executable)
-    if os.path.basename(directory) != name + "_":
-        return None
-    package, colon, _ = os.environ.get("TEST_TARGET", "").lstrip("@").partition(":")
+    """The package of a rules_go executable or its verified with-tools command."""
+    package, colon, target = os.environ.get("TEST_TARGET", "").lstrip("@").partition(":")
     if not colon or not package.startswith("//"):
         return None
-    return package[2:]
+    directory, name = os.path.split(executable)
+    if os.path.basename(directory) == name + "_":
+        return package[2:]
+    runfiles = os.environ.get("TEST_SRCDIR") or os.environ.get("RUNFILES_DIR")
+    inner = f"_main/{package[2:]}/{target}_inner_/{target}_inner"
+    if (not runfiles or name != target or os.environ.get("GO_TEST_RUN_FROM_BAZEL") != "1"
+            or os.environ.get("LEGION_WRAPPED_TEST") != inner):
+        return None
+    try:
+        if (os.path.samefile(executable, os.path.join(runfiles, "_main/bazel/tools/with-tools.sh"))
+                and os.path.isfile(os.path.join(runfiles, inner))):
+            return package[2:]
+    except OSError:
+        pass
+    return None
 
 
 def run_and_record(argv: list[str], directory: str, cwd: str, binary: str) -> None:

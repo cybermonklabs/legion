@@ -18,7 +18,7 @@ import (
 )
 
 // TestTheHeadsAReaderDrawsCutNoReferenceInHalf holds each head heads.go cuts, and each reader of
-// one, to text.HeadRefs: a key the bound falls inside is left out whole rather than shown as
+// one, to mentions.HeadRefs: a key the bound falls inside is left out whole rather than shown as
 // `CORE-12`, a working link to another issue. The API's rows hold the subject, the candidate's
 // first line and the excerpts an edge shows to the same rule end to end.
 func TestTheHeadsAReaderDrawsCutNoReferenceInHalf(t *testing.T) {

@@ -29,6 +29,7 @@ go_test(
         "session_test.go",
     ],
     embed = [":natscred"],
+    tags = ["daily-compare"],  # keep
     deps = [
         "//packages/envoy/cipheraddr",
         "//packages/envoy/internal/bus",

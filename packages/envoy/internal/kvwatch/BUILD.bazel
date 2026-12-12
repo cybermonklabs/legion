@@ -53,6 +53,7 @@ go_test(
         "written_before_read_test.go",
     ],
     embed = [":kvwatch"],
+    tags = ["daily-compare"],  # keep
     deps = [
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/bus/bustest",

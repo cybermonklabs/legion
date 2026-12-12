@@ -2841,4 +2841,99 @@ read_with "$bars_captured" bars --run "$run1" --packages "$bars_package" --liste
 check "bars passes the listed and accepted package named with an empty test column" \
   "$(is "$status:$(pick 'bars over time limits' test= verdict review)" $'0:accepted\t'"$bars_review")"
 
+echo "case: Bazel Go-wrapper evidence retains the outer execution and reuse identity"
+PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$script_dir" python3 - <<'PY'
+import copy
+import json
+from pathlib import Path
+import tempfile
+import unittest
+import go_cpu_record as reader
+
+
+class GoWrapperEvidence(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.artifact = Path(self.temp.name)
+        self.leg = self.artifact / "bazel/unit-1"
+        self.leg.mkdir(parents=True)
+        (self.leg.parent / "invocations.jsonl").write_text('{"name":"unit-1","test_rules":1}\n')
+        self.identity = {"label": "//pkg:public", "run": 1, "shard": 0, "attempt": 1,
+                         "configuration": {"id": "config"}}
+        self.result = {"id": {"testResult": self.identity}, "testResult": {
+            "status": "PASSED", "testActionOutput": [{"name": "test.log", "uri": "file:///outer/test.log"}]}}
+        self.events = [
+            {"id": {"targetConfigured": {"label": "//pkg:public"}}, "configured": {"targetKind": "sh_test rule"}},
+            self.result,
+            {"id": {"testSummary": {"label": "//pkg:public"}},
+             "testSummary": {"overallStatus": "PASSED", "totalRunCount": 1}},
+            {"id": {"buildFinished": {}}, "finished": {"overallSuccess": True, "exitCode": {"code": 0}},
+             "lastMessage": True},
+        ]
+        self.rules = {
+            "//pkg:public": {"kind": "sh_test", "srcs": ["//bazel/tools:with-tools.sh"],
+                             "data": ["//pkg:public_inner"], "args": [], "tags": [],
+                             "env": {"LEGION_WRAPPED_TEST": "$(rlocationpath //pkg:public_inner)"}},
+            "//pkg:public_inner": {"kind": "go_test", "srcs": [], "data": [], "args": [],
+                                   "tags": ["manual"], "env": {}},
+        }
+        self.index = [{"id": self.identity, "events": "outer.jsonl"}]
+        (self.leg / "targets.txt").write_text("//pkg:public\n")
+        (self.artifact / "outer.jsonl").write_text('{"Action":"pass","Package":"example.invalid/pkg"}\n')
+
+    def read(self, metadata=True):
+        (self.leg / "bep.json").write_text("\n".join(map(json.dumps, self.events)) + "\n")
+        (self.leg / "executed.jsonl").write_text("".join(json.dumps(row) + "\n" for row in self.index))
+        if metadata:
+            (self.leg / "test-rules.json").write_text(json.dumps({"version": 1, "rules": self.rules}))
+        return reader.bazel_cache_evidence(self.artifact)
+
+    def test_wrapper_execution_requires_its_outer_result_index(self):
+        self.assertEqual(self.read(), {"reused": 0, "executed": 1, "all_reused": False})
+        wrong = copy.deepcopy(self.identity)
+        wrong["label"] = "//pkg:public_inner"
+        self.index = [{"id": wrong, "events": "outer.jsonl"}]
+        self.assertIn("no execution events for //pkg:public", self.read()["why"])
+
+    def test_cached_wrapper_needs_no_inner_result_or_current_events(self):
+        self.result["testResult"]["executionInfo"] = {"cachedRemotely": True}
+        self.index = []
+        (self.artifact / "outer.jsonl").unlink()
+        self.assertEqual(self.read(), {"reused": 1, "executed": 0, "all_reused": True})
+        self.events.pop(2)
+        self.assertIn("missing Go results or summaries for //pkg:public", self.read()["why"])
+
+    def test_shell_harness_and_unrelated_shell_are_not_go_results(self):
+        for inner_kind, runner in [("sh_test", "//bazel/tools:with-tools.sh"),
+                                   ("go_test", "//pkg:other.sh")]:
+            self.rules["//pkg:public"]["srcs"] = [runner]
+            self.rules["//pkg:public_inner"]["kind"] = inner_kind
+            self.index = []
+            self.assertEqual(self.read(), {"reused": 0, "executed": 0, "all_reused": False})
+
+    def test_new_metadata_cannot_omit_a_configured_shell_rule(self):
+        del self.rules["//pkg:public"]
+        self.assertIn("no shell rule for //pkg:public", self.read()["why"])
+        self.rules["//pkg:public"] = {
+            "kind": "sh_test", "srcs": ["//bazel/tools:with-tools.sh"], "data": ["//pkg:gone"],
+            "env": {"LEGION_WRAPPED_TEST": "$(rlocationpath //pkg:gone)"}}
+        self.assertIn("no wrapped rule for //pkg:public", self.read()["why"])
+
+    def test_declared_metadata_cannot_go_missing_or_change_version(self):
+        self.assertIn("test-rules.json", self.read(metadata=False)["why"])
+        (self.leg.parent / "invocations.jsonl").write_text('{"name":"unit-1","test_rules":2}\n')
+        self.assertIn("unsupported test_rules version", self.read()["why"])
+
+    def test_old_go_artifacts_need_no_rule_metadata(self):
+        (self.leg.parent / "invocations.jsonl").write_text('{"name":"unit-1"}\n')
+        self.events[0]["configured"]["targetKind"] = "go_test rule"
+        self.assertEqual(self.read(metadata=False), {"reused": 0, "executed": 1, "all_reused": False})
+        self.index = []
+        self.assertIn("no execution events for //pkg:public", self.read(metadata=False)["why"])
+
+
+unittest.main(verbosity=2)
+PY
+
 summary "go_cpu_record.py"

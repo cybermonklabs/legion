@@ -68,9 +68,7 @@ func StopGraceNow() time.Duration { return programbound.Of(&StopGraceBound) }
 // StopGrace is how long Cancel gives the group between its SIGTERM and its SIGKILL: the time a
 // command that handles SIGTERM has to clean up after itself. git removes its own lock files from
 // its signal handler (its lockfile API), and SIGKILL runs no handler, so a git killed outright can
-// leave an index.lock or a ref lock behind that stops every later git and jj of that repository
-// (dispatch://INFRA-3098, measured in an issue pod on 2026-11-11 with git 2.47.3: SIGTERM removed
-// the lock, SIGKILL left it).
+// leave an index.lock or a ref lock behind that stops every later git and jj of that repository.
 //
 // The grace is spent inside Cancel rather than left to os/exec's own wait delay, because that
 // delay's clock starts only once Cancel returns and its kill reaches the leader alone (watchCtx),
@@ -124,6 +122,10 @@ const stopPoll = 20 * time.Millisecond
 // job's Ctty, for one): it replaces cmd.SysProcAttr whole, and the caller's own fields need to
 // land on the same struct afterward.
 func Configure(cmd *exec.Cmd) (killed func() bool) {
+	return configure(cmd, time.Now, time.Sleep)
+}
+
+func configure(cmd *exec.Cmd, now func() time.Time, sleep func(time.Duration)) (killed func() bool) {
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	cmd.Cancel = func() error {
 		group := -cmd.Process.Pid
@@ -138,7 +140,7 @@ func Configure(cmd *exec.Cmd) (killed func() bool) {
 			// finished on its own" — an error equivalent to os.ErrProcessDone.
 			return os.ErrProcessDone
 		}
-		if groupOutlivedGrace(group) {
+		if groupOutlivedGrace(group, now, sleep) {
 			// The SIGKILL's own error is dropped rather than returned: an ESRCH here is the group
 			// having gone between the last question and this signal, and a Cancel that answered it
 			// would read as "nothing was killed", which turns a timed-out clone into a retryable
@@ -159,12 +161,12 @@ func Configure(cmd *exec.Cmd) (killed func() bool) {
 // (EPERM for a member this process may not signal) counts as still there. The window between the
 // last question and the caller's SIGKILL is the one a cancel that kills unconditionally has too,
 // so the poll can only send fewer signals than the kill alone did.
-func groupOutlivedGrace(group int) bool {
-	for deadline := time.Now().Add(StopGraceNow()); ; time.Sleep(stopPoll) {
+func groupOutlivedGrace(group int, now func() time.Time, sleep func(time.Duration)) bool {
+	for deadline := now().Add(StopGraceNow()); ; sleep(stopPoll) {
 		if errors.Is(syscall.Kill(group, 0), syscall.ESRCH) {
 			return false
 		}
-		if !time.Now().Before(deadline) {
+		if !now().Before(deadline) {
 			return true
 		}
 	}

@@ -19,7 +19,9 @@ import (
 
 	"github.com/sjawhar/envoy/natsversion"
 
+	"github.com/sjawhar/legion/daemon/internal/alertline"
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -109,7 +111,27 @@ type ConsumerSpec struct {
 	// ghrepo.Under). The zero value, which answers as a comparison
 	// without case does, while the deployment configures none.
 	Renames ghrepo.Renames
-	AckWait time.Duration
+	// WatchedWorkflows are the watched workflows whose failed runs alert: the project's
+	// `watched_workflows` (config.Project.WatchedWorkflows). The GitHub consumer hears the
+	// default-branch subject of each event of each entry, also for a repository it hears nothing
+	// else of (watchedRuns.filters), and each completed run there that failed goes to Alerts
+	// (watchedRunAlert): never a fact, and never a notice of the controller. None watches none.
+	WatchedWorkflows []config.WatchedWorkflow
+	// watched is WatchedWorkflows as normalizedSpec indexes it (newWatchedRuns).
+	watched watchedRuns
+	// Alerts is the daemon's alert route (alertline.Route), which each failed run of a watched
+	// workflow is delivered to before its message is acknowledged; a delivery that fails naks the
+	// message, so the run is delivered again rather than lost, but for a route with no topic
+	// (alertline.ErrNoTopic), whose alert no retry delivers: that run is acknowledged, its alert
+	// line and the route's line at ERROR all that is left of it. None, as in a test, is a route
+	// with no topic (normalizedSpec).
+	Alerts *alertline.Route
+	// WatchedRunReplaced answers whether a newer run of a cancelled watched run's workflow, on the
+	// same branch and of an event its entry names, started before the cancelled run ended, which
+	// makes the cancelled run quiet (watchedRunAlert). None alerts every cancelled run, naming the
+	// read it did not make.
+	WatchedRunReplaced func(ctx context.Context, run WatchedRun) (bool, error)
+	AckWait            time.Duration
 	// NakDelay is the wait before a failed message's second delivery; each later failure doubles
 	// it, up to NakDelayCap (nakDelay), and a longer RetryLater wait takes its place, uncapped. A
 	// RetryLater that is Waiting is no failure, and waits its own After, or NakDelay when that is
@@ -321,8 +343,6 @@ type Consumers struct {
 	remade     *remadeFailures
 	sweepEvery time.Duration
 
-	stageTiming *stageSample
-
 	mu    sync.Mutex
 	repos []ghrepo.Repository
 	links *linkIndex
@@ -399,7 +419,6 @@ func OpenConsumers(ctx context.Context, js jetstream.JetStream, pool store.TxPoo
 	consumers := &Consumers{spec: spec, pool: pool, js: js, stream: stream, dispatch: dispatch, github: github, wake: wake,
 		maxAge: stream.CachedInfo().Config.MaxAge, remade: remade, sweepEvery: failureSweepEvery, repos: slices.Clone(spec.Repositories),
 		links: newLinkIndex(spec.Renames)}
-	consumers.stageTiming = newStageSample(spec.Project, spec.Logger)
 	opened := spec.Now()
 	consumers.progress.dispatch = &consumerProgress{name: dispatchConsumerName(spec.Project), opened: opened}
 	consumers.progress.github = &consumerProgress{name: githubConsumerName(spec.Project), opened: opened}
@@ -489,10 +508,19 @@ func (c *Consumers) SetRankProjects(ctx context.Context, projects []string) erro
 	return nil
 }
 
+// githubConsumerConfig is the GitHub consumer's configuration while it hears repositories: the
+// filter of each repository (githubFilters) and the subject of each watched workflow of a
+// repository among none of them (watchedRuns.filters). While it hears no repository and watches
+// some workflow, the watched subjects are its only filters.
 func githubConsumerConfig(spec ConsumerSpec, repositories []ghrepo.Repository) jetstream.ConsumerConfig {
+	watched := spec.watched.filters(repositories)
+	filters := watched
+	if len(repositories) > 0 || len(watched) == 0 {
+		filters = append(githubFilters(repositories), watched...)
+	}
 	return jetstream.ConsumerConfig{
 		Durable:        githubConsumerName(spec.Project),
-		FilterSubjects: githubFilters(repositories),
+		FilterSubjects: filters,
 		AckPolicy:      jetstream.AckExplicitPolicy,
 		AckWait:        spec.AckWait,
 	}
@@ -878,20 +906,18 @@ func (c *Consumers) firstStoredAfter(ctx context.Context, info *jetstream.Consum
 // daemon's boot-owned concern (workflowRuntime.pollHoldRelease), not intake's: this loop knows
 // nothing about either.
 func (c *Consumers) Run(ctx context.Context, handlers ...Handler) error {
-	c.stageTiming.start()
-	defer c.stageTiming.stop()
 	c.mu.Lock()
 	dispatch, github := c.dispatch, c.github
 	c.mu.Unlock()
 	group, consumeContext := errgroup.WithContext(ctx)
 	group.Go(func() error {
-		return c.consumeConsumer(consumeContext, dispatch, c.progress.dispatch, &c.stageTiming.consumers[0], handlers)
+		return c.consumeConsumer(consumeContext, dispatch, c.progress.dispatch, handlers)
 	})
 	group.Go(func() error {
-		return c.consumeConsumer(consumeContext, github, c.progress.github, &c.stageTiming.consumers[1], handlers)
+		return c.consumeConsumer(consumeContext, github, c.progress.github, handlers)
 	})
 	group.Go(func() error {
-		return c.consumeConsumer(consumeContext, c.wake, c.progress.wake, &c.stageTiming.consumers[2], handlers)
+		return c.consumeConsumer(consumeContext, c.wake, c.progress.wake, handlers)
 	})
 	group.Go(func() error {
 		return c.sweepFailures(consumeContext)
@@ -905,7 +931,7 @@ func (c *Consumers) Run(ctx context.Context, handlers ...Handler) error {
 // message handled is recorded in progress at spec.Now. A message's metadata is parsed once here,
 // for the lag watch and the handling both: the parse tokenizes the acknowledgement subject and
 // allocates.
-func (c *Consumers) consumeConsumer(ctx context.Context, consumer jetstream.Consumer, progress *consumerProgress, timing *consumerSample, handlers []Handler) error {
+func (c *Consumers) consumeConsumer(ctx context.Context, consumer jetstream.Consumer, progress *consumerProgress, handlers []Handler) error {
 	lag := &lagWatch{consumer: consumer.CachedInfo().Name, logger: c.spec.Logger, now: time.Now}
 	names := &issueNames{}
 	dropped := newDroppedSettlements()
@@ -916,7 +942,7 @@ func (c *Consumers) consumeConsumer(ctx context.Context, consumer jetstream.Cons
 		}
 		lag.observe(message, metadata)
 		run := consumerRun{spec: c.spec, repositories: c.repositories(), links: c.links, pool: c.pool, maxAge: c.maxAge, names: names, remade: c.remade,
-			dropped: dropped, timing: timing}
+			dropped: dropped}
 		if consumeMessage(ctx, message, metadata, run, handlers) {
 			progress.handle(c.spec.Now())
 		}
@@ -1162,6 +1188,29 @@ func consumeMessage(ctx context.Context, message jetstream.Msg, metadata *jetstr
 	if err != nil {
 		return run.undecodable(ctx, message, metadata, err)
 	}
+	// A failed run of a watched workflow is the deployment's alert, never a fact and never the
+	// controller's (watchedRunAlert). It is delivered before the acknowledgement that every run
+	// takes below, since a run decodes to no fact, with the message kept in progress while the
+	// delivery and its read run; a delivery that fails is a failed delivery of the message, naked
+	// and delivered again, and given up, with the controller told as for any message, once the
+	// bound is reached (consumerRun.failed). A route with no topic (alertline.ErrNoTopic) is no
+	// such failure: no redelivery reaches a person while the daemon runs with no topic, and a
+	// give-up would tell the controller of the run, so the run is acknowledged below, the route's
+	// alert line and its line at ERROR saying it reached no one.
+	if failed, ok := spec.watched.failedRun(message.Subject(), message.Data()); ok {
+		work, cancel := context.WithTimeout(ctx, spec.HandlerLimit)
+		stop := keepInProgress(work, message, spec.AckWait/3, spec.Logger)
+		var err error
+		if alert, alerts := watchedRunAlert(work, spec, failed); alerts {
+			err = spec.Alerts.Deliver(work, alert)
+		}
+		stop()
+		cancel()
+		if err != nil && !errors.Is(err, alertline.ErrNoTopic) {
+			return run.failed(ctx, message, metadata, decoded, nakOutcome("deliver the alert of a failed watched run",
+				"nak the failed watched run whose alert was not delivered", err))
+		}
+	}
 	// A Dispatch fact is read back before it applies (handleMessage, readDispatchFact), and the
 	// unread fields of the event Dispatch stores take the place of the delivered payload's, so
 	// readDispatchFact names those and none of these.
@@ -1226,19 +1275,16 @@ func consumeMessage(ctx context.Context, message jetstream.Msg, metadata *jetstr
 	log := func(level slog.Level, line string, attributes ...any) {
 		logMessage(spec.Logger, level, line, message, attributes...)
 	}
-	timing := run.timing.take()
-	work = withFactTiming(work, timing)
 	started := time.Now()
 	outcome := handleMessage(work, log, run.position(metadata, mayHaveFailed), spec, run.pool, decoded, handlers, run.dropped)
-	timing.mark(returnedStage)
 	took := time.Since(started)
 	stop()
-	run.timing.finish(timing, decoded, metadata, outcome)
 
 	// A fact outliving its acknowledgement window is what the progress signal makes harmless,
 	// while its signals reach the server in time (the delivery mechanism: HandlerLimit's comment
-	// above). The daemon reports every such fact, even after the bounded stage sample ends.
-	// The consumer-lag warning (lagWatch) instead speaks only five minutes late.
+	// above). So the daemon says when one did: this is the only line that reports how long a fact
+	// took, nothing else times one, and the consumer-lag warning (lagWatch) speaks only five
+	// minutes late.
 	outlived := outcome.kind != outcomeNak && took > spec.AckWait
 	// A handler the limit cut is otherwise hard to see while it still holds the message: for as
 	// long as it holds, the cut shows neither as repeated preparation work nor as a rising
@@ -1805,12 +1851,18 @@ func normalizedSpec(spec ConsumerSpec) (ConsumerSpec, error) {
 	if spec.Now == nil {
 		spec.Now = time.Now
 	}
+	spec.watched = newWatchedRuns(spec.WatchedWorkflows)
+	if spec.Alerts == nil {
+		// A route with no topic is never refused.
+		spec.Alerts, _ = alertline.NewRoute(context.Background(), spec.Logger, spec.Project, "")
+	}
 	return spec, nil
 }
 
 // githubHearsNoRepository is the GitHub consumer's one filter while GitHub intake hears no
-// repository: a subject Envoy publishes no repository's event on, since a GitHub owner's login
-// never begins with a hyphen. A consumer with no filter would hear every subject of the stream.
+// repository and watches no workflow (githubConsumerConfig): a subject Envoy publishes no
+// repository's event on, since a GitHub owner's login never begins with a hyphen. A consumer with
+// no filter would hear every subject of the stream.
 const githubHearsNoRepository = "notifications.github.-.-"
 
 func githubFilters(repositories []ghrepo.Repository) []string {

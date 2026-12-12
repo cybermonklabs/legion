@@ -594,6 +594,50 @@ check "a rules_go executable with no TEST_TARGET to name its package runs, with 
 run env -u GO_CPU_PARENT -u GO_CPU_DIR -u RUNNER_TEMP TEST_TARGET=//pkg/sub:sub_test "$wrapper" --bazel "$d/runfiles/pkg/sub/sub_test_/sub_test" "$d/parent-unrecorded"
 check "with no record directory, --bazel becomes the test, which gets no GO_CPU_PARENT" "$(is "$status:$(cat "$d/parent-unrecorded" 2> /dev/null || true)" 0:unset)"
 
+echo "case W15: a verified Go tool wrapper records the public command without bypassing activation"
+mkdir -p "$d/runfiles/_main/bazel/tools" "$d/runfiles/_main/pkg/sub/tool_test_inner_" "$d/runfiles/_main/tools"
+cp "$script_dir/../../bazel/tools/with-tools.sh" "$d/runfiles/_main/bazel/tools/with-tools.sh"
+ln -s "$d/runfiles/_main/bazel/tools/with-tools.sh" "$d/runfiles/pkg/sub/tool_test"
+program "$d/runfiles/_main/tools/declared-tool" <<'EOF'
+#!/usr/bin/env bash
+printf activated
+EOF
+program "$d/runfiles/_main/pkg/sub/tool_test_inner_/tool_test_inner" <<'EOF'
+#!/usr/bin/env bash
+printf '%s:%s' "$(declared-tool)" "${GO_CPU_PARENT-unset}" > "$1"
+EOF
+tool_env=(
+  -u GO_CPU_PARENT
+  TEST_SRCDIR="$d/runfiles"
+  TEST_TARGET=//pkg/sub:tool_test
+  GO_TEST_RUN_FROM_BAZEL=1
+  LEGION_WRAPPED_TEST=_main/pkg/sub/tool_test_inner_/tool_test_inner
+  LEGION_TOOL_PATH=_main/tools/declared-tool
+)
+run_in "$d/runfiles" env "${tool_env[@]}" GO_CPU_DIR="$d/rows-tool" \
+  "$wrapper" --bazel pkg/sub/tool_test "$d/tool-parent" -test.run '^TestTools$'
+check "the Go wrapper writes one public-package test row" \
+  "$(is "$status:$(row "$d/rows-tool" '[r["cwd"], r["binary"]]')" '0:["pkg/sub", "sub.test"]')"
+check "tool activation and GO_CPU_PARENT both reach the inner binary" \
+  "$(is "$(cat "$d/tool-parent")" "activated:$(row "$d/rows-tool" 'r["id"]')")"
+check "the public command retains its original test selection" \
+  "$(row "$d/rows-tool" 'r["args"] == a' "$d/tool-parent" -test.run '^TestTools$')"
+run_in "$d/runfiles" env "${tool_env[@]}" GO_CPU_DIR="$d/rows-tool-unmarked" GO_TEST_RUN_FROM_BAZEL=0 \
+  "$wrapper" --bazel pkg/sub/tool_test "$d/tool-unmarked"
+check "a wrapper without the Go macro marker still activates tools but records no Go row" \
+  "$(is "$status:$(cat "$d/tool-unmarked"):$(row "$d/rows-tool-unmarked" 'len(rows)')" 0:activated:unset:0)"
+run_in "$d/runfiles" env "${tool_env[@]}" GO_CPU_DIR="$d/rows-tool-harness" \
+  LEGION_WRAPPED_TEST=pkg/sub/harness_test \
+  "$wrapper" --bazel pkg/sub/tool_test "$d/tool-harness-ppid"
+check "with-tools around a shell harness preserves its exit and writes no Go row" \
+  "$(is "$status:$(row "$d/rows-tool-harness" 'len(rows)')" 3:0)"
+mkdir -p "$d/runfiles/other"
+cp "$d/runfiles/pkg/sub/harness_test" "$d/runfiles/other/tool_test"
+run_in "$d/runfiles" env "${tool_env[@]}" GO_CPU_DIR="$d/rows-tool-other" \
+  "$wrapper" --bazel other/tool_test "$d/tool-other-ppid"
+check "an arbitrary shell executable with Go-wrapper env is not a Go wrapper" \
+  "$(is "$status:$(row "$d/rows-tool-other" 'len(rows)')" 3:0)"
+
 echo "case W12: the real go test, go test -list, go test -json and go run run each binary through the wrapper, and go vet and go list run none"
 d="$work/w12"
 m="$d/mod"

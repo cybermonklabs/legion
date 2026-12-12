@@ -1,0 +1,23 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "distinct",
+    srcs = ["distinct.go"],
+    importpath = "github.com/sjawhar/envoy/internal/dispatch/delivery/distinct",
+    visibility = ["//packages/envoy:__subpackages__"],
+)
+
+go_test(
+    name = "distinct_test",
+    srcs = ["distinct_test.go"],
+    data = ["//packages/envoy/testcheckout:all_files"],  # keep
+    embed = [":distinct"],
+    # Go runs in the checkout (testcheckout), with the runner's module cache.
+    tags = [
+        "daily-compare",
+        "no-sandbox",
+        "requires-network",
+    ],  # keep
+    tools = ["go"],
+    deps = ["//packages/envoy/testcheckout"],
+)

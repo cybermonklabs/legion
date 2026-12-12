@@ -171,6 +171,7 @@ go_test(
         "past_give_up_test.go",
         "proxy_test.go",
         "relay_test.go",
+        "reply_test.go",
         "responsetimer_test.go",
         "silent_websocket_test.go",
         "stall_test.go",
@@ -184,6 +185,7 @@ go_test(
     embed = [":testnats"],
     # Under --config=natslive its tests start NATS containers through testcontainers (image.go).
     tags = [
+        "daily-compare",
         "no-sandbox",
         "requires-network",
     ],  # keep

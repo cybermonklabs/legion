@@ -481,8 +481,8 @@ func RoleInit(stop context.Context, cfg RoleInitConfig) error {
 // directories under the roles directory, and the log of a test database under the roles directory
 // with its empty mount point under the fixed root. The home is an empty directory on dir's volume
 // and the home mounts directory carries no mount. CheckRoleNamespaces lays its probe out with it,
-// and so does the review clone's harness (reviewclonereplay), which runs a legion binary's real
-// role-init over it as the launcher runs one, so both run role-init over the same layout.
+// and so does the legacy cross-release review-clone harness (reviewclonereplay), which runs a
+// legion binary's real role-init over the same layout.
 func LayOutRole(dir, role string) (RoleCover, error) {
 	cover := RoleCover{
 		RolesDir: filepath.Join(dir, "roles"), Home: filepath.Join(dir, "home"),
@@ -664,23 +664,15 @@ func (p *roleProcess) start() error {
 // RoleNamespaceAttr is the clone a gVisor pod's launcher starts each generation's role-init with
 // (roleNamespaceAttr, newRoleProcess): a user, mount, PID and IPC namespace of its own, the
 // caller's uid and gid mapped to root inside them with setgroups off, in a process group of its
-// own. The review clone's harness (reviewclonereplay) starts a legion binary's real role-init with
-// it, so that role-init runs in the namespaces the launcher gives every role.
+// own. The legacy cross-release review-clone harness (reviewclonereplay) starts a legion binary's
+// real role-init with it, in the namespaces the launcher gives every role.
 func RoleNamespaceAttr() (*syscall.SysProcAttr, error) { return roleNamespaceAttr(false) }
 
-// CompiledOnPath is the first executable named name on PATH that is a compiled program
-// (lookpath.Kind), "" when there is none: the image's own git and jj, behind its wrappers. The
-// reviewer's role-init takes the git and jj of its provision by it (roleWorkspace), and the review
-// clone's harness (reviewclonereplay) takes its own by it, so the harness runs the git and jj
-// role-init runs.
+// CompiledOnPath is the first compiled executable named name on an absolute PATH entry,
+// or "" when there is none. Recorded-object preparation and the legacy cross-release
+// review-clone harness use the same lookup for the image's tools behind their wrappers.
 func CompiledOnPath(name string) string {
-	found, _ := lookpath.Others(os.Getenv("PATH"), name, "")
-	for _, tool := range found {
-		if _, compiled, err := lookpath.Kind(tool.Path); err == nil && compiled {
-			return tool.Path
-		}
-	}
-	return ""
+	return lookpath.CompiledOn(os.Getenv("PATH"), name)
 }
 
 // parseStatus reads the wait status role-init wrote to its status pipe: the shim's own, so the

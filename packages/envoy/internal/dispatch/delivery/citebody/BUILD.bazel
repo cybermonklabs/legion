@@ -11,4 +11,5 @@ go_test(
     name = "citebody_test",
     srcs = ["citebody_test.go"],
     embed = [":citebody"],
+    tags = ["daily-compare"],  # keep
 )

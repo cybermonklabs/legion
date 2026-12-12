@@ -5,7 +5,7 @@
  * picture line carries, the syntax that line is written in, the text a streamed row carries for a
  * block it renders no other way, which uploads are pictures, and the lines a person's message is
  * compared by when a session says it delivered it. The Go server holds the same session-id rule
- * (`text.IsSessionID`), short-id rule (`text.IsIDPrefix`) and target bound
+ * (`text.IsSessionID`), short-id rule (`mentions.IsIDPrefix`) and target bound
  * (`text.MaxTargetBytes`), all pinned against the TypeScript readers by
  * `DISPATCH_TEXT_REFERENCES`, and classifies an upload as a picture by the same four types, read
  * from its bytes. The tabs of an issue's page whose address names the issue are a module of their
@@ -37,7 +37,7 @@ const wholeIdPattern =
  * Whether `value` is an id written short, the one rule every TypeScript caller asks: the
  * dashboard, which resolves such an id against the reference graph before it reads anything
  * under it, and `dispatch`'s own executor, which resolves one against the items of the owner a
- * reference names. Go's twin is `text.IsIDPrefix`.
+ * reference names. Go's twin is `mentions.IsIDPrefix`.
  */
 export function isIdPrefix(value: string): boolean {
   return idPrefixPattern.test(value) && !wholeIdPattern.test(value);

@@ -86,11 +86,13 @@ go_test(
         "//packages/envoy/scripts:lib/legacy-subjects-gate-callout-publishers.json",  # keep
     ],
     embed = [":natscallout"],
-    # Its tests run the host go in the checkout (testcheckout), with the runner's module cache.
+    # Go runs in the checkout (testcheckout), with the runner's module cache.
     tags = [
+        "daily-compare",
         "no-sandbox",
         "requires-network",
     ],  # keep
+    tools = ["go"],
     deps = [
         "//packages/envoy/internal/testnats",
         "@com_github_nats_io_jwt_v2//:jwt",
@@ -570,7 +572,7 @@ go_test_part(
 )
 
 # publishers_test.go runs go list -deps -export over these packages and parses their declared
-# types. The host go reads their transitive sources, not the binaries Bazel builds.
+# types. Go reads their transitive sources, not the binaries Bazel builds.
 # keep
 go_srcs(
     name = "publishers_go_srcs",
