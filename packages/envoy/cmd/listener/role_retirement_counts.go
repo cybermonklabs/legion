@@ -1,0 +1,85 @@
+package main
+
+import (
+	"strings"
+	"sync/atomic"
+	"time"
+
+	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/metrics"
+)
+
+// The role retirement counts are this listener's evidence of how much the role lane and the
+// takeover lane are still used, which the readers that decide whether they can be retired read. A
+// count belongs to one process lifetime, named by the start-time gauge's machine and value
+// (startTimeMetric): it starts at 0 and only rises, so a restart starts a new lifetime and never
+// continues the last one.
+const (
+	// roleLaneArrivalsMetric counts the messages the role lane's core subscription hands this
+	// listener (coreNATSDeliveryHandler), by the family of their subject, before any decode.
+	roleLaneArrivalsMetric = "envoy_role_lane_arrivals"
+	// roleTakeoverReadsMetric counts the stored takeover and handover records the takeover lane's
+	// reads reached: a takeover pass's (passRecords) and a successor read's (handoverSuccessors).
+	roleTakeoverReadsMetric = "envoy_role_takeover_reads"
+)
+
+// roleRetirementCountsLogLine is the message of the line that carries the counts and the
+// start-time gauge (logMetrics). A reader takes a lifetime as covered from its first such line,
+// which the listener writes before /metrics serves and before the role lane subscribes, through a
+// line every roleRetirementCountsLogInterval, to its last, written at shutdown once the role lane
+// and the main client have drained (stopListener). A lifetime, or a stretch of one, with no line is
+// unknown to it, never 0.
+const roleRetirementCountsLogLine = "listener role retirement counts"
+
+// roleRetirementCountsLogInterval is how often the listener logs roleRetirementCountsLogLine.
+const roleRetirementCountsLogInterval = time.Minute
+
+// roleRetirementMetrics are the metrics roleRetirementCountsLogLine carries.
+var roleRetirementMetrics = []string{roleLaneArrivalsMetric, roleTakeoverReadsMetric, startTimeMetric}
+
+// roleRetirementCounts holds the counts. A nil one counts nothing, as a nil metrics.Counter does:
+// every listener test that builds a delivery configuration or deps by hand leaves it unset, and
+// main.go sets the one it registers on each it builds.
+type roleRetirementCounts struct {
+	roleArrivals  atomic.Int64
+	otherArrivals atomic.Int64
+	takeoverReads atomic.Int64
+}
+
+// newRoleRetirementCounts registers every series of the counts on met and returns them. Each is a
+// gauge set (metrics.Registry.NewGaugeSetFunc) rather than a counter because a counter writes a
+// series only once it is incremented, and a reader must find every series, at 0, from the first
+// scrape and the first line on, so that a 0 it reads is a count and not a series not yet written.
+func newRoleRetirementCounts(met *metrics.Registry) *roleRetirementCounts {
+	counts := &roleRetirementCounts{}
+	met.NewGaugeSetFunc(roleLaneArrivalsMetric, "Messages the role lane's core subscription handed this listener since it started, counted before any decode, malformed ones included, by the family of their subject: role for notifications.role.>, other for any other", func() []metrics.GaugeSample {
+		return []metrics.GaugeSample{
+			{Labels: [][2]string{{"family", "role"}}, Value: counts.roleArrivals.Load()},
+			{Labels: [][2]string{{"family", "other"}}, Value: counts.otherArrivals.Load()},
+		}
+	})
+	met.NewGaugeSetFunc(roleTakeoverReadsMetric, "Stored takeover and handover records this listener's takeover passes and successor reads reached since it started, finished ones answered from its cache and undecodable ones included", func() []metrics.GaugeSample {
+		return []metrics.GaugeSample{{Value: counts.takeoverReads.Load()}}
+	})
+	return counts
+}
+
+// laneArrival counts one message the role lane handed the listener on subject.
+func (c *roleRetirementCounts) laneArrival(subject string) {
+	if c == nil {
+		return
+	}
+	if strings.HasPrefix(subject, contracts.RoleTopicPrefix) {
+		c.roleArrivals.Add(1)
+		return
+	}
+	c.otherArrivals.Add(1)
+}
+
+// takeoverRead counts records stored records that one read of the takeover lane reached.
+func (c *roleRetirementCounts) takeoverRead(records int) {
+	if c == nil {
+		return
+	}
+	c.takeoverReads.Add(int64(records))
+}

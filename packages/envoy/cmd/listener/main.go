@@ -114,6 +114,9 @@ type listenerDeps struct {
 	// share of its traffic is going to sessions that have stopped answering, before any of them
 	// reaches the gone horizon.
 	sendsToUnresponsive *metrics.Counter
+	// retirementCounts counts the takeover lane's reads the successors route makes
+	// (handoverSuccessors), the role retirement counts main.go registers; nil counts nothing.
+	retirementCounts *roleRetirementCounts
 	// senderLimit is the operator's limit on the messages each agent session sends through this
 	// listener (sender_limit.go). nil is no limit, which is what every test that builds
 	// listenerDeps itself runs with.
@@ -1574,6 +1577,13 @@ func main() {
 		ciLegacyHeld = met.NewGauge("envoy_ci_legacy_records_held", "CI records a head-gated listener left unsettled that the summary loop's last pass held back")
 	}
 	registerListGauges(met, &v1Deps)
+	// The role retirement counts are on /metrics at 0 from here, and their first line is written
+	// here, before /metrics serves and before the role lane subscribes, so a reader holds this
+	// lifetime covered from its start. The line goes on every minute until the shutdown ends it
+	// and writes the last one (listenerParts.logLastCounts).
+	retirementCounts := newRoleRetirementCounts(met)
+	countsLog, stopCountsLog := context.WithCancel(context.Background())
+	startMetricsLog(countsLog, logger, met, roleRetirementCountsLogLine, roleRetirementMetrics, roleRetirementCountsLogInterval)
 
 	// Phase 3: Build HTTP mux.
 	mux := http.NewServeMux()
@@ -1998,6 +2008,7 @@ func main() {
 		dedupeCache:           dedupeCache,
 		attemptCache:          attemptCache,
 		logger:                logger,
+		retirementCounts:      retirementCounts,
 		messagesReceived:      messagesReceived,
 		messagesDelivered:     messagesDelivered,
 		messagesNAKed:         messagesNAKed,
@@ -2154,6 +2165,10 @@ func main() {
 		known:     known,
 		stopWakes: stopWakeReports,
 		handovers: deliveryConfig.roleKeepDrains,
+		logLastCounts: func() {
+			stopCountsLog()
+			logMetrics(logger, met, roleRetirementCountsLogLine, roleRetirementMetrics)
+		},
 	}
 
 	// From here a SIGTERM or SIGINT is an ordered shutdown: /v1 serves from the next step, and the
@@ -2184,6 +2199,7 @@ func main() {
 		delivery:     &deliveryConfig,
 		confirmed:    dedupe.New(10 * time.Minute),
 
+		retirementCounts:    retirementCounts,
 		sendsToUnresponsive: sendsToUnresponsive,
 		senderLimit:         senderMessageLimit,
 		dispatchPrincipal:   dispatchPrincipal,
@@ -2564,6 +2580,9 @@ type listenerParts struct {
 	// clients they write through drain: end cancels those startHandover started, and
 	// listenerLoops.stop the sweep's.
 	handovers *roleKeepGuards
+	// logLastCounts writes the role retirement counts' last line (roleRetirementCountsLogLine) and
+	// ends their minute's line; nil in a test's parts, which logs none.
+	logLastCounts func()
 }
 
 // The listener's stop budget: the deadlines shutdownListener spends after SIGTERM, one after
@@ -2692,6 +2711,11 @@ func stopListener(logger *logging.Logger, parts listenerParts, loops listenerLoo
 	parts.known.StopWatch()
 	if err := parts.client.Drain(stopClientDrain); err != nil {
 		logger.Warn("nats drain error", slog.String("error", err.Error()))
+	}
+	// The last line of the role retirement counts comes after the role lane's drain and the main
+	// client's, the last steps that run deliveries and their publishes, so no count rises after it.
+	if parts.logLastCounts != nil {
+		parts.logLastCounts()
 	}
 
 	logger.Info("envoy-listener shutdown complete")
