@@ -78,9 +78,9 @@
 // and nothing of it is read, and it is no refusal (it never counts as refused at both). It is
 // named as "live writing unobserved at base and head: the live editor's load did not return
 // within N s", with how the go and headless writers' writings of it compared at both checkouts,
-// and it leaves the comparison incomplete: a pass needs Verification v3's live-load exception,
-// whose other conditions this script does not check. A unit stalled at one checkout only fails
-// the comparison, whatever the other writing is. The other writers write and compare every unit.
+// and it leaves the comparison incomplete: an input whose live writing is unobserved is an open
+// gap, never a pass. A unit stalled at one checkout only fails the comparison, whatever the other
+// writing is. The other writers write and compare every unit.
 //
 // Reader pass. Every corpus file of the head's testdata/corpus and every writing of every unit by
 // every writer at both checkouts, each distinct Markdown once, is read by each checkout's Go
@@ -1320,7 +1320,7 @@ if (!complete) {
 }
 if (stalledAtBoth.length > 0) {
   console.log(
-    `\nINCOMPLETE: no writing changed other than by an html-first-line edit and every reading agrees, but the live writings of ${stalledAtBoth.length} inputs are unobserved at base and head: the live editor's load did not return within ${stallSeconds} s (unobserved, above). The Go writer and the headless engine wrote each of them at base and head, and their comparisons hold (above). A pass needs Verification v3's live-load exception, whose conditions on the browser-writer modules and the hang-fix child are checked outside this script.`
+    `\nINCOMPLETE: no writing changed other than by an html-first-line edit and every reading agrees, but the live writings of ${stalledAtBoth.length} inputs are unobserved at base and head: the live editor's load did not return within ${stallSeconds} s (unobserved, above). The Go writer and the headless engine wrote each of them at base and head, and their comparisons hold (above). Each unobserved live writing is an open gap, so the comparison does not pass.`
   );
   process.exit(2);
 }

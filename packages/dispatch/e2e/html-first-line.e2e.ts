@@ -172,40 +172,59 @@ async function offlineSpec(
 }
 
 /** Each tree's writing by the live editor: `setDocumentJSON`, then `getMarkdown`, or what it
- *  threw. */
-function writeThroughHandle(editor: Locator, trees: readonly DocumentJSON[]): Promise<Rendering[]> {
-  return editor.evaluate((dom, documents) => {
+ *  threw. The trees travel to the page, and the writings back, as JSON text, parsed at the other
+ *  end: Playwright sends an evaluate argument to Chromium as nested JSON, and Chromium's DevTools
+ *  refuses a message nested past its bound with an answer that names no call, so the call never
+ *  returns. Measured in Chromium at 72f8c297: a plain object passes nested 98 levels deep and not
+ *  99, and the deep corpus documents that never returned sent as trees load in 14 to 18 ms sent as
+ *  text. Each tree's text is the one `inputFingerprint` hashes. */
+async function writeThroughHandle(
+  editor: Locator,
+  trees: readonly DocumentJSON[]
+): Promise<Rendering[]> {
+  const answer = await editor.evaluate((dom, text) => {
     const handle = window.__dispatchEditorHandles?.get(dom);
     if (handle === undefined || handle.view.dom !== dom) {
       throw new Error("the page's editor has no handle that draws it");
     }
-    return documents.map((tree): Rendering => {
-      try {
-        handle.setDocumentJSON(tree);
-        return { markdown: handle.getMarkdown() };
-      } catch (error) {
-        return { error: error instanceof Error ? error.message : String(error) };
-      }
-    });
-  }, trees);
+    const documents = JSON.parse(text) as DocumentJSON[];
+    return JSON.stringify(
+      documents.map((tree): Rendering => {
+        try {
+          handle.setDocumentJSON(tree);
+          return { markdown: handle.getMarkdown() };
+        } catch (error) {
+          return { error: error instanceof Error ? error.message : String(error) };
+        }
+      })
+    );
+  }, JSON.stringify(trees));
+  const renderings: unknown = JSON.parse(answer);
+  if (!Array.isArray(renderings) || renderings.length !== trees.length) {
+    throw new Error(
+      `the page answered ${trees.length} trees with ${answer.slice(0, 200)}, not one writing each`
+    );
+  }
+  return renderings as Rendering[];
 }
 
-/** The live editor's load of `tree` alone, as `writeThroughHandle` loads it: `null` once
- *  `setDocumentJSON` returns, or what it threw. Run after a writing of that tree did not return, it
- *  tells whether the writing stalled in its load. */
+/** The live editor's load of `tree` alone, as `writeThroughHandle` loads it, the tree sent as JSON
+ *  text for the same reason: `null` once `setDocumentJSON` returns, or what it threw. Run after a
+ *  writing of that tree did not return, it tells whether the writing stalled in its load. */
 function loadThroughHandle(editor: Locator, tree: DocumentJSON): Promise<{ error: string } | null> {
-  return editor.evaluate((dom, doc) => {
+  return editor.evaluate((dom, text) => {
     const handle = window.__dispatchEditorHandles?.get(dom);
     if (handle === undefined || handle.view.dom !== dom) {
       throw new Error("the page's editor has no handle that draws it");
     }
+    const doc = JSON.parse(text) as DocumentJSON;
     try {
       handle.setDocumentJSON(doc);
       return null;
     } catch (error) {
       return { error: error instanceof Error ? error.message : String(error) };
     }
-  }, tree);
+  }, JSON.stringify(tree));
 }
 
 /** `work`'s value, or `undefined` once `STALL_MS` passes first. The runner times it, so a page
