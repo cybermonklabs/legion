@@ -83,3 +83,23 @@ describe("JSON nested past encoding/json's 10000 levels", () => {
     expect(decodeCatchupGap(gap(10000))).toBeUndefined();
   });
 });
+
+// readNativeJson measures the depth before JSON.parse, in one loop with no stack, so a text nested
+// far past encoding/json's depth is refused rather than overflowing a stack; and the loop skips a
+// string's contents, an escaped quote among them, so a bracket in a string opens nothing, as in Go.
+describe("the depth readNativeJson measures", () => {
+  const answer = (x: string) =>
+    `{"protocol":1,"outcome":"success","receipt_seq":1,"position":1,"x":${x}}`;
+  test("an answer whose unknown member nests 100000 deep is refused", () => {
+    expect(
+      decodeRoleReceiptAnswer(answer(`${"[".repeat(100000)}${"]".repeat(100000)}`))
+    ).toBeUndefined();
+  });
+  test("an answer whose string holds 10001 brackets after an escaped quote is read", () => {
+    expect(decodeRoleReceiptAnswer(answer(`"\\"${"[{".repeat(10001)}\\\\"`))).toEqual({
+      outcome: "success",
+      receipt_seq: 1n,
+      position: 1n,
+    });
+  });
+});

@@ -542,27 +542,52 @@ function checkSourceLimit(sourceLimit: number): void {
   }
 }
 
+/**
+ * `bytes`, the budget an input of `value` bytes gives, refused past JSON_SEQUENCE_MAX (2^53 − 1):
+ * past it a JavaScript number no longer holds every whole number, so a budget here would round
+ * where Go's is exact, and both languages refuse the input rather than answer apart. The
+ * comparison is exact: each budget is a sum of whole numbers that a number holds exactly, which
+ * is exact while it stays at JSON_SEQUENCE_MAX or below, and a sum past it rounds to 2^53 or more,
+ * never back below.
+ */
+function checkBudget(bytes: number, input: string, value: number): number {
+  if (bytes > JSON_SEQUENCE_MAX) {
+    throw new RangeError(`${input} ${value} gives a budget past ${JSON_SEQUENCE_MAX} bytes`);
+  }
+  return bytes;
+}
+
 /** ENVOY_MAILBOXES' `max_msg_size` for the source limit (ENVOY_NOTIFICATIONS' `max_msg_size`,
  *  the largest source it admits, header block and body together) and the context cap: a copy is
  *  its rebuilt header block, at most `copyHeaderMaxBytes(contextCap)`, and the source's body,
- *  which the source limit bounds. */
+ *  which the source limit bounds. A source limit whose budget passes JSON_SEQUENCE_MAX is
+ *  refused (`checkBudget`). */
 export function mailboxMaxMsgSize(sourceLimit: number, contextCap: number): number {
   checkSourceLimit(sourceLimit);
-  return copyHeaderMaxBytes(contextCap) + sourceLimit;
+  return checkBudget(copyHeaderMaxBytes(contextCap) + sourceLimit, "source limit", sourceLimit);
 }
 
 /** The largest message NATS republishes from ENVOY_MAILBOXES: a session copy at the mailbox limit
- *  and the five headers NATS adds. */
+ *  and the five headers NATS adds. A source limit whose budget passes JSON_SEQUENCE_MAX is
+ *  refused (`checkBudget`). */
 export function republishedFrameMaxBytes(sourceLimit: number, contextCap: number): number {
-  return mailboxMaxMsgSize(sourceLimit, contextCap) + REPUBLISH_HEADER_GROWTH_BYTES;
+  return checkBudget(
+    mailboxMaxMsgSize(sourceLimit, contextCap) + REPUBLISH_HEADER_GROWTH_BYTES,
+    "source limit",
+    sourceLimit
+  );
 }
 
 /** The largest service frame under the source limit and the context cap: its header block at
  *  `serviceFrameHeaderMaxBytes(contextCap)` and the stored copy's body, which the source limit
- *  bounds. */
+ *  bounds. A source limit whose budget passes JSON_SEQUENCE_MAX is refused (`checkBudget`). */
 export function serviceFrameMaxBytes(sourceLimit: number, contextCap: number): number {
   checkSourceLimit(sourceLimit);
-  return serviceFrameHeaderMaxBytes(contextCap) + sourceLimit;
+  return checkBudget(
+    serviceFrameHeaderMaxBytes(contextCap) + sourceLimit,
+    "source limit",
+    sourceLimit
+  );
 }
 
 /**
@@ -1447,18 +1472,23 @@ const LONGEST_CATCHUP_GAP_KIND = Math.max(...CATCHUP_GAP_KINDS.map((kind) => kin
  * The most bytes one item of a page takes for a stored envelope of `envelopeBytes` bytes,
  * computed from the codec: `seq` at JSON_SEQUENCE_MAX's digits; `subject` at SUBJECT_MAX_BYTES
  * with every byte at its longest JSON escape, six bytes (`\u00xx`); `stored_at` at 30 characters;
- * and the envelope's base64, four characters for every three bytes or part of three.
+ * and the envelope's base64, four characters for every three bytes or part of three. An envelope
+ * size whose bound passes JSON_SEQUENCE_MAX is refused (`checkBudget`); `Math.ceil` of a third of
+ * a safe integer is exact, since below 2^52 the quotient's third or two thirds never rounds to a
+ * whole number.
  */
 export function storedReadItemMaxBytes(envelopeBytes: number): number {
   if (!Number.isSafeInteger(envelopeBytes) || envelopeBytes < 0) {
     throw new RangeError(`${envelopeBytes} is not a byte count`);
   }
-  return (
+  return checkBudget(
     `{"seq":,"subject":"","stored_at":"","envelope":""}`.length +
-    JSON_SEQUENCE_DIGITS +
-    6 * SUBJECT_MAX_BYTES +
-    NATS_TIME_STAMP_MAX_LENGTH +
-    4 * Math.ceil(envelopeBytes / 3)
+      JSON_SEQUENCE_DIGITS +
+      6 * SUBJECT_MAX_BYTES +
+      NATS_TIME_STAMP_MAX_LENGTH +
+      4 * Math.ceil(envelopeBytes / 3),
+    "envelope size",
+    envelopeBytes
   );
 }
 
@@ -1476,10 +1506,15 @@ export const STORED_READ_PAGE_METADATA_MAX_BYTES =
 
 /** The page budget for the source limit: page metadata at its longest and one item
  *  holding a source of the largest admitted size, so every page the budget allows fits one such
- *  source. The deployed reply limit is at least this. */
+ *  source. The deployed reply limit is at least this. A source limit whose budget passes
+ *  JSON_SEQUENCE_MAX is refused (`checkBudget`). */
 export function storedReadPageBudgetBytes(sourceLimit: number): number {
   checkSourceLimit(sourceLimit);
-  return STORED_READ_PAGE_METADATA_MAX_BYTES + storedReadItemMaxBytes(sourceLimit);
+  return checkBudget(
+    STORED_READ_PAGE_METADATA_MAX_BYTES + storedReadItemMaxBytes(sourceLimit),
+    "source limit",
+    sourceLimit
+  );
 }
 
 /**

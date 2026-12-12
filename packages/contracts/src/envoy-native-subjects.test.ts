@@ -267,3 +267,24 @@ for (const [partition, copyFence, mailboxFence] of [
     expect(mailboxFenceSubject(partition)).toBe(mailboxFence);
   });
 }
+
+// A number past 2^53 is written as the exact uint64 it holds, never as String's shortest decimal
+// (1152921504606847000 for 2^60), and a partition that is no uint64 is refused, whichever type it
+// comes in.
+test("a fence partition is written as its exact uint64, and one that is no uint64 is refused", () => {
+  expect(copyFenceSubject(2 ** 60)).toBe("notifications.envoy.fanout.owner.1152921504606846976");
+  expect(mailboxFenceSubject(0n)).toBe("notifications.envoy.mailbox.fence.0");
+  for (const partition of [
+    -1,
+    -1n,
+    0.5,
+    Number.NaN,
+    Number.POSITIVE_INFINITY,
+    Number.NEGATIVE_INFINITY,
+    2 ** 64,
+    2n ** 64n,
+  ]) {
+    expect(() => copyFenceSubject(partition)).toThrow();
+    expect(() => mailboxFenceSubject(partition)).toThrow();
+  }
+});

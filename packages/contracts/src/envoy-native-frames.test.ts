@@ -165,6 +165,12 @@ const budgets = read<{
     stored_read_item_max_bytes: number;
     stored_read_page_budget_bytes: number;
   }[];
+  largest_source_limits: {
+    budget: string;
+    context_cap?: number;
+    source_limit: number;
+    bytes: number;
+  }[];
   pages: {
     name: string;
     page: {
@@ -645,6 +651,46 @@ describe("the stage budgets", () => {
       expect(storedReadPageBudgetBytes(stage.source_limit)).toBe(
         stage.stored_read_page_budget_bytes
       );
+    });
+  }
+
+  // A JavaScript number holds every whole number only up to JSON_SEQUENCE_MAX, so each budget
+  // refuses a source limit whose budget passes it, as Go's does, rather than round where Go is
+  // exact. Each budget has a vector at the largest limit it takes at caps of 1 and 64, or one
+  // vector, which names no cap, where it reads none; that limit plus one is refused.
+  const budgetFunctions: Record<
+    string,
+    {
+      readonly budget: (sourceLimit: number, contextCap: number) => number;
+      readonly caps: number[];
+    }
+  > = {
+    mailbox_max_msg_size: { budget: mailboxMaxMsgSize, caps: [1, 64] },
+    republished_frame_max_bytes: { budget: republishedFrameMaxBytes, caps: [1, 64] },
+    service_frame_max_bytes: { budget: serviceFrameMaxBytes, caps: [1, 64] },
+    stored_read_item_max_bytes: { budget: (limit) => storedReadItemMaxBytes(limit), caps: [0] },
+    stored_read_page_budget_bytes: {
+      budget: (limit) => storedReadPageBudgetBytes(limit),
+      caps: [0],
+    },
+  };
+  test("each budget has a largest source limit at each cap it reads", () => {
+    const covered: Record<string, number[]> = {};
+    for (const vector of budgets.largest_source_limits) {
+      covered[vector.budget] = [...(covered[vector.budget] ?? []), vector.context_cap ?? 0];
+    }
+    expect(covered).toEqual(
+      Object.fromEntries(Object.entries(budgetFunctions).map(([name, { caps }]) => [name, caps]))
+    );
+  });
+  for (const vector of budgets.largest_source_limits) {
+    const cap = vector.context_cap ?? 0;
+    const at = vector.context_cap === undefined ? "" : ` at a context cap of ${cap}`;
+    test(`${vector.budget}${at} takes a source limit of ${vector.source_limit} bytes, to ${vector.bytes}, and refuses one byte more`, () => {
+      const entry = budgetFunctions[vector.budget];
+      if (entry === undefined) throw new Error(`no budget function ${vector.budget}`);
+      expect(entry.budget(vector.source_limit, cap)).toBe(vector.bytes);
+      expect(() => entry.budget(vector.source_limit + 1, cap)).toThrow(RangeError);
     });
   }
 
