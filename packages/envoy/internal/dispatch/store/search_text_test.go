@@ -2,14 +2,13 @@ package store
 
 import (
 	"context"
-	"errors"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
-	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgerrcode"
 )
 
 // seedSearchDocument makes a project, an issue and a document artifact to hang versions on, and
@@ -57,8 +56,7 @@ func TestSearchIndexesAPathologicalBodyInBoundedTime(t *testing.T) {
 			}
 			return tx.Commit(ctx)
 		}()
-		var pgErr *pgconn.PgError
-		if errors.As(err, &pgErr) && pgErr.Code == "57014" {
+		if ReadSQLState(err).Is(pgerrcode.QueryCanceled) {
 			t.Fatalf("indexing 1 MiB of %q ran past 20 s: search indexing is not linear in the text", shape)
 		}
 		if err != nil {

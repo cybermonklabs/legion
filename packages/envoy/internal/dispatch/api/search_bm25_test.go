@@ -3,7 +3,6 @@ package api
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -14,8 +13,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
@@ -310,9 +309,8 @@ func TestASearchReadsTheSegmentAPostingBlockNearItsEndIsSpilledTo(t *testing.T) 
 				rows.Close()
 				return rows.Err()
 			})
-			var pgErr *pgconn.PgError
-			if !errors.As(err, &pgErr) || pgErr.Code != "XX000" || !strings.Contains(pgErr.Message, "Invalid logical page") {
-				t.Fatalf("the bm25 read after a compressed spill failed with %v; want XX000 Invalid logical page", err)
+			if s := store.ReadSQLState(err); !s.Is(pgerrcode.InternalError) || !strings.Contains(s.PgError().Message, "Invalid logical page") {
+				t.Fatalf("the bm25 read after a compressed spill failed with %v; want %s Invalid logical page", err, pgerrcode.InternalError)
 			}
 		})
 	}

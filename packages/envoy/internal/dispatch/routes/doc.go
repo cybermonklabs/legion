@@ -32,8 +32,7 @@
 //
 // Before issuer discovery succeeds, the route returns 503 SIGNIN_UNAVAILABLE and sets no cookie.
 //
-// If Dispatch cannot generate a state or nonce, or sign the state cookie, it returns 500
-// SIGNIN_START_FAILED.
+// If Dispatch cannot sign the state cookie, it returns 500 SIGNIN_START_FAILED.
 //
 // On a former origin’s host at any port, the start and callback routes return the same 404 as an
 // unmatched route. An issuer callback would otherwise go to a different host.

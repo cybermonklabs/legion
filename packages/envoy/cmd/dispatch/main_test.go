@@ -28,6 +28,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgproto3"
@@ -2952,7 +2953,7 @@ func requireIssueVersionsAtCuts(t *testing.T, database *store.Store, cuts []time
 
 func TestExplainMigrateErrorNamesTheDeploymentBootstrapOnAVectorPermissionDenial(t *testing.T) {
 	t.Parallel()
-	pgErr := &pgconn.PgError{Code: "42501", Message: `permission denied to create extension "vector"`}
+	pgErr := &pgconn.PgError{Code: pgerrcode.InsufficientPrivilege, Message: `permission denied to create extension "vector"`}
 	original := fmt.Errorf("apply migration 72: execute migration: migration 0072_embeddings_core.up.sql: %w", pgErr)
 	explained := explainMigrateError(original)
 	if !errors.Is(explained, original) {
@@ -2968,8 +2969,8 @@ func TestExplainMigrateErrorNamesTheDeploymentBootstrapOnAVectorPermissionDenial
 func TestExplainMigrateErrorNamesWhatTheServerNeedsForPgTextsearch(t *testing.T) {
 	t.Parallel()
 	for name, pgErr := range map[string]*pgconn.PgError{
-		"no pg_textsearch on the server": {Code: "0A000", Message: `extension "pg_textsearch" is not available`},
-		"its library not preloaded": {Code: "P0001",
+		"no pg_textsearch on the server": {Code: pgerrcode.FeatureNotSupported, Message: `extension "pg_textsearch" is not available`},
+		"its library not preloaded": {Code: pgerrcode.RaiseException,
 			Message: "pg_textsearch library not loaded. Add pg_textsearch to shared_preload_libraries and restart."},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -2992,23 +2993,25 @@ func TestExplainMigrateErrorPassesThroughAnUnrelatedMigrationFailure(t *testing.
 	cases := map[string]error{
 		"a different SQLSTATE entirely": fmt.Errorf(
 			"apply migration 42: execute migration: migration 0042_something.up.sql: %w",
-			&pgconn.PgError{Code: "42P01", Message: `relation "widgets" does not exist`},
+			&pgconn.PgError{Code: pgerrcode.UndefinedTable, Message: `relation "widgets" does not exist`},
 		),
-		"42501 but not about the vector extension": fmt.Errorf(
+		"insufficient privilege but not about the vector extension": fmt.Errorf(
 			"apply migration 43: execute migration: migration 0043_other.up.sql: %w",
-			&pgconn.PgError{Code: "42501", Message: `permission denied for table widgets`},
+			&pgconn.PgError{Code: pgerrcode.InsufficientPrivilege, Message: `permission denied for table widgets`},
 		),
-		"0A000 about another extension": fmt.Errorf(
+		pgerrcode.FeatureNotSupported + " about another extension": fmt.Errorf(
 			"apply migration 44: execute migration: migration 0044_other.up.sql: %w",
-			&pgconn.PgError{Code: "0A000", Message: `extension "widgets" is not available`},
+			&pgconn.PgError{Code: pgerrcode.FeatureNotSupported, Message: `extension "widgets" is not available`},
 		),
-		"P0001 raised by another statement": fmt.Errorf(
+		pgerrcode.RaiseException + " raised by another statement": fmt.Errorf(
 			"apply migration 45: execute migration: migration 0045_other.up.sql: %w",
-			&pgconn.PgError{Code: "P0001", Message: `a widget must have a name`},
+			&pgconn.PgError{Code: pgerrcode.RaiseException, Message: `a widget must have a name`},
 		),
 		"no PgError in the chain at all": errors.New(
 			`apply migration 72: execute migration: migration 0072_embeddings_core.up.sql: ERROR: permission denied to create extension "vector"`,
 		),
+		"query canceled, regardless of caller": fmt.Errorf("migration: %w", &pgconn.PgError{Code: pgerrcode.QueryCanceled}),
+		"context canceled":                     fmt.Errorf("migration: %w", context.Canceled),
 	}
 	for name, original := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -3260,7 +3263,7 @@ func TestTheKeywordFillDeferralSaysWhetherEachTableHoldsARow(t *testing.T) {
 			`insert into search_text_versions_fill (id, event_id, rules) values (1, 0, 1)`},
 			"search_text_versions_rows=none search_text_versions_fill_rows=some"},
 		{"the keyword table dropped", []string{`drop table search_text_versions`},
-			`search_text_versions_rows=unknown search_text_versions_rows_error=ERROR: relation "public.search_text_versions" does not exist (SQLSTATE 42P01) search_text_versions_fill_rows=some`},
+			`search_text_versions_rows=unknown search_text_versions_rows_error=ERROR: relation "public.search_text_versions" does not exist (SQLSTATE ` + pgerrcode.UndefinedTable + `) search_text_versions_fill_rows=some`},
 	} {
 		for _, statement := range step.statements {
 			if _, err := database.Pool.Exec(ctx, statement); err != nil {
@@ -3292,7 +3295,7 @@ func TestATableTheKeywordFillDeferralCannotReadDoesNotStopTheBoot(t *testing.T) 
 	process := startDispatchProcessWith(t, databaseURLOf(t, database), dispatchOptions{Env: map[string]string{"DISPATCH_SEARCH_FILL": "off"}})
 	process.waitHealthy(t)
 	awaitRegistryAdmission(t, database, process)
-	want := keywordFillDeferredLine + ` search_text_versions_rows=unknown search_text_versions_rows_error="ERROR: relation \"public.search_text_versions\" does not exist (SQLSTATE 42P01)" search_text_versions_fill_rows=some`
+	want := keywordFillDeferredLine + ` search_text_versions_rows=unknown search_text_versions_rows_error="ERROR: relation \"public.search_text_versions\" does not exist (SQLSTATE ` + pgerrcode.UndefinedTable + `)" search_text_versions_fill_rows=some`
 	if lines := process.logLines(keywordFillDeferredLine); len(lines) != 1 || !strings.Contains(lines[0], want) {
 		t.Fatalf("the process logged the deferral %d times; want once, holding\n  %s\nin:\n%s", len(lines), want, process.Output.String())
 	}
@@ -3341,18 +3344,18 @@ func TestALockedKeywordFillTableEndsItsReadAtTheServerAndTheBootGoesOn(t *testin
 	if _, err := holder.Exec(ctx, `lock table public.search_text_versions_fill in access exclusive mode`); err != nil {
 		t.Fatalf("lock search_text_versions_fill: %v", err)
 	}
-	const fields = `search_text_versions_rows=none search_text_versions_fill_rows=unknown search_text_versions_fill_rows_error=ERROR: canceling statement due to lock timeout (SQLSTATE 55P03)`
+	const fields = `search_text_versions_rows=none search_text_versions_fill_rows=unknown search_text_versions_fill_rows_error=ERROR: canceling statement due to lock timeout (SQLSTATE ` + pgerrcode.LockNotAvailable + `)`
 
 	if got := deferralFields(searchFillTableRows(testwait.Context(t), database.Pool, clocktest.New(time.Now()), quickSearchFill)); got != fields {
 		t.Errorf("under the lock, the deferral's fields are\n  %s\nwant\n  %s", got, fields)
 	}
-	requireTheServerEndsTheRead(t, database, "search_text_versions_fill", "55P03", "lock timeout", quickSearchFill)
+	requireTheServerEndsTheRead(t, database, "search_text_versions_fill", pgerrcode.LockNotAvailable, "lock timeout", quickSearchFill)
 	requireNoKeywordFillCursorLockWait(t, database, "after the reads returned")
 
 	process := startDispatchProcessWith(t, databaseURLOf(t, database), dispatchOptions{Env: quickSearchFillEnv})
 	process.waitHealthy(t)
 	awaitRegistryAdmission(t, database, process)
-	want := keywordFillDeferredLine + ` search_text_versions_rows=none search_text_versions_fill_rows=unknown search_text_versions_fill_rows_error="ERROR: canceling statement due to lock timeout (SQLSTATE 55P03)"`
+	want := keywordFillDeferredLine + ` search_text_versions_rows=none search_text_versions_fill_rows=unknown search_text_versions_fill_rows_error="ERROR: canceling statement due to lock timeout (SQLSTATE ` + pgerrcode.LockNotAvailable + `)"`
 	if lines := process.logLines(keywordFillDeferredLine); len(lines) != 1 || !strings.Contains(lines[0], want) {
 		t.Fatalf("the process logged the deferral %d times; want once, holding\n  %s\nin:\n%s", len(lines), want, process.Output.String())
 	}
@@ -3382,16 +3385,16 @@ func TestASlowKeywordFillTableReadEndsAtTheServerAndTheBootGoesOn(t *testing.T) 
 			t.Fatalf("%s: %v", statement, err)
 		}
 	}
-	const fields = `search_text_versions_rows=none search_text_versions_fill_rows=unknown search_text_versions_fill_rows_error=ERROR: canceling statement due to statement timeout (SQLSTATE 57014)`
+	const fields = `search_text_versions_rows=none search_text_versions_fill_rows=unknown search_text_versions_fill_rows_error=ERROR: canceling statement due to statement timeout (SQLSTATE ` + pgerrcode.QueryCanceled + `)`
 	if got := deferralFields(searchFillTableRows(testwait.Context(t), database.Pool, clocktest.New(time.Now()), quickSearchFill)); got != fields {
 		t.Errorf("with a read that runs on, the deferral's fields are\n  %s\nwant\n  %s", got, fields)
 	}
-	requireTheServerEndsTheRead(t, database, "search_text_versions_fill", "57014", "statement timeout", quickSearchFill)
+	requireTheServerEndsTheRead(t, database, "search_text_versions_fill", pgerrcode.QueryCanceled, "statement timeout", quickSearchFill)
 
 	process := startDispatchProcessWith(t, databaseURLOf(t, database), dispatchOptions{Env: quickSearchFillEnv})
 	process.waitHealthy(t)
 	awaitRegistryAdmission(t, database, process)
-	want := keywordFillDeferredLine + ` search_text_versions_rows=none search_text_versions_fill_rows=unknown search_text_versions_fill_rows_error="ERROR: canceling statement due to statement timeout (SQLSTATE 57014)"`
+	want := keywordFillDeferredLine + ` search_text_versions_rows=none search_text_versions_fill_rows=unknown search_text_versions_fill_rows_error="ERROR: canceling statement due to statement timeout (SQLSTATE ` + pgerrcode.QueryCanceled + `)"`
 	if lines := process.logLines(keywordFillDeferredLine); len(lines) != 1 || !strings.Contains(lines[0], want) {
 		t.Fatalf("the process logged the deferral %d times; want once, holding\n  %s\nin:\n%s", len(lines), want, process.Output.String())
 	}
@@ -3420,8 +3423,8 @@ func requireTheServerEndsTheRead(t *testing.T, database *store.Store, table, cod
 		t.Errorf("the read of %s ran under %s = %q; want a bound above 0 and shorter than the client's deadline, %v, so that the server ends the read first",
 			table, traced.setting, traced.value, bounds.client)
 	}
-	var pgErr *pgconn.PgError
-	if !errors.As(err, &pgErr) || pgErr.Code != code || !strings.Contains(pgErr.Message, "due to "+timeout) {
+	state := store.ReadSQLState(err)
+	if !state.Is(code) || !strings.Contains(state.PgError().Message, "due to "+timeout) {
 		t.Errorf("the read of %s ended with %v; want Postgres's own error %s, canceling the statement due to %s", table, err, code, timeout)
 	}
 }

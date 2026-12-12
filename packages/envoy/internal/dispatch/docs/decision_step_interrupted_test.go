@@ -2,11 +2,10 @@ package docs
 
 import (
 	"context"
-	"errors"
 	"log/slog"
 	"testing"
 
-	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgerrcode"
 
 	"github.com/sjawhar/envoy/internal/dispatch/graphcensus"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -63,7 +62,7 @@ func TestAnInterruptedAsksPassReportsWhatItCommittedAndNoUncountedRemaining(t *t
 
 	interrupted := &logtest.Recorder{}
 	err := NewDecisionStep(database, catchUpCommit, slog.New(interrupted)).Boot(testwait.Context(t))
-	if failure := (*pgconn.PgError)(nil); !errors.As(err, &failure) || failure.Code != "P0001" {
+	if !store.ReadSQLState(err).Is(pgerrcode.RaiseException) {
 		t.Fatalf("the boot whose second ask batch fails answered %v, want that batch's failure", err)
 	}
 	marked, owed := countAskMarks(t, database)

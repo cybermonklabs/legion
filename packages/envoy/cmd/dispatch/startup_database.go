@@ -10,8 +10,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/dashboard"
@@ -312,35 +312,25 @@ func defaultWebDistDir(configured string) (string, error) {
 //     ship pg_textsearch and name it in shared_preload_libraries, which on Cloud SQL the flag
 //     cloudsql.enable_pg_textsearch does.
 //
-// Classified the same way the rest of this codebase classifies a specific Postgres failure
-// (api/issue_create.go's isUniqueViolation, internal/pgmigrate/lock.go's errors.As(..., &pgErr)
-// checks): by the stable SQLSTATE code, not by matching the fully wrapped error's text, which a
-// locale or Postgres version could change; pgErr.Message is Postgres's own unwrapped message, so
-// the extension-name check still narrows each code to its one failure rather than every error of
-// that code any migration could ever raise.
+// The classifier reads the stable SQLSTATE rather than matching the full error text, which a
+// locale or Postgres version could change; Postgres's own unwrapped message names the extension,
+// so each check still narrows to its one failure rather than every error of that code any
+// migration could ever raise.
 func explainMigrateError(err error) error {
 	if err == nil {
 		return nil
 	}
-	var pgErr *pgconn.PgError
-	if !errors.As(err, &pgErr) {
-		return err
-	}
-	const (
-		insufficientPrivilege = "42501"
-		featureNotSupported   = "0A000"
-		raiseException        = "P0001"
-	)
+	s := store.ReadSQLState(err)
 	switch {
-	case pgErr.Code == insufficientPrivilege && strings.Contains(pgErr.Message, `extension "vector"`):
+	case s.Is(pgerrcode.InsufficientPrivilege) && strings.Contains(s.PgError().Message, `extension "vector"`):
 		return fmt.Errorf(
 			"%w (this database's own migration role cannot CREATE EXTENSION; the deployment's bootstrap, "+
 				"run as the cluster's master role, must install the vector extension before Dispatch boots "+
 				"against this database for the first time - not something retrying the migration fixes)",
 			err,
 		)
-	case pgErr.Code == featureNotSupported && strings.Contains(pgErr.Message, `extension "pg_textsearch"`),
-		pgErr.Code == raiseException && strings.Contains(pgErr.Message, "pg_textsearch library not loaded"):
+	case s.Is(pgerrcode.FeatureNotSupported) && strings.Contains(s.PgError().Message, `extension "pg_textsearch"`),
+		s.Is(pgerrcode.RaiseException) && strings.Contains(s.PgError().Message, "pg_textsearch library not loaded"):
 		return fmt.Errorf(
 			"%w (Dispatch's search needs the extension pg_textsearch: the database server must ship it and load it "+
 				"in shared_preload_libraries, which takes a restart of the server; on Cloud SQL, set the database flag "+

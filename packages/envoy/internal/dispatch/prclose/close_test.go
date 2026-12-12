@@ -12,12 +12,14 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
@@ -910,9 +912,9 @@ func TestACloseHappensOncePerEntryAndAfterAFreshRead(t *testing.T) {
 			// constraint rejects the write. The next pass sees the same store and GitHub.
 			r.exec(`alter table pull_request_closes add constraint refuse_close_record check (closed_at is null)`)
 			err := r.closePass()
-			var rejected *pgconn.PgError
-			if !errors.As(err, &rejected) || rejected.Code != "23514" || rejected.ConstraintName != "refuse_close_record" {
-				t.Fatalf("pass error = %v, want the close record refused", err)
+			state := store.ReadSQLState(err)
+			if !state.Is(pgerrcode.CheckViolation) || state.PgError().ConstraintName != "refuse_close_record" {
+				t.Fatalf("pass error = %v, want the close record refused (%s)", err, pgerrcode.CheckViolation)
 			}
 			r.assertGitHubState(1, "closed")
 			r.assertPullMethods(1, http.MethodGet, http.MethodPost, http.MethodPatch)
