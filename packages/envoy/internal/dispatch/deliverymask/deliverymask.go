@@ -42,6 +42,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -51,8 +52,9 @@ import (
 // listener's send words its own 404 the same way (cmd/listener/api.go). The api's
 // sendResolvedDelivery records it bare for a target that names no session, and the api's
 // retryableDeliveryFailure, a mention's session pin (resolveMentionTarget) and Dispatch's own
-// queueing (mayQueueForUnknownSession) read it.
-const NoLiveSessionPrefix = "no live session"
+// queueing (mayQueueForUnknownSession) read it. It is contracts.NoLiveSession, the words the
+// listener and Dispatch spell once.
+const NoLiveSessionPrefix = contracts.NoLiveSession
 
 // ProjectWithheldPrefix begins the failure a delivery records instead of its send to a session that
 // does not see the delivery's project (WithheldText).
