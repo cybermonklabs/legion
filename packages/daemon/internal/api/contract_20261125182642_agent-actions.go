@@ -112,6 +112,7 @@ import (
 const agentActionsContract = 20261125182642
 
 func init() {
+	sources := suspendSources()
 	registerEntry(contractEntry{
 		id: agentActionsContract, slug: "agent-actions",
 		answers: []Answer{
@@ -135,9 +136,9 @@ func init() {
 			// answer (AgentActionResponse). All three arrived with that answer at
 			// agentActionsContract, so no value of any of them is served down. `suspensionHeld` is
 			// a `z.literal` and no row.
-			{Answer: AnswerAgentAction, KeyPath: "state", Values: agentActionStates},
-			{Answer: AnswerAgentAction, KeyPath: "suspendedBy", Values: suspendSources},
-			{Answer: AnswerAgentAction, KeyPath: "suspensionHeldBy", Values: suspendSources},
+			{Answer: AnswerAgentAction, KeyPath: "state", Values: agentActionStates()},
+			{Answer: AnswerAgentAction, KeyPath: "suspendedBy", Values: sources},
+			{Answer: AnswerAgentAction, KeyPath: "suspensionHeldBy", Values: sources},
 		},
 	})
 }
@@ -146,20 +147,24 @@ func init() {
 // AnswerAgentAction): the claim view's states, recorded at agentActionsContract, the
 // contract the answer arrived at with its four routes, since no reader below it parses that
 // answer at all.
-var agentActionStates = valuesFrom(agentActionsContract,
-	supervise.StateQueued, supervise.StateLaunchUncertain, supervise.StateLaunching,
-	supervise.StateShimConnected, supervise.StateRegistered, supervise.StateReady,
-	supervise.StateWorking, supervise.StateIdle, supervise.StateSuspended, supervise.StateFailed,
-	supervise.StateRetired)
+func agentActionStates() []EnumeratedValue {
+	return valuesFrom(agentActionsContract,
+		supervise.StateQueued, supervise.StateLaunchUncertain, supervise.StateLaunching,
+		supervise.StateShimConnected, supervise.StateRegistered, supervise.StateReady,
+		supervise.StateWorking, supervise.StateIdle, supervise.StateSuspended, supervise.StateFailed,
+		supervise.StateRetired)
+}
 
 // suspendSources is every source a suspension can be recorded under (supervise.SuspendSource),
 // which the agent actions' `suspendedBy` and `suspensionHeldBy` share. Both arrived with that
 // answer at agentActionsContract, so the list is recorded there whole, `controller` among it. It
 // names each constant rather than reading a roster, as failureCauses does its causes, because a
 // source added later arrives at its own contract.
-var suspendSources = valuesFrom(agentActionsContract,
-	supervise.SuspendedByUnknown, supervise.SuspendedByOperator, supervise.SuspendedByController,
-	supervise.SuspendedByDaemon, supervise.SuspendedByExit, supervise.SuspendedByReleased)
+func suspendSources() []EnumeratedValue {
+	return valuesFrom(agentActionsContract,
+		supervise.SuspendedByUnknown, supervise.SuspendedByOperator, supervise.SuspendedByController,
+		supervise.SuspendedByDaemon, supervise.SuspendedByExit, supervise.SuspendedByReleased)
+}
 
 const AnswerAgentAction AnswerID = "agent-action"
 

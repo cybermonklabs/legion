@@ -33,17 +33,20 @@ const cyberPolicyContract = 20261125174608
 // failure record's `cause` and the `pendingCause` beside it, the architect's and each worker's:
 // a value this entry adds to each of those rows of answers.go's failureCauses, which the issue
 // record's rows of the same fields take too (withValuesAdded).
-var cyberPolicyCause = []EnumeratedValue{{Value: string(supervise.CauseCyberPolicy), Since: cyberPolicyContract}}
+func cyberPolicyCause() []EnumeratedValue {
+	return []EnumeratedValue{{Value: string(supervise.CauseCyberPolicy), Since: cyberPolicyContract}}
+}
 
 func init() {
+	cause := cyberPolicyCause()
 	registerEntry(contractEntry{
 		id: cyberPolicyContract, slug: "cyber-policy",
 		valueStrips: []valueStrip{{issue: withoutUnadmittedFailureCauses, dropped: droppedFailureCause}},
 		enumeratedValues: []enumeratedValues{
-			{answer: AnswerState, keyPath: issueKeyPath + "architect.failure.cause", values: cyberPolicyCause},
-			{answer: AnswerState, keyPath: issueKeyPath + "workers.*.claim.failure.cause", values: cyberPolicyCause},
-			{answer: AnswerState, keyPath: issueKeyPath + "architect.pendingCause", values: cyberPolicyCause},
-			{answer: AnswerState, keyPath: issueKeyPath + "workers.*.claim.pendingCause", values: cyberPolicyCause},
+			{answer: AnswerState, keyPath: issueKeyPath + "architect.failure.cause", values: cause},
+			{answer: AnswerState, keyPath: issueKeyPath + "workers.*.claim.failure.cause", values: cause},
+			{answer: AnswerState, keyPath: issueKeyPath + "architect.pendingCause", values: cause},
+			{answer: AnswerState, keyPath: issueKeyPath + "workers.*.claim.pendingCause", values: cause},
 		},
 	})
 }

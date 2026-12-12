@@ -296,7 +296,7 @@ func entryOrder(entries map[int]contractEntry, stamp string) ([]int, bool, error
 // among them — is then resolved to that entry's number. The frozen tables are copied before
 // anything is written, so they stay as the numbered entries wrote them.
 func (r *contractRegistry) deriveTables(ordered []contractEntry) error {
-	r.stateNarrowings = slices.Clone(frozenStateNarrowings)
+	r.stateNarrowings = frozenStateNarrowings()
 	r.valueStrips = frozenValueStrips()
 	r.standIns = slices.Clone(frozenStandIns)
 	r.answers = slices.Clone(frozenAnswers)

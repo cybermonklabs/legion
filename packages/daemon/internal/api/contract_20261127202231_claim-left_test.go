@@ -37,8 +37,8 @@ var claimLeftAt = time.Date(2026, 11, 27, 18, 4, 5, 0, time.UTC)
 // so the body carries `claimLeft` both with `holder` and without it.
 func claimLeftStates(t *testing.T) []State {
 	t.Helper()
-	issues := make(map[string]Issue, len(claimLeftReasons))
-	for i, reason := range claimLeftReasons {
+	issues := make(map[string]Issue, len(claimLeftReasons()))
+	for i, reason := range claimLeftReasons() {
 		key := "LEFT-" + strconv.Itoa(i+1)
 		holder := "session:ses_left_" + strconv.Itoa(i+1)
 		if reason.Value == string(record.ClaimLeftUnread) {

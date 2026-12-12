@@ -347,7 +347,7 @@ func TestANarrowedBodySaysSo(t *testing.T) {
 	// row, writes the line narrowingsExpected counts for it after the Dispatch credential's.
 	t.Run("the highest frozen narrowing writes its own line", func(t *testing.T) {
 		state := carriedState(t)
-		highest := frozenStateNarrowings[len(frozenStateNarrowings)-1].contract
+		highest := frozenStateNarrowings()[len(frozenStateNarrowings())-1].contract
 		if highest != dispatchCredentialContract {
 			t.Fatalf("the highest frozen narrowing is contract %d, want dispatchCredentialContract (%d): name here the key the newer row takes off",
 				highest, dispatchCredentialContract)

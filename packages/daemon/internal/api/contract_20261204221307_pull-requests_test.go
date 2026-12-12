@@ -38,8 +38,8 @@ var pullRequestsAt = time.Date(2026, 12, 4, 9, 0, 0, 0, time.UTC)
 // PULLS-2 waits in verifying, its close held by one linked pull request for each word of `hold`.
 func pullRequestsState() State {
 	states := []record.PullRequestState{record.PullRequestOpen, record.PullRequestMerged, record.PullRequestClosed}
-	set := make([]SetPullRequestView, len(mergeStateWords))
-	for i, merge := range mergeStateWords {
+	set := make([]SetPullRequestView, len(mergeStateWords()))
+	for i, merge := range mergeStateWords() {
 		view := SetPullRequestView{PullRequestView: PullRequestView{Repo: "acme/widgets", Number: 4000 + i,
 			Head: fmt.Sprintf("%040x", 4000+i), State: string(states[i%len(states)]), MergeState: string(merge)}}
 		if i%2 == 0 {

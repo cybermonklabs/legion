@@ -295,15 +295,15 @@ func answerAt(answers []Answer, id AnswerID) (Answer, bool) {
 // field accepted by name. The frozen tables are left as they were.
 func TestEveryTableHoldsTheRowsOfARegisteredEntry(t *testing.T) {
 	frozenEmptyRoutes := len(frozenAnswers[slices.IndexFunc(frozenAnswers, func(a Answer) bool { return a.ID == AnswerEmptyObject })].Routes)
-	frozenHoldReasons, frozenFields := len(holdReasons), enumeratedFields()
+	frozenHoldReasons, frozenFields := len(holdReasons()), enumeratedFields()
 	installContractRegistry(t, testRegistry(t, "", everyTableEntry()))
 	number := LastNumberedContract + 1
 
 	bands := stateNarrowings()
-	if len(bands) != len(frozenStateNarrowings)+1 {
-		t.Fatalf("stateNarrowings() holds %d rows, want the %d frozen and the entry's", len(bands), len(frozenStateNarrowings))
+	if len(bands) != len(frozenStateNarrowings())+1 {
+		t.Fatalf("stateNarrowings() holds %d rows, want the %d frozen and the entry's", len(bands), len(frozenStateNarrowings()))
 	}
-	for place, band := range frozenStateNarrowings {
+	for place, band := range frozenStateNarrowings() {
 		if bands[place].contract != band.contract || bands[place].dropped != band.dropped {
 			t.Errorf("row %d of stateNarrowings() is {%d %q}, want the frozen row {%d %q}",
 				place, bands[place].contract, bands[place].dropped, band.contract, band.dropped)
@@ -370,9 +370,9 @@ func TestEveryTableHoldsTheRowsOfARegisteredEntry(t *testing.T) {
 		keyPath string
 	}{{AnswerState, issueKeyPath + "memoryGroup"}, {AnswerIssueRecord, "memoryGroup"}} {
 		field, _ := fieldAt(fields, at.answer, at.keyPath)
-		if field.OpenFrom != number || !slices.Equal(field.Values, memoryGroups) {
+		if field.OpenFrom != number || !slices.Equal(field.Values, memoryGroups()) {
 			t.Errorf("`%s` of %s is open from %d with %+v, want open from the entry's %d with its "+
-				"frozen values %+v", at.keyPath, at.answer, field.OpenFrom, field.Values, number, memoryGroups)
+				"frozen values %+v", at.keyPath, at.answer, field.OpenFrom, field.Values, number, memoryGroups())
 		}
 	}
 	if field, _ := fieldAt(fields, AnswerState, issueKeyPath+"phase"); field.OpenFrom != 0 {
@@ -388,8 +388,8 @@ func TestEveryTableHoldsTheRowsOfARegisteredEntry(t *testing.T) {
 		t.Errorf("the holdReason strip holds the entry's value back from %d: %t and from %d: %t, want true and false",
 			number-1, arrivals.heldBack("every-table", number-1), number, arrivals.heldBack("every-table", number))
 	}
-	if len(holdReasons) != frozenHoldReasons {
-		t.Errorf("the frozen holdReasons holds %d values after the build, want its %d", len(holdReasons), frozenHoldReasons)
+	if len(holdReasons()) != frozenHoldReasons {
+		t.Errorf("the frozen holdReasons holds %d values after the build, want its %d", len(holdReasons()), frozenHoldReasons)
 	}
 
 	settings, wantSetting := typedSettings(), TypedSetting{Key: "every_table", Since: number}
@@ -452,7 +452,7 @@ func TestNoFrozenRowNamesAnEntry(t *testing.T) {
 	for _, contract := range frozenContracts {
 		atOrBelowL("SupportedContracts' frozen list", contract, contract)
 	}
-	for _, band := range frozenStateNarrowings {
+	for _, band := range frozenStateNarrowings() {
 		atOrBelowL("stateNarrowings", band.dropped, band.contract)
 	}
 	for place, row := range frozenStandIns {

@@ -44,13 +44,13 @@ func init() {
 // `phaseNotRestarted` too, which the claim start entry added (claimStartContract), so the records
 // from that entry on describe it and shapeAnswer takes it off every record below.
 func agentActionBodies() []any {
-	bodies := make([]any, 0, len(agentActionStates))
-	for i, state := range agentActionStates {
+	bodies := make([]any, 0, len(agentActionStates()))
+	for i, state := range agentActionStates() {
 		bodies = append(bodies, AgentActionResponse{
 			State:             state.Value,
-			SuspendedBy:       suspendSources[i%len(suspendSources)].Value,
+			SuspendedBy:       suspendSources()[i%len(suspendSources())].Value,
 			SuspensionHeld:    true,
-			SuspensionHeldBy:  suspendSources[(i+1)%len(suspendSources)].Value,
+			SuspensionHeldBy:  suspendSources()[(i+1)%len(suspendSources())].Value,
 			PhaseNotRestarted: "legion-legion-legion-209-tester stays failed, and the start of its phase testing waits for an admission slot of LEGION-209, which holds none; `read_state` (`legion claims list`) shows its state",
 		})
 	}

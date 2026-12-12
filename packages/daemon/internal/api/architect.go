@@ -1772,7 +1772,7 @@ func (s *server) closeRoot(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	grant, recorded, ok := s.architectForIssue(w, r, req.GrantID, req.Issue)
-	if !ok || !s.rootArchitectOf(w, r, grant, recorded, closeRootRoute) {
+	if !ok || !s.rootArchitectOf(w, r, grant, recorded, closeRootRoute()) {
 		return
 	}
 	fact.By, fact.Generation = grant.Claim, recorded.Generation
@@ -2397,10 +2397,13 @@ var (
 	gateRoute = rootRoute{code: "GATE_ROOT_ONLY",
 		forChild: "the design gate belongs to the tree root %s; register it there",
 		notOwner: "the design gate belongs to the tree root %s; its root architect registers it"}
-	closeRootRoute = rootRoute{code: "ROOT_REQUIRED",
+)
+
+func closeRootRoute() rootRoute {
+	return rootRoute{code: "ROOT_REQUIRED",
 		forChild: "close_root ends the tree root %s. ", rule: record.EndChildRule,
 		notOwner: "close_root ends the tree root %s; its root architect closes it"}
-)
+}
 
 // rootArchitectOf says whether grant acts on recorded, an issue of its tree, as a route that only
 // the tree root's own architect takes: recorded is the root, and the grant's architect owns it

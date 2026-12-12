@@ -320,6 +320,7 @@ go_test(
         "update_test.go",
         "updatestate_test.go",
         "url_credential_test.go",
+        "variable_boundary_test.go",
         "version_test.go",
         "waiting_line_parts_test.go",
         "waiting_line_test.go",
