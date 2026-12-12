@@ -83,6 +83,11 @@ Every writer of a mark in this release takes the root message first and the mark
 The restore of the release before takes the mark and no root, so the trigger's delete of a mark never waits at the root: it takes the root message `for no key update skip locked`, and where another transaction holds it leaves `message_direct_roots.agent_dismissed_at` standing and appends the root to `user_agent_thread_dismissed_owed`, a table the same migration creates with no unique key and no foreign key, so its insert waits on nothing.
 The writer that holds the root settles it after its own delete or write of the marks (`user_agent_thread_dismissed_settle`: `message_direct_roots.agent_dismissed_at` from the author's mark as it now stands, then the root's owed rows deleted), the maintenance sweep settles any root no writer did (`api.sweepAgentDismissalsOwed`), and state=inbox and state=unread read live roots off `message_direct_roots_live` (`myAgentLiveRoot`) and any owed root with no mark of the person's as live (`myAgentOwedRoot`), while `messages_direct_roots` stays on `messages` for the release before.
 
+**Copied approvals retain the review's carried version.**
+Migration `20261210180602_asks_fill_approved_carries_version` fills a missing `approval.approved.carries_version` from the one matching approved review.
+It backfills existing requests and fills older builds' later writes, without overwriting an explicit member or rewriting events.
+The Database migrations section of `../../../cmd/dispatch/README.md` describes the match, refusals, locks and rollback.
+
 **A read at a past time binds each statement to the cut.**
 Package `internal/dispatch/asof` reads Dispatch as it stood at a past time, the cut.
 A route that answers `as_of` runs its present statements under a context that carries the cut (`asof.WithCut`).
