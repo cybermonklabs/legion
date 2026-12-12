@@ -159,6 +159,9 @@ func sessionConsumerNameOf(sessionID string) (string, error) {
 
 // SessionConsumers manages the stream's session consumers, one durable pull consumer per session
 // (SessionConsumerName), and pulls their messages, on a connection of its own (ConnectSessionConsumers).
+// It also makes the stream census's calls, which the same grant holds (census.go): the census
+// durable's create, info and pull (MakeCensusConsumer, CensusInfo, OpenCensus), the whole consumer
+// list (ListConsumers) and the read of whether a consumer is gone (ConsumerGone).
 //
 // Each consumer's info, create and delete are requests the bus confirms as a role forward's
 // publish is confirmed (requestConfirmed), so a call the NATS user may not make returns
@@ -167,14 +170,18 @@ func sessionConsumerNameOf(sessionID string) (string, error) {
 // the answers are the jetstream package's types. A pull (SessionPull) sends its own pull
 // requests, so starting one costs no API call.
 //
-// Every request it sends goes through requestConfirmed or its gated form (requestGated): a
-// consumer's info, create, update and delete, the consumer list, the stream read and each
-// stored-message read. So a call made while nats.go reconnects the connection waits for the
+// Every request it sends goes through requestConfirmed or its gated form (consumerRequest) but the
+// census's pull: a consumer's info, create, update and delete, the consumer list, the stream read
+// and each stored-message read. The session consumers' consumer calls are gated; the census's are
+// not (consumerRequest). So a call made while nats.go reconnects the connection waits for the
 // connection within its ctx, and fails as ErrReconnecting, `bus: NATS is reconnecting`, when ctx
 // ends first or when a request fails while the connection is still not connected, or
 // ErrRequestLostWithConnection when a drop cuts off the reply. The listener answers either
 // unanswered error as a bus that did not answer (cmd/listener sessionDelivery.refused), not as a
-// consumer it could not make.
+// consumer it could not make. The census's open of its durable (OpenCensus, nats.go's own
+// CONSUMER.INFO) and each of its fetches (CensusPull.Fetch, a CONSUMER.MSG.NEXT) go through
+// nats.go's jetstream package instead, the one way nats.go gives a pinned pull, and name a
+// refusal while nats.go reconnects with Reconnecting.
 type SessionConsumers struct {
 	client *Client
 	// ackWait is SessionConsumerAckWait. The tests' helpers set it past the test binary's deadline,
@@ -439,10 +446,6 @@ func (s *SessionConsumers) Publish(ctx context.Context, msg *nats.Msg) error {
 	}
 	return Reconnecting(err)
 }
-
-// NewInbox names a new inbox on the connection, under its inbox prefix (WithInboxPrefix): the
-// subject a relay frame's receipts are answered on, which SubscribeReplies subscribes.
-func (s *SessionConsumers) NewInbox() string { return s.client.Connection().NewInbox() }
 
 // SubscribeReplies subscribes handler over core NATS to subject, typically a reply-inbox wildcard,
 // on the connection, and keeps the subscription across a reconnect and on a connection dialled to
@@ -1132,19 +1135,29 @@ func (s *SessionConsumers) Info(ctx context.Context, sessionID string) (*jetstre
 // Dispatch and host users hold none of these calls (natsgrant.Dispatch, natsgrant.Host). A
 // grant refusal wraps ErrConsumerNotGranted and ErrPublishDenied, just as a consumer read does.
 func (s *SessionConsumers) ProbeConsumerCalls(ctx context.Context) error {
-	_, err := s.listConsumerPage(ctx, math.MaxInt32)
+	_, err := s.listConsumerPage(ctx, CallerSessionConsumers, true, math.MaxInt32)
 	return err
 }
 
+// consumerListPage is one page of the stream's consumer list as the server answers it (nats-server
+// v2.15.1 server/jetstream_api.go, JSApiConsumerListResponse): the consumers it read, the names of
+// those it holds and could not read (Missing), and among them the ones it does not run, with the
+// reason it gives (Offline).
 type consumerListPage struct {
 	Total     int                       `json:"total"`
 	Consumers []*jetstream.ConsumerInfo `json:"consumers"`
+	Missing   []string                  `json:"missing"`
+	Offline   map[string]string         `json:"offline"`
 	Error     *jetstream.APIError       `json:"error"`
 }
 
-func (s *SessionConsumers) listConsumerPage(ctx context.Context, offset int) (consumerListPage, error) {
-	var page consumerListPage
-	if err := s.client.consumerRequest(ctx, "$JS.API.CONSUMER.LIST."+Stream, struct {
+// listConsumerPage is one page of the consumer list from offset, a raw request of caller, the
+// fixed caller of the method that lists (session_consumers for the session consumers' list and
+// probe, gated, census for ListConsumers, which is not), and what it returns one operation of that
+// caller.
+func (s *SessionConsumers) listConsumerPage(ctx context.Context, caller JetStreamCaller, gated bool, offset int) (page consumerListPage, err error) {
+	defer func() { s.client.apiBank().operationReturned(caller, OperationAPI, err) }()
+	if err := s.client.consumerRequest(ctx, caller, gated, "$JS.API.CONSUMER.LIST."+Stream, struct {
 		Offset int `json:"offset"`
 	}{offset}, &page); err != nil {
 		return consumerListPage{}, err
@@ -1153,6 +1166,61 @@ func (s *SessionConsumers) listConsumerPage(ctx context.Context, offset int) (co
 		return consumerListPage{}, fmt.Errorf("bus: list the consumers of %s: %w", Stream, page.Error)
 	}
 	return page, nil
+}
+
+// listConsumers reads every page of the stream's consumer list ($JS.API.CONSUMER.LIST;
+// nats-server v2.15.1 answers 256 consumers a page) and hands read each consumer the server read,
+// once. It returns the names the server named missing, each once, and the offline ones with their
+// reasons. The server counts a page's consumers from the read's offset in name order, and a page
+// holds each of them read, missing, or both: a hub whose servers for a consumer are all down names
+// it missing and also places an entry for it that it builds from the consumer's assignment, with
+// its configuration and no top-level name (server/jetstream_cluster.go,
+// jsClusteredConsumerListRequest). Such an entry is missing and is never read, and it holds the
+// one position its name in Missing holds. So a page's positions are the distinct names it holds,
+// in Missing and in its entries' names together, each page starts past them all, and the read ends
+// once that passes the server's count, or at a page that held no name: a page whose consumers are
+// all missing ends nothing. A page the server refuses, or that does not come, fails the whole
+// read, so no list a page left out of is returned. It is ListConsumers' paging;
+// ListSessionConsumers pages with a loop of its own.
+func (s *SessionConsumers) listConsumers(ctx context.Context, read func(*jetstream.ConsumerInfo)) (missing []string, offline map[string]string, err error) {
+	seen := map[string]bool{}
+	for offset := 0; ; {
+		page, err := s.listConsumerPage(ctx, CallerCensus, false, offset)
+		if err != nil {
+			return nil, nil, err
+		}
+		held := map[string]bool{}
+		for _, name := range page.Missing {
+			if name == "" {
+				continue
+			}
+			held[name] = true
+			if !seen[name] {
+				seen[name] = true
+				missing = append(missing, name)
+			}
+		}
+		for _, info := range page.Consumers {
+			if info.Name == "" || held[info.Name] {
+				continue
+			}
+			held[info.Name] = true
+			if !seen[info.Name] {
+				seen[info.Name] = true
+				read(info)
+			}
+		}
+		for name, reason := range page.Offline {
+			if offline == nil {
+				offline = map[string]string{}
+			}
+			offline[name] = reason
+		}
+		offset += len(held)
+		if len(held) == 0 || offset >= page.Total {
+			return missing, offline, nil
+		}
+	}
 }
 
 // ListSessionConsumers reads every session consumer the stream holds, by session id, with the
@@ -1180,7 +1248,7 @@ func (s *SessionConsumers) ListSessionConsumers(ctx context.Context) (map[string
 // A list the NATS user may not make is ErrConsumerNotGranted (consumerRequest).
 func (s *SessionConsumers) eachListedConsumer(ctx context.Context, each func(*jetstream.ConsumerInfo)) error {
 	for offset := 0; ; {
-		page, err := s.listConsumerPage(ctx, offset)
+		page, err := s.listConsumerPage(ctx, CallerSessionConsumers, true, offset)
 		if err != nil {
 			return err
 		}
@@ -1755,9 +1823,11 @@ type consumerResponse struct {
 	Error *jetstream.APIError `json:"error"`
 }
 
-// upsert sends config to the server as consumer name's create or update (action).
-func (s *SessionConsumers) upsert(ctx context.Context, name string, config jetstream.ConsumerConfig, action string) (*jetstream.ConsumerInfo, error) {
-	info, err := s.client.upsertConsumer(ctx, name, config, action)
+// upsert sends config to the server as consumer name's create or update (action): a raw request
+// of the caller session_consumers, and what it returns one operation of that caller.
+func (s *SessionConsumers) upsert(ctx context.Context, name string, config jetstream.ConsumerConfig, action string) (info *jetstream.ConsumerInfo, err error) {
+	defer func() { s.client.apiBank().operationReturned(CallerSessionConsumers, OperationAPI, err) }()
+	info, err = s.client.upsertConsumer(ctx, CallerSessionConsumers, name, config, action)
 	var refused *jetstream.APIError
 	if !errors.As(err, &refused) {
 		return info, err
@@ -1771,8 +1841,10 @@ func (s *SessionConsumers) upsert(ctx context.Context, name string, config jetst
 	return nil, fmt.Errorf("bus: %s session consumer %s: %w", action, name, refused)
 }
 
-// info reads consumer name, or returns ErrSessionConsumerNotFound.
-func (s *SessionConsumers) info(ctx context.Context, name string) (*jetstream.ConsumerInfo, error) {
+// info reads consumer name, or returns ErrSessionConsumerNotFound: a raw request of the caller
+// session_consumers, and what it returns one operation of that caller.
+func (s *SessionConsumers) info(ctx context.Context, name string) (consumer *jetstream.ConsumerInfo, err error) {
+	defer func() { s.client.apiBank().operationReturned(CallerSessionConsumers, OperationAPI, err) }()
 	s.pendingMu.Lock()
 	fault := s.infoFault
 	s.pendingMu.Unlock()
@@ -1781,10 +1853,10 @@ func (s *SessionConsumers) info(ctx context.Context, name string) (*jetstream.Co
 			return nil, err
 		}
 	}
-	info, err := s.client.consumerInfo(ctx, name)
+	consumer, err = s.client.consumerInfo(ctx, CallerSessionConsumers, name)
 	var refused *jetstream.APIError
 	if !errors.As(err, &refused) {
-		return info, err
+		return consumer, err
 	}
 	if refused.ErrorCode == jetstream.JSErrCodeConsumerNotFound {
 		return nil, fmt.Errorf("%w: %s", ErrSessionConsumerNotFound, name)
@@ -1792,16 +1864,17 @@ func (s *SessionConsumers) info(ctx context.Context, name string) (*jetstream.Co
 	return nil, fmt.Errorf("bus: read session consumer %s: %w", name, refused)
 }
 
-// upsertConsumer sends config to the server as consumer name's create or update (action), and
-// answers the consumer's info; the server's refusal is its *jetstream.APIError, unwrapped.
-func (c *Client) upsertConsumer(ctx context.Context, name string, config jetstream.ConsumerConfig, action string) (*jetstream.ConsumerInfo, error) {
+// upsertConsumer sends config to the server as consumer name's create or update (action), a raw
+// request of caller (consumerRequest, gated), and answers the consumer's info; the server's
+// refusal is its *jetstream.APIError, unwrapped. Its caller counts its operation.
+func (c *Client) upsertConsumer(ctx context.Context, caller JetStreamCaller, name string, config jetstream.ConsumerConfig, action string) (*jetstream.ConsumerInfo, error) {
 	request := struct {
 		Stream string                    `json:"stream_name"`
 		Config *jetstream.ConsumerConfig `json:"config"`
 		Action string                    `json:"action"`
 	}{Stream: Stream, Config: &config, Action: action}
 	var response consumerResponse
-	if err := c.consumerRequest(ctx, consumerAPI("CREATE", name), request, &response); err != nil {
+	if err := c.consumerRequest(ctx, caller, true, consumerAPI("CREATE", name), request, &response); err != nil {
 		return nil, err
 	}
 	if response.Error != nil {
@@ -1810,10 +1883,11 @@ func (c *Client) upsertConsumer(ctx context.Context, name string, config jetstre
 	return &response.ConsumerInfo, nil
 }
 
-// consumerInfo reads consumer name; the server's refusal is its *jetstream.APIError, unwrapped.
-func (c *Client) consumerInfo(ctx context.Context, name string) (*jetstream.ConsumerInfo, error) {
+// consumerInfo reads consumer name, a raw request of caller (consumerRequest, gated); the server's
+// refusal is its *jetstream.APIError, unwrapped. Its caller counts its operation.
+func (c *Client) consumerInfo(ctx context.Context, caller JetStreamCaller, name string) (*jetstream.ConsumerInfo, error) {
 	var response consumerResponse
-	if err := c.consumerRequest(ctx, consumerAPI("INFO", name), nil, &response); err != nil {
+	if err := c.consumerRequest(ctx, caller, true, consumerAPI("INFO", name), nil, &response); err != nil {
 		return nil, err
 	}
 	if response.Error != nil {
@@ -1830,20 +1904,21 @@ var errDeleteUnanswered = errors.New("bus: the delete of a session consumer brou
 
 // delete deletes consumer name and reports whether the server deleted it; one the stream does not
 // hold is no error, and reports false. An error with no answer from the server wraps
-// errDeleteUnanswered.
-func (s *SessionConsumers) delete(ctx context.Context, name string) (bool, error) {
+// errDeleteUnanswered. The delete is a raw request of the caller session_consumers, and what it
+// returns one operation of that caller.
+func (s *SessionConsumers) delete(ctx context.Context, name string) (deleted bool, err error) {
+	defer func() { s.client.apiBank().operationReturned(CallerSessionConsumers, OperationAPI, err) }()
 	var response struct {
 		Error *jetstream.APIError `json:"error"`
 	}
 	s.pendingMu.Lock()
 	sendFault := s.deleteSendFault
 	s.pendingMu.Unlock()
-	var err error
 	if sendFault != nil {
 		err = sendFault(name)
 	}
 	if err == nil {
-		err = s.client.consumerRequest(ctx, consumerAPI("DELETE", name), nil, &response)
+		err = s.client.consumerRequest(ctx, CallerSessionConsumers, true, consumerAPI("DELETE", name), nil, &response)
 		if err == nil {
 			s.pendingMu.Lock()
 			fault := s.deleteAnswerFault
@@ -1869,11 +1944,15 @@ func (s *SessionConsumers) delete(ctx context.Context, name string) (bool, error
 }
 
 // consumerRequest sends request, JSON or nothing when nil, to a consumer API subject and decodes the
-// answer into response. It is every consumer API request of this package: the session consumers'
-// and the adoption check's (ConsumerAdoptable). A request the server refuses under the connection's
-// grant is ErrConsumerNotGranted. On a client with a marker gate (GateOnMarker) a request the gate
-// does not admit on the connection it would go out on is ErrMarkerUnread, unsent.
-func (c *Client) consumerRequest(ctx context.Context, subject string, request, response any) error {
+// answer into response: a raw request of caller, the fixed caller of the method that sends it
+// (requestConfirmed), whose operation that method counts. It is every consumer API request of this
+// package: the session consumers' and the adoption check's (ConsumerAdoptable), each gated, and the
+// census's, which is not. A request the server refuses under the connection's grant is
+// ErrConsumerNotGranted. When gated is set, on a client with a marker gate (GateOnMarker) a request
+// the gate does not admit on the connection it would go out on is ErrMarkerUnread, unsent. The
+// census reads and makes no consumer a selection record names: its own durable, which no naming
+// family holds, and the stream's list and each consumer's info, which it only reads.
+func (c *Client) consumerRequest(ctx context.Context, caller JetStreamCaller, gated bool, subject string, request, response any) error {
 	var data []byte
 	if request != nil {
 		var err error
@@ -1881,7 +1960,7 @@ func (c *Client) consumerRequest(ctx context.Context, subject string, request, r
 			return err
 		}
 	}
-	reply, err := c.requestGated(ctx, &nats.Msg{Subject: subject, Data: data})
+	reply, err := c.request(ctx, caller, &nats.Msg{Subject: subject, Data: data}, gated)
 	if errors.Is(err, ErrPublishDenied) {
 		return fmt.Errorf("%w: %w", ErrConsumerNotGranted, err)
 	}

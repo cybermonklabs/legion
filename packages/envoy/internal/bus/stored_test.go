@@ -228,7 +228,7 @@ func TestARequestCoreAllocatesNoSubscriptionChannelOfTheDefaultSize(t *testing.T
 		return err
 	})
 	confirmed := perRequest(func(ctx context.Context) error {
-		_, err := client.requestConfirmed(ctx, subject, nil)
+		_, err := client.requestConfirmed(ctx, CallerOther, subject, nil)
 		return err
 	})
 	t.Logf("bytes allocated per request: RequestCore %d, requestConfirmed %d", probe, confirmed)

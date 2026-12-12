@@ -287,7 +287,7 @@ func TestASuiteWaitingForApprovalIsWrittenInAFormTheListenerOfTheReleaseBeforeHo
 	}
 
 	waiting := forkSuiteWaiting(h, suiteID)
-	if changed, err := s.recordSuite(ctx, waiting, byRead); err != nil || !changed {
+	if changed, _, err := s.recordSuite(ctx, waiting, byRead); err != nil || !changed {
 		t.Fatalf("Dispatch's read of the suite waiting for approval changed the record %t (%v), want a change", changed, err)
 	}
 	st := getState(t, s, h.owner, h.repo, h.number, h.sha)
@@ -301,18 +301,18 @@ func TestASuiteWaitingForApprovalIsWrittenInAFormTheListenerOfTheReleaseBeforeHo
 		t.Fatalf("the record as the listener of the release before reads it is ready, want it held: %+v", older.Suites)
 	}
 
-	if changed, err := s.recordSuite(ctx, waiting, byRead); err != nil || changed {
+	if changed, _, err := s.recordSuite(ctx, waiting, byRead); err != nil || changed {
 		t.Fatalf("the same observation again changed the record %t (%v), want no change", changed, err)
 	}
 	running := suiteObservation(h, suiteID, fixtureActionsAppID, "in_progress", "", waiting.ObservedAt)
 	running.SuiteListsNoPullRequest = true
-	if changed, err := s.recordSuite(ctx, running, byRead); err != nil || changed {
+	if changed, _, err := s.recordSuite(ctx, running, byRead); err != nil || changed {
 		t.Fatalf("GitHub's report of the suite in progress at the same updated_at changed the record %t (%v), want no change", changed, err)
 	}
 
 	approved := suiteObservation(h, suiteID, fixtureActionsAppID, "completed", "failure", "2026-11-30T06:10:00Z")
 	approved.SuiteListsNoPullRequest = true
-	if changed, err := s.recordSuite(ctx, approved, byRead); err != nil || !changed {
+	if changed, _, err := s.recordSuite(ctx, approved, byRead); err != nil || !changed {
 		t.Fatalf("GitHub's approved suite changed the record %t (%v), want a change", changed, err)
 	}
 	if suite := getState(t, s, h.owner, h.repo, h.number, h.sha).Suites[suiteID]; suite.Status != "completed" || suite.Conclusion != "failure" {

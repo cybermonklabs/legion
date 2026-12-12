@@ -13,9 +13,11 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/censusstate"
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/logging"
@@ -26,10 +28,11 @@ import (
 // cmd/cipherd's cipher_test_time_unit): a control server on the loopback address
 // ENVOY_OBSERVATION_ADDR names, through which a test holds the listener at each named barrier
 // (observation_barriers.go) and releases it, reads the one ordered stream of the barriers' events,
-// the relay loop's passes and stops, the gains' starts and every pull request the relays send, and
-// reads and moves the listener's controlled clock. Settings, authentication, registration, the
-// NATS connections and metrics run the production code in this build as in every other. Events
-// go to the control stream alone, never to the log. internal/listenertest is the client.
+// the relay loop's passes and stops, the gains' starts, every pull request the relays send and
+// every batch the census settled, reads the census record the listener serves, and reads and moves
+// the listener's controlled clock. Settings, authentication, registration, the NATS connections and
+// metrics run the production code in this build as in every other. Events go to the control stream
+// alone, never to the log. internal/listenertest is the client.
 //
 // The routes, under /test/:
 //
@@ -40,6 +43,10 @@ import (
 //	GET  /test/events?after=N&wait=D  {"events": [...]}: the events numbered after N, waiting up to D for one
 //	GET  /test/clock               {"now", "armed"}: the controlled clock's present and pending deadlines
 //	POST /test/clock               {"advance": D} or {"set": time}: move the controlled clock, then answer as GET does
+//	GET  /test/census              the census record the listener serves now: {"served", "epoch", "bucket", "record"}
+//	GET  /test/metric-clock        {"now"}: the independent metric-freshness clock
+//	POST /test/metric-clock        {"advance": D}: advance metric freshness only
+//	POST /test/binding-probe       run the production durable probe; events report raw reads and its health return
 
 // observationListeningLine is the message of the log line that names the control server's bound
 // address, as its addr field, which internal/listenertest reads.
@@ -52,8 +59,9 @@ const observationEventsWaitMax = 30 * time.Second
 var listenerObservation = newObservation()
 
 // observationClock is the listener's controlled clock: GET and POST /test/clock read and move it.
-// It drives only the presence observer; the API, the NATS deadlines, the pulls and every session's
-// timing keep the real clock.
+// It drives only the presence observer and the census's schedule of consumer-list reads; the API,
+// the NATS deadlines, the pulls, the census's fetches and every session's timing keep the real
+// clock.
 var observationClock = clocktest.New(time.Now())
 
 // observedRuns is each session's latest relay run: its id, context and returned boundary,
@@ -77,6 +85,10 @@ var heldMoves struct {
 	bySession map[string][]func()
 }
 
+// observedCensusStore is the listener's census store (observeCensusStore), whose snapshot GET
+// /test/census reports; nil on a listener that runs none.
+var observedCensusStore atomic.Pointer[censusstate.Store]
+
 // init installs this build's relay-before-move-heard in the session cache and replaces every
 // observation hook's default (observation_hooks.go) with this build's own: a hook left at its
 // default would pass its barrier at once and observe nothing.
@@ -99,6 +111,15 @@ func init() {
 	observeStopAll = observeStopAllControl
 	observeGainStart = observeGainStartControl
 	presenceClock = presenceClockControl
+	observeCensus = observeCensusControl
+	observeFloor = observeFloorControl
+	observeCensusStore = observeCensusStoreControl
+	censusListClock = censusListClockControl
+	bindingMetricClock = bindingMetricClockControl
+	observeBindingReadSettled = observeBindingReadSettledControl
+	observeBindingProbe = observeBindingProbeControl
+	observePublicationFixtures = observePublicationFixturesControl
+	observePublicationContext = observePublicationContextControl
 }
 
 // startObservationControl reads ENVOY_OBSERVATION_HOLD and ENVOY_OBSERVATION_ADDR, arms the holds
@@ -114,8 +135,8 @@ func startObservationControl(lookup func(string) (string, bool), logger *logging
 			continue
 		}
 		if !processBarrier(barrier) {
-			return fmt.Errorf("%s names %q, which is no process barrier: it holds %s, %s and %s",
-				observationHoldSetting, barrier, barrierListenerBeforeBind, barrierListenerBeforeHealthCheck, barrierListenerBeforeOwnershipDrain)
+			return fmt.Errorf("%s names %q, which is no process barrier: it holds %s, %s, %s and %s",
+				observationHoldSetting, barrier, barrierListenerBeforeBind, barrierListenerBeforeHealthCheck, barrierListenerBeforeOwnershipDrain, barrierCensusBeforeFetch)
 		}
 		holds = append(holds, barrier)
 	}
@@ -142,6 +163,7 @@ func startObservationControl(lookup func(string) (string, bool), logger *logging
 			return err
 		}
 	}
+	startAPIObservation()
 	server := &http.Server{Handler: observationRoutes(listenerObservation), ReadHeaderTimeout: 10 * time.Second}
 	go func() { _ = server.Serve(listener) }()
 	logger.Info(observationListeningLine, slog.String("addr", listener.Addr().String()))
@@ -254,6 +276,7 @@ func observeBindHolderReadControl(acquisition uint64) {
 }
 
 func observeBeforeBindControl(ctx context.Context) {
+	observeAPIEvent(bus.APIObservation{Boundary: barrierAPIStartupComplete})
 	listenerObservation.wait(ctx, barrierListenerBeforeBind, observationPoint{}, nil)
 }
 
@@ -277,9 +300,88 @@ func observeGainStartControl(sessions int) {
 	listenerObservation.record(observationEvent{Kind: observationGainStart, Sessions: &sessions})
 }
 
+// observeCensusControl is the census at boundary, reporting census: census-batch-settled is recorded and
+// never held; each of the census's barriers waits on ctx while a hold catches it, and
+// census-before-fetch and census-after-start, reached with no hold, record a passed event.
+func observeCensusControl(ctx context.Context, boundary string, census observedCensus) {
+	describe := func(event *observationEvent) { event.Census = &census }
+	switch boundary {
+	case observationCensusBatchSettled:
+		listenerObservation.record(observationEvent{Kind: observationCensusBatchSettled, Census: &census})
+	case barrierCensusBeforeFetch, barrierCensusAfterStart:
+		if !listenerObservation.wait(ctx, boundary, observationPoint{}, describe) {
+			listenerObservation.record(observationEvent{Kind: observationPassed, Barrier: boundary, Census: &census})
+		}
+	default:
+		listenerObservation.wait(ctx, boundary, observationPoint{}, describe)
+	}
+}
+
+// observeFloorControl is the floor counting at one of its commit's boundaries, reporting floor: each waits
+// on ctx while a hold catches it, and records a passed event when none does, so a test sees every
+// commit of the floor checkpoint the listener made and published.
+func observeFloorControl(ctx context.Context, boundary string, floor observedFloor) {
+	describe := func(event *observationEvent) { event.Floor = &floor }
+	if !listenerObservation.wait(ctx, boundary, observationPoint{}, describe) {
+		listenerObservation.record(observationEvent{Kind: observationPassed, Barrier: boundary, Floor: &floor})
+	}
+}
+
+// observeCensusStoreControl names store as the census store whose record GET /test/census reports.
+func observeCensusStoreControl(store *censusstate.Store) {
+	observedCensusStore.Store(store)
+}
+
+// observedCensusRecord is the census record the listener serves, as GET /test/census reports it
+// from the census store's snapshot (censusstate.Store.Snapshot), with no request: Served says the
+// store serves a snapshot now, Epoch and Bucket name the bucket incarnation the snapshot was read
+// from, as the store's watcher counts them and by the creation time of its stream, and Record is
+// the census record that incarnation holds, nil where it holds none.
+type observedCensusRecord struct {
+	Served bool              `json:"served"`
+	Epoch  uint64            `json:"epoch,omitempty"`
+	Bucket *time.Time        `json:"bucket,omitempty"`
+	Record *observedFrontier `json:"record,omitempty"`
+}
+
+// observedFrontier is a census record as observedCensusRecord carries it (censusstate.Frontier),
+// with the revision it is stored at.
+type observedFrontier struct {
+	Revision          uint64    `json:"revision"`
+	Nonce             string    `json:"nonce"`
+	Stream            string    `json:"stream"`
+	BaselineSequence  uint64    `json:"baseline_sequence"`
+	BaselineWrittenAt time.Time `json:"baseline_written_at"`
+	Frontier          uint64    `json:"frontier"`
+	Awaited           []uint64  `json:"awaited"`
+	Uncounted         uint64    `json:"uncounted"`
+}
+
+// servedCensusRecord is the census record the listener serves now (observedCensusRecord).
+func servedCensusRecord() observedCensusRecord {
+	snapshot, ok := observedCensusStore.Load().Snapshot()
+	if !ok {
+		return observedCensusRecord{}
+	}
+	served := observedCensusRecord{Served: true, Epoch: snapshot.Epoch, Bucket: &snapshot.Bucket}
+	if committed := snapshot.Frontier; committed != nil {
+		record := committed.Frontier
+		served.Record = &observedFrontier{
+			Revision: committed.Revision, Nonce: record.Nonce, Stream: record.Stream,
+			BaselineSequence: record.BaselineSequence, BaselineWrittenAt: record.BaselineWrittenAt,
+			Frontier: record.Frontier, Awaited: append([]uint64{}, record.Awaited...), Uncounted: record.Uncounted,
+		}
+	}
+	return served
+}
+
 // presenceClockControl is the clock the presence observer's cycles run on: the controlled clock,
 // which a test moves through POST /test/clock to step a cycle.
 func presenceClockControl() clock.Clock { return observationClock }
+
+// censusListClockControl is the clock the census's schedule of consumer-list reads runs on: the
+// controlled clock, which a test moves through POST /test/clock to bring the next read due.
+func censusListClockControl() clock.Clock { return observationClock }
 
 // beforeMoveHeard is the session cache's relay-before-move-heard (session.BeforeMoveHeard): a
 // record of a session a hold catches, and every later record of that session, wait unapplied; a
@@ -350,6 +452,9 @@ func awaitMoveRelease(reach *observationReach, sessionID string) bool {
 // observationRoutes is the control server's handler over o.
 func observationRoutes(o *observation) http.Handler {
 	mux := http.NewServeMux()
+	apiObservationRoutes(mux)
+	bindingObservationRoutes(mux)
+	publicationObservationRoutes(mux)
 	mux.HandleFunc("POST /test/holds", func(w http.ResponseWriter, r *http.Request) {
 		var body struct {
 			Barrier string `json:"barrier"`
@@ -446,6 +551,9 @@ func observationRoutes(o *observation) http.Handler {
 		}
 		writeObservationClock(w)
 	})
+	mux.HandleFunc("GET /test/census", func(w http.ResponseWriter, _ *http.Request) {
+		writeObservationJSON(w, http.StatusOK, servedCensusRecord())
+	})
 	return mux
 }
 
@@ -461,4 +569,56 @@ func writeObservationJSON(w http.ResponseWriter, status int, body any) {
 
 func writeObservationError(w http.ResponseWriter, status int, err error) {
 	writeObservationJSON(w, status, map[string]string{"error": err.Error()})
+}
+
+// This clock is independent of the presence/list clock and every delivery/probe deadline.
+var observationMetricClock = clocktest.New(time.Now())
+var observationBindingProbe atomic.Pointer[func() error]
+
+func bindingMetricClockControl() clock.Clock { return observationMetricClock }
+
+func observeBindingReadSettledControl(report observedBindingEvidence, err error) {
+	if err != nil {
+		report.Error = err.Error()
+	}
+	listenerObservation.record(observationEvent{Kind: observationBindingReadSettled, Binding: &report})
+}
+
+func observeBindingProbeControl(probe func() error) { observationBindingProbe.Store(&probe) }
+
+func bindingObservationRoutes(mux *http.ServeMux) {
+	mux.HandleFunc("GET /test/metric-clock", func(w http.ResponseWriter, _ *http.Request) {
+		writeObservationJSON(w, http.StatusOK, map[string]any{"now": observationMetricClock.Now()})
+	})
+	mux.HandleFunc("POST /test/metric-clock", func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			Advance string `json:"advance"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			writeObservationError(w, http.StatusBadRequest, err)
+			return
+		}
+		d, err := time.ParseDuration(body.Advance)
+		if err != nil || d < 0 {
+			writeObservationError(w, http.StatusBadRequest, errors.New("advance must be a nonnegative duration"))
+			return
+		}
+		observationMetricClock.Advance(d)
+		writeObservationJSON(w, http.StatusOK, map[string]any{"now": observationMetricClock.Now()})
+	})
+	mux.HandleFunc("POST /test/binding-probe", func(w http.ResponseWriter, _ *http.Request) {
+		probe := observationBindingProbe.Load()
+		if probe == nil {
+			writeObservationError(w, http.StatusServiceUnavailable, errors.New("the binding probe is not installed yet"))
+			return
+		}
+		go func() {
+			report := observedBindingEvidence{}
+			if err := (*probe)(); err != nil {
+				report.Error = err.Error()
+			}
+			listenerObservation.record(observationEvent{Kind: observationBindingProbeReturned, Binding: &report})
+		}()
+		w.WriteHeader(http.StatusAccepted)
+	})
 }

@@ -214,7 +214,7 @@ func (l *verdictListener) suiteWithoutApp(id int, action, status, conclusion str
 // now, so a queued suite is in a record only that way.
 func (l *verdictListener) recorded(id int, status, app string) {
 	l.t.Helper()
-	if err := l.store.RecordSuite(l.t.Context(), contracts.CIObservation{
+	if _, err := l.store.RecordSuite(l.t.Context(), contracts.CIObservation{
 		Owner: "acme", Repo: "widgets", Number: "42", SHA: verdictHead,
 		AppID: app, SuiteID: fmt.Sprint(id), Status: status, ObservedAt: "2026-11-20T02:00:00Z",
 	}); err != nil {

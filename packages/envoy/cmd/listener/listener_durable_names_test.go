@@ -97,7 +97,7 @@ func (r *durableRig) removeFromOutside(t *testing.T, name string) {
 // and the bound wait (rebuildListenerDependencies).
 func (r *durableRig) rebuild(t *testing.T) {
 	t.Helper()
-	probe := func() error { return durableProbe(context.Background(), r.client, r.durable) }
+	probe := func() error { return durableProbe(context.Background(), r.client, r.durable, nil) }
 	if err := rebuildListenerDependencies(context.Background(), r.client, nil, probe, r.durable, func(msg *natsgo.Msg) { _ = msg.Ack() }, nil, nil); err != nil {
 		t.Fatalf("rebuild %s: %v", r.durable, err)
 	}
@@ -282,7 +282,7 @@ func TestEveryReaderFindsTheCurrentName(t *testing.T) {
 	if info, err := durableInfo(ctx, r.client, r.durable); err != nil || info.Name != current {
 		t.Fatalf("durableInfo (/healthz's read) read %v, %v; want %s", info, err, current)
 	}
-	if err := durableProbe(ctx, r.client, r.durable); err != nil {
+	if err := durableProbe(ctx, r.client, r.durable, nil); err != nil {
 		t.Fatalf("the probe of the bound current = %v, want nil", err)
 	}
 	if err := awaitDurableBound(ctx, clock.Real(), r.client, r.durable, 25*time.Millisecond, 5*time.Second); err != nil {

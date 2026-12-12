@@ -27,6 +27,13 @@ const (
 	BarrierListenerBeforeHealthCheck             = "listener-before-health-check"
 	BarrierListenerBeforeOwnershipDrain          = "listener-before-ownership-drain"
 	BarrierRelayStartAfterJudgmentBeforeRecord   = "relay-start-after-judgment-before-record"
+	BarrierCensusBeforeFetch                     = "census-before-fetch"
+	BarrierCensusBeforeCommit                    = "census-before-commit"
+	BarrierCensusAfterCommit                     = "census-after-commit"
+	BarrierCensusAfterStart                      = "census-after-start"
+	BarrierFloorBeforeCommit                     = "floor-before-commit"
+	BarrierFloorAfterCommitBeforePublish         = "floor-after-commit-before-publish"
+	BarrierFloorAfterPublish                     = "floor-after-publish"
 	BarrierRegistrationAfterMarkBeforeEntryWrite = "registration-after-mark-before-entry-write"
 )
 
@@ -40,7 +47,26 @@ var Barriers = []string{
 	BarrierListenerBeforeHealthCheck,
 	BarrierListenerBeforeOwnershipDrain,
 	BarrierRelayStartAfterJudgmentBeforeRecord,
+	BarrierCensusBeforeFetch,
+	BarrierCensusBeforeCommit,
+	BarrierCensusAfterCommit,
+	BarrierCensusAfterStart,
+	BarrierFloorBeforeCommit,
+	BarrierFloorAfterCommitBeforePublish,
+	BarrierFloorAfterPublish,
 	BarrierRegistrationAfterMarkBeforeEntryWrite,
+	BarrierAPIAttemptRecorded,
+	BarrierAPIAnswerBeforeAccounting,
+	BarrierAPIAnswerAccounted,
+	BarrierAPIRawRefusalBeforeAccounting,
+	BarrierAPICutCopied,
+	BarrierAPIStartupComplete,
+	BarrierAPIPeriodicBeforeWork,
+	BarrierAPIOperationSettled,
+	BarrierAPIResetRequestParked,
+	BarrierAPIResetBeforeAccounting,
+	BarrierConsumerNamesBeforePage,
+	BarrierConsumerNamesAfterFailure,
 }
 
 // The kinds of the control stream's events (Event.Kind).
@@ -61,10 +87,40 @@ const (
 	EventGainStart = "gain-start"
 	// EventPullRequest: a relay's pull published a request, or tried to (Request).
 	EventPullRequest = "pull-request"
+	// EventPassed: a reach of census-before-fetch, census-after-start or one of the floor's three
+	// barriers went on at once, since no hold caught it (Census, or Floor).
+	EventPassed = "passed"
+	// EventCensusBatchSettled: the census is done with a batch it fetched (Census, whose End
+	// names the batch's end). It is a report, never a hold.
+	EventCensusBatchSettled = "census-batch-settled"
 	// EventRunExit: a run finished its relay accounting and exit bookkeeping (Reason).
 	EventRunExit = "run-exit"
 	// EventBindHolderRead: an acquisition read found another process holding the binding.
-	EventBindHolderRead = "bind-holder-read"
+	EventBindHolderRead       = "bind-holder-read"
+	EventBindingReadSettled   = "binding-read-settled"
+	EventBindingProbeReturned = "binding-probe-returned"
+	BindingReadFailed         = "failed"
+	BindingReadPositive       = "positive"
+)
+
+// The ends of a batch the census fetched, as an EventCensusBatchSettled event's Census.End names
+// them.
+const (
+	// CensusEndAcknowledged: the batch is recorded, where it held a message to count, and
+	// acknowledged.
+	CensusEndAcknowledged = "acknowledged"
+	// CensusEndDroppedAtPinCheck: the durable's pinned client was not the batch's pin id, so nothing
+	// of the batch is counted or acknowledged.
+	CensusEndDroppedAtPinCheck = "dropped-at-pin-check"
+	// CensusEndDroppedAtRefusedCommit: the batch was counted, its commit was refused and the
+	// listener no longer held the pin, so nothing of it is recorded or acknowledged.
+	CensusEndDroppedAtRefusedCommit = "dropped-at-refused-commit"
+	// CensusEndRecordedInNewCount: the batch was counted, its commit found no record, and the new
+	// count the listener started records it; it is acknowledged.
+	CensusEndRecordedInNewCount = "recorded-in-new-count"
+	// CensusEndLeft: the batch is left unacknowledged for the server to deliver again, and nothing
+	// of it is recorded.
+	CensusEndLeft = "left-unacknowledged"
 )
 
 // Point is what a barrier is reached for, and Selector what a hold catches reaches by: each field a
@@ -76,6 +132,10 @@ type Point struct {
 	RunID       string `json:"run_id,omitempty"`
 	BindID      string `json:"bind_id,omitempty"`
 	Acquisition uint64 `json:"acquisition,omitempty"`
+	Family      string `json:"family,omitempty"`
+	Origin      string `json:"origin,omitempty"`
+	Caller      string `json:"caller,omitempty"`
+	Offset      string `json:"offset,omitempty"`
 }
 
 // Selector picks the reaches a hold catches (Point).
@@ -113,19 +173,68 @@ type PullRequest struct {
 	Error    string `json:"error,omitempty"`
 }
 
+// CensusReport is what the census reports at one of its boundaries: Nonce the nonce of the census
+// record its engine holds there (at census-before-commit the record the commit writes over, at
+// census-after-commit and census-after-start the commit just made), FirstSeq and LastSeq the lowest
+// and highest stream sequence of the batch in hand (both 0 at census-before-fetch), and End the end
+// of a batch an EventCensusBatchSettled event reports.
+type CensusReport struct {
+	Nonce    string `json:"nonce,omitempty"`
+	FirstSeq uint64 `json:"first_seq,omitempty"`
+	LastSeq  uint64 `json:"last_seq,omitempty"`
+	End      string `json:"end,omitempty"`
+}
+
+// FloorReport is what the floor counting reports at one of its commit's boundaries: the nonce and
+// revision of the floor checkpoint the commit writes over at floor-before-commit (both empty where
+// the bucket holds none), and of the commit that landed at floor-after-commit-before-publish and
+// floor-after-publish.
+type FloorReport struct {
+	Nonce    string `json:"nonce,omitempty"`
+	Revision uint64 `json:"revision,omitempty"`
+}
+
+// CensusRecord is the census record a listener serves, as the control server reads it from the
+// listener's census store with no request: Served says the store serves a snapshot, Epoch and
+// Bucket name the bucket incarnation it was read from, as the store's watcher counts them and by
+// the creation time of its stream, and Record is the census record that incarnation holds, nil
+// where it holds none.
+type CensusRecord struct {
+	Served bool            `json:"served"`
+	Epoch  uint64          `json:"epoch,omitempty"`
+	Bucket *time.Time      `json:"bucket,omitempty"`
+	Record *CensusFrontier `json:"record,omitempty"`
+}
+
+// CensusFrontier is a census record as CensusRecord carries it, with the revision it is stored at.
+type CensusFrontier struct {
+	Revision          uint64    `json:"revision"`
+	Nonce             string    `json:"nonce"`
+	Stream            string    `json:"stream"`
+	BaselineSequence  uint64    `json:"baseline_sequence"`
+	BaselineWrittenAt time.Time `json:"baseline_written_at"`
+	Frontier          uint64    `json:"frontier"`
+	Awaited           []uint64  `json:"awaited"`
+	Uncounted         uint64    `json:"uncounted"`
+}
+
 // Event is one event of the listener's control stream, numbered by Seq in the one order of the
 // whole process.
 type Event struct {
-	Seq     uint64 `json:"seq"`
-	Kind    string `json:"kind"`
-	Barrier string `json:"barrier,omitempty"`
-	Hold    string `json:"hold,omitempty"`
+	Seq     uint64         `json:"seq"`
+	Kind    string         `json:"kind"`
+	Barrier string         `json:"barrier,omitempty"`
+	Hold    string         `json:"hold,omitempty"`
+	Binding *BindingReport `json:"binding,omitempty"`
 	Point
-	Boundary *Boundary    `json:"boundary,omitempty"`
-	Request  *PullRequest `json:"request,omitempty"`
-	Owned    *bool        `json:"owned,omitempty"`
-	Reason   string       `json:"reason,omitempty"`
-	Sessions *int         `json:"sessions,omitempty"`
+	Boundary *Boundary     `json:"boundary,omitempty"`
+	Request  *PullRequest  `json:"request,omitempty"`
+	Census   *CensusReport `json:"census,omitempty"`
+	Floor    *FloorReport  `json:"floor,omitempty"`
+	Owned    *bool         `json:"owned,omitempty"`
+	Reason   string        `json:"reason,omitempty"`
+	Sessions *int          `json:"sessions,omitempty"`
+	API      *APIReport    `json:"api,omitempty"`
 }
 
 // Clock is the listener's controlled clock as the control server reads it: its present, and the
@@ -291,6 +400,14 @@ func (c *Control) moveClock(t testing.TB, move map[string]any) Clock {
 	return clock
 }
 
+// CensusRecord reads the census record the listener serves now.
+func (c *Control) CensusRecord(t testing.TB) CensusRecord {
+	t.Helper()
+	var record CensusRecord
+	c.call(t, http.MethodGet, "/test/census", nil, http.StatusOK, &record)
+	return record
+}
+
 // call sends one request to the control server within the shared wait and decodes its answer into
 // answer, nil for none, failing the test on any status but want.
 func (c *Control) call(t testing.TB, method, path string, body []byte, want int, answer any) {
@@ -334,4 +451,39 @@ func (c *Control) callWithin(t testing.TB, ctx context.Context, method, path str
 		}
 	}
 	return true
+}
+
+// BindingReport keeps a raw read's result separate from the probe's health return.
+type BindingReport struct {
+	Result  string    `json:"result,omitempty"`
+	Error   string    `json:"error,omitempty"`
+	Started time.Time `json:"started,omitempty"`
+	Subject string    `json:"subject,omitempty"`
+}
+
+// MetricClock reads only the metric-freshness clock, not the presence or list scheduler's clock.
+func (c *Control) MetricClock(t testing.TB) Clock {
+	t.Helper()
+	var clk Clock
+	c.call(t, http.MethodGet, "/test/metric-clock", nil, http.StatusOK, &clk)
+	return clk
+}
+
+// AdvanceMetricClock moves metric freshness alone, leaving all native deadlines unchanged.
+func (c *Control) AdvanceMetricClock(t testing.TB, d time.Duration) Clock {
+	t.Helper()
+	body, err := json.Marshal(map[string]string{"advance": d.String()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var clk Clock
+	c.call(t, http.MethodPost, "/test/metric-clock", body, http.StatusOK, &clk)
+	return clk
+}
+
+// ProbeBinding starts the production durable probe with its raw evidence observer, without
+// changing delivery ownership. EventBindingProbeReturned reports its eventual health return.
+func (c *Control) ProbeBinding(t testing.TB) {
+	t.Helper()
+	c.call(t, http.MethodPost, "/test/binding-probe", nil, http.StatusAccepted, nil)
 }

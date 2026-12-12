@@ -297,14 +297,25 @@ func subjectsRequest(bucket, keys string, offset int) (string, []byte, error) {
 // request under the connection's grant ends it as soon as it arrives, an error wrapping
 // ErrPublishDenied (refusedOn), rather than after ctx's own wait with a bare "context deadline
 // exceeded": a read makes one list, so this costs what a watch's create costs, not what every key
-// read would.
-func (kv KeyValue) subjectsPageAt(ctx context.Context, keys string, offset int) (subjectsPage, error) {
+// read would. The page is a raw request of the caller kv, counted at its send and answer in the
+// bank of the client that owns the handle's connection (KeyValue.owner), and what it returns one
+// operation of that caller.
+func (kv KeyValue) subjectsPageAt(ctx context.Context, keys string, offset int) (page subjectsPage, err error) {
+	bank := kv.owner.apiBank()
+	defer func() { bank.operationReturned(CallerKV, OperationAPI, err) }()
 	subject, request, err := subjectsRequest(kv.Bucket(), keys, offset)
 	if err != nil {
 		return subjectsPage{}, err
 	}
 	answer, err := refusedOn(kv, []string{subject}, func() (*nats.Msg, error) {
-		return kv.streams.Conn().RequestWithContext(ctx, subject, request)
+		attempt := bank.RawAttempt(CallerKV, subject)
+		answer, err := kv.streams.Conn().RequestWithContext(ctx, subject, request)
+		if err != nil {
+			attempt.Refused(err)
+			return nil, err
+		}
+		attempt.Answered(answer.Data, answer.Header)
+		return answer, nil
 	})
 	if err != nil {
 		return subjectsPage{}, Reconnecting(err)

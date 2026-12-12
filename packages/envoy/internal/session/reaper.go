@@ -236,8 +236,15 @@ func (r *SessionRegistry) deleteGone(ctx context.Context, candidate goneCandidat
 		}
 		revision = judged
 	}
-	_, answered, err := bus.BoundedOn(ctx, kv, func() (struct{}, error) {
-		return struct{}{}, kv.DeleteWithin(ctx, candidate.sessionID, jetstream.LastRevision(revision))
+	_, answered, err := bus.BoundedOn(ctx, kv, func() (result struct{}, nativeErr error) {
+		if settled := r.nativeSettled; settled != nil {
+			defer func() { settled(nativeErr) }()
+		}
+		nativeErr = kv.DeleteWithin(ctx, candidate.sessionID, jetstream.LastRevision(revision))
+		if nativeErr == nil {
+			r.lifecycle.ended(EndReaped)
+		}
+		return result, nativeErr
 	})
 	if !answered {
 		return false, fmt.Errorf("delete session %s's record at revision %d: %w", candidate.sessionID, revision, err)

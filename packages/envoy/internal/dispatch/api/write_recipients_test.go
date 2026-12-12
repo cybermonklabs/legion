@@ -315,6 +315,7 @@ func (p *recipientPublisher) WindowUntil(func() time.Time) bus.Sender { return p
 func (p *recipientPublisher) Connected() bool                         { return true }
 func (p *recipientPublisher) ConnectionChanged() <-chan struct{}      { return p.changed }
 func (p *recipientPublisher) Probe(time.Duration) error               { return nil }
+func (*recipientPublisher) ObservePublishes(bus.PublishObserver)      {}
 func (p *recipientPublisher) record(subject string, item contracts.Envelope) <-chan error {
 	p.mu.Lock()
 	p.subjects[item.SourceEventID] = append(p.subjects[item.SourceEventID], subject)

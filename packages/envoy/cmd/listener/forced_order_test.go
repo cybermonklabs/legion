@@ -314,7 +314,7 @@ func TestForcedOrderARebuildAfterTheDurablesRemovalUnderAHeldWriteDeliversEveryM
 			t.Fatalf("remove %s: %v", physical, err)
 		}
 		received := make(chan *natsgo.Msg, 4*durableMessages)
-		probe := func() error { return durableProbe(context.Background(), r.client, r.durable) }
+		probe := func() error { return durableProbe(context.Background(), r.client, r.durable, nil) }
 		r.createAfterTheHeldWrite(t, held, func() error {
 			return rebuildListenerDependencies(context.Background(), r.client, nil, probe, r.durable, func(msg *natsgo.Msg) { received <- msg }, nil, nil)
 		})

@@ -51,6 +51,9 @@ func isLegionHandoffSubject(subject string) bool {
 // registry for the role's newest session. The check runs only if the role's project answers. A
 // false result stops the hand-off. The publish route uses it to confirm from the buckets' stream
 // leaders that the role still has no live holder (roleSend.missConfirmed).
+// publishing, where set, is called just before the hand-off's publish, once every check above
+// passed: a request's hand-off marks there that it reached its producer's publish
+// (handOffForRequest, requestRecord.publishing). A hand-off that publishes nothing never calls it.
 type legionHandoffTarget struct {
 	envelope    contracts.Envelope
 	session     string
@@ -58,6 +61,7 @@ type legionHandoffTarget struct {
 	stampSender bool
 	optedOut    bool
 	confirmMiss func() bool
+	publishing  func()
 }
 
 // legionHandoff hands a stopped Legion agent's message to its daemon. A nil one hands nothing off.
@@ -203,6 +207,9 @@ func (h *legionHandoff) handOffToLegion(ctx context.Context, target legionHandof
 	}
 	subject := listenerwire.LegionHandoffSubject(agent.LegionProject, agent.SessionID)
 	msgID := "legion.handoff." + handoff.Envelope.DedupeKey + ":" + subject
+	if target.publishing != nil {
+		target.publishing()
+	}
 	ack, err := publishPastInProcess(ctx, clock.Real(), func() (bus.StoredAck, error) {
 		return h.client.PublishRetained(ctx, subject, data, msgID)
 	})
@@ -244,6 +251,7 @@ func (h *legionHandoff) mayHandOff(target legionHandoffTarget) bool {
 // its own publish refused so.
 func (h *legionHandoff) handOffForRequest(ctx context.Context, target legionHandoffTarget, record *requestRecord, sender requestSender, item *contracts.Envelope) (handed *legionHandedOff, duplicate bool, err error) {
 	target.envelope = *item
+	target.publishing = record.publishing
 	handed, err = h.handOffToLegion(ctx, target)
 	if err != nil {
 		record.charge.published(bus.StoredAck{}, err)
@@ -296,7 +304,10 @@ func handedOffSendResponse(item contracts.Envelope, expectsReply json.RawMessage
 // 1 under storedCopyUnreadablePrefix. After a resend (bus.StoredAck.Resent) the copy may be this
 // request's own, so that error is bus.ErrUnacknowledged too (mayBeOwnUnread), and the 503 says
 // maybe_stored. Each route marks the sender's charge for the hand-off by the stream's verdict on
-// its publish, as publishHeld marks a send's own (senderCharge.published).
+// its publish, as publishHeld marks a send's own (senderCharge.published). The copy read back
+// decides the duplicate verdict's record as publishHeld's read does: the request's own event_id
+// (requestSender's eventID) is a record of this request (bus.LogicalPublish.StoredCopy), and
+// another's copy, or a read that failed, is none.
 func answerHandedOff(ctx context.Context, reader storedReader, record *requestRecord, sender requestSender, handed *legionHandedOff, item *contracts.Envelope) (duplicate bool, err error) {
 	if !handed.ack.Duplicate {
 		*item = handed.Envelope
@@ -304,11 +315,13 @@ func answerHandedOff(ctx context.Context, reader storedReader, record *requestRe
 	}
 	held, _, err := storedCopy(ctx, handoffCopies{reader}, handed.subject, handed.Envelope, handed.ack.Sequence)
 	if err != nil {
+		record.publication.ReadBackFailed(handed.subject, handed.ack.Sequence)
 		if handed.ack.Resent {
 			return false, mayBeOwnUnread{err}
 		}
 		return false, err
 	}
+	record.publication.StoredCopy(handed.subject, handed.ack.Sequence, held.EventID, sender.eventID)
 	*item = handed.Envelope
 	return record.answerStored(item, held, sender), nil
 }

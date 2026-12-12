@@ -54,10 +54,21 @@ type keyRefusal struct {
 // clientRequester is a consumernames.Requester over the client's confirmed requests, so a read
 // or write of the selection bucket the connection's user may not make returns ErrPublishDenied
 // at once.
+//
+// Each request of the selection store is one operation of the caller kv. A read, a stream message
+// get, is a raw JetStream API request of kv and an operation of kind api; a write to a key is a
+// publish the bucket's stream acknowledges, no API request (requestConfirmedOn), and an operation
+// of kind publish. Its outcome is what the request returned: its error, or the error its answer
+// carries (operationAnswered).
 type clientRequester struct{ client *Client }
 
-func (r clientRequester) Request(ctx context.Context, msg *nats.Msg) (*nats.Msg, error) {
-	return r.client.requestConfirmedMsg(ctx, msg)
+func (r clientRequester) Request(ctx context.Context, msg *nats.Msg) (reply *nats.Msg, err error) {
+	kind := OperationPublish
+	if apiRequest(msg.Subject) {
+		kind = OperationAPI
+	}
+	defer func() { r.client.apiBank().operationAnswered(CallerKV, kind, reply, err) }()
+	return r.client.requestConfirmedMsg(ctx, CallerKV, msg)
 }
 
 // sessionNamesServer is the session consumers as consumernames.Server.
@@ -647,10 +658,7 @@ func (s *SessionConsumers) SessionConsumerSets(ctx context.Context) (map[string]
 	}
 	sets := map[string][]*jetstream.ConsumerInfo{}
 	err := s.eachListedConsumer(ctx, func(info *jetstream.ConsumerInfo) {
-		if !strings.HasPrefix(info.Name, SessionConsumerNamePrefix+"~") {
-			return
-		}
-		if sessionID := info.Config.Metadata[SessionIDMetadataKey]; sessionID != "" {
+		if sessionID := freshSessionOf(info); sessionID != "" {
 			sets[sessionID] = append(sets[sessionID], info)
 		}
 	})
@@ -658,6 +666,18 @@ func (s *SessionConsumers) SessionConsumerSets(ctx context.Context) (map[string]
 		return nil, err
 	}
 	return sets, nil
+}
+
+// freshSessionOf is the session a session consumer of the fresh mode serves, as its name and its
+// metadata give it: a name of the session family's fresh form (SessionConsumerNamePrefix and '~')
+// and the session its metadata names (SessionIDMetadataKey); "" for any other consumer, one of that
+// form whose metadata names no session among them. SessionConsumerSets lists a session's consumers
+// by it, and IsServiceDurable takes no consumer it names a session for as a service durable.
+func freshSessionOf(info *jetstream.ConsumerInfo) string {
+	if !strings.HasPrefix(info.Name, SessionConsumerNamePrefix+"~") {
+		return ""
+	}
+	return info.Config.Metadata[SessionIDMetadataKey]
 }
 
 // freshList is ListSessionConsumers in the fresh mode: for each session, the consumer of its set

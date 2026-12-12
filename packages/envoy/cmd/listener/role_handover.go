@@ -477,7 +477,7 @@ func handOverDirectFrame(ctx context.Context, cfg listenerDeliveryHandlerConfig,
 	}
 	msgID := handedOverMsgID(successor, handed.EventID)
 	if _, err := publishPastInProcess(ctx, cfg.clk(), func() (bus.StoredAck, error) {
-		return cfg.keepPublish(ctx, handed.Topic, handed, msgID, bus.Keep{})
+		return cfg.keepPublish(ctx, bus.CallerKeptLane, handed.Topic, handed, msgID, bus.Keep{})
 	}); err != nil {
 		return fmt.Errorf("hand %s's message %s over to %s: %w", previous, handed.EventID, successor, err)
 	}

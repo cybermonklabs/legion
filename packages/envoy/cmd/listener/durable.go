@@ -64,6 +64,29 @@ func listenerConsumerAckWait() time.Duration {
 	return wait
 }
 
+// consumerMaxDeliverBuild is a test build's delivery limit of the listener's durable, as
+// strconv.Atoi reads it, which l-v-acks (cmd/dispatch's TestEachAcknowledgementIsCountedWhereItIsSent)
+// sets with -ldflags "-X main.consumerMaxDeliverBuild=3", so a message whose every delivery the
+// listener answers with a NAK reaches the last delivery the limit allows within seconds. It is
+// empty in every other build, whose durables take consumerMaxDeliver.
+var consumerMaxDeliverBuild string
+
+// listenerConsumerMaxDeliver is the MaxDeliver of the listener's durable: consumerMaxDeliverBuild
+// when a build set it, and consumerMaxDeliver otherwise. The create and drift-correction paths
+// stamp it (applyListenerConsumerPolicy), and a delivery's answer reads it to tell the last
+// delivery the limit allows (deliveryMessage.lastDelivery). A build that set it to anything but a
+// positive count is a broken build, and stops.
+func listenerConsumerMaxDeliver() int {
+	if consumerMaxDeliverBuild == "" {
+		return consumerMaxDeliver
+	}
+	limit, err := strconv.Atoi(consumerMaxDeliverBuild)
+	if err != nil || limit <= 0 {
+		panic("main.consumerMaxDeliverBuild is " + strconv.Quote(consumerMaxDeliverBuild) + ", which is no positive count")
+	}
+	return limit
+}
+
 // applyListenerConsumerPolicy stamps the canonical consumer policy onto
 // config. Shared by the create and drift-correction paths so the policy has
 // exactly one definition: the drift correction applies it to a copy of the
@@ -82,7 +105,7 @@ func applyListenerConsumerPolicy(config *nats.ConsumerConfig, subjects []string)
 	config.AckPolicy = nats.AckExplicitPolicy
 	config.AckWait = listenerConsumerAckWait()
 	config.MaxAckPending = consumerMaxAckPending
-	config.MaxDeliver = consumerMaxDeliver
+	config.MaxDeliver = listenerConsumerMaxDeliver()
 	config.InactiveThreshold = consumerInactiveThreshold
 }
 
@@ -432,6 +455,10 @@ const durableProbeConfirm = 250 * time.Millisecond
 // that is load-bearing: a JetStream deadline or a reconnect gap must not count as a probe failure,
 // because the monitor splits its transient and terminal counts on exactly that.
 //
+// The binding-evidence observer captures generation, subscription and metric-clock time before
+// each native read and observes its raw result. It changes no health return or confirming wait;
+// neither an unclassified read error nor an interrupted wait is positive binding evidence.
+//
 // Each read runs under ctx, so the shutdown's cancellation cuts a read the server has not
 // answered rather than leaving it to run out. ctx carries no deadline of its own, so nats.go puts
 // the JetStream handle's 10 s MaxWait (internal/bus/nats.go:247) under it, and a read stays
@@ -446,12 +473,14 @@ const durableProbeConfirm = 250 * time.Millisecond
 // bound, returns whatever the rules above return for it. ctx ending during the confirming wait
 // reports success too: the unbound read was never confirmed, and an unconfirmed read is no more a
 // probe failure than an unclassified error is.
-func durableProbe(ctx context.Context, client *bus.Client, consumer string) error {
+func durableProbe(ctx context.Context, client *bus.Client, consumer string, bindings *bindEvidenceHolder) error {
 	for read := range 2 {
 		if read > 0 && clock.Real().Sleep(ctx, durableProbeConfirm) != nil {
 			return nil
 		}
+		evidence := bindings.beginMetricRead(client.SubSubject())
 		info, err := durableInfo(ctx, client, consumer)
+		evidence.settled(info, err, client.SubSubject())
 		if err != nil {
 			if errors.Is(err, nats.ErrConsumerNotFound) {
 				return err

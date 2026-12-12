@@ -114,7 +114,7 @@ func reportFollowedWakes(cfg listenerDeliveryHandlerConfig, message deliveryMess
 	}
 	now := cfg.now()
 	interval := now.Truncate(followedWakeInterval)
-	canRetry := message.metadata != nil && message.metadata.NumDelivered < consumerMaxDeliver
+	canRetry := message.metadata != nil && !message.lastDelivery()
 	var reports errgroup.Group
 	// Set the limit only if there is something to publish or wait for.
 	started := false
@@ -153,7 +153,7 @@ func reportFollowedWakes(cfg listenerDeliveryHandlerConfig, message deliveryMess
 				return nil
 			}
 			if publish {
-				err := storeKeyedWake(context.Background(), cfg.clk(), cfg.client, cfg.logger,
+				err := storeKeyedWake(context.Background(), cfg.clk(), cfg.client, cfg.logger, bus.CallerStoredPublish,
 					wakeReport{Kind: wakeKindFollowed, Session: sessionID, Topic: item.Topic, At: now.UnixMilli()},
 					followedWakeID(sessionID, item.Topic, interval))
 				cfg.followedWakes.finish(key, pending, err)

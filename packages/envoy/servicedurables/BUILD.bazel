@@ -1,0 +1,16 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "servicedurables",
+    srcs = ["servicedurables.go"],
+    importpath = "github.com/sjawhar/envoy/servicedurables",
+    visibility = ["//visibility:public"],
+)
+
+go_test(
+    name = "servicedurables_test",
+    srcs = ["servicedurables_test.go"],
+    # TestTheServiceDurableValuesAreTheDocsList reads the table of docs/architecture.md.
+    data = ["//packages/envoy:docs/architecture.md"],  # keep
+    embed = [":servicedurables"],
+)

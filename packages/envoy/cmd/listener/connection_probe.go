@@ -49,11 +49,13 @@ const connectionProbeTimeout = 1 * time.Second
 // session's owning listener relays its consumer's messages, and reports whether the session is
 // connected. The request is one core NATS request bounded by connectionProbeTimeout on c within
 // ctx (bus.Client.RequestCore), carrying bus.ConnectionProbeHeader and no body, on a reply subject
-// of its own that names the session (bus.SessionReplySubject under a new inbox of the client's
-// connection, which an edge listener names under its machine's prefix), so its answer never
-// reaches the relay's reply handler, and a session on its own grant (natsgrant.Session), which
-// publishes bus.SessionReplies, its replies under its own id alone, in place of every _INBOX.
-// subject, answers it.
+// of its own that names the session: bus.SessionReplySubject under a new session reply inbox of
+// the listener cfg configures (listenerDeliveryHandlerConfig.sessionReplyInbox), never under the
+// inbox prefix of client's connection. So its answer never reaches the relay's reply handler,
+// whose inbox is another, and a session on its own grant (natsgrant.Session), which publishes
+// bus.SessionReplies, its replies under its own id alone, in place of every _INBOX. subject,
+// answers it. An edge listener's probe asks under its machine's receipt family, which its grant
+// subscribes (natsgrant.Edge).
 //
 // Only NATS's no-responders status (nats.ErrNoResponders) is stopped: no subscription on this
 // server's cluster holds the subject, which is what a plugin whose connection closed leaves. A
@@ -70,10 +72,10 @@ const connectionProbeTimeout = 1 * time.Second
 // A fake's context reports its parent's deadline and none of its own, and RequestCore bounds a
 // ctx that reports none by a wait of its own on the wall clock (storedMessageWait), which this
 // probe reads as connected too; such a test gives ctx a parent that reports a deadline.
-func probeSessionConnection(ctx context.Context, c clock.Clock, client *bus.Client, sessionID string, logger *logging.Logger) bool {
+func probeSessionConnection(ctx context.Context, c clock.Clock, client *bus.Client, cfg *listenerDeliveryHandlerConfig, sessionID string, logger *logging.Logger) bool {
 	probeCtx, cancel := c.WithTimeout(ctx, sendRequestBound(connectionProbeTimeout))
 	defer cancel()
-	reply := bus.SessionReplySubject(client.Connection().NewInbox(), sessionID)
+	reply := bus.SessionReplySubject(cfg.sessionReplyInbox(), sessionID)
 	_, err := client.RequestCore(probeCtx, bus.DeliverSubject(sessionID), reply, nats.Header{bus.ConnectionProbeHeader: []string{"1"}})
 	switch {
 	case err == nil, errors.Is(err, context.DeadlineExceeded):
