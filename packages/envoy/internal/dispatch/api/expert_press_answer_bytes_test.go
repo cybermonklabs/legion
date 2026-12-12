@@ -15,8 +15,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// The pre-change trace's response_body values, including their final newlines.
-// Only the generated UUID and timestamp strings are marked for substitution.
+// The pre-change trace's response_body values, including their final newlines, with the write's
+// recipients after the last member of each write's answer (write_recipients), which every write's
+// answer carries (write_recipients.go). Only the generated UUID and timestamp strings are marked
+// for substitution.
 //
 //go:embed testdata/expert_press_baseline.json
 var expertPressBaselineJSON []byte

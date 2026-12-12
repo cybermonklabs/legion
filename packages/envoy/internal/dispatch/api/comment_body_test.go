@@ -1,6 +1,7 @@
 package api
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -25,8 +26,8 @@ import (
 	"github.com/sjawhar/envoy/lockwaittest"
 )
 
-// commentBodyAnswer is a 200 of GET or PUT /api/v2/comments/{id}/body, its ETag and the revision
-// that tag names. It holds the answer to what the comment's body and its block index decide: the
+// commentBodyAnswer is a 200 of GET /api/v2/comments/{id}/body, its ETag and the revision that
+// tag names. It holds the answer to what the comment's body and its block index decide: the
 // members id, body, indexed and blocks and no other, each block's id, from, to and text and no
 // other - no embedding, graph node, ref or changed time - and each block's text the body's from
 // to to, in UTF-16 code units; and the ETag to the answer's own strong tag,
@@ -34,12 +35,49 @@ import (
 // (commentBodyV2.etag), so the tag covers every member the answer holds.
 func commentBodyAnswer(t *testing.T, step string, response *httptest.ResponseRecorder) (commentBodyV2, string, int) {
 	t.Helper()
+	return requireCommentBodyAnswer(t, step, response, false)
+}
+
+// commentBodySaveAnswer is a 200 of PUT /api/v2/comments/{id}/body, its ETag and the revision that
+// tag names: what GET answers once the edit is written, held as commentBodyAnswer holds it, with
+// the write's recipients after its last member, which every write's answer carries
+// (write_recipients.go) and the route's OpenAPI answer, CommentBodyV2, declares. So it holds the
+// members id, body, indexed, blocks and write_recipients and no other, write_recipients holds
+// known, items and event_ids and no other member, and the ETag is the read's tag, which covers
+// every member but write_recipients: who the write reaches is no part of the body.
+func commentBodySaveAnswer(t *testing.T, step string, response *httptest.ResponseRecorder) (commentBodyV2, string, int) {
+	t.Helper()
+	return requireCommentBodyAnswer(t, step, response, true)
+}
+
+// requireCommentBodyAnswer holds response to commentBodyAnswer's rules, or where write is true to
+// commentBodySaveAnswer's, and answers the answer, its ETag and the revision that tag names.
+func requireCommentBodyAnswer(t *testing.T, step string, response *httptest.ResponseRecorder, write bool) (commentBodyV2, string, int) {
+	t.Helper()
 	if response.Code != http.StatusOK {
 		t.Fatalf("%s: status=%d body=%s", step, response.Code, response.Body.String())
 	}
 	all := decodeBody[map[string]json.RawMessage](t, response)
-	if keys := slices.Sorted(maps.Keys(all)); !slices.Equal(keys, []string{"blocks", "body", "id", "indexed"}) {
-		t.Fatalf("%s: the answer holds the members %v, want blocks, body, id and indexed: %s", step, keys, response.Body.String())
+	want, named := []string{"blocks", "body", "id", "indexed"}, "blocks, body, id and indexed"
+	if write {
+		want, named = append(want, "write_recipients"), "blocks, body, id, indexed and write_recipients"
+	}
+	if keys := slices.Sorted(maps.Keys(all)); !slices.Equal(keys, want) {
+		t.Fatalf("%s: the answer holds the members %v, want %s: %s", step, keys, named, response.Body.String())
+	}
+	if write {
+		var recipients map[string]json.RawMessage
+		if err := json.Unmarshal(all["write_recipients"], &recipients); err != nil {
+			t.Fatalf("%s: write_recipients is no object (%v): %s", step, err, response.Body.String())
+		}
+		if keys := slices.Sorted(maps.Keys(recipients)); !slices.Equal(keys, []string{"event_ids", "items", "known"}) {
+			t.Fatalf("%s: write_recipients holds the members %v, want event_ids, items and known: %s", step, keys, response.Body.String())
+		}
+		decoder := json.NewDecoder(bytes.NewReader(all["write_recipients"]))
+		decoder.DisallowUnknownFields()
+		if err := decoder.Decode(new(model.WriteRecipients)); err != nil {
+			t.Fatalf("%s: write_recipients is not a WriteRecipients (%v): %s", step, err, response.Body.String())
+		}
 	}
 	members := decodeBody[struct {
 		Blocks []map[string]json.RawMessage `json:"blocks"`
@@ -186,7 +224,7 @@ func TestCommentBodyPutAtItsETagKeepsTheCarriedBlocksAndTheirLinks(t *testing.T)
 	response := putCommentBody(t, handler, comment.ID, []string{etag}, map[string]any{
 		"body": saved, "blocks": carriedBlocks("b1", 0, "b3", 8, "b2", 16),
 	})
-	written, writtenETag, writtenRevision := commentBodyAnswer(t, "PUT at "+etag, response)
+	written, writtenETag, writtenRevision := commentBodySaveAnswer(t, "PUT at "+etag, response)
 	if written.ID != comment.ID || written.Body != saved || writtenRevision != 2 {
 		t.Fatalf("the save answers comment %s's body %q under ETag %s, want comment %s's %q at revision 2", written.ID, written.Body, writtenETag, comment.ID, saved)
 	}
@@ -247,7 +285,7 @@ func TestCommentBodyReadIsItsOwnValidator(t *testing.T) {
 	}
 
 	const saved = "Alpha.\n\nBeta, saved."
-	commentBodyAnswer(t, "the save", putCommentBody(t, handler, comment.ID, []string{etag}, map[string]any{"body": saved}))
+	commentBodySaveAnswer(t, "the save", putCommentBody(t, handler, comment.ID, []string{etag}, map[string]any{"body": saved}))
 	again, moved, _ := commentBodyAnswer(t, "the read naming the tag from before the save", commentBodyGet(t, handler, comment.ID, etag, false))
 	if moved == etag || again.Body != saved {
 		t.Fatalf("the read naming %s after the save answers %q under %s, want the saved %q under a new tag", etag, again.Body, moved, saved)
@@ -267,7 +305,7 @@ func TestCommentBodyPutAtAStaleETagIsRefusedAndChangesNothing(t *testing.T) {
 	comment := createThreadComment(t, handler, issue.Key, map[string]any{"body": "Alpha.\n\nBeta."}, "alice")
 	_, read := commentBodyRead(t, handler, comment.ID)
 
-	_, current, _ := commentBodyAnswer(t, "the other tab's save", putCommentBody(t, handler, comment.ID, []string{read}, map[string]any{
+	_, current, _ := commentBodySaveAnswer(t, "the other tab's save", putCommentBody(t, handler, comment.ID, []string{read}, map[string]any{
 		"body": "Alpha.\n\nBeta, reworded.", "blocks": carriedBlocks("b1", 0, "b2", 8),
 	}))
 	if current == read {
@@ -481,7 +519,7 @@ func TestCommentBodyTwoPutsAtOneETagWriteOnlyOne(t *testing.T) {
 		response := awaitResponse(t, responses)
 		switch response.Code {
 		case http.StatusOK:
-			answer, _, _ := commentBodyAnswer(t, "the save written", response)
+			answer, _, _ := commentBodySaveAnswer(t, "the save written", response)
 			if written != "" {
 				t.Fatalf("both saves at ETag %s were written: %q, then %q", read, written, answer.Body)
 			}
@@ -696,7 +734,7 @@ func TestCommentBodyPutOfTheStoredBodyWritesNothing(t *testing.T) {
 		{"with its current blocks", map[string]any{"body": read.Body, "blocks": carriedBlocks("b1", 0, "b2", 8)}},
 	} {
 		step := "PUT of the stored body " + unchanged.name
-		answer, answerETag, _ := commentBodyAnswer(t, step, putCommentBody(t, handler, comment.ID, []string{etag}, unchanged.input))
+		answer, answerETag, _ := commentBodySaveAnswer(t, step, putCommentBody(t, handler, comment.ID, []string{etag}, unchanged.input))
 		if answerETag != etag || answer.Body != read.Body || describeBodyBlocks(answer.Blocks) != describeBodyBlocks(read.Blocks) {
 			t.Fatalf("%s answers %q under %s with %s, want the read's %q under %s with %s", step, answer.Body, answerETag,
 				describeBodyBlocks(answer.Blocks), read.Body, etag, describeBodyBlocks(read.Blocks))
