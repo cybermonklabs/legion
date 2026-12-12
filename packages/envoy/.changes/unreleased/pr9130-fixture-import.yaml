@@ -7,7 +7,7 @@ body: |-
   reads and downloads return the same refusal when Markdown and bytes are absent, even when a
   metadata hash remains. Document sockets refuse admission with HTTP 409 before upgrading.
   Metadata and recorded-empty bodies remain readable; byte-less non-document files retain their
-  existing file-store errors. The operator README documents the distinction.
+  existing file-store errors.
   A fixture issue-create hook creates an empty primary scaffold with its mapped UUID and source
   provenance at its first graph node insertion; the existing artifact importer then replaces only
   its pristine version history. The issue retains the caller's attribution and ordinary creation
