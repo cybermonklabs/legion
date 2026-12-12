@@ -65,7 +65,9 @@ daemon_go_main() {
   if [ "$(jq -r '.nats' "$config")" = true ]; then
     package_parallel=(-p 1)
     GOBIN="$scratch/bin" go install github.com/nats-io/nats-server/v2@v2.15.3
-    "$scratch/bin/nats-server" -js -a 127.0.0.1 -p -1 -m -1 -sd "$scratch/nats" >"$out/nats.log" 2>&1 &
+    # Create the log in the parent before a readiness read can race the background redirection.
+    : >"$out/nats.log"
+    "$scratch/bin/nats-server" -js -a 127.0.0.1 -p -1 -m -1 -sd "$scratch/nats" >>"$out/nats.log" 2>&1 &
     nats_pid=$!
     for _ in {1..120}; do
       if grep -q 'Server is ready' "$out/nats.log"; then break; fi

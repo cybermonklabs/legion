@@ -26,6 +26,7 @@ The checkout is a full clone with `origin/main` available.
 `--race` enables the Go race detector; it is off by default.
 The runner enables cgo for Go tests.
 When NATS is enabled, the runner passes `-p 1` to each Go test step because packages share one server.
+When NATS is enabled, the runner creates the server's log before it starts the server in the background, so its readiness check never reads a missing file.
 `--patch <file>` applies a patch to the selected commit before the tests.
 `--env LEGION_NAME=value` exports a value to each step and records it in `run.json`.
 Do not pass credentials through `--env`.
