@@ -54,6 +54,8 @@ var keyTable = []Key{
 	// The migration lock's number is arbitrary and fixed: all daemons must agree.
 	{&keyData{id: 9, name: "migrate", label: "migrate", form: oneFixed, namespace: "1208001", scope: transaction, mode: exclusive, sql: takeMigrate}},
 	{&keyData{id: 10, name: "leader", label: "leader", form: twoKey, namespace: "1208002", scope: transaction, mode: sharedAndExclusive, sql: takeLeader}},
+	// An engine key's lock: the namespace is fixed, the second half the key's text form.
+	{&keyData{id: 11, name: "engine", label: "engine", form: twoKey, namespace: "1208003", scope: transaction, mode: exclusive, sql: takeEngine}},
 }
 
 var (
@@ -67,6 +69,7 @@ var (
 	KeyDaemon             = keyTable[7]
 	KeyMigrate            = keyTable[8]
 	KeyLeader             = keyTable[9]
+	KeyEngine             = keyTable[10]
 )
 
 // Keys returns a copy of the complete registry.
