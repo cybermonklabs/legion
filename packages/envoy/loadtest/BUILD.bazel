@@ -372,7 +372,7 @@ harness_test(
         ":common_scripts",
         "//scripts/e2e/lib:reads_envoy_loadtest",
     ],
-    deadline = "LEGION_PROOF_DEADLINE_MS",
+    deadline_variable = "LEGION_PROOF_DEADLINE_MS",
     parts = "--parts",
     shard_count = 4,
     tags = [
