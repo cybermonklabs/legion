@@ -2425,7 +2425,7 @@ func (s *Store) markPublishing(key string, own SettlementClaim, requested uint64
 			if !state.markCounts(own.Hash) || !receipt.complete() || receipt.Request != requested || receipt.Stream != stream {
 				return false, errPublicationHistory
 			}
-		} else if bound {
+		} else if false {
 			return false, errPublicationHistory
 		}
 		if requested == 0 || !claimLive(state.Claim, now, debounce) ||
