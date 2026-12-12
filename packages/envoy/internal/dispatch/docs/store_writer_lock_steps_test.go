@@ -14,6 +14,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -633,10 +634,11 @@ func docsGraphOpenStep(document bool) docsStep {
 }
 
 // readyGraphOpen names the existing rows this fixture's open takes. Each settlement claims
-// copied_from for every indexed ask block, even a block that is no copy; its other node heads
-// are new and invisible to rowsLocked. The tick's fixture has no gate yet, so seed its lock
-// target too: without it, the open's insert is invisible to that row check.
-func (r *docsWriterRig) readyGraphOpen(t *testing.T, ctx context.Context, document string) []docsRowLock {
+// copied_from for every indexed ask block, even a block that is no copy; nodes names the
+// additional heads a writer takes, such as the blocks it changes or deletes and the ask whose
+// state it writes. New heads are invisible to rowsLocked. The tick's fixture has no gate yet,
+// so seed its lock target too: without it, the open's insert is invisible to that row check.
+func (r *docsWriterRig) readyGraphOpen(t *testing.T, ctx context.Context, document string, nodes ...store.GraphNode) []docsRowLock {
 	t.Helper()
 	if _, err := r.database.Pool.Exec(ctx, `
 		insert into graph_document_gates (document_id)
@@ -645,14 +647,22 @@ func (r *docsWriterRig) readyGraphOpen(t *testing.T, ctx context.Context, docume
 	`, document); err != nil {
 		t.Fatalf("ready the graph gate of %s: %v", document, err)
 	}
+	kinds, ids := make([]string, len(nodes)), make([]string, len(nodes))
+	for index, node := range nodes {
+		kinds[index], ids[index] = node.Kind, node.ID
+	}
 	rows, err := r.database.Pool.Query(ctx, `
 		select 'graph_document_gates', ref_key from artifacts where id = $1::uuid
 		union all
 		select 'graph_node_heads', h.kind || ', ' || h.id
 		from document_blocks b join graph_node_heads h on h.kind = b.node_kind and h.id = b.node_address
 		where b.artifact_id = $1::uuid and b.type = 'ask'
+		union
+		select 'graph_node_heads', h.kind || ', ' || h.id
+		from unnest($2::text[], $3::text[]) n(kind, id)
+		join graph_node_heads h on h.kind = n.kind and h.id = n.id
 		order by 1, 2
-	`, document)
+	`, document, kinds, ids)
 	if err != nil {
 		t.Fatalf("read the graph open's lock targets for %s: %v", document, err)
 	}
@@ -665,6 +675,24 @@ func (r *docsWriterRig) readyGraphOpen(t *testing.T, ctx context.Context, docume
 		t.Fatalf("read the graph open's lock targets for %s: %v", document, err)
 	}
 	return locked
+}
+
+// blockGraphNodes names the block heads of the fixture subtree a writer changes or deletes.
+// It walks only that subtree, not every block the document holds.
+func (r *docsWriterRig) blockGraphNodes(t *testing.T, ctx context.Context, document string, root *pmdoc.Node) []store.GraphNode {
+	t.Helper()
+	var refKey string
+	if err := r.database.Pool.QueryRow(ctx, `select ref_key from artifacts where id = $1::uuid`, document).Scan(&refKey); err != nil {
+		t.Fatalf("read the graph address of document %s: %v", document, err)
+	}
+	var nodes []store.GraphNode
+	pmdoc.Walk(root, func(node *pmdoc.Node) bool {
+		if id := node.ID(); id != "" {
+			nodes = append(nodes, store.GraphNode{Kind: refs.BlockNodeKind, ID: refs.BlockAddress(refKey, id)})
+		}
+		return true
+	})
+	return nodes
 }
 
 // settlementFenceStep is the document's fence row, which a settlement takes after its graph

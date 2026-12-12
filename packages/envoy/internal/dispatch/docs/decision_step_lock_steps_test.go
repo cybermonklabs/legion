@@ -47,6 +47,12 @@ import (
 // insert takes the row, and its block index writes the document's block nodes, rows and tuples
 // after it. A step whose table the path wrote at an earlier step is held by a gate
 // (gatedDocsWrites).
+//
+// Neither path enables a graph transaction here: the conversion uses joinAtOnce, whose ledger
+// runs each write immediately and has no writer to enable in runQueue; the catch-up uses its own
+// tracked transaction without a queued ledger. Neither takes graph_document_gates or
+// graph_node_heads. The conversion therefore keeps both version fences below, with the decisions
+// document's complete version write before the spec's fence, and no graph-open step at either.
 func TestTheDecisionsStepsWritersTakeTheStoreLockOrder(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
