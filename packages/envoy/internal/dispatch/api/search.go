@@ -1086,7 +1086,7 @@ var searchWindowLimit = "limit " + strconv.Itoa(searchWindowCandidates)
 //     costing after a pooled statement is cached. A generic plan can replace an
 //     ordered HNSW walk with a project scan and sort from its sixth execution.
 //
-// Searches and related-item checks apply these settings through beginSearchRead and beginMeaningScan.
+// Meaning searches and related-item checks open their transactions through beginMeaningScan.
 var searchMeaningScan = []string{
 	searchClientConnectionCheck,
 	`set local hnsw.ef_search = 400`,
@@ -1243,11 +1243,11 @@ func searchFailed(ctx context.Context, err error) error {
 	return fmt.Errorf("dispatch search: %w: %w", errSearchTimedOut, err)
 }
 
-// beginMeaningScan opens a bounded read transaction for the related-item checks in
-// relatedMeaningSearch and relatedOtherProjects, with searchMeaningScan's settings.
-func (s *server) beginMeaningScan(ctx context.Context) (pgx.Tx, error) {
+// beginMeaningScan opens a bounded meaning transaction for search and related-item checks.
+// present is true for a search of the present that runs a BM25 read before the meaning statement.
+func (s *server) beginMeaningScan(ctx context.Context, present bool) (pgx.Tx, error) {
 	bound, _ := s.searchBounds(ctx)
-	return s.beginSearchScan(ctx, searchMeaningScan, bound)
+	return s.beginSearchRead(ctx, searchMeaningScan, bound, present)
 }
 
 // beginSearchRead applies BM25's settings only to a search of the present. For an unfiltered,
@@ -3094,7 +3094,7 @@ func (s *server) runKeywordSearch(ctx context.Context, parameters searchParamete
 // parameter compose. A search at a cut runs meaningStatementAtACut's statement, of one shape for
 // each answer of searchParameters.ranksFirstAtACut and held to those same kinds.
 //
-// The meaning statement runs with searchMeaningScan's settings (beginSearchRead), under the
+// The meaning statement runs with searchMeaningScan's settings (beginMeaningScan), under the
 // bound searchBounds gives it, which it carries where Postgres ended it (searchEndedAt). It
 // returns a statement cancellation to its caller, which can serve marked keyword results for a
 // statement timeout and otherwise leaves the error unchanged.
@@ -3104,7 +3104,7 @@ func (s *server) runMeaningSearch(ctx context.Context, parameters searchParamete
 	}
 	started := time.Now()
 	bound, _ := s.searchBounds(ctx)
-	tx, err := s.beginSearchRead(ctx, searchMeaningScan, bound, parameters.versions == nil)
+	tx, err := s.beginMeaningScan(ctx, parameters.versions == nil)
 	if err != nil {
 		return displaymodel.SearchResponse{}, searchEndedAt(err, bound)
 	}

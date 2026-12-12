@@ -248,6 +248,9 @@ func TestBM25FreshAndSpilledDocumentLengths(t *testing.T) {
 	if spilledDiff := math.Abs(a.index - a.fallback); spilledDiff > 1e-6 {
 		t.Fatalf("spilled index and fallback differ by %g: %v", spilledDiff, a)
 	}
+	if a.fallback != b.fallback {
+		t.Fatalf("text scores of identical rows differ: %v", before)
+	}
 	if diff < 0.005 || diff > 0.05 {
 		t.Fatalf("expected percent-level fresh versus spilled index difference: %v", before)
 	}
