@@ -776,6 +776,7 @@ job_steps_test(
         ":action_install_omp",
         ":action_setup_bun",
         "//:.github/docker/browser.Dockerfile",
+        "//:bun_install_inputs",
         "//.github/scripts:ci-fault-proxy.py",
         "//.github/scripts:ci-log-guard.sh",
         "//.github/scripts:ci-retry.sh",

@@ -79,10 +79,11 @@ as every other step that runs release-push.sh carries it
 (.github/ci-notes/release.md#the-release-jobs-budgets). This is a budget charge, not seven observed fetches.
 132 + 1075 + 3325 = 4532 s -> 76 min is the step's own retry arithmetic; inside `lint`'s
 30-minute `main` limit (`.github/ci-budgets.md#the-budgets-note`), the step takes its floor, above
-the 7 minutes that fit: its 7-day maximum of 721 s (job 145092780015) plus the 188.9 s ladder of a
-Go module download -> 16 minutes.
-Main's #7133 queues the step's script in the harness pool, so those 16 minutes are the pool
-entry's own bound, `start --minutes 16`, which bounds the script from its own start as a step's
+the 7 minutes that fit: its 7-day maximum of 1095.1 s (job 150503871441, the lint job of run
+48932021712, on `main`'s tree after #7574) plus the 188.9 s ladder of a Go module download ->
+22 minutes.
+Main's #7133 queues the step's script in the harness pool, so those 22 minutes are the pool
+entry's own bound, `start --minutes 22`, which bounds the script from its own start as a step's
 `timeout-minutes` bounded the step; the step only queues it and carries no limit of its own.
 
 ## The version-path check and its two runs of release-push.sh

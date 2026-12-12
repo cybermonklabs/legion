@@ -542,9 +542,9 @@ jobs:
         if: inputs.changes-result != 'success' || inputs.go_notices == 'true'
         # why: .github/ci-notes/ci-job-lint.md#the-notices-step-whose-script-the-gate-does-not-read
         # The entry's own bound, the pool's `--minutes`: 132 + 1075 + 3325 = 4532 s -> 76 min.
-        # Its floor: 7-day max 721 s (job 145092780015) + ladder 188.9 s -> 16 min, above the 7 min
+        # Its floor: 7-day max 1095.1 s (job 150503871441) + ladder 188.9 s -> 22 min, above the 7 min
         # other work 1348 s (run 46694859222) leaves.
-        run: .github/scripts/harness-pool.sh start --minutes 16 go-release-notices .github/scripts/go-release-notices.sh "$RUNNER_TEMP/notices"
+        run: .github/scripts/harness-pool.sh start --minutes 22 go-release-notices .github/scripts/go-release-notices.sh "$RUNNER_TEMP/notices"
 
       # After the go-notices restore, which runs right after setup-go: it runs `go list -deps
       # ./cmd/legion` in packages/daemon for each target .github/go-release-targets.json lists for
