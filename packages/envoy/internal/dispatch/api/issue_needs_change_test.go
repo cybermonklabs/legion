@@ -97,9 +97,9 @@ func TestANeedsChangeThatChangesNoLinkAppendsNoEvent(t *testing.T) {
 }
 
 // Each refusal of a write of needs_add or needs_remove leaves the issue's links and its
-// last_seq as they were: blocked_by beside either member, a key in both, more than 20 keys in one
-// member, a merge that would leave more than 20 links, the issue itself, a key no issue holds, a
-// key that would make the issue wait on itself, a closed issue, and either member in the
+// last_seq as they were: needs or blocked_by beside either member, a key in both, more than 20
+// keys in one member, a merge that would leave more than 20 links, the issue itself, a key no issue
+// holds, a key that would make the issue wait on itself, a closed issue, and either member in the
 // status-change form of PATCH /api/v2/issues/{key}.
 func TestEachRefusalOfANeedsChangeLeavesTheLinksAndTheSequenceAsTheyWere(t *testing.T) {
 	t.Parallel()
@@ -135,6 +135,16 @@ func TestEachRefusalOfANeedsChangeLeavesTheLinksAndTheSequenceAsTheyWere(t *test
 			name: "blocked_by beside needs_remove", version: "v1", subject: subject,
 			body:   map[string]any{"blocked_by": []string{keys[1]}, "needs_remove": []string{keys[0]}},
 			status: http.StatusBadRequest, code: "BLOCKED_BY_INPUT", text: "blocked_by cannot be set beside needs_add or needs_remove",
+		},
+		{
+			name: "needs beside needs_add", version: "v1", subject: subject,
+			body:   map[string]any{"needs": []string{keys[1]}, "needs_add": []string{keys[2]}},
+			status: http.StatusBadRequest, code: "BLOCKED_BY_INPUT", text: "needs cannot be set beside needs_add or needs_remove",
+		},
+		{
+			name: "needs beside needs_remove, on v2", version: "v2", subject: subject,
+			body:   map[string]any{"needs": []string{keys[1]}, "needs_remove": []string{keys[0]}},
+			status: http.StatusBadRequest, code: "BLOCKED_BY_INPUT", text: "needs cannot be set beside needs_add or needs_remove",
 		},
 		{
 			name: "a key in both members", version: "v1", subject: subject,
@@ -312,6 +322,9 @@ func TestNeedsChangesOfOneIssueAtOnceEachKeepTheirChange(t *testing.T) {
 			t.Errorf("event %d is %s with blocked_by %v and changed %v, want an issue.updated naming blocked_by whose list is %v with one change",
 				event.Seq, event.Type, event.Payload.BlockedBy, event.Payload.Changed, previous)
 		}
+		if event.Payload.Needs == nil || !sameBlockerKeys(*event.Payload.Needs, event.Payload.BlockedBy) {
+			t.Errorf("event %d needs does not carry its blocked_by list %v: %v", event.Seq, event.Payload.BlockedBy, event.Payload.Needs)
+		}
 		previous = event.Payload.BlockedBy
 	}
 	if !sameBlockerKeys(previous, want) {
@@ -319,9 +332,11 @@ func TestNeedsChangesOfOneIssueAtOnceEachKeepTheirChange(t *testing.T) {
 	}
 }
 
-// blockerChangeAnswer is a PATCH's answer as these tests read it: the issue's blocked-by links,
-// its last_seq, and its needs_change member as Dispatch wrote it, empty where it wrote none.
+// blockerChangeAnswer is a PATCH's answer as these tests read it: the issue's dependency list in
+// both members, its last_seq, and its needs_change member as Dispatch wrote it, empty where it
+// wrote none.
 type blockerChangeAnswer struct {
+	Needs       *[]string       `json:"needs"`
 	BlockedBy   []string        `json:"blocked_by"`
 	LastSeq     int             `json:"last_seq"`
 	NeedsChange json.RawMessage `json:"needs_change"`
@@ -332,8 +347,9 @@ type blockerEvent struct {
 	Seq     int    `json:"seq"`
 	Type    string `json:"type"`
 	Payload struct {
-		BlockedBy []string `json:"blocked_by"`
-		Changed   []string `json:"changed"`
+		Needs     *[]string `json:"needs"`
+		BlockedBy []string  `json:"blocked_by"`
+		Changed   []string  `json:"changed"`
 	} `json:"payload"`
 }
 
@@ -373,8 +389,8 @@ func blockerEventsAfter(t *testing.T, handler http.Handler, key string, seq int)
 // sorted order.
 func requireBlockerChange(t *testing.T, what string, answer blockerChangeAnswer, links, added, removed []string) {
 	t.Helper()
-	if !sameBlockerKeys(answer.BlockedBy, links) {
-		t.Errorf("%s answered blocked_by %v, want %v", what, answer.BlockedBy, links)
+	if !sameBlockerKeys(answer.BlockedBy, links) || answer.Needs == nil || !sameBlockerKeys(*answer.Needs, links) {
+		t.Errorf("%s answered needs %v and blocked_by %v, want both %v", what, answer.Needs, answer.BlockedBy, links)
 	}
 	if len(answer.NeedsChange) == 0 {
 		t.Errorf("%s answered no needs_change", what)
@@ -406,9 +422,9 @@ func requireOneBlockerEvent(t *testing.T, handler http.Handler, key string, seq 
 	if len(events) != 1 || events[0].Type != "issue.updated" {
 		t.Fatalf("the events on %s after %d are %+v, want one issue.updated", key, seq, events)
 	}
-	if payload := events[0].Payload; !sameBlockerKeys(payload.BlockedBy, links) || !slices.Contains(payload.Changed, "blocked_by") {
-		t.Errorf("the issue.updated on %s holds blocked_by %v and changed %v, want %v and blocked_by in changed",
-			key, payload.BlockedBy, payload.Changed, links)
+	if payload := events[0].Payload; !sameBlockerKeys(payload.BlockedBy, links) || payload.Needs == nil || !sameBlockerKeys(*payload.Needs, links) || !slices.Contains(payload.Changed, "blocked_by") {
+		t.Errorf("the issue.updated on %s holds needs %v, blocked_by %v and changed %v, want both lists %v and blocked_by in changed",
+			key, payload.Needs, payload.BlockedBy, payload.Changed, links)
 	}
 }
 

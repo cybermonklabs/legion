@@ -256,9 +256,7 @@ const updatedIssue = writeObject({
   due_date: issueFields.due_date,
   labels: issueFields.labels.nullish(),
   blocked_by: issueFields.blocked_by.nullish(),
-  /** The issue's blocked-by links as a Dispatch that names them `needs` answers them, which the
-   *  blocker commands read in place of `blocked_by` where the answer holds it. */
-  needs: z.array(z.string()).nullish(),
+  needs: issueFields.needs.nullish(),
   /** Absent from the answer to a write that names neither `needs_add` nor `needs_remove`, and
    *  from every answer of a Dispatch older than those members, which the blocker commands refuse
    *  (`needsChangeFrom`). */

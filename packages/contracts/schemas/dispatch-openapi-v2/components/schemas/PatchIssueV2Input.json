@@ -120,16 +120,7 @@
         "array"
       ]
     },
-    "needs_add": {
-      "items": {
-        "type": "string"
-      },
-      "type": [
-        "null",
-        "array"
-      ]
-    },
-    "needs_remove": {
+    "needs": {
       "items": {
         "type": "string"
       },
