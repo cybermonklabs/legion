@@ -150,12 +150,11 @@ const XidFaultGap = 20 * time.Millisecond
 // api, delivery and docs window tests are `//go:build !race`, and envoy-go-alone's step "Test
 // the xid window rows, the API's issue-list bound and the auth service's storm, alone" runs them
 // plain (shape and gaps), on a runner nothing else loads; refs' runs plain in a unit leg of
-// envoy-go. envoy-go is among the slow suites the changes job holds back on
-// a pull request: it runs on a merge group (its first attempt only), on a manual dispatch, and on
-// a pull request only while it carries the `lane:envoy_go` label, and only when its
-// filter (envoy_go) selects the change. So the gap bound is judged in the merge queue before
-// every merge, not on every pull-request push. XidTracer.Record judges no gap, so it runs in either
-// build.
+// envoy-go. The slow envoy-go-alone job runs in a merge group (its first attempt only)
+// when Bazel reaches its targets, and on the daily full run, not on a pull request.
+// So those gap bounds are judged in the merge queue before merging a change that reaches them,
+// not on every pull-request push; the fast native unit legs still run on pull requests.
+// XidTracer.Record judges no gap, so it runs in either build.
 func XidJudgesGaps() bool { return XidNoGapJudgment() == "" }
 
 // xidPollInterval is how often the poller reads pg_stat_activity: the plan's 0.5 ms. A poll's own

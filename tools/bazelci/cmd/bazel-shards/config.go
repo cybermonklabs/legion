@@ -23,9 +23,6 @@ func eventScope(event, path string) (only string, deep bool, err error) {
 	if err := json.Unmarshal(raw, &payload); err != nil {
 		return "", false, err
 	}
-	if labels, ok := payload.Inputs["as-pull-request-labels"]; ok && fmt.Sprint(labels) != "" {
-		return "", false, fmt.Errorf("label-based dispatch admission is retired")
-	}
 	if previous, ok := payload.Inputs["two-builds-previous"]; ok && fmt.Sprint(previous) != "" {
 		only = "dispatch-two-builds"
 	}

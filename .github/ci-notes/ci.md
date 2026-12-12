@@ -1945,7 +1945,7 @@ The secrets broker's TypeScript client likewise has no build because its consume
 
 ## Two jobs that call one file
 
-`.github/scripts/check-workflow-files.sh` limits each workflow to 46 unique reusable workflows, including indirect calls, below GitHub's limit of 50.
+`.github/scripts/check-workflow-files.sh` limits each workflow to 45 unique reusable workflows, including indirect calls, below GitHub's limit of 50.
 `ci.yaml` stays within that reusable-workflow limit.
 test and tooling-checks call ci-job-test.yaml,
 pi-legion and pi-legion-build call ci-job-pi-legion.yaml, envoy-infra-go and envoy-infra-build
@@ -2925,7 +2925,7 @@ the slowest package of the race lane - 1773 s of the 1842 s the first step of en
 spent on main at 14d907b6 (job 123461966609) - and sharing a 30-minute step with the other
 five groups left it no headroom: that step died on go test's own deadline at job 123503246603.
 The suite runs whole on every admitted call, in three native `go test -json -race` legs.
-The event and lane-label policy decides admission, not a source-path filter.
+The event policy decides admission, not a source-path filter.
 No Bun: no test file here runs it. It runs under -race because a read that walks a live document without its lock races the room's
 peers, which no ordinary run shows
 (`packages/envoy/internal/dispatch/docs/live_read_race_test.go#TestReadsOfALiveDocumentRunBesideItsPeers`,
@@ -3317,7 +3317,7 @@ says the same): its workflow-level block, which applies to the build (packages: 
 actions: read and checks: write of its ci-ok-report step, and attestations: read for its kept
 step's read of the image's attestations), and the id-token and attestations: write of the block
 its `attest` job declares for itself. Both CI calls skip `attest`,
-whose `if:` requires `inputs.publish && github.event_name != 'merge_group'`
+whose `if:` requires `toJSON(inputs.publish) != 'false' && github.event_name != 'merge_group'`
 (.github/ci-notes/ci-job-worker-image.md#why-a-merge-group-pushes-and-attests-nothing), and,
 passing no `attest_digest`, leaves it empty, so the build job runs.
 

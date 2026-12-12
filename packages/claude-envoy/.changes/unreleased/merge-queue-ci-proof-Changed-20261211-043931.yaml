@@ -1,0 +1,8 @@
+kind: Changed
+body: |-
+    The Legion plugin's retro skill (`skills/legion-retro/SKILL.md`) reads a `ci_check` check whose
+    job runs only in the merge queue, and that has no run at the head, as no pass. It no longer
+    speaks of a job held back without its label.
+time: 2026-12-11T04:39:31Z
+custom:
+    Issue: merge-queue-ci-proof

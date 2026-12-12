@@ -287,53 +287,46 @@ func TestASettlementThatOnlyNamesARunSkippedIsToldAndMovesNothing(t *testing.T) 
 	}
 }
 
-// laneHold is the name of the check run Large PR lanes' hold job, ci-ok, leaves where it skips.
-// GitHub leaves a skipped job's name unevaluated and posts the text inside the delimiters of the
-// job's name expression (.github/workflows/large-pr-lanes.yaml, the name: line of its ci-ok job):
-// on the head dce35fe6 of scratch pull request cybermonklabs/legion#5990, the skipped review run
-// 46121655040 left check run 140907301818 under this name.
+// laneHold is the name of the check run that a review run's hold job, ci-ok, left where it
+// skipped. GitHub leaves a skipped job's name unevaluated and posts the text inside the delimiters
+// of the job's name expression: at head dce35fe6, the skipped review run 46121655040 left check
+// run 140907301818 under this name.
 const laneHold = `github.event.review.state == 'approved' && !github.event.pull_request.draft && contains(github.event.pull_request.labels.*.name, 'large-pr') && (contains(fromJSON('["OWNER","MEMBER","COLLABORATOR"]'), github.event.review.author_association) || github.event.review.user.type == 'Bot') && 'ci-ok' || 'large-pr-lanes (not run)'`
 
-// laneLead is the name of the check run Large PR lanes' lead job leaves where it skips, as laneHold
-// is the hold's: the text inside the delimiters of the job's name expression
-// (.github/workflows/large-pr-lanes.yaml, the name: line of its lead job). The same review run
-// 46121655040 left check run 140907302233 under this name.
+// laneLead is the name of the check run that the same review run's lead job left where it skipped,
+// as laneHold is the hold's: review run 46121655040 left check run 140907302233 under this name.
 const laneLead = `github.event.review.state == 'approved' && !github.event.pull_request.draft && contains(github.event.pull_request.labels.*.name, 'large-pr') && (contains(fromJSON('["OWNER","MEMBER","COLLABORATOR"]'), github.event.review.author_association) || github.event.review.user.type == 'Bot') && 'lead' || 'large-pr-lanes lead (not run)'`
 
-// laneLabel is the name of the check run Large PR label's job leaves where it skips, as laneHold
-// is the hold's: the text inside the delimiters of the job's name expression
-// (.github/workflows/large-pr-label.yaml, the name: of its label job), whose lines GitHub joins
-// with a space, as it folds a `>-` scalar. The job skips at every title or body edit, so the
-// first edit of a labelled pull request, whose push ran the job under the name label, leaves a
-// run under this name new to the head: on scratch pull request cybermonklabs/legion#5990 the
-// edit's run 46120721451 left check run 140904411739 under it.
+// laneLabel is the name of the check run that a label job left where it skipped at a title or body
+// edit, as laneHold is the hold's, with the lines of its `>-` name expression joined by a space,
+// as GitHub folds such a scalar. A push had run the job under the name label, so the first edit
+// after it left a run under this name new to the head: the edit's run 46120721451 left check run
+// 140904411739 under it.
 const laneLabel = `(github.event.action != 'edited' || github.event.changes.base) && (github.event.pull_request.changed_files >= 100 || github.event.pull_request.additions >= 5000 || github.event.pull_request.deletions >= 5000 || contains(github.event.pull_request.labels.*.name, 'large-pr')) && 'label' || 'large-pr-label (not run)'`
 
-// lanesSkipped is the three check runs a Large PR lanes run leaves skipped on the head of a review
-// that is no trusted approval of a large pull request, as the decoder reads them: lead's under
-// laneLead, approval, and the hold's under laneHold, numbered from id. None of them is named lead
-// or ci-ok: review run 46121655040 left these three names and no other.
+// lanesSkipped is the three check runs that review run 46121655040 left skipped, as the decoder
+// reads them: lead's under laneLead, approval, and the hold's under laneHold, numbered from id.
+// None of them is named lead or ci-ok: that run left these three names and no other.
 func lanesSkipped(id int64) []record.AttemptRun {
 	return []record.AttemptRun{skippedRun(laneLead, id), skippedRun("approval", id+1), skippedRun(laneHold, id+2)}
 }
 
-// Every review of a pull request in cybermonklabs/legion starts a Large PR lanes run, and on every
-// review but a trusted approval of a large pull request its three jobs skip: at a head's first
-// review each is a check name new to the head, and at each later review, and each reply to a
-// review thread, a newer run of the same name, so the head settles again (dispatch://INFRA-6293
-// R6). Every title or body edit runs pr-title again (.github/workflows/pr-title.yaml) and skips
-// the Large PR label job, so the head settles again with a newer pr-title run that stays success
-// beside the label job's skipped run. A settlement of the head whose only change since the one
-// standing is such skipped runs, beside newer runs of checks that keep the word success, tells no
-// role, and is recorded, so the next settlement told names those checks with the rest:
+// These fixtures keep the unevaluated check names GitHub posted for jobs that skipped at a review
+// and at a title or body edit. At a head's first review each such job is a check name new to the
+// head, and at each later review, and each reply to a review thread, a newer run of the same name,
+// so the head settles again. A title or body edit runs pr-title again
+// (.github/workflows/pr-title.yaml), so the head settles again with a newer pr-title run that
+// stays success beside the label job's skipped run. A settlement of the head whose only change
+// since the one standing is such skipped runs, beside newer runs of checks that keep the word
+// success, tells no role, and is recorded, so the next settlement told names those checks with the
+// rest:
 //
 //   - (a) one that adds approval and the hold's and lead's runs under their name texts (laneHold,
 //     laneLead), each new to the head and skipped;
 //   - (g) after (a), one that names the same three under newer run ids;
 //   - (h) after a settlement told with a pr-title run concluded success, one that adds the label
 //     job's skipped run under its name text (laneLabel), a name new to the head, beside a newer
-//     pr-title run that stays success, as the first title or body edit of a labelled pull request
-//     leaves.
+//     pr-title run that stays success, as the recorded first title or body edit did.
 //
 // Nor is (i) one told whose only change is a newer run of a told check that keeps its word, with
 // no skipped run among its changes: its line is the one told already.
@@ -382,8 +375,8 @@ func TestASettlementThatOnlyAddsSkippedChecksTellsNobody(t *testing.T) {
 		return toldAs(t, first, firstSaid)
 	}
 	// skippedOnce is toldOnce with (a) applied after it: a settlement of head, at generation 2, that
-	// adds beside first the three skipped runs of a review's Large PR lanes run, ids 3 to 5, and
-	// queues no role message.
+	// adds beside first the three skipped runs of the recorded review run, ids 3 to 5, and queues no
+	// role message.
 	skippedOnce := func(t *testing.T) (*pgxpool.Pool, *Engine, []record.RoleMessage) {
 		t.Helper()
 		pool, engine, messages := toldOnce(t)

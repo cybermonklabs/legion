@@ -8,7 +8,9 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
 - Write the pull request's title as a conventional commit subject:
   `main` takes squash merges through GitHub's merge queue, and the title becomes the commit's subject.
 
-- A pull request runs graph-reached work admitted by the measured policy in `.github/ci/pull-request-held-back.json`, including fast siblings of held producers.
+- A pull request runs every job that its change reaches, except a job that `.github/ci/pull-request-held-back.json` holds.
+  A hold stands only while an open issue makes its job fast.
+  The pull request that closes that issue removes the hold.
   `bazel-shards plan` reads target membership only from `.github/ci/configurations.json`.
   Merge groups, scheduled runs and ordinary `workflow_dispatch` trains request the full eligible configured population; labels do not override placement.
   Specialized two-build and deep-model dispatches retain their explicit scope.

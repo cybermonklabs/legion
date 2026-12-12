@@ -19,8 +19,12 @@
 
 - **A change to a launch, a pod or the daemon's run** names the live proof of `scripts/e2e/` as the task's full check.
 
-- **CI lanes.**
-  A step that needs a slow suite on the pull request names its `lane:<output>` label.
-  Otherwise the merge queue runs that suite.
+- **Held jobs.**
+  A pull request runs every job that its change reaches, except a job that `.github/ci/pull-request-held-back.json` holds.
+  A hold stands only while an open issue makes its job fast.
+  The pull request that closes that issue removes the hold.
+  The merge queue runs each held job that the change reaches.
+  A step that needs a held job's result before the queue names the run of that one job.
+  Otherwise the merge queue's run of that job is the step's proof.
 
 - **A changelog fragment** goes to each changed package that `.github/changelog-packages` lists.

@@ -1,7 +1,7 @@
 name: CI job envoy-go
 
 # The steps of `.github/workflows/ci.yaml#envoy-go` job, in a file of its own.
-# The caller retains the non-path event, label and draft rules. Its five native unit legs run
+# The caller retains the non-path event and draft rules. Its five native unit legs run
 # whole on every admitted call; the other, modelled units still read their Bazel selection.
 #
 # Five native unit legs and four modelled jobs run beside one another. ci-ok reads them through

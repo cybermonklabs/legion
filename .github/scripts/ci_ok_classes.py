@@ -1,8 +1,8 @@
 """ci-ok's classes and the checked measured pull-request placement policy.
 
-The policy reader keeps concrete producer/leg holds, fast siblings, permanent guards and
-receipt dependencies. Configured populations supply source identities. Merge groups and trains
-request the complete eligible population.
+The policy reader keeps concrete producer/leg holds, the measured reading of each job and leg
+they cover, fast siblings, permanent guards and receipt dependencies. Configured populations
+supply source identities. Merge groups and trains request the complete eligible population.
 """
 
 import json
@@ -68,11 +68,19 @@ def _needs(job):
 def pull_request_held_back(checkout, event_fields, raw_outputs):
     """Validate the actual measured policy and project concrete producers, legs and receipts.
 
+    Each caller of the policy maps to its hold and its readings. The hold is null, which holds
+    the whole caller, or an object of its jobs, each null (the whole job) or the matrix values of
+    its held legs; every guard, matrix and projection reads only the holds, and the result's
+    "policy" is the holds alone. The readings give each concrete job and matrix leg those holds
+    cover its own measured pull-request p90, a whole number of seconds over 600. A receipt and a
+    job that runs on no pull request have none, and nothing the holds do not cover has one.
     It reads catalog-owned executor identities. No target membership is copied into policy,
-    and no projection escapes before validation succeeds.
+    and no projection escapes before validation succeeds. Each receipt must admit successful
+    producers and their planned outputs on a pull request even while policy holds those
+    producers, so it returns automatically when a producer is released.
     """
     import yaml
-    from workflow_expressions import Evaluator, Refused, interpolate, runs, tokens, workflow_inputs
+    from workflow_expressions import Evaluator, Refused, interpolate, runs, tokens, truthy, workflow_inputs
     from workflow_conditions import ConditionError, condition_text, top_level_conjuncts
 
     root = Path(checkout)
@@ -95,6 +103,22 @@ def pull_request_held_back(checkout, event_fields, raw_outputs):
         refuse(HELD_BACK_POLICY, f"cannot read JSON policy/catalog: {error}")
     if not isinstance(policy, dict):
         refuse(HELD_BACK_POLICY, "expected an object of caller holds")
+
+    # Each caller maps to {"held": <hold>, "readings": <readings>}. The hold is null, which holds
+    # the whole caller, or an object of its jobs, each null (the whole job) or a nonempty array of
+    # the matrix values of its held legs. The readings are an object keyed by job: a number of
+    # seconds for a covered job without legs, and for a job with held legs an object of numbers
+    # keyed by each leg's matrix value written as a string. Placement reads only the holds; the
+    # readings are checked once the jobs and legs the holds cover are known.
+    holds, readings = {}, {}
+    for caller, entry in policy.items():
+        if entry is None or (isinstance(entry, dict) and not {"held", "readings"} & set(entry)):
+            refuse(caller, 'is a bare hold, a form that carries no reading: expected {"held": <hold>, "readings": <readings>}')
+        if not isinstance(entry, dict) or set(entry) != {"held", "readings"}:
+            refuse(caller, 'expected an object of exactly "held" and "readings"'
+                   + (f", not of {sorted(entry)}" if isinstance(entry, dict) else ""))
+        holds[caller] = entry["held"]
+        readings[caller] = entry["readings"]
     documents = {}
 
     def document(path):
@@ -158,7 +182,7 @@ def pull_request_held_back(checkout, event_fields, raw_outputs):
         except (ConditionError, Refused) as error:
             refuse(where, f"cannot read guard: {error}")
 
-    for caller, hold in policy.items():
+    for caller, hold in holds.items():
         if caller not in callers or caller in exempt:
             refuse(caller, "not a CI caller, or named by CI_OK_EXEMPT")
         if hold is not None and (not isinstance(hold, dict) or not hold):
@@ -177,7 +201,7 @@ def pull_request_held_back(checkout, event_fields, raw_outputs):
             refuse(caller, "held caller does not call a local workflow")
     for caller, job in callers.items():
         found = guard(job, f"{ROUTER} job {caller}")
-        expected = caller in policy and policy[caller] is None
+        expected = caller in holds and holds[caller] is None
         if found != ([None] if expected else []):
             refuse(caller, "caller guard disagrees with policy" if found else "missing caller guard")
 
@@ -241,6 +265,95 @@ def pull_request_held_back(checkout, event_fields, raw_outputs):
         return bool(needs and not _producer_units(job) and not job.get("outputs") and downloads
                     and (len(needs) > 1 or "actions/upload-artifact" not in actions))
 
+    def runs_on_no_pull_request(job, where):
+        """Whether a top-level conjunct of the job's `if:` that reads only github.event_name, other
+        than the pull-request hold guard, is false on a pull request. Such a job has no
+        pull-request reading. The caller-qualified hold guard also reads inputs.job, so it is never
+        such a conjunct."""
+        try:
+            for term in top_level_conjuncts(job.get("if", "")) or []:
+                items = tokens(term)
+                names = {value.lower() for kind, value in items if kind == "name"}
+                if (items != guard_tokens and names == {"github.event_name"}
+                        and not truthy(Evaluator({"github": {"event_name": "pull_request"}}).evaluate(term))):
+                    return True
+        except (ConditionError, Refused, IndexError) as error:
+            refuse(where, f"cannot read event condition: {error}")
+        return False
+
+    def leg_key(value):
+        return value if isinstance(value, str) else json.dumps(value)
+
+    def covered(caller, jobs, active, inputs, hold):
+        """The concrete jobs the caller's hold covers that run on a pull request, each to None or
+        to its legs keyed by matrix value: a whole caller covers its active jobs other than
+        receipts, and a whole matrix job covers each leg of its full matrix."""
+        entries = {name: None for name, job in active.items() if not is_receipt(job)} if hold is None else hold
+        found = {}
+        for name, held in entries.items():
+            where = f"{caller}/{name}"
+            if runs_on_no_pull_request(jobs[name], where):
+                continue
+            matrix = (jobs[name].get("strategy") or {}).get("matrix")
+            if held is None and matrix is not None:
+                if not isinstance(matrix, dict) or len(matrix) != 1 or "include" in matrix or "exclude" in matrix:
+                    refuse(where, "a held matrix job requires exactly one matrix key to name its legs' readings")
+                try:
+                    held = interpolate(next(iter(matrix.values())),
+                                       Evaluator(context(inputs, event="merge_group", result="failure")))
+                except (Refused, IndexError, TypeError, ValueError) as error:
+                    refuse(where, f"cannot read full matrix: {error}")
+                if not isinstance(held, list) or not held:
+                    refuse(where, f"full matrix {held!r} is not a nonempty array")
+            found[name] = None if held is None else [leg_key(value) for value in held]
+        return found
+
+    def reading(where, value):
+        """A hold stands only while its job's pull-request p90 is over 10 minutes, so each reading
+        is that measured p90: a whole number of seconds over 600."""
+        if type(value) is not int:
+            refuse(where, f"reading {json.dumps(value)} is not a whole number of seconds")
+        if value <= 600:
+            refuse(where, f"reading {value} s is not over 600 s (10 minutes)")
+
+    def check_readings(caller, path, jobs, active, inputs, hold):
+        """Each concrete job and leg the caller's hold covers has its own reading, and nothing else
+        has one."""
+        given = readings[caller]
+        if not isinstance(given, dict):
+            refuse(caller, "readings: expected an object keyed by job")
+        cover = covered(caller, jobs, active, inputs, hold)
+        for name, value in given.items():
+            where = f"{caller}/{name}"
+            if name not in cover:
+                if name not in active:
+                    why = f"a job not admitted by {path} under this caller's inputs"
+                elif is_receipt(active[name]):
+                    why = "a receipt, which carries none: its placement is derived from its producers"
+                elif runs_on_no_pull_request(active[name], where):
+                    why = "a job that runs on no pull request"
+                else:
+                    why = "a job the holds do not cover"
+                refuse(where, f"reading for {why}")
+            legs = cover[name]
+            if legs is None:
+                if isinstance(value, dict):
+                    refuse(where, "a job without legs takes one reading, not an object of leg readings")
+                reading(where, value)
+                continue
+            if not isinstance(value, dict):
+                refuse(where, f"a job with legs takes an object of leg readings keyed by {legs}, not {json.dumps(value)}")
+            for leg, seconds in value.items():
+                if leg not in legs:
+                    refuse(f"{where}/{leg}", f"reading for a leg the holds do not cover; its held legs are {legs}")
+                reading(f"{where}/{leg}", seconds)
+            for leg in legs:
+                if leg not in value:
+                    refuse(f"{where}/{leg}", "held leg has no reading")
+        for name in cover:
+            if name not in given:
+                refuse(f"{caller}/{name}", "held job has no reading")
+
     partial, derived, active_jobs = {}, {}, {}
     for path, owners in workflow_owners.items():
         jobs = document(path)["jobs"]
@@ -248,7 +361,7 @@ def pull_request_held_back(checkout, event_fields, raw_outputs):
             inputs = workflow_inputs(document(path), callers[caller].get("with") or {}, {})
             active = {name: job for name, job in jobs.items() if applicable(job, inputs, f"{path} job {name}")}
             active_jobs[caller] = active
-            hold = policy.get(caller, {})
+            hold = holds.get(caller, {})
             entries = {} if hold is None else hold
             for name, held in entries.items():
                 where = f"{caller}/{name}"
@@ -337,7 +450,7 @@ def pull_request_held_back(checkout, event_fields, raw_outputs):
                 found = guard(job, where, projected=name in entries and isinstance(entries[name], list))
                 if found and found != [None]:
                     owner = found[0]
-                    owner_hold = policy.get(owner)
+                    owner_hold = holds.get(owner)
                     if (owner not in owners or not isinstance(owner_hold, dict)
                             or name not in owner_hold or owner_hold[name] is not None):
                         refuse(where, "caller-qualified job guard has no matching producer hold")
@@ -352,7 +465,7 @@ def pull_request_held_back(checkout, event_fields, raw_outputs):
                     if name not in entries or not isinstance(entries[name], list):
                         refuse(where, "leg projection has no matching partial producer hold")
             for name, job in receipts.items():
-                where = f"{caller}/{name}"
+                where = f"{path} job {name} (caller {caller})"
                 needs = _needs(job)
                 if any(producer not in jobs for producer in needs):
                     refuse(where, "receipt names a missing producer")
@@ -365,26 +478,31 @@ def pull_request_held_back(checkout, event_fields, raw_outputs):
                     return {producer: {"result": "skipped" if producer in skipped else "success",
                                        "outputs": {} if producer in skipped else outputs[producer]} for producer in needs}
                 baseline = context(inputs, needs=dependencies(set()))
+                if not evaluate(job, baseline, where):
+                    refuse(where, f"receipt or aggregate gate suppresses successful producers {', '.join(needs)} on a pull request")
                 all_skipped = context(inputs, needs=dependencies(set(needs)))
                 if len(needs) == 1 and evaluate(job, all_skipped, where):
                     refuse(where, "receipt gate can run when all producers skipped")
-                if (any(producer not in held_jobs for producer in needs) and evaluate(job, baseline, where)
+                if (any(producer not in held_jobs for producer in needs)
                         and not evaluate(job, context(inputs, needs=dependencies(set(needs) & held_jobs)), where)):
                     refuse(where, "receipt or aggregate gate suppresses admitted work because another producer is held")
                 condition = text(job, where)
                 explicit_failure_gate = (re.search(r"\b(?:always|cancelled)\s*\(", condition, re.I)
                                          and not re.search(r"\b(?:success|failure)\s*\(", condition, re.I))
-                if explicit_failure_gate and evaluate(job, baseline, where):
+                if explicit_failure_gate:
                     for producer in needs:
                         failed = dependencies(set())
                         failed[producer]["result"] = "failure"
                         if not evaluate(job, context(inputs, needs=failed), where):
                             refuse(where, f"explicit receipt status gate suppresses evaluation after {producer} failed")
+            if caller in holds:
+                check_readings(caller, path, jobs, active, inputs, hold)
 
     adjusted = dict(raw_outputs)
     held_back, pr_legs = {}, {}
     if event_fields.get("event_name") != "pull_request":
-        return {"policy": policy, "outputs": adjusted, "held_back": held_back, "pull_request_legs": pr_legs}
+        return {"policy": holds, "readings": readings, "outputs": adjusted, "held_back": held_back,
+                "pull_request_legs": pr_legs}
     try:
         reached = json.loads(raw_outputs["bazel_units"])
     except (KeyError, TypeError, ValueError) as error:
@@ -403,7 +521,7 @@ def pull_request_held_back(checkout, event_fields, raw_outputs):
             return set(full or [1])
         return set(full or [1]) if reached.get(caller) else set()
 
-    for caller, hold in policy.items():
+    for caller, hold in holds.items():
         output = selected.get(caller)
         if hold is None:
             if raw_outputs.get(output) == "true" or reached.get(caller):
@@ -444,7 +562,8 @@ def pull_request_held_back(checkout, event_fields, raw_outputs):
                 elif not _needs(job):
                     fast_work |= bool(reached.get(caller))
             adjusted[output] = "true" if raw_outputs.get(output) == "true" and fast_work else "false"
-    return {"policy": policy, "outputs": adjusted, "held_back": held_back, "pull_request_legs": pr_legs}
+    return {"policy": holds, "readings": readings, "outputs": adjusted, "held_back": held_back,
+            "pull_request_legs": pr_legs}
 
 
 def main():

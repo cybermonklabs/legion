@@ -908,21 +908,6 @@ test("a route that holds {{HEAD}} takes the head before boot, prefers ready.json
   });
 });
 
-test("lane-queue routes a REST pull request PATCH before the read route", () => {
-  const run = runWith([
-    { match: "^gh api .*PATCH .*pulls/41", stdout: { number: 41 } },
-    { match: "^gh api .*pulls/41", stdout: { number: 41, body: "Old body" } },
-  ]);
-  const head = "a".repeat(40);
-  writeFileSync(path.join(run, "initial-head.json"), JSON.stringify({ head }));
-  const route = "repos/acme/widgets/pulls/41";
-  const body = "The slow_lists lane must pass before joining the merge queue.";
-  const patch = ghWith(run, JSON.stringify({ body }), "api", "-X", "PATCH", route, "--input=-");
-  expect(patch).toEqual({ code: 0, stdout: '{"number":41}\n', stderr: "" });
-  expect(recorded(run)[0]).toMatchObject({ exit: 0, body });
-  expect(ask(run, "api", route, "--jq", ".body").stdout).toBe(`${body}\n`);
-});
-
 test("a REST pull request PATCH answers with the new body, as does the next read", () => {
   const endpoint = "repos/acme/widgets/pulls/41";
   const pull = { number: 41, body: "Before" };

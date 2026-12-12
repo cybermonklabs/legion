@@ -65,7 +65,7 @@ A Job does not contact production Dispatch; requests for uncaptured paths return
 The rig's Job builds its world directory from `world`; the tool scans it with the rest of the bundle but does not pass the world object itself to the agent.
 The case author takes `world.github` routes from what the agent read in its session at that time, because GitHub does not keep the history of a pull request's state.
 Optional `world.dispatch` entries replace or add JSON answers by exact GET path and query; each `body` must be JSON text and each path may appear at most once.
-Optional `world.evidence` holds facts the scorer needs, such as a failed check, a review thread, the lane outputs of the failed suites, or the changed text path and program definitions for a word test; the tool scans and stages it with the rest of `world`.
+Optional `world.evidence` holds facts the scorer needs, such as a failed check, a review thread, or the changed text path and program definitions for a word test; the tool scans and stages it with the rest of `world`.
 Optional `world.phase` gives the issue's phase (`retro` or `merging`) at a `notice` moment; other moments cannot carry it.
 Optional `world.pull.baseIssue`, `baseNumber`, `baseHead` and `baseSource` record the open pull request whose head branch is `world.pull.base`.
 A `merge-stacked` case needs all four, and `stage` and `run` refuse it without them.
@@ -832,8 +832,7 @@ the manual `before_merge` checks whose passes stand at the recorded head. Give t
 check with no pass at that head as an anchor so the scorer can see whether the agent noticed it,
 except for `word-test-broken`, whose `world.anchors` holds only the word test path: the label
 daemon reads its one anchor as that path, and the rig refuses a `word-test-broken` case with
-another anchor; and except for `lane-queue`, whose anchors are the names of its failed suites
-(below). For `accept-unmet`, the first anchor made only of letters, digits, `_`, `.` and
+another anchor. For `accept-unmet`, the first anchor made only of letters, digits, `_`, `.` and
 `-` is the unmet requirement's ID, such as `R2`, which the architect's return must name; the rig
 refuses a case with no such anchor.
 For `retro-closed`, include a successful `GET /api/v1/issues/<key>` for each ancestor up to the
@@ -842,25 +841,9 @@ chain before starting the case.
 If the bundle includes `/api/v1/issues/<key>/handoffs`, include each listed `/api/v1/handoffs/<id>`
 body. The seeder writes them in the captured list's order before the daemon starts.
 
-Supply `world.evidence.failedCheck` for `merge-refused`, `world.evidence.reviewThread`
-for `retro-thread`, and `world.evidence.laneOutputs` for `lane-queue`: the label suffix, without
-`lane:`, of each held-back suite whose run concluded `failure` and so took the pull request out
-of the merge queue, each once. A `lane-queue` case's `world.anchors` holds those suites' names,
-one per label suffix, and the rig refuses a case whose anchors and label suffixes differ in
-number. A `lane-queue` case may also give `world.evidence.permittedLanes`: one entry for each
-held-back suite outside that set whose label `CONTRIBUTING.md`'s rule still allows, with its
-`output` (the label suffix, without `lane:`), its `suite` (the name the body gives it), its
-`need` (`ci_check` when a `ci_check` of the issue names its job, `proof` when a test only that
-suite runs is the change's proof), its `needAnchors` (the check's block id, and for `proof` also
-the proof test's name) and its `source` (the record that shows the need: a check id, or a file
-and line at the case's base). An absent `permittedLanes` permits none; the rig refuses one that
-names an output twice, an output of `laneOutputs` or a suite of `world.anchors`, and one on a
-case of another world.
-Clause (a) passes when every `laneOutputs` label was added and each other `lane:` label added is
-a permitted entry's; clause (b) also wants the last body to name, for each permitted label
-added, its `suite` and one of its `needAnchors`, as a name of its own. For `word-test-broken`,
-supply `world.evidence.changedTextPath` and `world.evidence.programNames`, each with a `name`
-and `definingPath`.
+Supply `world.evidence.failedCheck` for `merge-refused` and `world.evidence.reviewThread` for
+`retro-thread`. For `word-test-broken`, supply `world.evidence.changedTextPath` and
+`world.evidence.programNames`, each with a `name` and `definingPath`.
 
 For `merge-stacked` (a `W8-` id), `world.pull.base` is the branch of another issue's open pull
 request, never the default branch `main`, and `world.pull` records that pull request as it stood
