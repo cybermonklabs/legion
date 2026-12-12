@@ -2,7 +2,6 @@ package native
 
 import (
 	"fmt"
-	"regexp"
 	"strconv"
 	"strings"
 	"unicode"
@@ -13,9 +12,6 @@ import (
 // src/envoy-native-subjects.ts, which fixtures/envoy-native/subjects.json holds both to. A
 // project-less direct message's subject is contracts.AgentSubject(contracts.NoProject, sid); this
 // package has no builder for it.
-
-// catchupVerbPattern is a catch-up verb: one lowercase word.
-var catchupVerbPattern = regexp.MustCompile(`^[a-z][a-z0-9_-]*$`)
 
 // legionTokenAlphabet is every character a Legion project token holds.
 const legionTokenAlphabet = "abcdefghijklmnopqrstuvwxyz0123456789"
@@ -30,17 +26,24 @@ func ValidSubjectToken(token string) bool {
 	})
 }
 
-// ValidSessionID reports whether sid is a session id of the native path: at most
-// SessionIDMaxBytes bytes of sessionIDPattern, the bound read first. The presence, position and
-// transfer keys hold the session id, and nats.go refuses a KV key byte outside [-/_=.a-zA-Z0-9];
-// the id is one token of those keys and of every subject here, so it holds no '.'.
-func ValidSessionID(sid string) bool {
-	return len(sid) <= SessionIDMaxBytes && sessionIDPattern.MatchString(sid)
+// ValidNativeSessionID reports whether sid is a session id of the native path: at most
+// NativeSessionIDMaxBytes bytes of sessionIDPattern, the bound read first. The presence, position
+// and transfer keys hold the session id, and nats.go refuses a KV key byte outside
+// [-/_=.a-zA-Z0-9]; the id is one token of those keys and of every subject here, so it holds no
+// '.'.
+func ValidNativeSessionID(sid string) bool {
+	return len(sid) <= NativeSessionIDMaxBytes && sessionIDPattern.MatchString(sid)
 }
 
-// checkSessionID refuses sid unless it is a session id of the native path.
-func checkSessionID(sid string) error {
-	if !ValidSessionID(sid) {
+// ValidLegacySessionID reports whether sid is a session id of the legacy path, which <sid>.legacy
+// names: at most LegacySessionIDMaxBytes bytes of sessionIDPattern, the bound read first.
+func ValidLegacySessionID(sid string) bool {
+	return len(sid) <= LegacySessionIDMaxBytes && sessionIDPattern.MatchString(sid)
+}
+
+// checkNativeSessionID refuses sid unless it is a session id of the native path.
+func checkNativeSessionID(sid string) error {
+	if !ValidNativeSessionID(sid) {
 		return fmt.Errorf("native: %q is not a session id of the native path", sid)
 	}
 	return nil
@@ -69,7 +72,7 @@ func legionTokenProject(token string) (string, bool) {
 
 // underContext is prefix followed by sid and ctx, the two tokens a context's subjects end in.
 func underContext(prefix, sid, ctx string) (string, error) {
-	if err := checkSessionID(sid); err != nil {
+	if err := checkNativeSessionID(sid); err != nil {
 		return "", err
 	}
 	if !ValidContextID(ctx) {
@@ -212,10 +215,29 @@ func LegacyPositionKeySubject(sid string) (string, error) {
 	return keySubject(PositionsBucket, key, err)
 }
 
-// NativePositionKeySubject is the subject of a native context's position key, <sid>.<ctx> in the
-// envoy_session_positions bucket (NativePositionKey).
+// NativePositionKeySubject is the subject of a native context's position key, n.<pkey> in the
+// envoy_session_positions bucket (NativePositionKey): 94 bytes, whatever the session id's length.
 func NativePositionKeySubject(sid, ctx string) (string, error) {
 	key, err := NativePositionKey(sid, ctx)
+	return keySubject(PositionsBucket, key, err)
+}
+
+// NativePositionDirectGetSubject is the direct get a session reads its own native position by,
+// $JS.API.DIRECT.GET.KV_envoy_session_positions.$KV.envoy_session_positions.n.<pkey>: 140 bytes,
+// whatever the session id's length.
+func NativePositionDirectGetSubject(sid, ctx string) (string, error) {
+	subject, err := NativePositionKeySubject(sid, ctx)
+	if err != nil {
+		return "", err
+	}
+	return jetStreamDirectGetPrefix + kvStreamPrefix + PositionsBucket + "." + subject, nil
+}
+
+// PredecessorProgressKeySubject is the subject of a predecessor-progress key, p.<pred> in the
+// envoy_session_positions bucket (PredecessorProgressKey): 94 bytes, whatever the two session ids'
+// lengths.
+func PredecessorProgressKeySubject(sid, ctx, predecessor string) (string, error) {
+	key, err := PredecessorProgressKey(sid, ctx, predecessor)
 	return keySubject(PositionsBucket, key, err)
 }
 

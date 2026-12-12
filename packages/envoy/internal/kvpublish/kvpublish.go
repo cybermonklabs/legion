@@ -6,6 +6,10 @@
 // imports the bucket's key subjects as a service from the account that holds the bucket writes the
 // same way, and the same bytes, as one in that account.
 //
+// A write carries no Nats-Msg-Id: a key-value write takes no publication id, which only a stream
+// publish carries. The stream would answer a second publish of one id within its duplicate window
+// as a duplicate and store nothing, so a key written A, then B, then A again would keep B.
+//
 // A write fails as an outage, which asking again can clear (IsOutage), or as a refusal, which
 // asking again cannot. Among the refusals, a conditional write whose revision is not the key's is
 // a conflict, for which errors.Is(err, jetstream.ErrKeyRevisionMismatch) holds.

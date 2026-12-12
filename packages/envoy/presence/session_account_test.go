@@ -18,11 +18,21 @@ import (
 	"github.com/sjawhar/envoy/presence"
 )
 
+// sessionContext is the context of ses_a whose native position key the session's user may write.
+var sessionContext = strings.Repeat("c4", 32)
+
 // sessionPublish is the whole publish grant of ses_a's user in the session account: ses_a's own
-// keys of the presence bucket and of the positions bucket, and no $JS.API subject.
-var sessionPublish = []string{
-	"$KV." + native.PresenceBucket + ".ses_a.*",
-	"$KV." + native.PositionsBucket + ".ses_a.*",
+// presence keys, and of the positions bucket its legacy key and the exact native position key,
+// n.<pkey>, of its context, and no $JS.API subject.
+func sessionPublish(t *testing.T) []string {
+	t.Helper()
+	position, err := native.NativePositionKeySubject("ses_a", sessionContext)
+	require.NoError(t, err)
+	return []string{
+		"$KV." + native.PresenceBucket + ".ses_a.*",
+		"$KV." + native.PositionsBucket + ".ses_a." + native.LegacyPositionToken,
+		position,
+	}
 }
 
 // sessionAccountsConfig is the configuration of one server of two accounts, laid out as a
@@ -72,7 +82,7 @@ func startSessionAccounts(t *testing.T) *sessionAccounts {
 	t.Helper()
 	_, adminKey := testnats.User(t)
 	sessionSeed, sessionKey := testnats.User(t)
-	_, url := testnats.StartConfig(t, sessionAccountsConfig(adminKey, sessionKey, sessionPublish), nil, true)
+	_, url := testnats.StartConfig(t, sessionAccountsConfig(adminKey, sessionKey, sessionPublish(t)), nil, true)
 	store := testnats.Connect(t, url)
 	t.Cleanup(store.Close)
 	for _, bucket := range []string{native.PresenceBucket, native.PositionsBucket} {
@@ -164,4 +174,55 @@ func TestPresenceWriteFromTheSessionAccount(t *testing.T) {
 		})
 		require.Error(t, err)
 	})
+}
+
+// A presence write carries no Nats-Msg-Id, since a key-value write takes no publication id. As
+// ses_a's user in the session account (sessionAccountsConfig), Write stores record A, then B, then
+// A again under one instance's key. The message each write stored, read by a stream message get at
+// the revision it answered before the next write replaces it (the bucket keeps one entry for each
+// key), names the key. Each write answers a revision above the one before, the key holds A after
+// the third write, and no stored message carries a Nats-Msg-Id. A write that set an id of its
+// record would have its third write answered as a duplicate inside the stream's duplicate window,
+// at A's first revision, which stores nothing and leaves B in force; one that set any id would
+// leave it on a stored message.
+func TestPresenceWriteCarriesNoPublicationID(t *testing.T) {
+	s := startSessionAccounts(t)
+	ctx := testnats.Context(t)
+	stream, err := s.js.Stream(ctx, "KV_"+native.PresenceBucket)
+	require.NoError(t, err)
+	vectors := sessionVectors(t, "ses_a")
+	require.NotEmpty(t, vectors)
+	v := vectors[0]
+	a := v.record(t)
+	b := a
+	b.Title = a.Title + " (renamed)"
+	var revisions []uint64
+	var carried []string
+	for _, record := range []native.Presence{a, b, a} {
+		var revision uint64
+		err := granted(t, s.errs, "the session's write of "+v.Key, func(ctx context.Context) error {
+			var err error
+			revision, err = presence.Write(ctx, s.session, "ses_a", record)
+			return err
+		})
+		require.NoError(t, err)
+		// A revision at or below the one before stored no message of this write; the checks after
+		// the writes refuse it.
+		if len(revisions) == 0 || revision > revisions[len(revisions)-1] {
+			message, err := stream.GetMsg(ctx, revision)
+			require.NoError(t, err, "the message at revision %d", revision)
+			require.Equal(t, "$KV."+native.PresenceBucket+"."+v.Key, message.Subject)
+			carried = append(carried, message.Header.Values(natsgo.MsgIdHdr)...)
+		}
+		revisions = append(revisions, revision)
+	}
+	for i := 1; i < len(revisions); i++ {
+		require.Greater(t, revisions[i], revisions[i-1], "write %d's revision", i+1)
+	}
+	last := s.last(t, native.PresenceBucket, v.Key)
+	require.Equal(t, revisions[2], last.Sequence, "the key's last message")
+	encoded, err := native.EncodePresence(a)
+	require.NoError(t, err)
+	require.Equal(t, string(encoded), string(last.Data), "the key holds A after A, B and A")
+	require.Empty(t, carried, "the writes carry a publication id")
 }

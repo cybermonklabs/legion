@@ -55,7 +55,7 @@ const (
 // stop. Both go out under js's API prefix, within ctx, or within js's default timeout where ctx
 // carries no deadline.
 func readSession(ctx context.Context, js jetstream.JetStream, sid, op string) ([]PresenceEntry, error) {
-	if !native.ValidSessionID(sid) {
+	if !native.ValidNativeSessionID(sid) {
 		return nil, &Refused{Op: op, Err: fmt.Errorf("%q is not a session id of the native path", sid)}
 	}
 	options := js.Options()

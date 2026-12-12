@@ -13,5 +13,7 @@
 // asking again cannot. The package creates no bucket: the provisioning table owns the bucket and
 // its settings. Write takes a NATS connection and publishes to its key's subject alone
 // (internal/kvpublish), so a native session's account, which has no JetStream, can write its own
-// presence; ReadSession and StopIf take the caller's JetStream client.
+// presence; it carries no Nats-Msg-Id, since a key-value write takes no publication id, so writing
+// a record the key held before is stored again rather than answered as a duplicate. ReadSession
+// and StopIf take the caller's JetStream client.
 package presence

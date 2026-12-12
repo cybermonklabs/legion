@@ -220,10 +220,10 @@ func (r *frameReader) requiredSequence(name string) (uint64, error) {
 }
 
 // parseRoleRequest reads Envoy-Frame-Request of a role frame: a role lease's holder, which is a
-// session (ValidSessionID), and its epoch pair.
+// session of the native path (ValidNativeSessionID), and its epoch pair.
 func parseRoleRequest(value string) (*RoleFrameRequest, bool) {
 	parts := strings.Split(value, ".")
-	if len(parts) != 3 || !ValidSessionID(parts[0]) {
+	if len(parts) != 3 || !ValidNativeSessionID(parts[0]) {
 		return nil, false
 	}
 	generation, ok := ParseSequence(parts[1])
