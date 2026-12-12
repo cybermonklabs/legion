@@ -9,7 +9,6 @@ import (
 	"maps"
 	"net/http"
 	"net/url"
-	"os"
 	"reflect"
 	"regexp"
 	"slices"
@@ -27,6 +26,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
+	"github.com/sjawhar/envoy/internal/dispatch/outbox/threadreach"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/logtest"
 )
@@ -259,22 +259,6 @@ func meInboxDeliveredTo(t *testing.T, database *store.Store, kind, id string) []
 	}
 	slices.Sort(reached)
 	return reached
-}
-
-// meInboxWalkDepth is threadreach.MaxDepth, the delivery walk's depth bound, read from the
-// declaration itself.
-func meInboxWalkDepth(t *testing.T) int {
-	t.Helper()
-	source, err := os.ReadFile("../outbox/threadreach/threadreach.go")
-	if err != nil {
-		t.Fatalf("read threadreach.MaxDepth's declaration: %v", err)
-	}
-	declared := regexp.MustCompile(`(?m)^\s*const MaxDepth\s*=\s*(\d+)\s*$`).FindSubmatch(source)
-	if declared == nil {
-		t.Fatal("outbox/threadreach/threadreach.go declares no const MaxDepth = <number>")
-	}
-	depth, _ := strconv.Atoi(string(declared[1]))
-	return depth
 }
 
 // meInboxSessionComment is one comment written on issue by the session id, a root.
@@ -896,7 +880,7 @@ func meInboxWalkCycle(t *testing.T) {
 }
 
 func meInboxWalkDepthCase(t *testing.T) {
-	depth := meInboxWalkDepth(t)
+	depth := threadreach.MaxDepth
 	log := &logtest.Buffer{}
 	logtest.SetDefault(t, slog.NewTextHandler(log, nil))
 	handler, database, deps := newTestServer(t, testServerOptions{})

@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/internal/routing"
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
@@ -335,15 +336,15 @@ func seedAnAbandonedMention(t *testing.T, database *store.Store) {
 // keptDeliveryLane serves the two frames a listener stores for a delivery kept for a role's first
 // holder: its copy and then its expiry notice, with the same envelope and stream sequence.
 // The sizing drive needs the expiry pass's reads, not a NATS server or a listener's clock.
+// A read answers the first of them at or past its sequence whose subject its filter matches by
+// NATS's wildcard rules (routing.Match), as the stream's next_by_subj read does.
 type keptDeliveryLane struct {
 	copy, notice bus.StoredMessage
 }
 
 func (l keptDeliveryLane) NextStoredMessage(_ context.Context, subject string, seq uint64) (bus.StoredMessage, error) {
 	for _, stored := range []bus.StoredMessage{l.copy, l.notice} {
-		matches := subject == stored.Subject || subject == ">" ||
-			subject == bus.KeptExpiredSubjectPrefix+">" && stored.Subject == l.notice.Subject
-		if matches && stored.Sequence >= seq {
+		if routing.Match(subject, stored.Subject) && stored.Sequence >= seq {
 			return stored, nil
 		}
 	}

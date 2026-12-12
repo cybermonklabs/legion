@@ -12,6 +12,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/outbox/threadreach"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -65,9 +66,9 @@ const (
 	// oneInboxHeavyFactor times it: 2,000 threads.
 	oneInboxMedianHistory = 20
 	oneInboxHeavyFactor   = 100
-	// oneInboxCommentThreadDepth is threadreach.MaxDepth (outbox/threadreach/threadreach.go),
-	// written here once and held to the declaration it copies by assertOneInboxCommentThreadDepth.
-	oneInboxCommentThreadDepth = 32
+	// oneInboxCommentThreadDepth is how long the corpus's reply chain is: exactly the walk's depth
+	// bound, threadreach.MaxDepth, so the chain's shape stays the one the bound names.
+	oneInboxCommentThreadDepth = threadreach.MaxDepth
 	// oneInboxReadings is how many readings the baseline takes of each write path: at 200 the 99th
 	// percentile is the 198th reading, an order statistic rather than the slowest sample. A path
 	// that uses up what it writes to (an ask answered, a delivery replied to) is seeded one more,
@@ -704,7 +705,6 @@ func oneInboxSessionActor() map[string]string {
 func assertOneInboxCorpus(t *testing.T, database *store.Store, corpus *oneInboxCorpus) {
 	t.Helper()
 	ctx := context.Background()
-	assertOneInboxCommentThreadDepth(t)
 	for _, counted := range []struct {
 		what      string
 		statement string
@@ -870,17 +870,6 @@ func assertOneInboxCorpus(t *testing.T, database *store.Store, corpus *oneInboxC
 					ask.from, wrote, ask.id, ask.rows)
 			}
 		}
-	}
-}
-
-// assertOneInboxCommentThreadDepth holds oneInboxCommentThreadDepth to the declaration it copies,
-// read from threadreach's own source: a chain seeded to a depth the walk no longer stops at would
-// measure a shape the bound no longer names.
-func assertOneInboxCommentThreadDepth(t *testing.T) {
-	t.Helper()
-	if depth := meInboxWalkDepth(t); depth != oneInboxCommentThreadDepth {
-		t.Fatalf("threadreach.MaxDepth is %d and the corpus's chain is %d links long: move oneInboxCommentThreadDepth with it",
-			depth, oneInboxCommentThreadDepth)
 	}
 }
 
