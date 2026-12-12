@@ -566,6 +566,9 @@ func (args *WebhookListenerArgs) validate() error {
 	if err := checkAlarmTopicEncryption(args.AlarmTopicEncryption, args.AlarmTopicArn != nil); err != nil {
 		return err
 	}
+	if args.Administrators != nil && (args.AlarmTopicArn != nil || args.AlarmTopicEncryption == "none") {
+		return core.InputErrorf("administrators", "administrators configures the key the listener makes, and no key is made with alarmTopicArn or alarmTopicEncryption none")
+	}
 	for i, principal := range args.Administrators {
 		if !strings.HasPrefix(principal, "arn:") {
 			return core.InputErrorf(fmt.Sprintf("administrators[%d]", i), "administrators[%d] must be a principal ARN pattern", i)

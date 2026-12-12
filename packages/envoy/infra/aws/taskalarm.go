@@ -43,6 +43,7 @@ func clusterNameOf(arn string) string {
 // logs are in logGroup.
 func runningTaskAlarmDescription(what, logGroup string) string {
 	return what + " ran no task: FILL treats missing ECS CPU samples as zero. " +
+		"At first apply, the alarm can page before the service has samples and clear once its task runs and metrics arrive. " +
 		"In a sandbox this paged about 6 minutes after the last task stops, sometimes after the task has already resumed; an OK action follows when metrics return. " +
 		"Read the service events and the stopped task's stoppedReason, then " + logGroup + "."
 }

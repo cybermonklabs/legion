@@ -3,6 +3,7 @@ package aws_test
 import (
 	"testing"
 
+	"github.com/pulumi/pulumi/sdk/v3/go/common/resource"
 	"github.com/pulumi/pulumi/sdk/v3/go/pulumi"
 	"github.com/stretchr/testify/require"
 
@@ -63,17 +64,38 @@ func TestRunningTaskAlarmFillsMissingMinutesWithZero(t *testing.T) {
 					"dimensions": map[string]any{"ClusterName": "example-cluster", "ServiceName": run.service},
 				},
 			}, queries[1])
-			require.NotContains(t, alarm, "metricName")
+			for _, field := range []string{"metricName", "namespace", "statistic", "period", "dimensions"} {
+				require.NotContains(t, alarm, field)
+			}
 		})
 	}
 }
 
 func TestRunningTaskAlarmDescriptionNamesDispatchService(t *testing.T) {
-	run := runRunningTask(t, "dispatch")
-	description := inputsOf(t, run.children, run.alarm)["alarmDescription"].(string)
-	require.Contains(t, description, "dispatch-service")
+	m := defaultDispatchMocks(t)
+	computed := m.Computed
+	m.Computed = func(args pulumi.MockResourceArgs) (string, resource.PropertyMap) {
+		id, out := computed(args)
+		if args.TypeToken == ecsServiceType {
+			out["name"] = resource.NewProperty("dispatch-service-autonamed")
+		}
+		return id, out
+	}
+	require.NoError(t, runDispatch(t, m, minimalDispatchArgs(), false))
+	description := inputsOf(t, componentChildren(t, m), "dispatch-no-running-task")["alarmDescription"].(string)
+	require.Contains(t, description, "dispatch-service-autonamed")
 	require.Contains(t, description, "about 6 minutes after the last task stops")
 	require.Contains(t, description, "after the task has already resumed")
+	require.Contains(t, description, "first apply")
+	require.Contains(t, description, "startService")
+	require.Contains(t, description, "clear")
+}
+
+func TestRunningTaskAlarmDescriptionExplainsFirstApplyForBroker(t *testing.T) {
+	run := runRunningTask(t, "broker")
+	description := inputsOf(t, run.children, run.alarm)["alarmDescription"].(string)
+	require.Contains(t, description, "first apply")
+	require.Contains(t, description, "clear")
 }
 
 // If the expression itself reports no data, the alarm treats it as breaching.

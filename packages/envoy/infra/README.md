@@ -3621,10 +3621,12 @@ On a fresh stack, the alarm can page on missing samples from before the service 
 once its metrics arrive; waiting for the service to reach steady state before creating the alarm did
 not prevent that page in the sandbox. The metric is free and the alarm costs $0.10 a month.
 
-A planned stop of Dispatch, such as a restore, can also page. Before the stop, set
-`runningTaskAlarm: false` and apply, or disable the alarm's actions; restore the setting or actions
-after the service resumes. Behind a load balancer `no-healthy-targets` watches the task instead;
-NATS makes no alarm topic and has no such alarm.
+A planned stop of Dispatch, such as a restore, can also page. Before the stop, either disable the
+alarm's actions and re-enable them after the service resumes, or set `runningTaskAlarm: false` and
+apply. If you removed the alarm, wait about seven minutes after the service resumes before turning
+it on again: a new alarm looks back several minutes and can fill the planned stop's missing
+samples with zeros. Behind a load balancer `no-healthy-targets` watches the task instead; NATS
+makes no alarm topic and has no such alarm.
 
 For a listener on the NATS service's network, give `clients` the groups of the listener's callers,
 including the load balancer's group when it has one, or name their CIDRs in `ingressCidrBlocks`.
@@ -3876,7 +3878,7 @@ it made, and `alarmTopicArn`, the topic its alarms page, yours or the one it mad
 | `senderMessageBurst` | unset | `ENVOY_SENDER_MESSAGE_BURST`, at least 1 and only with `senderMessagesPerMinute`: how many of those messages one session may send at once. Unset, it equals the rate. |
 | `alarmTopicArn` | `<N>-alarms` | The SNS topic the alarms page and clear on. |
 | `alarmTopicEncryption` | `key` | Without `alarmTopicArn`: `key` encrypts the topic under `<N>-alarms-key`; `none` keeps it unencrypted. Refused beside `alarmTopicArn`. See [Safe defaults](#safe-defaults). |
-| `administrators` | the identity applying the stack | `aws:PrincipalArn` patterns of the administrators of keys the listener makes. Each entry must start with `arn:`. Name every identity that applies or refreshes the stack before the first apply. |
+| `administrators` | the identity applying the stack | `aws:PrincipalArn` patterns of the administrators of keys the listener makes. Each entry must start with `arn:`. Name every identity that applies or refreshes the stack before the first apply. Refused with `alarmTopicArn` or `alarmTopicEncryption: "none"`, which make no key. |
 | `baseTags`, `metricNamespace` | `{}`, `Envoy/<N>` | As for `aws:NatsService`. |
 | `natsServiceArn` | unset | The NATS service's ARN. The component only orders its ECS service after it, so the listener rolls out after NATS, which by then holds the key the listener presents: pass the `NatsService`'s `serviceArn` output, not a literal. Unset, nothing orders the two. |
 | `adopt` | `false` | See [Moving an existing deployment onto them](#moving-an-existing-deployment-onto-them). |
@@ -3917,8 +3919,9 @@ the input:
   `webhooks` that lists one without `targetGroupArn`; a `vpcId` without `subnetIds`, and a
   `securityGroupId` or `targetGroupArn` without `subnetIds`; one of the token's two inputs, of `executionRoleArn` and
   `executionRoleName`, or of the namespace's two without the other; an `alarmTopicEncryption`
-  other than `key` or `none`, or one beside `alarmTopicArn`; an `administrators` entry not starting
-  with `arn:`; then the role settings below; a `baseTags` holding `service`.
+  other than `key` or `none`, or one beside `alarmTopicArn`; `administrators` beside
+  `alarmTopicArn` or `alarmTopicEncryption: "none"`, or an entry not starting with `arn:`; then
+  the role settings below; a `baseTags` holding `service`.
 - Either, of the role settings: `permissionsBoundaryArn`, `iamPath` or `namePrefix` given while both
   roles are named, so no role would take it; an `iamPath` that does not start and end with `/` or
   is over 512 characters; a `namePrefix` over 38 characters or holding a character a role name does
@@ -4049,9 +4052,9 @@ the Availability Zones (`ec2:DescribeAvailabilityZones`) when it makes its netwo
 CIDR (`ec2:DescribeVpcs`) when it makes a security group in it; for the listener given
 `subnetIds` without `vpcId`, the first subnet's VPC (`ec2:DescribeSubnets`), which its `vpcId`
 output needs, so that listener reads it on every preview; and, for the listener making an encrypted
-alarm topic, the identity that applies (`sts:GetCallerIdentity`), used by its key's policy when
-`administrators` is unset. A
-read-only preview role must be allowed these calls. A subnet that another resource's output gives,
+alarm topic, the applying identity and account (`sts:GetCallerIdentity`): its key's policy always
+uses the account, and uses the identity when `administrators` is unset. A read-only preview role
+must be allowed these calls. A subnet that another resource's output gives,
 unknown at a preview, leaves the VPC unknown rather than failing.
 
 ### Moving an existing deployment onto them
@@ -4356,7 +4359,7 @@ tailnet needs the component's own network, since a mount target goes in each sub
 | `disposable` | `false` | zero secret recovery windows, buckets a destroy empties, no final snapshot |
 | `permissionsBoundaryArn` | none | the boundary of every role but the backup schedule's |
 | `scheduleRoleBoundary` | `true` | the backup schedule role takes a boundary the component makes, allowing only RunTask of the backup task and PassRole of its two roles; `false`: `permissionsBoundaryArn` |
-| `secretDeployers`, `secretAdministrators` | none | `aws:PrincipalArn` patterns; with either set, each secret the component holds carries a resource policy naming only its readers and these, and these administer the made database's master key, when the component makes one, and its master-secret policy. Deployers must match the principal running `pulumi up` and `pulumi refresh`; administrators without deployers are refused. If neither is set, the applying identity alone administers the master key, when the component makes one, and the master-secret policy; see [Safe defaults](#safe-defaults) before applying from more than one identity. |
+| `secretDeployers`, `secretAdministrators` | none | `aws:PrincipalArn` patterns; with either set, each secret the component holds carries a resource policy naming only its readers and these. These principals administer the made database's master key and master-secret policy, and the alarm-topic key when made. Deployers must match the principal running `pulumi up` and `pulumi refresh`; administrators without deployers are refused. If neither is set, the applying identity alone administers those keys and the master-secret policy; see [Safe defaults](#safe-defaults) before applying from more than one identity. |
 | `secretPolicies` | none | the resource policies you keep on secrets you pass by ARN; every task that reads them starts after them |
 | `vpcId` + `subnetIds` | the component's own network | where every task runs; both or neither. `listener`, `existingDatabaseServer` and `peers` name groups in your VPC, so each needs them, and `tailnet` needs them unset |
 | `peers` | none | `{key, securityGroupId, port, ingressLogicalName?}`: a group Dispatch's task reaches; makes `<N>-<key>-ingress-task` (or `ingressLogicalName`) on the peer and `<N>-task-egress-<key>` on Dispatch's group (none on 443, which the task's HTTPS egress allows) |
@@ -4378,7 +4381,7 @@ tailnet needs the component's own network, since a mount target goes in each sub
 | `broker` | none | `{url, namespace, serviceAccount, audience, eksClusterName, eksClusterEndpoint, eksClusterCaData}`: adds the broker-caller container and its staleness alarm |
 | `alarmTopicArn` | `<N>-alarms` | the topic every alarm pages and clears on |
 | `alarmTopicEncryption` | `key` | without `alarmTopicArn`: `key` encrypts the topic under `<N>-alarms-key`, administered by `secretAdministrators` and `secretDeployers` (the applying identity when neither is set), protected under `deletionProtection` and kept on removal unless `disposable`; `none` keeps it unencrypted. Refused beside `alarmTopicArn`. See [Safe defaults](#safe-defaults). |
-| `runningTaskAlarm` | `true` | on a tailnet with `startService`, `<N>-no-running-task` pages when the service has run no task for at least three minutes; `false` keeps the earlier alarms. See [Safe defaults](#safe-defaults). |
+| `runningTaskAlarm` | `true` | On a tailnet with `startService`, `<N>-no-running-task` pages after three whole one-minute periods lack a task's CPU sample; a three- to four-minute outage can pass unpaged. `false` keeps the earlier alarms. See [Safe defaults](#safe-defaults). |
 | `backupSchedule` | `cron(0 0 * * ? *)` | the nightly dump's schedule |
 | `backupScheduleBoundaryDescription` | a Legion sentence | the backup schedule boundary policy's description; IAM replaces the policy when it changes |
 | `taskSecurityGroupDescription` | `The Fargate tasks of Dispatch <namePrefix><N>` | the task security group's description; EC2 replaces the group when it changes |
@@ -4539,7 +4542,7 @@ this package can show.
 | `backupSchedule` | `cron(30 0 * * ? *)` | |
 | `databaseClientImage` | `postgres:17.11-alpine` by the digest the dump runs | The PostgreSQL client the bootstrap runs. A tag is taken too; `postgres:17.11-alpine` keeps the image earlier versions ran. See [Safe defaults](#safe-defaults). |
 | `alarmTopicEncryption` | `key` | Without `alarmTopicArn`: `key` encrypts the topic under `<N>-alarms-key`, which `administrators` administer, protected under `deletionProtection` and kept on removal unless `disposable`; `none` keeps it unencrypted. Refused beside `alarmTopicArn`. See [Safe defaults](#safe-defaults). |
-| `runningTaskAlarm` | `true` | On a tailnet, `<N>-no-running-task` pages when the service has run no task for at least three minutes; `false` keeps the earlier alarms. See [Safe defaults](#safe-defaults). |
+| `runningTaskAlarm` | `true` | On a tailnet, `<N>-no-running-task` pages after three whole one-minute periods lack a task's CPU sample; a three- to four-minute outage can pass unpaged. `false` keeps the earlier alarms. See [Safe defaults](#safe-defaults). |
 
 ### Outputs
 

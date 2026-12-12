@@ -14,9 +14,8 @@ import (
 var alarmTopicComponents = []string{"listener", "dispatch", "broker"}
 
 // topicInputs are the inputs a row sets on each component's minimal inputs: alarmTopicEncryption,
-// alarmTopicArn, Dispatch's secretDeployers and secretAdministrators or the broker's
-// administrators (admins), and, on Dispatch and the broker, deletionProtection false with
-// disposable.
+// alarmTopicArn, Dispatch's secretDeployers and secretAdministrators, or the listener's or broker's
+// administrators (admins), and, on Dispatch and the broker, deletionProtection with disposable.
 type topicInputs struct {
 	encryption string
 	topicArn   pulumi.StringInput
@@ -148,7 +147,7 @@ func TestAlarmTopicKeyAdministrators(t *testing.T) {
 }
 
 func TestAlarmTopicListenerNamedAdministrators(t *testing.T) {
-	admins := []string{"arn:aws:iam::000000000000:role/team/*", "arn:aws:sts::000000000000:assumed-role/deployer/*"}
+	admins := []string{"arn:aws:iam::000000000000:role/team/*", "arn:aws:iam::000000000000:role/deployer"}
 	statements := keyStatements(t, madeTopic(t, "listener", topicInputs{admins: admins}))
 	require.Equal(t, []any{admins[0], admins[1]}, principalArns(statements["AgentSecretsAdministrators"], "ArnLike"))
 	require.NotContains(t, principalArns(statements["AgentSecretsAdministrators"], "ArnLike"), callerPatterns(mockAccount, "example-applier")[0])
@@ -161,6 +160,26 @@ func TestAlarmTopicListenerRefusesInvalidAdministrators(t *testing.T) {
 			args := minimalListenerArgs()
 			args.Administrators = []string{value}
 			requireInputError(t, args.Validate(), "administrators[0]")
+		})
+	}
+}
+
+func TestAlarmTopicListenerRefusesAdministratorsWithoutMadeKey(t *testing.T) {
+	for _, row := range []struct {
+		name       string
+		encryption string
+		topic      pulumi.StringInput
+		admins     []string
+	}{
+		{"named topic", "", pulumi.String(alarmTopicArn), []string{"arn:aws:iam::000000000000:role/admin"}},
+		{"unencrypted topic", "none", nil, []string{"arn:aws:iam::000000000000:role/admin"}},
+		{"explicit empty list with named topic", "", pulumi.String(alarmTopicArn), []string{}},
+		{"explicit empty list with unencrypted topic", "none", nil, []string{}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			args := minimalListenerArgs()
+			args.AlarmTopicEncryption, args.AlarmTopicArn, args.Administrators = row.encryption, row.topic, row.admins
+			requireInputError(t, args.Validate(), "administrators")
 		})
 	}
 }
