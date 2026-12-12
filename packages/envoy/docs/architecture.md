@@ -1072,7 +1072,8 @@ takes such a claim over from the drain cursor (`keptCopyClaimOf`) ends the copy 
 whatever its age, keeping an `_unconfirmed` qualifier, and a cursor reason this build does not know
 falls back to expiry without the qualifier.
 
-`cmd/role-notice-probe` serves the role proof's notice-meaning capture alone: no image, release or
+`cmd/role-notice-probe` serves the role proof's notice-meaning capture alone
+(`scripts/e2e/envoy-role-proof.sh capture --kind notice-meaning`): no image, release or
 installation carries it, it formats nothing itself and it serves no route. It reads controlled
 facts as JSON, builds each case's letter with `rolenotice.ServiceDeadLetter` under the case's
 complete notice id, stores it on the sender's agent subject through the stored publish the
