@@ -7,6 +7,7 @@
  * the rest of this package's tests do, rather than one file per entry point.
  */
 import { randomBytes } from "node:crypto"
+import { join } from "node:path"
 import type { DeliveryCapability } from "@legion/contracts"
 import { deliverSubject } from "@legion/envoy-client/consumer-delivery"
 import { RelayHeader } from "@legion/envoy-client/relay-frame"
