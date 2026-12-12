@@ -14,7 +14,8 @@
 #          .github/scripts/build-envoy-command.sh, the one build of both composite actions of
 #          this repository, which holds the settings that keep the caller's job out of it. It
 #          exits with go build's status.
-#   run    Runs `spec-check tree --dir <dir>` with that binary, <dir> being SPEC_CHECK_PATH
+#   run    Runs `spec-check tree --dir <dir>` with that binary, or SPEC_CHECK_BINARY when set to
+#          an absolute executable path, <dir> being SPEC_CHECK_PATH
 #          resolved against GITHUB_WORKSPACE (an absolute path stays as it is), with --allow-empty
 #          when SPEC_CHECK_ALLOW_EMPTY is `true`. The binary's standard error goes to the log, and
 #          its standard output to $RUNNER_TEMP/spec-check/stdout, which this script then prints.
@@ -55,11 +56,11 @@ esac
 
 require GITHUB_ACTION_PATH RUNNER_TEMP
 work="$RUNNER_TEMP/spec-check"
-binary="$work/bin/spec-check"
+binary=${SPEC_CHECK_BINARY:-"$work/bin/spec-check"}
 
 build() {
   bash "$GITHUB_ACTION_PATH/../../scripts/build-envoy-command.sh" \
-    ./cmd/spec-check "$binary" "$work/mod" "$work/build"
+    "$work/bin" "$work/mod" "$work/build" ./cmd/spec-check
 }
 
 run() {
@@ -73,7 +74,12 @@ run() {
     false) set -- tree --dir "$dir" ;;
     *) refuse "the input allow-empty must be 'true' or 'false'" ;;
   esac
-  [ -x "$binary" ] || refuse "no command at $binary: run check.sh build first"
+  if [ -n "${SPEC_CHECK_BINARY:-}" ]; then
+    [ -f "$binary" ] && [ -x "$binary" ] || refuse "the input binary is not an executable file: $binary"
+  else
+    [ -x "$binary" ] || refuse "no command at $binary: run check.sh build first"
+  fi
+  mkdir -p "$work"
 
   local stdout="$work/stdout" status=0 line
   "$binary" "$@" > "$stdout" || status=$?

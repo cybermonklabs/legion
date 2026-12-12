@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  An oversized publish whose request deadline has expired now returns HTTP 413. Before, it could return HTTP 503.
+  The size check counts the message's NATS headers and reads the connected server's limit within a bounded wait.
+  A publish that fits and whose deadline has expired still returns HTTP 503 and publishes nothing.
+time: 2026-12-08T23:11:09Z
+custom:
+  Issue: pr8251

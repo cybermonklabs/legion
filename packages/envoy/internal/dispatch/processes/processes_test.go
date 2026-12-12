@@ -22,10 +22,11 @@ import (
 )
 
 // TestMain runs the package's tests storetest.DefaultParallel at a time (SetDefaultParallel), under
-// storetest.MainEager.
+// storetest.MainEagerBuilt, which makes both upgraded-from-main templates, and the shared prefix
+// they copy, before the tests.
 func TestMain(m *testing.M) {
 	storetest.SetDefaultParallel()
-	os.Exit(storetest.MainEager(m))
+	os.Exit(storetest.MainEagerBuilt(m, upgradedFromMain8684184eTemplate, upgradedFromMain8e961bebTemplate))
 }
 
 // fingerprints is the fingerprint list a process holding setting (DISPATCH_SIGNING_KEY's form)

@@ -122,20 +122,22 @@ func pwMidPhase(t *testing.T, pool *pgxpool.Pool, key string, at phase.Phase, st
 }
 
 // pwDeliver records start, a phase worker's start row of key, as delivered to token's claim, as
-// the outbox leaves a claim it ran that row on (supervise's queue): the claim holds the row's task
-// for its phase, run and entry, confirmed by a turn, it was given that entry where the row carries
-// one (a start at no entry leaves the entry the claim was given as it stands), and the row is
-// finished.
+// the outbox leaves a claim it ran that row on (supervise's queue). A level resume's row fences
+// its existing entry, but its delivery carries entry zero. The row is then finished.
 func pwDeliver(t *testing.T, pool *pgxpool.Pool, key string, token claim.Token, start record.SuperviseRequest) {
 	t.Helper()
 	ctx := context.Background()
+	entry := start.Entry
+	if start.LevelResume() {
+		entry = 0
+	}
 	if _, err := pool.Exec(ctx, `insert into pending_task_deliveries (claim_token, delivery_id, task, queued_at, generation, phase, entry, confirmed_at)
 		values ($1, 'outbox:delivered', $2, $3, $4, $5, $6, $3)`,
-		string(token), start.Task, fixedNow, int64(start.Generation), string(start.Phase), start.Entry); err != nil {
+		string(token), start.Task, fixedNow, int64(start.Generation), string(start.Phase), entry); err != nil {
 		t.Fatalf("record the task the claim %s was given: %v", token, err)
 	}
-	if start.Entry > 0 {
-		markGivenEntry(t, pool, token, start.Entry)
+	if entry > 0 {
+		markGivenEntry(t, pool, token, entry)
 	}
 	inTx(t, pool, func(tx pgx.Tx) {
 		var id int64
@@ -1001,8 +1003,8 @@ func TestParentWaitsHoldsEveryPhaseStart(t *testing.T) {
 	// The request for changes that reaches the cap counts its round as today, and the cap's
 	// message and pr-blocked notice name the parent as waiting on its children; only the notice to
 	// the architect adds that a child of another project is not theirs to release or end. The same
-	// move prompts each agent of the task's implementation, testing and review steps on the role
-	// topic its claim names, as the cap does at a parent that waits on nothing (workflow's
+	// move prompts each agent of the task's planning, implementation, testing and review steps on
+	// the role topic its claim names, as the cap does at a parent that waits on nothing (workflow's
 	// recordRound).
 	t.Run("a request for changes at review_round_cap tells the architect the parent waits on its children", func(t *testing.T) {
 		pool := migratedPool(t)
@@ -1019,35 +1021,36 @@ func TestParentWaitsHoldsEveryPhaseStart(t *testing.T) {
 		if rounds := spPhaseRow(t, pool, spParent, claim.RoleImplementer).Rounds; rounds != pwRoundCap {
 			t.Fatalf("rounds = %d, want %d: the request for changes counts its round", rounds, pwRoundCap)
 		}
-		posted := fmt.Sprintf("Issue reached review_round_cap=%d: %d rounds counted, 0 conflict rounds not counted. %s waits on its open Dispatch children in awaiting_children, so no implementing round started: %s (todo)."+
-			" Legion prompted the implementer, the tester and the reviewer to agree on one list of every finding still open,"+
-			" which the implementer records on the issue and closes with one final patch.",
+		opens := fmt.Sprintf("Issue reached review_round_cap=%d: %d rounds counted, 0 conflict rounds not counted. %s waits on its open Dispatch children in awaiting_children, so no implementing round started: %s (todo).",
 			pwRoundCap, pwRoundCap, spParent, spChild)
-		if posts := pwPayloads[record.MessagePost](t, pool, spParent); len(posts) != 1 || posts[0].Body != posted {
-			t.Fatalf("messages = %+v, want the cap's %q", posts, posted)
+		posts := pwPayloads[record.MessagePost](t, pool, spParent)
+		if len(posts) != 1 || !strings.HasPrefix(posts[0].Body, opens) {
+			t.Fatalf("messages = %+v, want the cap's one, opening with %q", posts, opens)
 		}
-		toArchitect := posted + " A child of another project is not yours to release or end: it runs as the top of a tree of its own, in its own project, " +
+		// The architect's notice opens with the cap's message and the line on another project's
+		// child; what the daemon adds after them is its own to word.
+		toArchitect := posts[0].Body + " A child of another project is not yours to release or end: it runs as the top of a tree of its own, in its own project, " +
 			"once it has the legion label, and its own architect or a person moves it."
 		capped := gateNotices(t, pool, spParent, "pr-blocked")
-		if len(capped) != 1 || capped[0].Reason != toArchitect {
-			t.Fatalf("pr-blocked notices = %+v, want one carrying %q", capped, toArchitect)
+		if len(capped) != 1 || capped[0].Role != claim.RoleArchitect || !strings.HasPrefix(capped[0].Reason, toArchitect) {
+			t.Fatalf("pr-blocked notices = %+v, want one to the architect opening with %q", capped, toArchitect)
 		}
 		kinds := map[record.NoticeKind]int{workflow.AwaitingChildrenNoticeKind: 1, "pr-blocked": 1}
 		if got := pwNoticeKinds(t, pool, spParent); !maps.Equal(got, kinds) {
 			t.Fatalf("notices by kind = %v, want %v", got, kinds)
 		}
-		// The prompt's words are the workflow's to hold (TestAHeldMoveCountsAsTodayAndFiresNoHook);
-		// here each agent its claim names gets one, and all three the same.
+		// The prompt is the workflow's to hold (TestTheReviewRoundCapPromptsTheAgentsOfTheTask); here
+		// each agent its claim names gets one, and all of them the same.
 		told := pwPayloads[record.CapPrompt](t, pool, spParent)
 		var tokens, wantTokens []claim.Token
 		for _, prompt := range told {
 			tokens = append(tokens, prompt.Claim)
 		}
-		for _, role := range []claim.Role{claim.RoleImplementer, claim.RoleTester, claim.RoleReviewer} {
+		for _, role := range []claim.Role{claim.RolePlanner, claim.RoleImplementer, claim.RoleTester, claim.RoleReviewer} {
 			wantTokens = append(wantTokens, pwRoleToken(t, spParent, role))
 		}
-		if !reflect.DeepEqual(tokens, wantTokens) || told[0].Body == "" || told[1].Body != told[0].Body || told[2].Body != told[0].Body {
-			t.Fatalf("cap prompts = %+v, want one to each of %v, the same body to all three", told, wantTokens)
+		if !reflect.DeepEqual(tokens, wantTokens) || told[0].Body == "" || slices.ContainsFunc(told, func(prompt record.CapPrompt) bool { return prompt.Body != told[0].Body }) {
+			t.Fatalf("cap prompts = %+v, want one to each of %v, the same body to all of them", told, wantTokens)
 		}
 	})
 
@@ -1455,9 +1458,9 @@ func TestParentWaitsHoldsEveryPhaseStart(t *testing.T) {
 		}
 	})
 
-	// The phase's resume task, which the catch-up of the implementer's ready claim queues at no
-	// entry, the claim being level with the entry its phases row names (workflow's
-	// readyWorkerTask), delivered to that implementer before a child opens: it says to carry the
+	// The phase's resume task carries the existing entry as its start-row fence; the delivery itself
+	// carries no entry. The implementer is level with the entry its phases row names (workflow's
+	// readyWorkerTask). Delivered to that implementer before a child opens, it says to carry the
 	// phase's work on and names none of that work. The pass that then finds a child open holds
 	// implementing with the work of the entry the implementer stands on, not the resume task, and
 	// still takes the resume task back (the retirement is bounded by that entry), and the return
@@ -1468,8 +1471,8 @@ func TestParentWaitsHoldsEveryPhaseStart(t *testing.T) {
 		token := pwMidPhase(t, pool, spParent, phase.Implementing, supervise.StateReady, "")
 		pwApplied(t, pool, admission, "supervisor", "ready", intake.ClaimReady{Issue: spParent, Role: claim.RoleImplementer, Launch: 1})
 		resume := pnWorkerStart(t, pool, spParent, claim.RoleImplementer)
-		if !resume.ResumeTask || resume.Entry != 0 || !strings.Contains(resume.Task, "Resume the existing phase work.") {
-			t.Fatalf("the catch-up's start = %+v, want the phase's resume task at no entry", resume)
+		if !resume.ResumeTask || !resume.ResendEntry || resume.Entry != 3 || !strings.Contains(resume.Task, "Resume the existing phase work.") {
+			t.Fatalf("the catch-up's start = %+v, want the phase's resume task fenced to entry 3", resume)
 		}
 		pwDeliver(t, pool, spParent, token, resume)
 		if _, err := pool.Exec(context.Background(), `update claims set state = $2 where token = $1`,

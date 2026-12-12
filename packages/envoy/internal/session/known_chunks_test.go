@@ -51,7 +51,7 @@ func heartbeatDay(t *testing.T, purge bool) (int, int) {
 	conn := testnats.Connect(t, uri)
 	t.Cleanup(conn.Close)
 	clock := &knownClock{at: time.Now()}
-	known := openKnownOn(t, conn, clock.Now, withKnownSessionTimers(clocktest.New(clock.Now())))
+	known := openKnownOn(t, conn, clock.Now, WithKnownSessionTimers(clocktest.New(clock.Now())))
 	topics := []string{"notifications.dispatch.issue.K-0.>"}
 	for i := range 300 {
 		topics = append(topics, fmt.Sprintf("notifications.dispatch.issue.K-0.t%04d-%s", i, strings.Repeat("x", 3900)))
@@ -183,7 +183,7 @@ func newMarkerRig(t *testing.T, deny ...string) markerRig {
 	timers := clocktest.New(clock.Now())
 	logs := &logtest.Buffer{}
 	known, err := OpenKnownSessions(t.Context(), conn, WithKnownSessionReplicas(1), WithKnownSessionClock(clock.Now),
-		withKnownSessionTimers(timers), WithKnownSessionLogger(slog.New(slog.NewTextHandler(logs, nil))))
+		WithKnownSessionTimers(timers), WithKnownSessionLogger(slog.New(slog.NewTextHandler(logs, nil))))
 	if err != nil {
 		t.Fatalf("open the known-session store: %v", err)
 	}
@@ -402,12 +402,14 @@ func rawKnown(t *testing.T, conn *nats.Conn) nats.KeyValue {
 
 // useKnownKV rebuilds the store's watcher over kv, a wrapper of its bucket handle that watches
 // through the handle's own jetstream one, so the store writes its records through kv from here on.
-// The replaced watcher is stopped first.
+// A write the store sends under its caller's context goes through the jetstream handle, so kv's
+// jetstream twin is installed there when kv has one, and the bucket's own jetstream handle when it
+// has none (watchHandleFor). The replaced watcher is stopped first.
 func useKnownKV(t *testing.T, known *KnownSessions, kv nats.KeyValue) {
 	t.Helper()
 	base := known.watch()
 	base.Stop()
-	known.startWatch(bus.NewKeyValue(kv, base.KV().WatchHandle(), base.KV().Streams()))
+	known.startWatch(bus.NewKeyValue(kv, watchHandleFor(kv, base.KV().WatchHandle()), base.KV().Streams()))
 	if err := known.WaitForCacheReady(context.Background()); err != nil {
 		t.Fatalf("wait for the rebuilt watcher: %v", err)
 	}
@@ -668,10 +670,10 @@ func TestAKnownSessionChunkCollectionBehindTheBucketSkipsAndWarns(t *testing.T) 
 	// Write the chunks as a store does, but keep the manifest back until the watcher has taken
 	// them. When the manifest then reaches Apply, the gate leaves it out of the copy.
 	var manifest []byte
-	written, err := kvchunk.Write(ctx, kv, id, record, nil, kvchunk.Layout{}, func(head []byte) (uint64, error) {
+	written, err := kvchunk.Write(ctx, kv, id, record, nil, kvchunk.Layout{}, func(_ context.Context, head []byte) (uint64, error) {
 		manifest = head
 		return 0, nil
-	}, clock.Now, log, knownRecord)
+	}, clock.Now, log, knownRecord, nil)
 	if err != nil || !written.Layout.Chunked() {
 		t.Fatalf("stage a chunked record: %v, %v", written, err)
 	}

@@ -49,7 +49,14 @@ func (l keptLane) cursorSubject() string {
 // is returned even if discovery fails.
 func keptRoleLanes(ctx context.Context, cfg listenerDeliveryHandlerConfig, role string) ([]keptLane, error) {
 	readCtx, cancel := clock.WithShownTimeout(cfg.clk(), ctx, roleKeepDrainWindow)
-	subjects, err := cfg.client.KeptRoleForLaneSubjects(readCtx, role)
+	var subjects map[string]uint64
+	var err error
+	for {
+		subjects, err = cfg.client.KeptRoleForLaneSubjects(readCtx, role)
+		if !errors.Is(err, bus.ErrRequestLostWithConnection) || readCtx.Err() != nil {
+			break
+		}
+	}
 	cancel()
 	lanes := make([]keptLane, 1, 1+len(subjects))
 	lanes[0].role = role

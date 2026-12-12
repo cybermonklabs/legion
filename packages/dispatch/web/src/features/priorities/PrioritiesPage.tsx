@@ -4,6 +4,7 @@ import { prioritiesQuery } from "../../api/queries";
 import { EmptyState } from "../../components/EmptyState";
 import { focusLost, landWhole } from "../../components/focus-place";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
+import { armBarFor } from "../../components/narrow-bar";
 import { QueryError } from "../../components/QueryError";
 import { Tabs, tabButtonId } from "../../components/Tabs";
 import { useIsHuman } from "../../hooks/useIsHuman";
@@ -242,7 +243,10 @@ export function PrioritiesPage(): ReactNode {
     landingDrops.current += 1;
     if (!emptyHeldFocus.current || !focusLost()) return;
     const opener = newPriorityActionIn(orderPanel.current);
-    if (opener !== null) landWhole(opener);
+    // The table's bar has read its first layout but draws it after this landing, and where it is
+    // laid out narrow New priority moves into More then: the landing is the reader's Add's, so it
+    // arms the bar for it, and the focus follows the action there (`armBarFor`).
+    if (opener !== null && landWhole(opener)) armBarFor(opener);
   }, [written]);
   if (priorities.isPending) return <LoadingSkeleton label="Loading priorities" />;
   if (priorities.isError)

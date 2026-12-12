@@ -74,7 +74,9 @@ registry: ghcr.io/cybermonklabs/legion/ci
 images:
   # Postgres with pgvector, PostgreSQL 18.6 (the image's PG_VERSION is 18.6-1.pgdg12+2), an index
   # for linux/amd64 and linux/arm64: the base of .github/pgvector-textsearch/pgvector-textsearch.Dockerfile
-  # (the row below), and nothing else names it.
+  # (the row below), the Postgres of scripts/e2e/role-profile-kind.sh and
+  # scripts/e2e/automatic-upgrade-kind.sh, and the native ask-card job's stack in
+  # .github/workflows/dispatch-browser.yaml.
   - upstream: docker.io/pgvector/pgvector@sha256:2358fcba361ed2233a5ed81b5fe4ca779ccb304120ce531a3bf51c0ed7e2bc11
     tag: pgvector-2358fcba
     digest: sha256:2358fcba361ed2233a5ed81b5fe4ca779ccb304120ce531a3bf51c0ed7e2bc11
@@ -85,8 +87,8 @@ images:
   # "The server LEGION_TEST_PG_DSN names"), Envoy's testpg.Image, and the development, end-to-end
   # and load-test scripts.
   - built: .github/pgvector-textsearch/pgvector-textsearch.Dockerfile
-    tag: pgvector-textsearch-32a3bcd5
-    digest: sha256:32a3bcd5aa2eb8c25d0fbe2cf9d65a5a1ed43f38da0e50c09a476d5ba2422037
+    tag: pgvector-textsearch-64a2ade0
+    digest: sha256:64a2ade09b1bf637379a33e12fac971605d4ff6e0e3a7eba02ef3006c855b215
 
   # PgBouncer 1.25.2, the pool internal/ompsessions' TestEveryPoolPinsItsSearchPath starts with
   # docker in transaction mode in front of its test Postgres: its PoolImage constant
@@ -206,6 +208,12 @@ images:
     tag: debian-trixie-slim-f6b08b09
     digest: sha256:f6b08b09a05725f9431502d3b5714f5c4576e82c1a84fa1debe0c24a7e0c3ec4
 
+  # The nginx of the broker's TLS sidecars in scripts/e2e/broker-boot-recovery.sh, at the
+  # digest the deployed sidecars run.
+  - upstream: docker.io/library/nginx:1.27-alpine
+    tag: nginx-1.27-alpine-65645c7b
+    digest: sha256:65645c7bb6a0661892a8b03b89d0743208a18dd2f3f17a54ef4b76fb8e2f2a10
+
   # The BuildKit the worker image's and the listener image's buildx builders run. Nothing bumps
   # it: a BuildKit fix reaches this repository when a person edits this row.
   - upstream: docker.io/moby/buildkit:buildx-stable-1
@@ -283,5 +291,5 @@ images:
   # it. Every CI job that can launch WebKit or Firefox runs in
   # it, pinned at this digest by each `.github/workflows/dispatch-browser.yaml#container:`.
   - built: .github/docker/browser.Dockerfile
-    tag: browser-7c4d03e4
-    digest: sha256:7c4d03e468d209edf2ccbb0f685808b8e13ca1683581aa73f69f8fb359d44ad6
+    tag: browser-07fa0af1
+    digest: sha256:07fa0af15ce30a7a27920cc57e375b40c610038821083c51aab244a429a3f57a

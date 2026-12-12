@@ -242,6 +242,7 @@ func TestTheRetryOfANextChangesStoppedFirstWorkerStartsAtTheBranch(t *testing.T)
 		if err != nil || result.Refusal != nil {
 			t.Fatalf("the operator's retry of %s's %s = %+v, %v; want it applied", row.key, retry.Role, result.Refusal, err)
 		}
+		settleOwedPasses(t, pool, admission)
 	}
 
 	for _, row := range rows {
@@ -363,6 +364,7 @@ func TestALaterEntryOfTheSameRoleStartsNowhereOnceTheBranchStartRan(t *testing.T
 		if err != nil || result.Refusal != nil {
 			t.Fatalf("the operator's retry of %s's %s = %+v, %v; want it applied", row.key, retry.Role, result.Refusal, err)
 		}
+		settleOwedPasses(t, pool, admission)
 	}
 
 	for _, row := range rows {
