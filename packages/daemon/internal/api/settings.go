@@ -413,12 +413,12 @@ type ProjectSettings struct {
 	// for the project that opens none (config.Project.ProductionCheckWord), never the empty string
 	// the role takes for off.
 	ProductionCheck string `json:"production_check"`
-	// DefaultSteps is `default_steps` as the file writes it, each step one word (`planner`, or
-	// `acceptance:owner`): the steps a task runs when its plan block names neither steps nor a
-	// sub-owner, and the steps of the one task of an issue whose owner gives no plan or whose
-	// experiment's group takes none. It is what the project runs by default
-	// (config.Project.RunsByDefault), so a project that names none shows today's line up to the
-	// owner's acceptance rather than no step.
+	// DefaultSteps is `default_steps` as the file writes it (plan.Written): the steps a task runs
+	// when its plan block names neither steps nor a sub-owner, and the steps of the one task of an
+	// issue whose owner gives no plan or whose experiment's group takes none. It is what the project
+	// runs by default (config.Project.RunsByDefault), so a project that names none shows today's
+	// serial line up to the owner's acceptance, rather than no step. plan.Written can render a
+	// stored join with `+`, but this release's configuration loader refuses public joined defaults.
 	DefaultSteps []string `json:"default_steps"`
 	// Deploys is `projects.<KEY>.deploys`, reported while the loader still accepts the key and
 	// reads nothing from it (config's readProject, which warns a project that sets it): no
@@ -668,7 +668,7 @@ func SettingsOf(cfg config.Config) Settings {
 			},
 			Experiments:     experimentsOf(project.Experiments),
 			ProductionCheck: project.ProductionCheckWord(),
-			DefaultSteps:    plan.Words(project.RunsByDefault()),
+			DefaultSteps:    plan.Written(project.RunsByDefault()),
 			Deploys:         []DeploySettings{},
 		}
 		settings.Projects[key] = entry

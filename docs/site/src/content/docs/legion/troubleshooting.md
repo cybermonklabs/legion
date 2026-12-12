@@ -1621,7 +1621,7 @@ In a pod the image's jj wrapper hands each push to the step.
 Under tmux the `jj` in the state directory's `bin/` does, or the image's wrapper where that is the first jj on the daemon's `PATH` (`docs/deployment.md`, "What a pane's `gh`, `git` and `jj` are").
 
 **The adoption sets the author of `@`.**
-Before the daemon sends a role a phase task, it asks that role's shim to adopt the working copy under the role's App identity.
+Before the daemon sends a phase task to a role that commits in that phase, it asks that role's shim to adopt the shared working copy under the role's App identity.
 The shim runs `jj log` on `@`, which snapshots the working copy.
 Then it runs `jj metaedit --update-author` on an `@` that has no description, or `jj new` on an `@` that has one.
 The metaedit fills an author that is empty: an `@` that jj makes with no identity has an empty author.
@@ -1629,7 +1629,7 @@ The metaedit fills an author that is empty: an `@` that jj makes with no identit
 An adoption can also make one role the author of edits that another role left in `@`.
 
 **Which tasks adopt the working copy.**
-The daemon adopts only for a task that names a phase, and only for the role that owns that phase:
+The daemon adopts only for a task that names a phase, and only for the role that owns that phase and commits in it (`RoleCommitsInPhase`):
 
 - the phase start that a move into the phase sends to its role;
 
@@ -1644,7 +1644,11 @@ The daemon adopts only for a task that names a phase, and only for the role that
 
   - the daemon repairs a slot whose worker has no task, or a worker that went silent.
 
+A daemon with no GitHub Apps configured adopts nothing.
+
 These tasks adopt nothing:
+
+- a review role's phase task, including the built-in reviewer;
 
 - the ask of a pod update round or a plugin update round;
 
@@ -1660,11 +1664,12 @@ These tasks adopt nothing:
 
 Notices, hooks, merge-forward messages and phase reminders reach the agent through Envoy or through its plugin, not as a task, so they adopt nothing either.
 
-**A phase task waits for other claims that hold adoption, for background work, and for its own agent's turn.**
-The daemon does not send a phase task while another non-architect claim of the same issue is in a turn.
-A prompt on its way to any other claim of that issue also holds adoption.
+**Adoption and branch starts wait for other claims that hold adoption, for background work, and for the agent's own turn.**
+A task that must start the shared working copy at its issue's branch (`Delivery.StartAt`) waits the same way as a task that adopts it, even if it adopts no identity.
+The daemon holds either task while another claim of the same issue holds adoption: while that claim is in a turn, unless it is an architect, or while a prompt is on its way to it.
 An architect's live turn alone does not hold another claim's adoption, so the architect can stay active while a phase worker runs.
 An architect's send in flight and any background work that the architect reports still hold adoption.
+A review claim, the built-in reviewer's or one of a review role the deployment defines, works in the same shared working copy, so its turn and its send in flight hold adoption too, though its own phase task adopts nothing.
 
 When a turn or send hold reaches `worker_background_hours`, the daemon queues one `worker-background-stalled` notice for the issue's architect naming the current holder.
 The daemon counts that turn wait in memory from the delivery's first turn hold across repeated turns and changing holders.
@@ -1672,9 +1677,9 @@ A daemon restart starts that wait clock again because no stored record dates the
 The daemon queues no further turn-hold notice for that delivery while the task remains held.
 
 The notice does not release the hold.
-After the holding turn or send ends, the daemon adopts and sends the task at its next decision, unless another hold remains.
+After the holding turn or send ends, the daemon runs the adoption or branch start and sends the task at its next decision, unless another hold remains.
 
-The daemon holds adoption while a live claim of the issue, including the waiting claim, reports background work running.
+The daemon also holds adoption or a branch start while a live claim of the issue, including the waiting claim, reports background work running.
 A running report counts for the current launch until the session reports that its work ended or the runtime reports that its process stopped.
 After a turn ends, the daemon waits up to 13 seconds for an activity report read near the end of that turn.
 If the report does not arrive, the daemon checks the task again at the grace deadline.

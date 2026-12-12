@@ -452,6 +452,14 @@ type Issue struct {
 	// moves the issue's task (moveTask), and where it sets or clears a hold for children whose
 	// steps are read at another phase than the hold is from (workflow's arrive, StartHeldRetro).
 	Running []RunningStep
+	// JoinedReviewTasks is each task of the issue's run, running or held, that stands at a join
+	// holding the reviewer's step (pods.JoinedReviewColumn), in task id order, nil for none,
+	// whether that step runs, waits for its agent or has reported. Where the task stands is all it
+	// says: whether the round is open there is ReviewRoundOpen's, so a held task is listed while its
+	// round is closed, and ReviewRoundStands still counts the round as standing there; whether the
+	// reviewer's step runs is Running's. It is read only, as Running is: PutIssue writes nothing of
+	// it.
+	JoinedReviewTasks []string
 	// ViewTask is the task of the issue's plan this copy of the issue is read for, "" for the
 	// issue itself: a copy read for one task of a plan with rows, whatever its count of tasks,
 	// stands where StandingOfTask puts it (the workflow's scopeStanding), which starts from that
@@ -1246,20 +1254,25 @@ func (i Issue) AwaitingPerson() bool { return i.Phase == phase.AwaitingPerson &&
 // (KeepsSlot).
 func (i Issue) Answered() bool { return i.AwaitingPerson() && i.Awaiting.AnsweredAt != nil }
 
-// RunningStep is one running step of an issue (Issue.Running): the step at the place of one
+// RunningStep is one running step of an issue (Issue.Running): a step at the place of one
 // running task of its run whose start was delivered, so that it waits for nothing
 // (PlanTask.StepWait), while the issue stands at a step (standsAtStep). A step whose start waits
 // for its agent is no running step: the task is running and stands at that step, nothing of the
-// step has started, and no reader that gives work reaches it.
+// step has started, and no reader that gives work reaches it. A task that stands at a join, the
+// steps its plan runs together (PlanStep.Together), has one running step for each step of the join
+// whose report the join has not taken (PlanTask.JoinReported), so one task can hold two, as
+// tester+reviewer does.
 //
 // Task and Place are the task and where it stands. Phase is the phase of that place: at a step the
 // phase its role runs as (plan.RunsAs, as the walk's line reads it, plan.Line), retro at the
-// retro and merging at the merge. Role is the role that works the place: at a step the worker of
-// the phase its role runs as (phase.RoleFor of that phase: the architect at the owner's
-// acceptance), or the role itself where it runs as step, a role the deployment defines; the
+// retro and merging at the merge; each step of a join stands at the join's place, so its phase is
+// the phase the join's first step runs as, testing for tester+reviewer. Role is the role that
+// works the step: at a step the worker of the phase its own role runs as (phase.RoleFor of that
+// phase: the architect at the owner's acceptance, and the reviewer for the reviewer of a join in
+// testing), or the role itself where it runs as step, a role the deployment defines; the
 // implementer at a retro and the merger at a merge. Whether a step is held is its issue's hold
 // (Issue.Hold), which holds each step the issue runs, or its own task's: Held says the step's task
-// is held (TaskHeld, the row's pods.RunningRow.Held), which holds that step alone.
+// is held (TaskHeld, the row's pods.RunningRow.Held), which holds each step of that task.
 //
 // A step has two names of the agent that works it, which PlaceAgents gives from one plan step, so
 // the two never name two steps. Agent is the plan's name of that agent (PlaceAgent), under which a
@@ -1366,21 +1379,26 @@ var stepPhases = append([]phase.Phase{phase.Step}, phase.Order...)
 
 // stepOfRow is the step one row of the read of an issue's plan rows works (pods.RunningRow): its
 // task and place, the phase and the role of that place and the two names of the agent that works
-// it (PlaceAgents), as RunningStep says. A merge is the merger's own, so the plan step its row
-// carries, the one that runs the task's retro, names no agent of it. It is the one reading of a
-// row: the running steps (RunningOf), the step a stop ended (Postgres.StoppedStep) and the steps
-// that wait for their agent (Postgres.AgentWaiters) each read it.
+// it (PlaceAgents), as RunningStep says. A step of a join stands at the phase of the join's first
+// step (the row's Lead), the phase the issue stands in while the join runs, and keeps its own role,
+// the worker of the phase its own role runs as: the reviewer of tester+reviewer runs at testing, as
+// the reviewer. A merge is the merger's own, so the plan step its row carries, the one that runs
+// the task's retro, names no agent of it. It is the one reading of a row: the running steps
+// (RunningOf), the step a stop ended (Postgres.StoppedStep) and the steps that wait for their agent
+// (Postgres.AgentWaiters) each read it.
 func stepOfRow(row pods.RunningRow) RunningStep {
 	step := RunningStep{Task: row.Task, Place: TaskPlace{Kind: row.Kind, Position: row.Position}}
 	switch row.Kind {
 	case PlaceRetro:
 		step.Phase = phase.Retro
+		step.Role = roleAt(step.Phase, claim.Role(row.Role))
 	case PlaceMerge:
 		step.Phase = phase.Merging
+		step.Role = roleAt(step.Phase, claim.Role(row.Role))
 	default:
-		step.Phase = plan.RunsAs(row.Role)
+		step.Phase = plan.RunsAs(cmp.Or(row.Lead, row.Role))
+		step.Role = roleAt(plan.RunsAs(row.Role), claim.Role(row.Role))
 	}
-	step.Role = roleAt(step.Phase, claim.Role(row.Role))
 	step.Agent, step.RunsAsAgent = PlaceAgents(PlanStep{Task: row.Task, Position: row.At, Role: row.Role, AgentKey: row.Key, Agent: claim.Agent(row.Agent)},
 		row.Role != "" && row.Kind != PlaceMerge, step.Phase)
 	return step
@@ -1472,9 +1490,8 @@ func (i Issue) RolesAt(p phase.Phase) []claim.Role {
 
 // WorkerAt is the role that works the issue at p: the role of its first running step there
 // (RunningAt, in task id order), held or not, and phase.RoleFor's role of p where no step runs
-// there. Outside step that is phase.RoleFor's role of p either way, since a running step at any
-// other phase is that phase's role's (RunningStep.Role), and at step it is the role of the step
-// the plan names, or none.
+// there. A joined step keeps its own role at the join's standing phase, which can differ from
+// the phase of that step.
 func (i Issue) WorkerAt(p phase.Phase) claim.Role {
 	for _, step := range i.Running {
 		if step.Phase == p {
@@ -1543,6 +1560,53 @@ func (i Issue) FirstOpenStep() (RunningStep, bool) {
 		}
 	}
 	return RunningStep{}, false
+}
+
+// ReviewOpen says whether the issue stands where its reviewer's step runs: in reviewing, the phase
+// the reviewer runs as, or at a join whose reviewer's step runs (a running step of the reviewer at
+// the phase the issue stands in, RunsAt), as the reviewer of tester+reviewer runs at testing. A
+// held issue's reviewer runs neither way: the hold stops its step until the retry restores the
+// phase. So in testing, where the plan runs no reviewer beside the tester, no reviewer's step
+// runs. The readers of the reviewer's own work read it; whether the round itself is open, at every
+// join that holds the reviewer's step, is ReviewRoundOpen.
+func (i Issue) ReviewOpen() bool {
+	return i.Phase == phase.Reviewing || i.RunsAt(i.Phase, claim.RoleReviewer)
+}
+
+// ReviewRoundOpen says whether the issue's review round is open: ReviewOpen, or, for a copy that
+// is not held and stands at a step, a join of its task (ViewTask, any task for the issue itself)
+// that holds the reviewer's step (JoinedReviewTasks), whether that step runs, waits for its agent
+// or has reported. The readers that decide, wait on or re-ask the round read it here (the
+// workflow's reviewRound, reaskRound and mergeStateOwed, classify.RoundWaitsOnMergeState and the
+// state's mergeWait through it), so the engine and the state agree on the round of a join whatever
+// its reviewer's step is doing; the retry of a phase (the workflow's retryPhaseAs) settles the
+// round only where the reviewer's step runs (ReviewOpen). It starts and marks no step.
+func (i Issue) ReviewRoundOpen() bool {
+	return i.ReviewOpen() || i.Hold == nil && standsAtStep(i.Phase) && i.joinsReview()
+}
+
+// ReviewRoundStands is ReviewRoundOpen read where the issue stands, as ReviewStands reads
+// ReviewOpen: a hold from reviewing, from a join whose review step ran, or from a join that holds
+// the reviewer's step, counts as standing there.
+func (i Issue) ReviewRoundStands() bool {
+	return i.ReviewStands() || standsAtStep(StandsAt(i)) && i.joinsReview()
+}
+
+// joinsReview says whether the copy's task stands at a join that holds the reviewer's step
+// (JoinedReviewTasks): its own task where the copy names one (ViewTask), any task for the issue
+// itself.
+func (i Issue) joinsReview() bool {
+	if i.ViewTask == "" {
+		return len(i.JoinedReviewTasks) > 0
+	}
+	return slices.Contains(i.JoinedReviewTasks, i.ViewTask)
+}
+
+// ReviewStands is ReviewOpen read where the issue stands (StandsAt), so a hold from reviewing, or
+// from a join whose review step ran, counts as standing there: the round a retry puts back keeps
+// the decision a review gave it during the hold (the workflow's review).
+func (i Issue) ReviewStands() bool {
+	return StandsIn(i, phase.Reviewing) || i.RunsAt(StandsAt(i), claim.RoleReviewer)
 }
 
 // EventMark places a Dispatch event in its issue's event log: its sequence on the issue (Seq) and
@@ -3832,13 +3896,10 @@ type Store interface {
 	// moves it.
 	DispatchIssueApplied(ctx context.Context, tx pgx.Tx, key string) (int64, error)
 	Phases(ctx context.Context, tx pgx.Tx, issue string) ([]PhaseRow, error)
-	// DeferredReviewRows lists, of this project's reviewing issues, each reviewer's row now
-	// (PhaseRowOf) that holds an outstanding notice and a completion no later than completedBy, by
-	// issue. A notice outstanding on another row of the reviewer is not read.
+	// DeferredReviewRows lists, of this project's issues in reviewing or testing, each reviewer's
+	// row now (PhaseRowOf) that holds an outstanding notice and a completion no later than
+	// completedBy, by issue. A notice outstanding on another row of the reviewer is not read.
 	DeferredReviewRows(ctx context.Context, tx pgx.Tx, project string, completedBy time.Time) ([]PhaseRow, error)
-	// HasDeferredReviewRows checks the same deadline on the same rows, each reviewer's row now,
-	// without returning them.
-	HasDeferredReviewRows(ctx context.Context, tx pgx.Tx, project string, completedBy time.Time) (bool, error)
 	// AllPhases is the phases rows of project's issues, by issue, read in one statement: each
 	// issue's rows are what Phases answers for it, in the same order, with only the columns the
 	// state route reads (Postgres.AllPhases names them; every other field is zero), and an issue
@@ -4555,6 +4616,8 @@ type Store interface {
 	// nil where the generation has no plan rows: an issue that ran before plans, and a generation
 	// no plan reached yet.
 	Plan(ctx context.Context, tx pgx.Tx, issue string, generation uint64) (*StoredPlan, error)
+	// HasPlan reads whether the run has a plan without loading its tasks or steps.
+	HasPlan(ctx context.Context, tx pgx.Tx, issue string, generation uint64) (bool, error)
 	// PlansOf is the plan of each of issues at the issue's own generation, by issue, as Plan
 	// answers it, a plan that holds no task among them, read in one statement whatever the number of
 	// issues; an issue with no plan rows at its generation has no entry. It is read beside PhasesOf
@@ -4613,6 +4676,13 @@ type Store interface {
 	// SetStartReadmission writes the person's re-admission the next start of a task waiting at no
 	// act names, which that start reads from the task's row.
 	SetStartReadmission(ctx context.Context, tx pgx.Tx, issue string, generation uint64, task string, r *Readmission) error
+	// ReportJoinedStep writes the report of the step at a place of the join at a running task's
+	// place as taken, with the step a failed report named to return to where it is earlier than the
+	// one the join kept.
+	ReportJoinedStep(ctx context.Context, tx pgx.Tx, issue string, generation uint64, task string, place, returnTo int) error
+	// RetractJoinedReport takes back the report of the step at a place of the join at a running
+	// task's place, and writes the step the join returns to in place of the one it kept.
+	RetractJoinedReport(ctx context.Context, tx pgx.Tx, issue string, generation uint64, task string, place, returnTo int) error
 	// AgentWaiters is each step of a running task that waits for its agent, the one that has waited
 	// longest first (by the moment its wait began, then by task id).
 	AgentWaiters(ctx context.Context, tx pgx.Tx, issue string, generation uint64) ([]RunningStep, error)
@@ -5806,6 +5876,31 @@ func (i Issue) HoldsStart(start SuperviseRequest) bool {
 // answer itself calls it too, so the rule it exercises is the one production runs.
 func PhaseHolds(issue *Issue, queuedFor phase.Phase, generation uint64) bool {
 	return issue == nil || (issue.Phase == queuedFor && (generation == 0 || generation == issue.Generation))
+}
+
+// TaskHolds says whether a task queued for token, a claim of role, for phase queuedFor on run
+// generation, is still the work of issue: PhaseHolds, and, for the roles a join takes (the tester
+// and the reviewer, plan.Supported), that claim's step still runs at that phase: the running step
+// of the agent token names, or of role's own agent where it names none (StepOfClaimAgent), as
+// every read from a claim to its step goes (RunningStep). The steps of a join stand at the phase
+// of its first step while the join runs, so a role whose step has reported (PlanTask.JoinReported)
+// would hold a task of that phase until the other step reports too: the daemon's send of a task
+// that a provider error took back would then hand the role the work it has reported. Every other
+// role's task holds as PhaseHolds says. A start that brings a claim back for a phase names no task
+// and is judged by PhaseHolds alone (daemon's workflowRuntime.phaseHolds).
+func TaskHolds(issue *Issue, role claim.Role, token claim.Token, queuedFor phase.Phase, generation uint64) bool {
+	if !PhaseHolds(issue, queuedFor, generation) {
+		return false
+	}
+	if issue == nil || role != claim.RoleTester && role != claim.RoleReviewer {
+		return true
+	}
+	agent := claim.Agent(role)
+	if _, named, ok := token.Cut(); ok {
+		agent = named
+	}
+	step, ok := issue.StepOfClaimAgent(agent)
+	return ok && step.Role == role && step.Phase == queuedFor
 }
 
 // LookHolds says whether a production check look's task (look, lookID) still holds against issue

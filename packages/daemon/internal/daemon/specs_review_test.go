@@ -13,14 +13,20 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/testexec"
+	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
+	"github.com/sjawhar/legion/daemon/internal/githubtest"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	planwords "github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/prompts"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
@@ -82,7 +88,7 @@ func TestHostReviewerPreparesObjectsInTheExistingWorkspace(t *testing.T) {
 			ensured = append(ensured, "workspace "+issue+" "+repo.String()+"@"+defaultBranch)
 			return nil
 		},
-		reviewCommits: func(_ context.Context, issue string) (string, string, error) {
+		reviewCommits: func(_ context.Context, issue string, _ claim.Role, _ claim.Token) (string, string, error) {
 			headsRead = append(headsRead, issue)
 			return head, base, refuseHead
 		},
@@ -174,6 +180,34 @@ func TestHostReviewerPreparesObjectsInTheExistingWorkspace(t *testing.T) {
 			t.Errorf("a pod reviewer's spec carries %s, which the Sandbox runtime sets itself", name)
 		}
 	}
+
+	// Each review role the deployment defines launches as the reviewer does: the recorded commits
+	// are read for it and prepared in the issue's workspace, and it is told them and their Git.
+	s.hostWorkspaces = true
+	cfg := config.Config{Roles: []config.Role{
+		{Name: "security-reviewer", Type: planwords.TypeReview},
+		{Name: "critic", Type: planwords.TypeReview},
+	}}
+	s.roleOf, s.reviewsRecordedHead = cfg.RoleOf, cfg.Deployment().ReviewsRecordedHead
+	s.deployed = appauth.DeploymentApps{"security-reviewer": appauth.Review, "critic": appauth.Review}
+	for _, role := range []claim.Role{"security-reviewer", "critic"} {
+		ensured, headsRead = nil, nil
+		spec, err := launch(role)
+		if err != nil {
+			t.Fatalf("SpawnSpec of %s: %v", role, err)
+		}
+		if want := []string{"workspace S1-2 acme/widgets@release/v7.1", "review objects S1-2 acme/widgets " + base + ".." + head}; !slices.Equal(ensured, want) {
+			t.Errorf("%s's launch ensured %q, want %q, as the reviewer's does", role, ensured, want)
+		}
+		if spec.ReviewHead != head || spec.ReviewBase != base || !slices.Equal(headsRead, []string{"S1-2"}) {
+			t.Errorf("%s's spec names %s..%s after reading the heads of %q, want %s..%s read once for S1-2", role, spec.ReviewBase, spec.ReviewHead, headsRead, base, head)
+		}
+		if spec.Env[workspace.ReviewHeadEnv] != head || spec.Env[workspace.ReviewBaseEnv] != base || spec.Env[workspace.ReviewGitExecEnv] != "/usr/bin/git" {
+			t.Errorf("%s is told %s=%q, %s=%q and %s=%q, want the reviewer's recorded commits and Git", role,
+				workspace.ReviewHeadEnv, spec.Env[workspace.ReviewHeadEnv], workspace.ReviewBaseEnv, spec.Env[workspace.ReviewBaseEnv],
+				workspace.ReviewGitExecEnv, spec.Env[workspace.ReviewGitExecEnv])
+		}
+	}
 }
 
 // Delivery can read an empty head before an issue has a pull request.
@@ -182,16 +216,198 @@ func TestAReviewersHeadIsThePullRequestHeadTheStoreRecords(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
 	w := readRuntime(pool, "", quietLogger())
-	if head, err := w.reviewHead(context.Background(), "CAPTURE-1"); err != nil || head != "" {
+	reviewer := mustClaimToken(t, "CAPTURE-1", claim.RoleReviewer)
+	if head, err := w.reviewHead(context.Background(), "CAPTURE-1", claim.RoleReviewer, reviewer); err != nil || head != "" {
 		t.Fatalf("the head of an issue with no pull request recorded = %q, %v; want none", head, err)
 	}
-	if head, base, err := w.reviewCommits(t.Context(), "CAPTURE-1"); err == nil || errors.Is(err, supervise.ErrLaunchWaits) || head != "" || base != "" {
+	if head, base, err := w.reviewCommits(t.Context(), "CAPTURE-1", claim.RoleReviewer, reviewer); err == nil || errors.Is(err, supervise.ErrLaunchWaits) || head != "" || base != "" {
 		t.Fatalf("review launch without a pull request = %q..%q, %v; want a refusal that is no wait", base, head, err)
 	}
 	seedCapture(t, pool, phase.Reviewing, "in_progress")
-	if head, err := w.reviewHead(context.Background(), "CAPTURE-1"); err != nil || head != "code" {
+	if head, err := w.reviewHead(context.Background(), "CAPTURE-1", claim.RoleReviewer, reviewer); err != nil || head != "code" {
 		t.Fatalf("the head of CAPTURE-1 = %q, %v; want its pull request's recorded head code", head, err)
 	}
+}
+
+// A review role, the reviewer or one the deployment defines, reviews the pull request of the task
+// whose step its claim's agent runs as that role (record.Issue.StepOfClaimAgent), never another
+// task's, whichever agent holds the role and whichever role's phases row is newer. A claim whose
+// agent runs no step reviews the issue's pull request. The launch is given that head
+// (specs.reviewCommits), and the base is read for that same pull request (readReviewBase), which
+// refuses a recorded head that is no full commit ID by its number. A claim whose agent runs a step
+// of another role reviews no head and reads no pull request.
+func TestAReviewRoleReadsItsStepsTaskPullRequestHead(t *testing.T) {
+	t.Parallel()
+	pool := isolatedOutboxPool(t)
+	seedTasks(t, pool, []string{"a", "b"}, "b",
+		openOn(86, "legion/CAPTURE-1", "issue-head"),
+		openOn(87, "legion/CAPTURE-1.b", "task-head"))
+	w := readRuntime(pool, "", quietLogger())
+	records := record.NewStore()
+	ctx := context.Background()
+	reviewClaim := func(role claim.Role, agent claim.Agent) supervise.Claim {
+		t.Helper()
+		token, err := claim.AgentToken("capture", "CAPTURE-1", agent)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return supervise.Claim{Token: token, Project: "capture", Tree: "CAPTURE-1", Issue: "CAPTURE-1", Role: role}
+	}
+	setReviewStep := func(role claim.Role, agent claim.Agent) {
+		t.Helper()
+		if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+			_, err := tx.Exec(ctx, `update plan_steps set role = $1, agent = $2
+				where issue = 'CAPTURE-1' and generation = 1 and task = 'b' and position = 2`, string(role), string(agent))
+			if err != nil {
+				return err
+			}
+			return records.PutPhase(ctx, tx, record.PhaseRow{Issue: "CAPTURE-1", Role: role,
+				Claim: reviewClaim(role, agent).Token, StepTask: "b", StepPlace: 2, Entry: 1})
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, role := range []claim.Role{claim.RoleReviewer, "security-reviewer", "critic"} {
+		agent := claim.Agent(role)
+		if role == claim.RoleReviewer {
+			agent = "reviewer-2"
+		}
+		setReviewStep(role, agent)
+		if got, err := w.reviewHead(ctx, "CAPTURE-1", role, reviewClaim(role, agent).Token); err != nil || got != "task-head" {
+			t.Fatalf("%s's review launch reads %q, %v, want its task PR's head, not issue-head", role, got, err)
+		}
+	}
+	reviewer := reviewClaim(claim.RoleReviewer, "reviewer")
+	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+		if err := records.MoveTask(ctx, tx, "CAPTURE-1", 1, "a", record.TaskPlace{Kind: record.PlaceStep, Position: 2}, record.TaskRunning); err != nil {
+			return err
+		}
+		return records.PutPhase(ctx, tx, record.PhaseRow{Issue: "CAPTURE-1", Role: claim.RoleReviewer,
+			Claim: reviewer.Token, StepTask: "a", StepPlace: 2, Entry: 2})
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := w.reviewHead(ctx, "CAPTURE-1", "critic", reviewClaim("critic", "critic").Token); err != nil || got != "task-head" {
+		t.Fatalf("another role's newer row changed critic's head to %q, %v", got, err)
+	}
+	if got, err := w.reviewHead(ctx, "CAPTURE-1", claim.RoleReviewer, reviewer.Token); err != nil || got != "issue-head" {
+		t.Fatalf("the reviewer's new task reads %q, %v, want issue-head", got, err)
+	}
+
+	// Two claims of the same role keep their own heads, even when another agent's phases row is
+	// newer. The launch's ReviewHead is the head its role-init prepares and its process reviews.
+	setReviewStep(claim.RoleReviewer, "reviewer-2")
+	second := reviewClaim(claim.RoleReviewer, "reviewer-2")
+	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+		return records.PutPhase(ctx, tx, record.PhaseRow{Issue: "CAPTURE-1", Role: claim.RoleReviewer,
+			Claim: second.Token, StepTask: "b", StepPlace: 2, Entry: 3})
+	}); err != nil {
+		t.Fatal(err)
+	}
+	// The base is read for the head's own pull request: this record's heads are no full commit IDs,
+	// so the read refuses before it asks GitHub, naming the task's pull request.
+	if _, _, err := w.reviewCommits(ctx, "CAPTURE-1", claim.RoleReviewer, second.Token); err == nil || !strings.Contains(err.Error(), "pull request #87") {
+		t.Fatalf("the second reviewer's launch commits = %v, want the base read of its task's pull request #87", err)
+	}
+	composer, err := prompts.New(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := config.Config{Roles: []config.Role{{Name: "critic", Type: planwords.TypeReview}}}
+	builder := specs{
+		project: "capture", prompts: composer, appOwners: noAppOwners,
+		reviewCommits: func(ctx context.Context, issue string, role claim.Role, token claim.Token) (string, string, error) {
+			head, err := w.reviewHead(ctx, issue, role, token)
+			return head, "", err
+		},
+		roleOf: cfg.RoleOf, reviewsRecordedHead: cfg.Deployment().ReviewsRecordedHead,
+		repository: func(context.Context, string) (launchRepository, error) {
+			return launchRepository{Repo: ghrepo.MustParse("acme/widgets"), DefaultBranch: "main"}, nil
+		},
+	}
+	launchHead := func(c supervise.Claim, want string) {
+		t.Helper()
+		spec, err := builder.SpawnSpec(ctx, c)
+		if err != nil || spec.ReviewHead != want {
+			t.Fatalf("%s's launch head = %q, %v; want %q", c.Token, spec.ReviewHead, err, want)
+		}
+	}
+	launchHead(reviewer, "issue-head")
+	launchHead(second, "task-head")
+	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+		return records.MoveTask(ctx, tx, "CAPTURE-1", 1, "a", record.TaskPlace{Kind: record.PlaceStep, Position: 1}, record.TaskRunning)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	launchHead(reviewer, "issue-head")
+	launchHead(second, "task-head")
+	wrongRole := second
+	wrongRole.Role = "critic"
+	launchHead(wrongRole, "")
+	if head, base, err := w.reviewCommits(ctx, "CAPTURE-1", "critic", second.Token); err != nil || head != "" || base != "" {
+		t.Fatalf("launch commits of a critic claim whose agent runs a step of another role = %q..%q, %v; want none, unread", base, head, err)
+	}
+}
+
+// A review claim past its step still follows the issue's pull request in merging, and its
+// launch reads the base for that same head.
+func TestAReviewerPastItsStepReadsTheIssuesPullRequestHead(t *testing.T) {
+	t.Parallel()
+	const first = "1111111111111111111111111111111111111111"
+	const second = "2222222222222222222222222222222222222222"
+	const base = "3333333333333333333333333333333333333333"
+	pool := isolatedOutboxPool(t)
+	token := seedMergingReviewer(t, pool, first)
+	ctx := context.Background()
+	recordCapture(t, pool, func(pr *record.PullRequest) { pr.HeadSHA = second })
+	github := reviewCommitsServer(t, second, base)
+	w := readRuntime(pool, github, quietLogger())
+	if head, err := w.reviewHead(ctx, "CAPTURE-1", claim.RoleReviewer, token); err != nil || head != second {
+		t.Fatalf("the reviewer's head in merging = %q, %v; want the issue's new head %s", head, err, second)
+	}
+	if head, gotBase, err := w.reviewCommits(ctx, "CAPTURE-1", claim.RoleReviewer, token); err != nil || head != second || gotBase != base {
+		t.Fatalf("the reviewer's commits in merging = %q..%q, %v; want %s..%s", gotBase, head, err, base, second)
+	}
+}
+
+func reviewCommitsServer(t *testing.T, head, base string) string {
+	t.Helper()
+	return githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet || r.URL.Path != "/repos/acme/widgets/pulls/86" {
+			http.NotFound(w, r)
+			return
+		}
+		fmt.Fprintf(w, `{"number":86,"head":{"sha":%q},"base":{"sha":%q}}`, head, base)
+	}})
+}
+
+// seedMergingReviewer records a one-task plan whose reviewer's step has ended and whose task now
+// stands at merging, with the reviewer's own phases row kept for its claim.
+func seedMergingReviewer(t *testing.T, pool *store.Pool, head string) claim.Token {
+	t.Helper()
+	seedTasks(t, pool, []string{"default"}, "default", openOn(86, "legion/CAPTURE-1", head))
+	records := record.NewStore()
+	ctx := context.Background()
+	token := mustClaimToken(t, "CAPTURE-1", claim.RoleReviewer)
+	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+		if err := records.PutPhase(ctx, tx, record.PhaseRow{Issue: "CAPTURE-1", Role: claim.RoleReviewer,
+			Claim: token, StepTask: "default", StepPlace: 2, Entry: 1}); err != nil {
+			return err
+		}
+		issue, err := records.Issue(ctx, tx, "CAPTURE-1")
+		if err != nil {
+			return err
+		}
+		issue.Phase = phase.Merging
+		if err := records.PutIssue(ctx, tx, *issue); err != nil {
+			return err
+		}
+		return records.MoveTask(ctx, tx, issue.Key, issue.Generation, "default",
+			record.TaskPlace{Kind: record.PlaceMerge}, record.TaskRunning)
+	}); err != nil {
+		t.Fatalf("move the reviewer's task past its step into merging: %v", err)
+	}
+	return token
 }
 
 // The base comes from the same answer as the head, and only where that answer names the recorded

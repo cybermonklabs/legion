@@ -15,7 +15,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/execfile"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/podsafety"
@@ -195,9 +194,9 @@ func TestAReviewerFirstOnANewVolumeReachesItsLaunchCommitGitWithNoScratch(t *tes
 	}
 }
 
-// TestReviewRunnerHelper is the reviewer's role-init as far as its launch-commit preparation, in
-// user and mount namespaces where it is uid 0: roleWorkspace for a reviewer told a recorded head,
-// whose first git is the probe, then, where the plan asks for it, the probe under a runner with no
+// TestReviewRunnerHelper is a review role's role-init as far as its launch-commit preparation, in
+// user and mount namespaces where it is uid 0: roleWorkspace for a role told a recorded head, whose
+// first git is the probe, then, where the plan asks for it, the probe under a runner with no
 // namespace. It reports roleWorkspace's error and exits.
 func TestReviewRunnerHelper(t *testing.T) {
 	encoded := os.Getenv(reviewRunnerEnv)
@@ -241,7 +240,7 @@ func TestReviewRunnerHelper(t *testing.T) {
 			os.Exit(2)
 		}
 	}
-	err := roleWorkspace(context.Background(), RoleInitConfig{Role: string(claim.RoleReviewer)})
+	err := roleWorkspace(context.Background())
 	fmt.Println("helper role-init:", err)
 	if plan.Plain {
 		_, err = workspace.NewRunner(procgroup.NoReaper, time.Minute, map[string]string{"git": filepath.Join(plan.Bin, "git")}).Run(context.Background(),

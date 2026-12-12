@@ -738,7 +738,7 @@ func (e *Engine) tellRole(ctx context.Context, tx pgx.Tx, issue record.Issue, pr
 // head (record.PullRequest.MergeForward), naming the phase issue stands at, the pull request by its
 // repository and number, the ask's why, and token, the claim of the worker on role's step it is
 // for, where that claim is not role's own token (claimNamed): what mergeForward, tellRole and
-// queueAsk queue. The ask and the hold, which state the reason (record.MergeForwardMessage.Message),
+// queueAsk queue. The ask and the hold, which state the reason (record.MergeForwardMessage.MessageOf),
 // name the checks the record's ask names (record.MergeForward.Checks: the required checks with no
 // pass on the head, for required-check-not-green), so an ask sent again and a hold at a later start
 // name what the first ask named, and an ask a release before the checks made names none. A
@@ -1227,7 +1227,7 @@ func mergedForwardHead(pr record.PullRequest) bool {
 // commit the role did not push is on no remote that GitHub could be asked about.
 //
 // It answers false where it does not refuse.
-func mergedForwardRefusal(issue record.Issue, role claim.Role, reported phase.Phase, commit string, pr *record.PullRequest) (mergedForwardFence, bool) {
+func mergedForwardRefusal(issue record.Issue, role claim.Role, reported phase.Phase, commit string, pr *record.PullRequest, reviews bool) (mergedForwardFence, bool) {
 	switch reported {
 	case phase.Planning, phase.Testing, phase.Reviewing, phase.Step, phase.Retro:
 	default:
@@ -1237,7 +1237,8 @@ func mergedForwardRefusal(issue record.Issue, role claim.Role, reported phase.Ph
 		return mergedForwardFence{}, false
 	}
 	asked := pr.MergeForward
-	fence := mergedForwardFence{Issue: issue.Key, Role: role, Reported: reported, Number: pr.Number, Head: pr.HeadSHA, Base: asked.Base}
+	fence := mergedForwardFence{Issue: issue.Key, Role: role, Reported: reported, Number: pr.Number, Head: pr.HeadSHA, Base: asked.Base,
+		Reviews: reviews}
 	if commit == "" {
 		fence.Landed = asked.Landed
 		if fence.Landed == "" && len(asked.Earlier) > 0 {
@@ -1266,7 +1267,7 @@ func mergedForwardRefusal(issue record.Issue, role claim.Role, reported phase.Ph
 // worker): the fence tells it to make the merge (mergedForwardFence.Own) in place of the wait.
 func (e *Engine) mergedForwardRefusalOf(ctx context.Context, tx pgx.Tx, issue record.Issue, role claim.Role, reported phase.Phase, commit string,
 	pr *record.PullRequest) (mergedForwardFence, bool, error) {
-	fence, fenced := mergedForwardRefusal(issue, role, reported, commit, pr)
+	fence, fenced := mergedForwardRefusal(issue, role, reported, commit, pr, e.cfg.Deployment.ReviewsRecordedHead(role))
 	if !fenced || !fence.Wait {
 		return fence, fenced, nil
 	}
@@ -1296,7 +1297,9 @@ func (e *Engine) mergedForwardRefusalOf(ctx context.Context, tx pgx.Tx, issue re
 // told only to the role the ask's hold told to wait (heldWorker). Own is the role that open merge
 // was asked of where the completing agent works that role's step too (mergedForwardRefusalOf),
 // "" otherwise: that agent is told to make the merge itself and push it, and do the phase's work
-// at the head it leaves. Otherwise the role is told to do the phase's work at Head now.
+// at the head it leaves. Otherwise the role is told to do the phase's work at Head now. Reviews
+// is whether Role is a review role (plan.Deployment.ReviewsRecordedHead: the reviewer, or a review
+// role the deployment defines), which is told that the daemon starts its process again at Head.
 type mergedForwardFence struct {
 	Issue    string
 	Role     claim.Role
@@ -1308,6 +1311,7 @@ type mergedForwardFence struct {
 	Landed   string
 	Wait     bool
 	Own      claim.Role
+	Reviews  bool
 }
 
 // Message is the refusal's sentence: what the completion reports, the merge forward that replaced
@@ -1334,7 +1338,7 @@ func (f mergedForwardFence) Message() string {
 	case f.Own != "":
 		next = fmt.Sprintf("Pull request #%d stands at head %s now, and the merge of %s forward onto head %s is asked of you, as the %s, and has not landed: the merge is yours to make. Merge %s forward and push it, do the phase's work at the head that merge leaves, then %s; this completion changed nothing",
 			f.Number, f.Head, f.Base, f.Head, f.Own, f.Base, again)
-	case f.Role == claim.RoleReviewer:
+	case f.Reviews:
 		since := ""
 		if f.Replaced != "" {
 			since = fmt.Sprintf(" and `git diff %s %s`", f.Replaced, f.Head)

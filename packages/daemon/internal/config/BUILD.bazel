@@ -103,6 +103,7 @@ go_test(
         "sandbox_test.go",
         "service_token_file_test.go",
         "spendattrs_test.go",
+        "staged_join_test.go",
         "stallbackstop_test.go",
         "stalldefaults_test.go",
         "stalled_tree_notice_hours_test.go",

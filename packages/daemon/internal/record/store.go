@@ -163,12 +163,14 @@ func (s *Postgres) Processed(ctx context.Context, tx pgx.Tx, source, eventID str
 // columns are no part of it: what a unit was drawn is an assignment row of its own (AssignmentsOf,
 // AssignmentsFor), and nothing this release's daemon runs reads the columns but the back-fill of
 // 20261111045636_experiment_assignments. The merge snapshot reads as the empty Merge where none
-// stands. Its second-last column is the time the issue's hold began (Hold.Since), read off
+// stands. Its third-last column is the time the issue's hold began (Hold.Since), read off
 // issue_holds, which only the engine's four moves into held write (MarkHoldBegan: a failed claim's
 // hold, the stop of a task, a parent's hold before its retro and the move of a task that leaves the
 // issue held for another task's hold); scanIssue keeps it for a held issue alone, so the lookup
-// runs for a held issue alone too. Its last column is no column of issues: it is the read of the
-// issue's running steps from the plan rows of its generation (pods.RunningColumn), one row for each
+// runs for a held issue alone too. Its last two columns are no columns of issues: the tasks of the
+// plan rows of its generation that stand at a join holding the reviewer's step
+// (pods.JoinedReviewColumn), which scanIssue reads as Issue.JoinedReviewTasks, and the
+// read of the issue's running steps from those plan rows (pods.RunningColumn), one row for each
 // task whose step runs, which scanIssue reads as Issue.Running. So issueColumns is no constant, and
 // each statement that selects it is a package variable built once (issueByKeySQL and those beside
 // each reader below), never text built again at every call.
@@ -178,6 +180,7 @@ var issueColumns = builtSQL(`key, tree, project, title, parent, phase, generatio
 	`slot_binding_tree, slot_binding_generation, slot_binding_task, slot_binding_pr, slot_binding_entry, ` +
 	`slot_binding_head, slot_binding_at, slot_binding_owed, ` +
 	`case when held_from is not null then (select held_at from issue_holds where issue_holds.issue = issues.key) end, ` +
+	pods.JoinedReviewColumn("issues.key", "issues.generation") + `, ` +
 	pods.RunningColumn("issues.key", "issues.generation"))
 
 var issueByKeySQL builtSQL = "select " + issueColumns + " from issues where key = $1"
@@ -981,7 +984,7 @@ func scanIssue(row scanner) (*Issue, error) {
 		&issue.NextChangeStart.Number, &issue.NextChangeStart.Base, &issue.NextChangeStart.Head, &branchStarted, &issue.NextChanges, &issue.MergerCompletionOwed, &issue.StandingToldAt,
 		&observedStepRole, &treeGeneration, &readmittedGeneration, &issue.ReadmittedSeq, &childrenWaitReadmission, &claimLeft,
 		&bindingTree, &bindingGeneration, &bindingTask, &bindingPR, &bindingEntry,
-		&bindingHead, &bindingAt, &bindingOwed, &heldSince, &running); err != nil {
+		&bindingHead, &bindingAt, &bindingOwed, &heldSince, &issue.JoinedReviewTasks, &running); err != nil {
 		return nil, err
 	}
 	issue.Merge.MergedAt = utcOrZero(mergedAt)
@@ -5772,8 +5775,9 @@ func (s *Postgres) enqueue(ctx context.Context, tx pgx.Tx, row OutboxRow, create
 // pendingPhaseStart is an issue's queued start of a phase worker: the supervise start row that
 // names a phase and carries that phase's task, which workflow.StartOrOwe alone writes and
 // refuses to write without either. $1 is the issue. It is the shape of the row an issue holds
-// one of per wait, so it is what EnqueueStart takes out. The slot mark alone cannot do that
-// work: the start of an unbound issue in accepting, retro or merging carries none.
+// one of per wait, or one for each role of a join, whose starts stand side by side (EnqueueStart),
+// so it is what EnqueueStart takes out. The slot mark alone cannot do that work: the start of an
+// unbound issue in accepting, retro or merging carries none.
 //
 // The issue's other supervise starts name no phase or carry no task — a root's architect's
 // (admit's promotion), a child's own architect's plain start (workflow's gateOpened and
@@ -5787,6 +5791,10 @@ const pendingPhaseStart = `issue = $1 and ` + phaseStartRow
 const phaseStartRow = `kind = 'supervise'
 	and payload->>'op' = 'start' and payload ? 'task' and payload ? 'phase'`
 
+// joinRoles is plan.RolesThatRunTogether, read once: the roles whose pending starts of one plan
+// task and one phase EnqueueStart leaves side by side.
+var joinRoles = plan.RolesThatRunTogether()
+
 // EnqueueStart writes a phase worker's start as a row of its own, in one statement that takes
 // out the start the issue already owes its worker for the same wait — its oldest pending start
 // of a phase worker (pendingPhaseStart) whose slot mark is the mark row carries and that no live
@@ -5799,11 +5807,22 @@ const phaseStartRow = `kind = 'supervise'
 // run with no plan rows, or one the release before wrote, which names no plan task), and a start
 // that names none takes out only one that names none. So the starts of two tasks' steps stand side
 // by side, whatever agents work them, while the start of a task's later step takes the place of
-// its earlier step's, of another agent and another role as well. Either start also takes out a
-// pending start of a task the plan of row's generation no longer holds (plan_tasks): a version
-// that removes a task deletes its rows before the start of the task that replaces it (workflow's
-// writeVersion, then afterVersion), so that start takes the removed task's place in the waiting
-// line, and the removed task's step never starts.
+// its earlier step's, of another agent and another role as well. The one exception is the steps
+// that run together at a task's place (PlanStep.Together): their starts name one plan task, one
+// phase, the join's, and each its own role, and this release joins the steps of the tester and the
+// reviewer alone (plan.Supported), so the starts of a join are exactly a tester's and a reviewer's
+// start of one plan task at one phase. A start leaves a pending start of the same plan task and
+// the same phase alone only where the two starts' roles differ and both are roles that run
+// together (plan.RolesThatRunTogether, which the statement takes as joinRoles), so the tester's
+// and the reviewer's starts of tester+reviewer stand side by side. Every other pending start of
+// the same phase is taken out by the rules above: one of the other role of the pair that names no
+// plan task or a task the plan no longer holds, and one of any other pair of roles, such as a
+// critic's start under a checker's, both of the phase step, where the later step's start takes the
+// earlier's place. Either start also takes out a pending start of a task the plan of row's
+// generation no longer holds (plan_tasks): a version that removes a task deletes its rows before
+// the start of the task that replaces it (workflow's writeVersion, then afterVersion), so that
+// start takes the removed task's place in the waiting line, and the removed task's step never
+// starts.
 //
 // Two start rows of one issue the outbox cannot tell apart start that issue's worker twice for
 // one piece of work, and that is what this keeps to one row. The outbox's fences end a row that
@@ -5932,6 +5951,10 @@ func (s *Postgres) EnqueueStart(ctx context.Context, tx pgx.Tx, row OutboxRow) e
 						or not exists (select from plan_tasks where plan_tasks.issue = $1
 							and plan_tasks.generation = coalesce((($2::jsonb)->>'generation')::bigint, 0)
 							and plan_tasks.task = outbox.payload->>'planTask'))
+					and not coalesce(payload->>'phase' = ($2::jsonb)->>'phase'
+						and payload->>'planTask' = ($2::jsonb)->>'planTask'
+						and payload->>'role' <> ($2::jsonb)->>'role'
+						and payload->>'role' = any($6::text[]) and ($2::jsonb)->>'role' = any($6::text[]), false)
 					and (lease_until is null or lease_until <= $3)
 				order by created_at, id limit 1)
 				and (lease_until is null or lease_until <= $3)
@@ -5945,7 +5968,7 @@ func (s *Postgres) EnqueueStart(ctx context.Context, tx pgx.Tx, row OutboxRow) e
 			coalesce(owed.attempts, $4), coalesce(owed.next_at, $3), coalesce(owed.last_error, $5),
 			coalesce(owed.created_at, now()), '', null
 		from (values (1)) as caller(one) left join owed on true`,
-		row.Issue, string(row.Payload), row.NextAt, row.Attempts, row.LastError); err != nil {
+		row.Issue, string(row.Payload), row.NextAt, row.Attempts, row.LastError, joinRoles); err != nil {
 		return fmt.Errorf("enqueue the start of %s: %w", row.Issue, err)
 	}
 	return nil

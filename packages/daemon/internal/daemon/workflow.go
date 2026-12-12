@@ -1854,9 +1854,10 @@ func (w *workflowRuntime) connect(ctx context.Context, cfg config.Config, nc nat
 // it stood in: an operator suspension keeps a claim's queued task (supervise's settle), so without
 // it the operator's resume would send the run that is over's task into the new run, ahead of the
 // new run's own. A task of no run (generation 0) is held to its phase alone. A task that carries a
-// phase entry (Delivery.Entry) is held to it as well: one of an entry below the one its role's
-// phases row stands at now is work a later entry has superseded, so it is dropped, which closes the
-// window between the outbox's start fence and the delivery.
+// phase entry (Delivery.Entry) is held to the entry of its claim's own step's phases row
+// (record.StepRowOfClaim): a task of an entry below that row's is work a later entry of that step
+// has superseded, so it is dropped, which closes the window between the outbox's start fence and
+// the delivery.
 //
 // A delivery of no phase holds here. Only the workflow names one, so an operator's delivery made
 // by hand through the API is not dropped for the phase its issue is in: the operator asked for
@@ -1868,6 +1869,15 @@ func (w *workflowRuntime) connect(ctx context.Context, cfg config.Config, nc nat
 // Nothing else on the delivery would answer this: the id is rotated by a prompt retry, and the
 // task text is the workflow's prose. The phase is typed data, persisted with the delivery, and no
 // path rewrites it.
+//
+// The phase is compared, and for a task of the tester or the reviewer the claim's own step too,
+// read by the claim's agent (record.TaskHolds): the steps of a join stand at the phase of its
+// first step, `testing` for tester+reviewer, so the issue stays in it while a step that has
+// reported waits for the other.
+// A task queued for that step, one a provider error took back among them, holds no longer: the
+// ladder would hand its agent the work it has reported. A start that brings a claim back names
+// its phase and run alone (supervise's startHolds, a delivery with no id) and is judged by the
+// phase.
 //
 // A claim on an issue the daemon does not record holds too. The workflow never deletes an issue,
 // so there is no record only for a claim the workflow never made — the operator's own spawn, whose
@@ -1893,7 +1903,7 @@ func (w *workflowRuntime) connect(ctx context.Context, cfg config.Config, nc nat
 func (w *workflowRuntime) phaseHolds(ctx context.Context, c supervise.Claim, d supervise.Delivery) (bool, error) {
 	var issue *record.Issue
 	var retro *record.RunRetro
-	var rows []record.PhaseRow
+	var row record.PhaseRow
 	signOffHolds := true
 	if err := store.TransactWith(ctx, w.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
 		var err error
@@ -1906,7 +1916,7 @@ func (w *workflowRuntime) phaseHolds(ctx context.Context, c supervise.Claim, d s
 			}
 		}
 		if d.Entry > 0 && d.Phase != "" {
-			rows, err = w.records.Phases(ctx, tx, c.Issue)
+			row, err = record.StepRowOfClaim(ctx, tx, w.records, c.Project, *issue, c.Role, d.PlanTask, c.Token)
 		}
 		if err == nil && c.Role == claim.RoleMerger && d.Phase == phase.Merging && c.SignOffMarked() {
 			signOffHolds, err = signOffEntryHolds(ctx, w.records, tx, *issue, c.SignOffMarkEntry)
@@ -1918,15 +1928,24 @@ func (w *workflowRuntime) phaseHolds(ctx context.Context, c supervise.Claim, d s
 	if retro != nil && retro.Open() && retro.Entry > 0 {
 		return true, nil
 	}
-	if !record.PhaseHolds(issue, d.Phase, d.Generation) || !signOffHolds {
+	if d.ID == "" {
+		if !record.PhaseHolds(issue, d.Phase, d.Generation) || !signOffHolds {
+			return false, nil
+		}
+	} else if !record.TaskHolds(issue, c.Role, c.Token, d.Phase, d.Generation) || !signOffHolds {
 		return false, nil
 	}
-	// A task of an entry its role has left is dropped rather than sent, the rule the outbox's start
-	// fence judges a start of that entry by (entryHolds), under the same guard the fence reads it at
-	// (the outbox's start): only a task that carries an entry and names a phase is held to it, where
-	// the phases rows read above name the role's entry now. It closes the window between that fence's
-	// read and the delivery: a move that raises the entry between them leaves the task dropped.
-	if d.Entry > 0 && d.Phase != "" && !entryHolds(d.Entry, record.PhaseRowOf(rows, c.Role).Entry) {
+	// A task of an entry its claim's own step has left is dropped rather than sent, the rule the
+	// outbox's start fence judges a start of that entry by (entryHolds), under the same guard the
+	// fence reads it at (the outbox's start): only a task that carries an entry and names a phase is
+	// held to it. Its row is the delivering claim's own step's row, read above as the fence reads it
+	// (record.StepRowOfClaim): the running step of the claim's role that the claim works on the plan
+	// task the delivery names (supervise.Delivery.PlanTask), and the role's row now where no running
+	// step matches. So where two claims of one role work steps of two tasks, each task is weighed at
+	// its own step's entry, never at the other task's. It closes the window between that fence's read
+	// and the delivery: a move that raises the entry of that step between them leaves the task
+	// dropped.
+	if d.Entry > 0 && d.Phase != "" && !entryHolds(d.Entry, row.Entry) {
 		return false, nil
 	}
 	return true, nil
@@ -2777,9 +2796,9 @@ func (w *workflowRuntime) ensureWorkspace(ctx context.Context, issue string, rep
 	return w.outbox.ensureWorkspace(ctx, issue, repo, defaultBranch)
 }
 
-// ensureReviewObjects fills an issue workspace's shared object store with a tmux reviewer launch's
-// two commits through the outbox (outbox.ensureReviewObjects), which orders it with every other
-// provision of the shared clone, as ensureWorkspace does.
+// ensureReviewObjects fills an issue workspace's shared object store with a tmux review role's
+// launch's two commits through the outbox (outbox.ensureReviewObjects), which orders it with every
+// other provision of the shared clone, as ensureWorkspace does.
 func (w *workflowRuntime) ensureReviewObjects(ctx context.Context, issue string, repo ghrepo.Repository, git, base, head string) error {
 	if w.outbox == nil {
 		return fmt.Errorf("prepare review of %s: the workflow's outbox is not attached", issue)

@@ -1688,12 +1688,17 @@ type plan struct {
 	// missing, not checked out, or still carrying a checkout marker (workflowRuntime.ensureWorkspace);
 	// nil without a workflow.
 	ensureWorkspace func(ctx context.Context, issue string, repo ghrepo.Repository, defaultBranch string) error
-	// prepareReview fills an issue workspace's shared object store with a tmux reviewer launch's
-	// two commits (workflowRuntime.ensureReviewObjects); nil without a workflow.
+	// prepareReview fills an issue workspace's shared object store with a tmux review role's
+	// launch's two commits (workflowRuntime.ensureReviewObjects); nil without a workflow.
 	prepareReview func(ctx context.Context, issue string, repo ghrepo.Repository, git, base, head string) error
-	// reviewHead fences delivery and held messages to the head in the store.
-	reviewHead    func(ctx context.Context, issue string) (string, error)
-	reviewCommits func(ctx context.Context, issue string) (head, base string, err error)
+	// reviewHead fences delivery and held messages to a review claim at the head in the store: that
+	// of the pull request of the task of the step the claim's agent runs as its role, or the issue's
+	// pull request when the agent runs no step. A running step of another role reads no head
+	// (workflowRuntime.reviewHead, supervise.Deps.ReviewHead); nil without a workflow.
+	reviewHead func(ctx context.Context, issue string, role claim.Role, token claim.Token) (string, error)
+	// reviewCommits binds that same pull request's recorded head and the forge's base tip to one
+	// launch of a review claim (workflowRuntime.reviewCommits); nil without a workflow.
+	reviewCommits func(ctx context.Context, issue string, role claim.Role, token claim.Token) (head, base string, err error)
 	// roleFile is a repository's role file for a role at a branch, and controllerRoleFile the
 	// controller's, from the project's default repository (workflowRuntime.roleFiles: the reads of
 	// repositoryRoles), which every launch composes with Legion's role text as its mode says
@@ -2721,6 +2726,11 @@ type supervision struct {
 	// sessionStops counts the clean stops of session registrations in flight, which stop waits for
 	// last (sessionStopsInFlight says which).
 	sessionStops *sessionStopsInFlight
+	// reviewRolePods holds the tasks and held messages of a review role a deployment defines in an
+	// issue pod whose role-init prepares no recorded review commits for it (reviewer_pod.go,
+	// Deps.DeliveryWaits, outbox.deliverHeld). Nil holds nothing, as under a runtime without issue
+	// pods.
+	reviewRolePods *reviewRolePods
 }
 
 // promptAgents is the sorted names of every task agent the role prompts dispatch
@@ -2912,6 +2922,7 @@ func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, 
 		Store:                     pruning(gateLaunch(tokens.Recording(st), p.checkLaunch), runtime.SecretsDir(cfg.StateDir), log),
 		Specs:                     launchSpecs(cfg, &p, log, !rt.ProvisionsWorkspaces(), launchVariants(st, cfg.ExperimentsDeclared(), cfg.StateDir), launchMergedHeads(rt, st, p.project)),
 		Identity:                  adoptIdentity(p.identity, p.repository),
+		RoleCommits:               cfg.Deployment().CommitsInPhase,
 		IssueInTurn:               sup.claimInTurn,
 		ReviewHead:                p.reviewHead,
 		IssueBackgroundWork:       sup.claimBackgroundWork,
@@ -2998,6 +3009,7 @@ func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, 
 	// any machine exists, as every answer the workflow lends supervision is on the plan built
 	// before it.
 	sup.deps.StallBackstopped = supervisionOf.stallBackstopped
+	sup.deps.DeliveryWaits = supervisionOf.reviewRolePods.waits
 	return supervisionOf, nil
 }
 
@@ -3018,9 +3030,10 @@ func launchSpecs(cfg config.Config, p *plan, log *slog.Logger, hostWorkspaces bo
 	}
 	return specs{
 		stateDir: cfg.StateDir, project: p.project, instructions: p.instructions, copies: p.instructionsCopies, planGuidance: p.planGuidance, secrets: p.secrets, prompts: p.prompts,
-		roleOf:          cfg.RoleOf,
-		rolePromptFiles: cfg.RolePromptFiles,
-		identity:        p.identity, knownIdentity: p.knownIdentity, repository: p.launchRepository, owner: p.owner, log: log,
+		roleOf:              cfg.RoleOf,
+		rolePromptFiles:     cfg.RolePromptFiles,
+		reviewsRecordedHead: cfg.Deployment().ReviewsRecordedHead,
+		identity:            p.identity, knownIdentity: p.knownIdentity, repository: p.launchRepository, owner: p.owner, log: log,
 		appOwners: p.appOwners(cfg.Runtime.Name), deployed: p.deploymentApps,
 		designSteps: cfg.Gates.Steps(), productionCheck: cfg.Projects[cfg.Project].ProductionCheck, slackChannels: cfg.Projects[cfg.Project].SlackChannels,
 		runtimeName: cfg.Runtime.Name, plugins: p.plugins,
@@ -3046,6 +3059,7 @@ func newSupervision(cfg config.Config, log *slog.Logger, p plan, rt runtime.Runt
 	return &supervision{
 		cfg: cfg, log: log, plan: p, runtime: rt, supervisor: sup, claims: claims,
 		reports: reportsOfClaims(reports, claims), cacheStatuses: repositoryCachesOf(rt),
+		reviewRolePods: newReviewRolePods(rt, sandboxContracts(), cfg.Deployment().ReviewsRecordedHead, log),
 	}
 }
 

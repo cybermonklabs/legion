@@ -217,7 +217,7 @@ func TestOnlyTheSignOffAndTheMergeWaitForDispatch(t *testing.T) {
 // holds exactly one record of testing for that run, ended, under the id its start wrote.
 func TestTheDaemonRestartsInTheMiddleOfAStep(t *testing.T) {
 	t.Parallel()
-	r := newStepRecordsRig(t, 1)
+	r := newStepRecordsRig(t, 1, (*stepRecordsRig).seedStoredDefaultReviewJoin)
 	r.plan()
 	r.implement()
 	tester := r.worker(claim.RoleTester)
@@ -230,11 +230,18 @@ func TestTheDaemonRestartsInTheMiddleOfAStep(t *testing.T) {
 		}
 		return nil
 	})
+	// The reviewer starts with the tester on the same head, takes its task while the tester works,
+	// and its pane too outlives the daemon and connects to the new one.
+	reviewer := r.worker(claim.RoleReviewer)
+	reviewer.take()
 	r.restart()
 	// A restarted daemon knows no model until the agent answers again (supervise.StreamAnswered).
 	tester.ownTurn()
-	r.finish(tester, "test", testCompletion, phase.Reviewing)
-	r.review("APPROVED", phase.Accepting)
+	r.finish(tester, "test", testCompletion, phase.Testing)
+	reviewer.ownTurn()
+	reviewer.endTurn()
+	r.approve(reviewer, r.number)
+	r.waitPhase(phase.Accepting)
 	r.accept()
 	r.retro()
 	r.merge()
@@ -309,14 +316,6 @@ func TestARollbackAndItsRollForwardKeepEveryRecordOfTheWalk(t *testing.T) {
 	if err := r.st.Pool().QueryRow(context.Background(), `select count(*) from plan_tasks where issue = $1`, r.key).Scan(&tasks); err != nil || tasks != 1 {
 		t.Fatalf("at the rollback %s holds %d plan tasks (%v), want its one task default: a way back that drops nothing proves nothing", r.key, tasks, err)
 	}
-	// The ways back run newest first, as the guide gives them (docs/kubernetes.md): first the way
-	// back of each migration above the key by step (rollBackAboveTheStepKey), the tree run's among
-	// them, which writes step_run_witness back as the step records' release wrote it, so the
-	// witness the step records' way back keeps below is that release's. Each of them must leave the
-	// rows of step_starts as it found them, but for one that drops a column of step_starts, after
-	// which the rows are read again (rollBackAboveTheStepKey says why), so starts is then the rows
-	// the chain leaves. The outbox that the two ways back after them must leave as they find it is
-	// read after them all.
 	// The witness the step records' way back keeps reads one phases row of each role
 	// (step_run_witness), so the step key's way back, which keeps one, runs next, before the step
 	// records': this issue has one row of each role, but the database is the whole run's, whose other
@@ -537,10 +536,10 @@ func (r *stepRecordsRig) rollBackStepKey() {
 // the last paragraph of its migration's header), since this one drops step_task and step_place,
 // and that key with them. The ways back of the later migrations of those tables run too, newest
 // first as their migrations' headers give them, before it, but for those above the key by step,
-// which run before every other way back of the rollback (rollBackAboveTheStepKey). The first of
-// these is the way back of the outbox kinds, in the header of the migration whose name ends
-// _outbox_kinds.up.sql, which drops the outbox's foreign key to outbox_kinds, writes
-// outbox_kind_check again from the table's rows, and drops the
+// which run earlier (rollBackAboveTheStepKey), including join reports.
+// This helper first drops plan_steps.together and deletes that migration's version row.
+// It then runs the outbox kinds' way back, which restores outbox_kind_check from the table's rows.
+// That way back drops the outbox's foreign key to outbox_kinds, then drops the
 // table and deletes its version row: that migration stands above the task copies', whose way back
 // writes the check again, and run while the outbox kinds' version stayed recorded, that way back
 // would leave the check and the foreign key together. Then the task copies', in the header of the
@@ -554,7 +553,7 @@ func (r *stepRecordsRig) rollBackStepKey() {
 // of the plan rows would fail.
 func (r *stepRecordsRig) rollBackOwnersPlans() {
 	r.t.Helper()
-	for _, suffix := range []string{"_outbox_kinds.up.sql", "_task_copies.up.sql", "_plan_step_agent.up.sql", "_plan_earlier_givers.up.sql", inFlightPlanMigration} {
+	for _, suffix := range []string{"_plan_step_together.up.sql", "_outbox_kinds.up.sql", "_task_copies.up.sql", "_plan_step_agent.up.sql", "_plan_earlier_givers.up.sql", inFlightPlanMigration} {
 		r.exec(strings.ReplaceAll(wayBackOf(r.t, suffix), "<PROJECT>", r.cfg.Project))
 	}
 }

@@ -600,6 +600,16 @@ type IssuePodTaskBranches interface {
 	PodLacksTaskBranch(issue string) (pod string, lacks bool)
 }
 
+// IssuePodReviewCommits answers whether the issue's Sandbox holds a live pod in which role, a review
+// role a deployment defines, waits for a role-init that prepares its recorded review commits: that
+// pod's uid, the one reason role waits by there (the Sandbox runtime's Contracts.ReviewRolesGap),
+// and true. The pod's record of its maker decides it, as that rule reads the record: a missing, an
+// unreadable or a lower record; the image the pod runs decides nothing. A runtime with no pods
+// (tmux) does not implement it.
+type IssuePodReviewCommits interface {
+	PodLacksReviewCommits(issue string, role claim.Role) (pod string, reason DriftReason, lacks bool)
+}
+
 // IssuePodMergedHeads answers whether the issue's Sandbox holds a live pod whose shim and launcher
 // ignore the merged heads of a workspace read (WorkspaceWork.MergedHeads), since the pod records a
 // maker below the first contract whose shim and launcher leave them out, or records none, and that
@@ -1117,15 +1127,18 @@ func (k Known) Validate() error {
 // `commit_issue_trailer_repos` (which internal/daemon's specs reads); "" for a repository the
 // project does not name, for a launch with no repository, and for the controller, which works
 // neither. Backend is the harness the process runs (`worker_backends`,
-// Backends); "" is Oh My Pi (Of). ReviewHead and ReviewBase are the commits a reviewer's launch
-// is given: the head of the issue's pull request the daemon records and the pull request's base
-// tip read from the forge (internal/daemon's specs reads them, reviewCommits); "" for every other
-// role and for a launch with no repository. The Sandbox runtime tells a pod's reviewer them as
+// Backends); "" is Oh My Pi (Of). ReviewHead and ReviewBase are the commits a review role's launch
+// is given, the reviewer's or that of a review role the deployment defines: the recorded head of
+// the pull request internal/daemon's recordedReviewPR selects (the task pull request of the step
+// the claim's agent runs as its role, or the issue's pull request where its agent runs no step)
+// and that pull request's base tip read from the forge (internal/daemon's specs reads them,
+// reviewCommits); "" for every other role, for a review claim whose agent runs a step of another
+// role, and for a launch with no repository. The Sandbox runtime tells a pod's review role them as
 // workspace.ReviewHeadEnv and workspace.ReviewBaseEnv, and its role-init fills any of them the
 // shared object store lacks before its shim starts (internal/launcher's prepareReviewObjects).
 // The tmux runtime ignores them: the daemon fills them itself and puts the variables in Env before
 // the launch (internal/daemon's reviewerEnvironment). Neither moves the issue workspace's
-// checkout. They are the commits of this launch alone: a reviewer whose record's head has moved
+// checkout. They are the commits of this launch alone: a review role whose recorded head has moved
 // since is started again, on its session, at the new head (supervise's ReviewHeadMoved). Model
 // is the model the harness runs, the `model` the settings give a role of the deployment
 // (`roles.<name>.model`); "" is the profile's own: Oh My Pi's `@default` role (OhMyPiModel), and

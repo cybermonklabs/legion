@@ -507,13 +507,18 @@ func (e *Engine) pullRequestSynchronized(ctx context.Context, tx pgx.Tx, fact in
 			return intake.Result{}, err
 		}
 	}
-	switch issue.Phase {
-	case phase.Reviewing:
+	switch {
+	case issue.ReviewRoundOpen():
+		// A head that moved re-asks the round, in reviewing and at a join whose review round is open,
+		// whether its push is recorded yet or not: any push may change code, so an approval of the
+		// head before it does not approve this one. GitHub recomputes the merge state of a pull
+		// request whose head moved, and the read for it is asked for after this handler (Apply's
+		// askMergeState).
 		if !moved {
 			return intake.Result{}, nil
 		}
 		return intake.Result{}, e.reaskRound(ctx, tx, s, pr, prior, byPush)
-	case phase.Implementing:
+	case issue.Phase == phase.Implementing:
 		return intake.Result{}, e.ownPullRequestReady(ctx, tx, s, pr, moved)
 	}
 	return intake.Result{}, nil
@@ -580,8 +585,7 @@ func (e *Engine) pushedTo(ctx context.Context, tx pgx.Tx, fact intake.Push, pr *
 	// A push changes which settlement stands for the head, and that moves nothing: a CI result
 	// moves no issue, and the roles that work it were told what the settlement said when it
 	// arrived (checks, dispatch://INFRA-714/spec R1). In reviewing the push can be what shows the
-	// head the reviewer approved is about to be replaced, so the round is settled again; the
-	// round's re-ask is reviewing's alone.
+	// head the reviewer approved is about to be replaced, so the round is settled again.
 	s, ok, err := e.issueOfPullRequest(ctx, tx, *pr)
 	if err != nil || !ok {
 		return err
@@ -592,10 +596,12 @@ func (e *Engine) pushedTo(ctx context.Context, tx pgx.Tx, fact intake.Push, pr *
 // reaskRound re-asks the review round of s's task (settleRound) after a fact that changed one of
 // its pull requests - a push, the head it left arriving, GitHub's merge state, the merge - with by
 // the fact's summary. pr is the pull request as the fact left it, and prior is the pull request as
-// the fact found it. An issue outside reviewing has no round to re-ask, and nothing is read for it.
+// the fact found it. An issue whose round is not open, in reviewing or at a join that holds the
+// reviewer's step (record.Issue.ReviewRoundOpen), has no round to re-ask, and nothing is read for
+// it.
 func (e *Engine) reaskRound(ctx context.Context, tx pgx.Tx, s TaskScope, pr *record.PullRequest, prior record.PullRequest, by string) error {
 	issue := s.issue
-	if issue.Phase != phase.Reviewing {
+	if !issue.ReviewRoundOpen() {
 		return nil
 	}
 	reviewer, err := e.phaseRowOn(ctx, tx, issue, s.walk, claim.RoleReviewer)

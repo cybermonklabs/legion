@@ -337,7 +337,13 @@ func (e *Engine) readyWorkerTask(ctx context.Context, tx pgx.Tx, issue record.Is
 		return nil
 	}
 	role := fact.Role
+	// A reviewer's round is named where the reviewer's step runs: in reviewing, and at a join whose
+	// reviewer's step runs (record.Issue.ReviewOpen), which stands in the phase of the join's first
+	// step.
 	stood := issue.Phase
+	if issue.ReviewOpen() {
+		stood = phase.Reviewing
+	}
 	issue = scope.issue
 	root, err := e.store.Issue(ctx, tx, issue.Tree)
 	if err != nil || root == nil || root.Lingers() {
@@ -380,8 +386,9 @@ func (e *Engine) readyWorkerTask(ctx context.Context, tx pgx.Tx, issue record.Is
 		return nil
 	}
 	// The resume task writes the reports of the steps before from the ready's read of the rows
-	// (standingPart), so the composition reads them no second time.
-	resume, err := e.resumeTaskFrom(ctx, tx, scope, &workers)
+	// (standingPart), so the composition reads them no second time. It is composed for the role's
+	// own step, a later step of a join among them (TaskScope.of).
+	resume, err := e.resumeTaskFrom(ctx, tx, scope.of(role), &workers)
 	if err != nil {
 		return err
 	}

@@ -234,8 +234,8 @@ func (e *Engine) releaseHeldParents(ctx context.Context, tx pgx.Tx, written []st
 // merge ({merge 0}). That phase's Dispatch status is queued through Engine.status, since the hold
 // wrote none and the record still holds the status of the last step (PhaseStatus(held) is empty).
 // The phase's worker is started with the task the pass of the last step would have started it with
-// (transition): the handoff of the step the task passed last, which the hold kept on that step's
-// phases row, and the pull request. Its start raises its entry and the count of starts of its
+// (transition): the reports of the task's final step or join, kept on their own phases rows, and
+// the pull request. Its start raises its entry and the count of starts of its
 // place (start, which writes its step), not restart, which raises neither, since this act never
 // ran. On the line of the retro beside the merge the merger starts so, or, on a pull request
 // GitHub has already merged, the merge step alone, whose merge the move then takes where it merged
@@ -296,6 +296,21 @@ func (e *Engine) StartHeldRetro(ctx context.Context, tx pgx.Tx, parent record.Is
 		return false, err
 	}
 	last, _ := record.StepRowOf(rows, claim.Role(w.Steps[len(steps)-1].Role), w.Task, len(steps))
+	// Together links each step to its predecessor, so the final join begins where that link
+	// stops. Keep only that group's rows, in place order; a serial last step leaves reports nil
+	// (moveReport).
+	var reports []record.PhaseRow
+	first := len(steps)
+	for first > 1 && w.Steps[first-1].Together {
+		first--
+	}
+	if first < len(steps) {
+		reports = make([]record.PhaseRow, len(steps)-first+1)
+		for place := first; place < len(steps); place++ {
+			reports[place-first], _ = record.StepRowOf(rows, claim.Role(w.Steps[place-1].Role), w.Task, place)
+		}
+		reports[len(reports)-1] = last
+	}
 	// The pull request is the held task's own (scopePullRequestRow), the task that merges, whose
 	// merge is the issue's: on a plan of several tasks the issue's own branch holds another task's,
 	// and the merger's task, the merge a move into merging finds made (record.MergedInMerging,
@@ -359,9 +374,9 @@ func (e *Engine) StartHeldRetro(ctx context.Context, tx pgx.Tx, parent record.Is
 	// the move into merging, which asks the merger, and the merge policy of the retro
 	// (mergeForwardOnEntry) writes, so the release does not apply it: it withdraws an implementer's
 	// ask the retro does not owe, holds a worker an open ask holds there, and tells a confirmed
-	// conflict. The start is the release's own, of a step that never ran, from held, with the report
-	// of the task's last step and the pull request (startReport).
-	report, err := startReport(parent, last, pr)
+	// conflict. The start is the release's own, of a step that never ran, from held, with the reports
+	// of the task's final step or join and the pull request (moveReport).
+	report, err := moveReport(parent, last, reports, pr)
 	if err != nil {
 		return false, err
 	}

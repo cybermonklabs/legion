@@ -470,6 +470,14 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 			l.kept = &kept
 		}
 	}
+	// A review role the deployment defines starts only in a kept pod whose role-init prepares the
+	// recorded review commits for it (reviewRoleAwaitsCommits). Such a launch is refused, before
+	// anything of the pod is touched, until the pod's update round replaces it.
+	if !replace {
+		if err := r.reviewRoleAwaitsCommits(l, s, pod); err != nil {
+			return runtime.Locator{}, err
+		}
+	}
 	if !replace && covered {
 		if _, moved := r.movedSessionStore(pod); moved {
 			return runtime.Locator{}, fmt.Errorf("launch %s: %w", spec.Claim, &runtime.AwaitingPodRound{
@@ -1030,6 +1038,29 @@ func (r *Runtime) dispatchAwaitsPodRound(trades bool) bool {
 // (Options.ListenerBroker), and the pod carries no identity the exchange trades.
 func (r *Runtime) listenerAwaitsPodRound(trades bool) bool {
 	return r.listenerBroker && !trades
+}
+
+// reviewRoleAwaitsCommits refuses l, the launch of a review role the deployment defines that keeps
+// pod, the live pod of s, where s's template records a maker below the ReviewRoles capability
+// (Contracts.ReviewRolesGap): that pod's role-init prepares the recorded review commits, and tells
+// LEGION_REVIEW_GIT, only for the built-in reviewer, so the role would start without them. The
+// refusal is runtime.AwaitingPodRound naming the pod by the locator this launch's process in it
+// would have had (locatorFor), with the rule's one reason: the supervisor waits for the pod's update
+// round, charging nothing, and the round, which the role's drift opens (reviewRolesDrift), replaces
+// the pod. The built-in reviewer and every role that is no review role are never refused here, nor
+// is a pod at or above the capability.
+func (r *Runtime) reviewRoleAwaitsCommits(l launch, s *sandbox, pod *corev1.Pod) error {
+	if !l.reviewRole {
+		return nil
+	}
+	reason, below := r.contracts.ReviewRolesGap(templateContract(s.Spec.PodTemplate.Metadata.Annotations), l.spec.Role)
+	if !below {
+		return nil
+	}
+	return fmt.Errorf("launch %s: %w", l.spec.Claim, &runtime.AwaitingPodRound{
+		Pod:    r.locatorFor(l.spec.Claim, l.spec.Role, pod.UID, l.spec.Generation),
+		Reason: fmt.Sprintf("%s. Pod %s lacks this capability. Its update round replaces the pod", reason.Text, l.name),
+	})
 }
 
 // resumeDirectoryUnknown refuses an Oh My Pi resume, by file or by id, into the live pod s holds,

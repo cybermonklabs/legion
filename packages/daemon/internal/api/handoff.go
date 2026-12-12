@@ -381,13 +381,12 @@ func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant
 		s.writeFailure(w, r, refusal.Status, refusal.Code, refusal.Message)
 		return
 	}
-	// The record a phase with a handoff ends
-	// with is read back and held to the completion before anything is recorded: always when the
-	// role works the issue's phase, and for a phase it left only when the completion names one. A
-	// completion of a left phase that names none is the engine's to decide (workflow's
-	// leftItsPhase), which answers HANDOFF_NOT_CURRENT_PHASE when the role's completion of that
-	// phase already stands or no role works the issue's phase. A phase that writes none takes no
-	// record, and a completion of such a phase that names one is refused.
+	// The record of a handoff phase is read before this route records the completion.
+	// The role must name its record when its own phase runs, including a joined step.
+	// A reviewer in tester+reviewer therefore completes reviewing while the issue stands in testing.
+	// A completion of a left phase needs this check only when it names a record.
+	// The workflow decides a completion of a left phase that names none (leftItsPhase).
+	// A phase that writes no handoff refuses a completion that names a record.
 	//
 	// The rating of the plan is held here to its form alone (planRatingOf), which no state of the
 	// issue changes; which completion ends the retro, and so carries a rating or must, is the
@@ -402,7 +401,10 @@ func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant
 	}
 	word, writer, handoffPhase := phase.Handoff(of)
 	namesRecord := req.HandoffID != "" || req.HandoffVersion != 0
-	recordBacked := handoffPhase && writer == grant.Role && (of == issue.Phase || namesRecord)
+	_, agent, _ := grant.Claim.Cut()
+	step, runs := issue.StepOfClaimAgent(agent)
+	joinedHere := runs && step.Role == grant.Role && step.Phase == issue.Phase
+	recordBacked := handoffPhase && writer == grant.Role && (of == issue.Phase || joinedHere || namesRecord)
 	switch {
 	case recordBacked:
 		if !s.handoffRecord(w, r, c.Session, issue, of, word, req) {
@@ -1284,11 +1286,11 @@ func retroReportRecorded(retro *record.RunRetro, run uint64) bool {
 //
 // The report of a retro whose issue is still in the workflow, the retro beside the merge, is taken
 // with a commit and a handoff record or without them, and neither is recorded anywhere: a plugin
-// of the release before reads the implementer in merging as in its retro and attaches the `@-` its
-// workspace stands on, and reads the implementer held from merging as in implementing and attaches
-// the implement record's handoffId, handoffVersion and head (handoff-record.ts completedPhase). The
-// daemon and the plugins do not deploy together, so a refusal would end that retro at its bound
-// with no rating.
+// of the release before reads the implementer in merging, and after the merge in verifying, as in
+// its retro and attaches the `@-` its workspace stands on, and reads the implementer held from
+// merging as in implementing and attaches the implement record's handoffId, handoffVersion and
+// head (handoff-record.ts completedPhase). The daemon and the plugins do not deploy together, so a
+// refusal would end that retro at its bound with no rating.
 //
 // The rating is read before the commit and the handoff record because a plugin attaches those two
 // to a call that leaves out the rating (legion-phase-ops.ts completeHandoff takes its step path and

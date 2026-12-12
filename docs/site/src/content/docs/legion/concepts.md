@@ -249,11 +249,16 @@ which records that one agent works the steps of that key.
 A key holds lowercase letters, digits and hyphens, starting with a letter, at most 32 bytes.
 To a `tester` or `reviewer` step that reads the work of a task, the owner gives a key that
 no step of the type implementation in that task holds, since an agent passes no work that it
-wrote: that rule is the owner's to keep, and Legion does not check it. This release stores each
-key and the name of its agent, but still runs each step in the
-agent of its role. A key keeps the name it held in an earlier version, and any other agent takes
-the name of its first step's role, so a later version that needs a name another agent or key
-holds is refused. The owner writes
+wrote: that rule is the owner's to keep, and Legion does not check it.
+This release stores each key and the name of its agent.
+A step uses its stored agent's claim and session when that agent belongs to its role, including numbered agents.
+Cross-role reuse is not executed: a step whose stored agent belongs to another role uses its own role's claim.
+A key keeps the name it held in an earlier version.
+Any other agent takes the name of its first step's role, or `<role>-<n>` with the first free number from 2.
+A collision of agent names does not cause `PLAN_REFUSED`.
+This release refuses every join written with `+`, through the same plan check used by the
+project loader for `default_steps`. The grammar and stored plans retain their join marks.
+The owner writes
 the plan as the issue's `plan.md` document, with one `plan_task` block such as
 `:::plan_task{#a steps="implementer reviewer"}` whose text says what the task must deliver, and
 gives that version to Legion with the `legion` tool's `register_plan` before the issue's work
@@ -266,7 +271,7 @@ yet, and the child's first step takes the newest plan its owner gave. Legion run
 in the order the plan names them, then the merge with the retro beside it, so an issue with that plan runs no
 planner and no tester. Legion refuses with `PLAN_REFUSED` and its reasons a plan that breaks a
 rule it checks, among them the roles and their order, the keys `acceptance` and the other roles
-take, a key's 32 bytes and a name another agent or key holds. The answer holds the
+take and a key's 32 bytes. The answer holds the
 first reasons of each kind of cause, and one more reason for each kind with more that counts the
 rest of it. Each reason quotes the plan's words and lists its task ids within a bound of bytes,
 and a task id outside the form Dispatch records a step's task under (lowercase letters, digits and
@@ -367,9 +372,10 @@ review.
 An issue with a live binding in `accepting`, `retro` or `merging` gives no slot back for a link wait.
 A parent that its open children stop moves into `awaiting_children` and gives its slot back, also
 after its approval, and comes back through the line.
-A parent that Legion holds before its retro for the issues beneath it holds no slot while the hold
-stands. When its retro starts, a parent with a live binding takes a slot again before the start
-can be claimed.
+A parent that Legion holds for the issues beneath it holds no slot while the hold stands.
+On a new run, that hold is before both the merge and the retro.
+At release, a parent with a live binding takes its slot before the merger's start can be claimed.
+On an old run, it takes the slot before the retro phase's start can be claimed instead.
 
 A wait on another issue in a phase that keeps a slot is the exception: a started issue that Dispatch shows
 blocked by an issue that is not `done`, or whose own first phase waits on an open child under
@@ -777,11 +783,11 @@ Legion uses GitHub's own review mechanisms rather than labels:
 
 ## The merge
 
-When the issue's steps have passed — in the default steps, the reviewer has approved and the
-architect has accepted — the merger, which the last step's pass starts together with the retro and
-which waits for no retro, reads each pull request of the issue and merges it itself, a linked one
-only where an approval stands at its head, as the implement App and at the head it read, which it
-names as
+When the issue's steps have passed — in the default steps, the tester has passed, the reviewer has
+approved and the architect has accepted — the merger, which the last step's pass starts together
+with the retro and which waits for no retro, reads each pull request of the issue and merges it
+itself, a linked one only where an approval stands at its head, as the implement App and at the
+head it read, which it names as
 the head GitHub must match (`gh pr merge <n> --squash --match-head-commit <head>`). On a base with
 a merge queue it enqueues the pull request instead, with GraphQL `enqueuePullRequest` and the same
 head as `expectedHeadOid`, and watches the pull request until GitHub merges it or takes it out of
@@ -978,8 +984,10 @@ Legion tells the owning architect at once, and no role reports them.
 A defect that a role finds after the task's last step passed starts one too: the role reports it
 with the `legion` tool's `report_defect`.
 A gap found before that goes back as any gap does, and in `accepting` by the owner's return.
-The retro moves no work back, for any cause: its task and its skill name where each defect it finds
-goes.
+The retro moves no work back and holds neither the merge nor the close.
+Its task and skill state where each defect goes.
+For an open issue whose own pull request merged, it reports a missing `before_merge` pass with `report_defect`.
+The checks themselves can still hold the close until their required passes stand.
 A next change for repository work opens a new pull request of the same issue, on the same branch `legion/<KEY>`.
 Legion first moves the branch to the head of the base of the merge the change starts from, the newest merge of the run in the issue's own repository; where the run merged nothing there, Legion does not move the branch, and makes it at the default branch only where GitHub has none.
 It runs the default steps, or the steps of a plan that its owning architect gives before its first step.

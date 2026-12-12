@@ -49,6 +49,12 @@ var runningStepsReaders = map[readerSite]inventoryReader{
 		"TestClaimOwedIsThePhaseOnceTheCheckHasLeftTheLookItsTesterServed"}},
 	{file: "internal/daemon/issue_reads.go", fn: "issueRecords.implementing"}: {calls: 1, tests: []string{
 		"TestAMissingPullRequestIsOfTheCompletingTask", "TestAHeldTaskIsNotToldItsPullRequestIsMissing"}},
+	// The running step of the launching or supervised claim's token agent, not another agent of
+	// the same review role, read once for the launch's head and base (reviewCommits) and for the
+	// fence of each send (reviewHead). With no running step it follows the issue's head instead.
+	{file: "internal/daemon/specs.go", fn: "workflowRuntime.recordedReviewPR"}: {calls: 1, tests: []string{
+		"TestAReviewRoleReadsItsStepsTaskPullRequestHead", "TestAReviewersHeadIsThePullRequestHeadTheStoreRecords",
+		"TestAReviewerPastItsStepReadsTheIssuesPullRequestHead", "TestAReviewersTurnInMergingRelaunchesAtTheIssuesNewHead"}},
 	{file: "internal/daemon/workflow.go", fn: "workflowRuntime.phaseRole"}: {calls: 1, tests: []string{"TestPhaseRoleAnswersTheRoleOfTheRunningStep"}},
 	{file: "internal/intake/facts.go", fn: "EntryFence"}: {calls: 1, tests: []string{
 		"TestACompletionOfALeftPhaseOfAnEntryRaisedSinceIsRefused"}},
@@ -63,6 +69,13 @@ var runningStepsReaders = map[readerSite]inventoryReader{
 		"TestTwoTaskAgentsOfOneIssueEachGetTheApprovedDesignNews"}},
 	{file: "internal/record/news_holders.go", fn: "PhaseHolder"}: {calls: 1, tests: []string{
 		"TestOnlyAPhaseWorkerHoldsAMembersPhase", "TestTwoTaskAgentsOfOneIssueEachGetTheApprovedDesignNews"}},
+	// The one running step that a start's own claim runs, chosen by that claim's worker (the rule
+	// PhaseHolder names a step's holder by) and the plan task the start names: the step whose row
+	// fences the start's entry, weighs a news-only start's claim, and holds the claim's queued task
+	// to its entry at the send (StepRowOfClaim, the daemon's phaseHolds).
+	{file: "internal/record/news_holders.go", fn: "StepRowOfClaim"}: {calls: 1, tests: []string{
+		"TestTwoClaimsOfOneRoleAreEachToldAtTheirOwnStepsEntryAndTask", "TestTwoClaimsOfOneRoleEachStartAtTheirOwnStepsEntry",
+		"TestPhaseHoldsAnswersFromTheIssuesCurrentPhase", "TestAJoinedStepIsHeldByTheWorkerOfItsOwnPlace"}},
 	{file: "internal/record/outbox.go", fn: "MergeForwardWorker"}: {calls: 1, tests: []string{
 		"TestMergeForwardHoldsTheRoleOfTheRunningStepAtStep", "TestAHoldOrALandedGoesToTheWorkerOfThePhaseItNames"}},
 	{file: "internal/record/record.go", fn: "IssueStanding"}:   {calls: 1, tests: []string{"TestTheIdleViewReadsEachRunningStep"}},
@@ -171,6 +184,27 @@ var runningStepsReaders = map[readerSite]inventoryReader{
 	{file: "internal/workflow/wake.go", fn: "taskAtAcceptance"}: {calls: 1, tests: []string{
 		"TestASettlementWakesTheOwnerOfATasksAcceptanceAndTheOtherTasksWorker", "TestAnAcceptingIssuesSettlementWakesTheReleasedArchitectThatOwnsIt",
 		"TestASettlementOfOneTasksPullRequestWakesThatTaskAlone"}},
+	// The completing claim's own running step at the phase the issue stands in, whatever other
+	// step runs beside it (StepOfClaimAgent): at a join, the reviewer's step of tester+reviewer in
+	// testing, whose completion the route holds to its record (server.answerCompletion) and the
+	// workflow takes as current (Engine.handoff, only where the task stands at a join). No step
+	// runs at admitted, so the architect's completion there reads none.
+	{file: "internal/api/handoff.go", fn: "server.answerCompletion"}: {calls: 1, tests: []string{
+		"TestAReviewersCompletionAtAJoinInTestingIsTaken", "TestArchitectUnchangedByItsCompletionAtAdmitted"}},
+	{file: "internal/workflow/engine.go", fn: "Engine.handoff"}: {calls: 1, tests: []string{
+		"TestAReviewersCompletionAtAJoinInTestingIsTaken", "TestOneReturnCarriesBothReports"}},
+	// The reviewer's running step at the phase the issue stands in (ReviewOpen), or at the phase it
+	// stands at while held (ReviewStands), whatever other step runs there: the review step of a
+	// join, which keeps the round open in testing beside the tester's step, and none at accepting,
+	// where the owner's acceptance runs.
+	{file: "internal/record/record.go", fn: "Issue.ReviewOpen"}: {calls: 1, tests: []string{
+		"TestAJoinKeepsEachReportUntilItsTaskMoves", "TestOneReturnCarriesBothReports"}},
+	{file: "internal/record/record.go", fn: "Issue.ReviewStands"}: {calls: 1, tests: []string{
+		"TestAReviewWhileHeldFromReviewingDecidesTheRound", "TestAReviewOutsideReviewingRecordsNoRound"}},
+	// The tester's or the reviewer's claim's own running step at the phase a queued task names
+	// (StepOfClaimAgent): a task queued for a step of a join that has reported holds no longer,
+	// whatever other step runs beside it.
+	{file: "internal/record/record.go", fn: "TaskHolds"}: {calls: 1, tests: []string{"TestATaskOfAJoinsStepHoldsOnlyWhileItsStepRuns"}},
 }
 
 // goneRunningReaders is the names of a reader of one role for an issue, by the package that would

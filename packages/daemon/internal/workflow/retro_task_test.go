@@ -163,8 +163,8 @@ func TestTheRetroTaskOfAnOpenIssueWhosePullRequestMergedNamesReportDefect(t *tes
 // merged into main, whose retro phase task carries openMergedFindingsClause and names no root
 // architect's topic. Each merges in testing, after the implementer's move on, which no merge into
 // another issue's branch lets the issue make (record.LetsImplementationMove), and walks on from
-// there to its retro by the moves walkTo makes (retroRig.walkTo, which starts its walk at
-// implementing).
+// there to its retro by the moves walkTo makes (retroRig.walkTo, which starts its walk at the
+// issue's current place).
 func TestAStackedRetroSendsItsFindingsToTheRootArchitect(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -195,13 +195,7 @@ func TestAStackedRetroSendsItsFindingsToTheRootArchitect(t *testing.T) {
 					tc.base, got.State, got.MergedIntoIssueBase, tc.stacked)
 			}
 			mark := lastOutboxID(t, r.pool)
-			for _, step := range []struct {
-				to      phase.Phase
-				trigger TriggerKind
-			}{{phase.Reviewing, TriggerTesterPassed}, {phase.Accepting, TriggerReviewApproved}, {signedOff, TriggerSignOff}} {
-				move(t, r.pool, r.engine, "LEGION-210", step.trigger, record.TaskPlace{}, record.PhaseRow{})
-				issueStandsIn(t, r.pool, "LEGION-210", step.to)
-			}
+			r.walkTo(t, "LEGION-210", signedOff)
 
 			starts := supervisesSince(t, r.pool, "LEGION-210", mark)
 			retro := phaseStartsOf(starts, phase.Retro)

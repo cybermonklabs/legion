@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	stepplan "github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -65,6 +66,39 @@ func TestAPlanInAnyOrderRunsToDone(t *testing.T) {
 		t.Fatalf("control: the check of the order of %s's launches, whose plan is `implementer tester reviewer`, says %v, want it to say it launched them %s", control, err, want)
 	}
 	t.Logf("%s walked `implementer reviewer tester` to done; control: %v", walked, err)
+}
+
+func TestOwnerStepsWalkWaitsForBothJoinedReports(t *testing.T) {
+	t.Parallel()
+	r := newOwnerStepsRig(t, newLiveProofOn(t, workflowNATS(t)), startScratchDispatchOn(t, scratchDispatchOptions{}), 3, config.Project{})
+	for i, tc := range []struct {
+		name  string
+		steps []string
+		fail  int
+	}{
+		{"joined defaults with a tester failure", ownerStepsDefault, 2},
+		{"joined defaults with reviewer changes", ownerStepsDefault, 3},
+		{"reviewer first with reviewer changes", []string{"planner", "implementer", "reviewer", "tester", "acceptance:owner"}, 2},
+	} {
+		r.on(r.issues[i].key)
+		t.Logf("%s: %s", r.key, tc.name)
+		version := record.PlanVersion{Issue: r.key, Generation: 1, Source: record.PlanSourceDefault, GivenAt: time.Now()}
+		task := record.PlanTask{Issue: r.key, Generation: 1, Task: stepplan.DefaultTask, BlockText: "The project's default steps.",
+			StepsByDefault: true, State: record.TaskWaiting}
+		reviewerFirst := tc.steps[2] == "reviewer"
+		if reviewerFirst {
+			version.Version, version.Source, version.GivenBy = 1, record.PlanSourceOwner, r.token(claim.RoleArchitect)
+			version.ArtifactID = r.document("plan.md", planOf("planner", "implementer", "reviewer+tester", "acceptance:owner"))
+			task.Task, task.PlanVersion, task.StepsByDefault = "a", 1, false
+			task.BlockText = "Make the change the issue asks for."
+		}
+		seedStoredReviewJoin(t, r.st.Pool(), version, task, reviewerFirst)
+		r.openGate(phase.Planning)
+		answers := []stepAnswer{answerPass, answerPass, answerPass, answerPass}
+		answers[tc.fail] = answerFail
+		r.walkSteps(tc.steps, answers...)
+		r.waitPhaseOf(r.key, phase.Verifying, phase.Done)
+	}
 }
 
 // implementAfterTheTestersFail is the walk's implementer taking the task the tester's failed

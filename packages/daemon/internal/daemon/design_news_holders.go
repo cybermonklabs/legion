@@ -35,10 +35,13 @@ func holderTold(run record.RoleRun, entry int64) workflow.NewsState {
 
 // newsOnlyRefusal is why a news-only start reaches no claim, as the claim's machine holds it when
 // the start runs, and "" when it may: the guards the reconcile queued it under, read again
-// (record.NewsClaimTakes), since the claim can have moved since. entry is the entry the role's
-// phases row names, 0 where it names none. The start's other guards are the executor's own, read
-// before this: an earlier generation, a phase the issue has left, an issue out of the workflow and
-// a lingering tree each finish it, as they finish any start.
+// (record.NewsClaimTakes), since the claim can have moved since. entry is the entry of the
+// claim's own step's phases row as the start reads it fresh (the outbox's phaseRow,
+// record.StepRowOfClaim): the running step of the start's role that the start's claim works on
+// the plan task the start names, the row the reconcile weighed that claim at, and the role's row
+// now for an architect; 0 where the row names none. The start's other guards are the executor's
+// own, read before this: an earlier generation, a phase the issue has left, an issue out of the
+// workflow and a lingering tree each finish it, as they finish any start.
 func newsOnlyRefusal(machine *supervise.Machine, found bool, entry int64) string {
 	if !found {
 		return "no claim holds the role"
@@ -49,7 +52,7 @@ func newsOnlyRefusal(machine *supervise.Machine, found bool, entry int64) string
 	}
 	switch {
 	case held.GivenEntry != entry:
-		return fmt.Sprintf("the claim was given entry %d and its role's phases row names %d, so its phase start carries the news", held.GivenEntry, entry)
+		return fmt.Sprintf("the claim was given entry %d and its own phases row names %d, so its phase start carries the news", held.GivenEntry, entry)
 	case record.ClaimEnded(held.State):
 		return fmt.Sprintf("the claim is %s, and the start that revives it carries the news", held.State)
 	}

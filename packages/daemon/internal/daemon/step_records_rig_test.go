@@ -165,47 +165,47 @@ type walkIssue struct {
 // newStepRecordsRig is newStepRecordsRigWith for a run of issues issues over the package's broker
 // and a Dispatch of this checkout, which the package's own tests run. The live drivers call
 // newStepRecordsRigWith themselves, through newStepRecordsLive (step_records_live_test.go).
-func newStepRecordsRig(t *testing.T, issues int) *stepRecordsRig {
+func newStepRecordsRig(t *testing.T, issues int, beforeBoot ...func(*stepRecordsRig)) *stepRecordsRig {
 	t.Helper()
-	return newStepRecordsRigWith(t, newLiveProofOn(t, workflowNATS(t)), startScratchDispatchOn(t, scratchDispatchOptions{}), issues)
+	return newStepRecordsRigWith(t, newLiveProofOn(t, workflowNATS(t)), startScratchDispatchOn(t, scratchDispatchOptions{}), issues, beforeBoot...)
 }
 
 // newStepRecordsRigWith sets up dispatch, a running Dispatch, with the run's project, its
 // default repository and issues issues, seeds the daemon's store of proof with each issue at
 // admitted, its gate approved, on an open pull request of its own GitHub reports clean, boots the
-// daemon at Dispatch and registers each tree's architect. The admission pass then starts planning,
-// the first step of each walk. The walk's steps act on the first issue until on moves them. The
-// project names no setting of its own, and the daemon reads the test process's environment
+// daemon at Dispatch and registers each tree's architect. beforeBoot seeds any stored-plan fixture
+// before admission starts the first step. The walk's steps act on the first issue until on moves them.
+// The project names no setting of its own, and the daemon reads the test process's environment
 // (newStepRecordsRigOn).
-func newStepRecordsRigWith(t *testing.T, proof liveProof, dispatch *scratchDispatch, issues int) *stepRecordsRig {
+func newStepRecordsRigWith(t *testing.T, proof liveProof, dispatch *scratchDispatch, issues int, beforeBoot ...func(*stepRecordsRig)) *stepRecordsRig {
 	t.Helper()
-	return newStepRecordsRigOn(t, proof, dispatch, issues, nil)
+	return newStepRecordsRigOn(t, proof, dispatch, issues, nil, beforeBoot...)
 }
 
 // newStepRecordsRigOn is newStepRecordsRigWith with environ the environment every boot's daemon
 // reads (nil for the test process's own).
-func newStepRecordsRigOn(t *testing.T, proof liveProof, dispatch *scratchDispatch, issues int, environ []string) *stepRecordsRig {
+func newStepRecordsRigOn(t *testing.T, proof liveProof, dispatch *scratchDispatch, issues int, environ []string, beforeBoot ...func(*stepRecordsRig)) *stepRecordsRig {
 	t.Helper()
 	return newStepRecordsRigOnSeeded(t, proof, dispatch, issues, environ, func(r *stepRecordsRig, created createdIssue, spec string) bool {
 		r.seed(created.Rank, created.LastSeq, spec)
 		return true
-	})
+	}, beforeBoot...)
 }
 
 // newStepRecordsRigSeeded is newStepRecordsRigWith whose seed of each issue is seed, called with
 // the walk on that issue, the issue as Dispatch answered its last write and its approved spec id:
 // it records the issue in the store as the test needs it, and answers whether it recorded its
 // architect's claim a launch the boot relaunches (seedArchitect), whose architect the rig then
-// registers.
-func newStepRecordsRigSeeded(t *testing.T, proof liveProof, dispatch *scratchDispatch, issues int, seed func(*stepRecordsRig, createdIssue, string) bool) *stepRecordsRig {
+// registers. beforeBoot runs after every issue's seed and before the daemon boots.
+func newStepRecordsRigSeeded(t *testing.T, proof liveProof, dispatch *scratchDispatch, issues int, seed func(*stepRecordsRig, createdIssue, string) bool, beforeBoot ...func(*stepRecordsRig)) *stepRecordsRig {
 	t.Helper()
-	return newStepRecordsRigOnSeeded(t, proof, dispatch, issues, nil, seed)
+	return newStepRecordsRigOnSeeded(t, proof, dispatch, issues, nil, seed, beforeBoot...)
 }
 
 // newStepRecordsRigOnSeeded is newStepRecordsRigOn whose seed of each issue is seed, as
 // newStepRecordsRigSeeded calls it.
 func newStepRecordsRigOnSeeded(t *testing.T, proof liveProof, dispatch *scratchDispatch, issues int, environ []string,
-	seed func(*stepRecordsRig, createdIssue, string) bool) *stepRecordsRig {
+	seed func(*stepRecordsRig, createdIssue, string) bool, beforeBoot ...func(*stepRecordsRig)) *stepRecordsRig {
 	t.Helper()
 	// A Dispatch project key is at most ten characters, and the daemon's project is its Dispatch
 	// project, so the run's project is a short one of its own.
@@ -236,6 +236,9 @@ func newStepRecordsRigOnSeeded(t *testing.T, proof liveProof, dispatch *scratchD
 		r.on(created.Key)
 		r.github.open("legion/"+r.key, r.number)
 		launched[created.Key] = seed(r, created, spec)
+	}
+	for _, seed := range beforeBoot {
+		seed(r)
 	}
 	r.boot()
 	// The architect's pane is met at the boot's relaunch, so it is a live session before any
@@ -571,10 +574,44 @@ func (r *stepRecordsRig) implement() {
 // testCompletion is the tester's completion of a round it passes.
 var testCompletion = api.HandoffCompleteRequest{Summary: "every criterion holds", Verdict: "pass"}
 
-// test is one round of the tester, which passes.
+// test is one round of the tester, which passes. On a stored walk whose steps run the tester and
+// reviewer together (runsTogether), the pass moves nothing until the review is in, so the issue
+// stays in testing. On serial steps, including this release's default and a run with no plan rows,
+// the pass moves it to reviewing.
 func (r *stepRecordsRig) test() {
 	r.t.Helper()
-	r.work(claim.RoleTester, "test", testCompletion, phase.Reviewing)
+	next := phase.Reviewing
+	if r.runsTogether() {
+		next = phase.Testing
+	}
+	r.work(claim.RoleTester, "test", testCompletion, next)
+}
+
+// runsTogether is runsTogetherOf the walk's issue.
+func (r *stepRecordsRig) runsTogether() bool {
+	r.t.Helper()
+	return r.runsTogetherOf(r.key)
+}
+
+// runsTogetherOf says whether the stored steps of issue, an issue of the run, join a step to the
+// one before it (plan_steps.together). This release's default steps are serial. A store rolled back
+// below the mark, or below the plan's tables, holds no join: each step's row is read as a whole, so
+// a store without the column answers false, and so does one without the table.
+func (r *stepRecordsRig) runsTogetherOf(issue string) bool {
+	r.t.Helper()
+	ctx := context.Background()
+	var stored, joined bool
+	if err := r.st.Pool().QueryRow(ctx, `select to_regclass('plan_steps') is not null`).Scan(&stored); err != nil {
+		r.t.Fatalf("read whether the store holds the steps of a plan: %v", err)
+	}
+	if !stored {
+		return false
+	}
+	if err := r.st.Pool().QueryRow(ctx, `select exists (select 1 from plan_steps s where s.issue = $1 and to_jsonb(s)->>'together' = 'true')`,
+		issue).Scan(&joined); err != nil {
+		r.t.Fatalf("read whether the steps of %s run together: %v", issue, err)
+	}
+	return joined
 }
 
 // retro is the implementer's retro rating the plan 4 (rate, stepRecordsRating).
