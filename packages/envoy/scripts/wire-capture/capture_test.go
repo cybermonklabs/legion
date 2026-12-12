@@ -34,6 +34,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testnats/wirerecord"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
+	"github.com/sjawhar/envoy/listenerwire"
 )
 
 // The environment the capture reads: the directories wire-capture.sh builds each commit's programs
@@ -222,9 +223,12 @@ func newStore(t *testing.T, name string, fixture inputs, withCatchup bool) *stor
 	}
 	s.standIn(t)
 	if withCatchup {
+		// The cluster's response threshold is the program's own default (listenerwire's), since the
+		// capture sets no ENVOY_CATCHUP_RESPONSE_THRESHOLD of its own.
 		s.catchup = testnats.StartCatchupCluster(t, testnats.CatchupClusterConfig{
-			SessionIDs:   []string{fixture.Catchup.Session},
-			DaemonTokens: []string{fixture.Catchup.DaemonToken},
+			ResponseThreshold: time.Duration(listenerwire.CatchupResponseThresholdDefaultMs) * time.Millisecond,
+			SessionIDs:        []string{fixture.Catchup.Session},
+			DaemonTokens:      []string{fixture.Catchup.DaemonToken},
 		})
 		catchuptest.CreateStores(t, s.catchup)
 	}
