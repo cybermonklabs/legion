@@ -165,7 +165,10 @@ describe("a wait an answer names past the longest timer", () => {
       newRequestId: () => randomId128(),
       send: async (verb: string) => ({
         type: "answer",
-        value: verb === "reserve" ? { result: { counted: true } } : (settles.shift() ?? retry),
+        value:
+          verb === "reserve"
+            ? { result: { counted: true, instance: randomId128() } }
+            : (settles.shift() ?? retry),
       }),
     } as unknown as CatchupClient;
     const inbox = {

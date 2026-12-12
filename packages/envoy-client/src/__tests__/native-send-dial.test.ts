@@ -1,25 +1,34 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import {
   agentSubject,
+  ENVOY_POSITIONS_BUCKET,
+  ENVOY_PRESENCE_BUCKET,
   encodeCatchup,
+  NATS_MSG_ID_HEADER,
+  nativePositionKeySubject,
+  presenceKeySubject,
   sessionReplyPrefix,
   sessionServiceSubject,
 } from "@legion/contracts";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { settled, timeLeft, until } from "@legion/test-fixtures/wait";
+import { jetstreamManager } from "@nats-io/jetstream";
 import type { ConnectionOptions, NatsConnection } from "@nats-io/nats-core";
 import { connect as natsConnect } from "@nats-io/transport-node";
 import { type CatchupStandIn, catchupStandIn } from "../../test/native/catchup-stand-in";
 import {
+  kvStream,
   type NativeSessionUser,
   NOTIFICATIONS_STREAM,
   nativeCluster,
   nativeClusterEnabled,
+  readStream,
   useNativeClusterDirectory,
 } from "../../test/native/cluster";
 import { type DrivenClock, drivenClock } from "../../test/native/driven-clock";
 import { hostStandIn } from "../../test/native/host-stand-in";
 import {
+  CATCHUP_START_MS,
   clusterHooks,
   envelopeBody,
   notificationsOn,
@@ -44,14 +53,16 @@ import { type HeldNatsTimers, holdNatsTimers } from "./held-nats-timers";
 import { connectResolving } from "./resolving-connect";
 
 // A native session's sends and its dial: each send with its publication id, sender reservation
-// and settle, and each request under the exact context inbox grant, on the three-server cluster
-// with the catch-up stand-in; and the bounded dial of `nats-connection.ts`, each property proven
-// through the native session's start, against the package's fake NATS servers and the cluster.
-// Every period of the library is on a clock the row drives, and nats.js's own timers are held
-// where a row reads a dial's bound. A session's presence writes are proven by
-// native-session-clocks.test.ts ("the heartbeat's tail check and the presence put come at their
-// own periods of the injected clock and at no other time", "a client with no instance id puts its
-// presence under the missing key, and no id is made up for it"). Run it alone:
+// and settle, the reservation's instance the settle names, the empty budget's retryable answer,
+// and each request under the exact context inbox grant, on the three-server cluster with the
+// catch-up stand-in; that presence puts and position writes carry no publication id; and the
+// bounded dial of `nats-connection.ts`, each property proven through the native session's start,
+// against the package's fake NATS servers and the cluster. Every period of the library is on a
+// clock the row drives, and nats.js's own timers are held where a row reads a dial's bound. A
+// session's presence writes are proven by native-session-clocks.test.ts ("the heartbeat's tail
+// check and the presence put come at their own periods of the injected clock and at no other
+// time", "a client with no instance id puts its presence under the missing key, and no id is
+// made up for it"). Run it alone:
 // `LEGION_NATS_SERVER_BIN=/usr/local/bin/nats-server bun test --timeout 45000 --preload @legion/test-fixtures/row-deadline src/__tests__/native-send-dial.test.ts`.
 
 const clusterDirectory = useNativeClusterDirectory();
@@ -65,6 +76,8 @@ const GRANT = sessionUser("sess-send-grant");
 const REDIAL = sessionUser("sess-send-redial");
 const LATE = sessionUser("sess-send-late");
 const REFUSED = sessionUser("sess-send-refused");
+const LIMITED = sessionUser("sess-send-limited");
+const KEYS = sessionUser("sess-send-keys");
 
 /** One dial, with no redial. */
 const ONCE: NatsDialPlan = { firstDelayMs: 0, maxDelayMs: 0, budgetMs: 0 };
@@ -90,17 +103,20 @@ function prepared(result: PreparedSendResult): PreparedSend {
 
 describe.skipIf(!nativeClusterEnabled)("a native session's sends", () => {
   const cluster = nativeCluster(clusterDirectory, {
-    sessions: [SENDER, RATED, UNANSWERED, REUSED, GRANT, REDIAL, LATE, REFUSED],
+    sessions: [SENDER, RATED, UNANSWERED, REUSED, GRANT, REDIAL, LATE, REFUSED, LIMITED, KEYS],
   });
   const sessions: NativeSession[] = [];
   const fakes: FakeNatsServer[] = [];
   let harness: NatsConnection;
   let catchup: CatchupStandIn;
+  /** The catch-up stand-in's own clock, which neither a session nor a host reads: a row moves it
+   *  past a sender budget's wait or refill time. */
+  let catchupNow = CATCHUP_START_MS;
 
   const open = clusterHooks(cluster, {
     async ready(store) {
       harness = await store("harness");
-      catchup = await catchupStandIn({ connection: await store("catchup") });
+      catchup = await catchupStandIn({ connection: await store("catchup"), now: () => catchupNow });
     },
     async close() {
       await Promise.all(sessions.splice(0).map((session) => session.close()));
@@ -171,7 +187,7 @@ describe.skipIf(!nativeClusterEnabled)("a native session's sends", () => {
     expect(catchup.requestsOf("settle", SENDER)).toEqual([]);
   });
 
-  test("with a rate set, an agent's send that names a sender reserves under its publication id and source before it publishes, and settles `stored` from the acknowledgement; a send of another source or with no sender reserves nothing", async () => {
+  test("with a rate set, an agent's send that names a sender reserves under its publication id and source before it publishes, and settles `stored` from the acknowledgement, naming the instance its reservation answered; a send of another source or with no sender reserves nothing", async () => {
     const { session } = await begin(RATED, { senderBudget: "rated" });
     const subject = recipientSubject();
     const send = prepared(session.prepareSend(subject, envelopeBody(subject, RATED.sid)));
@@ -197,10 +213,15 @@ describe.skipIf(!nativeClusterEnabled)("a native session's sends", () => {
       source: "agent",
     });
     expect(reserve?.request_id).not.toBe(send.publicationId);
+    // The counted reservation's answer named the instance the stand-in drew, and the settle names
+    // it.
+    const instance = catchup.reservations(RATED.sid)[0]?.instances[0];
+    expect(instance).toMatch(/^[0-9a-f]{32}$/);
     expect(catchup.requestsOf("settle", RATED).map((record) => record.request)).toEqual([
       {
         request_id: expect.stringMatching(/^[0-9a-f]{32}$/),
         publication_id: send.publicationId,
+        instance,
         outcome: "stored",
       },
     ]);
@@ -210,7 +231,8 @@ describe.skipIf(!nativeClusterEnabled)("a native session's sends", () => {
         publicationId: send.publicationId,
         source: "agent",
         reserves: 1,
-        settles: ["stored"],
+        instances: [instance],
+        settles: [{ outcome: "stored", instance }],
         refunded: false,
       },
     ]);
@@ -229,7 +251,7 @@ describe.skipIf(!nativeClusterEnabled)("a native session's sends", () => {
     expect(await notificationsOn(harness, subject)).toHaveLength(3);
   });
 
-  test("a reservation that gets no answer answers unavailable with a retry after one second and publishes nothing, a rate_limited refusal answers its retry_after_ms and publishes nothing, and a later publish goes under the same publication id", async () => {
+  test("a reservation that gets no answer answers unavailable with a retry after one second and publishes nothing, a reservation refused unavailable answers its retry_after_ms and publishes nothing, and a later publish goes under the same publication id", async () => {
     const { clock, session } = await begin(UNANSWERED, { senderBudget: "rated" });
     const subject = recipientSubject();
     const send = prepared(session.prepareSend(subject, envelopeBody(subject, UNANSWERED.sid)));
@@ -243,9 +265,9 @@ describe.skipIf(!nativeClusterEnabled)("a native session's sends", () => {
     });
     expect(await notificationsOn(harness, subject)).toEqual([]);
 
-    catchup.refuse("reserve", { code: "rate_limited", retry_after_ms: 2_500 });
-    expect(await settled("the rate-limited publish", send.publish())).toEqual({
-      type: "rate_limited",
+    catchup.refuse("reserve", { code: "unavailable", retry_after_ms: 2_500 });
+    expect(await settled("the refused reservation's publish", send.publish())).toEqual({
+      type: "unavailable",
       retryAfterMs: 2_500,
     });
     expect(await notificationsOn(harness, subject)).toEqual([]);
@@ -269,31 +291,136 @@ describe.skipIf(!nativeClusterEnabled)("a native session's sends", () => {
     expect(catchup.requestsOf("settle", UNANSWERED)).toHaveLength(1);
   });
 
-  test("a duplicate send reuses its reservation: a publish again of a stored send reserves under the same publication id, the service holds one reservation, and the resend's duplicate answer settles `uncertain`", async () => {
+  // A rate of two messages, one each second, refills in two seconds: within them a publish again
+  // reuses its reservation and that reservation's instance, and after them it is charged again
+  // under a new one. The library names in each settle the instance its own reservation answered.
+  test("a duplicate send reuses its reservation within one refill time: a publish again of a stored send reserves under the same publication id, the service answers the same instance, and the resend's duplicate answer settles `uncertain` naming it; after the refill time the reservation is charged again under a new instance, which the next settle names", async () => {
     const { session } = await begin(REUSED, { senderBudget: "rated" });
+    catchup.senderRate(REUSED.sid, { burst: 2, messageMs: 1_000 });
     const subject = recipientSubject();
     const send = prepared(session.prepareSend(subject, envelopeBody(subject, REUSED.sid)));
     const first = await settled("the first publish", send.publish());
     if (first.type !== "stored") throw new Error(`the first publish was ${first.type}`);
-    const again = await settled("the publish again", send.publish());
-    expect(again).toEqual({
+    const resent = {
       type: "duplicate",
       stream: NOTIFICATIONS_STREAM,
       seq: first.seq,
       resend: true,
       budget: { type: "settled", outcome: "uncertain", refunded: false },
-    });
+    } as const;
+    expect(await settled("the publish again", send.publish())).toEqual(resent);
+    catchupNow += 2_000;
+    expect(await settled("the publish after the refill time", send.publish())).toEqual(resent);
+
+    const [instance, charged] = catchup.reservations(REUSED.sid)[0]?.instances ?? [];
+    expect([instance, charged]).toEqual([
+      expect.stringMatching(/^[0-9a-f]{32}$/),
+      expect.stringMatching(/^[0-9a-f]{32}$/),
+    ]);
+    expect(charged).not.toBe(instance);
     expect(catchup.reservations(REUSED.sid)).toEqual([
       {
         sid: REUSED.sid,
         publicationId: send.publicationId,
         source: "agent",
-        reserves: 2,
-        settles: ["stored", "uncertain"],
+        reserves: 3,
+        instances: [instance, charged],
+        settles: [
+          { outcome: "stored", instance },
+          { outcome: "uncertain", instance },
+          { outcome: "uncertain", instance: charged },
+        ],
         refunded: false,
       },
     ]);
     expect(await notificationsOn(harness, subject)).toHaveLength(1);
+  });
+
+  // The stand-in's budget of one message, refilled each 2.5 seconds of its clock: the first send
+  // takes it, and a second one second later finds it empty.
+  test("an empty budget: with a rate set, the stand-in answers a reservation unavailable with the reason sender_rate_limited and the wait, and the publish answers that retryable outcome with that reason and wait, publishes nothing and keeps the publication id; the send after the wait reserves again under the same id and is stored", async () => {
+    const { session } = await begin(LIMITED, { senderBudget: "rated" });
+    catchup.senderRate(LIMITED.sid, { burst: 1, messageMs: 2_500 });
+    const subject = recipientSubject();
+    const taker = prepared(session.prepareSend(subject, envelopeBody(subject, LIMITED.sid)));
+    expect(await settled("the send that empties the budget", taker.publish())).toMatchObject({
+      type: "stored",
+      budget: { type: "settled", outcome: "stored" },
+    });
+    const send = prepared(session.prepareSend(subject, envelopeBody(subject, LIMITED.sid)));
+    const publicationId = send.publicationId;
+
+    catchupNow += 1_000;
+    expect(await settled("the publish on the empty budget", send.publish())).toEqual({
+      type: "unavailable",
+      retryAfterMs: 1_500,
+      reason: "sender_rate_limited",
+    });
+    expect((await notificationsOn(harness, subject)).map((message) => message.msgId)).toEqual([
+      taker.publicationId,
+    ]);
+
+    catchupNow += 1_500;
+    const after = await settled("the publish after the wait", send.publish());
+    const stored = await notificationsOn(harness, subject);
+    expect(after).toEqual({
+      type: "stored",
+      stream: NOTIFICATIONS_STREAM,
+      seq: stored[1]?.seq,
+      budget: { type: "settled", outcome: "stored", refunded: false },
+    });
+    expect(stored.map((message) => message.msgId)).toEqual([taker.publicationId, publicationId]);
+    const reserves = catchup
+      .requestsOf("reserve", LIMITED)
+      .map((record) => record.request)
+      .slice(1);
+    expect(reserves).toEqual(
+      [1, 2].map(() => ({
+        request_id: expect.stringMatching(/^[0-9a-f]{32}$/),
+        publication_id: publicationId,
+        source: "agent",
+      }))
+    );
+    expect(new Set(reserves.map((request) => request?.request_id)).size).toBe(2);
+    // The refused reservation recorded nothing: the one after the wait made the reservation, and
+    // its settle names that reservation's instance.
+    const instance = catchup.reservations(LIMITED.sid)[1]?.instances[0];
+    expect(catchup.reservations(LIMITED.sid)[1]).toEqual({
+      sid: LIMITED.sid,
+      publicationId,
+      source: "agent",
+      reserves: 1,
+      instances: [expect.stringMatching(/^[0-9a-f]{32}$/)],
+      settles: [{ outcome: "stored", instance }],
+      refunded: false,
+    });
+  });
+
+  // A send's message carries its publication id as its Nats-Msg-Id, which the read below finds;
+  // no message the session wrote to its presence key or its position key carries one.
+  test("presence puts and position writes carry no publication id: no message on the session's presence key or its position key holds a Nats-Msg-Id, while its send's message does", async () => {
+    const { session } = await begin(KEYS);
+    const subject = recipientSubject();
+    const send = prepared(session.prepareSend(subject, envelopeBody(subject, KEYS.sid)));
+    expect(await settled("the send", send.publish())).toMatchObject({ type: "stored" });
+    expect((await notificationsOn(harness, subject)).map((message) => message.msgId)).toEqual([
+      send.publicationId,
+    ]);
+
+    const jsm = await jetstreamManager(harness, { checkAPI: false });
+    const keys = [
+      [ENVOY_PRESENCE_BUCKET, presenceKeySubject(KEYS.sid, PRESENCE.clientInstanceId ?? "")],
+      [ENVOY_POSITIONS_BUCKET, nativePositionKeySubject(KEYS.sid, KEYS.ctx)],
+    ] as const;
+    const writes = await until("a presence put and a position write", async () => {
+      const read = await Promise.all(
+        keys.map(([bucket, key]) => readStream(jsm, kvStream(bucket), key, 1))
+      );
+      return read.every((items) => items.length > 0) && read.flat();
+    });
+    expect(
+      writes.map((item) => ({ subject: item.subject, msgId: item.header.get(NATS_MSG_ID_HEADER) }))
+    ).toEqual(writes.map((item) => ({ subject: item.subject, msgId: "" })));
   });
 
   // The service import gives each request a reply subject of its own on the way in, so the

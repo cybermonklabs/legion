@@ -1,5 +1,6 @@
 import {
   type CatchupRefusalCode,
+  type CatchupRefusalReason,
   type CatchupSettleOutcome,
   type Envelope,
   EnvelopeSchema,
@@ -31,16 +32,22 @@ import { wireText } from "./wire-text";
  *   contracts' `publicationDigest` reads), each publish first reserves through catch-up's
  *   `reserve`, under a request id of 128 random bits, with the publication id and the source. A
  *   reservation that gets no answer within `reservationWaitMs` answers `unavailable` with the
- *   unavailable interval and publishes nothing; a refusal that carries a retry answers its
- *   `retry_after_ms` (`rate_limited` for an empty budget) and publishes nothing. A publish again of
- *   the same send reserves under the same publication id, which the service answers from the
- *   reservation it holds, so a duplicate send reuses its reservation. After the publish, a counted
- *   reservation is settled through `settle` with the word the acknowledgement gives
- *   (CATCHUP_SETTLE_OUTCOMES): `stored` for a stored message; `uncertain` for no acknowledgement
- *   or a duplicate answer to this send's own resend; `refused` for a refusal before or at the
- *   server; `not_captured` where no stream captures the subject; `duplicate` for a duplicate
- *   answer to this send's first publish. With no rate, or a message the budget does not count,
- *   nothing is reserved or settled.
+ *   unavailable interval and publishes nothing; a refusal that carries a retry answers
+ *   `unavailable` with its `retry_after_ms`, and with its `reason` where it names one, and
+ *   publishes nothing. The sender's empty budget is such a refusal: `unavailable` with the reason
+ *   `sender_rate_limited` and the wait until the budget holds one message again, after which a
+ *   publish again of the same send is decided again. A publish again of the same send keeps its
+ *   publication id and reserves under it, which the service answers from the reservation it holds
+ *   within one refill time of that reservation's making, so a duplicate send reuses its
+ *   reservation, and charges again under a new instance after it. A counted reservation's answer
+ *   names its instance, 128 random bits the service drew. After the publish, a counted
+ *   reservation is settled through `settle`, naming that publish's reservation's instance, with
+ *   the word the acknowledgement gives (CATCHUP_SETTLE_OUTCOMES): `stored` for a stored message;
+ *   `uncertain` for no acknowledgement or a duplicate answer to this send's own resend; `refused`
+ *   for a refusal before or at the server; `not_captured` where no stream captures the subject;
+ *   `duplicate` for a duplicate answer to this send's first publish. A settle that names an
+ *   instance the service does not hold open refunds nothing. With no rate, or a message the
+ *   budget does not count, nothing is reserved or settled.
  * - The stream's refusal of a message past ENVOY_NOTIFICATIONS' `max_msg_size`, the source
  *   admission limit, and nats.js's refusal of one past the server's max payload before it sends
  *   it, are the too-large refusal. Any other failure nats.js reports carries its error's name.
@@ -113,11 +120,17 @@ export type NativeSendOutcome =
       readonly refusal: NativeSendRefusal;
       readonly budget: NativeSendBudget;
     }
-  /** The sender's budget is empty: nothing was published; publish again after `retryAfterMs`. */
-  | { readonly type: "rate_limited"; readonly retryAfterMs: number }
-  /** The reservation got no answer, or one asking for a retry: nothing was published; publish
-   *  again after `retryAfterMs`. */
-  | { readonly type: "unavailable"; readonly retryAfterMs: number }
+  /**
+   * The reservation got no answer, or one asking for a retry: nothing was published, and the send
+   * keeps its publication id; publish again after `retryAfterMs`. `reason` is the refusal's, where
+   * it names its cause: `sender_rate_limited` for the sender's empty budget, whose `retryAfterMs`
+   * is the wait until the budget holds one message again.
+   */
+  | {
+      readonly type: "unavailable";
+      readonly retryAfterMs: number;
+      readonly reason?: CatchupRefusalReason;
+    }
   /** The catch-up service refused the reservation for good: nothing was published. */
   | { readonly type: "reservation_refused"; readonly code: CatchupRefusalCode }
   /** The session has stopped: nothing was published. */
@@ -219,8 +232,11 @@ export class NativeSends {
   }
 }
 
-/** What a reservation answered: a reservation, or the outcome the send answers with. */
-type Reservation = { readonly type: "reserved"; readonly counted: boolean } | NativeSendOutcome;
+/** What a reservation answered: a reservation, with the instance a counted one's settle names
+ *  (undefined for an uncounted one), or the outcome the send answers with. */
+type Reservation =
+  | { readonly type: "reserved"; readonly instance: string | undefined }
+  | NativeSendOutcome;
 
 class OneSend implements PreparedSend {
   readonly subject: string;
@@ -262,11 +278,11 @@ class OneSend implements PreparedSend {
    *  that reserves nothing publishes before this returns its promise. */
   private async attempt(): Promise<NativeSendOutcome> {
     if (!this.options.open()) return { type: "closed" };
-    let counted = false;
+    let instance: string | undefined;
     if (this.countedSource !== undefined) {
       const reservation = await this.reserve(this.countedSource);
       if (reservation.type !== "reserved") return reservation;
-      counted = reservation.counted;
+      instance = reservation.instance;
       if (!this.options.open()) return { type: "closed" };
     }
     const { inbox, periods } = this.options;
@@ -282,7 +298,7 @@ class OneSend implements PreparedSend {
       );
     } catch (error) {
       const refusal = publishRefusal(error);
-      return { type: "refused", refusal, budget: await this.settle(counted, "refused") };
+      return { type: "refused", refusal, budget: await this.settle(instance, "refused") };
     }
     this.published = true;
     const outcome = await acknowledged;
@@ -294,24 +310,24 @@ class OneSend implements PreparedSend {
             ack.errCode === STREAM_MESSAGE_EXCEEDS_MAXIMUM
               ? { reason: "too_large", detail: ack.description }
               : { reason: "stream_refused", errCode: ack.errCode, description: ack.description };
-          return { type: "refused", refusal, budget: await this.settle(counted, "refused") };
+          return { type: "refused", refusal, budget: await this.settle(instance, "refused") };
         }
         if (!ack.duplicate) {
-          const budget = await this.settle(counted, "stored");
+          const budget = await this.settle(instance, "stored");
           return { type: "stored", stream: ack.stream, seq: ack.seq, budget };
         }
-        const budget = await this.settle(counted, resend ? "uncertain" : "duplicate");
+        const budget = await this.settle(instance, resend ? "uncertain" : "duplicate");
         return { type: "duplicate", stream: ack.stream, seq: ack.seq, resend, budget };
       }
       case "no_responders":
         return {
           type: "refused",
           refusal: { reason: "not_captured" },
-          budget: await this.settle(counted, "not_captured"),
+          budget: await this.settle(instance, "not_captured"),
         };
       case "lost":
       case "closed":
-        return { type: "unacknowledged", budget: await this.settle(counted, "uncertain") };
+        return { type: "unacknowledged", budget: await this.settle(instance, "uncertain") };
     }
   }
 
@@ -326,12 +342,14 @@ class OneSend implements PreparedSend {
     switch (outcome.type) {
       case "answer": {
         const reply = outcome.value;
-        if ("result" in reply) return { type: "reserved", counted: reply.result.counted };
+        // The contracts' decoder takes an instance exactly when the reservation is counted.
+        if ("result" in reply) return { type: "reserved", instance: reply.result.instance };
         const { refusal } = reply;
         if (!isRetryRefusal(refusal)) return { type: "reservation_refused", code: refusal.code };
-        return refusal.code === "rate_limited"
-          ? { type: "rate_limited", retryAfterMs: refusal.retry_after_ms }
-          : { type: "unavailable", retryAfterMs: refusal.retry_after_ms };
+        const { retry_after_ms: retryAfterMs, reason } = refusal;
+        return reason === undefined
+          ? { type: "unavailable", retryAfterMs }
+          : { type: "unavailable", retryAfterMs, reason };
       }
       case "lost":
       case "no_responders":
@@ -341,17 +359,21 @@ class OneSend implements PreparedSend {
     }
   }
 
-  /** Settles a counted reservation with `outcome`, sending the same settle again after each
-   *  retry refusal's interval; nothing for an uncounted one. */
-  private async settle(counted: boolean, outcome: CatchupSettleOutcome): Promise<NativeSendBudget> {
-    if (!counted) return { type: "uncounted" };
+  /** Settles the counted reservation of `instance` with `outcome`, naming that instance, and
+   *  sends the same settle again after each retry refusal's interval; nothing for an uncounted
+   *  reservation, which has no instance. */
+  private async settle(
+    instance: string | undefined,
+    outcome: CatchupSettleOutcome
+  ): Promise<NativeSendBudget> {
+    if (instance === undefined) return { type: "uncounted" };
     const { client, clock, periods } = this.options;
     const requestId = client.newRequestId();
     for (;;) {
       const answer = await client.send(
         "settle",
         requestId,
-        { publication_id: this.publicationId, outcome },
+        { publication_id: this.publicationId, instance, outcome },
         periods.reservationWaitMs
       );
       if (answer.type !== "answer") return { type: "unsettled", outcome };

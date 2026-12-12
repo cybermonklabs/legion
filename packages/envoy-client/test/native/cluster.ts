@@ -287,7 +287,7 @@ function kvSubject(bucket: string, key: string): string {
 }
 
 /** The stream that holds KV bucket `bucket`: NATS's `KV_<bucket>`. */
-function kvStream(bucket: string): string {
+export function kvStream(bucket: string): string {
   return `KV_${bucket}`;
 }
 

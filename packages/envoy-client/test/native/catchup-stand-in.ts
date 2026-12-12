@@ -37,6 +37,7 @@ import {
 import { type JetStreamManager, jetstreamManager, type StoredMsg } from "@nats-io/jetstream";
 import { type KV, Kvm } from "@nats-io/kv";
 import type { Msg, NatsConnection } from "@nats-io/nats-core";
+import { cryptoRandomBytes, type RandomBytes, randomId128 } from "../../src/native/ids";
 import { headerEntries } from "../../src/native/session";
 import { subjectsOverlap } from "../../src/stream-topics";
 import {
@@ -90,9 +91,19 @@ import {
  *   the stand-in made so fails its catch-up case, where a session's request is answered as a
  *   duplicate of the request with the same id another context sent first. It keeps them in
  *   memory, never in a stream;
- * - it keeps each sender reservation under its session and publication id: a reservation again of
- *   a publication it holds reuses it and charges nothing more, and each settle records its
- *   outcome and gives the charge back once for `refused`, `not_captured` and `duplicate`;
+ * - it keeps each sender reservation under its session and publication id, with the instance of
+ *   128 random bits it draws from its random source each time it charges the reservation: a
+ *   reservation again of a publication it holds reuses it and its instance and charges nothing
+ *   more within one refill time of the reservation's making, and charges it again under a new
+ *   instance after it. A session given a rate (`senderRate`) has a budget on the stand-in's
+ *   clock, refilled from it at that rate up to its burst: a reservation that its empty budget
+ *   cannot charge is answered `unavailable` with the reason `sender_rate_limited` and the wait
+ *   until the budget holds one message again, and nothing is recorded for its publication. A
+ *   session given no rate has a budget that never runs out and no refill time, so a reservation
+ *   again of a publication it holds always reuses it. Each settle records its outcome and the
+ *   instance it names, and only a settle that names the reservation's open instance closes it,
+ *   giving the charge back for `refused`, `not_captured` and `duplicate`: a settle of another
+ *   instance, or of one a settle already closed, refunds nothing;
  * - it keeps the `restored_through` of each mailbox identity a test's restore made, which the
  *   library reads through its test seam, since the contracts' tail answer names none.
  *
@@ -101,11 +112,10 @@ import {
  * registration's cut is the sequence ENVOY_NOTIFICATIONS would give its record); no topic limit,
  * context cap, transfer key or profile check; no follow, unfollow or eligibility interval; no
  * retention gap but the first read's (a test hands the next read's answer one with
- * `answerGap`), no page bound but the one a test sets with `boundNextRead`, and no sender rate
- * (every reservation is counted, and a test refuses one with `refuse`). A merged view under
- * another identity is a `stream_replaced` gap from its first copy. A request of a verb it does
- * not serve (`follow`, `unfollow`, `read`), or one that does not decode, is recorded and not
- * answered.
+ * `answerGap`), and no page bound but the one a test sets with `boundNextRead`. Every reservation
+ * is counted, and a test refuses one with `refuse`. A merged view under another identity is a
+ * `stream_replaced` gap from its first copy. A request of a verb it does not serve (`follow`,
+ * `unfollow`, `read`), or one that does not decode, is recorded and not answered.
  */
 
 /** The verbs the native library sends, which the stand-in answers. */
@@ -152,17 +162,38 @@ export interface StoredRequest {
   readonly requestId: string;
 }
 
+/** One settle of a sender reservation: its outcome and the instance it named. */
+export interface SenderSettle {
+  readonly outcome: CatchupSettleOutcome;
+  readonly instance: string;
+}
+
 /** A sender reservation the stand-in holds. */
 export interface SenderReservation {
   readonly sid: string;
   readonly publicationId: string;
   readonly source: string;
-  /** How many reservations named it: the first made it, and each later one reused it. */
+  /** How many reservations it answered: the first made it, and each later one reused it or
+   *  charged it again. A reservation the empty budget refused is not one of them. */
   readonly reserves: number;
-  /** Each settle's outcome, in order. */
-  readonly settles: readonly CatchupSettleOutcome[];
-  /** Whether a settle gave its charge back. */
+  /** The instance of each charge, in the order drawn: the first, and one more for each charge
+   *  again after a refill time. */
+  readonly instances: readonly string[];
+  /** Each settle, in order. */
+  readonly settles: readonly SenderSettle[];
+  /** Whether a settle gave a charge back. */
   readonly refunded: boolean;
+}
+
+/**
+ * A session's sender rate, on the stand-in's clock: a budget of at most `burst` messages that
+ * gains one message each `messageMs`, so r = 1000 / `messageMs` messages a second. Its refill
+ * time, within which a reservation again of a publication reuses the reservation and its
+ * instance, is max(1, ⌈`burst` / r⌉) seconds, the T of the contracts' CATCHUP_BUDGET_ENTRIES_MAX.
+ */
+export interface SenderRate {
+  readonly burst: number;
+  readonly messageMs: number;
 }
 
 /** What a tail check of a context answers: its tail (`registered`), `retired` with the
@@ -195,6 +226,9 @@ export interface CatchupStandInOptions {
   /** Whether it stores each new registration's marker in the context's mailbox before it
    *  answers, as fan-out applies the registration: yes unless given. */
   readonly markRegistrations?: boolean;
+  /** The random source it draws each reservation's instance from: the platform's cryptographic
+   *  one unless given, as a session's is. */
+  readonly random?: RandomBytes;
 }
 
 /** The identity of the stream a registration marker names its record in: ENVOY_NOTIFICATIONS,
@@ -210,6 +244,9 @@ export interface CatchupStandIn {
   readonly stored: readonly StoredRequest[];
   /** The reservations of session `sid`'s sends, in the order they were made. */
   reservations(sid: string): readonly SenderReservation[];
+  /** Gives session `sid` the sender rate `rate` from now on, with a full budget: its reservations
+   *  then charge that budget, refilled on the stand-in's clock. */
+  senderRate(sid: string, rate: SenderRate): void;
   /** Answers the next `times` requests of `verb` with `refusal`: an `unavailable` or a
    *  `transfer_pending` with its `retry_after_ms`, a retirement that fails, … */
   refuse(verb: ServedVerb, refusal: CatchupRefusal, times?: number): void;
@@ -284,10 +321,48 @@ function droppedIndex(which: DroppedFrame, count: number): number {
   return which;
 }
 
+/** A session's sender budget: its rate, the messages it holds, and the time on the stand-in's
+ *  clock up to which they are refilled. */
+interface Budget {
+  readonly rate: SenderRate;
+  balance: number;
+  refilledAt: number;
+}
+
+/** A reservation the stand-in holds: what `reservations` returns of it, with the instance of its
+ *  charge in force, the time that charge was made, and whether no settle has closed it yet. */
+interface HeldReservation {
+  readonly sid: string;
+  readonly publicationId: string;
+  readonly source: string;
+  reserves: number;
+  readonly instances: string[];
+  readonly settles: SenderSettle[];
+  refunded: boolean;
+  instance: string;
+  madeAt: number;
+  open: boolean;
+}
+
+/** The refill time of `rate` in milliseconds: max(1, ⌈burst / r⌉) seconds (SenderRate). */
+function refillTimeMs(rate: SenderRate): number {
+  return Math.max(1, Math.ceil((rate.burst * rate.messageMs) / 1000)) * 1000;
+}
+
+/** Refills `budget` up to `at`: one message for each whole `messageMs` since the time it was
+ *  refilled to, up to its burst, from which time the next message is counted. */
+function refill(budget: Budget, at: number): void {
+  const { burst, messageMs } = budget.rate;
+  const gained = Math.max(0, Math.floor((at - budget.refilledAt) / messageMs));
+  budget.balance = Math.min(burst, budget.balance + gained);
+  budget.refilledAt = budget.balance === burst ? at : budget.refilledAt + gained * messageMs;
+}
+
 /** Starts the stand-in on `options.connection`, subscribed once the returned promise resolves. */
 export async function catchupStandIn(options: CatchupStandInOptions): Promise<CatchupStandIn> {
   const { connection } = options;
   const now = options.now ?? Date.now;
+  const random = options.random ?? cryptoRandomBytes;
   const jsm: JetStreamManager = await jetstreamManager(connection, { checkAPI: false });
   const requests: CatchupRequestRecord[] = [];
   const refusals = new Countdown<CatchupRefusal>();
@@ -304,12 +379,9 @@ export async function catchupStandIn(options: CatchupStandInOptions): Promise<Ca
   /** Each kept request, by the key `storeKey` names, in the order it was kept. */
   const store = new Map<string, StoredRequest>();
   /** Each reservation, by `<sid>.<publication id>`. */
-  const reservations = new Map<
-    string,
-    { -readonly [K in keyof SenderReservation]: SenderReservation[K] } & {
-      settles: CatchupSettleOutcome[];
-    }
-  >();
+  const reservations = new Map<string, HeldReservation>();
+  /** Each session's sender budget, for a session given a rate. */
+  const budgets = new Map<string, Budget>();
   let droppedFrame: DroppedFrame | undefined;
   let answerGap: CatchupGap | undefined;
   let recordSeq = 0;
@@ -588,31 +660,67 @@ export async function catchupStandIn(options: CatchupStandInOptions): Promise<Ca
       case "reserve": {
         const { publication_id, source } = request as CatchupWireTypes["CatchupReserveRequest"];
         const key = `${sid}.${publication_id}`;
+        const at = now();
+        const budget = budgets.get(sid);
         const reservation = reservations.get(key);
+        if (
+          reservation !== undefined &&
+          (budget === undefined || at < reservation.madeAt + refillTimeMs(budget.rate))
+        ) {
+          reservation.reserves += 1;
+          return { request_id, result: { counted: true, instance: reservation.instance } };
+        }
+        if (budget !== undefined) {
+          refill(budget, at);
+          if (budget.balance < 1) {
+            const wait = Math.max(1, budget.refilledAt + budget.rate.messageMs - at);
+            return {
+              request_id,
+              refusal: { code: "unavailable", retry_after_ms: wait, reason: "sender_rate_limited" },
+            };
+          }
+          budget.balance -= 1;
+        }
+        const instance = randomId128(random);
         if (reservation === undefined) {
           reservations.set(key, {
             sid,
             publicationId: publication_id,
             source,
             reserves: 1,
+            instances: [instance],
             settles: [],
             refunded: false,
+            instance,
+            madeAt: at,
+            open: true,
           });
         } else {
           reservation.reserves += 1;
+          reservation.instances.push(instance);
+          reservation.instance = instance;
+          reservation.madeAt = at;
+          reservation.open = true;
         }
-        return { request_id, result: { counted: true } };
+        return { request_id, result: { counted: true, instance } };
       }
       case "settle": {
-        const { publication_id, outcome } = request as CatchupWireTypes["CatchupSettleRequest"];
+        const { publication_id, instance, outcome } =
+          request as CatchupWireTypes["CatchupSettleRequest"];
         const reservation = reservations.get(`${sid}.${publication_id}`);
-        const refund = outcome !== "stored" && outcome !== "uncertain";
         let refunded = false;
         if (reservation !== undefined) {
-          reservation.settles.push(outcome);
-          if (refund && !reservation.refunded) {
-            reservation.refunded = true;
-            refunded = true;
+          reservation.settles.push({ outcome, instance });
+          if (reservation.open && reservation.instance === instance) {
+            reservation.open = false;
+            if (outcome !== "stored" && outcome !== "uncertain") {
+              reservation.refunded = true;
+              refunded = true;
+              const budget = budgets.get(sid);
+              if (budget !== undefined) {
+                budget.balance = Math.min(budget.rate.burst, budget.balance + 1);
+              }
+            }
           }
         }
         return { request_id, result: { refunded } };
@@ -719,7 +827,21 @@ export async function catchupStandIn(options: CatchupStandInOptions): Promise<Ca
     reservations: (sid) =>
       [...reservations.values()]
         .filter((reservation) => reservation.sid === sid)
-        .map((reservation) => ({ ...reservation, settles: [...reservation.settles] })),
+        .map(({ publicationId, source, reserves, instances, settles, refunded }) => ({
+          sid,
+          publicationId,
+          source,
+          reserves,
+          instances: [...instances],
+          settles: [...settles],
+          refunded,
+        })),
+    senderRate(sid, rate) {
+      for (const value of [rate.burst, rate.messageMs]) {
+        if (!Number.isSafeInteger(value) || value < 1) throw new RangeError(`${value} is no rate`);
+      }
+      budgets.set(sid, { rate, balance: rate.burst, refilledAt: now() });
+    },
     refuse: (verb, refusal, times = 1) => refusals.add(verb, refusal, times),
     hold: (verb, times = 1) => holds.add(verb, true, times),
     delay: (verb, times = 1) => delays.add(verb, true, times),

@@ -159,7 +159,7 @@ describe.skipIf(!nativeClusterEnabled)("a native send that cannot be delivered",
     expect(await notificationsOn(harness, subject)).toHaveLength(1);
   });
 
-  test("a send above the source admission limit gets the too-large refusal the stream gives, nothing is stored, and its reservation settles `refused` and is given back", async () => {
+  test("a send above the source admission limit gets the too-large refusal the stream gives, nothing is stored, and its reservation settles `refused` naming its instance and is given back", async () => {
     const current = await sender();
     const subject = recipientSubject();
     const body = envelopeBody(subject, SENDER.sid, { payload: "x".repeat(2 * SOURCE_LIMIT) });
@@ -170,14 +170,19 @@ describe.skipIf(!nativeClusterEnabled)("a native send that cannot be delivered",
       refusal: { reason: "too_large", detail: expect.any(String) },
       budget: { type: "settled", outcome: "refused", refunded: true },
     });
-    expect(catchup.reservations(SENDER.sid)).toContainEqual({
+    const reservation = catchup
+      .reservations(SENDER.sid)
+      .find((each) => each.publicationId === result.send.publicationId);
+    expect(reservation).toEqual({
       sid: SENDER.sid,
       publicationId: result.send.publicationId,
       source: "agent",
       reserves: 1,
-      settles: ["refused"],
+      instances: [expect.stringMatching(/^[0-9a-f]{32}$/)],
+      settles: [{ outcome: "refused", instance: expect.stringMatching(/^[0-9a-f]{32}$/) }],
       refunded: true,
     });
+    expect(reservation?.settles[0]?.instance).toBe(reservation?.instances[0]);
     await fence(current, subject);
     expect(await notificationsOn(harness, subject)).toHaveLength(1);
   });

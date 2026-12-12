@@ -493,7 +493,11 @@ heartbeat. A role the context holds (`holdRole`) has its frames released by the 
 position, and each copy's receipt sent to the role service (`RoleReceipts`).
 `prepareSend(subject, body)` reads a send's body once and draws its
 publication id; each `publish()` of it stores one message in ENVOY_NOTIFICATIONS under that id,
-reserving through the sender budget first where the deployment sets a rate. `endNativeSession`
+reserving through the sender budget first where the deployment sets a rate, and settling the
+reservation under the instance its answer named. A reservation the sender's empty budget refuses
+makes `publish()` answer `unavailable` with the reason `sender_rate_limited` and the wait until
+the budget holds one message again (`retryAfterMs`): nothing is published, and a `publish()`
+again after the wait goes under the same id and is decided again. `endNativeSession`
 is the one operation that ends a session: it retires every context it is given and closes each
 connection, while a context's `close()` only suspends it. `changeNativeScope(from, to)` moves a
 session to a new context, which reads its merged view up to its activation point while the old
