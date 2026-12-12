@@ -287,8 +287,8 @@ func typedTx(loaded []*packages.Package) (*types.Interface, error) {
 // expression, such as r.Context() (bodyContexts). Such a call runs outside the commit scope, so a
 // hook it registers panics, a wake it sends comes before the commit, and a transaction it opens is
 // its own. A body is every function literal of a transaction body's type (isBodyType), whatever
-// function it is passed to: store.Transact, store.ReadOnly, a wrapper such as serializedTx, or a
-// variable; and decl itself when it declares a function the module names where a body goes
+// function it is passed to: store.Transact, store.ReadOnly, a wrapper such as the outbox's settling,
+// or a variable; and decl itself when it declares a function the module names where a body goes
 // (namedBodies), such as store.ReadOnly(ctx, pool, "read claims", readClaims).
 func mixedContexts(info *types.Info, decl ast.Decl, named map[*types.Func]bool) []token.Pos {
 	var found []token.Pos
