@@ -48,7 +48,9 @@ body: |-
   release records itself, so none of its rounds writes such a record after the settle.
   A notice, role message, phase-ended message, hook prompt, review round cap's prompt, merge-queue
   removal message or merge-forward message held through the release waits only where the next boot
-  starts its claim.
+  starts its claim. An alert-class controller notice (`claim-write-refused`, `session-store-fault`,
+  `worker-stalled`, `stall-stopped`) is not held: it goes to the deployment's alert route and
+  prompts no role, so the operator sees it while the release runs.
   An issue in the workflow must belong to a running tree, with no stopped task holding that
   claim's start. A queued or lingering tree leaves the claim to promotion or re-admission, and its
   deliveries wait for no boot start. A delivery for a claim the boot starts reaches it once that

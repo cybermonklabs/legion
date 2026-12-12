@@ -744,14 +744,10 @@ func idleRigHead(key string) string {
 	return head[:40]
 }
 
-// github is the GitHub REST API the rig's daemon reads: repositoriesGitHub, which answers every
-// repository and nothing else, where the test names no reviewed pull request, and otherwise
-// idleRigGitHub over the pull request of each issue options.reviewedPulls names.
+// github is the GitHub REST API the rig's daemon reads: idleRigGitHub over the pull request of each
+// issue options.reviewedPulls names, and over none where it names none.
 func (r *idleWakeRig) github() string {
 	r.t.Helper()
-	if len(r.options.reviewedPulls) == 0 {
-		return repositoriesGitHub(r.owner())
-	}
 	pulls := map[int]string{}
 	for _, name := range r.options.reviewedPulls {
 		issue := r.issue(name)

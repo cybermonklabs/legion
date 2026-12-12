@@ -265,8 +265,9 @@ func OutboxLanes() []OutboxLane {
 //   - the rows that publish to a role or its architect, each of which prompts a turn or waits for
 //     a released pod to come back: notice (the architect's notices of a root's design-gate basis
 //     and of a parent's wait on its children, resting-root, basis-ended, basis-changes-requested,
-//     awaiting-children and retro-held, among them), controller_notice (a project pause's
-//     project-paused and project-resumed notices among them), role_message, phase_ended (the end
+//     awaiting-children and retro-held, among them), controller_notice of a wake or an escalation
+//     (a project pause's project-paused and project-resumed notices among them), role_message,
+//     phase_ended (the end
 //     of a parent's worker's phase, which wakes a released role as a hook prompt does),
 //     hook_prompt, cap_prompt (the review round cap's prompt, a kept role message as the hook
 //     prompt is), merge_queue_removal and merge_forward, and the two reads of GitHub whose
@@ -288,9 +289,11 @@ func OutboxLanes() []OutboxLane {
 // daemon's wakeComing and bootStartComing); its hour then runs from that session's ready. For any
 // other role the release's time counts toward the hour.
 //
-// Every other row runs: the Dispatch writes and publishes (dispatch_status, dispatch_message,
-// gated_steps_publish, project_controller_publish, design_gates_publish, role_holders_publish and
-// close_wait_publish;
+// Every other row runs: a controller notice of an alert (ClassAlert: claim-write-refused,
+// session-store-fault, worker-stalled and stall-stopped), which goes to the deployment's alert
+// route and prompts no role, so the operator sees it while the release runs; the Dispatch writes
+// and publishes (dispatch_status, dispatch_message, gated_steps_publish,
+// project_controller_publish, design_gates_publish, role_holders_publish and close_wait_publish;
 // a claim the release stops holds its role (supervise.HoldsRole), so its stop queues no
 // publication and Dispatch's set names its session through the release and the boot's start of
 // it), the project's state events
@@ -332,9 +335,12 @@ func HeldByProjectRelease(payload OutboxPayload, releaseRound string) bool {
 		return value.Op == "start" || value.Op == "release"
 	case UpdateAsk:
 		return releaseRound == "" || value.Round != releaseRound
+	case ControllerNotice:
+		class, _ := ControllerNoticeClass(value.Kind)
+		return class != ClassAlert
 	}
 	switch payload.OutboxKind() {
-	case OutboxKindNotice, OutboxKindControllerNotice, OutboxKindRoleMessage, OutboxKindPhaseEnded, OutboxKindHookPrompt, OutboxKindCapPrompt,
+	case OutboxKindNotice, OutboxKindRoleMessage, OutboxKindPhaseEnded, OutboxKindHookPrompt, OutboxKindCapPrompt,
 		OutboxKindMergeQueueRead, OutboxKindMergeQueueRemoval, OutboxKindConflictConfirm, OutboxKindMergeForward,
 		OutboxKindCheckWake, OutboxKindCheckLook, OutboxKindCheckBound, OutboxKindIssueBundle, OutboxKindIssueRelease:
 		return true

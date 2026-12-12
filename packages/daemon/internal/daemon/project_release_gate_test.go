@@ -322,7 +322,9 @@ func TestProjectReleaseHoldsThePeriodicWork(t *testing.T) {
 // it stopped, a start queued for news of the approved design alone and the two starts of a retro
 // after a close, its agent's and its tree root's architect's wake for its finding (starts, which
 // wait) among them, and the pause's two notices to the controller, which wait as every controller
-// notice does. The bound of a retro after a close (retro_bound) runs, as a pause lets it run: it
+// notice of a wake or an escalation does, while an alert-class controller notice (worker-stalled,
+// stall-stopped) runs: it goes to the deployment's alert route and prompts no role. The bound of a
+// retro after a close (retro_bound) runs, as a pause lets it run: it
 // ends a retro nobody reported and starts no turn. The end of a parent's worker's phase
 // (phase_ended) waits, as a hook's prompt does: it tells a role and wakes a released one, and so
 // does the review round cap's prompt (cap_prompt), a kept role message as the other two are. So do
@@ -382,6 +384,9 @@ func TestProjectReleaseHoldsEveryOutboxKindThatStartsOrPromptsARole(t *testing.T
 			{"a controller notice", record.ControllerNotice{}, true},
 			{"a project-paused notice", record.ControllerNotice{Kind: record.ProjectPausedNotice}, true},
 			{"a project-resumed notice", record.ControllerNotice{Kind: record.ProjectResumedNotice}, true},
+			{"an architect's escalation", record.ControllerNotice{Kind: record.ArchitectEscalationNotice}, true},
+			{"the alert of a stalled worker", record.ControllerNotice{Kind: "worker-stalled"}, false},
+			{"the alert of a stall watch that stopped", record.ControllerNotice{Kind: record.StallStoppedNotice}, false},
 		},
 		record.OutboxKindRoleMessage:       {{"a role message", record.RoleMessage{}, true}},
 		record.OutboxKindPhaseEnded:        {{"the end of a parent's worker's phase", record.PhaseEnded{}, true}},

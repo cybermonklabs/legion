@@ -363,7 +363,8 @@ func (r *projectReleaser) ask(ctx context.Context, run *releaseRun, pod *release
 // reached its session (reach), or once it answered; one the ask reached no session of by the
 // bound, and that had not answered, is taken off the line then (atBound). The line it logs for a
 // written ask names the roles of hold (backgroundHold.attributes), the reports that asked a pod
-// nothing else asked. Each row carries the text built for its role (supervise.ReleaseTask).
+// nothing else asked. Every row carries the one text supervise.ReleaseTask builds from the
+// release's round, the issue and the bound.
 func (r *projectReleaser) askOnce(ctx context.Context, run *releaseRun, pod *releasePod, hold backgroundHold) (bool, error) {
 	running := runningClaims(r.issueViews(pod.sandbox.Issue))
 	if len(running) == 0 {
@@ -375,13 +376,13 @@ func (r *projectReleaser) askOnce(ctx context.Context, run *releaseRun, pod *rel
 		return false, nil
 	}
 	round := projectReleaseRound(run.id)
+	text := supervise.ReleaseTask(round, pod.sandbox.Issue, run.bound)
 	rows := make([]record.OutboxPayload, len(running))
 	for i, c := range running {
 		named, err := record.SuperviseClaimNamed(r.project, pod.sandbox.Issue, c.Role, c.Token)
 		if err != nil {
 			return false, fmt.Errorf("name the claim %s of %s for the release's ask: %w", c.Token, pod.sandbox.Issue, err)
 		}
-		text := supervise.ReleaseTask(round, pod.sandbox.Issue, run.bound)
 		rows[i] = record.UpdateAsk{Role: c.Role, Claim: named, Round: round, Pod: pod.sandbox.PodUID, Text: text}
 	}
 	run.mu.Lock()

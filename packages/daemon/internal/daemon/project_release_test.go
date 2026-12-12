@@ -375,7 +375,7 @@ func TestProjectReleaseReadsNoPodThroughTheReviewersShim(t *testing.T) {
 					asked := askedRoles(line)
 					switch {
 					case reviewer != supervise.StateWorking && len(asked) != 0:
-						t.Errorf("LEGION-209's line is %s, want nobody asked: its idle reviewer pushes nothing and no read found work there", lineJSON(line))
+						t.Errorf("LEGION-209's line is %s, want nobody asked: the release reads no workspace through a reviewer, and its idle reviewer is in no turn and its report names nothing running", lineJSON(line))
 					case reviewer == supervise.StateWorking && (!slices.Equal(asked, []claim.Role{claim.RoleReviewer}) || (!dryRun && line.Asked[0].AnsweredAt == nil)):
 						t.Errorf("LEGION-209's line is %s, want its reviewer asked, and in the release answered: it is in a turn", lineJSON(line))
 					}

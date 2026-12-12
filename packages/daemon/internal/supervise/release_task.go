@@ -8,9 +8,9 @@ import (
 // ReleaseTask is the project release's ask to one role of an issue pod whose workspace holds
 // unpushed work, whose shim refused the read, that has a role in a turn, or that has a role whose
 // activity report names a running subagent or background job or that has sent no report since
-// its last turn. The daemon (internal/daemon's project release) builds
-// it once per release and issue and sends it to each asked role on the role's own Envoy topic, as an update
-// round's ask goes (record.UpdateAsk, under round), so it can arrive in the middle of a turn and
+// its last turn. The daemon (internal/daemon's project release) builds it at each ask of a pod
+// and sends the same text to each asked role on the role's own Envoy topic, as an update round's
+// ask goes (record.UpdateAsk, under round), so it can arrive in the middle of a turn and
 // tells the role to act now. It states the rule the pod is held to: the daemon deletes it before
 // deletesAt only once every asked role answered, no role is in a turn and each role's last report
 // names no subagent and no background job that runs, the report a role's plugin sends at the end
