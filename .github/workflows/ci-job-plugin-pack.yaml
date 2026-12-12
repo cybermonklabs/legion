@@ -2,7 +2,7 @@ name: CI job plugin-pack
 
 # Named daemon proofs share this file because ci.yaml may call no more reusable workflows
 # (.github/scripts/check-workflow-files.sh, rule 5).
-# Each caller passes its own id as `job`, and only that job's steps run
+# Each ci.yaml caller passes its own id as `job`, and only that job's steps run
 # (.github/ci-notes/ci.md#two-jobs-that-call-one-file).
 # plugin-pack and step-models-chain run named internal/daemon tests on the real Oh My Pi.
 # dispatch-floor runs the named live proof on the fixed historical Dispatch, also off go-daemon.
@@ -345,11 +345,8 @@ jobs:
           changes: ${{ inputs.ci-ok-changes }}
           job-status: ${{ job.status }}
 
-  # The live proof of the daemon's Dispatch floor: this tree's daemon on the fixed historical
-  # Dispatch, and with --negative-control the daemon of #6726's merge, which must fail root-start
-  # (.github/ci-notes/ci.md#the-daemons-dispatch-floor). The catalog's entry is native, so the
-  # steps run the two targets themselves: release.yaml calls this job too, and its run has no
-  # configured plan for .github/actions/bazel-test to read.
+  # why: .github/ci-notes/ci.md#the-daemons-dispatch-floor
+  # release.yaml also calls this job without a configured plan for bazel-test to read.
   dispatch-floor:
     if: inputs.job == 'dispatch-floor'
     name: dispatch-floor-proof
