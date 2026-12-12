@@ -1864,8 +1864,11 @@ Once that process has ended, the claim resumes as the pane user on the session i
 the daemon carries into the pane user's own sessions directory, since that user cannot read the
 daemon user's, and is charged nothing.
 Until a pane is read to run as the pane user, or is replaced, the daemon holds its shim's hello,
-so the shim redials and no agent of the daemon's own user reaches the daemon, and reports the
+so the shim redials and the worker stream accepts no connection from that pane, and reports the
 pane's process uncertain rather than alive.
+The hold covers the worker stream alone: an agent that registered before the restart keeps its
+registration secret and its boot token, which the daemon's HTTP routes still accept, so the hold
+does not revoke what that agent can call over HTTP.
 A pane whose user cannot be read, and a stop that fails, are logged and read again at the next
 reconciliation, every minute, and the pane stays held and uncertain meanwhile.
 A pane the daemon launches as the pane user is never read again, and one read to run as the pane
