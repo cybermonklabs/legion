@@ -162,6 +162,18 @@ test("each native family has a row of subjectProject, and each native subject na
   }
 });
 
+// A native family answers no project whatever its tokens hold, a project key among them: a row
+// that read a token after the family's prefix as a project would answer one here.
+test("each native family's names answer no project even where a token is a project key", () => {
+  for (const family of subjects.families.filter((candidate) => candidate.endsWith(">"))) {
+    const subject = `${family.slice(0, -1)}INFRA.INFRA`;
+    expect({ subject, read: subjectProject(subject) }).toEqual({
+      subject,
+      read: { project: NO_PROJECT, repo: "", ok: true },
+    });
+  }
+});
+
 test("a session id of the native path is one subject token of at most 253 bytes", () => {
   for (const { sid, valid } of subjects.sessionIds) {
     expect({ sid, valid: isEnvoySessionId(sid) }).toEqual({ sid, valid });
