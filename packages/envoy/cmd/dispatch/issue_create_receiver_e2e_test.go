@@ -16,6 +16,7 @@ import (
 	"reflect"
 	"regexp"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"syscall"
@@ -258,6 +259,25 @@ func TestIssueCreateReceiverLive(t *testing.T) {
 		t.Fatal("pre-migration: the real token API must populate all five old scope sets")
 	}
 	receiverEvidence(t, evidence, "token-scopes-before.json", before)
+	// Match the migration's stored order: keep every existing word, then append only the missing
+	// writing-expansion words to legacy person rows. Empty and p0-only rows stay unchanged.
+	writingExpansion := [...]string{
+		"inbox", "asks", "messages", "people", "subscribers",
+		"documents", "comments", "credentials", "claims", "results", "issue-create",
+	}
+	expected := slices.Clone(before)
+	for i := range expected {
+		if !slices.Contains(expected[i].Scopes, "person") {
+			continue
+		}
+		expected[i].Scopes = make([]string, len(before[i].Scopes), len(before[i].Scopes)+len(writingExpansion))
+		copy(expected[i].Scopes, before[i].Scopes)
+		for _, scope := range writingExpansion {
+			if !slices.Contains(expected[i].Scopes, scope) {
+				expected[i].Scopes = append(expected[i].Scopes, scope)
+			}
+		}
+	}
 	receiverStop(t, old.Process)
 	receiverStop(t, baseBroker)
 
@@ -271,10 +291,10 @@ func TestIssueCreateReceiverLive(t *testing.T) {
 				if err := conn.QueryRow(t.Context(), "select exists (select 1 from schema_migrations where version::text = $1)", receiverMigration).Scan(&applied); err != nil || !applied {
 					t.Fatal("migration: the receiver did not apply the issue-create migration")
 				}
-				if !reflect.DeepEqual(before, after) {
-					t.Error("ASSERT migration-preserves-every-token-scope: before and after differ")
+				if !reflect.DeepEqual(expected, after) {
+					t.Error("ASSERT migration-expands-only-legacy-person-rows: stored rows differ from exact per-row expansion")
 				} else {
-					t.Log("ASSERT migration-preserves-every-token-scope PASS")
+					t.Log("ASSERT migration-expands-only-legacy-person-rows PASS")
 				}
 			}
 			config.Setting = setting

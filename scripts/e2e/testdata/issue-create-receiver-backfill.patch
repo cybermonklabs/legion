@@ -1,8 +1,8 @@
---- a/packages/envoy/internal/dispatch/store/migrations/20261211035406_agent_token_scopes_issue_create.up.sql
-+++ b/packages/envoy/internal/dispatch/store/migrations/20261211035406_agent_token_scopes_issue_create.up.sql
-@@ -17,3 +17,5 @@
-     drop constraint agent_tokens_scopes_check,
-     add constraint agent_tokens_scopes_check
-         check (scopes <@ array['person','approve','p0','issue-create'] and ('approve' <> all(scopes) or 'person' = any(scopes))) not valid;
+--- a/packages/envoy/internal/dispatch/store/migrations/20261211114441_agent_token_scopes_expand.up.sql
++++ b/packages/envoy/internal/dispatch/store/migrations/20261211114441_agent_token_scopes_expand.up.sql
+@@ -142,3 +142,5 @@
+ create trigger agent_read_tokens_scopes_expand
+ before insert or update of scopes on agent_read_tokens
+ for each row execute function agent_read_tokens_scopes_expand_row();
 +
 +update agent_tokens set scopes = array_append(scopes, 'issue-create') where not ('issue-create' = any(scopes));

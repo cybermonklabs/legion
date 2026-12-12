@@ -241,7 +241,12 @@ async function introspect(client: BrokerTokenClient, label: string, expected: st
   });
   need(ok, `${label}-credential-prerequisite`);
 }
-async function whoami(label: string, client?: BrokerTokenClient | string, expected?: string[]) {
+async function whoami(
+  label: string,
+  client?: BrokerTokenClient | string,
+  expected?: string[],
+  fatalScopeMismatch = true
+) {
   const answer =
     client === undefined
       ? await browser("GET", "/api/v1/whoami")
@@ -259,15 +264,16 @@ async function whoami(label: string, client?: BrokerTokenClient | string, expect
   const samePerson = (identity.kind === "user" ? identity.login : identity.owner) === input.person;
   const exactScopes =
     expected === undefined || JSON.stringify(scopes) === JSON.stringify([...expected].sort());
-  const ok = answer.response.status === 200 && samePerson && exactScopes;
-  record(`${label}-whoami`, ok, {
+  const validIdentity = answer.response.status === 200 && samePerson;
+  record(`${label}-whoami`, validIdentity && exactScopes, {
     status: answer.response.status,
     kind: identity.kind,
     person: identity.kind === "user" ? identity.login : identity.owner,
     scopes,
     session: identity.session,
   });
-  need(ok, `${label}-whoami-prerequisite`);
+  need(validIdentity, `${label}-whoami-prerequisite`);
+  if (fatalScopeMismatch) need(exactScopes, `${label}-whoami-prerequisite`);
 }
 async function listIssues() {
   const { response, data } = await browser("GET", "/api/v1/issues?project=RCVR&limit=200");
@@ -437,20 +443,41 @@ async function matrix() {
   await introspect(role, "issue-pod", []);
   const personal = await readFile(join(input.private, "p0-token"), "utf8");
   await keepSecret(personal);
+  // Dispatch scope mismatches still fail the run, but a valid identity reaches create probes.
   await whoami("minting-browser");
-  await whoami("consented-person", person, ["person", "p0"]);
-  await whoami("personal-p0", personal, ["p0"]);
-  await whoami("issue-pod", role, []);
+  await whoami(
+    "consented-person",
+    person,
+    [
+      "inbox",
+      "asks",
+      "messages",
+      "people",
+      "subscribers",
+      "documents",
+      "comments",
+      "credentials",
+      "claims",
+      "results",
+      "issue-create",
+      "p0",
+    ],
+    false
+  );
+  await whoami("personal-p0", personal, ["p0"], false);
+  await whoami("issue-pod", role, [], false);
   const meta = tokenSchema.parse(
     JSON.parse(await readFile(join(input.private, "p0-token-metadata.json"), "utf8"))
   );
   const listed = await browser("GET", "/api/v1/me/agent-tokens");
   const tokenRows = z.array(tokenSchema).parse(listed.data);
-  need(
-    listed.response.status === 200 &&
-      tokenRows.some((row) => row.id === meta.id && JSON.stringify(row.scopes) === '["p0"]'),
-    "personal-token-is-owned-and-p0-alone"
-  );
+  const ownedToken = tokenRows.find((row) => row.id === meta.id);
+  need(listed.response.status === 200 && ownedToken, "personal-token-ownership-prerequisite");
+  record("personal-token-is-owned-and-p0-alone", JSON.stringify(ownedToken.scopes) === '["p0"]', {
+    status: listed.response.status,
+    id: ownedToken.id,
+    scopes: ownedToken.scopes,
+  });
   const parent = z
     .object({ key: z.string() })
     .parse(JSON.parse(await readFile(join(input.private, "parent.json"), "utf8"))).key;

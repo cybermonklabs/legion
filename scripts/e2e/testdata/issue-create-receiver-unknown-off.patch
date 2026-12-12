@@ -1,6 +1,7 @@
 --- a/packages/envoy/cmd/dispatch/boot_config_features.go
 +++ b/packages/envoy/cmd/dispatch/boot_config_features.go
-@@ -160,8 +160,6 @@
+@@ -159,9 +159,7 @@
+ 	if boot.LegionStatusScope, err = strictOnOffSetting(env, "DISPATCH_LEGION_STATUS_SCOPE"); err != nil {
  		return bootConfig{}, err
  	}
 -	if boot.IssueCreateScope, err = strictOnOffSetting(env, "DISPATCH_ISSUE_CREATE_SCOPE"); err != nil {

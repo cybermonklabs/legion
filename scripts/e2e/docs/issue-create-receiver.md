@@ -53,10 +53,18 @@ BASE_BIN=/path/to/bin/dispatch-base DISPATCH_BIN=/path/to/bin/dispatch-head BROK
 An older real server migrates the empty database first.
 The fixture signs a browser in through `/auth/start`, a local OIDC provider and `/auth/callback`.
 The actual `dispatch login --device --scope person,p0` command then obtains a separate credential through the broker's real device grant and Dispatch's real consent lookup and approval routes.
-Broker introspection must report exactly `person` and `p0`, without `approve` or `issue-create`.
+On the older server, broker introspection must report exactly `person` and `p0`, without `approve` or `issue-create`.
 All person create probes use this consented credential, never the browser's complete model scope set.
 Safe `whoami` reads record the browser, consented CLI, p0-only personal token and issue-pod identities and scope sets.
-They must identify the same person, and the consented CLI credential must hold exactly `person` and `p0`.
+They must identify the same person.
+The older server's consented CLI credential must report exactly `person` and `p0`.
+The head receiver's consented CLI credential must report exactly `inbox`, `asks`, `messages`, `people`, `subscribers`, `documents`, `comments`, `credentials`, `claims`, `results`, `issue-create` and `p0`.
+The head's p0-only personal token must still report exactly `p0`, and the issue-pod identity no scope.
+Broker introspection still reports the consent words `person` and `p0` for the consented CLI credential, and no scope for the issue-pod credential.
+In the head matrix, a valid HTTP 200 with the correct identity or owned token row continues to the create probes after a scope mismatch in `whoami` or the exact `["p0"]` token-list comparison.
+The exact-scope assertion still records the mismatch and its diagnostic, increments the failure count and makes the run fail even if subsequent creates succeed.
+Transport, decoding, status, authentication, identity and token-ownership failures remain fatal, as do the older server's seed prerequisites, including its exact-scope checks.
+Broker introspection checks the broker's wire scope words, not translated Dispatch scopes, and all its prerequisites remain fatal in both seed and matrix phases.
 
 The same person's real OIDC browser session mints the personal tokens through `POST /api/v1/me/agent-tokens` on the older server.
 This is intentional: that API requires `person` and `approve`, whereas a consented CLI sign-in cannot hold `approve`.
@@ -81,8 +89,9 @@ Successes must be 201 and add exactly one issue with the requested parent.
 The invalid `yes` boot must exit nonzero within 15 seconds, name `DISPATCH_ISSUE_CREATE_SCOPE` and never log that it is serving.
 
 Before the upgrade and after it, the driver reads every `agent_tokens` row's id, name and scopes, with no filter.
-The two complete arrays must match.
-Neither probe setup nor baseline execution grants `issue-create`.
+Only rows holding the legacy `person` word gain scopes: their existing words stay in order, followed by each missing word of `inbox`, `asks`, `messages`, `people`, `subscribers`, `documents`, `comments`, `credentials`, `claims`, `results` and `issue-create`, in that order.
+The empty and p0-only rows stay unchanged, as do every row's id and name.
+The driver compares all rows with this exact per-row expectation; neither row creation nor an extra grant is allowed.
 
 ## Controls
 
@@ -91,13 +100,13 @@ The script restores that copy before applying the next patch.
 A control must fail the actual real-process test at its named assertion and retain the unrelated public-project read.
 A build failure, missing assertion, skip or harness error does not count.
 
-| Patch | Required failed assertion |
-| --- | --- |
-| `v1-only` | `ASSERT on-p0-only-v2-root FAIL` |
-| `owner` | `ASSERT on-p0-only-v1-root FAIL` |
-| `unknown-off` | `ASSERT yes-refuses-before-serving: startup did not terminate within 15s` |
-| `no-person` | `ASSERT on-person-v1-root FAIL` |
-| `backfill` | `ASSERT migration-preserves-every-token-scope: before and after differ` |
+| Patch | Fault | Required failed assertion |
+| --- | --- | --- |
+| `v1-only` | Enforce creation permission only in the v1 handler. | `ASSERT on-p0-only-v2-root FAIL` |
+| `owner` | Infer creation permission from actor identity. | `ASSERT on-p0-only-v1-root FAIL` |
+| `unknown-off` | Ignore the invalid-setting refusal. | `ASSERT yes-refuses-before-serving: startup did not terminate within 15s` |
+| `no-person` | Drop `model.ScopeIssueCreate` from `brokerConsentedPersonP0Scopes`, the grant set for the consented `person,p0` sign-in. | `ASSERT on-person-v1-root FAIL` |
+| `backfill` | Grant `issue-create` to every row lacking it, including empty and p0-only rows. | `ASSERT migration-expands-only-legacy-person-rows: stored rows differ from exact per-row expansion` |
 
 The v1-only patch is literal: it moves the refusal into the v1 handler, with no invented external bypass.
 The actual CLI posts external creates to v1, so this mutation still refuses them; v2 exposes the missing common refusal.

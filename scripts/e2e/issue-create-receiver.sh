@@ -157,7 +157,7 @@ for control in v1-only owner unknown-off no-person backfill; do
     owner) assertion='ASSERT on-p0-only-v1-root FAIL' ;;
     unknown-off) assertion='ASSERT yes-refuses-before-serving: startup did not terminate within 15s' ;;
     no-person) assertion='ASSERT on-person-v1-root FAIL' ;;
-    backfill) assertion='ASSERT migration-preserves-every-token-scope: before and after differ' ;;
+    backfill) assertion='ASSERT migration-expands-only-legacy-person-rows: stored rows differ from exact per-row expansion' ;;
   esac
   # Read fixed assertions, not an arbitrary nonzero exit, skip, build error or harness failure.
   grep -F -- "$assertion" "$evidence/$control.log" || fail 'mutation missed its intended assertion'

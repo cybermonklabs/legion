@@ -1,6 +1,6 @@
 --- a/packages/envoy/internal/dispatch/api/issue_create.go
 +++ b/packages/envoy/internal/dispatch/api/issue_create.go
-@@ -84,6 +84,15 @@
+@@ -85,6 +85,15 @@
  		s.writeHandlerError(w, r, err)
  		return
  	}
@@ -16,7 +16,7 @@
  	s.createIssueFrom(w, r, input)
  }
  
-@@ -97,10 +106,6 @@
+@@ -98,10 +107,6 @@
  		s.writeAuthenticationError(w, r, err)
  		return
  	}
