@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
-	"os"
 	"strings"
 	"testing"
 	"time"
@@ -84,9 +83,9 @@ func TestAFailedKeepDoesNotStartARole(t *testing.T) {
 			if response.StatusCode != http.StatusNotFound || !strings.Contains(string(answer), `"reason":"unclaimed"`) {
 				t.Fatalf("denied keep = %d %s, want 404 unclaimed", response.StatusCode, answer)
 			}
-			r.await("NATS to report the denied kept-lane write", 3*time.Minute, func() bool {
-				log, err := os.ReadFile(r.nats.log)
-				return err == nil && strings.Contains(strings.ToLower(string(log)), "permission") && strings.Contains(string(log), "notifications.envoy.kept.")
+			r.await("the listener to report the denied kept-lane write", 3*time.Minute, func() bool {
+				output := r.listener.Output()
+				return strings.Contains(output, `Permissions Violation for Publish to "notifications.envoy.kept.role.`+string(tester)+`"`)
 			})
 			firstMessageAwaitUnkeptWakeAck(t, r, tester)
 			var queued int
