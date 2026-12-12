@@ -190,11 +190,11 @@ func (w *writeRecipientWriter) writeJSON(status int, body any) {
 	}
 	// The key keeps the write's own record, and its reader is answered that record masked
 	// (writeKept), so a replay reads the audience again from every event the write made.
-	record, reached := w.server.writeRecipients(w.request.Context(), ids)
+	record, origins := w.server.writeRecipients(w.request.Context(), ids)
 	if !w.capture.complete {
 		record.Known = false
 	}
-	shown, masked := w.server.shownWriteRecipients(w.request.Context(), record, reached)
+	shown, masked := w.server.shownWriteRecipients(w.request.Context(), record, origins)
 	if object {
 		w.writeKept(status, recipientJSON{body: encoded, source: body, recipients: record},
 			recipientJSON{body: encoded, source: body, recipients: shown}, masked)
@@ -272,59 +272,50 @@ func (answer recipientJSON) MarshalJSON() ([]byte, error) {
 	return slices.Concat(answer.body[:len(answer.body)-1], []byte(key), encoded, []byte("}")), nil
 }
 
-// writeOrigins is, for each item of a write's audience by its key (writeRecipientKey), the ids of
-// the events that reached it, gathered as each event's recipients are added and merged as the
-// items are: the mask leaves out an item that only events its reader may not read reached
-// (maskWriteAudience). It is read for each request and never kept, since every replay reads the
-// audience again from the kept event ids (replayedWriteRecipients).
-type writeOrigins map[string][]int64
+// writeOrigin is an item of a write's audience as one event of the write supplied it, before it is
+// merged with what the write's other events supplied (foldWriteRecipients).
+type writeOrigin struct {
+	event int64
+	item  model.WriteRecipient
+}
+
+// writeOrigins is every item each event of a write supplied, in the order writeRecipients added
+// them. Folded whole they are the write's own record; the mask folds again only those of the events
+// its reader may read (maskWriteAudience), so an item it keeps holds nothing an event its reader
+// may not read supplied. They are read for each request and never kept, since every replay reads
+// the audience again from the kept event ids (replayedWriteRecipients).
+type writeOrigins []writeOrigin
 
 // writeRecipientKey is the key that names item once in an audience: its kind and its id.
 func writeRecipientKey(item model.WriteRecipient) string { return item.Kind + ":" + item.ID }
 
-// reachedBy is events with event added, once.
-func reachedBy(events []int64, event int64) []int64 {
-	if slices.Contains(events, event) {
-		return events
-	}
-	return append(events, event)
-}
-
 // writeRecipients is the record of the write that made the events ids: every recipient each event
 // reaches by routing as it stands now, unmasked, known false only where that routing could not be
-// read whole, and ids whole, with the events that reached each item (writeOrigins). The key keeps
-// it (writeKept), and every exit masks it for its own reader (maskedWriteRecipients,
+// read whole, and ids whole, with what each event supplied (writeOrigins). The key keeps it
+// (writeKept), and every exit masks it for its own reader (maskedWriteRecipients,
 // shownWriteRecipients).
 func (s *server) writeRecipients(ctx context.Context, ids []int64) (*model.WriteRecipients, writeOrigins) {
 	answer := &model.WriteRecipients{Known: true, Items: []model.WriteRecipient{}, EventIDs: ids}
 	if answer.EventIDs == nil {
 		answer.EventIDs = []int64{}
 	}
-	reached := writeOrigins{}
 	if len(ids) == 0 {
-		return answer, reached
+		return answer, nil
 	}
 	if s.deps.ResolveWriteDestinations == nil {
 		answer.Known = false
-		return answer, reached
+		return answer, nil
 	}
 	selected, err := s.deps.ResolveWriteDestinations(ctx, s.deps.System, ids)
 	answer.Known = err == nil
-	seen := map[string]int{}
+	var origins writeOrigins
 	addFrom := func(event int64, item model.WriteRecipient) {
 		for _, attempt := range item.Attempts {
 			if item.Kind == "role" && attempt.SessionID == nil && !attempt.Kept {
 				answer.Known = false
 			}
 		}
-		key := writeRecipientKey(item)
-		reached[key] = reachedBy(reached[key], event)
-		if index, exists := seen[key]; exists {
-			answer.Items[index].Attempts = mergeWriteRecipientAttempts(answer.Items[index].Attempts, item.Attempts)
-			return
-		}
-		seen[key] = len(answer.Items)
-		answer.Items = append(answer.Items, item)
+		origins = append(origins, writeOrigin{event: event, item: item})
 	}
 	for _, event := range selected {
 		add := func(item model.WriteRecipient) { addFrom(event.Event.ID, item) }
@@ -356,10 +347,38 @@ func (s *server) writeRecipients(ctx context.Context, ids []int64) (*model.Write
 			answer.Known = false
 		}
 	}
+	answer.Items = foldWriteRecipients(origins, nil)
+	return answer, origins
+}
+
+// foldWriteRecipients is the audience that the origins whose event keep keeps name (every origin,
+// where keep is nil), merged as a write's record merges it: one item for each key
+// (writeRecipientKey), in the order the first of its origins was added, with that origin's fields
+// and the attempts of all of them (mergeWriteRecipientAttempts); then each session an addressed role
+// holds is named once, by that role, which takes its attempts and a routed or subscribed state over
+// an attempted one. It writes into no array an origin holds, so the origins fold again for another
+// reader (maskWriteAudience).
+func foldWriteRecipients(origins writeOrigins, keep func(event int64) bool) []model.WriteRecipient {
+	items := []model.WriteRecipient{}
+	seen := map[string]int{}
+	for _, origin := range origins {
+		if keep != nil && !keep(origin.event) {
+			continue
+		}
+		key := writeRecipientKey(origin.item)
+		if index, exists := seen[key]; exists {
+			items[index].Attempts = mergeWriteRecipientAttempts(items[index].Attempts, origin.item.Attempts)
+			continue
+		}
+		seen[key] = len(items)
+		item := origin.item
+		item.Attempts = slices.Clone(item.Attempts)
+		items = append(items, item)
+	}
 	// A session reached both through a role and its own subscription is named once. The
 	// addressed role keeps its holder information, so it does not need a second session row.
 	holders := map[string]int{}
-	for index, item := range answer.Items {
+	for index, item := range items {
 		if item.Kind != "role" {
 			continue
 		}
@@ -372,84 +391,89 @@ func (s *server) writeRecipients(ctx context.Context, ids []int64) (*model.Write
 			}
 		}
 	}
-	for _, item := range answer.Items {
+	for _, item := range items {
 		if item.Kind != "session" {
 			continue
 		}
 		if index, found := holders[item.ID]; found {
-			role := &answer.Items[index]
+			role := &items[index]
 			role.Attempts = mergeWriteRecipientAttempts(role.Attempts, item.Attempts)
 			if role.State == "attempted" && (item.State == "routed" || item.State == "subscribed") {
 				role.State = item.State
 			}
-			roleKey := writeRecipientKey(*role)
-			for _, event := range reached[writeRecipientKey(item)] {
-				reached[roleKey] = reachedBy(reached[roleKey], event)
-			}
 		}
 	}
-	answer.Items = slices.DeleteFunc(answer.Items, func(item model.WriteRecipient) bool {
+	return slices.DeleteFunc(items, func(item model.WriteRecipient) bool {
 		_, held := holders[item.ID]
 		return item.Kind == "session" && held
 	})
-	return answer, reached
 }
 
 // maskedWriteRecipients is the record of the write that made the events ids (writeRecipients),
 // masked for the viewer ctx carries: the audience a replay answers (replayedWriteRecipients,
 // recoveredPostRecipients).
 func (s *server) maskedWriteRecipients(ctx context.Context, ids []int64) *model.WriteRecipients {
-	answer, reached := s.writeRecipients(ctx, ids)
-	s.maskWriteAudience(ctx, answer, reached)
+	answer, origins := s.writeRecipients(ctx, ids)
+	s.maskWriteAudience(ctx, answer, origins, false)
 	return answer
 }
 
 // shownWriteRecipients is record, a fresh write's own record (writeRecipients), as the viewer ctx
-// carries may read it (maskWriteAudience), on a copy, and whether the mask changed it. record stays
-// whole for the key to keep (writeKept).
-func (s *server) shownWriteRecipients(ctx context.Context, record *model.WriteRecipients, reached writeOrigins) (*model.WriteRecipients, bool) {
+// carries may read it (maskWriteAudience), on arrays of its own, and whether the mask changed it.
+// record stays whole for the key to keep (writeKept).
+func (s *server) shownWriteRecipients(ctx context.Context, record *model.WriteRecipients, origins writeOrigins) (*model.WriteRecipients, bool) {
 	if viewer, viewed := store.ViewerFrom(ctx); !viewed || viewer.SeesEveryProject() {
 		return record, false
 	}
 	shown := *record
-	shown.Items = slices.Clone(record.Items)
-	for index := range shown.Items {
-		shown.Items[index].Attempts = slices.Clone(shown.Items[index].Attempts)
-	}
-	s.maskWriteAudience(ctx, &shown, reached)
+	s.maskWriteAudience(ctx, &shown, origins, true)
 	return &shown, !reflect.DeepEqual(*record, shown)
 }
 
-// maskWriteRecipients is maskWriteAudience for an audience whose events' reach this request did not
-// read: a replay's hydrated answer, which the exit that read it again has masked already
+// maskWriteRecipients is maskWriteAudience for an audience whose origins (writeOrigins) this request
+// did not read: a replay's hydrated answer, which the exit that read it again has masked already
 // (writeRefreshed), so its items are judged by the recipient rule alone.
 func (s *server) maskWriteRecipients(ctx context.Context, answer *model.WriteRecipients) {
-	s.maskWriteAudience(ctx, answer, nil)
+	s.maskWriteAudience(ctx, answer, nil, false)
 }
 
 // maskWriteAudience masks answer for the viewer ctx carries. EventIDs keeps only the events the
-// viewer may read (readableWriteEvents), and an item that only events the viewer may not read
-// reached, by reached (writeOrigins), is left out, since an event's audience is part of the event.
-// Every session-bearing field uses the same reader as delivered posts: unlike a post's echo of a
-// mention target, an audience must never name a hidden session. Removing a recipient or holder
-// makes the audience incomplete, not a known smaller audience; removing an event id alone does not.
-func (s *server) maskWriteAudience(ctx context.Context, answer *model.WriteRecipients, reached writeOrigins) {
+// viewer may read (readableWriteEvents). Where origins (writeOrigins) hold an item that an event
+// the viewer may not read supplied, Items is folded again from the origins of the events the viewer
+// may read alone (foldWriteRecipients), since an event's audience is part of the event: each item
+// holds only the attempts, state and holder those events supplied, and an item none of them
+// supplied is left out. Where shared says Items holds the arrays of a record the key keeps
+// (shownWriteRecipients) and no fold replaced them, the mask copies them first. Every
+// session-bearing field uses the same reader as delivered posts: unlike a post's echo of a mention
+// target, an audience must never name a hidden session. Removing a recipient or holder makes the
+// audience incomplete, not a known smaller audience; removing an event id, or what an event the
+// viewer may not read supplied to a recipient that stays named, does not.
+func (s *server) maskWriteAudience(ctx context.Context, answer *model.WriteRecipients, origins writeOrigins, shared bool) {
 	viewer, viewed := store.ViewerFrom(ctx)
 	if !viewed || viewer.SeesEveryProject() {
 		return
 	}
 	readable := s.readableWriteEvents(ctx, answer)
-	if reached != nil {
-		answer.Items = slices.DeleteFunc(answer.Items, func(item model.WriteRecipient) bool {
-			if slices.ContainsFunc(reached[writeRecipientKey(item)], func(event int64) bool {
-				_, found := slices.BinarySearch(readable, event)
-				return found
+	mayRead := func(event int64) bool {
+		_, found := slices.BinarySearch(readable, event)
+		return found
+	}
+	if slices.ContainsFunc(origins, func(origin writeOrigin) bool { return !mayRead(origin.event) }) {
+		items := foldWriteRecipients(origins, mayRead)
+		for _, item := range answer.Items {
+			if !slices.ContainsFunc(items, func(kept model.WriteRecipient) bool {
+				return kept.Kind == item.Kind && kept.ID == item.ID
 			}) {
-				return false
+				answer.Known = false
+				break
 			}
-			answer.Known = false
-			return true
-		})
+		}
+		answer.Items = items
+	} else if shared {
+		answer.Items = slices.Clone(answer.Items)
+		for index := range answer.Items {
+			answer.Items[index].Attempts = slices.Clone(answer.Items[index].Attempts)
+		}
 	}
 	if len(answer.Items) == 0 {
 		return

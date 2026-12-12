@@ -400,12 +400,7 @@ func TestWriteRecipientsReplayAfterGainedSightNamesTheWholeRecord(t *testing.T) 
 	t.Parallel()
 	world := newActorSightWorld(t)
 	world.hush(t)
-	var open, hushed int64
-	if err := world.database.Pool.QueryRow(t.Context(), `
-		select (select min(id) from events where issue_key = $1), (select min(id) from events where project_key = $2)
-	`, world.issue, rlsHush).Scan(&open, &hushed); err != nil {
-		t.Fatalf("read an event of %s and one of %s: %v", world.issue, rlsHush, err)
-	}
+	send, open, hushed := twoProjectWrites(t, world)
 	world.served.deps.ResolveWriteDestinations = func(_ context.Context, _ *store.Store, ids []int64) ([]model.WriteEventDestinations, error) {
 		selected := make([]model.WriteEventDestinations, 0, len(ids))
 		for _, id := range ids {
@@ -417,6 +412,102 @@ func TestWriteRecipientsReplayAfterGainedSightNamesTheWholeRecord(t *testing.T) 
 		}
 		return selected, nil
 	}
+	const key = "gained-sight"
+	names := func(audience model.WriteRecipients) bool {
+		return slices.ContainsFunc(audience.Items, func(item model.WriteRecipient) bool {
+			return item.Kind == "person" && item.ID == rlsOwner
+		})
+	}
+	// rlsMember may not read HUSH's event: his answer keeps OPEN's id alone, leaves out rlsOwner,
+	// whom only HUSH's event reached, and reads unknown.
+	if _, first := send(key); !slices.Equal(first.EventIDs, []int64{open}) || names(first) || first.Known {
+		t.Fatalf("rlsMember's answer before he sees %s = %+v, want event ids [%d], %s left out and known false", rlsHush, first, open, rlsOwner)
+	}
+	if record := keptWriteRecipients(t, world, rlsMember, key); !slices.Equal(record.EventIDs, []int64{open, hushed}) || !names(record) || !record.Known {
+		t.Errorf("the kept answer's audience = %+v, want the write's own record: event ids [%d %d], %s named and known true", record, open, hushed, rlsOwner)
+	}
+	listOnProject(t, world.database, rlsHush, "person", rlsMember)
+	response, replay := send(key)
+	if !replayed(response) {
+		t.Fatalf("rlsMember's repeat was run again, want it replayed: %s", response.Body)
+	}
+	if !slices.Equal(replay.EventIDs, []int64{open, hushed}) || !names(replay) || !replay.Known {
+		t.Errorf("rlsMember's replay once he sees %s = %+v, want event ids [%d %d], %s named and known true", rlsHush, replay, open, hushed, rlsOwner)
+	}
+}
+
+// A session that both events of a write reach, one its writer may read and one he may not, is named
+// by what the readable event supplied alone: his answer, and its replay, keep that event's attempt
+// and hold no attempt of the other, nor anywhere the item id of that attempt, the id of a post he
+// may not read; the session stays named and the audience known, since a recipient that stays named
+// loses only what an event its reader may not read supplied. The key keeps both attempts. The
+// selector stub gives each event of twoProjectWrites an attempt of its own to sightSeen, whom
+// rlsMember sees, under an item id of its own.
+func TestWriteRecipientsKeepNoAttemptAnUnreadableEventSuppliedToANamedSession(t *testing.T) {
+	t.Parallel()
+	world := newActorSightWorld(t)
+	world.hush(t)
+	send, open, hushed := twoProjectWrites(t, world)
+	const openItem, hushedItem = "item-of-the-open-post", "item-of-the-hushed-post"
+	itemOf := map[int64]string{open: openItem, hushed: hushedItem}
+	world.served.deps.ResolveWriteDestinations = func(_ context.Context, _ *store.Store, ids []int64) ([]model.WriteEventDestinations, error) {
+		selected := make([]model.WriteEventDestinations, 0, len(ids))
+		for _, id := range ids {
+			selected = append(selected, model.WriteEventDestinations{Event: model.Event{ID: id}, Items: []model.WriteRecipient{{
+				Kind: "session", ID: sightSeen, State: "attempted", Attempts: []model.WriteRecipientAttempt{{
+					ItemID: itemOf[id], Target: "session:" + sightSeen, SessionID: new(sightSeen), State: "sent", Attempt: 1, Delivery: "btw",
+				}},
+			}}})
+		}
+		return selected, nil
+	}
+	// attempted is the item ids of the attempts audience names on sightSeen, and whether it names
+	// sightSeen at all.
+	attempted := func(audience model.WriteRecipients) ([]string, bool) {
+		for _, item := range audience.Items {
+			if item.Kind == "session" && item.ID == sightSeen {
+				items := []string{}
+				for _, attempt := range item.Attempts {
+					items = append(items, attempt.ItemID)
+				}
+				return items, true
+			}
+		}
+		return nil, false
+	}
+	const key = "one-readable-attempt"
+	for _, pass := range []string{"answer", "replay"} {
+		response, audience := send(key)
+		if pass == "replay" && !replayed(response) {
+			t.Fatalf("rlsMember's repeat was run again, want it replayed: %s", response.Body)
+		}
+		items, named := attempted(audience)
+		if !named || !audience.Known || !slices.Equal(audience.EventIDs, []int64{open}) {
+			t.Errorf("rlsMember's %s = %+v, want %s named, event ids [%d] and known true", pass, audience, sightSeen, open)
+		}
+		if !slices.Equal(items, []string{openItem}) || strings.Contains(response.Body.String(), hushedItem) {
+			t.Errorf("rlsMember's %s names on %s the attempts of items %v, want %s's alone and no trace of %s, the item of the event of %s he may not read: %s",
+				pass, sightSeen, items, openItem, hushedItem, rlsHush, response.Body)
+		}
+	}
+	record := keptWriteRecipients(t, world, rlsMember, key)
+	if items, named := attempted(record); !named || !slices.Equal(items, []string{openItem, hushedItem}) || !record.Known || !slices.Equal(record.EventIDs, []int64{open, hushed}) {
+		t.Errorf("the kept answer's audience = %+v, want the write's own record: %s named with the attempts of %s and %s, event ids [%d %d] and known true",
+			record, sightSeen, openItem, hushedItem, open, hushed)
+	}
+}
+
+// twoProjectWrites is a test route behind the production chain (keyedWrites, nameWriteRecipients)
+// whose write makes two events of world: open, the first of OPEN's issue, and hushed, the first of
+// HUSH. send is rlsMember's write under key, which must answer 201 and name an audience: its
+// response and that audience.
+func twoProjectWrites(t *testing.T, world *actorSightWorld) (send func(key string) (*httptest.ResponseRecorder, model.WriteRecipients), open, hushed int64) {
+	t.Helper()
+	if err := world.database.Pool.QueryRow(t.Context(), `
+		select (select min(id) from events where issue_key = $1), (select min(id) from events where project_key = $2)
+	`, world.issue, rlsHush).Scan(&open, &hushed); err != nil {
+		t.Fatalf("read an event of %s and one of %s: %v", world.issue, rlsHush, err)
+	}
 	const pattern = "/test/{thing}/two-project-writes"
 	mux := http.NewServeMux()
 	mux.HandleFunc(http.MethodPost+" "+pattern, routeContext(viewed(world.served, world.served.keyedWrites(
@@ -426,8 +517,7 @@ func TestWriteRecipientsReplayAfterGainedSightNamesTheWholeRecord(t *testing.T) 
 			WriteJSON(w, http.StatusCreated, map[string]string{"made": "two events"})
 		}),
 	))))
-	const key = "gained-sight"
-	send := func() (*httptest.ResponseRecorder, model.WriteRecipients) {
+	send = func(key string) (*httptest.ResponseRecorder, model.WriteRecipients) {
 		t.Helper()
 		response := keyedRequest(t, mux, http.MethodPost, "/test/thing/two-project-writes", map[string]string{}, rlsMember, key)
 		if response.Code != http.StatusCreated {
@@ -439,20 +529,16 @@ func TestWriteRecipientsReplayAfterGainedSightNamesTheWholeRecord(t *testing.T) 
 		}
 		return response, *audience
 	}
-	names := func(audience model.WriteRecipients) bool {
-		return slices.ContainsFunc(audience.Items, func(item model.WriteRecipient) bool {
-			return item.Kind == "person" && item.ID == rlsOwner
-		})
-	}
-	// rlsMember may not read HUSH's event: his answer keeps OPEN's id alone, leaves out rlsOwner,
-	// whom only HUSH's event reached, and reads unknown.
-	if _, first := send(); !slices.Equal(first.EventIDs, []int64{open}) || names(first) || first.Known {
-		t.Fatalf("rlsMember's answer before he sees %s = %+v, want event ids [%d], %s left out and known false", rlsHush, first, open, rlsOwner)
-	}
+	return send, open, hushed
+}
+
+// keptWriteRecipients is the write_recipients member of the answer the key key of login keeps.
+func keptWriteRecipients(t *testing.T, world *actorSightWorld, login, key string) model.WriteRecipients {
+	t.Helper()
 	var kept []byte
 	if err := world.database.Pool.QueryRow(t.Context(), `
 		select response from request_keys where login = $1 and idempotency_key = $2
-	`, rlsMember, key).Scan(&kept); err != nil {
+	`, login, key).Scan(&kept); err != nil {
 		t.Fatalf("read the kept answer: %v", err)
 	}
 	var record struct {
@@ -461,17 +547,7 @@ func TestWriteRecipientsReplayAfterGainedSightNamesTheWholeRecord(t *testing.T) 
 	if err := json.Unmarshal(kept, &record); err != nil {
 		t.Fatalf("decode the kept answer %s: %v", kept, err)
 	}
-	if !slices.Equal(record.Recipients.EventIDs, []int64{open, hushed}) || !names(record.Recipients) || !record.Recipients.Known {
-		t.Errorf("the kept answer's audience = %+v, want the write's own record: event ids [%d %d], %s named and known true", record.Recipients, open, hushed, rlsOwner)
-	}
-	listOnProject(t, world.database, rlsHush, "person", rlsMember)
-	response, replay := send()
-	if !replayed(response) {
-		t.Fatalf("rlsMember's repeat was run again, want it replayed: %s", response.Body)
-	}
-	if !slices.Equal(replay.EventIDs, []int64{open, hushed}) || !names(replay) || !replay.Known {
-		t.Errorf("rlsMember's replay once he sees %s = %+v, want event ids [%d %d], %s named and known true", rlsHush, replay, open, hushed, rlsOwner)
-	}
+	return record.Recipients
 }
 
 func writeRecipientFieldValues(audience model.WriteRecipients, field string) []string {
