@@ -500,6 +500,42 @@ balancer's or Kubernetes' readiness probe at it.
 A check that needs NATS, the bucket or sign-in asserts `nats: true`, `files: true` or `signin: true`
 itself.
 
+### Checking the pending relays
+
+Dispatch's `GET /api/v1/credential-requests` returns the complete broker list.
+The v2 route pages over that complete list.
+Their request lines record `pending_rows`, `pending_pages` and `pending_continuation_left`.
+Every successful relay of a configured broker must report at least one broker page and no continuation left unfollowed.
+No such relay request may answer the broker's `409 PENDING_PAGING_REQUIRED`.
+Brokerless v1's valid `200 null` records zero pages and is not a qualifying production traversal.
+For serving-version changes, follow [the broker's pending-list rollback rule](/legion/broker/operate/#pending-list-paging-and-rollback).
+
+Locally, save Dispatch's stderr and give it to the shared predicate:
+
+```sh
+bash scripts/e2e/pending-relay-predicate.sh --input dispatch-request-lines.txt \
+  --expected-rows 251 --expected-pages 3 --redacted-out pending-relays.jsonl
+```
+
+Take the expected counts from the broker pages observed by the test, not from the log being judged.
+`packages/envoy/scripts/pending-cap-check.sh run` does that against the real local stack.
+The same predicate reads a complete Cloud Logging export in production, without expected counts:
+
+```sh
+bash scripts/e2e/pending-relay-predicate.sh --input exported-request-lines.json \
+  --redacted-out pending-relays.jsonl
+```
+
+Its exits are 0 for pass, 1 for a violation or unreadable evidence, 2 for usage, and 3 when no qualifying `200` was observed.
+Refused-only traffic is pending, not proof of traversal; dismiss POSTs are skipped.
+Keep only the redacted lines, which omit caller, address, peer, user agent and record-bearing path.
+For after-merge verification, `pending-cap-check.sh production` also checks `/healthz` ancestry, a non-null compatible `fleet_commit`, the broker's apply record, pinned image revision, deployment and every Running pod, including deleting pods.
+It reads the complete log window beginning at the later of the first compatible fleet observation and the broker apply's completion.
+Preserve its evidence directory across looks so its first observed compatible fleet timestamp stays the window's lower bound.
+The health read records that observation; a later read after rollout verification closes the window.
+Supply the image's immutable external `registry-capture` receipt with `--registry-evidence`; without Docker or a bound receipt, image identity remains pending.
+Deployment, registry and log names are required caller inputs; the script's help lists them.
+
 ### GitHub reads
 
 Four background loops read GitHub. Each runs under a lease, so one server makes each read in each

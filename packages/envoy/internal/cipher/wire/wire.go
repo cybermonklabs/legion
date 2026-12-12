@@ -117,18 +117,23 @@ type PendingEntry struct {
 	Reason string `json:"reason"`
 }
 
-// PendingResponse is GET /v1/pending's answer.
+// PendingResponse is GET /v1/pending's answer: one explicit page to a request that sends limit,
+// and the complete list to one that sends none, when its one candidate batch selects fewer than
+// 101 records. Any other request that sends no limit is refused 409 PENDING_PAGING_REQUIRED, with
+// no list, so no answer without next_after is ever a first page. Before the membership generation
+// this build reads is ready, both are refused 503 PENDING_GENERATION_NOT_READY.
 type PendingResponse struct {
 	// The undecided records the named person decides. With no ?state=, every record still
 	// pending by what is stored, newest first, an overdue one included until the expiry sweep
 	// ends it; with ?state=, the records of the states asked for, the pending ones first and the
 	// expired ones nobody has dismissed after them, each newest first.
 	Pending []PendingEntry `json:"pending"`
-	// Initialized explicit pages send this string: nonempty resumes with the same
+	// Explicit pages always send this string: nonempty resumes with the same
 	// approver and states, even on a short or empty page; empty ends traversal.
-	// Absent means the complete legacy answer, also used before the membership
-	// generation is ready. Dispatch assembles pages before relaying its complete
-	// response and omits this broker-only cursor.
+	// Absent means a complete answer: this broker's to a request that sent no
+	// limit, or an older broker's complete list to one that sent limit.
+	// Dispatch assembles pages before relaying its complete-list response and
+	// omits this broker-only cursor.
 	NextAfter *string `json:"next_after,omitempty"`
 }
 

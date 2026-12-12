@@ -1,0 +1,9 @@
+kind: Added
+body: |-
+  The request line of each Dispatch relay of the broker's pending list, GET
+  /api/v1/credential-requests and GET /api/v2/credential-requests, names what Dispatch read from
+  the broker for it: pending_rows, pending_pages and pending_continuation_left. They carry no id,
+  login or body.
+time: 2026-12-08T12:24:17Z
+custom:
+    Issue: INFRA-8218

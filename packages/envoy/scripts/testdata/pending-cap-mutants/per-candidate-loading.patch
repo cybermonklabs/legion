@@ -1,0 +1,29 @@
+# check: explicit-structure
+# binary: broker
+# must fail: explicit-statements
+# must pass: explicit-ids
+# must pass: explicit-page-bound
+--- a/packages/envoy/internal/cipher/requests/pending_page.go
++++ b/packages/envoy/internal/cipher/requests/pending_page.go
+@@ -347,6 +347,21 @@ func (m *Machine) pendingPage(ctx context.Context, approver string, states Pendi
+ 	if states != (PendingStates{}) {
+ 		load = pendingStatesLoadQuery
+ 	}
++	for _, id := range ids {
++		rows, loadErr := tx.Query(ctx, load, []string{id})
++		if loadErr != nil {
++			return nil, "", loadErr
++		}
++		for rows.Next() {
++			if _, loadErr = rows.Values(); loadErr != nil {
++				rows.Close()
++				return nil, "", loadErr
++			}
++		}
++		if loadErr = rows.Err(); loadErr != nil {
++			return nil, "", loadErr
++		}
++	}
+ 	visible, err := m.pendingRows(ctx, login, states, load, []any{ids}, &pendingScan{tx: tx, strict: explicit})
+ 	if err != nil {
+ 		return nil, "", err

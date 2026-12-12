@@ -183,6 +183,7 @@ The default corpus retains one million grants, at least 10,000 enrollments, 602 
 The same run grows irrelevant history and other-approver records tenfold without changing selected identities or keys.
 `PAGE_ACCOUNTING_SCALE=smoke` uses smaller history and body fixtures and reports `SMOKE_PASS`, never a full result.
 The 1,000-hidden-record traversal remains in smoke mode.
+Each traversal is compared with the in-process `Machine.PendingForApprover` complete reader on the same database, in the route's own entry form (`api.PendingEntries`), because the broker refuses an unmarked list over 100 candidates.
 Each HTTP page has its own completed nonce-bounded `pgrelay.StartCapture` window.
 The driver replays the captured SQL and losslessly decoded bindings through the shared `explaintest.ExplainEnvelopeIn` helper with TEXT serialization.
 Forced custom, forced generic, fresh default and warmed default plans are retained separately, before explicit vacuum and after it.
@@ -303,13 +304,14 @@ That case creates an empty owned database, starts the retained head serving bina
 Both membership relations and the incomplete current marker must exist.
 The wire history and catalogs must show no concurrent build, membership rows, generation progress or membership trigger installation at boot, including after the source fixture is populated.
 The case first checks the empty database, then creates the canonical signed request through the serving broker and uses `storetest.ClonePendingRecords` to reach 251 records on its enrollment.
-All 251 stay pending; the expired-only filter and the other approver supply empty answers.
-For every supported filter and both approvers, unmarked and explicit pre-readiness answers must equal the authoritative complete answer, with no `next_after`.
-Each explicit call must send the read-only guarded selection, its commit and the unchanged legacy complete statement, without a probe, envelope, candidate or loading statement.
-The case explains each exact captured selector with its bindings and requires zero executed active-entry scans.
-Every explicit fallback must emit its generation WARN and increment that generation's metric.
+All 251 stay pending; the expired-only filter and the other approver have no authoritative row.
+For every supported filter and both approvers, unmarked and explicit pre-readiness calls must be refused `503 PENDING_GENERATION_NOT_READY` with `Retry-After` and no `pending` or `next_after` member.
+Each such call must send the read-only guarded selection, its empty row and its commit alone: no legacy complete statement, probe, envelope, candidate or loading statement.
+The case explains each exact captured selector with its three bindings and requires zero executed active-entry scans.
+Every refused call must emit its generation WARN and increment that generation's metric.
 The actual explicit migrate then runs with the ordinary size-one pool and owned-runner, migration-identity, readback, reconciliation and index checks.
-The same still-running serving PID must answer authoritative bounded pages and exact cursors for every filter, including empty terminal answers, without another fallback WARN or metric increment.
+The same still-running serving PID must answer bounded pages and exact cursors for every filter, equal to the in-process complete reader on the same database and to the authoritative order, including empty terminal answers, without another refusal WARN or metric increment.
+Its unmarked call over ada's 251 visible records must be refused `409 PENDING_PAGING_REQUIRED` after one bounded batch of 101 candidates and no load.
 
 For the bounded actual-process fresh-boot component alone, use the same retained head or one fresh-boot control:
 
@@ -387,8 +389,8 @@ The fresh-boot and historical gates keep their separate contracts.
 | `early-seed-trigger` | The enabled seed trigger is identified before phase/grants; the restricted native INSERT receives `42501` without its source record committing, and the seed trigger remains visible at the pre-phase boundary. |
 | `long-source-lock` | Samples inside delayed native writes link the exact target record/request's current wire statement and backend PID to the migrate PID's granted source-relation lock during genuine backfill; committed source results and enough distinct attributed slow operations cross the unchanged p95 0.5-second or p99 2-second bound. |
 | `waiting-backfill` | The actual backfill PID waits behind the known two-anchor source-holder PID, with two uncomputed anchors, the expected interrupted backfill report and no unrelated native error or deadlock. |
-| `explicit-unready-page` | Independent unready state accompanies a successful bounded empty answer instead of the nonempty complete legacy list, zero guarded candidates/loading, no legacy statement and no fallback WARN or metric increment; the exact selector's EXPLAIN succeeds without an active-entry scan. |
-| `silent-fallback` | The successful fallback equals the complete authoritative list and increments only the expected generation metric, with its normal trace and EXPLAIN, but the WARN alone is absent. |
+| `explicit-unready-page` | Independent unready state accompanies a successful explicit page instead of the `503 PENDING_GENERATION_NOT_READY` refusal, after a selection that executed an active-entry scan or produced candidates or a load; no legacy statement, no WARN and no metric increment. |
+| `silent-fallback` | The `503 PENDING_GENERATION_NOT_READY` refusal with `Retry-After` stands, with its guarded empty selection, no candidate, load, legacy statement or active-entry scan, and the expected generation metric increments exactly once, but the WARN alone is absent. |
 | `false-success` | At the original 1,800-second seed deadline, exit zero contradicts the native seed error and structurally valid incomplete/unready seven-field report; head recovery completes. |
 | `phase-local-deadline-reset` | The retained preparatory hold precedes phase entry; after the original end and signal, attributed native work continues and commits progress through the unchanged grace, or finishes late, before a successful head recovery. |
 
@@ -483,10 +485,10 @@ The three fresh-boot controls target separate required rows:
   No concurrent-index file gains another statement.
 
 - `fresh-boot-extra-probe` must fail `fresh-boot/unready-trace` because a separate readiness SELECT appears inside the ordinary page transaction.
-  Complete answers, generation observability, explicit migrate and activation must still pass.
+  Refusals, generation observability, explicit migrate and activation must still pass.
 
 - `fresh-boot-cached-fallback` must fail `fresh-boot/same-process-activation`.
-  After successful initialization on the same serving PID, the trace must still show the legacy statement rather than bounded loading, complete answers must lack page cursors, and fallback observability must increase.
+  After successful initialization on the same serving PID, the reads must still be refused `503 PENDING_GENERATION_NOT_READY`: the candidates get no load, no bounded page equals the complete reader, and refusal observability increases.
   A failed migrate, request, query, process identity or another cause is `UNKNOWN`, not this control's intended failure.
 
 Fresh-boot row judgments require the exact independent cause before `finish` may classify a control as `CAUGHT`.
@@ -501,12 +503,16 @@ Its nonzero native test exit is not sufficient evidence.
 Only the terminal summary's `control=CAUGHT`, with exactly the declared failed assertion
 and no missing or unrelated failure, catches it.
 
-The unready-page row observes the actual guarded selector returning no candidate
-ID, no loading query, and the legacy complete query through the wire proxy.
-It also explains that exact selector and its captured bindings on the unready
-database, requiring zero executed active-entry scans.
-Activated page comparisons use authoritative SQL order, exact page contents and
-decoded cursor boundaries for all four nonempty filters.
+The unready-page rows verify that an explicit pending read before readiness is refused
+`503 PENDING_GENERATION_NOT_READY` with `Retry-After` and no `pending` or `next_after` member,
+and writes the generation-labelled warning and metric.
+Through the wire proxy, the unready-anchor row observes one guarded selector returning no candidate
+ID, no loading query and no legacy complete query.
+It also explains that exact selector with its three captured bindings, including the generation,
+on the unready database and requires zero executed active-entry scans.
+Activated page comparisons check explicit `limit=100` HTTP pages against authoritative SQL order,
+the in-process `Machine.PendingForApprover` complete reader on the same scenario database,
+exact per-page contents and decoded cursor boundaries for all four nonempty filters.
 
 For the fast local privilege and evidence-verdict checks and driver smoke, on a disposable PostgreSQL server:
 
@@ -546,8 +552,8 @@ applied-checksum comparisons.
 It checks matching records, NULL and mismatched identity fields, missing or extra records
 and query failures through the historical row judgment and terminal summary.
 These deterministic regressions start no broker and need no historical corpus.
-`TestMembershipFreshBootTraceJudgment` checks ordinary unmarked and unready call windows, interleaved work on other backends, probes, savepoint envelopes, changed legacy statements and premature loading.
-It also checks bounded ready and empty-terminal traces against the cached-fallback shape.
+`TestMembershipFreshBootTraceJudgment` checks unready call windows on both route paths, interleaved work on other backends, probes, savepoint envelopes, a legacy complete statement and premature loading, and the refusal answer's status, code, `Retry-After` and absent list.
+It also checks bounded ready and empty-terminal traces against the cached-refusal shape.
 `TestMembershipFreshBootRequiresItsCause` checks the new control rows, exact causes, unrelated and query failures, an invalid migrate readback beside an intended failure, incomplete runs, surviving controls and component-only summary isolation.
 `TestMembershipFreshBootWitnessReadsServingPrefix` reads the real serving prefix from disposable PostgreSQL and rejects an absent marker, installed membership trigger, secondary index and membership rows.
 These focused regressions are not native fresh-boot or whole-M4 proof.

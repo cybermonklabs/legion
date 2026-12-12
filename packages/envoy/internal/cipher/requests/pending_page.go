@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"slices"
 	"strconv"
@@ -16,6 +17,7 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 
 	"github.com/sjawhar/envoy/internal/cipher/record"
+	"github.com/sjawhar/envoy/internal/cipher/store"
 	"github.com/sjawhar/envoy/internal/metrics"
 )
 
@@ -26,15 +28,32 @@ const MaxPendingPage = 100
 // ErrPendingCursor means after is malformed or belongs to another list scope.
 var ErrPendingCursor = errors.New("pending cursor does not match this approver and these states")
 
-// PendingGenerationUnreadyMessage names the generation whose explicit page used
-// the legacy complete reader instead. Each fallback logs one WARN with generation.
-const PendingGenerationUnreadyMessage = "broker: pending membership generation is not ready; returning the legacy complete list"
+// ErrPendingPagingRequired means an unmarked list's one batch selected a page and
+// its lookahead, hidden candidates included, so no answer of it is the complete
+// list. The read refuses before it loads a payload or asks Dispatch about a row.
+var ErrPendingPagingRequired = errors.New("more than 100 pending candidates match; read the list in explicit pages")
 
-// NewPendingGenerationUnready counts explicit reads that use the legacy complete
-// reader before initialization commits, labelled only by the unready generation.
+// PendingGenerationUnreadyMessage is the WARN line of each pending read refused
+// because the membership generation this build reads is not committed ready.
+// The line names the generation.
+const PendingGenerationUnreadyMessage = "broker: pending membership generation is not ready; refusing the pending list"
+
+// NewPendingGenerationUnready counts pending reads refused because the
+// membership generation this build reads is not ready, labelled by generation.
 func NewPendingGenerationUnready(r *metrics.Registry) *metrics.Counter {
 	return r.NewCounter("broker_pending_generation_unready_total",
-		"Explicit pending reads answered by the legacy complete reader because the membership generation is not ready, by generation.")
+		"Pending reads refused because the membership generation this build reads is not ready, by generation.")
+}
+
+// PendingGenerationNotReady is the error of a pending read made while the
+// membership generation this build reads has no committed ready marker. No list
+// is read: the caller answers it as a refusal, never as a shorter list.
+type PendingGenerationNotReady struct {
+	Generation int64
+}
+
+func (e PendingGenerationNotReady) Error() string {
+	return fmt.Sprintf("pending membership generation %d is not ready", e.Generation)
 }
 
 type pendingKey struct {
@@ -52,9 +71,11 @@ type pendingCursor struct {
 }
 
 // pendingScan holds the selection's read-only snapshot through loading. pendingRows
-// commits it after closing the loaded rows and before any visibility read.
+// commits it after closing the loaded rows and before any visibility read. A
+// strict scan fails a visibility read rather than leave that row out.
 type pendingScan struct {
-	tx pgx.Tx
+	tx     pgx.Tx
+	strict bool
 }
 
 func decodePendingCursor(after, login string, states PendingStates) (pendingKey, error) {
@@ -135,6 +156,8 @@ func pendingEntrySplitExpiredArm(after, gated bool) string {
 // pending first and enter the expired arms only while that first family is short.
 // The generation read belongs to this statement, even when no candidate exists;
 // OFFSET 0 keeps its readiness guard inside the lateral, before any index read.
+// The generation is the statement's last parameter: the one this build reads
+// (store.PendingMembershipGeneration), never the newest the schema defines.
 func pendingEntrySelectionSQL(states PendingStates, after, expired bool) string {
 	var selection string
 	switch {
@@ -154,9 +177,13 @@ func pendingEntrySelectionSQL(states PendingStates, after, expired bool) string 
 		select * from (select * from pending_selected union all select * from expired_selected) u
 		order by u.family='expired',u.created_at desc,u.record_id desc limit $2`
 	}
+	generation := "$3"
+	if after {
+		generation = "$5"
+	}
 	return `with pending_generation as materialized (
 		select v.generation,coalesce(g.ready,false) as ready
-		from (select pending_membership_version() as generation) v
+		from (select ` + generation + `::bigint as generation) v
 		left join pending_membership_generations g on g.generation=v.generation
 	)
 	select g.generation,g.ready,c.record_id,c.created_at,c.family
@@ -215,17 +242,20 @@ func (c pendingCandidate) key() pendingKey {
 	return pendingKey{CreatedAt: c.createdAt, ID: c.id, Expired: c.family == "expired"}
 }
 
-// pendingCandidates reads readiness and at most size candidates in one statement.
-// A missing current marker is unready, not an empty terminal page.
-func pendingCandidates(ctx context.Context, tx pgx.Tx, identities []string, states PendingStates, key pendingKey, size int) ([]pendingCandidate, int64, bool, error) {
-	args := []any{identities, size}
+// pendingCandidates reads the readiness of the generation this build reads and
+// at most size candidates in one statement. A missing marker is unready, not an
+// empty terminal page.
+func pendingCandidates(ctx context.Context, tx pgx.Tx, identities []string, states PendingStates, key pendingKey, size int) ([]pendingCandidate, bool, error) {
+	args := make([]any, 0, 5)
+	args = append(args, identities, size)
 	if key.ID != "" {
 		args = append(args, key.CreatedAt, key.ID)
 	}
+	args = append(args, store.PendingMembershipGeneration)
 	query := pendingSelections[pendingSelectionShape{states: states, after: key.ID != "", expired: key.Expired}]
 	rows, err := tx.Query(ctx, query, args...)
 	if err != nil {
-		return nil, 0, false, err
+		return nil, false, err
 	}
 	defer rows.Close()
 	var generation int64
@@ -235,25 +265,46 @@ func pendingCandidates(ctx context.Context, tx pgx.Tx, identities []string, stat
 		var id, family pgtype.Text
 		var at pgtype.Timestamptz
 		if err := rows.Scan(&generation, &ready, &id, &at, &family); err != nil {
-			return nil, 0, false, err
+			return nil, false, err
 		}
 		if id.Valid {
 			candidates = append(candidates, pendingCandidate{id: id.String, createdAt: at.Time, family: family.String})
 		}
 	}
-	return candidates, generation, ready, rows.Err()
+	return candidates, ready, rows.Err()
 }
 
 // PendingPageForApprover reads one batch of at most limit+1 candidates and loads
 // their full payloads in one read-only snapshot, closed before visibility calls.
 // Hidden or unverifiable candidates can produce short or empty nonterminal pages.
-// A nil continuation means initialization is unready and the result is the legacy
-// complete answer; a nonnil empty string means an explicit terminal page.
-func (m *Machine) PendingPageForApprover(ctx context.Context, approver string, states PendingStates, limit int, after string) ([]PendingSummary, *string, error) {
+// The continuation is nonempty while candidates remain and empty at the end. A
+// failed visibility read fails the page. Before the generation this build reads
+// is ready, the read is refused PendingGenerationNotReady and reads no list.
+func (m *Machine) PendingPageForApprover(ctx context.Context, approver string, states PendingStates, limit int, after string) ([]PendingSummary, string, error) {
+	return m.pendingPage(ctx, approver, states, limit, after, true)
+}
+
+// PendingProbeForApprover reads an unmarked list's one batch of at most 101
+// candidates. When it selects fewer than 101, it loads them and answers the
+// complete list, keeping PendingForApprover's visibility rules: a row Dispatch
+// cannot answer for is left out, and the rest are listed. When it selects 101,
+// it is refused ErrPendingPagingRequired, whatever their visibility, before any
+// payload is loaded or any visibility question asked. Before the generation this
+// build reads is ready, it is refused as PendingPageForApprover is, first.
+func (m *Machine) PendingProbeForApprover(ctx context.Context, approver string, states PendingStates) ([]PendingSummary, error) {
+	rows, _, err := m.pendingPage(ctx, approver, states, MaxPendingPage, "", false)
+	return rows, err
+}
+
+// pendingPage is both route paths' one selection batch and at most one load. An
+// explicit page fails a visibility read instead of leaving its row out, and its
+// continuation resumes past the batch; an unmarked read refuses a batch of more
+// than limit candidates before loading it, so it never answers a continuation.
+func (m *Machine) pendingPage(ctx context.Context, approver string, states PendingStates, limit int, after string, explicit bool) ([]PendingSummary, string, error) {
 	login := record.CanonicalLogin(approver)
 	key, err := decodePendingCursor(after, login, states)
 	if err != nil {
-		return nil, nil, err
+		return nil, "", err
 	}
 	if limit < 1 || limit > MaxPendingPage {
 		limit = MaxPendingPage
@@ -261,27 +312,33 @@ func (m *Machine) PendingPageForApprover(ctx context.Context, approver string, s
 	identities := pendingIdentities(login, m.groupApprovers(login, true))
 	tx, err := m.Store.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
 	if err != nil {
-		return nil, nil, err
+		return nil, "", err
 	}
 	defer tx.Rollback(ctx)
-	candidates, generation, ready, err := pendingCandidates(ctx, tx, identities, states, key, limit+1)
+	candidates, ready, err := pendingCandidates(ctx, tx, identities, states, key, limit+1)
 	if err != nil {
-		return nil, nil, err
+		return nil, "", err
 	}
 	if !ready {
 		if err := tx.Commit(ctx); err != nil {
-			return nil, nil, err
+			return nil, "", err
 		}
+		generation := store.PendingMembershipGeneration
 		m.logger().Warn(PendingGenerationUnreadyMessage, "generation", generation)
 		m.PendingGenerationUnready.Inc([2]string{"generation", strconv.FormatInt(generation, 10)})
-		complete, err := m.PendingForApprover(ctx, approver, states)
-		return complete, nil, err
+		return nil, "", PendingGenerationNotReady{Generation: generation}
 	}
 	if len(candidates) == 0 {
 		if err := tx.Commit(ctx); err != nil {
-			return nil, nil, err
+			return nil, "", err
 		}
-		return []PendingSummary{}, new(string), nil
+		return []PendingSummary{}, "", nil
+	}
+	if !explicit && len(candidates) > limit {
+		if err := tx.Commit(ctx); err != nil {
+			return nil, "", err
+		}
+		return nil, "", ErrPendingPagingRequired
 	}
 	ids := make([]string, len(candidates))
 	for i, c := range candidates {
@@ -291,19 +348,17 @@ func (m *Machine) PendingPageForApprover(ctx context.Context, approver string, s
 	if states != (PendingStates{}) {
 		load = pendingStatesLoadQuery
 	}
-	visible, err := m.pendingRows(ctx, login, states, load, []any{ids}, &pendingScan{tx: tx})
+	visible, err := m.pendingRows(ctx, login, states, load, []any{ids}, &pendingScan{tx: tx, strict: explicit})
 	if err != nil {
-		return nil, nil, err
+		return nil, "", err
 	}
 	if len(visible) > limit {
 		last := visible[limit-1].RecordID
 		at := slices.IndexFunc(candidates, func(c pendingCandidate) bool { return c.id == last })
-		next := encodePendingCursor(candidates[at].key(), login, states)
-		return visible[:limit], &next, nil
+		return visible[:limit], encodePendingCursor(candidates[at].key(), login, states), nil
 	}
 	if len(candidates) <= limit {
-		return visible, new(string), nil
+		return visible, "", nil
 	}
-	next := encodePendingCursor(candidates[len(candidates)-1].key(), login, states)
-	return visible, &next, nil
+	return visible, encodePendingCursor(candidates[len(candidates)-1].key(), login, states), nil
 }

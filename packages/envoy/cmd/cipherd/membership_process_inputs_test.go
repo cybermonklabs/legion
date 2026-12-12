@@ -51,13 +51,13 @@ func membershipMutations() []membershipMutation {
 		{"early-seed-trigger", "internal/cipher/store/migrations/20261210223843_pending_membership.up.sql", "  create trigger pending_membership_seed after insert on credential_requests", "  create or replace trigger pending_membership_seed after insert on credential_requests", []string{"compatibility/insert-history", "compatibility/no-trigger-between-files-and-phase"}},
 		{"long-source-lock", runner, "rows, err := tx.Query(ctx, `select record_id from pending_memberships where not computed order by record_id limit $1 for update skip locked`, pendingMembershipBatchRows)", "if report.BackfilledRows < 100000 { if _, err := tx.Exec(ctx, `lock table credential_requests,requests in share row exclusive mode; select pg_sleep(3)`); err != nil { return err } }; rows, err := tx.Query(ctx, `select record_id from pending_memberships where not computed order by record_id limit $1 for update skip locked`, pendingMembershipBatchRows)", []string{"source_write_latency_and_lock_waits_during_backfill"}},
 		{"waiting-backfill", runner, "limit $1 for update skip locked", "limit $1 for update", []string{"race/read_committed/opposite-order-sweep-backfill"}},
-		{"explicit-unready-page", "internal/cipher/requests/pending_page.go", "if !ready {", "if false && !ready {", []string{"serving/unready-legacy-complete", "serving/unready-observability", "serving/no-unready-anchor-read"}},
+		{"explicit-unready-page", "internal/cipher/requests/pending_page.go", "if !ready {", "if false && !ready {", []string{"serving/unready-refused", "serving/unready-observability", "serving/no-unready-anchor-read"}},
 		{"silent-fallback", "internal/cipher/requests/pending_page.go", "m.logger().Warn(PendingGenerationUnreadyMessage, \"generation\", generation)", "_ = generation", []string{"serving/unready-observability"}},
 		{"false-success", "cmd/cipherd/migrate.go", "fmt.Fprintf(stderr, \"%s: %v\\n\", migrateCommand, err)\n\t\treturn 1\n\t}\n\tfmt.Fprintln(stdout, \"migrate: all migrations applied\")", "fmt.Fprintf(stderr, \"%s: %v\\n\", migrateCommand, err)\n\t\treturn 0\n\t}\n\tfmt.Fprintln(stdout, \"migrate: all migrations applied\")", []string{"deadline/unfinished-seed"}},
 		{"phase-local-deadline-reset", runner, "func initializePendingMembership(ctx context.Context, run pgmigrate.Locking, conn *pgx.Conn) (report PendingMembershipReport, resultErr error) {", "func initializePendingMembership(ctx context.Context, run pgmigrate.Locking, conn *pgx.Conn) (report PendingMembershipReport, resultErr error) { ctx, phaseCancel := context.WithTimeout(context.WithoutCancel(ctx), 1800000000000); defer phaseCancel()", []string{"deadline/unfinished-seed"}},
 		{"historical-0026-omission", runner, "tx.Query(ctx, `select id from credential_requests where id>$1 order by id limit $2`", "tx.Query(ctx, `select id from credential_requests cr where id>$1 and not exists (select 1 from requests r where r.record_id=cr.id and r.state='cancelled') order by id limit $2`", []string{"history/migration_0026"}},
 		{"fresh-boot-delayed-marker", membershipCreatingFile, membershipCurrentMarker, "", []string{"fresh-boot/schema-before-concurrent"}},
-		{"fresh-boot-extra-probe", page, "candidates, generation, ready, err := pendingCandidates(ctx, tx, identities, states, key, limit+1)", "var probed bool; if err := tx.QueryRow(ctx, `select exists(select 1 from pending_membership_generations where generation=pending_membership_version() and ready)`).Scan(&probed); err != nil { return nil, nil, err }; candidates, generation, ready, err := pendingCandidates(ctx, tx, identities, states, key, limit+1)", []string{"fresh-boot/unready-trace"}},
+		{"fresh-boot-extra-probe", page, "candidates, ready, err := pendingCandidates(ctx, tx, identities, states, key, limit+1)", "var probed bool; if err := tx.QueryRow(ctx, `select exists(select 1 from pending_membership_generations where generation=pending_membership_version() and ready)`).Scan(&probed); err != nil { return nil, \"\", err }; candidates, ready, err := pendingCandidates(ctx, tx, identities, states, key, limit+1)", []string{"fresh-boot/unready-trace"}},
 		{"fresh-boot-cached-fallback", page, "if !ready {", "if !ready || pendingFallbackCached.Load() { pendingFallbackCached.Store(true)", []string{"fresh-boot/same-process-activation"}},
 	}
 }
@@ -80,6 +80,11 @@ func (m membershipMutation) edits() []membershipMutation {
 		edits = append(edits, membershipMutation{label: m.label, path: m.path, before: tail, after: tail + "\nselect pending_membership_install_seed();\n"})
 	case "stale-backfill":
 		edits = append(edits, membershipMutation{label: m.label, path: m.path, before: "from pending_membership_derive($1::text[]) d where a.record_id=d.record_id", after: "from membership_stale d where a.record_id=d.record_id and a.record_id=any($1::text[])"})
+	case "explicit-unready-page":
+		// On the cap, both the SQL readiness guard and the Go !ready refusal stop an
+		// unready explicit page from scanning pending_membership_entries. Bypass both in
+		// the disposable mutant while keeping the generation binding intact.
+		edits = append(edits, membershipMutation{label: m.label, path: m.path, before: "candidates where g.ready offset 0", after: "candidates where true offset 0"})
 	case "fresh-boot-delayed-marker":
 		// One transactional file that sorts after every concurrent-index file and before the
 		// stand-in grant file: serving boot stops before it, explicit migrate applies it before

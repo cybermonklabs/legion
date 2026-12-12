@@ -1,0 +1,18 @@
+# check: generation
+# binary: broker
+# must fail: generation-own-build
+--- a/packages/envoy/internal/cipher/requests/pending_page.go
++++ b/packages/envoy/internal/cipher/requests/pending_page.go
+@@ -250,7 +250,11 @@ func pendingCandidates(ctx context.Context, tx pgx.Tx, identities []string, stat
+ 	if key.ID != "" {
+ 		args = append(args, key.CreatedAt, key.ID)
+ 	}
+-	args = append(args, store.PendingMembershipGeneration)
++	var newest int64
++	if err := tx.QueryRow(ctx, "select max(generation) from pending_membership_generations").Scan(&newest); err != nil {
++		return nil, false, err
++	}
++	args = append(args, newest)
+ 	query := pendingSelections[pendingSelectionShape{states: states, after: key.ID != "", expired: key.Expired}]
+ 	rows, err := tx.Query(ctx, query, args...)
+ 	if err != nil {

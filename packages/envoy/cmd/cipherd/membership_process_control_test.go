@@ -420,12 +420,15 @@ func membershipWatchSourceWrite(t *testing.T, db *pgx.Conn, proxy *membershipPro
 	return membershipSourceOperation{Seconds: end.Sub(start).Seconds(), Locks: locks, Statements: statements, QueryErrors: result.errors}
 }
 
+// membershipUnreadyObservation is one explicit unready call: its answer, its wire trace and the
+// WARN and metric it caused. This build answers such a call 503 PENDING_GENERATION_NOT_READY
+// with Retry-After, after the guarded selection alone.
 type membershipUnreadyObservation struct {
 	Prepared, Unready                           bool
 	Status, Rows, ExpectedRows                  int
-	Decoded, CursorPresent                      bool
+	Code, RetryAfter                            string
+	Decoded, PendingPresent, CursorPresent      bool
 	Cursor                                      string
-	LegacyComplete                              bool
 	Warnings                                    int
 	MetricValid                                 bool
 	MetricBefore, MetricAfter                   float64
@@ -433,19 +436,30 @@ type membershipUnreadyObservation struct {
 	NoScans, TraceValid                         bool
 }
 
+// guarded is the precondition both unready controls share: a prepared unready generation,
+// one guarded selection, a clean trace and an established metric. It says nothing of the answer.
 func (o membershipUnreadyObservation) guarded() bool {
-	return o.Prepared && o.Unready && o.Status == 200 && o.Decoded && o.ExpectedRows > 100 &&
-		o.Selection == 1 && o.Empty == 1 && o.Candidates == 0 && o.Loads == 0 && o.NoScans && o.TraceValid && o.MetricValid
+	return o.Prepared && o.Unready && o.ExpectedRows > 100 && o.Selection == 1 && o.TraceValid && o.MetricValid
 }
 
+func (o membershipUnreadyObservation) refused() bool {
+	return o.Status == http.StatusServiceUnavailable && o.Code == "PENDING_GENERATION_NOT_READY" && o.RetryAfter != "" &&
+		!o.PendingPresent && !o.CursorPresent
+}
+
+// bypass is explicit-unready-page's cause: with both readiness guards removed, the call is
+// answered a page instead of the refusal, after the selection read the entries, and it
+// writes no WARN, counts nothing and sends no legacy statement.
 func (o membershipUnreadyObservation) bypass() bool {
-	return o.guarded() && o.CursorPresent && o.Cursor == "" && o.Rows == 0 && !o.LegacyComplete &&
-		o.Legacy == 0 && o.Warnings == 0 && o.MetricAfter == o.MetricBefore
+	return o.guarded() && !o.refused() && o.Status == http.StatusOK && o.Decoded && o.CursorPresent &&
+		(!o.NoScans || o.Candidates > 0 || o.Loads > 0) && o.Legacy == 0 && o.Warnings == 0 && o.MetricAfter == o.MetricBefore
 }
 
+// silent is silent-fallback's cause: the refusal and its guarded trace stand and the metric
+// still counts the call exactly once, but no WARN line is written.
 func (o membershipUnreadyObservation) silent() bool {
-	return o.guarded() && !o.CursorPresent && o.Rows == o.ExpectedRows && o.LegacyComplete &&
-		o.Legacy == 1 && o.Warnings == 0 && o.MetricAfter == o.MetricBefore+1
+	return o.guarded() && o.refused() && o.Empty == 1 && o.Candidates == 0 && o.Loads == 0 && o.Legacy == 0 && o.NoScans &&
+		o.Warnings == 0 && o.MetricAfter == o.MetricBefore+1
 }
 
 // These regressions use the producer's parser, row writer and terminal finish,
@@ -746,37 +760,44 @@ func TestMembershipLegacyLongLockRequiresWriterAttribution(t *testing.T) {
 func TestMembershipLegacyUnreadyControlsRejectObservationFailures(t *testing.T) {
 	t.Parallel()
 	for _, label := range []string{"explicit-unready-page", "silent-fallback"} {
-		for _, bad := range []string{"", "http", "metric_fetch", "metric_content", "explain", "trace", "ready_generation", "incomplete_legacy"} {
+		for _, bad := range []string{"", "http", "metric_fetch", "metric_content", "explain", "trace", "ready_generation", "refusal_shape", "warned"} {
 			t.Run(label+"/"+bad, func(t *testing.T) {
-				o := membershipUnreadyObservation{Prepared: true, Unready: true, Status: 200, Decoded: true, ExpectedRows: 251, MetricValid: true, Selection: 1, Empty: 1, NoScans: true, TraceValid: true, CursorPresent: true}
+				// explicit-unready-page's page answer, after a selection that scanned the entries.
+				o := membershipUnreadyObservation{Prepared: true, Unready: true, Status: http.StatusOK, Decoded: true, PendingPresent: true, CursorPresent: true,
+					ExpectedRows: 251, MetricValid: true, Selection: 1, Candidates: 101, Loads: 1, TraceValid: true}
 				if label == "silent-fallback" {
-					o.CursorPresent = false
-					o.Rows = 251
-					o.LegacyComplete = true
-					o.Legacy = 1
-					o.MetricAfter = 1
+					o = membershipUnreadyObservation{Prepared: true, Unready: true, Status: http.StatusServiceUnavailable, Code: "PENDING_GENERATION_NOT_READY", RetryAfter: "60",
+						ExpectedRows: 251, MetricValid: true, MetricAfter: 1, Selection: 1, Empty: 1, NoScans: true, TraceValid: true}
 				}
 				var errors []string
 				switch bad {
 				case "http":
-					o.Status = 500
+					o.Status = http.StatusInternalServerError
 				case "metric_fetch":
 					errors = []string{"client-error"}
 					o.MetricValid = false
 				case "metric_content":
 					o.MetricValid = false
 				case "explain":
-					o.NoScans = false
+					// A scan on the refusal, or no scan, candidate or load behind the page.
+					if label == "silent-fallback" {
+						o.NoScans = false
+					} else {
+						o.NoScans, o.Candidates, o.Loads = true, 0, 0
+					}
 				case "trace":
 					o.TraceValid = false
 				case "ready_generation":
 					o.Unready = false
-				case "incomplete_legacy":
+				case "refusal_shape":
+					// The refusal without Retry-After, or a page answer that is still the refusal.
 					if label == "silent-fallback" {
-						o.LegacyComplete = false
+						o.RetryAfter = ""
 					} else {
-						o.Rows = 1
+						o.Status, o.Code, o.RetryAfter, o.Decoded, o.PendingPresent, o.CursorPresent = http.StatusServiceUnavailable, "PENDING_GENERATION_NOT_READY", "60", false, false, false
 					}
+				case "warned":
+					o.Warnings = 1
 				}
 				cause := o.bypass()
 				if label == "silent-fallback" {
@@ -896,8 +917,8 @@ func TestMembershipLegacyMetricAbsenceRequiresEstablishedScrape(t *testing.T) {
 			if (err != nil) != tc.failed || got.EstablishedCounter != tc.established || got.Samples[`generation="2"`] != tc.sample {
 				t.Fatalf("metric observation=%+v error=%v, want established=%t failure=%t sample=%g", got, err, tc.established, tc.failed, tc.sample)
 			}
-			o := membershipUnreadyObservation{Prepared: true, Unready: true, Status: 200, Decoded: true, ExpectedRows: 251,
-				MetricValid: got.EstablishedCounter, MetricAfter: got.Samples[`generation="2"`], Selection: 1, Empty: 1, NoScans: true, TraceValid: true, CursorPresent: true}
+			o := membershipUnreadyObservation{Prepared: true, Unready: true, Status: http.StatusOK, Decoded: true, PendingPresent: true, CursorPresent: true, ExpectedRows: 251,
+				MetricValid: got.EstablishedCounter, MetricAfter: got.Samples[`generation="2"`], Selection: 1, Candidates: 101, Loads: 1, TraceValid: true}
 			want := "UNJUDGED"
 			if tc.name == "native_absent_counter" {
 				want = "CAUGHT"

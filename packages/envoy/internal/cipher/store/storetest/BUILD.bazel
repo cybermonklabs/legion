@@ -3,10 +3,12 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 go_library(
     name = "storetest",
     srcs = [
+        "bulk_history.go",
         "pending.go",
         "replaced_subjects.go",
         "storetest.go",
     ],
+    embedsrcs = ["bulk_history.sql"],
     importpath = "github.com/sjawhar/envoy/internal/cipher/store/storetest",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [

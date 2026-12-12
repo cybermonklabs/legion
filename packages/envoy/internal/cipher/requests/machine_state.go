@@ -351,8 +351,8 @@ type Machine struct {
 	// (store.LogGrantEvent) among them. nil is slog.Default(), read at each line (logger), which is
 	// what cmd/cipherd leaves it: a test hands it a logger of its own and reads the lines there.
 	Log *slog.Logger
-	// PendingGenerationUnready counts explicit pending reads that fall back to
-	// the complete reader, labelled by the generation. Nil counts nothing.
+	// PendingGenerationUnready counts pending reads refused because the membership
+	// generation this build reads is not ready, labelled by the generation. Nil counts nothing.
 	PendingGenerationUnready *metrics.Counter
 	// NarrowingChecks bounds, per enrollment, the checks that reach GitHub; nil means
 	// DefaultNarrowingChecks. An enrollment past the bound has the GitHub part of its check

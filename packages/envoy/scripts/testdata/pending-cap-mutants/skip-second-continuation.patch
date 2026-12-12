@@ -1,0 +1,12 @@
+# check: relays
+# binary: dispatch
+# must fail: relay-v1-ids
+# must fail: relay-v2-ids
+# must pass: relay-status
+--- a/packages/envoy/internal/dispatch/cipher/client.go
++++ b/packages/envoy/internal/dispatch/cipher/client.go
+@@ -243,3 +243,3 @@
+-		if after == "" {
++		if after == "" || traversal.Pages == 2 {
+ 			if entries == nil {
+ 				entries = []json.RawMessage{}

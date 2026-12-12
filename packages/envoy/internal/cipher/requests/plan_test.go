@@ -169,9 +169,12 @@ func TestReuseReadsWithinTheWholeCallAllowance(t *testing.T) {
 }
 
 type pendingPlanCase struct {
-	name, baseName string
-	baseArgs       []any
-	statements     []explaintest.Statement
+	name          string
+	states        PendingStates
+	key           pendingKey
+	limit         int
+	selectionOnly bool
+	statements    []explaintest.Statement
 }
 
 func pendingPlanCases(t *testing.T, m *Machine, login string) []pendingPlanCase {
@@ -181,16 +184,16 @@ func pendingPlanCases(t *testing.T, m *Machine, login string) []pendingPlanCase 
 	for _, shape := range []struct {
 		name   string
 		states PendingStates
-	}{{"legacy_filter", PendingStates{}}, {"pending", PendingStates{Pending: true}}, {"expired", PendingStates{Expired: true}}, {"states", PendingStates{Pending: true, Expired: true}}} {
+	}{{"legacy_filter", PendingStates{}}, {"pending", PendingStates{Pending: true}}, {"expired", PendingStates{Expired: true}}, {"states", PendingStates{Pending: true, Expired: true}}, {"visible_101_lookahead", PendingStates{Pending: true}}} {
 		limit := MaxPendingPage
 		if shape.states == (PendingStates{Expired: true}) {
 			limit = 20
 		}
 		_, after, err := m.PendingPageForApprover(t.Context(), login, shape.states, limit, "")
-		if err != nil || after == nil || *after == "" {
-			t.Fatalf("%s first batch continuation %v: %v", shape.name, after, err)
+		if err != nil || after == "" {
+			t.Fatalf("%s first batch continuation %q: %v", shape.name, after, err)
 		}
-		key, err := decodePendingCursor(*after, login, shape.states)
+		key, err := decodePendingCursor(after, login, shape.states)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -198,6 +201,17 @@ func pendingPlanCases(t *testing.T, m *Machine, login string) []pendingPlanCase 
 			name string
 			key  pendingKey
 		}{{"first", pendingKey{}}, {"after", key}} {
+			if shape.name == "visible_101_lookahead" {
+				if position.name == "after" {
+					continue
+				}
+				// Keep the selection-only 101-candidate comparison separate from
+				// the actual page's selection and authoritative loading below.
+				query := pendingSelections[pendingSelectionShape{states: shape.states}]
+				args := []any{pendingIdentities(login, groups), MaxPendingPage + 1, store.PendingMembershipGeneration}
+				cases = append(cases, pendingPlanCase{name: shape.name + "_" + position.name, states: shape.states, key: position.key, limit: limit, selectionOnly: true, statements: []explaintest.Statement{{SQL: query, Args: args}}})
+				continue
+			}
 			trace := &accountingTracer{active: map[uint32]bool{}}
 			restore := accountingTracePool(t, m, "default", trace)
 			cursor := ""
@@ -207,28 +221,11 @@ func pendingPlanCases(t *testing.T, m *Machine, login string) []pendingPlanCase 
 			_, continuation, err := m.PendingPageForApprover(t.Context(), login, shape.states, limit, cursor)
 			sent := trace.take()
 			restore()
-			if err != nil || continuation == nil || len(sent) != 4 {
-				t.Fatalf("%s/%s capture: statements=%+v continuation=%v err=%v", shape.name, position.name, sent, continuation, err)
+			if err != nil || continuation == "" || len(sent) != 4 {
+				t.Fatalf("%s/%s capture: statements=%+v continuation=%q err=%v", shape.name, position.name, sent, continuation, err)
 			}
 			actual := []explaintest.Statement{sent[1].Statement, sent[2].Statement}
-			baseArgs := []any{login, "anyone", groups}
-			baseName := "pendingPage"
-			if shape.states != (PendingStates{}) {
-				baseName = "pendingStatesPage"
-				baseArgs = append(baseArgs, shape.states.Pending, shape.states.Expired)
-			}
-			if position.key.ID != "" {
-				baseName += "AfterQuery"
-				if shape.states != (PendingStates{}) {
-					baseArgs = append(baseArgs, position.key.Expired)
-				}
-				baseArgs = append(baseArgs, position.key.CreatedAt, position.key.ID)
-				// Head bindings below come from the actual traced page call.
-			} else {
-				baseName += "FirstQuery"
-			}
-			baseArgs = append(baseArgs, limit+1)
-			cases = append(cases, pendingPlanCase{name: shape.name + "_" + position.name, baseName: baseName, baseArgs: baseArgs, statements: actual})
+			cases = append(cases, pendingPlanCase{name: shape.name + "_" + position.name, states: shape.states, key: position.key, limit: limit, statements: actual})
 		}
 	}
 	return cases
@@ -431,7 +428,7 @@ func readServerVersion(t *testing.T, env, databaseURL string) serverVersion {
 func TestChangedReadsWithoutNewIndexesReadNoMoreBlocksThanTheMergeBase(t *testing.T) {
 	t.Parallel()
 	baseline := baselineReadQueries(t)
-	if query := baseline["reuseLookupQuery"]; !strings.Contains(query, "broker_schema_migrations") || !strings.Contains(query, "43200") {
+	if query := baseline.statements["reuseLookupQuery"]; !strings.Contains(query, "broker_schema_migrations") || !strings.Contains(query, "43200") {
 		t.Fatal("missing maintenance-inclusive merge-base prerequisite: reuse SQL lacks pre-0013 compatibility; no substitute baseline is permitted")
 	}
 	dedicated := os.Getenv(hotReadsComparisonDatabaseURLEnv)
@@ -487,12 +484,22 @@ func TestChangedReadsWithoutNewIndexesReadNoMoreBlocksThanTheMergeBase(t *testin
 	if _, err := m.Store.Pool.Exec(t.Context(), `analyze grants,requests,request_secrets,enrollments,credential_requests`); err != nil {
 		t.Fatal(err)
 	}
-	requireNoIndexPendingEquality(t, m, baseline, login)
+	requireNoIndexPendingEquality(t, m, baseline.statements, login)
 	cases := []struct {
 		name       string
 		base, head []warmedStatement
 	}{
-		{"reuse", []warmedStatement{newWarmedStatement(t, "reuse", "base", baseline["reuseLookupQuery"], []any{holder, 900})}, []warmedStatement{newWarmedStatement(t, "reuse", "head", reuseLookupQuery, []any{holder, 900})}},
+		{"reuse", []warmedStatement{newWarmedStatement(t, "reuse", "base", baseline.statements["reuseLookupQuery"], []any{holder, 900})}, []warmedStatement{newWarmedStatement(t, "reuse", "head", reuseLookupQuery, []any{holder, 900})}},
+		{
+			"complete_legacy",
+			[]warmedStatement{newWarmedStatement(t, "complete_legacy", "base", baseline.statements["pendingForApproverQuery"], []any{login, "anyone", []string{}})},
+			[]warmedStatement{newWarmedStatement(t, "complete_legacy", "head", pendingForApproverQuery, []any{login, "anyone", []string{}})},
+		},
+		{
+			"complete_states",
+			[]warmedStatement{newWarmedStatement(t, "complete_states", "base", baseline.statements["pendingOrExpiredForApproverQuery"], []any{login, "anyone", []string{}, true, true})},
+			[]warmedStatement{newWarmedStatement(t, "complete_states", "head", pendingOrExpiredForApproverQuery, []any{login, "anyone", []string{}, true, true})},
+		},
 	}
 	for _, shape := range accountingLists {
 		queryName := "pendingForApproverQuery"
@@ -509,21 +516,12 @@ func TestChangedReadsWithoutNewIndexesReadNoMoreBlocksThanTheMergeBase(t *testin
 		cases = append(cases, struct {
 			name       string
 			base, head []warmedStatement
-		}{name, []warmedStatement{newWarmedStatement(t, name, "base", baseline[queryName], args)}, []warmedStatement{newWarmedStatement(t, name, "head", headSQL, args)}})
+		}{name, []warmedStatement{newWarmedStatement(t, name, "base", baseline.statements[queryName], args)}, []warmedStatement{newWarmedStatement(t, name, "head", headSQL, args)}})
 	}
 	for _, page := range pendingPlanCases(t, m, login) {
-		name := page.baseName
-		query, paged := baseline[name]
-		args := page.baseArgs
-		if !paged {
-			// Only a baseline without a page API uses its actual complete statement.
-			name = "pendingForApproverQuery"
-			args = slices.Clone(page.baseArgs[:3])
-			if strings.HasPrefix(page.baseName, "pendingStates") {
-				name = "pendingOrExpiredForApproverQuery"
-				args = append(args, page.baseArgs[3:5]...)
-			}
-			query = baseline[name]
+		var base []warmedStatement
+		for ordinal, statement := range baseline.pendingPlanStatements(t, m, login, page) {
+			base = append(base, newWarmedStatement(t, page.name, fmt.Sprintf("base_%d", ordinal), statement.SQL, statement.Args))
 		}
 		var head []warmedStatement
 		for ordinal, statement := range page.statements {
@@ -532,7 +530,7 @@ func TestChangedReadsWithoutNewIndexesReadNoMoreBlocksThanTheMergeBase(t *testin
 		cases = append(cases, struct {
 			name       string
 			base, head []warmedStatement
-		}{page.name, []warmedStatement{newWarmedStatement(t, page.name, "base", query, args)}, head})
+		}{page.name, base, head})
 	}
 	observer := startReadCollection(t, m.Store.Pool.Config().ConnConfig, append(slices.Clone(readFixtureRelations), "hot_enrollments", "hot_history"))
 	for _, c := range cases {
@@ -573,7 +571,7 @@ func TestChangedReadsWithoutNewIndexesReadNoMoreBlocksThanTheMergeBase(t *testin
 		t.Run(control.name, func(t *testing.T) {
 			observer := startReadCollection(t, m.Store.Pool.Config().ConnConfig, append(slices.Clone(readFixtureRelations), "hot_enrollments", "hot_history"))
 			defer observer.finish(t)
-			base := newWarmedStatement(t, control.name, "base", baseline["reuseLookupQuery"], []any{holder, 900})
+			base := newWarmedStatement(t, control.name, "base", baseline.statements["reuseLookupQuery"], []any{holder, 900})
 			head := newWarmedStatement(t, control.name, "head", control.sql, []any{holder, 900})
 			for _, mode := range warmedModes {
 				w, stable := measureWarmed(t, m, observer, control.name, mode, []warmedStatement{base}, []warmedStatement{head})
@@ -605,13 +603,35 @@ func TestLogicalReadEnvelopeIncludesEveryStatement(t *testing.T) {
 	_, next, err := m.PendingPageForApprover(t.Context(), login, PendingStates{}, 100, "")
 	sent := trace.take()
 	restore()
-	if err != nil || next == nil || len(sent) != 4 {
-		t.Fatalf("actual page capture: statements=%+v continuation=%v err=%v", sent, next, err)
+	if err != nil || next != "" || len(sent) != 4 {
+		t.Fatalf("actual page capture: statements=%+v continuation=%q err=%v", sent, next, err)
 	}
 	selection := newWarmedStatement(t, "logical read", "selection", sent[1].SQL, sent[1].Args)
 	loading := newWarmedStatement(t, "logical read", "loading", sent[2].SQL, sent[2].Args)
+	baseline := evaluateReadQueries(t, currentReadQuerySources(t))
+	page := pendingPlanCase{limit: MaxPendingPage}
+	baselineStatements := baseline.pendingPlanStatements(t, m, login, page)
+	if !reflect.DeepEqual(baselineStatements, []explaintest.Statement{sent[1].Statement, sent[2].Statement}) {
+		t.Fatalf("source-derived baseline must retain its selector and loader with their own exact bindings: got=%+v want=%+v", baselineStatements, sent[1:3])
+	}
+	page.selectionOnly = true
+	if lookahead := baseline.pendingPlanStatements(t, m, login, page); !reflect.DeepEqual(lookahead, baselineStatements[:1]) {
+		t.Fatalf("selection-only baseline must contain exactly its selector: got=%+v want=%+v", lookahead, baselineStatements[:1])
+	}
+	var baselineRead []warmedStatement
+	for ordinal, statement := range baselineStatements {
+		baselineRead = append(baselineRead, newWarmedStatement(t, "generated baseline", fmt.Sprintf("base_%d", ordinal), statement.SQL, statement.Args))
+	}
 	observer := startReadCollection(t, m.Store.Pool.Config().ConnConfig, readFixtureRelations)
 	for _, mode := range warmedModes {
+		if w, stable := measureWarmed(t, m, observer, "generated baseline complete read", mode, baselineRead, []warmedStatement{selection, loading}); stable {
+			requireNoMoreBlocksThanBase(t, "generated baseline complete read/"+mode, w.head, w.base)
+		}
+		if w, stable := measureWarmed(t, m, observer, "generated baseline loading control", mode, baselineRead[:1], baselineRead); stable {
+			explaintest.RequireControlFails(t, "generated baseline logical-read accounting/"+mode, "omitted baseline loader", "baseline selection alone from baseline selection plus its loader", w.headPlan, func(tb testing.TB) {
+				requireNoMoreBlocksThanBase(tb, "generated baseline loading control", w.head, w.base)
+			})
+		}
 		w, stable := measureWarmed(t, m, observer, "selection plus loading", mode, []warmedStatement{selection}, []warmedStatement{selection, loading})
 		if !stable {
 			continue
@@ -665,7 +685,7 @@ func seedNoIndexPendingVisibility(t *testing.T, m *Machine) {
 // all-visible fixture's equality helper cannot compare hidden raw SQL candidates
 // directly with a visible response. Here each selected baseline statement runs
 // through the same unchanged decoding/visibility rules as the complete reader.
-func requireNoIndexPendingEquality(t *testing.T, m *Machine, baseline map[string]string, login string) {
+func requireNoIndexPendingEquality(t *testing.T, m *Machine, statements map[string]string, login string) {
 	t.Helper()
 	for _, shape := range accountingLists {
 		name := "pendingForApproverQuery"
@@ -674,7 +694,7 @@ func requireNoIndexPendingEquality(t *testing.T, m *Machine, baseline map[string
 			name = "pendingOrExpiredForApproverQuery"
 			args = append(args, shape.states.Pending, shape.states.Expired)
 		}
-		baseCandidates := frozenPendingRows(t, m, baseline[name], login, shape.states)
+		baseCandidates := frozenPendingRows(t, m, statements[name], login, shape.states)
 		byState := shape.states != (PendingStates{})
 		if !slices.IsSortedFunc(baseCandidates, func(a, b PendingSummary) int { return pendingPrimaryCompare(a, b, byState) }) {
 			t.Fatal("baseline lost its primary order")
@@ -689,7 +709,7 @@ func requireNoIndexPendingEquality(t *testing.T, m *Machine, baseline map[string
 		if !reflect.DeepEqual(baseCandidates, head.candidates) {
 			t.Fatalf("%s baseline/head candidate membership, states or order differ", shape.name)
 		}
-		base, err := m.pendingRows(t.Context(), login, shape.states, baseline[name], args, nil)
+		base, err := m.pendingRows(t.Context(), login, shape.states, statements[name], args, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -713,14 +733,14 @@ func requireNoIndexPendingEquality(t *testing.T, m *Machine, baseline map[string
 				t.Fatal("pending traversal did not advance")
 			}
 			page, next, err := m.PendingPageForApprover(t.Context(), login, shape.states, 100, after)
-			if err != nil || next == nil {
-				t.Fatalf("pending page: continuation=%v err=%v", next, err)
+			if err != nil {
+				t.Fatalf("pending page: continuation=%q err=%v", next, err)
 			}
 			joined = append(joined, page...)
-			if *next == "" {
+			if next == "" {
 				break
 			}
-			after = *next
+			after = next
 		}
 		if !slices.EqualFunc(joined, base, equal) {
 			t.Fatalf("%s paged payloads differ from the actual baseline visible answer", shape.name)

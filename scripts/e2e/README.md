@@ -173,6 +173,8 @@ The older command that [the overview](docs/overview.md) names, `bun scripts/sema
 
 ## [step-models-check.sh](docs/step-models-check.md)
 
+## [pending-relay-predicate.sh](docs/pending-relay-predicate.md)
+
 ## [review-range.sh](docs/review-range.md)
 
 ## [review-head-relaunch.sh](docs/review-head-relaunch.md)

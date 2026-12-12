@@ -24,7 +24,7 @@ import (
 )
 
 func membershipFreshBootRows() []string {
-	return []string{"fresh-boot/schema-before-concurrent", "fresh-boot/no-boot-initialization", "fresh-boot/complete-answers", "fresh-boot/unready-observability", "fresh-boot/unready-trace", "fresh-boot/explicit-migrate", "fresh-boot/same-process-activation"}
+	return []string{"fresh-boot/schema-before-concurrent", "fresh-boot/no-boot-initialization", "fresh-boot/unready-refused", "fresh-boot/unready-observability", "fresh-boot/unready-trace", "fresh-boot/explicit-migrate", "fresh-boot/same-process-activation"}
 }
 
 // These are assertion causes, not arbitrary failed row names. A control with another
@@ -36,7 +36,9 @@ func membershipFreshBootCause(label string) (string, []string) {
 	case "fresh-boot-extra-probe":
 		return "fresh-boot/unready-trace", []string{"statement_inside_page_transaction"}
 	case "fresh-boot-cached-fallback":
-		return "fresh-boot/same-process-activation", []string{"bounded_loading", "legacy_after_ready", "pages_differ", "unready_after_ready"}
+		// This build refuses an unready read, so a cached unready answer after readiness is a
+		// 503 where a bounded page belongs: no load follows the candidates, and no page matches.
+		return "fresh-boot/same-process-activation", []string{"bounded_loading", "pages_differ", "unready_after_ready"}
 	default:
 		return "", nil
 	}
@@ -172,32 +174,21 @@ func (w membershipBootWork) problems() []string {
 
 // Judge only one ordinary call's wire window. Other backends may do unrelated broker
 // work, but no extra list or membership probe may hide beside the page transaction.
-func membershipUnreadyCallProblems(sent []membershipStatement, explicit bool, legacySHA string) []string {
+// Before readiness this build refuses both route paths after their one guarded selection:
+// its page transaction holds that selection and its empty row alone, and no legacy
+// complete statement, candidate or load follows it.
+func membershipUnreadyCallProblems(sent []membershipStatement) []string {
 	var problems []string
 	counts := map[string]int{}
-	selection, legacy := -1, -1
+	selection := -1
 	for i, stmt := range sent {
 		counts[stmt.Class]++
 		if stmt.Class == "page_selection" {
 			selection = i
 		}
-		if stmt.Class == "legacy_list" {
-			legacy = i
-		}
 	}
-	if counts["legacy_list"] != 1 {
-		problems = append(problems, "legacy_statement_count")
-	}
-	if legacy >= 0 && legacySHA != "" && sent[legacy].SHA256 != legacySHA {
-		problems = append(problems, "legacy_statement_changed")
-	}
-	if !explicit {
-		for _, class := range []string{"page_selection", "page_load", "anchor_read", "membership_probe"} {
-			if counts[class] != 0 {
-				problems = append(problems, "extra_list_statement")
-			}
-		}
-		return membershipFreshBootProblems(problems)
+	if counts["legacy_list"] != 0 {
+		problems = append(problems, "legacy_statement")
 	}
 	if counts["page_selection"] != 1 {
 		return membershipFreshBootProblems(append(problems, "guarded_selection_count"))
@@ -239,9 +230,6 @@ func membershipUnreadyCallProblems(sent []membershipStatement, explicit bool, le
 				problems = append(problems, "statement_inside_page_transaction")
 			}
 		}
-		if legacy >= 0 && legacy < commit {
-			problems = append(problems, "legacy_before_page_commit")
-		}
 	}
 	if counts["page_empty"] != 1 || counts["page_candidate"] != 0 {
 		problems = append(problems, "unready_candidates")
@@ -279,37 +267,46 @@ func membershipReadyCallProblems(sent []membershipStatement) []string {
 	return problems
 }
 
-func membershipCompleteAnswerProblems(status int, answer map[string]json.RawMessage, want []string) []string {
+// membershipRefusalProblems judges one pre-readiness answer: this build refuses it 503
+// PENDING_GENERATION_NOT_READY with Retry-After and neither a list nor a cursor, on the
+// unmarked and the explicit path alike.
+func membershipRefusalProblems(status int, header http.Header, answer map[string]json.RawMessage) []string {
 	var problems []string
-	if status != http.StatusOK {
-		problems = append(problems, "list_status")
+	if status != http.StatusServiceUnavailable {
+		problems = append(problems, "refusal_status")
 	}
-	if _, present := answer["next_after"]; present {
-		problems = append(problems, "complete_answer_has_cursor")
+	var code string
+	if json.Unmarshal(answer["code"], &code) != nil || code != "PENDING_GENERATION_NOT_READY" {
+		problems = append(problems, "refusal_code")
 	}
-	var rows []struct {
-		ID string `json:"record_id"`
+	if strings.TrimSpace(header.Get("Retry-After")) == "" {
+		problems = append(problems, "refusal_retry_after")
 	}
-	if json.Unmarshal(answer["pending"], &rows) != nil {
-		return append(problems, "list_decode")
-	}
-	got := make([]string, len(rows))
-	for i, row := range rows {
-		got[i] = row.ID
-	}
-	slices.Sort(got)
-	if !slices.Equal(got, want) {
-		problems = append(problems, "complete_answer_differs")
+	_, pending := answer["pending"]
+	_, cursor := answer["next_after"]
+	if pending || cursor {
+		problems = append(problems, "refusal_has_list")
 	}
 	return problems
 }
 
-func (s *membershipSuite) freshBootCall(t *testing.T, proxy *membershipProxy, q url.Values) (int, map[string]json.RawMessage, []membershipStatement) {
+// membershipRefusedUnready reports whether a ready-phase answer is still the unready refusal.
+func membershipRefusedUnready(status int, answer map[string]json.RawMessage) bool {
+	var code string
+	return status == http.StatusServiceUnavailable && json.Unmarshal(answer["code"], &code) == nil && code == "PENDING_GENERATION_NOT_READY"
+}
+
+func (s *membershipSuite) freshBootCall(t *testing.T, proxy *membershipProxy, q url.Values) (int, http.Header, map[string]json.RawMessage, []membershipStatement) {
 	t.Helper()
 	proxy.mu.Lock()
 	start := len(proxy.statements)
 	proxy.mu.Unlock()
-	status, answer := membershipHTTP(t, s.origin.URL, s.fixture.dispatchToken(t), http.MethodGet, "/v1/pending?"+q.Encode(), nil)
+	broker := &liveBroker{base: s.origin.URL}
+	status, header, raw := broker.sendWithHeader(t, brokerHTTP, brokerCall{method: http.MethodGet, path: "/v1/pending?" + q.Encode(), bearer: s.fixture.dispatchToken(t)})
+	var answer map[string]json.RawMessage
+	if len(raw) > 0 && json.Unmarshal(raw, &answer) != nil {
+		t.Fatal("UNKNOWN: broker returned an undecodable answer")
+	}
 	proxy.mu.Lock()
 	sent := slices.Clone(proxy.statements[start:])
 	proxy.mu.Unlock()
@@ -319,7 +316,7 @@ func (s *membershipSuite) freshBootCall(t *testing.T, proxy *membershipProxy, q 
 			t.Fatal("UNKNOWN: a fresh-boot list window contained a database error")
 		}
 	}
-	return status, answer, sent
+	return status, header, answer, sent
 }
 
 // The counts keep the native signed 251-record fixture non-vacuous. All records stay
@@ -347,48 +344,43 @@ type membershipUnreadyChecks struct {
 	Calls                       int
 }
 
+// freshBootUnready sends each approver's four filters unmarked and explicit before readiness.
+// Every call is refused, and every one logs one WARN and counts one metric (Calls).
 func (s *membershipSuite) freshBootUnready(t *testing.T, db *pgx.Conn, proxy *membershipProxy, phase string, populated bool, checks *membershipUnreadyChecks) {
 	t.Helper()
 	for _, approver := range []string{ada, carol} {
 		for _, states := range [][]string{nil, {"pending"}, {"expired"}, {"pending", "expired"}} {
 			want := membershipFreshBootWant(t, db, approver, states, populated)
-			q := url.Values{"approver": {approver}, "state": states}
-			status, answer, sent := s.freshBootCall(t, proxy, q)
-			answers := membershipCompleteAnswerProblems(status, answer, want)
-			trace := membershipUnreadyCallProblems(sent, false, "")
-			legacySHA := ""
-			for _, stmt := range sent {
-				if stmt.Class == "legacy_list" {
-					legacySHA = stmt.SHA256
+			for _, explicit := range []bool{false, true} {
+				q := url.Values{"approver": {approver}, "state": states}
+				if explicit {
+					q.Set("limit", "100")
 				}
-			}
-			s.e.write(t, map[string]any{"kind": "fresh-boot-list", "phase": phase, "approver": approver, "states": states, "explicit": false, "status": status, "authoritative_ids": want, "answer_problems": answers, "trace_problems": trace, "statements": sent})
-			checks.Answers, checks.Trace = append(checks.Answers, answers...), append(checks.Trace, trace...)
-			q.Set("limit", "100")
-			status, answer, sent = s.freshBootCall(t, proxy, q)
-			checks.Calls++
-			answers = membershipCompleteAnswerProblems(status, answer, want)
-			trace = membershipUnreadyCallProblems(sent, true, legacySHA)
-			proxy.mu.Lock()
-			selector, args := proxy.selector, slices.Clone(proxy.selectorArgs)
-			proxy.mu.Unlock()
-			matched := slices.ContainsFunc(sent, func(stmt membershipStatement) bool {
-				return stmt.Class == "page_selection" && stmt.SHA256 == membershipTextDigest(selector)
-			})
-			var plan json.RawMessage
-			if !matched || len(args) != 2 {
-				trace = append(trace, "selector_capture_missing")
-			} else {
-				zero, raw := membershipUnreadyPlan(t, db, selector, args)
-				plan = raw
-				if raw == nil {
-					checks.QueryErrors = append(checks.QueryErrors, "selector_explain_failed")
-				} else if !zero {
-					trace = append(trace, "active_entry_scan_executed")
+				status, header, answer, sent := s.freshBootCall(t, proxy, q)
+				checks.Calls++
+				answers := membershipRefusalProblems(status, header, answer)
+				trace := membershipUnreadyCallProblems(sent)
+				proxy.mu.Lock()
+				selector, args := proxy.selector, slices.Clone(proxy.selectorArgs)
+				proxy.mu.Unlock()
+				matched := slices.ContainsFunc(sent, func(stmt membershipStatement) bool {
+					return stmt.Class == "page_selection" && stmt.SHA256 == membershipTextDigest(selector)
+				})
+				var plan json.RawMessage
+				if !matched || len(args) != 3 {
+					trace = append(trace, "selector_capture_missing")
+				} else {
+					zero, raw := membershipUnreadyPlan(t, db, selector, args)
+					plan = raw
+					if raw == nil {
+						checks.QueryErrors = append(checks.QueryErrors, "selector_explain_failed")
+					} else if !zero {
+						trace = append(trace, "active_entry_scan_executed")
+					}
 				}
+				s.e.write(t, map[string]any{"kind": "fresh-boot-list", "phase": phase, "approver": approver, "states": states, "explicit": explicit, "status": status, "retry_after": header.Get("Retry-After"), "authoritative_ids": want, "answer_problems": answers, "trace_problems": trace, "statements": sent, "selector_sha256": membershipTextDigest(selector), "explain": plan})
+				checks.Answers, checks.Trace = append(checks.Answers, answers...), append(checks.Trace, trace...)
 			}
-			s.e.write(t, map[string]any{"kind": "fresh-boot-list", "phase": phase, "approver": approver, "states": states, "explicit": true, "status": status, "authoritative_ids": want, "answer_problems": answers, "trace_problems": trace, "statements": sent, "selector_sha256": membershipTextDigest(selector), "explain": plan})
-			checks.Answers, checks.Trace = append(checks.Answers, answers...), append(checks.Trace, trace...)
 		}
 	}
 }
@@ -431,8 +423,8 @@ func (s *membershipSuite) freshBoot(t *testing.T) {
 	s.freshBootUnready(t, db, proxy, "canonical_251", true, &checks)
 	beforeMigrate := membershipReadBootWork(t, queries, schema, proxy.snapshot())
 	s.e.judgeFreshBoot(t, "fresh-boot/no-boot-initialization", append(atBoot.problems(), beforeMigrate.problems()...), queries.errors, map[string]any{"at_boot": atBoot, "before_explicit_migrate": beforeMigrate})
-	s.e.judgeFreshBoot(t, "fresh-boot/complete-answers", checks.Answers, nil, map[string]any{"explicit_calls": checks.Calls, "populations": []int{0, 251}})
-	s.e.judgeFreshBoot(t, "fresh-boot/unready-trace", checks.Trace, checks.QueryErrors, map[string]any{"explicit_calls": checks.Calls, "plan_requirement": "zero executed active-entry scans on each captured selector"})
+	s.e.judgeFreshBoot(t, "fresh-boot/unready-refused", checks.Answers, nil, map[string]any{"refused_calls": checks.Calls, "populations": []int{0, 251}})
+	s.e.judgeFreshBoot(t, "fresh-boot/unready-trace", checks.Trace, checks.QueryErrors, map[string]any{"refused_calls": checks.Calls, "plan_requirement": "zero executed active-entry scans on each captured selector"})
 	awaitLogCaughtUp(t, p)
 	warnings := recordsWith(p.Log(), requests.PendingGenerationUnreadyMessage, nil)
 	generationLabel := fmt.Sprintf("generation=\"%d\"", schema.Generation)
@@ -449,7 +441,7 @@ func (s *membershipSuite) freshBoot(t *testing.T) {
 	if len(metric) != 1 || metric[generationLabel] != float64(checks.Calls) {
 		problems = append(problems, "unready_generation_metric")
 	}
-	s.e.judgeFreshBoot(t, "fresh-boot/unready-observability", problems, nil, map[string]any{"generation": schema.Generation, "warn_count": len(warnings), "explicit_calls": checks.Calls, "metric": metric})
+	s.e.judgeFreshBoot(t, "fresh-boot/unready-observability", problems, nil, map[string]any{"generation": schema.Generation, "warn_count": len(warnings), "refused_calls": checks.Calls, "metric": metric})
 	migrateProxy := membershipDatabaseProxy(t, dsn)
 	r := membershipStartMigrate(t, s.inputs, dsn, "membership-fresh-boot-migrate", migrateProxy)
 	a := r.finish(t, db)
@@ -511,26 +503,46 @@ func (s *membershipSuite) freshBoot(t *testing.T) {
 	if !alive() {
 		t.Fatal("UNKNOWN: the original serving process exited before activation")
 	}
+	oracle := membershipOracleMachine(t, s.fixture, dsn, s.origin.URL)
 	for _, approver := range []string{ada, carol} {
 		for _, states := range [][]string{nil, {"pending"}, {"expired"}, {"pending", "expired"}} {
 			_ = membershipFreshBootWant(t, db, approver, states, true)
 		}
 		fetch := func(q url.Values) (int, map[string]json.RawMessage) {
-			status, answer, observed := s.freshBootCall(t, proxy, q)
+			status, _, answer, observed := s.freshBootCall(t, proxy, q)
 			var entries []json.RawMessage
-			if status != http.StatusOK || json.Unmarshal(answer["pending"], &entries) != nil {
+			switch {
+			case membershipRefusedUnready(status, answer):
+				problems = append(problems, "unready_after_ready")
+			case status != http.StatusOK || json.Unmarshal(answer["pending"], &entries) != nil:
 				activationErrors = append(activationErrors, "post_ready_list_failed")
 			}
-			if q.Get("limit") != "" {
-				problems = append(problems, membershipReadyCallProblems(observed)...)
-			}
+			problems = append(problems, membershipReadyCallProblems(observed)...)
 			s.e.write(t, map[string]any{"kind": "fresh-boot-ready-call", "approver": approver, "states": q["state"], "explicit": q.Get("limit") != "", "status": status, "statements": observed})
 			return status, answer
 		}
-		if !membershipCompareApproverPages(t, s.e, db, approver, true, fetch) {
+		if !membershipCompareApproverPages(t, s.e, db, approver, true, oracle.PendingForApprover, fetch) {
 			problems = append(problems, "pages_differ")
 		}
 	}
+	// An unmarked call over 100 visible records is refused 409 after its one bounded batch,
+	// before any load, and is never answered as a shorter list.
+	status, _, answer, observed := s.freshBootCall(t, proxy, url.Values{"approver": {ada}})
+	var code string
+	switch {
+	case membershipRefusedUnready(status, answer):
+		problems = append(problems, "unready_after_ready")
+	case status != http.StatusConflict || json.Unmarshal(answer["code"], &code) != nil || code != "PENDING_PAGING_REQUIRED":
+		problems = append(problems, "unmarked_overflow_not_refused")
+	}
+	counts := map[string]int{}
+	for _, stmt := range observed {
+		counts[stmt.Class]++
+	}
+	if counts["page_selection"] != 1 || counts["page_candidate"] != 101 || counts["page_load"] != 0 || counts["legacy_list"] != 0 {
+		problems = append(problems, "unmarked_overflow_trace")
+	}
+	s.e.write(t, map[string]any{"kind": "fresh-boot-ready-call", "approver": ada, "states": nil, "explicit": false, "status": status, "code": code, "statements": observed})
 	awaitLogCaughtUp(t, p)
 	afterWarnings := len(recordsWith(p.Log(), requests.PendingGenerationUnreadyMessage, nil))
 	afterMetric := scrapeMetric(t, p.MetricsAddr(t), "broker_pending_generation_unready_total")
@@ -552,26 +564,46 @@ func TestMembershipFreshBootTraceJudgment(t *testing.T) {
 	selection := membershipStatement{Class: "page_selection", PID: 1}
 	empty := membershipStatement{Class: "page_empty", PID: 1}
 	commit := membershipStatement{Class: "commit", PID: 1}
+	// Before readiness both route paths send the same guarded selection and are refused.
 	for _, tc := range []struct {
-		name     string
-		sent     []membershipStatement
-		explicit bool
-		want     []string
+		name string
+		sent []membershipStatement
+		want []string
 	}{
-		{"unmarked", []membershipStatement{legacy}, false, nil},
-		{"unready", []membershipStatement{begin, selection, empty, commit, legacy}, true, nil},
-		{"other_backend_work", []membershipStatement{begin, {Class: "other", PID: 2}, selection, empty, commit, legacy}, true, nil},
-		{"extra_readiness_probe", []membershipStatement{begin, {Class: "membership_probe", PID: 1}, selection, empty, commit, legacy}, true, []string{"statement_inside_page_transaction"}},
-		{"savepoint_envelope", []membershipStatement{begin, {Class: "other", PID: 1}, selection, empty, commit, legacy}, true, []string{"statement_inside_page_transaction"}},
-		{"probe_outside_transaction", []membershipStatement{{Class: "membership_probe", PID: 2}, begin, selection, empty, commit, legacy}, true, []string{"extra_list_statement"}},
-		{"legacy_changed", []membershipStatement{begin, selection, empty, commit, {Class: "legacy_list", SHA256: "changed", PID: 1}}, true, []string{"legacy_statement_changed"}},
-		{"legacy_missing", []membershipStatement{begin, selection, empty, commit}, true, []string{"legacy_statement_count"}},
-		{"loaded_before_ready", []membershipStatement{begin, selection, empty, {Class: "page_load", PID: 1}, commit, legacy}, true, []string{"statement_inside_page_transaction"}},
-		{"unready_candidate", []membershipStatement{begin, selection, {Class: "page_candidate", PID: 1}, commit, legacy}, true, []string{"unready_candidates"}},
-		{"missing_commit", []membershipStatement{begin, selection, empty, legacy}, true, []string{"page_transaction_missing"}},
+		{"unready", []membershipStatement{begin, selection, empty, commit}, nil},
+		{"other_backend_work", []membershipStatement{begin, {Class: "other", PID: 2}, selection, empty, commit}, nil},
+		{"extra_readiness_probe", []membershipStatement{begin, {Class: "membership_probe", PID: 1}, selection, empty, commit}, []string{"statement_inside_page_transaction"}},
+		{"savepoint_envelope", []membershipStatement{begin, {Class: "other", PID: 1}, selection, empty, commit}, []string{"statement_inside_page_transaction"}},
+		{"probe_outside_transaction", []membershipStatement{{Class: "membership_probe", PID: 2}, begin, selection, empty, commit}, []string{"extra_list_statement"}},
+		{"legacy_complete_fallback", []membershipStatement{begin, selection, empty, commit, legacy}, []string{"legacy_statement"}},
+		{"no_guarded_selection", []membershipStatement{legacy}, []string{"guarded_selection_count", "legacy_statement"}},
+		{"loaded_before_ready", []membershipStatement{begin, selection, empty, {Class: "page_load", PID: 1}, commit}, []string{"statement_inside_page_transaction"}},
+		{"unready_candidate", []membershipStatement{begin, selection, {Class: "page_candidate", PID: 1}, commit}, []string{"unready_candidates"}},
+		{"missing_commit", []membershipStatement{begin, selection, empty}, []string{"page_transaction_missing"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := membershipUnreadyCallProblems(tc.sent, tc.explicit, "legacy"); !slices.Equal(got, tc.want) {
+			if got := membershipUnreadyCallProblems(tc.sent); !slices.Equal(got, tc.want) {
+				t.Fatalf("problems=%v, want %v", got, tc.want)
+			}
+		})
+	}
+	retry := http.Header{"Retry-After": {"60"}}
+	refused := map[string]json.RawMessage{"code": json.RawMessage(`"PENDING_GENERATION_NOT_READY"`), "error": json.RawMessage(`"not ready"`)}
+	for _, tc := range []struct {
+		name   string
+		status int
+		header http.Header
+		answer map[string]json.RawMessage
+		want   []string
+	}{
+		{"refused", http.StatusServiceUnavailable, retry, refused, nil},
+		{"complete_list", http.StatusOK, http.Header{}, map[string]json.RawMessage{"pending": json.RawMessage(`[]`)}, []string{"refusal_code", "refusal_has_list", "refusal_retry_after", "refusal_status"}},
+		{"no_retry_after", http.StatusServiceUnavailable, http.Header{}, refused, []string{"refusal_retry_after"}},
+		{"other_code", http.StatusServiceUnavailable, retry, map[string]json.RawMessage{"code": json.RawMessage(`"INTERNAL"`)}, []string{"refusal_code"}},
+		{"page_beside_refusal", http.StatusServiceUnavailable, retry, map[string]json.RawMessage{"code": refused["code"], "next_after": json.RawMessage(`""`)}, []string{"refusal_has_list"}},
+	} {
+		t.Run("answer_"+tc.name, func(t *testing.T) {
+			if got := membershipFreshBootProblems(membershipRefusalProblems(tc.status, tc.header, tc.answer)); !slices.Equal(got, tc.want) {
 				t.Fatalf("problems=%v, want %v", got, tc.want)
 			}
 		})
@@ -583,7 +615,8 @@ func TestMembershipFreshBootTraceJudgment(t *testing.T) {
 	}{
 		{"ready_empty", []membershipStatement{begin, selection, empty, commit}, nil},
 		{"ready_candidates", []membershipStatement{begin, selection, {Class: "page_candidate", PID: 1}, {Class: "page_load", PID: 1}, commit}, nil},
-		{"cached_complete_fallback", []membershipStatement{begin, selection, {Class: "page_candidate", PID: 1}, commit, legacy}, []string{"bounded_loading", "legacy_after_ready"}},
+		{"cached_unready_refusal", []membershipStatement{begin, selection, {Class: "page_candidate", PID: 1}, commit}, []string{"bounded_loading"}},
+		{"legacy_after_ready", []membershipStatement{begin, selection, {Class: "page_candidate", PID: 1}, {Class: "page_load", PID: 1}, commit, legacy}, []string{"legacy_after_ready"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if got := membershipFreshBootProblems(membershipReadyCallProblems(tc.sent)); !slices.Equal(got, tc.want) {

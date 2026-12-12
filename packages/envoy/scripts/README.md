@@ -93,6 +93,119 @@ Exit codes: 0 means all required observations passed and causal controls were ca
 `audit-check.test.sh` tests the shared parsers against the original real test2json captures
 without a broker, database or build.
 
+## pending-cap-check.sh
+
+Builds immutable stack and mutant binaries, drives the broker and Dispatch as real processes, and saves redacted paging, statement-plan, reader-identity and production evidence.
+It needs Bash 5.1, jq, Bun, curl, psql, python3, git, GNU coreutils (`dd` with `iflag=skip_bytes`, `stat` and `sha256sum`); `build` also needs Go, tar and patch.
+Run `build`, `capture`, `run` and `controls` outside an issue pod.
+The runtime commands use `dev-stack.sh --binaries`, its disposable databases, its dev issuer and its Dispatch dev sign-in.
+Live deployment reads need `gh` for the apply record and pin, `kubectl` for the rollout, and `gcloud` for the complete production log window.
+Registry capture needs the Docker CLI with buildx, externally when unavailable locally; it runs only `imagetools inspect`, with no daemon, container execution or pin write.
+
+```bash
+bash packages/envoy/scripts/pending-cap-check.sh build --source-root "$PWD" --out "$TMPDIR/pending-cap-bin"
+bash packages/envoy/scripts/pending-cap-check.sh capture \
+  --binaries "$TMPDIR/pending-cap-bin" --evidence "$TMPDIR/pending-cap-capture"
+bash packages/envoy/scripts/pending-cap-check.sh run \
+  --binaries "$TMPDIR/pending-cap-bin" --evidence "$TMPDIR/pending-cap-evidence"
+bash packages/envoy/scripts/pending-cap-check.sh controls \
+  --binaries "$TMPDIR/pending-cap-bin" --evidence "$TMPDIR/pending-cap-controls"
+bash packages/envoy/scripts/pending-cap-check.sh proof-control \
+  --binaries "$TMPDIR/pending-cap-bin" --evidence "$TMPDIR/pending-cap-controls"
+```
+
+Set `LEGION_TEST_PG_DSN` or `BROKER_TEST_DATABASE_URL` to a PostgreSQL 18 superuser on a literal loopback address with explicit `sslmode=disable` that may create databases.
+The broker wrapper starts the explicitly compiled test-binary adapter (`pending-cap-driver`, built with `go test -c` from `scripts/testdata/pending-cap-driver`) which runs `broker migrate`, owns the opt-in `pgrelay` wire-capture ledger and a transparent loopback HTTP forwarder, and starts the supplied unmodified head or mutant broker executable.
+`dev-stack.sh` runs `broker migrate` before it serves, with only `PATH` and the database URL; the wrapper runs the supplied broker's own `migrate` for that call and starts the adapter only for the serving broker.
+The wrapper also appends the seed launcher's service login and its worker-pod binding, which `requestseed` needs; `--audience` selects this stack's pod audience without changing the browser suite's default.
+Evidence hashes the actual broker executable, the capture adapter binary, and the capture source files separately.
+No server-wide or template-database setting changes, and no auto_explain log parsing is used for Page accounting.
+
+`run` checks 0, 1, 99, 100, 101 and 251 records, equal-timestamp ties, another approver, 151 newer hidden private-project candidates (short/empty nonterminal pages and unmarked 409 with `<=100` visible), build-generation isolation/fault/activation (`G1`/`G2`/`G3`), and mixed pending/expired rows.
+`run` and `capture` each seed the same 1,000,000 historical grants over 10,000 history enrollments as `storetest.SeedBulkHistory`, once per disposable broker database, before checking n0.
+Both callers use `internal/cipher/store/storetest/bulk_history.sql`; there is no reduced runtime corpus.
+All trigger-bypassed immutable fixture writes (the history load, another-approver updates, and timestamp-tie updates) quiesce and wait for the exact owned broker child, derive and reconcile membership offline via `storetest.BulkFixture` and `MigrateAll`, and then resume the broker.
+The harness creates one real signed request for the measured viewer, withdraws it through `requestseed`'s pod client, and verifies that it is cancelled before loading history.
+That request's enrollment and approver explicitly select the history template; another approver's earlier seed cannot select the viewer.
+The template enrollment's disposable lease is extended to a day, matching its 9,999 history copies, so the load cannot cause its lapse sweep to change the grant distribution.
+The cancelled template is naturally absent from pending/expired membership, not removed from expected lists by its id.
+`history-corpus-start.json` and `history-corpus-end.json` report actual history grants, history enrollments, additional stack enrollments and the additional enrollments still live separately.
+Setup and completion fail unless the history has exactly 100 grants per enrollment, 100,000 granted records for the measured viewer, 900,000 for the other history viewer, and the original lifetime, expired/revoked and per-row distributions.
+Additional live stack enrollments, including the signed boundary requests, do not count toward the history's 10,000.
+
+`run` compares ordered record ids, all v2 pagination metadata, the actual judge helper and both documented procedures, the approval page's 100 forms and exact 151 unshown, and the shared relay predicate.
+Each route call is delimited in-band through the opt-in `pgrelay` capture relay with sealed, frame-associated nonce queries, and replayed immediately on a direct read-only `REPEATABLE READ` snapshot (recorded explicitly as a replay snapshot, not the original HTTP snapshot) after gating on exact semantic result and parameter-byte equivalence.
+Measurements reuse `internal/explaintest`'s `ExplainEnvelopeIn` across `force_custom_plan`, `force_generic_plan`, and warmed `auto` (`5` warmups), retaining full `Envelope` JSON (including load `SERIALIZE TEXT`/`BINARY` and observed `pg_prepared_statements` `GenericPlans`/`CustomPlans` counters).
+Each pending page transaction must execute one selection (`S<457`), at most 101 distinct selected candidates (`C<=101`, including hidden and lookahead), at most one set-oriented payload load (`H<=41*C`, zero loads at `C=0`), and total shared blocks `T<=4597`, with no unbounded complete/count read.
+Valid structural or budget violations record `FAIL`; incomplete, malformed, tampered, or replay-mismatched page, forbidden-read, or membership evidence records `UNKNOWN` and never catches a control.
+Background operations intersecting either nonce boundary remain in the capture, including their errors and ledger issues.
+Outside page transactions, only complete, side-effect-free reads can be replayed; background writes, row locks and side-effect functions remain recorded by id without being executed on the replay connection.
+Replay errors append `UNKNOWN` without discarding an earlier structural `FAIL`.
+`G1` confirms own generation `1` remains ready beside an unready later generation `2` with its own relation and `pending_membership_version()`.
+`G2` removes generation `1`'s committed ready marker (`ready=false`, `completed_at` null, on the same row, so its `tracking_active` stays and source writes keep passing the membership guard) and requires `503 PENDING_GENERATION_NOT_READY` with `Retry-After: 60`, one broker `WARNING` log line and one metric increment naming generation `1` per call, exact same-call byte-for-byte Dispatch v1 relay equality (including `answer_id` and `Retry-After`), and declared v2 `503` (never `502` or partial `200`).
+`G3` commits readiness again on that row, as the explicit runner does, in the same running broker process (verified by unchanged PID) and requires the next call to immediately use the bounded page with no restart and no unbounded read.
+An unmarked read over 100 candidates (including hidden candidates) must answer `409 PENDING_PAGING_REQUIRED`.
+`capture` shares this driver and then boots a brokerless Dispatch wrapper, which unsets only the two broker-client settings, to capture v1's `null`.
+Request tokens, cookies and raw process logs stay in the run's temporary directory; only a stack that never became ready leaves a sanitized copy of its startup output, below.
+HTTP response evidence retains a SHA-256 of the exact bytes and a record_id-only pending/items shape with continuation bytes redacted.
+The same-call v1 comparison uses raw bytes only in memory, retaining hashes and refusal bodies for its result.
+Capture retains exact owned-fixture SQL, bindings and database results for replay; authentication frames and BackendKeyData secrets are excluded.
+Evidence keeps record ids, counts, capture/replay reports, binary identities and predicate-redacted request lines as steps finish.
+Each scenario and positive-control run resets its own properties, replay manifest and startup record before boot; reusing its evidence directory cannot reuse an earlier verdict.
+The tie fixture fails unless all intended boundary rows share their timestamp, and its signed requests must still traverse completely.
+
+Each patch declares its scenario and causal assertions.
+A mutant is caught only after the stack booted, the corpus seeded and the scenario completed, with every declared failing assertion observed to fail and every declared passing assertion observed to pass.
+Boot, seed, capture, or replay failure is `UNKNOWN`, never a catch.
+Declared broker and Dispatch mutants cover `second-selection-batch`, `per-candidate-loading`, `short-page-dropped-continuation`, `newest-marker-keying`, `unready-legacy-fallback`, `readiness-cached-at-start` (initialized unready before `api.Register`), `undeclared-generation-503`, `default-101` (exercised at the 101 boundary), `legacy-truncate` (`must pass: unmarked-statements`), `honor-1000`, `cap-complete-method`, `count-before-refuse`, `skip-second-continuation`, and all four Dispatch telemetry controls (`no-fields`, `rows-one-short`, `continuation-left`, `single-unmarked-request`).
+A stack that never prints `dev-stack: ready.` leaves `stack-startup.json` in that run's evidence directory before its temporary directory is removed.
+It records whether dev-stack exited by itself (`exited`) or was stopped by SIGTERM after 180 s without readiness (`readiness-timeout`), the exit status `wait` observed for that one child, and the elapsed seconds.
+Its `output` is dev-stack's own output from before readiness, which includes the log of a process that exited during startup; no state, token or log file of the stack is copied.
+Each export, Authorization, cookie, bearer or credential-named setting line is replaced by a marker, and JWTs, URL user information, hex runs of 32 or more characters and runs of 24 or more that mix upper case, lower case and digits are redacted; `removed_lines` and `redacted_values` count both.
+The harness prints the same reason and the last 40 sanitized lines.
+Every mutant identity and declaration in `manifest.json`, including preconditions, must match the patch files in `testdata/pending-cap-mutants/` before any control stack boots.
+Every control scenario that runs statement assertions also loads the full shared history once; approval-only controls need no additional history load.
+Every mutant is compiled during `build`, not merely checked for patch application, with its retained build log printed on failure.
+The healthy positive controls require a scopeless token's 403 to remain pending and a dismiss POST to be skipped.
+`controls` and `proof-control --binaries DIR` also execute the adapter's fixed-C adjacent measurement controls (`S=456` passes/`S=457` fails, `H=41*C` passes/`H=41*C+1` fails), with one combined positive case, through the exact same `budget` predicate used for actual explicit and unmarked calls.
+`proof-control` checks the predicate's committed captured cases and replays any control lines saved under its evidence directory.
+`readers --inventory-source packages/envoy/internal/textcheck/pending_readers_test.go --required-commit SHA --evidence DIR` expands the single reader inventory into one evidence row per member.
+Supply the compatible-reader expansion's actual merge commit on main, not the stacked branch SHA (the merge queue squashes) and not the cap checkout's HEAD.
+`PENDING_READER_COMMIT` is an alternative to `--required-commit`; omitting both or giving no full SHA is usage, before any network read.
+`reader-source.json` retains that explicit source receipt, and every member records whether it exists at that source.
+Operator procedures retain their inventory reason, released source and actual traversal test instead of being called non-readers.
+`production --merge SHA --infra-merge SHA --evidence DIR` checks serving identities, the pinned broker rollout and the complete post-apply log window.
+Both require the deployment inputs listed by `--help`; no private deployment name is a default.
+`PENDING_APPLY_RECORD_PATH` is the deploy repository's apply-record reader, and `PENDING_INFRA_MERGE` selects an optional apply read for `readers`.
+Capture the pinned image externally, then bring the directory back unchanged:
+
+```bash
+bash packages/envoy/scripts/pending-cap-check.sh registry-capture \
+  --image "$PINNED_BROKER_IMAGE" --evidence "$TMPDIR/pending-registry"
+bash packages/envoy/scripts/pending-cap-check.sh readers \
+  --inventory-source "$PWD/packages/envoy/internal/textcheck/pending_readers_test.go" \
+  --required-commit "$COMPATIBLE_READER_MERGE_ON_MAIN" \
+  --registry-evidence "$TMPDIR/pending-registry" --evidence "$TMPDIR/pending-readers"
+bash packages/envoy/scripts/pending-cap-check.sh production \
+  --merge "$CAP_MERGE_ON_MAIN" --infra-merge "$BROKER_PIN_MERGE_ON_MAIN" \
+  --registry-evidence "$TMPDIR/pending-registry" --evidence "$TMPDIR/pending-production"
+```
+
+The receipt binds the exact image and digest to the raw manifest's sha256, capture time and the labels of every real platform; only `unknown/unknown` attestations are skipped.
+Every platform must name this repository's canonical public source and the same full revision.
+Only the pin digest and real platform descriptor digests qualify as serving images, never attestation digests.
+Without a receipt, a live caller with Docker can capture the same documents; with no Docker and no receipt, identity stays pending.
+Production additionally requires the Dispatch log namespace and container so the window cannot mix another deployment's traffic.
+It records the fleet observation at the health read, verifies rollout, then closes the interval at a later read time.
+Preserve the same production evidence directory across looks to reuse its first observed compatible fleet timestamp; no earlier timestamp is inferred.
+Old or unproved serving builds and empty or refused-only traffic remain pending; a proved reverted rollout or a selected 409 or bad 200 fails.
+`--from-captured DIR` reads `health.json`, `apply-record.txt`, `pin.txt`, `deployment.json` and a complete `pods.json`; registry documents come from `--registry-evidence` or `DIR/registry`.
+Production also reads `window.json` (`read_at`, `fleet_observed_at`) and `dispatch-lines.jsonl`.
+`observations.jsonl` records the exact argv, start and end times and exit status of each external or captured-document read; the registry's original capture time remains in its retained receipt.
+`pending-cap-check.test.sh` exercises these parsers and verdict precedence without a real stack; a stand-in dev-stack that exits, or stays unready, checks the retained startup evidence.
+Exit 0 means pass, 1 a failure, 2 usage and 3 pending or unread; failure takes precedence over pending.
+The relay predicate proves traversal only for a configured broker: brokerless v1's valid `200 null` has zero pages and is not a qualifying production traversal.
+
 ## hot-reads-check.sh
 
 Runs the retained actual-process drivers and validates captured production observations.
@@ -247,7 +360,7 @@ No released Dispatch serves the access/person or access/projects APIs; the proof
 
 Only `visibility/hidden-candidates` and `visibility/provider-refusal` use extra actual head/control broker processes with the existing `projectaccesstest` HTTP provider.
 The provider supplies synthetic project and person facts, never pending rows; each extra broker keeps the supplied executable identity, actual database, public audience and account authentication.
-The first row retains 151 newer hidden candidates and requires exact 100/100/51 visible pages and complete unmarked legacy responses, both without a state filter and with pending plus expired.
+The first row retains 151 newer hidden candidates and requires complete ordered visible traversal (permitting short or empty nonterminal one-batch pages) and unmarked `409 PENDING_PAGING_REQUIRED` responses with neither `pending` nor `next_after`, both without a state filter and with pending plus expired.
 The second row takes only the provider's project route down and starts a fresh process so its successful visibility cache cannot answer the refusal check.
 The production client refuses its kept hidden answer during that outage, so both explicit filter selections must answer `500 INTERNAL`, with neither pending rows nor a cursor.
 Both rows require an actual project-provider read and identify the synthetic dependency in their safe evidence.
@@ -368,10 +481,10 @@ The field explains an UNKNOWN run and never changes its verdict.
 | Control label | Required failures; every other named row must pass |
 | --- | --- |
 | `truncated-continuation` | Pending: `go-client/251`, `dispatch/v1`, `dispatch/v2`, browser fake/real ids-URLs and Needs-you, and installed Envoy Inbox. Skew: `new_new_new`, `new_then_old_complete`, their `dispatch/` counterparts, `later_failure`, `dispatch/later_failure` and `caller_cancellation`. |
-| `capped-legacy` | Pending: `legacy/complete`, `visibility/hidden-candidates` and browser `approval/100-151-current-once`. Skew: none; all rows must pass. |
+| `capped-legacy` | Pending: browser `approval/100-151-current-once`; unmarked overflow and visibility rows must pass because their bounded probe is independent of the capped `PendingForApprover`; skew: none, all rows must pass. |
 | `appended-mixed-prefix` | Skew: `new_then_old_complete` and `dispatch/new_then_old_complete`. Pending: none; all rows must pass. |
 
-The pending assertions cover 0/1/99/100/101/251 records, clamped/zero limits, timestamp ties, exact cursor/terminal scope, complete legacy answers, actual Go/v1/v2 readers, scoped private visibility and provider-failure refusal, fresh group-member/outsider paging, approver/state isolation, shell page-three membership, both marked guide procedures and listener refusal.
+The pending assertions cover 0/1/99/100/101/251 records, clamped/zero limits, timestamp ties, exact cursor/terminal scope, complete unmarked 200 answers through 100 and `409 PENDING_PAGING_REQUIRED` above 100 with neither `pending` nor `next_after` under both state selections, actual Go/v1/v2 readers, scoped private visibility and provider-failure refusal, fresh group-member/outsider paging, approver/state isolation, shell page-three membership, both marked guide procedures and listener refusal.
 The browser's required terminal event separately records fake and real exact IDs/URLs, Needs-you 251, the installed `dispatch` command's Inbox and the signed-in approval page's 100 buttons, current record once and 151 unshown.
 The approval counts are read with `settledValue` until two tuples agree, including a stable wrong tuple, so the capped-legacy control records a measured FAIL rather than a setup timeout.
 Skew separately requires old-complete without a cursor, head/head/head and head/base prefix replacement through both the Go client and actual Dispatch, a full terminal 100-row page, whole-read later failure and cancellation errors on the frozen canonical corpus.

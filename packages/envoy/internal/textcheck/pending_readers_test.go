@@ -41,11 +41,19 @@ var pendingReaderContracts = []callerRow{
 		files: pendingFiles("packages/envoy/internal/cipher/", `requests/machine_read.go api/handlers_ui_pending.go wire/wire.go api/routes_table.go`),
 		tests: []namedTest{
 			goTest("packages/envoy/internal/cipher/api", "TestThePendingListAnswersPagesOfAtMostOneHundred"),
+			goTest("packages/envoy/internal/cipher/api", "TestThePendingListDefaultsToAtMostOneHundred"),
+			goTest("packages/envoy/internal/cipher/api", "TestLegacyPendingCannotSilentlyTruncate"),
+			goTest("packages/envoy/internal/cipher/api", "TestExplicitPendingLimitCannotExceedOneHundred"),
 			goTest("packages/envoy/internal/cipher/api", "TestExplicitPendingPagesAndLegacyResponseRemainComplete"),
 			goTest("packages/envoy/internal/cipher/api", "TestPendingCursorKeepsApproverAndFilters"),
+			goTest("packages/envoy/internal/cipher/api", "TestUnmarkedPendingOverflowUsesOnlyTheBoundedProbe"),
+			goTest("packages/envoy/internal/cipher/api", "TestExplicitPendingCallsStayWithinTheirBudgets"),
+			goTest("packages/envoy/internal/cipher/api", "TestPendingReadsTheGenerationItsBuildReads"),
+			goTest("packages/envoy/internal/cipher/api", "TestPendingRefusesWithoutAReadyGeneration"),
+			goTest("packages/envoy/internal/cipher/api", "TestPendingUsesTheBoundedPageOnceTheGenerationCommits"),
 			goTest("packages/envoy/internal/cipher/requests", "TestTheNewQueriesAnswerWhatTodaysAnswer"),
 		},
-		why: "reader/producer: complete in-process method, unmarked complete route, and bounded explicit response; preserve visibility, state order and string terminal cursor",
+		why: "reader/producer: complete in-process method, unmarked route complete when its one batch selects fewer than 101 candidates and 409 PENDING_PAGING_REQUIRED otherwise, and bounded explicit response; preserve visibility, state order and string terminal cursor",
 	},
 	{
 		files: []string{"packages/envoy/internal/cipher/approval/page.go"},
@@ -61,9 +69,28 @@ var pendingReaderContracts = []callerRow{
 		why: "reader: explicit traversal; old complete answers replace accumulated prefixes; empty terminal cursors stop and later failures fail the whole read",
 	},
 	{
-		files: pendingFiles("packages/envoy/", `internal/dispatch/api/credential_requests.go internal/dispatch/api/route_api_v1_credential-requests+get.go internal/dispatch/api/route_api_v2_credential-requests+get.go internal/dispatch/api/v2_credentials.go cmd/dispatch/settings_test.go cmd/dispatch/settings_auth_test.go`),
-		tests: []namedTest{goTest("packages/envoy/cmd/dispatch", "TestPendingCredentialRelayKeepsTheCompleteList")},
-		why:   "reader/contract tests: v1 relays Client.Pending's complete answer, v2 retains its own paging over that answer, settings tests pin the actual broker query and brokerless null",
+		files: pendingFiles("packages/envoy/", `internal/dispatch/api/credential_requests.go internal/dispatch/api/route_api_v1_credential-requests+get.go internal/dispatch/api/route_api_v2_credential-requests+get.go internal/dispatch/api/v2_credentials.go internal/dispatch/api/pending_relay_test.go cmd/dispatch/settings_test.go cmd/dispatch/settings_auth_test.go`),
+		tests: []namedTest{
+			goTest("packages/envoy/cmd/dispatch", "TestPendingCredentialRelayKeepsTheCompleteList"),
+			goTest("packages/envoy/internal/dispatch/api", "TestPendingRelaysRecordActualTraversal"),
+		},
+		why: "reader/contract tests: v1 relays the complete answer and v2 pages over it; both record actual broker traversal on success and failure, and brokerless v1 records zero work beside null",
+	},
+	{
+		files: pendingFiles("scripts/e2e/", `pending-relay-predicate.sh lib/pending-relay-predicate.ts lib/pending-relay-predicate.test.ts`),
+		tests: []namedTest{
+			tsTest("scripts/e2e/lib/pending-relay-predicate.test.ts", "good_v1"),
+			tsTest("scripts/e2e/lib/pending-relay-predicate.test.ts", "legacy_409"),
+		},
+		why: "not a list reader: the saved predicate reads the two relays' request log lines from a file and calls no route; a 409 line fails, and a 200 line passes only with whole pending_rows, at least one pending_pages and pending_continuation_left=false",
+	},
+	{
+		files: pendingFiles("scripts/e2e/lib/testdata/pending-relay-predicate/", `README.md bad-type.jsonl bad-type.txt captured-cloud.jsonl captured-json.jsonl captured-text.txt cloud-json-payload-good-v1.json cloud-json-payload-legacy-409.jsonl cloud-text-payload-good-v1.json cloud-text-payload-legacy-409.jsonl continuation-left.jsonl continuation-left.txt dismiss.jsonl dismiss.txt field-absent.jsonl field-absent.txt fields-absent.jsonl fields-absent.txt legacy-409.jsonl legacy-409.txt no-pages.jsonl no-pages.txt old-fields.jsonl old-fields.txt pages-wrong.jsonl pages-wrong.txt real-predeploy-text-payload.json refused.jsonl refused.txt rows-one-short.jsonl rows-one-short.txt v2.jsonl v2.txt`),
+		why:   "test-only log fixtures: redacted real-handler renderings of one v1 relay request line, lines derived from them and Cloud Logging entries holding them, read by the predicate's cases; nothing here calls a route",
+	},
+	{
+		files: []string{"scripts/e2e/docs/pending-relay-predicate.md"},
+		why:   "predicate documentation: names the two relay routes whose request log lines pending-relay-predicate.sh reads, with no list-reading procedure",
 	},
 	{
 		files: pendingFiles("packages/envoy-client/src/", `dispatch-http.ts dispatch-commands/session.ts __tests__/dispatch-inbox.test.ts`),
@@ -99,7 +126,7 @@ var pendingReaderContracts = []callerRow{
 	},
 	{
 		files: pendingFiles("packages/envoy/internal/cipher/requests/", `approvers_test.go both_credentials_read_test.go broker_moved_test.go caller_gone_test.go edge_audience_test.go expired_listed_test.go groups_project_test.go groups_test.go judge_alone_test.go kept_member_kind_test.go kept_project_test.go list_rows_test.go machine_read_test.go machine_test.go moved_session_test.go person_pod_responsible_test.go pod_project_record_test.go profile_restricted_test.go project_access_test.go project_fact_age_test.go reason_cap_test.go reason_fan_out_test.go requesters_test.go responsible_project_test.go responsible_test.go restricted_approver_test.go signin_off_test.go sweeper_test.go`),
-		why:   "test-only readers: regression fixtures query the intentionally complete in-process method for visibility, state, responsibility, cancellation and ordering; none assembles transport pages or supplies a deployed reader",
+		why:   "test-only readers: regression fixtures query the intentionally complete in-process method or bounded unmarked probe for visibility, state, responsibility, cancellation and ordering; none assembles transport pages or supplies a deployed reader",
 	},
 	{
 		files: pendingFiles("packages/envoy/internal/cipher/api/", `account_google_test.go account_limit_test.go api_test.go approver_group_test.go bound_ended_test.go dispatch_signin_test.go edge_test.go ended_request_test.go expired_requests_test.go issuers_test.go judge_hold_test.go machine_logins_test.go other_issuer_test.go project_access_unavailable_test.go refusal_record_test.go request_approver_test.go request_owner_test.go request_responsible_test.go restricted_approver_test.go route_bound_stall_test.go route_bounds_test.go`),
@@ -136,7 +163,20 @@ var pendingReaderContracts = []callerRow{
 	{
 		files: pendingFiles("packages/envoy/cmd/cipherd/", `membership_process_scenarios_test.go membership_process_freshboot_test.go`),
 		tests: []namedTest{goTest("packages/envoy/cmd/cipherd", "TestCipherdMembershipMigrateProcess"), goTest("packages/envoy/cmd/cipherd", "TestCipherdMembershipFreshBootProcess")},
-		why:   "tagged actual-process membership-migrate driver: authoritative complete answers and bounded keyset pages across all filters; genuinely fresh serving boot, guarded-selection/unchanged-legacy trace, unready observability and same-PID activation; the separately labelled fresh-boot entrypoint proves only that component, never whole M4",
+		why:   "tagged actual-process membership-migrate driver: compares explicit keyset pages against the same-database complete in-process reader and authoritative SQL order across all state filters; on a genuinely fresh serving boot it verifies the typed unready-generation refusal on both route paths, its guarded-selection trace with no legacy statement and zero active-entry scans, unready observability, same-PID bounded activation and the 409 above 100; the separately labelled fresh-boot entrypoint proves only that component, never whole M4",
+	},
+	{
+		files: []string{"packages/envoy/cmd/cipherd/membership_process_fixture_test.go"},
+		tests: []namedTest{goTest("packages/envoy/cmd/cipherd", "TestCipherdMembershipMigrateProcess"), goTest("packages/envoy/cmd/cipherd", "TestCipherdPageAccountingProcess")},
+		why:   "tagged shared in-process complete reader (brokerOracleMachine) that the membership-migrate and page-accounting process drivers compare their explicit pages with; it calls Machine.PendingForApprover on the scenario's own database and reads no route",
+	},
+	{
+		files: []string{"packages/envoy/cmd/cipherd/README.md"},
+		tests: []namedTest{
+			goTest("packages/envoy/cmd/cipherd", "TestCipherdMembershipMigrateProcess"),
+			goTest("packages/envoy/cmd/cipherd", "TestMembershipDriverSmoke"),
+		},
+		why: "process-proof invocation documentation: describes the same-database complete-reader oracle, retained process inputs and causal controls; contains no independent executable pending-list client",
 	},
 	{
 		files: []string{"packages/envoy/internal/dispatch/cipher/client_test.go"},
@@ -180,16 +220,16 @@ var pendingReaderContracts = []callerRow{
 		why:   "not readers: SQL migration comments explain which pending-list query an index, dismissal, hold or responsibility column serves",
 	},
 	{
-		files: pendingFiles("packages/envoy/.changes/unreleased/", `INFRA-5943-Added-20261126-085740.yaml INFRA-6421-Fixed-20261128-174755.yaml pr4148-shared-request-responsible.yaml pr4195-pending-and-drain.yaml pr4374-expired-credential-requests.yaml pr4838-Fixed-20261121-131608.yaml pr8081-pending-pages.yaml`),
-		why:   "release-note artifacts: describe previous pending state/responsibility/refusal behavior, contain no executable list reader",
+		files: pendingFiles("packages/envoy/.changes/unreleased/", `INFRA-5943-Added-20261126-085740.yaml INFRA-6421-Fixed-20261128-174755.yaml INFRA-8218-Added-20261208-122417.yaml INFRA-8218-Changed-20261208-110010.yaml pr4148-shared-request-responsible.yaml pr4195-pending-and-drain.yaml pr4374-expired-credential-requests.yaml pr4838-Fixed-20261121-131608.yaml pr8081-pending-pages.yaml`),
+		why:   "release-note artifacts: describe earlier and current pending state/responsibility/refusal/paging behavior, including the bounded unmarked read's 409 PENDING_PAGING_REQUIRED and unready-generation 503 refusals, and the relays' request-line fields; contain no executable list reader",
 	},
 	{
 		files: pendingFiles("packages/contracts/.changes/unreleased/", `INFRA-5943-Added-20261126-113742.yaml pr6663-pending-request-ended.yaml`),
 		why:   "release-note artifacts: describe published pending row fields and route errors, not a reader or a query example",
 	},
 	{
-		files: []string{"docs/site/src/content/docs/broker/operate.md", "docs/solutions/testing/the-real-dispatch-stack-runs-inside-a-legion-pod-with-no-postgres-no-docker-and-no-root-INFRA-42.md"},
-		why:   "not executable readers: operational deadline/logging prose and a historical stack explanation name the pending routes without a list-reading procedure",
+		files: []string{"docs/site/src/content/docs/broker/operate.md", "docs/solutions/testing/the-real-dispatch-stack-runs-inside-a-legion-pod-with-no-postgres-no-docker-and-no-root-INFRA-42.md", "packages/envoy/cmd/dispatch/README.md"},
+		why:   "not executable readers: operational deadline/logging prose, a historical stack explanation and the access-log field reference name the pending routes without a list-reading procedure",
 	},
 	{
 		files: pendingFiles("packages/dispatch/e2e/", `fake-broker-helpers.ts broker-approval.e2e.ts`),
@@ -221,9 +261,11 @@ var pendingReaderContracts = []callerRow{
 		files: []string{"packages/envoy/internal/cipher/requests/pending_page.go"},
 		tests: []namedTest{
 			goTest("packages/envoy/internal/cipher/api", "TestPendingCursorKeepsApproverAndFilters"),
+			goTest("packages/envoy/internal/cipher/requests", "TestPendingProbeKeepsLenientVisibilityWithinOneBatch"),
+			goTest("packages/envoy/internal/cipher/requests", "TestPendingProbeCountsFallbackCutsWithinOneBatch"),
 			goTest("packages/envoy/internal/cipher/requests", "TestPendingPageAccountingStaysWithinApprovedBounds"),
 		},
-		why: "reader/producer: bounded keyset operation shares decoding and visibility with the complete in-process reader and refuses failed visibility reads",
+		why: "reader/producer: bounded keyset operation shares decoding and visibility with the complete in-process reader; explicit pages refuse failed visibility reads and keep selection/loading accounting within approved bounds, while the unmarked probe keeps the complete reader's per-row rules and fallback-cut counts within one batch",
 	},
 	{
 		files: pendingFiles("packages/envoy/internal/cipher/", `api/pending_page_test.go approval/page_test.go requests/frozen_corpus_test.go requests/membership_writers_test.go store/storetest/pending.go`),
@@ -236,13 +278,15 @@ var pendingReaderContracts = []callerRow{
 	{
 		files: []string{"packages/envoy/internal/cipher/requests/page_accounting_test.go"},
 		tests: []namedTest{goTest("packages/envoy/internal/cipher/requests", "TestPendingPageAccountingStaysWithinApprovedBounds")},
-		why:   "test-only page reader: captured SQL and bindings, independent complete-reader oracle and complete selection/loading envelope accounting over fixed one-times and tenfold populations",
+		why:   "test-only page reader: captured SQL and bindings from the real explicit page operation, independent complete-reader oracle (PendingForApprover), and complete selection/loading envelope accounting against approved bounds over fixed one-times and tenfold populations; it supplies no client",
 	},
 	{
-		files: pendingFiles("packages/envoy/internal/cipher/requests/", `plan_test.go baseline_queries_test.go`),
+		files: pendingFiles("packages/envoy/internal/cipher/requests/", `plan_test.go baseline_queries_test.go baseline_generated_test.go`),
 		tests: []namedTest{
 			goTest("packages/envoy/internal/cipher/requests", "TestReuseReadsWithinTheWholeCallAllowance"),
 			goTest("packages/envoy/internal/cipher/requests", "TestChangedReadsWithoutNewIndexesReadNoMoreBlocksThanTheMergeBase"),
+			goTest("packages/envoy/internal/cipher/requests", "TestLogicalReadEnvelopeIncludesEveryStatement"),
+			goTest("packages/envoy/internal/cipher/requests", "TestGeneratedBaselineLoadingFollowsSelectedSource"),
 		},
 		why: "test-only SQL readers: actual-source baseline selection and executed query/EXPLAIN comparisons, with whole-statement block bounds independent of protocol proof",
 	},
@@ -254,6 +298,22 @@ var pendingReaderContracts = []callerRow{
 		files: []string{"packages/envoy/cmd/cipher-refgen/routes_test.go"},
 		tests: []namedTest{goTest("packages/envoy/cmd/cipher-refgen", "TestThePendingReferenceNamesEveryPageParameter")},
 		why:   "test-only source reader: parses the real pending route for generated query-parameter documentation; the alias/cycle fixture calls no serving broker",
+	},
+	{
+		files: []string{"packages/envoy/scripts/pending-cap-check.sh", "packages/envoy/scripts/pending-cap-check.test.sh"},
+		tests: []namedTest{{where: "packages/envoy/scripts/pending-cap-check.test.sh", name: "captured pre-paging Dispatch is incompatible although its health route answered"}},
+		why:   "test-only process driver and deployment reader: traverses the disposable broker and complete Dispatch relays, reads the existing inventory, and judges recorded serving identities rather than supplying a separately deployed list client",
+	},
+	{
+		files: []string{
+			"packages/envoy/scripts/testdata/pending-cap-driver/evidence_test.go",
+			"packages/envoy/scripts/testdata/pending-cap-driver/service_test.go",
+		},
+		why: "test-only process-proof adapter: observes the supplied broker's actual HTTP responses and opt-in PostgreSQL capture, then replays captured statements for accounting; provides no independent deployed pending-list reader",
+	},
+	{
+		files: []string{"docs/site/src/content/docs/dispatch/running-dispatch.md"},
+		why:   "operator documentation: applies the shared request-line predicate locally and in production, with no pending-list curl procedure",
 	},
 }
 
@@ -320,6 +380,10 @@ var pendingWriterContracts = []callerRow{
 	{
 		files: []string{"packages/envoy/internal/cipher/store/storetest/pending.go::ClonePendingRecords::insert requests"},
 		why:   "test fixture only: inserts fresh synthetic request IDs for signed-corpus API, approval-page, query and actual-process held-read tests, copying visibility facts; the real process sweeper, not this fixture, ends the 1000 subscribed rows",
+	},
+	{
+		files: []string{"packages/envoy/internal/cipher/store/storetest/bulk_history.sql::SQL::insert requests"},
+		why:   "test fixture only: the Go plan tests and real-process harness run this one source to insert a million fresh, already-granted synthetic requests as decided history; updates, adopts, reuses and ends no existing held request",
 	},
 	{
 		files: []string{"packages/envoy/internal/cipher/store/migrations/0012_one_session_kind.up.sql::SQL::update enrollment owner", "packages/envoy/internal/cipher/store/migrations/0026_drop_vm_enrollment_kind.up.sql::SQL::update enrollment owner", "packages/envoy/internal/cipher/store/migrations/0026_drop_vm_enrollment_kind.up.sql::SQL::update requests"},
@@ -435,6 +499,19 @@ var pendingMembershipWriterContracts = []callerRow{
 		why:   "test-support writers in non-test Go: ClonePendingRecords inserts signed-corpus records and linked requests; insertApprovedCopy inserts chain-tamper copies and approved events, all through the installed maintenance triggers",
 	},
 	{
+		files: []string{
+			"packages/envoy/internal/cipher/store/storetest/bulk_history.sql::SQL::insert credential_requests #1",
+			"packages/envoy/internal/cipher/store/storetest/bulk_history.sql::SQL::insert requests #1",
+		},
+		why: "test-only bulk-history fixture: inserts one million expired historical credential records and fresh already-granted linked requests for the shared query-plan/process corpus; does not transition an existing request",
+	},
+	{
+		files: []string{
+			"packages/envoy/scripts/pending-cap-check.sh::SQL::update requests #1",
+		},
+		why: "test-only cap-driver deadline fixture: advances pending_expires_at so the real sweeper performs expiry; immutable credential timestamp and approver edits run offline in the adapter's BulkFixture",
+	},
+	{
 		files: []string{"packages/envoy/internal/cipher/enroll/enrolltest/enrolltest.go::InsertLiveGrant::insert requests #1"},
 		why:   "test-only non-membership fixture: inserts an already-granted request with no record_id to seed a live grant for identity replay; no credential record or membership anchor can be derived",
 	},
@@ -458,7 +535,7 @@ var repositoryPendingSources = sync.OnceValues(func() (pendingSourceScan, error)
 func TestEveryPendingReaderHasItsTraversalOrCompleteContractTest(t *testing.T) {
 	t.Parallel()
 	if t.Run("inventory_controls", testPendingReaderInventoryControls) {
-		t.Log("inventory controls passed: added Go caller, shell caller, TSX consumer and segmented v2 caller rejected as unclassified; deleted Go test and TSX title rejected; deleted caller rejected as stale")
+		t.Log("inventory controls passed: added full-method, page-only and probe-only Go callers, shell caller, TSX consumer and segmented v2 caller rejected as unclassified; deleted Go test and TSX title rejected; deleted caller rejected as stale")
 	}
 	scan, err := repositoryPendingSources()
 	if err != nil {
@@ -567,7 +644,7 @@ func pendingBehaviorExists(index *testIndex, test namedTest) bool {
 	return literals[subtest]
 }
 
-var pendingReference = regexp.MustCompile("PendingForApprover|PendingResponse|Client\\.Pending\\b|credentialPending|getCredentialPending|useCredentialRequests|setPendingCredentialRequests|FakePendingRequest|/v1/pending\\b|/credential-requests(?:[^A-Za-z0-9_/-]|$)|[\"'`]credential-requests[\"'`]\\s*\\]")
+var pendingReference = regexp.MustCompile("Pending(?:Page|Probe)?ForApprover|PendingResponse|Client\\.Pending\\b|credentialPending|getCredentialPending|useCredentialRequests|setPendingCredentialRequests|FakePendingRequest|/v1/pending\\b|/credential-requests(?:[^A-Za-z0-9_/-]|$)|[\"'`]credential-requests[\"'`]\\s*\\]")
 var pendingSQLWrite = regexp.MustCompile(`(?i)\b(update\s+|insert\s+into\s+|delete\s+from\s+)(?:only\s+)?(?:(?:"[^"]+"|[a-z_][a-z0-9_$]*)\s*\.\s*)?"?(credential_requests|requests|credential_request_events|credential_request_dismissals)\b"?`)
 var pendingEnrollmentWrite = regexp.MustCompile(`(?is)\bupdate\s+enrollments\s+set\s+([^;]*?)(?:\bwhere\b|\breturning\b|$)`)
 var pendingOwnerAssignment = regexp.MustCompile(`(?i)\b(owner|operator|subject|kind)\s*=`)
@@ -723,6 +800,8 @@ func testPendingReaderInventoryControls(t *testing.T) {
 	t.Helper()
 	for _, probe := range []struct{ file, text string }{
 		{"new.go", "package probe\nfunc read(m interface { PendingForApprover() }) { m.PendingForApprover() }\n"},
+		{"new_page.go", "package probe\nfunc read(m interface { PendingPageForApprover() }) { m.PendingPageForApprover() }\n"},
+		{"new_probe.go", "package probe\nfunc read(m interface { PendingProbeForApprover() }) { m.PendingProbeForApprover() }\n"},
 		{"new.sh", "curl \"$BROKER/v1/pending?limit=100\"\n"},
 		{"new.tsx", "export const Page = () => useCredentialRequests();\n"},
 		{"new.ts", "client.call([\"api\", \"v2\", \"credential-requests\"]);\n"},

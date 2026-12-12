@@ -789,22 +789,22 @@ func accountingCall(t *testing.T, f *accountingFixture, l *accountingList, mode 
 	sent := f.trace.take()
 	pageErr := err
 	if f.access.failErr != nil {
-		if err == nil || rows != nil || next != nil {
+		if err == nil || rows != nil || next != "" {
 			t.Errorf("visibility_failure_fails_the_page_and_records_raw_total: rows=%v next=%v err=%v; want error and no partial answer", rows, next, err)
 		}
-		t.Logf("assertion=visibility_failure_fails_the_page_and_records_raw_total rows_nil=%t next_nil=%t error=%v", rows == nil, next == nil, err)
+		t.Logf("assertion=visibility_failure_fails_the_page_and_records_raw_total rows_nil=%t next_empty=%t error=%v", rows == nil, next == "", err)
 	} else {
-		if err != nil || next == nil {
+		if err != nil {
 			t.Fatalf("%s %s actual page: next=%v err=%v", l.name, mode, next, err)
 		}
 		if !reflect.DeepEqual(rows, want.rows) && !(len(rows) == 0 && len(want.rows) == 0) {
 			t.Fatalf("%s %s page does not equal independent complete-reader oracle: got=%+v want=%+v batch=%v", l.name, mode, rows, want.rows, want.batch)
 		}
 		if want.next == nil {
-			if *next != "" {
+			if next != "" {
 				t.Fatal("short candidate batch must terminate")
 			}
-		} else if got, err := decodePendingCursor(*next, f.login, l.states); err != nil || got.ID != want.next.ID || !got.CreatedAt.Equal(want.next.CreatedAt) || got.Expired != want.next.Expired {
+		} else if got, err := decodePendingCursor(next, f.login, l.states); err != nil || got.ID != want.next.ID || !got.CreatedAt.Equal(want.next.CreatedAt) || got.Expired != want.next.Expired {
 			t.Fatalf("oracle continuation=%+v actual=%+v err=%v", want.next, got, err)
 		}
 	}
@@ -904,10 +904,7 @@ func accountingCall(t *testing.T, f *accountingFixture, l *accountingList, mode 
 			hidden++
 		}
 	}
-	continuation := ""
-	if next != nil {
-		continuation = *next
-	}
+	continuation := next
 	fanout := 1 + 1 + len(f.m.groupApprovers(f.login, true))
 	if mode == "default" {
 		t.Logf("%s/fresh C=%d S=%.0f H=%.0f T=%.0f approver_fanout=%d candidates=%v", label, c, freshS.SharedBlocks(), freshH.SharedBlocks(), freshS.SharedBlocks()+freshH.SharedBlocks(), fanout, ids)
@@ -1068,6 +1065,7 @@ func accountingControls(t *testing.T, f *accountingFixture, large bool) {
 	t.Helper()
 	// Exact boundary counts test the shared validator, not PostgreSQL plans.
 	// Keep these supplementary controls separate from the executed SQL controls.
+	// Selection boundaries keep C=2; C=0/no-loading controls remain separate.
 	t.Run("supplementary_numeric_boundaries", func(t *testing.T) {
 		for _, row := range []struct {
 			name   string
@@ -1077,6 +1075,10 @@ func accountingControls(t *testing.T, f *accountingFixture, large bool) {
 		}{
 			{"selection_below_ceiling", 0, 456, 0, false},
 			{"strict_selection_ceiling_457", 0, 457, 0, true},
+			{"selection_below_ceiling_C2", 2, 456, 0, false},
+			{"strict_selection_ceiling_457_C2", 2, 457, 0, true},
+			{"zero_candidates_no_loading", 0, 0, 0, false},
+			{"zero_candidates_with_loading", 0, 0, 1, true},
 			{"loading_at_allowance_C1", 1, 0, 41, false},
 			{"strict_loading_allowance_41C_plus_1_C1", 1, 0, 42, true},
 			{"loading_at_allowance_C2", 2, 0, 82, false},
@@ -1098,7 +1100,7 @@ func accountingControls(t *testing.T, f *accountingFixture, large bool) {
 	l := accountingOracle(t, f.m, f.login, "negative-control", PendingStates{Expired: true})
 	selection := explaintest.Statement{
 		SQL:  pendingSelections[pendingSelectionShape{states: l.states}],
-		Args: []any{pendingIdentities(f.login, f.m.groupApprovers(f.login, true)), 4},
+		Args: []any{pendingIdentities(f.login, f.m.groupApprovers(f.login, true)), 4, store.PendingMembershipGeneration},
 	}
 	want := l.derive(pendingKey{}, 3).batch
 	if len(want) != 4 {
@@ -1192,7 +1194,7 @@ func accountingControls(t *testing.T, f *accountingFixture, large bool) {
 				t.Fatal(err)
 			}
 		}
-		statement := explaintest.Statement{SQL: selection.SQL, Args: []any{selection.Args[0], 101}}
+		statement := explaintest.Statement{SQL: selection.SQL, Args: []any{selection.Args[0], 101, store.PendingMembershipGeneration}}
 		control := explaintest.ExplainEnvelopeIn(t, t.Context(), tx, statement, "force_custom_plan", "none", 0)
 		accountingLog(t, f.condition+"/negative-control/dropped_membership_indexes", "selection", statement, control)
 		if large {
@@ -1297,6 +1299,8 @@ func accountingFutureDeadlines(t *testing.T, f *accountingFixture) {
 				if shape.key.ID != "" {
 					statement.Args = append(statement.Args, shape.key.CreatedAt, shape.key.ID)
 				}
+				// The generation this build reads is the selection's last parameter.
+				statement.Args = append(statement.Args, store.PendingMembershipGeneration)
 				statements = append(statements, statement)
 				e := explaintest.ExplainEnvelopeIn(t, t.Context(), tx, statement, accountingMode(mode), "none", warmups)
 				before = append(before, e)

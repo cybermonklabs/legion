@@ -1,0 +1,71 @@
+{
+  "image": "ghcr.io/cybermonklabs/legion/envoy@sha256:fcd2cac3e4aa7f6e8c5accd95fa51082c61cef2f37f8293d17d05ba3d9237fda",
+  "manifest_sha256": "fcd2cac3e4aa7f6e8c5accd95fa51082c61cef2f37f8293d17d05ba3d9237fda",
+  "captured_at": "2026-12-08T14:09:26Z",
+  "manifest": {
+    "schemaVersion": 2,
+    "mediaType": "application/vnd.oci.image.index.v1+json",
+    "manifests": [
+      {
+        "mediaType": "application/vnd.oci.image.manifest.v1+json",
+        "digest": "sha256:d397c0cab7d724335b74a4842e40697e734ff0e114522915e11ff032f49d1ec7",
+        "size": 2019,
+        "platform": {
+          "architecture": "amd64",
+          "os": "linux"
+        }
+      },
+      {
+        "mediaType": "application/vnd.oci.image.manifest.v1+json",
+        "digest": "sha256:617f686660bd51e9431b6c04d6bac47b901d7ecf47b7b55d755c462739a94de9",
+        "size": 837,
+        "annotations": {
+          "vnd.docker.reference.digest": "sha256:d397c0cab7d724335b74a4842e40697e734ff0e114522915e11ff032f49d1ec7",
+          "vnd.docker.reference.type": "attestation-manifest"
+        },
+        "platform": {
+          "architecture": "unknown",
+          "os": "unknown"
+        }
+      },
+      {
+        "mediaType": "application/vnd.oci.image.manifest.v1+json",
+        "digest": "sha256:6027362ac5906b2861201f0899c08bb3c11ecaa2aa28567c0d92253d5bca2e08",
+        "size": 2019,
+        "platform": {
+          "architecture": "arm64",
+          "os": "linux"
+        }
+      },
+      {
+        "mediaType": "application/vnd.oci.image.manifest.v1+json",
+        "digest": "sha256:baaba99d5236fad3e28c4506f9ff12279643ec310d5599c4e2e41659289e97b8",
+        "size": 837,
+        "annotations": {
+          "vnd.docker.reference.digest": "sha256:6027362ac5906b2861201f0899c08bb3c11ecaa2aa28567c0d92253d5bca2e08",
+          "vnd.docker.reference.type": "attestation-manifest"
+        },
+        "platform": {
+          "architecture": "unknown",
+          "os": "unknown"
+        }
+      }
+    ]
+  },
+  "platforms": [
+    {
+      "platform": "linux/amd64",
+      "labels": {
+        "org.opencontainers.image.revision": "60bb598af71ecac915c7eefcfc01cb997814a031",
+        "org.opencontainers.image.source": "https://github.com/cybermonklabs/legion"
+      }
+    },
+    {
+      "platform": "linux/arm64",
+      "labels": {
+        "org.opencontainers.image.revision": "60bb598af71ecac915c7eefcfc01cb997814a031",
+        "org.opencontainers.image.source": "https://github.com/cybermonklabs/legion"
+      }
+    }
+  ]
+}

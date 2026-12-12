@@ -35,7 +35,10 @@ import (
 
 // Direct clients and capture use the stack's database without pgxpool-only keys
 // or TLS. Keep every other query pair's bytes, since pgx reads '+' literally.
-func pageAccountingDSN(t testing.TB, dsn string) string {
+// A nonempty name replaces application_name, the name pg_stat_activity shows for
+// each connection: the visibility stand counts only page-accounting-reader's
+// open transactions, so the oracle connects under a name of its own.
+func pageAccountingDSN(t testing.TB, dsn, name string) string {
 	t.Helper()
 	u, err := url.Parse(dsn)
 	if err != nil {
@@ -53,9 +56,12 @@ func pageAccountingDSN(t testing.TB, dsn string) string {
 	for _, pair := range strings.Split(u.RawQuery, "&") {
 		key, _, _ := strings.Cut(pair, "=")
 		key, _ = url.PathUnescape(key)
-		if pair != "" && !strings.HasPrefix(key, "pool_") && key != "sslmode" {
+		if pair != "" && !strings.HasPrefix(key, "pool_") && key != "sslmode" && (name == "" || key != "application_name") {
 			kept = append(kept, pair)
 		}
+	}
+	if name != "" {
+		kept = append(kept, "application_name="+url.QueryEscape(name))
 	}
 	u.RawQuery = strings.Join(append(kept, "sslmode=disable"), "&")
 	return u.String()
@@ -78,7 +84,7 @@ func TestPageAccountingDSN(t *testing.T) {
 			const retained = "application_name=page-accounting&options=-c%20statement_timeout%3D5000"
 			dsn := "postgres://broker:password@" + row.host + "/owned?" + retained + "&pool_max_conns=4&pool_max_conns=8&pool_min_conns=1&pool_max_conn_lifetime=1m&po%6Fl_future_setting=1&sslmode=require"
 			want := "postgres://broker:password@" + row.want + "/owned?" + retained + "&sslmode=disable"
-			if got := pageAccountingDSN(t, dsn); got != want {
+			if got := pageAccountingDSN(t, dsn, ""); got != want {
 				t.Fatalf("normalized fixture DSN=%q want %q", got, want)
 			}
 		})
@@ -86,8 +92,15 @@ func TestPageAccountingDSN(t *testing.T) {
 	t.Run("default_sslmode", func(t *testing.T) {
 		const dsn = "postgres://broker@localhost/owned"
 		const want = "postgres://broker@127.0.0.1/owned?sslmode=disable"
-		if got := pageAccountingDSN(t, dsn); got != want {
+		if got := pageAccountingDSN(t, dsn, ""); got != want {
 			t.Fatalf("normalized fixture DSN=%q want %q", got, want)
+		}
+	})
+	t.Run("application_name_replaced", func(t *testing.T) {
+		const dsn = "postgres://broker@localhost:5433/owned?application_name=page-accounting&options=-c%20statement_timeout%3D5000&pool_max_conns=4"
+		const want = "postgres://broker@127.0.0.1:5433/owned?options=-c%20statement_timeout%3D5000&application_name=page-accounting-oracle&sslmode=disable"
+		if got := pageAccountingDSN(t, dsn, "page-accounting-oracle"); got != want {
+			t.Fatalf("named fixture DSN=%q want %q", got, want)
 		}
 	})
 }

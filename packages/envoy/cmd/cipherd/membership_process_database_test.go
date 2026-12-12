@@ -385,13 +385,14 @@ func (p *membershipProxy) serve(client net.Conn) {
 				return 0
 			}
 			class = membershipClass(sql)
-			if class == "page_selection" && len(m.Parameters) == 2 {
+			if class == "page_selection" && len(m.Parameters) == 3 {
 				var identities []string
-				var size int64
+				var size, generation int64
 				if types.Scan(pgtype.TextArrayOID, format(0), m.Parameters[0], &identities) == nil &&
-					types.Scan(pgtype.Int8OID, format(1), m.Parameters[1], &size) == nil {
+					types.Scan(pgtype.Int8OID, format(1), m.Parameters[1], &size) == nil &&
+					types.Scan(pgtype.Int8OID, format(2), m.Parameters[2], &generation) == nil {
 					p.mu.Lock()
-					p.selectorArgs = []any{identities, size}
+					p.selectorArgs = []any{identities, size, generation}
 					p.mu.Unlock()
 				}
 			}

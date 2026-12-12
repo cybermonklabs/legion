@@ -2322,7 +2322,9 @@ func membershipActiveDeleteRightsRollback(t *testing.T, r *membershipRig) {
 	r.requireEqual(t, "after the restricted writer's committed ending")
 }
 
-func TestPendingMembershipFreshBootAnswersCompleteUntilSplitActivation(t *testing.T) {
+// Until the split activates, a fresh boot's explicit page is refused for the generation this build
+// reads and reads no list, while the complete in-process reader keeps the complete membership.
+func TestPendingMembershipFreshBootRefusesPagesUntilSplitActivation(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
 	st, err := store.Open(ctx, storetest.DatabaseURL(t))
@@ -2351,9 +2353,14 @@ func TestPendingMembershipFreshBootAnswersCompleteUntilSplitActivation(t *testin
 				t.Fatal(err)
 			}
 		}
-		complete, next, err := m.PendingPageForApprover(ctx, fixtureOperator, PendingStates{}, 100, "")
-		if err != nil || next != nil || len(complete) != len(want) {
-			t.Fatalf("unready attempt %d: rows=%d next=%v error=%v, want complete 251 rows and nil continuation", attempt, len(complete), next, err)
+		page, next, err := m.PendingPageForApprover(ctx, fixtureOperator, PendingStates{}, 100, "")
+		var notReady PendingGenerationNotReady
+		if !errors.As(err, &notReady) || notReady.Generation != store.PendingMembershipGeneration || page != nil || next != "" {
+			t.Fatalf("unready attempt %d: rows=%d next=%q error=%v, want PendingGenerationNotReady for generation %d with no page or continuation", attempt, len(page), next, err, store.PendingMembershipGeneration)
+		}
+		complete, err := m.PendingForApprover(ctx, fixtureOperator, PendingStates{})
+		if err != nil || len(complete) != len(want) {
+			t.Fatalf("unready attempt %d: complete reader rows=%d error=%v, want complete 251 rows", attempt, len(complete), err)
 		}
 		got := make([]string, len(complete))
 		for i, row := range complete {
@@ -2361,23 +2368,23 @@ func TestPendingMembershipFreshBootAnswersCompleteUntilSplitActivation(t *testin
 		}
 		slices.Sort(got)
 		if !slices.Equal(got, slices.Sorted(slices.Values(want))) {
-			t.Fatal("unready fallback changed complete membership")
+			t.Fatal("unready generation changed complete membership")
 		}
 	}
 	if records := logged.Records(); len(records) != 2 || records[0].Level != slog.LevelWarn || records[1].Level != slog.LevelWarn {
-		t.Fatalf("unready fallback WARN records=%v, want one per call", records)
+		t.Fatalf("unready refusal WARN records=%v, want one per refused page", records)
 	}
 	scrape := httptest.NewRecorder()
 	registry.Handler().ServeHTTP(scrape, httptest.NewRequest(http.MethodGet, "/metrics", nil))
 	if !strings.Contains(scrape.Body.String(), "broker_pending_generation_unready_total{generation=\"2\"} 2\n") {
-		t.Fatalf("unready fallback did not count the reader's unready generation: %s", scrape.Body.String())
+		t.Fatalf("unready refusal did not count the reader's unready generation: %s", scrape.Body.String())
 	}
 	if report, err := st.MigrateAll(ctx); err != nil || !report.Ready || report.Generation != 2 {
 		t.Fatalf("split initialization report=%+v error=%v", report, err)
 	}
 	page, next, err := m.PendingPageForApprover(ctx, fixtureOperator, PendingStates{}, 100, "")
-	if err != nil || len(page) != 100 || next == nil || *next == "" {
-		t.Fatalf("same machine after activation: rows=%d next=%v error=%v", len(page), next, err)
+	if err != nil || len(page) != 100 || next == "" {
+		t.Fatalf("same machine after activation: rows=%d next=%q error=%v", len(page), next, err)
 	}
 	for i, row := range page {
 		if row.RecordID != want[i] {
@@ -2385,13 +2392,13 @@ func TestPendingMembershipFreshBootAnswersCompleteUntilSplitActivation(t *testin
 		}
 	}
 	if len(logged.Records()) != 2 {
-		t.Fatal("the initialized reader logged another fallback")
+		t.Fatal("the initialized reader logged another refusal")
 	}
 }
 
-// A fresh serving boot's explicit read of an empty list sends only its read-only transaction, the one
-// selection that reads the generation guard, and the unchanged legacy complete statement: no
-// readiness or schema query and no loading. After the explicit phase the same Machine's read sends
+// A fresh serving boot's explicit read of an empty list sends only its read-only transaction and the
+// one selection that reads the generation guard, and is refused: no readiness or schema query, no
+// loading and no legacy complete statement. After the explicit phase the same Machine's read sends
 // that selection alone and ends the empty list with an empty continuation.
 func TestPendingMembershipFreshBootEmptyAnswersSendNoExtraStatement(t *testing.T) {
 	t.Parallel()
@@ -2406,21 +2413,18 @@ func TestPendingMembershipFreshBootEmptyAnswersSendNoExtraStatement(t *testing.T
 	}
 	m, _, _, _ := newAppFixtureOn(t, st)
 	m.Log = slog.New(&logtest.Recorder{})
-	read := func(label string, states PendingStates, then ...string) ([]PendingSummary, *string) {
+	read := func(label string, states PendingStates) ([]PendingSummary, string, error) {
 		t.Helper()
 		trace := &accountingTracer{active: map[uint32]bool{}}
 		restore := accountingTracePool(t, m, "default", trace)
 		rows, next, err := m.PendingPageForApprover(ctx, fixtureOperator, states, 100, "")
 		sent := trace.take()
 		restore()
-		if err != nil {
-			t.Fatalf("%s: %v", label, err)
-		}
 		got := make([]string, len(sent))
 		for i, s := range sent {
 			got[i] = s.SQL
 		}
-		want := append([]string{"begin", pendingSelections[pendingSelectionShape{states: states}], "commit"}, then...)
+		want := []string{"begin", pendingSelections[pendingSelectionShape{states: states}], "commit"}
 		same := len(got) == len(want)
 		for i := 0; same && i < len(want); i++ {
 			same = got[i] == want[i] || i == 0 && strings.HasPrefix(got[i], "begin ")
@@ -2428,23 +2432,21 @@ func TestPendingMembershipFreshBootEmptyAnswersSendNoExtraStatement(t *testing.T
 		if !same {
 			t.Fatalf("%s sent %q, want %q", label, got, want)
 		}
-		return rows, next
+		return rows, next, err
 	}
 	for _, list := range accountingLists {
-		legacy := pendingForApproverQuery
-		if list.states != (PendingStates{}) {
-			legacy = pendingOrExpiredForApproverQuery
-		}
-		if rows, next := read(list.name+" before activation", list.states, legacy); len(rows) != 0 || next != nil {
-			t.Fatalf("%s before activation: rows=%d next=%v, want the empty legacy complete answer", list.name, len(rows), next)
+		rows, next, err := read(list.name+" before activation", list.states)
+		var notReady PendingGenerationNotReady
+		if !errors.As(err, &notReady) || notReady.Generation != store.PendingMembershipGeneration || rows != nil || next != "" {
+			t.Fatalf("%s before activation: rows=%d next=%q error=%v, want PendingGenerationNotReady with no page or continuation", list.name, len(rows), next, err)
 		}
 	}
 	if report, err := st.MigrateAll(ctx); err != nil || !report.Ready || report.Generation != 2 {
 		t.Fatalf("split initialization report=%+v error=%v", report, err)
 	}
 	for _, list := range accountingLists {
-		if rows, next := read(list.name+" after activation", list.states); len(rows) != 0 || next == nil || *next != "" {
-			t.Fatalf("%s after activation: rows=%d next=%v, want an empty terminal page", list.name, len(rows), next)
+		if rows, next, err := read(list.name+" after activation", list.states); err != nil || len(rows) != 0 || next != "" {
+			t.Fatalf("%s after activation: rows=%d next=%q error=%v, want an empty terminal page", list.name, len(rows), next, err)
 		}
 	}
 }
@@ -2457,16 +2459,16 @@ func membershipReadyMissingActiveSchema(t *testing.T, r *membershipRig) {
 	r.exec(t, `alter table pending_membership_entries rename to missing_active_entries`)
 	page, next, err := r.m.PendingPageForApprover(ctx, fixtureOperator, PendingStates{}, 100, "")
 	var pgErr *pgconn.PgError
-	if !errors.As(err, &pgErr) || pgErr.Code != "42P01" || page != nil || next != nil {
-		t.Fatalf("ready generation with missing active schema returned rows=%d next=%v error=%v; want SQLSTATE 42P01 with no page, cursor or legacy fallback", len(page), next, err)
+	if !errors.As(err, &pgErr) || pgErr.Code != "42P01" || page != nil || next != "" {
+		t.Fatalf("ready generation with missing active schema returned rows=%d next=%q error=%v; want SQLSTATE 42P01 with no page, cursor or refusal", len(page), next, err)
 	}
 	if len(logged.Records()) != 0 {
-		t.Fatal("missing schema in a completed generation was mislabeled as an unready fallback")
+		t.Fatal("missing schema in a completed generation was mislabeled as an unready refusal")
 	}
 	r.exec(t, `alter table missing_active_entries rename to pending_membership_entries`)
 	page, next, err = r.m.PendingPageForApprover(ctx, fixtureOperator, PendingStates{}, 100, "")
-	if err != nil || len(page) != 1 || page[0].RecordID != *req.RecordID || next == nil || *next != "" {
-		t.Fatalf("restored ready generation returned rows=%d next=%v error=%v", len(page), next, err)
+	if err != nil || len(page) != 1 || page[0].RecordID != *req.RecordID || next != "" {
+		t.Fatalf("restored ready generation returned rows=%d next=%q error=%v", len(page), next, err)
 	}
 }
 
@@ -2479,21 +2481,26 @@ func membershipCurrentGenerationUnready(t *testing.T, r *membershipRig) {
 			values(1,true,true,true,true,true,now());
 		update pending_membership_generations set ready=false where generation=2;
 		update pending_membership_entries set stored_pending=null`)
-	complete, next, err := r.m.PendingPageForApprover(ctx, fixtureOperator, PendingStates{}, 100, "")
-	if err != nil || next != nil || len(complete) != 1 || complete[0].RecordID != *req.RecordID {
-		t.Fatalf("current generation 2 unready with old ready 1 returned rows=%d next=%v error=%v; want the complete legacy answer", len(complete), next, err)
+	page, next, err := r.m.PendingPageForApprover(ctx, fixtureOperator, PendingStates{}, 100, "")
+	var notReady PendingGenerationNotReady
+	if !errors.As(err, &notReady) || notReady.Generation != store.PendingMembershipGeneration || page != nil || next != "" {
+		t.Fatalf("current generation 2 unready with old ready 1 returned rows=%d next=%q error=%v; want PendingGenerationNotReady for generation %d", len(page), next, err, store.PendingMembershipGeneration)
+	}
+	complete, err := r.m.PendingForApprover(ctx, fixtureOperator, PendingStates{})
+	if err != nil || len(complete) != 1 || complete[0].RecordID != *req.RecordID {
+		t.Fatalf("current generation 2 unready: complete reader rows=%d error=%v; want the one request", len(complete), err)
 	}
 	records := logged.Records()
 	if len(records) != 1 || records[0].Level != slog.LevelWarn {
-		t.Fatalf("current-generation fallback WARN records=%v", records)
+		t.Fatalf("current-generation refusal WARN records=%v", records)
 	}
 	r.exec(t, `select pending_membership_refresh($1)`, *req.RecordID)
 	r.migrate(t)
-	page, next, err := r.m.PendingPageForApprover(ctx, fixtureOperator, PendingStates{}, 100, "")
-	if err != nil || len(page) != 1 || page[0].RecordID != *req.RecordID || next == nil || *next != "" {
-		t.Fatalf("same machine after real generation 2 activation returned rows=%d next=%v error=%v", len(page), next, err)
+	page, next, err = r.m.PendingPageForApprover(ctx, fixtureOperator, PendingStates{}, 100, "")
+	if err != nil || len(page) != 1 || page[0].RecordID != *req.RecordID || next != "" {
+		t.Fatalf("same machine after real generation 2 activation returned rows=%d next=%q error=%v", len(page), next, err)
 	}
 	if len(logged.Records()) != 1 {
-		t.Fatal("real generation 2 activation kept using the legacy fallback")
+		t.Fatal("real generation 2 activation kept refusing")
 	}
 }

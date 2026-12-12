@@ -14,6 +14,15 @@
 // query's as_of, or cut=token for the cut of the caller's read-only token. A request served at
 // no cut carries no cut field. The line never carries the time of the cut.
 //
+// A relay of the secrets broker's pending list records what it read of the broker
+// (NotePendingTraversal): pending_rows, the rows of every broker page it read and decoded, an
+// explicit prefix that an older broker's complete answer replaced included, so neither a count of
+// unique ids nor of the rows it answered; pending_pages, the broker pages it read and decoded;
+// and pending_continuation_left, true where the last of those pages named a continuation the
+// relay did not follow, because the page after it failed or the request ended. They are two
+// counts and a flag, and carry no id, no login and no part of a body. A request that noted them
+// carries all three, zeros included, after the four timings; one that noted nothing carries none.
+//
 // A signed-in person's successful Inbox request names what it did there: how many threads it
 // dismissed (NoteInboxDismissed), the state and the page of a replies read (NoteInboxState,
 // NoteInboxPage), and how many rows of an Inbox read carry an approval gate or quote document text
@@ -152,6 +161,8 @@ type recorder struct {
 	closedByClient bool
 	// cut is where the request's cut came from (NoteCut).
 	cut CutSource
+	// pending is what a relay of the broker's pending list read (NotePendingTraversal).
+	pending pendingTraversal
 	// timing is what the request spent waiting on others (TimingOf), added from any goroutine.
 	timing Timing
 	// The Inbox fields (NoteInboxDismissed and the setters beside it). Each count has a set flag
@@ -160,6 +171,14 @@ type recorder struct {
 	inboxDismissedSet, inboxGatedSet, inboxQuotedSet bool
 	inboxState                                       InboxState
 	inboxPage                                        InboxPage
+}
+
+// pendingTraversal is what a relay of the broker's pending list read: noted says the request
+// noted it, so a line writes a noted zero and a line that noted nothing carries none of it.
+type pendingTraversal struct {
+	noted            bool
+	rows, pages      int
+	continuationLeft bool
 }
 
 // Timing is what a request's line counts of the time the request spent waiting on others, so an
@@ -580,6 +599,23 @@ func NoteCut(ctx context.Context, source CutSource) {
 	rec.mu.Unlock()
 }
 
+// NotePendingTraversal records on its request's line what a relay of the broker's pending list
+// read: rows, the rows of every broker page it read and decoded, an explicit prefix that an older
+// broker's complete answer replaced included, as pending_rows; pages, the broker pages it read
+// and decoded, as pending_pages; and continuationLeft, whether the last of them named a
+// continuation it did not follow, as pending_continuation_left. The line writes all three once
+// noted, zeros and false included; a later call replaces the earlier. A context with no recorder,
+// or one Detached masks, does nothing.
+func NotePendingTraversal(ctx context.Context, rows, pages int, continuationLeft bool) {
+	rec, _ := ctx.Value(callerKey{}).(*recorder)
+	if rec == nil {
+		return
+	}
+	rec.mu.Lock()
+	rec.pending = pendingTraversal{noted: true, rows: rows, pages: pages, continuationLeft: continuationLeft}
+	rec.mu.Unlock()
+}
+
 // NoteInboxDismissed records how many Inbox threads its request dismissed, as inbox_dismissed; 0
 // is written, and a later call replaces the earlier. The line names it only on a signed-in
 // person's successful request.
@@ -758,7 +794,7 @@ func (rec *recorder) write(r *http.Request, address string, elapsed time.Duratio
 	envelopeID, storedAt, elapsedMs := rec.envoyEnvelopeID, rec.envoyStoredAt, rec.pluginReceiptAcceptMS
 	uploadArtifactID, uploadArtifactVersion := rec.uploadArtifactID, rec.uploadArtifactVersion
 	directMessageID, liveViewMessage := rec.directMessageID, rec.liveViewMessage
-	cut := rec.cut
+	cut, pending := rec.cut, rec.pending
 	inboxDismissed, inboxDismissedSet := rec.inboxDismissed, rec.inboxDismissedSet
 	inboxState, inboxPage := rec.inboxState, rec.inboxPage
 	inboxGated, inboxGatedSet := rec.inboxGated, rec.inboxGatedSet
@@ -822,6 +858,9 @@ func (rec *recorder) write(r *http.Request, address string, elapsed time.Duratio
 	}
 	if word := cut.word(); word != "" {
 		attrs = append(attrs, "cut", word)
+	}
+	if pending.noted {
+		attrs = append(attrs, "pending_rows", pending.rows, "pending_pages", pending.pages, "pending_continuation_left", pending.continuationLeft)
 	}
 	if build := pageBuild(rec.route, r); build != "" {
 		attrs = append(attrs, "web_build", Clip(build))

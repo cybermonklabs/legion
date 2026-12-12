@@ -28,7 +28,7 @@ import (
 
 func (s *pageAccountingSuite) reader(t *testing.T) {
 	t.Helper()
-	captureDSN := pageAccountingDSN(t, s.dsn)
+	captureDSN := pageAccountingDSN(t, s.dsn, "")
 	u, err := url.Parse(captureDSN)
 	if err != nil {
 		t.Fatal("invalid owned capture database URL")
@@ -453,7 +453,7 @@ create table page_accounting_lease_intent as select id,lease_expires_at,revoked_
 			peerPID, blockers = s.awaitPeerExpiry(t)
 			s.refuseBlockedPeerQuiescence(t, peerPID, blockers)
 			for _, kind := range []string{"request", "machine_login"} {
-				raw, err := s.relay.URL(pageAccountingDSN(t, s.dsn))
+				raw, err := s.relay.URL(pageAccountingDSN(t, s.dsn, ""))
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -575,7 +575,7 @@ type pageAccountingExpiryActor struct {
 
 func pageAccountingStartExpiry(t *testing.T, dsn, kind string) pageAccountingExpiryActor {
 	t.Helper()
-	u, err := url.Parse(pageAccountingDSN(t, dsn))
+	u, err := url.Parse(pageAccountingDSN(t, dsn, ""))
 	if err != nil {
 		t.Fatal(err)
 	}

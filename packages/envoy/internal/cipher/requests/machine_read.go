@@ -2230,9 +2230,10 @@ const pendingStatesFilter = pendingListFrom + `(
 
 const pendingOrExpiredForApproverQuery = pendingStatesFilter + ` order by s.state = 'expired', cr.created_at desc`
 
-// PendingForApprover lists the credential-request records — of either kind — that approver is
-// asked to decide, and the states they are in: GET /v1/pending's exact contract, which Dispatch
-// relays to each person's Inbox. Which records it lists is what states asks for: with no state,
+// PendingForApprover is the complete in-process operation the approval page reads: it lists the
+// credential-request records — of either kind — that approver is asked to decide, and the states
+// they are in. GET /v1/pending reads bounded pages instead (PendingPageForApprover and
+// PendingProbeForApprover). Which records it lists is what states asks for: with no state,
 // every record still pending by what is stored, newest first (pendingForApproverQuery); with
 // states, the records a decision may still settle and the expired records nobody has dismissed,
 // as states asks, the pending ones first (pendingOrExpiredForApproverQuery). Either way each row
@@ -2289,10 +2290,12 @@ func (m *Machine) PendingForApprover(ctx context.Context, approver string, state
 
 // pendingRows shares record decoding and visibility with bounded pages. A page's
 // loading statement uses scan's snapshot and commits it before visibility calls.
-// Explicit pages fail a visibility read rather than turn it into a false end.
+// A strict scan, an explicit page's, fails a visibility read rather than turn it
+// into a false end; every other list leaves that row out and lists the rest.
 func (m *Machine) pendingRows(ctx context.Context, login string, states PendingStates, query string, args []any, scan *pendingScan) ([]PendingSummary, error) {
 	approver := login
 	byState := states != (PendingStates{})
+	strict := scan != nil && scan.strict
 	read := m.Store.Pool.Query
 	if scan != nil {
 		read = scan.tx.Query
@@ -2359,7 +2362,7 @@ func (m *Machine) pendingRows(ctx context.Context, login string, states PendingS
 	// nothing.
 	approves := true
 	if slices.ContainsFunc(reads, func(s seen) bool { return s.approverRow }) {
-		if scan == nil {
+		if !strict {
 			approves = m.listApprovesSecrets(ctx, login, "pending")
 		} else {
 			approves, err = m.approvesSecrets(ctx, login)
@@ -2425,7 +2428,7 @@ func (m *Machine) pendingRows(ctx context.Context, login string, states PendingS
 		}
 	}
 	_ = judging.Wait()
-	if scan != nil && ctx.Err() != nil {
+	if strict && ctx.Err() != nil {
 		return nil, ctx.Err()
 	}
 	visible := out[:0]
@@ -2441,7 +2444,7 @@ func (m *Machine) pendingRows(ctx context.Context, login string, states PendingS
 		notify := insteadOf(i)
 		instead := notify != ""
 		listed, err := verdicts[i].listed, verdicts[i].err
-		if scan != nil && err != nil {
+		if strict && err != nil {
 			return nil, err
 		}
 		switch {

@@ -16,6 +16,8 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/internal/cipher/requests"
+	"github.com/sjawhar/envoy/internal/cipher/store"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -620,29 +622,29 @@ func (s *membershipSuite) activation(t *testing.T) {
 	const metricName = "broker_pending_generation_unready_total"
 	baselineMetric, baselineErr := readMetric(t.Context(), p.MetricsAddr(t), metricName)
 	keys := membershipExpectedPages(t, db, ada, nil)
-	expected := make([]string, len(keys))
-	for i, key := range keys {
-		expected[i] = key.ID
+	broker := &liveBroker{base: public.URL}
+	status, header, raw := broker.sendWithHeader(t, brokerHTTP, brokerCall{
+		method: http.MethodGet,
+		path:   "/v1/pending?approver=" + ada + "&limit=100",
+		bearer: f.dispatchToken(t),
+	})
+	var body map[string]json.RawMessage
+	if len(raw) > 0 && json.Unmarshal(raw, &body) != nil {
+		t.Fatal("UNKNOWN: broker returned an undecodable answer")
 	}
-	status, body := membershipHTTP(t, public.URL, f.dispatchToken(t), http.MethodGet, "/v1/pending?approver="+ada+"&limit=100", nil)
+	var code string
+	_ = json.Unmarshal(body["code"], &code)
+	retryAfter := strings.TrimSpace(header.Get("Retry-After"))
+	pendingRaw, pendingPresent := body["pending"]
 	cursorRaw, cursor := body["next_after"]
 	var next string
 	cursorErr := error(nil)
 	if cursor {
 		cursorErr = json.Unmarshal(cursorRaw, &next)
 	}
-	var rows []struct {
-		ID string `json:"record_id"`
-	}
-	pageErr := json.Unmarshal(body["pending"], &rows)
-	ids := make([]string, len(rows))
-	for i, row := range rows {
-		ids[i] = row.ID
-	}
-	slices.Sort(ids)
-	slices.Sort(expected)
-	legacyComplete := pageErr == nil && slices.Equal(ids, expected)
-	warnings := recordsWith(p.Log(), "broker: pending membership generation is not ready; returning the legacy complete list", map[string]any{"generation": float64(before.Generation)})
+	var rows []json.RawMessage
+	pageErr := json.Unmarshal(pendingRaw, &rows)
+	warnings := recordsWith(p.Log(), requests.PendingGenerationUnreadyMessage, map[string]any{"generation": float64(before.Generation)})
 	metric, metricErr := readMetric(t.Context(), p.MetricsAddr(t), metricName)
 	generationLabel := fmt.Sprintf(`generation="%d"`, before.Generation)
 	metricValid := baselineErr == nil && metricErr == nil && baselineMetric.EstablishedCounter && metric.EstablishedCounter &&
@@ -680,8 +682,9 @@ func (s *membershipSuite) activation(t *testing.T) {
 	observation := membershipUnreadyObservation{
 		Prepared: membershipPhaseFailure(prepared, "backfill") && !before.Ready && before.Uncomputed > 0,
 		Unready:  before.Generation > 0 && before.Generation == after.Generation && !before.Ready && !after.Ready,
-		Status:   status, Rows: len(rows), ExpectedRows: len(keys), Decoded: pageErr == nil && cursorErr == nil, CursorPresent: cursor, Cursor: next,
-		LegacyComplete: legacyComplete, Warnings: len(warnings), MetricValid: metricValid,
+		Status:   status, Rows: len(rows), ExpectedRows: len(keys), Code: code, RetryAfter: retryAfter,
+		Decoded: pendingPresent && pageErr == nil && cursorErr == nil, PendingPresent: pendingPresent, CursorPresent: cursor, Cursor: next,
+		Warnings: len(warnings), MetricValid: metricValid,
 		MetricBefore: baselineMetric.Samples[generationLabel], MetricAfter: metric.Samples[generationLabel],
 		Selection: selection, Empty: empty, Candidates: candidates, Loads: loads, Legacy: legacy, NoScans: noScans, TraceValid: traceValid,
 	}
@@ -692,12 +695,14 @@ func (s *membershipSuite) activation(t *testing.T) {
 		return map[string]any{"page": observation, "before": before, "after": after, "preparation": prepared, "metric_before": baselineMetric, "metric_after": metric,
 			"metric_fetch_succeeded": baselineErr == nil && metricErr == nil, "selector_sha256": membershipTextDigest(selector), "explain": plan}
 	}
-	s.e.judgeLegacy(t, "serving/unready-legacy-complete", status == 200 && !cursor && len(rows) > 100, bypass, errors, evidence())
-	s.e.judgeLegacy(t, "serving/unready-observability", len(warnings) == 1 && metric.Samples[generationLabel] == 1,
+	s.e.judgeLegacy(t, "serving/unready-refused", observation.refused(), bypass, errors, evidence())
+	s.e.judgeLegacy(t, "serving/unready-observability",
+		before.Generation == store.PendingMembershipGeneration && len(warnings) == 1 && metricValid && observation.MetricAfter == observation.MetricBefore+1,
 		bypass && s.e.label == "explicit-unready-page" || silent && s.e.label == "silent-fallback", errors, evidence())
-	s.e.judgeLegacy(t, "serving/no-unready-anchor-read", selection == 1 && empty == 1 && candidates == 0 && loads == 0 && legacy == 1 && noScans, bypass, errors, evidence())
+	s.e.judgeLegacy(t, "serving/no-unready-anchor-read", selection == 1 && empty == 1 && candidates == 0 && loads == 0 && legacy == 0 && noScans, bypass, errors, evidence())
 	complete := membershipStartMigrate(t, s.inputs, dsn, "membership-activation", nil).finish(t, db)
-	equal := membershipComparePages(t, s.e, db, func(q url.Values) (int, map[string]json.RawMessage) {
+	oracle := membershipOracleMachine(t, f, dsn, public.URL)
+	equal := membershipComparePages(t, s.e, db, oracle.PendingForApprover, func(q url.Values) (int, map[string]json.RawMessage) {
 		return membershipHTTP(t, public.URL, f.dispatchToken(t), http.MethodGet, "/v1/pending?"+q.Encode(), nil)
 	})
 	if s.e.label != "head" && !membershipSucceeded(complete) {
@@ -715,7 +720,7 @@ type membershipPlanNode struct {
 
 func membershipUnreadyPlan(t *testing.T, db membershipQueryer, sql string, args []any) (bool, json.RawMessage) {
 	t.Helper()
-	if sql == "" || len(args) != 2 {
+	if sql == "" || len(args) != 3 {
 		return false, nil
 	}
 	var raw json.RawMessage

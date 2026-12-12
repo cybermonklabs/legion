@@ -705,6 +705,9 @@ var (
 	BrokerSigninIDInput            = Condition{"SIGNIN_ID_INPUT relayed from the secrets broker"}
 	BrokerStateInput               = Condition{"STATE_INPUT relayed from the secrets broker"}
 	BrokerPageInvalid              = Condition{"PAGE_INVALID relayed from the secrets broker"}
+	BrokerPendingPagingRequired    = Condition{"PENDING_PAGING_REQUIRED relayed from the secrets broker"}
+
+	BrokerPendingGenerationNotReady = Condition{"PENDING_GENERATION_NOT_READY relayed from the secrets broker"}
 )
 
 // The conditions of a service Dispatch relies on.

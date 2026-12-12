@@ -22,6 +22,62 @@ import (
 	"github.com/sjawhar/envoy/internal/logtest"
 )
 
+// A noted zero is different from no noting. Detached contexts and contexts no request made
+// cannot replace the traversal of the request, and the last noting on its own context wins.
+func TestPendingTraversalWritesNotedZeros(t *testing.T) {
+	logged := capture(t)
+	NotePendingTraversal(context.Background(), 999, 9, true)
+	Handler("/pending", http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		NotePendingTraversal(r.Context(), 100, 1, true)
+		NotePendingTraversal(r.Context(), 0, 0, false)
+		NotePendingTraversal(Detached(r.Context()), 999, 9, true)
+	})).ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/pending", nil))
+	got := line(t, logged)
+	carries(t, got, ` pending_rows=0 pending_pages=0 pending_continuation_left=false`)
+	accesslogtest.Timings(t, got)
+}
+
+func TestPendingTraversalIsAbsentFromUnrelatedRequests(t *testing.T) {
+	logged := capture(t)
+	Handler("/unrelated", http.HandlerFunc(func(http.ResponseWriter, *http.Request) {})).
+		ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/unrelated", nil))
+	if got := line(t, logged); strings.Contains(got, "pending_") {
+		t.Fatalf("unrelated request line carries a pending field: %s", got)
+	}
+}
+
+func TestPendingTraversalsStayWithTheirOwnConcurrentRequests(t *testing.T) {
+	logged := capture(t)
+	var arrived, done sync.WaitGroup
+	arrived.Add(2)
+	handler := Handler("/pending/{case}", http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/pending/complete" {
+			NotePendingTraversal(r.Context(), 251, 3, false)
+		} else {
+			NotePendingTraversal(r.Context(), 100, 1, true)
+		}
+		arrived.Done()
+		arrived.Wait()
+	}))
+	for _, target := range []string{"/pending/complete", "/pending/failed"} {
+		done.Go(func() {
+			handler.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, target, nil))
+		})
+	}
+	done.Wait()
+	lines := accesslogtest.Lines(logged.String())
+	if len(lines) != 2 {
+		t.Fatalf("concurrent requests wrote %d request lines, want two: %s", len(lines), logged.String())
+	}
+	for _, got := range lines {
+		if strings.Contains(got, " path=/pending/complete ") {
+			carries(t, got, ` pending_rows=251 pending_pages=3 pending_continuation_left=false`)
+		} else {
+			carries(t, got, ` path=/pending/failed `, ` pending_rows=100 pending_pages=1 pending_continuation_left=true`)
+		}
+	}
+}
+
 // lockedBuffer is a log sink a handler's goroutines may write while the test reads it.
 type lockedBuffer = logtest.Buffer
 

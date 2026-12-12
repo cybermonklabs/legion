@@ -4,13 +4,17 @@ package main
 
 import (
 	"bytes"
+	"cmp"
 	"context"
+	"crypto/tls"
+	"crypto/x509"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"io/fs"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -22,6 +26,7 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"syscall"
 	"testing"
@@ -29,13 +34,26 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/internal/cipher/ciphertest/podclient"
+	"github.com/sjawhar/envoy/internal/cipher/config"
+	"github.com/sjawhar/envoy/internal/cipher/groups"
+	identityboot "github.com/sjawhar/envoy/internal/cipher/identity/boot"
+	"github.com/sjawhar/envoy/internal/cipher/projectaccess"
 	"github.com/sjawhar/envoy/internal/cipher/proof"
+	"github.com/sjawhar/envoy/internal/cipher/proxy"
+	"github.com/sjawhar/envoy/internal/cipher/requests"
+	"github.com/sjawhar/envoy/internal/cipher/secrets"
+	"github.com/sjawhar/envoy/internal/cipher/secretstore"
+	"github.com/sjawhar/envoy/internal/cipher/secretstore/backends"
 	"github.com/sjawhar/envoy/internal/cipher/store"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
+	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/testcheckout"
+	"golang.org/x/net/http/httpproxy"
+	"golang.org/x/oauth2"
+	"golang.org/x/oauth2/google"
 )
 
 func membershipConnect(t *testing.T, dsn string) *pgx.Conn {
@@ -333,13 +351,15 @@ func membershipAwaitGate(t *testing.T, g *membershipGate, r *membershipRunning) 
 	}
 	return membershipStatement{}
 }
-func membershipStartBroker(t *testing.T, f approvalFixture, binary, dsn, public string, extra ...string) *brokerProcess {
-	t.Helper()
+func membershipBrokerEnv(f approvalFixture, dsn, public string, extra ...string) []string {
 	env := append(f.baseEnv(dsn, public), f.signInEnv()...)
 	env = append(env, metricsListenEnv, drainEnv, "BROKER_SECRETS_PREFIX="+testSecretsPrefix, "BROKER_MACHINE_LOGIN_URL="+public+"/approve")
-	env = append(env, extra...)
+	return append(env, extra...)
+}
+func membershipStartBroker(t *testing.T, f approvalFixture, binary, dsn, public string, extra ...string) *brokerProcess {
+	t.Helper()
 	cmd := exec.Command(binary)
-	cmd.Env = append(pendingEnv(t), env...)
+	cmd.Env = append(pendingEnv(t), membershipBrokerEnv(f, dsn, public, extra...)...)
 	p := &brokerProcess{Process: cmdtest.Start(t, "membership serving broker", cmd)}
 	t.Cleanup(func() {
 		_ = cmd.Process.Signal(syscall.SIGTERM)
@@ -358,6 +378,179 @@ func membershipStopBroker(t *testing.T, p *brokerProcess) {
 	if p.Cmd.ProcessState.ExitCode() != 0 {
 		t.Fatal("UNKNOWN: serving process did not stop cleanly")
 	}
+}
+
+// membershipOracleMachine is the in-process complete reader of a membership scenario's database:
+// brokerOracleMachine over the environment membershipBrokerEnv gives that scenario's broker.
+// The reader serves until t ends, and t's cleanup releases it then.
+func membershipOracleMachine(t *testing.T, f approvalFixture, dsn, public string) *requests.Machine {
+	t.Helper()
+	values := map[string]string{}
+	for _, entry := range membershipBrokerEnv(f, dsn, public) {
+		name, value, _ := strings.Cut(entry, "=")
+		values[name] = value
+	}
+	m, _, _ := brokerOracleMachine(t, values, dsn)
+	return m
+}
+
+// brokerOracleMachine builds in this process the request machine that a broker started with env
+// serves on the database at dsn, and returns it with the config it loaded, so that a driver can
+// compare the broker's pages with the machine's complete PendingForApprover list. Its project-access
+// client keeps nothing (projectaccess.Client.Keep): a keeper writes each answer it fetches into the
+// database, and an oracle only reads the database under measurement.
+//
+// It also returns the function that releases what the machine holds: it cancels the machine's
+// serving context, then closes the secret store and the database store that the context's work
+// reads through. Calls after the first do nothing. t's cleanup calls the same function, so a build
+// that fails part way releases what it had opened, and a caller that retires the machine before t
+// ends calls it then.
+func brokerOracleMachine(t *testing.T, env map[string]string, dsn string) (*requests.Machine, config.Config, func()) {
+	t.Helper()
+	serving, stopServing := context.WithCancel(t.Context())
+	var (
+		st           *store.Store
+		closeSecrets func() error
+	)
+	closeOracle := sync.OnceFunc(func() {
+		stopServing()
+		if closeSecrets != nil {
+			_ = closeSecrets()
+		}
+		if st != nil {
+			st.Close()
+		}
+	})
+	t.Cleanup(closeOracle)
+	cfg, err := config.Load(func(name string) string { return env[name] })
+	if err != nil {
+		t.Fatalf("load oracle config: %v", err)
+	}
+	storeBackend, err := backends.Lookup(cfg.Secrets.Store())
+	if err != nil {
+		t.Fatalf("lookup oracle secret store: %v", err)
+	}
+	profiles, err := readProfiles(cfg.ProfilesFile, serviceNames(cfg))
+	if err != nil {
+		t.Fatalf("read oracle profiles: %v", err)
+	}
+	st, err = store.Open(t.Context(), dsn)
+	if err != nil {
+		t.Fatalf("open oracle store: %v", err)
+	}
+	opened, err := storeBackend.OpenStore(t.Context(), cfg.Secrets, secretstore.OpenEnv{Log: slog.Default(), Database: st.SecretStoreDatabase(), Now: time.Now})
+	if err != nil {
+		t.Fatalf("open oracle secret store: %v", err)
+	}
+	closeSecrets = opened.Close
+	registry := metrics.New()
+	projectClient, _ := projectAccessClients(cfg.ProjectAccessURL, cfg.ProjectAccessTokenFile, cfg.ProjectAccessTestFailureTTL)
+	var projectAccess projectaccess.Access
+	if projectClient != nil {
+		projectAccess = projectClient
+	}
+	groupReader := brokerOracleGroups(t, cfg, env)
+	loader := policyLoader(cfg, opened.Store, profiles, registry, groupReader)
+	loader.ProjectChecks = projectAccess != nil
+	identities, err := identityboot.Open(serving, cfg.Identity, issuerKeys)
+	if err != nil {
+		t.Fatalf("open oracle identities: %v", err)
+	}
+	current, err := loadFirstPolicy(serving, loader, groupReader, registry, firstGroupReadsWait)
+	if err != nil {
+		t.Fatalf("load oracle policy: %v", err)
+	}
+	// Pass a non-nil empty authority matching a broker with no airlock (ReleaseRoots == "").
+	ca := proxy.NewPoolAuthority(proxy.AuthorityOptions{})
+	m := newRequestMachine(cfg, st, current, opened.Store, nil, ca, secrets.NewRetry(registry), judgeDispatch(cfg), groupReader)
+	m.Projects, m.Exchange, m.Subjects = projectAccess, identities.Registry.Policy(), identities.Registry
+	m.Issuers = identities.Issuers
+	return m, cfg, closeOracle
+}
+
+// brokerOracleProcessEnv names what Go's standard library and Google's default credentials read
+// of a process's own environment on the group reader's calls: the proxy (httpproxy.FromEnvironment),
+// the TLS roots (crypto/x509 on Linux) and the credentials file (google.FindDefaultCredentials).
+// A broker process reads them from the environment it was started with, which this process does
+// not share.
+var brokerOracleProcessEnv = []string{"HTTP_PROXY", "http_proxy", "HTTPS_PROXY", "https_proxy", "NO_PROXY", "no_proxy", "REQUEST_METHOD", "SSL_CERT_FILE", "SSL_CERT_DIR", "GOOGLE_APPLICATION_CREDENTIALS"}
+
+// brokerOracleGroups is the group reader of a broker started with env (newGroupReader). When env
+// sets none of brokerOracleProcessEnv, it is newGroupReader's own reader, on this process's
+// environment. Otherwise the Directory read and the token mint go through brokerOracleTransport,
+// and the credential the mint uses is the file that env's GOOGLE_APPLICATION_CREDENTIALS names,
+// loaded as google.FindDefaultCredentials loads it, with its token calls on that transport too.
+func brokerOracleGroups(t *testing.T, cfg config.Config, env map[string]string) *groups.Reader {
+	t.Helper()
+	if !slices.ContainsFunc(brokerOracleProcessEnv, func(name string) bool { return env[name] != "" }) {
+		return newGroupReader(cfg, "", &secrets.OwnGoogleCredential{})
+	}
+	client := &http.Client{Transport: brokerOracleTransport(t, env)}
+	var own oauth2.TokenSource = &secrets.OwnGoogleCredential{}
+	if file := env["GOOGLE_APPLICATION_CREDENTIALS"]; file != "" {
+		data, err := os.ReadFile(file)
+		if err != nil {
+			t.Fatalf("read oracle credentials file: %v", err)
+		}
+		credentials, err := google.CredentialsFromJSONWithParams(context.WithValue(context.Background(), oauth2.HTTPClient, client), data, google.CredentialsParams{Scopes: []string{secrets.GoogleCloudPlatformScope}})
+		if err != nil {
+			t.Fatalf("load oracle credentials: %v", err)
+		}
+		own = credentials.TokenSource
+	}
+	reader := newGroupReader(cfg, "", own)
+	reader.HTTP = client
+	// The mint's own client keeps the 30-second bound groups.NewTokenSource gives it when none is set.
+	reader.Source = groups.NewTokenSource(groups.TokenOptions{Account: cfg.DirectoryAccount, HTTP: &http.Client{Transport: client.Transport, Timeout: 30 * time.Second}, Default: own})
+	return reader
+}
+
+// brokerOracleTransport is http.DefaultTransport as it behaves in a process whose environment is
+// env: it uses the proxy that httpproxy.FromEnvironment reads from env, and the roots that
+// crypto/x509 loads on Linux from env's SSL_CERT_FILE and the directories in its SSL_CERT_DIR, or
+// the system's roots when env sets neither. A process that sets only one of them reads the system
+// default for the other, which this does not reproduce, so it refuses that env.
+func brokerOracleTransport(t *testing.T, env map[string]string) *http.Transport {
+	t.Helper()
+	proxyFor := (&httpproxy.Config{
+		HTTPProxy:  cmp.Or(env["HTTP_PROXY"], env["http_proxy"]),
+		HTTPSProxy: cmp.Or(env["HTTPS_PROXY"], env["https_proxy"]),
+		NoProxy:    cmp.Or(env["NO_PROXY"], env["no_proxy"]),
+		CGI:        env["REQUEST_METHOD"] != "",
+	}).ProxyFunc()
+	transport := http.DefaultTransport.(*http.Transport).Clone()
+	transport.Proxy = func(r *http.Request) (*url.URL, error) { return proxyFor(r.URL) }
+	file, dirs := env["SSL_CERT_FILE"], env["SSL_CERT_DIR"]
+	if file == "" && dirs == "" {
+		return transport
+	}
+	if file == "" || dirs == "" {
+		t.Fatal("oracle environment sets only one of SSL_CERT_FILE and SSL_CERT_DIR")
+	}
+	roots := x509.NewCertPool()
+	if data, err := os.ReadFile(file); err == nil {
+		roots.AppendCertsFromPEM(data)
+	} else if !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("read oracle SSL_CERT_FILE: %v", err)
+	}
+	// SSL_CERT_DIR is a colon-separated list, as OpenSSL reads it; crypto/x509 reads every file
+	// of each directory and skips a directory that does not exist.
+	for _, dir := range strings.Split(dirs, ":") {
+		entries, err := os.ReadDir(dir)
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			t.Fatalf("read oracle SSL_CERT_DIR: %v", err)
+		}
+		for _, entry := range entries {
+			if data, err := os.ReadFile(filepath.Join(dir, entry.Name())); err == nil {
+				roots.AppendCertsFromPEM(data)
+			}
+		}
+	}
+	transport.TLSClientConfig = &tls.Config{RootCAs: roots}
+	return transport
 }
 
 // The one-times SQL is the hotReadFixtureOn population: a million grants and
@@ -559,21 +752,24 @@ func membershipExpectedPages(t *testing.T, db *pgx.Conn, approver string, states
 	return keys
 }
 
+type membershipCompleteOracle func(context.Context, string, requests.PendingStates) ([]requests.PendingSummary, error)
 type membershipPageFetch func(url.Values) (int, map[string]json.RawMessage)
 
 // Compare each page in its SQL order and decode every boundary, including
 // timestamp ties and the pending/expired transition. Sorting the joined result
 // would conceal both a reversed page and an incorrectly placed cursor. Every one
-// of ada's four filters must hold rows: an empty comparison cannot pass.
-func membershipComparePages(t *testing.T, e *membershipEvidence, db *pgx.Conn, fetch membershipPageFetch) bool {
+// of ada's four filters must hold rows: an empty comparison cannot pass. The
+// complete answer is oracle, the in-process complete reader on the same
+// database, never an unmarked HTTP call, which this build answers 409 above 100.
+func membershipComparePages(t *testing.T, e *membershipEvidence, db *pgx.Conn, oracle membershipCompleteOracle, fetch membershipPageFetch) bool {
 	t.Helper()
-	return membershipCompareApproverPages(t, e, db, ada, false, fetch)
+	return membershipCompareApproverPages(t, e, db, ada, false, oracle, fetch)
 }
 
 // membershipCompareApproverPages compares approver's four filters as membershipComparePages
 // compares ada's. allowEmpty accepts a filter with no authoritative row, and then only as an
 // empty complete answer and one empty terminal page whose next_after is the empty string.
-func membershipCompareApproverPages(t *testing.T, e *membershipEvidence, db *pgx.Conn, approver string, allowEmpty bool, fetch membershipPageFetch) bool {
+func membershipCompareApproverPages(t *testing.T, e *membershipEvidence, db *pgx.Conn, approver string, allowEmpty bool, oracle membershipCompleteOracle, fetch membershipPageFetch) bool {
 	t.Helper()
 	ok := true
 	for _, states := range [][]string{nil, {"pending"}, {"expired"}, {"pending", "expired"}} {
@@ -582,22 +778,21 @@ func membershipCompareApproverPages(t *testing.T, e *membershipEvidence, db *pgx
 		for i, key := range keys {
 			want[i] = key.ID
 		}
-		q := url.Values{"approver": {approver}, "state": states}
-		status, legacy := fetch(q)
-		var complete []struct {
-			ID string `json:"record_id"`
+		pendingStates := requests.PendingStates{
+			Pending: slices.Contains(states, "pending"),
+			Expired: slices.Contains(states, "expired"),
 		}
-		legacyErr := json.Unmarshal(legacy["pending"], &complete)
-		legacyIDs := make([]string, len(complete))
+		complete, completeErr := oracle(t.Context(), approver, pendingStates)
+		completeIDs := make([]string, len(complete))
 		for i, row := range complete {
-			legacyIDs[i] = row.ID
+			completeIDs[i] = row.RecordID
 		}
-		a, b := slices.Clone(want), slices.Clone(legacyIDs)
+		a, b := slices.Clone(want), slices.Clone(completeIDs)
 		slices.Sort(a)
 		slices.Sort(b)
-		equal := (len(want) > 0 || allowEmpty) && status == 200 && legacyErr == nil && slices.Equal(a, b)
+		equal := (len(want) > 0 || allowEmpty) && completeErr == nil && slices.Equal(a, b)
 		var got, cursors []string
-		q.Set("limit", "100")
+		q := url.Values{"approver": {approver}, "state": states, "limit": {"100"}}
 		terminal := false
 		for offset := 0; equal && offset <= len(want); offset += 100 {
 			status, answer := fetch(q)
@@ -636,7 +831,7 @@ func membershipCompareApproverPages(t *testing.T, e *membershipEvidence, db *pgx
 		}
 		equal = equal && terminal && slices.Equal(got, want)
 		ok = ok && equal
-		e.write(t, map[string]any{"kind": "lists", "approver": approver, "states": states, "authoritative_ids": want, "legacy_ids": legacyIDs, "page_ids": got, "cursors": cursors, "equal": equal})
+		e.write(t, map[string]any{"kind": "lists", "approver": approver, "states": states, "authoritative_ids": want, "complete_ids": completeIDs, "page_ids": got, "cursors": cursors, "equal": equal})
 	}
 	return ok
 }
@@ -976,7 +1171,28 @@ create temporary table membership_smoke_anchors as table pending_memberships`)
 			}
 			defer file.Close()
 			e := &membershipEvidence{file: file}
+			oracle := func(_ context.Context, approver string, states requests.PendingStates) ([]requests.PendingSummary, error) {
+				if approver != ada {
+					t.Fatalf("oracle approver=%q, want %q", approver, ada)
+				}
+				var names []string
+				if states.Pending {
+					names = append(names, "pending")
+				}
+				if states.Expired {
+					names = append(names, "expired")
+				}
+				keys := membershipExpectedPages(t, db, approver, names)
+				rows := make([]requests.PendingSummary, len(keys))
+				for i, key := range keys {
+					rows[i] = requests.PendingSummary{RecordID: key.ID}
+				}
+				return rows, nil
+			}
 			fetch := func(q url.Values) (int, map[string]json.RawMessage) {
+				if q.Get("limit") == "" {
+					t.Fatal("membershipComparePages must not issue an unmarked HTTP oracle request")
+				}
 				keys := membershipExpectedPages(t, db, q.Get("approver"), q["state"])
 				offset := 0
 				if after := q.Get("after"); after != "" {
@@ -989,21 +1205,17 @@ create temporary table membership_smoke_anchors as table pending_memberships`)
 					}
 					offset = slices.IndexFunc(keys, func(key membershipListKey) bool { return key.ID == cursor.Key.ID }) + 1
 				}
-				end := len(keys)
-				explicit := q.Get("limit") != ""
-				if explicit {
-					end = min(offset+100, len(keys))
-				}
+				end := min(offset+100, len(keys))
 				page := make([]map[string]string, 0, end-offset)
 				for _, key := range keys[offset:end] {
 					page = append(page, map[string]string{"record_id": key.ID})
 				}
 				next := ""
-				if explicit && end < len(keys) {
+				if end < len(keys) {
 					raw, _ := json.Marshal(map[string]any{"v": 1, "approver": ada, "pending": slices.Contains(q["state"], "pending"), "expired": slices.Contains(q["state"], "expired"), "key": keys[end-1]})
 					next = base64.RawURLEncoding.EncodeToString(raw)
 				}
-				if explicit && offset == 0 {
+				if offset == 0 {
 					switch fault {
 					case "missing_row":
 						page = page[1:]
@@ -1016,13 +1228,10 @@ create temporary table membership_smoke_anchors as table pending_memberships`)
 					}
 				}
 				body, _ := json.Marshal(page)
-				answer := map[string]json.RawMessage{"pending": body}
-				if explicit {
-					answer["next_after"], _ = json.Marshal(next)
-				}
-				return 200, answer
+				nextJSON, _ := json.Marshal(next)
+				return 200, map[string]json.RawMessage{"pending": body, "next_after": nextJSON}
 			}
-			equal := membershipComparePages(t, e, db, fetch)
+			equal := membershipComparePages(t, e, db, oracle, fetch)
 			if equal != (fault == "none") {
 				t.Fatalf("membershipComparePages fault=%s equal=%t", fault, equal)
 			}

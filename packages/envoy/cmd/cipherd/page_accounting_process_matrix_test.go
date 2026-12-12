@@ -6,7 +6,6 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
-	"net/http"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -15,7 +14,9 @@ import (
 	"testing"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/internal/cipher/api"
 	"github.com/sjawhar/envoy/internal/cipher/record"
+	"github.com/sjawhar/envoy/internal/cipher/requests"
 	"github.com/sjawhar/envoy/internal/cipher/wire"
 )
 
@@ -51,12 +52,20 @@ func (s *pageAccountingSuite) oracle(t *testing.T, login string, states []string
 	if err != nil {
 		t.Fatal(err)
 	}
-	status, raw, err := pendingFetch(t.Context(), http.DefaultClient, "GET", s.base+"/v1/pending?"+pendingQuery(login, states, ""), pendingToken(t, s.stack.exports["AGENT_SECRETS_ACCOUNT_TOKEN_FILE"]), nil)
-	var legacy wire.PendingResponse
-	if err != nil || status != 200 || json.Unmarshal(raw, &legacy) != nil || legacy.NextAfter != nil {
+	// The broker refuses an unmarked list over 100 candidates, so the complete list is the
+	// in-process PendingForApprover on the same database (completeReader), in the route's entry
+	// form. No ?state= is the zero PendingStates, as the route reads it. The JSON round trip gives
+	// the decoded form of the HTTP pages that walk compares with reflect.DeepEqual.
+	summaries, err := s.complete.PendingForApprover(t.Context(), login, requests.PendingStates{Pending: slices.Contains(states, "pending"), Expired: slices.Contains(states, "expired")})
+	if err != nil {
+		t.Fatalf("authoritative complete reader failed: %v", err)
+	}
+	raw, err := json.Marshal(api.PendingEntries(summaries, s.approveURL))
+	var complete []wire.PendingEntry
+	if err != nil || json.Unmarshal(raw, &complete) != nil {
 		t.Fatal("authoritative complete reader failed")
 	}
-	slices.SortFunc(legacy.Pending, func(a, b wire.PendingEntry) int {
+	slices.SortFunc(complete, func(a, b wire.PendingEntry) int {
 		if len(states) > 0 && (a.State == "expired") != (b.State == "expired") {
 			if a.State == "expired" {
 				return 1
@@ -68,12 +77,12 @@ func (s *pageAccountingSuite) oracle(t *testing.T, login string, states []string
 		}
 		return strings.Compare(b.RecordID, a.RecordID)
 	})
-	o := pageAccountingOracle{keys: keys, visible: legacy.Pending, byID: map[string]wire.PendingEntry{}}
+	o := pageAccountingOracle{keys: keys, visible: complete, byID: map[string]wire.PendingEntry{}}
 	candidates := map[string]bool{}
 	for _, key := range keys {
 		candidates[key.ID] = true
 	}
-	for _, row := range legacy.Pending {
+	for _, row := range complete {
 		if !candidates[row.RecordID] {
 			t.Fatal("complete visible reader returned a row outside the independent source oracle")
 		}
@@ -82,7 +91,7 @@ func (s *pageAccountingSuite) oracle(t *testing.T, login string, states []string
 		}
 		o.byID[row.RecordID] = row
 	}
-	s.e.write(t, map[string]any{"kind": "authoritative-list", "scale": s.scale, "physical": s.physical, "approver": login, "states": states, "source_candidates": keys, "complete_visible": legacy.Pending})
+	s.e.write(t, map[string]any{"kind": "authoritative-list", "scale": s.scale, "physical": s.physical, "approver": login, "states": states, "source_candidates": keys, "complete_visible": complete, "complete_reader": "in-process Machine.PendingForApprover"})
 	return o
 }
 func pageAccountingAfter(a, b membershipListKey) bool {
