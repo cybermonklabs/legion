@@ -29,6 +29,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/record"
 	"github.com/sjawhar/envoy/internal/cipher/store"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
 
@@ -399,9 +400,6 @@ func newAccountingFixture(t *testing.T, large bool) *accountingFixture {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := m.Store.Pool.Exec(ctx, `update requests set pending_expires_at=now()-interval '1 hour' where record_id=any($1::text[])`, f.boundaryIDs); err != nil {
-		t.Fatal(err)
-	}
 	// The oldest run spans every stored state, hold and dismissal distinction.
 	va := group("visible_old", "visible-old", fixtureOperator, "DEEL_API_KEY", "old visible", 24)
 	exec := func(sql string, ids []string) {
@@ -464,6 +462,7 @@ func newAccountingFixture(t *testing.T, large bool) *accountingFixture {
 // accountingBodies preserves the study's 602 signed inputs plus all four
 // real-writer controls. Every Sign creates a fresh JTI. Cancel prevents coalescing
 // between matrix rows; the fixture then restores their pending read population.
+// The two boundary bodies need neither: Create writes each one overdue.
 func accountingBodies(t *testing.T, m *Machine) ([]string, []string) {
 	t.Helper()
 	if record.MaxReasonRunes != 400 || record.MaxTargetLocations != 100 {
@@ -491,22 +490,38 @@ func accountingBodies(t *testing.T, m *Machine) ([]string, []string) {
 		suffix := fmt.Sprintf("%x", sha256.Sum256(fmt.Appendf(nil, "final-location-%03d", i)))
 		locations[i] = fmt.Sprintf("https://github.com/ada/final-%03d-%s%s", i, suffix, suffix[:26])
 	}
+	// The two maximum supported boundary bodies are written before the matrix,
+	// so they stay the last candidates of their approver's expired list. Each
+	// has an enrollment of its own, so Create never coalesces them and no Cancel
+	// is needed. Create stamps the pending deadline from the writer's clock,
+	// which is set PendingTTL and an hour back: each request row is inserted
+	// already an hour overdue, as one tuple version no later update replaces.
 	var boundaryIDs []string
-	boundaryEnrollment, boundaryKey := newEnrollment(t, m.Store, "session", "accounting-boundary", new(accountingBoundaryLogin), nil)
-	for i := range 2 {
-		compact, err := record.Sign(boundaryKey, m.Audience, record.SecretDetails([]string{"BOUNDARY_KEY"}, locations), string(runes), "", nil, time.Now())
-		if err != nil {
-			t.Fatal(err)
+	func() {
+		prior := m.Clock
+		m.Clock = clocktest.New(time.Now().Add(-m.PendingTTL - time.Hour))
+		defer func() { m.Clock = prior }()
+		for i := range 2 {
+			boundaryEnrollment, boundaryKey := newEnrollment(t, m.Store, "session", fmt.Sprintf("accounting-boundary-%d", i), new(accountingBoundaryLogin), nil)
+			compact, err := record.Sign(boundaryKey, m.Audience, record.SecretDetails([]string{"BOUNDARY_KEY"}, locations), string(runes), "", nil, time.Now())
+			if err != nil {
+				t.Fatal(err)
+			}
+			req, err := m.Create(t.Context(), boundaryEnrollment, compact, "")
+			if err != nil || req.RecordID == nil || req.State != "pending" || req.Coalesced {
+				t.Fatalf("maximum supported boundary body %d: %+v: %v", i, req, err)
+			}
+			var canonical string
+			if err := m.Store.Pool.QueryRow(t.Context(), `select body from credential_requests where id=$1`, *req.RecordID).Scan(&canonical); err != nil {
+				t.Fatal(err)
+			}
+			body, err := record.VerifyBodyReproducesID(canonical, *req.RecordID)
+			if err != nil || body.Request != compact {
+				t.Fatalf("maximum supported boundary body %d canonical verification: %v", i, err)
+			}
+			boundaryIDs = append(boundaryIDs, *req.RecordID)
 		}
-		req, err := m.Create(t.Context(), boundaryEnrollment, compact, "")
-		if err != nil || req.RecordID == nil || req.State != "pending" || req.Coalesced {
-			t.Fatalf("maximum supported boundary body %d: %+v: %v", i, req, err)
-		}
-		boundaryIDs = append(boundaryIDs, *req.RecordID)
-		if err := m.Cancel(t.Context(), req.ID, boundaryEnrollment); err != nil {
-			t.Fatal(err)
-		}
-	}
+	}()
 	type sample struct {
 		name      string
 		reason    string
@@ -561,7 +576,7 @@ func accountingBodies(t *testing.T, m *Machine) ([]string, []string) {
 	storetest.BulkFixture(t, m.Store, func(tx pgx.Tx) error {
 		_, err := tx.Exec(t.Context(), `with changed as (
 			update requests set state='pending',decided_at=null,pending_expires_at=now()+interval '12 hours' where record_id=any($1::text[]) returning record_id
-		) insert into bulk_fixture_affected(record_id) select record_id from changed on conflict do nothing`, slices.Concat(ids, boundaryIDs))
+		) insert into bulk_fixture_affected(record_id) select record_id from changed on conflict do nothing`, ids)
 		return err
 	})
 	t.Logf("assertion=body_boundary_602 signed_inputs=602 empty_reason_denials=1 accepted_matrix=601 real_writer_controls=4 total_bodies=%d", len(ids))
@@ -585,10 +600,12 @@ func accountingObstructions(t *testing.T, f *accountingFixture, factor int, larg
 	if factor > 1 {
 		delta = factor - 1
 	}
+	// Each temporary table is written in its key order, so the inserts that read
+	// it fill the target B-trees and heaps in order rather than at random.
 	storetest.BulkFixture(t, f.m.Store, func(tx pgx.Tx) error {
 		if err := stages.Exec("create_obstructions", tx, `create temporary table accounting_obstructions on commit drop as
 			select i,gen_random_uuid() request_id,encode(sha256(('accounting-'||$1::text||'-'||i)::bytea),'hex') record_id
-			from generate_series(1,$2::int) i`, pgx.QueryExecModeSimpleProtocol, factor, count*delta); err != nil {
+			from generate_series(1,$2::int) i order by record_id`, pgx.QueryExecModeSimpleProtocol, factor, count*delta); err != nil {
 			return err
 		}
 		if err := stages.Exec("obstruction_credential_requests", tx, `insert into credential_requests(id,body,kind,approver,enrollment_id,created_at,expires_at)
@@ -608,11 +625,13 @@ func accountingObstructions(t *testing.T, f *accountingFixture, factor int, larg
 			return err
 		}
 		if large && factor == 10 {
+			// record_id begins with request_id's hex digits, so request_id's
+			// order is record_id's order too.
 			if err := stages.Exec("create_history_grants", tx, `create temporary table accounting_grants on commit drop as
 				select h.*,replace(request_id::text,'-','')||replace(grant_id::text,'-','') record_id from (
 					select gen_random_uuid() request_id,gen_random_uuid() grant_id,h.enrollment_id,h.i
 					from hot_history h cross join generate_series(1,9) copies
-				) h`, pgx.QueryExecModeSimpleProtocol); err != nil {
+				) h order by request_id`, pgx.QueryExecModeSimpleProtocol); err != nil {
 				return err
 			}
 			if err := stages.Exec("history_credential_requests", tx, `insert into credential_requests(id,body,kind,approver,enrollment_id,created_at,expires_at)
@@ -624,7 +643,9 @@ func accountingObstructions(t *testing.T, f *accountingFixture, factor int, larg
 			if err := stages.Exec("history_requests", tx, `insert into requests(id,enrollment_id,record_id,reason,state,rules_version,lifetime_seconds,created_at)
 				select request_id,enrollment_id,record_id,'hot-history','granted','v1',
 					case when i%4=0 then 43200 else 900 end,
-					case when i%4=0 then (select applied_at from broker_schema_migrations where version=13)-interval '1 hour' else now()-interval '1 day' end from accounting_grants`, pgx.QueryExecModeSimpleProtocol); err != nil {
+					case when i%4=0 then migration.cutoff else now()-interval '1 day' end
+				from accounting_grants
+				cross join (select applied_at-interval '1 hour' as cutoff from broker_schema_migrations where version=13) migration`, pgx.QueryExecModeSimpleProtocol); err != nil {
 				return err
 			}
 			if err := stages.Exec("history_request_secrets", tx, `insert into request_secrets(request_id,name,decision,source) select request_id,'HISTORY_KEY','automatic','memory' from accounting_grants`, pgx.QueryExecModeSimpleProtocol); err != nil {
@@ -632,7 +653,7 @@ func accountingObstructions(t *testing.T, f *accountingFixture, factor int, larg
 			}
 			if err := stages.Exec("history_grants", tx, `insert into grants(id,request_id,enrollment_id,created_at,expires_at,revoked_at,revoked_by)
 				select grant_id,request_id,enrollment_id,now()-i*interval '1 millisecond',now()-interval '1 hour',
-					case when i%2=0 then now() end,case when i%2=0 then 'broker' end from accounting_grants`, pgx.QueryExecModeSimpleProtocol); err != nil {
+					case when i%2=0 then now() end,case when i%2=0 then 'broker' end from accounting_grants order by grant_id`, pgx.QueryExecModeSimpleProtocol); err != nil {
 				return err
 			}
 			if err := stages.Exec("history_affected_keys", tx, `insert into bulk_fixture_affected(record_id) select record_id from accounting_grants on conflict do nothing`,
@@ -1394,9 +1415,11 @@ func accountingCatalog(t testing.TB, f *accountingFixture, phase string) []byte 
 
 // A completed VACUUM does not guarantee that every heap page is all-visible.
 // Retain its completion separately from the unchanged per-call catalog state.
+// index_cleanup on removes dead index entries even when dead rows sit on fewer
+// than 2% of a table's pages, where the default skips the index pass.
 func accountingVacuum(t testing.TB, f *accountingFixture) {
 	t.Helper()
-	command := "vacuum (analyze) " + strings.Join(accountingRelations, ",")
+	command := "vacuum (index_cleanup on, analyze) " + strings.Join(accountingRelations, ",")
 	t.Logf("physical_operation=%q condition=%s", command, f.condition)
 	if _, err := f.m.Store.Pool.Exec(t.Context(), command); err != nil {
 		t.Fatal(err)
