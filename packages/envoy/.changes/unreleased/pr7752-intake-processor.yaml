@@ -81,6 +81,9 @@ body: |-
   Crash proofs decode reclaim filters, inspect every accepted CI head, compare persisted metadata,
   and require exactly one publication for each expected topic.
   Incomplete log inspections fail, and real reader evidence is exported even after a fatal row.
+  Memory diagnostics separate each route's leader-read and listing intervals from unattributed
+  elapsed time, retain bounded page details, and label incomplete readings. Refresh occupancy
+  requires both routes at their configured limits together, not independent per-route peaks.
   Every CI settlement claim carries a claim ID that begins with `cs1-`, made in the write that
   grants the claim, and a settlement's EventID hashes that ID with its dedupe key. A claim keeps
   its ID through a takeover and through a failed publication, which no longer releases it: a

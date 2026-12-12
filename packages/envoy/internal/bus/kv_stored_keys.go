@@ -344,7 +344,7 @@ func (kv KeyValue) StoredKeys(ctx context.Context, keys string, through uint64) 
 // page has the client's bucket-read deadline; a large population need not fit
 // in one request interval. The callback must bound any reads of its own.
 func (kv KeyValue) VisitStoredKeys(ctx context.Context, keys string, through uint64, visit func(string) error) error {
-	err := visitStoredKeys(ctx, subjectsPrefix(kv.Bucket()), through, func(offset int) (subjectsPage, error) {
+	err := observeStoredKeysPage(keys, visitStoredKeys)(ctx, subjectsPrefix(kv.Bucket()), through, func(offset int) (subjectsPage, error) {
 		if _, bounded := ctx.Deadline(); bounded {
 			return kv.subjectsPageAt(ctx, keys, offset)
 		}

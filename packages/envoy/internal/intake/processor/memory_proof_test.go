@@ -162,11 +162,14 @@ type memoryProofReading struct {
 }
 
 type memoryProofChurn struct {
-	Round, Live, Changes, Indexed int
-	Retained                      int64
-	Bound                         uint64
-	RefreshPeak                   [2]int64
-	RequestChildrenAfterJoin      int
+	Round, Live, Changes, Indexed         int
+	Retained                              int64
+	Bound                                 uint64
+	RefreshPeak                           [2]int64
+	TimeToFirstReads, TimeToFullOccupancy string
+	ConcurrentFull                        bool
+	LeaderReads                           map[string]int64
+	RequestChildrenAfterJoin              int
 }
 
 type memoryProofRefreshStage struct {
@@ -174,9 +177,11 @@ type memoryProofRefreshStage struct {
 	Peak                                        [2]int64
 	Heap, Stack, PendingReplies                 uint64
 	Executors, RequestChildren, AddedGoroutines int
-	// Reached is how long after the sample began both routes first had a read at the stage,
-	// empty when one never did.
-	Reached string
+	// Times are measured from arming the barrier, not from the sample call.
+	// An empty time means the corresponding occupancy was never observed.
+	TimeToFirstReads, TimeToFullOccupancy string
+	ConcurrentFull                        bool
+	LeaderReads                           map[string]int64
 }
 
 // memoryProofHeadKeys are the fill's held keys whose leader reads a sampled refresh holds on the
@@ -270,17 +275,26 @@ type memoryProofRefreshBarrier struct {
 	release        [2]chan struct{}
 	opened         [2]sync.Once
 	baseGoroutines int
+	mu             sync.Mutex
+	occupancy      [3]memoryProofConcurrentOccupancy
+	reads          memoryProofLeaderReads
 }
 
 func newMemoryProofRefreshBarrier(keys map[string]bool) *memoryProofRefreshBarrier {
-	return &memoryProofRefreshBarrier{
+	armed := time.Now()
+	b := &memoryProofRefreshBarrier{
 		keys:           keys,
 		release:        [2]chan struct{}{make(chan struct{}), make(chan struct{})},
 		baseGoroutines: runtime.NumGoroutine(),
 	}
+	for stage := range b.occupancy {
+		b.occupancy[stage].armed = armed
+	}
+	return b
 }
 
 func (b *memoryProofRefreshBarrier) observe(ctx context.Context, _ uint64, route delivery.Route, key, point string, encoded uint64) {
+	b.reads.observe(route, point, encoded)
 	if b.keys != nil && !b.keys[key] {
 		return
 	}
@@ -292,29 +306,37 @@ func (b *memoryProofRefreshBarrier) observe(ctx context.Context, _ uint64, route
 	switch point {
 	case "request":
 	case "response":
-		b.active[0][lane].Add(-1)
+		b.change(0, lane, -1)
 		stage = 1
 	case "decoded":
 		stage = 2
 	case "done":
 		if encoded == 0 {
-			b.active[0][lane].Add(-1)
+			b.change(0, lane, -1)
 		}
 		return
 	default:
 		return
 	}
-	n := b.active[stage][lane].Add(1)
-	for previous := b.peak[stage][lane].Load(); previous < n && !b.peak[stage][lane].CompareAndSwap(previous, n); previous = b.peak[stage][lane].Load() {
-	}
+	b.change(stage, lane, 1)
 	if stage == 0 {
 		return // The external selective proxy holds the request on the wire.
 	}
-	defer b.active[stage][lane].Add(-1)
+	defer b.change(stage, lane, -1)
 	select {
 	case <-b.release[stage-1]:
 	case <-ctx.Done():
 	}
+}
+
+func (b *memoryProofRefreshBarrier) change(stage, lane int, delta int64) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	n := b.active[stage][lane].Add(delta)
+	if n > b.peak[stage][lane].Load() {
+		b.peak[stage][lane].Store(n)
+	}
+	b.occupancy[stage].observe(time.Now(), [2]int64{b.active[stage][0].Load(), b.active[stage][1].Load()}, int64(held.RefreshReadsPerRoute))
 }
 
 func (b *memoryProofRefreshBarrier) open(stage string) {
@@ -325,46 +347,55 @@ func (b *memoryProofRefreshBarrier) open(stage string) {
 	b.opened[i].Do(func() { close(b.release[i]) })
 }
 
-func (b *memoryProofRefreshBarrier) sample(ctx context.Context, point string) (memoryProofRefreshStage, error) {
+func (b *memoryProofRefreshBarrier) sample(ctx context.Context, point string, requireFull bool) (memoryProofRefreshStage, error) {
 	row := memoryProofRefreshStage{Stage: point}
 	stage := slices.Index([]string{"request", "response", "decoded"}, point)
 	if stage < 0 {
 		return row, fmt.Errorf("unknown refresh stage %q", point)
 	}
 	limit := int64(held.RefreshReadsPerRoute)
-	// The 2-second window starts once both routes have a read at this stage: a scan of a full
-	// bucket of the smallest records lists millions of keys before its first read. A route that
-	// reaches no read within memoryProofRefreshReach ends the sample with its numeric occupancy.
+	// Calibration and occupancy keep their two-second window after the first
+	// reads. Churn instead uses the finite reach bound to wait for both full
+	// lanes together across the existing overlap interval.
 	reach := time.NewTimer(memoryProofRefreshReach)
 	tick := time.NewTicker(time.Millisecond)
 	defer reach.Stop()
 	defer tick.Stop()
+	var window *time.Timer
+	defer func() {
+		if window != nil {
+			window.Stop()
+		}
+	}()
 	var windowEnd <-chan time.Time
-	var fullSince time.Time
-	began := time.Now()
+	var sampleErr error
 observing:
 	for {
 		row.AddedGoroutines = max(row.AddedGoroutines, runtime.NumGoroutine()-b.baseGoroutines)
-		a, z := b.active[stage][0].Load(), b.active[stage][1].Load()
-		if a > limit || z > limit || row.AddedGoroutines > 4*held.RefreshReadsPerRoute+32 {
+		b.mu.Lock()
+		active := [2]int64{b.active[stage][0].Load(), b.active[stage][1].Load()}
+		row.ConcurrentFull = b.occupancy[stage].observe(time.Now(), active, limit)
+		row.TimeToFirstReads, row.TimeToFullOccupancy = b.occupancy[stage].times()
+		b.mu.Unlock()
+		if active[0] > limit || active[1] > limit || row.AddedGoroutines > 4*held.RefreshReadsPerRoute+32 {
+			if requireFull {
+				sampleErr = errors.New("refresh occupancy or goroutine bound exceeded")
+			}
 			break
 		}
-		if windowEnd == nil && a > 0 && z > 0 {
-			windowEnd = time.After(2 * time.Second)
-			row.Reached = time.Since(began).String()
+		if !requireFull && windowEnd == nil && active[0] > 0 && active[1] > 0 {
+			window = time.NewTimer(2 * time.Second)
+			windowEnd = window.C
 		}
-		if a == limit && z == limit {
-			if fullSince.IsZero() {
-				fullSince = time.Now()
-			} else if time.Since(fullSince) >= 50*time.Millisecond {
-				break
-			}
+		if row.ConcurrentFull {
+			break
 		}
 		select {
 		case <-ctx.Done():
-			return row, ctx.Err()
+			sampleErr = ctx.Err()
+			break observing
 		case <-reach.C:
-			break observing // Report numeric occupancy, not a timeout-only failure.
+			break observing
 		case <-windowEnd:
 			break observing
 		case <-tick.C:
@@ -377,7 +408,11 @@ observing:
 	row.Peak = [2]int64{b.peak[stage][0].Load(), b.peak[stage][1].Load()}
 	row.PendingReplies = uint64(max(int64(0), b.active[0][0].Load()+b.active[0][1].Load()))
 	row.Executors, row.RequestChildren = memoryProofRefreshGoroutines()
-	return row, nil
+	row.LeaderReads = b.reads.snapshot()
+	if requireFull && !row.ConcurrentFull {
+		sampleErr = errors.Join(sampleErr, fmt.Errorf("no concurrent full refresh occupancy across 50ms within %s: first reads=%q full occupancy=%q peaks=%v limit=%d leader reads=%v", memoryProofRefreshReach, row.TimeToFirstReads, row.TimeToFullOccupancy, row.Peak, limit, row.LeaderReads))
+	}
+	return row, sampleErr
 }
 
 func memoryProofRefreshGoroutines() (executors, requests int) {
@@ -411,9 +446,10 @@ func memoryProofCheckRefresh(t *testing.T, rows []memoryProofRefreshStage) {
 	require.Len(t, rows, 3, "all three real refresh stages must be measured")
 	for _, row := range rows {
 		// Each row is logged before its assertions, so a failure keeps its numbers.
-		t.Logf("refresh stage=%s reached=%q peaks=%v executors=%d request children=%d added goroutines=%d heap=%d stacks=%d pending replies=%d", row.Stage, row.Reached, row.Peak, row.Executors, row.RequestChildren, row.AddedGoroutines, row.Heap, row.Stack, row.PendingReplies)
+		t.Logf("refresh stage=%s time-to-first-reads=%q time-to-full-occupancy=%q concurrent-full=%t peaks=%v executors=%d request children=%d added goroutines=%d heap=%d stacks=%d pending replies=%d leader reads=%v", row.Stage, row.TimeToFirstReads, row.TimeToFullOccupancy, row.ConcurrentFull, row.Peak, row.Executors, row.RequestChildren, row.AddedGoroutines, row.Heap, row.Stack, row.PendingReplies, row.LeaderReads)
 	}
 	for _, row := range rows {
+		require.True(t, row.ConcurrentFull, "%s refresh requires both full route limits together across 50ms; first reads=%q full occupancy=%q peaks=%v", row.Stage, row.TimeToFirstReads, row.TimeToFullOccupancy, row.Peak)
 		for lane, route := range delivery.Routes() {
 			require.LessOrEqual(t, row.Peak[lane], int64(held.RefreshReadsPerRoute), "%s %s refresh occupancy-never-exceeds-limit", row.Stage, route)
 			require.EqualValues(t, held.RefreshReadsPerRoute, row.Peak[lane], "%s %s refresh occupancy-equals-limit", row.Stage, route)
@@ -1123,34 +1159,82 @@ type memoryProofComponent struct {
 	scan *memoryProofScanWatch
 	// cost attributes the leader reads of a processor bootProduction started (memoryProofScanCost),
 	// and costMark is the cost reading the next "await-indexed" or "await-scan-end" reply counts from.
-	cost     *memoryProofScanCost
+	cost     *memoryProofProductionScanCost
 	costMark memoryProofCostReading
 	// restoreHooks takes the running processor's held store off the read hook it was booted with,
 	// once its run, every scan of it and every request to its admin server have ended (shutdown).
 	restoreHooks func()
 }
 
-// memoryProofScanCostOpen is how many leader reads a scan cost times at once, far above the held
-// store's concurrent leader reads: its refresh workers, its tries and the admission slots.
+// memoryProofScanCostOpen bounds all retained leader-read timings together,
+// partitioned equally between the two route meters. Untracked reads are counted
+// as untimed, and their completions cannot change a retained read.
 const memoryProofScanCostOpen = 1024
 
 // memoryProofCPUStatPath is the cgroup v2 cpu.stat of the container the child runs in.
 const memoryProofCPUStatPath = "/sys/fs/cgroup/cpu.stat"
 
+// The per-route meters retain only bounded open reads and O(1) interval
+// accumulators. Page details have a separate fixed tail; its overwrites do not
+// discard any interval from the running attribution.
+type memoryProofProductionScanCost struct {
+	routes [2]*memoryProofScanCost
+	reads  *memoryProofLeaderReads
+	pages  bus.ProofStoredKeysPageRing
+}
+
+func newMemoryProofProductionScanCost(at time.Time) *memoryProofProductionScanCost {
+	cost := &memoryProofProductionScanCost{reads: &memoryProofLeaderReads{}}
+	for lane := range cost.routes {
+		cost.routes[lane] = newMemoryProofScanCost(memoryProofScanCostOpen / len(cost.routes))
+		cost.routes[lane].activity = memoryProofScanActivity{last: at, limit: int64(held.RefreshReadsPerRoute)}
+	}
+	return cost
+}
+
+type memoryProofRouteCostReading struct {
+	Reads                            memoryProofScanCostReading
+	Requests, Live, Markers, Decoded int64
+	AttributionIncomplete            string `json:",omitempty"`
+	memoryProofScanActivityReading
+}
+
 // memoryProofCostReading is what held leader reads cost over a span: their count and time
 // (memoryProofScanCost), the child's user and system CPU time (getrusage), and the cpu.stat counters
-// of its cgroup, which it shares with the driver and NATS. Cgroup is absent where no cgroup v2
-// cpu.stat is mounted (gVisor, cgroup v1), and CgroupError names a cpu.stat that could not be read.
+// of its cgroup, which it shares with the driver and NATS. CgroupError labels a
+// missing or failed baseline or current reading; no delta is reported unless
+// both readings supplied counters without error.
 type memoryProofCostReading struct {
 	Reads        memoryProofScanCostReading
+	Routes       map[string]memoryProofRouteCostReading
+	Listing      bus.ProofStoredKeysPages
 	User, System time.Duration
 	Cgroup       map[string]uint64 `json:",omitempty"`
 	CgroupError  string            `json:",omitempty"`
 }
 
 // memoryProofCostNow is cost's counts with the child's CPU time and its cgroup's counters now.
-func memoryProofCostNow(cost *memoryProofScanCost) memoryProofCostReading {
-	r := memoryProofCostReading{Reads: cost.snapshot()}
+func memoryProofCostNow(cost *memoryProofProductionScanCost) memoryProofCostReading {
+	r := memoryProofCostReading{Routes: make(map[string]memoryProofRouteCostReading, 2)}
+	counts := cost.reads.snapshot()
+	for lane, route := range delivery.Routes() {
+		name := string(route)
+		meter := cost.routes[lane]
+		reads := meter.snapshot()
+		r.Routes[name] = memoryProofRouteCostReading{
+			Reads: reads, Requests: counts[name+"/requests"], Live: counts[name+"/live"],
+			Markers: counts[name+"/markers"], Decoded: counts[name+"/decoded"],
+			AttributionIncomplete:          reads.attributionIncomplete(),
+			memoryProofScanActivityReading: meter.activityAt(time.Now()),
+		}
+		r.Reads.Requests += reads.Requests
+		r.Reads.Responses += reads.Responses
+		r.Reads.Decoded += reads.Decoded
+		r.Reads.Untimed += reads.Untimed
+		r.Reads.Open += reads.Open
+		r.Reads.WaitNanos += reads.WaitNanos
+		r.Reads.DecodeNanos += reads.DecodeNanos
+	}
 	var usage syscall.Rusage
 	if syscall.Getrusage(syscall.RUSAGE_SELF, &usage) == nil {
 		r.User, r.System = time.Duration(usage.Utime.Nano()), time.Duration(usage.Stime.Nano())
@@ -1162,6 +1246,24 @@ func memoryProofCostNow(cost *memoryProofScanCost) memoryProofCostReading {
 	return r
 }
 
+func (r memoryProofCostReading) since(before memoryProofCostReading) memoryProofCostReading {
+	since := memoryProofCostReading{Reads: r.Reads.since(before.Reads), User: r.User - before.User, System: r.System - before.System}
+	since.Cgroup, since.CgroupError = memoryProofCPUStatDeltaReading(before.Cgroup, r.Cgroup, before.CgroupError, r.CgroupError)
+	since.Routes = make(map[string]memoryProofRouteCostReading, 2)
+	for name, route := range r.Routes {
+		previous := before.Routes[name]
+		since.Routes[name] = memoryProofRouteCostReading{
+			Reads: route.Reads.since(previous.Reads), Requests: route.Requests - previous.Requests,
+			Live: route.Live - previous.Live, Markers: route.Markers - previous.Markers, Decoded: route.Decoded - previous.Decoded,
+			// An untimed read can cross this mark. Keep the cumulative
+			// warning even when this window added no further untimed read.
+			AttributionIncomplete:          route.AttributionIncomplete,
+			memoryProofScanActivityReading: route.memoryProofScanActivityReading.since(previous.memoryProofScanActivityReading),
+		}
+	}
+	return since
+}
+
 // costSinceMark is what the leader reads of the processor bootProduction started cost since
 // costMark, and moves costMark to now; nil when no such processor runs.
 func (c *memoryProofComponent) costSinceMark() *memoryProofCostReading {
@@ -1169,8 +1271,8 @@ func (c *memoryProofComponent) costSinceMark() *memoryProofCostReading {
 		return nil
 	}
 	now := memoryProofCostNow(c.cost)
-	since := memoryProofCostReading{Reads: now.Reads.since(c.costMark.Reads), User: now.User - c.costMark.User, System: now.System - c.costMark.System}
-	since.Cgroup, since.CgroupError = memoryProofCPUStatDelta(c.costMark.Cgroup, now.Cgroup), now.CgroupError
+	since := now.since(c.costMark)
+	since.Listing = c.cost.pages.ReadAndReset()
 	c.costMark = now
 	return &since
 }
@@ -1178,10 +1280,10 @@ func (c *memoryProofComponent) costSinceMark() *memoryProofCostReading {
 // bootProduction starts a processor as production runs its held timer: on the real clock,
 // through a client of its own straight to NATS with the production bucket read bound, with no
 // admission pause, materialization barrier, refresh gate or publisher barrier. It has the proof's
-// hook list and no service client or grant of a deployed processor. Its held store's leader reads
-// are counted (memoryProofLeaderReads), timed at the two keys of scanKeys, "first,last"
-// (memoryProofScanWatch), and attributed from its boot on (memoryProofScanCost); nothing else of it
-// is observed.
+// hook list and no service client or grant of a deployed processor. Leader reads
+// and listing boundaries are observed per route, alongside the scan's first and
+// last keys. Attribution covers the same boot-to-reading or reading-to-reading
+// window as the cost counters; unattributed time can include inter-scan waits.
 func (c *memoryProofComponent) bootProduction(ctx context.Context, scanKeys string) error {
 	if c.p != nil {
 		return errors.New("processor already running")
@@ -1197,7 +1299,7 @@ func (c *memoryProofComponent) bootProduction(ctx context.Context, scanKeys stri
 	}
 	c.clock, c.refreshClock, c.refresh = nil, nil, nil
 	c.registry = metrics.New()
-	cost := newMemoryProofScanCost(memoryProofScanCostOpen)
+	cost := newMemoryProofProductionScanCost(time.Now())
 	mark := memoryProofCostNow(cost)
 	p, err := processor.New(processor.Config{Bus: client, Publisher: ghrename.Publishing(client, ghrename.Renames{}, logger), Hooks: proctest.HookList(), Holder: "memory-proof-production", Clock: clock.Real(), Logger: logger, Metrics: c.registry})
 	if err != nil {
@@ -1205,14 +1307,46 @@ func (c *memoryProofComponent) bootProduction(ctx context.Context, scanKeys stri
 		return err
 	}
 	c.p, c.own = p, client
-	reads, scan := &memoryProofLeaderReads{}, &memoryProofScanWatch{first: first, last: last}
+	reads, scan := cost.reads, &memoryProofScanWatch{first: first, last: last}
 	c.leaderReads, c.scan, c.cost, c.costMark = reads, scan, cost, mark
-	c.restoreHooks = memoryProofAccess.ReadHooks(processor.HeldStoreForTest(p), func(_ context.Context, read uint64, route delivery.Route, key, point string, encoded uint64) {
+	restorePages := bus.ObserveStoredKeysPagesForProof(&cost.pages, func(keys, point string, at time.Time) {
+		route, _, _ := strings.Cut(keys, ".")
+		lane := slices.Index(delivery.Routes(), delivery.Route(route))
+		if lane < 0 {
+			return
+		}
+		delta := int64(1)
+		if point == "answer" {
+			delta = -1
+		}
+		cost.routes[lane].listing(at, delta)
+	})
+	restoreReads := memoryProofAccess.ReadHooks(processor.HeldStoreForTest(p), func(_ context.Context, read uint64, route delivery.Route, key, point string, encoded uint64) {
 		reads.observe(route, point, encoded)
 		scan.observe(key, point)
-		cost.observe(read, point, encoded, time.Now())
+		if lane := slices.Index(delivery.Routes(), route); lane >= 0 {
+			cost.routes[lane].observe(read, point, encoded, time.Now())
+		}
 	})
+	c.restoreHooks = func() {
+		restoreReads()
+		restorePages()
+	}
 	return c.start(ctx)
+}
+
+func memoryProofLogScanAttribution(t *testing.T, scan string, cost *memoryProofCostReading) {
+	t.Helper()
+	if cost == nil {
+		return
+	}
+	for _, route := range delivery.Routes() {
+		r := cost.Routes[string(route)]
+		t.Logf("production %s route=%s attribution: elapsed=%s open-read integral=%s any-read-open=%s all-%d-reads-open=%s listing=%s listing-with-no-read-open=%s unattributed=%s requests=%d live=%d markers=%d decoded=%d untimed=%d incomplete=%q",
+			scan, route, time.Duration(r.ElapsedNanos), time.Duration(r.OpenReadNanos), time.Duration(r.AnyReadNanos), held.RefreshReadsPerRoute, time.Duration(r.FullReadNanos),
+			time.Duration(r.ListingNanos), time.Duration(r.ListingNoReadNanos), time.Duration(r.UnattributedNanos), r.Requests, r.Live, r.Markers, r.Decoded, r.Reads.Untimed, r.AttributionIncomplete)
+	}
+	t.Logf("production %s listing page tail: %s", scan, memoryProofJSON(cost.Listing))
 }
 
 // memoryProofScanWatch times a held scan by the leader reads of two keys: the first and the last
@@ -1326,7 +1460,7 @@ func (c *memoryProofComponent) keepClock(clk clock.Clock) {
 // each live record answered and each delete or purge marker answered, whose
 // value is empty. A request with neither answer failed, or is still in flight.
 type memoryProofLeaderReads struct {
-	requests, live, markers [2]atomic.Int64
+	requests, live, markers, decoded [2]atomic.Int64
 }
 
 func (r *memoryProofLeaderReads) observe(route delivery.Route, point string, encoded uint64) {
@@ -1341,6 +1475,8 @@ func (r *memoryProofLeaderReads) observe(route delivery.Route, point string, enc
 		r.markers[lane].Add(1)
 	case point == "response":
 		r.live[lane].Add(1)
+	case point == "decoded":
+		r.decoded[lane].Add(1)
 	}
 }
 
@@ -1353,6 +1489,7 @@ func (r *memoryProofLeaderReads) snapshot() map[string]int64 {
 		out[string(route)+"/requests"] = r.requests[lane].Load()
 		out[string(route)+"/live"] = r.live[lane].Load()
 		out[string(route)+"/markers"] = r.markers[lane].Load()
+		out[string(route)+"/decoded"] = r.decoded[lane].Load()
 	}
 	return out
 }
@@ -1527,7 +1664,7 @@ func memoryProofRunHelper(role string) error {
 				break
 			}
 			var sample memoryProofRefreshStage
-			sample, err = c.refresh.sample(context.Background(), cmd.Point)
+			sample, err = c.refresh.sample(context.Background(), cmd.Point, false)
 			read.RefreshStages = []memoryProofRefreshStage{sample}
 		case "refresh-open":
 			if cmd.Point == "request" {
@@ -1628,7 +1765,7 @@ func (c *memoryProofComponent) calibrate(ctx context.Context, count int, omitted
 	go func() { refreshDone <- memoryProofAccess.Refresh(ctx, store) }()
 	var refreshErr error
 	for _, stage := range []string{"request", "response", "decoded"} {
-		sample, sampleErr := barriers.sample(ctx, stage)
+		sample, sampleErr := barriers.sample(ctx, stage, false)
 		refreshErr = errors.Join(refreshErr, sampleErr)
 		read.RefreshStages = append(read.RefreshStages, sample)
 		layout := memoryProofAccess.Layout(store, timer)
@@ -2193,8 +2330,8 @@ func memoryProofSend(t *testing.T, rig *proctest.Rig, route delivery.Route, id s
 const (
 	memoryProofWaitBound = 10 * time.Minute
 	memoryProofWaitPace  = 10 * time.Millisecond
-	// memoryProofRefreshReach bounds a refresh sample's wait for both routes' first read at a
-	// stage, the time a full bucket's key listing takes before any read.
+	// memoryProofRefreshReach bounds a refresh sample's wait for both route
+	// limits together, including listing before the first reads.
 	memoryProofRefreshReach = 10 * time.Minute
 )
 
@@ -2369,6 +2506,7 @@ func memoryProofPeerWrites(t *testing.T, rig *proctest.Rig, child *memoryProofCh
 	t.Logf("production boot: %s until the processor started, %s more until its startup scan indexed %d records; on %d CPUs (GOMAXPROCS %d), child CPU %s",
 		boot, indexed.Waited, indexed.Count, indexed.CPUs, indexed.Processors, indexed.CPU-started.CPU)
 	t.Logf("production startup cost, from the boot to the startup scan's last indexed record: %s", memoryProofJSON(indexed.Cost))
+	memoryProofLogScanAttribution(t, "startup", indexed.Cost)
 	if indexed.Error != "" {
 		return
 	}
@@ -2376,6 +2514,7 @@ func memoryProofPeerWrites(t *testing.T, rig *proctest.Rig, child *memoryProofCh
 	t.Logf("production periodic scan: read the GitHub route's last key %s after the startup scan ended, %s after the same scan read its first key; child CPU %s since the startup scan ended",
 		scan.Waited, scan.ScanSpan, scan.CPU-indexed.CPU)
 	t.Logf("production serving scan cost, from the startup scan's end to the periodic scan's read of its last key: %s", memoryProofJSON(scan.Cost))
+	memoryProofLogScanAttribution(t, "periodic", scan.Cost)
 	if scan.Error != "" {
 		return
 	}
@@ -2779,7 +2918,13 @@ func memoryProofFailedScanChurn(t *testing.T, rig *proctest.Rig, child *memoryPr
 	}))
 	defer server.Close()
 	read := child.ask(t, memoryProofCommand{Op: "churn", Count: 20, Point: server.URL})
+	for _, sample := range read.RefreshStages {
+		t.Logf("failed-scan churn sample: %s", memoryProofJSON(sample))
+	}
 	for _, round := range read.Churn {
+		require.True(t, round.ConcurrentFull, "churn requires both full route limits together across the overlap interval")
+		require.NotEmpty(t, round.TimeToFirstReads)
+		require.NotEmpty(t, round.TimeToFullOccupancy)
 		require.Equal(t, 1000, round.Changes)
 		require.Zero(t, round.Live)
 		if round.Retained > int64(round.Bound) {
@@ -2856,14 +3001,8 @@ func (c *memoryProofComponent) churn(ctx context.Context, rounds int, base strin
 		restore := memoryProofAccess.ReadHooks(store, barriers.observe)
 		refreshDone := make(chan error, 1)
 		go func() { refreshDone <- memoryProofAccess.Refresh(scan, store) }()
-		cohort, removalErr := barriers.sample(ctx, "decoded")
-		if removalErr == nil {
-			for _, peak := range cohort.Peak {
-				if peak != int64(held.RefreshReadsPerRoute) {
-					removalErr = fmt.Errorf("churn decoded occupancy-equals-limit: peaks=%v limit=%d", cohort.Peak, held.RefreshReadsPerRoute)
-				}
-			}
-		}
+		cohort, removalErr := barriers.sample(ctx, "decoded", true)
+		read.RefreshStages = append(read.RefreshStages, cohort)
 		if removalErr == nil {
 			removalErr = remove(round, "remove")
 		}
@@ -2911,7 +3050,7 @@ func (c *memoryProofComponent) churn(ctx context.Context, rounds int, base strin
 			return read, err
 		}
 		retained := memoryProofHeap() - read.Baseline
-		read.Churn = append(read.Churn, memoryProofChurn{Round: round, Live: live, Changes: memoryProofChurnChanges, Indexed: memoryProofAccess.Entries(store), Retained: retained, Bound: held.IndexMemoryUpperBound(live + memoryProofChurnChanges), RefreshPeak: cohort.Peak, RequestChildrenAfterJoin: childrenAfterJoin})
+		read.Churn = append(read.Churn, memoryProofChurn{Round: round, Live: live, Changes: memoryProofChurnChanges, Indexed: memoryProofAccess.Entries(store), Retained: retained, Bound: held.IndexMemoryUpperBound(live + memoryProofChurnChanges), RefreshPeak: cohort.Peak, TimeToFirstReads: cohort.TimeToFirstReads, TimeToFullOccupancy: cohort.TimeToFullOccupancy, ConcurrentFull: cohort.ConcurrentFull, LeaderReads: cohort.LeaderReads, RequestChildrenAfterJoin: childrenAfterJoin})
 	}
 	runtime.KeepAlive(store)
 	return read, nil
@@ -3112,4 +3251,92 @@ func (c *memoryProofComponent) allDue(ctx context.Context, count int) (memoryPro
 	}
 	memoryProofMemory(&read)
 	return read, err
+}
+
+func TestAMemoryProofListingObserverKeepsABoundedPageTail(t *testing.T) {
+	t.Parallel()
+	var ring bus.ProofStoredKeysPageRing
+	began := time.Unix(0, 0)
+	for i := range 3 * bus.ProofStoredKeysPageCapacity {
+		at := began.Add(time.Duration(i) * time.Second)
+		ring.Record(bus.ProofStoredKeysPage{
+			Keys: "github.>", Offset: i, Total: 1000000, Subjects: 100000,
+			Requested: at, Answered: at.Add(time.Millisecond), VisitsEnded: at.Add(2 * time.Millisecond),
+			Error: strings.Repeat("x", 1024),
+		})
+	}
+	pages := ring.ReadAndReset()
+	require.EqualValues(t, 3*bus.ProofStoredKeysPageCapacity, pages.Recorded)
+	require.EqualValues(t, 2*bus.ProofStoredKeysPageCapacity, pages.Dropped)
+	require.Len(t, pages.Pages, bus.ProofStoredKeysPageCapacity)
+	for i, page := range pages.Pages {
+		require.Equal(t, 2*bus.ProofStoredKeysPageCapacity+i, page.Offset)
+		require.Equal(t, "github.>", page.Keys)
+		require.Equal(t, 1000000, page.Total)
+		require.Equal(t, 100000, page.Subjects)
+		require.Equal(t, time.Millisecond, page.Answered.Sub(page.Requested))
+		require.Equal(t, time.Millisecond, page.VisitsEnded.Sub(page.Answered))
+		require.Len(t, page.Error, 256)
+	}
+	require.Empty(t, ring.ReadAndReset().Pages)
+	ring.Record(bus.ProofStoredKeysPage{Keys: "slack.>", Offset: 7})
+	reset := ring.ReadAndReset()
+	require.EqualValues(t, 1, reset.Recorded)
+	require.Zero(t, reset.Dropped)
+	require.Equal(t, []bus.ProofStoredKeysPage{{Keys: "slack.>", Offset: 7}}, reset.Pages)
+}
+
+func TestAMemoryProofProductionScanCostKeepsOneGlobalReadBound(t *testing.T) {
+	t.Parallel()
+	at := time.Unix(0, 0)
+	cost := newMemoryProofProductionScanCost(at)
+	var open, untimed int64
+	for lane, meter := range cost.routes {
+		require.Equal(t, memoryProofScanCostOpen/len(cost.routes), meter.limit)
+		for read := 1; read <= meter.limit+1; read++ {
+			meter.observe(uint64(read), "request", 0, at)
+		}
+		before := meter.snapshot()
+		activity := meter.activityAt(at.Add(time.Millisecond))
+		dropped := uint64(meter.limit + 1)
+		meter.observe(dropped, "response", 100, at.Add(time.Millisecond))
+		meter.observe(dropped, "decoded", 100, at.Add(time.Millisecond))
+		meter.observe(dropped, "done", 100, at.Add(time.Millisecond))
+		require.Equal(t, before, meter.snapshot(), "lane %d: an untimed completion changed retained reads", lane)
+		require.Equal(t, activity, meter.activityAt(at.Add(time.Millisecond)), "lane %d: an untimed completion changed occupancy", lane)
+		require.NotEmpty(t, before.attributionIncomplete())
+		open += before.Open
+		untimed += before.Untimed
+	}
+	require.EqualValues(t, memoryProofScanCostOpen, open)
+	require.EqualValues(t, 2, untimed)
+	require.Empty(t, (memoryProofScanCostReading{}).attributionIncomplete())
+}
+
+func TestAMemoryProofCostReadingPreservesObservationGaps(t *testing.T) {
+	t.Parallel()
+	incomplete := (memoryProofScanCostReading{Untimed: 1}).attributionIncomplete()
+	before := memoryProofCostReading{
+		Reads:       memoryProofScanCostReading{Untimed: 1},
+		Routes:      map[string]memoryProofRouteCostReading{"github": {Reads: memoryProofScanCostReading{Untimed: 1}, AttributionIncomplete: incomplete}},
+		CgroupError: "permission denied",
+	}
+	now := memoryProofCostReading{
+		Reads:       memoryProofScanCostReading{Untimed: 1},
+		Routes:      map[string]memoryProofRouteCostReading{"github": {Reads: memoryProofScanCostReading{Untimed: 1}, AttributionIncomplete: incomplete}},
+		CgroupError: "invalid counter",
+	}
+	since := now.since(before)
+	require.Zero(t, since.Routes["github"].Reads.Untimed, "this window added no untimed read")
+	require.Equal(t, incomplete, since.Routes["github"].AttributionIncomplete, "an earlier untimed read can still overlap this window")
+	require.Nil(t, since.Cgroup)
+	require.Equal(t, "baseline cpu.stat: permission denied; current cpu.stat: invalid counter", since.CgroupError)
+	now.Cgroup, now.CgroupError = map[string]uint64{"usage_usec": 13}, ""
+	since = now.since(before)
+	require.Nil(t, since.Cgroup)
+	require.Equal(t, "baseline cpu.stat: permission denied", since.CgroupError)
+	before.CgroupError = ""
+	since = now.since(before)
+	require.Nil(t, since.Cgroup)
+	require.Equal(t, "baseline cpu.stat: no counters available", since.CgroupError)
 }
