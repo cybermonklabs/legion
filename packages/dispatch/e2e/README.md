@@ -559,6 +559,8 @@ The public plan fixture supplies its owner, anchored margin comment, seeded plan
 It compares every flattened UI row's ancestor path with API-derived placements, including serving parents, nearest drawn ancestors, descendant checks and results repeated under shared checks.
 Every Graph `[data-decision-statements] a` must resolve from its owning row and actual address to a recorded, directed `shaped` tuple using API block and document metadata.
 Decision cards remain allowed, and the provenance-free statement must have no shaping link.
+That check counts the `[data-decision-statements] a` links inside every row `nodeRow` matches for the statement, reads the count with `settledValue` (`e2e/settled.ts`) until two reads a poll apart agree, and compares the settled count with 0 in an ordinary `expect`.
+A link that stays drawn gives a stable nonzero count, which fails that comparison; the check does not wait for the count to fall to 0.
 The API attachment records the first admitted node with a canonical child as the erasure-control identity; isolated frontend controls must fail membership or placement for erasure, and provenance for an invented decision link, not setup.
 
 `OR-17`'s read mark is a PUT, and the API client sends `Idempotency-Key` only with a POST or a PATCH (`goesUnderKey`, `web/src/api/client.ts`).

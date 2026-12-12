@@ -394,10 +394,16 @@ export const gv07: Scenario = async (page, source) => {
     targets: graphHrefNodes(link.href, origin, fixture.key, apiNodes),
   }));
   await source.record("gv07-drawn-provenance", provenance);
-  await expect(
-    nodeRow(page, absentNode).locator("[data-decision-statements] a"),
+  // A persistent link yields a stable nonzero count. Compare that count without waiting for zero.
+  const absentLinks = nodeRow(page, absentNode).locator("[data-decision-statements] a");
+  const absentLinkCount = await settledValue(
+    "Graph's shaping links on the provenance-free statement",
+    () => absentLinks.count()
+  );
+  expect(
+    absentLinkCount,
     "GV-07 provenance: Graph draws no shaping link on the provenance-free statement"
-  ).toHaveCount(0);
+  ).toBe(0);
   expect(provenance.length, "GV-07 provenance: Graph draws recorded shaping links").toBeGreaterThan(
     0
   );
