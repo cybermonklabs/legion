@@ -237,13 +237,16 @@ for check in ("topology", "lower"):
     base = WORK / check
     fixture(base, check)
     event_count = 1 + sum(1 + len(names) for names in reader.CHECKS[check]["native"].values())
-    case(f"{check}: all selected matrix legs pass only as an offline parser check", check, ["--offline", base],
+    case(f"{check}: all selected matrix legs, with a plan and invocations at the run's test merge commit, "
+         "unlike its head_sha, pass only as an offline parser check", check, ["--offline", base],
          "parser-passed", 0, lambda report: report["reasons"] == []
+         and report["head"] == HEAD and report["merge_commit"] == MERGE
          and report["evidence_kind"] == "offline-parser-check"
          and report["units"][reader.WRITER_UNIT]["planned_legs"] == [2, 4, 5]
          and set(report["units"][reader.WRITER_UNIT]["legs"]) == {"2", "4", "5"}
          and len({leg["job_id"] for leg in report["units"][reader.WRITER_UNIT]["legs"].values()}) == 3
          and report["units"][reader.INFRA_UNIT]["planned_legs"] == [1]
+         and set(report["units"][reader.INFRA_UNIT]["legs"]) == {"1"}
          and all(not population["missing"] for population in report["populations"])
          and all(population["files"] == [{"file": str(NATIVE_FILE), "events": event_count}]
                  for population in report["populations"] if population["kind"] == "native-go-events"))
@@ -252,11 +255,6 @@ for check in ("topology", "lower"):
     # test merge commit, unlike its head_sha, which every other receipt carries.
     print(f"{check}: the fixture's plan and invocations carry the test merge commit and its other receipts "
           "the head_sha\t" + str(receipt_heads(base) == (MERGE, {MERGE}, {HEAD})).lower())
-    case(f"{check}: a plan and invocations at the run's test merge commit, unlike its head_sha, pass",
-         check, ["--offline", base], "parser-passed", 0,
-         lambda report: report["reasons"] == [] and report["head"] == HEAD and report["merge_commit"] == MERGE
-         and set(report["units"][reader.WRITER_UNIT]["legs"]) == {"2", "4", "5"}
-         and set(report["units"][reader.INFRA_UNIT]["legs"]) == {"1"})
 
     # The reader proves the merge commit from GitHub's record of it in merge-commit.json: that record
     # names the plan's head and exactly two parents, the plan's ci_base_sha and then the run's head_sha.
@@ -349,7 +347,7 @@ for check in ("topology", "lower"):
         ("missing-producer", lambda jobs: jobs.pop(2), "expected one job"),
         ("duplicate-producer", lambda jobs: jobs.append(dict(jobs[2])), "expected one job"),
         ("duplicate-id", lambda jobs: jobs[2].update(id=jobs[1]["id"]), "duplicate producer"),
-        ("wrong-head", lambda jobs: jobs[2].update(head_sha="b" * 40), "another head or run"),
+        ("wrong-head", lambda jobs: jobs[2].update(head_sha=OTHER), "another head or run"),
         ("wrong-run", lambda jobs: jobs[2].update(run_id=10), "another head or run"),
         ("wrong-attempt", lambda jobs: jobs[2].update(run_attempt=1), "job run_attempt"),
         ("skipped-producer", lambda jobs: jobs[2].update(conclusion="skipped"), "expected completed/success"),
@@ -383,7 +381,7 @@ for check in ("topology", "lower"):
              lambda report: any("outside exact job/attempt" in reason for reason in report["reasons"]))
 
     for field, value, refusal in (
-        ("head", "b" * 40, "another run, head"),
+        ("head", OTHER, "another run, head"),
         ("run_id", "10", "another run, head"),
         ("run_attempt", "1", "differs from producer job attempt"),
         ("entry", "envoy-infra-hold-writer-hold-4", "another run, head"),

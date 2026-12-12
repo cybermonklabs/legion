@@ -91,49 +91,6 @@ func (fullBucket) Delete(string, ...natsgo.DeleteOpt) error { return fullStoreAn
 
 func (fullBucket) Purge(string, ...natsgo.DeleteOpt) error { return fullStoreAnswer() }
 
-// watching is fullBucket's jetstream twin over inner (watchHandleFor): fullBucketJS, running the
-// same onCreate.
-func (b fullBucket) watching(inner jetstream.KeyValue) jetstream.KeyValue {
-	return fullBucketJS{KeyValue: inner, onCreate: b.onCreate}
-}
-
-// fullBucketJS is fullBucket's jetstream twin: every write a caller bounds by its context
-// answers the full bucket's refusal as the jetstream handle reports it (fullStoreJetStreamAnswer),
-// a put, a create, an update, a delete and a purge alike, and onCreate runs before each create as
-// fullBucket's does. Its reads and its watches are inner's; inner is nil beside a fullBucket that
-// names its bucket alone, a stand-in no read or watch reaches.
-type fullBucketJS struct {
-	jetstream.KeyValue
-	onCreate func(string)
-}
-
-func (fullBucketJS) Put(context.Context, string, []byte) (uint64, error) {
-	return 0, fullStoreJetStreamAnswer()
-}
-
-func (fullBucketJS) PutString(context.Context, string, string) (uint64, error) {
-	return 0, fullStoreJetStreamAnswer()
-}
-
-func (b fullBucketJS) Create(_ context.Context, key string, _ []byte, _ ...jetstream.KVCreateOpt) (uint64, error) {
-	if b.onCreate != nil {
-		b.onCreate(key)
-	}
-	return 0, fullStoreJetStreamAnswer()
-}
-
-func (fullBucketJS) Update(context.Context, string, []byte, uint64) (uint64, error) {
-	return 0, fullStoreJetStreamAnswer()
-}
-
-func (fullBucketJS) Delete(context.Context, string, ...jetstream.KVDeleteOpt) error {
-	return fullStoreJetStreamAnswer()
-}
-
-func (fullBucketJS) Purge(context.Context, string, ...jetstream.KVDeleteOpt) error {
-	return fullStoreJetStreamAnswer()
-}
-
 // fullBucketError is the error bucket's handle (bus.KeyValue) answers a write a full bucket
 // refused: bus.ErrStoreFull naming KV_<bucket>, over nats-server's refusal.
 func fullBucketError(t *testing.T, bucket string) error {
