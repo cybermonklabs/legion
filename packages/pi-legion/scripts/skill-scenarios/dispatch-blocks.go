@@ -13,7 +13,8 @@
 // declarations of setAskServerAttributes, keptAskState and servedAskTree choose,
 // dispatch-blocks-docs-with-ask-attributes.go or dispatch-blocks-docs-with-node-asks.go, and the
 // declared docs glues listed in CHOSEN_GLUES in dispatch-blocks-glue.ts, including the renderer
-// stamp glue whose forms follow docs' RendererVersionFor and pmdoc's renderer declarations;
+// stamp glue whose forms follow docs' rendererVersionOf and RendererVersionFor and pmdoc's
+// renderer declarations;
 // dispatch-blocks-api.go, the form of the glue that calls writeHandlerError as the checkout
 // declares it, dispatch-blocks-api-with-request.go or dispatch-blocks-api-without-request.go, the
 // form of the role-name glue the checkout's declaration of fileUnderRoleNameRefusal chooses,

@@ -1,7 +1,7 @@
 // This file is the skill-scenario rig's, not Dispatch's: the renderer-stamp glue form for a
-// build declaring neither docs.RendererVersionFor nor pmdoc.RendererVersion. Such a build
-// stores no renderer stamp. The overlay adds this form to docs by declaration
-// (dispatch-blocks-glue.ts rendererStampGlue).
+// build declaring none of docs.rendererVersionOf, docs.RendererVersionFor and
+// pmdoc.RendererVersion. Such a build stores no renderer stamp. The overlay adds this form to docs
+// by declaration (dispatch-blocks-glue.ts rendererStampGlue).
 package docs
 
 import "github.com/sjawhar/envoy/internal/dispatch/pmdoc"

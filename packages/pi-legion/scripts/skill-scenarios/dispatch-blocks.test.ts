@@ -974,6 +974,15 @@ test("the upload-precondition glue's selected forms build, and the declaring for
   expect(mismatched.stderr).toContain("input.precondition undefined");
 });
 
+/** The docs package's own writer-stamp helper as the served build declares it (render_stamp.go
+ *  rendererVersionOf), beside its RendererVersionFor: the math form of the renderer-stamp glue
+ *  calls it for a text's stamp. */
+const RENDERER_VERSION_OF = [
+  "func rendererVersionOf(tree *pmdoc.Node) int {",
+  "\treturn RendererVersionFor(pmdoc.RendererVersion < pmdoc.MathRendererVersion && pmdoc.WritesMath(tree))",
+  "}",
+] as const;
+
 /** The VersionBlocks a planted module's docs package declares for each declaring form of the
  *  version-blocks glue, answering from what it is given. */
 const VERSION_BLOCKS_BODIES = {
@@ -1034,6 +1043,8 @@ function versionBlocksProbeModule(
       "\tif math { return pmdoc.MathRendererVersion }",
       "\treturn pmdoc.RendererVersion",
       "}",
+      "",
+      ...RENDERER_VERSION_OF,
     ]);
   writeFileSync(
     path.join(module, RENDERER_STAMP_GLUE.placed),
@@ -1189,9 +1200,14 @@ function probedModule(
   return module;
 }
 
-/** A planted renderer's declarations and a probe of both stamp-glue calls. The math writer
- *  panics at a renderer above the boundary if the glue walks the tree instead of short-circuiting. */
-function rendererStampModule(form: keyof typeof RENDERER_STAMP_GLUE.forms, version = 7): string {
+/** A planted renderer's declarations and a probe of both stamp-glue calls. The math writer's
+ *  WritesMath panics at a renderer at or above the boundary, where its writer-stamp helper,
+ *  `helper` (the served one unless a row plants another), must not walk the tree. */
+function rendererStampModule(
+  form: keyof typeof RENDERER_STAMP_GLUE.forms,
+  version = 7,
+  helper: readonly string[] = RENDERER_VERSION_OF
+): string {
   return plantedModule({
     "internal/dispatch/pmdoc/render.go": [
       "package pmdoc",
@@ -1219,6 +1235,8 @@ function rendererStampModule(form: keyof typeof RENDERER_STAMP_GLUE.forms, versi
             "\t}",
             "\treturn pmdoc.RendererVersion",
             "}",
+            "",
+            ...helper,
           ]
         : []),
     ],
@@ -1257,7 +1275,8 @@ for (const [form, version, expected] of [
 }
 
 // Names in comments, literals, tests or the wrong package are not declarations of this API.
-// Partial, duplicate and unknown signatures refuse rather than silently dropping a stamp.
+// Partial, duplicate and unknown signatures refuse rather than silently dropping a stamp, and so
+// does a math writer without the writer-stamp helper the math form calls, or with another one.
 test("the renderer-stamp glue scopes declarations and refuses unsupported or mixed writers", () => {
   const commit = "9".repeat(40);
   const { math, base, unstamped } = RENDERER_STAMP_GLUE.forms;
@@ -1299,6 +1318,21 @@ test("the renderer-stamp glue scopes declarations and refuses unsupported or mix
   expect(() => rendererStampGlue(partial, commit)).toThrow(
     /no one form of its renderer-stamp glue matches/
   );
+  const helperless = rendererStampModule("math", 7, []);
+  expect(() => rendererStampGlue(helperless, commit)).toThrow(
+    /no one form of its renderer-stamp glue matches/
+  );
+  const unsupported = rendererStampModule("math", 7, [
+    "func rendererVersionOf(markdown string) int { return pmdoc.RendererVersion }",
+  ]);
+  expect(() => rendererStampGlue(unsupported, commit)).toThrow(
+    /no one form of its renderer-stamp glue matches.*func rendererVersionOf\(markdown string\) int/
+  );
+  const unhelped = runProbe(
+    probedModule(helperless, [[RENDERER_STAMP_GLUE.placed, math.source]], "docs")
+  );
+  expect(unhelped.exitCode).not.toBe(0);
+  expect(unhelped.stderr).toContain("undefined: rendererVersionOf");
   const mismatched = runProbe(
     probedModule(
       rendererStampModule("unstamped"),

@@ -13,9 +13,9 @@
  * UPLOAD_PRECONDITION_GLUE_SOURCES; the document-text glue the checkout's declaration of
  * documentTextRefusal chooses, DOCUMENT_TEXT_GLUE; the ask-state glue the checkout's declarations
  * of where it keeps an ask's state choose, ASK_GLUE; the renderer-stamp glue that follows docs'
- * RendererVersionFor and pmdoc's renderer declarations, RENDERER_STAMP_GLUE; and the other declared
- * glues listed in CHOSEN_GLUES in dispatch-blocks-glue.ts. That is how it reaches the steps
- * Dispatch keeps internal.
+ * rendererVersionOf and RendererVersionFor and pmdoc's renderer declarations,
+ * RENDERER_STAMP_GLUE; and the other declared glues listed in CHOSEN_GLUES in
+ * dispatch-blocks-glue.ts. That is how it reaches the steps Dispatch keeps internal.
  * The Dispatch replay stand-in (replay-writes.ts) asks it for every read and write of a
  * document's blocks, and for the upload's refusals and choices Dispatch makes by pure functions of
  * its own, rather than restating Dispatch's code, so the stand-in answers as the build it is

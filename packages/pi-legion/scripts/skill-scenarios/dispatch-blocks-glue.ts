@@ -362,15 +362,18 @@ export function versionBlocksGlue(
 }
 
 /** The stamp a build gives a version storing a text, and its own version-blocks rendering:
- *  the math form calls RendererVersionFor with the build's writer grammar (WritesMath of the
- *  tree only while RendererVersion is below MathRendererVersion); the base form uses its
- *  pmdoc.RendererVersion; the unstamped form, for a build declaring neither, gives none.
- *  The declarations are scoped to docs and pmdoc, never inferred from a commit's date. */
+ *  the math form calls the build's own helpers, rendererVersionOf, the stamp its version writer
+ *  gives a text's tree, and RendererVersionFor, the stamp of a rendering in the grammar its
+ *  renderer reported; the base form uses its pmdoc.RendererVersion; the unstamped form, for a
+ *  build declaring neither, gives none. A pmdoc that declares MathRendererVersion or WritesMath
+ *  is a math writer's, which the base form does not fit. The declarations are scoped to docs and
+ *  pmdoc, never inferred from a commit's date. */
 export const RENDERER_STAMP_GLUE = {
   reads: ["docs", "pmdoc"],
   placed: "internal/dispatch/docs/skill_scenarios_renderer_stamp.go",
   declarations: {
     "docs.RendererVersionFor": declaredIn("docs", declaredFunction("RendererVersionFor")),
+    "docs.rendererVersionOf": declaredIn("docs", declaredFunction("rendererVersionOf")),
     "pmdoc.RendererVersion": declaredIn("pmdoc", linesOf(/^const RendererVersion\b.*$/gm)),
     "pmdoc.MathRendererVersion": declaredIn("pmdoc", linesOf(/^const MathRendererVersion\b.*$/gm)),
     "pmdoc.WritesMath": declaredIn("pmdoc", declaredFunction("WritesMath")),
@@ -380,6 +383,7 @@ export const RENDERER_STAMP_GLUE = {
       source: "dispatch-blocks-docs-with-math-renderer-stamp.go",
       declares: {
         "docs.RendererVersionFor": /^func RendererVersionFor\(\w+ bool\) int\s*\{/,
+        "docs.rendererVersionOf": /^func rendererVersionOf\(\w+ \*pmdoc\.Node\) int\s*\{/,
         "pmdoc.RendererVersion": /^const RendererVersion = \S/,
         "pmdoc.MathRendererVersion": /^const MathRendererVersion = \S/,
         "pmdoc.WritesMath": /^func WritesMath\(\w+ \*Node\) bool\s*\{/,
