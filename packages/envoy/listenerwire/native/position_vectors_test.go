@@ -34,10 +34,11 @@ func nativePositionFields(p native.NativePosition) map[string]any {
 }
 
 // Each legacy and native position decodes to its record, every field, outcome, repeats,
-// accounted_seq and accounted_at included, a registration-time position naming no source and a
-// later registration's naming the source its context handled among them, and encodes back to its
-// exact bytes under its key; and every refused value, a client resume hint, a role receipt's
-// sequence and each half of the no-source pair alone among them, is refused.
+// accounted_seq and accounted_at included, a registration-time position naming no source, a
+// later registration's naming the source its context handled and two accounted positions among
+// them, and encodes back to its exact bytes under its key; and every refused value, a client
+// resume hint, a role receipt's sequence and each half of the no-source pair alone among them, is
+// refused.
 func TestPositionVectors(t *testing.T) {
 	t.Parallel()
 	var vectors struct {
@@ -47,7 +48,7 @@ func TestPositionVectors(t *testing.T) {
 	}
 	readVectors(t, "position", &vectors)
 	atLeast(t, "legacy positions", len(vectors.Legacy), 2)
-	atLeast(t, "native positions", len(vectors.Native), 7)
+	atLeast(t, "native positions", len(vectors.Native), 9)
 	atLeast(t, "position refusals", len(vectors.Refused), 33)
 	for _, row := range vectors.Legacy {
 		p, err := native.DecodeLegacyPosition([]byte(row.Value))

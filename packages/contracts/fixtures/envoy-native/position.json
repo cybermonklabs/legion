@@ -1,5 +1,5 @@
 {
-  "description": "Session positions (decodeEnvoyLegacyPosition, decodeEnvoyNativePosition, encodeEnvoyNativePosition, envoyLegacyPositionKey and envoyNativePositionKey in src/envoy-native-records.ts; native.DecodeLegacyPosition, DecodeNativePosition, their encoders, LegacyPositionKey and NativePositionKey in packages/envoy/listenerwire/native). Each valid vector names its key, the exact bytes Go's encoder writes (value), which encodeEnvoyNativePosition writes too for a native one, and the record decoded from them. The sequences of each native vector differ from one another, so a decoder that reads one field for another (accounted_seq for mailbox_seq, the mailbox sequence for the read sequence, the read sequence for the source sequence, the registration sequence for either) misses a vector. A native position of a context that has handled no copy yet names no source: an empty source_stream_id with source_seq 0, a pair both decoders take only together. A registration writes its context's position with outcome registered, its registration_seq and watermark and read_seq 0: with no source before the context's first copy, and with the mailbox_seq and source it had handled at a later registration. refused: values both decoders refuse, a client resume hint, a role receipt's sequence and each half of the no-source pair alone among them.",
+  "description": "Session positions (decodeEnvoyLegacyPosition, decodeEnvoyNativePosition, encodeEnvoyNativePosition, envoyLegacyPositionKey and envoyNativePositionKey in src/envoy-native-records.ts; native.DecodeLegacyPosition, DecodeNativePosition, their encoders, LegacyPositionKey and NativePositionKey in packages/envoy/listenerwire/native). Each valid vector names its key, the exact bytes Go's encoder writes (value), which encodeEnvoyNativePosition writes too for a native one, and the record decoded from them. The sequences of each native vector differ from one another, so a decoder that reads one field for another (accounted_seq for mailbox_seq, the mailbox sequence for the read sequence, the read sequence for the source sequence, the registration sequence for either) misses a vector. A native position of a context that has handled no copy yet names no source: an empty source_stream_id with source_seq 0, a pair both decoders take only together. A registration writes its context's position with outcome registered, its registration_seq and watermark and read_seq 0: with no source before the context's first copy, and with the mailbox_seq and source it had handled at a later registration. A write that handles nothing writes outcome accounted and keeps the source and repeats of the vector it follows under its key: one, before activation, advances read_seq past a copy the merged view excludes, and so past mailbox_seq, which stays; the other moves only the watermark, accounted_seq and accounted_at. refused: values both decoders refuse, a client resume hint, a role receipt's sequence and each half of the no-source pair alone among them.",
   "legacy": [
     {
       "name": "a session's legacy position",
@@ -47,6 +47,27 @@
       }
     },
     {
+      "name": "an accounted position past a copy the merged view excludes, before activation",
+      "sid": "ses_a",
+      "ctx": "c20b9f433fbd8005ec339bde4e04de0363a672a4750190b6c8e6be7c6ebfbace",
+      "key": "ses_a.c20b9f433fbd8005ec339bde4e04de0363a672a4750190b6c8e6be7c6ebfbace",
+      "value": "{\"protocol\":1,\"mailbox_stream_id\":\"m4Hs8vBnYe2cXqRu\",\"mailbox_subject\":\"notifications.envoy.mailbox.session.ses_a.c20b9f433fbd8005ec339bde4e04de0363a672a4750190b6c8e6be7c6ebfbace\",\"mailbox_seq\":41,\"registration_seq\":7,\"read_seq\":44,\"source_stream_id\":\"n7Kd2pQwZr9xLmTa\",\"source_seq\":1203,\"accounted_seq\":30,\"accounted_at\":\"2026-12-11T21:58:03.5Z\",\"outcome\":\"accounted\",\"repeats\":2}",
+      "record": {
+        "protocol": 1,
+        "mailbox_stream_id": "m4Hs8vBnYe2cXqRu",
+        "mailbox_subject": "notifications.envoy.mailbox.session.ses_a.c20b9f433fbd8005ec339bde4e04de0363a672a4750190b6c8e6be7c6ebfbace",
+        "mailbox_seq": 41,
+        "registration_seq": 7,
+        "read_seq": 44,
+        "source_stream_id": "n7Kd2pQwZr9xLmTa",
+        "source_seq": 1203,
+        "accounted_seq": 30,
+        "accounted_at": "2026-12-11T21:58:03.5Z",
+        "outcome": "accounted",
+        "repeats": 2
+      }
+    },
+    {
       "name": "a second context of the session after a repeat",
       "sid": "ses_a",
       "ctx": "27a8f9ad843ca09a7525409623aac4a1a8e9353f465ec6111e4a832f25abcc8b",
@@ -64,6 +85,27 @@
         "accounted_seq": 70,
         "accounted_at": "2026-12-11T22:04:59.123456789Z",
         "outcome": "repeat",
+        "repeats": 5
+      }
+    },
+    {
+      "name": "an accounted position of the second context that moves only the watermark",
+      "sid": "ses_a",
+      "ctx": "27a8f9ad843ca09a7525409623aac4a1a8e9353f465ec6111e4a832f25abcc8b",
+      "key": "ses_a.27a8f9ad843ca09a7525409623aac4a1a8e9353f465ec6111e4a832f25abcc8b",
+      "value": "{\"protocol\":1,\"mailbox_stream_id\":\"m4Hs8vBnYe2cXqRu\",\"mailbox_subject\":\"notifications.envoy.mailbox.session.ses_a.27a8f9ad843ca09a7525409623aac4a1a8e9353f465ec6111e4a832f25abcc8b\",\"mailbox_seq\":88,\"registration_seq\":60,\"read_seq\":85,\"source_stream_id\":\"n7Kd2pQwZr9xLmTa\",\"source_seq\":2051,\"accounted_seq\":80,\"accounted_at\":\"2026-12-11T22:17:42.25Z\",\"outcome\":\"accounted\",\"repeats\":5}",
+      "record": {
+        "protocol": 1,
+        "mailbox_stream_id": "m4Hs8vBnYe2cXqRu",
+        "mailbox_subject": "notifications.envoy.mailbox.session.ses_a.27a8f9ad843ca09a7525409623aac4a1a8e9353f465ec6111e4a832f25abcc8b",
+        "mailbox_seq": 88,
+        "registration_seq": 60,
+        "read_seq": 85,
+        "source_stream_id": "n7Kd2pQwZr9xLmTa",
+        "source_seq": 2051,
+        "accounted_seq": 80,
+        "accounted_at": "2026-12-11T22:17:42.25Z",
+        "outcome": "accounted",
         "repeats": 5
       }
     },

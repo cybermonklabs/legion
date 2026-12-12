@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"reflect"
 	"testing"
 	"time"
 
@@ -63,6 +64,16 @@ func nativeRecordOf(p native.NativePosition) map[string]any {
 		record["accounted_at"] = p.AccountedAt.UTC().Format(time.RFC3339Nano)
 	}
 	return record
+}
+
+// keptBut reports whether later holds every field of earlier but its outcome and the fields named.
+func keptBut(earlier, later native.NativePosition, fields ...string) bool {
+	before, after := nativeRecordOf(earlier), nativeRecordOf(later)
+	for _, field := range append(fields, "outcome") {
+		delete(before, field)
+		delete(after, field)
+	}
+	return reflect.DeepEqual(before, after)
 }
 
 // refusedPositionVector is a value of position.json both decoders refuse: a legacy or a native
@@ -156,7 +167,11 @@ func positionVectors(t *testing.T) sharedVectors {
 // first registration writes, outcome registered and no source yet, is its key's first write, at
 // revision 0; the position a later registration writes, outcome registered with the source the
 // context had handled, follows an earlier position under its key, at the revision that write
-// answered. A native position whose source names one half of the no-source pair alone (an empty
+// answered. An accounted position, which handles nothing, follows an earlier position under its
+// key, at the revision that write answered, and keeps its source and repeats: the vectors hold one
+// that advances read_seq alone past a copy the merged view excludes, before activation and so
+// past mailbox_seq, and one that moves only the watermark, accounted_seq and accounted_at. A
+// native position whose source names one half of the no-source pair alone (an empty
 // source_stream_id with a source_seq above 0, or a stream identity with source_seq 0) is refused
 // before it is sent. The move tool's writes of <sid>.legacy compare and set: a write and a delete
 // at the revision the key holds are taken, at a revision it has moved past are refused as
@@ -208,11 +223,15 @@ func TestPositionWritesMatchTheSharedVectors(t *testing.T) {
 		})
 	}
 	contexts := map[string]map[string]bool{}
+	// written is the native position each key holds after this test's writes.
+	written := map[string]native.NativePosition{}
 	firstRegistrations, laterRegistrations := 0, 0
+	pastExcluded, watermarkOnly := 0, 0
 	for _, v := range vectors.Native {
 		t.Run(v.Name, func(t *testing.T) {
 			position, err := native.DecodeNativePosition([]byte(v.Value))
 			require.NoError(t, err)
+			earlier, followed := written[v.Key]
 			switch {
 			case position.Outcome == native.OutcomeRegistered && position.SourceStreamID == "":
 				// A context's first registration writes its position first, naming no source yet.
@@ -222,6 +241,9 @@ func TestPositionWritesMatchTheSharedVectors(t *testing.T) {
 				// A later registration writes over the position of the copies the context handled.
 				require.NotZero(t, revisions[v.Key], "no earlier position under %s before the later registration's", v.Key)
 				laterRegistrations++
+			case position.Outcome == native.OutcomeAccounted:
+				// An accounted write handles nothing, so it writes over a position the context holds.
+				require.True(t, followed, "no earlier position under %s before the accounted one", v.Key)
 			}
 			revision, err := positions.UpdateNative(ctx, conn, position, revisions[v.Key])
 			require.NoError(t, err)
@@ -231,6 +253,21 @@ func TestPositionWritesMatchTheSharedVectors(t *testing.T) {
 			read, err := native.DecodeNativePosition([]byte(value))
 			require.NoError(t, err)
 			require.Equal(t, v.record(t), nativeRecordOf(read))
+			written[v.Key] = read
+			if read.Outcome == native.OutcomeAccounted {
+				switch {
+				case keptBut(earlier, read, "read_seq") && read.ReadSeq > earlier.ReadSeq && read.ReadSeq > read.MailboxSeq:
+					// Before activation it advances read_seq alone, past a copy the merged view
+					// excludes and so past mailbox_seq, which stays.
+					pastExcluded++
+				case keptBut(earlier, read, "accounted_seq", "accounted_at") && read.AccountedSeq > earlier.AccountedSeq:
+					// It moves only the watermark.
+					watermarkOnly++
+				default:
+					t.Errorf("the accounted position under %s neither advances read_seq alone past mailbox_seq nor moves the watermark alone from %v",
+						v.Key, nativeRecordOf(earlier))
+				}
+			}
 			if contexts[v.SID] == nil {
 				contexts[v.SID] = map[string]bool{}
 			}
@@ -239,6 +276,9 @@ func TestPositionWritesMatchTheSharedVectors(t *testing.T) {
 	}
 	require.NotZero(t, firstRegistrations, "the native vectors hold a registration-time position, written at revision 0")
 	require.NotZero(t, laterRegistrations, "the native vectors hold a later registration's position, written over an earlier one")
+	require.True(t, pastExcluded > 0 && watermarkOnly > 0,
+		"the native vectors hold both accounted positions, each written over an earlier one: %d past a copy the merged view excludes, %d moving only the watermark",
+		pastExcluded, watermarkOnly)
 	session := vectors.Native[0].SID
 	require.Len(t, contexts[session], 2, "the native vectors hold two contexts of session %s", session)
 	for key := range contexts[session] {

@@ -65,7 +65,7 @@ test("the shared record vectors hold every section", () => {
   expect(presence.valid.length).toBeGreaterThanOrEqual(4);
   expect(presence.refused.length).toBeGreaterThanOrEqual(22);
   expect(position.legacy.length).toBeGreaterThanOrEqual(2);
-  expect(position.native.length).toBeGreaterThanOrEqual(7);
+  expect(position.native.length).toBeGreaterThanOrEqual(9);
   expect(position.refused.length).toBeGreaterThanOrEqual(33);
   expect(transfer.valid.length).toBeGreaterThanOrEqual(7);
   expect(transfer.refused.length).toBeGreaterThanOrEqual(40);

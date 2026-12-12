@@ -10,8 +10,12 @@ body: |-
   presence, session positions and transfer keys, encodes presence and native positions to the
   bytes Go writes, and builds their keys, the presence and position key subjects and the
   transfer's transition reason (a native position names no source, an empty `source_stream_id`
-  with `source_seq` 0, before its context handles a copy, and the position a registration writes
-  carries the outcome `registered`); `src/envoy-native-digest.ts` computes the publication digest
+  with `source_seq` 0, before its context handles a copy, the position a registration writes
+  carries the outcome `registered`, and a write that handles nothing carries the outcome
+  `accounted`: it advances `read_seq`, and `mailbox_seq` with it after activation, past copies the
+  merged view excludes or past a marker that carries nothing for the host, or moves only the
+  watermark, keeps the source, and counts as neither a receipt nor a refusal);
+  `src/envoy-native-digest.ts` computes the publication digest
   over a kinded publication id (a `Nats-Msg-Id` or a stream position), the gap digests, the copy id
   and the fan-out marker id's digest; `src/envoy-native-frames.ts` builds the copy header with its
   `Envoy-Session-Contexts`, the fan-out marker header with the marker's id
