@@ -12,6 +12,13 @@ import (
 	"github.com/sjawhar/envoy/topology"
 )
 
+const ciSubjects = topology.CIEventsSubjectPrefix + ">"
+
+// withoutCIPublishDeny copies deny without the CI events subjects, leaving the original list intact.
+func withoutCIPublishDeny(deny []string) []string {
+	return slices.DeleteFunc(slices.Clone(deny), func(entry string) bool { return entry == ciSubjects })
+}
+
 // ciEventsCall is one call a client can send on the CI events stream (topology.CIEventsStream):
 // its name in the rows of ciEventsRows, and each subject nats-server sees for it, with a concrete
 // token where the call names a consumer, a chunk or a stored subject, and a snapshot chunk's answer
@@ -147,7 +154,6 @@ func withCalloutAnswers(grants map[string]natsgrant.Permissions) map[string]nats
 // and each publish allow overlapping the CI subjects without a deny covering that whole family,
 // sorted.
 func ciEventsReachFaults(grants map[string]natsgrant.Permissions, rows map[string]ciEventsRow) []string {
-	ciSubjects := topology.CIEventsSubjectPrefix + ">"
 	var faults []string
 	for name := range rows {
 		if _, ok := grants[name]; !ok {
@@ -285,9 +291,7 @@ func TestNoGrantButTopologyJSReadAndBackupReachesTheCIEventsStream(t *testing.T)
 	t.Run("control: the listener grant without its CI publish deny", func(t *testing.T) {
 		planted := grantTable(t)
 		for name, grant := range planted {
-			grant.PublishDeny = slices.DeleteFunc(slices.Clone(grant.PublishDeny), func(entry string) bool {
-				return entry == topology.CIEventsSubjectPrefix+">"
-			})
+			grant.PublishDeny = withoutCIPublishDeny(grant.PublishDeny)
 			planted[name] = grant
 		}
 		var want []string
@@ -295,7 +299,7 @@ func TestNoGrantButTopologyJSReadAndBackupReachesTheCIEventsStream(t *testing.T)
 			for _, kind := range []string{"Listener", "ListenerHost", "Host", "WebhookListener", "WebhookListenerHost", "Dispatch"} {
 				name := kind + "(" + id + ")"
 				for _, answer := range []string{name, "ForCallout(" + name + ")"} {
-					want = append(want, answer+" publishes notifications.> without a deny covering notifications.ci.>")
+					want = append(want, answer+" publishes notifications.> without a deny covering "+ciSubjects)
 				}
 			}
 		}
@@ -314,7 +318,7 @@ func TestNoGrantButTopologyJSReadAndBackupReachesTheCIEventsStream(t *testing.T)
 		{"a narrow CI allow still needs the whole-family deny", "notifications.ci.acme.>", []string{"notifications.ci.acme.>"}, false},
 		{"a concrete subject deny leaves other CI subjects open", "notifications.>", []string{"notifications.ci.acme.widget.workflow_job"}, false},
 		{"a single-token deny leaves deeper CI subjects open", "notifications.>", []string{"notifications.ci.*"}, false},
-		{"a CI deny covers the whole family", "notifications.>", []string{"notifications.ci.>"}, true},
+		{"a CI deny covers the whole family", "notifications.>", []string{ciSubjects}, true},
 		{"a broader wildcard deny covers the whole family", "notifications.*.>", []string{"notifications.*.>"}, true},
 		{"a disjoint allow needs no CI deny", "notifications.agent.>", nil, true},
 	} {
@@ -324,7 +328,7 @@ func TestNoGrantButTopologyJSReadAndBackupReachesTheCIEventsStream(t *testing.T)
 			if row.refused {
 				require.Empty(t, faults)
 			} else {
-				require.Equal(t, []string{"control publishes " + row.allow + " without a deny covering notifications.ci.>"}, faults)
+				require.Equal(t, []string{"control publishes " + row.allow + " without a deny covering " + ciSubjects}, faults)
 			}
 		})
 	}

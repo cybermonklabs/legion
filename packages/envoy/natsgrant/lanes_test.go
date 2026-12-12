@@ -33,14 +33,12 @@ func publishes(grant natsgrant.Permissions, subject string) bool {
 	return matches(grant.Publish) && !matches(grant.PublishDeny)
 }
 
-// Check l5 of dispatch://INFRA-3589, over natsgrant's own grants, which a hub renders and the auth
-// service answers a connection with: only Dispatch's NATS user may publish directly on Dispatch's
-// lane, and only the user of the listener that receives GitHub's webhook may publish directly on
-// GitHub's lane. The rows are infra/core's lanes_test.go rows, each set named by the natsgrant
-// grant core wraps, then the rows of WebhookListener, the webhook listener's grant as the auth
-// service answers it, then the rows of Edge, the edge listener's grant, to which the spec gives
-// neither lane. No grant built on the listener grant holds the stream's update since the cut, so
-// none can store a message under either lane by adding a subject transform
+// Only Dispatch's NATS user may publish directly on Dispatch's lane, and only the user of the
+// listener that receives GitHub's webhook may publish directly on GitHub's lane. infra/core's
+// lanes_test.go checks the corresponding wrapper sets; this test also checks WebhookListener,
+// the webhook listener's grant as the auth service answers it, and Edge, the edge listener's
+// grant, which permits neither lane. No grant built on the listener grant holds the stream's
+// update, so none can store a message under either lane by adding a subject transform
 // (TestNoServingUserCanChangeTheNotificationStream); the comment on dispatchLane names the route a
 // session on a shared host user still has. This test checks the deny alone. Every other grant built
 // on the listener grant still publishes the rest of notifications.>, a role lane among them.
@@ -57,7 +55,6 @@ func TestOnlyDispatchMayPublishItsLane(t *testing.T) {
 		kept     = "notifications.envoy.kept.role.X"
 		wake     = "notifications.legion.wake"
 		agent    = "notifications.agent.ses_X"
-		ci       = "notifications.ci.acme.widget.workflow_job"
 	)
 	edge := func(machineID string) natsgrant.Permissions {
 		grant, err := natsgrant.Edge(machineID, []string{"PRIV"})
@@ -97,19 +94,40 @@ func TestOnlyDispatchMayPublishItsLane(t *testing.T) {
 		{"Edge may not publish Dispatch's lane", edge, dispatch, false},
 		{"Edge may not publish GitHub's lane", edge, github, false},
 		{"Edge may publish the resume lane", edge, resume, true},
-		{"Listener may not publish CI events", natsgrant.Listener, ci, false},
-		{"ListenerHost may not publish CI events", natsgrant.ListenerHost, ci, false},
-		{"Host may not publish CI events", natsgrant.Host, ci, false},
-		{"WebhookListener may not publish CI events", natsgrant.WebhookListener, ci, false},
-		{"WebhookListenerHost may not publish CI events", natsgrant.WebhookListenerHost, ci, false},
-		{"Dispatch may not publish CI events", natsgrant.Dispatch, ci, false},
-		{"Edge may not publish CI events", edge, ci, false},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			grant := row.grant(machine)
 			if got := publishes(grant, row.subject); got != row.publish {
 				t.Fatalf("publishes %s = %t, want %t (publish deny %q)", row.subject, got, row.publish, grant.PublishDeny)
 			}
+		})
+	}
+}
+
+// No grant built on the listener grant may publish CI events directly. The broad notification
+// allows need the CI deny; Edge's narrower allows reach no CI subject, and its deny stays pinned
+// by TestEachGrantDeniesTheLanesItDoesNotPublish.
+func TestNoGrantBuiltOnTheListenerGrantMayPublishCIEvents(t *testing.T) {
+	const (
+		machine = "example-host-a"
+		ci      = "notifications.ci.acme.widget.workflow_job"
+	)
+	edge, err := natsgrant.Edge(machine, []string{"PRIV"})
+	require.NoError(t, err)
+	for _, row := range []struct {
+		name  string
+		grant natsgrant.Permissions
+	}{
+		{"Listener", natsgrant.Listener(machine)},
+		{"ListenerHost", natsgrant.ListenerHost(machine)},
+		{"Host", natsgrant.Host(machine)},
+		{"WebhookListener", natsgrant.WebhookListener(machine)},
+		{"WebhookListenerHost", natsgrant.WebhookListenerHost(machine)},
+		{"Dispatch", natsgrant.Dispatch(machine)},
+		{"Edge", edge},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			require.False(t, publishes(row.grant, ci), "publishes %s (publish deny %q)", ci, row.grant.PublishDeny)
 		})
 	}
 }

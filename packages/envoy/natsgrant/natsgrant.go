@@ -57,6 +57,9 @@ const inboxes = nats.InboxPrefix + ">"
 // listener writes the record itself, and so does Host.
 const resumeLane = bus.SessionResumeSubjectPrefix + ">"
 
+// ciEventsLane is the CI events subject family, which no current grant publishes directly.
+const ciEventsLane = topology.CIEventsSubjectPrefix + ">"
+
 // listenerGrant is the grant every user that runs envoy-listener holds as machine machineID, built
 // from Envoy's own names: Listener adds the session consumers' calls (sessionConsumerCalls) and
 // the selection bucket's calls to it, ListenerHost those and the subscribe to every notification topic,
@@ -144,7 +147,7 @@ func listenerGrant(machineID string) Permissions {
 			contracts.RoleTopicPrefix + "> " + bus.ListenerQueue(machineID),
 			contracts.RoleTopicPrefix + "> " + bus.RoleLaneQueue,
 		},
-		PublishDeny: slices.Concat([]string{dispatchLane, githubLane}, bus.StoreServiceLanes(), []string{topology.CIEventsSubjectPrefix + ">"}),
+		PublishDeny: slices.Concat([]string{dispatchLane, githubLane}, bus.StoreServiceLanes(), []string{ciEventsLane}),
 	}
 }
 
@@ -652,7 +655,7 @@ func DispatchDurables() []string {
 // set still allows that lane: envoy-dispatch's outbox publishes every event there as this user. It
 // still denies GitHub's lane, which Dispatch never publishes: its redelivery sweep asks GitHub to
 // send a missed delivery to the webhook listener again. It also denies all six store-service
-// lanes and the listener's resume lane (resumeLane).
+// lanes, the CI events subjects (ciEventsLane), and the listener's resume lane (resumeLane).
 //
 // It keeps the rest of the listener's own lanes, the kept lane (bus.KeptTopicPrefix) and the
 // takeover lane (bus.TakeoverSubjectPrefix), and the wake topic (bus.LegionWakeTopic), since this

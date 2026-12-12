@@ -16,8 +16,8 @@ type Permissions struct {
 // renders each deny list as the user's "deny" list, which nats-server applies after the allow
 // list. Every set built on natsgrant's listener grant denies a publish on Dispatch's lane and on
 // GitHub's lane, except the lane its own user publishes (the comment on natsgrant's dispatchLane
-// says which). Each also denies all six store-service lanes. Dispatch's set additionally denies
-// the listener's resume lane. No set has a subscribe deny.
+// says which). Each also denies all six store-service lanes and the CI events subjects. Dispatch's
+// set additionally denies the listener's resume lane. No set has a subscribe deny.
 func rules(grant natsgrant.Permissions) Permissions {
 	return Permissions{
 		Publish:   Rules{Allow: grant.Publish, Deny: grant.PublishDeny},
@@ -41,14 +41,15 @@ func ListenerHostPermissions(machineID string) Permissions {
 // WebhookListenerHostPermissions is the grant of the user of the listener that receives GitHub's
 // webhook (its ENVOY_WEBHOOKS names github), as machine machineID (natsgrant.WebhookListenerHost):
 // ListenerHostPermissions with GitHub's lane taken off its publish deny. The set still denies
-// Dispatch's lane and all six store-service lanes. A gcp:NatsHub user with listenerMachineId and
-// githubWebhook holds it.
+// Dispatch's lane, all six store-service lanes and the CI events subjects. A gcp:NatsHub user with
+// listenerMachineId and githubWebhook holds it.
 func WebhookListenerHostPermissions(machineID string) Permissions {
 	return rules(natsgrant.WebhookListenerHost(machineID))
 }
 
 // EdgePermissions is the grant of an edge listener's own NATS user (natsgrant.Edge), or its refusal.
-// Like every set built on the listener grant, it denies Dispatch's, GitHub's and store-service lanes.
+// Like every set built on the listener grant, it denies Dispatch's, GitHub's and store-service
+// lanes, and the CI events subjects.
 func EdgePermissions(machineID string, projects []string) (Permissions, error) {
 	grant, err := natsgrant.Edge(machineID, projects)
 	if err != nil {

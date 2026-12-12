@@ -10,11 +10,17 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/sjawhar/envoy/infra/core"
-	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/natsgrant"
 	"github.com/sjawhar/envoy/topology"
 )
+
+const ciSubjects = topology.CIEventsSubjectPrefix + ">"
+
+// withoutCIPublishDeny copies deny without the CI events subjects, leaving the original list intact.
+func withoutCIPublishDeny(deny []string) []string {
+	return slices.DeleteFunc(slices.Clone(deny), func(entry string) bool { return entry == ciSubjects })
+}
 
 // ciEventsCall is one call a client can send on the CI events stream (topology.CIEventsStream):
 // its name, and each subject nats-server sees for it, with a concrete token where the call names a
@@ -132,7 +138,6 @@ func staticHubUsers(t *testing.T) []core.User {
 // (narrowed) its info and the chunk subject alone, which carries nothing without the restore.
 func ciEventsUserFaults(t *testing.T, text string, narrowed bool) []string {
 	t.Helper()
-	ciSubjects := topology.CIEventsSubjectPrefix + ">"
 	topologyKeeps := []string{"STREAM.INFO", "STREAM.CREATE", "STREAM.UPDATE", "STREAM.RESTORE", "SNAPSHOT.RESTORE"}
 	if narrowed {
 		topologyKeeps = []string{"STREAM.INFO", "SNAPSHOT.RESTORE"}
@@ -149,8 +154,8 @@ func ciEventsUserFaults(t *testing.T, text string, narrowed bool) []string {
 			}
 		}
 		for _, entry := range rules.Allow {
-			if topology.SubjectsOverlap(entry, ciSubjects) && !slices.ContainsFunc(rules.Deny, func(deny string) bool {
-				return bus.SubjectContains(deny, ciSubjects)
+			if server.SubjectsCollide(entry, ciSubjects) && !slices.ContainsFunc(rules.Deny, func(deny string) bool {
+				return server.SubjectMatchesFilter(ciSubjects, deny)
 			}) {
 				faults = append(faults, name+" publishes "+entry+" without a deny covering "+ciSubjects)
 			}
@@ -218,9 +223,7 @@ func TestNoStaticUserOfTheHubReachesTheCIEventsStream(t *testing.T) {
 				at := slices.IndexFunc(planted, func(u core.User) bool { return u.Name == hubListenerUser })
 				require.NotEqual(t, -1, at, "the static users hold no %s", hubListenerUser)
 				publish := *planted[at].Publish
-				publish.Deny = slices.DeleteFunc(slices.Clone(publish.Deny), func(entry string) bool {
-					return entry == topology.CIEventsSubjectPrefix+">"
-				})
+				publish.Deny = withoutCIPublishDeny(publish.Deny)
 				planted[at].Publish = &publish
 				faults := ciEventsUserFaults(t, render(t, planted, narrowed), narrowed)
 				require.Equal(t, []string{hubListenerUser + " publishes notifications.> without a deny covering notifications.ci.>"}, faults)
@@ -250,11 +253,9 @@ func TestTheRenderedListenerUserCannotPublishACIEvent(t *testing.T) {
 			t.Parallel()
 			operatorSeed, operatorKey := testnats.User(t)
 			listenerSeed, listenerKey := testnats.User(t)
-			grant := core.ListenerHostPermissions("example-hub")
+			grant := core.ListenerPermissions("example-hub")
 			if !row.denied {
-				grant.Publish.Deny = slices.DeleteFunc(slices.Clone(grant.Publish.Deny), func(entry string) bool {
-					return entry == topology.CIEventsSubjectPrefix+">"
-				})
+				grant.Publish.Deny = withoutCIPublishDeny(grant.Publish.Deny)
 			}
 			everything := core.Rules{Allow: []string{">"}}
 			config, err := core.Authorization{Users: []core.User{
@@ -265,9 +266,10 @@ func TestTheRenderedListenerUserCannotPublishACIEvent(t *testing.T) {
 			_, uri := testnats.StartConfig(t, config, []string{"-js"}, false)
 
 			_, operatorJS, _ := connectGranted(t, uri, operatorSeed, 10*time.Second)
-			at := slices.IndexFunc(topology.Declared(), func(store topology.Store) bool { return store.Name() == topology.CIEventsStream })
+			stores := topology.Declared()
+			at := slices.IndexFunc(stores, func(store topology.Store) bool { return store.Name() == topology.CIEventsStream })
 			require.NotEqual(t, -1, at, "the topology declares no %s", topology.CIEventsStream)
-			streamConfig := *topology.Declared()[at].Stream
+			streamConfig := *stores[at].Stream
 			streamConfig.Replicas, streamConfig.MaxBytes = 1, 1<<20
 			_, err = operatorJS.AddStream(&streamConfig)
 			require.NoError(t, err, "the operator could not make %s", topology.CIEventsStream)
@@ -275,17 +277,17 @@ func TestTheRenderedListenerUserCannotPublishACIEvent(t *testing.T) {
 			listener, _, listenerErrs := connectGranted(t, uri, listenerSeed, time.Second)
 			require.NoError(t, listener.Publish(event, []byte(`{"kind":"workflow_job"}`)))
 			require.NoError(t, listener.Flush())
-			stored := func() uint64 {
-				info, err := operatorJS.StreamInfo(topology.CIEventsStream)
-				require.NoError(t, err)
-				return info.State.Msgs
-			}
 			if row.denied {
 				requirePublishRefused(t, listenerErrs, event)
-				require.Zero(t, stored(), "%s stored the listener's refused publish", topology.CIEventsStream)
+				info, err := operatorJS.StreamInfo(topology.CIEventsStream)
+				require.NoError(t, err)
+				require.Zero(t, info.State.Msgs, "%s stored the listener's refused publish", topology.CIEventsStream)
 				return
 			}
-			require.Eventually(t, func() bool { return stored() == 1 }, 10*time.Second, 50*time.Millisecond,
+			require.Eventually(t, func() bool {
+				info, err := operatorJS.StreamInfo(topology.CIEventsStream)
+				return err == nil && info.State.Msgs == 1
+			}, 10*time.Second, 50*time.Millisecond,
 				"control: %s did not store the publish of a listener user without the CI deny", topology.CIEventsStream)
 		})
 	}
