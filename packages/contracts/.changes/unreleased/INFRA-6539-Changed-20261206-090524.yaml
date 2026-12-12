@@ -11,7 +11,8 @@ body: |-
   The review-round cap also prompts each implementation, testing and review agent to agree on
   the findings still open. No request or response field changes.
   Every review role a deployment defines reviews as the built-in reviewer does, in the issue's
-  shared workspace, told the recorded head and base of the pull request of its own step's task.
+  shared workspace, told the recorded head and base of the pull request of its own step's task,
+  or of the issue's pull request when its agent runs no step.
   The same entry marks pods whose role-init prepares those recorded commits for every such role;
   a custom review role's start waits for such a pod. The general API floor is unchanged. Task
   branches keep their identity, and a review role on one reviews that task PR's head.

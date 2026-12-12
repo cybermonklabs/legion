@@ -11,8 +11,10 @@ import (
 // (RoleReviewsRecordedHead) — reads the head supplied at launch without changing the shared
 // checkout. A review role can outlive its round. Before sending its next task or held message, the
 // daemon compares the launch head with the recorded head of the pull request of the task its step
-// reviews. If they differ, it replaces the process on the same session and sends only after the
-// new process is ready.
+// reviews, or, for a review role whose agent runs no step (a reviewer past its step, relaunched in
+// accepting, merging and retro), the recorded head of the issue's pull request (Deps.ReviewHead).
+// If they differ, it replaces the process on the same session and sends only after the new process
+// is ready.
 //
 // A message can also reach a review role's session through Envoy with no send of the daemon's: a
 // merger's or an architect's request on its role topic. The turn it starts runs in the process

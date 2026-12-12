@@ -173,8 +173,10 @@ type specs struct {
 	// used for both preparation and the review role's reads.
 	prepareReview func(ctx context.Context, issue string, repo ghrepo.Repository, git, base, head string) error
 	reviewGit     string
-	// reviewCommits binds the recorded head of a review claim's task pull request and the forge's
-	// base tip to one launch (workflowRuntime.reviewCommits); "" for a claim that reviews no head.
+	// reviewCommits binds the recorded head of the pull request a review claim reviews and the
+	// forge's base tip to one launch (workflowRuntime.reviewCommits): the task pull request of the
+	// step the claim's agent runs as its role, or the issue's pull request where its agent runs no
+	// step (workflowRuntime.recordedReviewPR); "" for a claim that reviews no head.
 	reviewCommits func(ctx context.Context, issue string, role claim.Role, token claim.Token) (head, base string, err error)
 	// roleFile is the role a launch composes of repo's role file for role,
 	// `.legion/roles/<role>.md`, at branch, with no text where repo holds none

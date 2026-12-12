@@ -107,7 +107,7 @@ func TestAMergeForwardMessageWaitsForItsRoleAndEndsWithItsAsk(t *testing.T) {
 		publisher.holdBy(func() string { return machine.View().Claim.Session })
 		drainAt(t, runner, 10*time.Minute, "the row's attempt once the session holds the role")
 		_, delivered := publisher.snapshot()
-		if len(delivered) != 1 || delivered[0].topic != topic || delivered[0].message != ask.MessageOf("LEGION-208", "acme/widgets", supervise.RoleReviewsRecordedHead(sup.deps.RoleCommits, ask.Role)) ||
+		if len(delivered) != 1 || delivered[0].topic != topic || delivered[0].message != ask.MessageOf("LEGION-208", "acme/widgets", false) ||
 			delivered[0].key != record.OutboxKey(id) || delivered[0].keep {
 			t.Fatalf("delivered %+v, want the ask once to %s under its row's key", delivered, topic)
 		}
@@ -171,7 +171,7 @@ func TestAMergeForwardMessageWaitsForItsRoleAndEndsWithItsAsk(t *testing.T) {
 
 		drainAt(t, runner, 0, "the row's attempt")
 		_, delivered := publisher.snapshot()
-		if len(delivered) != 1 || delivered[0].topic != tester || delivered[0].message != told.MessageOf("LEGION-208", "acme/widgets", supervise.RoleReviewsRecordedHead(sup.deps.RoleCommits, told.Role)) ||
+		if len(delivered) != 1 || delivered[0].topic != tester || delivered[0].message != told.MessageOf("LEGION-208", "acme/widgets", false) ||
 			delivered[0].key != record.OutboxKey(id) || delivered[0].keep {
 			t.Fatalf("delivered %+v, want the landed once to %s under its row's key", delivered, tester)
 		}
@@ -197,7 +197,7 @@ func TestAMergeForwardMessageWaitsForItsRoleAndEndsWithItsAsk(t *testing.T) {
 
 		drainAt(t, runner, 0, "the row's attempt")
 		_, delivered := publisher.snapshot()
-		if len(delivered) != 1 || delivered[0].topic != reviewer || delivered[0].message != review.MessageOf("LEGION-208", "acme/widgets", supervise.RoleReviewsRecordedHead(sup.deps.RoleCommits, review.Role)) {
+		if len(delivered) != 1 || delivered[0].topic != reviewer || delivered[0].message != review.MessageOf("LEGION-208", "acme/widgets", true) {
 			t.Fatalf("delivered %+v, want the review once to %s", delivered, reviewer)
 		}
 		if left := outboxRows(t, pool); left != 0 {
@@ -222,7 +222,7 @@ func TestAMergeForwardMessageWaitsForItsRoleAndEndsWithItsAsk(t *testing.T) {
 
 		drainAt(t, runner, 0, "the row's attempt")
 		_, delivered := publisher.snapshot()
-		if len(delivered) != 1 || delivered[0].topic != merger || delivered[0].message != told.MessageOf("LEGION-208", "acme/widgets", supervise.RoleReviewsRecordedHead(sup.deps.RoleCommits, told.Role)) {
+		if len(delivered) != 1 || delivered[0].topic != merger || delivered[0].message != told.MessageOf("LEGION-208", "acme/widgets", false) {
 			t.Fatalf("delivered %+v, want the landed once to %s", delivered, merger)
 		}
 	})
@@ -391,7 +391,7 @@ func TestAMergeForwardAskInMergingGoesToTheMerger(t *testing.T) {
 
 		drainAt(t, runner, 0, "the row's attempt")
 		_, delivered := publisher.snapshot()
-		if len(delivered) != 1 || delivered[0].topic != merger || delivered[0].message != toMerger.MessageOf("LEGION-208", "acme/widgets", supervise.RoleReviewsRecordedHead(sup.deps.RoleCommits, toMerger.Role)) ||
+		if len(delivered) != 1 || delivered[0].topic != merger || delivered[0].message != toMerger.MessageOf("LEGION-208", "acme/widgets", false) ||
 			delivered[0].key != record.OutboxKey(id) || delivered[0].keep {
 			t.Fatalf("delivered %+v, want the ask once to %s under its row's key", delivered, merger)
 		}

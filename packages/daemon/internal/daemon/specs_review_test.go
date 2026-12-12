@@ -230,11 +230,12 @@ func TestAReviewersHeadIsThePullRequestHeadTheStoreRecords(t *testing.T) {
 }
 
 // A review role, the reviewer or one the deployment defines, reviews the pull request of the task
-// whose step its claim's agent runs as that role (record.Issue.StepOfClaimAgent), never the issue's
-// own nor another task's, whichever agent holds the role and whichever role's phases row is newer.
-// The launch is given that head (specs.reviewCommits), and the base is read for that same pull
-// request (readReviewBase), which refuses a recorded head that is no full commit ID by its number.
-// A claim whose agent runs a step of another role reviews no head and reads no pull request.
+// whose step its claim's agent runs as that role (record.Issue.StepOfClaimAgent), never another
+// task's, whichever agent holds the role and whichever role's phases row is newer. A claim whose
+// agent runs no step reviews the issue's pull request. The launch is given that head
+// (specs.reviewCommits), and the base is read for that same pull request (readReviewBase), which
+// refuses a recorded head that is no full commit ID by its number. A claim whose agent runs a step
+// of another role reviews no head and reads no pull request.
 func TestAReviewRoleReadsItsStepsTaskPullRequestHead(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
@@ -328,7 +329,8 @@ func TestAReviewRoleReadsItsStepsTaskPullRequestHead(t *testing.T) {
 		t.Helper()
 		spec, err := builder.SpawnSpec(ctx, c)
 		if err != nil || spec.ReviewHead != want {
-			t.Fatalf("%s's launch head = %q, %v; want %q from its own running step", c.Token, spec.ReviewHead, err, want)
+			t.Fatalf("%s's launch head = %q, %v; want %q: its running step's task pull request's head, none for a step of another role, "+
+				"or the issue pull request's where its agent runs no step", c.Token, spec.ReviewHead, err, want)
 		}
 	}
 	launchHead(reviewer, "issue-head")

@@ -21,8 +21,9 @@ package api
 // Deployment TypeReview roles review as the built-in reviewer does, in the issue's shared
 // workspace, and adopt no working copy for their phase tasks. Review-head reads carry the role and
 // the claim's token: they read the pull request of the task of the step the token's agent runs
-// (Issue.StepOfClaimAgent), and only where that step runs as the role; the base tip is read for
-// that same pull request. A launch tells such a role that head and base as LEGION_REVIEW_HEAD and
+// (Issue.StepOfClaimAgent), and only where that step runs as the role, or, where the token's agent
+// runs no step, the issue's pull request; the base tip is read for that same pull request.
+// A launch tells such a role that head and base as LEGION_REVIEW_HEAD and
 // LEGION_REVIEW_BASE, and a pod made at or above this entry runs a role-init that prepares those
 // recorded review commits, and tells LEGION_REVIEW_GIT, for every role told LEGION_REVIEW_HEAD,
 // not for the built-in reviewer alone (DaemonAPIReviewRoles). A pod made below it prepares them for

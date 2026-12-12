@@ -199,9 +199,10 @@ var pullRequestReaders = map[readerSite]pullRequestReader{
 
 // The reader list is complete, each reader reads what its row pins,
 // and nothing reads an issue's pull request that this test does not hold. A row of class theIssues
-// reads only the issue's own pull request and names the later part that moves it. Class itsReview
-// pins both the running task's read and the issue fallback; every other class reads no issue
-// pull request. Every class but theIssues names a behaviour test that the daemon declares.
+// reads only the issue's own pull request and names the later part that moves it. A row of class
+// itsReview may also read the issue's pull request, its fallback for an agent that runs no step;
+// every other class reads no issue pull request. Every class but theIssues names a behaviour test
+// that the daemon declares.
 // The daemon's packages are parsed from the module root by the walk the test of the readers of
 // RoleFor parses them with (walkDaemonSources); test files are left out of the reader list and read
 // for the test names the list points at.
