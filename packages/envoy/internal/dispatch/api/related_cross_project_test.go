@@ -715,8 +715,10 @@ func TestCrossProjectRelatedWithoutAnEmbeddingOffersNothing(t *testing.T) {
 	var reads atomic.Int64
 	silent := directServer(deps)
 	silent.deps.Clock = clocktest.WithNow(clock, func() time.Time {
+		// Capture the time before the counter lets the test advance the clock.
+		at := clock.Now()
 		reads.Add(1)
-		return clock.Now()
+		return at
 	})
 	called, release := embedder.hold()
 	testcleanup.Add(t, release)
