@@ -49,6 +49,7 @@ import {
 } from "./inbox-threads";
 import { withIssuePage } from "./issue-page-option";
 import { watchLiveSockets } from "./live-socket-watch";
+import { engineDocument } from "./read-back";
 import { settledValue } from "./settled";
 import { expect, type Locator, type Page, test } from "./test";
 
@@ -60,8 +61,8 @@ import { expect, type Locator, type Page, test } from "./test";
  * the box that answers that text as a Markdown quote: each block the page draws its own quoted
  * block with a bare `>` line between two, bold, code and list items kept, every other character
  * escaped so it posts as it reads, then a blank line, with the cursor after it and the box in
- * focus. Text already in the box stays above the quote. Every row compares the box's value with
- * the exact string expected.
+ * focus. Text already in the box stays above the quote. The list rows compare decoded trees so
+ * the serializer's bullet spelling is not part of their contract.
  *
  * The two views main added to an issue's page draw threads too, and quote the same way: on the
  * Dashboard tab a comment of a thread item quotes into the item's reply box, a message into the
@@ -104,6 +105,7 @@ const LIST_REPLY =
   "Done. `--dry-run` now prints:\n\n- `skip` and the lease's id, for a lease another holder has\n- `stale` and the id, for a lease past its renewal";
 const LIST_QUOTE =
   "> - `skip` and the lease's id, for a lease another holder has\n>\n> - `stale` and the id, for a lease past its renewal\n\n";
+const LOOSE_LIST_REPLY = LIST_REPLY.replace("\n- `stale`", "\n\n- `stale`");
 
 /** One question of the tester's on an issue of alice's of its own. */
 async function seedAsk(
@@ -215,6 +217,26 @@ async function dragOver(page: Page, scope: Locator, words: string): Promise<void
 /** That `box` holds `value` exactly, has the focus, and has the cursor at its end. */
 async function expectQuoted(box: Locator, value: string): Promise<void> {
   await expect(box).toHaveValue(value);
+  await expectQuotePlacement(box);
+}
+
+/** Generated block ids are not Markdown; every other node, mark and attribute is compared. */
+function quoteTree(markdown: string): unknown {
+  return JSON.parse(
+    JSON.stringify(engineDocument(markdown), (key, value) =>
+      key === "blockId" ? undefined : value
+    )
+  );
+}
+
+async function expectQuotedTree(box: Locator, value: string): Promise<void> {
+  const expected = quoteTree(value);
+  await expect.poll(async () => quoteTree(await box.inputValue())).toEqual(expected);
+  await expect(box).toHaveValue(/\n\n$/);
+  await expectQuotePlacement(box);
+}
+
+async function expectQuotePlacement(box: Locator): Promise<void> {
   await expect(box).toBeFocused();
   await expect
     .poll(() =>
@@ -553,7 +575,7 @@ test("a reply under an answered ask quotes into its thread's reply box, and a re
   await selectAcross(answeredThread, "skip", answeredThread, "renewal");
   expect(await barActions(page)).toEqual(["Quote replyq"]);
   await page.keyboard.press("q");
-  await expectQuoted(answeredTurn.getByRole("textbox", { name: "Reply" }), LIST_QUOTE);
+  await expectQuotedTree(answeredTurn.getByRole("textbox", { name: "Reply" }), LIST_QUOTE);
 
   const openTurn = page.locator(`[data-turn="ask:${open.id}"]`);
   const openThread = openTurn.locator("[data-ask-thread]");
@@ -566,6 +588,34 @@ test("a reply under an answered ask quotes into its thread's reply box, and a re
     openTurn.locator("[data-ask-answer]"),
     "> The tool holds **one lease** per shard.\n\n"
   );
+});
+
+// SLOW(>=2s): a loose list stored as a thread reply, selected and quoted into its real reply box.
+test("a loose source list quotes as a loose list with its item attributes and marks kept", async ({
+  page,
+}) => {
+  await page.setViewportSize(WIDE);
+  await seedProject();
+  const issue = await createIssue({
+    assignee: "alice",
+    force: true,
+    project: PROJECT,
+    spec: "# Dry run\n",
+    title: "Loose list quote",
+  });
+  const answered = await seedAskThread(
+    issue.key,
+    "What should `--dry-run` print for a lease the tool leaves alone?",
+    LOOSE_LIST_REPLY
+  );
+  await page.goto(`/issues/${issue.key}/conversation`);
+  const turn = page.locator(`[data-turn="ask:${answered}"]`);
+  const thread = turn.locator("[data-ask-thread]");
+  await expect(thread).toContainText("for a lease past its renewal");
+  await selectAcross(thread, "skip", thread, "renewal");
+  expect(await barActions(page)).toEqual(["Quote replyq"]);
+  await page.keyboard.press("q");
+  await expectQuotedTree(turn.getByRole("textbox", { name: "Reply" }), LIST_QUOTE);
 });
 
 const RECOVERY_QUESTION = "Does the ledger recover without moving the reader?";
