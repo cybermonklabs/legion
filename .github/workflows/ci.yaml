@@ -89,7 +89,7 @@ jobs:
     outputs:
       typecheck: ${{ steps.select.outputs.typecheck }}
       # Native fallbacks retain their complete commands, independently of graph admission.
-      test: ${{ !steps.scope.outputs.two_builds_alone && !steps.scope.outputs.formal_models_deep && 'true' || 'false' }}
+      test: ${{ !(github.event_name == 'workflow_dispatch' && startsWith(github.ref, 'refs/heads/scratch/infra-8856-baseline-')) && !steps.scope.outputs.two_builds_alone && !steps.scope.outputs.formal_models_deep && 'true' || 'false' }}
       tooling_checks: ${{ steps.select.outputs.tooling_checks }}
       daemon_go_tests: ${{ steps.select.outputs.daemon_go_tests }}
       plugin_pack: ${{ steps.select.outputs.plugin_pack }}
@@ -114,7 +114,7 @@ jobs:
       dispatch_browser: ${{ steps.select.outputs.dispatch_browser }}
       dispatch_browser_pr: ${{ steps.select.outputs.dispatch_browser_pr }}
       claude_envoy: ${{ steps.select.outputs.claude_envoy }}
-      envoy_go: ${{ !steps.scope.outputs.two_builds_alone && !steps.scope.outputs.formal_models_deep && 'true' || 'false' }}
+      envoy_go: ${{ !(github.event_name == 'workflow_dispatch' && startsWith(github.ref, 'refs/heads/scratch/infra-8856-baseline-')) && !steps.scope.outputs.two_builds_alone && !steps.scope.outputs.formal_models_deep && 'true' || 'false' }}
       envoy_go_build: ${{ steps.select.outputs.envoy_go_build }}
       envoy_go_checks: ${{ steps.select.outputs.envoy_go_checks }}
       envoy_infra_go: ${{ steps.select.outputs.envoy_infra_go }}
@@ -123,7 +123,7 @@ jobs:
       envoy_go_race: ${{ steps.select.outputs.envoy_go_race }}
       envoy_go_race_api: ${{ steps.select.outputs.envoy_go_race_api }}
       envoy_go_claim_model: ${{ steps.select.outputs.envoy_go_claim_model }}
-      envoy_go_race_docs: ${{ !steps.scope.outputs.two_builds_alone && !steps.scope.outputs.formal_models_deep && 'true' || 'false' }}
+      envoy_go_race_docs: ${{ !(github.event_name == 'workflow_dispatch' && startsWith(github.ref, 'refs/heads/scratch/infra-8856-baseline-')) && !steps.scope.outputs.two_builds_alone && !steps.scope.outputs.formal_models_deep && 'true' || 'false' }}
       dispatch_memory: ${{ steps.select.outputs.dispatch_memory }}
       dispatch_multiprocess: ${{ steps.select.outputs.dispatch_multiprocess }}
       dispatch_two_builds: ${{ steps.scope.outputs.two_builds_alone && 'true' || steps.select.outputs.dispatch_two_builds }}
@@ -227,12 +227,24 @@ jobs:
           if [ "$GITHUB_EVENT_NAME" = merge_group ] || { [ "$GITHUB_EVENT_NAME" = workflow_dispatch ] && [ "$GITHUB_REF" = refs/heads/main ]; }; then
             mode='merged-range'
           fi
-          mkdir -p "$RUNNER_TEMP/configured-plan"
+          # Preserve unmasked native enumeration, but never publish/list it as admission.
+          directory="$RUNNER_TEMP/configured-plan"
+          destination="$GITHUB_OUTPUT"
+          if [ "$GITHUB_EVENT_NAME" = workflow_dispatch ] && [[ $GITHUB_REF = refs/heads/scratch/infra-8856-baseline-* ]]; then
+            directory="$RUNNER_TEMP/configured-plan-unmasked"
+            destination="$directory/planner.outputs"
+          fi
+          mkdir -p "$directory"
           bazel run --config=ci //tools/bazelci/cmd/bazel-shards -- plan \
             --configurations .github/ci/configurations.json --workflow .github/workflows/ci.yaml \
             --registry-mode "$mode" --base "$BASE" \
             --event-name "$GITHUB_EVENT_NAME" --event-path "$GITHUB_EVENT_PATH" \
-            --out "$RUNNER_TEMP/configured-plan/configured-plan.json" >> "$GITHUB_OUTPUT"
+            --out "$directory/configured-plan.json" >> "$destination"
+          if [ "$directory" = "$RUNNER_TEMP/configured-plan-unmasked" ]; then
+            python3 .github/scripts/pi-ownership-pilot.py admit \
+              --unmasked "$directory/configured-plan.json" --outputs "$directory/planner.outputs" \
+              --out "$RUNNER_TEMP/configured-plan/configured-plan.json"
+          fi
       - name: Keep the immutable configured plan and requested label files
         if: always()
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
@@ -254,7 +266,7 @@ jobs:
   # why: .github/ci-notes/ci.md#the-jobs-that-run-on-every-change
   lint:
     needs: changes
-    if: ${{ !cancelled() && !github.event.pull_request.draft && (github.event_name != 'merge_group' || github.run_attempt == '1') }}
+    if: ${{ !(github.event_name == 'workflow_dispatch' && startsWith(github.ref, 'refs/heads/scratch/infra-8856-baseline-')) && !cancelled() && !github.event.pull_request.draft && (github.event_name != 'merge_group' || github.run_attempt == '1') }}
     # why: .github/ci-notes/ci.md#why-the-lint-job-holds-each-of-its-scopes
     permissions: &bazel-cache
       contents: read
@@ -276,7 +288,7 @@ jobs:
   # why: .github/ci-notes/ci.md#why-a-change-that-conflicts-with-a-priority-pull-request-fails
   priority-conflicts:
     needs: changes
-    if: ${{ !cancelled() && !github.event.pull_request.draft && (github.event_name != 'merge_group' || github.run_attempt == '1') }}
+    if: ${{ !(github.event_name == 'workflow_dispatch' && startsWith(github.ref, 'refs/heads/scratch/infra-8856-baseline-')) && !cancelled() && !github.event.pull_request.draft && (github.event_name != 'merge_group' || github.run_attempt == '1') }}
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 10
     env:
@@ -351,7 +363,7 @@ jobs:
   # why: .github/ci-notes/ci.md#the-fail-open-jobs-and-what-they-buy-while-changes-is-broken
   typecheck:
     needs: changes
-    if: ${{ !cancelled() && !github.event.pull_request.draft && (github.event_name != 'merge_group' || github.run_attempt == '1') && (needs.changes.result != 'success' || needs.changes.outputs.typecheck == 'true') }}
+    if: ${{ !(github.event_name == 'workflow_dispatch' && startsWith(github.ref, 'refs/heads/scratch/infra-8856-baseline-')) && !cancelled() && !github.event.pull_request.draft && (github.event_name != 'merge_group' || github.run_attempt == '1') && (needs.changes.result != 'success' || needs.changes.outputs.typecheck == 'true') }}
     permissions: *bazel-cache
     secrets: *cache-secrets
     uses: ./.github/workflows/ci-job-typecheck.yaml
@@ -362,7 +374,7 @@ jobs:
   # why: .github/ci-notes/ci.md#what-the-test-job-runs-and-why-it-runs-whole
   test:
     needs: changes
-    if: ${{ !cancelled() && !github.event.pull_request.draft && (github.event_name != 'merge_group' || github.run_attempt == '1') && (needs.changes.result != 'success' || needs.changes.outputs.test == 'true') }}
+    if: ${{ !(github.event_name == 'workflow_dispatch' && startsWith(github.ref, 'refs/heads/scratch/infra-8856-baseline-')) && !cancelled() && !github.event.pull_request.draft && (github.event_name != 'merge_group' || github.run_attempt == '1') && (needs.changes.result != 'success' || needs.changes.outputs.test == 'true') }}
     permissions:
       contents: read
       actions: read
@@ -376,7 +388,7 @@ jobs:
   # why: .github/ci-notes/ci.md#what-the-tooling-checks-job-runs
   tooling-checks:
     needs: changes
-    if: ${{ !cancelled() && !github.event.pull_request.draft && (github.event_name != 'merge_group' || github.run_attempt == '1') && (needs.changes.result != 'success' || needs.changes.outputs.tooling_checks == 'true') }}
+    if: ${{ !(github.event_name == 'workflow_dispatch' && startsWith(github.ref, 'refs/heads/scratch/infra-8856-baseline-')) && !cancelled() && !github.event.pull_request.draft && (github.event_name != 'merge_group' || github.run_attempt == '1') && (needs.changes.result != 'success' || needs.changes.outputs.tooling_checks == 'true') }}
     permissions: *bazel-cache
     secrets: *cache-secrets
     uses: ./.github/workflows/ci-job-test.yaml
@@ -388,7 +400,7 @@ jobs:
   # why: .github/ci-notes/ci.md#why-the-daemons-go-suite-is-a-job-of-its-own
   daemon-go:
     needs: changes
-    if: ${{ !cancelled() && !github.event.pull_request.draft && (github.event_name != 'merge_group' || github.run_attempt == '1') && (needs.changes.result != 'success' || needs.changes.outputs.daemon_go_tests == 'true') }}
+    if: ${{ !(github.event_name == 'workflow_dispatch' && startsWith(github.ref, 'refs/heads/scratch/infra-8856-baseline-')) && !cancelled() && !github.event.pull_request.draft && (github.event_name != 'merge_group' || github.run_attempt == '1') && (needs.changes.result != 'success' || needs.changes.outputs.daemon_go_tests == 'true') }}
     permissions: *bazel-cache
     secrets: *cache-secrets
     uses: ./.github/workflows/ci-job-daemon-go.yaml
@@ -398,7 +410,7 @@ jobs:
   # why: .github/ci-notes/ci.md#why-the-three-plugin-pack-tests-are-a-job-of-their-own
   plugin-pack:
     needs: changes
-    if: ${{ !cancelled() && !github.event.pull_request.draft && (github.event_name != 'merge_group' || github.run_attempt == '1') && (needs.changes.result != 'success' || needs.changes.outputs.plugin_pack == 'true') }}
+    if: ${{ !(github.event_name == 'workflow_dispatch' && startsWith(github.ref, 'refs/heads/scratch/infra-8856-baseline-')) && !cancelled() && !github.event.pull_request.draft && (github.event_name != 'merge_group' || github.run_attempt == '1') && (needs.changes.result != 'success' || needs.changes.outputs.plugin_pack == 'true') }}
     permissions: *bazel-cache
     secrets: *cache-secrets
     uses: ./.github/workflows/ci-job-plugin-pack.yaml
@@ -410,7 +422,7 @@ jobs:
   # why: .github/ci-notes/ci.md#why-the-step-models-chain-is-a-job-of-its-own
   step-models-chain:
     needs: changes
-    if: ${{ !cancelled() && github.event_name != 'pull_request' && !github.event.pull_request.draft && (github.event_name != 'merge_group' || github.run_attempt == '1') && (needs.changes.result != 'success' || needs.changes.outputs.step_models_chain == 'true') }}
+    if: ${{ !(github.event_name == 'workflow_dispatch' && startsWith(github.ref, 'refs/heads/scratch/infra-8856-baseline-')) && !cancelled() && github.event_name != 'pull_request' && !github.event.pull_request.draft && (github.event_name != 'merge_group' || github.run_attempt == '1') && (needs.changes.result != 'success' || needs.changes.outputs.step_models_chain == 'true') }}
     permissions: *bazel-cache
     secrets: *cache-secrets
     uses: ./.github/workflows/ci-job-plugin-pack.yaml
@@ -422,7 +434,7 @@ jobs:
   # why: .github/ci-notes/ci.md#the-private-names-port-job-and-the-closure-it-took-off-the-test-filter
   private-names-port:
     needs: changes
-    if: ${{ !cancelled() && !github.event.pull_request.draft && (github.event_name != 'merge_group' || github.run_attempt == '1') && (needs.changes.result != 'success' || needs.changes.outputs.private_names_port == 'true') }}
+    if: ${{ !(github.event_name == 'workflow_dispatch' && startsWith(github.ref, 'refs/heads/scratch/infra-8856-baseline-')) && !cancelled() && !github.event.pull_request.draft && (github.event_name != 'merge_group' || github.run_attempt == '1') && (needs.changes.result != 'success' || needs.changes.outputs.private_names_port == 'true') }}
     permissions: *bazel-cache
     secrets: *cache-secrets
     uses: ./.github/workflows/ci-job-private-names-port.yaml
@@ -471,7 +483,7 @@ jobs:
   # why: .github/ci-notes/ci.md#why-the-session-message-wait-suite-carries-a-database-of-its-own
   sessions-script:
     needs: changes
-    if: ${{ !cancelled() && !github.event.pull_request.draft && (github.event_name != 'merge_group' || github.run_attempt == '1') && (needs.changes.result != 'success' || needs.changes.outputs.sessions_script == 'true') }}
+    if: ${{ !(github.event_name == 'workflow_dispatch' && startsWith(github.ref, 'refs/heads/scratch/infra-8856-baseline-')) && !cancelled() && !github.event.pull_request.draft && (github.event_name != 'merge_group' || github.run_attempt == '1') && (needs.changes.result != 'success' || needs.changes.outputs.sessions_script == 'true') }}
     permissions: *bazel-cache
     secrets: *cache-secrets
     uses: ./.github/workflows/ci-job-sessions-script.yaml
@@ -611,7 +623,7 @@ jobs:
   # why: .github/ci-notes/ci.md#what-the-envoy-go-job-runs
   envoy-go:
     needs: changes
-    if: ${{ !cancelled() && !github.event.pull_request.draft && (github.event_name != 'merge_group' || github.run_attempt == '1') && (needs.changes.result != 'success' || needs.changes.outputs.envoy_go == 'true') }}
+    if: ${{ !(github.event_name == 'workflow_dispatch' && startsWith(github.ref, 'refs/heads/scratch/infra-8856-baseline-')) && !cancelled() && !github.event.pull_request.draft && (github.event_name != 'merge_group' || github.run_attempt == '1') && (needs.changes.result != 'success' || needs.changes.outputs.envoy_go == 'true') }}
     permissions: *bazel-cache
     secrets: *cache-secrets
     uses: ./.github/workflows/ci-job-envoy-go.yaml
@@ -647,7 +659,7 @@ jobs:
   # why: .github/ci-notes/ci.md#the-checks-whose-subject-is-text-each-modules-internaltextcheck-package-the-dispatch
   text-checks:
     needs: changes
-    if: ${{ !cancelled() && github.event_name != 'pull_request' && !github.event.pull_request.draft && (github.event_name != 'merge_group' || github.run_attempt == '1') && (needs.changes.result != 'success' || needs.changes.outputs.text_checks == 'true') }}
+    if: ${{ !(github.event_name == 'workflow_dispatch' && startsWith(github.ref, 'refs/heads/scratch/infra-8856-baseline-')) && !cancelled() && github.event_name != 'pull_request' && !github.event.pull_request.draft && (github.event_name != 'merge_group' || github.run_attempt == '1') && (needs.changes.result != 'success' || needs.changes.outputs.text_checks == 'true') }}
     permissions: *bazel-cache
     secrets: *cache-secrets
     uses: ./.github/workflows/ci-job-text-checks.yaml
@@ -688,7 +700,7 @@ jobs:
   # why: .github/ci-notes/ci.md#why-the-document-service-runs-alone-under-the-race-detector
   envoy-go-race-docs:
     needs: changes
-    if: ${{ !cancelled() && !github.event.pull_request.draft && (github.event_name != 'merge_group' || github.run_attempt == '1') && (needs.changes.result != 'success' || needs.changes.outputs.envoy_go_race_docs == 'true') }}
+    if: ${{ !(github.event_name == 'workflow_dispatch' && startsWith(github.ref, 'refs/heads/scratch/infra-8856-baseline-')) && !cancelled() && !github.event.pull_request.draft && (github.event_name != 'merge_group' || github.run_attempt == '1') && (needs.changes.result != 'success' || needs.changes.outputs.envoy_go_race_docs == 'true') }}
     permissions:
       contents: read
       actions: read
@@ -850,7 +862,7 @@ jobs:
   # why: .github/ci-notes/ci.md#why-the-browser-images-build-runs-on-a-merge-group-too
   browser-image:
     needs: changes
-    if: ${{ !cancelled() && !github.event.pull_request.draft && (github.event_name != 'merge_group' || github.run_attempt == '1') && (needs.changes.result != 'success' || needs.changes.outputs.browser_image == 'true') }}
+    if: ${{ !(github.event_name == 'workflow_dispatch' && startsWith(github.ref, 'refs/heads/scratch/infra-8856-baseline-')) && !cancelled() && !github.event.pull_request.draft && (github.event_name != 'merge_group' || github.run_attempt == '1') && (needs.changes.result != 'success' || needs.changes.outputs.browser_image == 'true') }}
     uses: ./.github/workflows/ci-image-build.yaml
     # why: .github/ci-notes/ci.md#why-the-browser-image-job-grants-every-scope-the-called-workflow-declares
     permissions: &image-build
@@ -869,7 +881,7 @@ jobs:
   # why: .github/ci-notes/ci.md#why-the-pgvector-textsearch-image-build-runs
   pgvector-textsearch-image:
     needs: changes
-    if: ${{ !cancelled() && !github.event.pull_request.draft && (github.event_name != 'merge_group' || github.run_attempt == '1') && (needs.changes.result != 'success' || needs.changes.outputs.pgvector_textsearch_image == 'true') }}
+    if: ${{ !(github.event_name == 'workflow_dispatch' && startsWith(github.ref, 'refs/heads/scratch/infra-8856-baseline-')) && !cancelled() && !github.event.pull_request.draft && (github.event_name != 'merge_group' || github.run_attempt == '1') && (needs.changes.result != 'success' || needs.changes.outputs.pgvector_textsearch_image == 'true') }}
     uses: ./.github/workflows/ci-image-build.yaml
     # why: .github/ci-notes/ci.md#why-the-browser-image-job-grants-every-scope-the-called-workflow-declares
     permissions: *image-build
@@ -1050,7 +1062,7 @@ jobs:
       - browser-image
       - pgvector-textsearch-image
       - merge-window-image
-    if: ${{ !cancelled() }}
+    if: ${{ !(github.event_name == 'workflow_dispatch' && startsWith(github.ref, 'refs/heads/scratch/infra-8856-baseline-')) && !cancelled() }}
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 189 # 10 min verdict + 175 min hold + 4 min other steps; reconcile replaces hold.
     env:

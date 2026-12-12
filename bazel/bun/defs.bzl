@@ -21,6 +21,7 @@ _PINS = [
     "@bun//:bun",
     "//:.bun-version",
     "//:bazel_pins",
+    "//.github/scripts:own_servers_bun_receipts",
 ]
 
 _INSTALL = [

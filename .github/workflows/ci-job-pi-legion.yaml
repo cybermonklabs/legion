@@ -179,6 +179,8 @@ jobs:
           job: pi-legion
           changes: ${{ inputs.ci-ok-changes }}
           unit: pi-legion
+          pilot-job-services: ${{ toJSON(job.services) }}
+          pilot-docker-images: ${{ steps.judge-inputs.outputs.images }}
       - name: Report ci-ok when this job decides a merge-group run
         if: always()
         uses: ./.github/actions/ci-ok-report

@@ -34,6 +34,14 @@ inputs:
       the targets this step read.
     required: false
     default: "false"
+  pilot-job-services:
+    description: Scratch ownership evidence only, from the caller's actual toJSON(job.services).
+    required: false
+    default: ""
+  pilot-docker-images:
+    description: Scratch ownership evidence only, from the existing judge-inputs image output.
+    required: false
+    default: ""
 outputs:
   labels:
     description: >-
@@ -60,6 +68,8 @@ runs:
         UNIT: ${{ inputs.unit }}
         LEG: ${{ inputs.leg }}
         LIST_ONLY: ${{ inputs.list-only }}
+        SERVICES_JSON: ${{ inputs.pilot-job-services }}
+        DOCKER_IMAGES_JSON: ${{ inputs.pilot-docker-images }}
       run: |
         set -euo pipefail
         # Bazel records its client's environment in the uploaded build events.
@@ -112,6 +122,21 @@ runs:
         fi
         bazel build --config=ci //tools/bazelci/cmd/bazel-cache
         reader="$(bazel info bazel-bin)/tools/bazelci/cmd/bazel-cache/bazel-cache_/bazel-cache"
+        if [ "$GITHUB_EVENT_NAME" = workflow_dispatch ] && [[ $GITHUB_REF = refs/heads/scratch/infra-8856-baseline-* ]]; then
+          [ "$JOB/$UNIT/$LEG" = pi-legion/pi-legion/1 ]
+          export PI_OWNERSHIP_OUT="$out"
+          # Own the pinned Bazel client itself, not bazelisk's forwarding process.
+          # Both locator and digest are the actual setup-bazel outputs, not another pin.
+          PI_OWNERSHIP_REAL_BAZEL="${BAZELISK_HOME:?}/downloads/sha256/${BAZELISK_VERIFY_SHA256:?}/bin/bazel"
+          [ -x "$PI_OWNERSHIP_REAL_BAZEL" ]
+          export PI_OWNERSHIP_REAL_BAZEL JOB UNIT LEG WORKFLOW_FILE SERVICES_JSON DOCKER_IMAGES_JSON
+          # Replace the step shell so cancellation reaches the transport owner.
+          # Native run still validates selection and reads the real native verdict.
+          exec python3 .github/scripts/pi-ownership-invocation.py launch -- "${command[@]}" run \
+            --plan "$plan" --workflow "$WORKFLOW_FILE" --source "$JOB/$UNIT" --leg "$LEG" \
+            --selection "$(jq -er .selection "$out/selection.json")" --keep "$out" --verdict-reader "$reader" \
+            --bazel "$GITHUB_WORKSPACE/.github/scripts/pi-ownership-invocation.py"
+        fi
         "${command[@]}" run --plan "$plan" --workflow "$WORKFLOW_FILE" --source "$JOB/$UNIT" --leg "$LEG" \
           --selection "$(jq -er .selection "$out/selection.json")" --keep "$out" --verdict-reader "$reader"
 

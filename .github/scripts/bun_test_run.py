@@ -54,6 +54,7 @@ GITHUB_WORKSPACE, or a working directory outside GITHUB_WORKSPACE).
 ci.yaml's run to this script; its tests are in bun_test_reports.test.sh, which runs it with the
 real bun.
 """
+import hashlib
 import json
 import os
 import re
@@ -142,7 +143,11 @@ def block_errors(buffer: bytes | bytearray, end: int, trimmed: bool):
 
 
 def main(argv: list) -> int:
-    if len(argv) < 3 or not NAME.fullmatch(argv[0]) or argv[1] != "bun" or argv[2] not in ("test", "run"):
+    # Scratch-only per-invocation capture; never change the native child's environment.
+    bazel_report = None
+    if argv[:1] == ["--bazel-report"] and len(argv) > 2:
+        bazel_report, argv = Path(argv[1]), argv[2:]
+    if len(argv) < 3 or not NAME.fullmatch(argv[0]) or (argv[1] != "bun" and not (bazel_report and Path(argv[1]).name == "bun")) or argv[2] not in ("test", "run"):
         return refuse("give a report name, then the command, which is `bun test …` or `bun run <script> …`; "
                       f"got {shlex.join(argv)!r}")
     name, command = argv[0], argv[1:]
@@ -159,29 +164,48 @@ def main(argv: list) -> int:
         fault = literal_fault(patterns[0])
         if fault:
             return refuse(f"the -t pattern {patterns[0]!r} is not a literal name: {fault}")
-    temp, workspace = os.environ.get("RUNNER_TEMP"), os.environ.get("GITHUB_WORKSPACE")
-    if not temp or not workspace:
-        return refuse("RUNNER_TEMP and GITHUB_WORKSPACE name where the report goes; this runs under a runner")
-    where = os.path.relpath(os.path.realpath(os.getcwd()), os.path.realpath(workspace))
-    if where == ".." or where.startswith("../"):
-        return refuse(f"the working directory {os.getcwd()} is outside GITHUB_WORKSPACE {workspace}")
-    directory = Path(temp) / REPORTS_DIR / ("" if where == "." else where)
-    report = report_of(directory, name)
+    if bazel_report is not None:
+        report = bazel_report
+        directory = report.parent
+    else:
+        temp, workspace = os.environ.get("RUNNER_TEMP"), os.environ.get("GITHUB_WORKSPACE")
+        if not temp or not workspace:
+            return refuse("RUNNER_TEMP and GITHUB_WORKSPACE name where the report goes; this runs under a runner")
+        where = os.path.relpath(os.path.realpath(os.getcwd()), os.path.realpath(workspace))
+        if where == ".." or where.startswith("../"):
+            return refuse(f"the working directory {os.getcwd()} is outside GITHUB_WORKSPACE {workspace}")
+        directory = Path(temp) / REPORTS_DIR / ("" if where == "." else where)
+        report = report_of(directory, name)
     marker, ended, selection = (beside(report, suffix) for suffix in (MARKER, EXIT, PATTERN))
     directory.mkdir(parents=True, exist_ok=True)
+    executed = [*command, "--reporter=junit", f"--reporter-outfile={report}"]
     try:
         with marker.open("x") as file:
-            file.write(shlex.join(command) + "\n")
+            if bazel_report is None:
+                file.write(shlex.join(command) + "\n")
+            else:
+                receipt = {"schema": 1, "label": os.environ.get("TEST_TARGET"),
+                           "capture_version": "infra-8856-baseline-capture-2",
+                           "recorder_sha256": hashlib.sha256(Path(__file__).read_bytes()).hexdigest()}
+                for key, arguments in (("native_argv", command), ("executed_argv", executed)):
+                    receipt[key] = [
+                        {"carrier": "argv", "position": position, "type": "argument",
+                         "present": True, "bytes": len(os.fsencode(word)),
+                         "sha256": hashlib.sha256(os.fsencode(word)).hexdigest()}
+                        for position, word in enumerate(arguments)
+                    ]
+                file.write(json.dumps(receipt) + "\n")
     except FileExistsError:
         return refuse(f"another run of this job already wrote {marker}: give this run a name of its own")
     if patterns:
         selection.write_text(patterns[0])
 
     try:
-        bun = subprocess.Popen([*command, "--reporter=junit", f"--reporter-outfile={report}"], stderr=subprocess.PIPE)
+        bun = subprocess.Popen(executed, stderr=subprocess.PIPE)
     except OSError as error:
-        write_exit(ended, 127, None, start=str(error))
-        print(f"::error::bun_test_run.py: bun could not start: {error}", file=sys.stderr)
+        start = str(error) if bazel_report is None else f"{type(error).__name__}:{hashlib.sha256(os.fsencode(str(error))).hexdigest()}"
+        write_exit(ended, 127, None, start=start)
+        print(f"::error::bun_test_run.py: bun could not start: {start}", file=sys.stderr)
         return 127
     last_errors = None
 
