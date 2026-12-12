@@ -284,6 +284,8 @@
       "phase": "held",
       "status": "in_progress",
       "tree": "LEGION-212",
+      "rank": "00012",
+      "rootRank": "00012",
       "treeRuns": false,
       "repo": "acme/widgets",
       "defaultBranch": "main",
@@ -316,6 +318,8 @@
       "phase": "held",
       "status": "in_progress",
       "tree": "LEGION-213",
+      "rank": "00013",
+      "rootRank": "00013",
       "treeRuns": false,
       "repo": "acme/widgets",
       "defaultBranch": "main",
@@ -329,6 +333,15 @@
         "head": "c0de0000000000000000000000000000000000ff",
         "state": "open"
       },
+      "pullRequests": [
+        {
+          "repo": "acme/widgets",
+          "number": 213,
+          "head": "c0de0000000000000000000000000000000000ff",
+          "state": "open",
+          "linked": false
+        }
+      ],
       "designGate": {
         "artifactId": "artifact-LEGION-213",
         "currentVersion": 1,

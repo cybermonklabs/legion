@@ -10,7 +10,7 @@
     "stateRun": "5f0c7a3e-2b9d-4e61-8c47-1d3a9b6e2f80"
   },
   "contract": {
-    "caller": 329
+    "caller": 330
   },
   "admission": {
     "cap": 7,
@@ -1835,7 +1835,7 @@
       "unavailable": "read the consumer's info: context deadline exceeded"
     }
   ],
-  "lowestPluginContract": 329,
+  "lowestPluginContract": 330,
   "intakeGiveUps": {
     "consumers": [
       {
