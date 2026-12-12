@@ -15,9 +15,11 @@ import {
   rowIndentPx,
 } from "@legion/design/components/Row";
 import { buttonClassName } from "@legion/design/components/recipes";
+import { TREE_ITEM } from "@legion/design/components/Tree";
 import { SIZES } from "@legion/design/theme/tokens";
 import { render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { createRef } from "react";
 
 const css = readFileSync(new URL("../../css/compositions.css", import.meta.url), "utf8");
 const blocks = topLevelBlocks(withoutComments(css));
@@ -275,4 +277,50 @@ test("the 16 px mark is a bullet, a state mark or a kind's glyph, with the row u
   } finally {
     view.unmount();
   }
+});
+
+test("a rich tree Row keeps its native node, ref, marks, events and owned selection state", async () => {
+  const user = userEvent.setup();
+  const ref = createRef<HTMLDivElement>();
+  const focused = mock();
+  const pressed = mock();
+  const view = render(
+    <Row
+      {...TREE_ITEM}
+      aria-label="Statement"
+      aria-level={1}
+      className="host-row"
+      data-node-id="statement"
+      data-selected="host"
+      id="statement-row"
+      onFocus={focused}
+      onKeyDown={pressed}
+      ref={ref}
+      selected
+      tabIndex={0}
+    >
+      <span data-node-words="">Statement words</span>
+    </Row>
+  );
+  try {
+    const row = screen.getByRole("treeitem", { name: "Statement" });
+    if (!(row instanceof HTMLDivElement)) throw new Error("the row is not a div");
+    expect(ref.current).toBe(row);
+    expect(view.container.firstElementChild).toBe(row);
+    expect(row).toHaveAttribute("id", "statement-row");
+    expect(row).toHaveAttribute("data-node-id", "statement");
+    expect(row).toHaveAttribute("aria-level", "1");
+    expect(row).toHaveAttribute("data-selected", "true");
+    expect(row).toHaveClass("design-row-frame", "host-row", "bg-surface-hover");
+    expect(row.childElementCount).toBe(1);
+    expect(row.firstElementChild).toHaveAttribute("data-node-words", "");
+    await user.tab();
+    expect(row).toHaveFocus();
+    expect(focused).toHaveBeenCalledTimes(1);
+    await user.keyboard("{Enter}");
+    expect(pressed).toHaveBeenCalledTimes(1);
+  } finally {
+    view.unmount();
+  }
+  expect(ref.current).toBeNull();
 });

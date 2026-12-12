@@ -1,3 +1,4 @@
+import { treeNavigationAction, type TreeNavigationKey } from "@legion/design/components/Tree";
 import { type KeyBinding, useKeymap } from "@legion/design/shell/keymap";
 import { focusOnDocument } from "@legion/design/shell/roving";
 import { type RefObject, useEffect, useRef } from "react";
@@ -108,9 +109,6 @@ export interface TreeKeyboard {
 type NodeRow = Extract<DrawnRow, { kind: "node" }>;
 
 const NODE_ROW = "[data-node-row]";
-
-/** How far a tree reaches when a key steps to its end. */
-const END = Number.MAX_SAFE_INTEGER;
 
 /** A block that scrolls its own content and keeps a tab stop of its own: each code block, table
  *  and diagram's preview of the focused row's words, and the box a row's read-only document
@@ -283,17 +281,19 @@ export function useTreeKeymap(tree: TreeKeyboard): void {
     );
     return [...chips, ...rest.filter((link) => !chips.includes(link)), ...controls];
   };
-  /** Moves to the row `index`, clamped to the tree's ends (`moveToRow`), and clears whatever a
-   *  key reported. Where that row is the one holding the focus itself, the key that asked for it
-   *  stands at the tree's end and moved nowhere: it says `atTheEnd` at the row instead, and the
-   *  row is still brought on screen. */
+  /** Applies the foundation's target through the page's existing report and focus hand-off.
+   *  A key at an end still brings the row on screen and says why it moved nowhere. */
   const moveTo = (index: number, atTheEnd?: string): void => {
     const { elements } = drawn();
-    if (elements.length === 0) return;
-    const target = elements[Math.min(Math.max(index, 0), elements.length - 1)];
+    const target = elements[index];
     if (target === undefined) return;
     tree.onReport(atTheEnd !== undefined && target === document.activeElement ? atTheEnd : "");
     moveToRow(target);
+  };
+  const navigateRows = (key: TreeNavigationKey, atTheEnd: string): void => {
+    const { elements, rows } = drawn();
+    const action = treeNavigationAction(key, rows, at(elements));
+    if (action?.kind === "focus") moveTo(action.index, atTheEnd);
   };
   /** Takes the reader to `id`, unfolding whatever stands between them and it. */
   const goTo = (id: string): void => {
@@ -310,11 +310,7 @@ export function useTreeKeymap(tree: TreeKeyboard): void {
       keys: ["j", "ArrowDown"],
       label: "Move to the next row",
       palette: false,
-      run: () => {
-        const { elements } = drawn();
-        const on = at(elements);
-        moveTo(on === -1 ? 0 : on + 1, KEY_REPORTS.last_row);
-      },
+      run: () => navigateRows("ArrowDown", KEY_REPORTS.last_row),
       when: () => reading() && !scrollsABlock() && drawn().elements.length > 0,
     },
     {
@@ -323,11 +319,7 @@ export function useTreeKeymap(tree: TreeKeyboard): void {
       keys: ["k", "ArrowUp"],
       label: "Move to the previous row",
       palette: false,
-      run: () => {
-        const { elements } = drawn();
-        const on = at(elements);
-        moveTo(on === -1 ? 0 : on - 1, KEY_REPORTS.first_row);
-      },
+      run: () => navigateRows("ArrowUp", KEY_REPORTS.first_row),
       when: () => reading() && !scrollsABlock() && drawn().elements.length > 0,
     },
     {
@@ -338,7 +330,7 @@ export function useTreeKeymap(tree: TreeKeyboard): void {
       keys: "Home",
       label: "Move to the first row",
       palette: false,
-      run: () => moveTo(0, KEY_REPORTS.first_row),
+      run: () => navigateRows("Home", KEY_REPORTS.first_row),
       when: () => inTheTree() && !scrollsABlock(),
     },
     {
@@ -347,7 +339,7 @@ export function useTreeKeymap(tree: TreeKeyboard): void {
       keys: "End",
       label: "Move to the last row",
       palette: false,
-      run: () => moveTo(END, KEY_REPORTS.last_row),
+      run: () => navigateRows("End", KEY_REPORTS.last_row),
       when: () => inTheTree() && !scrollsABlock(),
     },
     {
@@ -378,13 +370,10 @@ export function useTreeKeymap(tree: TreeKeyboard): void {
           tree.onZoom(row.node.id);
           return;
         }
-        if (row.expanded === false) {
-          tree.onFold(row.node.id, true);
-          return;
-        }
-        // A branch below the drawn levels folds to one line of its own, so the first child is
-        // drawn only once this opens it in place.
-        if ((rows[on + 1]?.level ?? 0) > row.level) moveTo(on + 1);
+        const action = treeNavigationAction("ArrowRight", rows, on);
+        if (action?.kind === "expand") tree.onFold(row.node.id, action.expanded);
+        else if (action?.kind === "focus") moveTo(action.index);
+        // A branch below the drawn levels has no child row until it opens in place.
         else tree.onOpenDeeper(row.node.id);
       },
       when: () => !scrollsABlock() && at(drawn().elements) !== -1,
@@ -424,15 +413,14 @@ export function useTreeKeymap(tree: TreeKeyboard): void {
           tree.onReport(KEY_REPORTS.already_zoomed);
           return;
         }
-        if (row.expanded === true) {
-          tree.onFold(row.node.id, false);
+        const action = treeNavigationAction("ArrowLeft", rows, on);
+        if (action?.kind === "expand") {
+          tree.onFold(row.node.id, action.expanded);
           return;
         }
-        for (let above = on - 1; above >= 0; above -= 1) {
-          if ((rows[above]?.level ?? 0) === row.level - 1) {
-            moveTo(above);
-            return;
-          }
+        if (action?.kind === "focus") {
+          moveTo(action.index);
+          return;
         }
         // A top-level row of the whole tree, with nothing to fold, has the issue for its parent,
         // which no row draws: the key has nowhere to go, and says so at the row. Where the whole

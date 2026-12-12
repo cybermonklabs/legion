@@ -36,6 +36,14 @@ The twelve control families, each entry under `@legion/design/components/` excep
 `PeoplePicker` stays in Dispatch, under `DISPATCH_CONTROL` in `packages/dispatch/web/src/components/dispatch-controls.ts`.
 `PanelTrigger` also exports its parts, `PanelRoot`, `PanelRootTrigger` and `PanelPopup`, for a trigger that stands inside another composition: a person's name that opens a panel (`PersonValue.disclosure`) is the `PanelRootTrigger` of the `PanelRoot` around its card header.
 
+`Tree` exports the data-driven `Tree`, the ordinary-children `TreeRoot` and `TreeItem`, and `TREE_ITEM`, the typed semantic props for a rich `Row` that is itself a tree item.
+Data-driven tree labels are strings; rich content uses ordinary children, never a label renderer.
+Both forms use `treeNavigationAction` for ArrowUp/Down, Home/End, ArrowRight open/enter and ArrowLeft close/parent.
+It takes visible rows' levels, expansion and traversal eligibility and returns a focus or expansion action.
+Product keymap adapters keep their named extra keys, focus hand-offs and controlled single Tab stop, but delegate standard movement to this function.
+`Row` forwards native div refs, data attributes, ARIA and events to its existing frame, preserving its own class recipe and `data-selected` state.
+With no typed heading, rich children remain direct children of that frame, so a marker for their content belongs on the frame itself.
+
 The other entries:
 
 | Entries | What they hold |

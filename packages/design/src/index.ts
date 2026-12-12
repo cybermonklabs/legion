@@ -100,7 +100,20 @@ export {
 } from "./components/Select";
 export { Switch } from "./components/Switch";
 export { Tooltip } from "./components/Tooltip";
-export { Tree } from "./components/Tree";
+export {
+  TREE_ITEM,
+  Tree,
+  TreeItem,
+  type TreeItemProps,
+  type TreeNavigationAction,
+  treeNavigationAction,
+  type TreeNavigationItem,
+  type TreeNavigationKey,
+  type TreeNode,
+  type TreeProps,
+  TreeRoot,
+  type TreeRootProps,
+} from "./components/Tree";
 export {
   CORNER_RADII,
   FOCUS_RING,

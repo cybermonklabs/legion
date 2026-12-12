@@ -342,6 +342,65 @@ export async function expectSeedDrawn(page: Page, seeded: RowSeed): Promise<void
     .toEqual({ missing: [], named: true });
 }
 
+/** A visible box's rendered pixels, including its composed background rather than CSS alone. */
+export interface BoxPixels {
+  readonly clip: Box;
+  readonly height: number;
+  readonly width: number;
+  readonly pixels: readonly number[];
+  readonly png: Buffer;
+}
+
+/** Reads a whole-pixel patch inside `scope`, without moving the pointer, focus or page.
+ *  The patch must be visible and uncovered; transparent CSS and zero-opacity paint cannot
+ *  create a difference in its composed screenshot. */
+export async function readBoxPixels(scope: Locator, clip: Box): Promise<BoxPixels> {
+  const visible = await scope.evaluate((element, patch) => {
+    const rect = element.getBoundingClientRect();
+    let opacity = 1;
+    for (let at: Element | null = element; at !== null; at = at.parentElement) {
+      const style = getComputedStyle(at);
+      if (style.display === "none" || style.visibility !== "visible") return false;
+      opacity *= Number.parseFloat(style.opacity);
+    }
+    return (
+      opacity > 0 &&
+      patch.width > 0 &&
+      patch.height > 0 &&
+      patch.x >= Math.max(0, rect.left) &&
+      patch.y >= Math.max(0, rect.top) &&
+      patch.x + patch.width <= Math.min(innerWidth, rect.right) &&
+      patch.y + patch.height <= Math.min(innerHeight, rect.bottom) &&
+      [0.5, patch.height / 2, patch.height - 0.5].every((y) => {
+        const at = document.elementFromPoint(patch.x + patch.width / 2, patch.y + y);
+        return at !== null && element.contains(at);
+      })
+    );
+  }, clip);
+  if (!visible) {
+    throw new Error(
+      `the paint patch is hidden, covered or off screen: ${JSON.stringify(clip)}`
+    );
+  }
+  const png = await scope.page().screenshot({ animations: "disabled", clip, scale: "css" });
+  const pixels = await scope.page().evaluate(async (base64) => {
+    const bytes = Uint8Array.from(atob(base64), (char) => char.charCodeAt(0));
+    const bitmap = await createImageBitmap(new Blob([bytes], { type: "image/png" }));
+    const { height, width } = bitmap;
+    const context = new OffscreenCanvas(width, height).getContext("2d");
+    if (context === null) throw new Error("the browser has no 2D context to read the paint patch");
+    context.drawImage(bitmap, 0, 0);
+    bitmap.close();
+    return { height, pixels: Array.from(context.getImageData(0, 0, width, height).data), width };
+  }, png.toString("base64"));
+  if (pixels.width !== clip.width || pixels.height !== clip.height) {
+    throw new Error(
+      `the paint patch's raster does not match its CSS-pixel box: ${JSON.stringify(clip)}`
+    );
+  }
+  return { clip, ...pixels, png };
+}
+
 // ---------------------------------------------------------------------------------------------
 // The readers: one `page.evaluate` each.
 // ---------------------------------------------------------------------------------------------

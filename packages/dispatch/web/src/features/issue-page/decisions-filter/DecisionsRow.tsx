@@ -1,3 +1,5 @@
+import { Row } from "@legion/design/components/Row";
+import { TREE_ITEM } from "@legion/design/components/Tree";
 import { type ReactNode, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 
@@ -197,9 +199,10 @@ export function DecisionsRow({
     return name === "" ? [] : [{ name, shape }];
   });
   return (
-    <div
+    <Row
+      {...TREE_ITEM}
       aria-level={level}
-      className="relative my-0.5 min-w-0 outline-none"
+      className="relative my-1 min-w-0 outline-none"
       data-node-context={entry.kind === "named" ? "" : undefined}
       data-node-id={node.id}
       data-node-row=""
@@ -208,21 +211,20 @@ export function DecisionsRow({
       onFocus={onFocus}
       onPointerDown={press}
       ref={row}
-      role="treeitem"
       tabIndex={tabStop ? 0 : -1}
     >
       <div className={`${NODE_ROW_LAYOUT.box} ${focused ? pageFocusedRow : ""}`} data-node-card="">
         <span className={NODE_ROW_LAYOUT.bullet} data-node-bullet="">
           <i
             aria-hidden="true"
-            className={`block size-[7px] rounded-full ${pageKindBullet[tone]}`}
+            className={`block size-2 rounded-full ${pageKindBullet[tone]}`}
           />
         </span>
         <div className={NODE_ROW_LAYOUT.content} data-node-content="">
           {/* A replaced decision's words are struck through and grey, beside the word that
               says so (the prototype's `.replaced`). */}
           <div
-            className={`relative text-[15px] leading-6 ${
+            className={`relative type-prose ${
               standing?.token === "replaced" ? `line-through ${pageQuietText}` : pageWordsText
             } ${clamped ? "overflow-clip" : ""}`}
             data-node-words=""
@@ -244,7 +246,7 @@ export function DecisionsRow({
             {clamped && !clamp.pictures ? (
               <span
                 aria-hidden="true"
-                className="pointer-events-none absolute inset-x-0 bottom-0 h-8 bg-[linear-gradient(transparent,var(--color-page-paper))]"
+                className="pointer-events-none absolute inset-x-0 bottom-0 h-8 bg-linear-to-b from-transparent to-bg"
               />
             ) : null}
           </div>
@@ -279,7 +281,7 @@ export function DecisionsRow({
           {entry.parent === undefined ? null : <EntryParentLine parent={entry.parent} />}
           {statements.length === 0 ? null : (
             <p
-              className={`flex min-w-0 flex-wrap items-baseline gap-x-2 text-xs leading-5 ${pageQuietText}`}
+              className={`flex min-w-0 flex-wrap items-baseline gap-x-2 type-meta ${pageQuietText}`}
               data-decision-informs=""
             >
               <span className="shrink-0" {...pageChrome}>
@@ -323,7 +325,7 @@ export function DecisionsRow({
               refused write and a Change sent empty write nothing (`DecisionActions.tsx`), so the
               list reads the decision, not this row. */}
           <div
-            className="mt-1 mb-0.5 flex min-w-0 flex-wrap items-center gap-x-3 gap-y-2 [&>[role=alert]]:order-last [&>[role=alert]]:basis-full [&>form]:order-last [&>form]:basis-full"
+            className="mt-1 mb-1 flex min-w-0 flex-wrap items-center gap-x-3 gap-y-2 [&>[role=alert]]:order-last [&>[role=alert]]:basis-full [&>form]:order-last [&>form]:basis-full"
             data-entry-actions=""
             onClickCapture={(event) => {
               if (event.target instanceof Element && event.target.closest(KEEP) !== null)
@@ -340,7 +342,7 @@ export function DecisionsRow({
             ) : null}
             {entry.path === undefined ? null : (
               <Link
-                className={`dispatch-inline-link text-xs leading-5 font-medium underline decoration-page-hair underline-offset-[3px] ${pageMutedText}`}
+                className={`dispatch-inline-link type-meta font-medium underline decoration-border underline-offset-2 ${pageMutedText}`}
                 data-entry-link=""
                 tabIndex={-1}
                 to={entry.path}
@@ -359,7 +361,7 @@ export function DecisionsRow({
               in their own places above. */}
           {body ? (
             <div
-              className="mt-1 flex min-w-0 flex-col gap-1 text-sm"
+              className="mt-1 flex min-w-0 flex-col gap-1 type-body"
               data-node-body=""
               data-pinned={pinned ? "" : undefined}
             >
@@ -372,7 +374,7 @@ export function DecisionsRow({
           ) : null}
           {report === undefined ? null : (
             <p
-              className={`text-xs leading-5 ${pageMutedText}`}
+              className={`type-meta ${pageMutedText}`}
               data-row-report=""
               role="status"
               {...pageChrome}
@@ -404,7 +406,7 @@ export function DecisionsRow({
         />
         {threadRead === undefined ? null : <ThreadReadMark mark={threadRead} />}
       </div>
-    </div>
+    </Row>
   );
 }
 
@@ -452,7 +454,7 @@ function Declined({
       data-ask-declined=""
     >
       <p
-        className={`flex min-w-0 flex-wrap items-center gap-x-1.5 text-xs leading-5 ${pageQuietText}`}
+        className={`flex min-w-0 flex-wrap items-center gap-x-2 type-meta ${pageQuietText}`}
       >
         <span className="inline-flex items-center gap-1" data-declined-by="">
           <NodeGlyph className="size-3 shrink-0" token={GLYPH_TOKENS.authors[by.kind]} />
@@ -466,7 +468,7 @@ function Declined({
       </p>
       {note === undefined ? null : (
         <div
-          className={`text-[15px] leading-6 ${own ? pageInkText : pageWordsText}`}
+          className={`type-prose ${own ? pageInkText : pageWordsText}`}
           data-declined-note=""
           {...authorText}
         >
@@ -503,7 +505,7 @@ function EntryParentLine({ parent }: { parent: ParentLine }): ReactNode {
   }
   return (
     <p
-      className={`flex min-w-0 items-baseline gap-1 text-xs leading-5 ${pageQuietText}`}
+      className={`flex min-w-0 items-baseline gap-1 type-meta ${pageQuietText}`}
       data-node-parent-line=""
       data-parent-id={parent.id}
       data-parent-type={parent.type}
@@ -545,10 +547,10 @@ function Changed({
       data-decision-change=""
     >
       <p
-        className={`flex min-w-0 flex-wrap items-center gap-x-1.5 text-xs leading-5 ${pageQuietText}`}
+        className={`flex min-w-0 flex-wrap items-center gap-x-2 type-meta ${pageQuietText}`}
       >
         <Link
-          className="dispatch-inline-link underline decoration-page-hair underline-offset-[3px]"
+          className="dispatch-inline-link underline decoration-border underline-offset-2"
           data-change-link=""
           tabIndex={-1}
           to={change.path}
@@ -568,7 +570,7 @@ function Changed({
         </span>
       </p>
       <div
-        className={`text-[15px] leading-6 ${by.reader ? pageInkText : pageWordsText}`}
+        className={`type-prose ${by.reader ? pageInkText : pageWordsText}`}
         data-change-words=""
         {...authorText}
       >

@@ -1,4 +1,4 @@
-import type { ReactNode } from "react";
+import type { ComponentPropsWithRef, ReactNode } from "react";
 import { SIZES } from "../theme/tokens";
 import { Button } from "./Button";
 import {
@@ -48,7 +48,8 @@ export interface RowFold {
   readonly onToggle: () => void;
 }
 
-export interface RowProps {
+export interface RowProps
+  extends Omit<ComponentPropsWithRef<"div">, "title" | "children" | "className"> {
   readonly title?: string;
   readonly href?: string;
   readonly depth?: number;
@@ -111,9 +112,9 @@ function MarkView({ mark }: { mark: RowMark }) {
  * 900 px frame (D11) the status and the attribution stand on their own reserved lines under the
  * words. Each level indents 28 px, up to six levels. The status place holds every state in the
  * same room, so a change of state moves no word. Rich content uses `children`; a row with only
- * rich content draws no empty heading above it. The frame is the row's composition, not the row:
- * the host draws it inside the element that is the row to the page's focus hand-offs - a `<li>`,
- * a `<tr>` or an element that spreads `ROW_MARKER` (`row-marker.ts`) - so the row is one row.
+ * rich content draws no empty heading above it. Native refs, attributes and events can make the
+ * frame itself the host's focusable row. Where a `<li>` or `<tr>` owns the row, put the frame
+ * inside that element instead, so the page's focus hand-offs still find exactly one row.
  */
 export function Row({
   title,
@@ -130,6 +131,7 @@ export function Row({
   selected = false,
   className,
   children,
+  ...props
 }: RowProps) {
   const word = status === undefined ? undefined : (status.word ?? STATUS_WORDS[status.state]);
   const hasHeading =
@@ -144,6 +146,7 @@ export function Row({
     (contextLines !== undefined && contextLines.length > 0);
   return (
     <div
+      {...props}
       className={[
         "design-row-frame rounded-control",
         selected ? "bg-surface-hover" : undefined,
