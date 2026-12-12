@@ -222,3 +222,44 @@ func ListenerMetricFilters(name, namespace string) []MetricFilter {
 	}
 	return filters
 }
+
+// BrokerCallerWrittenLine is the line aws:Dispatch's broker-caller container logs for each
+// ServiceAccount token it writes, which its broker-caller-token-written-filter counts.
+const BrokerCallerWrittenLine = "dispatch-broker-caller: token written"
+
+// dispatchMetricFilters are the Dispatch log lines an aws:Dispatch counts: each filter's name
+// after the component's name, its pattern, the metric it counts into, and whether only a
+// Dispatch with the broker input registers it. The first two match the lines Dispatch's server
+// writes through its slog text handler (`time=... level=WARN msg="envoy nats ..."`): the message
+// starts in the third space-delimited field, behind its opening quote.
+var dispatchMetricFilters = []struct {
+	name, pattern, metric string
+	broker                bool
+}{
+	{
+		name:    "stream-subject-dropped-filter",
+		pattern: "[t, l=%^level=WARN$%, m=%^msg=.envoy$%, w2=nats, w3=stream, w4=subject, w5=replaced, w6=by, w7=an, w8=overlapping, w9=one*, ...]",
+		metric:  "StreamSubjectsDropped",
+	},
+	{
+		name:    "nested-pool-acquire-filter",
+		pattern: "[t, l=%^level=ERROR$%, m=%^msg=.dispatch:$%, w2=second, w3=pooled, w4=connection, w5=requested, w6=while, w7=one, w8=is, w9=held*, ...]",
+		metric:  "NestedPoolAcquire",
+	},
+	{name: "broker-caller-token-written-filter", pattern: `"` + BrokerCallerWrittenLine + `"`, metric: "BrokerCallerTokenWritten", broker: true},
+}
+
+// DispatchMetricFilters returns the log metric filters an aws:Dispatch named name, whose
+// metricNamespace is namespace, registers, in the order it registers them:
+// <name>-stream-subject-dropped-filter, <name>-nested-pool-acquire-filter and, when broker (the
+// component's broker input is set), <name>-broker-caller-token-written-filter.
+func DispatchMetricFilters(name, namespace string, broker bool) []MetricFilter {
+	var filters []MetricFilter
+	for _, f := range dispatchMetricFilters {
+		if f.broker && !broker {
+			continue
+		}
+		filters = append(filters, MetricFilter{LogicalName: name + "-" + f.name, Pattern: f.pattern, MetricName: f.metric, MetricNamespace: namespace})
+	}
+	return filters
+}

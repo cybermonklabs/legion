@@ -67,7 +67,7 @@ aws cloudwatch put-metric-data --namespace "$DISPATCH_BACKUP_METRIC_NAMESPACE" -
 echo "uploaded s3://$DISPATCH_BACKUP_BUCKET/$key ($bytes bytes)"
 `
 
-// brokerCallerTokenLoop is the broker-caller container's command: it mints the ServiceAccount token Dispatch presents to the secrets broker, every REFRESH_SECONDS, and logs brokerCallerWrittenLine for each one written.
+// brokerCallerTokenLoop is the broker-caller container's command: it mints the ServiceAccount token Dispatch presents to the secrets broker, every REFRESH_SECONDS, and logs rendering.BrokerCallerWrittenLine for each one written.
 const brokerCallerTokenLoop = `set -u
 umask 077
 trap 'exit 0' TERM INT

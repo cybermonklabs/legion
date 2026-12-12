@@ -17,6 +17,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	envoyaws "github.com/sjawhar/envoy/infra/aws"
+	"github.com/sjawhar/envoy/infra/aws/rendering"
 	"github.com/sjawhar/envoy/infra/internal/pulumitest"
 	envoynats "github.com/sjawhar/envoy/infra/nats"
 	"github.com/sjawhar/envoy/infra/render"
@@ -780,13 +781,48 @@ func TestMetricFiltersRefusals(t *testing.T) {
 		{
 			name: "a component that has no filters", usage: true,
 			args: with("--component", "--component", "host-listener"),
-			want: "envoy-infra render metric-filters: --component is nats-service or webhook-listener",
+			want: "envoy-infra render metric-filters: --component is nats-service, webhook-listener or dispatch",
 		},
 		{name: "no --metric-namespace", usage: true, args: with("--metric-namespace"), want: "envoy-infra render metric-filters: --metric-namespace is required"},
 		{name: "no --logical-name-prefix", usage: true, args: with("--logical-name-prefix"), want: "envoy-infra render metric-filters: --logical-name-prefix is required"},
 		{name: "no --json", usage: true, args: with("--json"), want: "envoy-infra render metric-filters: --json is required"},
 		{name: "an argument after the flags", usage: true, args: with("", "extra"), want: "envoy-infra render metric-filters: unexpected arguments after the flags"},
+		{name: "--broker for a component with no broker", usage: true, args: with("", "--broker"), want: "envoy-infra render metric-filters: --broker is a dispatch flag: a nats-service has no broker input"},
 	})
+}
+
+// The dispatch component's filters are the ones aws:Dispatch registers
+// (rendering.DispatchMetricFilters, which the component registers from): two, and a third, the
+// broker-caller's, with --broker.
+func TestMetricFiltersOfDispatch(t *testing.T) {
+	for _, broker := range []bool{false, true} {
+		args := []string{"metric-filters", "--component", "dispatch", "--metric-namespace", "example/Dispatch", "--logical-name-prefix", "example-dispatch", "--json"}
+		if broker {
+			args = append(args, "--broker")
+		}
+		stdout, stderr, code := run(args...)
+		require.Equal(t, 0, code, stderr)
+		require.Empty(t, stderr)
+		var rendered []filter
+		decoder := json.NewDecoder(strings.NewReader(stdout))
+		decoder.DisallowUnknownFields()
+		require.NoError(t, decoder.Decode(&rendered))
+		names := []string{"example-dispatch-stream-subject-dropped-filter", "example-dispatch-nested-pool-acquire-filter"}
+		if broker {
+			names = append(names, "example-dispatch-broker-caller-token-written-filter")
+		}
+		var got []string
+		for _, f := range rendered {
+			got = append(got, f.LogicalName)
+			require.Equal(t, "example/Dispatch", f.MetricNamespace)
+		}
+		require.Equal(t, names, got)
+		var want []filter
+		for _, f := range rendering.DispatchMetricFilters("example-dispatch", "example/Dispatch", broker) {
+			want = append(want, filter(f))
+		}
+		require.Equal(t, want, rendered)
+	}
 }
 
 // testSeed is nats-io's vector user seed (nkeys v0.4.15 README.md line 45). nearSeed is it with one
