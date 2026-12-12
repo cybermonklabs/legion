@@ -100,16 +100,15 @@ const ENVOY_INVENTORY = {
   },
   skills: [
     "agent-secrets",
-    "approval-review",
     "asd-ste100",
-    "dispatch",
+    "asking-well",
     "dispatch-first",
     "dispatch-writing-specs",
     "envoy",
-    "outside-message",
     "plain-words",
     "thermonuclear-code-quality",
     "thermonuclear-deep-review",
+    "using-dispatch",
   ],
 };
 
