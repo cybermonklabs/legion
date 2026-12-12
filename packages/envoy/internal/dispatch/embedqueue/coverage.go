@@ -413,8 +413,9 @@ func coverPass(ctx context.Context, deps Deps) (identityRun, error) {
 		if ctx.Err() != nil {
 			return identityRun{}, fmt.Errorf("coverage pass: %w", err)
 		}
-		// The counts loop fills the counts only once the server listens, after this pass has
-		// started, so the first start after the migration that made them finds them not filled.
+		// The counts the fleet gate selects can be unavailable when this pass reports: not yet
+		// filled, or not yet activated. The pass has done its repair by then, so it logs the
+		// report's failure and returns rather than repeating the repair for the report.
 		if errors.Is(err, ErrCoverageNotFilled) {
 			slog.Info("dispatch embedqueue: coverage pass; the search coverage counts are not filled yet, so it reports no coverage", changed...)
 			return steps, nil

@@ -37,8 +37,9 @@ func ReserveLeases(callers *store.LeaseCallers) (*pgxpool.Pool, error) {
 	return callers.ForAll("embedding queue", "embedding queue hold renewal")
 }
 
-// Run starts after the process begins serving. It scans and repairs coverage under the active
-// identity's hold, and stops both when the hold or fleet gate is lost.
+// Run starts once the process's registry admission completes, which can be before the process
+// begins serving. It scans and repairs coverage under the active identity's hold, and stops both
+// when the hold or fleet gate is lost.
 func Run(ctx context.Context, deps Deps) {
 	if deps.Embedder == nil {
 		return

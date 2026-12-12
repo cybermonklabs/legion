@@ -524,8 +524,9 @@ func (p *Pool) Dedicated(ctx context.Context, applicationName string) (*pgx.Conn
 }
 
 // LeasePoolSize bounds the pool the once-overall leases (duty.Exclusive), the intakes' holds
-// (duty.Hold: the two delivery intakes' and the Legion state intake's), the keyword fill's hold
-// and search upkeep's hold are taken on, and on which the latter two run their batches.
+// (duty.Hold: the two delivery intakes' and the Legion state intake's), the keyword fill's hold,
+// search upkeep's hold and the embedding queue's hold are taken on. The keyword fill and search
+// upkeep also run their batches on it; the embedding queue runs its batches on the shared pool.
 // The pool has one connection for each caller that can use one at the same time.
 //
 // Exclusive takes its connection before it learns whether the lease is held, so a pass that skips
