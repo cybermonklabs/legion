@@ -72,7 +72,8 @@ func registerPlan(h *harness, grant, issue, artifactID string, version int) *htt
 }
 
 // assertPlanRefused holds the answer to a 409 PLAN_REFUSED with exactly reasons, in their order,
-// and the sentence that holds every one of them.
+// and the sentence that holds every one of them. A different refusal is reported and the test goes
+// on, so a test that registers several versions reports each version whose answer is wrong.
 func assertPlanRefused(t *testing.T, recorder *httptest.ResponseRecorder, reasons ...PlanReason) {
 	t.Helper()
 	if recorder.Code != http.StatusConflict {
@@ -86,7 +87,7 @@ func assertPlanRefused(t *testing.T, recorder *httptest.ResponseRecorder, reason
 	}
 	want := PlanRefusal{Code: "PLAN_REFUSED", Error: "Legion refused this plan and recorded nothing: " + strings.Join(texts, " "), Reasons: reasons}
 	if !reflect.DeepEqual(refusal, want) {
-		t.Fatalf("refusal = %+v, want %+v", refusal, want)
+		t.Errorf("refusal = %+v, want %+v", refusal, want)
 	}
 }
 
