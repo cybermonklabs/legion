@@ -824,8 +824,9 @@ func (h *Harness) MergeGroup(head string) {
 	h.Deliver(map[string]any{"kind": "merge_group", "action": "checks_requested", "head_sha": head, "head_ref": "gh-readonly-queue/main/pr-1", "base_sha": h.Origin.SHA("main")})
 }
 
-// Work answers the harness's worktree of the origin, a clone with every named fixture commit, in
-// which Commit commits. It clones the worktree once on first use under h.mu.
+// Work answers the harness's worktree of the origin, a clone with every named fixture commit and
+// every commit Commit made before it, which Commit wrote into the origin alone; Commit makes each
+// later commit in it too. It clones the worktree once on first use under h.mu.
 func (h *Harness) Work() string {
 	h.t.Helper()
 	h.mu.Lock()
@@ -837,9 +838,19 @@ func (h *Harness) Work() string {
 }
 
 // Commit commits files, each path with its content, on parent in the origin, and answers its SHA.
-// It uses Work's worktree, so a harness that calls neither Work nor Commit clones nothing.
+// While the harness has no worktree and the origin holds parent, Commit writes the commit into the
+// origin alone, with no clone, under h.mu; a worktree Work makes, under h.mu too, clones the
+// origin, so it holds every commit Commit made before it. Once a worktree exists, Commit also
+// makes each commit in it (Origin.Commit), as it does on a parent the origin does not hold, which
+// clones the worktree first.
 func (h *Harness) Commit(parent, message string, files map[string]string) string {
 	h.t.Helper()
+	h.mu.Lock()
+	if h.work == "" && h.Origin.holds(parent) {
+		defer h.mu.Unlock()
+		return h.Origin.commitOnOrigin(h.t, parent, message, files)
+	}
+	h.mu.Unlock()
 	return h.Origin.Commit(h.t, h.Work(), parent, message, files)
 }
 
