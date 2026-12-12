@@ -60,28 +60,23 @@ func LeadingBlockMarker(markdown string) (BlockMarker, int) {
 			break
 		}
 		item := &block.Children[0]
-		if text, ok := firstPlacedChild(item); ok {
-			width := text.From
+		width := -1
+		if text, ok := firstPlacedChild(item); ok && item.Checked == nil {
+			width = text.From
+		} else if item.Data != nil && item.Data.Marker != nil {
 			// A task item's text starts past its checkbox, which is no part of the marker
-			// (LeadingTaskCheckbox reads it): the marker ends past the bullet or number and the
-			// spaces after it.
-			if item.Checked != nil && item.From >= 0 {
-				width = item.From
-				for width < text.From && strings.IndexByte("0123456789", markdown[width]) >= 0 {
-					width++
-				}
-				if width < text.From {
-					width++
-				}
-				for width < text.From && (markdown[width] == ' ' || markdown[width] == '\t') {
-					width++
-				}
-			}
-			if block.Ordered != nil && *block.Ordered {
-				return BlockMarker{Kind: MarkerOrdered}, width
-			}
-			return BlockMarker{Kind: MarkerBullet}, width
+			// (LeadingTaskCheckbox reads it), and an item of its marker alone holds no text: the
+			// marker ends where the parser puts the item's content, past the bullet or number and
+			// the spaces after it it counts.
+			width = item.Data.Marker.ContentStart
 		}
+		if width < 0 {
+			break
+		}
+		if block.Ordered != nil && *block.Ordered {
+			return BlockMarker{Kind: MarkerOrdered}, width
+		}
+		return BlockMarker{Kind: MarkerBullet}, width
 	}
 	return BlockMarker{}, 0
 }
