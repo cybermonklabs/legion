@@ -57,7 +57,7 @@ type SearchIndex struct {
 // names it by name, as a partial bm25 index needs (to_bm25query's second argument), and repeats
 // its predicate. Its scores are on its own kind's corpus statistics, so the read orders the five
 // lists' hits together by their scores on search_items_bm25, the index over every kind
-// (searchBM25ReadSQL), which no list scans.
+// (searchBM25ReadSQL). An unfiltered search scans that index for candidate scores.
 //
 // The two over the names of issues and of documents (search_items_name_bm25_<kind>), which the
 // title list reads for those kinds, as the body list reads one index a kind. An issue's title and
@@ -70,20 +70,14 @@ type SearchIndex struct {
 // together by their scores on search_items_name_bm25, the index over every name.
 //
 // search_items_bm25, over every item's text, and search_items_name_bm25, over every non-empty
-// name, are what the read scores every candidate on, so the scores of an issue, a document and a
-// comment compare; no list scans either in score order, and their statistics are what they are
-// for. The text opens with the item's name where it has one: an issue's key and title, a
-// document's name and slug. Each indexes the expression `text || ”` or `name || ”` and not the
-// column: a list's scan orders by `s.text <@>` and names its kind's partial index, and
-// pg_textsearch refuses a statement whose planner chose another bm25 index of the same column
-// (SQLSTATE 42809, "query specifies index ... but planner chose index ..."), as a planner did on a
-// small table with an index over the column. No scan orders by the expression, so no planner
-// chooses these for a list's ordered scan, and scoring a text on one reads its statistics all the
-// same: 300 items scored on it and on an index of the column answered the same scores. The title
-// list reads search_items_name_bm25 only by a Boolean scan of its expression (`name || ” @@`),
-// which finds the names that hold every word of a query where they are few (api's
-// searchBM25EveryWordNames). The
-// configuration of every bm25 index is 'english', the one every search column is built with; k1
+// name, let the read compare scores across kinds. An unfiltered search scans the text index for
+// candidate scores. A Boolean scan of the name index finds the few matching names.
+// Each index covers the column concatenated with an empty string, not the column itself. The
+// per-kind candidate scans order by `s.text <@>` and name a kind's partial index. pg_textsearch
+// refuses a statement whose planner chose another bm25 index of the same column (SQLSTATE 42809).
+// The score scan orders by the indexed text expression. The API's searchBM25ReadSQL decides when
+// it runs and when to score a candidate from text instead.
+// The configuration of every bm25 index is 'english', the one every search column is built with; k1
 // and b are pg_textsearch's defaults, 1.2 and 0.75.
 //
 // search_items_search, the GIN index of search_items' vector, which search's count of its matches
