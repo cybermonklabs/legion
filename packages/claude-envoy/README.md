@@ -942,6 +942,10 @@ Hooks queue events and wake the event worker, so HTTP calls do not inherit a can
 The event worker sends batches in order and can reconnect while the request worker holds its existing poll.
 Both workers share one bounded reconnect attempt.
 The request worker consumes each poll response before starting another poll, without abandoning requests or repeating session operations.
+The server holds a poll it has nothing to hand out for 5 s (`MOD_POLL_HOLD_MS`).
+Claude Code run headless (`claude -p`) waits for the poll in flight before it starts a turn queued behind another and before it exits, so each such moment costs it up to one hold.
+`CLAUDE_ENVOY_MOD_POLL_HOLD_MS` names a shorter hold, a whole number of milliseconds from 1 to 5000, which the real-binary tests that run Claude Code with Envoy on set to 250; the mod counts as connected for 10 s after its last poll whatever the hold.
+A command a person sent that is still running after 10 s gets a reply saying so before its output; `CLAUDE_ENVOY_COMMAND_WAITING_MS` names a shorter wait in the same way.
 A failed event batch is dropped rather than replayed.
 An aborted turn is confirmed by its named `turn-complete` event, after the writer finishes any withdrawal note.
 A tmux Stop whose three seconds pass before that event cancels the armed withdrawal and waits for the mod's answer until four seconds after the press: where the mod already committed the withdrawal, it answers once the note is appended, and the Stop is answered as stopped.
