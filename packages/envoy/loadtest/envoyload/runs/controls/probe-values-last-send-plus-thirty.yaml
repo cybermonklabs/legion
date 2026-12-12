@@ -58,6 +58,10 @@ programs:
         address: 127.0.0.1:18098
         inbox_prefix: _INBOX.probe-c
         nats_user: probe-c
+      - instance_id: probe-d
+        address: 127.0.0.1:18099
+        inbox_prefix: _INBOX.probe-d
+        nats_user: probe-d
 session_assignment:
   - machine_id: machine-0
     share: 0.5

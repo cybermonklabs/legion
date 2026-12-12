@@ -292,8 +292,8 @@ func gaugeCaseRuleCases(t *testing.T) {
 }
 
 // probeStopsRun is a run of h-v-probe shaped as runs/h-v-probe.yaml: counterTestRun with the
-// probe's observation build and its program of three generations, the first and one for each of
-// the restarts of P5 and P4, and after its first phase one phase for each stop, which the knob
+// probe's observation build and its program of four generations, the run's first, two for P5's
+// starts and one for P4's, and after its first phase one phase for each stop, which the knob
 // probe_stops names.
 func probeStopsRun(t *testing.T) *RunFile {
 	rf := counterTestRun(t, counterRunOptions{checks: "[h-v-probe]"})
@@ -302,6 +302,7 @@ func probeStopsRun(t *testing.T) *RunFile {
 		{InstanceID: "probe-a", Address: "127.0.0.1:18095", InboxPrefix: "_INBOX.probe-a", NATSUser: "probe-a"},
 		{InstanceID: "probe-b", Address: "127.0.0.1:18097", InboxPrefix: "_INBOX.probe-b", NATSUser: "probe-b"},
 		{InstanceID: "probe-c", Address: "127.0.0.1:18098", InboxPrefix: "_INBOX.probe-c", NATSUser: "probe-c"},
+		{InstanceID: "probe-d", Address: "127.0.0.1:18099", InboxPrefix: "_INBOX.probe-d", NATSUser: "probe-d"},
 	}})
 	stops := map[string]any{}
 	for _, s := range []struct{ phase, stop string }{{"late", "P5"}, {"role", "P1"}, {"both", "P2"}, {"sends", "P3"}, {"end", "P4"}} {
@@ -316,7 +317,8 @@ func probeStopsRun(t *testing.T) *RunFile {
 
 // probeStopsRuleCases holds the rule of the knob probe_stops: in a run of h-v-probe, a mapping from
 // a phase of the run other than its first to the stop it runs, each of P1 to P5 once, with the
-// probe's observation build and a later generation of the probe for each restart of P4 and P5.
+// probe's observation build and a later generation of the probe for each start P4 and P5 make:
+// two for P5 and one for P4.
 func probeStopsRuleCases(t *testing.T) {
 	const rule = "counters-probe-stops-knob"
 	t.Run("the stops of runs/h-v-probe.yaml's shape are accepted", func(t *testing.T) {
@@ -339,10 +341,10 @@ func probeStopsRuleCases(t *testing.T) {
 			p := &rf.Programs[len(rf.Programs)-1]
 			p.Generations = p.Generations[:1]
 		}, "later generation"},
-		{"P4 and P5 with one later generation of the probe between them", func(rf *RunFile) {
+		{"P4 and P5 with two later generations of the probe between them", func(rf *RunFile) {
 			p := &rf.Programs[len(rf.Programs)-1]
-			p.Generations = p.Generations[:2]
-		}, "need 3"},
+			p.Generations = p.Generations[:3]
+		}, "need 4"},
 	} {
 		t.Run(row.name+" is refused", func(t *testing.T) {
 			t.Parallel()

@@ -7,11 +7,13 @@
 # build sets only its production interval and receipt bound. The evaluator scrapes the probe every
 # 10 seconds, the listener and Dispatch every 60 seconds, and evaluates the rules every 30 seconds.
 # After 5 minutes of normal delivery each later phase runs one stop, as probe_stops names it: P5
-# answers one message at 58 seconds at three phases of the probe's scrape, two on probe-a and one on
-# probe-b, which it starts in probe-a's place, and fires no alert; P1 releases the role for 3
-# minutes; P2 holds the receipts of both paths for 3 minutes; P3 pauses the sends for 3 minutes
-# while the pacer keeps running; P4 stops the pacer, kills the probe just after a send, and after 3
-# minutes starts the probe's third generation, probe-c, with its sends paused, seeds its clock and
+# ends probe-a at once and starts probe-b at the moment probe-b's target's lastScrape gives, whose
+# messages answered at 58 seconds fall just after a scrape and between two, then ends probe-b and
+# starts probe-c at the moment its own target's lastScrape gives, whose message answered at 58
+# seconds falls just before a scrape, and fires no alert; P1 releases the role for 3 minutes; P2
+# holds the receipts of both paths for 3 minutes; P3 pauses the sends for 3 minutes while the
+# pacer keeps running; P4 stops the pacer, kills the probe just after a send, and after 3 minutes
+# starts the probe's fourth generation, probe-d, with its sends paused, seeds its clock and
 # resumes its sends after the first successful clock read. Each stop of P1 to P4 fires its alert,
 # and no alert fires while delivery and the probe run. The probe's build directory is
 # cmd/envoy-probe; the program is named probe, as the evaluator's scrape target is. COUNTERS.md,
@@ -70,6 +72,10 @@ programs:
         address: 127.0.0.1:18098
         inbox_prefix: _INBOX.probe-c
         nats_user: probe-c
+      - instance_id: probe-d
+        address: 127.0.0.1:18099
+        inbox_prefix: _INBOX.probe-d
+        nats_user: probe-d
 session_assignment:
   - machine_id: machine-0
     share: 0.5

@@ -29,9 +29,11 @@ import (
 // before the pause, which comes first. The probe's clock starts at the whole second its process
 // starts in, and it arms its first send an interval later once its registrations have answered;
 // the seed waits for that arm, so the send grid is the one the process's start set, which a caller
-// times by starting the process at a moment of its choosing (ProbeGridStart). Then the seed, the
-// first read, and the resume. P4 stops and joins the pacer before it kills the process, so no call
-// reaches a process that is down, and starts the next generation that way.
+// times by starting the process at a moment of its choosing (ProbeGridStart), as P5 times each
+// process it starts; the run's own first process has the grid of the moment the run started it.
+// Then the seed, the first read, and the resume. P4 and each of P5's restarts stop and join the
+// pacer before they kill the process, so no call reaches a process that is down, and start the
+// next generation that way.
 
 // The pacer's cadence, and its bound: the clock's largest offset from the wall clock at a read,
 // and each call's deadline.

@@ -1801,8 +1801,21 @@
                   }
                 }
               },
+              "first_restart_event": {
+                "$comment": "P5's first restart of the probe's process, which starts the process its first two phases run on at the moment its target's lastScrape gives: its kill and the next process's resume of its sends bound its window on both paths.",
+                "type": "object",
+                "required": ["end", "start"],
+                "properties": {
+                  "end": { "type": "object", "required": ["killed_at"], "properties": { "killed_at": { "$ref": "#/$defs/time" } } },
+                  "start": {
+                    "type": "object",
+                    "required": ["resume"],
+                    "properties": { "resume": { "type": "object", "required": ["answer_at"], "properties": { "answer_at": { "$ref": "#/$defs/time" } } } }
+                  }
+                }
+              },
               "restart_event": {
-                "$comment": "P5's restart of the probe's process: its kill and the next process's resume of its sends bound its window on both paths.",
+                "$comment": "P5's restart of the probe's process for its third phase: its kill and the next process's resume of its sends bound its window on both paths.",
                 "type": "object",
                 "required": ["end", "start"],
                 "properties": {

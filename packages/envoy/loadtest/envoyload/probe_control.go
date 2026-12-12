@@ -554,24 +554,26 @@ type ProbeStops struct {
 // probe's clock, the wall clock's moments of its act and its end, each control call, the alert it
 // makes fire, and its verdict, with what failed it. P4 adds the process's end, its restart, the
 // pacer's calls while it was down and the restarted probe's first send; P5 its late receipts and
-// its restart of the probe's process, an event of its own.
+// its two restarts of the probe's process, each an event of its own: the first, which starts the
+// process its first two phases run on, and the restart for its third phase.
 type ProbeStopRecord struct {
-	Stop           string             `json:"stop"`
-	Alert          *string            `json:"alert"`
-	Verdict        string             `json:"verdict"`
-	Failure        *string            `json:"failure"`
-	PhaseStartedAt time.Time          `json:"phase_started_at"`
-	Line           *ProbeLine         `json:"line"`
-	TimedToLineAt  *time.Time         `json:"timed_to_line_at"`
-	ActionAt       *time.Time         `json:"action_at"`
-	EndedAt        *time.Time         `json:"ended_at"`
-	Calls          []ProbeControlCall `json:"calls"`
-	End            *ProbeEnd          `json:"end,omitempty"`
-	Restart        *ProbeStart        `json:"restart,omitempty"`
-	ReadsWhileDown *int               `json:"reads_while_down,omitempty"`
-	FirstSend      *ProbeLine         `json:"first_send,omitempty"`
-	Receipts       []ProbeLateReceipt `json:"receipts,omitempty"`
-	RestartEvent   *ProbeRestart      `json:"restart_event,omitempty"`
+	Stop              string             `json:"stop"`
+	Alert             *string            `json:"alert"`
+	Verdict           string             `json:"verdict"`
+	Failure           *string            `json:"failure"`
+	PhaseStartedAt    time.Time          `json:"phase_started_at"`
+	Line              *ProbeLine         `json:"line"`
+	TimedToLineAt     *time.Time         `json:"timed_to_line_at"`
+	ActionAt          *time.Time         `json:"action_at"`
+	EndedAt           *time.Time         `json:"ended_at"`
+	Calls             []ProbeControlCall `json:"calls"`
+	End               *ProbeEnd          `json:"end,omitempty"`
+	Restart           *ProbeStart        `json:"restart,omitempty"`
+	ReadsWhileDown    *int               `json:"reads_while_down,omitempty"`
+	FirstSend         *ProbeLine         `json:"first_send,omitempty"`
+	Receipts          []ProbeLateReceipt `json:"receipts,omitempty"`
+	FirstRestartEvent *ProbeRestart      `json:"first_restart_event,omitempty"`
+	RestartEvent      *ProbeRestart      `json:"restart_event,omitempty"`
 }
 
 // ProbeLateReceipt is one message P5 answered late: the phase of the probe's scrape it was timed
@@ -589,11 +591,11 @@ type ProbeLateReceipt struct {
 	Failure    *string           `json:"failure"`
 }
 
-// ProbeRestart is P5's restart of the probe's process, a short P4: the send line it was timed to,
-// the process's end (its pacer stopped and joined, then SIGKILL), the pacer's calls while it was
-// down, the moment chosen for the next process's start, and that start. The gap from the kill to
-// the next process's first send is the restart's; a rule of a send or receipt every 15 s leaves it
-// out, as it leaves out P4's.
+// ProbeRestart is one of P5's restarts of the probe's process, a short P4: the send line it was
+// timed to, the process's end (its pacer stopped and joined, then SIGKILL), the pacer's calls while
+// it was down, the moment chosen for the next process's start, and that start. The gap from the
+// kill to the next process's first send is the restart's; a rule of a send or receipt every 15 s
+// leaves it out, as it leaves out P4's.
 type ProbeRestart struct {
 	Line           ProbeLine  `json:"line"`
 	End            ProbeEnd   `json:"end"`
@@ -812,9 +814,9 @@ func sendGaps(sends []ProbeEvent) []time.Duration {
 // readProbeDeliveries is probe.delivery-each-15s: while delivery runs, each path records a receipt
 // at least every probeDeliveryBound, from its first send to its last. The stops' windows excuse a
 // longer gap on their paths: P1's on the role path, P2's, P3's and P4's on both, from the act to
-// the end; each message P5 held on its path, from its send to its receipt; and P5's restart on
-// both, from the kill to the next process's resume. A gap excused only in part fails where the
-// stretch no window covers is longer than the bound.
+// the end; each message P5 held on its path, from its send to its receipt; and each of P5's
+// restarts on both, from the kill to the next process's resume. A gap excused only in part fails
+// where the stretch no window covers is longer than the bound.
 func readProbeDeliveries(rec *ComparisonRecord) ClauseVerdict {
 	s, why := probeSectionOf(rec)
 	if s == nil {
@@ -894,12 +896,18 @@ func (s *ProbeSection) stopWindows() (map[string][]probeWindow, issueList) {
 				}
 				add(*r.SentAt, *r.At, r.Path)
 			}
-			if e := stop.RestartEvent; e != nil {
-				if e.End.KilledAt.IsZero() || !e.Start.Resume.AnswerAt.After(e.End.KilledAt) {
-					unknown.addf("P5's restart holds no kill or no resume after it, so its window is unknown")
+			for _, e := range []struct {
+				name    string
+				restart *ProbeRestart
+			}{{"first restart", stop.FirstRestartEvent}, {"restart", stop.RestartEvent}} {
+				if e.restart == nil {
 					continue
 				}
-				add(e.End.KilledAt, e.Start.Resume.AnswerAt, both...)
+				if r := e.restart; r.End.KilledAt.IsZero() || !r.Start.Resume.AnswerAt.After(r.End.KilledAt) {
+					unknown.addf("P5's %s holds no kill or no resume after it, so its window is unknown", e.name)
+					continue
+				}
+				add(e.restart.End.KilledAt, e.restart.Start.Resume.AnswerAt, both...)
 			}
 		default:
 			unknown.addf("a stop %q of no row P1 to P5", stop.Stop)
@@ -1094,27 +1102,18 @@ func (s ProbeStops) ProcessEnd(ctx context.Context, paced *PacedProbe, from Line
 	return record
 }
 
-// The phases of the probe's scrape P5 answers a message at: two on the process it starts on, and
-// one on the process it restarts the probe as.
+// The phases of the probe's scrape P5 answers a message at: two on the process its first restart
+// starts, and one on the process its second restart starts.
 var (
 	lateFirstPhases   = []string{ScrapePhaseJustAfter, ScrapePhaseBetween}
 	lateRestartPhases = []string{ScrapePhaseJustBefore}
 )
 
-// StartProbe starts the run's probe (StartPacedProbe) at the moment its target's lastScrape gives
-// for P5's first two phases (ProbeGridStart), so its messages answered at probeLateAge fall just
-// after a scrape and between two. It waits for Prometheus to report a scrape of the first
-// process's target, which the run's evaluator scrapes from before the probe starts.
+// StartProbe starts the paced probe on the run's probe as it runs (StartPacedProbe, at once). The
+// run starts the probe's first process itself, at a moment the stops do not choose, so this start
+// times no grid: P5 times the processes it starts (LateReceipts).
 func (s ProbeStops) StartProbe(ctx context.Context, start ProbeStarter) (*PacedProbe, ProbeStart, error) {
-	scrapes, err := s.awaitScrapes(ctx, 1)
-	if err != nil {
-		return nil, ProbeStart{}, err
-	}
-	at, err := ProbeGridStart(scrapes, s.Clock.Now(), lateFirstPhases)
-	if err != nil {
-		return nil, ProbeStart{}, err
-	}
-	return StartPacedProbe(ctx, s.Clock, start, at)
+	return StartPacedProbe(ctx, s.Clock, start, time.Time{})
 }
 
 // awaitScrapes waits for Prometheus to report a lastScrape of the target of the probe's process
@@ -1131,59 +1130,80 @@ func (s ProbeStops) awaitScrapes(ctx context.Context, generation int) ([]time.Ti
 }
 
 // LateReceipts is P5: three messages answered at probeLateAge, their receipts in three phases of
-// the probe's scrape grid: just after a scrape and between two on the process P5 starts on,
-// whose start StartProbe timed for them, and just before one on the process P5 restarts the
-// probe as. After the first two receipts, the first send line ends the process as P4 does, but
-// at once: its pacer stops and joins and the process is killed within 1 s of that line; the next
-// process starts at the moment its own target's lastScrape gives (ProbeGridStart), its sends
-// paused, its clock seeded and a new pacer generation started before its sends resume. On each
-// process, from its first direct send line of the phase, P5 plans the first later messages whose
-// receipts fall in its phases, holds each one's receipt (POST /test/holds/next) once the message
-// before it arrived and before it is sent, and reads each held receipt's line, with its offset
-// from the scrape before it and the phase it reached. A phase a process's grid does not reach
-// fails P5 before it holds a receipt on that process.
+// the probe's scrape grid, each on a process P5 starts at a moment of its choosing, since a
+// process's start sets its send grid and the run started the process P5 begins on. At the phase's
+// first send line P5 ends that process and starts the next at the moment its target's lastScrape
+// gives for the first two phases, just after a scrape and between two (restartTimed); after those
+// two receipts, the first send line ends that process too, and the next starts at the moment its
+// own target's lastScrape gives for the third phase, just before a scrape. On each process it
+// starts, from its first direct send line, P5 plans the first later messages whose receipts fall
+// in its phases, holds each one's receipt (POST /test/holds/next) once the message before it
+// arrived and before it is sent, and reads each held receipt's line, with its offset from the
+// scrape before it and the phase it reached. A phase a process's grid does not reach fails P5
+// before it holds a receipt on that process.
 func (s ProbeStops) LateReceipts(ctx context.Context, paced *PacedProbe, from LineMark) ProbeStopRecord {
 	record := newStopRecord(stopLate, "", from)
 	record.Receipts = []ProbeLateReceipt{}
-	last, ok := s.lateOnGrid(ctx, &record, paced, from.Index, lateFirstPhases)
-	if !ok {
-		return record
-	}
-	line, err := paced.Current().Lines.Await(ctx, last+1, "first send line after P5's held receipts", func(l ProbeLine) bool {
-		return l.Event == probeEventSend
-	})
+	isSend := func(l ProbeLine) bool { return l.Event == probeEventSend }
+	line, err := paced.Current().Lines.Await(ctx, from.Index, "first send line of P5's phase", isSend)
 	if err != nil {
 		record.fail(VerdictIncomplete, err)
 		return record
 	}
+	record.timedTo(line)
+	if !s.restartTimed(ctx, &record, &record.FirstRestartEvent, paced, line, lateFirstPhases) {
+		return record
+	}
+	last, ok := s.lateOnGrid(ctx, &record, paced, 0, lateFirstPhases)
+	if !ok {
+		return record
+	}
+	if line, err = paced.Current().Lines.Await(ctx, last+1, "first send line after P5's held receipts", isSend); err != nil {
+		record.fail(VerdictIncomplete, err)
+		return record
+	}
+	if !s.restartTimed(ctx, &record, &record.RestartEvent, paced, line, lateRestartPhases) {
+		return record
+	}
+	s.lateOnGrid(ctx, &record, paced, 0, lateRestartPhases)
+	return record
+}
+
+// restartTimed is one of P5's restarts of the probe's process, a short P4, recorded in event:
+// within 1 s of line, the current process's pacer stops and joins and the process is killed, and
+// the next process starts at the moment its own target's lastScrape gives for phases
+// (ProbeGridStart), its sends paused, its clock seeded and a new pacer generation started before
+// its sends resume. The first restart's kill is P5's act. It answers false where P5 cannot go on.
+func (s ProbeStops) restartTimed(ctx context.Context, record *ProbeStopRecord, event **ProbeRestart, paced *PacedProbe, line ProbeLine, phases []string) bool {
 	end, err := paced.End()
 	restart := &ProbeRestart{Line: line, End: end}
-	record.RestartEvent = restart
+	*event = restart
 	if err != nil {
 		record.fail(VerdictFail, fmt.Errorf("kill the probe: %w", err))
-		return record
+		return false
+	}
+	if record.ActionAt == nil {
+		record.ActionAt = new(end.KilledAt)
 	}
 	record.within(line, end.KilledAt)
 	scrapes, err := s.awaitScrapes(ctx, paced.generation()+1)
 	if err != nil {
 		record.fail(VerdictIncomplete, err)
-		return record
+		return false
 	}
-	if restart.StartAt, err = ProbeGridStart(scrapes, s.Clock.Now(), lateRestartPhases); err != nil {
+	if restart.StartAt, err = ProbeGridStart(scrapes, s.Clock.Now(), phases); err != nil {
 		record.fail(VerdictFail, err)
-		return record
+		return false
 	}
-	restart.Start, err = paced.Restart(ctx, restart.StartAt)
-	if err != nil {
+	if restart.Start, err = paced.Restart(ctx, restart.StartAt); err != nil {
 		record.fail(VerdictFail, err)
-		return record
+		return false
 	}
 	record.Calls = append(record.Calls, restart.Start.Pause, restart.Start.Resume)
 	if restart.ReadsWhileDown = paced.callsBetween(end.KilledAt, restart.Start.Pause.RequestAt); restart.ReadsWhileDown > 0 {
-		record.fail(VerdictFail, fmt.Errorf("the pacer called the probe's control %d times while P5's restart had it down", restart.ReadsWhileDown))
+		record.fail(VerdictFail, fmt.Errorf("the pacer called the probe's control %d times while P5's restart, timed to %s, had it down", restart.ReadsWhileDown, line.ID))
 	}
-	s.lateOnGrid(ctx, &record, paced, 0, lateRestartPhases)
-	return record
+	return true
 }
 
 // lateOnGrid answers one message at probeLateAge in each of phases on the probe's current

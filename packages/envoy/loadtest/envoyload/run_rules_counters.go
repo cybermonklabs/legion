@@ -53,13 +53,14 @@ var restartingCensusCases = []string{CensusCaseRecordOnlyLoss, CensusCaseFullEra
 // gaugeCases are gauge_case's values, the rows G1 and G2.
 var gaugeCases = []string{GaugeCaseTwoProcessBinding, GaugeCaseBindingEvidenceExpiry}
 
-// probeStops are probe_stops' values, the stops P1 to P5; P4 and P5 each end the probe's process
-// and start its next generation (probeRestartStops).
+// probeStops are probe_stops' values, the stops P1 to P5; P4 and P5 end the probe's process and
+// start its next generation (probeStopStarts).
 var probeStops = []string{stopRolePath, stopBothPaths, stopSends, stopProcess, stopLate}
 
-// probeRestartStops are the stops that end the probe's process and start the run file's next
-// generation of the probe through the run's probe control (ProbeControl.Kill and StartNext).
-var probeRestartStops = []string{stopLate, stopProcess}
+// probeStopStarts is how many times each stop that ends the probe's process starts the run file's
+// next generation of the probe through the run's probe control (ProbeControl.Kill and StartNext):
+// P4 once, and P5 twice, a start timed for its first two phases and one for its third.
+var probeStopStarts = map[string]int{stopProcess: 1, stopLate: 2}
 
 // exactLoadChecks are the checks whose runs compare the counters exactly over an ordinary load
 // window, and compare the census.
@@ -371,7 +372,8 @@ func gaugeCaseRule(rf *RunFile) error {
 // probeStopsRule keeps probe_stops to a run of h-v-probe: a mapping from a phase of the run other
 // than its first, the normal delivery every stop follows, to the stop that phase makes, each of P1
 // to P5 once, with the probe's observation build, whose control the stops use, and a later
-// generation of the probe for each stop that ends the probe's process and starts the next.
+// generation of the probe for each start of the stops that end the probe's process and start the
+// next (probeStopStarts).
 func probeStopsRule(rf *RunFile) error {
 	var errs []error
 	if !slices.Contains(rf.Checks, ruleCheckProbe) {
@@ -403,19 +405,20 @@ func probeStopsRule(rf *RunFile) error {
 	if build, ok := buildOf(rf, programProbe); !ok || !slices.Contains(build.Tags, observationBuildTag) {
 		errs = append(errs, fmt.Errorf("the probe stops need the probe built with tags: [%s], whose control they use", observationBuildTag))
 	}
-	var restarts []string
-	for _, stop := range probeRestartStops {
-		if runs[stop] > 0 {
-			restarts = append(restarts, stop)
+	var restarting []string
+	need := 1
+	for _, stop := range probeStops {
+		if n := probeStopStarts[stop]; n > 0 && runs[stop] > 0 {
+			restarting, need = append(restarting, stop), need+n*runs[stop]
 		}
 	}
 	generations := 0
 	if i := slices.IndexFunc(rf.Programs, func(p RunProgram) bool { return p.Program == programProbe }); i >= 0 {
 		generations = len(rf.Programs[i].Generations)
 	}
-	if need := 1 + len(restarts); len(restarts) > 0 && generations < need {
-		errs = append(errs, fmt.Errorf("%s each end the probe's process and start its later generation: programs gives the probe %d generations, and the stops need %d",
-			strings.Join(restarts, " and "), generations, need))
+	if len(restarting) > 0 && generations < need {
+		errs = append(errs, fmt.Errorf("%s end the probe's process and start its later generations %d times: programs gives the probe %d generations, and the stops need %d",
+			strings.Join(restarting, " and "), need-1, generations, need))
 	}
 	return errors.Join(errs...)
 }
