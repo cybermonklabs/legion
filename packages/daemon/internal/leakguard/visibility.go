@@ -804,12 +804,13 @@ func (e *notFoundError) Error() string {
 // installation as the REST read and with the same variables (ghReadEnv), with the same gh
 // (ghReadChild), under the caller's bound, and answers what graphQLAnswer reads of it. `legion
 // gh` runs it with the token of the repository VisibilityReadVar names, or with the caller's
-// GH_TOKEN or GITHUB_TOKEN where one is set, as it runs the REST read (its ghVisibilityRead and
-// ghVisibilityReadChild). A refusal of the caller's GhRead refuses the call: the REST read before
-// it was answered, so no refusal of an owner (ghReadRefused) is read here. GraphQL's budget is
-// separate from the core REST one: `gh api rate_limit` once showed installation 171972716 with
-// 12,221 of its 12,500 GraphQL points left, and GraphQL reads have answered while core reads were
-// refused. A gh that the caller's bound stops refuses the call: no bound is left for another read.
+// GH_TOKEN or GITHUB_TOKEN where one is set, unless VisibilityTokenOf answers DirectoryToken, as
+// it runs the REST read (its ghVisibilityRead and ghVisibilityReadChild). A refusal of the
+// caller's GhRead refuses the call: the REST read before it was answered, so no refusal of an
+// owner (ghReadRefused) is read here. GraphQL's budget is separate from the core REST one: `gh api
+// rate_limit` once showed installation 171972716 with 12,221 of its 12,500 GraphQL points left,
+// and GraphQL reads have answered while core reads were refused. A gh that the caller's bound
+// stops refuses the call: no bound is left for another read.
 func (g *Guard) graphQLVisibility(ctx context.Context, slug string) (Visibility, error) {
 	read, err := g.ghReadChild(slug, VisibilityGraphQLArgs(slug))
 	if err != nil {

@@ -130,10 +130,10 @@ func MigrateThrough20261202061244(ctx context.Context, databaseURL string) error
 // text recorded under its original identity, then this build's migrations through 20261206023337,
 // main 8684184e's newest version. Those are this build's files, not main 8684184e's whole set: a
 // later main adds versions below 20261206023337 (20261205141619). It then registers MainProcessID
-// with excerpts_owed_by_document = true as main's admit did, and runs this build's store.Migrate
-// over it. It runs this build's 20261202072449, which main 8684184e did not have, so the database
-// has no server_processes.keyword_spec_vectors column. It closes its store's pool before it
-// returns.
+// with excerpts_owed_by_document = true as main's admit did, runs this build's store.Migrate over
+// it, and builds the search indexes. It runs this build's 20261202072449, which main 8684184e did
+// not have, so the database has no server_processes.keyword_spec_vectors column.
+// It closes its store's pool before returning.
 func FinishUpgradedFromMain8684184e(ctx context.Context, databaseURL string) error {
 	return onStore(ctx, databaseURL, func(database *store.Store) error {
 		if err := database.MigrateThrough(ctx, 20261205103102); err != nil {
@@ -166,7 +166,7 @@ func FinishUpgradedFromMain8684184e(ctx context.Context, databaseURL string) err
 		if err := database.Migrate(ctx); err != nil {
 			return fmt.Errorf("migrate upgraded database to head: %w", err)
 		}
-		return nil
+		return buildSearchIndexes(ctx, database)
 	})
 }
 
@@ -176,7 +176,7 @@ func FinishUpgradedFromMain8684184e(ctx context.Context, databaseURL string) err
 // text, that text, and this build's files through that main's newest version, 20261206113015,
 // recording both originals under their original identities. It registers MainProcessID exactly as
 // that build's admit did, with both old column values and neither registration row, then runs
-// head's carry migration. It closes its store's pool before it returns.
+// head's carry migration and builds the search indexes. It closes its store's pool before returning.
 func FinishUpgradedFromMain8e961beb(ctx context.Context, databaseURL string) error {
 	return onStore(ctx, databaseURL, func(database *store.Store) error {
 		if err := applyOriginal(ctx, database, pgmigrate.Migration{
@@ -210,7 +210,7 @@ func FinishUpgradedFromMain8e961beb(ctx context.Context, databaseURL string) err
 		if err := database.Migrate(ctx); err != nil {
 			return fmt.Errorf("migrate upgraded database to head: %w", err)
 		}
-		return nil
+		return buildSearchIndexes(ctx, database)
 	})
 }
 
@@ -223,6 +223,14 @@ func onStore(ctx context.Context, databaseURL string, step func(database *store.
 	}
 	defer database.Pool.Close()
 	return step(database)
+}
+
+// buildSearchIndexes builds the search indexes after migration, as a boot does on a small table.
+func buildSearchIndexes(ctx context.Context, database *store.Store) error {
+	if _, err := database.BuildSearchIndexes(ctx); err != nil {
+		return fmt.Errorf("build the search indexes on the upgraded database: %w", err)
+	}
+	return nil
 }
 
 // applyOriginal checks the embedded text's checksum and applies it with its original identity in

@@ -1,6 +1,6 @@
 // Package github reads and dispatches repository workflows through GitHub's REST API.
-// It provides workflow runs, attempts, artifacts, downloads and commit comparisons, with shared
-// artifact metadata and name/time helpers for CI tools. Client.Source applies the shared rule
+// It provides workflow runs, attempts, jobs, job logs, artifacts, downloads and commit
+// comparisons, with shared artifact metadata and name/time helpers for CI tools. Client.Source
 // for refusing a source run or attempt before an upload.
 // tools/bazelci/testdata/github holds GitHub's own answers.
 package github
@@ -45,8 +45,9 @@ type Repository struct {
 // Run is a workflow run (GET /repos/{owner}/{repo}/actions/runs/{run_id}), or one of its attempts
 // (…/runs/{run_id}/attempts/{attempt_number}: the run's resource as that attempt left it).
 type Run struct {
-	ID   int64  `json:"id"`
-	Path string `json:"path"`
+	ID         int64  `json:"id"`
+	RunAttempt int    `json:"run_attempt"`
+	Path       string `json:"path"`
 	// DisplayTitle is the run's title: an upload run's run-name, which names its source.
 	DisplayTitle string    `json:"display_title"`
 	CreatedAt    time.Time `json:"created_at"`
@@ -79,7 +80,8 @@ type Artifact struct {
 	// ExpiresAt is the end of the artifact's retention, when GitHub expires it.
 	ExpiresAt   time.Time `json:"expires_at"`
 	WorkflowRun struct {
-		ID int64 `json:"id"`
+		ID      int64  `json:"id"`
+		HeadSHA string `json:"head_sha"`
 	} `json:"workflow_run"`
 }
 
@@ -117,15 +119,24 @@ func (c *Client) newRequest(ctx context.Context, method, path string, body io.Re
 	return req, nil
 }
 
+func unwrapURL(err error) error {
+	var u *url.Error
+	if errors.As(err, &u) {
+		return u.Err
+	}
+	return err
+}
+
 // get reads the repository's path, refusing an answer other than 200: a 404 is ErrNotFound.
+// Transport errors unwrap *url.Error so redirected signed storage URLs never appear in error text.
 func (c *Client) get(ctx context.Context, path string) (*http.Response, error) {
 	req, err := c.newRequest(ctx, http.MethodGet, path, nil)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("GET /repos/%s%s: %w", c.repo, path, unwrapURL(err))
 	}
 	resp, err := c.http.Do(req)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("GET /repos/%s%s: %w", c.repo, path, unwrapURL(err))
 	}
 	if resp.StatusCode == http.StatusNotFound {
 		resp.Body.Close()
@@ -326,7 +337,8 @@ func (c *Client) Dispatch(ctx context.Context, workflow, ref string, inputs map[
 // the listing gave: an archive longer than that fails, named, and so does one that ends short of
 // it, a read of GitHub that did not complete, which a new read can change.
 func (c *Client) Download(ctx context.Context, a Artifact, dst string) error {
-	resp, err := c.get(ctx, fmt.Sprintf("/actions/artifacts/%d/zip", a.ID))
+	path := fmt.Sprintf("/actions/artifacts/%d/zip", a.ID)
+	resp, err := c.get(ctx, path)
 	if err != nil {
 		return err
 	}
@@ -338,6 +350,7 @@ func (c *Client) Download(ctx context.Context, a Artifact, dst string) error {
 	n, err := io.Copy(f, io.LimitReader(resp.Body, a.SizeInBytes+1))
 	switch {
 	case err != nil:
+		err = fmt.Errorf("GET /repos/%s%s: %w", c.repo, path, unwrapURL(err))
 	case n > a.SizeInBytes:
 		err = fmt.Errorf("its archive holds more than the %d bytes its listing gives", a.SizeInBytes)
 	case n < a.SizeInBytes:

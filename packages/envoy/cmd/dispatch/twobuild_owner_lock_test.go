@@ -29,11 +29,15 @@ import (
 // writers on the owner's row: each takes the row `for no key update` first and holds it to its
 // commit. This tree (store.OwnerLockProtocol) serialises them on the owner's advisory lock, which
 // such a build never takes, and takes the row too while a process of such a build is live
-// (store.LockOwner). The previous build is either kind: dispatch-two-builds pairs this tree with
-// the newest release, a build before the owner lock until a release carries it, and
-// dispatch-two-builds-same pairs this tree with its own build. Each row below reads which kind from
-// the protocol the previous build registers (ownerLockPairingOf), never from a job's name, a
-// variable or the build's commit, and runs the case it states for that pairing.
+// (store.LockOwner). The previous build is either kind. dispatch-two-builds' Go step pairs this
+// tree with the newest release, which registers owner lock protocol 1, this tree's, and
+// dispatch-two-builds-same pairs it with its own build, at the same protocol; dispatch-two-builds'
+// step "Owner lock gate boot row beside the first-rollout build" pairs
+// TestThePreviousBuildsBootWaitsForAWriteInFlightAndItsWriteIsKept alone with the first-rollout
+// build, which that job pins by its commit, a build before the owner lock (protocol 0). Each row
+// below reads which kind from the protocol the previous build registers (ownerLockPairingOf), never
+// from a job's name, a variable or the build's commit, and runs the case it states for that
+// pairing.
 //
 // The first row runs a process of each build on one database and puts one write of each on one
 // issue at once, the previous build's first: the test holds, on its own connection, the lock the
@@ -355,14 +359,16 @@ func raceAcrossBuilds(t *testing.T, builds *twoBuilds, pairing ownerLockPairing,
 //
 // The row runs in both pairings, and reads which one from the protocol the previous build's process
 // registers once it serves, before this build's process starts, while its row is the registry's
-// only one. Beside a build before the owner lock, which dispatch-two-builds runs until a release
-// carries the owner lock, the test holds the issue's row, which that build's PATCH takes first;
-// this build's process takes the row in its read phase while that build's process is live, and
-// logs that its owner locks now do. Beside a build at this tree's protocol, which
-// dispatch-two-builds-same runs, both builds' PATCHes take the issue's owner lock first, so the
+// only one. Beside a build before the owner lock (protocol 0), the test holds the issue's row,
+// which that build's PATCH takes first; this build's process takes the row in its read phase while
+// that build's process is live, and logs that its owner locks now do. The first-rollout build is
+// such a build, and dispatch-two-builds runs it beside the boot row alone
+// (TestThePreviousBuildsBootWaitsForAWriteInFlightAndItsWriteIsKept), not beside this row. Beside a
+// build at this tree's protocol, 1, both builds' PATCHes take the issue's owner lock first, so the
 // test holds that lock instead: each PATCH waits on it, an advisory lock, and neither on a row
 // lock, and neither process logs that its owner locks take the row, since no earlier build is in
-// the fleet.
+// the fleet. The newest release, which dispatch-two-builds' Go step runs, and this tree's own
+// build, which dispatch-two-builds-same runs, are such builds.
 func TestTwoBuildsSerialiseOneOwnersWritersBothWays(t *testing.T) {
 	builds := newTwoBuilds(t)
 	previous := builds.startNamed(t, true, previousApplication)
@@ -512,13 +518,15 @@ var currentLabelWrite = regexp.MustCompile(`update issues set labels`)
 // Without the gate the previous build boots at once, its label is written while the PATCH waits,
 // and the PATCH then writes the labels it read over it.
 //
-// The row runs beside a build before the owner lock alone, which dispatch-two-builds pairs this
-// tree with until a release carries the owner lock. It reads the pairing before the previous build
-// boots on the row's database, from a boot of that build alone on a database of its own
-// (previousBuildOwnerLockProtocol), since a boot on the row's database would be the arrival the row
-// tests. Beside a build at this tree's protocol, which dispatch-two-builds-same pairs this tree
-// with, it skips (gateRowSkip): that build takes the owner lock as this build does, so its arrival
-// never takes the gate, and TestTwoBuildsSerialiseOneOwnersWritersBothWays covers that pairing.
+// The row runs beside a build before the owner lock alone, which dispatch-two-builds pairs it with
+// in a step of its own: the first-rollout build, which that step names as DISPATCH_PREVIOUS_BUILD.
+// It reads the pairing before the previous build boots on the row's database, from a boot of that
+// build alone on a database of its own (previousBuildOwnerLockProtocol), since a boot on the row's
+// database would be the arrival the row tests. It skips beside a build at this tree's protocol
+// (gateRowSkip): the newest release, which dispatch-two-builds' Go step pairs this tree with, and
+// this tree's own build, which dispatch-two-builds-same pairs it with. Such a build takes the owner
+// lock as this build does, so its arrival never takes the gate, and
+// TestTwoBuildsSerialiseOneOwnersWritersBothWays covers that pairing.
 func TestThePreviousBuildsBootWaitsForAWriteInFlightAndItsWriteIsKept(t *testing.T) {
 	build := openPreviousBuild(t)
 	skipGateRowBeside(t, build)

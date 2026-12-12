@@ -16,7 +16,6 @@ import (
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -106,7 +105,8 @@ func TestConfirmPublishedRefusesADenialAReconnectCleared(t *testing.T) {
 		t.Fatalf("publish: %v", err)
 	}
 	// No span of its own: the flush's answer can come late on a loaded machine with nothing wrong.
-	if err := conn.FlushWithContext(testnats.Context(t)); err != nil {
+	// rowWait, since FlushWithContext refuses a context with no deadline (-timeout 0).
+	if err := conn.FlushWithContext(rowWait(t)); err != nil {
 		t.Fatalf("flush: %v", err)
 	}
 	// nats.go queues the disconnect callback after the reconnect has cleared the last error
@@ -142,7 +142,8 @@ func TestConfirmPublishedRefusesADenialACompletedReconnectCleared(t *testing.T) 
 		t.Fatalf("publish: %v", err)
 	}
 	// No span of its own: the flush's answer can come late on a loaded machine with nothing wrong.
-	if err := conn.FlushWithContext(testnats.Context(t)); err != nil {
+	// rowWait, since FlushWithContext refuses a context with no deadline (-timeout 0).
+	if err := conn.FlushWithContext(rowWait(t)); err != nil {
 		t.Fatalf("flush: %v", err)
 	}
 	// nats.go queues the reconnect callback once the new connection is marked connected.
@@ -254,9 +255,9 @@ func TestPublishConfirmedReadsTheStateBeforeThePublish(t *testing.T) {
 	subject := "notifications.role.reviewer"
 	conn := answeringServer(t, subject, "")
 	client := &Client{Conn: conn}
-	// testnats.Context reports a deadline even under -timeout 0, so publishConfirmed does not
+	// rowWait reports a deadline even under -timeout 0, so publishConfirmed does not
 	// read the window as spent, and the flush below accepts it.
-	ctx := testnats.Context(t)
+	ctx := rowWait(t)
 	// A publish whose own flush has the server's violation recorded before it returns.
 	answered := func(msg *nats.Msg) error {
 		if err := conn.PublishMsg(msg); err != nil {

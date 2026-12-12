@@ -181,7 +181,8 @@ func (c *Client) confirmFlushed(ctx context.Context, conn *nats.Conn, subject st
 // FlushWithContext of ctx, shown a deadline nats.go reads (clock.WithShownDeadline), under timeout
 // on the window clock for a client with one: the flush ends at ctx's end, which for such a window
 // is its clock's timer at the window's end, or at the window clock's timeout, whichever comes
-// first, each running from before the flush waits for the lock.
+// first, each running from before the flush waits for the lock. The flush's own window timeout
+// answers nats.ErrTimeout. A caller's cancellation or deadline keeps its own error.
 func (c *Client) flushWithin(ctx context.Context, conn *nats.Conn, timeout time.Duration, window clientWindow) error {
 	if c.windowClock == nil && !window.apart {
 		flush := c.flushTimeout
@@ -198,7 +199,11 @@ func (c *Client) flushWithin(ctx context.Context, conn *nats.Conn, timeout time.
 	}
 	flushing, cancelShown := clock.WithShownDeadline(flushing)
 	defer cancelShown()
-	return conn.FlushWithContext(flushing)
+	err := conn.FlushWithContext(flushing)
+	if errors.Is(err, context.DeadlineExceeded) && ctx.Err() == nil {
+		return nats.ErrTimeout
+	}
+	return err
 }
 
 // errWindowElapsed is the error of a core publish to subject whose window ran out before it could

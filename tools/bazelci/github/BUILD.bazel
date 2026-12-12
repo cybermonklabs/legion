@@ -4,6 +4,7 @@ go_library(
     name = "github",
     srcs = [
         "github.go",
+        "jobs.go",
         "member.go",
     ],
     importpath = "github.com/sjawhar/legion/tools/bazelci/github",

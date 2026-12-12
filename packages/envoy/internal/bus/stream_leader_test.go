@@ -206,7 +206,7 @@ func TestAStartThatFindsAJustRaisedBucketAnswersOnceItHasALeader(t *testing.T) {
 	cluster.AwaitStatistics(t)
 	conn, js := setUpJetStream(t, cluster.Servers[0].URL())
 	const bucket = "envoy_found_raised_test"
-	wait := forgedWait(t)
+	wait := rowWait(t)
 	if _, err := EnsureKeyValue(wait, conn, js, &nats.KeyValueConfig{Bucket: bucket, Storage: nats.FileStorage, Replicas: 1}); err != nil {
 		t.Fatalf("create the one-copy bucket: %v", err)
 	}
@@ -236,7 +236,7 @@ func TestAStartAtOneCopyThatFindsAJustRaisedBucketAnswersOnceItHasALeader(t *tes
 	cluster.AwaitStatistics(t)
 	conn, js := setUpJetStream(t, cluster.Servers[0].URL())
 	const bucket = "envoy_found_raised_one_copy_test"
-	wait := forgedWait(t)
+	wait := rowWait(t)
 	if _, err := EnsureKeyValue(wait, conn, js, &nats.KeyValueConfig{Bucket: bucket, Storage: nats.FileStorage, Replicas: 1}); err != nil {
 		t.Fatalf("create the one-copy bucket: %v", err)
 	}
@@ -296,7 +296,7 @@ func TestAStartAtOneCopyWhoseCreateMeetsAnotherStartsCreateAnswersOnceItHasALead
 	cluster.AwaitStatistics(t)
 	conn, js := setUpJetStream(t, cluster.Servers[0].URL())
 	const bucket = "envoy_created_elsewhere_test"
-	wait := forgedWait(t)
+	wait := rowWait(t)
 	other, err := jetstream.New(conn, jetstream.WithDefaultTimeout(5*time.Second))
 	if err != nil {
 		t.Fatalf("open the other start's JetStream: %v", err)
@@ -381,7 +381,7 @@ func TestAStartAtOneCopyWhoseCreateMeetsAnotherStartsCreateAnswersOnceItHasALead
 func TestAStartThatFindsAJustRaisedStreamAnswersOnceItHasALeader(t *testing.T) {
 	t.Parallel()
 	cluster, js := startClusterJetStream(t)
-	wait := forgedWait(t)
+	wait := rowWait(t)
 	startOnCluster(t, cluster, WithReplicas(1)).Close()
 	cluster.AwaitStreamApplied(t, natsserver.DEFAULT_GLOBAL_ACCOUNT, Stream)
 	// Another program's raise, made as a start makes one (raiseStream), so an update the server
@@ -451,7 +451,7 @@ func TestAStartWhoseStreamCreateIsAnsweredEarlyAnswersOnceItHasALeader(t *testin
 	t.Parallel()
 	cluster := testnats.StartCluster(t, 3)
 	cluster.AwaitStatistics(t)
-	wait := forgedWait(t)
+	wait := rowWait(t)
 	conn, js := setUpJetStream(t, cluster.URL())
 	creates, err := conn.SubscribeSync(jsAPI("STREAM.CREATE", Stream))
 	if err != nil {
@@ -546,7 +546,7 @@ func TestAStartWhoseCreateIsAnsweredWithNoLeaderReadsTheStreamUntilItHasOne(t *t
 	t.Parallel()
 	cfg := parseConnectOptions([]ConnectOption{WithReplicas(3)}).streamConfig()
 	script := &scriptedCreate{}
-	if _, err := ensureStreamWithConfig(answeredStart(t, forgedWait(t)), slog.Default(), script, &cfg, capsAnUnsetStream, atStart); err != nil {
+	if _, err := ensureStreamWithConfig(answeredStart(t, rowWait(t)), slog.Default(), script, &cfg, capsAnUnsetStream, atStart); err != nil {
 		t.Fatalf("a start whose create was answered with no leader: %v", err)
 	}
 	script.mu.Lock()

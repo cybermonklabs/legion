@@ -1,0 +1,8 @@
+kind: Changed
+body: |-
+  The `dispatch_handoff_write` tool says what Dispatch stores: the handoff body as sent, with each
+  CR LF and lone carriage return of its whitespace written as a line feed. The body is one JSON
+  object, so its JSON value is the same.
+time: 2026-12-08T13:44:27Z
+custom:
+    Issue: pr7994

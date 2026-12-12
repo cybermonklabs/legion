@@ -35,10 +35,8 @@ func TestAClientWithAWriteDeadlineClosesWithinItWhileAWriteIsFrozen(t *testing.T
 	ctx := testwait.Context(t)
 	giveUp, bounded := testwait.GiveUpAt(t)
 	guard := frozenWriteGuard{giveUp: giveUp, bounded: bounded}
+	// Context reports native socket time, with no deadline under -timeout 0.
 	setupDeadline, _ := ctx.Deadline()
-	if bounded {
-		setupDeadline = testwait.WallTime(setupDeadline)
-	}
 	conns := &frozenWriteConns{setupDeadline: setupDeadline}
 	options := answered(t, WithName(t.Name()), WithWriteDeadline(deadline),
 		WithConnectTimeout(UntilGiveUp(t)), withDialedConn(conns.wrap))
