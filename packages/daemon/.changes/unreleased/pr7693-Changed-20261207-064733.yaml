@@ -6,7 +6,9 @@ body: |-
   a priority band. Within that band, the work that came back stands first, oldest first, then the
   new starts by board rank, creation time and key, each at least as high as each unfinished issue
   it blocks, in any project. The daemon reads priority bands only from a Dispatch release before
-  this one, and the root architect's prompt says `waitingLine.priority` names such a band alone.
+  this one. The controller's role prompt says that the waiting line is one board order across
+  projects with no band for each priority, and that P0 work still starts outside the ordinary
+  admission cap within a separate P0 bound but comes before no other work.
 
   The live delivery-rank proof checks non-P0 numeric-level edits through Dispatch, actual daemons,
   the merge window and the real `dispatch next-issue` command. It checks the queue cap, equal
