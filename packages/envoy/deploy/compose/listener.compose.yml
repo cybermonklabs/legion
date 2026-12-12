@@ -4,6 +4,10 @@ services:
     build:
       context: ../../../..
       dockerfile: packages/envoy/docker/Dockerfile
+      # The build caller reads both from the commit at the context root.
+      args:
+        DISPATCH_BUILD: ${DISPATCH_BUILD:-}
+        SOURCE_DATE_EPOCH: ${SOURCE_DATE_EPOCH:-}
     network_mode: host
     command: ["/usr/local/bin/envoy-listener"]
     restart: unless-stopped

@@ -1,0 +1,5 @@
+# command: 'locale' '-a'
+C
+C.utf8
+POSIX
+en_US.utf8

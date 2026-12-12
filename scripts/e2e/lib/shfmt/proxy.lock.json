@@ -1,0 +1,180 @@
+{
+  "responses": [
+    {
+      "content_type": "application/json",
+      "file": "",
+      "path": "/github.com/google/renameio/v2/@v/v2.0.2.info",
+      "sha256": "e69297dc4ba20ee8bb549b4e50af5b49f9d81698832d487b66eafa55cdd66899",
+      "status": 200
+    },
+    {
+      "content_type": "text/plain; charset=UTF-8",
+      "file": "",
+      "path": "/github.com/google/renameio/v2/@v/v2.0.2.mod",
+      "sha256": "25cd9ce5db36440be86b35725d325199cc5606329c02ae91d063d362753aa2c0",
+      "status": 200
+    },
+    {
+      "content_type": "application/zip",
+      "file": "",
+      "path": "/github.com/google/renameio/v2/@v/v2.0.2.zip",
+      "sha256": "4ea1f7ec938cc2206827f129f40ed9a266f4df30198fcff08de07da4b72276cb",
+      "status": 200
+    },
+    {
+      "content_type": "application/json",
+      "file": "",
+      "path": "/github.com/rogpeppe/go-internal/@v/v1.15.0.info",
+      "sha256": "c82d66f0701b4d0fe718fd96f78a7ff7ba165c9040f686085fd4f641aca5e955",
+      "status": 200
+    },
+    {
+      "content_type": "text/plain; charset=UTF-8",
+      "file": "",
+      "path": "/github.com/rogpeppe/go-internal/@v/v1.15.0.mod",
+      "sha256": "1ffa3f3c1d2ad9d40513af6610c21d52ae2839628679854df421212f6a29ec27",
+      "status": 200
+    },
+    {
+      "content_type": "application/zip",
+      "file": "",
+      "path": "/github.com/rogpeppe/go-internal/@v/v1.15.0.zip",
+      "sha256": "c84d958181618407e61f0f837c0a226016cc7bb0de6d26d2d82fd476e3bf1f70",
+      "status": 200
+    },
+    {
+      "content_type": "application/json",
+      "file": "",
+      "path": "/golang.org/x/sys/@v/v0.47.0.info",
+      "sha256": "2f567627966f180616deee8874e9547fe34b2271f17ce14901979890510fc959",
+      "status": 200
+    },
+    {
+      "content_type": "text/plain; charset=UTF-8",
+      "file": "",
+      "path": "/golang.org/x/sys/@v/v0.47.0.mod",
+      "sha256": "57f4393ea18d5446a12363b35c23a616d843fa1669c7121a70a2bc3a9677d665",
+      "status": 200
+    },
+    {
+      "content_type": "application/zip",
+      "file": "",
+      "path": "/golang.org/x/sys/@v/v0.47.0.zip",
+      "sha256": "cdac013ddced0262926ec29ffcda645da39670e61c7e5b761e572b6b1809bb1b",
+      "status": 200
+    },
+    {
+      "content_type": "application/json",
+      "file": "",
+      "path": "/golang.org/x/term/@v/v0.45.0.info",
+      "sha256": "ae4c0e1046e4e4df7d773ae0cdcbebc308ac88659ea765ddcbe3af226cee13d3",
+      "status": 200
+    },
+    {
+      "content_type": "text/plain; charset=UTF-8",
+      "file": "",
+      "path": "/golang.org/x/term/@v/v0.45.0.mod",
+      "sha256": "62c3f9d1a5ae12264ab48e2c8acc08c9f201bda9619de171544eb5714b74aec5",
+      "status": 200
+    },
+    {
+      "content_type": "application/zip",
+      "file": "",
+      "path": "/golang.org/x/term/@v/v0.45.0.zip",
+      "sha256": "b3a3af689728b43012ae1b21482571a35c033c545e98e021606bd4fcf1f79108",
+      "status": 200
+    },
+    {
+      "content_type": "text/plain; charset=UTF-8",
+      "file": "responses/29cfdc77097790475ec1ae277187693d3958f91ea443cb1f7e859fd03b309db4",
+      "path": "/mvdan.cc/@v/v3.14.1.info",
+      "sha256": "29cfdc77097790475ec1ae277187693d3958f91ea443cb1f7e859fd03b309db4",
+      "status": 404
+    },
+    {
+      "content_type": "application/json",
+      "file": "",
+      "path": "/mvdan.cc/editorconfig/@v/v0.3.0.info",
+      "sha256": "50c402ef92af957a18d92a1e921cfb3505f75596c4687de40954d6f20e601815",
+      "status": 200
+    },
+    {
+      "content_type": "text/plain; charset=UTF-8",
+      "file": "",
+      "path": "/mvdan.cc/editorconfig/@v/v0.3.0.mod",
+      "sha256": "ea1976f4398463035a84edcfb9ead0590e1aa8fded31e7e8ff7a0dca310e22e6",
+      "status": 200
+    },
+    {
+      "content_type": "application/zip",
+      "file": "",
+      "path": "/mvdan.cc/editorconfig/@v/v0.3.0.zip",
+      "sha256": "aa50c43e789b025f04bea950f104314946d2faa5035442bf5f7415eb97860fe1",
+      "status": 200
+    },
+    {
+      "content_type": "text/plain; charset=UTF-8",
+      "file": "responses/5169ddabd5bd25f63cc7fc5b8807fee1eafd468d0a74ee185e807fda3dffe2b8",
+      "path": "/mvdan.cc/sh/@v/v3.14.1.info",
+      "sha256": "5169ddabd5bd25f63cc7fc5b8807fee1eafd468d0a74ee185e807fda3dffe2b8",
+      "status": 404
+    },
+    {
+      "content_type": "text/plain; charset=UTF-8",
+      "file": "responses/2655d7494ef2a8d42d1e08f63e2fa20aa8ad19e7fef2570f00fde816e442c5f0",
+      "path": "/mvdan.cc/sh/v3/@v/list",
+      "sha256": "2655d7494ef2a8d42d1e08f63e2fa20aa8ad19e7fef2570f00fde816e442c5f0",
+      "status": 200
+    },
+    {
+      "content_type": "application/json",
+      "file": "",
+      "path": "/mvdan.cc/sh/v3/@v/v3.14.1.info",
+      "sha256": "0205c0e76be71aa4a3b4726893dbc21f9d5296b7b9883ae5438180be8a5fb067",
+      "status": 200
+    },
+    {
+      "content_type": "text/plain; charset=UTF-8",
+      "file": "",
+      "path": "/mvdan.cc/sh/v3/@v/v3.14.1.mod",
+      "sha256": "95c0b4d2dab2c59a017949cec731d3ba685666802ca283133415adf2932ff8d2",
+      "status": 200
+    },
+    {
+      "content_type": "application/zip",
+      "file": "",
+      "path": "/mvdan.cc/sh/v3/@v/v3.14.1.zip",
+      "sha256": "744b518b28db4b256f88954b7f5461fe2d2822f6f5818b137887bf9713175e25",
+      "status": 200
+    },
+    {
+      "content_type": "application/json",
+      "file": "",
+      "path": "/mvdan.cc/sh/v3/@v/v3.15.0.info",
+      "sha256": "8647bc6beee7dd2e8106794fd50a3971d39f604c69db18cf71ed725998d58c56",
+      "status": 200
+    },
+    {
+      "content_type": "text/plain; charset=UTF-8",
+      "file": "",
+      "path": "/mvdan.cc/sh/v3/@v/v3.15.0.mod",
+      "sha256": "bd5c9810ebc4b52a8b2c8baab2c14603c7e989f52a28b199d6bf254dbde22dea",
+      "status": 200
+    },
+    {
+      "content_type": "text/plain; charset=UTF-8",
+      "file": "responses/8fa97480466e2cb01b4829b156a01e03fa1c7f3e22634cf908fc607c721d81af",
+      "path": "/mvdan.cc/sh/v3/cmd/@v/v3.14.1.info",
+      "sha256": "8fa97480466e2cb01b4829b156a01e03fa1c7f3e22634cf908fc607c721d81af",
+      "status": 404
+    },
+    {
+      "content_type": "text/plain; charset=UTF-8",
+      "file": "responses/e6094a5ec8c24581c18a14e09de70ea36a102010d4c4e501fc6d3aeae7df0615",
+      "path": "/mvdan.cc/sh/v3/cmd/shfmt/@v/v3.14.1.info",
+      "sha256": "e6094a5ec8c24581c18a14e09de70ea36a102010d4c4e501fc6d3aeae7df0615",
+      "status": 404
+    }
+  ],
+  "upstream": "https://proxy.golang.org"
+}

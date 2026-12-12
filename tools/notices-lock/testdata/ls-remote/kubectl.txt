@@ -1,0 +1,3 @@
+# command: git ls-remote https://github.com/kubernetes/kubernetes.git refs/tags/v1.35.9 'refs/tags/v1.35.9^{}'
+252f971ca8979f1520da165826b6d93ad0bfd958	refs/tags/v1.35.9
+329000efd0b26bd78155e51e4df449130f0fca00	refs/tags/v1.35.9^{}

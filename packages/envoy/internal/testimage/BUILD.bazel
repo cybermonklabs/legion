@@ -1,0 +1,19 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "testimage",
+    srcs = ["testimage.go"],
+    importpath = "github.com/sjawhar/envoy/internal/testimage",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = ["//packages/envoy/testcheckout"],
+)
+
+go_test(
+    name = "testimage_test",
+    srcs = ["testimage_test.go"],
+    embed = [":testimage"],
+    deps = [
+        "//packages/envoy/internal/testwait",
+        "//packages/envoy/testexec",
+    ],
+)

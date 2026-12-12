@@ -1,0 +1,35 @@
+load("//bazel/go:defs.bzl", "go_binary", "go_library", "go_test")
+
+go_library(
+    name = "runtimeids_lib",
+    srcs = [
+        "canonical.go",
+        "files.go",
+        "host.go",
+        "identities.go",
+        "main.go",
+    ],
+    importpath = "github.com/sjawhar/legion/tools/runtimeids",
+    visibility = ["//visibility:private"],
+)
+
+go_binary(
+    name = "runtimeids",
+    embed = [":runtimeids_lib"],
+    visibility = ["//visibility:public"],
+)
+
+go_test(
+    name = "runtimeids_test",
+    srcs = [
+        "canonical_test.go",
+        "docker_test.go",
+        "files_test.go",
+        "host_test.go",
+        "main_test.go",
+        "producer_test.go",
+        "user_test.go",
+    ],
+    data = glob(["testdata/**"]),  # keep
+    embed = [":runtimeids_lib"],
+)

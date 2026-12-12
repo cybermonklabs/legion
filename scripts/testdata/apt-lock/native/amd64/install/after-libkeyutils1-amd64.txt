@@ -1,0 +1,2 @@
+# command: 'dpkg-query' '-W' '-f' '${db:Status-Status} ${Version} ${Architecture}\n' 'libkeyutils1:amd64'
+installed 1.6.3-2 amd64

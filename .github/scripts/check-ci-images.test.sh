@@ -203,6 +203,10 @@ YAML
 FROM $REGISTRY@$NATS
 RUN echo the browser host image
 YAML
+  cat > "$root/.github/docker/tar-build.Dockerfile" <<YAML
+FROM $REGISTRY@$NATS
+RUN echo the tar builder packages
+YAML
   # The workflow that builds that Dockerfile. Every fixture holds it too: its own text is half
   # of the build recipe rule 10 holds a `built:` row's published image to, so a tree without it
   # is a tree that rule cannot hash a row against.

@@ -29,7 +29,11 @@ on:
       # The image's and the binaries' third-party notices, and the archives' target list.
       - "scripts/third-party-notices.ts"
       - "scripts/go-third-party-notices.sh"
+      - "scripts/go-licenses/go.mod"
+      - "scripts/go-licenses/go.sum"
       - "scripts/assemble-third-party-notices.sh"
+      - "scripts/apt-install-locked.sh"
+      - "scripts/apt-lock-lib.sh"
       - ".github/go-release-targets.json"
       - ".github/agent-secrets-client-targets.json"
   workflow_dispatch:
@@ -57,10 +61,12 @@ env:
   # why: .github/ci-notes/release-envoy-listener.md#the-arguments-of-the-one-version-computation
   LEGION_ENVOY_VERSION_ARGS: >-
     --patch-path scripts/third-party-notices.ts --patch-path scripts/go-third-party-notices.sh
+    --patch-path scripts/go-licenses/go.mod --patch-path scripts/go-licenses/go.sum
     --patch-path scripts/assemble-third-party-notices.sh --patch-path .github/go-release-targets.json
     --patch-path .github/agent-secrets-client-targets.json
     -- :(exclude)packages/envoy/infra packages/envoy/ packages/contracts/ scripts/third-party-notices.ts
-    scripts/go-third-party-notices.sh scripts/assemble-third-party-notices.sh
+    scripts/go-third-party-notices.sh scripts/go-licenses/go.mod scripts/go-licenses/go.sum
+    scripts/assemble-third-party-notices.sh
     .github/go-release-targets.json .github/agent-secrets-client-targets.json
 
 
@@ -185,6 +191,7 @@ jobs:
       OCI_ARTIFACT: envoy-image-oci
       IMAGE_ARTIFACT: envoy-image-digest
       ENVOY_SMOKE_IMAGE: legion-envoy-smoke:${{ github.sha }}
+      DISPATCH_BUILD: ${{ github.sha }}.${{ github.run_id }}.${{ github.run_attempt }}
       # The runner VM is discarded after the job, so testcontainers' Ryuk reaper has nothing to
       # clean up, and its image (testcontainers/ryuk, on Docker Hub) would be one more registry
       # pull the smoke test could fail on.
@@ -218,6 +225,9 @@ jobs:
       - name: Generate Go contracts
         run: bun run gen:go
         working-directory: packages/contracts
+      # why: .github/ci-notes/release-envoy-listener.md#why-the-smoke-image-is-built-in-a-step-of-its-own
+      - name: Record the listener image's web build marker
+        run: echo "DISPATCH_BUILD=$DISPATCH_BUILD" >> "$GITHUB_STEP_SUMMARY"
       # A step of its own, so a slow build fails nothing TestSmoke asserts; the publish step reuses
       # its layers.
       # why: .github/ci-notes/release-envoy-listener.md#why-the-smoke-image-is-built-in-a-step-of-its-own
@@ -235,6 +245,7 @@ jobs:
           provenance: false
           build-args: |
             LEGION_COMMIT=${{ github.sha }}
+            DISPATCH_BUILD=${{ env.DISPATCH_BUILD }}
           tags: ${{ env.ENVOY_SMOKE_IMAGE }}
       # 5m bounds the containers' start, the asserts and an unretried NATS pull; it is no build
       # budget.
@@ -266,6 +277,7 @@ jobs:
           # Dockerfile refuses anything but a full sha.
           build-args: |
             LEGION_COMMIT=${{ github.sha }}
+            DISPATCH_BUILD=${{ env.DISPATCH_BUILD }}
       # why: .github/ci-notes/release-envoy-listener.md#why-the-image-is-pushed-by-a-job-of-its-own-and-only-on-main
       - &record_archive_digest
         name: Record the archive's digest

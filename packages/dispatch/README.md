@@ -327,9 +327,10 @@ The `dispatch.acceptance.compose.yml` Compose file builds a Dispatch image from 
 it for Playwright with its own Postgres volume and database. It signs `alice` and `bob` in through
 the dev sign-in route, as the local harness does. It also uses an acceptance-only agent token,
 disabled NATS, and a private loopback fake Envoy with no token. `FAKE_ENVOY_PORT` and
-`ENVOY_IMAGE_TAG` are its only required inputs: the acceptance service derives its `ENVOY_URL`
-from `FAKE_ENVOY_PORT`, so it is the one harness port this recipe sets, and `e2e:deployed` starts
-the fake listener on it. Before any row runs,
+`ENVOY_IMAGE_TAG` configure the run; the build also takes `DISPATCH_BUILD` and
+`SOURCE_DATE_EPOCH` from the context's checked-out commit, as the commands below show.
+The acceptance service derives its `ENVOY_URL` from `FAKE_ENVOY_PORT`, so it is the one harness
+port this recipe sets, and `e2e:deployed` starts the fake listener on it. Before any row runs,
 `e2e:deployed` puts a session in that fake and requires the server's `GET /api/v1/agents` to list
 it, so a server reading another Envoy listener refuses the run instead of answering it from the
 wrong sessions (`e2e/global-setup.ts`). With `PLAYWRIGHT_BASE_URL` set that hook starts only the
@@ -342,6 +343,9 @@ data no longer used, and `docker volume rm <project>_dispatch-acceptance-pg` rem
 
 ```bash
 cd packages/envoy/deploy/compose
+DISPATCH_BUILD=$(git -C ../../../.. rev-parse HEAD)
+SOURCE_DATE_EPOCH=$(git -C ../../../.. log -1 --format=%ct "$DISPATCH_BUILD")
+export DISPATCH_BUILD SOURCE_DATE_EPOCH
 acceptance_envoy_port=19061
 acceptance_dispatch_port=18767
 acceptance_pg_port=55660

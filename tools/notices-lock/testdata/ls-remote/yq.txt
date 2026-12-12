@@ -1,0 +1,3 @@
+# command: git ls-remote https://github.com/mikefarah/yq.git refs/tags/v4.54.1 'refs/tags/v4.54.1^{}'
+59f7969b49b1d9608a37f7db006ce78f0610263e	refs/tags/v4.54.1
+504fc38780cc46be8444ea1b72fb55919fc0bfb0	refs/tags/v4.54.1^{}

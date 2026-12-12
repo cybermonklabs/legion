@@ -92,6 +92,9 @@ BUILT_IMAGES = {
     ".github/docker/browser.Dockerfile": BuiltImage(
         "legion.browser-image.source-sha256", ("linux/amd64",)
     ),
+    ".github/docker/tar-build.Dockerfile": BuiltImage(
+        "legion.tar-build-image.source-sha256", ("linux/amd64",)
+    ),
     ".github/pgvector-textsearch/pgvector-textsearch.Dockerfile": BuiltImage(
         "legion.pgvector-textsearch-image.source-sha256", ("linux/amd64", "linux/arm64")
     ),

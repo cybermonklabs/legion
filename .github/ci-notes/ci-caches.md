@@ -252,9 +252,15 @@ The job runs the very script lint's notices step runs, .github/scripts/go-releas
 same loops over .github/go-release-targets.json, .github/agent-secrets-client-targets.json and
 .github/envoy-infra-targets.json, with the same GOOS, GOARCH and CGO_ENABLED per target, so the
 modules it downloads, the go-licenses it builds under ~/.cache/legion and the objects it leaves are
-the ones lint restores. go-licenses sits there in a directory that names this runner's OS and CPU
-(scripts/go-third-party-notices.sh), so a lint on another CPU that restores this entry finds no
-go-licenses at its own path and builds one rather than run this one. One script and not a copy of
+the ones lint restores. go-licenses sits there in a directory that names the locked tool graph's
+go.sum and go.mod SHA-256 prefixes (12 hex characters each), the pinned tool version, the Go
+toolchain version and this runner's OS and CPU (scripts/go-third-party-notices.sh), so another
+graph or host is not reused.
+go.mod is hashed separately because it can change module selection without changing any go.sum rows.
+The helper downloads the locked graph with --download and rebuilds with --build through a local
+file proxy and a fresh module cache, checking the downloaded bytes against go.sum without network.
+--install runs both, and runner notices calls install only when their matching executable is absent.
+One script and not a copy of
 those loops, because a copy stops warming a target the day lint gains one, and nothing fails: lint
 just builds those objects cold on every run.
 
@@ -931,6 +937,10 @@ The action refuses a missing or empty workflow file, then hashes that file plus 
 Thus changing a service image, even at the same connection address, changes the test action key.
 Editing a workflow changes the runtime identity only for jobs that call the action from that file; changes to the central image/tool pins change it for every caller.
 The identity includes no run id or service container id that changes on every run.
+`tools/runtimeids` measures only the requested names (`DOCKER_SERVER`, `BUILDX`, `BUILDKIT`, `COMPOSE`, `SKOPEO`, `LOCALE`, `PULUMI`, `PULUMI_DOCKER_PLUGIN`, `CLAUDE_CODE`, `CODEX`, `ZSH`, `TMUX`, `COREUTILS`, `USER`) and emits sorted `LEGION_ID_<NAME>=v1:sha256:<hex>` assignments after every measurement succeeds.
+Each value hashes compact, key-sorted, ASCII-escaped JSON; optional missing tools encode the JSON string `"absent"`, while a failed Docker daemon read or unreadable installation fails the batch.
+Program identities bind selected executable bytes and loader-resolved libraries, installed trees use relative names rather than temporary installation prefixes, and `USER` binds actual real/effective IDs and numerically sorted supplementary groups rather than environment variables.
+These are runtime input values, not replacements for the shared execution log's `Log.InputKey` or `KeyParts`; this command alone changes no target's tags or cache eligibility.
 Linked NATS server code and its version are already Go dependencies in the test action key.
 Job-managed NATS services use the image digest in the workflow hash.
 Tests that install or reach a standalone server outside those declared inputs remain `external`; no installed server is run or silently substituted while forming the key.

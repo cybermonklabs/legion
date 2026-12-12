@@ -1,0 +1,2 @@
+# command: 'docker' 'compose' 'version'
+Docker Compose version v2.38.2

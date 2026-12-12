@@ -1,0 +1,2 @@
+# command: 'dpkg-query' '-W' '-f' '${db:Status-Status} ${Version} ${Architecture}\n' 'ca-certificates'
+installed 20250419~deb12u2 all

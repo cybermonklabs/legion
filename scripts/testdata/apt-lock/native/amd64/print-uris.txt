@@ -1,0 +1,37 @@
+# command: 'apt-get' '-o' 'Dir::State::lists=/out/listener-runtime.amd64.capture/work.Aobz2iZ3/lists' '-o' 'Dir::Cache::archives=/out/listener-runtime.amd64.capture/work.Aobz2iZ3/archives' '-o' 'Dir::Cache::pkgcache=' '-o' 'Dir::Cache::srcpkgcache=' '-o' 'APT::Get::AllowUnauthenticated=false' '-o' 'Acquire::AllowInsecureRepositories=false' '-o' 'Acquire::AllowDowngradeToInsecureRepositories=false' 'install' '--print-uris' '--no-install-recommends' '-y' 'ca-certificates' 'curl'
+Reading package lists...
+Building dependency tree...
+Reading state information...
+The following additional packages will be installed:
+  libbrotli1 libcurl4 libgssapi-krb5-2 libk5crypto3 libkeyutils1 libkrb5-3
+  libkrb5support0 libldap-2.5-0 libnghttp2-14 libpsl5 librtmp1 libsasl2-2
+  libsasl2-modules-db libssh2-1 libssl3 openssl
+Suggested packages:
+  krb5-doc krb5-user
+Recommended packages:
+  krb5-locales libldap-common publicsuffix libsasl2-modules
+The following NEW packages will be installed:
+  ca-certificates curl libbrotli1 libcurl4 libgssapi-krb5-2 libk5crypto3
+  libkeyutils1 libkrb5-3 libkrb5support0 libldap-2.5-0 libnghttp2-14 libpsl5
+  librtmp1 libsasl2-2 libsasl2-modules-db libssh2-1 libssl3 openssl
+0 upgraded, 18 newly installed, 0 to remove and 19 not upgraded.
+Need to get 5846 kB of archives.
+After this operation, 14.8 MB of additional disk space will be used.
+'http://snapshot.debian.org/archive/debian-security/20261210T000000Z/pool/updates/main/o/openssl/libssl3_3.0.22-1%7edeb12u2_amd64.deb' libssl3_3.0.22-1~deb12u2_amd64.deb 2039888 
+'http://snapshot.debian.org/archive/debian-security/20261210T000000Z/pool/updates/main/o/openssl/openssl_3.0.22-1%7edeb12u2_amd64.deb' openssl_3.0.22-1~deb12u2_amd64.deb 1441784 
+'http://snapshot.debian.org/archive/debian-security/20261210T000000Z/pool/updates/main/c/ca-certificates/ca-certificates_20250419%7edeb12u2_all.deb' ca-certificates_20250419~deb12u2_all.deb 160948 
+'http://snapshot.debian.org/archive/debian-security/20261210T000000Z/pool/updates/main/b/brotli/libbrotli1_1.0.9-2%2bdeb12u1_amd64.deb' libbrotli1_1.0.9-2+deb12u1_amd64.deb 274704 
+'http://snapshot.debian.org/archive/debian/20261210T000000Z/pool/main/k/krb5/libkrb5support0_1.20.1-2%2bdeb12u5_amd64.deb' libkrb5support0_1.20.1-2+deb12u5_amd64.deb 33212 MD5Sum:e349376ab7e3ee92ead2799ebd79796c
+'http://snapshot.debian.org/archive/debian/20261210T000000Z/pool/main/k/krb5/libk5crypto3_1.20.1-2%2bdeb12u5_amd64.deb' libk5crypto3_1.20.1-2+deb12u5_amd64.deb 79712 MD5Sum:36559dec561e865510f50e96c89fec60
+'http://snapshot.debian.org/archive/debian/20261210T000000Z/pool/main/k/keyutils/libkeyutils1_1.6.3-2_amd64.deb' libkeyutils1_1.6.3-2_amd64.deb 8808 MD5Sum:9b3c8e3ff42ecfc7d0a0fc9d45c2dd6e
+'http://snapshot.debian.org/archive/debian/20261210T000000Z/pool/main/k/krb5/libkrb5-3_1.20.1-2%2bdeb12u5_amd64.deb' libkrb5-3_1.20.1-2+deb12u5_amd64.deb 332280 MD5Sum:4c36e65f6576495825ef27497cb3bfe3
+'http://snapshot.debian.org/archive/debian/20261210T000000Z/pool/main/k/krb5/libgssapi-krb5-2_1.20.1-2%2bdeb12u5_amd64.deb' libgssapi-krb5-2_1.20.1-2+deb12u5_amd64.deb 135168 MD5Sum:bb2171923ec47d48177a6d8d088bad0a
+'http://snapshot.debian.org/archive/debian-security/20261210T000000Z/pool/updates/main/c/cyrus-sasl2/libsasl2-modules-db_2.1.28%2bdfsg-10%2bdeb12u1_amd64.deb' libsasl2-modules-db_2.1.28+dfsg-10+deb12u1_amd64.deb 20524 
+'http://snapshot.debian.org/archive/debian-security/20261210T000000Z/pool/updates/main/c/cyrus-sasl2/libsasl2-2_2.1.28%2bdfsg-10%2bdeb12u1_amd64.deb' libsasl2-2_2.1.28+dfsg-10+deb12u1_amd64.deb 59908 
+'http://snapshot.debian.org/archive/debian/20261210T000000Z/pool/main/o/openldap/libldap-2.5-0_2.5.13%2bdfsg-5_amd64.deb' libldap-2.5-0_2.5.13+dfsg-5_amd64.deb 183248 MD5Sum:aa52ea68ca3ad4e9a9acc863fa70343a
+'http://snapshot.debian.org/archive/debian/20261210T000000Z/pool/main/n/nghttp2/libnghttp2-14_1.52.0-1%2bdeb12u3_amd64.deb' libnghttp2-14_1.52.0-1+deb12u3_amd64.deb 72404 MD5Sum:d681e56846f2d3d68a237da84943b2d9
+'http://snapshot.debian.org/archive/debian/20261210T000000Z/pool/main/libp/libpsl/libpsl5_0.21.2-1_amd64.deb' libpsl5_0.21.2-1_amd64.deb 58684 MD5Sum:37ebfb57fdbf01631629ee9f36c8b478
+'http://snapshot.debian.org/archive/debian/20261210T000000Z/pool/main/r/rtmpdump/librtmp1_2.4%2b20151223.gitfa8646d.1-2%2bb2_amd64.deb' librtmp1_2.4+20151223.gitfa8646d.1-2+b2_amd64.deb 60824 MD5Sum:d757abb668fc1ee0d9488805bfb4371e
+'http://snapshot.debian.org/archive/debian-security/20261210T000000Z/pool/updates/main/libs/libssh2/libssh2-1_1.10.0-3%2bdeb12u1_amd64.deb' libssh2-1_1.10.0-3+deb12u1_amd64.deb 175976 
+'http://snapshot.debian.org/archive/debian/20261210T000000Z/pool/main/c/curl/libcurl4_7.88.1-10%2bdeb12u15_amd64.deb' libcurl4_7.88.1-10+deb12u15_amd64.deb 392184 MD5Sum:31f3ce5464013ac2f6f580533dbeb9fb
+'http://snapshot.debian.org/archive/debian/20261210T000000Z/pool/main/c/curl/curl_7.88.1-10%2bdeb12u15_amd64.deb' curl_7.88.1-10+deb12u15_amd64.deb 315764 MD5Sum:2e321a27de9d997830dd178de4c2c583

@@ -78,6 +78,80 @@ harness_test(
     tags = ["no-sandbox"],
 )
 
+# Job test (unit test/test): the notices helper builds the real locked go-licenses tool,
+# then loads a small Go program for another platform. Corrupt copies of the downloaded
+# module proxy must fail an offline rebuild against the unchanged go.sum.
+harness_test(
+    name = "go_third_party_notices_test",
+    timeout = "long",
+    src = "go-third-party-notices.test.sh",
+    data = [
+        "go-licenses/go.mod",
+        "go-licenses/go.sum",
+        "go-third-party-notices.sh",
+        "//.github/scripts:test-lib.sh",
+    ],
+    tags = ["requires-network"],
+)
+
+# Job test (unit test/test): preserve the native URI parser cases, then replay the
+# real generator and installer in a bounded container over both native captures.
+harness_test(
+    name = "apt_lock_test",
+    src = "apt-lock.test.sh",
+    data = [
+        "apt-lock-lib.sh",
+        ":apt_lock_fixtures",
+        ":apt_lock_replay_inputs",
+        "//.github/scripts:test-lib.sh",
+    ],
+    tags = [
+        "no-sandbox",
+        "requires-network",
+    ],
+)
+
+# The actual installer and its source restoration run only inside disposable
+# pinned containers; Docker's image acquisition is the only network input.
+harness_test(
+    name = "apt_install_locked_test",
+    src = "apt-install-locked.test.sh",
+    data = [
+        ":apt_lock_fixtures",
+        ":apt_lock_replay_inputs",
+        "//.github/scripts:test-lib.sh",
+    ],
+    tags = [
+        "no-sandbox",
+        "requires-network",
+    ],
+)
+
+filegroup(
+    name = "apt_lock_fixtures",
+    srcs = glob([
+        "testdata/apt-lock/*.txt",
+        "testdata/apt-lock/native/**/*.txt",
+    ]),
+    visibility = ["//.github/ci/jobs:__pkg__"],
+)
+
+filegroup(
+    name = "apt_lock_replay_inputs",
+    srcs = [
+        "apt-install-locked.sh",
+        "apt-lock.sh",
+        "apt-lock-lib.sh",
+        "testdata/apt-lock/replay-command.sh",
+        "testdata/apt-lock/replay-lib.sh",
+        "testdata/apt-lock/replay-test.sh",
+        "//packages/envoy:docker/apt/listener-runtime.amd64.lock",
+        "//packages/envoy:docker/apt/listener-runtime.arm64.lock",
+        "//packages/envoy:docker/apt/listener-runtime.request",
+    ],
+    visibility = ["//.github/ci/jobs:__pkg__"],
+)
+
 # Not a target: daemon-contract-convert.test.sh, which no job runs (bazel/test-inventory.sh's
 # EXCLUDED).
 
@@ -205,6 +279,37 @@ exports_files(
     ],
 )
 
+# The apt resolver and image installer share the request/lock parser and source handling.
+# Consumers bind the whole group, including the library beside the entry points.
+filegroup(
+    name = "apt_locked",
+    srcs = [
+        "apt-install-locked.sh",
+        "apt-lock.sh",
+        "apt-lock-lib.sh",
+    ],
+    visibility = [
+        "//.github/scripts:__pkg__",
+        "//packages/daemon:__pkg__",
+        "//packages/envoy:__pkg__",
+    ],
+)
+
+exports_files(
+    [
+        "apt-install-locked.sh",
+        "apt-lock-lib.sh",
+        "apt-lock.sh",
+    ],
+    visibility = [
+        "//.github/ci/jobs:__pkg__",
+        "//.github/scripts:__pkg__",
+        "//packages/daemon:__pkg__",
+        "//packages/envoy:__pkg__",
+        "//tools/capture-sandbox-inputs:__pkg__",
+    ],
+)
+
 # Every file of this package, for the tree aggregates that hold it (bazel/go/defs.bzl, all_files).
 filegroup(
     name = "all_files",
@@ -219,6 +324,7 @@ filegroup(
 # keep
 exports_files(
     [
+        "apt-lock.test.sh",
         "assemble-third-party-notices.sh",
         "daemon-contract-order.sh",
         "e2e/automatic-upgrade-kind.sh",
@@ -230,7 +336,10 @@ exports_files(
         "e2e/share-volumes-kind.sh",
         "e2e/stage1-skeleton.sh",
         "e2e/tar-pin.sh",
+        "go-licenses/go.mod",
+        "go-licenses/go.sum",
         "go-third-party-notices.sh",
+        "go-third-party-notices.test.sh",
     ],
     visibility = [
         "//.github/ci/jobs:__pkg__",

@@ -1,0 +1,2 @@
+# command: git ls-remote https://github.com/bazelbuild/bazel.git refs/tags/8.9.0 'refs/tags/8.9.0^{}'
+b8ba1a3e027f566d2b22b9a51d2f946cadc9830d	refs/tags/8.9.0

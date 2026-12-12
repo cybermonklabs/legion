@@ -399,6 +399,7 @@ exports_files(
         ".github/ci/pull-request-held-back.json",
         ".github/ci/stable-proofs.json",
         ".github/docker/browser.Dockerfile",
+        ".github/docker/tar-build.Dockerfile",
         ".github/e2e-scripts.json",
         ".github/private-names.toml",
         ".github/workflows/ci-image-build.yaml",
@@ -509,8 +510,8 @@ filegroup(
     visibility = ["//docs/site:__pkg__"],
 )
 
-# The browser image's build recipe, which ci_images.recipe_sha256 hashes whole: every file of
-# .github/docker, for the harnesses that hash it.
+# The browser and tar-build images' shared context, which ci_images.recipe_sha256 hashes whole:
+# every file of .github/docker, for the image steps and harnesses that hash it.
 # keep
 filegroup(
     name = "github_docker",
@@ -567,6 +568,26 @@ step_test(
         ".github/pgvector-textsearch",
     ],
     data = [".github/pgvector-textsearch/pgvector-textsearch.Dockerfile"],
+    tags = [
+        "no-sandbox",
+        "requires-network",
+    ],
+)
+
+# keep
+step_test(
+    name = "tar_build_image",
+    timeout = "long",
+    command = [
+        "docker",
+        "buildx",
+        "build",
+        "--file",
+        ".github/docker/tar-build.Dockerfile",
+        "--provenance=false",
+        ".github/docker",
+    ],
+    data = [".github/docker/tar-build.Dockerfile"],
     tags = [
         "no-sandbox",
         "requires-network",
@@ -693,6 +714,7 @@ filegroup(
         "//.github/actions/install-zsh:all_files",
         "//.github/actions/private-names-packed-plugin:all_files",
         "//.github/actions/private-names-release-notes:all_files",
+        "//.github/actions/proof-values:all_files",
         "//.github/actions/pull-test-images:all_files",
         "//.github/actions/remote-cache-drain:all_files",
         "//.github/actions/setup-bazel:all_files",
@@ -703,6 +725,7 @@ filegroup(
         "//bazel:all_files",
         "//bazel/bun:all_files",
         "//bazel/go:all_files",
+        "//bazel/oci:all_files",
         "//bazel/sh:all_files",
         "//docs/site:all_files",
         "//packages/cipher-client:all_files",
@@ -1162,6 +1185,7 @@ filegroup(
         "//packages/envoy/internal/store:all_files",
         "//packages/envoy/internal/testbaseline:all_files",
         "//packages/envoy/internal/testcleanup:all_files",
+        "//packages/envoy/internal/testimage:all_files",
         "//packages/envoy/internal/testnats:all_files",
         "//packages/envoy/internal/testnats/cmd/calloutd:all_files",
         "//packages/envoy/internal/testnats/cmd/loopbackhost:all_files",
@@ -1256,6 +1280,7 @@ filegroup(
         "//tools/bazelci/github:all_files",
         "//tools/bazelci/internal/shell:all_files",
         "//tools/bazelci/s3record:all_files",
+        "//tools/capture-sandbox-inputs:all_files",
         "//tools/internal/testcheckout:all_files",
         "//tools/models/cmd/models:all_files",
         "//tools/models/internal/buildjob:all_files",
@@ -1278,6 +1303,17 @@ filegroup(
         "//tools/moves/internal/tsbridge:all_files",
         "//tools/moves/internal/vcs:all_files",
         "//tools/moves/registry:all_files",
+        "//tools/notices-lock:all_files",
+        "//tools/oci/cmd/build-oci-archive:all_files",
+        "//tools/oci/cmd/load-oci-archive:all_files",
+        "//tools/oci/internal/ocilayout:all_files",
+        "//tools/oci/internal/ocitest:all_files",
+        "//tools/oci/internal/process:all_files",
+        "//tools/proxyreplay:all_files",
+        "//tools/proxyreplay/cmd/proxy-info-lock:all_files",
+        "//tools/proxyreplay/cmd/proxy-record:all_files",
+        "//tools/proxyreplay/cmd/proxy-replay:all_files",
+        "//tools/proxyreplay/cmd/proxy-verify:all_files",
         "//tools/quality/cmd/quality:all_files",
         "//tools/quality/internal/busy:all_files",
         "//tools/quality/internal/census:all_files",
@@ -1293,6 +1329,7 @@ filegroup(
         "//tools/quality/internal/testgit:all_files",
         "//tools/quality/internal/textout:all_files",
         "//tools/quality/internal/tools:all_files",
+        "//tools/runtimeids:all_files",
     ],
     visibility = ["//visibility:public"],
 )

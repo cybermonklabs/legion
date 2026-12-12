@@ -1,0 +1,54 @@
+# Scratch only: pushed to a disposable branch, never merged.
+name: Scratch capture
+on:
+  push:
+    branches: [scratch/capture]
+jobs:
+  scratch-capture:
+    permissions:
+      contents: read
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: tools/go.mod
+          go-download-base-url: https://go.dev/dl
+          token: ''
+          cache: false
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+        with:
+          cleanup: false
+          driver-opts: |
+            provenance-add-gha=false
+            image=ghcr.io/cybermonklabs/legion/ci@sha256:cec9f139f45e93c5c69c60f8b07cfad9f43f4ef6b6a6cd917527fea5ff2e3dea
+            memory=2g
+            cpu-period=100000
+            cpu-quota=200000
+      - name: Capture native apt locks and sandbox inputs
+        run: |
+          mkdir "$RUNNER_TEMP/capture"
+          go run ./tools/capture-sandbox-inputs "$GITHUB_WORKSPACE" amd64 "$RUNNER_TEMP/capture"
+      - name: Compare each regenerated lock with the committed one
+        if: always()
+        run: |
+          for lock in "$RUNNER_TEMP"/capture/requests/*.amd64.lock "$RUNNER_TEMP"/capture/*.amd64.lock; do
+            [ -f "$lock" ] || continue
+            name=${lock##*/}
+            for committed in packages/*/docker/apt/"$name"; do
+              [ -f "$committed" ] || continue
+              if cmp -s "$lock" "$committed"; then echo "same: $committed"; else echo "differs: $committed"; fi
+            done
+          done
+      - name: Keep the capture
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: capture-amd64
+          path: ${{ runner.temp }}/capture
+          if-no-files-found: error
+          include-hidden-files: true
+          retention-days: 7

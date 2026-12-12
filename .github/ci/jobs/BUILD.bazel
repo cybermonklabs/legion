@@ -251,6 +251,13 @@ filegroup(
 )
 
 filegroup(
+    name = "action_proof_values",
+    srcs = [
+        "//.github/actions/proof-values:all_files",
+    ],
+)
+
+filegroup(
     name = "action_pull_test_images",
     srcs = [
         "//.github/actions/pull-test-images:all_files",
@@ -287,7 +294,7 @@ filegroup(
 )
 
 # check-ci-images.sh's shared inputs: its tree mode scans image references for lint, and its
-# package mode hashes the shared publishing workflow and both registered image contexts.
+# package mode hashes the shared publishing workflow and all registered image contexts.
 # .github/scripts/check-ci-images.sh
 filegroup(
     name = "check_ci_images",
@@ -478,6 +485,7 @@ job_steps_test(
         "//:.github/workflows/ci-image-build.yaml",
         "//.github/scripts:ci_images.py",
         "//:github_docker",
+        "//:github_pgvector_textsearch",
     ],
 )
 
@@ -844,6 +852,8 @@ job_steps_test(
         "//packages/contracts:files_schemas_dispatch_openapiany_all",
         "//packages/envoy:tree",
         "//packages/envoy/internal/dispatch/pmdoc/gen:differential.sh",
+        "//scripts:go-licenses/go.mod",
+        "//scripts:go-licenses/go.sum",
         "//scripts:go-third-party-notices.sh",
         "//scripts:tree",
     ],
@@ -1008,6 +1018,7 @@ job_steps_test(
         ":action_ci_ok_report",
         ":action_install_docker_plugin",
         ":action_install_pulumi",
+        ":action_proof_values",
         ":action_pull_test_images",
         ":action_setup_bazel",
         "//:.github/workflows/ci-job-envoy-smoke.yaml",
@@ -1098,6 +1109,7 @@ job_steps_test(
         "//:.github/ci-images.yaml",
         "//:.github/workflows/ci-image-build.yaml",
         "//.github/scripts:ci_images.py",
+        "//:github_docker",
         "//:github_pgvector_textsearch",
     ],
 )
@@ -1231,6 +1243,20 @@ job_steps_test(
     ],
 )
 
+# tar-build-image: .github/workflows/ci-image-build.yaml.
+job_steps_test(
+    name = "tar-build-image_steps",
+    data = [
+        ":action_ci_ok_report",
+        ":action_install_crane",
+        "//:.github/ci-images.yaml",
+        "//:.github/workflows/ci-image-build.yaml",
+        "//.github/scripts:ci_images.py",
+        "//:github_docker",
+        "//:github_pgvector_textsearch",
+    ],
+)
+
 # test: .github/workflows/ci-job-test.yaml.
 job_steps_test(
     name = "test_steps",
@@ -1254,6 +1280,15 @@ job_steps_test(
         "//:go_work",
         "//packages/contracts:api_documents",
         "//packages/daemon:go.mod",
+        "//scripts:apt-install-locked.test.sh",
+        "//scripts:apt-lock.test.sh",
+        "//scripts:apt-lock-lib.sh",
+        "//scripts:apt_lock_fixtures",
+        "//scripts:apt_lock_replay_inputs",
+        "//scripts:go-licenses/go.mod",
+        "//scripts:go-licenses/go.sum",
+        "//scripts:go-third-party-notices.sh",
+        "//scripts:go-third-party-notices.test.sh",
     ],
 )
 
@@ -1435,6 +1470,8 @@ job_steps_test(
         # reads internal/dispatch/specform/ste's the same way, for a command that links that
         # package, and none of these commands does.
         "//packages/envoy/infra/internal/natschart:all_files",
+        "//scripts:go-licenses/go.mod",
+        "//scripts:go-licenses/go.sum",
         "//scripts:go-third-party-notices.sh",
     ],
 )

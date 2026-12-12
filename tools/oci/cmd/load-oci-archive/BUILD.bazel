@@ -1,0 +1,26 @@
+load("//bazel/go:defs.bzl", "go_binary", "go_library", "go_test")
+
+go_library(
+    name = "load-oci-archive_lib",
+    srcs = ["main.go"],
+    importpath = "github.com/sjawhar/legion/tools/oci/cmd/load-oci-archive",
+    visibility = ["//visibility:private"],
+    deps = [
+        "//tools/oci/internal/ocilayout",
+        "//tools/oci/internal/process",
+    ],
+)
+
+go_binary(
+    name = "load-oci-archive",
+    embed = [":load-oci-archive_lib"],
+    visibility = ["//visibility:public"],
+)
+
+go_test(
+    name = "load-oci-archive_test",
+    srcs = ["main_test.go"],
+    data = glob(["testdata/**"]),
+    embed = [":load-oci-archive_lib"],
+    deps = ["//tools/oci/internal/ocitest"],
+)

@@ -9,7 +9,6 @@ import (
 )
 
 func TestCommittedObserversAreRequestLocal(t *testing.T) {
-	t.Parallel()
 	var first, second []int64
 	one := WithCommittedObserver(context.Background(), func(id int64) { first = append(first, id) })
 	two := WithCommittedObserver(context.Background(), func(id int64) { second = append(second, id) })

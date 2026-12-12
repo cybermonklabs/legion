@@ -1,0 +1,5 @@
+base: ghcr.io/cybermonklabs/legion/ci@sha256:99c0b25c46d0214d5a2091092e7908907dcaecd6a962cde0ac700acee222b6f3
+suite: bookworm
+snapshot: 20261210T000000Z
+architectures: amd64
+packages: ca-certificates curl

@@ -27,7 +27,9 @@ const localRun = "From the repository root, build the listener image, then the h
 	", whose address and SHA-256 the `pulumi-docker` row of .github/ci-tools.yaml pins. That fetch " +
 	"reads the row with .github/scripts/ci-tools.sh, which parses the manifest with python3 and " +
 	"PyYAML, so this machine needs both:\n" +
-	"  docker buildx build --load -t legion-envoy-smoke:local -f packages/envoy/docker/Dockerfile .\n" +
+	"  docker buildx build --load --build-arg DISPATCH_BUILD=\"$(git rev-parse HEAD)\" " +
+	"--build-arg SOURCE_DATE_EPOCH=\"$(git log -1 --format=%ct HEAD)\" " +
+	"-t legion-envoy-smoke:local -f packages/envoy/docker/Dockerfile .\n" +
 	"  docker buildx build --load --build-arg BASE=legion-envoy-smoke:local " +
 	"-t legion-envoy-smoke-heldport:local -f packages/envoy/infra/host/heldportwrapper/Dockerfile .\n" +
 	"  bash -c '. .github/scripts/ci-tools.sh && ci_tools_fetch pulumi-docker /tmp/" +
@@ -59,7 +61,7 @@ func HeldPortImage(t testing.TB) string {
 	t.Helper()
 	image := os.Getenv("ENVOY_SMOKE_HELD_PORT_IMAGE")
 	if image == "" {
-		t.Fatal("ENVOY_SMOKE_HELD_PORT_IMAGE is unset, and this test never builds the image itself.\n" + localRun)
+		t.Fatalf("%s", "ENVOY_SMOKE_HELD_PORT_IMAGE is unset, and this test never builds the image itself.\n"+localRun)
 	}
 	return image
 }
