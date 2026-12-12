@@ -670,6 +670,11 @@ It then sends one `retype` edit to the person's decision artifact and stored blo
 The existing `readDecision` helper reads that same decision back to require unchanged node and document identities, person attribution, words and shaping references, with `replaced: true` and no waiting state.
 The final Decisions-view assertions still require "Replaced" and reject "Waiting for review", "Kept by" and "Changed by".
 
+`VT-01` validates the complete nonempty `/coverage` and `/results` requirement, check and result identities, stored result parents and serving relationships against the fixture.
+It compares every placement's full ancestor path, retaining repeated results under each requirement their check serves.
+`VT-04` requires the requirement's whole proof-context words, no independent Edit statement, Keep or Change controls, and one owned Open in Spec link with the exact encoded Spec address that retains `issue_page=new`.
+It presses that link and requires the same requirement's rendered Spec row to be focused in the viewport before returning through `openView`.
+
 `VT-03` keeps the complete requirement-card count and selects the ordinary fixture's second requirement, `r-two`, its serving check and that check's newest recorded result.
 It establishes their identities, nesting and whole visible text before reading all three rectangles as one settled measurement.
 The check must follow and indent within its requirement; the result must follow and indent at least as far as its check.

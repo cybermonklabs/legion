@@ -1,19 +1,22 @@
 import type { components } from "@legion/contracts/dispatch-api";
-import { encodeBlockId } from "@legion/contracts/dispatch-block-ref";
 import { expect, type Frame } from "@playwright/test";
+import { blockFragment } from "../../web/src/features/refs/block-reference";
 import { compareTimestamps } from "../../web/src/lib/timestamps";
 import { settledValue } from "../settled";
 import {
   assertUniqueRendererIds,
+  drawnRowPlacements,
+  expectSpecItem,
   holdRequest,
   legacyBaseRenderer,
   nodeRow,
+  onScreen,
   openView,
-  parentOf,
   press,
   rendererNodeId,
   root,
   row,
+  viewPath,
   wholeText,
   words,
 } from "./page";
@@ -21,38 +24,177 @@ import type { Scenario, ScenarioCase } from "./scenario-types";
 
 export const vt01: Scenario = async (page, source) => {
   const fixture = await source.load("ordinary");
-  assertUniqueRendererIds([...fixture.statements, ...fixture.checks]);
-  await source.request("GET", `/api/v1/issues/${fixture.key}/coverage`);
-  await source.request("GET", `/api/v1/issues/${fixture.key}/results`);
-  await openView(page, fixture, "verification");
+  const nodes = [
+    ...fixture.statements,
+    ...fixture.checks,
+    ...fixture.checks.flatMap((check) => check.results),
+  ];
+  assertUniqueRendererIds(nodes);
+  expect(fixture.statements.length, "fixture includes requirements").toBeGreaterThan(0);
+  expect(fixture.checks.length, "fixture includes checks").toBeGreaterThan(0);
+  expect(
+    fixture.checks.some((check) => new Set(check.serves).size >= 2),
+    "fixture includes a check serving distinct requirements"
+  ).toBe(true);
+  const coverage = await source.request<components["schemas"]["IssueCoverage"]>(
+    "GET",
+    `/api/v1/issues/${fixture.key}/coverage`
+  );
+  const results = await source.request<components["schemas"]["IssueCheckResults"]>(
+    "GET",
+    `/api/v1/issues/${fixture.key}/results`
+  );
+  if (
+    coverage.issue !== fixture.key ||
+    coverage.spec_artifact_id !== fixture.spec.id ||
+    !Array.isArray(coverage.requirements)
+  ) {
+    throw new Error("coverage has no requirements for the fixture issue's stored Spec");
+  }
+  if (
+    results.issue !== fixture.key ||
+    !results.verification_artifact_id ||
+    !Array.isArray(results.checks)
+  ) {
+    throw new Error("results has no checks for the fixture issue's stored Verification");
+  }
+  expect(coverage.requirements.length, "stored requirements are nonempty").toBeGreaterThan(0);
+  expect(results.checks.length, "stored checks are nonempty").toBeGreaterThan(0);
+  expect(coverage.requirements.map((item) => item.ref).sort()).toEqual(
+    fixture.statements.map((statement) => statement.reference).sort()
+  );
+  expect(results.checks.map((item) => item.ref).sort()).toEqual(
+    fixture.checks.map((check) => check.reference).sort()
+  );
+  const expectedPlacements: { id: string; parent: string | null; path: string[] }[] = [];
+  for (const statement of fixture.statements) {
+    if (
+      !statement.id ||
+      statement.kind !== "requirement" ||
+      !statement.block ||
+      !statement.reference
+    ) {
+      throw new Error("requirement fixture lacks a stored identity, block or reference");
+    }
+    const stored = coverage.requirements.find((item) => item.ref === statement.reference);
+    if (stored === undefined) throw new Error(`coverage has no requirement for ${statement.id}`);
+    expect(stored.block_id).toBe(statement.block);
+    expect(stored.checks).toBe(
+      results.checks.filter((check) => check.serves?.includes(stored.ref)).length
+    );
+    expectedPlacements.push({ id: statement.id, parent: null, path: [statement.id] });
+  }
   for (const check of fixture.checks) {
+    if (!check.id || !check.block || !check.reference || !check.artifactId)
+      throw new Error("check fixture lacks a stored identity, block, reference or document");
     expect(
       check.results.length,
       "fixture includes multiple immutable observations"
     ).toBeGreaterThan(1);
-    if (check.serves.length > 0)
-      await expect(nodeRow(page, check)).toHaveCount(check.serves.length);
-    for (const statement of check.serves) {
-      const served = fixture.statements.find((node) => node.id === statement);
-      if (served === undefined)
-        throw new Error(`served statement ${statement} has no fixture node`);
-      const block = served.block;
-      if (!block) throw new Error(`served statement ${statement} has no stored block id`);
-      const fragment = `#b-${encodeBlockId(block)}`;
-      const placed = nodeRow(page, check).filter({
-        has: page.locator(`[data-node-parent-line] [href*=${JSON.stringify(fragment)}]`),
+    expect(check.serves.length, "each fixture check serves a requirement").toBeGreaterThan(0);
+    const stored = results.checks.find((item) => item.ref === check.reference);
+    if (stored === undefined || !Array.isArray(stored.results) || !Array.isArray(stored.serves))
+      throw new Error(`results lacks stored observations or serving references for ${check.id}`);
+    expect(stored).toMatchObject({
+      artifact_id: check.artifactId,
+      block_id: check.block,
+      issue_key: fixture.key,
+    });
+    expect(results.verification_artifact_id).toBe(check.artifactId);
+    const served = check.serves.map((id) => {
+      const statement = fixture.statements.find((node) => node.id === id);
+      if (statement === undefined || !statement.reference)
+        throw new Error(`served requirement ${id} has no fixture reference`);
+      return statement;
+    });
+    expect([...stored.serves].sort()).toEqual(
+      served.map((statement) => statement.reference).sort()
+    );
+    expect(stored.results.map((result) => result.id).sort()).toEqual(
+      check.results.map((result) => result.id).sort()
+    );
+    for (const result of check.results) {
+      if (!result.id || result.parent !== check.id)
+        throw new Error(`result ${result.id} has no recorded fixture check parent`);
+    }
+    for (const result of stored.results) {
+      expect(result).toMatchObject({
+        check_artifact_id: stored.artifact_id,
+        check_block_id: stored.block_id,
+        check_issue_key: stored.issue_key,
       });
-      await expect(nodeRow(page, served)).toHaveCount(1);
-      await expect(placed.or(nodeRow(page, check)).first()).toContainText(check.words);
+    }
+    for (const statement of served) {
+      expectedPlacements.push({
+        id: check.id,
+        parent: statement.id,
+        path: [statement.id, check.id],
+      });
+      for (const result of stored.results) {
+        expectedPlacements.push({
+          id: result.id,
+          parent: check.id,
+          path: [statement.id, check.id, result.id],
+        });
+      }
+    }
+  }
+  await openView(page, fixture, "verification");
+  await expect(root(page).locator("[data-verification-card]")).toHaveCount(
+    coverage.requirements.length
+  );
+  for (const check of fixture.checks) {
+    await expect(nodeRow(page, check)).toHaveCount(check.serves.length);
+    for (const id of check.serves) {
+      const statement = fixture.statements.find((node) => node.id === id);
+      if (statement === undefined) throw new Error(`served requirement ${id} has no fixture node`);
+      const card = nodeRow(page, statement).and(page.locator("[data-verification-card]"));
+      const placed = nodeRow(page, check).and(card.locator("[data-verification-check]"));
+      await expect(card).toHaveCount(1);
+      await expect(placed).toHaveCount(1);
+      await expect(placed).toContainText(check.words);
+      await expect(placed.locator("[data-verification-result]")).toHaveCount(check.results.length);
     }
     for (const result of check.results) {
       await expect(
-        row(page, result.id),
+        nodeRow(page, result),
         "every result is present under each placement of its check"
       ).toHaveCount(check.serves.length);
-      await expect.poll(() => parentOf(page, result.id)).toBe(rendererNodeId(check));
     }
   }
+  const canonicalByRenderer = new Map(nodes.map((node) => [rendererNodeId(node), node.id]));
+  const canonicalId = (id: string): string => {
+    const canonical = canonicalByRenderer.get(id);
+    if (canonical === undefined)
+      throw new Error(`VT-01 placement: drawn row ${id} has no stored fixture identity`);
+    return canonical;
+  };
+  await expect
+    .poll(
+      async () => {
+        const drawnIds = new Set(
+          await root(page)
+            .locator(
+              "[data-verification-card], [data-verification-check], [data-verification-result]"
+            )
+            .evaluateAll((elements) =>
+              elements.map((element) => element.getAttribute("data-node-id"))
+            )
+        );
+        return (await drawnRowPlacements(page))
+          .filter(({ id }) => drawnIds.has(id))
+          .map(({ id, parent, path }) =>
+            JSON.stringify({
+              id: canonicalId(id),
+              parent: parent === null ? null : canonicalId(parent),
+              path: path.map(canonicalId),
+            })
+          )
+          .sort();
+      },
+      { message: "VT-01 placement: every result keeps every stored requirement/check path" }
+    )
+    .toEqual(expectedPlacements.map((placement) => JSON.stringify(placement)).sort());
 };
 
 export const vt02: Scenario = async (page, source) => {
@@ -160,16 +302,37 @@ export const vt03: Scenario = async (page, source) => {
 export const vt04: Scenario = async (page, source) => {
   const fixture = await source.load("ordinary");
   assertUniqueRendererIds(fixture.statements);
+  expect(fixture.statements.length, "proof context includes requirements").toBeGreaterThan(0);
   await openView(page, fixture, "verification");
   for (const statement of fixture.statements) {
-    const context = nodeRow(page, statement);
+    if (!statement.id || statement.kind !== "requirement" || !statement.block || !statement.words)
+      throw new Error("proof-context fixture lacks a requirement identity, block or words");
+    const context = nodeRow(page, statement).and(page.locator("[data-verification-card]"));
+    await expect(context).toHaveCount(1);
+    await expect(words(context)).toBeVisible();
+    await wholeText(words(context), statement.words);
+    const address = `${viewPath(fixture.key, "spec")}${blockFragment(statement.block)}`;
+    const destination = new URL(address, page.url()).href;
+    const link = context
+      .locator("[data-verification-coverage]")
+      .getByRole("link", { name: "Open in Spec", exact: true });
+    await expect(link, "proof context has one own Open in Spec link").toHaveCount(1);
     await expect(
-      context.getByRole("link", { name: "Open in Spec", exact: true }),
-      "proof context links to the same node in Spec"
-    ).toHaveAttribute("href", /.+/);
+      link,
+      "proof context links to the same requirement's exact Spec address"
+    ).toHaveAttribute("href", address);
     await expect(
       context.getByRole("button", { name: /^(?:Edit statement|Keep|Change)$/ })
     ).toHaveCount(0);
+    await press(source, link);
+    await expect(page).toHaveURL(destination);
+    await expectSpecItem(page, statement);
+    const target = nodeRow(page, statement);
+    await expect(target).toHaveCount(1);
+    await expect(words(target)).toBeVisible();
+    await wholeText(words(target), statement.words);
+    await onScreen(page, target);
+    await openView(page, fixture, "verification");
   }
 };
 
