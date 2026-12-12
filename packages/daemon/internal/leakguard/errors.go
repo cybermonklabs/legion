@@ -11,7 +11,6 @@ import (
 // rather than a bare string, so a reader of the field can see the known reasons.
 type RefusedBy string
 
-// The checks and the moved-source condition a refusal names.
 const (
 	byRules           RefusedBy = "the deployment's private-name rules match it"
 	bySharedCheck     RefusedBy = "the shared public leak check refused it"
