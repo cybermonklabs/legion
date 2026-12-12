@@ -49,9 +49,11 @@ type blockHistoryStatement struct {
 // package's history reads, each a statement that reads document_block_history:
 //
 //   - blockIndexAtTheCutStatement, bound by asof.Bind, reads the blocks of a document at a cut;
-//   - searchQuery and searchQueryMeaning, the keyword and meaning statements of a search of the
-//     present, and searchAsOfMeaningQuery, the meaning statement of a search at a cut, bound by
-//     asof.Bind, read the covered block of a hit (searchPageAndTailReading);
+//   - the keyword and meaning statements of a search of the present (searchKinds(0).statements(),
+//     keyword and meaningEvery), bound to the bm25 read's answer as the search binds them
+//     (presentKeywordArguments, presentMeaningArguments), and searchAsOfMeaningQuery, the meaning
+//     statement of a search at a cut, bound by asof.Bind, read the covered block of a hit
+//     (searchPageAndTailReading);
 //   - decisionEntriesRead reads the latest text of a reading under a decision entry.
 //
 // Each is planned under each plan a prepared statement is held to and the planner's own settings,
@@ -115,11 +117,14 @@ func TestEachBlockHistoryStatementReadsThroughItsKeys(t *testing.T) {
 		t.Fatalf("bind the meaning statement of a search at the cut: %v", err)
 	}
 	seedBlockHistoryReading(t, database, document)
+	present := searchKinds(0).statements()
 	statements := []blockHistoryStatement{
 		{"blockIndexAtTheCutStatement", explaintest.Statement{SQL: atTheCut, Args: []any{document.ID}}, blocksAtTheSeededCut},
-		{"searchQuery's covered block", explaintest.Statement{SQL: searchQuery, Args: searchQueryArguments(search)}, nil},
-		{"searchQueryMeaning's covered block", explaintest.Statement{
-			SQL: searchQueryMeaning, Args: searchMeaningQueryArguments(search, queryVector(), blockHistoryPlanModel),
+		{"the keyword statement of the present's covered block", explaintest.Statement{
+			SQL: present.keyword, Args: presentKeywordArguments(t, ctx, database, search),
+		}, nil},
+		{"the meaning statement of the present's covered block", explaintest.Statement{
+			SQL: present.meaningEvery, Args: presentMeaningArguments(t, ctx, database, search, queryVector(), blockHistoryPlanModel),
 		}, nil},
 		{"searchAsOfMeaningQuery's covered block", explaintest.Statement{
 			SQL: meaningAtTheCut, Args: searchMeaningQueryArguments(searchAtTheCut, queryVector(), blockHistoryPlanModel),
