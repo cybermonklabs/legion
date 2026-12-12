@@ -16,20 +16,24 @@
 #                          read history take it through env_inherit. GITHUB_EVENT_NAME, which
 #                          the runner sets in every step, reaches them the same way.
 # What it writes: everything under $RUNNER_TEMP/leg/, which the job uploads whole, with hidden
-# files, as the artifact bazel-bep-<job>-<leg>; and $RUNNER_TEMP/runtime.bazelrc, whose SHA-256 it
-# keeps in leg/runtime.bazelrc.sha256. It runs from the checkout's root, whatever directory it is
-# called from.
+# files, as the artifact bazel-bep-<job>-<leg>, in place of the one an earlier attempt of the run
+# uploaded for the leg where a re-run runs the leg again; and $RUNNER_TEMP/runtime.bazelrc, whose
+# SHA-256 it keeps in leg/runtime.bazelrc.sha256. It runs from the checkout's root, whatever
+# directory it is called from.
 #
 # The job's steps call the subcommands in this order (no step condition reads the manifest or the
 # part: the script decides, so every condition of ci.yaml reads only the event):
 #
 #   validate  Reads selection.json, the part file and base.txt and fails, naming the reason, on: no
 #             manifest; a manifest that is not one JSON object; complete other than true; a manifest
-#             of another run, attempt or head (run_id, run_attempt and head_sha against
-#             GITHUB_RUN_ID, GITHUB_RUN_ATTEMPT and GITHUB_SHA); no entry for this job and leg, or a
-#             malformed one; no part file; an entry whose labels differ from the part file's lines;
-#             a daily set holding a label the part does not, or one twice; no base.txt, or one that
-#             is not one 40-hex commit id. Then, in every leg, it makes the checkout hold that base
+#             of another run or another head (run_id and head_sha against GITHUB_RUN_ID and
+#             GITHUB_SHA), or of a later attempt (run_attempt above GITHUB_RUN_ATTEMPT); no entry
+#             for this job and leg, or a malformed one; no part file; an entry whose labels differ
+#             from the part file's lines; a daily set holding a label the part does not, or one
+#             twice; no base.txt, or one that is not one 40-hex commit id. A manifest of an earlier
+#             attempt of this run and head is this leg's: a re-run of the run's failed jobs runs the
+#             failed legs again and not targets, so they read the ci-targets that targets uploaded
+#             on the attempt that ran it. Then, in every leg, it makes the checkout hold that base
 #             and points origin/main at it, as the text-checks job did for the tests that read
 #             history (tools/moves/registry's TestRegistryMoves reads origin/main and the merge
 #             base): edited-migrations-base.sh --require-ancestor fetches the base and connects a
@@ -180,11 +184,34 @@ fail() {
   exit 1
 }
 
-# same_run <field> <this run's value>: fails unless the manifest's field holds the value.
+# field <name>: the manifest's field as text: a string or a number as itself, any other value as
+# its type in parentheses, so a missing field reads (null).
+field() {
+  jq -r --arg field "$1" '.[$field] | if type == "string" or type == "number" then tostring else "(\(type))" end' "$manifest"
+}
+
+# same_run <field> <this run's value> <what a manifest whose field differs is of>: fails unless the
+# manifest's field holds the value.
 same_run() {
   local value
-  value=$(jq -r --arg field "$1" '.[$field] | if type == "string" or type == "number" then tostring else "(\(type))" end' "$manifest")
-  [ "$value" = "$2" ] || fail "selection manifest of another run: its $1 is $value, and this leg's is $2"
+  value=$(field "$1")
+  [ "$value" = "$2" ] || fail "selection manifest of $3: its $1 is $value, and this leg's is $2"
+}
+
+# no_later_attempt: fails unless the manifest's run_attempt is this leg's attempt or an earlier
+# one. GitHub's "re-run failed jobs" runs the failed legs and the jobs that need them again, never
+# a targets job that succeeded, so those legs download the ci-targets that targets uploaded on an
+# earlier attempt of this run; same_run holds that manifest to this run and this head, which a
+# re-run keeps. No attempt after this leg's has run when this leg runs, so a manifest that names
+# one is no selection of this run's. An attempt number is at most nine digits here, so bash's
+# arithmetic compares the two whole.
+no_later_attempt() {
+  local value this=${GITHUB_RUN_ATTEMPT:?GITHUB_RUN_ATTEMPT must name this attempt}
+  [[ $this =~ ^[1-9][0-9]{0,8}$ ]] || fail "GITHUB_RUN_ATTEMPT is \"$this\", not an attempt number"
+  value=$(field run_attempt)
+  [[ $value =~ ^[1-9][0-9]{0,8}$ ]] ||
+    fail "malformed selection manifest: $manifest has run_attempt $value, not an attempt number"
+  ((value <= this)) || fail "selection manifest of a later attempt: its run_attempt is $value, and this leg's is $this"
 }
 
 # validate_selection: checks the manifest, the part and the base (the header's validate), sets
@@ -198,9 +225,9 @@ validate_selection() {
   local complete
   complete=$(jq -c '.complete' "$manifest")
   [ "$complete" = true ] || fail "incomplete selection manifest: $manifest has complete $complete, not true"
-  same_run run_id "${GITHUB_RUN_ID:?GITHUB_RUN_ID must name this run}"
-  same_run run_attempt "${GITHUB_RUN_ATTEMPT:?GITHUB_RUN_ATTEMPT must name this attempt}"
-  same_run head_sha "${GITHUB_SHA:?GITHUB_SHA must name the tested commit}"
+  same_run run_id "${GITHUB_RUN_ID:?GITHUB_RUN_ID must name this run}" "another run"
+  no_later_attempt
+  same_run head_sha "${GITHUB_SHA:?GITHUB_SHA must name the tested commit}" "another head"
   local entry
   entry=$(jq -c --arg job "$job" --arg leg "$leg" '.legs | if type == "object" then .[$job] else null end | if type == "object" then .[$leg] else null end' "$manifest")
   [ "$entry" != null ] || fail "no entry for $job leg $leg in the selection manifest $manifest"

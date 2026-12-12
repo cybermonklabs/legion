@@ -283,8 +283,11 @@ Every leg of the three test jobs runs the same steps, which the jobs share throu
 and each step calls one subcommand of .github/scripts/ci-leg.sh, whose header says what each does:
 
 1. `validate`: reads the run's selection.json, the leg's part and base.txt, and fails, naming the
-   reason, on a missing, malformed or incomplete manifest, one of another run, attempt or head, no
-   entry for this job and leg, or an entry that differs from the part file. It points the
+   reason, on a missing, malformed or incomplete manifest, one of another run or another head, or
+   one of a later attempt, no entry for this job and leg, or an entry that differs from the part
+   file. A manifest of an earlier attempt of the same run and head is the leg's: GitHub's "re-run
+   failed jobs" runs the failed legs again and not `targets`, so they read the `ci-targets` that
+   `targets` uploaded on the attempt that ran it. It points the
    checkout's origin/main at the base, through edited-migrations-base.sh --require-ancestor, for
    the tests that read history. An entry with no label is a validated empty part: the leg runs no
    test and passes. `bazel-cache verdict` refuses an empty requested set, so the proof that an
@@ -313,7 +316,13 @@ and each step calls one subcommand of .github/scripts/ci-leg.sh, whose header sa
    such test writes leg/daily/empty and runs neither.
 7. The upload (`if: always()`): the leg's whole leg/ directory as the artifact
    `bazel-bep-<job>-<leg>`, which holds ordinary/bep.json, its testlogs/ and test-results.jsonl,
-   and on the daily run fresh/ and daily/ beside them.
+   and on the daily run fresh/ and daily/ beside them. A leg that a re-run runs again uploads under
+   the same name with `overwrite: true`, which first deletes the artifact an earlier attempt left
+   (upload-artifact refuses a name the run already holds), so a reader of the run's artifacts finds
+   one a leg: the newest attempt's, and for a leg the re-run did not run, that of the attempt that
+   ran it. A re-run leg whose validate failed before it wrote leg/ uploads nothing, and the earlier
+   artifact stays; that leg's failure fails ci-ok all the same, since ci-ok judges each job's
+   newest result.
 8. `verdict` (`if: always()`): `bazel-cache verdict --command test --requested <part>` over the
    ordinary BEP, whose JSON it reads, never its exit status alone (it exits 0 for PASS, FAIL and
    INCOMPLETE alike): the leg passes only on PASS, complete for every label of its part, so a

@@ -170,6 +170,10 @@ jobs:
             impacted=(--impacted "$RUNNER_TEMP/impacted.txt")
           fi
           .github/scripts/ci-targets/targets.py select --route "$route" --job "$CI_JOB" "${impacted[@]}" --out "$RUNNER_TEMP/ci-targets"
+      # A re-run of targets uploads the selection again in the same run, where an artifact of
+      # that name stays from the attempt before; overwrite deletes it first, as upload-artifact
+      # refuses a name the run already holds. The legs and ci-ok then read the one left, this
+      # attempt's.
       - name: Keep the selection for the legs and ci-ok
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
@@ -177,6 +181,7 @@ jobs:
           path: ${{ runner.temp }}/ci-targets
           if-no-files-found: error
           retention-days: 7
+          overwrite: true
       - name: Check the slow tags agree with the times table
         run: .github/scripts/ci-targets/targets.py slow
       - name: Check the Go test name lists against the graph
@@ -201,6 +206,8 @@ jobs:
           mkdir -p "$RUNNER_TEMP/quality"
           jq -n --arg run_id "$GITHUB_RUN_ID" --arg run_attempt "$GITHUB_RUN_ATTEMPT" --arg head_sha "$HEAD_SHA" \
             '{run_id: $run_id, run_attempt: $run_attempt, head_sha: $head_sha}' > "$RUNNER_TEMP/quality/provenance.json"
+      # overwrite: a re-run of targets replaces the report an earlier attempt uploaded, whose
+      # provenance names that attempt, so the publisher reads this attempt's.
       - name: Keep the quality report for its publisher
         if: github.event_name == 'pull_request'
         continue-on-error: true
@@ -210,6 +217,7 @@ jobs:
           path: ${{ runner.temp }}/quality
           retention-days: 30
           if-no-files-found: error
+          overwrite: true
 
   # why: .github/ci-notes/ci.md#the-pr-title-job-what-it-checks-and-why-it-posts-nothing
   pr-title:
@@ -409,6 +417,10 @@ jobs:
         if: always() && github.event_name == 'schedule' && github.ref == 'refs/heads/main'
         env: *test-env
         run: bash .github/scripts/ci-leg.sh daily "$GITHUB_JOB" "${{ matrix.leg }}"
+      # A failed-only re-run runs a failed leg again in the same run, where the artifact of that
+      # name stays from the attempt before; overwrite deletes it first, as upload-artifact refuses
+      # a name the run already holds, so each reader of the run's bazel-bep-* artifacts finds one
+      # a leg, the newest attempt's. A leg the re-run did not run keeps its artifact.
       - &upload
         name: Keep this leg's evidence
         if: always()
@@ -419,6 +431,7 @@ jobs:
           include-hidden-files: true
           if-no-files-found: warn
           retention-days: 7
+          overwrite: true
       - &verdict
         name: Judge this leg
         if: always()
