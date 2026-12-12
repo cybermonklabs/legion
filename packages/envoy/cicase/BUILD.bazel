@@ -5,13 +5,29 @@ go_library(
     srcs = ["cicase.go"],
     importpath = "github.com/sjawhar/envoy/cicase",
     visibility = ["//visibility:public"],
-    deps = ["//packages/envoy/internal/contracts"],
+    deps = [
+        "//packages/envoy/cievidence",
+        "//packages/envoy/internal/contracts",
+    ],
 )
 
 go_test(
     name = "cicase_test",
-    srcs = ["cicase_test.go"],
+    srcs = [
+        "cicase_test.go",
+        "ended_test.go",
+    ],
+    data = [
+        # The contracts' list of ended cases and GitHub's documented conclusions, which the ended
+        # cases test holds to cievidence's table.
+        "//packages/contracts:src/dispatch-api-issues.ts",  # keep
+        "//packages/envoy/cievidence:testdata/github-conclusions.json",  # keep
+    ],
     embed = [":cicase"],
+    deps = [
+        "//packages/envoy/cievidence",
+        "//packages/envoy/internal/contracts",
+    ],
 )
 
 # The check-states job's unit (envoy-go/check-states): the case test a check names that job for,
