@@ -53,10 +53,11 @@ var ErrNestedAcquire = errors.New(
 // transaction, or one it acquired directly. One writer sets it and one reader tests it, so a
 // flag is the whole state - a transaction never opens a second transaction of its own. wrote
 // records that a test's statement tracer saw the transaction write (OpenXidWindow), which is what
-// gives it its transaction id; the release that clears connection clears it too.
+// gives it its transaction id; the release that clears connection clears it too. Only the
+// testhooks build opens a window: the production build's xidWindowMark is empty.
 type holding struct {
 	connection atomic.Bool
-	wrote      atomic.Bool
+	wrote      xidWindowMark
 }
 
 type holdingKey struct{}
@@ -93,7 +94,7 @@ func hold(ctx context.Context) func() {
 	state.connection.Store(true)
 	return sync.OnceFunc(func() {
 		state.connection.Store(false)
-		state.wrote.Store(false)
+		state.wrote.clear()
 	})
 }
 
@@ -109,32 +110,6 @@ func holdsConnection(ctx context.Context) bool {
 // ErrNestedAcquire refuses, and for optional work a quiet skip is better than that refusal, whose
 // stack names a call site that is working as intended.
 func HoldsPooledConnection(ctx context.Context) bool { return holdsConnection(ctx) }
-
-// InXidWindow reports whether ctx's caller holds one of this pool's connections and its
-// transaction is inside its xid window: a test's statement tracer saw a statement of it write
-// (OpenXidWindow), so it holds a transaction id from there until it ends. storetest.XidTracer's
-// openWindow reads it before it opens a window (store.OpenXidWindow), and a rig that wraps a
-// collaborator can read it to refuse a call made inside the window; no rig wraps one today.
-// Nothing in production opens a window, so there it is always false, and nothing in production
-// reads it.
-func InXidWindow(ctx context.Context) bool {
-	state, ok := ctx.Value(holdingKey{}).(*holding)
-	return ok && state.connection.Load() && state.wrote.Load()
-}
-
-// OpenXidWindow is the xid window rigs' hook: storetest.XidTracer, a pgx tracer a test installs on
-// its pool, calls it with the context of the first statement whose own result says it wrote, inline
-// or in a batch, and from then until the transaction ends InXidWindow answers true for that context
-// and every context derived from it. It reports whether it marked anything: a context the pool
-// cannot see, or one that holds no connection, has nothing to mark. No production code calls it.
-func OpenXidWindow(ctx context.Context) bool {
-	state, ok := ctx.Value(holdingKey{}).(*holding)
-	if !ok || !state.connection.Load() {
-		return false
-	}
-	state.wrote.Store(true)
-	return true
-}
 
 // ForConcurrentRead returns a context for one of a caller's reads that run side by side: ctx's
 // deadline, cancellation and values, with a hold mark of its own, so that read takes one
@@ -464,9 +439,9 @@ func readSchemaVersion(ctx context.Context, health *pgxpool.Pool) (int, error) {
 // held only while something subscribes to them, the events outbox's listener, the process's shared
 // listener hub (pglisten.Hub, on which the document rooms' room sync and cmd/dispatch's woken
 // background loops are registered, one connection for all of their channels) and the document
-// rooms' NOTIFY sender - and a sixth, the
-// test hooks' (api/test_hooks_fanout.go), under DISPATCH_TEST_HOOKS alone, which production never
-// sets. Each connection is hijacked as soon as it is opened, so it leaves with its caller and the
+// rooms' NOTIFY sender - and a sixth, the test hooks' (api/test_hooks_fanout.go), in
+// dispatchd-test alone, the build with -tags testhooks, which no deployment runs. Each connection
+// is hijacked as soon as it is opened, so it leaves with its caller and the
 // pool holds none between dials: what one bounds is dials in flight, not connections held. A
 // caller redialling while another dials waits that dial out, which is what a loop that dials and
 // then waits for notifications for the life of the process can afford, and what the sender's
@@ -476,7 +451,7 @@ const listenerPoolSize = 1
 // Listener returns one connection of its own for LISTEN, from a one-connection pool opened from the
 // shared pool's configuration and hijacked, so it holds no shared connection. The caller closes it.
 // The events outbox (outbox/lease.go) holds one for the life of the process, as does the test
-// hooks' fan-out (api/test_hooks_fanout.go) under DISPATCH_TEST_HOOKS; the delivery hub
+// hooks' fan-out (api/test_hooks_fanout.go) in dispatchd-test; the delivery hub
 // (api/delivery_live_hub.go) and the event stream relay (api/event_stream_relay.go) each hold one
 // while something subscribes to them, and close it when the last subscriber leaves. A connection
 // of the shared pool held that long would be one fewer for every request, and a LISTEN on a
@@ -827,8 +802,8 @@ func RegistryPoolSize() int32 { return registryPoolSize }
 // outbox's LISTEN is its own rather than a registration on the hub, as the delivery hub's and the
 // relay's are: cmd/dispatch builds the outbox only with NATS, and the LISTEN starts and stops
 // inside outbox.Outbox.Run, while the hub takes no registration once it runs. The test hooks'
-// fan-out (api/test_hooks_fanout.go) holds a sixth under DISPATCH_TEST_HOOKS alone, which
-// production never sets, so it is not counted here.
+// fan-out (api/test_hooks_fanout.go) holds a sixth in dispatchd-test alone, the build with
+// -tags testhooks, which no deployment runs, so it is not counted here.
 const listenerConnections = 5
 
 // ConnectionsPerProcess is the most connections one Dispatch server process opens to Postgres at
@@ -889,16 +864,16 @@ var productionPoolSizes = PoolSizes{
 var minimumPoolSizes = PoolSizes{Shared: 2, Rooms: 1, RoomAppends: 1, Leases: 4, Outbox: 1, Compaction: 1, TextTrees: 1, Horizon: 1}
 
 // testHooksListenerConnections is the listener connection a process holds beyond
-// listenerConnections under DISPATCH_TEST_HOOKS: the test hooks' fan-out
-// (api/test_hooks_fanout.go). No deployment sets the hooks, so ConnectionsPerProcess leaves it out;
-// a connection budget is only ever a test process's, which runs with them, so a budget counts it.
+// listenerConnections in dispatchd-test, the build with -tags testhooks: the test hooks' fan-out
+// (api/test_hooks_fanout.go). No deployment runs that build, so ConnectionsPerProcess leaves it
+// out; a connection budget is only ever a test process's, which runs it, so a budget counts it.
 const testHooksListenerConnections = 1
 
 // ConnectionsPerTestProcess is the most connections one Dispatch process a test starts opens at
 // production's pool sizes: ConnectionsPerProcess and the test hooks' listener
-// (testHooksListenerConnections), which a process started with DISPATCH_TEST_HOOKS=1 holds. For a
-// process started without the hooks it is one more than it opens, an upper bound. It is the
-// smallest connection budget that keeps production's sizes (ScaledPoolSizes).
+// (testHooksListenerConnections), which dispatchd-test holds. For a production build a test starts
+// it is one more than that build opens, an upper bound. It is the smallest connection budget that
+// keeps production's sizes (ScaledPoolSizes).
 const ConnectionsPerTestProcess = ConnectionsPerProcess + testHooksListenerConnections
 
 // unscaledConnections is what a process given a connection budget opens outside PoolSizes,

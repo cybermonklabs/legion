@@ -465,12 +465,13 @@ steps() {
   ls /ms-playwright
 
   # 3. The builds the harness reads: the JavaScript workspace, the server, the contracts and the
-  #    web app. run-server.sh builds ./dispatch-e2e again and the harness runs the connections
-  #    command with `go run`; building both here first leaves their packages in the cache.
+  #    web app. run-server.sh builds ./dispatchd-test, with -tags testhooks, again and the harness
+  #    runs the connections command with `go run`; building both here first leaves their packages
+  #    in the cache.
   phase install "bun install"
   bun install --frozen-lockfile --ignore-scripts
   phase server "go build (packages/envoy)"
-  (cd packages/envoy && go build -o ./dispatch-e2e ./cmd/dispatch && go build -o /dev/null ./internal/dispatch/store/cmd/connections)
+  (cd packages/envoy && go build -tags testhooks -o ./dispatchd-test ./cmd/dispatch && go build -o /dev/null ./internal/dispatch/store/cmd/connections)
   cd packages/dispatch
   phase contracts "build:contracts"
   bun run build:contracts

@@ -155,6 +155,7 @@ go_test(
         "intake_first_connect_test.go",
         "intake_handback_natural_test.go",
         "intake_handback_release_test.go",
+        "intake_handback_settle_hooks_test.go",
         "intake_handback_settle_test.go",
         "intake_handback_unconfirmed_test.go",
         "intake_head_write_test.go",

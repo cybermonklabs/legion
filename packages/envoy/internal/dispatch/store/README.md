@@ -288,7 +288,8 @@ While any of the eleven is missing or not valid, a search of the present answers
 Each process reads the catalog on each search of the present until it reads every index built, and then no more, since nothing drops one at run time.
 A build holds `SHARE UPDATE EXCLUSIVE` on `search_items`, which no read or write waits on and which holds up an autovacuum, an `ANALYZE` and DDL of the table.
 
-For a test, `DISPATCH_TEST_SEARCH_INDEX_BACKGROUND=1` has the boot read the table as past the limit and `DISPATCH_TEST_SEARCH_INDEX_RETRY` shortens the task's minute, both only under `DISPATCH_TEST_HOOKS=1`; the configuration reference describes both settings.
+For a test, `DISPATCH_TEST_SEARCH_INDEX_BACKGROUND=1` has the boot read the table as past the limit and `DISPATCH_TEST_SEARCH_INDEX_RETRY` shortens the task's minute; both belong to `dispatchd-test`, built with `-tags testhooks`, whose `settings` command describes them.
+The production build refuses both settings.
 Open's template of `storetest` and the store package's own head template are built with the indexes, so every database a Go test clones from them holds them, and `dispatch-seed` builds them on its empty database before it seeds, unless `--no-migrate` leaves the schema and its indexes to its caller.
 The local database script refuses a server with `pg_textsearch.compress_segments` on.
 

@@ -3,6 +3,8 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 go_library(
     name = "session",
     srcs = [
+        "bucket_wrap_nohooks.go",
+        "bucket_wrap_testhooks.go",
         "claim.go",
         "delete.go",
         "expiry.go",
@@ -13,6 +15,7 @@ go_library(
         "known_chunks.go",
         "known_jetstream.go",
         "known_principal.go",
+        "nohooks.go",
         "reaper.go",
         "registry.go",
         "session.go",
@@ -71,6 +74,7 @@ go_test(
         "repair_lock_test.go",
         "replicated_conflict_test.go",
         "repository_gap_test.go",
+        "republished_record_hooks_test.go",
         "republished_record_test.go",
         "session_test.go",
         "session_timing_test.go",

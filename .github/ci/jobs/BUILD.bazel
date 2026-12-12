@@ -810,9 +810,9 @@ job_steps_test(
     ],
 )
 
-# envoy-go-build: .github/workflows/ci-job-envoy-go-build.yaml. Its step "Check the OpenAPI
-# document is generated from the route table" runs `openapi --check` of the dispatch binary, which
-# reads the committed entries of the two documents from the checkout; its architecture-check and
+# envoy-go-build: .github/workflows/ci-job-envoy-go-build.yaml. Its OpenAPI checks run
+# `openapi --check` of the production and testhooks binaries, reading the committed entries
+# of the two public documents and the test hooks' document from the checkout; its architecture-check and
 # spec-check steps judge the actions' default directories (.dispatch/architecture and
 # .dispatch/spec); its spec-check guard step reads every regular file under .github/workflows,
 # .github/actions, .github/scripts and scripts (spec-check/guard.go, ciDirs); and its migration lint
@@ -1486,7 +1486,7 @@ job_steps_test(
 
 # dispatch-two-builds' Go step, "Two-build tests of the Dispatch server", which
 # dispatch_two_builds_go gates: its test target is //packages/envoy/cmd/dispatch:dispatch_test
-# (under --config=twobuild), and this target holds the files the step reads beside it:
+# (under --config=twobuild_testhooks), and this target holds the files the step reads beside it:
 # the tagged-test lister, the two builds' script, the service checks, the install the twobuild
 # CLI rows run bun from, and the contracts this tree's dispatch command imports there, so a change
 # to the contracts alone runs the rows that pair the previous build's server with this tree's CLI.

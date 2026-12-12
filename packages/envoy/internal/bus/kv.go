@@ -852,9 +852,7 @@ func RequestOnConnectionWithoutWait[T any](ctx context.Context, client *Client, 
 	if watch.conn == nil {
 		return request(ctx)
 	}
-	if client.beforeRequestSend != nil {
-		client.beforeRequestSend()
-	}
+	client.beforeRequestSendForTest()
 	requestCtx, stopWatching := watch.bound(ctx)
 	defer stopWatching()
 	value, _, err := Bounded(ctx, nil, func() (T, error) { return request(requestCtx) })

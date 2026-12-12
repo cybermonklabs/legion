@@ -49,10 +49,10 @@ func startDispatchEarlyBuilds() func() {
 	receiptSmoke := selectedTopLevel("TestNativeReceiptServerEmissionAndReaderSmoke")
 	var builds []cmdtest.Command
 	if selectedTopLevel("TestAProcessStartedWhileNATSIsDownServesAndConnectsLater") || receiptSmoke {
-		builds = append(builds, cmdtest.StampedCommand("envoy-dispatch-nats-down", natsDownCommit))
+		builds = append(builds, cmdtest.StampedCommand("dispatchd-test-nats-down", natsDownCommit, "-tags=testhooks"))
 	}
 	if selectedTopLevel("TestMergeGroupCancelInTwoDispatchProcesses") {
-		builds = append(builds, cmdtest.StampedCommand("envoy-dispatch-merge-group-cancel", groupCancelCommit))
+		builds = append(builds, cmdtest.StampedCommand("dispatchd-test-merge-group-cancel", groupCancelCommit, "-tags=testhooks"))
 	}
 	if receiptSmoke {
 		builds = append(builds, nativeReceiptReaderCommand())

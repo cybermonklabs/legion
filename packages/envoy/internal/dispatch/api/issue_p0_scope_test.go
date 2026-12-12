@@ -303,17 +303,13 @@ var p0PriorityFilters = map[string]string{
 // openAPIMethods are the keys of an OpenAPI path item that name an operation.
 var openAPIMethods = []string{"get", "put", "post", "delete", "options", "head", "patch", "trace"}
 
-// committedOpenAPIDocuments assembles both versions' committed entries.
+// committedOpenAPIDocuments assembles the two public documents and the test hooks' committed entries.
 func committedOpenAPIDocuments(t *testing.T) map[string]map[string]any {
 	t.Helper()
-	paths := []string{OpenAPIDocumentPath, OpenAPIV2DocumentPath}
+	paths := []string{OpenAPIDocumentPath, OpenAPIV2DocumentPath, OpenAPITestHooksDocumentPath}
 	documents := map[string]map[string]any{}
 	for _, path := range paths {
-		version := apiV1
-		if path == OpenAPIV2DocumentPath {
-			version = apiV2
-		}
-		raw := committedOpenAPIOf(t, version)
+		raw := committedOpenAPIAt(t, path)
 		var document map[string]any
 		if err := json.Unmarshal(raw, &document); err != nil {
 			t.Fatalf("decode %s: %v", path, err)

@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package docs
 
 import (
@@ -21,8 +23,9 @@ import (
 // waiting for the document lock or was closed by the service, what another process's
 // notifications carried to its rooms, when the settlement resumption armed a document's
 // settlement, a room's persistence held back, and an agent's open write parked at a named point.
-// A service built without Deps.TestHooks holds none of this: s.hooks is nil, every seam below is a
-// nil check, and every exported hook answers ErrTestHooksOff.
+// A service built without Deps.TestHooks.Enabled holds none of this: s.hooks is nil, every seam
+// below is a nil check, and every exported hook answers ErrTestHooksOff. The production build
+// (no testhooks tag) declares none of it: its testHooks is empty and every seam does nothing.
 
 var (
 	// ErrTestHooksOff refuses a test hook on a service built without Deps.TestHooks.
@@ -135,14 +138,6 @@ type RelayedAwarenessChanges struct {
 	Expired int64 `json:"expired"`
 }
 
-type awarenessChange int
-
-const (
-	relayedState awarenessChange = iota
-	relayedRemoval
-	ownRemoval
-)
-
 type testHooks struct {
 	mu       sync.Mutex
 	counters map[string]*RoomCounters
@@ -187,7 +182,12 @@ type livePause struct {
 	released chan struct{}
 }
 
-func newTestHooks() *testHooks {
+// newTestHooks is the test hooks' state for a service built with switched: nil, the hooks off,
+// unless switched turns them on (Deps.TestHooks).
+func newTestHooks(switched TestHooks) *testHooks {
+	if !switched.Enabled {
+		return nil
+	}
 	return &testHooks{
 		counters:      make(map[string]*RoomCounters),
 		catchUpCauses: make(map[string]catchUpCause),
@@ -566,6 +566,18 @@ func (h *testHooks) awaitPersistenceHold(ctx context.Context, artifactID string)
 	case <-timer.C:
 	case <-ctx.Done():
 	}
+}
+
+// parkAfterFirstAppend parks the calling write of artifactID at PauseAfterFirstAppend
+// (parkLiveWrite): right after its transaction's first append to the document (applyLive).
+func (h *testHooks) parkAfterFirstAppend(logger *slog.Logger, artifactID string) {
+	h.parkLiveWrite(logger, artifactID, PauseAfterFirstAppend)
+}
+
+// parkAfterCommit parks the calling write of artifactID at PauseAfterCommit (parkLiveWrite): once
+// its transaction has committed, before its publish applies it to the room (publishLiveWrite).
+func (h *testHooks) parkAfterCommit(logger *slog.Logger, artifactID string) {
+	h.parkLiveWrite(logger, artifactID, PauseAfterCommit)
 }
 
 // parkLiveWrite parks the calling write of artifactID at point when a pause is armed there and

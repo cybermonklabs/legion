@@ -2,7 +2,7 @@ name: CI job text-checks
 
 # The steps of `.github/workflows/ci.yaml#text-checks` job, in a file of its own.
 # ci.yaml's job of the same id calls this file, and that caller keeps `needs: changes` and the
-# whole `if:` that decides whether these steps run, so each sub-job's `if:` reads only its unit's
+# whole `if:` that decides whether these steps run, so each sub-job's `if:` reads only its units'
 # presence in `bazel_units`, and the caller's fail-open term, a `changes` whose result is not
 # success, which admits the sub-job; `.github/actions/bazel-test` then runs the configured plan's
 # labels, or fails when `changes` wrote no plan
@@ -42,8 +42,8 @@ name: CI job text-checks
 # file inputs, including files named in a target's data, so a change to one of them reaches the
 # test and changes its inputs, and Bazel runs it rather than reuse a cached pass.
 #
-# The job's checks run at the same time: each is a target of the one unit, and bazel test runs the
-# reached targets beside each other, so no step here queues through .github/scripts/harness-pool.sh
+# The job's checks run as two units, so only envoy's selects testhooks, and bazel test runs each
+# unit's reached targets beside each other. No step queues through .github/scripts/harness-pool.sh
 # (.github/ci-notes/ci-job-text-checks.md#why-no-step-of-the-job-runs-in-the-harness-pool).
 #
 # setup-bazel restores the repository cache ci-caches.yaml's bazel-repository job fills and the disk
@@ -93,7 +93,7 @@ env:
 jobs:
   text-checks:
     name: text-checks-share
-    if: fromJSON(inputs.ci-ok-changes || '{}').result != 'success' || fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['text-checks']['text-checks'] != null
+    if: fromJSON(inputs.ci-ok-changes || '{}').result != 'success' || fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['text-checks']['text-checks'] != null || fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['text-checks']['envoy'] != null
     runs-on: ubuntu-24.04-arm
     # The job took 377 s and the repository walks, run apart under --config=race (which this job
     # does not use), 264 s; one runner of both stays well inside 15 minutes.
@@ -101,6 +101,8 @@ jobs:
     env:
       JOB_TIMEOUT_MINUTES: 15 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
       CONFIGURED_GROUP: text-checks/text-checks
+      # Only the envoy module's tests get testhooks; the other modules link production.
+      CONFIGURED_GROUP_2: text-checks/envoy
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -180,9 +182,10 @@ jobs:
         run: |
           base=$(.github/scripts/edited-migrations-base.sh --require-ancestor)
           git update-ref refs/remotes/origin/main "$base"
-      # Runs the reached targets of internal/textcheck (envoy, envoy/infra, daemon), tools/...,
-      # the Dispatch API's static source guards, the supervise table's two pure pins, and the
-      # whole-tree tests the header names.
+      # Runs the reached targets of the unit text-checks: internal/textcheck (envoy/infra, daemon),
+      # tools/..., the supervise table's two pure pins, and the whole-tree tests the header names.
+      # A step reads its unit's reach from the plan alone: a unit the plan did not reach runs no
+      # target, so the job's `if:` is the only gate either step needs.
       - name: Run the reached text checks with Bazel
         uses: ./.github/actions/bazel-test
         with:
@@ -190,6 +193,15 @@ jobs:
           job: text-checks
           changes: ${{ inputs.ci-ok-changes }}
           unit: text-checks
+      # The unit envoy, whose catalog entry selects testhooks: envoy's internal/textcheck and the
+      # Dispatch API's static source guards and repository walk.
+      - name: Run the reached envoy text checks with Bazel
+        uses: ./.github/actions/bazel-test
+        with:
+          workflow: ${{ job.workflow_file_path }}
+          job: text-checks
+          changes: ${{ inputs.ci-ok-changes }}
+          unit: envoy
       - name: Report ci-ok when this job decides a merge-group run
         if: always()
         uses: ./.github/actions/ci-ok-report

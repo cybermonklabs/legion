@@ -50,6 +50,42 @@ func TestTaggedFilterSelectsBareTagTestsAcrossDirectories(t *testing.T) {
 	}
 }
 
+func TestTaggedFilterReadsTheTagJoinedWithTheBaseTagAsTheTags(t *testing.T) {
+	root := t.TempDir()
+	writeTaggedFile(t, filepath.Join(root, "pkg", "joined", "bare_test.go"), "memory", "func TestOfTheBareTag(t *testing.T) {}")
+	writeTaggedFile(t, filepath.Join(root, "pkg", "joined", "after_test.go"), "memory && testhooks", "func TestOfTheTagFirst(t *testing.T) {}")
+	writeTaggedFile(t, filepath.Join(root, "pkg", "joined", "before_test.go"), "testhooks&&memory", "func TestOfTheBaseTagFirst(t *testing.T) {}")
+	writeTaggedFile(t, filepath.Join(root, "pkg", "joined", "base_test.go"), "testhooks", "func TestOfTheBaseTagAlone(t *testing.T) {}")
+	writeTaggedFile(t, filepath.Join(root, "pkg", "alone", "joined_test.go"), "testhooks && memory", "func TestOfTheJoinedLineAlone(t *testing.T) {}")
+
+	got, err := TaggedFilter(root, "memory", []string{"//pkg/joined:joined_test", "//pkg/alone:alone_test"})
+	if err != nil {
+		t.Fatalf("TaggedFilter failed: %v", err)
+	}
+	if want := "^(TestOfTheBareTag|TestOfTheBaseTagFirst|TestOfTheTagFirst)$,^(TestOfTheJoinedLineAlone)$"; got != want {
+		t.Fatalf("TaggedFilter = %q, want %q", got, want)
+	}
+}
+
+func TestTaggedFilterRefusesOtherShapesThatJoinTheBaseTag(t *testing.T) {
+	for _, shape := range []string{"memory || testhooks", "testhooks || memory", "!memory && testhooks",
+		"memory && !testhooks", "memory && testhooks && linux", "(memory && testhooks)"} {
+		root := t.TempDir()
+		writeTaggedFile(t, filepath.Join(root, "pkg", "shape", "ok_test.go"), "memory", "func TestOK(t *testing.T) {}")
+		writeTaggedFile(t, filepath.Join(root, "pkg", "shape", "bad_test.go"), shape, "func TestBad(t *testing.T) {}")
+		if _, err := TaggedFilter(root, "memory", []string{"//pkg/shape:shape_test"}); err == nil || !strings.Contains(err.Error(), shape) {
+			t.Fatalf("constraint %q = %v, want refusal naming constraint", shape, err)
+		}
+	}
+	// The base tag asked for by name reads no joined line as its own.
+	root := t.TempDir()
+	writeTaggedFile(t, filepath.Join(root, "pkg", "base", "base_test.go"), "testhooks", "func TestOfTheBaseTagAlone(t *testing.T) {}")
+	writeTaggedFile(t, filepath.Join(root, "pkg", "base", "joined_test.go"), "memory && testhooks", "func TestOfTheTag(t *testing.T) {}")
+	if _, err := TaggedFilter(root, "testhooks", []string{"//pkg/base:base_test"}); err == nil || !strings.Contains(err.Error(), "memory && testhooks") {
+		t.Fatalf("base tag = %v, want refusal naming the joined constraint", err)
+	}
+}
+
 func TestTaggedFilterRefusesCompoundConstraintsAndUnsupportedPatterns(t *testing.T) {
 	root := t.TempDir()
 	writeTaggedFile(t, filepath.Join(root, "pkg", "compound", "ok_test.go"), "multiprocess", "func TestOK(t *testing.T) {}")

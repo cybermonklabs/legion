@@ -30,7 +30,7 @@
       "architecture": "arm64",
       "execution": "bazel",
       "command": "test",
-      "flags": ["--config=multiprocess", "--test_timeout=1200"],
+      "flags": ["--config=multiprocess_testhooks", "--test_timeout=1200"],
       "tag": "multiprocess",
       "executor": {
         "workflow": ".github/workflows/ci-job-broker-multiprocess.yaml",
@@ -622,7 +622,7 @@
       "architecture": "arm64",
       "execution": "bazel",
       "command": "test",
-      "flags": ["--config=memory", "--test_timeout=2400"],
+      "flags": ["--config=memory_testhooks", "--test_timeout=2400"],
       "tag": "memory",
       "executor": {
         "workflow": ".github/workflows/ci-job-dispatch-memory.yaml",
@@ -644,7 +644,7 @@
       "execution": "bazel",
       "command": "test",
       "flags": [
-        "--config=memory",
+        "--config=memory_testhooks",
         "--test_timeout=3600",
         "--local_test_jobs=1",
         "--test_env=DISPATCH_TEST_DATABASE_URL"
@@ -672,7 +672,7 @@
       "architecture": "arm64",
       "execution": "bazel",
       "command": "test",
-      "flags": ["--config=multiprocess", "--test_timeout=1200"],
+      "flags": ["--config=multiprocess_testhooks", "--test_timeout=1200"],
       "tag": "multiprocess",
       "executor": {
         "workflow": ".github/workflows/ci-job-dispatch-multiprocess.yaml",
@@ -729,6 +729,7 @@
       "execution": "bazel",
       "command": "test",
       "flags": [
+        "--config=testhooks",
         "--test_timeout=1800",
         "--test_env=PREVIOUS_COMMIT",
         "--test_env=DISPATCH_PREVIOUS_BUILD",
@@ -759,7 +760,7 @@
       "execution": "bazel",
       "command": "test",
       "flags": [
-        "--config=twobuild",
+        "--config=twobuild_testhooks",
         "--test_timeout=1800",
         "--test_env=DISPATCH_PREVIOUS_BUILD",
         "--test_env=DISPATCH_FIRST_ROLLOUT_BUILD"
@@ -788,7 +789,7 @@
       "execution": "bazel",
       "command": "test",
       "flags": [
-        "--config=twobuild",
+        "--config=twobuild_testhooks",
         "--test_filter=^TestThePreviousBuildsBootWaitsForAWriteInFlightAndItsWriteIsKept$",
         "--test_timeout=1800",
         "--test_env=DISPATCH_PREVIOUS_BUILD"
@@ -813,7 +814,7 @@
       "execution": "bazel",
       "command": "test",
       "flags": [
-        "--config=basebuild",
+        "--config=basebuild_testhooks",
         "--test_filter=^TestNoReadReachesTheDecisionsDocument$",
         "--test_timeout=1800"
       ],
@@ -836,7 +837,11 @@
       "architecture": "x86-64",
       "execution": "bazel",
       "command": "test",
-      "flags": ["--config=twobuild", "--test_timeout=1800", "--test_env=DISPATCH_PREVIOUS_BUILD"],
+      "flags": [
+        "--config=twobuild_testhooks",
+        "--test_timeout=1800",
+        "--test_env=DISPATCH_PREVIOUS_BUILD"
+      ],
       "tag": "twobuild",
       "executor": {
         "workflow": ".github/workflows/ci-job-dispatch-two-builds.yaml",
@@ -912,7 +917,7 @@
       "architecture": "x86-64",
       "execution": "bazel",
       "command": "test",
-      "flags": [],
+      "flags": ["--config=testhooks"],
       "executor": {
         "workflow": ".github/workflows/docs-site.yaml",
         "job": "build",
@@ -932,7 +937,7 @@
       "architecture": "x86-64",
       "execution": "bazel",
       "command": "test",
-      "flags": ["--test_env=HOME", "--test_env=DATABASE_URL"],
+      "flags": ["--config=testhooks", "--test_env=HOME", "--test_env=DATABASE_URL"],
       "executor": {
         "workflow": ".github/workflows/docs-site.yaml",
         "job": "build",
@@ -947,7 +952,7 @@
       "architecture": "arm64",
       "execution": "bazel",
       "command": "test",
-      "flags": [],
+      "flags": ["--config=testhooks"],
       "executor": {
         "workflow": ".github/workflows/ci-job-envoy-client.yaml",
         "job": "envoy-client",
@@ -995,13 +1000,13 @@
       "architecture": "arm64",
       "execution": "bazel",
       "command": "test",
-      "flags": ["--test_timeout=600"],
+      "flags": ["--config=testhooks", "--test_timeout=600"],
       "run_under": ".github/scripts/go-cpu-exec.py",
       "executor": {
         "workflow": ".github/workflows/ci-job-envoy-go.yaml",
         "job": "envoy-go-alone",
         "matrix": [{}],
-        "deadline_minutes": 195,
+        "deadline_minutes": 215,
         "runner": "ubuntu-24.04-arm"
       },
       "pattern_sets": [
@@ -1031,12 +1036,30 @@
       ]
     },
     {
+      "name": "envoy-go-production",
+      "architecture": "arm64",
+      "execution": "bazel",
+      "command": "test",
+      "flags": ["--test_timeout=1200"],
+      "run_under": ".github/scripts/go-cpu-exec.py",
+      "executor": {
+        "workflow": ".github/workflows/ci-job-envoy-go.yaml",
+        "job": "envoy-go-alone",
+        "matrix": [{}],
+        "deadline_minutes": 215,
+        "runner": "ubuntu-24.04-arm"
+      },
+      "pattern_sets": [
+        { "from": "envoy-go/production", "patterns": ["//packages/envoy:production_tests"] }
+      ]
+    },
+    {
       "name": "envoy-go-natslive",
       "architecture": "arm64",
       "execution": "bazel",
       "command": "test",
       "flags": [
-        "--config=natslive",
+        "--config=natslive_testhooks",
         "--test_timeout=600",
         "--test_env=TESTCONTAINERS_RYUK_DISABLED"
       ],
@@ -1067,7 +1090,7 @@
       "architecture": "arm64",
       "execution": "bazel",
       "command": "test",
-      "flags": ["--test_timeout=360"],
+      "flags": ["--config=testhooks", "--test_timeout=360"],
       "run_under": ".github/scripts/go-cpu-exec.py",
       "executor": {
         "workflow": ".github/workflows/ci-job-envoy-go.yaml",
@@ -1092,6 +1115,7 @@
       "execution": "bazel",
       "command": "test",
       "flags": [
+        "--config=testhooks",
         "--test_timeout=480",
         "--test_env=DISPATCH_PG_STAT_DATABASE_URL=postgres://postgres:ci@localhost:5433/postgres?sslmode=disable"
       ],
@@ -1120,7 +1144,7 @@
       "architecture": "arm64",
       "execution": "bazel",
       "command": "test",
-      "flags": ["--test_timeout=900"],
+      "flags": ["--config=testhooks", "--test_timeout=900"],
       "run_under": ".github/scripts/go-cpu-exec.py",
       "executor": {
         "workflow": ".github/workflows/ci-job-envoy-go.yaml",
@@ -1151,7 +1175,7 @@
       "architecture": "x86-64",
       "execution": "bazel",
       "command": "test",
-      "flags": ["--test_timeout=600"],
+      "flags": ["--config=testhooks", "--test_timeout=600"],
       "executor": {
         "workflow": ".github/workflows/ci-job-envoy-go-build.yaml",
         "job": "envoy-go-build",
@@ -1213,16 +1237,36 @@
       ]
     },
     {
-      "name": "envoy-go-build-vet-darwin",
+      "name": "envoy-go-build-production-vet",
       "architecture": "x86-64",
       "execution": "bazel",
       "command": "test",
       "flags": ["--test_timeout=1800"],
       "executor": {
         "workflow": ".github/workflows/ci-job-envoy-go-build.yaml",
-        "job": "envoy-go-build",
+        "job": "envoy-go-build-production-vet",
         "matrix": [{}],
-        "deadline_minutes": 24,
+        "deadline_minutes": 15,
+        "runner": "ubuntu-24.04"
+      },
+      "pattern_sets": [
+        {
+          "from": "envoy-go-build/production-vet",
+          "patterns": ["//packages/envoy:go_vet_production"]
+        }
+      ]
+    },
+    {
+      "name": "envoy-go-build-vet-darwin",
+      "architecture": "x86-64",
+      "execution": "bazel",
+      "command": "test",
+      "flags": ["--config=testhooks", "--test_timeout=1800"],
+      "executor": {
+        "workflow": ".github/workflows/ci-job-envoy-go-build.yaml",
+        "job": "envoy-go-build-vet-darwin",
+        "matrix": [{}],
+        "deadline_minutes": 15,
         "runner": "ubuntu-24.04"
       },
       "pattern_sets": [
@@ -1234,7 +1278,7 @@
       "architecture": "x86-64",
       "execution": "bazel",
       "command": "test",
-      "flags": ["--test_timeout=900"],
+      "flags": ["--config=testhooks", "--test_timeout=900"],
       "executor": {
         "workflow": ".github/workflows/ci-job-envoy-go-checks.yaml",
         "job": "envoy-go-checks",
@@ -1275,7 +1319,7 @@
       "architecture": "x86-64",
       "execution": "bazel",
       "command": "test",
-      "flags": ["--test_timeout=2400"],
+      "flags": ["--config=testhooks", "--test_timeout=2400"],
       "executor": {
         "workflow": ".github/workflows/ci-job-envoy-go-claim-model.yaml",
         "job": "envoy-go-claim-model",
@@ -1298,7 +1342,7 @@
       "architecture": "arm64",
       "execution": "bazel",
       "command": "test",
-      "flags": ["--test_timeout=900", "--test_env=GO_TEST_TIMEOUT=10m"],
+      "flags": ["--config=testhooks", "--test_timeout=900", "--test_env=GO_TEST_TIMEOUT=10m"],
       "executor": {
         "workflow": ".github/workflows/ci-job-envoy-go-race.yaml",
         "job": "envoy-go-race-forced-order",
@@ -1324,7 +1368,7 @@
       "execution": "bazel",
       "command": "test",
       "startup_flags": ["--host_jvm_args=-Xmx1g"],
-      "flags": ["--config=race", "--test_timeout=1800"],
+      "flags": ["--config=testhooks", "--config=race", "--test_timeout=1800"],
       "executor": {
         "workflow": ".github/workflows/ci-job-envoy-go-race.yaml",
         "job": "envoy-go-race-legs",
@@ -1349,7 +1393,7 @@
       "execution": "bazel",
       "command": "test",
       "startup_flags": ["--host_jvm_args=-Xmx1g"],
-      "flags": ["--config=race", "--test_timeout=1800"],
+      "flags": ["--config=testhooks", "--config=race", "--test_timeout=1800"],
       "executor": {
         "workflow": ".github/workflows/ci-job-envoy-go-race.yaml",
         "job": "envoy-go-race-packages",
@@ -1384,7 +1428,7 @@
       "execution": "bazel",
       "command": "test",
       "startup_flags": ["--host_jvm_args=-Xmx1g"],
-      "flags": ["--config=race", "--test_timeout=1800"],
+      "flags": ["--config=testhooks", "--config=race", "--test_timeout=1800"],
       "executor": {
         "workflow": ".github/workflows/ci-job-envoy-go-race.yaml",
         "job": "envoy-go-race-store",
@@ -1408,7 +1452,7 @@
       "execution": "bazel",
       "command": "test",
       "startup_flags": ["--host_jvm_args=-Xmx1g"],
-      "flags": ["--config=race", "--test_timeout=4200"],
+      "flags": ["--config=testhooks", "--config=race", "--test_timeout=4200"],
       "executor": {
         "workflow": ".github/workflows/ci-job-envoy-go-race-api.yaml",
         "job": "envoy-go-race-api-legs",
@@ -1490,7 +1534,7 @@
       "architecture": "arm64",
       "execution": "bazel",
       "command": "test",
-      "flags": [],
+      "flags": ["--config=testhooks"],
       "executor": {
         "workflow": ".github/workflows/ci-job-envoy-e2e-local.yaml",
         "job": "envoy-refill",
@@ -1556,6 +1600,26 @@
       ]
     },
     {
+      "name": "envoy-smoke-dispatchd-test-image",
+      "architecture": "x86-64",
+      "execution": "bazel",
+      "command": "test",
+      "flags": ["--config=testhooks", "--test_timeout=1200", "--test_env=DISPATCHD_TEST_IMAGE"],
+      "executor": {
+        "workflow": ".github/workflows/ci-job-envoy-smoke.yaml",
+        "job": "envoy-smoke",
+        "matrix": [{}],
+        "deadline_minutes": 20,
+        "runner": "ubuntu-24.04"
+      },
+      "pattern_sets": [
+        {
+          "from": "envoy-smoke/dispatchd-test-image",
+          "patterns": ["//packages/envoy:dispatchd_test_image"]
+        }
+      ]
+    },
+    {
       "name": "envoy-smoke-heldport-image",
       "architecture": "x86-64",
       "execution": "bazel",
@@ -1609,7 +1673,7 @@
       "execution": "bazel",
       "command": "test",
       "flags": [
-        "--config=smoke",
+        "--config=smoke_testhooks",
         "--test_arg=-test.v",
         "--test_timeout=300",
         "--test_env=ENVOY_SMOKE_IMAGE",
@@ -1631,7 +1695,7 @@
       "architecture": "x86-64",
       "execution": "bazel",
       "command": "test",
-      "flags": ["--test_timeout=1200", "--test_env=ENVOY_SMOKE_IMAGE"],
+      "flags": ["--config=testhooks", "--test_timeout=1200", "--test_env=ENVOY_SMOKE_IMAGE"],
       "executor": {
         "workflow": ".github/workflows/ci-job-envoy-smoke.yaml",
         "job": "envoy-smoke",
@@ -1701,7 +1765,7 @@
       "architecture": "arm64",
       "execution": "bazel",
       "command": "test",
-      "flags": ["--config=serverchange", "--test_timeout=900"],
+      "flags": ["--config=serverchange_testhooks", "--test_timeout=900"],
       "tag": "serverchange",
       "executor": {
         "workflow": ".github/workflows/ci-job-listener-server-change.yaml",
@@ -1725,7 +1789,7 @@
       "architecture": "x86-64",
       "execution": "bazel",
       "command": "test",
-      "flags": ["--test_env=MERGE_WINDOW_IMAGE"],
+      "flags": ["--config=testhooks", "--test_env=MERGE_WINDOW_IMAGE"],
       "executor": {
         "workflow": ".github/workflows/ci-job-merge-window-image.yaml",
         "job": "merge-window-image",
@@ -1797,7 +1861,11 @@
       "architecture": "x86-64",
       "execution": "bazel",
       "command": "test",
-      "flags": ["--test_env=LEGION_E2E_DISPATCH_STACK", "--test_env=DISPATCH_TEST_DATABASE_URL"],
+      "flags": [
+        "--config=testhooks",
+        "--test_env=LEGION_E2E_DISPATCH_STACK",
+        "--test_env=DISPATCH_TEST_DATABASE_URL"
+      ],
       "executor": {
         "workflow": ".github/workflows/ci-job-pi-legion.yaml",
         "job": "pi-legion",
@@ -2025,20 +2093,41 @@
         {
           "from": "text-checks/text-checks",
           "patterns": [
-            "//packages/envoy/internal/textcheck:textcheck_test",
-            "//packages/envoy/internal/textcheck:textcheck_go_list_test",
-            "//packages/envoy/internal/textcheck:textcheck_packages_walk_test",
             "//packages/envoy/infra/internal/textcheck:textcheck_test",
             "//packages/daemon/internal/textcheck:textcheck_test",
             "//packages/daemon/internal/textcheck:textcheck_go_list_test",
             "//packages/daemon/internal/textcheck:textcheck_claims_walk_test",
             "//packages/daemon/internal/textcheck:textcheck_repository_walk_test",
             "//tools/...",
-            "//packages/envoy/internal/dispatch/api:api_source_guards_test",
-            "//packages/envoy/internal/dispatch/api:api_repository_walk_test",
             "//packages/daemon/internal/supervise:supervise_table_pins_test",
             "//packages/daemon/internal/api:api_census_test",
             "//.github/ci/jobs:text-checks_steps"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "text-checks-envoy",
+      "architecture": "arm64",
+      "execution": "bazel",
+      "command": "test",
+      "flags": ["--config=testhooks", "--test_timeout=900"],
+      "executor": {
+        "workflow": ".github/workflows/ci-job-text-checks.yaml",
+        "job": "text-checks",
+        "matrix": [{}],
+        "deadline_minutes": 15,
+        "runner": "ubuntu-24.04-arm"
+      },
+      "pattern_sets": [
+        {
+          "from": "text-checks/envoy",
+          "patterns": [
+            "//packages/envoy/internal/textcheck:textcheck_test",
+            "//packages/envoy/internal/textcheck:textcheck_go_list_test",
+            "//packages/envoy/internal/textcheck:textcheck_packages_walk_test",
+            "//packages/envoy/internal/dispatch/api:api_source_guards_test",
+            "//packages/envoy/internal/dispatch/api:api_repository_walk_test"
           ]
         }
       ]

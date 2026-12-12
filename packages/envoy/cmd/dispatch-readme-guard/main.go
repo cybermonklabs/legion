@@ -3,6 +3,7 @@
 package main
 
 import (
+	"bufio"
 	"bytes"
 	"encoding/json"
 	"errors"
@@ -12,11 +13,15 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strings"
+
+	"github.com/sjawhar/envoy/internal/dispatch/openapifiles"
 )
 
 const readme = "packages/envoy/cmd/dispatch/README.md"
+const testHooksDocument = "packages/contracts/schemas/dispatch-openapi-test-hooks.json"
 
 const (
 	kindSetting     = "setting"
@@ -25,7 +30,7 @@ const (
 )
 
 type commandRunner func(dir, name string, args ...string) (stdout []byte, stderr string, exit int)
-type binaryBuilder func(root, base, tmp string, command commandRunner) error
+type binaryBuilder func(root, base, tmp string, command commandRunner) (cleanup func() error, err error)
 
 func main() {
 	os.Exit(run(os.Args[1:], os.Stdout, os.Stderr, execute, buildDispatchBinaries))
@@ -88,15 +93,19 @@ func check(base string, stdout io.Writer, command commandRunner, build binaryBui
 			err = errors.Join(err, fmt.Errorf("remove the build directory: %w", removeErr))
 		}
 	}()
-	if err := build(root, commit, tmp, command); err != nil {
-		return nil, err
+	cleanup, err := build(root, commit, tmp, command)
+	if cleanup != nil {
+		defer func() { err = errors.Join(err, cleanup()) }()
 	}
-
-	before, compareMounted, err := readIdentities("base", filepath.Join(tmp, "base"), command)
 	if err != nil {
 		return nil, err
 	}
-	after, _, err := readIdentities("head", filepath.Join(tmp, "head"), command)
+
+	before, compareMounted, err := readIdentities("base", filepath.Join(tmp, "base"), filepath.Join(tmp, "worktree"), command)
+	if err != nil {
+		return nil, err
+	}
+	after, _, err := readIdentities("head", filepath.Join(tmp, "head"), root, command)
 	if err != nil {
 		return nil, err
 	}
@@ -116,26 +125,86 @@ func check(base string, stdout io.Writer, command commandRunner, build binaryBui
 	return added, nil
 }
 
-func buildDispatchBinaries(root, base, tmp string, command commandRunner) (err error) {
+func buildDispatchBinaries(root, base, tmp string, command commandRunner) (func() error, error) {
 	worktree := filepath.Join(tmp, "worktree")
 	_, detail, code := command("", "git", "-C", root, "worktree", "add", "--detach", worktree, base)
-	defer func() {
+	// The caller keeps the worktree until its hook entries have been read.
+	cleanup := func() error {
 		_, removeDetail, removeCode := command("", "git", "-C", root, "worktree", "remove", "--force", worktree)
 		// A failed add may never have registered the worktree. Keep its error.
 		if code == 0 && removeCode != 0 {
-			err = errors.Join(err, commandError("remove the base worktree", removeDetail, removeCode))
+			return commandError("remove the base worktree", removeDetail, removeCode)
 		}
-	}()
+		return nil
+	}
 	if code != 0 {
-		return commandError("check out base commit "+base, detail, code)
+		return cleanup, commandError("check out base commit "+base, detail, code)
 	}
 	for _, side := range []struct{ name, tree string }{{"base", worktree}, {"head", root}} {
-		_, detail, code := command(filepath.Join(side.tree, "packages/envoy"), "go", "build", "-o", filepath.Join(tmp, side.name), "./cmd/dispatch")
+		tagged, err := treeHoldsTestHooks(side.tree)
+		if err != nil {
+			return cleanup, fmt.Errorf("read %s build constraints: %w", side.name, err)
+		}
+		args := []string{"build"}
+		if tagged {
+			args = append(args, "-tags", "testhooks")
+		}
+		args = append(args, "-o", filepath.Join(tmp, side.name), "./cmd/dispatch")
+		_, detail, code := command(filepath.Join(side.tree, "packages/envoy"), "go", args...)
 		if code != 0 {
-			return commandError("build "+side.name+" envoy-dispatch", detail, code)
+			return cleanup, commandError("build "+side.name+" envoy-dispatch", detail, code)
 		}
 	}
-	return nil
+	return cleanup, nil
+}
+
+var testHooksBuildLine = regexp.MustCompile(`^//go:build (.*[^[:alnum:]_.])?testhooks([^[:alnum:]_.]|$)`)
+
+// treeHoldsTestHooks uses the tag rule in packages/envoy/scripts/build-dispatch-build.sh.
+// Build constraints end at the package clause, so the rest of each file is not read.
+func treeHoldsTestHooks(tree string) (bool, error) {
+	directory := filepath.Join(tree, "packages/envoy/cmd/dispatch")
+	entries, err := os.ReadDir(directory)
+	if err != nil {
+		return false, err
+	}
+	files := 0
+	for _, entry := range entries {
+		if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".go") {
+			continue
+		}
+		files++
+		tagged, err := fileHoldsTestHooks(filepath.Join(directory, entry.Name()))
+		if err != nil || tagged {
+			return tagged, err
+		}
+	}
+	if files == 0 {
+		return false, fmt.Errorf("%s has no Go files", directory)
+	}
+	return false, nil
+}
+
+func fileHoldsTestHooks(path string) (bool, error) {
+	file, err := os.Open(path)
+	if err != nil {
+		return false, err
+	}
+	defer file.Close()
+	scanner := bufio.NewScanner(file)
+	for scanner.Scan() {
+		line := scanner.Text()
+		if strings.HasPrefix(line, "package ") {
+			break
+		}
+		if testHooksBuildLine.MatchString(line) {
+			return true, nil
+		}
+	}
+	if err := scanner.Err(); err != nil {
+		return false, fmt.Errorf("read %s: %w", path, err)
+	}
+	return false, nil
 }
 
 // An identity holds only the columns used to compare a row, not its description
@@ -158,7 +227,11 @@ type ignoredJSON struct{}
 
 func (*ignoredJSON) UnmarshalJSON([]byte) error { return nil }
 
-func readIdentities(side, bin string, command commandRunner) (map[identity]struct{}, bool, error) {
+type routeTable struct {
+	Paths map[string]map[string]ignoredJSON `json:"paths"`
+}
+
+func readIdentities(side, bin, tree string, command commandRunner) (map[identity]struct{}, bool, error) {
 	ids := make(map[identity]struct{})
 	var settings struct {
 		Settings []struct{ Name string } `json:"settings"`
@@ -178,9 +251,7 @@ func readIdentities(side, bin string, command commandRunner) (map[identity]struc
 	}
 
 	for _, version := range []string{"1", "2"} {
-		var routes struct {
-			Paths map[string]map[string]ignoredJSON `json:"paths"`
-		}
+		var routes routeTable
 		label := side + " openapi --version " + version
 		out, detail, code := command("", bin, "openapi", "--version", version, "--out", "-")
 		if err := decodeTable(&routes, label, out, detail, code); err != nil {
@@ -189,17 +260,14 @@ func readIdentities(side, bin string, command commandRunner) (map[identity]struc
 		before := len(ids)
 		scope := "v" + version
 		for path, item := range routes.Paths {
-			for key := range item {
-				method := strings.ToLower(key)
-				switch method {
-				case "get", "put", "post", "delete", "options", "head", "patch", "trace":
-					ids[identity{kind: kindRoute, scope: scope, method: strings.ToUpper(method), path: path}] = struct{}{}
-				}
-			}
+			addRouteIdentities(ids, scope, path, item)
 		}
 		if len(ids) == before {
 			return nil, false, fmt.Errorf("%s printed no rows", label)
 		}
+	}
+	if err := readTestHookIdentities(side, tree, ids); err != nil {
+		return nil, false, err
 	}
 
 	var mounts struct {
@@ -222,6 +290,50 @@ func readIdentities(side, bin string, command commandRunner) (map[identity]struc
 		ids[identity{kind: kindMountedPath, scope: row.Mux, method: row.Method, path: row.Pattern}] = struct{}{}
 	}
 	return ids, true, nil
+}
+
+// Both documents use the same method filter and identity columns, so moving a
+// hook out of the public document does not count as adding a route.
+func addRouteIdentities(ids map[identity]struct{}, scope, path string, item map[string]ignoredJSON) {
+	for key := range item {
+		method := strings.ToLower(key)
+		switch method {
+		case "get", "put", "post", "delete", "options", "head", "patch", "trace":
+			ids[identity{kind: kindRoute, scope: scope, method: strings.ToUpper(method), path: path}] = struct{}{}
+		}
+	}
+}
+
+func readTestHookIdentities(side, tree string, ids map[identity]struct{}) error {
+	path := filepath.Join(tree, testHooksDocument)
+	// Only a missing entry directory means this tree has no hooks document.
+	// A present but incomplete document must still fail the check.
+	if _, err := os.Stat(openapifiles.Directory(path)); errors.Is(err, os.ErrNotExist) {
+		return nil
+	} else if err != nil {
+		return fmt.Errorf("read %s test-hook OpenAPI entries: %w", side, err)
+	}
+	out, err := openapifiles.Read(path)
+	if err != nil {
+		return fmt.Errorf("read %s test-hook OpenAPI entries: %w", side, err)
+	}
+	var routes routeTable
+	if err := json.Unmarshal(out, &routes); err != nil {
+		return fmt.Errorf("read %s test-hook OpenAPI JSON: %w", side, err)
+	}
+	for path, item := range routes.Paths {
+		var scope string
+		switch {
+		case path == "/api/v1" || strings.HasPrefix(path, "/api/v1/"):
+			scope = "v1"
+		case path == "/api/v2" || strings.HasPrefix(path, "/api/v2/"):
+			scope = "v2"
+		default:
+			continue
+		}
+		addRouteIdentities(ids, scope, path, item)
+	}
+	return nil
 }
 
 func decodeTable(dst any, label string, out []byte, detail string, code int) error {

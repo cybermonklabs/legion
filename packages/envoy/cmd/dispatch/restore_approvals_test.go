@@ -611,7 +611,7 @@ func TestTheRestoreCarriesOrSupersedesTheApprovalOfBothDocuments(t *testing.T) {
 	}
 
 	current := builds.start(t, headBuild, databaseURL, dispatchOptions{SettleDelay: oneAnswerSettleDelay,
-		Env: map[string]string{"DISPATCH_TEST_HOOKS": "1", "DISPATCH_TEST_HOLD_DECISIONS_STEP": "1"}})
+		Env: map[string]string{"DISPATCH_TEST_HOLD_DECISIONS_STEP": "1"}})
 
 	// The copy in spec C, read from the ask the fixture made it of: every version the restore wrote
 	// of spec C holds the block copyBlock with copied_from naming that ask, copied_from_document

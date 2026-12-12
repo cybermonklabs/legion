@@ -17,6 +17,7 @@ go_library(
 go_test(
     name = "dashboard_test",
     srcs = [
+        "dashboard_hooks_test.go",
         "dashboard_test.go",
         "log_restore_test.go",
         "two_builds_test.go",
@@ -26,7 +27,6 @@ go_test(
     # input of the test's action holds that server's state, so no pass of it is reused.
     tags = ["external"],  # keep
     deps = [
-        "//packages/envoy/internal/dispatch/api",
         "//packages/envoy/internal/dispatch/auth",
         "//packages/envoy/internal/dispatch/docs",
         "//packages/envoy/internal/dispatch/events",

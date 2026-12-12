@@ -78,6 +78,7 @@ filegroup(
     srcs = glob([
         "schemas/dispatch-openapi/**",
         "schemas/dispatch-openapi-v2/**",
+        "schemas/dispatch-openapi-test-hooks/**",
     ]) + [
         "scripts/gen-api.ts",
         "scripts/openapi-files.ts",
@@ -674,9 +675,9 @@ filegroup(
 )
 
 # Files the tests of other packages read, each named in the data of that test, and the step
-# target of //.github/ci/jobs whose job's openapi --check step reads the committed entries of both
-# documents (envoy-go-build_steps) and that step's own target
-# (//packages/envoy/cmd/dispatch:openapi_check).
+# target of //.github/ci/jobs whose job's openapi --check steps read the committed entries of
+# all three documents: public v1, public v2 and test hooks (envoy-go-build_steps), and the target
+# of one of those checks (//packages/envoy/cmd/dispatch:openapi_check).
 # keep
 filegroup(
     name = "files_schemas_dispatch_openapiany_all",

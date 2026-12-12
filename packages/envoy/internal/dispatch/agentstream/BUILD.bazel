@@ -18,7 +18,10 @@ go_library(
 
 go_test(
     name = "agentstream_test",
-    srcs = ["agentstream_test.go"],
+    srcs = [
+        "agentstream_test.go",
+        "memory_testhooks_test.go",
+    ],
     data = [
         "//packages/contracts:fixtures/agent-stream-stop.json",  # keep
     ],

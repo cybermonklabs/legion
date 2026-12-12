@@ -4,6 +4,7 @@ go_library(
     name = "apicode",
     srcs = [
         "codes.go",
+        "codes_testhooks.go",
         "conditions.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/api/apicode",
@@ -13,6 +14,9 @@ go_library(
 
 go_test(
     name = "apicode_test",
-    srcs = ["codes_test.go"],
+    srcs = [
+        "codes_hooks_test.go",
+        "codes_test.go",
+    ],
     embed = [":apicode"],
 )

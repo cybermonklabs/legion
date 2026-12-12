@@ -62,6 +62,17 @@ wrong-head, wrong-run or missing-group manifest fails, as does an invalid or fut
 A failed-only rerun may consume a retained plan from an earlier attempt of the same run; the action never reconstructs
 targets from workflow declarations or treats a missing plan as an empty pass.
 
+Envoy configurations select `--config=testhooks` in their catalog `flags`, or the combined `<feature>_testhooks` config for a feature-tagged run (`memory_testhooks`, `multiprocess_testhooks`, `natslive_testhooks`, `serverchange_testhooks`, `smoke_testhooks`, `twobuild_testhooks`, `basebuild_testhooks`, all in `.bazelrc`).
+rules_go's tags flag is not repeatable: its last value replaces the earlier list, so combining `--config=natslive` and `--config=testhooks` alone would lose one tag.
+The combined configs select both in one value; `--config=race` is independent, so a race configuration lists `--config=testhooks` before it.
+A configuration's `tag` stays the bare feature tag: `configurations.TaggedFilter` counts a test file constrained `//go:build <tag> && testhooks` (or `testhooks && <tag>`) as a file of that tag.
+The workflow inventory in `.github/scripts/ci-bazel-jobs.test.sh` reads each configuration's flags from the catalog, refuses an envoy configuration without the tag and requires each named production unit to exist and stay untagged.
+Its negative controls remove a unit's tag, tag a production unit and name a missing production unit.
+The separate daemon and envoy/infra modules keep their flags and link production code; `text-checks` gives envoy its own configuration, `text-checks-envoy`, for that reason.
+The generated Darwin vet preserves every tag set, including sets without `testhooks` that compile the production twins.
+The production build and Linux vet, the production OpenAPI check and `envoy-go/production` stay untagged.
+Every tagged Go file is a source of its Go target, so bazel-diff's hash follows it without a separate CI tag pin.
+
 `ci_ok_classes.native_fallbacks` identifies native callers whose outputs do not read their own
 `steps.select.outputs.<output>` value. Graph checks retain the native callers' prepared step-input
 declarations, while the coverage tool inventories their actual native commands.
@@ -1219,8 +1230,9 @@ A local run with no node_modules does not fail on that: Bun installs typescript 
 envoy-go's build and checks (envoy-go-build: the format and generated-code checks, the vets,
 the migration check and the build and pack of the envoy commands), with each source producer's
 admission recorded in the configured catalog and measured placement policy.
-The admitted format, generated-code, OpenAPI, pmdoc and migration steps run under
+The admitted format, generated-code, public OpenAPI, pmdoc and migration steps run under
 `envoy-go-build / envoy-go-build-share` when Bazel reaches their configured targets.
+The untagged production vet and dispatchd-test's OpenAPI check run under `envoy-go-build / envoy-go-build-production-vet`, and the darwin vet under `envoy-go-build / envoy-go-build-vet-darwin`: the jobs of the same file that run those beside it, each held on a pull request as `envoy-go-build-share` is.
 The retired `envoy-go-build / envoy-go-build` name supplies no current proof.
 A `ci_check` that needs those steps waits for the matching stable aggregate in the completion pull request; it must not migrate to this change-dependent physical share.
 
@@ -1529,15 +1541,19 @@ The row retains the last 20 lines available from standard error and, when non-em
 A failed check is read by Legion's daemon, which wakes the pull request's roles on "`<head>` failed
 quality-report", so a role sees a tool that could not read the change as it sees any failed
 check. It is neutral when a row is PARTIAL and none is FAILED: the tool ran, and the change holds
-files it did not read (a TypeScript or JavaScript file in no tsc program, a Go file that the
-default build tags leave out); the row keeps the counts of what it read, and the summary names
-each file it did not, so the row is neither clean nor failed. golangci-lint loads packages under
-the default build tags, so the report first asks go list which packages of the change those tags
-load (`tools/quality/internal/tools/golangci.go#golangciInventory`), and runs go list and the
-linter alike with the caller's `GOFLAGS` cleared. The linter exits 7 on a package whose every Go
-file a build constraint leaves out, so the report leaves such a package out of the linter's
-packages and names its changed files with the rest, also where a changed go.mod, go.sum, go.work
-or go.work.sum selects the whole module. A side left with no package to lint while it holds
+files it did not read (a TypeScript or JavaScript file in no tsc program, a Go file that its
+module's build tags leave out); the row keeps the counts of what it read, and the summary names each
+file it did not, so the row is neither clean nor failed. golangci-lint loads the packages of
+`packages/envoy` under the build tag `testhooks`, which that module's tests and vet pass, and those
+of every other module under the default build tags, since those modules test against Envoy's
+production build (`tools/quality/internal/tools/golangci.go#golangciTags`). So in `packages/envoy` a
+changed `!testhooks` twin is a file the linter does not read. The report first asks go list which
+packages of the change those tags load
+(`tools/quality/internal/tools/golangci.go#golangciInventory`), and runs go list and the linter
+alike with the same tags and with the caller's `GOFLAGS` cleared. The linter exits 7 on a package
+whose every Go file a build constraint leaves out, so the report leaves such a package out of the
+linter's packages and names its changed files with the rest, also where a changed go.mod, go.sum,
+go.work or go.work.sum selects the whole module. A side left with no package to lint while it holds
 changed files is FAILED, and so is one with a package or a dependency that go list cannot load, or
 one the linter cannot type-check. GitHub and the daemon count neutral as passed. Otherwise it is
 success. A new finding never fails it. The report writes the
@@ -1614,7 +1630,8 @@ It runs `go install` with the same staging directory and Go settings on every ru
 The step removes the old directory at that key and renames the completed staging directory into place, so no partial binary appears there.
 The report reuses this compatible binary through its default cache (`tools/quality/internal/run/env.go#DefaultCache`) and installs it only where no binary is there, without a release-only fallback, so a pull-request run builds golangci-lint once.
 
-Next, the step runs `../../.github/scripts/dispatch-modules-mode.sh`, which prints the check it chooses and why, and then three commands from `packages/envoy`: `go run ./cmd/dispatch-modules check` or `check --exact`, `go run ./cmd/dispatch-modules prove --golangci-lint "$golangci"`, and the installed `golangci-lint` with `-c .golangci-boundaries.yml` over the patterns that `go run ./cmd/dispatch-modules patterns` prints.
+Next, the step runs `../../.github/scripts/dispatch-modules-mode.sh`, which prints the check it chooses and why, and then four commands from `packages/envoy`: `go run ./cmd/dispatch-modules check` or `check --exact`, `go run ./cmd/dispatch-modules prove --golangci-lint "$golangci"`, and the installed `golangci-lint` with `-c .golangci-boundaries.yml` twice over the patterns that `go run ./cmd/dispatch-modules patterns` prints, untagged and then with `--build-tags testhooks`.
+The untagged run reads the production build, the `!testhooks` twins among it, and the tagged run reads the files of the test hooks, which only `testhooks` builds (`packages/envoy/cmd/dispatch/README.md`).
 It records each of those commands' statuses and fails at its end when any failed, so one run shows every failure; where `patterns` fails or prints nothing, the step prints an `::error` and does not run the lint.
 A failure of the version read, the install or the mode script fails the step before those commands run.
 
@@ -2324,9 +2341,15 @@ which `merge-references` does not post.
 ## envoy-go-build: envoy's Go build, vet, format, generated-code and migration checks
 
 envoy's Go build, vet, format, generated-code and migration checks: the Go format check, the
-generated-code checks, the pmdoc fixture check and differential, the vet of the module as darwin
-compiles it, the check that no migration a database may have run is edited, and the build and pack
-of the envoy commands. It also runs the tests of internal/dispatch/architecture/notes,
+generated-code checks (the Go contracts, and the OpenAPI documents of the production build and of
+dispatchd-test, whose "Check dispatchd-test's OpenAPI documents are generated from the route table"
+step in `.github/workflows/ci-job-envoy-go-build.yaml` uses the Bazel-built `testhooks` binary
+to check the hooks' own document too), the pmdoc fixture check and differential, the vet of the module as
+darwin compiles it, the untagged vet of the production build (`go vet ./...`, the oracle that
+every file naming a symbol only the `testhooks` build declares carries that tag), the check that
+no migration a database may have run is edited, and the build and pack of the envoy commands.
+Its go tests pass the module's base tag, testhooks.
+It also runs the tests of internal/dispatch/architecture/notes,
 internal/runnerlog, internal/dispatch/specgraph, cmd/architecture-check, cmd/spec-check,
 cmd/ci-report and cmd/dispatch-readme-guard, whose one run this is (envoy-go's native unit legs leave them out).
 It runs the architecture-note check over this repository's own .dispatch/architecture through the composite action
@@ -2500,6 +2523,12 @@ package, and the legs' `natscallout_test` runs the auth service's restart storm 
 - the rows of the plain run the race build cannot make that a load on the runner can fail (every
   xid window test, the xid rig's own tests, the API's 200 ms bound on the issue list, and the auth
   service's restart storm), with the documents package running under Go's cleanup detector.
+
+It also runs `envoy-go/production`, whose `//packages/envoy:production_tests` target runs the production test names with no tag.
+Those names cover every `!testhooks` test and the production paths through the twins, including the process test on this job's Postgres.
+The registry's rows use in-process NATS, as the outbox rows above do.
+The following step reads its `test.log` and requires a top-level pass for every name, since a `-run` matching nothing passes.
+`.github/scripts/ci-bazel-jobs.test.sh#PRODUCTION_UNITS` requires the unit to exist and stay untagged.
 
 It pulls no test image ([below](#why-envoy-go-alone-pulls-no-test-image)).
 
@@ -2928,7 +2957,7 @@ The suite runs whole on every admitted call, in three native `go test -json -rac
 The event and lane-label policy decides admission, not a source-path filter.
 No Bun: no test file here runs it. It runs under -race because a read that walks a live document without its lock races the room's
 peers, which no ordinary run shows
-(`packages/envoy/internal/dispatch/docs/live_read_race_test.go#TestReadsOfALiveDocumentRunBesideItsPeers`,
+(`packages/envoy/internal/dispatch/docs/live_read_race_hooks_test.go#TestReadsOfALiveDocumentRunBesideItsPeers`,
 LEGION-499).
 
 The same run is the package's run under Go's cleanup detector: GODEBUG=checkfinalizers=1 makes
@@ -2955,8 +2984,8 @@ on a runner nothing else loads.
 The real-process memory tests (packages/envoy/cmd/dispatch, LEGION-481) start Dispatch processes,
 drive them over HTTP or the document websocket and measure resident memory from /proc or live
 heap from the collector's trace. The suite once took envoy-go red at go test's default ten-minute
-deadline (run 37116639565). The tests build only under the `memory` tag, which the step sets with
-`--config=memory`, so envoy-go's unit run leaves them out and this job runs them with its own
+deadline (run 37116639565). The tests build under `memory && testhooks`, which the job's catalog entries select with
+`--config=memory_testhooks`, so envoy-go's base-tag run leaves them out and this job runs them with its own
 deadline (`--test_timeout`). It runs only the tests the tag adds: the tagged
 build of the package's test target holds its untagged tests too, which envoy-go's unit has run
 already, so `bazel-shards plan` computes the step's `--test_filter` with
@@ -2985,13 +3014,13 @@ the server's tests use, and run whichever of the two targets the reach put on it
 The two-process tests (packages/envoy/cmd/dispatch/multiprocess_test.go, INFRA-66): each row
 starts two real envoy-dispatch processes against one Postgres and one NATS - which is what
 production runs - and drives them over HTTP, their own logs and NATS's own consumer and
-stream reads. They build only under the `multiprocess` tag, so envoy-go's unit run leaves
+stream reads. They build under `multiprocess && testhooks`, so envoy-go's unit run leaves
 them out, and they are a job of their own for the reason dispatch-memory is: envoy-go's unit
 step runs under go test's default ten-minute package deadline, which the memory tests
 already took red at 600 s (run 37116639565), and one row here waits out a durable hand-over
 or a maintenance loop's tick, tens of seconds each. Each row's NATS runs in its own test
 process (internal/testnats), so the job needs no container runtime of its own. It runs only
-the tests the tag adds: `-tags multiprocess ./cmd/dispatch` would run the package's untagged
+the tests `multiprocess` adds: `-tags multiprocess,testhooks ./cmd/dispatch` would also run the package's regular
 tests a second time, envoy-go's unit step having run them already, so `bazel-shards plan`
 computes the filter with `configurations.TaggedFilter`, which reads the names off the source.
 An empty or refused list fails planning instead of running a filter that matches every test.
@@ -3005,7 +3034,7 @@ The two-build tests (packages/envoy/cmd/dispatch/twobuild_*_test.go): each row s
 an envoy-dispatch of an earlier build and one of this tree against one Postgres and one NATS,
 which is what a rolling release runs, and drives each build's CLI, stored documents, document
 socket and bus traffic against the other (cmd/dispatch/README.md, "Two builds at once"). They
-build only under the `twobuild` tag and are a job of their own for the reason
+build under `twobuild && testhooks` and are a job of their own for the reason
 dispatch-multiprocess is: a row waits out durable hand-overs and settings polls, tens of seconds
 each, and the earlier builds are built here first. Most rows run the previous build, the newest
 legion-envoy-v* release in the history of origin/main, or the commit a dispatch names
@@ -3062,7 +3091,7 @@ merge groups after 2026-11-24T08:40Z, the ceiling step (then called the sizing s
 also restarted the service) took 27 s, against 2 s before, when
 the previous build's compile had filled the caches first. In the dispatch-two-builds job of run
 45360231949, the two steps printed 16 and 67 `go: downloading` lines. Each push to main fills
-go-envoy-test with `go test -count=1 -run '^$' ./...` over the envoy module, which builds the
+go-envoy-test with `go test -count=1 -tags testhooks -run '^$' ./...` over the envoy module, which builds the
 test binary of every package and runs no test, so it holds what both steps' host go builds (the
 twobuild test step is a Bazel run, whose test binary Bazel's caches hold). The
 restore is a read of an entry that already exists: it adds no bytes to the repository's cache.
@@ -3086,7 +3115,7 @@ entry's download: 17 to 21 s in envoy-go on an arm64 runner for 676 MiB, the mod
 included, which the fill deletes.
 ci-job-dispatch-memory.yaml's second job, dispatch-memory-cistore, which has no database, restores
 none: it runs no ceiling step.
-Bazel's caches hold the CI store's memory-test binary, built under `--config=memory`.
+Bazel's caches hold the CI store's memory-test binary, built under `--config=memory_testhooks`.
 The job installs host Go for `go tool test2json`, not for its test build.
 envoy-session-stall restores go-envoy, 192 MiB in 1 to 4 s, after which its ceiling step
 downloaded 9 modules and its tests 2 and none, fewer seconds than go-envoy-test's larger download
@@ -3131,7 +3160,7 @@ Postgres service and shape this copies, so that each runs only on what it reads:
 closure (broker_multiprocess) shares little with the Dispatch server's
 (dispatch_multiprocess). They need no NATS and no test-container pull - the broker starts
 nothing in a container - so neither step is here. The step runs only the tests the tag adds:
-`-tags multiprocess ./cmd/cipherd` would run the package's untagged tests a second time,
+`-tags multiprocess,testhooks ./cmd/cipherd` would run the package's base-tag tests a second time,
 envoy-go's unit step having run them already, so `bazel-shards plan` computes the filter with
 `configurations.TaggedFilter`, which reads the names off the source. An empty or refused list
 fails planning instead of running a filter that matches every test.

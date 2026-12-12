@@ -682,8 +682,8 @@ with none prints `UNKNOWN: no registry file` and exits 1.
 packages/envoy/scripts/backend-count.sh PACKAGE... -- TEST...
 ```
 
-It runs only the named tests in only the named packages, `go test -json -count=1 -timeout 5m
--run '^(TEST|…)$' PACKAGE...`, each package a `./` path under `packages/envoy`, and prints
+It runs only the named tests in only the named packages, `go test -json -count=1 -tags testhooks
+-timeout 5m -run '^(TEST|…)$' PACKAGE...`, each package a `./` path under `packages/envoy`, and prints
 `TEST aws=N gcp=M memory=K` for each, then `go_test_exit=E`. It exits 1 when no package or no
 test is named, when a package is not a `./` path, when a name is not a Go test name, when a named
 test has no passing run on some store (a test in none of the named packages included), or when go
@@ -718,7 +718,7 @@ packages/envoy/scripts/database-skips.sh --report REPORT.json [-run=PATTERN] [-s
 A `PACKAGE` is a pattern under `packages/envoy`, `./dir/` or `./dir/...`. With none it runs
 its default table, `./internal/cipher/...`, `./cmd/cipherd/` and `./internal/holdrecord/`, less
 the packages its `DEFAULT_EXCEPT` takes out of them (it is empty: a race-lane package under the
-broker's tree that opens no database would be excluded there). That is one `go test -json -count=1 -timeout 15m` from `packages/envoy`, then it
+broker's tree that opens no database would be excluded there). That is one `go test -json -count=1 -tags testhooks -timeout 15m` from `packages/envoy`, then it
 reads that report. `--var NAME` names a variable the packages need, and repeats; with none it is
 `BROKER_TEST_DATABASE_URL`. A named variable that is unset or empty prints
 `database_skips=UNKNOWN` naming it, and nothing runs.
@@ -816,7 +816,9 @@ It copies nats-server's module at the version it runs out of the module cache, a
 `testdata/hooked/zz_measure.go` (the event, the hook and the reporting helpers) and that version's
 `zz_measure_write.go` (its consumer state writer, and on 2.15.1 and 2.15.3 the duplicate-window
 hooks, which read that version's own fields). It then runs
-`go test -tags odatrace -race -v -run '^TestForcedOrder'` with
+`go test -tags odatrace -race -v -run '^TestForcedOrder'`, with `-tags odatrace,testhooks` in
+`packages/envoy`, whose every go test passes its base tag `testhooks` (another module, such as
+`packages/daemon`, keeps `odatrace` alone), with
 nats-server replaced by the copy: for a module of the workspace, in a copy of `go.work` with
 absolute `use` paths, so every other module version is the one CI's own build links, except a
 module the hooked version requires at a later release (2.10.29 adds `go.uber.org/automaxprocs`;
@@ -1834,6 +1836,14 @@ commit's own `packages/envoy-client/scripts/build-dispatch-cli.sh`, and `go buil
 with `GOTOOLCHAIN=auto` and `-ldflags "-X main.buildCommit=<sha>"`.
 The install runs no lifecycle hook; the later commands generate and build their own inputs.
 `bun run build:web` is stamped with `DISPATCH_BUILD=<sha>`, so each commit builds the same web app wherever it runs.
+A commit whose tree holds the `testhooks` build tag is built with `-tags testhooks` too, as
+`dispatchd-test`, the build every launcher of the test hooks starts.
+This script decides it by the rule: a tree holds the tag when its `packages/envoy/cmd/dispatch`
+holds a `.go` file whose `//go:build` line names `testhooks`.
+A commit from before the tag is built here with no tag, and mounts its hooks only with
+`DISPATCH_TEST_HOOKS=1`, which every launcher still sets for such a build.
+When the last pin to a build from before the tag moves to a tagged build, remove the setting
+from the launchers and remove its row from `dispatchd-test`'s settings table.
 
 ```bash
 packages/envoy/scripts/build-dispatch-build.sh --previous-release --out "$TMPDIR/dispatch-previous"
@@ -1854,7 +1864,8 @@ its servers.
 `<dir>` must be absent or empty, or already hold a complete build of the same commit in the requested mode, which the script leaves as it is.
 A full build holds `envoy-dispatch`, `web/` (the web app), `dispatch.js` (the `dispatch` command, run as
 `bun dispatch.js`), `pmdoc/testdata/corpus/`, `pmdoc/schema/blocks.json` and `text/testdata/` from
-the commit, and `COMMIT`, the full sha, written last.
+the commit, `BUILD_TAGS`, the tags `envoy-dispatch` was built with (`testhooks`, or an empty line
+for a commit from before the tag), and `COMMIT`, the full sha, written last.
 Point `DISPATCH_PREVIOUS_BUILD` at `<dir>` to run the two-build test.
 
 `--web-only` builds only `web/` and `COMMIT`, without `go`, the server binary, the CLI bundle, or the server floor-release check.

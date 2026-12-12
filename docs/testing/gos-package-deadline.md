@@ -5,7 +5,7 @@
 
 ```sh
 cd packages/envoy
-go test -timeout 20m ./internal/dispatch/api
+go test -tags testhooks -timeout 20m ./internal/dispatch/api
 ```
 
 A Legion issue pod does not run that whole package: the shared issue prompt (`packages/daemon/internal/prompts/roles/pod.md`) says what the pod runs and where the rest goes.
@@ -81,7 +81,7 @@ and a command that runs the whole package passes the same:
 
 ```sh
 cd packages/envoy
-go test -timeout 20m ./internal/dispatch/legion/
+go test -tags testhooks -timeout 20m ./internal/dispatch/legion/
 ```
 
 A Legion issue pod does not run that whole package either: the shared issue prompt says what the pod runs and where the rest goes.

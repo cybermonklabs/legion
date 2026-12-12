@@ -9,8 +9,8 @@ directory of the repository, `packages/envoy`), each as `./<directory>/`, in the
 which is the order go test starts them in; or, for a leg that runs a group of one package's tests,
 that group's `-run=^(<name>|…)$` and then the package. <legs> is how many legs the job's matrix
 runs, `${{ strategy.job-total }}`; the build flags are the leg's own `go test`'s (`-race`), under
-which a split package's tests are listed, so the listing is the build the run then reuses. A leg's
-go test step pipes what this prints to xargs:
+which, with the module's base tag (go_build_tags.BASE_TAGS), a split package's tests are listed, so
+the listing is the build the run then reuses. A leg's go test step pipes what this prints to xargs:
 
     python3 ../../.github/scripts/go_legs.py packages/envoy envoy-go ${{ matrix.leg }} ${{ strategy.job-total }} | xargs go test …
 
@@ -36,7 +36,10 @@ itself, by the same rule in every leg.
 directory whose every .go file a build constraint excludes is none, and one with only _test.go
 files is one. The packages are compared by directory under the module, read from go list's
 `{{.Dir}}`. `go test -list .` decides what a test is, under the same build flags as the run, so a
-test behind a build tag the leg does not pass is in neither the listing nor the run.
+test behind a build tag the leg does not pass is in neither the listing nor the run. A module of
+go_build_tags.BASE_TAGS is listed under its base tag too, joined with the leg's own `-tags=` or
+added as one: every go test of that module passes it, so a package or a test behind it alone is
+one the legs run.
 
 Everything but the lines for xargs goes to standard error, the problems as GitHub error and
 warning annotations on the file they are about, so nothing else reaches the go test.
@@ -56,6 +59,8 @@ from pathlib import Path
 
 import yaml
 from go_build_tags import go_environment, toolchain_go
+
+import go_build_tags
 
 ROOT = Path(__file__).resolve().parents[2]
 LEGS = ".github/go-legs.yaml"
@@ -272,10 +277,26 @@ def problems(module: str, entry: dict, packages: list, legs_path: str = LEGS) ->
     return found
 
 
+def base_flags(module: str, flags: list) -> list:
+    """The leg's build flags with the module's base tag (go_build_tags.BASE_TAGS) joined to each
+    `-tags=` that lacks it, or added as `-tags=<tag>` where the leg passes none: every go test of
+    the module passes the base tag, and go reads the last -tags given, so each one carries it."""
+    tag = go_build_tags.BASE_TAGS.get(module)
+    if tag is None:
+        return list(flags)
+    joined = []
+    for flag in flags:
+        if flag.startswith("-tags="):
+            flag = "-tags=" + go_build_tags.with_base_tag(module, flag.removeprefix("-tags="))
+        joined.append(flag)
+    return joined if any(flag.startswith("-tags=") for flag in flags) else joined + [f"-tags={tag}"]
+
+
 def go_packages(module: str) -> list:
     """The packages `go list ./...` prints in the module, as directories under it. It lists them as
     `go list -e -find -f {{.Dir}} ./...` with GOPROXY=off and GOFLAGS empty, as
-    go_build_tags.compiled does, under go_build_tags.go_environment(): the caller's toolchain,
+    go_build_tags.compiled does, under the module's base tag (go_build_tags.BASE_TAGS) where it has
+    one and under go_build_tags.go_environment(): the caller's toolchain,
     platform and flag settings and `go env -w` file change no listing.
     Resolve the module's toolchain before setting GOPROXY=off, so a bootstrap go can fetch it
     through the machine's proxy if needed. The listing runs that binary under GOTOOLCHAIN=local,
@@ -285,11 +306,14 @@ def go_packages(module: str) -> list:
     workspace it downloads a module the cache lacks and writes its checksum into go.work.sum when a
     proxy answers, so GOPROXY=off is what keeps the listing offline: a cold machine, the changes
     job's, lists the module with no network and writes nothing. -e keeps a package with an error of
-    its own, a parse error say, in the listing rather than failing it. The
-    directories are the same as plain `go list ./...` prints: a directory whose every file a
-    constraint excludes is no package either way."""
+    its own, a parse error say, in the listing rather than failing it. The directories are the same
+    as `go list ./...` prints under the base tag, which every go test of the module passes: a
+    directory whose every file a constraint excludes is no package either way, and one whose every
+    file carries the base tag is one."""
     directory = ROOT / module
-    listing = subprocess.run([toolchain_go(directory), "list", "-e", "-find", "-f", "{{.Dir}}", "./..."],
+    tag = go_build_tags.BASE_TAGS.get(module)
+    listing = subprocess.run([toolchain_go(directory), "list", "-e", "-find",
+                              *(["-tags", tag] if tag else []), "-f", "{{.Dir}}", "./..."],
                              cwd=directory, capture_output=True, text=True,
                              env={**go_environment(), "GOPROXY": "off", "GOFLAGS": "", "GOTOOLCHAIN": "local"})
     if listing.returncode != 0:
@@ -307,10 +331,11 @@ def go_packages(module: str) -> list:
 
 
 def go_tests(module: str, package: str, flags: list) -> list:
-    """The top-level tests `go test -list .` prints for the package under the leg's build flags:
-    each name -run matches, a benchmark's apart. It runs under go_build_tags.go_environment() too,
-    so a caller's GOTOOLCHAIN or GOFLAGS changes no listing, and on the binary of the module's own
-    toolchain under GOTOOLCHAIN=local (go_packages says why)."""
+    """The top-level tests `go test -list .` prints for the package under the leg's build flags,
+    the module's base tag among them (base_flags): each name -run matches, a benchmark's apart.
+    It runs under go_build_tags.go_environment() too, so a caller's GOTOOLCHAIN or GOFLAGS changes
+    no listing, and on the binary of the module's own toolchain under GOTOOLCHAIN=local
+    (go_packages says why)."""
     directory = ROOT / module
     target = package_argument(package)
     listing = subprocess.run([toolchain_go(directory), "test", "-list", ".", *flags, target], cwd=directory,
@@ -441,7 +466,8 @@ def main(argv: list) -> int:
         print("go_legs.py: usage: go_legs.py <module> <job> <leg> <legs> [<build flag>...], <legs> a number "
               "above 0, each build flag one of the leg's go test's own (-race)", file=sys.stderr)
         return 2
-    module, job, leg, launched, flags = argv[0], argv[1], argv[2], int(argv[3]), argv[4:]
+    module, job, leg, launched = argv[0], argv[1], argv[2], int(argv[3])
+    flags = base_flags(module, argv[4:])
     try:
         entry = module_entry(module, ROOT / LEGS)
     except LookupError as missing:

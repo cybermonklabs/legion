@@ -22,7 +22,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/dispatch/decisionread"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -210,7 +209,7 @@ func TestNoReadReachesTheDecisionsDocument(t *testing.T) {
 	ctx := context.Background()
 	databaseURL := storetest.Empty(t)
 	base := baseRelease(t)
-	head := cmdtest.BuildStamped(t, "envoy-dispatch", headBuildStamp)
+	head := stampedDispatchdTest(t, "dispatchd-test", headBuildStamp)
 	database, err := pgx.Connect(ctx, databaseURL)
 	if err != nil {
 		t.Fatalf("connect to the run's database: %v", err)
@@ -270,7 +269,7 @@ func TestNoReadReachesTheDecisionsDocument(t *testing.T) {
 
 	// ── This head, the step held. ──
 	held := startDispatchProcessWith(t, databaseURL, dispatchOptions{Binary: head, SigningKey: previousBuildSigningKey, SettleDelay: oneAnswerSettleDelay,
-		Env: map[string]string{"DISPATCH_TEST_HOOKS": "1", "DISPATCH_TEST_HOLD_DECISIONS_STEP": "1"}})
+		Env: map[string]string{"DISPATCH_TEST_HOLD_DECISIONS_STEP": "1"}})
 	held.waitHealthy(t)
 	if member, present := healthzMembers(t, held)["decisions_step_owed"]; present {
 		t.Fatalf("/healthz answers decisions_step_owed %v while the step is held, want no such member", member)
@@ -343,8 +342,7 @@ func TestNoReadReachesTheDecisionsDocument(t *testing.T) {
 	stopProcess(t, held)
 
 	// ── This head, unheld: the step converts the document. ──
-	current := startDispatchProcessWith(t, databaseURL, dispatchOptions{Binary: head, SigningKey: previousBuildSigningKey, SettleDelay: oneAnswerSettleDelay,
-		Env: map[string]string{"DISPATCH_TEST_HOOKS": "1"}})
+	current := startDispatchProcessWith(t, databaseURL, dispatchOptions{Binary: head, SigningKey: previousBuildSigningKey, SettleDelay: oneAnswerSettleDelay})
 	// The unheld boot runs the step's first phase before it serves, over every row the base release
 	// wrote, so it takes longer than a held boot does.
 	if err := current.healthyWithin(3 * time.Minute); err != nil {

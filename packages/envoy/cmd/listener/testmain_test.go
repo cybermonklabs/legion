@@ -7,7 +7,6 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/cmdtest"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	dispatchstoretest "github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testnats"
 )
@@ -17,7 +16,6 @@ import (
 // the databases the dispatch_resolution rows open (migratedDispatchDatabase), inside cmdtest.Run,
 // which removes the binaries they built in every build.
 func TestMain(m *testing.M) {
-	api.PanicOnMisnamedAbsentForTest()
 	if err := flag.Set("test.parallel", strconv.Itoa(listenerTestParallelism)); err != nil {
 		panic("set this package's default -parallel: " + err.Error())
 	}

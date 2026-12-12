@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package schemanodes
 
 import (
@@ -26,8 +28,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
-
-func TestMain(m *testing.M) { os.Exit(storetest.MainEager(m)) }
 
 // serverDir holds the server's source: none of its files may register the schema channel as a
 // notification handler, and together they build one schemanodes.Installer, whose OnSwitch closes
@@ -579,15 +579,6 @@ func setStoreVersion(t *testing.T, ctx context.Context, pool *store.Pool, versio
 	`, version, KindSupertag); err != nil {
 		t.Fatalf("set the store's schema version to %d: %v", version, err)
 	}
-}
-
-func decodeSchema(t *testing.T, body []byte) pmdoc.BlockSchema {
-	t.Helper()
-	var value pmdoc.BlockSchema
-	if err := json.Unmarshal(body, &value); err != nil {
-		t.Fatalf("decode a block schema: %v", err)
-	}
-	return value
 }
 
 // storeReadsKept is how many read moments a recording store keeps unread; a read past them is

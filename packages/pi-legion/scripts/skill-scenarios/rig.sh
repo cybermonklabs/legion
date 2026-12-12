@@ -1674,16 +1674,24 @@ listener_answers() {
 # addr=127.0.0.1:<port>`), which sets dispatch_port. Each run has an evidence directory of its own,
 # and the log is emptied first, so the line read is this run's own start.
 # Build before the readiness wait: a cold Go build is not a running server, and can take longer
-# than a short scenario's service bound. run-server.sh executes this label's completed build.
+# than a short scenario's service bound. The build is dispatchd-test (-tags testhooks), which takes
+# the DISPATCH_TEST_* settings run-server.sh passes and the production build refuses at startup.
+# It is written under $work, at a path of its own for each checkout, and never inside the label's
+# tree: an older label's packages/envoy/.gitignore ignores only /dispatch-e2e, so a binary of
+# another name there is an untracked file, which tree_key (label-texts.sh) counts in the label's
+# key, and the key would then no longer name the binaries already built for the label. The build
+# lock stays in the checkout, where every label's .gitignore ignores it. run-server.sh executes
+# this completed build.
 start_dispatch() {
   local url=$1 checkout=${2:-$root} log=$evidence/logs/dispatch.log port=1
   local listener token_file nats driver binary server
   local RIG_DISPATCH_NATS_URL
+  server=$work/dispatch-server/$(printf '%s' "$checkout" | sha256sum | cut -c1-16)/dispatchd-test
   : >"$log"
-  (cd "$checkout/packages/envoy" && flock ./.dispatch-e2e.lock go build -o ./dispatch-e2e ./cmd/dispatch) >>"$log" 2>&1 ||
+  mkdir -p -- "${server%/*}" || fail "could not make ${server%/*} for Dispatch's build"
+  (cd "$checkout/packages/envoy" && flock ./.dispatch-e2e.lock go build -tags testhooks -o "$server" ./cmd/dispatch) >>"$log" 2>&1 ||
     fail "Dispatch's build failed; see $log"
-  binary=$checkout/packages/envoy/dispatch-e2e
-  server=$binary
+  binary=$server
   if [ "${3:-}" = with-comments ]; then
     listener=$(service_value ENVOY_URL)
     [[ $listener =~ ^http://127\.0\.0\.1:([0-9]+)$ ]] || fail "the batch has no loopback Envoy listener in $services_env"

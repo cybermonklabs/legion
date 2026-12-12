@@ -83,7 +83,6 @@ const apiTestParallelism = 8
 // broker harness wraps the run. Once the tests end it removes the counted test binary that the
 // walks of the list of terms share (removeCountedWalkBuild).
 func TestMain(m *testing.M) {
-	PanicOnMisnamedAbsentForTest()
 	if err := flag.Set("test.parallel", strconv.Itoa(apiTestParallelism)); err != nil {
 		panic("set this package's default -parallel: " + err.Error())
 	}
@@ -143,6 +142,8 @@ type testServerOptions struct {
 	// specRoots names the roots of The Spec (DISPATCH_SPEC_ROOTS), issue keys separated by commas;
 	// empty is the deployment that names none, whose form gate covers no document.
 	specRoots string
+	// testHooks turns the test hooks on (Deps.TestHooks), where the build has them: the testhooks
+	// build's applyTestServerHooks reads it, and the production build has no hook to turn on.
 	testHooks bool
 	// searchItemsWorkerRuns is Deps.SearchItemsWorkerRuns: true builds a server whose searches do
 	// not drain search_items_queue first, as production's, for a test that holds a search to the
@@ -231,10 +232,10 @@ type testServerOptions struct {
 	// where an agent view is refused STREAM_UNAVAILABLE.
 	agentStream agentstream.Source
 	// agentPublisher queues a targeted message for a session no store of the listener's holds
-	// (Deps.AgentPublisher). Nil is a recorder of the server's own, as a deployment with NATS
-	// queues every such message; a test reads it through the Deps newTestServer answers
-	// (publishedBy). noAgentPublisher is the deployment with neither NATS nor test hooks, which
-	// queues none.
+	// (Deps.AgentPublisher). Nil is, in the testhooks build, a recorder of the server's own
+	// (applyTestServerHooks), as a deployment with NATS queues every such message, which a test
+	// reads through the Deps newTestServer answers (publishedBy); in the production build it is
+	// none. noAgentPublisher is the deployment with neither NATS nor test hooks, which queues none.
 	agentPublisher   AgentPublisher
 	noAgentPublisher bool
 	// embedder wires meaning search (LEGION-549); nil (every test but the meaning search tests'
@@ -301,7 +302,9 @@ type testServerOptions struct {
 	// that sets no model group for them.
 	rewriteDefine *RewriteDefine
 	// testModels are the models a request may name in its Dispatch-Test-Model header
-	// (Deps.TestModels), which a server with testHooks reads.
+	// (TestHooks.Models), which the testhooks build's applyTestServerHooks sets and a server with
+	// testHooks reads. The production build has no test model, so it drops them, and its server
+	// refuses every request that names one.
 	testModels map[string]reviewer.Model
 	// buildCommit is the commit the server says it was built from (Deps.BuildCommit), which its
 	// list validators name; empty is a build nothing stamped, as every `go test` binary is.
@@ -461,12 +464,6 @@ func newTestHandlerWithStore(t *testing.T) (http.Handler, *store.Store) {
 	return handler, database
 }
 
-func newTestHandlerWithTestHooks(t *testing.T) (http.Handler, *store.Store) {
-	t.Helper()
-	handler, database, _ := newTestServer(t, testServerOptions{testHooks: true})
-	return handler, database
-}
-
 // testEnvoyAccountTokenFile is a file holding a stand-in for Dispatch's projected token at the
 // listener, for a server whose Envoy client is configured (envoyURL set), and "" otherwise.
 func testEnvoyAccountTokenFile(t testing.TB, envoyURL string) string {
@@ -587,11 +584,8 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 		people = options.identity
 	}
 	agentPublisher := options.agentPublisher
-	switch {
-	case options.noAgentPublisher:
+	if options.noAgentPublisher {
 		agentPublisher = nil
-	case agentPublisher == nil:
-		agentPublisher = NewAgentPublishRecorder()
 	}
 	agentSecretsTokenFile := ""
 	if options.agentSecretsURL != "" {
@@ -601,7 +595,7 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 	if questionMapKeys == nil {
 		questionMapKeys = testSigningKey.Derive(QuestionMapETagKeyInfo)
 	}
-	deps, err := NewDeps(DepsInput{
+	input := DepsInput{
 		Store:            database,
 		Identity:         people,
 		AgentTokens:      sharedAgentTokens(t, "agent-token"),
@@ -618,7 +612,6 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 		ConflictWorker:   options.conflictWorker,
 		App:              options.app,
 		GitHubAPIBase:    options.githubAPIBase,
-		TestHooksEnabled: options.testHooks,
 		StreamHeartbeat:  options.streamHeartbeat,
 		EnvoyURL:         options.envoyURL,
 		EnvoyTimeout:     options.envoyTimeout,
@@ -645,7 +638,6 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 		Files:                  options.files,
 		DashboardEntry:         options.dashboardEntry,
 		RewriteDefine:          options.rewriteDefine,
-		TestModels:             options.testModels,
 		BuildCommit:            options.buildCommit,
 		QuestionMapETagKeys:    questionMapKeys,
 		DashboardAssets:        options.dashboardAssets,
@@ -658,7 +650,10 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 		ListenerRosterUncached: options.listenerRosterUncached,
 		MergeWindowQueueCaps:   options.mergeWindowQueueCaps,
 		Clock:                  options.clock,
-	})
+	}
+	// The test hooks' switch and the default recorder, where the build has them.
+	applyTestServerHooks(&input, options)
+	deps, err := NewDeps(input)
 	if err != nil {
 		t.Fatalf("new API dependencies: %v", err)
 	}
@@ -2695,7 +2690,7 @@ func TestQuiesceDocumentsHookIsGatedByTestHooksEnabled(t *testing.T) {
 	handler := newTestHandler(t)
 	response := dispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/_test/quiesce", nil, "alice")
 	if response.Code != http.StatusNotFound {
-		t.Fatalf("quiesce hook without TestHooksEnabled: status=%d, want %d", response.Code, http.StatusNotFound)
+		t.Fatalf("quiesce hook without Deps.TestHooks: status=%d, want %d", response.Code, http.StatusNotFound)
 	}
 }
 
@@ -2758,7 +2753,7 @@ func awaitSettledDocuments(t *testing.T, database *store.Store) {
 // being taken; whether it counts detached work or a read worker running (duty.Work); whether
 // its mention sender holds a send (mentionSender.idle); then, joining each, whether a refresh of a
 // project's statistics runs (termStats) and whether its document service has work
-// (docs.Service.IdleForTest). It then reads the database once: another backend's xid and, where
+// (documentsIdle). It then reads the database once: another backend's xid and, where
 // settled, a pending settlement. A read that finds work says which, and the wait reads again at
 // testwait's pace, so a writer that starts while it waits is waited for too. Its one bound is the
 // test binary's deadline (testwait.Until), whose failure names what the last read found busy. A
@@ -2848,7 +2843,7 @@ func quietBusy(t testing.TB, ctx context.Context, database *store.Store, name st
 		}
 		joined[quiet.documents] = true
 		heard(quietRead{joining: at + ": its document service's work"})
-		if err := quiet.documents.IdleForTest(ctx); err != nil {
+		if err := documentsIdle(t, ctx, quiet.documents); err != nil {
 			return at + ": its document service: " + err.Error()
 		}
 	}

@@ -8,8 +8,9 @@
 # one of the prebuilt inputs below names, by its caller: natsd
 # (packages/envoy/internal/testnats/cmd/natsd, JetStream on a store directory of the run's own),
 # two Envoy listeners (machine id `shared`, where both sessions register, and `dispatch`, the one
-# Dispatch sends through), Dispatch (`envoy-dispatch`) on a database of the run's own in the
-# loopback Postgres LEGION_TEST_PG_DSN names, and two sessions:
+# Dispatch sends through), Dispatch (`dispatchd-test`, built with -tags testhooks, the build that
+# takes `DISPATCH_TEST_RUM_INTAKE_ORIGIN`, which the production build refuses) on a database of the
+# run's own in the loopback Postgres LEGION_TEST_PG_DSN names, and two sessions:
 #
 #   pi   Oh My Pi in `--mode rpc --no-extensions -e <the checkout's packed pi-envoy>`
 #   cc   Claude Code under `legion claude-bridge -- claude -p --input-format stream-json
@@ -235,8 +236,8 @@
 #                                 read through the record
 #   SESSION_DELIVERY_NATSD_BIN    a prebuilt natsd, which its caller builds from this checkout
 #                                 (packages/envoy, ./internal/testnats/cmd/natsd)
-#   SESSION_DELIVERY_DISPATCH_BIN a prebuilt envoy-dispatch, which its caller builds from this
-#                                 checkout (packages/envoy, ./cmd/dispatch)
+#   SESSION_DELIVERY_DISPATCH_BIN a prebuilt dispatchd-test, which its caller builds from this
+#                                 checkout with -tags testhooks (packages/envoy, ./cmd/dispatch)
 #   SESSION_DELIVERY_OIDC_ISSUER_BIN a prebuilt dev-oidc-issuer, which its caller builds from this
 #                                 checkout (packages/envoy, ./cmd/dev-oidc-issuer)
 #   SESSION_DELIVERY_LISTENER_BIN a prebuilt envoy-listener, which its caller builds from the
@@ -708,7 +709,7 @@ new_uuid() { cat /proc/sys/kernel/random/uuid; }
 note_prebuilt() { note "$1 is the caller's build, not built here: $2=$3, sha256 $4"; }
 begin build
 [[ -z "$prebuilt_natsd" ]] || note_prebuilt natsd SESSION_DELIVERY_NATSD_BIN "$prebuilt_natsd" "$prebuilt_natsd_sha256"
-[[ -z "$prebuilt_dispatch" ]] || note_prebuilt envoy-dispatch SESSION_DELIVERY_DISPATCH_BIN "$prebuilt_dispatch" "$prebuilt_dispatch_sha256"
+[[ -z "$prebuilt_dispatch" ]] || note_prebuilt dispatchd-test SESSION_DELIVERY_DISPATCH_BIN "$prebuilt_dispatch" "$prebuilt_dispatch_sha256"
 [[ -z "$prebuilt_oidc_issuer" ]] || note_prebuilt dev-oidc-issuer SESSION_DELIVERY_OIDC_ISSUER_BIN "$prebuilt_oidc_issuer" "$prebuilt_oidc_issuer_sha256"
 [[ -z "$prebuilt_listener" ]] || note_prebuilt envoy-listener SESSION_DELIVERY_LISTENER_BIN "$prebuilt_listener" "$prebuilt_listener_sha256"
 [[ -z "$prebuilt_legion" ]] || note_prebuilt "legion, the bridge," SESSION_DELIVERY_LEGION_BIN "$prebuilt_legion" "$prebuilt_legion_sha256"
@@ -766,7 +767,7 @@ if [[ -z "$prebuilt_natsd$prebuilt_dispatch$prebuilt_oidc_issuer$prebuilt_listen
   sources_control=$tree_label
 else
   sources_note="natsd: $(part_source "$prebuilt_natsd" "$prebuilt_natsd_sha256" "built from this checkout")"
-  sources_note+="; envoy-dispatch: $(part_source "$prebuilt_dispatch" "$prebuilt_dispatch_sha256" "built from this checkout")"
+  sources_note+="; dispatchd-test: $(part_source "$prebuilt_dispatch" "$prebuilt_dispatch_sha256" "built from this checkout")"
   sources_note+="; dev-oidc-issuer: $(part_source "$prebuilt_oidc_issuer" "$prebuilt_oidc_issuer_sha256" "built from this checkout")"
   sources_note+="; envoy-listener: $(part_source "$prebuilt_listener" "$prebuilt_listener_sha256" "built from $tree_label")"
   sources_note+="; legion (the bridge): $(part_source "$prebuilt_legion" "$prebuilt_legion_sha256" "built from $tree_label")"
@@ -783,7 +784,7 @@ note "$sources_note"
 # listener tree's. Each one's path is its prebuilt input, else $work/bin/<name>, where it is built
 # here, its output in build-head.log or build-tree.log.
 natsd_bin=${prebuilt_natsd:-$work/bin/natsd}
-dispatch_bin=${prebuilt_dispatch:-$work/bin/envoy-dispatch}
+dispatch_bin=${prebuilt_dispatch:-$work/bin/dispatchd-test}
 oidc_issuer_bin=${prebuilt_oidc_issuer:-$work/bin/dev-oidc-issuer}
 listener_bin=${prebuilt_listener:-$work/bin/envoy-listener}
 legion_bin=${prebuilt_legion:-$work/bin/legion}
@@ -791,7 +792,7 @@ readonly natsd_bin dispatch_bin oidc_issuer_bin listener_bin legion_bin
 if [[ -z "$prebuilt_natsd" || -z "$prebuilt_dispatch" || -z "$prebuilt_oidc_issuer" ]]; then
   (cd "$repo_root/packages/envoy" &&
     { [[ -n "$prebuilt_natsd" ]] || go build -o "$natsd_bin" ./internal/testnats/cmd/natsd; } &&
-    { [[ -n "$prebuilt_dispatch" ]] || go build -o "$dispatch_bin" ./cmd/dispatch; } &&
+    { [[ -n "$prebuilt_dispatch" ]] || go build -tags testhooks -o "$dispatch_bin" ./cmd/dispatch; } &&
     { [[ -n "$prebuilt_oidc_issuer" ]] || go build -o "$oidc_issuer_bin" ./cmd/dev-oidc-issuer; }) >"$work/logs/build-head.log" 2>&1 ||
     fail "natsd, Dispatch or dev-oidc-issuer did not build; see $work/logs/build-head.log"
 fi

@@ -116,11 +116,21 @@ Run the Go commands from `packages/envoy`:
 
 ```bash
 go build ./cmd/dispatch ./cmd/listener
-go test -timeout 20m ./...
-go test -count=1 -run '^TestName$' ./internal/bus/
+go build -tags testhooks -o dispatchd-test ./cmd/dispatch
+go test -tags testhooks -timeout 20m ./...
+go test -tags testhooks -count=1 -run '^TestName$' ./internal/bus/
 gofmt -l .
+go vet -tags testhooks ./...
 go vet ./...
 ```
+
+`testhooks` is this module's base tag: the test hooks, and the seams that the `testhooks` files
+declare, build under it alone; a seam that is a plain field a test sets, such as the func fields
+of `bus.Client`, is in both builds. Pass it to `go test` and `go vet`, joined with a suite's own tag (`-tags natslive,testhooks`).
+CI's production actions omit it: the untagged build and vet, the production OpenAPI check, the production test unit and the generated Darwin tag sets without it (`.github/ci-notes/ci.md`, "How the changes job selects jobs and targets with Bazel").
+The untagged `go build ./cmd/dispatch` builds the production server, which serves no hook and
+refuses every nonempty `DISPATCH_TEST_*` setting it names. The end-to-end tests start
+`dispatchd-test`, the tagged build (`cmd/dispatch/README.md`, "dispatchd-test").
 
 `internal/dispatch/api` alone takes close to `go test`'s ten-minute default deadline, so a
 run that includes it passes `-timeout 20m` (`docs/testing.md` at the repository root, "Go's
@@ -136,9 +146,9 @@ The Postgres-backed tests read `DISPATCH_TEST_DATABASE_URL` (Dispatch) and
 prints its URL, and `scripts/database-skips.sh` (`scripts/README.md`) fails a run on any
 skip.
 
-Build tags hold the slow and live suites, which `go test ./...` does not build: among them
-`natslive` (a NATS image, so it needs Docker), `smoke` (the listener image),
-`multiprocess` (Dispatch and the broker), and Dispatch's `twobuild` and `memory`
+Build tags hold the slow and live suites, which `go test -tags testhooks ./...` does not
+build: among them `natslive` (a NATS image, so it needs Docker), `smoke` (the listener
+image), `multiprocess` (Dispatch and the broker), and Dispatch's `twobuild` and `memory`
 (`cmd/dispatch/README.md`, "Tests"). The `ci-job-*.yaml` files in `.github/workflows/` at
 the repository root show how CI runs each.
 

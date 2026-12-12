@@ -5,8 +5,8 @@ package main
 // handle's jetstream handle rather than its legacy one. So each legacy wrapper below that holds a
 // write fault has a jetstream twin holding the same fault over the wrapper's own state, and the
 // swaps that install a wrapper (swapSessionBucket, setRegistryRoleKV, raceInterestWrites, and the
-// bucket wraps bucketWriteProbe.wrap gives the registries) install its twin as the handle's
-// jetstream handle (watchHandleFor).
+// bucket wraps bucketWriteProbe.wrap gives the registries in the testhooks build) install its twin
+// as the handle's jetstream handle (watchHandleFor).
 
 import (
 	"context"
@@ -14,8 +14,6 @@ import (
 
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
-
-	"github.com/sjawhar/envoy/internal/bus/bustest"
 )
 
 // watchingKV is a legacy wrapper whose write faults have a jetstream twin: watching wraps the
@@ -203,34 +201,4 @@ type racedRoleJS struct {
 func (j racedRoleJS) Update(ctx context.Context, key string, value []byte, revision uint64) (uint64, error) {
 	j.kv.race(key)
 	return j.KeyValue.Update(ctx, key, value, revision)
-}
-
-func (p *bucketWriteProbe) watching(inner jetstream.KeyValue) jetstream.KeyValue {
-	return &bucketWriteProbeJS{KeyValue: inner, p: p}
-}
-
-// bucketWriteProbeJS is bucketWriteProbe's jetstream twin: each put, create, update and delete is
-// counted, held and preceded as the wrapper's are (bucketWriteProbe.write), its answer named as the
-// legacy handle names it (bustest.LegacyNamed), so the probe tells a key nats.go refuses before
-// sending and a refused compare-and-swap from a sent write through either handle alike.
-type bucketWriteProbeJS struct {
-	jetstream.KeyValue
-	p *bucketWriteProbe
-}
-
-func (j *bucketWriteProbeJS) Put(ctx context.Context, key string, value []byte) (uint64, error) {
-	return j.p.write("Put", key, value, func() (uint64, error) { return bustest.LegacyNamed(j.KeyValue.Put(ctx, key, value)) })
-}
-
-func (j *bucketWriteProbeJS) Create(ctx context.Context, key string, value []byte, opts ...jetstream.KVCreateOpt) (uint64, error) {
-	return j.p.write("Create", key, value, func() (uint64, error) { return bustest.LegacyNamed(j.KeyValue.Create(ctx, key, value, opts...)) })
-}
-
-func (j *bucketWriteProbeJS) Update(ctx context.Context, key string, value []byte, revision uint64) (uint64, error) {
-	return j.p.write("Update", key, value, func() (uint64, error) { return bustest.LegacyNamed(j.KeyValue.Update(ctx, key, value, revision)) })
-}
-
-func (j *bucketWriteProbeJS) Delete(ctx context.Context, key string, opts ...jetstream.KVDeleteOpt) error {
-	_, err := j.p.write("Delete", key, nil, func() (uint64, error) { return bustest.LegacyNamed(0, j.KeyValue.Delete(ctx, key, opts...)) })
-	return err
 }

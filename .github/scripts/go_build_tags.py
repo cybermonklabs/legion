@@ -28,6 +28,9 @@ bazel/go/defs.bzl (in packages/daemon, packages/envoy and packages/envoy/infra) 
 envoy-darwin-vet, envoy-infra and envoy-linux-vet fills of .github/workflows/ci-caches.yaml.
 The darwin vets run cmd/vet through go-vet-tool.sh, which says why.
 
+Envoy's generated sets include testhooks builds and sets without it for !testhooks twins.
+These generated Darwin and Linux vets are the exception to the module's testhooks rule.
+
 With --race first, it prints instead the -race vets the module needs beside those of the sets:
 race is the toolchain's to set (NOT_TAGS), so no set compiles a file only a -race build compiles,
 such as a `//go:build race` one. go list says which files a set compiles only under -race, as for
@@ -92,6 +95,38 @@ def go_environment() -> dict:
            if name in GO_LOCATIONS or not GO_VARIABLE.fullmatch(name)}
     env["GOENV"] = "off"
     return env
+
+
+# Envoy's tests compile the hooks; modules that import it test the production build instead.
+BASE_TAGS = {"packages/envoy": "testhooks"}
+
+
+def module_directory(module: Path) -> str:
+    """The module's directory relative to this repository, or empty for an external module."""
+    try:
+        return module.resolve().relative_to(Path(__file__).resolve().parents[2]).as_posix()
+    except ValueError:
+        return ""
+
+
+def own_constraint(constraint: str, base: str | None) -> str:
+    """Strip the module's base tag alone or joined with one tag or negated tag by &&."""
+    if not base:
+        return constraint
+    if constraint == base:
+        return ""
+    tag = re.escape(base)
+    found = re.fullmatch(rf"(!?[\w.]+)\s*&&\s*{tag}|{tag}\s*&&\s*(!?[\w.]+)", constraint)
+    return (found.group(1) or found.group(2)) if found else constraint
+
+
+def with_base_tag(module: str, tags: str = "") -> str:
+    """Join the module's base tag to the comma-separated tags unless already listed."""
+    listed = [tag for tag in tags.split(",") if tag]
+    base = BASE_TAGS.get(module)
+    if base and base not in listed:
+        listed.append(base)
+    return ",".join(listed)
 
 
 def go(module: Path, args: list, **env) -> str:

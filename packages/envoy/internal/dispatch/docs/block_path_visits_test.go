@@ -48,7 +48,7 @@ func TestBlockPathVisitsInProportionToItsPath(t *testing.T) {
 	module := testcheckout.In(t, filepath.Join("..", "..", ".."))
 	binary := filepath.Join(dir, "counted.test")
 	// Atomic is the only coverage mode that allows -race, which GOFLAGS can pass to this build.
-	build := exec.CommandContext(testwait.Context(t), "go", "test", "-c", "-o", binary,
+	build := exec.CommandContext(testwait.Context(t), "go", "test", "-c", "-tags", "testhooks", "-o", binary,
 		"-covermode=atomic", "-coverpkg=./internal/dispatch/pmdoc,./internal/dispatch/docs", "./internal/dispatch/docs")
 	build.Dir = module
 	if out, err := build.CombinedOutput(); err != nil {

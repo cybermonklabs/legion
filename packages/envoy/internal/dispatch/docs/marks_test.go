@@ -116,6 +116,14 @@ func holdMarkWaits(service *Service) (arms <-chan armedMarkWait, misses <-chan s
 	return armed, missed
 }
 
+// signal sends on c, a channel with room for one value, unless it already holds one.
+func signal(c chan struct{}) {
+	select {
+	case c <- struct{}{}:
+	default:
+	}
+}
+
 // startVerifyMark runs VerifyMark of the comment mark id on a goroutine of its own and hands what
 // it answered to the channel it returns.
 func startVerifyMark(service *Service, artifactID, id string) <-chan verifiedMark {

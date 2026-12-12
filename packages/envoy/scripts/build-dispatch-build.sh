@@ -6,7 +6,11 @@
 # build takes (packages/envoy/docker/Dockerfile): `bun install --frozen-lockfile --ignore-scripts`, the contracts'
 # Go codegen, `bun run build:web` (stamped with the commit, DISPATCH_BUILD=<sha>, so one commit
 # builds the same web app wherever it runs), and `go build` of ./cmd/dispatch with
-# `-X main.buildCommit`.
+# `-X main.buildCommit`; a commit whose tree holds the testhooks build tag is built with
+# `-tags testhooks` too, as dispatchd-test, the build every launcher of the test hooks starts. This
+# script decides it by the rule: a tree holds the tag when its packages/envoy/cmd/dispatch holds a
+# .go file whose //go:build line names testhooks. A tree from before the tag is built here with no
+# tag; it mounts its hooks only with the switch every launcher still sets for such a build.
 # The image does not build the `dispatch` command: the script builds the contracts bundle, then
 # runs the commit's own build-dispatch-cli.sh. `go build` runs with `GOTOOLCHAIN=auto`, so a
 # commit that needs another Go toolchain gets it.
@@ -31,12 +35,15 @@
 #
 # It builds in <dir>/src, the commit's archive, and removes that directory once it has copied the
 # parts out of it, so a cache of <dir> holds the build alone. <dir> then holds:
-#   envoy-dispatch                    the server, built with -X main.buildCommit=<sha>
+#   envoy-dispatch                    the server, built with -X main.buildCommit=<sha>, and with
+#                                     -tags testhooks where the tree holds that tag
 #   web/                              the web app (packages/dispatch/web/dist), DISPATCH_WEB_DIST
 #   dispatch.js                       the `dispatch` command bundle, run as `bun dispatch.js`
 #   pmdoc/testdata/corpus/            the commit's document corpus
 #   pmdoc/schema/blocks.json          the commit's block manifest (its schema version)
 #   text/testdata/                    the commit's reference-form fixtures
+#   BUILD_TAGS                        the tags envoy-dispatch was built with: `testhooks`, or an
+#                                     empty line for a tree from before the tag; full builds only
 #   COMMIT                            the full sha, written last for the requested build mode
 #
 # Full builds refuse a commit that is not an ancestor of HEAD, and a commit older than the release
@@ -154,13 +161,19 @@ fi
 mkdir -p -- "$out"
 out=$(cd -- "$out" && pwd -P)
 readonly out
+# A full build from before BUILD_TAGS holds COMMIT and no BUILD_TAGS: it is incomplete in this
+# layout, so it is refused below rather than reused. Web-only builds need no tag record.
 if [[ -f "$out/COMMIT" && "$(<"$out/COMMIT")" == "$sha" &&
   -f "$out/web/index.html" && -d "$out/web/assets" ]] &&
   { [[ -n "$web_only" ]] ||
-    [[ -x "$out/envoy-dispatch" && -f "$out/dispatch.js" &&
+    [[ -x "$out/envoy-dispatch" && -f "$out/BUILD_TAGS" && -f "$out/dispatch.js" &&
       -d "$out/pmdoc/testdata/corpus" && -f "$out/pmdoc/schema/blocks.json" &&
       -d "$out/text/testdata" ]]; }; then
-  note "$out already holds the build of $sha. It stays as it is."
+  if [[ -f "$out/BUILD_TAGS" ]]; then
+    note "$out already holds the build of $sha, built with the tags '$(<"$out/BUILD_TAGS")' (BUILD_TAGS). It stays as it is."
+  else
+    note "$out already holds the web build of $sha. It stays as it is."
+  fi
   exit 0
 fi
 [[ -z "$(ls -A -- "$out")" ]] ||
@@ -190,9 +203,17 @@ if [[ -z "$web_only" ]]; then
     fail "$sha has no packages/envoy-client/scripts/build-dispatch-cli.sh. This script builds the dispatch command only with that script."
   bash "$cli_script" "$out" || fail "the dispatch command bundle of $sha failed to build."
 
+  # The server's tags, by the rule the header gives, recorded in BUILD_TAGS so a reader of <dir>
+  # knows which way it was built.
+  build_tags=
+  if grep -qE '^//go:build (.*[^[:alnum:]_.])?testhooks([^[:alnum:]_.]|$)' "$src"/packages/envoy/cmd/dispatch/*.go; then
+    build_tags=testhooks
+  fi
   (cd -- "$src/packages/envoy" &&
-    GOTOOLCHAIN=auto go build -ldflags "-X main.buildCommit=$sha" -o "$out/envoy-dispatch" ./cmd/dispatch) ||
+    GOTOOLCHAIN=auto go build ${build_tags:+-tags "$build_tags"} -ldflags "-X main.buildCommit=$sha" -o "$out/envoy-dispatch" ./cmd/dispatch) ||
     fail "go build ./cmd/dispatch of $sha failed."
+  printf '%s\n' "$build_tags" >"$out/BUILD_TAGS"
+  note "built envoy-dispatch of $sha with the tags '$build_tags' (BUILD_TAGS)"
 
   readonly dispatch_dir=$src/packages/envoy/internal/dispatch
   mkdir -p -- "$out/pmdoc/testdata" "$out/pmdoc/schema" "$out/text"

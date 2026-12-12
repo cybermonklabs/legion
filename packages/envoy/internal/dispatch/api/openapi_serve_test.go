@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
@@ -18,21 +19,25 @@ import (
 	"github.com/sjawhar/envoy/internal/logtest"
 )
 
+// TestServedOpenAPIDocument reads GET /api/v2/openapi of a server with no hook turned on and of a
+// server with every route its build declares (everyRouteDeps): in the testhooks build that one
+// mounts the test hooks too. Each serves the public document, which lists no hook
+// (servedOpenAPIRoutes), so each answers the bytes the emitter and the committed v2 entries give.
 func TestServedOpenAPIDocument(t *testing.T) {
 	// Not parallel: rendered-once captures the default logger with logtest.SetDefault.
 	mounts := []struct {
-		name  string
-		hooks bool
-		mux   *http.ServeMux
-		rows  []apiRoute
-	}{{name: "without-hooks"}, {name: "with-hooks", hooks: true}}
+		name string
+		deps Deps
+		mux  *http.ServeMux
+		rows []apiRoute
+	}{{name: "no-hooks"}, {name: "every-route", deps: everyRouteDeps()}}
 	for i := range mounts {
 		mounted := &mounts[i]
 		mounted.mux = http.NewServeMux()
-		server := register(mounted.mux, t.Context(), Deps{TestHooksEnabled: mounted.hooks})
-		mounted.rows = servedAt(apiV2, server.routes())
+		server := register(mounted.mux, t.Context(), mounted.deps)
+		mounted.rows = servedOpenAPIRoutes(servedAt(apiV2, server.routes()))
 	}
-	hooked := mounts[1].mux
+	everyRoute := mounts[1].mux
 
 	t.Run("bytes", func(t *testing.T) {
 		for _, mounted := range mounts {
@@ -45,26 +50,17 @@ func TestServedOpenAPIDocument(t *testing.T) {
 				if !bytes.Equal(response.Body.Bytes(), want) {
 					t.Fatal("served bytes differ from the render of the mounted routes")
 				}
-				var wantHooks []string
-				if mounted.hooks {
-					if !bytes.Equal(response.Body.Bytes(), renderOpenAPI(t, apiV2)) || !bytes.Equal(response.Body.Bytes(), committedOpenAPIOf(t, apiV2)) {
-						t.Fatal("served bytes with hooks differ from the emitter or the committed v2 document")
-					}
-					wantHooks = testHookNamesAt(apiV2)
+				if !bytes.Equal(response.Body.Bytes(), renderOpenAPI(t, apiV2)) || !bytes.Equal(response.Body.Bytes(), committedOpenAPIOf(t, apiV2)) {
+					t.Fatal("served bytes differ from the emitter or the committed v2 document")
 				}
-				marked := map[string]bool{}
 				for path, item := range servedOpenAPIOperations(t, response.Body.Bytes()) {
 					for method, operation := range item {
-						if operation.TestHook != nil {
-							name := strings.ToUpper(method) + " " + path
-							if !*operation.TestHook {
-								t.Errorf("%s carries x-test-hook: false, want true or absent", name)
-							}
-							marked[name] = true
+						if operation.TestHook != nil || strings.Contains(path, "/_test") {
+							t.Errorf("the served document lists %s %s, a test hook: it is the public document, which lists none",
+								strings.ToUpper(method), path)
 						}
 					}
 				}
-				requireRouteNames(t, "the operations carrying x-test-hook", marked, wantHooks)
 			})
 		}
 	})
@@ -80,9 +76,13 @@ func TestServedOpenAPIDocument(t *testing.T) {
 				if len(index.Items) != index.Total {
 					t.Fatalf("GET /api/v2 returned %d of %d routes", len(index.Items), index.Total)
 				}
-				names := make([]string, 0, len(index.Items))
+				// A test hook's path holds /_test (testHookV2Pattern), and the served document
+				// leaves each hook the index lists out.
+				var names []string
 				for _, entry := range index.Items {
-					names = append(names, entry.Method+" "+entry.Path)
+					if !strings.Contains(entry.Path, "/_test") {
+						names = append(names, entry.Method+" "+entry.Path)
+					}
 				}
 				response := readServedOpenAPI(t, mounted.mux, "", "")
 				operations := servedOpenAPIOperations(t, response.Body.Bytes())
@@ -95,7 +95,10 @@ func TestServedOpenAPIDocument(t *testing.T) {
 						found[strings.ToUpper(method)+" "+path] = true
 					}
 				}
-				requireRouteNames(t, "the operations in the served document", found, names)
+				listed := slices.Sorted(maps.Keys(found))
+				if slices.Sort(names); !slices.Equal(listed, names) {
+					t.Errorf("the served document lists the operations %v, want the index's routes less its hooks %v", listed, names)
+				}
 				for _, row := range mounted.rows {
 					operation, ok := operations[row.Pattern][strings.ToLower(row.Method)]
 					if !ok {
@@ -116,14 +119,14 @@ func TestServedOpenAPIDocument(t *testing.T) {
 	})
 
 	t.Run("query", func(t *testing.T) {
-		plain := readServedOpenAPI(t, hooked, "", "")
-		session := readServedOpenAPI(t, hooked, "?session=one", "")
+		plain := readServedOpenAPI(t, everyRoute, "", "")
+		session := readServedOpenAPI(t, everyRoute, "?session=one", "")
 		if !bytes.Equal(session.Body.Bytes(), plain.Body.Bytes()) {
 			t.Error("session=one changed the document bytes")
 		}
 		for _, query := range []string{"?as_of=2026-01-01T00:00:00Z", "?zz_undeclared=1"} {
 			for _, tags := range [][]string{nil, {plain.Header().Get("ETag")}} {
-				response := requestServedOpenAPI(t, hooked, query, "", tags)
+				response := requestServedOpenAPI(t, everyRoute, query, "", tags)
 				if refusal := gateRefusalOf(response); response.Code != http.StatusBadRequest || refusal.Code != "QUERY_KEY_UNKNOWN" {
 					t.Errorf("GET %s%s with If-None-Match %q answered %d %s, want 400 QUERY_KEY_UNKNOWN", OpenAPIV2Path, query, tags, response.Code, refusal.Code)
 				}
@@ -132,15 +135,15 @@ func TestServedOpenAPIDocument(t *testing.T) {
 	})
 
 	t.Run("plain", func(t *testing.T) {
-		response := readServedOpenAPI(t, hooked, "", "")
+		response := readServedOpenAPI(t, everyRoute, "", "")
 		requireServedOpenAPIHeaders(t, response, "")
 	})
 
 	t.Run("gzip", func(t *testing.T) {
-		plain := readServedOpenAPI(t, hooked, "", "")
+		plain := readServedOpenAPI(t, everyRoute, "", "")
 		for _, encoding := range []string{"gzip", "*"} {
 			t.Run(encoding, func(t *testing.T) {
-				response := readServedOpenAPI(t, hooked, "", encoding)
+				response := readServedOpenAPI(t, everyRoute, "", encoding)
 				requireServedOpenAPIHeaders(t, response, "gzip")
 				if response.Header().Get("ETag") == plain.Header().Get("ETag") {
 					t.Error("gzip and plain bytes have the same ETag")
@@ -159,7 +162,7 @@ func TestServedOpenAPIDocument(t *testing.T) {
 				}
 			})
 		}
-		refusedGzip := readServedOpenAPI(t, hooked, "", "gzip;q=0")
+		refusedGzip := readServedOpenAPI(t, everyRoute, "", "gzip;q=0")
 		requireServedOpenAPIHeaders(t, refusedGzip, "")
 		if !bytes.Equal(refusedGzip.Body.Bytes(), plain.Body.Bytes()) {
 			t.Error("gzip;q=0 did not return the plain bytes")
@@ -168,9 +171,9 @@ func TestServedOpenAPIDocument(t *testing.T) {
 
 	t.Run("two-servers", func(t *testing.T) {
 		second := http.NewServeMux()
-		Register(second, t.Context(), Deps{TestHooksEnabled: true})
+		Register(second, t.Context(), everyRouteDeps())
 		for _, encoding := range []string{"", "gzip"} {
-			first := readServedOpenAPI(t, hooked, "", encoding)
+			first := readServedOpenAPI(t, everyRoute, "", encoding)
 			other := readServedOpenAPI(t, second, "", encoding)
 			if !bytes.Equal(first.Body.Bytes(), other.Body.Bytes()) || first.Header().Get("ETag") != other.Header().Get("ETag") {
 				t.Errorf("servers with equal mounts served different bytes or tags for Accept-Encoding %q", encoding)
@@ -183,7 +186,7 @@ func TestServedOpenAPIDocument(t *testing.T) {
 		logtest.SetDefault(t, slog.NewTextHandler(&logs, nil))
 		const message = "dispatch: rendered the /api/v2 OpenAPI document"
 		mux := http.NewServeMux()
-		background := Register(mux, t.Context(), Deps{TestHooksEnabled: true})
+		background := Register(mux, t.Context(), everyRouteDeps())
 		if lines := logs.Lines(message); lines != "" {
 			t.Fatalf("Register rendered the document: %s", lines)
 		}
@@ -213,15 +216,15 @@ func TestServedOpenAPIDocument(t *testing.T) {
 	t.Run("if-none-match", func(t *testing.T) {
 		encodings := [2]string{"", "gzip"}
 		answers := [2]*httptest.ResponseRecorder{
-			readServedOpenAPI(t, hooked, "", encodings[0]),
-			readServedOpenAPI(t, hooked, "", encodings[1]),
+			readServedOpenAPI(t, everyRoute, "", encodings[0]),
+			readServedOpenAPI(t, everyRoute, "", encodings[1]),
 		}
 		for i, name := range [2]string{"plain", "gzip"} {
 			ok := answers[i]
 			tag, otherTag := ok.Header().Get("ETag"), answers[1-i].Header().Get("ETag")
 			for _, row := range openAPIConditionalReads(tag, otherTag) {
 				t.Run(name+"/"+row.name, func(t *testing.T) {
-					response := requestServedOpenAPI(t, hooked, "", encodings[i], row.lines)
+					response := requestServedOpenAPI(t, everyRoute, "", encodings[i], row.lines)
 					wantStatus, wantBody := http.StatusOK, ok.Body.Bytes()
 					if row.match {
 						wantStatus, wantBody = http.StatusNotModified, nil

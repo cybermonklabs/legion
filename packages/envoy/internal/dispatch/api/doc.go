@@ -343,8 +343,9 @@
 // Test hooks keep the v1 query rules in both versions. They do not refuse unknown query keys or
 // require an Idempotency-Key for PUT or DELETE.
 //
-// Dispatch mounts the test hooks only with DISPATCH_TEST_HOOKS=1. A test hook accepts browser
-// identity, a trusted harness header or a bearer credential. Some hooks require a scope.
+// Only dispatchd-test, the build with the Go tag testhooks, mounts the test hooks, with no setting
+// to turn them on; the production build mounts none. A test hook accepts browser identity, a
+// trusted harness header or a bearer credential. Some hooks require a scope.
 //
 // The paths below use v1. For v2, remove the /_test segment from each v1 path and put the
 // remainder after /api/v2/_test instead of /api/v1.

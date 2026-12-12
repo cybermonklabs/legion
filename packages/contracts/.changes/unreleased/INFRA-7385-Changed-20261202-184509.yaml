@@ -1,0 +1,14 @@
+kind: Changed
+body: |-
+  The test hooks leave the public OpenAPI documents: `schemas/dispatch-openapi.json` and
+  `schemas/dispatch-openapi-v2.json` describe no test hook, and the types `@legion/contracts` and
+  `@legion/contracts/dispatch-api-v2` render from them hold no hook path. The hooks have a
+  document of their own, `schemas/dispatch-openapi-test-hooks.json`, which only `dispatchd-test`
+  (Dispatch's server built with `-tags testhooks`) renders, and a module of their own,
+  `@legion/contracts/dispatch-api-test-hooks`, which the end-to-end client reads.
+  `@legion/contracts` still exports the seven hook shapes it exported before
+  (`HoldPersistenceInput`, `LiveWritePauseState`, `NewIssueSettingsInput`, `ResidentRooms`,
+  `RoomCounters`, `SlowWriteInput` and `TestHookOK`), each now taken from that module.
+time: 2026-12-02T18:45:09Z
+custom:
+    Issue: INFRA-7385

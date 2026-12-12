@@ -10,6 +10,11 @@ import (
 	"strings"
 )
 
+// baseTag is the Go tag every test of the Envoy module builds with beside its own: a tagged
+// configuration's flags name a combined .bazelrc config (memory_testhooks), so a file of a tag
+// that names a symbol only the test hooks' build declares carries `<tag> && testhooks`.
+const baseTag = "testhooks"
+
 var (
 	buildLine   = regexp.MustCompile(`^[[:space:]]*//go:build`)
 	packageLine = regexp.MustCompile(`^[[:space:]]*package[[:space:]]`)
@@ -17,10 +22,13 @@ var (
 	funcPrefix  = regexp.MustCompile(`^func[[:space:]]+`)
 	funcRest    = regexp.MustCompile(`[[:space:]]*\(.*$`)
 	notTagChar  = regexp.MustCompile(`[^[:alnum:]_.]`)
+	baseJoined  = regexp.MustCompile(`^(?:([[:alnum:]_.]+)[[:space:]]*&&[[:space:]]*` + baseTag +
+		`|` + baseTag + `[[:space:]]*&&[[:space:]]*([[:alnum:]_.]+))$`)
 )
 
 // TaggedFilter preserves the native tagged-only invocation: only tests of files constrained by
-// the exact bare tag contribute, and unfamiliar constraints that mention it are refused.
+// the bare tag, or by the tag joined with the base tag (`<tag> && testhooks` or
+// `testhooks && <tag>`), contribute, and every other constraint that mentions the tag is refused.
 func TaggedFilter(root, tag string, inputs []string) (string, error) {
 	var dirs, parts []string
 	for _, input := range inputs {
@@ -69,7 +77,7 @@ func taggedNames(dir, tag string) ([]string, bool, error) {
 		if err != nil {
 			return nil, true, err
 		}
-		if constraint != tag {
+		if tagOf(constraint) != tag {
 			if slices.Contains(strings.Fields(notTagChar.ReplaceAllString(constraint, " ")), tag) {
 				return nil, true, fmt.Errorf("%s: //go:build %s mentions %s in an unsupported shape", path, constraint, tag)
 			}
@@ -83,10 +91,19 @@ func taggedNames(dir, tag string) ([]string, bool, error) {
 		names = append(names, found...)
 	}
 	if hasTests && (!hasTagged || len(names) == 0) {
-		return nil, true, fmt.Errorf("%s: no tests constrained by //go:build %s alone", dir, tag)
+		return nil, true, fmt.Errorf("%s: no tests constrained by //go:build %s alone, or joined with %s", dir, tag, baseTag)
 	}
 	slices.Sort(names)
 	return slices.Compact(names), hasTests, nil
+}
+
+// tagOf is the tag a constraint stands for in a build that passes the base tag: the other term
+// of `<tag> && testhooks` or `testhooks && <tag>`; otherwise the constraint itself.
+func tagOf(constraint string) string {
+	if m := baseJoined.FindStringSubmatch(constraint); m != nil {
+		return m[1] + m[2]
+	}
+	return constraint
 }
 
 func constraintOf(path string) (string, error) {

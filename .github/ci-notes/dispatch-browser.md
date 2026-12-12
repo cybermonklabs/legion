@@ -225,7 +225,7 @@ its own retry arithmetic rather than its measured maximum.
 ## Binaries cache
 
 go-browser-binaries, restored only: .github/workflows/ci-caches.yaml fills it on every push to
-main with the texts of this job's two steps, the build step's two `CGO_ENABLED=0` builds (five
+main with the texts of this job's two steps, the build step's `CGO_ENABLED=0` builds (five
 binaries) and the connections step's `go run`, each in this job's directory, and saves only what
 those builds used (.github/ci-notes/ci-caches.md#the-go-browser-binaries-family). No job here
 saves it.
@@ -234,7 +234,7 @@ go-envoy is no answer: it is filled by a build of ./cmd/listener and
 ./internal/testnats/cmd/natsd alone (.github/workflows/ci-caches.yaml), so a job that restores it
 and builds these four downloads and compiles their closure on a key that hit: 115 `go:
 downloading` lines in job 129055096326 of run 42585736615. The job restored go-envoy-test before,
-which is filled by `go test -count=1 -run '^$' ./...` over the whole envoy module with cgo on, so
+which is filled by `go test -count=1 -tags testhooks -run '^$' ./...` over the whole envoy module with cgo on, so
 it carries every module these builds read but not every object: with `CGO_ENABLED=0`, net and
 os/user build other files, so every package above them has other cache keys, and on a
 go-envoy-test entry 427 of the 1,034 packages of this job's closure were stale
@@ -242,9 +242,10 @@ go-envoy-test entry 427 of the 1,034 packages of this job's closure were stale
 
 ## Static binaries
 
-One `go build -o <directory>/` writes one binary per package, each named after it:
-dispatch, dev-oidc-issuer, requestseed and natsd; a second build names the broker's, from
-./cmd/cipherd, broker. CGO_ENABLED=0 is pinned on the build
+The first build writes the Dispatch server, `dispatchd-test`, built with `-tags testhooks` so it
+serves the test hooks the suite drives. One `go build -o <directory>/` then writes one binary per
+package, each named after it: dev-oidc-issuer, requestseed and natsd; a last build names the
+broker's, from ./cmd/cipherd, broker. CGO_ENABLED=0 is pinned on each build
 rather than left to the runner's default, so each binary is static by construction: the
 shard and alone jobs run them in a container of this repository's own image, and a
 binary with a PT_INTERP has a glibc there to disagree with. They are written under
@@ -1467,7 +1468,7 @@ the job budget's section counts.
 
 ## Multiprocess cache
 
-go-envoy-test, restored only: this job's `go build -o ./dispatch-e2e ./cmd/dispatch` builds with
+go-envoy-test, restored only: this job's `go build -tags testhooks -o ./dispatchd-test ./cmd/dispatch` builds with
 cgo on, as go-envoy-test's fill does, so that family's entry holds its closure. Measured in the
 4-CPU build-cluster pod of .github/ci-notes/ci-caches.md#the-go-browser-binaries-family (main
 1cd586b462b): 6.2 s and 1 compile on a go-envoy-test entry, against 26.7 s and 250 compiles on a
@@ -1851,7 +1852,7 @@ The browser step's bound is 4 minutes, and with the two Bazel steps the job's su
 ## Visual cache
 
 go-envoy-test, restored only, for the reason the two-process job's step of this name gives:
-this job's run-server.sh builds the Dispatch server with `go build -o ./dispatch-e2e
+this job's run-server.sh builds the Dispatch server with `go build -tags testhooks -o ./dispatchd-test
 ./cmd/dispatch`, cgo on, the same build. It saves none.
 
 ## Visual contracts

@@ -86,15 +86,12 @@ jobs:
         run: go vet -tags e2e ./...
         working-directory: packages/daemon
 
-      # The x86_64 leg alone; the test binaries are compiled, never run. The race build's one
-      # host-go reader is daemon-go's forced-order targets: the host `go test -tags odatrace -race
-      # ./internal/testnats/` that forced-order.sh runs takes from it the race standard library,
-      # the packages it shares with these five and their vet facts, and compiles the rest
-      # (nats-server, from a hooked copy in a directory of its own, and what imports it) itself. A
-      # fill of only what that `go test` shares leaves no vet facts (the reader then vetted 258
-      # packages, 9.1 s of CPU, in the pod), and the download it saves is not measured, so the
-      # fill stays the five packages' race build. The race units themselves are Bazel runs
-      # (--config=race), whose objects Bazel's caches hold.
+      # Compile x86_64 tests only. Host-go's race reader is daemon-go's forced-order targets:
+      # forced-order.sh runs `go test -tags odatrace -race ./internal/testnats/`, reusing the
+      # standard library, shared packages and vet facts from these five packages. It builds
+      # nats-server's hooked copy and its importers itself. A shared-only fill lost vet facts
+      # (258 packages vetted, 9.1 CPU s in the pod), with unmeasured download savings, so retain
+      # all five. Bazel caches the race units' objects (--config=race).
       - name: Build what daemon-go builds of the daemon module
         if: runner.arch == 'X64'
         run: |
@@ -324,7 +321,7 @@ jobs:
       # The notes derive the host-Go readers and broad build; no reader makes a natslive host build.
       # why: .github/ci-notes/ci-caches.md#why-the-go-envoy-test-fill-starts-each-test-binary
       - name: Build and start the test binary of every package of the envoy module, running no test
-        run: go test -count=1 -run '^$' ./...
+        run: go test -count=1 -tags testhooks -run '^$' ./...
         working-directory: packages/envoy
 
       # The API's counted coverage binary, in spec_form_terms_counted_test.go's command.
@@ -333,7 +330,7 @@ jobs:
       - name: Build the counted test binary of internal/dispatch/api, running no test
         if: runner.arch == 'ARM64'
         working-directory: packages/envoy/internal/dispatch/api
-        run: go test -c -o "$RUNNER_TEMP/counted-api.test" -vet=off -covermode=atomic -coverpkg=github.com/sjawhar/envoy/internal/dispatch/api,slices,sort,maps .
+        run: go test -c -tags testhooks -o "$RUNNER_TEMP/counted-api.test" -vet=off -covermode=atomic -coverpkg=github.com/sjawhar/envoy/internal/dispatch/api,slices,sort,maps .
 
       # agent-secrets as cmd/cipher's tests build it through cmdtest, which no test binary holds:
       # TestTheAgentSecretsBinaryBuildsWithoutThePrompt's three targets, and
@@ -472,7 +469,7 @@ jobs:
       # hold, so the host go of the lane reads two parts of this build:
       # the sizing program's objects below, in every leg, and, in the forced-order unit alone, the
       # race standard library, the packages it shares and their vet facts, for the `go test -tags
-      # odatrace -race` that forced-order.sh runs on hooktest, internal/bus, consumernames,
+      # odatrace,testhooks -race` that forced-order.sh runs on hooktest, internal/bus, consumernames,
       # cmd/listener, internal/dispatch/legion and internal/topology against a hooked copy of
       # nats-server in a directory of its own (nats-server, and what imports it, compile there). A trial fill for
       # hooktest and cmd/listener alone left no vet facts (the reader ran 916 vet actions, 896 on
@@ -703,7 +700,8 @@ jobs:
       - name: Build the binaries the browser suite runs, as the binaries job does
         run: |
           mkdir -p "$RUNNER_TEMP/dispatch-e2e-bin"
-          CGO_ENABLED=0 go build -ldflags='-s -w' -o "$RUNNER_TEMP/dispatch-e2e-bin/" ./cmd/dispatch ./cmd/dev-oidc-issuer ./internal/cipher/ciphertest/requestseed ./internal/testnats/cmd/natsd
+          CGO_ENABLED=0 go build -ldflags='-s -w' -tags testhooks -o "$RUNNER_TEMP/dispatch-e2e-bin/dispatchd-test" ./cmd/dispatch
+          CGO_ENABLED=0 go build -ldflags='-s -w' -o "$RUNNER_TEMP/dispatch-e2e-bin/" ./cmd/dev-oidc-issuer ./internal/cipher/ciphertest/requestseed ./internal/testnats/cmd/natsd
           CGO_ENABLED=0 go build -ldflags='-s -w' -o "$RUNNER_TEMP/dispatch-e2e-bin/broker" ./cmd/cipherd
         working-directory: packages/envoy
 

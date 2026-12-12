@@ -10,10 +10,11 @@
 # commit as @). A checkout `jj root` answers for is resolved with jj, since jj tracks files itself
 # and reads no git index; every other checkout with git.
 #
-# It changes only these generated files: the two OpenAPI documents, one per version of the API
+# It changes only these generated files: the OpenAPI documents, one per version of the API
 # (packages/contracts/schemas/dispatch-openapi.json for /api/v1, dispatch-openapi-v2.json for
-# /api/v2), and the module scripts/gen-api.ts renders from each
-# (packages/contracts/src/dispatch-api.generated.ts, dispatch-api-v2.generated.ts). Each other
+# /api/v2) and the test hooks' own (dispatch-openapi-test-hooks.json), and the module
+# scripts/gen-api.ts renders from each (packages/contracts/src/dispatch-api.generated.ts,
+# dispatch-api-v2.generated.ts, dispatch-api-test-hooks.generated.ts). Each other
 # conflict stays yours: it lists them when it ends. Run it again after you resolve a file of
 # packages/envoy it names.
 #
@@ -21,7 +22,10 @@
 #      packages/contracts/src/dispatch-api.generated.ts, where it would only delete the modules from
 #      the branch. It reads that line itself: a local or global exclude is not main's layout.
 #   2. A conflict in an old aggregate is resolved by emitting the merged Go route table
-#      again. The per-path/component entries remain committed; the aggregate is untracked.
+#      again (`go run -tags testhooks ./cmd/dispatch openapi` in packages/envoy).
+#      That build emits the test hooks' document beside the two public documents,
+#      which it renders as the production build does. The per-path/component entries
+#      remain committed; the aggregates are untracked.
 #      This waits until no file of packages/envoy is still in conflict.
 #   3. The generated types are rendered again from the documents the tree now holds.
 #   4. The aggregates and TypeScript modules leave the commit and stay on disk, ignored.
@@ -31,8 +35,8 @@
 # is added here by the change that makes it.
 set -euo pipefail
 
-generated=(packages/contracts/src/dispatch-api.generated.ts packages/contracts/src/dispatch-api-v2.generated.ts)
-documents=(packages/contracts/schemas/dispatch-openapi.json packages/contracts/schemas/dispatch-openapi-v2.json)
+generated=(packages/contracts/src/dispatch-api.generated.ts packages/contracts/src/dispatch-api-v2.generated.ts packages/contracts/src/dispatch-api-test-hooks.generated.ts)
+documents=(packages/contracts/schemas/dispatch-openapi.json packages/contracts/schemas/dispatch-openapi-v2.json packages/contracts/schemas/dispatch-openapi-test-hooks.json)
 generated+=("${documents[@]}")
 
 if root=$(jj root 2>/dev/null); then
@@ -51,7 +55,7 @@ unmerged() {
   fi
 }
 
-# The modules the commit being made still holds, one per line.
+# The generated outputs the commit being made still holds, one per line.
 tracked() {
   if [ "$vcs" = jj ]; then
     jj file list -r @ -- "${generated[@]}" 2>/dev/null
@@ -76,10 +80,10 @@ if [ -n "$(unmerged "${documents[@]}")" ]; then
     printf '  %s\n' "${go_conflicts//$'\n'/$'\n'  }" >&2
     exit 1
   fi
-  (cd packages/envoy && go run ./cmd/dispatch openapi)
+  (cd packages/envoy && go run -tags testhooks ./cmd/dispatch openapi)
   if [ "$vcs" = git ]; then
     git rm -q --cached -f --ignore-unmatch -- "${documents[@]}"
-    git add -- packages/contracts/schemas/dispatch-openapi/ packages/contracts/schemas/dispatch-openapi-v2/
+    git add -- packages/contracts/schemas/dispatch-openapi/ packages/contracts/schemas/dispatch-openapi-v2/ packages/contracts/schemas/dispatch-openapi-test-hooks/
   fi
   echo "adopt-api-layout: ${documents[*]} emitted again from the merged route table"
 fi

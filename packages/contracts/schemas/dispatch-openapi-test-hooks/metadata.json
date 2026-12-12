@@ -1,0 +1,13 @@
+{
+  "components": {
+    "schemas": {},
+    "x-refusal-codes": {}
+  },
+  "info": {
+    "title": "Dispatch HTTP API: test hooks",
+    "description": "Generated from the route declarations of Dispatch's test hooks (one file per hook in internal/dispatch/api, each under the build tag testhooks) and the Go types each names, by `dispatchd-test openapi` (`go run -tags testhooks ./cmd/dispatch openapi`). Edit those, never this document: the committed entries are assembled into this ignored document so the end-to-end client's types can be rendered from it, and `go run -tags testhooks ./cmd/dispatch openapi --check` refuses a tree where the entries are stale. dispatchd-test, the build with the tag testhooks, serves each hook at its /api/v1 path and at its /api/v2/_test path, and no deployment serves any: the production build mounts none, and the public documents (dispatch-openapi.json, dispatch-openapi-v2.json) describe none. Every operation is marked x-test-hook and lists no x-refusal-codes. components.x-refusal-codes lists every code only a test hook answers, once, with its status; the operations of the /api/v2 document leave out the codes of the test hooks (SLOW_WRITE_CUT_OFF), which a keyed write the slow-write hook delays answers when its context ends during the delay. Every object a Go struct answers declares each member it can hold and, unless its type writes its own JSON, no other.",
+    "version": "test-hooks"
+  },
+  "openapi": "3.1.0",
+  "paths": {}
+}

@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package bus
 
 import (
@@ -13,7 +15,7 @@ import (
 )
 
 func withBeforeStoredSend(before func(resend bool)) ConnectOption {
-	return clientOption(func(o *connectOpts) { o.beforeStoredSend = before })
+	return clientOption(func(o *connectOpts) { o.seams.beforeStoredSend = before })
 }
 
 // newestMsgID is the Nats-Msg-Id of the newest message the stream holds on subject, read on a

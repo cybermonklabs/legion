@@ -57,15 +57,12 @@ type connectOpts struct {
 	environment                 func(string) (string, bool)
 	streamSubjectsRefresh       time.Duration
 	reconnectWaitTick           func()
-	beforeStoredSend            func(resend bool)
-	beforeRequestSend           func()
 	beforeRequestFlush          func()
 	beforeRequestWait           func(loss <-chan struct{})
 	beforeCoreSendFlush         func()
 	afterCoreSendFlush          func()
+	seams                       clientSeams
 	signalledRecordRead         func(found error)
-	watchWentOn                 func()
-	afterPublishTransport       func(topic string, jetStream bool)
 	requestExpiry               func(deadline time.Time) (expired <-chan time.Time, flushSettled func())
 	background                  bool
 	silentCutDetection          bool
@@ -237,16 +234,6 @@ func WithReplicas(n int) ConnectOption {
 // sets it, and no caller outside a test may.
 func WithStreamSubjectsRefresh(every time.Duration) ConnectOption {
 	return clientOption(func(o *connectOpts) { o.streamSubjectsRefresh = every })
-}
-
-// WithAfterPublishTransport runs after once PublishTakesJetStream has decided a publish's
-// transport, with the topic and the decision, on the caller's goroutine, so a test can land a read
-// of the deployed subjects between a caller's one decision and the send it makes on it
-// (PublishAckOn), which nothing else lets it time. It is exported for the tests of the programs
-// that connect through this package, as WithStreamSubjectsRefresh is: no deployment sets it, and no
-// caller outside a test may.
-func WithAfterPublishTransport(after func(topic string, jetStream bool)) ConnectOption {
-	return clientOption(func(o *connectOpts) { o.afterPublishTransport = after })
 }
 
 // WithStreamMaxBytes sets the deployment's byte limit, StreamMaxBytesEnvVar, for the stream
@@ -672,19 +659,9 @@ type Client struct {
 	// (WithReconnectWaitTick, export_test.go) to know a publish is inside that wait, or to act at
 	// the moment the wait ends.
 	reconnectWaitTick func()
-	beforeStoredSend  func(resend bool)
-	// afterInstall, when not nil, runs once an install has set the connected flag and let go of
-	// mu (afterInstallForTest). It is nil outside tests: a test sets it to deliver a connection
-	// event in that moment.
-	afterInstall func(*nats.Conn)
-	// beforeRequestSend, when not nil, runs on a request's goroutine (requestConfirmed,
-	// RequestCore, RequestOnConnection, RequestOnConnectionWithoutWait). It runs after any
-	// default-policy connection wait (ensureConnWithContext) and after the connection watch is
-	// taken, before the send begins. RequestOnConnectionWithoutWait skips admission but retains
-	// the watch. It is nil outside tests: a test sets it to drop the connection in that window
-	// and check that, under the default policy, a refused send waits for the connection and goes
-	// out once.
-	beforeRequestSend func()
+	// seams holds the client's test hooks (clientSeams in testhooks.go); the production build's
+	// clientSeams is struct{}.
+	seams clientSeams
 	// beforeRequestFlush, when not nil, runs on the goroutine that flushes a Request's publish,
 	// right before that flush begins, while the wait for the request's answer runs beside it
 	// (window.request). It is nil outside tests: a test sets it (WithBeforeRequestFlush,
@@ -731,18 +708,6 @@ type Client struct {
 	// of the request's timeout and its flush it settles first, so the order of the two is the
 	// test's and not the scheduler's.
 	requestExpiry func(deadline time.Time) (expired <-chan time.Time, flushSettled func())
-	// watchWentOn, when not nil, runs on the goroutine of a connection watch (connWatch.lost,
-	// connWatch.bound) each time a connection event it woke on left its request unlost, once it
-	// has taken the channel it waits on next. It is nil outside tests: a test sets it
-	// (WithWatchWentOn, export_test.go) to land the reconnect that follows a disconnect there,
-	// the moment a watch that took its next channel only after its read of the connection missed.
-	watchWentOn func()
-	// afterPublishTransport, when not nil, runs once PublishTakesJetStream has decided a publish's
-	// transport, with the topic and the decision, on the caller's goroutine. It is nil outside
-	// tests: a test of a program that connects through this package sets it
-	// (WithAfterPublishTransport) to land a read of the deployed subjects between a caller's one
-	// decision and the send it makes on that decision (PublishAckOn).
-	afterPublishTransport func(topic string, jetStream bool)
 	// closedHook, when not nil, runs at the start of onClosed, before the recovery a close starts.
 	// It is nil outside tests: a test sets it (WithClosedHook, export_test.go) to hold the work a
 	// close sets off, so a caller that returned before that work ran is caught reading too early.
@@ -900,10 +865,6 @@ type Client struct {
 	// start, an ensure's (ensureStream) among them, so a read that ends after one that started
 	// after it keeps nothing over it (keepSubjects).
 	subjectsReadSeq atomic.Uint64
-	// beforeSubjectsKept, when not nil, runs once a read of the deployed stream's subjects has its
-	// answer and before keepSubjects keeps it. It is nil outside tests: a test sets it to hold a
-	// read there while a read that started after it ends.
-	beforeSubjectsKept func()
 	// subjectsRefused is set once the server refused a read of the deployed stream's subjects under
 	// the NATS user's permissions (readDeployedSubjectsAs): the client then reads them no more.
 	subjectsRefused atomic.Bool
@@ -1208,16 +1169,13 @@ func startClient(urls []string, ownsStream bool, opts connectOpts, settings nats
 		reconnectErrClock:           opts.reconnectErrClock,
 		windowClock:                 opts.windowClock,
 		reconnectWaitTick:           opts.reconnectWaitTick,
-		beforeStoredSend:            opts.beforeStoredSend,
-		beforeRequestSend:           opts.beforeRequestSend,
 		beforeRequestFlush:          opts.beforeRequestFlush,
 		consumerNames:               opts.consumerNames,
 		beforeRequestWait:           opts.beforeRequestWait,
 		beforeCoreSendFlush:         opts.beforeCoreSendFlush,
 		afterCoreSendFlush:          opts.afterCoreSendFlush,
+		seams:                       opts.seams,
 		signalledRecordRead:         opts.signalledRecordRead,
-		watchWentOn:                 opts.watchWentOn,
-		afterPublishTransport:       opts.afterPublishTransport,
 		streamMessageReads:          opts.streamMessageReads,
 		keeperStepGuard:             opts.keeperStepGuard,
 		startGuard:                  opts.startGuard,
@@ -1557,9 +1515,7 @@ type subjectsRead struct {
 // uncaptured again until the next read. The compare-and-swap leaves every judgement one atomic load
 // of the list it reads.
 func (c *Client) keepSubjects(started uint64, subjects []string) {
-	if c.beforeSubjectsKept != nil {
-		c.beforeSubjectsKept()
-	}
+	c.beforeSubjectsKeptForTest()
 	read := &subjectsRead{seq: started, subjects: subjects}
 	for {
 		kept := c.deployedSubjects.Load()
@@ -1755,15 +1711,6 @@ func (c *Client) markConnected(nc *nats.Conn, dialedUp bool, maxPayload int64) {
 		return
 	}
 	c.connectedConn.Store(nil)
-}
-
-// afterInstallForTest runs the client's afterInstall test hook, when one is set, once an install
-// has set the connected flag and let go of c.mu: the moment a connection event can land after the
-// install. Nothing outside a test sets it.
-func (c *Client) afterInstallForTest(nc *nats.Conn) {
-	if c.afterInstall != nil {
-		c.afterInstall(nc)
-	}
 }
 
 // log is the logger the client writes its lines to: WithLogger's, or followsDefault, which also
@@ -4023,8 +3970,8 @@ func (c *Client) sendStored(ctx context.Context, msg *nats.Msg, options ...nats.
 	// ctx's, never the nats.ErrMaxPayload that refused reads the message for.
 	send := func() (time.Time, *nats.Msg, *nats.PubAck, error) {
 		js, signal := c.JS(), c.refusalSignal()
-		if !resent && c.beforeStoredSend != nil {
-			c.beforeStoredSend(false)
+		if !resent {
+			c.beforeStoredSendForTest(false)
 		}
 		// Each send gets a message of its own, as js.Publish makes one: nats.go writes the options'
 		// headers into the message it is given, msg.Header is the caller's, and a send that a refusal
@@ -4094,8 +4041,8 @@ func (c *Client) sendStored(ctx context.Context, msg *nats.Msg, options ...nats.
 	}
 	mayHold := live && sendUnanswered(err)
 	if err != nil && (errors.Is(err, nats.ErrConnectionClosed) || errors.Is(err, nats.ErrDisconnected)) {
-		if errors.Is(err, nats.ErrConnectionClosed) && c.beforeStoredSend != nil {
-			c.beforeStoredSend(true)
+		if errors.Is(err, nats.ErrConnectionClosed) {
+			c.beforeStoredSendForTest(true)
 		}
 		if err := c.ensureConnWithContext(ctx); err != nil {
 			return StoredAck{}, unacknowledged(err, mayHold)

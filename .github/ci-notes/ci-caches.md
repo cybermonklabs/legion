@@ -358,10 +358,10 @@ Every leg's native sizing step also reads the sizing program's objects and modul
 The `forced-order` unit of `envoy-go-race`
 (`forced_order_test`, `forced_order_linked_test`, `forced_order_v2_15_3_test` and
 `forced_order_v2_10_29_test`) reads the race standard library, reusable objects from the fill's
-race build, and their vet facts: forced-order.sh runs `go test -tags odatrace -race` on
+race build, and their vet facts: `packages/envoy/scripts/forced-order.sh` runs Envoy's forced-order tests on
 `./internal/testnats/hooktest/`, `./internal/testnats/hooktest/skiponly/` (in `forced_order_test`),
 `./internal/bus/`, `./consumernames/`, `./cmd/listener/` and `./internal/dispatch/legion/`, against a hooked copy of nats-server in a new temporary directory.
-That `go test` is the one host-go race reader of this family, as it is of go-daemon's race build
+That run reads this family's host-Go race cache, as it reads go-daemon's race build
 (#what-the-go-daemon-fill-builds-on-each-leg). Go keys a compile on the package's directory
 (cmd/go/internal/work/exec.go, `dir %s`), so nats-server's packages and the packages that import
 one cannot share an entry with a build of the checkout: they compile in each run, whatever the
@@ -389,13 +389,14 @@ the version) and compiles everything; the readers' restore-keys carry no version
 the old Go's entry, whose modules they use and whose objects the new toolchain does not, and they
 compile everything too, as every run did before this family.
 
-The four targets of `envoy-go-race`'s `forced-order` unit compile a hooked copy of nats-server under `-tags odatrace -race`.
+The four targets of `envoy-go-race`'s `forced-order` unit use `packages/envoy/scripts/forced-order.sh` to compile a hooked copy of nats-server for Envoy's race tests.
 This entry gives them the race standard library, modules, and reusable objects and vet facts for unchanged dependencies shared with the fill.
 The linked target also compiles `./internal/dispatch/legion/`, and the linked and v2.15.3 targets compile `./internal/bus/` and `./consumernames/`; their full closure is not covered by the hooktest and cmd/listener measurement below.
-For hooktest and cmd/listener, `go list -race -tags odatrace -deps -test` found 638 shared packages outside the standard library, 899 with it, excluding test variants and packages belonging to or importing nats-server.
+For hooktest and cmd/listener, under `-tags odatrace` alone, `go list -race -tags odatrace -deps -test` found 638 shared packages outside the standard library, 899 with it, excluding test variants and packages belonging to or importing nats-server.
 Those runs compiled the hooked copy and what imports it each time (22 build actions for the linked-server run).
 
-Why the fill stays this broad. A fill of only those 899 packages, `go build -race -tags odatrace
+Why the fill stays this broad. Under `-tags odatrace` alone, a fill of only those
+899 packages, `go build -race -tags odatrace
 -o /dev/null`, was run in a 2-CPU pod from an empty cache as a trial, and is not what the fill
 runs: it took 166 s and left 736 MiB of build cache, where the fill's own `go list -race -deps
 -test` names 1,155 packages (16 test binaries among them). `go build` writes no vet facts, which
@@ -474,8 +475,8 @@ native Go test readers also use `-count=1`.
 
 ## Why the go-envoy-test fill starts each test binary
 
-The fill builds and starts each test binary of the envoy module with `go test -count=1 -run '^$' ./...`.
-A `go test -c -o /dev/null ./...` would leave out one compile per package that a `go test` which runs the binary makes: the compile of the package's test main.
+The fill builds and starts each test binary of the envoy module with `go test -count=1 -tags testhooks -run '^$' ./...`.
+A `go test -c -tags testhooks -o /dev/null ./...` would leave out one compile per package that a `go test` which runs the binary makes: the compile of the package's test main.
 go test compiles the test main of a binary it runs and then deletes without DWARF, and the test main of a binary `-c` writes with it (cmd/go/internal/test/test.go of go1.27.3 sets the test main's OmitDebug to `!testC && !testNeedBinary()`), and the compile's action ID hashes that choice (cmd/go/internal/work/exec.go: `omitdebug %v`), so the two are different entries of the build cache.
 `-run '^$'` builds and starts each binary as a `go test` that runs it does, to the last cached action, and runs no test, since `^$` matches none.
 Every TestMain of the module opens a database, a NATS server or a build only when a test asks for one (testdb, testnats and cmdtest are lazy), except for storetest's and cmd/dispatch's.
@@ -487,13 +488,14 @@ A template it cannot make fails each test that asks for it, not the binary.
 cmd/dispatch's TestMain also starts, before any test asks, the builds its selected tests are likely to need and the merge-group cancel's App keys (`startDispatchEarlyBuilds`, `early_builds_test.go`).
 It starts them only where `DISPATCH_TEST_DATABASE_URL` is nonempty (the fill sets none), and never under `-test.list` or `-test.count=0` (`selectedTopLevel`).
 So each binary starts and exits; the fill needs no Postgres or image, so a TestMain that always opened a database at its start would fail the fill and say so.
-The fill makes no natslive build: envoy-go's natslive unit is a Bazel run under `--config=natslive`, whose test binaries Bazel's caches hold, and no reader's host go builds under that tag (cmdtest's builds in those tests pass none).
+The fill makes no natslive build: envoy-go's natslive unit is a Bazel run under `--config=natslive_testhooks`, whose test binaries Bazel's caches hold, and no reader's host go builds under that feature tag.
+The host-Go fill passes `-tags testhooks`, as its test and vet readers do.
 `-count=1` keeps the fill from saving test results, as every reader passes it too.
 
 Who reads what.
 The test suites of envoy-go, dispatch-memory, dispatch-multiprocess and dispatch-two-builds are Bazel runs, whose test binaries Bazel's own caches hold, so the host go of those jobs reads the fill's package objects: the `go build -buildvcs=false` of commands that cmdtest runs inside the tests, the `go run` of the sizing program, `go build ./cmd/dispatch`, the `go vet` targets, `go list -export`, and the commands dev-stack.sh builds.
-Two jobs run a host `go test` of a package of the checkout that no overlay changes, and read that package's test binary: database-skips.test.sh, in envoy-go's `skips` unit on ubuntu-24.04-arm, which runs database-skips.sh (a plain `go test -json -count=1`) on `./internal/cipher/api/`, `./cmd/cipherd/`, `./internal/holdrecord/`, `./internal/dispatch/api/` and `./internal/fold/`, and the `go-checks` job of ci-results.yaml, on ubuntu-24.04, which runs `go test` on any package a `.dispatch/spec` check names (none is named today).
-Three Bazel tests build a counted test binary with the host go (`go test -c -covermode=<mode> -coverpkg=...`): spec_form_terms_counted_test.go of internal/dispatch/api, and counted_work_test.go of internal/dispatch/specform and of internal/dispatch/pmdoc.
+Two jobs run a host `go test` of a package of the checkout that no overlay changes, and read that package's test binary: database-skips.test.sh, in envoy-go's `skips` unit on ubuntu-24.04-arm, which runs database-skips.sh (a run of `go test -json -count=1 -tags testhooks`) on `./internal/cipher/api/`, `./cmd/cipherd/`, `./internal/holdrecord/`, `./internal/dispatch/api/` and `./internal/fold/`, and the `go-checks` job of ci-results.yaml, on ubuntu-24.04, which runs `go test -tags testhooks` on any package a `.dispatch/spec` check names (none is named today).
+Three Bazel tests build a counted test binary with the host go (`go test -c -tags testhooks -covermode=<mode> -coverpkg=...`): spec_form_terms_counted_test.go of internal/dispatch/api, and counted_work_test.go of internal/dispatch/specform and of internal/dispatch/pmdoc.
 The packages they cover have cache keys of their own; the API fill now builds its counted binary as described below, while specform's and pmdoc's counted readers remain unmeasured.
 
 Why the fill stays this broad.
@@ -507,7 +509,7 @@ So the fill stays one `go test` of every package.
 ## Why the go-envoy-test fill builds the API's counted test binary
 
 The arm64 go-envoy-test fill also compiles the counted binary that spec_form_terms_counted_test.go builds.
-It uses that test's `go test -c` command with `-vet=off`, `-covermode=atomic` and `-coverpkg=github.com/sjawhar/envoy/internal/dispatch/api,slices,sort,maps`.
+It uses that test's `go test -c -tags testhooks` command with `-vet=off`, `-covermode=atomic` and `-coverpkg=github.com/sjawhar/envoy/internal/dispatch/api,slices,sort,maps`.
 The coverage build instruments those four packages, so their compiles and the compiles of their importers have different build-cache entries from the plain `go test` of every package.
 No step of the fill built those entries, so its `end` step kept none of them in the saved entry.
 The added step compiles the binary only, runs no test and needs no service.
@@ -705,7 +707,7 @@ check-workflow-files.sh rule 14 refuses a save whose restore no job makes.
 
 ## The go-browser-binaries family
 
-What dispatch-browser.yaml's binaries job compiles, and nothing else: the two `CGO_ENABLED=0`
+What dispatch-browser.yaml's binaries job compiles, and nothing else: the `CGO_ENABLED=0`
 builds (five binaries, natsd, the bus of the alone job's `chromium-bus` leg, among them) of its
 "Build the binaries the browser suite runs" step and the `go run` of its connections step. The
 job runs for every caller of that file - ci.yaml's dispatch-browser and
@@ -840,9 +842,15 @@ to main and again once release-envoy-listener.yaml has tagged a release (the `on
 pull requests and merge groups resolve after the tag is filled within minutes of it. The
 dispatch-builds job runs on ubuntu-24.04, the runner dispatch-two-builds runs on.
 
+The same fill also keeps the base release for the `basebuild` unit, pinned by `BASE_COMMIT` in that job's env.
+`dispatch-build-pin.sh` reads both pinned commits from that workflow rather than copying them into the fill.
+The base entry's key holds the same runner, build-script hash and pinned commit as its reader's restore.
+The reader restores it only when Bazel reaches `basebuild`, builds it on a miss, and links its `envoy-dispatch` as `$TMPDIR/base-dispatch` for the test.
+The fill looks up and saves this third entry under the same main-only policy.
+
 ## What dispatch-builds-superseded deletes
 
-The dispatch-builds-superseded job deletes the entries of the two Dispatch builds this repository
+The dispatch-builds-superseded job deletes the entries of the three Dispatch builds this repository
 keeps no more, on main, once dispatch-builds has looked its keys up. For each build it keeps main's
 entry under the key dispatch-builds found or saved, and every main entry created after it, which a
 run that resolved a newer release beside this one saved (a release's dispatch-builds run can overlap

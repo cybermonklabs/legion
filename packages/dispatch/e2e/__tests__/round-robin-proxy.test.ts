@@ -614,9 +614,10 @@ describe("DISPATCH_E2E_PROCESSES", () => {
       const directory = mkdtempSync(join(tmpdir(), "run-server-binary-"));
       try {
         const binary = join(directory, "envoy-dispatch");
-        // The binary reports the directory it runs in, the settings run-server.sh sweeps the
-        // environment down to, and how it was told to listen: the socket it inherited, or the
-        // port it was handed.
+        // The binary stands for a build from before the testhooks tag, which mounts its hooks only
+        // with the switch run-server.sh gives it (test_hooks_env). It reports the directory it runs
+        // in, the settings run-server.sh sweeps the environment down to, and how it was told to
+        // listen: the socket it inherited, or the port it was handed.
         writeFileSync(
           binary,
           [
@@ -627,6 +628,7 @@ describe("DISPATCH_E2E_PROCESSES", () => {
             "  socket=listening",
             "fi",
             '[ -n "$fd" ] || fd=none',
+            // A build from before the testhooks tag needs this setting to turn its hooks on.
             'echo "given binary in $PWD with DISPATCH_TEST_HOOKS=$DISPATCH_TEST_HOOKS' +
               " DISPATCH_WEB_DIST=$DISPATCH_WEB_DIST DISPATCH_LISTEN_FD=$fd socket=$socket" +
               ' DISPATCH_PORT=$DISPATCH_PORT DISPATCH_SERVER_URL=$DISPATCH_SERVER_URL"',

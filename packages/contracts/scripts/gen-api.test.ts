@@ -18,6 +18,10 @@ const MODULES = [
     document: "schemas/dispatch-openapi-v2.json",
     output: resolve(import.meta.dir, "../src/dispatch-api-v2.generated.ts"),
   },
+  {
+    document: "schemas/dispatch-openapi-test-hooks.json",
+    output: resolve(import.meta.dir, "../src/dispatch-api-test-hooks.generated.ts"),
+  },
 ];
 
 type Module = (typeof MODULES)[number];

@@ -1,10 +1,11 @@
 import { harnessPorts } from "./harness-ports";
 
 // The stand-in model: the model service every model group of the server calls, since
-// `e2e/run-server.sh` hands this listener's URL to the server as DISPATCH_TEST_MODEL_URL under
-// DISPATCH_TEST_HOOKS=1. It answers both protocols a group speaks, over plain HTTP: Anthropic
-// Messages (`POST /v1/messages`) and OpenAI Chat Completions (`POST <any path>/chat/completions`,
-// which an Azure AI Foundry chat deployment speaks), each whole or streamed as the request asks.
+// `e2e/run-server.sh` hands this listener's URL to the server as DISPATCH_TEST_MODEL_URL, a setting
+// dispatchd-test takes and the production build refuses. It answers both protocols a group speaks,
+// over plain HTTP: Anthropic Messages (`POST /v1/messages`) and OpenAI Chat Completions
+// (`POST <any path>/chat/completions`, which an Azure AI Foundry chat deployment speaks), each
+// whole or streamed as the request asks.
 // The server sends it no credential, and it checks none. Each request names its group's
 // deployment as its model, so a row tells one group's calls from another's by that name.
 //

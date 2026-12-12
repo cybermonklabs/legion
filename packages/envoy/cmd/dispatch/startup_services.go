@@ -130,12 +130,6 @@ func (startup *startupState) configureRuntime() {
 		slog.Error("dispatch: build Rewrite and Define", "error", err)
 		os.Exit(1)
 	}
-	// The models a test request may name (DISPATCH_TEST_MODELS, under the test hooks alone).
-	testModels, err := newTestModels(boot.Writing, pacer)
-	if err != nil {
-		slog.Error("dispatch: build the test models", "error", err)
-		os.Exit(1)
-	}
 	// The process's one count of its own calls to GitHub, by installation, counter and caller
 	// kind, which the three GitHub clients of the process that call with an installation token
 	// count on, and the rate reading reports (runRateReading): the API's, which the architecture
@@ -177,8 +171,13 @@ func (startup *startupState) configureRuntime() {
 		Files:          fileStore,
 		Lifetime:       ctx,
 		RewriteDefine:  rewriteDefine,
-		TestModels:     testModels,
 		AnswersLatency: answersLatency,
+	}
+	// The models a test request may name in its Dispatch-Test-Model header (DISPATCH_TEST_MODELS):
+	// dispatchd-test's alone, set in the API's test hooks; the production build builds none.
+	if err := testHookModels(&built, boot.Writing, pacer); err != nil {
+		slog.Error("dispatch: build the test models", "error", err)
+		os.Exit(1)
 	}
 	// The API's Attributor owes the merge window the reads this process's does (mergeWindow), and
 	// its tail route plans the removal of a queue's tail for those repositories alone, at the caps
@@ -250,7 +249,7 @@ func documentDeps(boot bootConfig, serverURL string, built docs.Deps) docs.Deps 
 	built.EditNoticeQuiet = boot.EditNoticeQuiet
 	built.MaxLiveRooms = boot.MaxLiveRooms
 	built.MaxDocConnections = boot.MaxDocConnections
-	built.TestHooks = boot.TestHooksEnabled
+	documentTestHooks(&built)
 	built.Origins = text.ServerOrigins(serverURL, boot.ServedOrigins, boot.FormerOrigins)
 	return built
 }
@@ -394,7 +393,7 @@ func appContextOptions(boot bootConfig, built routes.AppContextOptions) routes.A
 	// main starts the search items worker (startStoreLoops, api.RunSearchItemsWorker) before it
 	// serves, in every process, so no search drains the queue itself (api.Deps.SearchItemsWorkerRuns).
 	built.SearchItemsWorkerRuns = true
-	built.TestHooksEnabled = boot.TestHooksEnabled
+	appTestHooks(&built)
 	built.RouteRosterTTL = boot.RouteRosterTTL
 	built.ListenerTakeoverWindow = boot.ListenerTakeoverWindow
 	built.DefineBound = boot.DefineBound

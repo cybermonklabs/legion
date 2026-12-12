@@ -210,14 +210,16 @@ jobs:
   # why: .github/ci-notes/ci.md#why-envoys-go-tests-run-in-legs
   envoy-go-alone:
     name: envoy-go (alone share)
-    if: github.event_name != 'pull_request' && fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['envoy-go']['alone'] != null
+    if: github.event_name != 'pull_request' && (fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['envoy-go']['alone'] != null || fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['envoy-go']['production'] != null)
     runs-on: ubuntu-24.04-arm
     # Each go test's -timeout must fire before the runner cancels the job, so a hung test prints
     # the dump that names it. The lines run one after another, each under its own 10-minute
     # -timeout: twelve of the rows whose bound is on time, five of the race-impossible rows,
-    # and the real-hub topology test. That is 180 minutes at most after about 2 of setup,
-    # then the CPU record's 3 and the round-trip probe's 7 (5+2), so 195.
-    timeout-minutes: 195
+    # the real-hub topology test, and one for all six production-build packages, whose Bazel
+    # bound of 20 minutes also holds their untagged compile, which runs inside that step_test.
+    # Allow 200 minutes for the tests, eight for setup, reports and the CPU record, and the
+    # round-trip probe's 7 (5+2), so 215.
+    timeout-minutes: 215
     services:
       postgres:
         # pgvector with pg_textsearch 1.5.1 preloaded (.github/ci-images.yaml's pgvector-textsearch row).
@@ -236,10 +238,12 @@ jobs:
           --health-timeout 5s
           --health-retries 5
     env:
-      JOB_TIMEOUT_MINUTES: 195 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
+      JOB_TIMEOUT_MINUTES: 215 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
       DISPATCH_TEST_DATABASE_URL: postgres://postgres:ci@localhost:5432/postgres?sslmode=disable
       BROKER_TEST_DATABASE_URL: postgres://postgres:ci@localhost:5432/postgres?sslmode=disable
       CONFIGURED_GROUP: envoy-go/alone
+      # One target runs all 19 names, so a reached subset cannot make the pass check partial.
+      CONFIGURED_GROUP_2: envoy-go/production
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -305,12 +309,34 @@ jobs:
       # Runs the 18 timing-sensitive and xid-window alone targets sequentially (each tagged
       # exclusive or run on this dedicated runner).
       - name: Test the timing-sensitive and xid-window rows, alone
+        if: fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['envoy-go']['alone'] != null
         uses: ./.github/actions/bazel-test
         with:
           workflow: ${{ job.workflow_file_path }}
           job: envoy-go
           changes: ${{ inputs.ci-ok-changes }}
           unit: alone
+      # why: .github/ci-notes/ci-job-envoy-go.md#the-production-builds-untagged-tests
+      - name: Test the production build untagged
+        if: fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['envoy-go']['production'] != null
+        uses: ./.github/actions/bazel-test
+        with:
+          workflow: ${{ job.workflow_file_path }}
+          job: envoy-go
+          changes: ${{ inputs.ci-ok-changes }}
+          unit: production
+      # A -run matching nothing passes; require the 19 top-level pass events, not subtests.
+      # why: .github/ci-notes/ci-job-envoy-go.md#the-production-builds-untagged-tests
+      - name: Check each test of the production build passed untagged
+        if: fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['envoy-go']['production'] != null
+        run: |
+          log="$RUNNER_TEMP/bazel-test/envoy-go-production-1/testlogs/packages/envoy/production_tests/test.log"
+          jq -Rrn --arg names 'TestTheProductionBuildRefusesEachTestSetting TestTheProductionBuildServesNoHook TestAMisnamedAbsentRowLogsInTheProductionBuild TestAMisnamedPastTimeAnswerRefusesWithoutPanickingInServerMode TestARepeatUnderAKeyReplaysTheFirstAnswerAndRunsOnce TestTheNewIssueSettingsReadAnswersWhatTheDeploymentConfigured TestTheTestModelHeaderIsRefusedWithoutTheTestHooks TestTheProductionTableMountsNoHook TestThePublicDocumentsHoldNoTestHook TestARolledBackWriteIsNoAuthorOfTheNextVersion TestFailedLiveWritesReloadTheDurableDocument TestTheCompactionSweepFoldsADocumentTheRestartedServiceNeverOpened TestTheProductionBuildRefusesToCreateAStagedElement TestTheCountsLoopRecountsAtLeastEveryElevenMinutes TestADeleteOverARepublishedRecordDeletesItAtItsTrueSequence TestPutClearingGapDecidesFromEachPassRecord TestTheProductionServiceCarriesNoCommitHookState TestTheProductionRegistryCarriesNoBucketWrapperState TestTheProductionVersionTextCacheCarriesNoParseCounterState' '
+            [inputs | fromjson? | select(.Action == "pass") | .Test // empty] as $passed
+            | [$names | splits(" ") | select(IN($passed[]) | not)]
+            | if length == 0 then "each of the \([$names | splits(" ")] | length) tests of the production build reported a pass of its own"
+              else "::error::the untagged run of the production build reported no pass of \(join(", ")): each named test must report a top-level pass of its own\n" | halt_error(1) end
+          ' "$log"
       # why: .github/ci-notes/ci.md#the-round-trips-of-each-envoy-go-jobs-postgres
       - name: Report the round trips
         if: always()

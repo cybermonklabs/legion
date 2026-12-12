@@ -1,7 +1,7 @@
 kind: Added
 body: |-
-  A test process may shorten the 150-second bound on one Define with `DISPATCH_TEST_DEFINE_BOUND`
-  under `DISPATCH_TEST_HOOKS=1`, never lengthen it. The browser harness sets 30 s where its server
+  A test process may shorten the 150-second bound on one Define with `DISPATCH_TEST_DEFINE_BOUND`,
+  a setting of `dispatchd-test` alone, never lengthen it. The browser harness sets 30 s where its server
   calls the stand-in model, so the Define rows that wait for Dispatch to end a held statement wait
   30 s rather than 150 s.
 time: 2026-12-12T06:00:00Z

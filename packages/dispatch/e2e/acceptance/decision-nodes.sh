@@ -28,7 +28,9 @@
 # rev-parse HEAD`, which the Verification preamble stamps HEAD_BINARY with), so that a binary left
 # from an earlier head never stands in for the head the result is recorded at.
 #
-# It boots this head, HEAD_BINARY (default $TMPDIR/bin/envoy-dispatch), with the hold setting, and
+# It boots this head, HEAD_BINARY (default $TMPDIR/bin/dispatchd-test, built with -tags testhooks:
+# the head takes the DISPATCH_TEST_* settings below, which the production build refuses), with the
+# hold setting, and
 # reads graph_edges over two asks rows the base wrote: the old anchored_to, owned_by and followed_by
 # arms answer them and the tuple arm does not (the rows are unmarked and their nodes state no such
 # tuple); it runs `envoy-dispatch backfill-graph-store`, the step's first phase, and reads the
@@ -131,7 +133,7 @@ usage() {
   cat >&2 <<'USAGE'
 Usage: DATABASE_URL=${LEGION_TEST_PG_DSN%/*}/infra_1150_decision_nodes?sslmode=disable \
          BASELINE_SHA=<the commit of the release this branch lands after> \
-         [BASELINE_BINARY=$TMPDIR/base-dispatch] [HEAD_BINARY=$TMPDIR/bin/envoy-dispatch] \
+         [BASELINE_BINARY=$TMPDIR/base-dispatch] [HEAD_BINARY=$TMPDIR/bin/dispatchd-test] \
          bash e2e/acceptance/decision-nodes.sh
        (run from packages/dispatch; DATABASE_URL names a database on this machine whose name
        begins infra_1150_, which this run drops and creates again. BASELINE_SHA is required and
@@ -155,9 +157,9 @@ if [[ -z "${BASELINE_BINARY:-}" ]]; then
   BASELINE_BINARY="$TMPDIR/base-dispatch"
 fi
 # shellcheck disable=SC2031 # this shell's own TMPDIR
-head_binary="${HEAD_BINARY:-$TMPDIR/bin/envoy-dispatch}"
+head_binary="${HEAD_BINARY:-$TMPDIR/bin/dispatchd-test}"
 [[ -f "$head_binary" && -x "$head_binary" ]] || {
-  printf 'HEAD_BINARY %s is not an executable file: build it as the Verification preamble does\n' "$head_binary" >&2
+  printf 'HEAD_BINARY %s is not an executable file: build it with -tags testhooks as the Verification preamble does\n' "$head_binary" >&2
   exit 2
 }
 readonly head_binary
@@ -516,6 +518,8 @@ step_versions() {
 # ---------------------------------------------------------------------------------------------
 seed_reset_database "$database_url"
 DISPATCH_TOKEN=e2e-token
+# DISPATCH_TEST_HOOKS=1 is the switch a build from before the testhooks tag takes the hold with;
+# dispatchd-test takes it and ignores it.
 BASELINE_EXTRA_ENV=$'DISPATCH_TEST_HOOKS=1\nDISPATCH_TEST_HOLD_DECISIONS_STEP=1'
 baseline_start
 unset DISPATCH_TOKEN DATABASE_URL BASELINE_EXTRA_ENV
@@ -1476,8 +1480,9 @@ seed_wait_settled "the decisions.md of $issue_c settles"
 capture "$issue_c" "$decisions_c"
 printf 'captured sections of %s (issue, heading block, ask, author of its newest version):\n%s\n' \
   "$issue_c" "$(<"$work/capture/sections.$issue_c")"
-# This head, without the hold setting, beside the base.
-baseline_extra_env=(DISPATCH_TEST_HOOKS=1)
+# This head, without the hold setting, beside the base: dispatchd-test serves its hooks with no
+# switch.
+baseline_extra_env=()
 baseline_boot head-unheld "$head_binary" "$baseline_database_url"
 head_pid="$baseline_boot_pid"
 server="$baseline_boot_url"

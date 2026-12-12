@@ -1,4 +1,4 @@
-//go:build multiprocess
+//go:build multiprocess && testhooks
 
 // Each edit the server acknowledges is stored exactly once, whatever happens to the process that
 // holds the document's room. Two processes serve one Postgres and one NATS: a browser on A, which

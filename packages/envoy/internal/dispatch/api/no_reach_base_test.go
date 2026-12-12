@@ -10,6 +10,7 @@ import (
 	"io"
 	"maps"
 	"os/exec"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -24,9 +25,10 @@ import (
 //
 // The fork point is the commit BASELINE_SHA names (testbaseline.Commit): `git merge-base
 // origin/main HEAD` for a branch that lands on main, the parent's head for a child stacked on it.
-// What it served is the OpenAPI document it committed (OpenAPIDocumentPath), which is the render
-// of its route table: a document that differs from its render fails declaredShapesUnchanged at
-// the commit that wrote it. This build's side is the render of its own table, taken now, so
+// What it served is the OpenAPI document baselineOpenAPIAt reads from the committed aggregate
+// (OpenAPIDocumentPath) for older baselines or assembles from committed entries for newer ones.
+// A document that differs from its route table's render fails declaredShapesUnchanged at the
+// commit that wrote it. This build's side is the render of its own table, taken now, so
 // nothing committed beside this test can stand in for what the table answers. A route of the
 // fork point that this table no longer serves fails here, and so does a schema, a field or a
 // query parameter it no longer declares, a field that is no longer required, and any of them
@@ -46,6 +48,17 @@ import (
 // request body the fork point took as JSON of no shape is held as before, since a shape named on
 // it refuses bodies the fork point took.
 //
+// The test hooks have a document of their own, which only the testhooks build renders
+// (OpenAPITestHooksDocumentPath), and a fork point holds them in one of two shapes. An older fork
+// point's public document holds them, each operation marked x-test-hook: each operation it
+// marked, and each schema only those operations reached, is read as a test hook. A fork point
+// that holds the hooks' own document, as committed entries or as a complete file, has each of
+// that document's operations and schemas read as a test hook, whatever its marks. A test hook is
+// held to this build's hooks' document in the testhooks build, to everything above as a route
+// is, and is skipped, counted in the log, in the production build, which serves no hook. The log
+// names how many operations and schemas the fork point's own hooks' document held, or that the
+// fork point holds none.
+//
 // It runs under the build tag `basebuild` because it reads the repository's history: a checkout
 // that does not hold the named commit (a shallow clone, an archive) has nothing to read, which is
 // the reason cmd/dispatch's older-build test reads its base the same way.
@@ -53,7 +66,12 @@ func TestNoRouteOrFieldTheForkPointServedIsGone(t *testing.T) {
 	t.Parallel()
 	root := gitOutput(t, ".", "rev-parse", "--show-toplevel")
 	commit := testbaseline.Commit(t)
-	base := decodeServedDocument(t, "the fork point's document", baselineOpenAPI(t, root, commit))
+	baseServed, held := baselineOpenAPIAt(t, root, commit, OpenAPIDocumentPath)
+	if !held {
+		t.Fatalf("the fork point %s holds neither %s nor the entries under %s",
+			commit, OpenAPIDocumentPath, openapifiles.Directory(OpenAPIDocumentPath))
+	}
+	base := decodeServedDocument(t, "the fork point's document", baseServed)
 	rendered := renderOpenAPI(t, apiV1)
 	now := decodeServedDocument(t, "this build's render", rendered)
 	t.Logf("the fork point is %s: %d paths and %d schemas, against %d paths and %d schemas now",
@@ -63,53 +81,125 @@ func TestNoRouteOrFieldTheForkPointServedIsGone(t *testing.T) {
 			len(base.paths), len(base.schemas))
 	}
 
+	var hooks *servedDocument
+	var hooksRendered []byte
+	if openAPIHookDocuments > 0 {
+		hooksRendered = renderOpenAPIAt(t, OpenAPITestHooksDocumentPath)
+		decoded := decodeServedDocument(t, "this build's test hooks' document", hooksRendered)
+		hooks = &decoded
+	}
+	// Every operation of the fork point's own test hooks' document is a test hook, whatever it is
+	// marked, so each is held to this build's hooks' document as a marked one is.
+	var forkHooks servedDocument
+	forkHooksServed, forkHasHooks := baselineOpenAPIAt(t, root, commit, OpenAPITestHooksDocumentPath)
+	if forkHasHooks {
+		forkHooks = decodeServedDocument(t, "the fork point's test hooks' document", forkHooksServed)
+		forkHookOperations := 0
+		for _, operations := range forkHooks.paths {
+			for method, operation := range operations {
+				operation.testHook = true
+				operations[method] = operation
+				forkHookOperations++
+			}
+		}
+		t.Logf("the fork point's own test hooks' document holds %d operations and %d schemas",
+			forkHookOperations, len(forkHooks.schemas))
+	} else {
+		t.Logf("the fork point holds no test hooks' document of its own at %s", OpenAPITestHooksDocumentPath)
+	}
+	hookOnly := base.hookOnlySchemas()
+	skippedOperations, skippedSchemas := 0, 0
 	table := map[string]bool{}
-	for _, route := range (&server{deps: Deps{TestHooksEnabled: true}}).routes() {
+	for _, route := range (&server{deps: everyRouteDeps()}).routes() {
 		table[strings.ToLower(route.Method)+" "+route.Pattern] = true
 	}
-	for path, operations := range base.paths {
-		for method, served := range operations {
-			name := strings.ToUpper(method) + " " + path
-			if !table[method+" "+path] {
-				t.Errorf("%s was a route of the fork point's table and is no route of this one", name)
-			}
-			answered, held := now.paths[path][method]
-			if !held {
-				t.Errorf("%s was served at the fork point and this build's document declares no such operation", name)
-				continue
-			}
-			for parameter, shape := range served.parameters {
-				switch current, declared := answered.parameters[parameter]; {
-				case !declared:
-					t.Errorf("%s took the parameter %s at the fork point and takes it no longer", name, parameter)
-				case current != shape:
-					t.Errorf("%s's parameter %s was %s at the fork point and is %s now", name, parameter, shape, current)
+	// holdOperations holds each operation of fork, a document of the fork point, to this build's:
+	// a test hook to the hooks' document where this build renders one, skipped and counted where it
+	// renders none, and every other operation to the public render.
+	holdOperations := func(fork servedDocument) {
+		for path, operations := range fork.paths {
+			for method, served := range operations {
+				name := strings.ToUpper(method) + " " + path
+				document := now
+				if served.testHook {
+					if hooks == nil {
+						skippedOperations++
+						continue
+					}
+					document = *hooks
 				}
-			}
-			if served.body != answered.body {
-				t.Errorf("%s took the body %s at the fork point and takes %s now", name, served.body, answered.body)
-			}
-			for status, shape := range served.responses {
-				current, declared := answered.responses[status]
-				if !declared {
-					t.Errorf("%s answered %s at the fork point and declares no such answer now", name, status)
+				if !table[method+" "+path] {
+					t.Errorf("%s was a route of the fork point's table and is no route of this one", name)
+				}
+				answered, held := document.paths[path][method]
+				if !held {
+					t.Errorf("%s was served at the fork point and this build's document declares no such operation", name)
 					continue
 				}
-				switch failure, narrowing := compareAnswer(name, status, shape, current); {
-				case failure != "":
-					t.Error(failure)
-				case narrowing != "":
-					t.Log(narrowing)
+				for parameter, shape := range served.parameters {
+					switch current, declared := answered.parameters[parameter]; {
+					case !declared:
+						t.Errorf("%s took the parameter %s at the fork point and takes it no longer", name, parameter)
+					case current != shape:
+						t.Errorf("%s's parameter %s was %s at the fork point and is %s now", name, parameter, shape, current)
+					}
+				}
+				if served.body != answered.body {
+					t.Errorf("%s took the body %s at the fork point and takes %s now", name, served.body, answered.body)
+				}
+				for status, shape := range served.responses {
+					current, declared := answered.responses[status]
+					if !declared {
+						t.Errorf("%s answered %s at the fork point and declares no such answer now", name, status)
+						continue
+					}
+					switch failure, narrowing := compareAnswer(name, status, shape, current); {
+					case failure != "":
+						t.Error(failure)
+					case narrowing != "":
+						t.Log(narrowing)
+					}
 				}
 			}
 		}
 	}
-	failures, narrowings := compareSchemas(t, base, now, requestSchemas(t, rendered))
+	holdOperations(base)
+	if forkHasHooks {
+		holdOperations(forkHooks)
+	}
+	// The schemas only the fork point's hook operations reached are held to the hooks' document,
+	// as those operations are, and the rest to the public render; so is every schema of the fork
+	// point's own test hooks' document.
+	publicBase, hookBase := base, base
+	publicBase.schemas, hookBase.schemas = map[string]servedSchema{}, map[string]servedSchema{}
+	for name, schema := range base.schemas {
+		if hookOnly[name] {
+			hookBase.schemas[name] = schema
+		} else {
+			publicBase.schemas[name] = schema
+		}
+	}
+	failures, narrowings := compareSchemas(t, publicBase, now, requestSchemas(t, rendered))
+	if hooks != nil {
+		requested := requestSchemas(t, hooksRendered)
+		hookFailures, hookNarrowings := compareSchemas(t, hookBase, *hooks, requested)
+		failures, narrowings = append(failures, hookFailures...), append(narrowings, hookNarrowings...)
+		if forkHasHooks {
+			hookFailures, hookNarrowings = compareSchemas(t, forkHooks, *hooks, requested)
+			failures, narrowings = append(failures, hookFailures...), append(narrowings, hookNarrowings...)
+		}
+	} else {
+		skippedSchemas = len(hookBase.schemas) + len(forkHooks.schemas)
+	}
 	for _, narrowing := range narrowings {
 		t.Log(narrowing)
 	}
 	for _, failure := range failures {
 		t.Error(failure)
+	}
+	if skippedOperations > 0 || skippedSchemas > 0 {
+		t.Logf("this build renders no test hooks' document, so %d operations and %d schemas of the fork point's "+
+			"test hooks were not read", skippedOperations, skippedSchemas)
 	}
 }
 
@@ -409,13 +499,19 @@ func requestSchemas(t *testing.T, document []byte) map[string]bool {
 	return reached
 }
 
-func baselineOpenAPI(t *testing.T, root, commit string) []byte {
+// baselineOpenAPIAt reads the OpenAPI document committed at path as commit held it: the complete
+// file where commit holds one, or else the document the entries under openapifiles.Directory(path)
+// assemble to. It answers false where commit holds neither.
+func baselineOpenAPIAt(t *testing.T, root, commit, path string) ([]byte, bool) {
 	t.Helper()
 	// Releases before the entry layout keep a complete document.
-	if gitOutput(t, root, "ls-tree", "--name-only", commit, "--", OpenAPIDocumentPath) != "" {
-		return []byte(gitOutput(t, root, "show", commit+":"+OpenAPIDocumentPath))
+	if gitOutput(t, root, "ls-tree", "--name-only", commit, "--", path) != "" {
+		return []byte(gitOutput(t, root, "show", commit+":"+path)), true
 	}
-	directory := openapifiles.Directory(OpenAPIDocumentPath)
+	directory := openapifiles.Directory(path)
+	if gitOutput(t, root, "ls-tree", "--name-only", commit, "--", directory+"/metadata.json") == "" {
+		return nil, false
+	}
 	archive := tar.NewReader(strings.NewReader(gitOutput(t, root, "archive", commit, "--", directory)))
 	files := map[string][]byte{}
 	for {
@@ -437,9 +533,9 @@ func baselineOpenAPI(t *testing.T, root, commit string) []byte {
 	}
 	data, err := openapifiles.Assemble(files)
 	if err != nil {
-		t.Fatalf("assemble the fork point's OpenAPI entries: %v", err)
+		t.Fatalf("assemble the fork point's OpenAPI entries under %s: %v", directory, err)
 	}
-	return bytes.TrimSpace(data)
+	return bytes.TrimSpace(data), true
 }
 
 // servedDocument is an OpenAPI document as this test compares two of them: each operation's
@@ -450,19 +546,70 @@ type servedDocument struct {
 }
 
 // servedOperation is one method of one path: its parameters by "<in> <name>", its request body's
-// shape, and its answers' shapes by status.
+// shape, and its answers' shapes by status; whether it is a test hook, marked x-test-hook or read
+// from the fork point's own test hooks' document; and the schemas it refers to.
 type servedOperation struct {
 	parameters map[string]string
 	body       string
 	responses  map[string]string
+	testHook   bool
+	refs       []string
 }
 
 // servedSchema is one component schema: the shape of each field, the fields it requires, and
-// the shape of the whole schema, which is what a schema of no fields is compared by.
+// the shape of the whole schema, which is what a schema of no fields is compared by; and the
+// schemas it refers to.
 type servedSchema struct {
 	properties map[string]string
 	required   []string
 	whole      string
+	refs       []string
+}
+
+// servedSchemaRef is a reference to a component schema, as an emitted document writes one.
+var servedSchemaRef = regexp.MustCompile(`"\$ref":\s*"#/components/schemas/([^"]+)"`)
+
+// servedRefs are the names of the component schemas a schema or an operation refers to.
+func servedRefs(raw json.RawMessage) []string {
+	var names []string
+	for _, match := range servedSchemaRef.FindAllSubmatch(raw, -1) {
+		names = append(names, string(match[1]))
+	}
+	return names
+}
+
+// hookOnlySchemas names each schema of the document that its operations marked x-test-hook reach,
+// through every reference on the way, and no other operation reaches.
+func (d servedDocument) hookOnlySchemas() map[string]bool {
+	hook, public := map[string]bool{}, map[string]bool{}
+	var reach func(name string, into map[string]bool)
+	reach = func(name string, into map[string]bool) {
+		if into[name] {
+			return
+		}
+		into[name] = true
+		for _, next := range d.schemas[name].refs {
+			reach(next, into)
+		}
+	}
+	for _, operations := range d.paths {
+		for _, operation := range operations {
+			into := public
+			if operation.testHook {
+				into = hook
+			}
+			for _, name := range operation.refs {
+				reach(name, into)
+			}
+		}
+	}
+	only := map[string]bool{}
+	for name := range hook {
+		if !public[name] {
+			only[name] = true
+		}
+	}
+	return only
 }
 
 // decodeServedDocument reads one OpenAPI document into the shapes it declares.
@@ -482,6 +629,7 @@ func decodeServedDocument(t *testing.T, what string, document []byte) servedDocu
 		served.paths[path] = map[string]servedOperation{}
 		for method, body := range operations {
 			var operation struct {
+				TestHook   bool `json:"x-test-hook"`
 				Parameters []struct {
 					Name   string          `json:"name"`
 					In     string          `json:"in"`
@@ -501,7 +649,7 @@ func decodeServedDocument(t *testing.T, what string, document []byte) servedDocu
 			if err := json.Unmarshal(body, &operation); err != nil {
 				t.Fatalf("decode %s %s of %s: %v", method, path, what, err)
 			}
-			read := servedOperation{parameters: map[string]string{}, responses: map[string]string{}}
+			read := servedOperation{parameters: map[string]string{}, responses: map[string]string{}, testHook: operation.TestHook, refs: servedRefs(body)}
 			for _, parameter := range operation.Parameters {
 				read.parameters[parameter.In+" "+parameter.Name] = schemaShape(t, parameter.Schema)
 			}
@@ -527,7 +675,7 @@ func decodeServedDocument(t *testing.T, what string, document []byte) servedDocu
 		if err := json.Unmarshal(body, &schema); err != nil {
 			t.Fatalf("decode the schema %s of %s: %v", name, what, err)
 		}
-		read := servedSchema{properties: map[string]string{}, required: schema.Required, whole: schemaShape(t, body)}
+		read := servedSchema{properties: map[string]string{}, required: schema.Required, whole: schemaShape(t, body), refs: servedRefs(body)}
 		for field, shape := range schema.Properties {
 			read.properties[field] = schemaShape(t, shape)
 		}
