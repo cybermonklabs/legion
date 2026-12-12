@@ -150,11 +150,21 @@ func denyCondition(patterns []string) core.Object {
 	return append(arnCondition("ArnNotLike", patterns), core.Field{Key: "Null", Value: core.Object{{Key: "aws:PrincipalArn", Value: "false"}}})
 }
 
+// rdsStorageServices are the service principals RDS calls KMS as for a cluster's storage under a
+// customer managed key, through grants scoped to the cluster's aws:rds:dbc-id: rds.amazonaws.com
+// holds the grant the cluster's creator makes through RDS, and storage.rds.amazonaws.com one it
+// makes from that. A grant cannot override an explicit Deny, and the Deny refuses these calls unless
+// it exempts them by aws:PrincipalServiceName, which only a service principal's own request carries.
+// Their requests carry no account key naming the cluster's account, so no account condition can
+// narrow the exemption: what the grants allow scopes it.
+var rdsStorageServices = []string{"rds.amazonaws.com", "storage.rds.amazonaws.com"}
+
 func everyone() core.Object { return core.Object{{Key: "AWS", Value: "*"}} }
 
 // keyPolicy is a key's policy: the administrators hold kms:*, then grants, then the metadata reads,
-// then a Deny of every use and change to everyone who is neither an administrator nor a grantee.
-func (b *brokerBuild) keyPolicy(id brokerIDs, policyID string, grants []core.Object, grantees []string) string {
+// then a Deny of every use and change to everyone who is neither an administrator nor a grantee nor
+// one of services, the service principals a grant on the key admits.
+func (b *brokerBuild) keyPolicy(id brokerIDs, policyID string, grants []core.Object, grantees, services []string) string {
 	root := core.Object{{Key: "AWS", Value: "arn:aws:iam::" + id.account + ":root"}}
 	statements := []core.Object{{
 		{Key: "Sid", Value: "AgentSecretsAdministrators"}, {Key: "Effect", Value: "Allow"}, {Key: "Principal", Value: root},
@@ -168,10 +178,13 @@ func (b *brokerBuild) keyPolicy(id brokerIDs, policyID string, grants []core.Obj
 			{Key: "Resource", Value: "*"}, {Key: "Condition", Value: arnCondition("ArnLike", b.args.MetadataReaders)},
 		})
 	}
+	deny := denyCondition(append(slices.Clone(id.admins), grantees...))
+	if len(services) > 0 {
+		deny = append(deny, core.Field{Key: "StringNotEqualsIfExists", Value: core.Object{{Key: "aws:PrincipalServiceName", Value: services}}})
+	}
 	statements = append(statements, core.Object{
 		{Key: "Sid", Value: "DenyEveryoneElse"}, {Key: "Effect", Value: "Deny"}, {Key: "Principal", Value: everyone()},
-		{Key: "Action", Value: deniedKeyActions}, {Key: "Resource", Value: "*"},
-		{Key: "Condition", Value: denyCondition(append(slices.Clone(id.admins), grantees...))},
+		{Key: "Action", Value: deniedKeyActions}, {Key: "Resource", Value: "*"}, {Key: "Condition", Value: deny},
 	})
 	return core.PyJSON(core.Object{{Key: "Version", Value: "2012-10-17"}, {Key: "Id", Value: policyID}, {Key: "Statement", Value: statements}},
 		core.PyJSONOptions{EnsureASCII: true})
@@ -179,8 +192,9 @@ func (b *brokerBuild) keyPolicy(id brokerIDs, policyID string, grants []core.Obj
 
 // agentSecretsKeyPolicy is the agent secrets' key: the broker's task role and the bootstrap's
 // execution role decrypt through Secrets Manager, Secrets Manager uses it for itself, RDS rotates
-// the managed master secret under it, and keyUserRoleArns, while tagged, create and update agent
-// secrets under it.
+// the managed master secret under it and, when the component's own store keeps its storage under
+// it, uses it for that storage through its grants, and keyUserRoleArns, while tagged, create and
+// update agent secrets under it.
 func (b *brokerBuild) agentSecretsKeyPolicy(id brokerIDs) string {
 	viaSM := "secretsmanager." + id.region + ".amazonaws.com"
 	readers := append(b.patterns(id, brokerTaskRole), b.patterns(id, brokerBootstrapRole)...)
@@ -220,7 +234,11 @@ func (b *brokerBuild) agentSecretsKeyPolicy(id brokerIDs) string {
 		)
 	}
 	grantees := append(append(slices.Clone(readers), rds...), users...)
-	return b.keyPolicy(id, b.s.base+"-key-policy", grants, grantees)
+	var services []string
+	if b.args.ExistingDatabase == nil && !b.s.storageAwsManagedKey {
+		services = rdsStorageServices
+	}
+	return b.keyPolicy(id, b.s.base+"-key-policy", grants, grantees, services)
 }
 
 // backupKeyPolicy is the dumps' key: the dump task's role encrypts through S3 and nobody else
@@ -234,7 +252,7 @@ func (b *brokerBuild) backupKeyPolicy(id brokerIDs) string {
 			{Key: "kms:CallerAccount", Value: id.account}, {Key: "kms:ViaService", Value: "s3." + id.region + ".amazonaws.com"},
 		}}}, arnCondition("ArnLike", writers)...)},
 	}
-	return b.keyPolicy(id, b.s.base+"-backup-key-policy", []core.Object{grant}, writers)
+	return b.keyPolicy(id, b.s.base+"-backup-key-policy", []core.Object{grant}, writers, nil)
 }
 
 // rdsRotationActions are the writes RDS makes on its managed master secret routinely: rotation,

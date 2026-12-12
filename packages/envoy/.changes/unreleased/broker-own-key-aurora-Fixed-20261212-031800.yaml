@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+    `aws:SecretsBroker`'s own Aurora store comes up under the agent secrets' key. Before, the key's `DenyEveryoneElse` statement refused RDS's own use of the key for the store's storage: RDS calls KMS for it as the service principals `rds.amazonaws.com` and `storage.rds.amazonaws.com`, through grants scoped to the cluster, and a grant cannot override an explicit Deny, so the cluster went to `inaccessible-encryption-credentials` within seconds of its creation and its RDS-managed master secret stayed at `creating`. While the component makes its own store with its storage under the agent secrets' key (no `existingDatabase`, no `databaseStorageAwsManagedKey`), that statement now exempts those two service principals by `aws:PrincipalServiceName`, and still refuses every other principal that is neither an administrator nor a role the key grants. A stack with `databaseStorageAwsManagedKey` or `existingDatabase`, and the backup key, render as before.
+time: 2026-12-12T03:18:00Z
+custom:
+    Issue: broker-own-key-aurora

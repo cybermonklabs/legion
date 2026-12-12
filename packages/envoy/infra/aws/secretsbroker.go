@@ -67,7 +67,8 @@ type SecretsBrokerArgs struct {
 	RetainRolesOnDelete    bool               `pulumi:"retainRolesOnDelete,optional"`
 	// Who administers the keys, the backup bucket and the master secret, as aws:PrincipalArn
 	// patterns; unset, the identity applying the stack. Every principal but these and the ones a key
-	// grants is refused every use and change of that key.
+	// grants is refused every use and change of that key, but the RDS service principals the agent
+	// secrets' key exempts while the component's own store keeps its storage under it.
 	Administrators []string `pulumi:"administrators,optional"`
 	// Who may read both keys' metadata (describe, policy, rotation status, tags) and nothing else,
 	// under the statement id kmsMetadataReadsSid (unset: MetadataReads).

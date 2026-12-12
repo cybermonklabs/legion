@@ -204,7 +204,8 @@ func TestSecretsBrokerOnAnExistingDatabase(t *testing.T) {
 	require.Equal(t, "sg-db", children["agent-secrets-database-ingress-task"].Inputs["securityGroupId"].StringValue())
 }
 
-// databaseStorageAwsManagedKey leaves the store's storage under the AWS-managed aws/rds key: no kmsKeyId.
+// databaseStorageAwsManagedKey leaves the store's storage under the AWS-managed aws/rds key: no
+// kmsKeyId, and the agent secrets' key's Deny exempts no service.
 func TestSecretsBrokerStorageUnderTheAwsManagedKey(t *testing.T) {
 	args := minimalBrokerArgs()
 	args.DatabaseStorageAwsManagedKey = true
@@ -214,6 +215,59 @@ func TestSecretsBrokerStorageUnderTheAwsManagedKey(t *testing.T) {
 	require.True(t, db["storageEncrypted"].BoolValue())
 	require.NotContains(t, db, resource.PropertyKey("kmsKeyId"))
 	require.Equal(t, "arn:aws:test::agent-secrets-kms-key", db["masterUserSecretKmsKeyId"].StringValue())
+	require.NotContains(t, keyDeny(t, children, "agent-secrets-kms-key"), "StringNotEqualsIfExists")
+}
+
+// keyDeny is the condition of the DenyEveryoneElse statement of a key's policy.
+func keyDeny(t *testing.T, children map[string]pulumitest.Registration, key string) map[string]any {
+	t.Helper()
+	var policy struct {
+		Statement []struct {
+			Sid       string
+			Effect    string
+			Condition map[string]any
+		}
+	}
+	require.NoError(t, json.Unmarshal([]byte(children[key].Inputs["policy"].StringValue()), &policy))
+	for _, s := range policy.Statement {
+		if s.Sid == "DenyEveryoneElse" {
+			require.Equal(t, "Deny", s.Effect)
+			return s.Condition
+		}
+	}
+	t.Fatalf("%s has no DenyEveryoneElse statement", key)
+	return nil
+}
+
+// With the store's storage under the agent secrets' key, RDS reaches that key as its own service
+// principals, through the grants it holds for the cluster; the key's Deny exempts those two
+// principals alone and still refuses every principal ARN that is neither an administrator nor a
+// grantee. The backup key, which RDS never uses, exempts none.
+func TestSecretsBrokerStorageKeyAdmitsRdsThroughItsGrants(t *testing.T) {
+	children, err := runDefaultBroker(t, minimalBrokerArgs())
+	require.NoError(t, err)
+	deny := keyDeny(t, children, "agent-secrets-kms-key")
+	require.Equal(t, map[string]any{"aws:PrincipalServiceName": []any{"rds.amazonaws.com", "storage.rds.amazonaws.com"}},
+		deny["StringNotEqualsIfExists"])
+	require.Equal(t, map[string]any{"aws:PrincipalArn": "false"}, deny["Null"])
+	exempt := deny["ArnNotLike"].(map[string]any)["aws:PrincipalArn"]
+	require.Contains(t, exempt, "arn:aws:sts::"+oracleAccount+":assumed-role/example-applier/*")
+	require.Contains(t, exempt, "arn:aws:sts::"+oracleAccount+":assumed-role/AWSServiceRoleForRDS/*")
+	require.NotContains(t, keyDeny(t, children, "agent-secrets-backup-kms-key"), "StringNotEqualsIfExists")
+}
+
+// On an existingDatabase the store's storage is under its own key, so the agent secrets' key's Deny
+// exempts no service.
+func TestSecretsBrokerExistingDatabaseKeyExemptsNoService(t *testing.T) {
+	args := certificateBrokerArgs()
+	args.VpcId, args.SubnetIds = pulumi.String("vpc-named"), pulumi.ToStringArray([]string{"subnet-a", "subnet-b"})
+	args.ExistingDatabase = &envoyaws.SecretsBrokerDatabaseArgs{
+		Endpoint: pulumi.String("db.internal.example"), MasterSecretArn: pulumi.String("arn:aws:secretsmanager:us-west-2:000000000000:secret:rds!cluster-x"),
+		MasterUsername: "admin_user", SecurityGroupId: pulumi.String("sg-db"), ClusterResourceId: pulumi.String("cluster-ABC"),
+	}
+	children, err := runDefaultBroker(t, args)
+	require.NoError(t, err)
+	require.NotContains(t, keyDeny(t, children, "agent-secrets-kms-key"), "StringNotEqualsIfExists")
 }
 
 // A named VPC with a certificate and no vpcCidr: the load balancer admits the named VPC's CIDR,
