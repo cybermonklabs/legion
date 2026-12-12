@@ -193,8 +193,51 @@
   },
   {
     "label": "control-reader-empty-quote",
-    "entry": "e2e/container-boundaries.e2e.ts::container boundary move: Tab keeps an empty quote tab$",
+    "entry": "e2e/container-boundaries.e2e.ts::container boundary move: Tab expands an empty quote tab$",
     "dist": "dist-reader-boundaries",
+    "expect": 1
+  },
+  {
+    "label": "control-reader-outside-capture",
+    "entry": "e2e/container-boundaries.e2e.ts::newline refuses only outside capture: V-bullet$",
+    "dist": "dist-reader-boundaries",
+    "expect": 1
+  },
+  {
+    "label": "control-reader-inside-child",
+    "entry": "e2e/container-boundaries.e2e.ts::newline refuses only outside capture: V-child-moves$",
+    "dist": "dist-reader-boundaries",
+    "expect": 0,
+    "titles": ["newline refuses only outside capture: V-child-moves"]
+  },
+  {
+    "label": "control-empty-marker-shift-html",
+    "entry": "e2e/container-boundaries.e2e.ts::empty marker padding keeps typed HTML: Shift\\+Tab$",
+    "dist": "dist-new-item-marker",
+    "expect": 1
+  },
+  {
+    "label": "control-empty-marker-tab-html",
+    "entry": "e2e/container-boundaries.e2e.ts::empty marker padding keeps typed HTML: Tab$",
+    "dist": "dist-new-item-marker",
+    "expect": 1
+  },
+  {
+    "label": "control-marker-padding-tab-quote-marker",
+    "entry": "e2e/marker-padding.e2e.ts::marker padding preserves blocks: Tab, quote before marker$",
+    "dist": "dist-marker-padding",
+    "expect": 1
+  },
+  {
+    "label": "control-kept-task-live-document",
+    "entry": "e2e/tester-r17-probe.e2e.ts::tester-r24: a task box that the newline key empties, box against editor$",
+    "dist": "dist-kept-task-state",
+    "expect": 1
+  },
+  {
+    "label": "control-kept-task-bare-box",
+    "entry": "e2e/tester-r17-probe.e2e.ts::round27: the newline key gives a bare task box its space before typed words$",
+    "dist": "dist-kept-task-state",
     "expect": 1
   }
 ]

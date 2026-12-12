@@ -1,6 +1,6 @@
 /** @stack real */
 import { fromMarkdown } from "mdast-util-from-markdown";
-import { gfmItems, type MarkdownNode } from "../web/src/__tests__/markdown-list-items";
+import { blockValues, gfmItems, type MarkdownNode } from "../web/src/__tests__/markdown-list-items";
 import { expect, test } from "./test";
 import { caret, openBox } from "./textarea-lists";
 import { seedWritingBoxes } from "./writing-boxes";
@@ -15,7 +15,9 @@ const cases = [
   { label: "Tab keeps a lazy literal quote tab", key: "Tab", before: "- z\n- a\n  > p\n        >\tq", words: "a", delta: 1, literal: ">\tq" },
   { label: "Shift+Tab keeps a lazy literal quote tab", key: "Shift+Tab", before: "- z\n  - a\n    > p\n          >\tq", words: "a", delta: -1, literal: ">\tq" },
   { label: "Tab expands the outer quote when an inner quote is lazy", key: "Tab", before: "- z\n- a\n   > > p\n   >\tq", words: "a", delta: 1, last: "     >    q" },
-  { label: "Tab keeps an empty quote tab", key: "Tab", before: "- old\n- move\n  >\t", at: 12, item: 1, delta: 1, last: "    >\t", placed: 14 },
+  { label: "Tab expands an empty quote tab", key: "Tab", before: "- old\n- move\n  >\t", at: 12, item: 1, delta: 1, last: "    > ", placed: 14 },
+  { label: "Tab keeps a whole tab inside a quoted fence", key: "Tab", before: "- Parent\n- Item\n  > ```\n  > before\n  > \t\n  > after\n  > ```", words: "Item", delta: 1, block: "before\n\t\nafter", placed: 17 },
+  { label: "Tab keeps a whole tab inside quoted HTML", key: "Tab", before: "- Parent\n- Item\n  > <pre>\n  > before\n  > \t\n  > after\n  > </pre>", words: "Item", delta: 1, block: "<pre>\nbefore\n\t\nafter\n</pre>", placed: 17 },
 ] as const;
 
 for (const scenario of cases) {
@@ -35,13 +37,17 @@ for (const scenario of cases) {
     expect(after).not.toBe(scenario.before);
     const expected = original.map(([words, parent, depth, checked], index) => {
       if (index === 0) return [words, parent, depth, checked];
-      if (index === movedStart) return [words, scenario.delta > 0 ? "z" : null, depth + scenario.delta, checked];
+      if (index === movedStart) return [words, scenario.delta > 0 ? original[0][0] : null, depth + scenario.delta, checked];
       return [words, parent, depth + scenario.delta, checked];
     });
     expect(gfmItems(after)).toEqual(expected);
     expect(after.slice(0, firstMoved)).toBe(scenario.before.slice(0, firstMoved));
     if ("literal" in scenario) expect(after).toContain(scenario.literal);
     if ("last" in scenario) expect(after.split("\n").at(-1)).toBe(scenario.last);
+    if ("block" in scenario) {
+      expect(blockValues(scenario.before)).toEqual([scenario.block]);
+      expect(blockValues(after)).toEqual([scenario.block]);
+    }
     await expect(field).toBeFocused();
     const selection = await field.evaluate((element: HTMLTextAreaElement) => [element.selectionStart, element.selectionEnd]);
     expect(selection[0]).toBe(selection[1]);
@@ -199,3 +205,115 @@ for (const [id, before, at] of [
     await expect(field).toHaveValue(before);
   });
 }
+
+for (const [id, before, at, after, placed] of [
+  ["W-lazy-sibling", "-  a\n  b\n  - kid", 4, "-  a\n  b\n  - kid", 4],
+  ["W-lazy-sibling-3", "-  a\n   b\n  - kid", 4, "-  a\n   b\n  - kid", 4],
+  ["W-lazy-code", "-    a\n    b\n\n    code", 6, "-    a\n    b\n\n    code", 6],
+  ["W-lazy-moves", "-    a\n    b", 6, "-    a\n- \n  b", 9],
+  ["W-one-space-child-moves", "- a\n  b\n  - kid", 3, "- a\n- \n  b\n  - kid", 6],
+  ["V-link-soft", "-  [a\n  ](https://x.y)\n  - kid", 5, "-  [a\n  ](https://x.y)\n  - kid", 5],
+  ["V-link-backslash", "-  [a\\\n  ](https://x.y)\n  - kid", 6, "-  [a\\\n  ](https://x.y)\n  - kid", 6],
+  ["V-link-spaces", "-  [a  \n  ](https://x.y)\n  - kid", 7, "-  [a  \n  ](https://x.y)\n  - kid", 7],
+  ["V-bullet-after-child", "-  a\n   - inner\n  - kid", 4, "-  a\n   - inner\n  - kid", 4],
+  ["V-inside-child-moves", "-  a\n   - inner", 4, "-  a\n- \n  - inner", 7],
+  ["V-bullet", "-  a\n  - kid", 4, "-  a\n  - kid", 4],
+  ["V-ord3", "1.  a\n   - kid", 5, "1.  a\n   - kid", 5],
+  ["V-ord3-sibling", "1.  a\n   2. kid", 5, "1.  a\n   2. kid", 5],
+  ["V-ord2-moves", "1.  a\n  - kid", 5, "1.  a\n2. \n  - kid", 9],
+  ["V-child-moves", "- a\n  - kid", 3, "- a\n- \n  - kid", 6],
+  ["V-no-later", "-  a", 4, "-  a\n- ", 7],
+] as const) {
+  // SLOW(>=2s): Checks outside-block refusals and inside-block moves in the real textarea.
+  test(`newline refuses only outside capture: ${id}`, async ({ page }) => {
+    const world = await seedWritingBoxes();
+    const { field } = await openBox(page, world, "comment");
+    await field.fill(before);
+    await caret(field, at);
+    await field.press("Enter");
+    await expect(field).toHaveValue(after);
+    await expect(field).toBeFocused();
+    expect(await field.evaluate((element: HTMLTextAreaElement) => [element.selectionStart, element.selectionEnd])).toEqual([placed, placed]);
+    if (before !== after) {
+      await field.press("ControlOrMeta+z");
+      await expect(field).toHaveValue(before);
+    }
+  });
+}
+
+function htmlOwners(text: string) {
+  const found: { depth: number; words: string; value: string }[] = [];
+  const visit = (node: MarkdownNode, depth: number, words: string) => {
+    if (node.type === "listItem") {
+      depth += 1;
+      const paragraph = node.children?.find((child) => child.type === "paragraph");
+      words = (paragraph?.children ?? []).map((child) => child.value ?? "").join("");
+    }
+    if (node.type === "html") found.push({ depth, words, value: node.value ?? "" });
+    for (const child of node.children ?? []) visit(child, depth, words);
+  };
+  visit(fromMarkdown(text), 0, "");
+  return found;
+}
+
+for (const [key, before, after, placed, depth] of [
+  ["Shift+Tab", "- z\n- a\n\n  -\t\n    <pre>\n    code\n    </pre>", "- z\n- a\n\n- \n  <pre>\n  code\n  </pre>", 11, 1],
+  ["Tab", "- z\n- a\n\n-\t\n  <pre>\n  code\n  </pre>", "- z\n- a\n\n  - \n    <pre>\n    code\n    </pre>", 13, 2],
+] as const) {
+  // SLOW(>=2s): Checks that a moved empty marker cannot eject its HTML when words follow.
+  test(`empty marker padding keeps typed HTML: ${key}`, async ({ page }) => {
+    const world = await seedWritingBoxes();
+    const { field } = await openBox(page, world, "comment");
+    await field.fill(before);
+    const at = before.indexOf("\t");
+    await caret(field, at);
+    await field.press(key);
+    await expect(field).toHaveValue(after);
+    await expect(field).toBeFocused();
+    expect(await field.evaluate((element: HTMLTextAreaElement) => [element.selectionStart, element.selectionEnd])).toEqual([placed, placed]);
+    expect(htmlOwners(await field.inputValue())).toEqual([{ depth, words: "", value: "<pre>\ncode\n</pre>" }]);
+    await field.press("ControlOrMeta+z");
+    await expect(field).toHaveValue(before);
+    await caret(field, at);
+    await field.press(key);
+    await field.pressSequentially("Zed");
+    expect(htmlOwners(await field.inputValue())).toEqual([{ depth, words: "Zed", value: "<pre>\ncode\n</pre>" }]);
+  });
+}
+
+for (const [label, key, before, at, after, placed] of [
+  ["moved bullet", "Tab", "- z\n-\t", 6, "- z\n  - ", 8],
+  ["moved numbered", "Tab", "1. z\n2.\t", 8, "1. z\n   1. ", 11],
+  ["moved nested descendants", "Tab", "- z\n- a\n  -\t\n    1.\t", 7, "- z\n  - a\n    - \n      1. ", 9],
+  ["unchanged adopted descendants", "Shift+Tab", "- z\n- a\n  - b\n  -\t\n    -\t\n      1.\t", 12, "- z\n- a\n- b\n  -\t\n    -\t\n      1.\t", 10],
+] as const) {
+  // SLOW(>=2s): Native undo of the moved subtree needs a real textarea.
+  test(`empty marker padding: ${label}`, async ({ page }) => {
+    const world = await seedWritingBoxes();
+    const { field } = await openBox(page, world, "comment");
+    await field.fill(before);
+    await caret(field, at);
+    await field.press(key);
+    await expect(field).toHaveValue(after);
+    await expect(field).toBeFocused();
+    expect(await field.evaluate((element: HTMLTextAreaElement) => [element.selectionStart, element.selectionEnd])).toEqual([placed, placed]);
+    await field.press("ControlOrMeta+z");
+    await expect(field).toHaveValue(before);
+  });
+}
+
+// SLOW(>=2s): An unmoved tab ending at the content column keeps its bytes and its child.
+test("empty marker padding keeps an unmoved equal-column tab", async ({ page }) => {
+  const world = await seedWritingBoxes();
+  const { field } = await openBox(page, world, "comment");
+  const before = "  -\t\n    - kid";
+  await field.fill(before);
+  await caret(field, 4);
+  await field.press("Shift+Tab");
+  await expect(field).toHaveValue(before);
+  await expect(field).toBeFocused();
+  expect(await field.evaluate((element: HTMLTextAreaElement) => [element.selectionStart, element.selectionEnd])).toEqual([4, 4]);
+  await field.pressSequentially("Zed");
+  await expect(field).toHaveValue("  -\tZed\n    - kid");
+  expect(gfmItems(await field.inputValue())).toEqual([["Zed", null, 1, null], ["kid", "Zed", 2, null]]);
+});

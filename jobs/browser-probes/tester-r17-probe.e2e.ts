@@ -1,7 +1,4 @@
-/** @stack real
- * Tester round 17 probes (scratch; never committed): the round 16 probes again, and the final
- * patch's findings A to D on the real surface, each beside the document editor or the stored
- * comment's block ids. */
+/** @stack real */
 import { gfmItems, gfmTree } from "../web/src/__tests__/markdown-list-items";
 import { createComment, createIssue, getArtifactText, getComment, getCommentBlocks, replyToCommentBlock } from "./api";
 import { documentEditor, openSpec, placeCaretIn } from "./editor";
@@ -43,6 +40,12 @@ interface RichNode {
   readonly alt?: string;
   readonly checked?: boolean | null;
   readonly children?: readonly RichNode[];
+  readonly ordered?: boolean;
+  readonly start?: number;
+  readonly position?: {
+    readonly start: { readonly offset?: number };
+    readonly end: { readonly offset?: number };
+  };
 }
 /** A paragraph's inline content with its links and marks, soft breaks read as spaces. */
 function inline(node: RichNode): string {
@@ -89,6 +92,98 @@ function richItems(markdown: string) {
   };
   walk(gfmTree(markdown) as unknown as RichNode, 0);
   return items;
+}
+
+type TaskFlowReading =
+  | { type: "doc" | "quote"; content: TaskFlowReading[] }
+  | { type: "list"; ordered: boolean; start: number | null; content: TaskFlowReading[] }
+  | { type: "item"; checked: boolean | null; content: TaskFlowReading[] }
+  | { type: "paragraph"; text: string };
+
+function emptyTaskBox(item: RichNode, markdown: string): boolean | undefined {
+  if (item.checked != null) return undefined;
+  const first = item.children?.[0];
+  if (first?.type !== "paragraph" || first.children?.length !== 1) return undefined;
+  const word = first.children[0];
+  if (word.type !== "text" || (word.value !== "[ ]" && word.value !== "[x]")) return undefined;
+  const start = word.position?.start.offset;
+  const end = word.position?.end.offset;
+  if (start === undefined || end === undefined) throw new Error("Task-flow box has no source span");
+  const source = markdown.slice(start, end);
+  if (source !== word.value) return undefined;
+  return source === "[x]";
+}
+
+function taskFlowBoxReading(markdown: string): TaskFlowReading {
+  const read = (node: RichNode): TaskFlowReading => {
+    if (node.type === "paragraph") {
+      const text = (node.children ?? []).map((child) => {
+        if (child.type !== "text") throw new Error(`Unexpected task-flow inline node: ${child.type}`);
+        return child.value ?? "";
+      }).join("").trim();
+      return { type: "paragraph", text };
+    }
+    const content = (node.children ?? []).map(read);
+    if (node.type === "root") return { type: "doc", content };
+    if (node.type === "blockquote") return { type: "quote", content };
+    if (node.type === "list") {
+      return { type: "list", ordered: node.ordered === true, start: node.ordered ? node.start ?? 1 : null, content };
+    }
+    if (node.type === "listItem") {
+      const box = emptyTaskBox(node, markdown);
+      if (content[0]?.type !== "paragraph") content.unshift({ type: "paragraph", text: "" });
+      if (box !== undefined) content[0] = { type: "paragraph", text: "" };
+      return { type: "item", checked: box ?? node.checked ?? null, content };
+    }
+    throw new Error(`Unexpected task-flow block: ${node.type}`);
+  };
+  return read(gfmTree(markdown) as unknown as RichNode);
+}
+
+// Empty tasks lose their checked state in stored Markdown. The editor's authorship provenance is
+// no formatting; every other mark or inline node fails instead of disappearing from the comparison.
+function taskFlowEditorReading(editor: Locator): Promise<TaskFlowReading> {
+  return editor.evaluate((dom) => {
+    const handle = window.__dispatchEditorHandles?.get(dom);
+    if (handle === undefined) throw new Error("The task-flow editor has no test handle");
+    const doc = handle.view.state.doc;
+    const read = (node: typeof doc): TaskFlowReading => {
+      if (node.type.name === "paragraph") {
+        let text = "";
+        node.forEach((child) => {
+          const marks = child.marks.filter((mark) => mark.type.name !== "proofAuthored");
+          if (!child.isText || marks.length !== 0) {
+            const names = marks.map((mark) => mark.type.name).join(",");
+            throw new Error(`Unexpected task-flow inline content: ${child.type.name} [${names}]`);
+          }
+          text += child.text ?? "";
+        });
+        return { type: "paragraph", text: text.trim() };
+      }
+      const content: TaskFlowReading[] = [];
+      node.forEach((child) => content.push(read(child)));
+      if (node.type.name === "doc") return { type: "doc", content };
+      if (node.type.name === "blockquote") return { type: "quote", content };
+      if (node.type.name === "bullet_list" || node.type.name === "ordered_list") {
+        const ordered = node.type.name === "ordered_list";
+        const start: unknown = node.attrs.order ?? 1;
+        if (ordered && (typeof start !== "number" || !Number.isSafeInteger(start))) {
+          throw new Error("Unexpected task-flow list start");
+        }
+        return { type: "list", ordered, start: ordered ? start as number : null, content };
+      }
+      if (node.type.name === "list_item") {
+        const checked: unknown = node.attrs.checked;
+        if (checked !== null && typeof checked !== "boolean") {
+          throw new Error("Unexpected task-flow checked state");
+        }
+        if (content[0]?.type !== "paragraph") throw new Error("Task-flow item has no first paragraph");
+        return { type: "item", checked, content };
+      }
+      throw new Error(`Unexpected task-flow block: ${node.type.name}`);
+    };
+    return read(doc);
+  });
 }
 async function textareaState(field: Locator) {
   return field.evaluate((element) => {
@@ -970,8 +1065,27 @@ const emptyTaskFlows = [
   ["> - [ ] Zero\n>   - [x] Alpha\n>\n>     more", ["Enter", "Shift+Tab"]],
   ["- [ ] Zero\n- [x] Alpha\n\n  more", ["Enter", "Tab"]],
 ] as const;
+// SLOW(>=2s): Compares ten real editor documents with the textarea's typing result.
 test("tester-r24: a task box that the newline key empties, box against editor", async ({ page }) => {
   test.setTimeout(30 * 60_000);
+  await page.addInitScript(() => { window.__dispatchEditorHandles = new WeakMap(); });
+  expect(taskFlowBoxReading("- [X]\n- \\[ ]\n- [X] Alpha")).toEqual({
+    type: "doc",
+    content: [{
+      type: "list", ordered: false, start: null,
+      content: [
+        { type: "item", checked: null, content: [{ type: "paragraph", text: "[X]" }] },
+        { type: "item", checked: null, content: [{ type: "paragraph", text: "[ ]" }] },
+        { type: "item", checked: true, content: [{ type: "paragraph", text: "Alpha" }] },
+      ],
+    }],
+  });
+  for (const source of ["- `[ ]`", "- *[ ]*", "- [ ] words"]) {
+    const root = gfmTree(source) as unknown as RichNode;
+    const item = root.children?.[0]?.children?.[0];
+    if (item?.type !== "listItem") throw new Error("The task-flow control has no list item");
+    expect(emptyTaskBox(item, source)).toBeUndefined();
+  }
   const world = await seedWritingBoxes();
   const { field } = await openBox(page, world, "comment");
   const boxRows: { start: string; keys: readonly string[]; steps: { value: string; sel: number[]; focused: boolean }[]; typed: string }[] = [];
@@ -992,6 +1106,7 @@ test("tester-r24: a task box that the newline key empties, box against editor", 
     const stored = async () => (await getArtifactText(issue.primary_artifact_id)).markdown;
     await openSpec(page, issue.key, "Alpha");
     const editor = documentEditor(page);
+    await expect.poll(() => editor.evaluate((dom) => window.__dispatchEditorHandles?.has(dom) === true)).toBe(true);
     await placeCaretIn(editor, "after", "Alpha");
     const editorSteps: string[] = [];
     let last = await stored();
@@ -1014,7 +1129,10 @@ test("tester-r24: a task box that the newline key empties, box against editor", 
     for (const [i, step] of row.steps.entries()) {
       expect.soft(step.focused, `${JSON.stringify(row.start)} ${row.keys.slice(0, i + 1).join(" ")} focus`).toBe(true);
     }
-    expect.soft(richItems(row.typed), `${JSON.stringify(row.start)} ${row.keys.join(" ")} Zed`).toEqual(richItems(editorTyped));
+    const editorDocument = await taskFlowEditorReading(editor);
+    const boxDocument = taskFlowBoxReading(row.typed);
+    console.log(`TESTER24_DOCUMENT ${JSON.stringify({ start: row.start, keys: row.keys, editorDocument, boxDocument })}`);
+    expect.soft(boxDocument, `${JSON.stringify(row.start)} ${row.keys.join(" ")} Zed`).toEqual(editorDocument);
   }
 });
 
@@ -1338,12 +1456,21 @@ test("round27: the newline key gives a bare task box its space before typed word
   await field.pressSequentially("Zed");
   const typed = await textareaState(field);
   console.log(`ROUND27_BOX ${JSON.stringify({ before, afterKey, typed, items: gfmItems(typed.value), rich: richItems(typed.value) })}`);
-  expect(afterKey.value).toBe("- \n- [x] \n\n  more");
-  expect(afterKey.sel).toEqual(["- \n- [x] ".length, "- \n- [x] ".length]);
-  expect(richItems(typed.value)).toEqual([
-    ["", 1, null, []],
-    ["Zed", 1, true, ["more"]],
-  ]);
+  expect(afterKey.value).toBe("- [ ] \n- [x] \n\n  more");
+  expect(afterKey.sel).toEqual(["- [ ] \n- [x] ".length, "- [ ] \n- [x] ".length]);
+  expect(taskFlowBoxReading(typed.value)).toEqual({
+    type: "doc",
+    content: [{
+      type: "list", ordered: false, start: null,
+      content: [
+        { type: "item", checked: false, content: [{ type: "paragraph", text: "" }] },
+        { type: "item", checked: true, content: [
+          { type: "paragraph", text: "Zed" },
+          { type: "paragraph", text: "more" },
+        ] },
+      ],
+    }],
+  });
   await page.screenshot({ path: testInfo.outputPath("round27-box.png") });
 });
 // Scratch real-browser proof of the valid moves required by the current task.

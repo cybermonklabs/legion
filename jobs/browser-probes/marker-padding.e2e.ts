@@ -26,7 +26,7 @@ const forms = [
   ["whole code-owned tab", "-\t    \tcode"],
   ["quote before code", ">\t    code"],
   ["two markers", "- -\tb\n\n\t\t    code"],
-  ["quote before marker", "> -\tb\n>\n>\t    code"],
+  ["quote before marker", "> -\tb\n>\n>\t        code"],
   ["quoted fence blank tab", "> ```\n>\tx\n>\t\n> ```"],
 ] as const;
 

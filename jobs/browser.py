@@ -61,6 +61,7 @@ CONTROL_CLIENTS = [
     ('marker-padding', 'helpers', MARKER_PADDING_CONTROL),
     ('new-item-marker', 'helpers', 'aa58e87cdbede464772719b1f6bdccf4abcc6dda'),
     ('reader-boundaries', 'helpers', '6d686219bead33453530945ed76be5d76e3c0cca'),
+    ('kept-task-state', 'helpers', '2aa6ba1b1fde735f976fa5e33136a8a43d04e726'),
 ]
 PG_BIN = Path('/usr/lib/postgresql/18/bin')
 PG_URL = 'postgres://legion_test@127.0.0.1:5433/'
