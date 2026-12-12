@@ -49,6 +49,10 @@ func TestEachForwardedCommandExecsLegiondWithItsOwnArguments(t *testing.T) {
 		{"start", "--config", "/a path/legion.yaml"},
 		{"start", "--", "--check-config"},
 		{"config", "check", "--config", "/another path/legion.yaml"},
+		{"controller", "start", "--config", "/controller path/legion.yaml"},
+		{"controller", "dispatch-token", "--config", "/controller path/legion.yaml"},
+		{"probe-boot", "--config", "/probe path/legion.yaml"},
+		{"merge-history-report", "--config", "/report path/legion.yaml", "--project", "TEST"},
 	} {
 		cmd := exec.Command(binary, args...)
 		cmd.Env = append(os.Environ(), "FORWARD_ARGS="+argsFile)
