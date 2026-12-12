@@ -468,6 +468,11 @@ func GithubStatusObservation(object map[string]any, owner, repo, number, sha str
 // LegionVerdictCheck is the check run the Legion daemon writes on a head from its verdict.
 const LegionVerdictCheck = "legion-verdict"
 
+// MergeWindowCheck is the check run Dispatch's merge window posts on a pull request's head with its
+// verdict (mergewindow.CheckRunName). The listener's CI store (cistore) names it too, to tell the
+// window's own run, posted by the window's App, from the CI runs of the head.
+const MergeWindowCheck = "merge-window"
+
 // ReviewerVerdict is what the shared rule says about one check run's name and the App that
 // created it, against the verdict App's id.
 type ReviewerVerdict int

@@ -40,6 +40,7 @@ go_test(
     srcs = [
         "burst_test.go",
         "cistore_test.go",
+        "claim_takeover_test.go",
         "e2e_test.go",
         "empty_suite_test.go",
         "expiry_test.go",
@@ -51,6 +52,7 @@ go_test(
         "legacy_test.go",
         "loop_test.go",
         "marks_test.go",
+        "merge_window_test.go",
         "read_requests_test.go",
         "record_bound_test.go",
         "record_fields_test.go",
@@ -91,6 +93,7 @@ go_test(
         "//packages/envoy/internal/clock",
         "//packages/envoy/internal/clock/clocktest",
         "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/id",
         "//packages/envoy/internal/kvwatch",
         "//packages/envoy/internal/logging",
         "//packages/envoy/internal/logtest",

@@ -122,7 +122,7 @@ func TestAnAnswerOfAnotherMethodPostsNoSuccess(t *testing.T) {
 	h.Evaluator.Worker, _ = countingWorker(t, h)
 	h.Clock.Advance(time.Minute)
 	h.Pass()
-	w.require(t, "answers of this method", create(x.p, "failure", "Held by #2"))
+	w.require(t, "answers of this method", retitle(x.p, "Held by #2"))
 }
 
 // Before the reconcile's first complete read the snapshot has no base, and the worker refuses a
