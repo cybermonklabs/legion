@@ -1,3 +1,5 @@
+import type { RefObject } from "react";
+
 import type { KeyBinding } from "./shell/keymap";
 
 /** Application values read by the shared controls, installed before the first render. */
@@ -19,6 +21,10 @@ export interface DesignConfig {
     readonly anchor: (element: Element) => Element;
     readonly hiddenAttribute: string;
   };
+  /** The app's naming of a box that scrolls, a React hook: `TableShell` calls it on its own box,
+   *  `enabled` while the box holds no control, so a box that keeps the browser's own Tab stop
+   *  carries a name while its content runs past it. Without it, that box stays unnamed. */
+  readonly useNamedScrollers?: (box: RefObject<HTMLElement | null>, enabled: boolean) => void;
 }
 
 export class DesignNotConfigured extends Error {
@@ -30,8 +36,8 @@ export class DesignNotConfigured extends Error {
 
 let config: DesignConfig | undefined;
 
-/** Installs the application's bounds and its optional hover-card predicates, selection keys and
- *  folds in this realm. */
+/** Installs the application's bounds and its optional hover-card predicates, selection keys,
+ *  folds and scroller naming in this realm. */
 export function configureDesign(value: DesignConfig): void {
   config = value;
 }

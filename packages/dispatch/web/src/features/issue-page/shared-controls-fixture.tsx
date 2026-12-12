@@ -25,7 +25,13 @@ import type {
   PriorityRow,
 } from "../../api/types";
 import { PeoplePicker } from "../../components/PeoplePicker";
-import { FEATURE_COLORS, groupFocusVisibleRing, PAGE_COLORS, pageField } from "../../theme/classes";
+import {
+  FEATURE_COLORS,
+  FEATURE_TINTS,
+  groupFocusVisibleRing,
+  PAGE_COLORS,
+  pageField,
+} from "../../theme/classes";
 import { ProofDocument } from "../doc/ProofDocument";
 import { DocumentRuntime } from "../doc/runtime";
 import { DefinePopover } from "../inbox/DefinePopover";
@@ -188,12 +194,13 @@ const COLOUR_PROPERTY =
 const SHADE = new RegExp(`^(?:${COLOR_FAMILIES.join("|")})-\\d{2,3}$`);
 
 /** Whether `name` is a dashboard token: a shared `THEME_COLORS` role, a Dispatch
- *  `FEATURE_COLORS` role, or a shared `THEME_TINTS` tint. */
+ *  `FEATURE_COLORS` role, a shared `THEME_TINTS` tint or a Dispatch `FEATURE_TINTS` tint. */
 export function isDashboardColour(name: string): boolean {
   return (
     Object.hasOwn(THEME_COLORS, name) ||
     Object.hasOwn(FEATURE_COLORS, name) ||
-    THEME_TINTS.some((tint) => tint === name)
+    THEME_TINTS.some((tint) => tint === name) ||
+    FEATURE_TINTS.some((tint) => tint === name)
   );
 }
 
@@ -205,15 +212,15 @@ export function isDashboardColour(name: string): boolean {
  * by what follows its property, an opacity (`/40`) dropped: a shade of a palette family
  * (`sky-700`), one of the keyword colours `white`, `black` and `transparent`, an arbitrary colour
  * (`[#fff]`, `[rgb(…)]`, `[color:…]`, `[var(--color-…)]`), a token of the dashboard's palette by
- * its own name (a shared `THEME_COLORS` role, a Dispatch `FEATURE_COLORS` role, or a
- * `THEME_TINTS` tint such as `details-scrim`), which `PAGE_COLORS` never holds, so the issue page
- * drawing one fails, or a token of the page's palette by its own name (`page-ink`, `icon-rail`),
- * which `PAGE_COLORS` must then hold, so a misspelt page token is a colour and fails. Anything
- * else after the same prefixes names no colour: a size (`text-xs`, `border-2`, `ring-2`,
- * `border-l-4`), a style (`border-dashed`, `outline-none`, `text-left`, `shadow-lg`), an
- * arbitrary value that is no colour (`text-[10px]`), and `current` and `inherit`, which paint the
- * element's own text colour rather than name one; that text colour is a token of its own, read
- * here too.
+ * its own name (a shared `THEME_COLORS` role, a Dispatch `FEATURE_COLORS` role, or a shared
+ * `THEME_TINTS` or Dispatch `FEATURE_TINTS` tint such as `details-scrim`), which `PAGE_COLORS`
+ * never holds, so the issue page drawing one fails, or a token of the page's palette by its own
+ * name (`page-ink`, `icon-rail`), which `PAGE_COLORS` must then hold, so a misspelt page token is
+ * a colour and fails. Anything else after the same prefixes names no colour: a size (`text-xs`,
+ * `border-2`, `ring-2`, `border-l-4`), a style (`border-dashed`, `outline-none`, `text-left`,
+ * `shadow-lg`), an arbitrary value that is no colour (`text-[10px]`), and `current` and
+ * `inherit`, which paint the element's own text colour rather than name one; that text colour is
+ * a token of its own, read here too.
  */
 export function colourOf(utility: string): string | undefined {
   const named = COLOUR_PROPERTY.exec(utility)?.[1];

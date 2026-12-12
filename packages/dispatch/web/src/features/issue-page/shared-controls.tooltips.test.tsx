@@ -3530,8 +3530,8 @@ test("inside NoTooltips every colour is one of the page's colours", async () => 
 // The walk above reads a token of the dashboard's palette by its own name, as it reads a
 // palette shade: a planted `text-ink-muted`, `text-shadow-ink-muted` or `bg-surface`
 // (`THEME_COLORS` roles), `fill-chart-empty` (a Dispatch `FEATURE_COLORS` role), or
-// `bg-details-scrim` (a `THEME_TINTS` tint) on a shared control is no page colour, beside a page
-// colour that passes and the focus indicator, which is skipped.
+// `bg-details-scrim` (a Dispatch `FEATURE_TINTS` tint) on a shared control is no page colour,
+// beside a page colour that passes and the focus indicator, which is skipped.
 test("a dashboard token on an element is no page colour", () => {
   const planted = document.createElement("span");
   planted.className =

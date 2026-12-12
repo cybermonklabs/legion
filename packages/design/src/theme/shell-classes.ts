@@ -37,10 +37,6 @@ export const badgeBlocking = {
   bg: "bg-badge-danger",
   text: "text-badge-danger-ink",
 };
-export const statusConnecting = {
-  bg: "bg-badge-warning",
-  text: "text-warning-ink",
-};
 /** Primary actions use the sheet's fixed blue fill and white text in both schemes. */
 export const primaryButtonBg = "bg-primary text-on-accent";
 export const primaryButtonHoverBg = "hover:bg-primary-hover";
@@ -98,9 +94,6 @@ export const railFocusOverlayText = "focus:text-rail-ink";
 export const railDangerText = "text-rail-danger";
 export const railBadgeBg = "bg-rail-badge";
 export const railBadgeText = "text-rail";
-/** The Inbox count uses amber because it means the viewer, not merely any agent, must act. */
-export const railNeedsYouBadgeBg = "bg-rail-needs-you";
-export const railNeedsYouBadgeText = "text-rail";
 export const backdrop50 = "bg-backdrop/50";
 /** A layout-preserving invisible border: reserves the border's width so a hover/focus state
  * that adds a real border doesn't shift the element, or so a loading skeleton matches its live

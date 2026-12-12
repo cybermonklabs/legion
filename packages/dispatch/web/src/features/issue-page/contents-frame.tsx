@@ -122,7 +122,10 @@ export function OutlineSheet({
                   {CONTROL_LABELS.close}
                 </button>
               </div>
-              <div className="flex min-h-0 flex-1 flex-col overflow-y-auto">
+              {/* Firefox makes a box that scrolls and holds controls a Tab stop of its own, which
+                  Chromium and WebKit do not: -1 takes that stop away, while each entry of the
+                  list still takes the focus by Tab and is scrolled into view. */}
+              <div className="flex min-h-0 flex-1 flex-col overflow-y-auto" tabIndex={-1}>
                 <ContentsChosen.Provider value={() => setOpen(false)}>
                   <ContentsSlot {...slot} />
                 </ContentsChosen.Provider>

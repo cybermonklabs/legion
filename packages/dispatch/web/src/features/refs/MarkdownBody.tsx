@@ -3,6 +3,7 @@ import type { ProseMirrorNode } from "@legion/proof-editor/display";
 import { type ReactNode, useCallback, useLayoutEffect, useMemo, useRef } from "react";
 
 import type { DisplayTree } from "../../api/types";
+import { useNamedScrollers } from "../../components/scroll-box-names";
 import { type MarkdownEngine, markdownClassName, type SoftBreaks } from "./markdown-engine";
 import { paintInlineMarkdown } from "./paint-inline-markdown";
 import { nodeCount, type SliceYield } from "./reconcile-markdown";
@@ -170,6 +171,11 @@ interface MarkdownBodyProps {
    *  block of a longer text passes that block's text here, or the fallback writes the whole
    *  field once for every block of it. */
   markdown: string;
+  /** Whether the body names its own overflowing code blocks, tables and Mermaid previews
+   *  (`useNamedScrollers`), as it does by default. False where the box around it already watches
+   *  the same scrollers, as a row's words do (`RowText.tsx`'s `useOutOfTabOrder`): a second
+   *  watcher there would only churn. */
+  namesScrollers?: boolean;
   onRendered?: () => void;
   /** Retains painted block nodes on repaint for the agent live view. Other bodies replace them. */
   preservePaintedNodes?: boolean;
@@ -300,6 +306,7 @@ function PaintedBody({
   attachRoot,
   elementTiming,
   markdown,
+  namesScrollers = true,
   onRendered,
   preservePaintedNodes = false,
   referenceText = markdown,
@@ -362,6 +369,10 @@ function PaintedBody({
     if (isPending) attachRoot.setAttribute("data-markdown-pending", "true");
     else attachRoot.removeAttribute("data-markdown-pending");
   }, [attached, attachRoot, isFallback, isPending]);
+  // Name every overflowing code block, table and Mermaid preview drawn in a block body, in its
+  // own box or in the root a header owns, without writing any tabindex; yields to an enclosing
+  // `useOutOfTabOrder` where one manages the subtree.
+  useNamedScrollers(attached ? externalRoot : blockRoot, { enabled: namesScrollers && !inline });
   // Each reference drawn in the body reads its role by the issue the record is on, and by no
   // issue for a text that is no record's (`RecordIssue`).
   const links = <RecordIssue.Provider value={source?.issue}>{portals}</RecordIssue.Provider>;

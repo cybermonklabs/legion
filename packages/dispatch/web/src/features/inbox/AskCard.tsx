@@ -1,5 +1,4 @@
 import { useTooltips } from "@legion/design/components/surface";
-import { askUrgencyAccent } from "@legion/design/theme/classes";
 import { card } from "@legion/design/theme/shell-classes";
 import type { MutationKey } from "@tanstack/react-query";
 import {
@@ -16,7 +15,7 @@ import type { AskRead, AskUrgency, OpenAskOwner } from "../../api/types";
 import { QueryError } from "../../components/QueryError";
 import { useSending } from "../../hooks/useSending";
 import { compareTimestamps } from "../../lib/timestamps";
-import { pageHairBorder, pagePaperBg } from "../../theme/classes";
+import { askUrgencyAccent, pageHairBorder, pagePaperBg } from "../../theme/classes";
 import { AskBody, answerTakesQuote } from "../ask-body/AskBody";
 import { AskEditHistory, type AskFrame } from "../ask-body/AskCompletionCard";
 import { ASK_CARD_WORDS, ASK_SHARED_WORDS } from "../ask-body/ask-body-words";

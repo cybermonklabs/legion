@@ -8,7 +8,8 @@ import {
 import { useCloseOnNavigation } from "@legion/design/shell/useDialog";
 import { textPrimaryOnSurface } from "@legion/design/theme/classes";
 import { kbdHint, textMutedOnSurface } from "@legion/design/theme/shell-classes";
-import { type ReactNode, useRef, useState } from "react";
+import { type ReactNode, useMemo, useRef, useState } from "react";
+import { useNamedScrollers } from "../../components/scroll-box-names";
 
 /** Every scope's heading in `?`; the compiler checks this record covers `KeymapScope`. */
 export const SCOPE_LABELS: Record<KeymapScope, string> = {
@@ -52,6 +53,9 @@ export const SCOPE_ORDER: readonly KeymapScope[] = [
   "delivery",
   "dialog",
 ];
+
+/** What the dialog's list of shortcuts is called while it runs past the dialog and scrolls. */
+export const SHORTCUT_LIST = "Shortcut list";
 
 /** A line of `?`: what it does, the keys that do it, and whether they apply right now. */
 type ShortcutRow = Pick<KeyBindingDescription, "enabled" | "id" | "keys" | "label">;
@@ -101,6 +105,14 @@ export function ShortcutHelp({
   const open = snapshot !== null;
   const [filter, setFilter] = useState("");
   const filterRef = useRef<HTMLInputElement>(null);
+  // The list's box mounts inside the dialog's portal after this component's commit, so it is held
+  // as state, and the watcher below starts once the box exists.
+  const [listBox, setListBox] = useState<HTMLDivElement | null>(null);
+  const list = useMemo(() => ({ current: listBox }), [listBox]);
+  // The list of shortcuts holds words and no control, and Firefox makes a box that scrolls a Tab
+  // stop of its own, so the list's box is named for what it lists while it runs past the dialog.
+  // Watched while the dialog is open: closed, it draws no box.
+  useNamedScrollers(list, { enabled: open, name: SHORTCUT_LIST, selfOnly: true });
   useCloseOnNavigation(open, onClose);
 
   if (snapshot === null) {
@@ -141,7 +153,7 @@ export function ShortcutHelp({
           />
           <DialogClose>Close</DialogClose>
         </div>
-        <div className="min-h-0 overflow-y-auto">
+        <div className="min-h-0 overflow-y-auto" ref={setListBox}>
           {shown.length === 0 && writing.length === 0 ? (
             <p className={`px-2 py-3 type-body ${textMutedOnSurface}`}>No shortcuts match</p>
           ) : (

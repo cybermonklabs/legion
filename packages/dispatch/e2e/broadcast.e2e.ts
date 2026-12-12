@@ -23,6 +23,7 @@ import {
 } from "./api";
 import { listTrigger, pickFromList } from "./filters";
 import { distinctKeys } from "./keyed-writes";
+import { expectNoUnnamedScrollStop, expectRunsPast, walkTabStops } from "./scroll-box-stops";
 import { navigateInApp } from "./sends";
 import { sessionIds } from "./session-ids";
 import { expect, type Locator, type Page, test } from "./test";
@@ -674,6 +675,51 @@ test("opening a broadcast leaves unread the answers it does not show, older and 
     await expect(agentRow(page, "Observer")).toBeVisible();
     await expect(agentRow(page, "Observer").getByText(/^New repl/)).toHaveCount(0);
     await page.screenshot({ path: testInfo.outputPath("agents-unread-kept.png"), fullPage: true });
+  } finally {
+    await alice.close();
+  }
+});
+
+// @firefox: the engine makes a box that scrolls a Tab stop of its own,
+// holding controls or not. On a short screen the composer's notice slot is one line high and
+// scrolls a longer notice inside it (`composerLineLayout`); here the Excluded line, which names
+// each excluded agent as a link.
+// SLOW(>=2s): the Agents page loaded at 844 by 390, three agents ticked and Send picked, and every
+// Tab stop of the page walked.
+test("the Broadcast notice on a short screen makes no unnamed Tab stop @firefox", async ({
+  browser,
+}) => {
+  // A second Aside-only session, so the Excluded line names two agents.
+  const archivist: FakeSession = {
+    capabilities: ["aside"],
+    dir: "/workspaces/archivist",
+    machine_id: "review-host",
+    roles: [],
+    session_id: sessionIds.archivist,
+    title: "Archivist",
+  };
+  await setLiveSessions([planner, reviewer, archivist]);
+
+  const alice = await asUser(browser, "alice");
+  try {
+    const page = await alice.newPage();
+    await page.setViewportSize({ height: 390, width: 844 });
+    await page.goto("/agents");
+    for (const title of ["Planner", "Reviewer", "Archivist"]) {
+      await page.getByRole("checkbox", { name: `Select ${title} for broadcast` }).check();
+    }
+    const composer = page.getByRole("region", { name: "Broadcast" });
+    await pickFromList(listTrigger(composer, "Delivery mode"), "Send");
+    const notice = composer.locator("p").filter({ hasText: /^Excluded: / });
+    await expect(notice, "the composer draws no Excluded line").toBeVisible();
+    await expect(
+      notice.getByRole("link", { name: "Reviewer" }),
+      "the Excluded line does not name the Reviewer as a link"
+    ).toHaveCount(1);
+    await expectRunsPast(notice, "the Excluded line's slot at 844 by 390", { axis: "y" });
+
+    const stops = await walkTabStops(page, { bound: 300 });
+    expectNoUnnamedScrollStop({ "Broadcast composer at 844 by 390": stops });
   } finally {
     await alice.close();
   }

@@ -4,9 +4,12 @@ import {
   type ReactNode,
   type TdHTMLAttributes,
   type ThHTMLAttributes,
+  useCallback,
   useContext,
   useMemo,
+  useRef,
 } from "react";
+import { designConfig } from "../config";
 import { successText, textPrimaryOnSurface } from "../theme/classes";
 import {
   borderDefault,
@@ -179,6 +182,9 @@ export interface TableShellProps {
   readonly holdsControls?: boolean;
 }
 
+/** The scroller naming of an app that configures none: the box stays unnamed. */
+function namesNoScroller(): void {}
+
 /**
  * The scroll box and the `<table>` in it: the one table of a page that offers no search, no
  * sorting and no filtering. `DataTable` is the other one - the TanStack table whose columns
@@ -208,11 +214,23 @@ export function TableShell({
   const recipe = RECIPE[size];
   const style = useMemo(() => ({ size, stickyHead }), [size, stickyHead]);
   const ends = useScrollEnds();
+  const box = useRef<HTMLDivElement | null>(null);
+  const attach = useCallback(
+    (node: HTMLDivElement | null) => {
+      box.current = node;
+      if (fadeTrailing) ends.ref(node);
+    },
+    [ends.ref, fadeTrailing]
+  );
+  // When the table holds no controls, the box keeps the browser's default Tab stop; the app names
+  // it while it overflows, by its own scroller rule (`DesignConfig.useNamedScrollers`).
+  const useNamedScrollers = designConfig().useNamedScrollers ?? namesNoScroller;
+  useNamedScrollers(box, !holdsControls);
   return (
     <div
       className={joined(recipe.wrapper, className ?? "", fadeTrailing ? ends.fade : "")}
       data-control={CONTROL.tableShell}
-      ref={fadeTrailing ? ends.ref : undefined}
+      ref={attach}
       tabIndex={holdsControls ? -1 : undefined}
     >
       <table aria-label={label} className={recipe.table}>

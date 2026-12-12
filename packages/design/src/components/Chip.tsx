@@ -1,5 +1,5 @@
 import type { ReactNode, Ref } from "react";
-import { askBlockPill } from "../theme/classes";
+import { chipTone } from "../theme/classes";
 import { borderTransparent } from "../theme/shell-classes";
 import { CONTROL, type ControlSize, controlPadding } from "./control-names";
 import { CHIP_CLASS, FOCUS_RING_CLASS } from "./recipes";
@@ -7,9 +7,9 @@ import { type SurfaceLooks, useSurface } from "./surface";
 import { TruncatedText } from "./TruncatedText";
 
 /** The fill a chip of `Chip`'s own shape or the page's pill takes while selected: the neutral
- *  fill, or an ask urgency's colour (the margin composer's Urgency row). At rest every tone is the
- *  same quiet outlined pill. */
-type ChipTone = "neutral" | keyof typeof askBlockPill;
+ *  fill, or one of the raised tones (`chipTone`). At rest every tone is the same quiet outlined
+ *  pill. */
+type ChipTone = "neutral" | keyof typeof chipTone;
 
 /** How much room `Chip`'s own shape takes, with or without supplied surface looks: a control's
  *  size (`controlPadding`), or `narrow-or-short` (`css/variants.css`) for a compact composer:
@@ -49,15 +49,15 @@ const chipPadding: Record<ChipSize, string> = {
 };
 
 /** `Chip`'s colours without `SurfaceProvider`: a quiet outline at rest, danger-coloured words
- *  where it warns, and a neutral strong surface or urgency badge while selected. */
+ *  where it warns, and a neutral strong surface or a raised tone while selected. */
 const chipColours: Record<ChipLook, string> = {
   resting: "border-border bg-surface text-text-muted",
   warning: "border-border bg-surface text-danger",
   neutral: "border-border-strong bg-surface-hover text-text",
-  blocking: `${borderTransparent} ${askBlockPill.blocking.bg} ${askBlockPill.blocking.text}`,
-  high: `${borderTransparent} ${askBlockPill.high.bg} ${askBlockPill.high.text}`,
-  low: `${borderTransparent} ${askBlockPill.low.bg} ${askBlockPill.low.text}`,
-  med: `${borderTransparent} ${askBlockPill.med.bg} ${askBlockPill.med.text}`,
+  blocking: `${borderTransparent} ${chipTone.blocking.bg} ${chipTone.blocking.text}`,
+  high: `${borderTransparent} ${chipTone.high.bg} ${chipTone.high.text}`,
+  low: `${borderTransparent} ${chipTone.low.bg} ${chipTone.low.text}`,
+  med: `${borderTransparent} ${chipTone.med.bg} ${chipTone.med.text}`,
 };
 
 /** The host's pill in the chip look's colours, or its composer chip in the resting or pressed

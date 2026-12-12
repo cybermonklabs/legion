@@ -7,11 +7,7 @@ import { DISPATCH_LIVE_VIEW_MESSAGE_SOURCE } from "@legion/contracts/dispatch-ap
 import { TruncatedText } from "@legion/design/components/TruncatedText";
 import { useFootInset } from "@legion/design/hooks/useFootInset";
 import { DIALOG_RETURN_ATTRIBUTE } from "@legion/design/shell/useDialog";
-import {
-  connectionDotConnecting,
-  connectionDotFailed,
-  textMutedOnCanvas,
-} from "@legion/design/theme/classes";
+import { textMutedOnCanvas } from "@legion/design/theme/classes";
 import {
   canvasText,
   dangerText,
@@ -29,6 +25,7 @@ import type { Message } from "../../api/types";
 import { ContextRing } from "../../components/ContextRing";
 import { PinButton } from "../../components/PinButton";
 import { AgentListRefilling } from "../../components/QueryError";
+import { connectionDotConnecting, connectionDotFailed } from "../../theme/classes";
 import { liveDotBg } from "../../theme/shell-classes";
 import { useAgentPinWrite, usePinnedAgents } from "../agents/pins";
 import { useMarkRepliesRead } from "../agents/unread";

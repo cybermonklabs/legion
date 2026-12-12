@@ -18,7 +18,7 @@ test("collectClassTokens visits nested class records like pageComposer.chipOff.a
   );
   expect(classes.CANVAS.light.name).toBe("white");
   expect(classesFeature.PAGE_COLORS["page-paper"].light.name).toBe("page-paper");
-  expect(classes.THEME_TINTS).toContain("details-scrim");
+  expect([...classes.THEME_TINTS, ...classesFeature.FEATURE_TINTS]).toContain("details-scrim");
 
   const tokens = await collectClassTokens(designApp);
   expect(tokens).toContain("border-page-question");

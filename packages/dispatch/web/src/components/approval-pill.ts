@@ -1,6 +1,6 @@
-import { approvalPill } from "@legion/design/theme/classes";
 import type { ArtifactApproval } from "../api/types";
 import {
+  approvalPill,
   pageFailedText,
   pageHairBorder,
   pagePaperBg,
