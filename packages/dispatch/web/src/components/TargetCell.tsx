@@ -16,7 +16,7 @@ export interface TargetCellProps {
    *  Without it they read as the numbers they are. */
   readonly format?: (value: number) => string;
   readonly direction?: TargetDirection;
-  readonly empty?: ReactNode;
+  readonly empty?: string;
 }
 
 /**
@@ -42,8 +42,8 @@ export function TargetCell({
   return (
     <span className="flex flex-wrap items-baseline gap-x-2 tabular-nums">
       <span className={verdict}>{show(value)}</span>
-      <span className={`text-xs ${textMutedOnCanvas}`}>of {show(target)}</span>
-      <span className={`text-xs ${verdict}`}>
+      <span className={`type-meta ${textMutedOnCanvas}`}>of {show(target)}</span>
+      <span className={`type-meta ${verdict}`}>
         {sign}
         {show(Math.abs(difference))}
       </span>

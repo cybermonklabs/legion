@@ -90,6 +90,12 @@
   --color-mark-insert: var(--color-green-500);
   --color-mark-delete: var(--color-red-500);
   --color-mark-delete-ink: var(--color-slate-500);
+  --color-mark-comment-bg: color-mix(in oklab, var(--color-mark-comment) 30%, transparent);
+  --color-mark-comment-active-bg: color-mix(in oklab, var(--color-mark-comment) 50%, transparent);
+  --color-mark-compose-bg: color-mix(in oklab, var(--color-mark-comment) 22%, transparent);
+  --color-mark-insert-bg: color-mix(in oklab, var(--color-mark-insert) 25%, transparent);
+  --color-mark-delete-bg: color-mix(in oklab, var(--color-mark-delete) 20%, transparent);
+  --color-mark-ask-bg: color-mix(in srgb, var(--color-merged) 18%, transparent);
 }
 
 /* The colours a script reads with `getComputedStyle` (the delivery charts' axes, marks and series,
@@ -338,7 +344,7 @@ html:has([data-issue-page]) {
   input,
   select,
   textarea {
-    font-size: 1rem;
+    font-size: var(--size-mark);
   }
   /* The new issue page's header draws its status and its title's editor in its own type at
      every width, as the prototype does: the status at 12 px, sized to its value, so the header
@@ -462,7 +468,7 @@ html:has([data-issue-page]) {
   }
 
   .dispatch-inline-link {
-    padding-block: 6px;
+    padding-block: var(--space-2);
   }
 
   label:has(input[type="checkbox"]),
@@ -480,7 +486,7 @@ html:has([data-issue-page]) {
   /* The first Inbox row's checkbox label reaches one pixel into the phone bar. */
   [data-inbox-phone-bar] {
     position: relative;
-    z-index: 1;
+    z-index: var(--z-popup);
   }
 }
 
@@ -597,7 +603,7 @@ html:has([data-issue-page])
 
 :is(.dispatch-doc .milkdown, .dispatch-markdown) :is(th, td) {
   border: 1px solid var(--color-editor-quote-line);
-  padding: 0.375rem 0.75rem;
+  padding: var(--space-2) var(--space-3);
   text-align: left;
   vertical-align: top;
 }
@@ -690,18 +696,15 @@ html:has([data-issue-page])
    library's stylesheet is unlayered, so the override has to outrank `.milkdown h1` (0,1,1);
    `.dispatch-doc .milkdown h1` (0,2,1) does. */
 .dispatch-doc .milkdown h1 {
-  font-size: 1.25rem;
-  line-height: 1.3;
+  @apply type-title;
 }
 
 .dispatch-doc .milkdown h2 {
-  font-size: 1.125rem;
-  line-height: 1.4;
+  @apply type-body font-semibold;
 }
 
 .dispatch-doc .milkdown h3 {
-  font-size: 1rem;
-  line-height: 1.5;
+  @apply type-body font-semibold;
 }
 
 .dispatch-doc .dispatch-mark-active,
@@ -720,7 +723,7 @@ html:has([data-issue-page])
    the green of its live dot (`--color-dot-success`). */
 .dispatch-doc .dispatch-change-block {
   box-shadow: inset 2px 0 0 var(--color-dot-success);
-  padding-left: 0.5rem;
+  padding-left: var(--space-2);
 }
 
 .dispatch-doc .dispatch-change-added {
@@ -738,27 +741,27 @@ html:has([data-issue-page])
 /* Proof's mark decorations are document DOM. Class rules avoid Dark Reader rewriting inline
    colours into ProseMirror-observed attribute mutations. */
 .dispatch-doc .mark-comment {
-  background-color: color-mix(in oklab, var(--color-mark-comment) 30%, transparent);
+  background-color: var(--color-mark-comment-bg);
   border-bottom: 2px solid var(--color-mark-comment);
 }
 
 .dispatch-doc .mark-comment.mark-active {
-  background-color: color-mix(in oklab, var(--color-mark-comment) 50%, transparent);
+  background-color: var(--color-mark-comment-active-bg);
   border-bottom-color: var(--color-mark-comment-active-line);
 }
 
 .dispatch-doc .mark-compose-anchor {
-  background-color: color-mix(in oklab, var(--color-mark-comment) 22%, transparent);
+  background-color: var(--color-mark-compose-bg);
   border-bottom: 2px dashed var(--color-mark-compose-line);
 }
 
 .dispatch-doc .mark-insert {
-  background-color: color-mix(in oklab, var(--color-mark-insert) 25%, transparent);
+  background-color: var(--color-mark-insert-bg);
   border-bottom: 2px solid var(--color-mark-insert);
 }
 
 .dispatch-doc .mark-delete {
-  background-color: color-mix(in oklab, var(--color-mark-delete) 20%, transparent);
+  background-color: var(--color-mark-delete-bg);
   color: var(--color-mark-delete-ink);
   text-decoration: line-through;
 }
@@ -776,45 +779,41 @@ html:has([data-issue-page])
   display: flex;
   flex-wrap: wrap;
   align-items: baseline;
-  gap: 0.5rem;
-  margin-bottom: 0.5rem;
+  gap: var(--space-2);
+  margin-bottom: var(--space-2);
 }
 
 :is(.dispatch-doc, .dispatch-markdown) [data-proof-block-name] {
-  font-size: 10px;
+  @apply type-meta;
   font-weight: 600;
-  line-height: 1rem;
   letter-spacing: 0.025em;
   text-transform: uppercase;
   color: var(--color-block-meta-ink);
 }
 
 :is(.dispatch-doc, .dispatch-markdown) [data-proof-block-badge] {
-  border-radius: 9999px;
-  padding: 0 0.5rem;
-  font-size: 12px;
+  border-radius: var(--radius-full);
+  padding: 0 var(--space-2);
+  @apply type-meta;
   font-weight: 500;
-  line-height: 1.25rem;
   background-color: var(--color-editor-code-bg);
   color: var(--color-block-badge-ink);
 }
 
-/* The block's own leading text, so it takes the primary-body role: 15px medium, the same as
-   an ask's question and the document's prose, rather than a size of its own. */
+/* The block's own leading text takes the sheet's prose style and medium weight rather than
+   a size of its own. */
 :is(.dispatch-doc, .dispatch-markdown) [data-proof-block-title] {
-  font-size: 15px;
+  @apply type-prose;
   font-weight: 500;
-  line-height: 1.625;
   color: var(--color-root-ink);
 }
 
 :is(.dispatch-doc, .dispatch-markdown) [data-proof-block-attributes] {
   display: flex;
   flex-wrap: wrap;
-  gap: 0 0.5rem;
+  gap: 0 var(--space-2);
   margin: 0;
-  font-size: 12px;
-  line-height: 1rem;
+  @apply type-meta;
   color: var(--color-block-meta-ink);
 }
 
@@ -980,8 +979,8 @@ html:has([data-issue-page])
   > [data-proof-block-content]
   > ul {
   display: none;
-  margin-top: 0.5rem;
-  font-size: 0.875rem;
+  margin-top: var(--space-2);
+  @apply type-body;
   opacity: 0.7;
 }
 
@@ -1041,7 +1040,7 @@ html:has([data-issue-page])
   html[data-margin-sheet-expanded] .dispatch-action-bar {
     /* biome-ignore lint/complexity/noImportantStyles: the library writes `top` inline beside a selection, and only this beats it. */
     top: auto !important;
-    bottom: calc(var(--margin-sheet-height, 0px) + 12px);
+    bottom: calc(var(--margin-sheet-height, 0px) + var(--space-3));
     /* biome-ignore lint/complexity/noImportantStyles: the library writes `left` inline beside a selection, and only this beats it. */
     left: 50% !important;
     transform: translateX(-50%);
@@ -1114,24 +1113,22 @@ html:has([data-issue-page])
   font-weight: 600;
 }
 
-/* A node's words in the issue page's outline (part G, R1, the prototype's
-   `.body`): they take the row's 15 px on 24 px lines, and its paragraphs, lists, quotes and code
-   stand 6 px apart and a heading 6 px under what precedes it, rather than at the spacing
-   `prose` gives a whole document. */
+/* A node's words inherit the row's type. Paragraphs, lists, quotes and code stand space-2 apart;
+   a heading takes space-2 above and space-1 below rather than a whole document's prose spacing. */
 [data-node-words] .dispatch-markdown :where(p, ul, ol, pre, blockquote, table) {
-  margin: 0 0 6px;
+  margin: 0 0 var(--space-2);
 }
 
 [data-node-words] .dispatch-markdown :where(ul, ol) {
-  padding-left: 22px;
+  padding-left: var(--space-6);
 }
 
 [data-node-words] .dispatch-markdown :where(li) {
-  margin: 0 0 2px;
+  margin: 0 0 var(--space-1);
 }
 
 [data-node-words] .dispatch-markdown :where(h1, h2, h3, h4, h5, h6) {
-  margin: 6px 0 2px;
+  margin: var(--space-2) 0 var(--space-1);
   line-height: inherit;
 }
 
@@ -1159,7 +1156,7 @@ html:has([data-issue-page])
    (`row-references.ts`'s `rowReferenceWords`, part G's R4): 12 px, in the row's muted grey, as the chips at the
    end of the words are drawn. */
 [data-node-words] a[data-row-chip] {
-  font-size: 12px;
+  @apply type-meta;
   font-weight: 500;
   color: var(--color-page-muted);
   overflow-wrap: anywhere;
@@ -1175,7 +1172,7 @@ html:has([data-issue-page])
   overflow: hidden;
   vertical-align: top;
   border: 1px solid var(--color-page-line);
-  border-radius: 6px;
+  border-radius: var(--radius-control);
 }
 
 [data-node-words] [data-dispatch-picture] img {
@@ -1196,13 +1193,12 @@ html:has([data-issue-page])
   inset-inline: 0;
   bottom: 0;
   overflow: hidden;
-  padding: 2px 6px;
-  font-size: 12px;
-  line-height: 16px;
+  padding: var(--space-1) var(--space-2);
+  @apply type-meta;
   white-space: nowrap;
   text-overflow: ellipsis;
   color: var(--color-page-muted);
-  background: color-mix(in srgb, var(--color-page-paper) 92%, transparent);
+  background: var(--color-bg);
   border-top: 1px solid var(--color-page-line);
 }
 
@@ -1245,7 +1241,7 @@ html:has([data-issue-page])
 .dispatch-mermaid {
   --bg-color: transparent;
   --text-color: currentColor;
-  margin-block: 1em;
+  margin-block: var(--space-4);
   margin-inline: 0;
 }
 
@@ -1259,12 +1255,11 @@ html:has([data-issue-page])
 
 /* A task item in a `MarkdownBody` (`- [x] done`) shows the disabled checkbox
    `features/refs/task-checkboxes.ts` draws in place of its bullet; a plain item in the same list
-   keeps its bullet. The box is sized in `em` of the surrounding text (`font-size: inherit` undoes
-   the 1rem the compact layouts above give every `input`), centred on the first line of the item,
-   and pulled back by its negative start margin into the space the bullet stood in. With its end
-   margin the item's words then start where a plain item's do: `prose-sm` indents an item's text
-   2em, its `ul`/`ol` padding plus its `li` padding, and the ask footer's rules below keep that
-   sum. No ask-footer twin is needed: the footer's `li` rule sets only margin and padding, and its
+   keeps its bullet. The box inherits the surrounding type (`font-size: inherit` undoes the
+   compact-layout field floor), is centred on the first line, and is pulled back into the
+   space the bullet stood in. Its start and end margins reserve the sheet's mark width,
+   matching the list indentation below. No ask-footer twin is needed: the footer's `li`
+   rule sets only margin and padding, and its
    `ul` list-style-type reaches the item by inheritance, which the item's own `list-style`
    overrides. The box is read-only, so it takes no pointer events: a click on it lands on the list
    item beneath, as a click on the item's text does (in a margin thread it selects the card), and
@@ -1290,11 +1285,11 @@ html:has([data-issue-page])
   background-color: transparent;
   block-size: 0.9375em;
   border: 1px solid color-mix(in srgb, currentColor 55%, transparent);
-  border-radius: 0.1875em;
+  border-radius: var(--size-checkbox-radius);
   font-size: inherit;
   inline-size: 0.9375em;
   margin-block: 0;
-  margin-inline: -1.375em 0.4375em;
+  margin-inline: calc(var(--space-2) - var(--space-8)) var(--space-2);
   opacity: 1;
   pointer-events: none;
   vertical-align: middle;
@@ -1342,7 +1337,7 @@ html:has([data-issue-page])
   [data-dispatch-ask-footer]
   .dispatch-markdown
   :is(p, ul, ol, blockquote, pre):not(:where(th > p, td > p)) {
-  margin-block: 1.1428571em;
+  margin-block: var(--space-4);
 }
 
 :is(.dispatch-doc, .dispatch-markdown)
@@ -1350,7 +1345,7 @@ html:has([data-issue-page])
   [data-dispatch-ask-footer]
   .dispatch-markdown
   :is(ul, ol) {
-  padding-inline-start: 1.5714286em;
+  padding-inline-start: var(--space-6);
 }
 
 /* `prose-sm` tightens a list nested in a list; a reply's body sits inside the thread's `<ul>`,
@@ -1361,7 +1356,7 @@ html:has([data-issue-page])
   li
   .dispatch-markdown
   :is(ul, ol) {
-  margin-block: 0.5714286em;
+  margin-block: var(--space-2);
 }
 
 /* biome-ignore lint/style/noDescendingSpecificity: this rule sets list-style-type alone, which no
@@ -1388,8 +1383,8 @@ html:has([data-issue-page])
   [data-dispatch-ask-footer]
   .dispatch-markdown
   li {
-  margin-block: 0.2857143em;
-  padding-inline-start: 0.4285714em;
+  margin-block: var(--space-1);
+  padding-inline-start: var(--space-2);
 }
 
 :is(.dispatch-doc, .dispatch-markdown)
@@ -1439,7 +1434,7 @@ html:has([data-issue-page])
   [data-dispatch-ask-footer]
   .dispatch-markdown
   code {
-  font-size: 0.8571429em;
+  @apply type-meta;
 }
 
 :is(.dispatch-doc, .dispatch-markdown)
@@ -1448,13 +1443,12 @@ html:has([data-issue-page])
   .dispatch-markdown
   pre {
   background-color: var(--tw-prose-pre-bg);
-  border-radius: 0.25rem;
+  border-radius: var(--radius-control);
   color: var(--tw-prose-pre-code);
-  font-size: 0.8571429em;
-  line-height: 1.6666667;
-  margin-block: 1.6666667em;
+  @apply type-meta;
+  margin-block: var(--space-4);
   overflow-x: auto;
-  padding: 0.6666667em 1em;
+  padding: var(--space-2) var(--space-3);
 }
 
 :is(.dispatch-doc, .dispatch-markdown)
@@ -1477,8 +1471,8 @@ html:has([data-issue-page])
   border-inline-start: 0.25rem solid var(--tw-prose-quote-borders);
   font-style: italic;
   font-weight: 500;
-  margin-block: 1.3333333em;
-  padding-inline-start: 1.1111111em;
+  margin-block: var(--space-6);
+  padding-inline-start: var(--space-4);
   quotes: "\201C" "\201D" "\2018" "\2019";
 }
 

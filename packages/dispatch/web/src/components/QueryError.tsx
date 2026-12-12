@@ -1,4 +1,4 @@
-import { heldPress } from "@legion/design/components/held-press";
+import { Button } from "@legion/design";
 import { dangerText, textSecondaryOnSurface } from "@legion/design/theme/shell-classes";
 import type { ReactNode } from "react";
 import { AGENT_LIST_REFILLING, isAgentListRefilling } from "../api/client";
@@ -48,19 +48,20 @@ export function QueryError({
   const refilling = isAgentListRefilling(error);
   return (
     <div
-      className={`flex flex-wrap items-center gap-3 text-sm ${refilling ? textSecondaryOnSurface : dangerText}`}
+      className={`flex flex-wrap items-center gap-3 type-body ${refilling ? textSecondaryOnSurface : dangerText}`}
       role={refilling || !alert ? undefined : "alert"}
     >
       {/* A refusal that lists its findings one per line (`SPEC_FORM`) keeps those lines. */}
       {refilling ? <AgentListRefilling /> : <p className="whitespace-pre-line">{message}</p>}
       {onRetry === undefined ? null : (
-        <button
-          className="font-medium underline refused:cursor-not-allowed refused:opacity-50"
-          {...heldPress(retrying, onRetry)}
-          type="button"
+        <Button
+          className="min-h-0 p-0 font-medium text-inherit underline refused:cursor-not-allowed refused:opacity-50"
+          held={retrying}
+          onPress={onRetry}
+          variant="ghost"
         >
           {retryLabel}
-        </button>
+        </Button>
       )}
     </div>
   );

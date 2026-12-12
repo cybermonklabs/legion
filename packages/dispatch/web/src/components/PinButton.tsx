@@ -1,14 +1,5 @@
-import { useTooltips } from "@legion/design/components/surface";
-import {
-  primaryButtonBg,
-  primaryButtonEnabledHoverBg,
-  secondaryButtonBorder,
-  secondaryButtonHoverBorder,
-  secondaryButtonText,
-  textMutedHoverToSecondary,
-} from "@legion/design/theme/shell-classes";
+import { Button, Tooltip } from "@legion/design";
 import type { ReactNode } from "react";
-import { pageInkFill, pageLineBorder, pageMutedText, pageQuietText } from "../theme/shell-classes";
 
 /** The one pin glyph: an outline that fills with `currentColor` once pinned. */
 function PinIcon({ pinned }: { pinned: boolean }): ReactNode {
@@ -49,35 +40,21 @@ export function PinButton({
    *  a surface that offers tooltips (`components/tooltips.tsx`). */
   title?: string;
 }): ReactNode {
-  const tooltips = useTooltips();
-  const resting = quiet
-    ? textMutedHoverToSecondary
-    : `${secondaryButtonBorder} ${secondaryButtonText} ${secondaryButtonHoverBorder}`;
-  // Inside `NoTooltips` each colour is one of the new issue page's: pinned is filled with the
-  // page's ink, as its one filled control is; unpinned is its header control's rule and muted
-  // words, or quiet words that turn muted under the pointer for a quiet pin.
-  const look = tooltips
-    ? pinned
-      ? `${primaryButtonBg} ${primaryButtonEnabledHoverBg}`
-      : resting
-    : pinned
-      ? pageInkFill
-      : quiet
-        ? `${pageQuietText} hover:text-page-muted`
-        : `${pageLineBorder} ${pageMutedText}`;
   return (
-    <button
-      aria-label={label}
-      aria-pressed={pinned}
-      className={`flex min-h-11 min-w-11 shrink-0 items-center justify-center rounded-lg disabled:cursor-not-allowed disabled:opacity-50 ${
-        quiet ? "" : "md:min-h-8 md:min-w-8"
-      } ${look} ${className ?? ""}`}
-      disabled={disabled}
-      onClick={onClick}
-      title={tooltips ? (title ?? label) : undefined}
-      type="button"
-    >
-      <PinIcon pinned={pinned} />
-    </button>
+    <Tooltip content={title ?? label}>
+      <Button
+        aria-label={label}
+        aria-pressed={pinned}
+        className={`flex min-h-[var(--size-touch-target)] min-w-[var(--size-touch-target)] shrink-0 items-center justify-center rounded-control disabled:cursor-not-allowed disabled:opacity-50 ${
+          quiet ? "" : "md:min-h-8 md:min-w-8"
+        } ${className ?? ""}`}
+        disabled={disabled}
+        iconOnly
+        onPress={onClick}
+        variant={pinned ? "primary" : quiet ? "ghost" : "secondary"}
+      >
+        <PinIcon pinned={pinned} />
+      </Button>
+    </Tooltip>
   );
 }
