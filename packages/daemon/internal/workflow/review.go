@@ -179,7 +179,8 @@ const MergeStateReadLine = "workflow: GitHub's merge state of a pull request was
 // acts on a conflict only once a second read has confirmed it and R0's decision says the head
 // must be merged forward now (classify.ConflictNeedsMerge). Each read of a pull request the record
 // holds is logged before anything is decided of it, the reads dropped below included
-// (MergeStateReadLine).
+// (MergeStateReadLine), and each decision is logged with every input it read and its answer
+// (ConflictRuleLine).
 //
 // A head that conflicts with its base is judged in two reads (dispatch://INFRA-4374 R2). GitHub
 // computes mergeability in a background job and can answer CONFLICTING about a base it has not
@@ -357,16 +358,25 @@ func (e *Engine) mergeability(ctx context.Context, tx pgx.Tx, fact intake.PullRe
 		return intake.Result{}, err
 	}
 	issue, w := &s.issue, s.walk
+	// reviewed is the reviewer's row where it was read, in reviewing alone: elsewhere the rule reads
+	// the zero row, which is no row, so the conflict-rule line names none (ConflictRuleLine).
 	var reviewer record.PhaseRow
+	var reviewed *record.PhaseRow
 	if issue.Phase == phase.Reviewing {
 		reviewer, err = e.phaseRowOn(ctx, tx, *issue, w, claim.RoleReviewer)
 		if err != nil {
 			return intake.Result{}, err
 		}
+		reviewed = &reviewer
 	}
 	if decide {
 		green := classify.GreenContexts(*pr)
 		why := classify.ConflictNeedsMerge(*issue, w.Line, pr, &reviewer, fact.Rules, green)
+		if err := e.logConflictRule(ctx, tx, conflictRuleInputs{site: conflictSiteMergeStateRead, issue: *issue, task: s.pullRequestTask(), walk: w, pr: pr,
+			read:  &mergeStateAnswer{Head: fact.HeadSHA, Base: fact.Base, BaseSHA: fact.BaseSHA, ReadAt: fact.ReadAt},
+			rules: fact.Rules, green: green, reviewer: reviewed, why: why}); err != nil {
+			return intake.Result{}, err
+		}
 		if why != "" {
 			var checks []string
 			if why == record.ConflictCheckNotGreen {

@@ -766,12 +766,22 @@ func (e *Engine) putScope(ctx context.Context, tx pgx.Tx, s *TaskScope) (record.
 // putStanding is putScope's write of the issue once its standing is read (tasksStanding): at and
 // hold where its tasks put it, and stored the plan they were read from. A caller that writes a
 // status of its own from that standing before the write (arrive) reads it once and hands it here,
-// so the write reads the plan no second time.
+// so the write reads the plan no second time. A write that changes the issue's phase logs the
+// conflict state of s's task at it once the fact commits (logPhaseEntry), for which the issue as
+// the record holds it is read before the write.
 func (e *Engine) putStanding(ctx context.Context, tx pgx.Tx, s *TaskScope, at phase.Phase, hold *record.Hold, stored *record.StoredPlan) (record.Issue, error) {
 	written := s.issue
 	written.ViewTask = ""
+	task := s.pullRequestTask()
+	prior, err := e.store.Issue(ctx, tx, written.Key)
+	if err != nil {
+		return record.Issue{}, err
+	}
 	if s.plan == nil {
-		return written, e.store.PutIssue(ctx, tx, written)
+		if err := e.store.PutIssue(ctx, tx, written); err != nil {
+			return written, err
+		}
+		return written, e.logPhaseEntry(ctx, tx, prior, written, task, s.walk)
 	}
 	written.Phase, written.Hold = at, hold
 	if written.Phase != s.issue.Phase {
@@ -789,6 +799,9 @@ func (e *Engine) putStanding(ctx context.Context, tx pgx.Tx, s *TaskScope, at ph
 		return record.Issue{}, err
 	}
 	s.issue.Status, s.issue.TakenBack, s.plan = written.Status, written.TakenBack, stored
+	if err := e.logPhaseEntry(ctx, tx, prior, written, task, s.walk); err != nil {
+		return record.Issue{}, err
+	}
 	return written, nil
 }
 

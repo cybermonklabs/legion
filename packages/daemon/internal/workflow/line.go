@@ -495,7 +495,10 @@ func (e *Engine) ReleaseHeldTasks(ctx context.Context, tx pgx.Tx, issue record.I
 // the issue's (standingOfTasks): its state, its place and the phase that place stands in. It reads
 // the plan in the caller's transaction, after any move of a task (moveTask), so a write that names
 // its phase itself is checked against the store and not against the caller's copy. A run with no
-// plan rows has only its phase, and is written as given.
+// plan rows has only its phase, and is written as given. A write that changes the issue's phase
+// logs the conflict state at it once the fact commits (logPhaseEntry), on the task whose standing
+// decides the issue's (enteredWalk), for which the issue as the record holds it is read before the
+// write.
 func (e *Engine) WriteIssue(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
 	stored, walks, err := readWalks(ctx, e.store, tx, issue)
 	if err != nil {
@@ -507,7 +510,32 @@ func (e *Engine) WriteIssue(ctx context.Context, tx pgx.Tx, issue record.Issue) 
 			return writeRefusal(issue, walks)
 		}
 	}
-	return e.store.PutIssue(ctx, tx, issue)
+	prior, err := e.store.Issue(ctx, tx, issue.Key)
+	if err != nil {
+		return err
+	}
+	if err := e.store.PutIssue(ctx, tx, issue); err != nil {
+		return err
+	}
+	task, w := enteredWalk(stored, walks)
+	return e.logPhaseEntry(ctx, tx, prior, issue, task, w)
+}
+
+// enteredWalk is the task, as its pull request names it (record.PullRequest.Task), and the walk
+// that a write of the issue itself (WriteIssue) names in its PhaseEntryConflictLine, of walks, the
+// walk of each task of stored: the task whose standing decides the issue's (standingOfTasks), the
+// first where none does, and none where the plan holds no task. A run with no plan rows is task ""
+// on today's walk, the one walksOf gives it.
+func enteredWalk(stored *record.StoredPlan, walks []Walk) (string, Walk) {
+	if stored == nil {
+		return "", walks[0]
+	}
+	if len(walks) == 0 {
+		return "", Walk{}
+	}
+	_, _, decides := standingOfTasks(walks)
+	w := walks[max(decides, 0)]
+	return w.Task, w
 }
 
 // writeRefusal is WriteIssue's refusal of issue, whose phase disagrees with tasks, the walk of each
