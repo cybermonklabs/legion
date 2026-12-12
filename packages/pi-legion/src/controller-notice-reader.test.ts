@@ -16,12 +16,11 @@ import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import pkg from "../package.json";
 import { controllerNoticeReader } from "./controller-notice-reader";
 
-// The controller session reaches the Oh My Pi host through `@legion/pi-shared/subagent-session`,
-// which only the binary resolves; its import below must come after the mock.
-mock.module("@oh-my-pi/pi-coding-agent", () => ({
-  copyToClipboard: async () => undefined,
-  ...hostAgentRegistryMock,
-}));
+// The controller session loads `@legion/pi-shared/subagent-session`, which imports the host's
+// agent registry once, as it loads, so the stand-in for it (`@legion/pi-shared/test/host-registry`)
+// comes before the import below: a `bun test` that runs every file in one process reads it
+// whichever file loads that module first.
+mock.module("@oh-my-pi/pi-coding-agent/registry/agent-registry", () => hostAgentRegistryMock);
 
 const { createControllerSession } = await import("./controller-session");
 
