@@ -69,8 +69,9 @@ export function DismissControl({
   if (dismiss === undefined) return null;
   const named = dismissThreadRow(thread);
   const restoring = dismiss.show === "dismissed";
-  const label = restoring ? "Move to Inbox" : "Dismiss";
   const live = dismiss.pending.has(named.id);
+  const idleLabel = restoring ? "Move to Inbox" : "Dismiss";
+  const label = live ? (restoring ? "Moving…" : "Dismissing…") : idleLabel;
   const press = heldPress(live, () => dismiss.dismiss(named));
   // The label is an `aria-label`, which can hold no markup: it takes the row's one plain-text
   // line (`ThreadLine`) - the projection of the subject, from the same reader that draws the
@@ -83,18 +84,18 @@ export function DismissControl({
         <button
           aria-disabled={press["aria-disabled"]}
           aria-label={`${label}: ${line ?? ""}`}
-          className={`min-h-11 shrink-0 text-sm font-medium md:min-h-8 ${linkText} ${linkHoverText} ${
+          className={`min-h-11 shrink-0 text-sm font-medium refused:cursor-not-allowed refused:opacity-50 md:min-h-8 ${linkText} ${linkHoverText} ${
             shown
               ? ""
               : "opacity-0 group-focus-within:opacity-100 group-hover:opacity-100 [@media(hover:none)]:opacity-100 [@media(any-pointer:coarse)]:opacity-100"
           }`}
           data-inbox-dismiss={named.id}
           onClick={(event) => {
-            if (event.detail <= 1) press.onClick();
+            if (event.detail <= 1) press.onClick(event);
           }}
           type="button"
         >
-          {live ? (restoring ? "Moving…" : "Dismissing…") : label}
+          {label}
         </button>
       )}
     </ThreadLine>

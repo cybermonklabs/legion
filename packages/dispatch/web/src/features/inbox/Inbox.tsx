@@ -224,10 +224,12 @@ import {
 import { isSnoozed } from "./snooze";
 import { ThreadRowCard } from "./ThreadRowCard";
 import { ThreadTitle } from "./ThreadTitle";
+import { InboxItemFocusContext } from "./useAnswerFormFocus";
 import { AskHandOnWritesContext, useAskHandOnWrites } from "./useAskHandOn";
 import { AskSnoozeContext, AskSnoozeWritesProvider, useAskSnooze } from "./useAskSnooze";
 import { useControlName } from "./useControlName";
 import { dismissRow, type InboxDismissRow } from "./useInboxDismiss";
+import { useInboxHandOff } from "./useInboxHandOff";
 import { useInboxSelection } from "./useInboxSelection";
 import { useInboxThreadRows } from "./useInboxThreadRows";
 import { canListThreadRows } from "./write-scope";
@@ -1345,8 +1347,9 @@ function InboxBody({
   const dismissedWindow = useRef<DismissedWindowHandle | null>(null);
   /** This list's own part of the page, with its rows and the reading view: the bar's hand-off
    *  looks for its target here (`usePaneSelection`'s `region`), so the drawer's list never
-   *  reaches into the page under it. */
-  const regionRef = useRef<HTMLDivElement>(null);
+   *  reaches into the page under it, and the Inbox's own hand-off owns the focus lost in it
+   *  (`useInboxHandOff`). */
+  const regionRef = useRef<HTMLElement>(null);
   /** The reading column, where `h`, `o`, `y`, Enter and `1`-`9` act while it is on. Written by
    *  `holdPane` below rather than handed to the wrapper, so the column's unmount is seen. */
   const paneRef = useRef<HTMLDivElement | null>(null);
@@ -1826,6 +1829,11 @@ function InboxBody({
     },
     [dismissedRowIndex]
   );
+  /** Whether the reader's own answer to the row with this id has landed: their own send, a
+   *  decline (`ownSend.landed`), or a review from the column's head (`reviewedHere`). What tells
+   *  the column's hand-off that the item in the pane went with that answer (`useInboxHandOff`). */
+  const answerRecorded = (id: string): boolean =>
+    ownSend.landed(id) || reviewedHere.current.get(id) === "landed";
   /** Whether the reader's own write took the row with this id out of the list - their answer,
    *  snooze, dismiss, Assign to me or hand-on - rather than the server on its own: what the
    *  selection reads (`usePaneSelection`), and what tells the hand-offs below that a last row's
@@ -1835,8 +1843,9 @@ function InboxBody({
     bulkSnoozing.has(id) ||
     dismissedHere(id) ||
     dismissWrite.pending.has(id) ||
-    ownSend.landed(id);
+    answerRecorded(id);
   const paneSelection = usePaneSelection({
+    answerRecorded,
     bulkSnoozing,
     candidates,
     columns,
@@ -1966,6 +1975,22 @@ function InboxBody({
     }
   };
   const rows = () => [...(listRef.current?.querySelectorAll<HTMLElement>(ROW_SELECTOR) ?? [])];
+  const { noteFocus, dismissThread, pressHandlers } = useInboxHandOff({
+    byId,
+    dismissRows,
+    inboxRef: regionRef,
+    leftByReader,
+    answerRecorded,
+    listScroller,
+    mode,
+    owedLanding: (id) => dismissedWindow.current?.focusTarget() === id,
+    ownSendLeaving: (id) => ownSend.leaving(id),
+    paneRef,
+    paneScroller,
+    paneSelection,
+    reach,
+    rows,
+  });
   const step = (delta: 1 | -1, onFocus?: (id: string) => void) => {
     const current = rowAround(document.activeElement);
     if (!showDismissed) {
@@ -2905,12 +2930,12 @@ function InboxBody({
       label: showDismissed
         ? `Move the ${acted} thread back to the Inbox`
         : `Dismiss the ${acted} thread`,
-      run: () => {
+      run: (event) => {
         const named = dismissableRow();
         if (named === undefined) return;
         // From the column, the thread's going is the reader's own loss there (`armPaneKey`).
         armPaneKey();
-        dismissRows([named]);
+        dismissThread(named, event.target);
       },
       // Not from inside an ask the reader is answering, the rule `h` holds to: the card's own
       // controls are not the list's, and a typed `e` belongs to whatever holds the focus.
@@ -3297,13 +3322,20 @@ function InboxBody({
   const heldBefore = heldUnder.current;
   const heldUnderWords =
     heldBefore !== undefined && heldBefore.id === handId && heldBefore.words === typed;
+  // A write that removed this row releases it as it settles, even under a resting pointer.
+  // While the write is live the anchor can still keep the row so its control can show a refusal.
+  const ownRemoval =
+    handId !== undefined &&
+    !byId.has(handId) &&
+    typeof writtenHere.current.get(handId) === "number";
   // A row a landed review from the column's head still names is no row to hold for the hand
   // either, as a row the reader answered is not (`reviewedHere`).
   const seen =
     handId === undefined ||
     ownSend.leaving(handId) ||
     leavingNow(handId) ||
-    reviewedHere.current.get(handId) === "landed"
+    reviewedHere.current.get(handId) === "landed" ||
+    ownRemoval
       ? undefined
       : presented.current.find(
           (placed) =>
@@ -4032,6 +4064,8 @@ function InboxBody({
     credentialElementTiming?: string
   ): ReactNode => {
     const readingView = mode === "reading" && subject !== undefined;
+    // Keep the divider between selections while a row is available to the pane.
+    const showPaneDivider = subject !== undefined || presented.current.length !== 0;
     // The row's reading pane: the same one beside the list and in the reading view. Its head's
     // approval chip tells this list of a review from its press (`reviewedHere`).
     const readingPane =
@@ -4052,7 +4086,7 @@ function InboxBody({
       // drawer - draws its own Dismiss from here (`DismissControl`).
       <RowDismissContext
         value={{
-          dismiss: (named) => dismissRows([named]),
+          dismiss: dismissThread,
           pending: dismissWrite.pending,
           show,
         }}
@@ -4061,14 +4095,17 @@ function InboxBody({
             bar's own Snooze write is out over its ask (`SnoozeControl`). */}
         <BulkSnoozingContext value={bulkSnoozing}>
           {selectionStatus}
-          <div
-            className={
+          <section
+            {...pressHandlers}
+            aria-label="Inbox"
+            className={`focus-visible:ring-2 focus-visible:ring-inset ${focusVisibleRing} ${
               mode === "columns" || readingView
                 ? `flex min-h-0 flex-1 flex-col ${phonePage && bulkBarShown ? "" : "gap-4"}`
                 : phonePage
-                  ? undefined
+                  ? ""
                   : "space-y-4"
-            }
+            }`}
+            onFocus={noteFocus}
             ref={regionRef}
           >
             {/* The selection bar stays mounted in one place for its focus hand-off. On a phone
@@ -4093,26 +4130,25 @@ function InboxBody({
                 className="grid min-h-0 flex-1"
                 ref={columnsRef}
                 style={{
-                  gridTemplateColumns:
-                    subject === undefined
-                      ? "minmax(0, 1fr)"
-                      : `minmax(0, ${1 - paneWidth}fr) auto minmax(0, ${paneWidth}fr)`,
+                  gridTemplateColumns: showPaneDivider
+                    ? `minmax(0, ${1 - paneWidth}fr) auto minmax(0, ${paneWidth}fr)`
+                    : "minmax(0, 1fr)",
                   gridTemplateRows: "minmax(0, 1fr)",
                 }}
               >
                 {listColumn}
+                {showPaneDivider ? (
+                  <PaneDivider
+                    columns={columnsRef}
+                    onWidthChange={setPaneWidth}
+                    width={paneWidth}
+                  />
+                ) : null}
                 {subject === undefined ? null : (
-                  <>
-                    <PaneDivider
-                      columns={columnsRef}
-                      onWidthChange={setPaneWidth}
-                      width={paneWidth}
-                    />
-                    {/* biome-ignore lint/a11y/noStaticElementInteractions: nothing here is made interactive - the handler only reads where the focus has already gone, so the column needs no role of its own. */}
-                    <div className="min-h-0 min-w-0" onBlur={forgetPaneReturn} ref={holdPane}>
-                      {readingPane}
-                    </div>
-                  </>
+                  // biome-ignore lint/a11y/noStaticElementInteractions: only reads where the focus has gone.
+                  <div className="min-h-0 min-w-0" onBlur={forgetPaneReturn} ref={holdPane}>
+                    {readingPane}
+                  </div>
                 )}
               </div>
             ) : (
@@ -4148,11 +4184,15 @@ function InboxBody({
                 ) : null}
               </>
             )}
-          </div>
+          </section>
         </BulkSnoozingContext>
       </RowDismissContext>
     );
-    return <InboxOwnSendContext value={ownSend.contextFor(subject)}>{content}</InboxOwnSendContext>;
+    return (
+      <InboxOwnSendContext value={ownSend.contextFor(subject)}>
+        <InboxItemFocusContext value={true}>{content}</InboxItemFocusContext>
+      </InboxOwnSendContext>
+    );
   };
 
   if (shown.length === 0 && held.length === 0) {
@@ -4187,6 +4227,7 @@ function InboxBody({
       // The list column is the list's own stop, so it is named: a labelled `<section>` is a region.
       <section
         aria-label="Inbox list"
+        className={`focus-visible:ring-2 focus-visible:ring-inset ${focusVisibleRing}`}
         {...{ [LIST_ATTRIBUTE]: "" }}
         data-testid="inbox-list"
         ref={listScroller}
@@ -4385,13 +4426,13 @@ function InboxBody({
     // above the list moves when the bar comes, and it goes with the bar.
     <section
       aria-label="Inbox list"
-      className={
+      className={`focus-visible:ring-2 focus-visible:ring-inset ${focusVisibleRing} ${
         mode === "columns"
           ? "-ml-5 min-w-0 flex-1 overflow-y-auto pr-1 pb-[var(--inbox-selection-bar-top,0px)] pl-5"
           : phonePage
-            ? undefined
+            ? ""
             : "pb-[var(--inbox-selection-bar-top,0px)]"
-      }
+      }`}
       {...{ [LIST_ATTRIBUTE]: "" }}
       data-testid="inbox-list"
       ref={listScroller}
@@ -4466,7 +4507,7 @@ function InboxBody({
             that page loads (`heldPress`). */}
         {threads.showMore === undefined ? null : (
           <button
-            className={`min-h-11 rounded-lg border px-3 py-1.5 text-sm font-medium ${borderDefault} ${linkText} ${linkHoverText}`}
+            className={`min-h-11 rounded-lg border px-3 py-1.5 text-sm font-medium refused:cursor-not-allowed refused:opacity-50 ${borderDefault} ${linkText} ${linkHoverText}`}
             data-inbox-show-more="dismissed"
             {...heldPress(threads.showingMore, threads.showMore)}
             type="button"

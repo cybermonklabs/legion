@@ -163,6 +163,7 @@ function PaletteOption({
             onSelect();
           }
         }}
+        onMouseDown={(event) => event.preventDefault()}
         role="option"
         tabIndex={-1}
         {...(reference === undefined ? undefined : referenceTriggerProps(reference))}
