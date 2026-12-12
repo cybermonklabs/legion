@@ -22,6 +22,13 @@ body: |-
   permanent refusal before its position moves, delivers a held role's copies
   in stored order with ordered role receipts, and retires every context of a
   session that ends.
+  Each context change, a registration or a retirement, draws one change id of
+  128 bits from the session's random source and keeps it for every retry, a
+  lost answer, an `unavailable`, a reconnect or the session's end, each attempt
+  under a request id of its own. A registration takes catch-up's commit answer:
+  its `registration_seq` and `registration_stream`, which every native position
+  write then carries, so a registration under another `registration_stream`
+  at the same `registration_seq` takes no watermark of the earlier one.
   `nativeclient.Start` runs that machine as a `Session` on a real connection:
   it dials through `natsdial` with the context's reply prefix as its inbox,
   confirms the context's position, read by its exact-key direct get, at the

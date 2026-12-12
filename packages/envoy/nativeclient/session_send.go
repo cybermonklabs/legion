@@ -95,14 +95,34 @@ func (e *ReservationRefused) Error() string {
 // know the send. The caller passes the same id to every retry of the send. Draws on several
 // goroutines read the source one at a time.
 func (s *Session) NewPublicationID() (native.PublicationID, error) {
+	drawn, err := s.drawID()
+	if err != nil {
+		return native.PublicationID{}, fmt.Errorf("nativeclient: draw a publication id: %w", err)
+	}
+	return native.MsgIDPublicationID(drawn), nil
+}
+
+// newChangeID draws the change id of one context change, the machine's Config.NewChangeID, from
+// the same source as each publication id, so a test that sets SessionConfig.Random knows both.
+func (s *Session) newChangeID() (string, error) {
+	drawn, err := s.drawID()
+	if err != nil {
+		return "", fmt.Errorf("nativeclient: draw a change id: %w", err)
+	}
+	return drawn, nil
+}
+
+// drawID draws 128 bits from the session's random source as 32 lowercase hexadecimal characters,
+// reading the source under randomMu, one draw at a time.
+func (s *Session) drawID() (string, error) {
 	var drawn [16]byte
 	s.randomMu.Lock()
 	_, err := io.ReadFull(s.random, drawn[:])
 	s.randomMu.Unlock()
 	if err != nil {
-		return native.PublicationID{}, fmt.Errorf("nativeclient: draw a publication id: %w", err)
+		return "", err
 	}
-	return native.MsgIDPublicationID(hex.EncodeToString(drawn[:])), nil
+	return hex.EncodeToString(drawn[:]), nil
 }
 
 // Send publishes env to subject, a send of the session's own, under publication id id, one

@@ -29,10 +29,15 @@ import (
 // every retirement has its final answer: a result, or a refusal no retry can change, which leaves
 // its context registered. A suspension is no end: it retires nothing.
 
-// retirement is a context's retirement and its attempt in progress.
+// retirement is a context's retirement and its attempt in progress. The retirement is one change:
+// its first attempt draws its change id, and every retry, after a lost answer, an unavailable
+// answer, a failed send, a reconnect or the session's end, carries the same one, each attempt under
+// a request id of its own.
 type retirement struct {
-	// id is the request id of the attempt in flight, "" while none is, and sentAt when it went;
-	// hold says the next attempt waits for its timer, and done that an answer was final.
+	// change is the change id, "" until the first attempt draws it; id is the request id of the
+	// attempt in flight, "" while none is, and sentAt when it went; hold says the next attempt
+	// waits for its timer, and done that an answer was final.
+	change string
 	id     string
 	sentAt time.Time
 	hold   bool
@@ -104,8 +109,14 @@ func (m *Machine) retire(c *contextState, now time.Time) {
 	if rt == nil || rt.done || rt.id != "" || rt.hold || !c.subscribed {
 		return
 	}
-	rt.id, rt.sentAt = m.newRequestID(), now
-	m.emit(SendRetirement{Context: c.id, Request: listenerwire.CatchupRetireRequest{RequestID: rt.id}})
+	change, ok := m.changeID(c, rt.change)
+	if !ok {
+		rt.hold = true
+		m.arm(c, TimerRetirement, now.Add(m.periods.Retry))
+		return
+	}
+	rt.change, rt.id, rt.sentAt = change, m.newRequestID(), now
+	m.emit(SendRetirement{Context: c.id, Request: listenerwire.CatchupRetireRequest{RequestID: rt.id, Change: rt.change}})
 	m.arm(c, TimerRetirement, now.Add(m.periods.CatchupAnswer))
 }
 
@@ -163,7 +174,8 @@ func (m *Machine) drop(c *contextState) {
 }
 
 // endSession ends the session: it sends the retirement of every context in this one step, each
-// whose connection is up, in context order, and every later step sends no other request.
+// whose connection is up, in context order, and every later step sends no other request. A scope
+// change's retirement under way is the same change, whose change id the end's attempts keep.
 func (m *Machine) endSession(now time.Time) {
 	if m.ending {
 		return
@@ -171,11 +183,15 @@ func (m *Machine) endSession(now time.Time) {
 	m.ending = true
 	for _, id := range slices.Sorted(maps.Keys(m.contexts)) {
 		c := m.contexts[id]
-		if rt := c.retiring; rt != nil && rt.id != "" {
-			// A scope change's retirement in flight: the end's attempt takes its place.
-			m.disarm(c, TimerRetirement)
+		var change string
+		if rt := c.retiring; rt != nil {
+			if rt.id != "" {
+				// A scope change's retirement in flight: the end's attempt takes its place.
+				m.disarm(c, TimerRetirement)
+			}
+			change = rt.change
 		}
-		c.retiring = &retirement{}
+		c.retiring = &retirement{change: change}
 		m.retire(c, now)
 	}
 }

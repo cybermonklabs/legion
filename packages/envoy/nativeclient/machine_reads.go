@@ -9,12 +9,12 @@ import (
 )
 
 // The catch-up service's requests: the tail check, the catch-up read and the registration. A
-// context has at most one of each in progress. Each tail and catch-up attempt has a request id of
-// its own, so a new attempt after a refusal or a lost answer is never taken for an earlier one; a
-// registration keeps its request id across its retries, so the service answers a retry as it
-// answered the registration. The machine takes one answer per request: the first that names the
-// pending request's id. It counts any other, and a request with no answer within
-// Periods.CatchupAnswer (R) is lost.
+// context has at most one of each in progress. Each attempt has a request id of its own, so a new
+// attempt after a refusal or a lost answer is never taken for an earlier one; a registration is a
+// change, whose change id every attempt keeps, so the service answers a retry as it answered the
+// registration and stores the registration once. The machine takes one answer per request: the
+// first that names the pending attempt's request id. It counts any other, and a request with no
+// answer within Periods.CatchupAnswer (R) is lost.
 
 // sendTail sends a tail request for purpose. At the session's end the connection carries the
 // retirements alone.
@@ -247,28 +247,52 @@ func (m *Machine) seeServiceTime(c *contextState, at time.Time) {
 	}
 }
 
-// register sends the context's registration, again under its request id when it is a retry. No
-// registration goes at the session's end or after, nor for a context a scope change stops.
+// register sends the next attempt of the context's registration under a new request id. The
+// registration is one change: its first attempt draws its change id (changeID), and every retry,
+// after a lost answer, a refusal that asks again, a failed send or a reconnect, carries the same
+// one. No registration goes at the session's end or after, nor for a context a scope change stops.
 func (m *Machine) register(c *contextState, now time.Time) {
 	if m.ending || c.leaving() {
 		return
 	}
 	if c.reg == nil {
-		c.reg = &registration{id: m.newRequestID()}
+		c.reg = &registration{}
 	}
+	g := c.reg
+	g.pending = false
 	if !c.subscribed {
-		c.reg.pending = false
 		return
 	}
-	c.reg.pending = true
+	change, ok := m.changeID(c, g.change)
+	if !ok {
+		m.arm(c, TimerRegistration, now.Add(m.periods.Retry))
+		return
+	}
+	g.change, g.id, g.pending = change, m.newRequestID(), true
 	m.emit(SendRegistration{Context: c.id, Request: listenerwire.CatchupRegisterRequest{
-		RequestID: c.reg.id,
+		RequestID: g.id,
+		Change:    g.change,
 		Scope:     c.scope,
 		ReadOnly:  c.readOnly,
 		Projects:  slices.Clone(c.projects),
 		Topics:    slices.Clone(c.topics),
 	}})
 	m.arm(c, TimerRegistration, now.Add(m.periods.CatchupAnswer))
+}
+
+// changeID is the change id the next attempt of a change carries: drawn, the one its first attempt
+// drew, or one drawn now (Config.NewChangeID) for the first attempt. A draw that fails is counted,
+// and false asks the change to draw again after Periods.Retry.
+func (m *Machine) changeID(c *contextState, drawn string) (string, bool) {
+	if drawn != "" {
+		return drawn, true
+	}
+	change, err := m.newChangeID()
+	if err != nil {
+		m.count(c, CountChangeIDFailed, err.Error())
+		return "", false
+	}
+	return change, true
 }
 
 func (m *Machine) registrationAnswer(c *contextState, now time.Time, ans listenerwire.CatchupRegisterAnswer) {
@@ -287,26 +311,33 @@ func (m *Machine) registrationAnswer(c *contextState, now time.Time, ans listene
 		return
 	}
 	c.reg = nil
-	m.seeServiceTime(c, r.TailAt)
+	// The commit answer's watermark is the pair the service captured just before the
+	// registration's record: its time is a service time.
+	m.seeServiceTime(c, r.Commit.Watermark.At)
 	c.notices = append(c.notices, notice{kind: noticeRegistered, reg: r})
 }
 
-// admit takes a registration in force. A new one sets registration_seq and starts read_seq again
-// at 0, since its topic set can admit copies below the earlier cursor, with the first watermark
-// its answer returns and, as the activation point, its own registration marker: the one whose
-// Envoy-Source-Seq is the new registration_seq, which fan-out writes after the registration and so
-// above any restore's restored_through. The context writes its position from its registration
-// on, so a new registration is written at once with outcome registered: its registration_seq,
-// read_seq 0 and its watermark, and the mailbox_seq and source pair of the context's earlier
-// position, the empty pair before its first handled copy. A retry of the same registration keeps
-// read_seq and writes nothing new.
+// admit takes a registration in force, as its commit answer names it: registration_seq, the
+// sequence of its record in ENVOY_NOTIFICATIONS, and registration_stream, the digest of the stream
+// identity that record landed under, so one registration_seq under another registration_stream is
+// another registration. A new one sets both and starts read_seq again at 0, since its topic set can
+// admit copies below the earlier cursor, with the first watermark its answer returns and, as the
+// activation point, its own registration marker: the one whose Envoy-Source-Seq is the new
+// registration_seq, which fan-out writes after the registration and so above any restore's
+// restored_through. The watermark is bound to mailbox_stream_id, registration_seq and
+// registration_stream, so a new registration keeps none of the position's, even under an equal
+// registration_seq. The context writes its position from its registration on, so a new
+// registration is written at once with outcome registered: its registration_seq,
+// registration_stream, read_seq 0 and its watermark, and the mailbox_seq and source pair of the
+// context's earlier position, the empty pair before its first handled copy. A retry of the same
+// registration keeps read_seq and writes nothing new.
 func (m *Machine) admit(c *contextState, now time.Time, r *listenerwire.CatchupRegisterResult) {
 	c.registered = true
 	if c.pos.MailboxStreamID == "" {
 		c.pos.MailboxStreamID = r.MailboxStreamID
 	}
-	if r.RegistrationSeq != c.pos.RegistrationSeq {
-		c.pos.RegistrationSeq = r.RegistrationSeq
+	if commit := r.Commit; commit.RegistrationSeq != c.pos.RegistrationSeq || commit.RegistrationStream != c.pos.RegistrationStream {
+		c.pos.RegistrationSeq, c.pos.RegistrationStream = commit.RegistrationSeq, commit.RegistrationStream
 		c.pos.ReadSeq = 0
 		c.pos.AccountedSeq, c.pos.AccountedAt = 0, time.Time{}
 		if r.MailboxStreamID == c.pos.MailboxStreamID {

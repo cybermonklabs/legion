@@ -464,7 +464,7 @@ func TestLibsVProtocolRetiredAndUnknownTailAnswersRegisterAgainWithTheirGaps(t *
 				r.position()
 				want.Kind = nativeclient.GapContextRetired
 				want.RetirementSeq = r.writer.ContextRecord(listenerwire.CatchupContextRecord{
-					SessionID: liveSession, ContextID: r.ctx, Kind: listenerwire.CatchupContextRetirement, RequestID: id.New(),
+					SessionID: liveSession, ContextID: r.ctx, Kind: listenerwire.CatchupContextRetirement, Change: id.New(),
 					Scope: liveToken.Scope, Projects: liveToken.Projects, Topics: []string{liveSendSubject}, RegistrationSeq: &r.registration,
 					MailboxStreamID: r.writer.MailboxIdentity(), TailSeq: r.writer.MailboxTail(), TailAt: time.Now(),
 				})
@@ -509,11 +509,12 @@ func registrationAnswers(all []carried, prefix, id string) []listenerwire.Catchu
 // session's first two registrations and native from then on. The session, whose context holds no
 // position, registers as it connects; after each transfer_pending answer it arms the same
 // registration one retry_after_ms on, on its clock, where a millisecond short of it nothing fires,
-// and sends it again under the same request id once the clock reaches it. Until the admission the
-// host is shown nothing, though the mailbox holds a copy, and no catch-up read goes; once admitted,
-// the session reads the copy to the host. Catches: a session that reports a gap or reads, and so
-// delivers, under a registration the service has not admitted, that retries before the interval or
-// never, or under a new request id, which stores a second registration.
+// and sends it again, the same change id under a new request id, once the clock reaches it. Until
+// the admission the host is shown nothing, though the mailbox holds a copy, and no catch-up read
+// goes; once admitted, the session reads the copy to the host. Catches: a session that reports a
+// gap or reads, and so delivers, under a registration the service has not admitted, that retries
+// before the interval or never, or under a new change id, which the service takes for another
+// registration.
 func TestLibsVProtocolATransferPendingRegistrationIsAskedAgainAfterEachIntervalThenDelivers(t *testing.T) {
 	t.Parallel()
 	r := newLiveRig(t, false)
@@ -541,13 +542,14 @@ func TestLibsVProtocolATransferPendingRegistrationIsAskedAgainAfterEachIntervalT
 	if err != nil {
 		t.Fatalf("the session's registration %q: %v", first.body, err)
 	}
+	attempt := registration
 	for pending := 1; pending <= 2; pending++ {
 		answer := awaitRecorded(t, fmt.Sprintf("answer %d of the registration", pending), tap.carried, func(all []carried) (listenerwire.CatchupRegisterAnswer, bool) {
-			answers := registrationAnswers(all, prefix, registration.RequestID)
-			if len(answers) < pending {
+			answers := registrationAnswers(all, prefix, attempt.RequestID)
+			if len(answers) == 0 {
 				return listenerwire.CatchupRegisterAnswer{}, false
 			}
-			return answers[pending-1], true
+			return answers[0], true
 		})
 		if answer.Refusal == nil || answer.Refusal.Code != listenerwire.CatchupRefusalTransferPending || answer.Refusal.RetryAfterMs == nil {
 			t.Fatalf("answer %d of the registration is %+v, want transfer_pending with its retry_after_ms", pending, answer)
@@ -580,9 +582,15 @@ func TestLibsVProtocolATransferPendingRegistrationIsAskedAgainAfterEachIntervalT
 			sent := sentOn(all, register)
 			return sent, len(sent) > pending
 		})
-		if !bytes.Equal(again[pending].body, first.body) {
-			t.Fatalf("registration %d is %q, want the first %q again under its request id", pending+1, again[pending].body, first.body)
+		retry, err := listenerwire.DecodeCatchup[listenerwire.CatchupRegisterRequest](again[pending].body)
+		if err != nil {
+			t.Fatalf("registration %d %q: %v", pending+1, again[pending].body, err)
 		}
+		if retry.Change != registration.Change || retry.RequestID == attempt.RequestID || retry.Scope != registration.Scope ||
+			!slices.Equal(retry.Projects, registration.Projects) || !slices.Equal(retry.Topics, registration.Topics) {
+			t.Fatalf("registration %d is %+v, want the first %+v again, its change id under a new request id", pending+1, retry, registration)
+		}
+		attempt = retry
 	}
 
 	r.hostShown(0, copyLine(seq, 1))
@@ -596,8 +604,8 @@ func TestLibsVProtocolATransferPendingRegistrationIsAskedAgainAfterEachIntervalT
 	if i := slices.IndexFunc(sent, func(m wireMessage) bool { return m.subject == read }); i < 0 || i < admitted {
 		t.Fatalf("the session's first catch-up read is message %d of those it sent, its last registration %d: it sent %q", i, admitted, subjectsOf(sent))
 	}
-	if answers := registrationAnswers(tap.carried.all(), prefix, registration.RequestID); answers[len(answers)-1].Result == nil {
-		t.Fatalf("the registration's last answer is %+v, want its admission", answers[len(answers)-1])
+	if answers := registrationAnswers(tap.carried.all(), prefix, attempt.RequestID); len(answers) == 0 || answers[len(answers)-1].Result == nil {
+		t.Fatalf("the registration's last attempt was answered %+v, want its admission", answers)
 	}
 }
 

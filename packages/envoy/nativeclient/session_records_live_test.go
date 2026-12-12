@@ -396,7 +396,7 @@ func (r *liveRig) endRegistration(code listenerwire.CatchupRefusalCode) {
 	r.t.Helper()
 	if code == listenerwire.CatchupRefusalRetired {
 		r.writer.ContextRecord(listenerwire.CatchupContextRecord{
-			SessionID: liveSession, ContextID: r.ctx, Kind: listenerwire.CatchupContextRetirement, RequestID: id.New(),
+			SessionID: liveSession, ContextID: r.ctx, Kind: listenerwire.CatchupContextRetirement, Change: id.New(),
 			Scope: liveToken.Scope, Projects: liveToken.Projects, Topics: []string{liveSendSubject}, RegistrationSeq: &r.registration,
 			MailboxStreamID: r.writer.MailboxIdentity(), TailSeq: r.writer.MailboxTail(), TailAt: time.Now(),
 		})
@@ -554,17 +554,20 @@ func TestLibsVProtocolAFrameOfAnotherSessionsMailboxIsDroppedAndCountedAndMovesN
 
 // libs-v-merged-view-go, position-record case "a context that registers and has handled no copy" /
 // "the first write, at registration, ... with outcome registered, an empty source_stream_id and
-// source_seq 0, the registration's watermark, registration_seq", with the mutant "writes no
-// position before the first copy". The context holds no position, so the session registers it
+// source_seq 0, the registration's watermark, registration_seq and registration_stream", with the
+// mutants "writes no position before the first copy" and "builds the key by joining sid and ctx in
+// place of the key builder's digest". The context holds no position, so the session registers it
 // with the real service as it connects, and its mailbox holds a copy, which the host holds. While
-// the host holds it, the positions stream's leader holds the registration's write, the first and
-// only one the session has sent: outcome registered under the answer's mailbox stream identity,
-// mailbox_seq and read_seq 0, no source, and the answer's registration_seq and watermark; once the
-// host answers, the copy's write follows. The case's key, the contracts' envoy-position-key-v1
-// digest, and its registration_stream are in no contract of this module yet, so the key is
-// native.NativePositionKeySubject's and no registration_stream is read. Catches: a session that
-// writes no position before its first copy, so a context registered and then broken off holds no
-// record of its registration, and one that writes a source or a watermark of its own.
+// the host holds it, the positions stream's leader holds, under the key subject
+// native.NativePositionKeySubject builds, n.<pkey>, the registration's write, the first and only
+// one the session has sent: outcome registered under the answer's mailbox stream identity,
+// mailbox_seq and read_seq 0, no source, the answer's first watermark, and the registration_seq and
+// registration_stream of the service's commit answer. Once the host answers, the copy's write
+// follows under the same registration. The context's grant names that key subject alone, so a write
+// to a key the library joins itself is refused. Catches: a session that writes no position before
+// its first copy, so a context registered and then broken off holds no record of its registration,
+// one that writes a source, a watermark or a registration_stream of its own, and one that writes
+// under a key of its own making.
 func TestLibsVMergedViewARegistrationIsWrittenBeforeTheFirstCopy(t *testing.T) {
 	t.Parallel()
 	r := newLiveRig(t, true)
@@ -597,12 +600,16 @@ func TestLibsVMergedViewARegistrationIsWrittenBeforeTheFirstCopy(t *testing.T) {
 	}
 	admitted := answers[len(answers)-1].Result
 	want := native.NativePosition{
-		MailboxStreamID: admitted.MailboxStreamID, MailboxSubject: r.mailbox, RegistrationSeq: admitted.RegistrationSeq,
-		AccountedSeq: admitted.AccountedSeq, AccountedAt: admitted.AccountedAt, Outcome: native.OutcomeRegistered,
+		MailboxStreamID: admitted.MailboxStreamID, MailboxSubject: r.mailbox, RegistrationSeq: admitted.Commit.RegistrationSeq,
+		RegistrationStream: admitted.Commit.RegistrationStream, AccountedSeq: admitted.AccountedSeq, AccountedAt: admitted.AccountedAt,
+		Outcome: native.OutcomeRegistered,
+	}
+	if admitted.Commit.Change != registration.Change || admitted.Commit.RegistrationStream != r.writer.RegistrationStream() {
+		t.Fatalf("the registration was answered %+v, want the commit answer of change %s under registration_stream %s", admitted.Commit, registration.Change, r.writer.RegistrationStream())
 	}
 	same := func(p native.NativePosition) bool {
 		return writeLine(p) == writeLine(want) && p.MailboxSubject == want.MailboxSubject && p.RegistrationSeq == want.RegistrationSeq &&
-			p.AccountedSeq == want.AccountedSeq && p.AccountedAt.Equal(want.AccountedAt) && p.Repeats == 0
+			p.RegistrationStream == want.RegistrationStream && p.AccountedSeq == want.AccountedSeq && p.AccountedAt.Equal(want.AccountedAt) && p.Repeats == 0
 	}
 	if !same(stored) {
 		t.Fatalf("with copy %d with the host the position is %+v, want the registration's %+v", seq, stored, want)
@@ -610,13 +617,96 @@ func TestLibsVMergedViewARegistrationIsWrittenBeforeTheFirstCopy(t *testing.T) {
 	if written := positionsWritten(t, all, r.ctx); len(written) != 1 || !same(written[0]) {
 		t.Fatalf("before copy %d's write the session wrote %d positions, the first %+v, want only the registration's %+v", seq, len(written), written, want)
 	}
-	if v := r.view(s, "the session's view", func(nativeclient.ContextView) bool { return true }); v.RegistrationSeq != admitted.RegistrationSeq || v.ReadSeq != 0 {
-		t.Fatalf("the session's view is %+v, want registration %d at read_seq 0", v, admitted.RegistrationSeq)
+	if v := r.view(s, "the session's view", func(nativeclient.ContextView) bool { return true }); v.RegistrationSeq != want.RegistrationSeq || v.RegistrationStream != want.RegistrationStream || v.ReadSeq != 0 {
+		t.Fatalf("the session's view is %+v, want registration %d of %s at read_seq 0", v, want.RegistrationSeq, want.RegistrationStream)
 	}
 	close(handling)
 	r.positionOf(r.ctx, "copy 1's write", func(p native.NativePosition) bool {
-		return p.MailboxSeq == seq && p.Outcome == native.OutcomeHandled && p.RegistrationSeq == admitted.RegistrationSeq
+		return p.MailboxSeq == seq && p.Outcome == native.OutcomeHandled && p.RegistrationSeq == want.RegistrationSeq && p.RegistrationStream == want.RegistrationStream
 	})
+}
+
+// libs-v-merged-view-go, position-record case "two registrations whose registration_seq is equal
+// under different registration_stream values, with the watermark of the first in the record" /
+// "the second registration takes no watermark of the first", with the mutant "binds the watermark
+// without registration_stream". The context's position names copy 1 as handled and a watermark of
+// its own under a registration at the sequence ENVOY_NOTIFICATIONS stores its next record at, but
+// under the registration_stream of another identity of the stream, as a registration whose record a
+// restore lost and replaced at the same sequence would; the service holds no record of the context.
+// So the tail check answers unknown, and the session registers the context again; the real service
+// stores that registration at the same sequence under the stream's own registration_stream and
+// answers its first watermark. The session takes the answer as a new registration: its view and its
+// one registered write name the answer's registration_stream and watermark, and read_seq 0, and its
+// merged read shows the host copy 1 again before copy 2. The case checks the answer's sequence, so a
+// record another writer stored first fails it as a setup fault. Catches: a library that binds the
+// watermark to mailbox_stream_id and registration_seq alone, which takes the answer for a retry of
+// the position's registration and keeps the position's watermark, registration_stream and read_seq.
+func TestLibsVMergedViewARegistrationUnderAnotherStreamTakesNoWatermarkOfThePosition(t *testing.T) {
+	t.Parallel()
+	r := newLiveRig(t, true)
+	seqs := []uint64{r.store(1), r.store(2)}
+	stream, err := r.operator.Stream(testwait.Context(t), bus.Stream)
+	if err != nil {
+		t.Fatal(err)
+	}
+	info, err := stream.Info(testwait.Context(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The session's registration is the next record ENVOY_NOTIFICATIONS stores: the copies are in
+	// ENVOY_MAILBOXES and the positions and presence in their buckets. The answer's sequence is
+	// checked below.
+	registration := info.State.LastSeq + 1
+	identity := r.writer.MailboxIdentity()
+	if r.writer.RegistrationStream() == restoredStream {
+		t.Fatalf("the planted registration_stream %s is the stream's own", restoredStream)
+	}
+	r.writer.Position(liveSession, r.ctx, native.NativePosition{
+		MailboxStreamID: identity, RegistrationSeq: registration, RegistrationStream: restoredStream,
+		MailboxSeq: seqs[0], ReadSeq: seqs[0], SourceStreamID: "source-stream", SourceSeq: 1,
+		AccountedSeq: seqs[0], AccountedAt: time.Now().Add(-time.Minute).UTC(), Outcome: native.OutcomeHandled,
+	})
+	tap := newWireTap()
+	s := r.startWith(r.cluster.URLs(), "nativeclient-"+t.Name(), tap.on)
+	register := serviceSubject(t, listenerwire.CatchupVerbRegister, r.ctx)
+	var admitted *listenerwire.CatchupRegisterResult
+	r.until("the registration's commit answer", func() bool {
+		all := tap.carried.all()
+		for _, sent := range sentOn(all, register) {
+			req, err := listenerwire.DecodeCatchup[listenerwire.CatchupRegisterRequest](sent.body)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, answer := range registrationAnswers(all, prefixOf(t, r.ctx), req.RequestID) {
+				if answer.Result != nil {
+					admitted = answer.Result
+					return true
+				}
+			}
+		}
+		return false
+	})
+	if admitted.Commit.RegistrationSeq != registration || admitted.Commit.RegistrationStream != r.writer.RegistrationStream() {
+		t.Fatalf("registration answered %+v, want sequence %d under the current registration_stream %s",
+			admitted.Commit, registration, r.writer.RegistrationStream())
+	}
+	v := r.awaitView(s, "the registration in force", func(v nativeclient.ContextView) bool { return v.Registered })
+	if v.RegistrationStream != admitted.Commit.RegistrationStream || v.AccountedSeq != admitted.AccountedSeq || !v.AccountedAt.Equal(admitted.AccountedAt) {
+		t.Fatalf("the registration kept %+v, want registration_stream %s and the answer's watermark %d at %s, none of the planted position's",
+			v, admitted.Commit.RegistrationStream, admitted.AccountedSeq, admitted.AccountedAt)
+	}
+	r.hostShown(0, "gap "+nativeclient.GapContextUnknown+" "+identity, copyLine(seqs[0], 1), copyLine(seqs[1], 2))
+	var registered []native.NativePosition
+	for _, p := range positionsWritten(t, tap.carried.all(), r.ctx) {
+		if p.Outcome == native.OutcomeRegistered {
+			registered = append(registered, p)
+		}
+	}
+	if len(registered) != 1 || registered[0].ReadSeq != 0 || registered[0].RegistrationStream != admitted.Commit.RegistrationStream ||
+		registered[0].AccountedSeq != admitted.AccountedSeq || !registered[0].AccountedAt.Equal(admitted.AccountedAt) {
+		t.Fatalf("registered writes %+v, want one with read_seq 0, registration_stream %s and the answer's watermark %d at %s",
+			registered, admitted.Commit.RegistrationStream, admitted.AccountedSeq, admitted.AccountedAt)
+	}
 }
 
 // libs-v-merged-view-go, position-record case "the same context registered again after it handled
@@ -675,22 +765,24 @@ func TestLibsVMergedViewARegistrationAgainKeepsMailboxSeqAndTheSourcePair(t *tes
 }
 
 // libs-v-merged-view-go, position-record case "a retried registration" / "the retry keeps
-// read_seq". The context holds no position, so the session registers it with the real service as
-// it connects; the service stores the registration and answers, and the proxy holds that answer
-// back. Once the registration's answer wait R passes on the session's clock, the session sends the
-// registration again under its request id, and the service, which holds the context registered,
-// answers it with the same registration and stores nothing more. The session takes that answer,
-// writes its position registered and reads its copies to the host, read_seq passing them. Then the
-// first answer comes, late, on the reply token the retry ended: the session drops it and counts it,
-// and its read_seq, in its view and in its position, stays where the read took it, with no second
-// registered write. A retried registration answered with the registration the context already
-// holds is the machine's other case of keeping read_seq; the real service answers so only a
-// registration of a context it holds registered, which a session sends only after the service
-// answered the context retired or unknown, so that case is the untagged
-// TestANewRegistrationStartsReadSeqAtZeroAndARetryOfTheSameKeepsIt's. Catches: a session that
-// sends its retry under a new request id, against its registration's one id for every retry, and
-// one that takes a late answer of its registration as a registration again, which starts read_seq
-// at 0 and reads the context's view again.
+// read_seq", and the change case "a commit whose answer is lost" / "each retry keeps the change's
+// 128-bit id; the lost commit's retry takes effect once and keeps read_seq", with the mutant "draws
+// a new change id after a lost answer". The context holds no position, so the session registers it
+// with the real service as it connects; the service stores the registration and answers, and the
+// proxy holds that answer back. Once the registration's answer wait R passes on the session's
+// clock, the session sends the registration again, the same change id under a new request id, and
+// the service, which holds the context registered, answers it with the same commit answer and
+// stores nothing more. The session takes that answer, writes its position registered under the
+// commit answer's registration_seq and registration_stream and reads its copies to the host,
+// read_seq passing them. Then the first answer comes, late, on the reply token the retry ended: the
+// session drops it and counts it, and its read_seq, in its view and in its position, stays where
+// the read took it, with no second registered write. The service answers a retry under a new change
+// id of a context it holds registered with its registration in force and stores nothing either, so
+// the change id the retry carries on the wire is what tells the mutant apart. Catches: a session
+// that sends its retry under a new change id, against its registration's one id for every retry,
+// one that sends it under the earlier attempt's request id, and one that takes a late answer of its
+// registration as a registration again, which starts read_seq at 0 and reads the context's view
+// again.
 func TestLibsVMergedViewARetriedRegistrationKeepsReadSeq(t *testing.T) {
 	t.Parallel()
 	r := newLiveRig(t, true)
@@ -739,17 +831,28 @@ func TestLibsVMergedViewARetriedRegistrationKeepsReadSeq(t *testing.T) {
 	}
 	all := tap.carried.all()
 	sent := sentOn(all, register)
-	if len(sent) != 2 || !bytes.Equal(sent[1].body, first.body) {
-		t.Fatalf("the session sent %d registrations, want the first and its retry, the same request %q", len(sent), first.body)
+	if len(sent) != 2 {
+		t.Fatalf("the session sent %d registrations, want the first and its retry", len(sent))
 	}
 	registration, err := listenerwire.DecodeCatchup[listenerwire.CatchupRegisterRequest](first.body)
 	if err != nil {
 		t.Fatal(err)
 	}
+	retry, err := listenerwire.DecodeCatchup[listenerwire.CatchupRegisterRequest](sent[1].body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if retry.Change != registration.Change || retry.RequestID == registration.RequestID {
+		t.Fatalf("the registration went as %+v, then as %+v; want its change id again under a new request id", registration, retry)
+	}
 	_, _, prefix := r.subjects()
-	answers := registrationAnswers(all, prefix, registration.RequestID)
-	if len(answers) != 2 || answers[0].Result == nil || answers[1].Result == nil || answers[0].Result.RegistrationSeq != answers[1].Result.RegistrationSeq || answers[0].Result.RegistrationSeq != read.RegistrationSeq {
-		t.Fatalf("the registration and its retry were answered %+v, want registration %d both times", answers, read.RegistrationSeq)
+	answers := append(registrationAnswers(all, prefix, registration.RequestID), registrationAnswers(all, prefix, retry.RequestID)...)
+	if len(answers) != 2 || answers[0].Result == nil || answers[1].Result == nil || !sameCommit(answers[0].Result.Commit, answers[1].Result.Commit) ||
+		answers[0].Result.Commit.Change != registration.Change || answers[0].Result.Commit.RegistrationSeq != read.RegistrationSeq {
+		t.Fatalf("the registration and its retry were answered %+v, want the commit answer of change %s, registration %d, both times", answers, registration.Change, read.RegistrationSeq)
+	}
+	if p, _, _ := r.storedPosition(r.ctx); p.RegistrationStream != answers[0].Result.Commit.RegistrationStream {
+		t.Fatalf("the position names registration_stream %s, want the commit answer's %s", p.RegistrationStream, answers[0].Result.Commit.RegistrationStream)
 	}
 	if n := r.contextRecords(); n != 1 {
 		t.Fatalf("the context's subject holds %d records, want the one registration", n)
@@ -763,6 +866,12 @@ func TestLibsVMergedViewARetriedRegistrationKeepsReadSeq(t *testing.T) {
 	if registered != 1 {
 		t.Fatalf("the session wrote %d registered positions, want one", registered)
 	}
+}
+
+// sameCommit says a and b are one commit answer, their watermark times the same instant.
+func sameCommit(a, b native.ContextCommitAnswer) bool {
+	return a.Change == b.Change && a.Seq == b.Seq && a.RegistrationSeq == b.RegistrationSeq &&
+		a.RegistrationStream == b.RegistrationStream && a.Watermark.Seq == b.Watermark.Seq && a.Watermark.At.Equal(b.Watermark.At)
 }
 
 // libs-v-merged-view-go, position-record cases "a merged read past a registration marker and copies
@@ -929,7 +1038,7 @@ func TestLibsVMergedViewALaggingDirectGetIsActedOnOnlyOnceTheLeaderConfirmsIt(t 
 			if again {
 				r.endRegistration(listenerwire.CatchupRefusalRetired)
 				registration = r.writer.ContextRecord(listenerwire.CatchupContextRecord{
-					SessionID: liveSession, ContextID: r.ctx, Kind: listenerwire.CatchupContextRegistration, RequestID: id.New(),
+					SessionID: liveSession, ContextID: r.ctx, Kind: listenerwire.CatchupContextRegistration, Change: id.New(),
 					Scope: liveToken.Scope, Projects: liveToken.Projects, Topics: []string{liveSendSubject},
 					MailboxStreamID: identity, TailSeq: r.writer.MailboxTail(), TailAt: time.Now(),
 				})

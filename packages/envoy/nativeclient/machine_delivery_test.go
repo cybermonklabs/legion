@@ -126,7 +126,7 @@ func TestOnlyTheMarkerOfTheRegistrationInForceActivatesTheContext(t *testing.T) 
 	effects = r.step(nativeclient.RegistrationAnswer{Now: r.now, Context: r.ctx, Answer: listenerwire.CatchupRegisterAnswer{
 		RequestID: reg.RequestID,
 		Result: &listenerwire.CatchupRegisterResult{
-			MailboxStreamID: streamA, TailSeq: 20, TailAt: r.now, AccountedSeq: 20, AccountedAt: r.now, RegistrationSeq: 9,
+			Commit: commitOf(reg, 9, 20, r.now), MailboxStreamID: streamA, AccountedSeq: 20, AccountedAt: r.now,
 		},
 	}})
 	read := one[nativeclient.SendCatchup](t, r.written(one[nativeclient.WritePosition](t, effects).Write))

@@ -234,9 +234,9 @@ func (m *Machine) advance(c *contextState, f *native.Frame) {
 // Envoy-Source-Seq is registration_seq, and on the stream_replaced path a rebuild_complete marker
 // too, each only when it is stored above restored_through. A registration marker of another
 // registration, an earlier one or one that never came into force, passes without activating. The
-// marker's Envoy-Source-Stream-Id is not compared: the registration record's stream identity is
-// on no registration answer or position record yet, so registration_seq is all the context knows
-// of its registration.
+// marker's Envoy-Source-Stream-Id is not yet compared with registration_stream, which the context
+// holds from its commit answer: that match hashes the marker's stream identity by the contracts'
+// own digest, which they do not declare yet, and the library computes no digest of its own.
 func (c *contextState) activatesAt(f *native.Frame) bool {
 	if f.Item.Type != native.ItemTypeMarker {
 		return false

@@ -64,7 +64,7 @@ func (r *rig) retirementAnswer(s nativeclient.SendRetirement, refusal *listenerw
 	r.now = r.now.Add(time.Second)
 	ans := listenerwire.CatchupRetireAnswer{RequestID: s.Request.RequestID, Refusal: refusal}
 	if refusal == nil {
-		ans.Result = &listenerwire.CatchupRecordResult{RecordSeq: 500}
+		ans.Result = retiredBy(s.Request)
 	}
 	return r.step(nativeclient.RetirementAnswer{Now: r.now, Context: s.Context, Answer: ans})
 }
@@ -139,14 +139,14 @@ func TestAScopeChangeRegistersStopsReadsAndRetiresInOrder(t *testing.T) {
 	effects = r.step(nativeclient.RegistrationAnswer{Now: r.now, Context: n, Answer: listenerwire.CatchupRegisterAnswer{
 		RequestID: reg.Request.RequestID,
 		Result: &listenerwire.CatchupRegisterResult{
-			MailboxStreamID: streamA, TailSeq: 12, TailAt: r.now, AccountedSeq: 12, AccountedAt: r.now, RegistrationSeq: 20,
+			Commit: commitOf(reg.Request, 20, 12, r.now), MailboxStreamID: streamA, AccountedSeq: 12, AccountedAt: r.now,
 		},
 	}})
 	// N's registration is in force: N writes its position from it on, a new context's, under its
 	// own key.
 	nw := one[nativeclient.WritePosition](t, effects)
 	want := native.NativePosition{
-		MailboxStreamID: streamA, MailboxSubject: r.siblingMailbox, RegistrationSeq: 20,
+		MailboxStreamID: streamA, MailboxSubject: r.siblingMailbox, RegistrationSeq: 20, RegistrationStream: registrationStream,
 		AccountedSeq: 12, AccountedAt: r.now, Outcome: native.OutcomeRegistered,
 	}
 	if nw.Context != n || nw.Position != want {
@@ -221,7 +221,7 @@ func TestAScopeChangeRetiresTheOldContextOnlyOnceTheNewRegistrationIsInForce(t *
 	}})
 	effects = r.step(nativeclient.RegistrationAnswer{Now: r.now, Context: n, Answer: listenerwire.CatchupRegisterAnswer{
 		RequestID: reg.RequestID,
-		Result:    &listenerwire.CatchupRegisterResult{MailboxStreamID: streamA, TailSeq: 3, TailAt: r.now, RegistrationSeq: 8},
+		Result:    &listenerwire.CatchupRegisterResult{Commit: commitOf(reg, 8, 3, r.now), MailboxStreamID: streamA},
 	}})
 	retire := one[nativeclient.SendRetirement](t, effects)
 	w := one[nativeclient.WritePosition](t, effects)
@@ -235,6 +235,73 @@ func TestAScopeChangeRetiresTheOldContextOnlyOnceTheNewRegistrationIsInForce(t *
 	if _, ok := r.m.View(o); ok {
 		t.Fatal("the machine still holds O after its retirement")
 	}
+}
+
+// libs-v-send-dial, retirement: a retirement is one change, whose change id its first attempt draws
+// and every retry carries, each attempt under a request id of its own: a scope change's retirement
+// of the old context after no answer within R, after a send the driver could not make and after a
+// reconnect; then at the session's end, whose attempt takes the place of the one in flight; then
+// after an unavailable answer. The new context's registration and its retirement at the end are
+// changes of their own, each with its own change id. The bug it catches is a client that draws a
+// new change id for a retry, which the service takes for another change.
+func TestARetirementKeepsItsChangeIDAcrossEveryRetry(t *testing.T) {
+	t.Parallel()
+	r := newRig(t, activatedAt(3))
+	o, n := r.ctx, r.sibling
+	r.settle()
+	r.step(nativeclient.ChangeScope{Now: r.now, From: o, To: nativeclient.ContextConfig{
+		ID: n, Scope: "scope-n", Projects: []string{"INFRA"}, Topics: []string{originTopic},
+	}})
+	effects := r.step(nativeclient.Subscribed{Now: r.now, Context: n})
+	reg := one[nativeclient.SendRegistration](t, effects).Request
+	r.step(nativeclient.TailAnswer{Now: r.now, Context: n, Answer: listenerwire.CatchupTailAnswer{
+		RequestID: one[nativeclient.SendTail](t, effects).Request.RequestID,
+		Result:    &listenerwire.CatchupTailResult{MailboxStreamID: streamA, TailSeq: 3, TailAt: r.now},
+	}})
+	effects = r.step(nativeclient.RegistrationAnswer{Now: r.now, Context: n, Answer: listenerwire.CatchupRegisterAnswer{
+		RequestID: reg.RequestID,
+		Result:    &listenerwire.CatchupRegisterResult{Commit: commitOf(reg, 8, 3, r.now), MailboxStreamID: streamA},
+	}})
+	first := one[nativeclient.SendRetirement](t, effects)
+	if first.Context != o || first.Request.Change != drawnChange(2) || reg.Change != drawnChange(1) {
+		t.Fatalf("N's registration under change %s and O's retirement %+v, want changes %s and %s, each its own draw", reg.Change, first, drawnChange(1), drawnChange(2))
+	}
+	sent := []listenerwire.CatchupRetireRequest{first.Request}
+	// retried requires s to be O's retirement again: the same change under a request id no earlier
+	// attempt had.
+	retried := func(after string, s nativeclient.SendRetirement) nativeclient.SendRetirement {
+		t.Helper()
+		for _, earlier := range sent {
+			if s.Context != o || s.Request.Change != first.Request.Change || s.Request.RequestID == earlier.RequestID {
+				t.Fatalf("after %s the retirement went as %+v, want O's change %s again under a new request id; earlier attempts %+v", after, s, first.Request.Change, sent)
+			}
+		}
+		sent = append(sent, s.Request)
+		return s
+	}
+
+	effects = r.fire(nativeclient.TimerRetirement, r.armedAt(effects, nativeclient.TimerRetirement))
+	s := retried("no answer within R", one[nativeclient.SendRetirement](t, effects))
+	effects = r.step(nativeclient.RequestFailed{Now: r.now, Context: o, Verb: listenerwire.CatchupVerbRetire, RequestID: s.Request.RequestID})
+	retried("a send that failed", one[nativeclient.SendRetirement](t, r.fire(nativeclient.TimerRetirement, r.armedAt(effects, nativeclient.TimerRetirement))))
+	r.step(nativeclient.Disconnected{Now: r.now, Context: o})
+	retried("a reconnect", one[nativeclient.SendRetirement](t, r.step(nativeclient.Subscribed{Now: r.now, Context: o})))
+
+	var atEnd nativeclient.SendRetirement
+	for _, s := range all[nativeclient.SendRetirement](r.step(nativeclient.EndSession{Now: r.now})) {
+		if s.Context == n {
+			if s.Request.Change != drawnChange(3) {
+				t.Fatalf("N's retirement at the end went as %+v, want a change of its own, %s", s, drawnChange(3))
+			}
+			continue
+		}
+		atEnd = retried("the session's end", s)
+	}
+	if atEnd.Context != o {
+		t.Fatal("the session's end sent no retirement of O")
+	}
+	effects = r.retirementAnswer(atEnd, &listenerwire.CatchupRefusal{Code: listenerwire.CatchupRefusalUnavailable})
+	retried("an unavailable answer", one[nativeclient.SendRetirement](t, r.fire(nativeclient.TimerRetirement, r.armedAt(effects, nativeclient.TimerRetirement))))
 }
 
 // libs-v-send-dial, session end: a session of three contexts ends with the retirement of every
@@ -261,7 +328,7 @@ func TestTheSessionEndRetiresEveryContextAtOnceAndReportsEachAnswer(t *testing.T
 	for i, s := range rets {
 		effects = r.retirementAnswer(s, nil)
 		want = append(want, nativeclient.RetirementReport{Context: s.Context, SentAt: ended, AnsweredAt: r.now, Answer: listenerwire.CatchupRetireAnswer{
-			RequestID: s.Request.RequestID, Result: &listenerwire.CatchupRecordResult{RecordSeq: 500},
+			RequestID: s.Request.RequestID, Result: retiredBy(s.Request),
 		}})
 		if i < len(rets)-1 {
 			none[nativeclient.EndReport](t, effects)
@@ -315,14 +382,14 @@ func TestTheSessionEndReportsAnUnavailableRetirementAndItsRetry(t *testing.T) {
 	other := r.now
 	r.now = at
 	again := one[nativeclient.SendRetirement](t, r.step(nativeclient.TimerFired{Now: at, Timer: nativeclient.Timer{Kind: nativeclient.TimerRetirement, Context: rets[0].Context}}))
-	if again.Context != rets[0].Context || again.Request.RequestID == rets[0].Request.RequestID {
-		t.Fatalf("retry %+v, want %s's retirement again under a new request id", again, rets[0].Context)
+	if again.Context != rets[0].Context || again.Request.RequestID == rets[0].Request.RequestID || again.Request.Change != rets[0].Request.Change {
+		t.Fatalf("retry %+v, want %s's retirement again, the same change %s under a new request id", again, rets[0].Context, rets[0].Request.Change)
 	}
 	report := wantEnd(t, r.retirementAnswer(again, nil))
 	want := []nativeclient.RetirementReport{
 		{Context: rets[0].Context, SentAt: ended, AnsweredAt: refused, Answer: listenerwire.CatchupRetireAnswer{RequestID: rets[0].Request.RequestID, Refusal: unavailable}},
-		{Context: rets[1].Context, SentAt: ended, AnsweredAt: other, Answer: listenerwire.CatchupRetireAnswer{RequestID: rets[1].Request.RequestID, Result: &listenerwire.CatchupRecordResult{RecordSeq: 500}}},
-		{Context: rets[0].Context, SentAt: at, AnsweredAt: r.now, Answer: listenerwire.CatchupRetireAnswer{RequestID: again.Request.RequestID, Result: &listenerwire.CatchupRecordResult{RecordSeq: 500}}},
+		{Context: rets[1].Context, SentAt: ended, AnsweredAt: other, Answer: listenerwire.CatchupRetireAnswer{RequestID: rets[1].Request.RequestID, Result: retiredBy(rets[1].Request)}},
+		{Context: rets[0].Context, SentAt: at, AnsweredAt: r.now, Answer: listenerwire.CatchupRetireAnswer{RequestID: again.Request.RequestID, Result: retiredBy(again.Request)}},
 	}
 	if !reportsEqual(report.Retirements, want) {
 		t.Fatalf("report %+v, want %+v", report.Retirements, want)

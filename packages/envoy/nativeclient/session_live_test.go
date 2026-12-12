@@ -166,7 +166,7 @@ func (r *liveRig) recordRegistration(ctx string, token native.TokenAnswer) uint6
 		SessionID:       liveSession,
 		ContextID:       ctx,
 		Kind:            listenerwire.CatchupContextRegistration,
-		RequestID:       id.New(),
+		Change:          id.New(),
 		Scope:           token.Scope,
 		ReadOnly:        token.ReadOnly,
 		Projects:        token.Projects,
@@ -594,10 +594,11 @@ func TestLibsVFrameIdentityCase5AFrameOfAnotherIdentityStartsOneTailRead(t *test
 }
 
 // The session's end retires the context through the retirement endpoint and reports each answer,
-// the unavailable one and its retry's result, then closes; a suspension of another session sends
-// no retirement. A stand-in answers the retirement, since the real service answers unavailable
-// only when it cannot read its stores. Catches: an end that hides the unavailable answer, never
-// closes, or a suspension that retires.
+// the unavailable one and its retry's result, then closes; the retry carries the retirement's
+// change id under a new request id; a suspension of another session sends no retirement. A
+// stand-in answers the retirement, since the real service answers unavailable only when it cannot
+// read its stores. Catches: an end that hides the unavailable answer, never closes, retries under a
+// new change id, or a suspension that retires.
 func TestEndSessionRetiresTheContextAndReportsEachAnswer(t *testing.T) {
 	t.Parallel()
 	r := newLiveRig(t, false)
@@ -608,12 +609,16 @@ func TestEndSessionRetiresTheContextAndReportsEachAnswer(t *testing.T) {
 	}
 	standIn := r.cluster.Connect(t, 0, r.cluster.Answerer)
 	requests := &recorded[listenerwire.CatchupRetireRequest]{}
+	stream := r.writer.RegistrationStream()
 	if _, err := standIn.Subscribe(retire, func(msg *nats.Msg) {
 		req, err := listenerwire.DecodeCatchup[listenerwire.CatchupRetireRequest](msg.Data)
 		if err != nil {
 			return
 		}
-		answer := listenerwire.CatchupRetireAnswer{RequestID: req.RequestID, Result: &listenerwire.CatchupRecordResult{RecordSeq: 7}}
+		answer := listenerwire.CatchupRetireAnswer{RequestID: req.RequestID, Result: &native.ContextCommitAnswer{
+			Change: req.Change, Seq: 7, RegistrationSeq: r.registration, RegistrationStream: stream,
+			Watermark: native.ContextWatermark{At: time.Now()},
+		}}
 		if len(requests.all()) == 0 {
 			retry := uint64(listenerwire.CatchupUnavailableRetryAfterMs)
 			answer = listenerwire.CatchupRetireAnswer{RequestID: req.RequestID, Refusal: &listenerwire.CatchupRefusal{Code: listenerwire.CatchupRefusalUnavailable, RetryAfterMs: &retry}}
@@ -646,6 +651,9 @@ func TestEndSessionRetiresTheContextAndReportsEachAnswer(t *testing.T) {
 	reports := endedWell(t, testwait.Receive(t, "the session's end", done)).Retirements
 	if len(reports) != 2 || reports[0].Answer.Refusal == nil || reports[0].Answer.Refusal.Code != listenerwire.CatchupRefusalUnavailable || reports[1].Answer.Result == nil || reports[1].SentAt.Before(reports[0].AnsweredAt) {
 		t.Fatalf("the end reported %+v, want the unavailable answer, then the retry's result", reports)
+	}
+	if all := requests.all(); all[0].Change != all[1].Change || all[0].RequestID == all[1].RequestID {
+		t.Fatalf("the retirement went as %+v, then as %+v; want its change id again under a new request id", all[0], all[1])
 	}
 	if _, err := s.View(testwait.Context(t)); err == nil {
 		t.Fatal("the ended session still answers View")
@@ -972,7 +980,7 @@ func TestLibsVSendDialNoRegistrationDuringTheEndAfterRetiredAndUnknownTailAnswer
 			testwait.Receive(t, "the retirement held back", retire.Held())
 			if code == listenerwire.CatchupRefusalRetired {
 				r.writer.ContextRecord(listenerwire.CatchupContextRecord{
-					SessionID: liveSession, ContextID: r.ctx, Kind: listenerwire.CatchupContextRetirement, RequestID: id.New(),
+					SessionID: liveSession, ContextID: r.ctx, Kind: listenerwire.CatchupContextRetirement, Change: id.New(),
 					Scope: liveToken.Scope, Projects: liveToken.Projects, Topics: []string{liveSendSubject}, RegistrationSeq: &r.registration,
 					MailboxStreamID: r.writer.MailboxIdentity(), TailSeq: r.writer.MailboxTail(), TailAt: time.Now(),
 				})

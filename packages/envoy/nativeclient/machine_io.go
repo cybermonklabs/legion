@@ -293,7 +293,8 @@ type ReadLease struct {
 }
 
 // SendRegistration sends the context's registration, envoy.catchup.v1.register.session.<sid>.<ctx>.
-// A retry of the same registration keeps its request id, so the service answers it the same.
+// Every attempt of one registration carries the registration's change id under a request id of its
+// own, so the service answers a retry as it answered the registration, and stores it once.
 type SendRegistration struct {
 	Context string
 	Request listenerwire.CatchupRegisterRequest
@@ -310,7 +311,8 @@ type SendDeadLetter struct {
 }
 
 // SendRetirement sends the context's retirement, envoy.catchup.v1.retire.session.<sid>.<ctx>, on
-// the context's own connection; each attempt has a request id of its own.
+// the context's own connection; every attempt carries the retirement's change id under a request
+// id of its own.
 type SendRetirement struct {
 	Context string
 	Request listenerwire.CatchupRetireRequest
@@ -355,8 +357,10 @@ type ReportGap struct {
 	Gap     Gap
 }
 
-// WritePosition writes the context's position to envoy_session_positions (key <sid>.<ctx>). The
-// driver answers with PositionWritten or PositionWriteFailed naming Write.
+// WritePosition writes the context's position to envoy_session_positions, under the key subject
+// native.NativePositionKeySubject builds for its session and context, n.<pkey>, which the driver
+// reads off its mailbox subject. The driver answers with PositionWritten or PositionWriteFailed
+// naming Write.
 type WritePosition struct {
 	Context  string
 	Write    uint64
@@ -463,6 +467,9 @@ const (
 	// CountInvalidRole: a RoleHeld that names no role mailbox, or a role mailbox another context
 	// holds; Detail says which.
 	CountInvalidRole = "invalid_role"
+	// CountChangeIDFailed: NewChangeID drew no change id for a context change, a registration or a
+	// retirement; the change draws again after Periods.Retry. Detail is the error.
+	CountChangeIDFailed = "change_id_failed"
 )
 
 // Copy is one copy as the host handler receives it: its mailbox and sequence, its publication
@@ -571,13 +578,15 @@ type ContextView struct {
 	// Held is the mailbox_stream_id the context holds from a tail answer, "" while it holds none.
 	Held string
 	// The position (the model's sid, mseq, rseq, reg and srcSeq): MailboxStreamID is the identity
-	// every value below is bound to.
-	MailboxStreamID string
-	MailboxSeq      uint64
-	ReadSeq         uint64
-	RegistrationSeq uint64
-	SourceStreamID  string
-	SourceSeq       uint64
+	// every value below is bound to. RegistrationStream, which the model does not hold, is the
+	// registration in force's registration_stream beside its registration_seq.
+	MailboxStreamID    string
+	MailboxSeq         uint64
+	ReadSeq            uint64
+	RegistrationSeq    uint64
+	RegistrationStream string
+	SourceStreamID     string
+	SourceSeq          uint64
 	// AccountedSeq and AccountedAt are the retention watermark (the model's accAt), AccountedAt
 	// zero while it is void.
 	AccountedSeq uint64

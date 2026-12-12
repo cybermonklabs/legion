@@ -34,7 +34,7 @@ func (r *replay) probe() error {
 // rebuild is a machine of s's configuration that took every input s's machine took.
 func (s *sessionRig) rebuild() (*client.Machine, error) {
 	cfg := s.cfg
-	cfg.NewRequestID = requestIDs()
+	cfg.NewRequestID, cfg.NewChangeID = requestIDs(), changeIDs()
 	m, err := client.NewMachine(cfg)
 	if err != nil {
 		return nil, err

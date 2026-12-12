@@ -31,6 +31,12 @@ const (
 	contextCap = 4
 	// registrationSeq is the record sequence of positionAt's registration in force.
 	registrationSeq = 5
+	// registrationStream is the registration_stream of positionAt's registration in force, and of
+	// each registration a test's answer names unless it names another: the digest of the
+	// ENVOY_NOTIFICATIONS identity the registration's record landed under. restoredStream is that
+	// of a registration whose record landed after a restore gave the stream another identity.
+	registrationStream = "5ea1ed5ea1ed5ea1ed5ea1ed5ea1ed5ea1ed5ea1ed5ea1ed5ea1ed5ea1ed5ea1"
+	restoredStream     = "4e57043ed4e57043ed4e57043ed4e57043ed4e57043ed4e57043ed4e57043ed0"
 )
 
 var t0 = time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
@@ -41,7 +47,7 @@ type rig struct {
 	now                     time.Time
 	ctx, mailbox            string
 	sibling, siblingMailbox string
-	ids                     int
+	ids, changes            int
 }
 
 // newRig is a machine of one context, ctx, which configure shapes; opts shape the Config.
@@ -67,6 +73,10 @@ func newRig(t *testing.T, configure func(*nativeclient.ContextConfig), opts ...f
 		NewRequestID: func() string {
 			r.ids++
 			return fmt.Sprintf("%032x", r.ids)
+		},
+		NewChangeID: func() (string, error) {
+			r.changes++
+			return drawnChange(r.changes), nil
 		},
 	}
 	for _, opt := range opts {
@@ -98,25 +108,32 @@ func mailboxOf(t *testing.T, ctx string) string {
 	return subject
 }
 
+// drawnChange is the nth (from 1) change id the rig's NewChangeID draws: 32 lowercase hex
+// characters, as the session's random source draws one.
+func drawnChange(n int) string {
+	return fmt.Sprintf("c%031x", n)
+}
+
 // positionAt is a position of context ctx in stream streamA: its own mailbox at mailboxSeq, its
-// merged view at readSeq, under registration registrationSeq, with a watermark the service set at
-// t0.
+// merged view at readSeq, under registration registrationSeq of registrationStream, with a
+// watermark the service set at t0.
 func positionAt(ctx string, mailboxSeq, readSeq uint64) *native.NativePosition {
 	mailbox, err := native.SessionMailboxSubject(session, ctx)
 	if err != nil {
 		panic(err)
 	}
 	return &native.NativePosition{
-		MailboxStreamID: streamA,
-		MailboxSubject:  mailbox,
-		MailboxSeq:      mailboxSeq,
-		RegistrationSeq: registrationSeq,
-		ReadSeq:         readSeq,
-		SourceStreamID:  sourceStream,
-		SourceSeq:       mailboxSeq,
-		AccountedSeq:    readSeq,
-		AccountedAt:     t0,
-		Outcome:         native.OutcomeHandled,
+		MailboxStreamID:    streamA,
+		MailboxSubject:     mailbox,
+		MailboxSeq:         mailboxSeq,
+		RegistrationSeq:    registrationSeq,
+		RegistrationStream: registrationStream,
+		ReadSeq:            readSeq,
+		SourceStreamID:     sourceStream,
+		SourceSeq:          mailboxSeq,
+		AccountedSeq:       readSeq,
+		AccountedAt:        t0,
+		Outcome:            native.OutcomeHandled,
 	}
 }
 
@@ -133,6 +150,25 @@ func activatedAt(seq uint64) func(*nativeclient.ContextConfig) {
 	return func(cc *nativeclient.ContextConfig) {
 		cc.Position = positionAt(cc.ID, seq, seq)
 		cc.Activated = true
+	}
+}
+
+// commitOf is the commit answer of registration req, whose record landed at seq under
+// registrationStream, with the watermark the service captured before it: the mailbox tail and the
+// service's time at.
+func commitOf(req listenerwire.CatchupRegisterRequest, seq, tail uint64, at time.Time) native.ContextCommitAnswer {
+	return native.ContextCommitAnswer{
+		Change: req.Change, Seq: seq, RegistrationSeq: seq, RegistrationStream: registrationStream,
+		Watermark: native.ContextWatermark{Seq: tail, At: at},
+	}
+}
+
+// retiredBy is the commit answer of retirement req, whose record landed at sequence 500 under
+// positionAt's registration in force.
+func retiredBy(req listenerwire.CatchupRetireRequest) *native.ContextCommitAnswer {
+	return &native.ContextCommitAnswer{
+		Change: req.Change, Seq: 500, RegistrationSeq: registrationSeq, RegistrationStream: registrationStream,
+		Watermark: native.ContextWatermark{Seq: 3, At: t0},
 	}
 }
 

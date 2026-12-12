@@ -783,9 +783,10 @@ func TestLibsVMergedViewAReadWhosePageEndsOnItsByteBudgetLeavesTheWatermarkBelow
 // copy 1 in context O, whose watermark is the one its registration stood at, and moves to
 // N{DOCS,INFRA}. The real service stores N's registration and answers it with N's first watermark:
 // O's, older and lower than N's own captured tail. The proxy holds that answer back; once the
-// registration's answer wait passes on the session's clock, the registration goes again under its
-// request id, and the service answers the retry with the same registration and the same watermark,
-// which N takes: its one registered write names that watermark. The late first answer is dropped
+// registration's answer wait passes on the session's clock, the registration goes again, the same
+// change under a new request id, and the service answers the retry with the same registration and
+// the same watermark, which N takes: its one registered write names that watermark and the
+// registration_seq and registration_stream of the commit answer. The late first answer is dropped
 // and counted, and N's watermark stays. Catches: a library that writes, on a scope change, a first
 // watermark of its own, such as its captured tail, in place of the answer's, so the new context's
 // first read reports no retention gap for mail the old one never accounted for.
@@ -830,22 +831,32 @@ func TestLibsVMergedViewAScopeChangeTakesTheWatermarkItsRetriedRegistrationAnswe
 	}
 
 	all := tap.carried.all()
-	if again := sentOn(all, register); len(again) != 2 || string(again[1].body) != string(sent.body) {
-		t.Fatalf("the session sent %d registrations of N, want the first and its retry, the same request %q", len(again), sent.body)
+	again := sentOn(all, register)
+	if len(again) != 2 {
+		t.Fatalf("the session sent %d registrations of N, want the first and its retry", len(again))
 	}
-	registration, err := listenerwire.DecodeCatchup[listenerwire.CatchupRegisterRequest](sent.body)
+	registration, err := listenerwire.DecodeCatchup[listenerwire.CatchupRegisterRequest](again[0].body)
 	if err != nil {
 		t.Fatal(err)
 	}
-	answers := registrationAnswers(all, prefixOf(t, n), registration.RequestID)
+	retry, err := listenerwire.DecodeCatchup[listenerwire.CatchupRegisterRequest](again[1].body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if retry.Change != registration.Change || retry.RequestID == registration.RequestID || retry.Scope != registration.Scope ||
+		!slices.Equal(retry.Projects, registration.Projects) || !slices.Equal(retry.Topics, registration.Topics) {
+		t.Fatalf("the retry went as %+v, want the registration %+v again, its change id under a new request id", retry, registration)
+	}
+	answers := append(registrationAnswers(all, prefixOf(t, n), registration.RequestID), registrationAnswers(all, prefixOf(t, n), retry.RequestID)...)
 	if len(answers) != 2 || answers[0].Result == nil || answers[1].Result == nil {
 		t.Fatalf("N's registration and its retry were answered %+v, want both admitted", answers)
 	}
 	a, retried := answers[0].Result, answers[1].Result
-	if retried.RegistrationSeq != a.RegistrationSeq || retried.AccountedSeq != a.AccountedSeq || !retried.AccountedAt.Equal(a.AccountedAt) {
+	if retried.Commit.RegistrationSeq != a.Commit.RegistrationSeq || retried.Commit.RegistrationStream != a.Commit.RegistrationStream ||
+		retried.AccountedSeq != a.AccountedSeq || !retried.AccountedAt.Equal(a.AccountedAt) {
 		t.Fatalf("the retry was answered %+v, want the first answer's registration and watermark %+v", retried, a)
 	}
-	if a.AccountedAt.IsZero() || (a.AccountedSeq == a.TailSeq && a.AccountedAt.Equal(a.TailAt)) {
+	if a.AccountedAt.IsZero() || (a.AccountedSeq == a.Commit.Watermark.Seq && a.AccountedAt.Equal(a.Commit.Watermark.At)) {
 		t.Fatalf("N's registration was answered %+v: its first watermark is void or N's own tail, so the case cannot tell the answer's from one of the library's own", a)
 	}
 	var registered []native.NativePosition
@@ -854,11 +865,13 @@ func TestLibsVMergedViewAScopeChangeTakesTheWatermarkItsRetriedRegistrationAnswe
 			registered = append(registered, p)
 		}
 	}
-	if len(registered) != 1 || registered[0].RegistrationSeq != a.RegistrationSeq || registered[0].AccountedSeq != a.AccountedSeq || !registered[0].AccountedAt.Equal(a.AccountedAt) {
-		t.Fatalf("N wrote the registered positions %+v, want one under registration %d with the answer's watermark %d at %s", registered, a.RegistrationSeq, a.AccountedSeq, a.AccountedAt.Format(time.RFC3339Nano))
+	if len(registered) != 1 || registered[0].RegistrationSeq != a.Commit.RegistrationSeq || registered[0].RegistrationStream != a.Commit.RegistrationStream ||
+		registered[0].AccountedSeq != a.AccountedSeq || !registered[0].AccountedAt.Equal(a.AccountedAt) {
+		t.Fatalf("N wrote the registered positions %+v, want one under registration %d of %s with the answer's watermark %d at %s",
+			registered, a.Commit.RegistrationSeq, a.Commit.RegistrationStream, a.AccountedSeq, a.AccountedAt.Format(time.RFC3339Nano))
 	}
-	if v := r.viewOf(s, n, "N's view", func(nativeclient.ContextView) bool { return true }); v.RegistrationSeq != a.RegistrationSeq || v.AccountedSeq != a.AccountedSeq || !v.AccountedAt.Equal(a.AccountedAt) {
-		t.Fatalf("after the late answer N's view is %+v, want registration %d with the answer's watermark %d at %s", v, a.RegistrationSeq, a.AccountedSeq, a.AccountedAt.Format(time.RFC3339Nano))
+	if v := r.viewOf(s, n, "N's view", func(nativeclient.ContextView) bool { return true }); v.RegistrationSeq != a.Commit.RegistrationSeq || v.AccountedSeq != a.AccountedSeq || !v.AccountedAt.Equal(a.AccountedAt) {
+		t.Fatalf("after the late answer N's view is %+v, want registration %d with the answer's watermark %d at %s", v, a.Commit.RegistrationSeq, a.AccountedSeq, a.AccountedAt.Format(time.RFC3339Nano))
 	}
 }
 
@@ -869,7 +882,7 @@ func TestLibsVMergedViewAScopeChangeTakesTheWatermarkItsRetriedRegistrationAnswe
 func (r *liveRig) voidSibling() {
 	r.t.Helper()
 	r.writer.ContextRecord(listenerwire.CatchupContextRecord{
-		SessionID: liveSession, ContextID: contextOf(r.t, "DOCS"), Kind: listenerwire.CatchupContextRegistration, RequestID: id.New(),
+		SessionID: liveSession, ContextID: contextOf(r.t, "DOCS"), Kind: listenerwire.CatchupContextRegistration, Change: id.New(),
 		Scope: "person", Projects: []string{"DOCS"}, Topics: []string{contracts.AgentSubject("DOCS", liveSession)},
 		MailboxStreamID: r.writer.MailboxIdentity(), TailSeq: r.writer.MailboxTail(), TailAt: time.Now(),
 	})

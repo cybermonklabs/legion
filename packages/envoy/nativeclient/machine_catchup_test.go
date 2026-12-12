@@ -1,6 +1,7 @@
 package nativeclient_test
 
 import (
+	"errors"
 	"fmt"
 	"testing"
 	"time"
@@ -219,7 +220,7 @@ func TestATailAnswerOfRetiredOrUnknownRegistersTheContextAgain(t *testing.T) {
 			effects = r.step(nativeclient.RegistrationAnswer{Now: r.now, Context: r.ctx, Answer: listenerwire.CatchupRegisterAnswer{
 				RequestID: reg.Request.RequestID,
 				Result: &listenerwire.CatchupRegisterResult{
-					MailboxStreamID: streamA, TailSeq: 30, TailAt: r.now, AccountedSeq: 30, AccountedAt: r.now, RegistrationSeq: 12,
+					Commit: commitOf(reg.Request, 12, 30, r.now), MailboxStreamID: streamA, AccountedSeq: 30, AccountedAt: r.now,
 				},
 			}})
 			w := one[nativeclient.WritePosition](t, effects)
@@ -383,25 +384,49 @@ func TestAWatermarkMovedWhileACopysWriteWaitsIsWrittenWithOutcomeHandled(t *test
 	none[nativeclient.WritePosition](t, r.written(w.Write))
 }
 
-// Rule 9, registration: a transfer_pending answer is retried after its interval, as the same
-// registration under the same request id, with no gap and no delivery meanwhile; so is a
-// registration with no answer within R. The bug it catches is a client that reports a gap or
-// reads under a registration the service has not admitted, or that retries under a new request id
-// and so stores a second registration.
-func TestATransferPendingRegistrationIsRetriedAfterItsInterval(t *testing.T) {
+// Rule 9, registration: a registration is one change, whose change id its first attempt draws and
+// every retry carries, each attempt under a request id of its own: the retry after a
+// transfer_pending answer, which waits for its interval with no gap, no delivery and no read
+// meanwhile, after an unavailable answer, after no answer within R, after a send the driver could
+// not make, and after a reconnect. An answer to an earlier attempt is stale, and the latest
+// attempt's answer puts the registration in force. The registration that a later unknown answer
+// asks for is another change, with a change id of its own. The bugs it catches are a client that
+// reports a gap or reads under a registration the service has not admitted, one that draws a new
+// change id for a retry, which the service stores as a second registration, and one that sends a
+// retry under an earlier attempt's request id.
+func TestARegistrationKeepsItsChangeIDAcrossEveryRetry(t *testing.T) {
 	t.Parallel()
 	r := newRig(t, nil)
 	effects := r.step(nativeclient.Subscribed{Now: r.now, Context: r.ctx})
 	tail := one[nativeclient.SendTail](t, effects).Request.RequestID
-	reg := one[nativeclient.SendRegistration](t, effects).Request
+	first := one[nativeclient.SendRegistration](t, effects).Request
+	if first.Change != drawnChange(1) {
+		t.Fatalf("registration %+v, want the change id NewChangeID drew, %s", first, drawnChange(1))
+	}
 	r.tailOK(tail, streamA, 4)
 	none[nativeclient.Deliver](t, r.live(r.liveCopy(4, 3)))
+	sent := []listenerwire.CatchupRegisterRequest{first}
+	// retried requires effects to send the registration again: the same change under a request id
+	// no earlier attempt had.
+	retried := func(after string, effects []nativeclient.Effect) listenerwire.CatchupRegisterRequest {
+		t.Helper()
+		req := one[nativeclient.SendRegistration](t, effects).Request
+		for _, earlier := range sent {
+			if req.Change != first.Change || req.RequestID == earlier.RequestID {
+				t.Fatalf("after %s the registration went as %+v, want change %s again under a new request id; earlier attempts %+v", after, req, first.Change, sent)
+			}
+		}
+		sent = append(sent, req)
+		return req
+	}
+	refused := func(req listenerwire.CatchupRegisterRequest, code listenerwire.CatchupRefusalCode, wait uint64) []nativeclient.Effect {
+		t.Helper()
+		return r.step(nativeclient.RegistrationAnswer{Now: r.now, Context: r.ctx, Answer: listenerwire.CatchupRegisterAnswer{
+			RequestID: req.RequestID, Refusal: &listenerwire.CatchupRefusal{Code: code, RetryAfterMs: &wait},
+		}})
+	}
 
-	wait := uint64(5000)
-	effects = r.step(nativeclient.RegistrationAnswer{Now: r.now, Context: r.ctx, Answer: listenerwire.CatchupRegisterAnswer{
-		RequestID: reg.RequestID,
-		Refusal:   &listenerwire.CatchupRefusal{Code: listenerwire.CatchupRefusalTransferPending, RetryAfterMs: &wait},
-	}})
+	effects = refused(first, listenerwire.CatchupRefusalTransferPending, 5000)
 	none[nativeclient.ReportGap](t, effects)
 	none[nativeclient.Deliver](t, effects)
 	none[nativeclient.SendCatchup](t, effects)
@@ -410,30 +435,93 @@ func TestATransferPendingRegistrationIsRetriedAfterItsInterval(t *testing.T) {
 		t.Fatalf("registration retry armed at %s, want its interval from now", at)
 	}
 	effects = r.fire(nativeclient.TimerRegistration, at)
-	again := one[nativeclient.SendRegistration](t, effects)
-	if again.Request.RequestID != reg.RequestID {
-		t.Fatalf("registration %+v, want the same registration's request id %s", again.Request, reg.RequestID)
-	}
-	lost := r.armedAt(effects, nativeclient.TimerRegistration)
-	if again := one[nativeclient.SendRegistration](t, r.fire(nativeclient.TimerRegistration, lost)); again.Request.RequestID != reg.RequestID {
-		t.Fatalf("registration %+v, want the same request id after a lost answer", again.Request)
+	req := retried("a transfer_pending answer", effects)
+	effects = refused(req, listenerwire.CatchupRefusalUnavailable, 1000)
+	effects = r.fire(nativeclient.TimerRegistration, r.armedAt(effects, nativeclient.TimerRegistration))
+	req = retried("an unavailable answer", effects)
+	effects = r.fire(nativeclient.TimerRegistration, r.armedAt(effects, nativeclient.TimerRegistration))
+	req = retried("no answer within R", effects)
+	effects = r.step(nativeclient.RequestFailed{Now: r.now, Context: r.ctx, Verb: listenerwire.CatchupVerbRegister, RequestID: req.RequestID})
+	retried("a send that failed", r.fire(nativeclient.TimerRegistration, r.armedAt(effects, nativeclient.TimerRegistration)))
+	r.step(nativeclient.Disconnected{Now: r.now, Context: r.ctx})
+	reconnect := r.step(nativeclient.Subscribed{Now: r.now, Context: r.ctx})
+	req = retried("a reconnect", reconnect)
+
+	stale := &listenerwire.CatchupRegisterResult{Commit: commitOf(first, 9, 4, r.now), MailboxStreamID: streamA}
+	wantCounts(t, r.step(nativeclient.RegistrationAnswer{Now: r.now, Context: r.ctx, Answer: listenerwire.CatchupRegisterAnswer{
+		RequestID: first.RequestID, Result: stale,
+	}}), nativeclient.CountStaleAnswer)
+	r.tailOK(one[nativeclient.SendTail](t, reconnect).Request.RequestID, streamA, 4)
+	effects = r.step(nativeclient.RegistrationAnswer{Now: r.now, Context: r.ctx, Answer: listenerwire.CatchupRegisterAnswer{
+		RequestID: req.RequestID, Result: &listenerwire.CatchupRegisterResult{Commit: commitOf(req, 9, 4, r.now), MailboxStreamID: streamA},
+	}})
+	read := one[nativeclient.SendCatchup](t, r.written(one[nativeclient.WritePosition](t, effects).Write))
+	effects = r.step(nativeclient.CatchupAnswer{Now: r.now, Context: r.ctx, Answer: listenerwire.CatchupCatchupAnswer{
+		RequestID: read.Request.RequestID, Refusal: &listenerwire.CatchupRefusal{Code: listenerwire.CatchupRefusalUnknown},
+	}})
+	if again := one[nativeclient.SendRegistration](t, effects).Request; again.Change != drawnChange(2) {
+		t.Fatalf("the registration after an unknown answer went as %+v, want a new change with the next change id drawn, %s", again, drawnChange(2))
 	}
 }
 
-// Rule 9, registration: a new registration in force sets registration_seq, starts read_seq at 0
-// and is written at once with outcome registered; a retry of the same registration, the same
-// registration_seq, keeps read_seq and writes nothing. The bugs it catches are a client that
-// keeps an earlier registration's cursor for a registration whose topic set admits copies below
-// it, one that rereads its whole view on a retry, and one that writes a retry as a new
-// registration.
+// Rule 9, registration: a change whose change id the random source cannot draw sends nothing; the
+// failure is counted and the change draws again after Periods.Retry, a registration and a
+// retirement alike. The bug it catches is a client that sends a change under no change id, which
+// the service refuses, or that keeps a failed draw for every retry of the change.
+func TestAChangeWhoseIDIsNotDrawnDrawsAgainAfterRetry(t *testing.T) {
+	t.Parallel()
+	draws := 0
+	r := newRig(t, nil, func(cfg *nativeclient.Config) {
+		cfg.NewChangeID = func() (string, error) {
+			if draws++; draws%2 == 1 {
+				return "", errors.New("the source is spent")
+			}
+			return drawnChange(draws), nil
+		}
+	})
+	effects := r.step(nativeclient.Subscribed{Now: r.now, Context: r.ctx})
+	none[nativeclient.SendRegistration](t, effects)
+	wantCounts(t, effects, nativeclient.CountChangeIDFailed)
+	at := r.armedAt(effects, nativeclient.TimerRegistration)
+	if !at.Equal(r.now.Add(nativeclient.DefaultRetry)) {
+		t.Fatalf("the registration's next draw armed at %s, want Periods.Retry from now", at)
+	}
+	if reg := one[nativeclient.SendRegistration](t, r.fire(nativeclient.TimerRegistration, at)).Request; reg.Change != drawnChange(2) {
+		t.Fatalf("registration %+v, want the change id the second draw drew, %s", reg, drawnChange(2))
+	}
+
+	effects = r.step(nativeclient.EndSession{Now: r.now})
+	none[nativeclient.SendRetirement](t, effects)
+	wantCounts(t, effects, nativeclient.CountChangeIDFailed)
+	if at = r.armedAt(effects, nativeclient.TimerRetirement); !at.Equal(r.now.Add(nativeclient.DefaultRetry)) {
+		t.Fatalf("the retirement's next draw armed at %s, want Periods.Retry from now", at)
+	}
+	if retire := one[nativeclient.SendRetirement](t, r.fire(nativeclient.TimerRetirement, at)).Request; retire.Change != drawnChange(4) {
+		t.Fatalf("retirement %+v, want the change id the fourth draw drew, %s", retire, drawnChange(4))
+	}
+}
+
+// Rule 9, registration: a registration in force is its registration_seq under its
+// registration_stream, as its commit answer names them. A new one, a registration_seq of its own or
+// the same registration_seq under another registration_stream, sets both, starts read_seq at 0 and
+// is written at once with outcome registered and the first watermark its answer returns, none of
+// the position's: the watermark is bound to mailbox_stream_id, registration_seq and
+// registration_stream. A retry of the same registration, both the same, keeps read_seq and the
+// position's watermark and writes nothing. The bugs it catches are a client that keeps an earlier
+// registration's cursor for a registration whose topic set admits copies below it, one that takes
+// a registration whose record landed under another identity of ENVOY_NOTIFICATIONS for a retry of
+// the one at the same sequence and keeps its cursor and watermark, one that rereads its whole view
+// on a retry, and one that writes a retry as a new registration.
 func TestANewRegistrationStartsReadSeqAtZeroAndARetryOfTheSameKeepsIt(t *testing.T) {
 	t.Parallel()
 	for name, tc := range map[string]struct {
-		registration, readSeq uint64
-		written               bool
+		registration uint64
+		stream       string
+		new          bool
 	}{
-		"the same registration": {5, 40, false},
-		"a new registration":    {6, 0, true},
+		"the same registration":                          {registrationSeq, registrationStream, false},
+		"a new registration":                             {6, registrationStream, true},
+		"the same registration_seq under another stream": {registrationSeq, restoredStream, true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -445,19 +533,29 @@ func TestANewRegistrationStartsReadSeqAtZeroAndARetryOfTheSameKeepsIt(t *testing
 			}})
 			reg := one[nativeclient.SendRegistration](t, effects).Request
 			r.host(one[nativeclient.ReportGap](t, effects).Ticket, nativeclient.HostApplied)
+			commit := commitOf(reg, tc.registration, 40, r.now)
+			commit.RegistrationStream = tc.stream
+			accountedAt := r.now.Add(-30 * time.Second)
 			effects = r.step(nativeclient.RegistrationAnswer{Now: r.now, Context: r.ctx, Answer: listenerwire.CatchupRegisterAnswer{
 				RequestID: reg.RequestID,
-				Result: &listenerwire.CatchupRegisterResult{
-					MailboxStreamID: streamA, TailSeq: 40, TailAt: r.now, AccountedSeq: 40, AccountedAt: r.now, RegistrationSeq: tc.registration,
-				},
+				Result:    &listenerwire.CatchupRegisterResult{Commit: commit, MailboxStreamID: streamA, AccountedSeq: 35, AccountedAt: accountedAt},
 			}})
-			if !tc.written {
+			// The position the context held: registration 5 of registrationStream, read_seq 40 and
+			// the watermark 40 at t0.
+			want := *positionAt(r.ctx, 40, 40)
+			if tc.new {
+				want.RegistrationSeq, want.RegistrationStream, want.ReadSeq = tc.registration, tc.stream, 0
+				want.AccountedSeq, want.AccountedAt, want.Outcome = 35, accountedAt, native.OutcomeRegistered
+				if w := one[nativeclient.WritePosition](t, effects); w.Position != want {
+					t.Fatalf("position %+v, want %+v: the new registration with read_seq 0 and its answer's watermark, the mailbox_seq and source pair kept, outcome registered", w.Position, want)
+				}
+			} else {
 				none[nativeclient.WritePosition](t, effects)
-			} else if p := one[nativeclient.WritePosition](t, effects).Position; p.RegistrationSeq != tc.registration || p.ReadSeq != 0 || p.MailboxSeq != 40 || p.Outcome != native.OutcomeRegistered {
-				t.Fatalf("position %+v, want registration %d written with read_seq 0, mailbox_seq 40 and outcome registered", p, tc.registration)
 			}
-			if v := r.view(); v.RegistrationSeq != tc.registration || v.ReadSeq != tc.readSeq || !v.Reading {
-				t.Fatalf("view %+v, want registration %d with read_seq %d and a read", v, tc.registration, tc.readSeq)
+			if v := r.view(); v.RegistrationSeq != want.RegistrationSeq || v.RegistrationStream != want.RegistrationStream || v.ReadSeq != want.ReadSeq ||
+				v.AccountedSeq != want.AccountedSeq || !v.AccountedAt.Equal(want.AccountedAt) || !v.Reading {
+				t.Fatalf("view %+v, want registration %d of %s with read_seq %d, the watermark %d at %s and a read",
+					v, want.RegistrationSeq, want.RegistrationStream, want.ReadSeq, want.AccountedSeq, want.AccountedAt)
 			}
 		})
 	}
@@ -465,13 +563,16 @@ func TestANewRegistrationStartsReadSeqAtZeroAndARetryOfTheSameKeepsIt(t *testing
 
 // Rule 9, registration: a context with no position writes its position from its registration
 // on: the registration is written at once with outcome registered, mailbox_seq and read_seq 0, no
-// source (the empty pair) and the void watermark its answer gives, and its read waits for that
-// write. A void watermark makes the first read report a retention gap before any copy, and the
-// read's end is written at once with outcome accounted: read_seq and the first watermark at the
-// read's tail, at the service's time, with the source pair of the last copy handled kept. The bugs
-// it catches are a client that holds no position record until its first copy, one that hands the
-// host the first copies of a view whose earlier mail may have expired unread, with no gap before
-// them, and one that leaves its first watermark unwritten until a copy comes.
+// source (the empty pair), the registration_seq and registration_stream its commit answer names
+// and the void watermark its answer gives, and its read waits for that write. A void watermark
+// makes the first read report a retention gap before any copy, and the read's end is written at
+// once with outcome accounted: read_seq and the first watermark at the read's tail, at the
+// service's time, with the source pair of the last copy handled kept. Every write carries the
+// registration's registration_stream. The bugs it catches are a client that holds no position
+// record until its first copy, one that writes a position with no registration_stream, which no
+// reader of the bucket takes, one that hands the host the first copies of a view whose earlier mail
+// may have expired unread, with no gap before them, and one that leaves its first watermark
+// unwritten until a copy comes.
 func TestARegistrationWithNoWatermarkMakesTheFirstReadReportARetentionGapFirst(t *testing.T) {
 	t.Parallel()
 	r := newRig(t, nil)
@@ -480,11 +581,11 @@ func TestARegistrationWithNoWatermarkMakesTheFirstReadReportARetentionGapFirst(t
 	r.tailOK(one[nativeclient.SendTail](t, effects).Request.RequestID, streamA, 25)
 	effects = r.step(nativeclient.RegistrationAnswer{Now: r.now, Context: r.ctx, Answer: listenerwire.CatchupRegisterAnswer{
 		RequestID: reg.RequestID,
-		Result:    &listenerwire.CatchupRegisterResult{MailboxStreamID: streamA, TailSeq: 20, TailAt: r.now, RegistrationSeq: 9},
+		Result:    &listenerwire.CatchupRegisterResult{Commit: commitOf(reg, 9, 20, r.now), MailboxStreamID: streamA},
 	}})
 	none[nativeclient.SendCatchup](t, effects)
 	w := one[nativeclient.WritePosition](t, effects)
-	want := native.NativePosition{MailboxStreamID: streamA, MailboxSubject: r.mailbox, RegistrationSeq: 9, Outcome: native.OutcomeRegistered}
+	want := native.NativePosition{MailboxStreamID: streamA, MailboxSubject: r.mailbox, RegistrationSeq: 9, RegistrationStream: registrationStream, Outcome: native.OutcomeRegistered}
 	if w.Position != want {
 		t.Fatalf("position %+v, want %+v: registration 9 from mailbox_seq and read_seq 0, with no source and no watermark", w.Position, want)
 	}
@@ -520,7 +621,7 @@ func TestARegistrationWithNoWatermarkMakesTheFirstReadReportARetentionGapFirst(t
 	}
 	w, _ = r.accounted(effects)
 	want = native.NativePosition{
-		MailboxStreamID: streamA, MailboxSubject: r.mailbox, RegistrationSeq: 9, ReadSeq: 25,
+		MailboxStreamID: streamA, MailboxSubject: r.mailbox, RegistrationSeq: 9, RegistrationStream: registrationStream, ReadSeq: 25,
 		SourceStreamID: sourceStream, SourceSeq: 21, AccountedSeq: 25, AccountedAt: accountedAt, Outcome: native.OutcomeAccounted,
 	}
 	if w.Position != want {
@@ -531,7 +632,7 @@ func TestARegistrationWithNoWatermarkMakesTheFirstReadReportARetentionGapFirst(t
 	read = one[nativeclient.SendCatchup](t, r.live(r.liveCopy(26, 0)))
 	w, _ = r.handled(r.live(r.catchCopy(read.Request.RequestID, r.mailbox, 26, 25)))
 	want = native.NativePosition{
-		MailboxStreamID: streamA, MailboxSubject: r.mailbox, MailboxSeq: 26, RegistrationSeq: 9, ReadSeq: 26,
+		MailboxStreamID: streamA, MailboxSubject: r.mailbox, MailboxSeq: 26, RegistrationSeq: 9, RegistrationStream: registrationStream, ReadSeq: 26,
 		SourceStreamID: sourceStream, SourceSeq: 26, AccountedSeq: 25, AccountedAt: accountedAt, Outcome: native.OutcomeHandled,
 	}
 	if w.Position != want {

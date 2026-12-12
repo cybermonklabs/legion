@@ -146,6 +146,16 @@ func requestIDs() func() string {
 	}
 }
 
+// changeIDs is a source of change ids for a machine of the replay, a counter as requestIDs is: the
+// model holds no change id, and a machine rebuilt from the same inputs draws the same ones.
+func changeIDs() func() (string, error) {
+	n := 0
+	return func() (string, error) {
+		n++
+		return fmt.Sprintf("c%031x", n), nil
+	}
+}
+
 func scopeOf(c string) string {
 	return "scope-" + strings.ToLower(c)
 }
@@ -198,15 +208,15 @@ func newReplay(init *modelState) (*replay, error) {
 		if k.mseq > 0 || k.rseq > 0 || k.srcSeq > 0 {
 			cc.Position = &native.NativePosition{
 				MailboxStreamID: streamName(k.sid), MailboxSubject: r.mailbox[c], MailboxSeq: uint64(k.mseq),
-				RegistrationSeq: uint64(k.reg), ReadSeq: uint64(k.rseq), SourceStreamID: sourceStream,
-				SourceSeq: uint64(k.srcSeq), AccountedSeq: uint64(k.rseq), AccountedAt: epochTime(k.accAt),
-				Outcome: native.OutcomeHandled,
+				RegistrationSeq: uint64(k.reg), RegistrationStream: registrationStream, ReadSeq: uint64(k.rseq),
+				SourceStreamID: sourceStream, SourceSeq: uint64(k.srcSeq), AccountedSeq: uint64(k.rseq),
+				AccountedAt: epochTime(k.accAt), Outcome: native.OutcomeHandled,
 			}
 		}
 		s.cfg.Contexts = append(s.cfg.Contexts, cc)
 	}
 	for _, s := range r.sessions {
-		s.cfg.NewRequestID = requestIDs()
+		s.cfg.NewRequestID, s.cfg.NewChangeID = requestIDs(), changeIDs()
 		m, err := client.NewMachine(s.cfg)
 		if err != nil {
 			return nil, err
@@ -359,8 +369,11 @@ func (r *replay) effect(s *sessionRig, e client.Effect) ([]client.Input, error) 
 		return []client.Input{client.RegistrationAnswer{Now: now, Context: e.Context, Answer: listenerwire.CatchupRegisterAnswer{
 			RequestID: e.Request.RequestID,
 			Result: &listenerwire.CatchupRegisterResult{
-				MailboxStreamID: streamName(at.sid), TailSeq: uint64(at.tail), TailAt: epochTime(at.now),
-				AccountedAt: epochTime(k.accAt), RegistrationSeq: uint64(g),
+				Commit: native.ContextCommitAnswer{
+					Change: e.Request.Change, Seq: uint64(g), RegistrationSeq: uint64(g), RegistrationStream: registrationStream,
+					Watermark: native.ContextWatermark{Seq: uint64(at.tail), At: epochTime(at.now)},
+				},
+				MailboxStreamID: streamName(at.sid), AccountedAt: epochTime(k.accAt),
 			},
 		}}}, nil
 	case client.SendCatchup:

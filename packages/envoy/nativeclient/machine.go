@@ -14,9 +14,10 @@ import (
 
 // The machine is pure: it starts no goroutine, reads no clock, does no I/O and draws no random
 // number. Every Input carries the moment it happened (Now), every wait is an Effect (Arm) that comes
-// back as a TimerFired input, and the one source of request ids is Config.NewRequestID. The NATS
-// adapter that drives a session and the replay of the delivery-promise model therefore drive the
-// same rules, one Input at a time, and a test drives each rule with no real period.
+// back as a TimerFired input, and the one source of request ids is Config.NewRequestID, and of
+// change ids Config.NewChangeID. The NATS adapter that drives a session and the replay of the
+// delivery-promise model therefore drive the same rules, one Input at a time, and a test drives
+// each rule with no real period.
 //
 // A context's work runs one item at a time, in order: one copy or gap is with the host, or one
 // position write is in flight, and the next waits for it. So a receipt is durable before the next
@@ -62,7 +63,7 @@ var mailboxRetention = func() time.Duration {
 
 // Config is a session's native contexts and the periods and bounds its machine keeps.
 type Config struct {
-	// Session is the session id (native.ValidSessionID).
+	// Session is the session id (native.ValidNativeSessionID).
 	Session  string
 	Contexts []ContextConfig
 	Periods  Periods
@@ -77,6 +78,11 @@ type Config struct {
 	// NewRequestID draws the request id of each catch-up service request: 32 lowercase hex
 	// characters of 128 random bits.
 	NewRequestID func() string
+	// NewChangeID draws the change id of each context change, a registration or a retirement, when
+	// the change sends its first attempt: 32 lowercase hex characters of 128 random bits, which
+	// every attempt of that change carries. An error draws none: the change counts it
+	// (CountChangeIDFailed) and draws again after Periods.Retry.
+	NewChangeID func() (string, error)
 }
 
 // ContextConfig is one native context of the session.
@@ -159,6 +165,7 @@ type Machine struct {
 	bufferFrames int
 	bufferBytes  int
 	newRequestID func() string
+	newChangeID  func() (string, error)
 	contexts     map[string]*contextState
 	// armed is the time each armed timer is set for.
 	armed map[Timer]time.Time
@@ -289,8 +296,11 @@ type tailRequest struct {
 	pending bool
 }
 
-// registration is one registration of a context, kept with its request id across its retries.
+// registration is one registration of a context: its change id, "" until its first attempt draws
+// it, which every attempt keeps, and the request id of its latest attempt, which is pending until
+// that attempt has its answer.
 type registration struct {
+	change  string
 	id      string
 	pending bool
 }
@@ -417,11 +427,14 @@ type write struct {
 
 // NewMachine is the machine of cfg's contexts, or an error naming what cfg gets wrong.
 func NewMachine(cfg Config) (*Machine, error) {
-	if !native.ValidSessionID(cfg.Session) {
+	if !native.ValidNativeSessionID(cfg.Session) {
 		return nil, fmt.Errorf("nativeclient: %q is not a session id of the native path", cfg.Session)
 	}
 	if cfg.NewRequestID == nil {
 		return nil, errors.New("nativeclient: Config.NewRequestID is nil")
+	}
+	if cfg.NewChangeID == nil {
+		return nil, errors.New("nativeclient: Config.NewChangeID is nil")
 	}
 	if len(cfg.Contexts) == 0 {
 		return nil, errors.New("nativeclient: a session has at least one context")
@@ -445,6 +458,7 @@ func NewMachine(cfg Config) (*Machine, error) {
 		bufferFrames: bufferFrames,
 		bufferBytes:  bufferBytes,
 		newRequestID: cfg.NewRequestID,
+		newChangeID:  cfg.NewChangeID,
 		contexts:     make(map[string]*contextState, len(cfg.Contexts)),
 		armed:        make(map[Timer]time.Time),
 	}
@@ -610,22 +624,23 @@ func (m *Machine) View(ctx string) (ContextView, bool) {
 		return ContextView{}, false
 	}
 	v := ContextView{
-		Subscribed:      c.subscribed,
-		HostWaiting:     c.hostWaiting,
-		Held:            c.held,
-		MailboxStreamID: c.pos.MailboxStreamID,
-		MailboxSeq:      c.pos.MailboxSeq,
-		ReadSeq:         c.pos.ReadSeq,
-		RegistrationSeq: c.pos.RegistrationSeq,
-		SourceStreamID:  c.pos.SourceStreamID,
-		SourceSeq:       c.pos.SourceSeq,
-		AccountedSeq:    c.pos.AccountedSeq,
-		AccountedAt:     c.pos.AccountedAt,
-		Repeats:         c.pos.Repeats,
-		Registered:      c.registered,
-		Activated:       c.activated(),
-		Reading:         c.reading,
-		GapDue:          c.reading && (c.gapDue || c.gapQueued || c.gapReported),
+		Subscribed:         c.subscribed,
+		HostWaiting:        c.hostWaiting,
+		Held:               c.held,
+		MailboxStreamID:    c.pos.MailboxStreamID,
+		MailboxSeq:         c.pos.MailboxSeq,
+		ReadSeq:            c.pos.ReadSeq,
+		RegistrationSeq:    c.pos.RegistrationSeq,
+		RegistrationStream: c.pos.RegistrationStream,
+		SourceStreamID:     c.pos.SourceStreamID,
+		SourceSeq:          c.pos.SourceSeq,
+		AccountedSeq:       c.pos.AccountedSeq,
+		AccountedAt:        c.pos.AccountedAt,
+		Repeats:            c.pos.Repeats,
+		Registered:         c.registered,
+		Activated:          c.activated(),
+		Reading:            c.reading,
+		GapDue:             c.reading && (c.gapDue || c.gapQueued || c.gapReported),
 	}
 	for _, e := range c.buf {
 		if e.gap == nil && e.frame.Kind == native.FrameKindRepublished {

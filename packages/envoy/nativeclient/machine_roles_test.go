@@ -551,7 +551,11 @@ func TestNewMachineRefusesAHeldRoleItCannotRead(t *testing.T) {
 	t.Parallel()
 	held := nativeclient.HeldRole{Role: roleName, HolderGeneration: 1, HolderEpoch: 7, Projects: []nativeclient.RoleProject{{Project: roleProject}}}
 	config := func(roles ...[]nativeclient.HeldRole) nativeclient.Config {
-		cfg := nativeclient.Config{Session: session, NewRequestID: func() string { return "00000000000000000000000000000001" }}
+		cfg := nativeclient.Config{
+			Session:      session,
+			NewRequestID: func() string { return "00000000000000000000000000000001" },
+			NewChangeID:  func() (string, error) { return drawnChange(1), nil },
+		}
 		for i, scope := range []string{"scope-o", "scope-n"}[:len(roles)] {
 			cfg.Contexts = append(cfg.Contexts, nativeclient.ContextConfig{ID: contextID(t, scope), Scope: scope, Projects: []string{"INFRA"}, Roles: roles[i]})
 		}

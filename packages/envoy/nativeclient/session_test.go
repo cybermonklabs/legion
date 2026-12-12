@@ -1,9 +1,10 @@
 package nativeclient_test
 
 import (
+	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"sync"
@@ -291,10 +292,11 @@ func TestALostConnectionIsDialledAgainAndReadsItsTailAgain(t *testing.T) {
 	r.requestOf(listenerwire.CatchupVerbCatchup, 1)
 }
 
-// The session's end sends the retirement, asks again after an unavailable answer, reports both
-// answers with their send and answer times on the session's clock, and closes the connection.
-// Catches: a session end that hides an unavailable answer, that returns before the final answer,
-// or that leaves the connection open.
+// The session's end sends the retirement, asks again after an unavailable answer under the same
+// change id and a new request id, reports both answers with their send and answer times on the
+// session's clock, and closes the connection. Catches: a session end that hides an unavailable
+// answer, that retries under a new change id, that returns before the final answer, or that leaves
+// the connection open.
 func TestEndSessionReportsEachRetirementAnswerAndCloses(t *testing.T) {
 	t.Parallel()
 	r := startSessionRig(t, positionAt(contextID(t, "scope-o"), 2, 2), nil)
@@ -302,11 +304,14 @@ func TestEndSessionReportsEachRetirementAnswerAndCloses(t *testing.T) {
 	ended := endOf(t, r.s)
 	first := r.requestOf(listenerwire.CatchupVerbRetire, 1)
 	retry := uint64(1000)
-	answerOn(r, first, listenerwire.CatchupRetireAnswer{RequestID: r.retireRequest(first), Refusal: &listenerwire.CatchupRefusal{Code: listenerwire.CatchupRefusalUnavailable, RetryAfterMs: &retry}}, listenerwire.EncodeCatchup[listenerwire.CatchupRetireAnswer])
+	answerOn(r, first, listenerwire.CatchupRetireAnswer{RequestID: r.retireRequest(first).RequestID, Refusal: &listenerwire.CatchupRefusal{Code: listenerwire.CatchupRefusalUnavailable, RetryAfterMs: &retry}}, listenerwire.EncodeCatchup[listenerwire.CatchupRetireAnswer])
 	r.clock.AwaitArmedAt(t, "the retirement's retry", t0.Add(time.Second))
 	r.clock.Advance(time.Second)
 	second := r.requestOf(listenerwire.CatchupVerbRetire, 2)
-	answerOn(r, second, listenerwire.CatchupRetireAnswer{RequestID: r.retireRequest(second), Result: &listenerwire.CatchupRecordResult{RecordSeq: 40}}, listenerwire.EncodeCatchup[listenerwire.CatchupRetireAnswer])
+	if a, b := r.retireRequest(first), r.retireRequest(second); a.Change != b.Change || a.RequestID == b.RequestID {
+		t.Fatalf("the retirement went as %+v, then as %+v; want its change id again under a new request id", a, b)
+	}
+	answerOn(r, second, listenerwire.CatchupRetireAnswer{RequestID: r.retireRequest(second).RequestID, Result: retiredBy(r.retireRequest(second))}, listenerwire.EncodeCatchup[listenerwire.CatchupRetireAnswer])
 	got := testwait.Receive(t, "the session's end", ended)
 	if got.err != nil {
 		t.Fatalf("EndSession: %v", got.err)
@@ -318,6 +323,124 @@ func TestEndSessionReportsEachRetirementAnswerAndCloses(t *testing.T) {
 	}
 	if !r.link().isClosed() {
 		t.Fatal("the session's end left its connection open")
+	}
+}
+
+// registerRequest is registration request p as it decodes.
+func (r *sessionRig) registerRequest(p published) listenerwire.CatchupRegisterRequest {
+	r.t.Helper()
+	req, err := listenerwire.DecodeCatchup[listenerwire.CatchupRegisterRequest](p.msg.Data)
+	if err != nil {
+		r.t.Fatalf("the registration request does not decode: %v", err)
+	}
+	return req
+}
+
+// positionStored waits until the bucket has taken stores stores, and returns the position it
+// holds.
+func (r *sessionRig) positionStored(stores int) native.NativePosition {
+	r.t.Helper()
+	testwait.Eventually(r.t, fmt.Sprintf("the bucket to take %d stores", stores), func() bool {
+		r.bucket.mu.Lock()
+		defer r.bucket.mu.Unlock()
+		return r.bucket.stores >= stores
+	})
+	p, _, _ := r.bucket.held(r.t)
+	return p
+}
+
+// samePosition says p is want, its accounted_at the same instant.
+func samePosition(p, want native.NativePosition) bool {
+	same := p.AccountedAt.Equal(want.AccountedAt)
+	p.AccountedAt = want.AccountedAt
+	return same && p == want
+}
+
+// A context with no position registers under a change id of 128 bits drawn from the session's
+// random source; with no answer within R the same change goes again under a new request id, and an
+// answer on the earlier attempt's reply subject is not taken. The commit answer of the retry puts
+// the registration in force, and its first write, on the key the session's connection writes,
+// carries outcome registered, mailbox_seq and read_seq 0, the empty source pair, the answer's first
+// watermark and the registration_seq and registration_stream the commit answer names. Catches: a
+// retry under a new change id, which the service stores as a second registration, a change id not
+// drawn from the session's source, and a first write that lacks the registration_stream or takes
+// its watermark from anything but the answer.
+func TestARegistrationKeepsItsChangeIDAndItsCommitAnswerIsTheFirstWrite(t *testing.T) {
+	t.Parallel()
+	source := make([]byte, 16)
+	for i := range source {
+		source[i] = byte(i)
+	}
+	r := startSessionRig(t, nil, func(cfg *nativeclient.SessionConfig) {
+		cfg.Activated = false
+		cfg.Random = bytes.NewReader(source)
+	})
+	r.answerTail(r.requestOf(listenerwire.CatchupVerbTail, 1), 20)
+	first := r.requestOf(listenerwire.CatchupVerbRegister, 1)
+	r.clock.AwaitArmedAt(t, "the registration's answer wait", t0.Add(sessionPeriods.CatchupAnswer))
+	r.clock.Advance(sessionPeriods.CatchupAnswer)
+	second := r.requestOf(listenerwire.CatchupVerbRegister, 2)
+	a, b := r.registerRequest(first), r.registerRequest(second)
+	if a.Change != "000102030405060708090a0b0c0d0e0f" || b.Change != a.Change || b.RequestID == a.RequestID {
+		t.Fatalf("the registration went as %+v, then as %+v; want the change id the session's source drew, again under a new request id", a, b)
+	}
+	commit := native.ContextCommitAnswer{
+		Change: a.Change, Seq: 9, RegistrationSeq: 9, RegistrationStream: registrationStream,
+		Watermark: native.ContextWatermark{Seq: 20, At: t0},
+	}
+	accountedAt := t0.Add(-time.Minute)
+	answered := func(p published) {
+		answerOn(r, p, listenerwire.CatchupRegisterAnswer{
+			RequestID: r.registerRequest(p).RequestID,
+			Result:    &listenerwire.CatchupRegisterResult{Commit: commit, MailboxStreamID: streamA, AccountedSeq: 18, AccountedAt: accountedAt},
+		}, listenerwire.EncodeCatchup[listenerwire.CatchupRegisterAnswer])
+	}
+	answered(first)
+	r.countOf(nativeclient.CountReplyUnmatched, 1)
+	answered(second)
+	want := native.NativePosition{
+		MailboxStreamID: streamA, MailboxSubject: r.mailbox, RegistrationSeq: 9, RegistrationStream: registrationStream,
+		AccountedSeq: 18, AccountedAt: accountedAt, Outcome: native.OutcomeRegistered,
+	}
+	if p := r.positionStored(1); !samePosition(p, want) {
+		t.Fatalf("the registration's first write stored %+v, want %+v", p, want)
+	}
+}
+
+// A registration again, after a tail check answers the context unknown, whose commit answer names
+// the registration_seq of the context's position under another registration_stream is a new
+// registration: its write keeps none of the position's watermark or read_seq, only the answer's
+// watermark, its registration_seq and registration_stream, read_seq 0 and the position's
+// mailbox_seq and source pair. Catches: a library that binds the watermark to registration_seq
+// alone, which takes such a registration for a retry of the position's and keeps its watermark.
+func TestARegistrationUnderAnotherStreamTakesNoWatermarkOfThePosition(t *testing.T) {
+	t.Parallel()
+	start := positionAt(contextID(t, "scope-o"), 40, 40)
+	r := startSessionRig(t, start, nil)
+	tail := r.requestOf(listenerwire.CatchupVerbTail, 1)
+	answerOn(r, tail, listenerwire.CatchupTailAnswer{
+		RequestID: r.tailRequest(tail), Refusal: &listenerwire.CatchupRefusal{Code: listenerwire.CatchupRefusalUnknown},
+	}, listenerwire.EncodeCatchup[listenerwire.CatchupTailAnswer])
+	reg := r.requestOf(listenerwire.CatchupVerbRegister, 1)
+	if g := r.hostCall(1).gap; g == nil || g.Kind != nativeclient.GapContextUnknown {
+		t.Fatalf("the host was first shown %+v, want the context_unknown gap", r.hostCall(1))
+	}
+	accountedAt := t0.Add(30 * time.Second)
+	answerOn(r, reg, listenerwire.CatchupRegisterAnswer{
+		RequestID: r.registerRequest(reg).RequestID,
+		Result: &listenerwire.CatchupRegisterResult{
+			Commit: native.ContextCommitAnswer{
+				Change: r.registerRequest(reg).Change, Seq: registrationSeq, RegistrationSeq: registrationSeq, RegistrationStream: restoredStream,
+				Watermark: native.ContextWatermark{Seq: 40, At: t0},
+			},
+			MailboxStreamID: streamA, AccountedSeq: 35, AccountedAt: accountedAt,
+		},
+	}, listenerwire.EncodeCatchup[listenerwire.CatchupRegisterAnswer])
+	want := *start
+	want.RegistrationStream, want.ReadSeq, want.AccountedSeq, want.AccountedAt, want.Outcome = restoredStream, 0, 35, accountedAt, native.OutcomeRegistered
+	// The start's confirmation is the first store, the registration's write the second.
+	if p := r.positionStored(2); !samePosition(p, want) {
+		t.Fatalf("the registration again stored %+v, want %+v", p, want)
 	}
 }
 
@@ -492,7 +615,7 @@ func TestEndSessionRetiresEveryContextAtOnceAndAReconnectCarriesOnlyItsRetiremen
 		t.Fatal("the old context's retirement did not go on the connection its reconnect dialled")
 	}
 	for _, p := range []published{first, oldRetire} {
-		answerOn(r, p, listenerwire.CatchupRetireAnswer{RequestID: r.retireRequest(p), Result: &listenerwire.CatchupRecordResult{RecordSeq: 9}}, listenerwire.EncodeCatchup[listenerwire.CatchupRetireAnswer])
+		answerOn(r, p, listenerwire.CatchupRetireAnswer{RequestID: r.retireRequest(p).RequestID, Result: retiredBy(r.retireRequest(p))}, listenerwire.EncodeCatchup[listenerwire.CatchupRetireAnswer])
 	}
 	got := testwait.Receive(t, "the session's end", ended)
 	if got.err != nil || len(got.report.Retirements) != 2 {
@@ -568,12 +691,12 @@ func (r *sessionRig) liveCopyFor(seq, last uint64) message {
 	return republished(r.t, copyHeader(r.t, r.mailbox, streamA, seq), r.mailbox, seq, last, envelopeBody(r.t, seq))
 }
 
-// retireRequest is the request id of retirement request p.
-func (r *sessionRig) retireRequest(p published) string {
+// retireRequest is retirement request p as it decodes.
+func (r *sessionRig) retireRequest(p published) listenerwire.CatchupRetireRequest {
 	r.t.Helper()
-	var req listenerwire.CatchupRetireRequest
-	if err := json.Unmarshal(p.msg.Data, &req); err != nil {
+	req, err := listenerwire.DecodeCatchup[listenerwire.CatchupRetireRequest](p.msg.Data)
+	if err != nil {
 		r.t.Fatalf("the retirement request does not decode: %v", err)
 	}
-	return req.RequestID
+	return req
 }

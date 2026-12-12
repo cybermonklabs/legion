@@ -151,7 +151,7 @@ type Host interface {
 
 // SessionConfig is what Start starts a session with.
 type SessionConfig struct {
-	// Session is the session id (native.ValidSessionID).
+	// Session is the session id (native.ValidNativeSessionID).
 	Session string
 	// Token is the session's token answer: the context is Token.ContextID(Session), and its
 	// admission profile is the host's to read (Session.Token). The session selects no transport.
@@ -201,8 +201,9 @@ type SessionConfig struct {
 	// whose body is larger is refused before anything is sent (Send). Zero is the largest message
 	// the server takes from the connection, the limit of a stream that sets none.
 	SourceLimit int64
-	// Random is the source of each send's publication id (NewPublicationID), which the session
-	// reads one id at a time under a lock of its own. nil is crypto/rand.
+	// Random is the source of each send's publication id (NewPublicationID) and of each context
+	// change's change id (Config.NewChangeID), which the session reads one id at a time under a
+	// lock of its own. nil is crypto/rand.
 	Random io.Reader
 
 	// Retention, BufferFrames and BufferBytes are the machine's (Config).
@@ -236,7 +237,8 @@ type Session struct {
 	reconnectPeriod time.Duration
 	storeAnswer     time.Duration
 	sourceLimit     int64
-	// randomMu guards random, which NewPublicationID reads on any goroutine.
+	// randomMu guards random, which NewPublicationID reads on any goroutine and the loop reads for
+	// each change id.
 	randomMu sync.Mutex
 	random   io.Reader
 	dial     dialFunc
@@ -339,6 +341,7 @@ func start(ctx context.Context, cfg SessionConfig, clk Clock, dial dialFunc) (*S
 		BufferFrames: cfg.BufferFrames,
 		BufferBytes:  cfg.BufferBytes,
 		NewRequestID: id.New,
+		NewChangeID:  s.newChangeID,
 	})
 	if err == nil {
 		err = s.subscribe(ctx, c, l)
@@ -358,7 +361,7 @@ func start(ctx context.Context, cfg SessionConfig, clk Clock, dial dialFunc) (*S
 
 // newSession is the session cfg describes, not yet connected, or why cfg describes none.
 func newSession(cfg SessionConfig, clk Clock, dial dialFunc) (*Session, error) {
-	if !native.ValidSessionID(cfg.Session) {
+	if !native.ValidNativeSessionID(cfg.Session) {
 		return nil, fmt.Errorf("nativeclient: %q is not a session id of the native path", cfg.Session)
 	}
 	if cfg.Host == nil {
