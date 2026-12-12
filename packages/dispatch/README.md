@@ -21,7 +21,7 @@ This includes a priority change that puts the row outside the current filter.
 The row stays in its previous group until the reader moves away.
 A hand-on is made with Hand this question to, in the card's More actions menu.
 A successful Assign to me or hand-on removes the row only if it leaves the reader's list.
-A change the reader makes to the list's own filters, section, agent or view removes the row at once, as typing in the search box does.
+A change the reader makes to the list's own filters, section, agent or view removes the row at once only if the new list excludes it, as typing in the search box does.
 These rules do not depend on whether another row shares the group.
 
 The desktop shell has a sidebar, issue content, and review margin. Issue content has Spec,

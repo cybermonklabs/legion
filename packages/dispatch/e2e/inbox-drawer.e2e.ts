@@ -363,8 +363,7 @@ async function drawerProofShot(page: Page, testInfo: TestInfo, name: string) {
 /**
  * Focus on a card's More actions control, whose menu holds Hand this question to…, holds a
  * remotely removed row in its original priority band until focus leaves, but not after the
- * reader's own hand-on lands. Both rules hold with one or two rows in that band, without moving
- * either the drawer's scroll or the window beneath it.
+ * reader's own hand-on lands. Both rules hold with one or two rows in that band.
  */
 for (const targetRows of [1, 2] as const) {
   const company = targetRows === 1 ? "alone in its band" : "though a second row shares its band";
