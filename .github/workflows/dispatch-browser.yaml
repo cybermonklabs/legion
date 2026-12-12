@@ -639,6 +639,7 @@ jobs:
         run: bazel build --config=ci //packages/dispatch:e2e_data
       # why: .github/ci-notes/dispatch-browser.md#verified-github-rows
       - name: Browser-test verified GitHub snippets, accounts and shared cache
+        if: inputs.ci-ok-changes != ''
         timeout-minutes: 14 # Estimate: (58 × 10 + 5 × 15 + 33 + 10) s × 1.15 = 803 s -> 14 min.
         uses: ./.github/actions/bazel-test
         env:
@@ -648,6 +649,18 @@ jobs:
           job: ${{ inputs.job }}
           changes: ${{ inputs.ci-ok-changes }}
           unit: verified-github
+      - name: Browser-test verified GitHub snippets, accounts and shared cache, the target by name
+        if: inputs.ci-ok-changes == ''
+        timeout-minutes: 14 # The planned step's budget: the same target and rows.
+        env:
+          DISPATCH_E2E_PG_CONNECTIONS: ${{ steps.connections.outputs.connections }}
+        run: >-
+          bazel test --config=ci --test_env=HOME --test_env=DISPATCH_E2E_PG_IMAGE
+          --test_env=DISPATCH_E2E_PG_CONNECTIONS --test_env=DISPATCH_E2E_SERVER_BIN
+          --test_env=DISPATCH_E2E_IAP_SERVER_BIN --test_env=DISPATCH_E2E_LISTENER_BIN
+          --test_env=DISPATCH_E2E_ISSUER_BIN --test_env=DISPATCH_E2E_BROKER_BIN_DIR
+          --test_env=GITHUB_WORKSPACE --test_env=RUNNER_TEMP --test_env=LC_ALL --test_env=LANG
+          //packages/dispatch:e2e_verified_github
       # why: .github/ci-notes/dispatch-browser.md#multiprocess-traces
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         if: failure()

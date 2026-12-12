@@ -1737,13 +1737,6 @@ input is a red row and never a skipped one. Their project retries no row
 (`packages/dispatch/e2e/playwright.config.ts#multiprocessProjects`).
 The target lists each selection with `--list` before it executes that selection.
 
-One browser step, with no step that names the target for the nightly as the other jobs carry:
-.github/actions/bazel-test runs the unit whole where its caller hands no `changes` and the
-artifact bazel-reached does not download, which is the nightly's call (its step "Run the leg's
-targets with Bazel", the branch that sets `whole` to "no changes was handed in and the artifact
-bazel-reached did not download"). The workflow file is at its byte limit, and the twin step
-would add nothing that branch does not run.
-
 What selects the job: its target's data, :e2e_data and
 //packages/envoy:dispatch_e2e_verified_github_go_srcs, which holds the sources of the listener
 and of cmd/dispatch's go_test target (its test files, iap_fixture_entry_test.go among them, and
