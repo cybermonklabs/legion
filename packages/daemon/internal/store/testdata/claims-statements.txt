@@ -92,7 +92,7 @@ internal/store Store.issueRelease 1 same issue
 internal/store Store.issueRelease 2 same issue
 internal/store advancePhaseWork 1 changed token
 internal/store advancePhaseWork 2 changed token
-internal/store confirmationHolds 1 changed issue
+internal/store confirmationHolds 1 same issue
 internal/store endTreePausePodHoldsTx 1 same tree
 internal/store foldDesignNews 1 same token
 internal/store holdKeptDecisions 1 same token
