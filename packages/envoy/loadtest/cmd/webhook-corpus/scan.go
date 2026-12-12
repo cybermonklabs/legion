@@ -58,9 +58,11 @@ var (
 	userinfoRE = regexp.MustCompile(`([A-Za-z][A-Za-z0-9+.-]*://)[^/?#\s"<>]*@`)
 	// An email address, and the user@host of a git address.
 	emailRE = regexp.MustCompile(`([A-Za-z0-9._%+-]+(?:\[bot\])?)@([A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?)+)`)
-	// A dotted name outside a URL or an email, wherever it starts in what is left after the scan
-	// blanks URLs and emails, so a name right after a `.`, a `\.` or a bare @, as in
-	// <name>@github.com, is found too. Its labels (nameLabel) hold letters and digits of any
+	// A dotted name outside a URL's scheme and authority or an email, wherever it starts in what
+	// is left after the scan blanks those (a URL's path, query and fragment stay, and are read as
+	// text, since no rewrite of the scrub reaches a host written there), so a name right after a
+	// `.`, a `\.`, a `/` or a bare @, as in <name>@github.com, is found too. Its labels
+	// (nameLabel) hold letters and digits of any
 	// script, so bücher.de is read whole and not as cher.de, and labelSep parts them: `.`, `\.`
 	// as in an escaped pattern, or a dot IDNA reads as `.`. A letter, digit or mark of any
 	// script, or a `-`, right after a label means the name runs on. labelSepRE finds the

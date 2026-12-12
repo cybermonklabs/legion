@@ -18,7 +18,13 @@
 #     emails' local parts (below). Every occurrence of such a login
 #     as a word of its own in any other string (a URL's path, query or fragment, a `full_name`,
 #     a `label`, a comment's text, but not a URL's scheme or authority, nor the `git@` user of a
-#     `git@<host>:<path>` address) is rewritten to the same value, a `[bot]` after it kept.
+#     `git@<host>:<path>` address, nor GitHub's fragment prefixes `#issuecomment-`,
+#     `#discussion_r` and `#pullrequestreview-`, which name no user) is rewritten to the same
+#     value, a `[bot]` after it kept.
+#     A URL's authority, after its userinfo (below), ends where the generator's scan ends one: at
+#     its path, query or fragment, at whitespace, a quote, an angle bracket, `[`, `]`, a
+#     backtick, `{`, `}`, `|`, `\` or `^`, or after an IPv6 address in brackets and an optional
+#     `:<port>`, so the `<login>` of `[https://github.com](<login>/repo)` is a login's word.
 #     A word of its own is one with no letter,
 #     digit or `-` before it, no `.` right before it, and no letter, digit, `-` or `.`-and-a-letter
 #     or digit after it but a `.git` that ends there, so `example.invalid`, `octocoders-linter`
@@ -70,22 +76,28 @@
 #     body to its work directory, runs the generator's `scan` command on it, and refuses each
 #     finding, named by its field as the scan names it: a host other than `example.invalid` by the
 #     scan's rule, a string shaped as a credential, or a login it did not write. The scan's host
-#     rule reads a dotted name left outside a URL, an email or a git address as a host when its
-#     last label is a top-level domain in the public suffix list's ICANN section, or .internal or
-#     .local, so `github.com/octocat`, `mycompany.de` and `notes.md` in a text are refused, as is
-#     the `github.com` of `<name>@github.com`, after an `@` that begins no email. Such a name is
-#     found wherever it starts, after a `.`, a backtick or a `]` too, and its labels may be parted
-#     by `\.` (a backslash, then a period) as well as by `.`, so the rest of a host that a URL's
-#     rewritten host leaves (``https://example.invalid`.corp.mycompany.com``,
+#     rule reads a dotted name left outside a URL's scheme and authority, an email or a git address
+#     as a host when its last label is a top-level domain in the public suffix list's ICANN section,
+#     or .internal or .local, so `github.com/octocat`, `mycompany.de` and `notes.md` in a text are
+#     refused, as is the `github.com` of `<name>@github.com`, after an `@` that begins no email.
+#     Such a name is found wherever it starts, after a `.`, a backtick or a `]` too, and its labels
+#     may be parted by `\.` (a backslash, then a period) as well as by `.`, so the rest of a host
+#     that a URL's rewritten host leaves (``https://example.invalid`.corp.mycompany.com``,
 #     `https://example.invalid\.corp-internal\.mycompany\.com`) is refused. A label may hold
 #     letters of any script, and `。` (U+3002), `．` (U+FF0E) and `｡` (U+FF61) part labels as `.`
 #     does. The scan converts the name with golang.org/x/net/idna before the public-suffix
 #     lookup, so `evil.рф` is looked up as `evil.xn--p1ai` and refused as `evil.рф`, as are
 #     `evil.中国` and `evil。de`, and it refuses a name that cannot be converted, such as
-#     `ab--cd.zz`, whose label has `--` in its third and fourth places. A name that equals a
-#     file-name token of the scan's exemption list, whole and as written (`README.md`), is no
-#     host. The rule and the list live in packages/envoy/loadtest/cmd/webhook-corpus/scan.go, so
-#     one rule refuses a host in the scrub and in the generator. The scan reads only a body that
+#     `ab--cd.zz`, whose label has `--` in its third and fourth places. The host rule reads a
+#     URL's path, query and fragment as it reads any other text, so the `notes.md` of
+#     `https://github.com/o/r/blob/main/notes.md` is refused. The scrub rewrites a host only
+#     where it stands as a URL's authority, an email's host or a git address's host, so the scan
+#     is the only guard against a host written inside a path, as in
+#     `https://example.invalid/redirect/evil.de/x`. A name that equals a file-name token of the
+#     scan's exemption list, whole and as written (`README.md`), is no host, and a file name that
+#     a recorded body needs, in a URL's path as in any other text, passes only as such a token.
+#     The rule and the list live in packages/envoy/loadtest/cmd/webhook-corpus/scan.go, so one
+#     rule refuses a host in the scrub and in the generator. The scan reads only a body that
 #     passes every other rule here;
 #   - a login made only of digits (a `login` or `username` value, less a `[bot]` suffix), or an
 #     email in a text whose user, as the email rewrite reads it (less a `<digits>+` prefix and a
@@ -159,7 +171,13 @@ def scp_re: "(?<![A-Za-z0-9._%+-])(?<u>[A-Za-z0-9._%+-]+)@(?<h>[A-Za-z0-9](?:[A-
 def git_user_re: "(?<![A-Za-z0-9._%+-])(?<git_user>git@)(?=[A-Za-z0-9](?:[A-Za-z0-9.-]*[A-Za-z0-9])?:[A-Za-z0-9~/])";
 def email_re: "(?<![A-Za-z0-9._%+-])(?<!://)(?<e>[A-Za-z0-9._%+-]+(?:\\[bot\\])?@[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?(?:\\.[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?)+)(?![A-Za-z0-9-]|\\.[A-Za-z0-9]|:[A-Za-z0-9~/])";
 def whole_url_re: "(?<![A-Za-z0-9+.-])[A-Za-z][A-Za-z0-9+.-]*://[^\\s\"<>]*";
-def url_authority_re: "^[A-Za-z][A-Za-z0-9+.-]*://[^/?#]*";
+# A URL's scheme and authority, ended where the generator's scan ends one (authorityRE in
+# packages/envoy/loadtest/cmd/webhook-corpus/scan.go): the userinfo through its last `@`, as
+# userinfo_re reads it, then an IPv6 address in brackets with an optional `:<port>`, or every
+# character up to the path, query or fragment, whitespace, a quote, an angle bracket, `[`, `]`,
+# a backtick, `{`, `}`, `|`, `\` or `^`. What follows it, such as the `<login>/repo` after the
+# `](` of `[https://github.com](<login>/repo)`, goes through the other URL forms.
+def url_authority_re: "^[A-Za-z][A-Za-z0-9+.-]*://(?:[^/?#\\s\"<>]*@)?(?:\\[[^\\]\\s]*\\](?::[0-9]+)?|[^/?#\\s\"<>\\[\\]`{}|\\\\^]*)";
 def token_re: "(?<![A-Za-z0-9])[0-9]+(?![A-Za-z0-9])";
 # A URL here is what whole_url_re captured, so it holds no whitespace: a run of sentence or
 # markdown punctuation that reaches its end is no part of it.
@@ -202,12 +220,14 @@ def form_ids($p; $login_re):
   [capture(text_ids_re($login_re); "g")] as $parts
   | ($parts[] | .url // empty | capture(url_ids_re($p; $login_re); "g") | .url_id // .fragment_id // .query_id // empty),
     ($parts[] | .org_id // (.e // empty | noreply_id) // empty);
-# Each login's word, in any letter case, written as the login's value, and each git address's
-# `git@` kept, as in a text: a query key can hold a git address.
-def logins_written($logins; $login_re): if $login_re == null then . else gsub("\(git_user_re)|\($login_re)"; .git_user // $logins[.login | ascii_downcase]) end;
+# Each login's word, in any letter case, written as the login's value, and each email and each
+# git address's `git@` kept whole, as in a text: a query key can hold an email or a git address.
+def logins_written($logins; $login_re): if $login_re == null then . else gsub("\(email_re)|\(git_user_re)|\($login_re)"; .e // .git_user // $logins[.login | ascii_downcase]) end;
 # The id pass also writes a login's word inside the URL forms it keeps or maps: a word such as
-# `compare`, `licenses`, `runs`, `pull` or `v`, or a query key. A fragment prefix holds none: the
-# `-` or the id after its last word keeps that word from being a login's word.
+# `compare`, `licenses`, `runs`, `pull` or `v`, or a query key. GitHub's fragment prefixes
+# `#issuecomment-`, `#discussion_r` and `#pullrequestreview-` are GitHub's syntax and name no
+# user, so each is written as it stands, the `discussion` of `#discussion_r` too, which is a
+# login's word when a login is named `discussion`.
 # The authority keeps its scheme and `git@`, and the host rewrite writes its host.
 def url_ids($numbers; $logins; $p; $login_re):
   gsub(url_ids_re($p; $login_re);

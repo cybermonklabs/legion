@@ -36,8 +36,9 @@ body: |-
   example.invalid. It reads a bare dotted name, its labels in any script and
   parted by a dot or an IDNA dot, as a host when its IDNA form's last label is
   a top-level domain on the public suffix list, or .internal or .local,
-  wherever it starts, and refuses a name IDNA cannot convert, except a
-  file-name token on its exact-token exemption list (README.md).
+  wherever it starts, in text and in a URL's path, query and fragment, and
+  refuses a name IDNA cannot convert, except a file-name token on its
+  exact-token exemption list (README.md).
 time: 2026-12-11T08:17:40Z
 custom:
     Issue: webhook-corpus
