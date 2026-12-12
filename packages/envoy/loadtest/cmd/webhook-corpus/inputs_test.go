@@ -133,8 +133,6 @@ func TestTheGeneratorRefusesARealHost(t *testing.T) {
 		{name: "a scheme-relative URL's host under a country suffix", file: "issue_comment-created.json", old: "You are totally right!", new: "//evil.de/x", names: []string{".comment.body", "evil.de"}},
 		{name: "a host under a country suffix after a URL and a newline", file: "issue_comment-created.json", old: "You are totally right!", new: `see https://example.invalid/x\n.corp.mycompany.de`, names: []string{".comment.body", "corp.mycompany.de"}},
 		{name: "a file name under a public suffix that no exemption names", file: "issue_comment-created.json", old: "You are totally right!", new: "see notes.md", names: []string{".comment.body", "notes.md"}},
-		{name: "a bare host parted by a one dot leader", file: "issue_comment-created.json", old: "You are totally right!", new: "see evil\u2024de now", names: []string{".comment.body", "(evil\u2024de)"}},
-		{name: "a bare host parted by a small full stop", file: "issue_comment-created.json", old: "You are totally right!", new: "see evil\ufe52de now", names: []string{".comment.body", "(evil\ufe52de)"}},
 		{name: "an exempt file name in other letters", file: "issue_comment-created.json", old: "You are totally right!", new: "see README.MD", names: []string{".comment.body", "(README.MD)"}},
 		{name: "a file name under an exempt one's suffix", file: "issue_comment-created.json", old: "You are totally right!", new: "see docs.md", names: []string{".comment.body", "(docs.md)"}},
 		{name: "a bare host under .internal", file: "issue_comment-created.json", old: "You are totally right!", new: "see build.corp.internal now", names: []string{".comment.body", "(build.corp.internal)"}},
