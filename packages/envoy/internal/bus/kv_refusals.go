@@ -96,7 +96,12 @@ func writtenOn[T any](kv KeyValue, key string, send func() (T, error)) (T, error
 // still reaches the server. Each method reads the answer returned as the answer of one send
 // (tooLarge, kvAnswer, legacyAnswer), a send whose context ended answering that end. Each call of
 // send, the first and each send again, is counted on kv's series immediately before it
-// (countSend), as writtenOn counts its own.
+// (countSend), as writtenOn counts its own, but only while the context that send is made under has
+// not ended: nats.go returns a context's end before it publishes anything (nats.go v1.55.0
+// context.go:47-51), so a send whose context has already ended - a caller with less than
+// noStreamMargin left, or one canceled after BoundedOn's check - sends nothing and counts nothing.
+// A context that ends between that check and nats.go's own is the one send of an ended context
+// that is counted and does not go out.
 func writtenWithin[T any](kv KeyValue, caller context.Context, key string, send func(context.Context) (T, error)) (T, error) {
 	started := time.Now()
 	firstCtx := caller
@@ -106,7 +111,9 @@ func writtenWithin[T any](kv KeyValue, caller context.Context, key string, send 
 		defer cancelFirst()
 	}
 	return refusedAfterOn(kv, kv.keySubjects(key), func() (T, error) {
-		kv.countSend(key)
+		if firstCtx.Err() == nil {
+			kv.countSend(key)
+		}
 		value, err := send(firstCtx)
 		if !isNoStreamResponse(err) {
 			return value, err
@@ -117,7 +124,9 @@ func writtenWithin[T any](kv KeyValue, caller context.Context, key string, send 
 		retrySends, cancelRetries := context.WithDeadline(caller, deadline.Add(-noStreamMargin))
 		defer cancelRetries()
 		return sentAgainOn(kv, span, value, err, func() (T, error) {
-			kv.countSend(key)
+			if retrySends.Err() == nil {
+				kv.countSend(key)
+			}
 			return send(retrySends)
 		})
 	})
@@ -127,6 +136,10 @@ func writtenWithin[T any](kv KeyValue, caller context.Context, key string, send 
 // none, immediately before writtenOn or writtenWithin makes it. nats.go refuses a key outside its
 // alphabet before sending anything, so such a key counts nothing (natsKeyValid); the handle's own
 // check refuses every other key it will not send before writtenOn or writtenWithin is reached.
+// writtenWithin calls it only for a send whose context has not ended: nats.go returns that end
+// before it publishes (nats.go v1.55.0 context.go:47-51), so a send whose context has already
+// ended counts nothing, and a context that ends between that check and nats.go's own is the one
+// send of an ended context that is counted and does not go out. writtenOn's sends take no context.
 func (kv KeyValue) countSend(key string) {
 	if kv.sends != nil && natsKeyValid(key) {
 		kv.sends.Inc()

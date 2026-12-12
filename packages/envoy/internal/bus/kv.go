@@ -1054,6 +1054,9 @@ func (kv KeyValue) GetWithin(ctx context.Context, key string) (nats.KeyValueEntr
 // either wrong-last-sequence code, 10071 or 10164 (legacyAnswer), which IsCASConflict reads. A
 // handle that reads every key from the stream's leader (readsFromLeader) reads the marker from
 // the leader instead (createFromLeader), as its legacy Create does (streamMessageReads.Create).
+// Over a delete or purge marker, the jetstream package's Create and createFromLeader each make two
+// writes inside the one send writtenWithin counts, the create the stream refuses and the update
+// over the marker, so a handle counting sends (CountingSends) counts that create once.
 func (kv KeyValue) CreateWithin(ctx context.Context, key string, value []byte) (uint64, error) {
 	if err := kv.write(key); err != nil {
 		return 0, err
@@ -1263,9 +1266,12 @@ func (kv KeyValue) ReadStored(ctx context.Context, key string, readable func(val
 
 // Sent counts the bucket writes and deletes a handle sends (CountingSends): one Inc for each send,
 // the first send of each call and each send again of a write or delete no stream took, which adds
-// no label of its own, so the series the caller passes carries the labels it counts under. A nil
-// Sent counts nothing. internal/kvchunk names this type as its own Sent, so one value counts the
-// writes of both packages.
+// no label of its own, so the series the caller passes carries the labels it counts under. A send
+// whose context has already ended counts nothing, since nats.go returns that end before it
+// publishes, and a context that ends between the handle's check of it and nats.go's own is the
+// one send of an ended context counted that does not go out (countSend). A nil Sent counts
+// nothing. internal/kvchunk names this type as its own Sent, so one value counts the writes of
+// both packages.
 type Sent interface {
 	Inc(labels ...[2]string)
 }
@@ -1273,10 +1279,18 @@ type Sent interface {
 // CountingSends is kv with every write and delete it sends counted on sent, one Inc for each send
 // the moment it goes out (writtenOn, writtenWithin): the first send of each call and each send
 // again of one no stream took, whether or not its answer comes and whether or not the bucket takes
-// it. The sends again nats.go makes inside one send are that one send. A call whose key the handle
-// refuses before sending anything sends nothing and counts nothing: the handle's own check, which
-// each call makes before it sends, and nats.go's key alphabet (countSend). A nil sent counts
-// nothing. Reads through the handle count nothing.
+// it. The sends again nats.go makes inside one send are that one send. So is a create over a
+// delete or purge marker (Create, CreateWithin), which makes two writes inside one send, the
+// create the stream refuses and the update over the marker, and counts once. A send whose context
+// has already ended counts nothing, since nats.go returns that end before it publishes
+// (writtenWithin); a context that ends between the handle's check of it and nats.go's own is the
+// one send of an ended context counted that does not go out. So is a send nats.go refuses before
+// it publishes because the connection is closed, draining or reconnecting (the client keeps no
+// reconnect buffer): it is counted, and its error is the call's. A call whose key the handle refuses
+// before sending anything sends nothing and counts nothing: the handle's own check, which each
+// call makes before it sends, and nats.go's key alphabet (countSend). A nil sent counts nothing.
+// Reads through the handle count nothing, the leader reads of DeleteAtRead and DeleteAt among
+// them.
 func (kv KeyValue) CountingSends(sent Sent) KeyValue {
 	kv.sends = sent
 	return kv
@@ -1320,24 +1334,24 @@ func (kv KeyValue) CountingSends(sent Sent) KeyValue {
 // canceled, nor after ctx's deadline while the lag of a deadline's timer stays under
 // noStreamMargin (writtenWithin).
 //
-// sent is the series the caller counts this call's deletes on, nil for none: each delete it sends
-// goes through kv counting on sent (CountingSends), so each send is counted the moment it goes out,
-// each send again of a delete no stream took included, whether or not its answer comes and whether
-// or not the bucket takes it, and a key the handle refuses before sending anything counts nothing.
-// A key the read finds missing or holding a marker sends no delete and counts none; a key the read
-// refuses counts the delete at no revision that removes it; and DeleteAt counts its own
-// (DeleteAt).
-func (kv KeyValue) DeleteAtRead(ctx context.Context, key string, sent Sent) (LeaderEntry, error) {
+// Each delete it sends goes through kv itself, so a handle counting sends (CountingSends) counts
+// each send of it on the handle's own series the moment it goes out, each send again of a delete
+// no stream took included, whether or not its answer comes and whether or not the bucket takes it,
+// and a key the handle refuses before sending anything counts nothing: a caller counts with
+// kv.CountingSends(sent).DeleteAtRead(ctx, key). A key the read finds missing or holding a marker
+// sends no delete and counts none; a key the read refuses counts the delete at no revision that
+// removes it; and DeleteAt counts its own (DeleteAt). The leader read counts nothing.
+func (kv KeyValue) DeleteAtRead(ctx context.Context, key string) (LeaderEntry, error) {
 	leader, err := kv.ReadFromLeader(ctx, key)
 	switch {
 	case errors.Is(err, ErrRefused):
-		return LeaderEntry{}, kv.CountingSends(sent).DeleteWithin(ctx, key)
+		return LeaderEntry{}, kv.DeleteWithin(ctx, key)
 	case err != nil:
 		return LeaderEntry{}, err
 	case leader.Kind == LeaderAbsent || leader.Kind == LeaderMarker:
 		return LeaderEntry{}, nil
 	}
-	revision, err := kv.DeleteAt(ctx, key, leader.Revision, sent)
+	revision, err := kv.DeleteAt(ctx, key, leader.Revision)
 	if revision != leader.Revision {
 		// DeleteAt's fallback took a record the server wrote since the read, at its own sequence:
 		// the record read is gone, and what was deleted names nothing a caller removes.
@@ -1359,14 +1373,14 @@ func (kv KeyValue) DeleteAtRead(ctx context.Context, key string, sent Sent) (Lea
 // reason is that error. Each of its deletes, the first and the one after that read, is
 // DeleteWithin's fenced form under ctx, DeleteWithin(ctx, key, jetstream.LastRevision(revision)),
 // so none of it is sent once ctx is canceled, nor after ctx's deadline while the lag of a
-// deadline's timer stays under noStreamMargin (writtenWithin). sent is the series the caller counts
-// this call's deletes on, nil for none: the fenced delete, and the fallback's delete where it makes
-// one, go through kv counting on sent (CountingSends), so each send of them is counted the moment
-// it goes out, each send again of one no stream took and a refused one included, unless the handle
-// refuses the key before sending anything. The leader read goes through kv, and counts nothing.
-func (kv KeyValue) DeleteAt(ctx context.Context, key string, revision uint64, sent Sent) (uint64, error) {
-	deleting := kv.CountingSends(sent)
-	err := deleting.DeleteWithin(ctx, key, jetstream.LastRevision(revision))
+// deadline's timer stays under noStreamMargin (writtenWithin). The fenced delete, and the
+// fallback's delete where it makes one, go through kv itself, so a handle counting sends
+// (CountingSends) counts each send of them on the handle's own series the moment it goes out,
+// each send again of one no stream took and a refused one included, unless the handle refuses the
+// key before sending anything: a caller counts with kv.CountingSends(sent).DeleteAt(ctx, key,
+// revision). The leader read counts nothing.
+func (kv KeyValue) DeleteAt(ctx context.Context, key string, revision uint64) (uint64, error) {
+	err := kv.DeleteWithin(ctx, key, jetstream.LastRevision(revision))
 	if err == nil || !IsCASConflict(err) {
 		return revision, err
 	}
@@ -1379,7 +1393,7 @@ func (kv KeyValue) DeleteAt(ctx context.Context, key string, revision uint64, se
 		return revision, readErr
 	}
 	if leader.WrittenByServer() {
-		return leader.Revision, deleting.DeleteWithin(ctx, key, jetstream.LastRevision(leader.Revision))
+		return leader.Revision, kv.DeleteWithin(ctx, key, jetstream.LastRevision(leader.Revision))
 	}
 	return revision, err
 }

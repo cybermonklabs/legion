@@ -120,7 +120,7 @@ func TestADeleteAtReadWhoseRecordTheServerReplacedAnswersTheServersMessage(t *te
 		t.Fatalf("put ses_replaced: %v", err)
 	}
 	copying := &copyingOnDelete{KeyValue: kv.Legacy(), t: t, conn: conn, bucket: bucket, source: "ses_source"}
-	deleted, err := NewKeyValue(copying, copying.watching(kv.WatchHandle()), kv.Streams()).DeleteAtRead(t.Context(), "ses_replaced", nil)
+	deleted, err := NewKeyValue(copying, copying.watching(kv.WatchHandle()), kv.Streams()).DeleteAtRead(t.Context(), "ses_replaced")
 	if err != nil {
 		t.Fatalf("DeleteAtRead(ses_replaced) under a server copy: %v", err)
 	}
@@ -139,7 +139,7 @@ func TestADeleteAtReadWhoseRecordTheServerReplacedAnswersTheServersMessage(t *te
 	if err != nil {
 		t.Fatalf("put ses_read: %v", err)
 	}
-	deleted, err = kv.DeleteAtRead(t.Context(), "ses_read", nil)
+	deleted, err = kv.DeleteAtRead(t.Context(), "ses_read")
 	if err != nil || deleted.Kind != LeaderPut || deleted.Revision != kept || string(deleted.Value) != "registered" {
 		t.Fatalf("DeleteAtRead(ses_read) = %+v, %v; want the writer's put at %d with its value", deleted, err, kept)
 	}
@@ -171,7 +171,7 @@ func TestADeleteAtReadKeepsTheRowWrittenAfterItsReadFoundNone(t *testing.T) {
 
 	const key = "ses_raced"
 	racing := &writingOnDelete{KeyValue: kv.Legacy(), value: []byte("registered")}
-	deleted, err := NewKeyValue(racing, racing.watching(kv.WatchHandle()), kv.Streams()).DeleteAtRead(t.Context(), key, nil)
+	deleted, err := NewKeyValue(racing, racing.watching(kv.WatchHandle()), kv.Streams()).DeleteAtRead(t.Context(), key)
 	revision := deleted.Revision
 	if err != nil {
 		t.Fatalf("delete %s at the revision its read answered: %v", key, err)
@@ -242,7 +242,7 @@ func TestADeleteAtReadTakesTheRecordACopyBehindAnswersAbsent(t *testing.T) {
 			if _, err := NewKeyValue(behind, kv.WatchHandle(), kv.Streams()).Get(key); !errors.Is(err, nats.ErrKeyNotFound) || behind.reads != 1 {
 				t.Fatalf("a direct get of %s through the copy behind = %v after %d reads, want %v: the copy answers nothing to correct", key, err, behind.reads, nats.ErrKeyNotFound)
 			}
-			deleted, err := NewKeyValue(behind, kv.WatchHandle(), kv.Streams()).DeleteAtRead(t.Context(), key, nil)
+			deleted, err := NewKeyValue(behind, kv.WatchHandle(), kv.Streams()).DeleteAtRead(t.Context(), key)
 			if err != nil || deleted.Revision != stored {
 				t.Fatalf("DeleteAtRead(%s) = revision %d, %v; want revision %d", key, deleted.Revision, err, stored)
 			}
@@ -295,7 +295,7 @@ func TestADeleteAtReadDeletesACopyAtItsTrueSequence(t *testing.T) {
 		if key != "ses_copy" {
 			copied = testnats.ServerCopiesKey(t, conn, bucket, key, bucket, "ses_source")
 		}
-		deleted, err := kv.DeleteAtRead(t.Context(), key, nil)
+		deleted, err := kv.DeleteAtRead(t.Context(), key)
 		if err != nil || deleted.Revision != copied {
 			t.Fatalf("DeleteAtRead(%s) = revision %d, %v; want the copy deleted at %d, the sequence it is stored at", key, deleted.Revision, err, copied)
 		}
@@ -316,7 +316,7 @@ func TestADeleteAtReadDeletesACopyAtItsTrueSequence(t *testing.T) {
 		t.Fatalf("put ses_raced_live: %v", err)
 	}
 	racing := &writingOnDelete{KeyValue: kv.Legacy(), value: []byte("registered since")}
-	if _, err := NewKeyValue(racing, racing.watching(kv.WatchHandle()), kv.Streams()).DeleteAtRead(t.Context(), "ses_raced_live", nil); !IsCASConflict(err) || racing.err != nil {
+	if _, err := NewKeyValue(racing, racing.watching(kv.WatchHandle()), kv.Streams()).DeleteAtRead(t.Context(), "ses_raced_live"); !IsCASConflict(err) || racing.err != nil {
 		t.Fatalf("DeleteAtRead(ses_raced_live) under a write = %v (the write: %v), want the refusal of a fence a writer moved", err, racing.err)
 	}
 	if entry, err := kv.Get("ses_raced_live"); err != nil || string(entry.Value()) != "registered since" {
@@ -342,7 +342,11 @@ func TestADeleteAtReadCountsEachDeleteItSends(t *testing.T) {
 		{"server written fallback", 2},
 		{"delete bound refused key", 0},
 		{"key alphabet refused", 0},
+		// DeleteAt counts on the handle it is called through: a counting handle's DeleteAt counts
+		// its fenced delete, and, where the fallback deletes a record the server wrote, that delete
+		// too.
 		{"direct fenced delete", 1},
+		{"direct server written fallback", 2},
 		// DeleteAt's fenced delete, answered "no response from stream" once and sent again, counts
 		// the send no stream took and the send that lands.
 		{"fenced delete no stream took once", 2},
@@ -377,7 +381,7 @@ func TestADeleteAtReadCountsEachDeleteItSends(t *testing.T) {
 			}
 			deleting := kv
 			var copying *copyingOnDelete
-			if row.name == "server written fallback" {
+			if row.name == "server written fallback" || row.name == "direct server written fallback" {
 				if _, err := kv.Put("ses_source", []byte("the server's source")); err != nil {
 					t.Fatal(err)
 				}
@@ -403,11 +407,12 @@ func TestADeleteAtReadCountsEachDeleteItSends(t *testing.T) {
 				t.Fatal(err)
 			}
 			sent := &sentCount{}
+			counting := deleting.CountingSends(sent)
 			var err error
-			if row.name == "direct fenced delete" || noStream != nil {
-				_, err = deleting.DeleteAt(testwait.Context(t), key, revision, sent)
+			if strings.HasPrefix(row.name, "direct ") || noStream != nil {
+				_, err = counting.DeleteAt(testwait.Context(t), key, revision)
 			} else {
-				_, err = deleting.DeleteAtRead(testwait.Context(t), key, sent)
+				_, err = counting.DeleteAtRead(testwait.Context(t), key)
 			}
 			if refused := row.name == "delete bound refused key" || row.name == "key alphabet refused"; refused != errors.Is(err, ErrRefused) {
 				t.Errorf("delete error = %v, want locally refused %t", err, refused)
@@ -508,7 +513,7 @@ func TestDeleteAtReturnsItsFailedLeaderReadAndDoesNotDelete(t *testing.T) {
 
 	errLeaderRead := errors.New("leader read failed")
 	wrapped := &failingLeaderReadKV{KeyValue: kv.Legacy(), leaderErr: errLeaderRead}
-	gotRev, err := NewKeyValue(wrapped, wrapped.watching(kv.WatchHandle()), kv.Streams()).DeleteAt(t.Context(), key, first, nil)
+	gotRev, err := NewKeyValue(wrapped, wrapped.watching(kv.WatchHandle()), kv.Streams()).DeleteAt(t.Context(), key, first)
 	if wrapped.leaderReads != 1 || wrapped.readKey != key {
 		t.Fatalf("DeleteAt made %d fallback leader reads (last key %q), want 1 for %q", wrapped.leaderReads, wrapped.readKey, key)
 	}

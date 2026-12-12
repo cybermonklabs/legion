@@ -29,10 +29,11 @@ import (
 // chunks are left to the reaper's collection. A record the read found absent is left alone, delete
 // and all, so a registration that stored the session's row between that read and this delete keeps
 // it; the cache is brought in line with the bucket either way (reconcileDeleted). sent counts each
-// send of each delete it sends as it is sent: the row's - one, none for a key the read found absent
-// or holding a marker, one more where the delete's fallback takes a record the server wrote, and
-// one more for each send again of a delete no stream took (DeleteAtRead) - and each chunk's
-// (deleteChunks); nil counts none.
+// send of each delete it sends as it is sent: the row's, through kv counting on it
+// (bus.KeyValue.CountingSends) - one, none for a key the read found absent or holding a marker,
+// one more where the delete's fallback takes a record the server wrote, and one more for each send
+// again of a delete no stream took (DeleteAtRead) - and each chunk's (deleteChunks); nil counts
+// none.
 func (r *Registry) deleteInterest(ctx context.Context, sessionID string, sent kvchunk.Sent) error {
 	// The fence read before the delete is the bucket's this handle reaches only when the read under
 	// way began in its epoch (kvwatch.Copy.FenceFor).
@@ -41,7 +42,9 @@ func (r *Registry) deleteInterest(ctx context.Context, sessionID string, sent kv
 	revision := r.cache.FenceFor(epoch, sessionID)
 	held, _ := r.cache.Get(sessionID)
 	r.mu.RUnlock()
-	read, answered, err := bus.BoundedOn(ctx, kv, func() (bus.LeaderEntry, error) { return kv.DeleteAtRead(ctx, sessionID, sent) })
+	read, answered, err := bus.BoundedOn(ctx, kv, func() (bus.LeaderEntry, error) {
+		return kv.CountingSends(sent).DeleteAtRead(ctx, sessionID)
+	})
 	if !answered {
 		return fmt.Errorf("delete %s's interest record: %w", sessionID, err)
 	}

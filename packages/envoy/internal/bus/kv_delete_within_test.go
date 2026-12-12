@@ -169,7 +169,7 @@ func TestEveryDeleteOfDeleteAtAndDeleteAtReadGoesUnderItsCallersContext(t *testi
 			name:    "DeleteAt's first delete and its delete after a record the server wrote refused it",
 			deletes: 2,
 			call: func(ctx context.Context, kv KeyValue) error {
-				revision, err := kv.DeleteAt(ctx, "ses_copy", reported.Revision(), nil)
+				revision, err := kv.DeleteAt(ctx, "ses_copy", reported.Revision())
 				if err == nil && revision != copied {
 					return fmt.Errorf("DeleteAt(ses_copy) at the direct get's revision %d deleted at %d, want the copy's %d", reported.Revision(), revision, copied)
 				}
@@ -180,7 +180,7 @@ func TestEveryDeleteOfDeleteAtAndDeleteAtReadGoesUnderItsCallersContext(t *testi
 			name:    "DeleteAtRead's delete after a refused read",
 			deletes: 1,
 			call: func(ctx context.Context, kv KeyValue) error {
-				deleted, err := kv.DeleteAtRead(ctx, unreadable, nil)
+				deleted, err := kv.DeleteAtRead(ctx, unreadable)
 				if err == nil && (deleted.Kind != (LeaderEntry{}).Kind || deleted.Revision != 0 || deleted.Value != nil) {
 					return fmt.Errorf("DeleteAtRead of the %d-byte key answered %+v, want the zero LeaderEntry", len(unreadable), deleted)
 				}
