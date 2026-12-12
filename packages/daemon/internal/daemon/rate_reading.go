@@ -85,14 +85,13 @@ const rateReadingStarts = "github rate reading: reading the GitHub rate counters
 // procgroup.NoReaper: the daemon reaps no child it did not start. The Dispatch client records
 // none: its own 10 s bound on each request (dispatch's requestTimeout) ends a call before
 // http.DefaultTransport's 10 s handshake timer, which starts only once the connection is made,
-// could. Tests supply a recorder through tlsSettings instead of replacing this one.
+// could. A test replaces it.
 var tlsTimeouts = &tlstimeout.Recorder{Client: "legion", Stderr: os.Stderr, Start: procgroup.NoReaper}
 
-// tlsSettings are the TLS recorder and handshake bound for one client's transport. The zero
-// value records through tlsTimeouts over http.DefaultTransport, with its production 10 s bound.
-// A test supplies both values for its own clients; it never changes another daemon's settings.
+// tlsSettings is the handshake bound of one client's transport, which records each TLS handshake
+// timeout it meets through tlsTimeouts. The zero value is http.DefaultTransport with its
+// production 10 s bound; a test shortens the bound for its own clients.
 type tlsSettings struct {
-	timeouts       *tlstimeout.Recorder
 	handshakeBound time.Duration
 }
 
@@ -107,11 +106,7 @@ func (s tlsSettings) base() http.RoundTripper {
 }
 
 func (s tlsSettings) transport() http.RoundTripper {
-	recorder := s.timeouts
-	if recorder == nil {
-		recorder = tlsTimeouts
-	}
-	return tlstimeout.Transport(s.base(), recorder)
+	return tlstimeout.Transport(s.base(), tlsTimeouts)
 }
 
 // countingTokens is the daemon's own token manager for apps at the GitHub root githubAPI (empty is
