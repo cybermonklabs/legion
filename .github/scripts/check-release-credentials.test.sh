@@ -839,7 +839,7 @@ check "a Codex download that no names job checks and that waits for none: exits 
 check "names the Codex download step and claude_envoy_names at the step's if: line" \
   "$(contains "$out" "^::error::$RELEASE:$(line_of "$root/$RELEASE" "^        if: .*needs.claude_envoy_build.result == 'success' }}\$"): job 'packages_publish' step 'codex-envoy: Download the tarball' tests needs.claude_envoy_build.result == 'success' but not needs.claude_envoy_names.result == 'success'")"
 
-# probe <root> <step lines>: the reviewer's probe on packages_fixture. The step, its lines each
+# probe <root> <step lines>: packages_fixture with two steps added. The step, its lines each
 # newline-ended, goes before the Claude download, outside every chain; and a step of the Claude
 # chain, its if: reading the Claude publish step's outcome, publishes the Codex tarball from where
 # that step puts it.
@@ -849,7 +849,7 @@ probe() {
 }
 claude_waits_codex="job 'packages_publish' step 'claude-envoy: Download the tarball' tests needs.claude_envoy_build.result == 'success' but not needs.codex_envoy_names.result == 'success'"
 
-echo "case: the reviewer's probe: a step outside every chain downloads the Codex tarball before the Claude chain ends, and the Claude chain publishes it"
+echo "case: a step outside every chain downloads the Codex tarball before the Claude chain ends, and the Claude chain publishes it"
 root=$(packages_fixture packages-probe-download)
 probe "$root" $'      - name: Download the Codex tarball early\n        uses: actions/download-artifact@3d3c42e5aac5ba805825da76410c181273ba90b1\n        with:\n          name: codex-envoy-tarball\n          path: ${{ runner.temp }}/early-codex\n'
 run_check "$root"

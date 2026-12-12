@@ -22,7 +22,7 @@ from it anyway. Each build job's names jobs, between it and publish, check what 
 publish for private names with the deployment's term list, which no build job holds: the changelog
 entries publish writes into the release's body, claude_envoy_names the Claude plugin's packed build
 too, and codex_envoy_names the whole Codex tarball.
-A names job runs no dependency code, and publish runs a package's release only when its names job
+A names job runs no dependency code, and publish runs a package's release only when its names jobs
 succeeded. The publish job holds the credentials and runs no dependency code: only
 release-push.sh, git, gh, jq, sha256sum, npm (view, and publish of a handed tarball) and the
 pinned actions its steps use (actions/checkout, actions/setup-node, actions/download-artifact, actions/attest-build-provenance), with no cache restored (`cache-mode: none`) and the deploy key in the env
