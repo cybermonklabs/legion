@@ -166,7 +166,7 @@ jq -e -s 'length == 3 and all(.[]; type == "object" and .type == "authorized_use
 # its file is the stack's at the next generation: 1 after a stack file that writes none, as
 # dev-airlock.sh's does, and 5 after one at 4.
 status=0
-output="generation $(jq -c '.generation' "$work/k7/profiles.json")"
+output="generation $(jq -c '.generation' "$K7_CONSUMER_WORK_DIR/profiles.json")"
 label="k7's profiles file is at generation 1, the one after a stack file that writes no generation (generation 0)"
 check test "$output" = "generation 1"
 output="$(
@@ -188,7 +188,7 @@ printf '%s\n' "\$@" >"$work/ca-post"
 EOF
 chmod +x "$work/ca-bin/curl"
 status=0
-output="$(PATH="$work/ca-bin:$PATH" PROXY_CA_URL=http://ca.airlock.test K7_CONSUMER_WORK_DIR="$work/k7" k7_consumer_ca_policy 2>&1)" || status=$?
+output="$(PATH="$work/ca-bin:$PATH" PROXY_CA_URL=http://ca.airlock.test k7_consumer_ca_policy 2>&1)" || status=$?
 output="$status:$(grep -A1 -x -- '--data' "$work/ca-post" 2>/dev/null | tail -n 1 || true):$(tail -n 1 "$work/ca-post" 2>/dev/null || true)"
 label="k7_consumer_ca_policy posts the ca stand the names of k7's file's hosts, the stack's and the consumers'"
 check test "$output" = '0:{"names":["admin.googleapis.com","api.github.com","api.tailscale.com","cloudkms.googleapis.com","cloudresourcemanager.googleapis.com","github.com","oauth2.googleapis.com","s.airlock.test","slack.com","www.googleapis.com"]}:http://ca.airlock.test/policy'
