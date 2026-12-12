@@ -1,5 +1,5 @@
 diff --git a/packages/daemon/internal/intake/facts.go b/packages/daemon/internal/intake/facts.go
-index 157f33bf714ca5d6cc41c1a15de9d77291c272e5..ff8f1489de46d8304296c6cc751fb8724eef548f 100644
+index 4c6f6eefc6e68cec7796efe3172c45bd176165b7..1536c46bfeefc031f6e1651f7b575f57622bced7 100644
 --- a/packages/daemon/internal/intake/facts.go
 +++ b/packages/daemon/internal/intake/facts.go
 @@ -3694,6 +3694,7 @@ func ApplyFact(ctx context.Context, pool store.TxPool, source, eventID string, f
@@ -10,7 +10,7 @@ index 157f33bf714ca5d6cc41c1a15de9d77291c272e5..ff8f1489de46d8304296c6cc751fb872
  	if !pg.CommitScoped(ctx) {
  		ctx = readFact(ctx, pool, fact, handlers)
  	}
-@@ -3738,7 +3739,7 @@ func applyFact(ctx context.Context, pool store.TxPool, source, eventID string, f
+@@ -3734,7 +3735,7 @@ func applyFact(ctx context.Context, pool store.TxPool, source, eventID string, f
  			return err
  		}
  		result = applied
@@ -18,8 +18,8 @@ index 157f33bf714ca5d6cc41c1a15de9d77291c272e5..ff8f1489de46d8304296c6cc751fb872
 +		if err := noteSettle(ctx, func() error { return settle(ctx, tx) }); err != nil {
  			return err
  		}
- 		// A refused report of a production check leaves its event unmarked, so a report sent
-@@ -3789,7 +3790,9 @@ func OnCommitBeforeNextFact(ctx context.Context, fn func()) {
+ 
+@@ -3778,7 +3779,9 @@ func OnCommitBeforeNextFact(ctx context.Context, fn func()) {
  func ApplyHandlers(ctx context.Context, tx pgx.Tx, fact Fact, handlers []Handler) (Result, error) {
  	var result Result
  	for _, handler := range handlers {
@@ -134,29 +134,43 @@ index 0000000000000000000000000000000000000000..4c90997c5279df8e925231bb824f67ed
 +	return err
 +}
 diff --git a/packages/daemon/internal/store/fact_gate.go b/packages/daemon/internal/store/fact_gate.go
-index c03c43ac88729a04cdcb3f7e76e56ac76567e5a9..31774d40380ca38476e38a99c73e5793b2e98d0c 100644
+index f6b532a98fcb1469664bd8bbb404d5177f23164f..0d781ac4dce6805269a5801c20d6538b3bc97ea6 100644
 --- a/packages/daemon/internal/store/fact_gate.go
 +++ b/packages/daemon/internal/store/fact_gate.go
-@@ -66,7 +66,9 @@ func (p *Pool) FactGate(ctx context.Context, exclusive bool) (func(), error) {
- 				g.readers++
- 			}
- 			g.mu.Unlock()
-+			end := heldTurn(ctx)
- 			return sync.OnceFunc(func() {
-+				report := end()
- 				g.mu.Lock()
- 				if exclusive {
- 					g.writer = false
-@@ -75,6 +77,7 @@ func (p *Pool) FactGate(ctx context.Context, exclusive bool) (func(), error) {
- 				}
- 				g.notify()
- 				g.mu.Unlock()
-+				report()
- 			}), nil
- 		}
- 		if g.changed == nil {
+@@ -100,14 +100,14 @@ func (p *Pool) FactGate(ctx context.Context, exclusive bool) (func(), error) {
+ 	if len(g.queue) == 0 && g.fits(exclusive) {
+ 		g.hold(exclusive)
+ 		g.mu.Unlock()
+-		return g.releaser(exclusive), nil
++		return turnReleaser(ctx, g.releaser(exclusive)), nil
+ 	}
+ 	waiter := &gateWaiter{exclusive: exclusive, admitted: make(chan struct{})}
+ 	g.queue = append(g.queue, waiter)
+ 	g.mu.Unlock()
+ 	select {
+ 	case <-waiter.admitted:
+-		return g.releaser(exclusive), nil
++		return turnReleaser(ctx, g.releaser(exclusive)), nil
+ 	case <-ctx.Done():
+ 	}
+ 	g.mu.Lock()
+@@ -123,3 +123,14 @@ func (p *Pool) FactGate(ctx context.Context, exclusive bool) (func(), error) {
+ 	g.admit()
+ 	return nil, ctx.Err()
+ }
++
++// turnReleaser is release with the held turn reported (heldTurn): the turn ends before the gate is
++// left and is reported after.
++func turnReleaser(ctx context.Context, release func()) func() {
++	end := heldTurn(ctx)
++	return sync.OnceFunc(func() {
++		report := end()
++		release()
++		report()
++	})
++}
 diff --git a/packages/daemon/internal/store/scoped.go b/packages/daemon/internal/store/scoped.go
-index 7de48ce2e0f32948852a7c9c342201ecd4d30d28..0035a764844feee2b216236562b1424fa580b7fa 100644
+index 71bd6cfb70e9d410f3ee10a56eda66552601b703..107e596bb5a390d34b0efcbceee26d5fe31855e5 100644
 --- a/packages/daemon/internal/store/scoped.go
 +++ b/packages/daemon/internal/store/scoped.go
 @@ -4,6 +4,7 @@ import (
@@ -167,16 +181,16 @@ index 7de48ce2e0f32948852a7c9c342201ecd4d30d28..0035a764844feee2b216236562b1424f
  
  	"github.com/jackc/pgx/v5"
  
-@@ -67,7 +68,10 @@ func scopedAttempt(ctx context.Context, pool TxPool, scope treelock.Scope, write
- 	defer release()
- 	return pg.TransactRaw(ctx, pool, pgx.TxOptions{}, func(ctx context.Context, tx pgx.Tx) error {
- 		pg.OnCommitReleasing(ctx, release)
+@@ -77,7 +78,10 @@ func scopedWrite(what string, scope treelock.Scope, write func(context.Context,
+ 			pg.OnCommitReleasing(ctx, release)
+ 			treelock.HeldOf(ctx).MarkRunner()
+ 		}
 -		if err := treelock.Take(ctx, tx, scope); err != nil {
 +		began := time.Now()
 +		err := treelock.Take(ctx, tx, scope)
 +		noteBarrierWait(ctx, time.Since(began))
 +		if err != nil {
- 			return err
+ 			return fmt.Errorf("%s: %w", what, err)
  		}
  		return write(ctx, tx)
 diff --git a/packages/daemon/internal/store/turn_hold.go b/packages/daemon/internal/store/turn_hold.go

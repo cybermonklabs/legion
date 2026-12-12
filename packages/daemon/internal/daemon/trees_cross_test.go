@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log/slog"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -28,6 +29,75 @@ import (
 
 // crossWait bounds every wait of the cross-tree subtests.
 const crossWait = 30 * time.Second
+
+// waitsBehindTreeFacts holds testpg.Project's barrier in shared mode and the key of every tree the
+// store records, in a transaction of pool's own, as facts of every tree at once would hold them
+// (legion_take_trees), runs write on a goroutine of its own, and answers whether a transaction of
+// write's waited behind that holder's backend (pg_blocking_pids) within testpg.BarrierWaitBound.
+// Then it ends write's context and lets the keys go, and waits for write to return. A writer that
+// returned while the keys were held answers false.
+func waitsBehindTreeFacts(t *testing.T, pool store.TxPool, write func(context.Context) error) bool {
+	t.Helper()
+	ctx := context.Background()
+	holder, err := pool.BeginTx(ctx, pgx.TxOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	released := false
+	release := func() {
+		if !released {
+			released = true
+			_ = holder.Rollback(context.Background())
+		}
+	}
+	defer release()
+	var held []string
+	if err := holder.QueryRow(ctx, `select legion_take_trees($1, '{}'::text[], '{}'::text[],
+		(select coalesce(array_agg(distinct tree), array['TEST-1']) from issues), '{}'::text[], '{}'::int[], '{}'::text[], '{}'::text[], '{}'::text[])`,
+		testpg.Project).Scan(&held); err != nil {
+		t.Fatalf("hold every tree's key: %v", err)
+	}
+	var pid int32
+	if err := holder.QueryRow(ctx, `select pg_backend_pid()`).Scan(&pid); err != nil {
+		t.Fatal(err)
+	}
+	writing, cancel := context.WithCancel(ctx)
+	defer cancel()
+	done := make(chan error, 1)
+	go func() {
+		defer func() {
+			if p := recover(); p != nil {
+				done <- fmt.Errorf("panic: %v", p)
+			}
+		}()
+		done <- write(writing)
+	}()
+	deadline := time.Now().Add(testpg.BarrierWaitBound)
+	waited := false
+	for !waited && time.Now().Before(deadline) {
+		select {
+		case err := <-done:
+			t.Logf("the writer returned while every tree's key (%v) was held: %v", held, err)
+			return false
+		default:
+		}
+		if err := holder.QueryRow(ctx, `select exists (select from pg_locks where not granted and $1::int = any(pg_blocking_pids(pid)))`, pid).Scan(&waited); err != nil {
+			t.Fatalf("read the waits behind the tree keys: %v", err)
+		}
+		if !waited {
+			time.Sleep(10 * time.Millisecond)
+		}
+	}
+	cancel()
+	release()
+	select {
+	case err := <-done:
+		t.Logf("the writer answered, once its context ended and the keys were let go: %v", err)
+	case <-time.After(crossWait):
+		t.Fatal("the writer did not return once its context ended and the keys were let go")
+	}
+	return waited
+}
 
 // crossIssue is what the cross-tree subtests read of an issue's record.
 type crossIssue struct {
@@ -431,18 +501,17 @@ func TestCrossTreeOperationsStayCorrect(t *testing.T) {
 		}
 	})
 
-	// writers: each writer R3 names races a fact of the same tree: the fact holds tree TEST-1's
-	// key under the shared barrier, and the writer's transaction waits behind it, so the two
-	// never interleave and neither write is lost.
+	// writers: each writer R3 names races a fact of every tree the store records at once: facts
+	// that hold every tree's key under the shared barrier, and the writer's transaction waits
+	// behind them, so the two never interleave and neither write is lost. The one writer that
+	// takes no tree key, the record of a redelivered fact (recordDuplicate, treelock.None), writes
+	// no row of a tree, only the fact's mark, and returns while they are held.
 	for _, row := range writerRows {
 		t.Run("writers/"+row.name, func(t *testing.T) {
-			rig := newBarrierRig(t)
-			if row.setup != nil {
-				row.setup(t, rig)
-			}
-			fact := `select legion_take_trees($1, '{}'::text[], '{}'::text[], array['TEST-1'], '{}'::text[], '{}'::int[], '{}'::text[], '{}'::text[], '{}'::text[])`
-			if !waitsBehind(t, rig, fact, row.write) {
-				t.Errorf("%s did not wait for the fact of tree TEST-1", row.name)
+			pool, write := row.prepare(t)
+			waits := !strings.Contains(row.name, "(recordDuplicate)")
+			if got := waitsBehindTreeFacts(t, pool, write); got != waits {
+				t.Errorf("%s waited for the facts holding every tree's key: %t, want %t", row.name, got, waits)
 			}
 		})
 	}
