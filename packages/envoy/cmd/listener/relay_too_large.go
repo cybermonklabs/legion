@@ -228,7 +228,7 @@ func (m tooLargeMessage) notice(carried noticeTexts) (relayNoticeForm, error) {
 	}
 	notice := contracts.Envelope{
 		EventID:        m.noticeID,
-		Source:         "envoy",
+		Source:         "relay",
 		SourceEventID:  cmp.Or(payload.EventID, m.noticeID),
 		Topic:          payload.OriginalTopic,
 		DedupeKey:      relayNoticeDedupePrefix + m.noticeID,
@@ -237,9 +237,6 @@ func (m tooLargeMessage) notice(carried noticeTexts) (relayNoticeForm, error) {
 		Payload:        string(encoded),
 		TraceID:        cmp.Or(carried.traceID, m.noticeID),
 		Role:           carried.role,
-	}
-	if err := notice.Validate(); err != nil {
-		return relayNoticeForm{payload: payload}, fmt.Errorf("validate the too-large notice: %w", err)
 	}
 	data, err := json.Marshal(notice)
 	if err != nil {
