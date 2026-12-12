@@ -416,7 +416,11 @@ test("d4 CR-24 and CR-28: Referenced by stands under a settled ask's controls, a
       references.locator("svg"),
       `the settled ask at ${width} px: Referenced by draws its chevron`
     ).toHaveCount(1);
-    const reply = card.getByRole("button", { exact: true, name: "Reply" });
+    // The reply box's own send, which submits the box's form: Threads also draws a plain Reply
+    // under each reply's words, so the send is told from those by its submit type.
+    const reply = card
+      .getByRole("button", { exact: true, name: "Reply" })
+      .and(card.locator('[type="submit"]'));
     await expect(reply, `the settled ask at ${width} px: its reply box's Reply`).toBeVisible();
     const lastReply = card.locator("[data-reply]").last();
     const referencesBox = await references.boundingBox();
