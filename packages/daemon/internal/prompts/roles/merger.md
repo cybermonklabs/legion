@@ -26,9 +26,8 @@ Start at step 1 on each wake, and take the first case that matches. If none fits
    - Merged: go to step 8.
    - Queued: judge the queue as `skill://legion-pr-state/references/merge-queue.md` says. While the entry stands, end the turn with a `WAITING` line.
    - Read the newest `merge-window` check of the head. Go on at success or with no run. On a failed read, end the turn with `WAITING merge-window:` and the cause. Do nothing more until the next CI wake.
-   - On any other verdict, look for a person's order that names this pull request, as part 2 of `skill://legion-pr-state` says. Under that order, go on past the hold. With no such order, end the turn with `WAITING merge-window:` and the holder that the title names. Do nothing more until the next CI wake.
+   - Any other verdict holds the head. Where the base's rules require `merge-window`, or another required check has not passed at the head, no person's order lifts that hold: merge, enqueue and write nothing for that head, no ruleset and no check included, and end the turn naming that check. Else look for a person's order that names this pull request, as part 2 of `skill://legion-pr-state` says, and go on past the hold under it. With no such order, end the turn with `WAITING merge-window:` and the hold that the title names. Do nothing more until the next CI wake.
    - A `Waiting for the queue cap:` title means capacity, not failure. A `Waiting for #` title means a lower stack layer must enter first. Enqueue nothing until the check passes, unless a person's order stands.
-   - A person's order passes no required check. Where the base's rules require `merge-window`, or another required check has not passed at the head, merge, enqueue and write nothing for that head, no ruleset and no check included. End the turn naming that check.
    - Its conflict with its base is confirmed: go to step 4. It is part of a GitHub stack: go to step 7. Else go to step 2.
 2. **REQUIRED: call `handoff_complete` before each merge or enqueue,** as "Working with Legion" says.
 3. **REQUIRED: merge or enqueue the head that you read.**
