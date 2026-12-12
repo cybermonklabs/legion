@@ -8,6 +8,7 @@ go_library(
         "cases_exclusion.go",
         "cases_safety.go",
         "holddriver.go",
+        "ports.go",
         "probes.go",
         "stack.go",
     ],
@@ -66,6 +67,7 @@ go_test(
     srcs = [
         "bootstrap_test.go",
         "exclusion_test.go",
+        "ports_test.go",
         "unenforcing_replica_outcome_test.go",
         "unenforcing_replica_test.go",
         "verdicts_test.go",

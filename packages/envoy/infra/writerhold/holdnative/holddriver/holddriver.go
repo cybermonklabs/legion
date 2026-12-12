@@ -37,6 +37,7 @@ type driverConfig struct {
 	workDir     string
 	pgDSN       string
 	timeout     time.Duration
+	ports       *fixedPortAllocator
 }
 
 type serverSummary struct {
