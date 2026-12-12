@@ -179,10 +179,7 @@ func (e *Engine) takeBootLinks(ctx context.Context, tx pgx.Tx, fact intake.Daemo
 		if err != nil {
 			return err
 		}
-		if issue == nil || !InWorkflow(*issue) {
-			continue
-		}
-		if booted.Seq != 0 && booted.Seq < issue.LastDispatchSeq {
+		if !bootLinksTaken(issue, booted) {
 			continue
 		}
 		if _, err := e.takeLinks(ctx, tx, *issue, booted.Links, false); err != nil {
@@ -444,24 +441,11 @@ func (e *Engine) sweepMerged(ctx context.Context, tx pgx.Tx) error {
 		return err
 	}
 	for _, listed := range issues {
-		if !awaitsMerge(listed) {
-			continue
+		issue, pr, err := e.sweptMerge(ctx, tx, listed)
+		if err != nil {
+			return err
 		}
-		pr, err := e.store.MergePullRequestRow(ctx, tx, listed.Key)
-		if err != nil || pr == nil || pr.State != record.PullRequestMerged {
-			if err != nil {
-				return err
-			}
-			continue
-		}
-		issue, err := e.store.Issue(ctx, tx, listed.Key)
-		if err != nil || issue == nil || !awaitsMerge(*issue) {
-			if err != nil {
-				return err
-			}
-			continue
-		}
-		if pr.MergedIntoIssueBase {
+		if issue == nil {
 			continue
 		}
 		s, err := pullRequestScope(ctx, e.store, tx, *issue, *pr)
@@ -487,16 +471,53 @@ func (e *Engine) sweepMerged(ctx context.Context, tx pgx.Tx) error {
 	// each listed copy is the issue as it stands: no read again is needed.
 	for i := range issues {
 		issue := &issues[i]
-		if issue.Phase != phase.Verifying || issue.Merge.Complete() {
-			continue
-		}
-		pr, err := e.store.MergePullRequestRow(ctx, tx, issue.Key)
+		pr, completes, err := e.snapshotToComplete(ctx, tx, *issue)
 		if err != nil {
 			return err
+		}
+		if !completes {
+			continue
 		}
 		if err := e.completeSnapshotFromRow(ctx, tx, issue, pr); err != nil {
 			return err
 		}
 	}
 	return e.judgeEachVerifying(ctx, tx, issues)
+}
+
+// bootLinksTaken says whether the boot takes booted, the links it read of issue (takeBootLinks): an
+// issue the record holds in the workflow whose record has applied no Dispatch event newer than
+// the boot's read. A read with no sequence is taken.
+func bootLinksTaken(issue *record.Issue, booted intake.IssueLinks) bool {
+	return issue != nil && InWorkflow(*issue) && (booted.Seq == 0 || booted.Seq >= issue.LastDispatchSeq)
+}
+
+// sweptMerge is the merge in hand the boot's sweep takes of listed (sweepMerged), with the issue
+// read again, nil for none: an issue that awaits its merge, listed and as it stands now, whose
+// task that merges has its pull request merged (record.Store.MergePullRequestRow), and not into
+// another issue's branch. It writes nothing.
+func (e *Engine) sweptMerge(ctx context.Context, tx pgx.Tx, listed record.Issue) (*record.Issue, *record.PullRequest, error) {
+	if !awaitsMerge(listed) {
+		return nil, nil, nil
+	}
+	pr, err := e.store.MergePullRequestRow(ctx, tx, listed.Key)
+	if err != nil || pr == nil || pr.State != record.PullRequestMerged {
+		return nil, nil, err
+	}
+	issue, err := e.store.Issue(ctx, tx, listed.Key)
+	if err != nil || issue == nil || !awaitsMerge(*issue) || pr.MergedIntoIssueBase {
+		return nil, nil, err
+	}
+	return issue, pr, nil
+}
+
+// snapshotToComplete is the merged row the boot's sweep completes issue's merge snapshot from
+// (sweepMerged, completeSnapshotFromRow): the row of its task that merges, read only for an issue
+// in verifying whose snapshot is not complete (completes). It writes nothing.
+func (e *Engine) snapshotToComplete(ctx context.Context, tx pgx.Tx, issue record.Issue) (*record.PullRequest, bool, error) {
+	if issue.Phase != phase.Verifying || issue.Merge.Complete() {
+		return nil, false, nil
+	}
+	pr, err := e.store.MergePullRequestRow(ctx, tx, issue.Key)
+	return pr, err == nil, err
 }

@@ -30,22 +30,11 @@ func sameLink(link record.PullRequestLink) func(record.PullRequestLink) bool {
 
 // takeLinks writes links, the ones Dispatch shows, as issue's links, and answers whether the issue moved on.
 func (e *Engine) takeLinks(ctx context.Context, tx pgx.Tx, issue record.Issue, links []intake.PullRequestLink, queueReads bool) (bool, error) {
-	before, err := e.store.PullRequestLinksOf(ctx, tx, issue.Key)
+	change, err := e.linkChangeOf(ctx, tx, issue, links)
 	if err != nil {
 		return false, err
 	}
-	given := e.linksFor(issue, links)
-	removed, added := diffLinks(before, given)
-	var moved []record.PullRequestLink
-	for _, link := range added {
-		held, err := e.store.PullRequestLinkOf(ctx, tx, link.Repo, link.Number)
-		if err != nil {
-			return false, err
-		}
-		if held != nil {
-			moved = append(moved, *held)
-		}
-	}
+	before, given, removed, added, moved := change.before, change.given, change.removed, change.added, change.moved
 	if len(removed) > 0 || len(added) > 0 {
 		if err := e.store.ReplacePullRequestLinks(ctx, tx, issue.Key, given); err != nil {
 			return false, err
@@ -190,15 +179,11 @@ func linkedRow(ctx context.Context, store record.Store, renames ghrepo.Renames, 
 // issue's, not the pull request's. A link the daemon refused as a fork's or as another issue's held
 // no row of the issue, and its removal deletes nothing.
 func (e *Engine) linkRemoved(ctx context.Context, tx pgx.Tx, issue record.Issue, link record.PullRequestLink) error {
-	pr, err := linkedRow(ctx, e.store, e.cfg.RepositoryRenames, tx, link.Repo, link.Number)
-	if err != nil || pr == nil || pr.Issue != issue.Key {
+	pr, kept, err := e.removedLinkRow(ctx, tx, issue, link)
+	if err != nil || pr == nil {
 		return err
 	}
-	stored, err := e.store.Plan(ctx, tx, issue.Key, issue.Generation)
-	if err != nil {
-		return err
-	}
-	if stored.HoldsBranch(issue, pr.Repo, pr.Branch) {
+	if kept {
 		e.logOnCommit(ctx, "workflow: a removed link's pull request is on a task's branch, and stays in the issue's set",
 			"issue", issue.Key, "pullRequest", prName(pr.Repo, pr.Number), "branch", pr.Branch, "state", pr.State)
 		return nil
@@ -209,6 +194,64 @@ func (e *Engine) linkRemoved(ctx context.Context, tx pgx.Tx, issue record.Issue,
 	e.logOnCommit(ctx, "workflow: a removed link's pull request leaves the issue's set, and its row is deleted",
 		"issue", issue.Key, "pullRequest", prName(pr.Repo, pr.Number), "branch", pr.Branch, "state", pr.State)
 	return nil
+}
+
+// linkChange is what a take of the links Dispatch shows of an issue changes, read before anything
+// is written (linkChangeOf): the issue's links before, the links given in the issue's own spelling
+// (linksFor), those removed and those added (diffLinks), and each added link another issue held,
+// as that issue held it.
+type linkChange struct {
+	before, given, removed, added, moved []record.PullRequestLink
+}
+
+// changes says whether the take changes the issue's links at all.
+func (c linkChange) changes() bool { return len(c.removed) > 0 || len(c.added) > 0 }
+
+// linkChangeOf reads what takeLinks changes of issue's links given links, the ones Dispatch shows.
+// It writes nothing.
+func (e *Engine) linkChangeOf(ctx context.Context, tx pgx.Tx, issue record.Issue, links []intake.PullRequestLink) (linkChange, error) {
+	before, err := e.store.PullRequestLinksOf(ctx, tx, issue.Key)
+	if err != nil {
+		return linkChange{}, err
+	}
+	change := linkChange{before: before, given: e.linksFor(issue, links)}
+	change.removed, change.added = diffLinks(before, change.given)
+	for _, link := range change.added {
+		held, err := e.store.PullRequestLinkOf(ctx, tx, link.Repo, link.Number)
+		if err != nil {
+			return linkChange{}, err
+		}
+		if held != nil {
+			change.moved = append(change.moved, *held)
+		}
+	}
+	return change, nil
+}
+
+// removedLinkRow is the row of the pull request link names, a link issue lets go of
+// (linkRemoved), where the record holds it for issue, nil otherwise, and whether it stays in the
+// issue's set as the pull request of a branch a task holds (kept) rather than leaving it with its
+// link. It writes nothing.
+func (e *Engine) removedLinkRow(ctx context.Context, tx pgx.Tx, issue record.Issue, link record.PullRequestLink) (*record.PullRequest, bool, error) {
+	pr, err := linkedRow(ctx, e.store, e.cfg.RepositoryRenames, tx, link.Repo, link.Number)
+	if err != nil || pr == nil || pr.Issue != issue.Key {
+		return nil, false, err
+	}
+	stored, err := e.store.Plan(ctx, tx, issue.Key, issue.Generation)
+	if err != nil {
+		return nil, false, err
+	}
+	return pr, stored.HoldsBranch(issue, pr.Repo, pr.Branch), nil
+}
+
+// addedLinkOwner is the issue that holds pr, the row of the pull request a link issue has just
+// taken names (linkAdded), where that is another issue, which refuses the link; "" where the
+// record holds no row of it, whose read is owed, or holds it for issue.
+func addedLinkOwner(issue string, pr *record.PullRequest) string {
+	if pr == nil || pr.Issue == issue {
+		return ""
+	}
+	return pr.Issue
 }
 
 // linkAdded is link, a link of issue to a pull request that the record did not hold for issue
@@ -229,10 +272,11 @@ func (e *Engine) linkAdded(ctx context.Context, tx pgx.Tx, issue record.Issue, l
 		}
 		return nil
 	}
-	if pr.Issue == issue.Key {
+	owner := addedLinkOwner(issue.Key, pr)
+	if owner == "" {
 		return nil
 	}
-	return e.refuseLink(ctx, tx, issue, link, record.LinkRefusedOtherIssue, pr.Issue)
+	return e.refuseLink(ctx, tx, issue, link, record.LinkRefusedOtherIssue, owner)
 }
 
 // refuseLinkOfAnotherIssue refuses the link another issue holds to pr, a pull request the record
@@ -241,15 +285,27 @@ func (e *Engine) linkAdded(ctx context.Context, tx pgx.Tx, issue record.Issue, l
 // link of any other issue to it takes it into no set. A link of pr's own issue, a link already
 // refused, and no link refuse nothing.
 func (e *Engine) refuseLinkOfAnotherIssue(ctx context.Context, tx pgx.Tx, pr record.PullRequest) error {
-	link, err := e.linkOf(ctx, tx, pr.Repo, pr.Number)
-	if err != nil || link == nil || link.Issue == pr.Issue || link.Refused != "" {
-		return err
-	}
-	linking, err := e.store.Issue(ctx, tx, link.Issue)
-	if err != nil || linking == nil {
+	link, linking, err := e.linkOfAnotherIssue(ctx, tx, pr)
+	if err != nil || link == nil {
 		return err
 	}
 	return e.refuseLinkAsOf(ctx, tx, *linking, *link, pr.Issue)
+}
+
+// linkOfAnotherIssue is the link another issue holds, unrefused, to pr, a pull request the record
+// has just recorded for its own issue, with that linking issue's record, which refuses the link
+// (refuseLinkOfAnotherIssue); nil where no such link is held or its issue is not recorded. It
+// writes nothing.
+func (e *Engine) linkOfAnotherIssue(ctx context.Context, tx pgx.Tx, pr record.PullRequest) (*record.PullRequestLink, *record.Issue, error) {
+	link, err := e.linkOf(ctx, tx, pr.Repo, pr.Number)
+	if err != nil || link == nil || link.Issue == pr.Issue || link.Refused != "" {
+		return nil, nil, err
+	}
+	linking, err := e.store.Issue(ctx, tx, link.Issue)
+	if err != nil || linking == nil {
+		return nil, nil, err
+	}
+	return link, linking, nil
 }
 
 // refuseLinkAsOf refuses link, a link of issue to a pull request that is the issue keyed other's,
@@ -370,48 +426,33 @@ func (e *Engine) forkHead(head, base string) bool { return head == "" || !e.same
 // a row of its pull request (setHolds) and goes at the next clear. A row the record holds merged or
 // closed is read as every read reads it (linkReadOf).
 func (e *Engine) pullRequestLinkRead(ctx context.Context, tx pgx.Tx, fact intake.PullRequestLinkReadDone) (intake.Result, error) {
-	link, err := e.linkOf(ctx, tx, fact.Repo, fact.Number)
+	read, err := e.judgeLinkRead(ctx, tx, fact)
 	if err != nil {
 		return intake.Result{}, err
 	}
-	if link == nil || link.Issue != fact.Issue || link.Refused.OutOfSet() {
+	if !read.linked {
 		e.logOnCommit(ctx, "workflow: the read of a pull request its issue no longer takes as linked records nothing",
-			"issue", fact.Issue, "pullRequest", prName(fact.Repo, fact.Number), "link", link)
+			"issue", fact.Issue, "pullRequest", prName(fact.Repo, fact.Number), "link", read.link)
 		return intake.Result{}, nil
 	}
-	issue, err := e.store.Issue(ctx, tx, link.Issue)
-	if err != nil || issue == nil {
-		return intake.Result{}, err
+	issue, link := read.issue, read.link
+	if issue == nil {
+		return intake.Result{}, nil
 	}
 	name := prName(fact.Repo, fact.Number)
-	switch {
-	case fact.Unserved != "":
-		return intake.Result{}, e.refuseLink(ctx, tx, *issue, *link, record.LinkRefusedUnserved, fact.Unserved)
-	case fact.NotFound:
-		return intake.Result{}, e.refuseLink(ctx, tx, *issue, *link, record.LinkRefusedUnreadable, "GitHub answered 404")
-	case e.forkHead(fact.HeadRepo, fact.BaseRepo):
-		if err := e.refuseLink(ctx, tx, *issue, *link, record.LinkRefusedFork, fact.HeadRepo); err != nil {
+	switch read.refusal {
+	case record.LinkRefusedUnserved, record.LinkRefusedUnreadable:
+		return intake.Result{}, e.refuseLink(ctx, tx, *issue, *link, read.refusal, read.detail)
+	case record.LinkRefusedFork:
+		if err := e.refuseLink(ctx, tx, *issue, *link, record.LinkRefusedFork, read.detail); err != nil {
 			return intake.Result{}, err
 		}
 		_, err := e.judgeMergeWait(ctx, tx, issue.Key, nil, fmt.Sprintf("its link of %s is refused as a fork's", name))
 		return intake.Result{}, err
+	case record.LinkRefusedOtherIssue:
+		return intake.Result{}, e.refuseLinkAsOf(ctx, tx, *issue, *link, read.detail)
 	}
-	recorded, err := e.replacedPullRequest(ctx, tx, fact.Repo, fact.Number)
-	if err != nil {
-		return intake.Result{}, err
-	}
-	if recorded != nil && recorded.Issue != issue.Key {
-		return intake.Result{}, e.refuseLinkAsOf(ctx, tx, *issue, *link, recorded.Issue)
-	}
-	if recorded == nil {
-		owner, err := e.issueForBranch(ctx, tx, fact.BaseRepo, fact.Branch)
-		if err != nil {
-			return intake.Result{}, err
-		}
-		if owner != nil && owner.Key != issue.Key {
-			return intake.Result{}, e.refuseLinkAsOf(ctx, tx, *issue, *link, owner.Key)
-		}
-	}
+	recorded := read.recorded
 	if link.Refused != "" {
 		if err := e.store.SetPullRequestLinkRefused(ctx, tx, link.Repo, link.Number, ""); err != nil {
 			return intake.Result{}, err
@@ -441,25 +482,13 @@ func (e *Engine) pullRequestLinkRead(ctx context.Context, tx pgx.Tx, fact intake
 		return intake.Result{}, err
 	}
 	if recorded != nil {
-		if link.Refused != "" && recorded.State != record.PullRequestOpen && fact.State == recorded.State {
+		if refusalOnlyRead(*link, *recorded, fact) {
 			_, err := e.judgeMergeWait(ctx, tx, issue.Key, nil, fmt.Sprintf("its linked %s, held refused as %s, is read %s", name, link.Refused, recorded.State))
 			return intake.Result{}, err
 		}
 		return e.linkReadOf(ctx, tx, fact, *recorded)
 	}
-	// The row keeps GitHub's own spelling of the repository where the read showed it (the head's, in
-	// the repository itself), not the lowercased one Dispatch's link carries: GitHub intake hears a
-	// repository only a link names by the spelling its record keeps, and NATS matches Envoy's
-	// subjects case-sensitively (the daemon's heardRepositories).
-	spelled := fact.Repo
-	if fact.HeadRepo != "" && strings.EqualFold(fact.HeadRepo, fact.Repo) {
-		spelled = fact.HeadRepo
-	}
-	pr := record.PullRequest{Issue: issue.Key, Repo: spelled, Number: fact.Number, Branch: fact.Branch, Base: fact.Base, HeadSHA: fact.HeadSHA,
-		HeadUpdatedAt: fact.UpdatedAt, Failing: []string{}, State: fact.State}
-	if fact.State == record.PullRequestMerged {
-		pr.State = record.PullRequestOpen
-	}
+	pr := linkReadRow(*issue, fact)
 	if err := e.putPullRequest(ctx, tx, pr); err != nil {
 		return intake.Result{}, err
 	}
@@ -470,6 +499,95 @@ func (e *Engine) pullRequestLinkRead(ctx context.Context, tx pgx.Tx, fact intake
 	}
 	_, err = e.judgeMergeWait(ctx, tx, issue.Key, nil, fmt.Sprintf("its linked %s is read %s", name, pr.State))
 	return intake.Result{}, err
+}
+
+// linkReading is what the read of a linked pull request decides before it writes anything
+// (judgeLinkRead): the link the read names, whether the read's issue still takes it as linked
+// (linked), the record of that issue, nil for none, the refusal the read holds the link at with its
+// detail ("" for none), and the row the record holds of the pull request (replacedPullRequest),
+// read only past the refusals that need none.
+type linkReading struct {
+	link     *record.PullRequestLink
+	linked   bool
+	issue    *record.Issue
+	refusal  record.LinkRefusal
+	detail   string
+	recorded *record.PullRequest
+}
+
+// judgeLinkRead decides fact as pullRequestLinkRead takes it, before it writes anything: a read of
+// a link its issue no longer holds, or holds out of its set, records nothing; a read that found no
+// pull request holds the link unserved (with the App that is missing) or unreadable; a head in a
+// fork, or in a fork GitHub no longer has, holds it a fork's; and a pull request the record holds
+// for another issue, or holds no row of and that stands on a branch a task of another issue holds,
+// holds it that issue's. It writes and logs nothing.
+func (e *Engine) judgeLinkRead(ctx context.Context, tx pgx.Tx, fact intake.PullRequestLinkReadDone) (linkReading, error) {
+	link, err := e.linkOf(ctx, tx, fact.Repo, fact.Number)
+	if err != nil {
+		return linkReading{}, err
+	}
+	read := linkReading{link: link, linked: link != nil && link.Issue == fact.Issue && !link.Refused.OutOfSet()}
+	if !read.linked {
+		return read, nil
+	}
+	if read.issue, err = e.store.Issue(ctx, tx, link.Issue); err != nil || read.issue == nil {
+		return read, err
+	}
+	switch {
+	case fact.Unserved != "":
+		read.refusal, read.detail = record.LinkRefusedUnserved, fact.Unserved
+		return read, nil
+	case fact.NotFound:
+		read.refusal, read.detail = record.LinkRefusedUnreadable, "GitHub answered 404"
+		return read, nil
+	case e.forkHead(fact.HeadRepo, fact.BaseRepo):
+		read.refusal, read.detail = record.LinkRefusedFork, fact.HeadRepo
+		return read, nil
+	}
+	if read.recorded, err = e.replacedPullRequest(ctx, tx, fact.Repo, fact.Number); err != nil {
+		return read, err
+	}
+	if read.recorded != nil {
+		if read.recorded.Issue != read.issue.Key {
+			read.refusal, read.detail = record.LinkRefusedOtherIssue, read.recorded.Issue
+		}
+		return read, nil
+	}
+	owner, err := e.issueForBranch(ctx, tx, fact.BaseRepo, fact.Branch)
+	if err != nil {
+		return read, err
+	}
+	if owner != nil && owner.Key != read.issue.Key {
+		read.refusal, read.detail = record.LinkRefusedOtherIssue, owner.Key
+	}
+	return read, nil
+}
+
+// refusalOnlyRead says whether fact, the read of link, finds recorded, the record's row of its pull
+// request, merged or closed as the record holds it while the link was held refused: the read takes
+// the refusal back and records nothing more, and the wait of the issue's merge is judged again.
+func refusalOnlyRead(link record.PullRequestLink, recorded record.PullRequest, fact intake.PullRequestLinkReadDone) bool {
+	return link.Refused != "" && recorded.State != record.PullRequestOpen && fact.State == recorded.State
+}
+
+// linkReadRow is the row the read fact records of a pull request issue links that the record holds
+// no row of (pullRequestLinkRead), at the state, head, branch and base GitHub showed; one GitHub
+// shows merged is written open at its head, and its merge then applies through the merge's own
+// handler (linkReadOf). The row keeps GitHub's own spelling of the repository where the read showed
+// it (the head's, in the repository itself), not the lowercased one Dispatch's link carries:
+// GitHub intake hears a repository only a link names by the spelling its record keeps, and NATS
+// matches Envoy's subjects case-sensitively (the daemon's heardRepositories).
+func linkReadRow(issue record.Issue, fact intake.PullRequestLinkReadDone) record.PullRequest {
+	spelled := fact.Repo
+	if fact.HeadRepo != "" && strings.EqualFold(fact.HeadRepo, fact.Repo) {
+		spelled = fact.HeadRepo
+	}
+	pr := record.PullRequest{Issue: issue.Key, Repo: spelled, Number: fact.Number, Branch: fact.Branch, Base: fact.Base, HeadSHA: fact.HeadSHA,
+		HeadUpdatedAt: fact.UpdatedAt, Failing: []string{}, State: fact.State}
+	if fact.State == record.PullRequestMerged {
+		pr.State = record.PullRequestOpen
+	}
+	return pr
 }
 
 // earlierRunCause says why fact, a read of link, a link of issue that the issue takes as linked,
@@ -563,20 +681,38 @@ func (e *Engine) ownOfRow(ctx context.Context, tx pgx.Tx, issue record.Issue, pr
 // moved while the pull request stayed open (pullRequestSynchronized). A read that shows what the
 // record holds applies nothing.
 func (e *Engine) linkReadOf(ctx context.Context, tx pgx.Tx, fact intake.PullRequestLinkReadDone, recorded record.PullRequest) (intake.Result, error) {
-	switch {
-	case fact.State == record.PullRequestMerged && recorded.State != record.PullRequestMerged:
-		return e.merged(ctx, tx, intake.PullRequestMerged{Repo: recorded.Repo, Number: recorded.Number, Base: fact.Base,
-			MergeSHA: fact.MergeSHA, HeadSHA: fact.HeadSHA, MergedAt: fact.MergedAt})
-	case fact.State == record.PullRequestClosed && recorded.State == record.PullRequestOpen:
-		return e.closed(ctx, tx, intake.PullRequestClosed{Repo: recorded.Repo, Number: recorded.Number, HeadSHA: fact.HeadSHA, UpdatedAt: fact.UpdatedAt})
-	case fact.State == record.PullRequestOpen && recorded.State == record.PullRequestClosed:
-		return e.pullRequestOpened(ctx, tx, intake.PullRequestOpened{Repo: recorded.Repo, Number: recorded.Number, Branch: fact.Branch, Base: fact.Base,
-			HeadSHA: fact.HeadSHA, URL: fact.URL, UpdatedAt: fact.UpdatedAt, Reopened: true})
-	case fact.State == record.PullRequestOpen && recorded.State == record.PullRequestOpen && fact.HeadSHA != recorded.HeadSHA:
-		return e.pullRequestSynchronized(ctx, tx, intake.PullRequestSynchronized{Repo: recorded.Repo, Number: recorded.Number, Branch: fact.Branch,
-			Base: fact.Base, HeadSHA: fact.HeadSHA, UpdatedAt: fact.UpdatedAt})
+	switch change := linkReadChange(fact, recorded).(type) {
+	case intake.PullRequestMerged:
+		return e.merged(ctx, tx, change)
+	case intake.PullRequestClosed:
+		return e.closed(ctx, tx, change)
+	case intake.PullRequestOpened:
+		return e.pullRequestOpened(ctx, tx, change)
+	case intake.PullRequestSynchronized:
+		return e.pullRequestSynchronized(ctx, tx, change)
 	}
 	return intake.Result{}, nil
+}
+
+// linkReadChange is the one webhook fact of GitHub's that brings recorded, the record's row of a
+// linked pull request, to what fact, the read of its link, showed (linkReadOf): a merge, a close
+// without one, a reopen, or a head that moved while the pull request stayed open; nil where the
+// read shows what the record holds.
+func linkReadChange(fact intake.PullRequestLinkReadDone, recorded record.PullRequest) intake.Fact {
+	switch {
+	case fact.State == record.PullRequestMerged && recorded.State != record.PullRequestMerged:
+		return intake.PullRequestMerged{Repo: recorded.Repo, Number: recorded.Number, Base: fact.Base,
+			MergeSHA: fact.MergeSHA, HeadSHA: fact.HeadSHA, MergedAt: fact.MergedAt}
+	case fact.State == record.PullRequestClosed && recorded.State == record.PullRequestOpen:
+		return intake.PullRequestClosed{Repo: recorded.Repo, Number: recorded.Number, HeadSHA: fact.HeadSHA, UpdatedAt: fact.UpdatedAt}
+	case fact.State == record.PullRequestOpen && recorded.State == record.PullRequestClosed:
+		return intake.PullRequestOpened{Repo: recorded.Repo, Number: recorded.Number, Branch: fact.Branch, Base: fact.Base,
+			HeadSHA: fact.HeadSHA, URL: fact.URL, UpdatedAt: fact.UpdatedAt, Reopened: true}
+	case fact.State == record.PullRequestOpen && recorded.State == record.PullRequestOpen && fact.HeadSHA != recorded.HeadSHA:
+		return intake.PullRequestSynchronized{Repo: recorded.Repo, Number: recorded.Number, Branch: fact.Branch,
+			Base: fact.Base, HeadSHA: fact.HeadSHA, UpdatedAt: fact.UpdatedAt}
+	}
+	return nil
 }
 
 // mergedNotOwn is the merge of pr, a pull request that is not the issue's own (merged): another
@@ -594,13 +730,11 @@ func (e *Engine) linkReadOf(ctx context.Context, tx pgx.Tx, fact intake.PullRequ
 // openChecksInVerifying). Where the issue waits in verifying already, the judge writes pr's merge
 // as the snapshot where GitHub made it after the snapshot's, and the issue enters verifying again
 // at it (judgeVerifyingSet); either way pr's check opens at a later read in verifying or at the
-// leave, beside the checks that stand. A pull request that is neither linked nor on a branch held
-// by the issue is none of its set, and its merge tells nobody.
+// leave, beside the checks that stand. merged calls it only for a pull request of the issue's set
+// (mergeRouteOf, mergeOfSet): one that is neither linked nor on a branch held by the issue is none
+// of its set, and its merge tells nobody.
 func (e *Engine) mergedNotOwn(ctx context.Context, tx pgx.Tx, s TaskScope, pr *record.PullRequest, prior record.PullRequest) error {
 	issue := s.issue
-	if !pr.Linked && !s.plan.HoldsBranch(issue, pr.Repo, pr.Branch) {
-		return nil
-	}
 	name := prName(pr.Repo, pr.Number)
 	if err := e.notice(ctx, tx, issue.Key, record.Notice{Kind: "pr-merged", Role: claim.RoleArchitect,
 		Reason: fmt.Sprintf("pull request %s merged while %s was in %s; it is no task's own pull request of %s, so its merge moves no task", name, issue.Key,

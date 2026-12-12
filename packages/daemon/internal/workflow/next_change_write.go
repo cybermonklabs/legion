@@ -67,30 +67,23 @@ import (
 // It deletes no identity and moves no match: a match is kept on it (record.Store.MatchStatusWrite),
 // so the outbox's retry of a request whose reply was lost still finds its write landed.
 func (e *Engine) ownNextChangeWrite(ctx context.Context, tx pgx.Tx, issue record.Issue, fact intake.DispatchIssue) (bool, error) {
-	if fact.WriteID == "" {
-		return false, nil
-	}
-	id, err := e.store.StatusWriteByID(ctx, tx, fact.WriteID)
+	write, err := e.ownWriteOf(ctx, tx, issue, fact)
 	if err != nil {
 		return false, err
 	}
-	applied := issue.Outdates(record.EventSeq, fact.Seq)
-	if id == nil || id.Issue != issue.Key {
-		if applied {
-			store.OnCommit(ctx, func() {
-				e.log.Debug("workflow: an applied event of a next change's own todo write whose identity the daemon no longer keeps moves nothing",
-					"issue", issue.Key, "write", fact.WriteID, "seq", fact.Seq, "recorded", issue.LastDispatchSeq)
-			})
-			return true, nil
-		}
+	switch write.row {
+	case ownWriteRetired:
+		store.OnCommit(ctx, func() {
+			e.log.Debug("workflow: an applied event of a next change's own todo write whose identity the daemon no longer keeps moves nothing",
+				"issue", issue.Key, "write", fact.WriteID, "seq", fact.Seq, "recorded", issue.LastDispatchSeq)
+		})
+	case ownWriteUnknown:
 		if fact.Type != "" {
 			e.warnOnCommit(ctx, "workflow: the event of a next change's own todo write names a write the daemon keeps no identity of; it acts as any todo",
 				"issue", issue.Key, "write", fact.WriteID, "seq", fact.Seq, "status", issue.Status)
 		}
-		return false, nil
-	}
-	switch {
-	case id.MatchedSeq == 0 && !applied:
+	case ownWriteFirst:
+		id := write.id
 		if err := e.recordOwnWrite(ctx, tx, issue, fact); err != nil {
 			return false, err
 		}
@@ -99,21 +92,90 @@ func (e *Engine) ownNextChangeWrite(ctx context.Context, tx pgx.Tx, issue record
 		}
 		e.logOnCommit(ctx, "workflow: the status of a next change's own todo write causes no status reaction", "issue", issue.Key, "write", id.WriteID,
 			"seq", fact.Seq, "write_seq", fact.WriteSeq)
-		return true, nil
-	case id.MatchedSeq != 0 && fact.WriteSeq == id.MatchedSeq:
-		if applied {
-			return true, nil
+	case ownWriteMatched:
+		if write.applied {
+			break
 		}
+		id := write.id
 		if err := e.recordOwnWrite(ctx, tx, issue, fact); err != nil {
 			return false, err
 		}
 		e.logOnCommit(ctx, "workflow: the status of a listing of a next change's own todo write past its matched event causes no status reaction",
 			"issue", issue.Key, "write", id.WriteID, "seq", fact.Seq, "matched_seq", id.MatchedSeq)
-		return true, nil
+	case ownWriteElsewhere:
+		id := write.id
+		e.warnOnCommit(ctx, "workflow: a fact carries the UUID of a next change's own todo write and is not that write's matched event; it acts as a fact with no write id",
+			"issue", issue.Key, "write", id.WriteID, "matched_seq", id.MatchedSeq, "write_seq", fact.WriteSeq, "seq", fact.Seq, "status", issue.Status)
 	}
-	e.warnOnCommit(ctx, "workflow: a fact carries the UUID of a next change's own todo write and is not that write's matched event; it acts as a fact with no write id",
-		"issue", issue.Key, "write", id.WriteID, "matched_seq", id.MatchedSeq, "write_seq", fact.WriteSeq, "seq", fact.Seq, "status", issue.Status)
-	return false, nil
+	return write.consumed(), nil
+}
+
+// ownWriteRow is the row of ownNextChangeWrite's table a fact takes.
+type ownWriteRow uint8
+
+const (
+	// ownWriteNone is row 1: no write id.
+	ownWriteNone ownWriteRow = iota
+	// ownWriteFirst is row 2: the identity of this issue, not yet matched, and an observation the
+	// record has not applied.
+	ownWriteFirst
+	// ownWriteMatched is row 3: the identity of this issue, matched at the fact's WriteSeq.
+	ownWriteMatched
+	// ownWriteRetired is row 4: no identity of this issue, and an observation the record has
+	// applied.
+	ownWriteRetired
+	// ownWriteUnknown is row 5 with no identity of this issue and an observation the record has not
+	// applied.
+	ownWriteUnknown
+	// ownWriteElsewhere is row 5 with the identity of this issue, matched at another sequence than
+	// the fact's WriteSeq, or not yet matched with an observation the record has applied.
+	ownWriteElsewhere
+)
+
+// ownWrite is the row of ownNextChangeWrite's table fact takes on issue (ownWriteOf), with the
+// identity its write id names and whether the record has applied its observation.
+type ownWrite struct {
+	row     ownWriteRow
+	id      *record.StatusWriteID
+	applied bool
+}
+
+// consumed says whether the row consumes the fact, so dispatchIssue does nothing more with it.
+func (w ownWrite) consumed() bool {
+	return w.row == ownWriteFirst || w.row == ownWriteMatched || w.row == ownWriteRetired
+}
+
+// records says whether the row records the fact's observation with the record's status kept
+// (recordOwnWrite).
+func (w ownWrite) records() bool {
+	return w.row == ownWriteFirst || w.row == ownWriteMatched && !w.applied
+}
+
+// ownWriteOf is the row of ownNextChangeWrite's table fact takes on issue, as the record reads in
+// this transaction. It writes and logs nothing.
+func (e *Engine) ownWriteOf(ctx context.Context, tx pgx.Tx, issue record.Issue, fact intake.DispatchIssue) (ownWrite, error) {
+	if fact.WriteID == "" {
+		return ownWrite{}, nil
+	}
+	id, err := e.store.StatusWriteByID(ctx, tx, fact.WriteID)
+	if err != nil {
+		return ownWrite{}, err
+	}
+	write := ownWrite{id: id, applied: issue.Outdates(record.EventSeq, fact.Seq)}
+	switch {
+	case id == nil || id.Issue != issue.Key:
+		write.row = ownWriteUnknown
+		if write.applied {
+			write.row = ownWriteRetired
+		}
+	case id.MatchedSeq == 0 && !write.applied:
+		write.row = ownWriteFirst
+	case id.MatchedSeq != 0 && fact.WriteSeq == id.MatchedSeq:
+		write.row = ownWriteMatched
+	default:
+		write.row = ownWriteElsewhere
+	}
+	return write, nil
 }
 
 // recordOwnWrite records fact, an observation of the status of a next change's own todo write the

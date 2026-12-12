@@ -92,6 +92,63 @@ func carriedOr[T any](value Carried[T], none T) T {
 	return none
 }
 
+// DispatchIssuesTaking reads DispatchIssuesOf's rows of keys, then the status sequence of each row
+// a reading names in one more statement, and takes each reading over its row behind the status
+// fence PutDispatchIssue's statement keeps (status_seq = 0 or status_seq < the reading's sequence).
+// The row's own sequence is the highest of every value's, so it cannot stand in for the status's.
+func (s *Postgres) DispatchIssuesTaking(ctx context.Context, tx pgx.Tx, keys []string, readings []StatusReading) ([]DispatchIssueRow, error) {
+	mirrored, err := s.DispatchIssuesOf(ctx, tx, keys)
+	if err != nil {
+		return nil, err
+	}
+	taken := make([]string, 0, len(readings))
+	for _, reading := range readings {
+		if reading.Seq > 0 {
+			taken = append(taken, reading.Key)
+		}
+	}
+	if len(taken) == 0 {
+		return mirrored, nil
+	}
+	rows, err := tx.Query(ctx, `select key, status_seq from dispatch_issues where key = any($1::text[])`, taken)
+	if err != nil {
+		return nil, fmt.Errorf("read the status sequences of the Dispatch mirror of %v: %w", taken, err)
+	}
+	defer rows.Close()
+	statusSeqs := make(map[string]int64, len(taken))
+	for rows.Next() {
+		var key string
+		var seq int64
+		if err := rows.Scan(&key, &seq); err != nil {
+			return nil, fmt.Errorf("read the status sequences of the Dispatch mirror of %v: %w", taken, err)
+		}
+		statusSeqs[key] = seq
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("read the status sequences of the Dispatch mirror of %v: %w", taken, err)
+	}
+	index := make(map[string]int, len(mirrored))
+	for at, row := range mirrored {
+		index[row.Key] = at
+	}
+	for _, reading := range readings {
+		if reading.Seq <= 0 {
+			continue
+		}
+		at, found := index[reading.Key]
+		if !found {
+			at = len(mirrored)
+			index[reading.Key] = at
+			mirrored = append(mirrored, DispatchIssueRow{Key: reading.Key})
+		}
+		if held := statusSeqs[reading.Key]; held == 0 || held < reading.Seq {
+			mirrored[at].Status = reading.Status
+		}
+		mirrored[at].Seq = max(mirrored[at].Seq, reading.Seq)
+	}
+	return mirrored, nil
+}
+
 func (s *Postgres) TakeDispatchRefill(ctx context.Context, tx pgx.Tx, project string) ([]string, bool, error) {
 	tag, err := tx.Exec(ctx, `update dispatch_issue_refills set refilled_at = now()
 		where project = $1 and refilled_at is null`, project)

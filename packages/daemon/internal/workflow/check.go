@@ -589,45 +589,11 @@ func boundText(bound time.Duration) string {
 // away and left the check to close as not run. A report refused here leaves its event unmarked, so
 // the agent's next send of it applies (intake's ApplyFact).
 func (e *Engine) checkReported(ctx context.Context, tx pgx.Tx, fact intake.CheckReport) (intake.Result, error) {
-	check, err := e.checkNamedOrNewest(ctx, tx, fact.Issue, fact.OpenedAt)
-	if err != nil {
-		return intake.Result{}, err
+	check, outcome, refusal, err := e.reportedLook(ctx, tx, fact)
+	if err != nil || check == nil {
+		return refusal, err
 	}
-	if check == nil || !check.Open() {
-		message := fmt.Sprintf("%s has no open production check at the opening named by this report; this report changed nothing", fact.Issue)
-		newest, err := e.store.NewestOpenProductionCheck(ctx, tx, fact.Issue)
-		if err != nil {
-			return intake.Result{}, err
-		}
-		if newest != nil {
-			message += ". " + intake.AnotherCheckOpen(newest.Looks)
-		}
-		return refused("CHECK_NOT_OPEN", message), nil
-	}
-	if fact.Look != check.Looks {
-		return refused("CHECK_LOOK_NOT_OPEN", fmt.Sprintf("Look %d of %s's production check is not the current look. The current look of the check is look %d. This report changed nothing. %s",
-			fact.Look, fact.Issue, check.Looks, intake.LookIDRule)), nil
-	}
-	var outcome record.CheckOutcome
-	switch fact.Verdict {
-	case "pass":
-		outcome = record.CheckRecorded
-	case "fail":
-		outcome = record.CheckDefect
-	case "pending":
-	default:
-		return refused("CHECK_VERDICT_REQUIRED", fmt.Sprintf("a production check report names a verdict of pass, pending or fail, not %q; this report changed nothing", fact.Verdict)), nil
-	}
-	check.LookOpen, check.FailedLooks = false, 0
-	if outcome == "" {
-		var wake time.Time
-		if fact.WakeAt == nil {
-			wake = e.lookRetry()
-		} else {
-			wake = *fact.WakeAt
-		}
-		check.WakeAt = e.clampWake(*check, wake)
-	}
+	e.reportLook(check, outcome, fact.WakeAt)
 	if err := e.store.PutProductionCheck(ctx, tx, *check); err != nil {
 		return intake.Result{}, err
 	}
@@ -654,6 +620,59 @@ func (e *Engine) checkReported(ctx context.Context, tx pgx.Tx, fact intake.Check
 		}
 	}
 	return intake.Result{}, e.checkClosed(ctx, tx, check, outcome)
+}
+
+// reportedLook is the open check whose current look a report of fact reports, and the outcome its
+// verdict closes the check with, "" for pending (checkReported). A report of no open check at the
+// opening it names, of a look the check has left, or of no verdict answers the refusal it is
+// answered, and no check. It writes nothing.
+func (e *Engine) reportedLook(ctx context.Context, tx pgx.Tx, fact intake.CheckReport) (*record.ProductionCheck, record.CheckOutcome, intake.Result, error) {
+	check, err := e.checkNamedOrNewest(ctx, tx, fact.Issue, fact.OpenedAt)
+	if err != nil {
+		return nil, "", intake.Result{}, err
+	}
+	if check == nil || !check.Open() {
+		message := fmt.Sprintf("%s has no open production check at the opening named by this report; this report changed nothing", fact.Issue)
+		newest, err := e.store.NewestOpenProductionCheck(ctx, tx, fact.Issue)
+		if err != nil {
+			return nil, "", intake.Result{}, err
+		}
+		if newest != nil {
+			message += ". " + intake.AnotherCheckOpen(newest.Looks)
+		}
+		return nil, "", refused("CHECK_NOT_OPEN", message), nil
+	}
+	if fact.Look != check.Looks {
+		return nil, "", refused("CHECK_LOOK_NOT_OPEN", fmt.Sprintf("Look %d of %s's production check is not the current look. The current look of the check is look %d. This report changed nothing. %s",
+			fact.Look, fact.Issue, check.Looks, intake.LookIDRule)), nil
+	}
+	switch fact.Verdict {
+	case "pass":
+		return check, record.CheckRecorded, intake.Result{}, nil
+	case "fail":
+		return check, record.CheckDefect, intake.Result{}, nil
+	case "pending":
+		return check, "", intake.Result{}, nil
+	}
+	return nil, "", refused("CHECK_VERDICT_REQUIRED", fmt.Sprintf("a production check report names a verdict of pass, pending or fail, not %q; this report changed nothing", fact.Verdict)), nil
+}
+
+// reportLook ends check's look as a report of it leaves it, before the report closes the check
+// with outcome or, for a pending ("" outcome), names its next look: the look closed, the run of
+// failed looks ended, and a pending's next look at wakeAt, the time it names, or a look bound out
+// where it names none (lookRetry), clamped (clampWake).
+func (e *Engine) reportLook(check *record.ProductionCheck, outcome record.CheckOutcome, wakeAt *time.Time) {
+	check.LookOpen, check.FailedLooks = false, 0
+	if outcome != "" {
+		return
+	}
+	var wake time.Time
+	if wakeAt == nil {
+		wake = e.lookRetry()
+	} else {
+		wake = *wakeAt
+	}
+	check.WakeAt = e.clampWake(*check, wake)
 }
 
 // judgeCheckIssue judges the close of the check's issue where it waits in verifying (judgeClose),
@@ -699,8 +718,7 @@ func (e *Engine) productionFail(ctx context.Context, tx pgx.Tx, check *record.Pr
 // for a look before the last. The close of an issue that waits in verifying is judged again
 // (judgeCheckIssue), as after a pending report, so its stored wait shows that next look at once.
 func (e *Engine) endLook(ctx context.Context, tx pgx.Tx, check *record.ProductionCheck, cause string, at time.Time) error {
-	check.LookOpen = false
-	check.WakeAt = e.clampWake(*check, at)
+	e.endedLook(check, at)
 	if err := e.store.PutProductionCheck(ctx, tx, *check); err != nil {
 		return err
 	}
@@ -717,14 +735,30 @@ func (e *Engine) endLook(ctx context.Context, tx pgx.Tx, check *record.Productio
 	return e.judgeCheckIssue(ctx, tx, check.Issue)
 }
 
+// endedLook is check as the end of its open look with no report leaves it before anything is
+// written (endLook): the look closed and the next look named at at, clamped (clampWake).
+func (e *Engine) endedLook(check *record.ProductionCheck, at time.Time) {
+	check.LookOpen = false
+	check.WakeAt = e.clampWake(*check, at)
+}
+
 // endFailedLook ends the open look whose checking role's claim failed in it (endLook) and counts
 // it a failed look (record.ProductionCheck.FailedLooks), so the next look is named the backoff out
 // (failedLookRetry) rather than a look bound: the circuit breaker's open state, after which that
 // look retries the claim with one attempt left of the budget its failure spent (the daemon's
 // outbox, supervise.RequestRetry.OneAttemptLeft).
 func (e *Engine) endFailedLook(ctx context.Context, tx pgx.Tx, check *record.ProductionCheck) error {
+	at := e.lookFailure(check)
+	return e.endLook(ctx, tx, check, failedLookCause(check.FailedLooks), at)
+}
+
+// lookFailure counts a failure of check's checking role's claim a failed look more in a row
+// (record.ProductionCheck.FailedLooks), and is when the look after it is due (failedLookRetry):
+// what an open look ends with (endFailedLook), and what a failure between looks moves the wake to
+// where it falls later (failBetweenLooks).
+func (e *Engine) lookFailure(check *record.ProductionCheck) time.Time {
 	check.FailedLooks++
-	return e.endLook(ctx, tx, check, failedLookCause(check.FailedLooks), e.failedLookRetry(*check))
+	return e.failedLookRetry(*check)
 }
 
 // failedLookCause is the cause a look whose checking role's claim failed ends with, the failedth
@@ -767,11 +801,7 @@ func (e *Engine) failedLookRetry(check record.ProductionCheck) time.Time {
 // moved wake has the close of an issue in verifying judged again (judgeCheckIssue), so its stored
 // wait shows the moved look at once.
 func (e *Engine) failedBetweenLooks(ctx context.Context, tx pgx.Tx, check *record.ProductionCheck) error {
-	check.FailedLooks++
-	moved := false
-	if at := e.failedLookRetry(*check); check.WakeAt != nil && at.After(*check.WakeAt) {
-		check.WakeAt, moved = e.clampWake(*check, at), true
-	}
+	moved := e.failBetweenLooks(check)
 	if err := e.store.PutProductionCheck(ctx, tx, *check); err != nil {
 		return err
 	}
@@ -787,6 +817,19 @@ func (e *Engine) failedBetweenLooks(ctx context.Context, tx pgx.Tx, check *recor
 		return err
 	}
 	return e.judgeCheckIssue(ctx, tx, check.Issue)
+}
+
+// failBetweenLooks is check as a failure of its checking role's claim with no look open leaves it
+// before anything is written (failedBetweenLooks): a failed look more, and the wake standing moved
+// to the backoff from this failure where that falls later, clamped. It answers whether the wake
+// moved; no wake standing stays none.
+func (e *Engine) failBetweenLooks(check *record.ProductionCheck) bool {
+	at := e.lookFailure(check)
+	if check.WakeAt == nil || !at.After(*check.WakeAt) {
+		return false
+	}
+	check.WakeAt = e.clampWake(*check, at)
+	return true
 }
 
 // checkRoleFailedReason is what a worker-died of the checking role's failed claim says after the
@@ -823,6 +866,15 @@ func checkRoleFailedReason(fact intake.ClaimFailed, check record.ProductionCheck
 	return fmt.Sprintf("%s; %s (failed looks in a row: %d)", said, next, check.FailedLooks)
 }
 
+// pendingLookOutcome is the outcome of an ended look with no verdict: the last look closes the
+// check as not run; an earlier look leaves it open for its next wake.
+func pendingLookOutcome(check record.ProductionCheck) record.CheckOutcome {
+	if check.Last {
+		return record.CheckNotRun
+	}
+	return ""
+}
+
 // endLookPending is what follows a look that ended pending, reported so or with no report
 // (endLook). A look before the last pends a merge production does not carry yet, or carries with a
 // requirement only the deploy can show still unobserved. The last look's task gives pending only
@@ -837,8 +889,8 @@ func checkRoleFailedReason(fact intake.ClaimFailed, check record.ProductionCheck
 // a retro. A closed issue also releases its pod after the last active look. In verifying,
 // the architect and the merger can still need the pod, so idle release frees it instead.
 func (e *Engine) endLookPending(ctx context.Context, tx pgx.Tx, check *record.ProductionCheck, reason string) error {
-	if check.Last {
-		return e.closeCheck(ctx, tx, check, record.CheckNotRun)
+	if outcome := pendingLookOutcome(*check); outcome != "" {
+		return e.closeCheck(ctx, tx, check, outcome)
 	}
 	if err := e.nameWake(ctx, tx, check, reason); err != nil {
 		return err
@@ -1017,8 +1069,7 @@ func (e *Engine) checkClosed(ctx context.Context, tx pgx.Tx, check *record.Produ
 // leave). Every other close adds the end of the checking role's part in the check (checkClosed),
 // through closeCheck or, for a report, checkReported itself.
 func (e *Engine) markCheckClosed(ctx context.Context, tx pgx.Tx, check *record.ProductionCheck, outcome record.CheckOutcome, replacedBy string) error {
-	now := e.now()
-	check.ClosedAt, check.Outcome, check.LookOpen = &now, outcome, false
+	e.closedCheck(check, outcome)
 	if err := e.store.PutProductionCheck(ctx, tx, *check); err != nil {
 		return err
 	}
@@ -1031,6 +1082,13 @@ func (e *Engine) markCheckClosed(ctx context.Context, tx pgx.Tx, check *record.P
 	}
 	e.logOnCommit(ctx, "workflow: production check closed", args...)
 	return nil
+}
+
+// closedCheck is check closed now with outcome, its look closed with it, as markCheckClosed writes
+// it.
+func (e *Engine) closedCheck(check *record.ProductionCheck, outcome record.CheckOutcome) {
+	now := e.now()
+	check.ClosedAt, check.Outcome, check.LookOpen = &now, outcome, false
 }
 
 // retireLook queues the end of the task of check's current look (record.SuperviseRequest, op
@@ -1104,11 +1162,21 @@ func (e *Engine) checkIssue(ctx context.Context, tx pgx.Tx, check record.Product
 // (endLook). An unknown or closed check, an ended look, and a look the check has left each
 // change nothing. A look number alone cannot select another check's look.
 func (e *Engine) checkLookEnded(ctx context.Context, tx pgx.Tx, fact intake.CheckLookEnded) (intake.Result, error) {
-	check, err := e.store.ProductionCheckAt(ctx, tx, fact.Issue, fact.OpenedAt)
-	if err != nil || check == nil || !check.Open() || !check.LookOpen || check.Looks != fact.Look {
+	check, err := e.endedLookOf(ctx, tx, fact)
+	if err != nil || check == nil {
 		return intake.Result{}, err
 	}
 	return intake.Result{}, e.endLook(ctx, tx, check, fact.Cause, e.lookRetry())
+}
+
+// endedLookOf is the open check whose open current look fact ends (checkLookEnded), nil for none:
+// an unknown or closed check, an ended look, and a look the check has left. It writes nothing.
+func (e *Engine) endedLookOf(ctx context.Context, tx pgx.Tx, fact intake.CheckLookEnded) (*record.ProductionCheck, error) {
+	check, err := e.store.ProductionCheckAt(ctx, tx, fact.Issue, fact.OpenedAt)
+	if err != nil || check == nil || !check.Open() || !check.LookOpen || check.Looks != fact.Look {
+		return nil, err
+	}
+	return check, nil
 }
 
 // checkWakeDue is a check's wake coming due (intake.CheckWakeDue, the check_wake row nameWake

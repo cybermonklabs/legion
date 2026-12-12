@@ -288,6 +288,13 @@ func (s *Postgres) PutCheckRead(ctx context.Context, tx pgx.Tx, read CheckRead) 
 	return tag.RowsAffected() == 1, nil
 }
 
+// CheckReadReplaces says whether PutCheckRead stores read over newest, the issue's newest stored
+// read, nil for none: its statement's fence (close_reads.read_at <= the read's), for a caller that
+// projects the put without writing it.
+func CheckReadReplaces(newest *CheckRead, read CheckRead) bool {
+	return newest == nil || !newest.ReadAt.After(read.ReadAt)
+}
+
 func (s *Postgres) NewestCheckRead(ctx context.Context, tx pgx.Tx, issue string) (*CheckRead, error) {
 	read := CheckRead{Issue: issue}
 	var generation int64

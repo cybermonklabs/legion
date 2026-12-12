@@ -3,7 +3,7 @@ package workflow
 import (
 	"cmp"
 	"context"
-	"encoding/json"
+	"log/slog"
 	"maps"
 	"slices"
 	"strings"
@@ -12,16 +12,18 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/classify"
-	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
 // closeProjection overrides only store reads. It never runs Apply, a mutating handler or a
-// simulated transaction. The ordinary close-input reader, link holds, run-merge selection and
-// child precedence therefore judge projected facts by the same rules as committed ones.
+// simulated transaction. Each fact it projects decides through the read-only decision its own
+// handler takes (closeProjectorOf), and the projection applies that decision to its maps, which
+// the store reads it overrides return. The ordinary close-input reader, link holds, run-merge
+// selection and child precedence therefore judge projected facts by the same rules as committed
+// ones. Its engine logs nothing (newCloseProjection): a read-only selection commits, and the commit
+// hooks a shared reader registers there would otherwise log decisions no fact applied.
 type closeProjection struct {
 	record.Store
 	engine   Engine
@@ -40,10 +42,12 @@ type closeProjection struct {
 
 // A close's observation is consumed before its leave judges the ancestors. The projection
 // suspends that ladder while the outer Reader obtains the source, then resumes it nearest first.
+// inPlace marks a close on checks or a merge, which a lingering tree writes with no leave
+// (closeLeaves).
 type closeAction struct {
-	key    string
-	leave  bool
-	checks bool
+	key     string
+	leave   bool
+	inPlace bool
 }
 
 func newCloseProjection(e *Engine) *closeProjection {
@@ -52,7 +56,7 @@ func newCloseProjection(e *Engine) *closeProjection {
 		reads: map[string]*record.CheckRead{}, checks: map[string][]record.ProductionCheck{},
 		defects: map[string][]record.Defect{}, closed: map[string]preparedClose{},
 		affected: map[string]closeScope{}, observed: map[string]intake.IssueStatus{}}
-	p.engine = Engine{store: p, cfg: e.cfg, log: e.log}
+	p.engine = Engine{store: p, cfg: e.cfg, log: slog.New(slog.DiscardHandler)}
 	return p
 }
 
@@ -229,6 +233,31 @@ func (p *closeProjection) OpenDefects(ctx context.Context, tx pgx.Tx, issue stri
 	return p.Store.OpenDefects(ctx, tx, issue)
 }
 
+// putPR projects the write of pr's row.
+func (p *closeProjection) putPR(pr record.PullRequest) {
+	p.prs[projectionPR(pr.Repo, pr.Number)] = &pr
+}
+
+// putMerge projects a write of key's merge snapshot onto its record.
+func (p *closeProjection) putMerge(ctx context.Context, tx pgx.Tx, key string, merge record.Merge) error {
+	issue, err := p.Issue(ctx, tx, key)
+	if err != nil || issue == nil {
+		return err
+	}
+	issue.Merge = merge
+	p.issues[key] = *issue
+	return nil
+}
+
+// projected is listed, an issue a store read listed, as the projection stands: the record
+// projected for it, where one is, and otherwise the row the read listed.
+func (p *closeProjection) projected(listed record.Issue) record.Issue {
+	if issue, ok := p.issues[listed.Key]; ok {
+		return issue
+	}
+	return listed
+}
+
 func (p *closeProjection) affect(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
 	p.affected[issue.Key] = closeScopeOf(issue)
 	members, err := p.TreeIssues(ctx, tx, issue.Tree)
@@ -241,9 +270,11 @@ func (p *closeProjection) affect(ctx context.Context, tx pgx.Tx, issue record.Is
 	return nil
 }
 
+// judge projects judgeClose: an issue in verifying whose close waits for nothing (verifyingClose)
+// closes on its checks.
 func (p *closeProjection) judge(ctx context.Context, tx pgx.Tx, key string) error {
 	issue, err := p.Issue(ctx, tx, key)
-	if err != nil || issue == nil || issue.Phase != phase.Verifying {
+	if err != nil || issue == nil {
 		return err
 	}
 	// The real close also waits for this process's boot (judgeCloseNoting, awaitsBoot), but it
@@ -252,14 +283,18 @@ func (p *closeProjection) judge(ctx context.Context, tx pgx.Tx, key string) erro
 	// and applied just after it would close a member nothing prepared, so selection ignores the
 	// boot. In the boot's window that costs only the source read of a fact that then does not
 	// close, and the boot's own sweep prepares the member again.
-	view, err := p.engine.closeWait(ctx, tx, *issue)
-	if err != nil || !view.wait.Done() {
+	view, judged, err := p.engine.verifyingClose(ctx, tx, *issue)
+	if err != nil || !judged || !view.wait.Done() {
 		return err
 	}
 	return p.depart(ctx, tx, *issue, record.DoneStatus, true)
 }
 
-func (p *closeProjection) depart(ctx context.Context, tx pgx.Tx, issue record.Issue, status string, checks bool) error {
+// depart projects issue's move out of the workflow at status: a close on its checks or its merge
+// (inPlace), which a lingering tree writes where the member stands, or a departure Dispatch shows.
+// A done prepares the member's close source. A root's leave begins its tree's linger where its
+// handler begins one (leaveBeginsLinger, lingerAt).
+func (p *closeProjection) depart(ctx context.Context, tx pgx.Tx, issue record.Issue, status string, inPlace bool) error {
 	if err := p.affect(ctx, tx, issue); err != nil {
 		return err
 	}
@@ -269,22 +304,22 @@ func (p *closeProjection) depart(ctx context.Context, tx pgx.Tx, issue record.Is
 			if err != nil {
 				return err
 			}
-			p.closed[issue.Key] = preparedClose{before: issue, links: links, checks: checks}
+			p.closed[issue.Key] = preparedClose{before: issue, links: links, inPlace: inPlace}
 		}
 	}
 	issue.Phase, issue.Status = phase.Done, status
-	if claim.IsTreeRoot(issue.Key, issue.Tree) && !issue.Lingers() {
-		held, err := record.OperatorHoldsTree(ctx, p, tx, issue)
+	if claim.IsTreeRoot(issue.Key, issue.Tree) {
+		begins, err := p.engine.leaveBeginsLinger(ctx, tx, issue)
 		if err != nil {
 			return err
 		}
-		if !held {
-			until := p.engine.now().Add(p.engine.cfg.Linger)
+		if begins {
+			until := p.engine.lingerAt()
 			issue.LingerUntil = &until
 		}
 	}
 	p.issues[issue.Key] = issue
-	p.actions = append(p.actions, closeAction{key: issue.Key, leave: true, checks: checks})
+	p.actions = append(p.actions, closeAction{key: issue.Key, leave: true, inPlace: inPlace})
 	return nil
 }
 
@@ -315,217 +350,256 @@ func (p *closeProjection) collect(ctx context.Context, tx pgx.Tx, preparation *c
 	return nil
 }
 
-func (p *closeProjection) sourceLinks(ctx context.Context, tx pgx.Tx, prepared preparedClose) error {
+// sourceLinks projects the ownership effects of prepared's source where the source keeps the
+// projected close of its member, as the one judge of a close's source judges it (judgeSource) on
+// the projected issue and the projection's mirror (closeMirrors), and answers whether it collected
+// them: a source that keeps no close collects nothing. A consumption-scope probe starts from the
+// committed close (closeSourceScope); selection starts from its projected close.
+func (p *closeProjection) sourceLinks(ctx context.Context, tx pgx.Tx, prepared preparedClose) (bool, error) {
 	source := prepared.source
 	if source == nil {
-		return nil
+		return false, nil
 	}
 	issue, err := p.Issue(ctx, tx, prepared.before.Key)
 	if err != nil || issue == nil {
-		return err
+		return false, err
 	}
-	// A consumption-scope probe starts from the committed close; selection starts from its
-	// projected close. Both use the same proof (provenSource), consumption (consumedReading), source
-	// actor and todo witness order as consumption, so a certified interval with no status change
-	// collects the coverage of its reading's links as a consumed change does.
-	reading, change := source.Reading, source.Change
-	if issue.Phase != phase.Done || !record.ClosedMemberReading(*issue, reading.Status, reading.Seq) ||
-		reading.Key != issue.Key || source.LinksAfter > issue.LastDispatchSeq || !provenSource(*source) {
-		return nil
+	reading := source.Reading
+	if issue.Phase != phase.Done || !record.ClosedMemberReading(*issue, reading.Status, reading.Seq) {
+		return false, nil
 	}
-	if reading.ResolvedRepo != "" && !p.engine.sameRepository(issue.Repo, reading.ResolvedRepo) {
-		return nil
-	}
-	mirrors, err := p.closeMirrors(ctx, tx, []string{issue.Key})
-	if err != nil {
-		return err
-	}
-	if ownMirror(mirrors, issue.Key).Seq > reading.Seq {
-		return nil
-	}
-	if !consumedReading(*issue, *source) {
-		// A certified interval proves only a consumed reading.
-		if change == nil {
-			return nil
-		}
-		if reading.Status == "todo" {
-			id, err := p.engine.markedTodoWitness(ctx, tx, *issue, *change)
-			if err != nil || id == nil {
-				return err
-			}
-		} else if !echoUnderClose(issue, intake.DispatchIssue{Status: reading.Status, DaemonActor: change.DaemonActor}) {
-			return nil
-		}
+	judged, err := p.engine.judgeSource(ctx, tx, *issue, *source, p.closeMirrors, proofFirst)
+	if err != nil || judged.proof != sourceProven || !judged.keep.keeps() {
+		return false, err
 	}
 	// Only a new close leaves and judges ancestors, including those under the observed parent.
 	// An already-closed member only records its reading and queues ancestor reads.
 	// takeLinks covers the taker and displaced holders when its link diff changes ownership.
 	if prepared.before.Phase != phase.Done {
 		if err := p.affect(ctx, tx, *issue); err != nil {
-			return err
+			return false, err
 		}
 	}
 	if _, selected := p.closed[issue.Key]; !selected && prepared.before.Phase != phase.Done {
-		p.actions = append(p.actions, closeAction{key: issue.Key, leave: true, checks: prepared.checks})
+		p.actions = append(p.actions, closeAction{key: issue.Key, leave: true, inPlace: prepared.inPlace})
 	}
 	if reading.LinksKnown {
 		if err := p.takeLinks(ctx, tx, *issue, reading.Links); err != nil {
-			return err
+			return false, err
 		}
 	}
 	current, err := p.Issue(ctx, tx, issue.Key)
 	if err != nil || current == nil {
-		return err
+		return false, err
 	}
 	observed, err := p.engine.observedIssue(ctx, tx, *current, reading)
 	if err != nil {
-		return err
+		return false, err
 	}
 	p.issues[issue.Key] = observed
 	if prepared.before.Phase != phase.Done {
-		return p.affect(ctx, tx, observed)
+		return true, p.affect(ctx, tx, observed)
 	}
-	return nil
+	return true, nil
 }
 
+// project projects fact onto the projection's maps by its kind's projection (closeProjectorOf),
+// after the request refusal the engine answers before any handler (requestRefusal).
 func (p *closeProjection) project(ctx context.Context, tx pgx.Tx, fact intake.Fact) error {
+	projector := closeProjectorOf(fact)
+	if projector == nil {
+		return nil
+	}
 	if refusal, err := p.engine.requestRefusal(ctx, tx, fact); err != nil || refusal != nil {
 		return err
 	}
+	return projector(p, ctx, tx)
+}
+
+// closeProjectorOf is the projection of fact's kind (project), nil for a kind that cannot reach a
+// member's close: a check's wake or bound and a defect's report among them, which cannot clear the
+// last hold. It is the one inventory of the facts a close's preparation reads for
+// (prepareCloses).
+func closeProjectorOf(fact intake.Fact) func(*closeProjection, context.Context, pgx.Tx) error {
 	switch fact := fact.(type) {
 	case intake.CloseChecksRead:
-		return p.checkRead(ctx, tx, fact)
+		return func(p *closeProjection, ctx context.Context, tx pgx.Tx) error { return p.checkRead(ctx, tx, fact) }
 	case intake.DefectWithdrawal:
-		return p.withdraw(ctx, tx, fact)
+		return func(p *closeProjection, ctx context.Context, tx pgx.Tx) error { return p.withdraw(ctx, tx, fact) }
 	case intake.CheckReport:
-		if fact.Verdict != "pending" {
-			return nil
-		}
-		check, err := p.engine.checkNamedOrNewest(ctx, tx, fact.Issue, fact.OpenedAt)
-		if err != nil || check == nil || !check.Open() || check.Looks != fact.Look {
-			return err
-		}
-		return p.endLook(ctx, tx, *check)
+		return func(p *closeProjection, ctx context.Context, tx pgx.Tx) error { return p.checkReport(ctx, tx, fact) }
 	case intake.CheckLookEnded:
-		check, err := p.Store.ProductionCheckAt(ctx, tx, fact.Issue, fact.OpenedAt)
-		if err != nil || check == nil || !check.Open() || !check.LookOpen || check.Looks != fact.Look {
-			return err
+		return func(p *closeProjection, ctx context.Context, tx pgx.Tx) error {
+			check, err := p.engine.endedLookOf(ctx, tx, fact)
+			if err != nil || check == nil {
+				return err
+			}
+			p.engine.endedLook(check, p.engine.lookRetry())
+			return p.endLook(ctx, tx, *check)
 		}
-		return p.endLook(ctx, tx, *check)
 	case intake.ClaimFailed:
-		return p.failed(ctx, tx, fact)
+		return func(p *closeProjection, ctx context.Context, tx pgx.Tx) error { return p.failed(ctx, tx, fact) }
 	case intake.HandoffComplete:
-		return p.handoff(ctx, tx, fact)
+		return func(p *closeProjection, ctx context.Context, tx pgx.Tx) error { return p.handoff(ctx, tx, fact) }
 	case intake.DispatchIssue:
-		p.observed[fact.Key] = intake.IssueStatus{Key: fact.Key, Status: fact.Status, Seq: fact.Seq}
-		return p.dispatch(ctx, tx, fact)
+		return func(p *closeProjection, ctx context.Context, tx pgx.Tx) error {
+			p.observed[fact.Key] = intake.IssueStatus{Key: fact.Key, Status: fact.Status, Seq: fact.Seq}
+			return p.dispatch(ctx, tx, fact)
+		}
 	case intake.PullRequestOpened:
-		return p.opened(ctx, tx, fact)
+		return func(p *closeProjection, ctx context.Context, tx pgx.Tx) error { return p.opened(ctx, tx, fact) }
 	case intake.PullRequestMerged:
-		return p.merged(ctx, tx, fact)
+		return func(p *closeProjection, ctx context.Context, tx pgx.Tx) error { return p.merged(ctx, tx, fact) }
 	case intake.PullRequestClosed:
-		return p.closedPR(ctx, tx, fact)
+		return func(p *closeProjection, ctx context.Context, tx pgx.Tx) error { return p.closedPR(ctx, tx, fact) }
 	case intake.PullRequestLinkReadDone:
-		return p.linkRead(ctx, tx, fact)
+		return func(p *closeProjection, ctx context.Context, tx pgx.Tx) error { return p.linkRead(ctx, tx, fact) }
 	case intake.PullRequestBranchReadDone:
-		for _, opened := range fact.Open {
-			recorded, err := p.engine.pullRequestRow(ctx, tx, opened.Repo, opened.Number)
-			if err != nil {
-				return err
-			}
-			opened.Reopened = recorded != nil && recorded.State == record.PullRequestClosed
-			if err := p.opened(ctx, tx, opened); err != nil {
-				return err
-			}
-		}
-		issue, err := p.Issue(ctx, tx, fact.Issue)
-		if err != nil || issue == nil || issue.Generation != fact.Generation || !InWorkflow(*issue) {
-			return err
-		}
-		closed, err := p.engine.pullRequestRow(ctx, tx, fact.Repo, fact.Number)
-		if err != nil || closed == nil || closed.Issue != issue.Key || closed.State != record.PullRequestClosed {
-			return err
-		}
-		_, held, err := p.engine.openOthers(ctx, tx, *issue, *closed)
-		if err != nil || held {
-			return err
-		}
-		return p.judgeMerge(ctx, tx, *issue, nil)
+		return func(p *closeProjection, ctx context.Context, tx pgx.Tx) error { return p.branchRead(ctx, tx, fact) }
 	case intake.ControllerTick:
-		for _, observed := range fact.Observed {
-			p.observed[observed.Key] = observed
-			if observed.Source != nil {
-				issue, err := p.Issue(ctx, tx, observed.Key)
-				if err != nil {
-					return err
-				}
-				if issue != nil {
-					if err := p.sourceLinks(ctx, tx, preparedClose{before: *issue, source: observed.Source}); err != nil {
-						return err
-					}
-				}
-			}
-		}
-		return p.sweep(ctx, tx)
+		return func(p *closeProjection, ctx context.Context, tx pgx.Tx) error { return p.tick(ctx, tx, fact) }
 	case intake.DaemonBooted:
-		p.boot = true
-		if fact.Links != nil {
-			for _, key := range slices.Sorted(maps.Keys(fact.Links.Issues)) {
-				reading := fact.Links.Issues[key]
-				issue, err := p.Issue(ctx, tx, key)
-				if err != nil {
-					return err
-				}
-				if issue != nil && InWorkflow(*issue) && (reading.Seq == 0 || reading.Seq >= issue.LastDispatchSeq) {
-					if err := p.takeLinks(ctx, tx, *issue, reading.Links); err != nil {
-						return err
-					}
-				}
-			}
-			for _, read := range fact.Links.Reads {
-				if err := p.linkRead(ctx, tx, read); err != nil {
-					return err
-				}
-			}
-		}
-		return p.sweep(ctx, tx)
+		return func(p *closeProjection, ctx context.Context, tx pgx.Tx) error { return p.booted(ctx, tx, fact) }
 	}
 	return nil
 }
 
-func (p *closeProjection) sweep(ctx context.Context, tx pgx.Tx) error {
-	issues, err := p.Store.LiveIssues(ctx, tx, p.engine.cfg.Project)
-	if err != nil {
+// checkReport projects a report of a production check's look (checkReported): only a pending one
+// can end the check's last look, so only it is projected, through the report's own guards
+// (reportedLook) and its end of the look (reportLook).
+func (p *closeProjection) checkReport(ctx context.Context, tx pgx.Tx, fact intake.CheckReport) error {
+	if fact.Verdict != "pending" {
+		return nil
+	}
+	check, outcome, _, err := p.engine.reportedLook(ctx, tx, fact)
+	if err != nil || check == nil {
 		return err
 	}
-	// current is a listed issue as the projection stands: the record projected for it, where one
-	// is, and otherwise the row this transaction listed.
-	current := func(listed record.Issue) record.Issue {
-		if issue, ok := p.issues[listed.Key]; ok {
-			return issue
+	p.engine.reportLook(check, outcome, fact.WakeAt)
+	return p.endLook(ctx, tx, *check)
+}
+
+// branchRead projects the end of a read of an issue's task branches (pullRequestBranchRead): each
+// pull request it found open is opened (branchReadOpened), and, past its gates (branchReadClose)
+// and the open pull requests that hold the close (openOthers), the wait of the issue's merge is
+// judged again (lastClosed).
+func (p *closeProjection) branchRead(ctx context.Context, tx pgx.Tx, fact intake.PullRequestBranchReadDone) error {
+	for _, read := range fact.Open {
+		opened, err := p.engine.branchReadOpened(ctx, tx, read)
+		if err != nil {
+			return err
 		}
-		return listed
+		if err := p.opened(ctx, tx, opened); err != nil {
+			return err
+		}
 	}
-	if p.boot {
-		for _, issue := range issues {
-			if awaitsMerge(issue) {
-				if err := p.judgeMerge(ctx, tx, issue, nil); err != nil {
-					return err
-				}
+	issue, closed, why, err := p.engine.branchReadClose(ctx, tx, fact)
+	if err != nil || issue == nil || why != "" {
+		return err
+	}
+	_, held, err := p.engine.openOthers(ctx, tx, *issue, *closed)
+	if err != nil || held {
+		return err
+	}
+	return p.judgeMerge(ctx, tx, *issue, nil)
+}
+
+// tick projects a controller turn: the mirror takes each reading it observed, each closed
+// member's reading with a source projects that source's effects (sourceLinks, as
+// keepClosedReadings records it), and the turn's sweep judges each issue in verifying.
+func (p *closeProjection) tick(ctx context.Context, tx pgx.Tx, fact intake.ControllerTick) error {
+	for _, observed := range fact.Observed {
+		p.observed[observed.Key] = observed
+		if observed.Source == nil {
+			continue
+		}
+		issue, err := p.Issue(ctx, tx, observed.Key)
+		if err != nil {
+			return err
+		}
+		if issue != nil {
+			if _, err := p.sourceLinks(ctx, tx, preparedClose{before: *issue, source: observed.Source}); err != nil {
+				return err
 			}
 		}
-		for _, listed := range issues {
-			issue := current(listed)
-			if issue.Phase != phase.Verifying || issue.Merge.Complete() {
-				continue
-			}
-			pr, err := p.MergePullRequestRow(ctx, tx, issue.Key)
+	}
+	return p.sweep(ctx, tx)
+}
+
+// booted projects the boot's fact: the links of each running issue the boot takes
+// (bootLinksTaken, takeBootLinks) and each linked pull request it read, then the boot's sweep.
+func (p *closeProjection) booted(ctx context.Context, tx pgx.Tx, fact intake.DaemonBooted) error {
+	p.boot = true
+	if fact.Links != nil {
+		for _, key := range slices.Sorted(maps.Keys(fact.Links.Issues)) {
+			reading := fact.Links.Issues[key]
+			issue, err := p.Issue(ctx, tx, key)
 			if err != nil {
 				return err
 			}
+			if !bootLinksTaken(issue, reading) {
+				continue
+			}
+			if err := p.takeLinks(ctx, tx, *issue, reading.Links); err != nil {
+				return err
+			}
+		}
+		for _, read := range fact.Links.Reads {
+			if err := p.linkRead(ctx, tx, read); err != nil {
+				return err
+			}
+		}
+	}
+	return p.sweep(ctx, tx)
+}
+
+// sweep projects the sweep that judges each issue in verifying (judgeEachVerifying): the
+// controller turn's over the project's live records (statusRepairTick), and the boot's
+// (sweepMerged), which first takes each merge in hand of every record (sweptMerge) and completes
+// each incomplete merge snapshot (snapshotToComplete) from the records it reads again.
+func (p *closeProjection) sweep(ctx context.Context, tx pgx.Tx) error {
+	var issues []record.Issue
+	var err error
+	if !p.boot {
+		if issues, err = p.Store.LiveIssues(ctx, tx, p.engine.cfg.Project); err != nil {
+			return err
+		}
+	} else {
+		if issues, err = p.Store.Issues(ctx, tx); err != nil {
+			return err
+		}
+		for _, listed := range issues {
+			issue, pr, err := p.engine.sweptMerge(ctx, tx, p.projected(listed))
+			if err != nil {
+				return err
+			}
+			if issue == nil {
+				continue
+			}
+			s, err := pullRequestScope(ctx, p, tx, *issue, *pr)
+			if err != nil {
+				return err
+			}
+			if err := p.closeMerged(ctx, tx, s, pr, nil); err != nil {
+				return err
+			}
+		}
+		if issues, err = p.Store.Issues(ctx, tx); err != nil {
+			return err
+		}
+		for _, listed := range issues {
+			issue := p.projected(listed)
+			pr, completes, err := p.engine.snapshotToComplete(ctx, tx, issue)
+			if err != nil {
+				return err
+			}
+			if !completes {
+				continue
+			}
 			if merge, eligible := p.engine.snapshotCompletion(issue, pr); eligible {
-				issue.Merge = merge
-				p.issues[issue.Key] = issue
+				if err := p.putMerge(ctx, tx, issue.Key, merge); err != nil {
+					return err
+				}
 			}
 		}
 	}
@@ -533,7 +607,7 @@ func (p *closeProjection) sweep(ctx context.Context, tx pgx.Tx) error {
 	// its own source consumption and ancestor ladder before the next member is judged.
 	actions := make([]closeAction, 0, len(issues)+len(p.actions))
 	for _, listed := range slices.Backward(issues) {
-		if current(listed).Phase == phase.Verifying {
+		if p.projected(listed).Phase == phase.Verifying {
 			actions = append(actions, closeAction{key: listed.Key})
 		}
 	}
@@ -541,52 +615,48 @@ func (p *closeProjection) sweep(ctx context.Context, tx pgx.Tx) error {
 	return nil
 }
 
+// checkRead projects a read of an issue's checks in verifying (closeChecksRead): the read as the
+// handler stores it (checkReadOf), where the store's fence keeps it (record.CheckReadReplaces); a
+// prospective pass cannot be read before the production checks this very read opens
+// (checksOpenAtRead), and a not-run check either still holds the production term or reopens here,
+// so neither can close.
 func (p *closeProjection) checkRead(ctx context.Context, tx pgx.Tx, fact intake.CloseChecksRead) error {
 	issue, err := p.Issue(ctx, tx, fact.Issue)
 	if err != nil || issue == nil || issue.Phase != phase.Verifying {
 		return err
 	}
-	prior, err := p.NewestCheckRead(ctx, tx, issue.Key)
-	if err != nil || prior != nil && prior.ReadAt.After(fact.ReadAt) {
-		return err
-	}
-	read := record.CheckRead{Issue: fact.Issue, Generation: fact.Generation, ReadAt: fact.ReadAt.UTC(), Failure: fact.Failure}
-	if fact.Answer != nil && fact.Failure == "" {
-		read.Answer, err = json.Marshal(fact.Answer)
-		if err != nil {
-			return err
-		}
-	} else if read.Failure == "" {
-		read.Failure = "the read carried no answer"
-	}
-	p.reads[issue.Key] = &read
-	view, err := p.engine.closeWait(ctx, tx, *issue)
+	read, _, err := p.engine.checkReadOf(fact)
 	if err != nil {
 		return err
 	}
-	// A prospective pass cannot be read before the production checks this very read opens.
-	// Reuse the same merge selection and checkStands rule as openChecksInVerifying.
-	if p.engine.checkRole() != "" && !view.wait.Unread && !checkHeldBack(view.wait) &&
-		len(changeReasons(*issue, view)) == 0 && !view.facts.OpenChange &&
-		!slices.ContainsFunc(view.wait.Checks, func(check record.CheckWait) bool { return check.State == record.CheckStateFail }) {
-		unopened, err := p.engine.unopenedVerifyingMerges(ctx, tx, *issue, view.facts.Production)
-		if err != nil || len(unopened) > 0 {
-			return err
-		}
+	prior, err := p.NewestCheckRead(ctx, tx, issue.Key)
+	if err != nil || !record.CheckReadReplaces(prior, read) {
+		return err
 	}
-	// A not-run check either still holds the production term or reopens here; neither can close.
+	p.reads[issue.Key] = &read
+	unopened, err := p.engine.checksOpenAtRead(ctx, tx, *issue)
+	if err != nil || len(unopened) > 0 {
+		return err
+	}
 	return p.judge(ctx, tx, issue.Key)
 }
 
+// endLook projects the end of check's look, which the caller has ended as its handler ends it
+// (endedLook, reportLook): the check closes where the end of a look with no verdict closes it
+// (pendingLookOutcome, closedCheck), as endLookPending does.
 func (p *closeProjection) endLook(ctx context.Context, tx pgx.Tx, check record.ProductionCheck) error {
+	if outcome := pendingLookOutcome(check); outcome != "" {
+		p.engine.closedCheck(&check, outcome)
+	}
+	return p.putCheck(ctx, tx, check)
+}
+
+// putCheck projects the write of check over its generation's checks and judges its issue's close
+// again (judgeCheckIssue).
+func (p *closeProjection) putCheck(ctx context.Context, tx pgx.Tx, check record.ProductionCheck) error {
 	checks, err := p.ProductionChecksOf(ctx, tx, check.Issue, check.Generation)
 	if err != nil {
 		return err
-	}
-	check.LookOpen = false
-	if check.Last {
-		now := p.engine.now()
-		check.ClosedAt, check.Outcome = &now, record.CheckNotRun
 	}
 	for i := range checks {
 		if checks[i].OpenedAt.Equal(check.OpenedAt) {
@@ -597,78 +667,67 @@ func (p *closeProjection) endLook(ctx context.Context, tx pgx.Tx, check record.P
 	return p.judge(ctx, tx, check.Issue)
 }
 
+// failed projects a failure of a claim (claimFailed) on the production check it ends a look of or
+// moves the next look of (failedCheckOf): an open look ends a backoff out (lookFailure), and a
+// failure between looks moves the wake standing (failBetweenLooks), which judges the close again
+// only where the wake moved.
 func (p *closeProjection) failed(ctx context.Context, tx pgx.Tx, fact intake.ClaimFailed) error {
-	issue, err := p.Issue(ctx, tx, fact.Issue)
-	if err != nil || issue == nil || fact.Role == claim.RoleArchitect || record.RunsAgain(*issue) {
-		return err
-	}
-	check, err := p.engine.checkNamedOrNewest(ctx, tx, issue.Key, fact.OpenedAt)
-	if err != nil || check == nil || !check.Open() || check.Role != fact.Role {
-		return err
-	}
-	works, err := p.engine.claimWorks(ctx, tx, *issue, fact.Role, fact.Claim)
-	if err != nil || !works {
-		return err
-	}
-	if !check.LookOpen {
-		check.FailedLooks++
-		if check.WakeAt == nil || !p.engine.failedLookRetry(*check).After(*check.WakeAt) {
-			return nil
-		}
-	}
-	return p.endLook(ctx, tx, *check)
-}
-
-func (p *closeProjection) withdraw(ctx context.Context, tx pgx.Tx, fact intake.DefectWithdrawal) error {
 	issue, err := p.Issue(ctx, tx, fact.Issue)
 	if err != nil || issue == nil {
 		return err
 	}
-	owns, err := p.engine.ownsBySignOff(ctx, tx, fact.By, *issue)
-	if err != nil || !owns {
+	check, err := p.engine.failedCheckOf(ctx, tx, *issue, fact)
+	if err != nil || check == nil {
 		return err
 	}
-	defect, err := p.Store.Defect(ctx, tx, issue.Key, fact.Defect)
-	if err != nil || defect == nil || defect.Kind == record.DefectKindCheck || defect.Kind == record.DefectKindProduction ||
-		defect.MergedAt != nil || defect.WithdrawnAt != nil || defect.Kind == record.DefectKindRequest && defect.Role == record.RequesterPerson {
+	if check.LookOpen {
+		p.engine.endedLook(check, p.engine.lookFailure(check))
+		return p.endLook(ctx, tx, *check)
+	}
+	if !p.engine.failBetweenLooks(check) {
+		return nil
+	}
+	return p.putCheck(ctx, tx, *check)
+}
+
+// withdraw projects a withdrawal of a defect (defectWithdrawal) that ends one (withdrawnDefect).
+func (p *closeProjection) withdraw(ctx context.Context, tx pgx.Tx, fact intake.DefectWithdrawal) error {
+	issue, defect, _, err := p.engine.withdrawnDefect(ctx, tx, fact)
+	if err != nil || defect == nil {
 		return err
 	}
 	defects, err := p.OpenDefects(ctx, tx, issue.Key)
 	if err != nil {
 		return err
 	}
-	p.defects[issue.Key] = slices.DeleteFunc(defects, func(defect record.Defect) bool { return defect.ID == fact.Defect })
+	p.defects[issue.Key] = slices.DeleteFunc(slices.Clone(defects), func(open record.Defect) bool { return open.ID == defect.ID })
 	return p.judge(ctx, tx, issue.Key)
 }
 
+// takeLinks projects takeLinks: the change of issue's links (linkChangeOf), the rows the removed
+// and moved links leave the set with (removedLinkRow), each displaced holder's merge judged again,
+// each added link whose pull request another issue holds refused (addedLinkOwner), and then the
+// taker's merge judged again.
 func (p *closeProjection) takeLinks(ctx context.Context, tx pgx.Tx, issue record.Issue, links []intake.PullRequestLink) error {
-	before, err := p.PullRequestLinksOf(ctx, tx, issue.Key)
-	if err != nil {
+	change, err := p.engine.linkChangeOf(ctx, tx, issue, links)
+	if err != nil || !change.changes() {
 		return err
-	}
-	given := p.engine.linksFor(issue, links)
-	removed, added := diffLinks(before, given)
-	if len(removed) == 0 && len(added) == 0 {
-		return nil
 	}
 	if err := p.affect(ctx, tx, issue); err != nil {
 		return err
 	}
-	var moved []record.PullRequestLink
-	for _, link := range added {
-		held, err := p.PullRequestLinkOf(ctx, tx, link.Repo, link.Number)
-		if err != nil {
-			return err
-		}
-		if held != nil {
-			moved = append(moved, *held)
-		}
+	for _, link := range change.added {
 		p.links[projectionPR(link.Repo, link.Number)] = &link
 	}
-	for _, link := range removed {
+	for _, link := range change.removed {
 		p.links[projectionPR(link.Repo, link.Number)] = nil
 	}
-	for _, link := range append(removed, moved...) {
+	for _, link := range change.removed {
+		if err := p.linkRemoved(ctx, tx, issue, link); err != nil {
+			return err
+		}
+	}
+	for _, link := range change.moved {
 		holder, err := p.Issue(ctx, tx, link.Issue)
 		if err != nil {
 			return err
@@ -679,263 +738,328 @@ func (p *closeProjection) takeLinks(ctx context.Context, tx pgx.Tx, issue record
 		if err := p.affect(ctx, tx, *holder); err != nil {
 			return err
 		}
+		if err := p.linkRemoved(ctx, tx, *holder, link); err != nil {
+			return err
+		}
+		if err := p.judgeMerge(ctx, tx, *holder, nil); err != nil {
+			return err
+		}
+	}
+	for _, link := range change.added {
 		pr, err := linkedRow(ctx, p, p.engine.cfg.RepositoryRenames, tx, link.Repo, link.Number)
 		if err != nil {
 			return err
 		}
-		if pr != nil && pr.Issue == holder.Key {
-			plan, err := p.Store.Plan(ctx, tx, holder.Key, holder.Generation)
-			if err != nil {
+		if addedLinkOwner(issue.Key, pr) != "" {
+			if err := p.refuse(ctx, tx, link, record.LinkRefusedOtherIssue, false); err != nil {
 				return err
 			}
-			if !plan.HoldsBranch(*holder, pr.Repo, pr.Branch) {
-				p.prs[projectionPR(pr.Repo, pr.Number)] = nil
-			}
-		}
-	}
-	// takeLinks judges displaced holders before adding the taker's links.
-	for _, link := range moved {
-		holder, err := p.Issue(ctx, tx, link.Issue)
-		if err != nil {
-			return err
-		}
-		if holder != nil {
-			if err := p.judgeMerge(ctx, tx, *holder, nil); err != nil {
-				return err
-			}
-		}
-	}
-	for _, link := range added {
-		pr, err := linkedRow(ctx, p, p.engine.cfg.RepositoryRenames, tx, link.Repo, link.Number)
-		if err != nil {
-			return err
-		}
-		if pr != nil && pr.Issue != issue.Key {
-			link.Refused = record.LinkRefusedOtherIssue
-			p.links[projectionPR(link.Repo, link.Number)] = &link
 		}
 	}
 	return p.judgeMerge(ctx, tx, issue, nil)
 }
 
+// linkRemoved projects linkRemoved: the row of a removed link's pull request leaves the set with
+// it, unless a task's branch keeps it there (removedLinkRow).
+func (p *closeProjection) linkRemoved(ctx context.Context, tx pgx.Tx, issue record.Issue, link record.PullRequestLink) error {
+	pr, kept, err := p.engine.removedLinkRow(ctx, tx, issue, link)
+	if err != nil || pr == nil || kept {
+		return err
+	}
+	p.prs[projectionPR(pr.Repo, pr.Number)] = nil
+	return nil
+}
+
+// judgeMerge projects judgeMergeWait: by how issue waits on its set (mergeWaitOf), the set of an
+// issue in verifying is judged again (verifyingSet), and a merge in hand of an issue that awaits it
+// is taken (mergeInHand, closeMerged).
 func (p *closeProjection) judgeMerge(ctx context.Context, tx pgx.Tx, issue record.Issue, applied *record.PullRequest) error {
 	current, err := p.Issue(ctx, tx, issue.Key)
 	if err != nil || current == nil {
 		return err
 	}
-	issue = *current
-	if issue.Phase != phase.Verifying && !awaitsMerge(issue) {
-		return nil
-	}
-	if awaitsMerge(issue) {
-		pr, err := p.MergePullRequestRow(ctx, tx, issue.Key)
-		if err != nil || !record.IssueMerged(pr) {
+	switch mergeWaitOf(*current) {
+	case mergeWaitVerifying:
+		return p.verifyingSet(ctx, tx, *current, applied)
+	case mergeWaitMerging:
+		pr, err := p.engine.mergeInHand(ctx, tx, *current)
+		if err != nil || pr == nil {
 			return err
 		}
-		if merge, eligible := p.engine.snapshotCompletion(issue, pr); eligible {
-			issue.Merge = merge
-			p.issues[issue.Key] = issue
-		}
-	}
-	holds, err := setHolds(ctx, p, p.engine.cfg.RepositoryRenames, tx, issue.Key)
-	if err != nil {
-		return err
-	}
-	if len(holds) == 0 {
-		newest, err := p.engine.newestMergeOfRun(ctx, tx, issue, applied)
+		s, err := pullRequestScope(ctx, p, tx, *current, *pr)
 		if err != nil {
 			return err
 		}
-		if newest != nil {
-			merge := p.engine.mergeOf(issue, *newest)
-			if !issue.Merge.Merged() || !merge.MergedAt.IsZero() && (issue.Merge.MergedAt.IsZero() || merge.MergedAt.After(issue.Merge.MergedAt)) ||
-				issue.Merge.Number != merge.Number || !p.engine.sameRepository(issue.Merge.Repo, merge.Repo) {
-				changed := issue.Merge.Number != merge.Number || issue.Merge.SHA != merge.SHA || !p.engine.sameRepository(issue.Merge.Repo, merge.Repo)
-				issue.Merge = merge
-				p.issues[issue.Key] = issue
-				if changed && issue.Phase == phase.Verifying {
-					stored, err := storedWaitOf(issue)
-					if err != nil {
-						return err
-					}
-					stored.Entered = p.engine.now()
-					if err := putStoredWait(&issue, stored); err != nil {
-						return err
-					}
-					p.issues[issue.Key] = issue
-					return nil // judgeVerifyingSet re-enters; it does not judge the new entry.
-				}
-			}
-		}
+		return p.closeMerged(ctx, tx, s, pr, applied)
 	}
-	if issue.Phase == phase.Verifying {
-		return p.judge(ctx, tx, issue.Key)
-	}
-	if len(holds) != 0 {
-		return nil
-	}
-	// As in judge, selection ignores the boot the real merge close waits for (closeMerged).
-	pr, err := p.MergePullRequestRow(ctx, tx, issue.Key)
-	if err != nil || !record.IssueMerged(pr) {
-		return err
-	}
-	s, err := pullRequestScope(ctx, p, tx, issue, *pr)
-	if err != nil {
-		return err
-	}
-	view, err := p.engine.closeWaitFrom(ctx, tx, issue, p.engine.now())
-	if err != nil {
-		return err
-	}
-	row, ok := s.walk.row(phase.Merging, TriggerPullRequestMerged, record.TaskPlace{}, Snapshot{Phase: phase.Merging, CloseWaits: !view.wait.Done()})
-	if ok && row.To == phase.Done {
-		return p.depart(ctx, tx, issue, record.DoneStatus, false)
-	}
-	if ok && row.To == phase.Verifying {
-		stored, err := storedWaitOf(issue)
-		if err != nil {
-			return err
-		}
-		stored.Entered = p.engine.now()
-		if err := putStoredWait(&issue, stored); err != nil {
-			return err
-		}
-		issue.Phase, issue.Status = phase.Verifying, PhaseStatus(phase.Verifying)
-		p.issues[issue.Key] = issue
-	}
-	// A merge normally enters verifying. Its fresh-entry read guard is retained above even for
-	// seeded future-dated reads, rather than assuming that a direct merge-close is impossible.
 	return nil
 }
 
-func (p *closeProjection) dispatch(ctx context.Context, tx pgx.Tx, fact intake.DispatchIssue) error {
-	issue, err := p.Issue(ctx, tx, fact.Key)
-	if err != nil || issue == nil || issue.Outdates(record.EventSeq, fact.Seq) {
+// verifyingSet projects judgeVerifyingSet: where nothing of the set holds the close, the newest
+// merge of the run (verifyingSetOf) is kept as the snapshot (keepMerge), and a changed snapshot
+// enters the issue into verifying again; otherwise the close is judged.
+func (p *closeProjection) verifyingSet(ctx context.Context, tx pgx.Tx, issue record.Issue, applied *record.PullRequest) error {
+	_, merge, err := p.engine.verifyingSetOf(ctx, tx, issue, applied)
+	if err != nil {
 		return err
 	}
-	// A marked write is consumed before dispatchIssue's ordinary sequence and status fences.
-	marked := false
-	if fact.WriteID != "" {
-		id, err := p.Store.StatusWriteByID(ctx, tx, fact.WriteID)
+	if merge != nil {
+		changed, err := p.keepMerge(ctx, tx, &issue, *merge)
 		if err != nil {
 			return err
 		}
-		marked = id != nil && id.Issue == issue.Key && (id.MatchedSeq == 0 || id.MatchedSeq == fact.WriteSeq)
+		if changed {
+			// judgeVerifyingSet re-enters; it does not judge the new entry.
+			return p.reenterVerifying(ctx, tx, issue)
+		}
 	}
-	if !marked {
-		stale, err := p.engine.staleHandoverOf(ctx, tx, *issue, fact)
-		if err != nil || stale != nil {
+	return p.judge(ctx, tx, issue.Key)
+}
+
+// keepMerge projects keepMergeOfRun on issue, a copy of the record: merge's snapshot where
+// PutMergeSnapshot's fence writes it (record.MergeSnapshotReplaces), onto the record too, and
+// whether the snapshot changed (mergeChanged).
+func (p *closeProjection) keepMerge(ctx context.Context, tx pgx.Tx, issue *record.Issue, merge record.PullRequest) (bool, error) {
+	before := issue.Merge
+	snapshot := p.engine.mergeOf(*issue, merge)
+	if record.MergeSnapshotReplaces(before, snapshot, merge.State == record.PullRequestMerged && merge.Issue == issue.Key) {
+		issue.Merge = snapshot
+		if err := p.putMerge(ctx, tx, issue.Key, snapshot); err != nil {
+			return false, err
+		}
+	}
+	return p.engine.mergeChanged(before, issue.Merge), nil
+}
+
+// reenterVerifying projects the new entry's wait (enterWait), so no earlier read counts. Checks
+// closed by closeEarlierCheck belong to earlier generations, which closeWaitFrom does not read.
+func (p *closeProjection) reenterVerifying(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
+	now := p.engine.now()
+	view, err := p.engine.closeWaitFrom(ctx, tx, issue, now)
+	if err != nil {
+		return err
+	}
+	if err := p.engine.enterWait(&issue, view, nil, now); err != nil {
+		return err
+	}
+	p.issues[issue.Key] = issue
+	return nil
+}
+
+// closeMerged projects closeMerged on s, the scope of the task that merges, at the merge of pr
+// (applied, the merge in hand): the snapshot completed from pr (snapshotCompletion), nothing moved
+// while the set holds the close (setHolds), the merge of the run kept as the snapshot
+// (mergeOfRunOr, keepMerge), and the row the merge moves the task by: the table's in a tree that
+// runs (transitionRow), whose entry into verifying the merge's entry precedes (mergeEntry), and, in
+// a lingering tree, the row the move a lingering tree allows reads after that entry
+// (lingeringMergeRow).
+func (p *closeProjection) closeMerged(ctx context.Context, tx pgx.Tx, s TaskScope, pr, applied *record.PullRequest) error {
+	if !awaitsMerge(s.issue) {
+		return nil
+	}
+	s.issue.Phase, s.issue.Hold = phase.Merging, nil
+	if merge, eligible := p.engine.snapshotCompletion(s.issue, pr); eligible {
+		s.issue.Merge = merge
+		if err := p.putMerge(ctx, tx, s.issue.Key, merge); err != nil {
 			return err
 		}
+	}
+	leaves, err := p.engine.closeLeaves(ctx, tx, s.issue)
+	if err != nil {
+		return err
+	}
+	holds, err := setHolds(ctx, p, p.engine.cfg.RepositoryRenames, tx, s.issue.Key)
+	if err != nil || len(holds) > 0 {
+		return err
+	}
+	// As in judge, selection ignores the boot the real merge close waits for.
+	merge, _, err := p.engine.mergeOfRunOr(ctx, tx, s.issue, pr, applied)
+	if err != nil {
+		return err
+	}
+	if _, err := p.keepMerge(ctx, tx, &s.issue, *merge); err != nil {
+		return err
+	}
+	now := p.engine.now()
+	var ended *record.WaitChangeEnd
+	var row Row
+	var ok bool
+	if leaves {
+		if row, ok, _, err = p.engine.transitionRow(ctx, tx, s.issue, s.walk, TriggerPullRequestMerged, record.TaskPlace{}, pr); err != nil || !ok {
+			return err
+		}
+		if row.To == phase.Verifying {
+			if ended, err = p.mergeEntry(ctx, tx, &s, pr, now); err != nil {
+				return err
+			}
+		}
+	} else {
+		if ended, err = p.mergeEntry(ctx, tx, &s, pr, now); err != nil {
+			return err
+		}
+		if row, ok, _, err = p.engine.lingeringMergeRow(ctx, tx, s, now); err != nil || !ok {
+			return err
+		}
+	}
+	return p.mergeMove(ctx, tx, s, row, ended, now)
+}
+
+// mergeEntry projects the change the merge ends (mergeEndOf) and the merger's owed completion
+// (mergerOwed). The handler's closeEarlierCheck closes only earlier generations' checks, which
+// the close predicate does not read.
+func (p *closeProjection) mergeEntry(ctx context.Context, tx pgx.Tx, s *TaskScope, pr *record.PullRequest, now time.Time) (*record.WaitChangeEnd, error) {
+	issue := s.issue
+	carried, ended := mergeEndOf(issue, pr, mergeEntryAt(issue, now))
+	defects, err := p.OpenDefects(ctx, tx, issue.Key)
+	if err != nil {
+		return nil, err
+	}
+	p.defects[issue.Key] = slices.DeleteFunc(slices.Clone(defects), func(defect record.Defect) bool { return defect.CarriedBy == carried })
+	if ended != nil {
+		issue.NextChange = 0
+	}
+	owed, err := p.engine.mergerOwed(ctx, tx, issue, s.walk)
+	if err != nil {
+		return nil, err
+	}
+	issue.MergerCompletionOwed = owed
+	s.issue = issue
+	return ended, nil
+}
+
+// mergeMove projects the move row makes of s's task at its merge onto s's copy, as the handler
+// writes that copy: into done, a close the tree's linger keeps in place (depart), or into verifying
+// at now, where no read made before counts (enterWait), with the change the merge ended.
+func (p *closeProjection) mergeMove(ctx context.Context, tx pgx.Tx, s TaskScope, row Row, ended *record.WaitChangeEnd, now time.Time) error {
+	switch row.To {
+	case phase.Done:
+		return p.depart(ctx, tx, s.issue, record.DoneStatus, true)
+	case phase.Verifying:
+		entering := s.issue
+		entering.Phase, entering.Hold = phase.Verifying, nil
+		view, err := p.engine.closeWaitFrom(ctx, tx, entering, now)
+		if err != nil {
+			return err
+		}
+		if err := p.engine.enterWait(&s.issue, view, ended, now); err != nil {
+			return err
+		}
+		s.issue.Phase, s.issue.Hold, s.issue.Status = phase.Verifying, nil, PhaseStatus(phase.Verifying)
+		p.issues[s.issue.Key] = s.issue
+	}
+	return nil
+}
+
+// dispatch projects dispatchIssue: a next change's own todo write (ownWriteOf) is recorded with
+// the record's status kept where its row records it; a stale hand-over (staleHandoverOf) and an
+// event the record applied take nothing; the links an event names are taken; then the event's
+// status reaction (statusReactionOf), a session's write (sessionWriteOf), a departure, and a
+// child's re-entry (reentryRoot, reenteredChild).
+func (p *closeProjection) dispatch(ctx context.Context, tx pgx.Tx, fact intake.DispatchIssue) error {
+	issue, err := p.Issue(ctx, tx, fact.Key)
+	if err != nil || issue == nil {
+		return err
+	}
+	write, err := p.engine.ownWriteOf(ctx, tx, *issue, fact)
+	if err != nil {
+		return err
+	}
+	if write.consumed() {
+		if !write.records() {
+			return nil
+		}
+		return p.ownWrite(ctx, tx, *issue, fact)
+	}
+	stale, err := p.engine.staleHandoverOf(ctx, tx, *issue, fact)
+	if err != nil || stale != nil || issue.Outdates(record.EventSeq, fact.Seq) {
+		return err
 	}
 	if fact.LinksKnown {
 		if err := p.takeLinks(ctx, tx, *issue, fact.Links); err != nil {
 			return err
 		}
 		current, err := p.Issue(ctx, tx, issue.Key)
+		// A take that moved the issue's merge on leaves the event's status nothing more to move.
 		if err != nil || current == nil || current.Phase != issue.Phase {
 			return err
 		}
 		issue = current
 	}
-	if marked || fact.Status == issue.Status || fact.Status == issue.DispatchStatus && !statusMoved(issue, fact) ||
-		closeRootWriteAhead(issue, fact) || echoUnderClose(issue, fact) {
+	switch statusReactionOf(issue, fact) {
+	case statusUnchanged:
 		return nil
+	case statusKept:
+		return p.observe(ctx, tx, *issue, fact)
 	}
-	if fact.ActorSession != "" {
-		agent, err := p.Store.SessionClaimsTree(ctx, tx, issue.Tree, fact.ActorSession)
-		if err != nil {
+	session, err := p.engine.sessionWriteOf(ctx, tx, *issue, fact)
+	if err != nil {
+		return err
+	}
+	if session.reasserts {
+		if err := p.observe(ctx, tx, *issue, fact); err != nil {
 			return err
 		}
-		stands := false
-		if agent {
-			stands, err = p.engine.owningArchitectsMove(ctx, tx, *issue, fact)
-			if err != nil {
-				return err
-			}
-		}
-		reassert := agent && !stands
-		if !agent {
-			running, err := record.TreeRunning(ctx, p, tx, *issue, p.engine.cfg.Steps)
-			if err != nil {
-				return err
-			}
-			reassert = running || claim.IsTreeRoot(issue.Key, issue.Tree) && issue.AwaitingPerson() && !issue.Lingers()
-		}
-		if reassert {
-			if agent && fact.Status == record.DoneStatus {
-				byChecks, err := p.engine.closesByChecks(ctx, tx, *issue)
-				if err != nil {
-					return err
-				}
-				if byChecks {
-					// sessionStatusWrite first keeps the observation, so L may advance before
-					// this close; the source's coverage still starts at the original L.
-					issue.LastDispatchSeq = fact.Seq
-					p.issues[issue.Key] = *issue
-					return p.judge(ctx, tx, issue.Key)
-				}
-			}
+		if !session.asksChecks(fact) {
 			return nil
 		}
+		byChecks, err := p.engine.closesByChecks(ctx, tx, *issue)
+		if err != nil || !byChecks {
+			return err
+		}
+		return p.judge(ctx, tx, issue.Key)
 	}
 	if record.OutOfWorkflow(fact.Status) {
 		return p.depart(ctx, tx, *issue, fact.Status, false)
 	}
 	if fact.Status == "todo" && !claim.IsTreeRoot(issue.Key, issue.Tree) {
-		root, err := p.Issue(ctx, tx, issue.Tree)
+		// The re-entered child stands admitted, which holds the close of every issue above it
+		// (record.OpenBeneath) whatever the rows its generation's clear deletes.
+		root, err := p.engine.reentryRoot(ctx, tx, *issue)
 		if err != nil || root == nil {
 			return err
 		}
-		live, err := record.TreeLive(ctx, p, tx, *root, p.engine.cfg.Steps)
-		if err != nil || !live {
-			return err
-		}
-		issue.Phase, issue.Status, issue.Generation = phase.Admitted, fact.Status, issue.Generation+1
-		issue.Parent, issue.LastDispatchSeq, issue.DispatchStatus = record.ParentOf(fact.Parent), fact.Seq, fact.Status
-		issue.NextChange, issue.Merge = 0, record.Merge{}
-		p.issues[issue.Key] = *issue
+		p.issues[issue.Key] = reenteredChild(*root, *issue, fact)
 	}
 	return nil
 }
 
-func (p *closeProjection) handoff(ctx context.Context, tx pgx.Tx, fact intake.HandoffComplete) error {
-	issue, err := p.Issue(ctx, tx, fact.Issue)
-	if err != nil || issue == nil || fact.Generation != issue.Generation || fact.Role != claim.RoleMerger ||
-		issue.Phase != phase.Verifying || !issue.MergerCompletionOwed {
-		return err
-	}
-	s, ok, err := p.engine.completionScope(ctx, tx, *issue, fact)
-	if err != nil || !ok {
-		return err
-	}
-	row, place, found, err := p.engine.stepRowOn(ctx, tx, s.issue, s.walk, fact.Role)
-	if err != nil {
-		return err
-	}
-	pr, err := p.engine.scopePullRequestRow(ctx, tx, s)
-	if err != nil {
-		return err
-	}
-	if row.StepTask != "" {
-		worker, err := stepWorkerOf(s.issue, s.walk, fact.Role, row, place, found)
-		if err != nil || intake.StepWorkerFence(issue.Key, fact.Role, fact.Claim, worker) != nil {
+// ownWrite projects recordOwnWrite: the links the observation names are taken, and the observation
+// is recorded with the record's status kept.
+func (p *closeProjection) ownWrite(ctx context.Context, tx pgx.Tx, issue record.Issue, fact intake.DispatchIssue) error {
+	if fact.LinksKnown {
+		if err := p.takeLinks(ctx, tx, issue, fact.Links); err != nil {
 			return err
 		}
+		taken, err := p.Issue(ctx, tx, issue.Key)
+		if err != nil || taken == nil {
+			return err
+		}
+		issue = *taken
 	}
-	if intake.EntryFence(s.issue, fact.Role, fact.Entry, row.Entry, row.EntryMovedBack, fact.Commit, pr, nil) != nil ||
-		planRatingRefusal(fact, false, phase.Merging) != nil {
-		return nil
-	}
-	now, late, err := p.engine.pastCompletion(ctx, tx, s, row, fact, phase.Merging)
-	if err != nil || now != nil || late != nil {
+	return p.observe(ctx, tx, issue, fact)
+}
+
+// observe projects keepStatus: the observation fact records on issue with its status kept
+// (observedIssue).
+func (p *closeProjection) observe(ctx context.Context, tx pgx.Tx, issue record.Issue, fact intake.DispatchIssue) error {
+	observed, err := p.engine.observedIssue(ctx, tx, issue, fact)
+	if err != nil {
 		return err
 	}
-	if _, refusal := p.engine.returnToOf(s, fact, phase.Merging, false); refusal != nil {
-		return nil
+	p.issues[issue.Key] = observed
+	return nil
+}
+
+// handoff projects the one completion that can close a member: the merger's completion of the
+// merged generation in verifying (admitHandoff, mergerCompletes), which the record owes no more
+// (mergerCompleted), so its close is judged again.
+func (p *closeProjection) handoff(ctx context.Context, tx pgx.Tx, fact intake.HandoffComplete) error {
+	taken, _, ok, err := p.engine.admitHandoff(ctx, tx, fact)
+	if err != nil || !ok || taken.late != nil || !mergerCompletes(fact, taken) {
+		return err
 	}
-	lingers, err := record.TreeLingers(ctx, p, tx, issue.Tree)
-	if err != nil || lingers {
+	issue, err := p.Issue(ctx, tx, fact.Issue)
+	if err != nil || issue == nil || !issue.MergerCompletionOwed {
 		return err
 	}
 	issue.MergerCompletionOwed = false
@@ -943,55 +1067,34 @@ func (p *closeProjection) handoff(ctx context.Context, tx pgx.Tx, fact intake.Ha
 	return p.judge(ctx, tx, issue.Key)
 }
 
+// opened projects pullRequestOpened: the row its open records (openOf), and, for a pull request
+// the record held no row of, the refusal of another issue's link to it (linkOfAnotherIssue).
 func (p *closeProjection) opened(ctx context.Context, tx pgx.Tx, fact intake.PullRequestOpened) error {
-	issue, err := p.engine.issueForBranch(ctx, tx, fact.Repo, fact.Branch)
-	if err != nil {
+	open, err := p.engine.openOf(ctx, tx, fact)
+	if err != nil || open.why != openRecords {
 		return err
 	}
-	if issue == nil {
-		issue, err = p.engine.linkingIssue(ctx, tx, fact.Repo, fact.Number)
-		if err != nil || issue == nil {
-			return err
-		}
-	}
-	recorded, err := p.engine.replacedPullRequest(ctx, tx, fact.Repo, fact.Number)
-	if err != nil || recorded != nil && recorded.Issue != issue.Key {
-		return err
-	}
-	if recorded != nil {
-		if classify.LateLifecycle(fact.UpdatedAt, recorded.HeadUpdatedAt) || !fact.Reopened || recorded.State == record.PullRequestMerged ||
-			recorded.State == record.PullRequestOpen && !fact.UpdatedAt.After(recorded.HeadUpdatedAt) {
-			return nil
-		}
-		reopened := *recorded
-		reopened.State = record.PullRequestOpen
-		reopened.HeadUpdatedAt = classify.LatestClock(recorded.HeadUpdatedAt, fact.UpdatedAt)
-		reopened.HeadSHA, reopened.Branch = classify.Reopen(*recorded, fact.HeadSHA).HeadSHA, fact.Branch
-		if fact.Base != "" {
-			reopened.Base = fact.Base
-		}
-		p.prs[projectionPR(reopened.Repo, reopened.Number)] = &reopened
+	p.putPR(open.pr)
+	if open.recorded != nil {
 		return nil
 	}
-	cleared, err := ghrepo.Under(p.engine.cfg.RepositoryRenames, fact.Repo, func(name string) (time.Time, error) {
-		return p.Store.ClearedPullRequestClock(ctx, tx, name, fact.Number)
-	})
-	if err != nil || !fact.UpdatedAt.IsZero() && !cleared.IsZero() && !fact.UpdatedAt.After(cleared) {
+	link, _, err := p.engine.linkOfAnotherIssue(ctx, tx, open.pr)
+	if err != nil || link == nil {
 		return err
 	}
-	pr := record.PullRequest{Issue: issue.Key, Repo: fact.Repo, Number: fact.Number, Branch: fact.Branch, Base: fact.Base,
-		HeadSHA: fact.HeadSHA, HeadUpdatedAt: fact.UpdatedAt, State: record.PullRequestOpen}
-	p.prs[projectionPR(pr.Repo, pr.Number)] = &pr
-	link, err := p.engine.linkOf(ctx, tx, pr.Repo, pr.Number)
-	if err != nil || link == nil || link.Issue == pr.Issue || link.Refused != "" {
-		return err
-	}
-	return p.refuse(ctx, tx, *link, record.LinkRefusedOtherIssue)
+	return p.refuse(ctx, tx, *link, record.LinkRefusedOtherIssue, true)
 }
 
-func (p *closeProjection) refuse(ctx context.Context, tx pgx.Tx, link record.PullRequestLink, refusal record.LinkRefusal) error {
+// refuse projects refuseLink: link held refused for refusal. judges says the refusal judges the
+// wait of the link's issue's merge again, as a fork's and another issue's do where their handler
+// refuses them alone (refuseLinkAsOf); an unserved or unreadable link holds the close and judges
+// nothing, and a take of links judges its issue once at its end.
+func (p *closeProjection) refuse(ctx context.Context, tx pgx.Tx, link record.PullRequestLink, refusal record.LinkRefusal, judges bool) error {
 	link.Refused = refusal
 	p.links[projectionPR(link.Repo, link.Number)] = &link
+	if !judges {
+		return nil
+	}
 	issue, err := p.Issue(ctx, tx, link.Issue)
 	if err != nil || issue == nil {
 		return err
@@ -999,20 +1102,12 @@ func (p *closeProjection) refuse(ctx context.Context, tx pgx.Tx, link record.Pul
 	return p.judgeMerge(ctx, tx, *issue, nil)
 }
 
+// earlier projects earlierRunChange: where GitHub made the change before the issue's run
+// (earlierRunOf), the row goes, a linked one's link is marked read with nothing recorded, and the
+// wait of the issue's merge is judged again.
 func (p *closeProjection) earlier(ctx context.Context, tx pgx.Tx, pr record.PullRequest, made time.Time) (bool, error) {
-	if pr.State == record.PullRequestMerged || made.IsZero() {
-		return false, nil
-	}
-	issue, err := p.Issue(ctx, tx, pr.Issue)
-	if err != nil || issue == nil {
-		return false, err
-	}
-	run, err := p.Store.RunRetro(ctx, tx, issue.Key, issue.Generation)
-	if err != nil {
-		return false, err
-	}
-	own, err := p.engine.ownOfRow(ctx, tx, *issue, pr)
-	if err != nil || changedInRun(made, own, *issue, run) {
+	earlier, err := p.engine.earlierRunOf(ctx, tx, pr, made)
+	if err != nil || earlier.issue == nil {
 		return false, err
 	}
 	p.prs[projectionPR(pr.Repo, pr.Number)] = nil
@@ -1020,14 +1115,19 @@ func (p *closeProjection) earlier(ctx context.Context, tx pgx.Tx, pr record.Pull
 		return true, nil
 	}
 	link, err := p.engine.linkOf(ctx, tx, pr.Repo, pr.Number)
-	if err != nil || link == nil {
+	if err != nil {
 		return true, err
 	}
-	link.ClearedRead = true
-	p.links[projectionPR(link.Repo, link.Number)] = link
-	return true, p.judgeMerge(ctx, tx, *issue, nil)
+	if link != nil {
+		link.ClearedRead = true
+		p.links[projectionPR(link.Repo, link.Number)] = link
+	}
+	return true, p.judgeMerge(ctx, tx, *earlier.issue, nil)
 }
 
+// merged projects merged: the row the merge leaves (mergedRow), the merge's route to the issue's
+// merge (mergeRouteOf), the snapshot the task that merges writes (mergeSnapshotOf) where
+// PutMergeSnapshot's fence takes it, and the merge in hand taken where the issue awaits it.
 func (p *closeProjection) merged(ctx context.Context, tx pgx.Tx, fact intake.PullRequestMerged) error {
 	pr, err := p.engine.pullRequest(ctx, tx, fact.Repo, fact.Number)
 	if err != nil || pr == nil || pr.State == record.PullRequestMerged {
@@ -1036,71 +1136,93 @@ func (p *closeProjection) merged(ctx context.Context, tx pgx.Tx, fact intake.Pul
 	if earlier, err := p.earlier(ctx, tx, *pr, fact.MergedAt); err != nil || earlier {
 		return err
 	}
-	issue, err := p.Issue(ctx, tx, pr.Issue)
+	row := mergedRow(*pr, fact)
+	issue, err := p.Issue(ctx, tx, row.Issue)
 	if err != nil || issue == nil {
 		return err
 	}
-	pr.State, pr.MergeSHA, pr.MergedAt = record.PullRequestMerged, fact.MergeSHA, fact.MergedAt
-	if fact.HeadSHA != "" {
-		pr.HeadSHA = fact.HeadSHA
-	}
-	if fact.Base != "" {
-		pr.Base = fact.Base
-	}
-	base, err := p.engine.OtherIssueBase(ctx, tx, issue.DefaultBranch, pr)
+	base, err := p.engine.OtherIssueBase(ctx, tx, issue.DefaultBranch, &row)
 	if err != nil {
 		return err
 	}
-	pr.MergedIntoIssueBase = base != nil
-	p.prs[projectionPR(pr.Repo, pr.Number)] = pr
-	s, err := pullRequestScope(ctx, p, tx, *issue, *pr)
+	row.MergedIntoIssueBase = base != nil
+	p.putPR(row)
+	s, err := pullRequestScope(ctx, p, tx, *issue, row)
 	if err != nil {
 		return err
 	}
-	own, err := p.engine.ownOfTask(ctx, tx, s.issue, s.pullRequestTask(), *pr)
+	own, err := p.engine.ownOfTask(ctx, tx, s.issue, s.pullRequestTask(), row)
 	if err != nil {
 		return err
 	}
-	if pr.MergedIntoIssueBase && (own || !pr.Linked) {
-		return nil
+	if own {
+		row.Linked = false
 	}
-	if !own {
-		if !pr.Linked && !s.plan.HoldsBranch(s.issue, pr.Repo, pr.Branch) {
+	if own && !row.MergedIntoIssueBase {
+		row.MergedAsOwn = true
+		p.putPR(row)
+	}
+	switch mergeRouteOf(s, row, own) {
+	case mergeIntoBase:
+		if !row.Linked {
 			return nil
 		}
-		return p.judgeMerge(ctx, tx, *issue, pr)
+		return p.judgeMerge(ctx, tx, s.issue, &row)
+	case mergeOfSet:
+		return p.judgeMerge(ctx, tx, s.issue, &row)
+	case mergeOutsideSet:
+		return nil
 	}
-	if awaitsMerge(*issue) {
-		return p.judgeMerge(ctx, tx, *issue, pr)
+	if s.walk.Merges {
+		snapshot := mergeSnapshotOf(row, fact)
+		current, err := p.Issue(ctx, tx, row.Issue)
+		if err != nil || current == nil {
+			return err
+		}
+		written := record.MergeSnapshotReplaces(current.Merge, snapshot, true)
+		if written {
+			current.Merge = snapshot
+			p.issues[current.Key] = *current
+		}
+		if s, err = pullRequestScopeIn(*current, s.plan, row); err != nil {
+			return err
+		}
+		// The handler fails a merge whose snapshot names another merge, so it closes nothing.
+		if !written && (s.issue.Merge.Number != row.Number || s.issue.Merge.SHA != fact.MergeSHA) {
+			return nil
+		}
 	}
-	return nil
+	return p.closeMerged(ctx, tx, s, &row, &row)
 }
 
+// closedPR projects closed: a close that applies (closeApplies) and is of the run leaves the row
+// closed (closedRow); a repeated close tells nothing; past the open pull requests that hold the
+// close (openOthers), an issue with no task branch to read decides at once (lastClosed), and one
+// with branches waits for their read.
 func (p *closeProjection) closedPR(ctx context.Context, tx pgx.Tx, fact intake.PullRequestClosed) error {
 	pr, err := p.engine.pullRequest(ctx, tx, fact.Repo, fact.Number)
-	if err != nil || pr == nil || pr.State == record.PullRequestMerged || classify.LateLifecycle(fact.UpdatedAt, pr.HeadUpdatedAt) {
+	if err != nil || pr == nil {
 		return err
 	}
-	if pr.State == record.PullRequestOpen {
+	applies, asksEarlier := closeApplies(*pr, fact)
+	if !applies {
+		return nil
+	}
+	if asksEarlier {
 		if earlier, err := p.earlier(ctx, tx, *pr, fact.UpdatedAt); err != nil || earlier {
 			return err
 		}
 	}
-	repeated := classify.RepeatedClose(*pr, fact.UpdatedAt)
-	pr.State = record.PullRequestClosed
-	pr.HeadUpdatedAt = classify.LatestClock(pr.HeadUpdatedAt, fact.UpdatedAt)
-	if fact.HeadSHA != "" {
-		pr.HeadSHA = fact.HeadSHA
-	}
-	p.prs[projectionPR(pr.Repo, pr.Number)] = pr
+	row, repeated := closedRow(*pr, fact)
+	p.putPR(row)
 	if repeated {
 		return nil
 	}
-	s, ok, err := p.engine.issueOfPullRequest(ctx, tx, *pr)
+	s, ok, err := p.engine.issueOfPullRequest(ctx, tx, row)
 	if err != nil || !ok {
 		return err
 	}
-	_, held, err := p.engine.openOthers(ctx, tx, s.issue, *pr)
+	_, held, err := p.engine.openOthers(ctx, tx, s.issue, row)
 	if err != nil || held {
 		return err
 	}
@@ -1111,74 +1233,81 @@ func (p *closeProjection) closedPR(ctx context.Context, tx pgx.Tx, fact intake.P
 	return p.judgeMerge(ctx, tx, s.issue, nil)
 }
 
+// synchronized projects pullRequestSynchronized's write of the row (readHeadMoved,
+// synchronizedRow). A synchronize moves no issue toward its close: a moved head re-asks a review
+// round or meets an implementer's held completion.
+func (p *closeProjection) synchronized(ctx context.Context, tx pgx.Tx, fact intake.PullRequestSynchronized) error {
+	pr, err := p.engine.pullRequest(ctx, tx, fact.Repo, fact.Number)
+	if err != nil || pr == nil || pr.State == record.PullRequestMerged || readHeadMoved(*pr, fact) {
+		return err
+	}
+	if row, writes, _, _ := synchronizedRow(*pr, fact); writes {
+		p.putPR(row)
+	}
+	return nil
+}
+
+// linkRead projects pullRequestLinkRead: the read's decision (judgeLinkRead), a refusal taken back
+// by a read that found the pull request, the earlier run's rule (earlierRunCause), and the fact the
+// read amounts to for a row the record holds (linkReadChange) or the row it records
+// (linkReadRow).
 func (p *closeProjection) linkRead(ctx context.Context, tx pgx.Tx, fact intake.PullRequestLinkReadDone) error {
-	link, err := p.engine.linkOf(ctx, tx, fact.Repo, fact.Number)
-	if err != nil || link == nil || link.Issue != fact.Issue || link.Refused.OutOfSet() {
+	read, err := p.engine.judgeLinkRead(ctx, tx, fact)
+	if err != nil || !read.linked || read.issue == nil {
 		return err
 	}
-	issue, err := p.Issue(ctx, tx, link.Issue)
-	if err != nil || issue == nil || fact.Unserved != "" || fact.NotFound {
-		return err
+	issue, held := *read.issue, *read.link
+	switch read.refusal {
+	case record.LinkRefusedUnserved, record.LinkRefusedUnreadable:
+		return p.refuse(ctx, tx, held, read.refusal, false)
+	case record.LinkRefusedFork, record.LinkRefusedOtherIssue:
+		return p.refuse(ctx, tx, held, read.refusal, true)
 	}
-	if p.engine.forkHead(fact.HeadRepo, fact.BaseRepo) {
-		return p.refuse(ctx, tx, *link, record.LinkRefusedFork)
+	link := held
+	if link.Refused != "" {
+		link.Refused, link.ToldAt = "", nil
+		p.links[projectionPR(link.Repo, link.Number)] = &link
 	}
-	recorded, err := p.engine.replacedPullRequest(ctx, tx, fact.Repo, fact.Number)
-	if err != nil {
-		return err
-	}
-	if recorded != nil && recorded.Issue != issue.Key {
-		return p.refuse(ctx, tx, *link, record.LinkRefusedOtherIssue)
-	}
-	if recorded == nil {
-		owner, err := p.engine.issueForBranch(ctx, tx, fact.BaseRepo, fact.Branch)
-		if err != nil {
-			return err
-		}
-		if owner != nil && owner.Key != issue.Key {
-			return p.refuse(ctx, tx, *link, record.LinkRefusedOtherIssue)
-		}
-	}
-	priorRefusal := link.Refused
-	link.Refused = ""
-	p.links[projectionPR(link.Repo, link.Number)] = link
-	earlier, err := p.engine.earlierRunCause(ctx, tx, *issue, *link, fact, recorded)
+	earlier, err := p.engine.earlierRunCause(ctx, tx, issue, held, fact, read.recorded)
 	if err != nil {
 		return err
 	}
 	if earlier != "" {
-		if recorded != nil {
-			p.prs[projectionPR(recorded.Repo, recorded.Number)] = nil
+		if read.recorded != nil {
+			p.prs[projectionPR(read.recorded.Repo, read.recorded.Number)] = nil
 		}
 		link.ClearedRead = true
-		return p.judgeMerge(ctx, tx, *issue, nil)
+		p.links[projectionPR(link.Repo, link.Number)] = &link
+		return p.judgeMerge(ctx, tx, issue, nil)
 	}
-	if recorded != nil {
-		if priorRefusal != "" && recorded.State != record.PullRequestOpen && fact.State == recorded.State {
-			return p.judgeMerge(ctx, tx, *issue, nil)
+	if read.recorded != nil {
+		if refusalOnlyRead(held, *read.recorded, fact) {
+			return p.judgeMerge(ctx, tx, issue, nil)
 		}
-		switch {
-		case fact.State == record.PullRequestMerged && recorded.State != record.PullRequestMerged:
-			return p.merged(ctx, tx, intake.PullRequestMerged{Repo: recorded.Repo, Number: recorded.Number, Base: fact.Base,
-				MergeSHA: fact.MergeSHA, HeadSHA: fact.HeadSHA, MergedAt: fact.MergedAt})
-		case fact.State == record.PullRequestClosed && recorded.State == record.PullRequestOpen:
-			return p.closedPR(ctx, tx, intake.PullRequestClosed{Repo: recorded.Repo, Number: recorded.Number, HeadSHA: fact.HeadSHA, UpdatedAt: fact.UpdatedAt})
-		case fact.State == record.PullRequestOpen && recorded.State == record.PullRequestClosed:
-			return p.opened(ctx, tx, intake.PullRequestOpened{Repo: recorded.Repo, Number: recorded.Number, Branch: fact.Branch, Base: fact.Base,
-				HeadSHA: fact.HeadSHA, URL: fact.URL, UpdatedAt: fact.UpdatedAt, Reopened: true})
-		}
-		return nil
+		return p.linkReadOf(ctx, tx, fact, *read.recorded)
 	}
-	pr := record.PullRequest{Issue: issue.Key, Repo: fact.Repo, Number: fact.Number, Branch: fact.Branch, Base: fact.Base,
-		HeadSHA: fact.HeadSHA, HeadUpdatedAt: fact.UpdatedAt, State: fact.State, Linked: true}
+	pr := linkReadRow(issue, fact)
+	p.putPR(pr)
 	if fact.State == record.PullRequestMerged {
-		pr.State = record.PullRequestOpen
-		p.prs[projectionPR(pr.Repo, pr.Number)] = &pr
-		return p.merged(ctx, tx, intake.PullRequestMerged{Repo: pr.Repo, Number: pr.Number, Base: fact.Base,
-			MergeSHA: fact.MergeSHA, HeadSHA: fact.HeadSHA, MergedAt: fact.MergedAt})
+		return p.linkReadOf(ctx, tx, fact, pr)
 	}
-	p.prs[projectionPR(pr.Repo, pr.Number)] = &pr
-	return p.judgeMerge(ctx, tx, *issue, nil)
+	return p.judgeMerge(ctx, tx, issue, nil)
+}
+
+// linkReadOf projects linkReadOf: the one webhook fact the read amounts to (linkReadChange), by
+// that fact's own projection.
+func (p *closeProjection) linkReadOf(ctx context.Context, tx pgx.Tx, fact intake.PullRequestLinkReadDone, recorded record.PullRequest) error {
+	switch change := linkReadChange(fact, recorded).(type) {
+	case intake.PullRequestMerged:
+		return p.merged(ctx, tx, change)
+	case intake.PullRequestClosed:
+		return p.closedPR(ctx, tx, change)
+	case intake.PullRequestOpened:
+		return p.opened(ctx, tx, change)
+	case intake.PullRequestSynchronized:
+		return p.synchronized(ctx, tx, change)
+	}
+	return nil
 }
 
 // observeSummary projects the metadata fence admission writes after a nested Engine.Apply.
@@ -1188,68 +1317,26 @@ func (p *closeProjection) observeSummary(ctx context.Context, tx pgx.Tx, summary
 	if err != nil || issue == nil || !issue.Behind(summary.Seq) {
 		return err
 	}
-	observed, err := p.engine.observedIssue(ctx, tx, *issue, summary)
-	if err != nil {
-		return err
-	}
-	p.issues[issue.Key] = observed
-	return nil
+	return p.observe(ctx, tx, *issue, summary)
 }
 
-// closeMirrors projects only the incoming status and sequence, not a complete issue reading.
-// The mirror's Seq is a maximum across independent value fences, so incoming status must use
-// status_seq, not that maximum. This bounded query reads the same fence PutDispatchIssue uses;
-// DispatchIssuesOf deliberately exposes only the combined row to ordinary decision readers.
+// closeMirrors is the mirror of keys as the projection stands: the status and sequence of each
+// observation a projected fact carries of a key, taken over its row as the mirror's write would
+// take them (record.Store.DispatchIssuesTaking). It projects no other value of an observation.
 func (p *closeProjection) closeMirrors(ctx context.Context, tx pgx.Tx, keys []string) ([]record.DispatchIssueRow, error) {
-	mirrors, err := p.Store.DispatchIssuesOf(ctx, tx, keys)
-	if err != nil || len(keys) == 0 || len(p.observed) == 0 {
-		return mirrors, err
-	}
-	var incoming []string
+	var readings []record.StatusReading
 	for _, key := range keys {
-		if observed, ok := p.observed[key]; ok && observed.Seq > 0 {
-			incoming = append(incoming, key)
+		if observed, ok := p.observed[key]; ok {
+			readings = append(readings, record.StatusReading{Key: key, Status: observed.Status, Seq: observed.Seq})
 		}
 	}
-	if len(incoming) == 0 {
-		return mirrors, nil
-	}
-	rows, err := tx.Query(ctx, "select key, status_seq from dispatch_issues where key = any($1::text[])", incoming)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	statusSeq := make(map[string]int64, len(incoming))
-	for rows.Next() {
-		var key string
-		var seq int64
-		if err := rows.Scan(&key, &seq); err != nil {
-			return nil, err
-		}
-		statusSeq[key] = seq
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	index := make(map[string]int, len(mirrors))
-	for at, mirror := range mirrors {
-		index[mirror.Key] = at
-	}
-	for _, key := range incoming {
-		observed := p.observed[key]
-		at, found := index[key]
-		if !found {
-			at = len(mirrors)
-			mirrors = append(mirrors, record.DispatchIssueRow{Key: key})
-		}
-		if statusSeq[key] == 0 || statusSeq[key] < observed.Seq {
-			mirrors[at].Status = observed.Status
-		}
-		mirrors[at].Seq = max(mirrors[at].Seq, observed.Seq)
-	}
-	return mirrors, nil
+	return p.Store.DispatchIssuesTaking(ctx, tx, keys, readings)
 }
 
+// nextCloseAction runs the newest suspended step of the leave ladder: a judge of a member's close,
+// or a departure's judges of the issues above it (leaveJudges), nearest first. A close on checks
+// or a merge in a lingering tree leaves nothing (closeLeaves); a departure Dispatch shows leaves
+// whatever the tree does.
 func (p *closeProjection) nextCloseAction(ctx context.Context, tx pgx.Tx) error {
 	at := len(p.actions) - 1
 	action := p.actions[at]
@@ -1258,22 +1345,20 @@ func (p *closeProjection) nextCloseAction(ctx context.Context, tx pgx.Tx) error 
 		return p.judge(ctx, tx, action.key)
 	}
 	issue, err := p.Issue(ctx, tx, action.key)
-	if err != nil || issue == nil || claim.IsTreeRoot(issue.Key, issue.Tree) {
+	if err != nil || issue == nil {
 		return err
 	}
-	// A checks close in a lingering tree does not leave. Every departure still judges ancestors.
-	if action.checks {
-		lingers, err := record.TreeLingers(ctx, p, tx, issue.Tree)
-		if err != nil || lingers {
+	if action.inPlace {
+		leaves, err := p.engine.closeLeaves(ctx, tx, *issue)
+		if err != nil || !leaves {
 			return err
 		}
 	}
-	members, err := p.TreeIssues(ctx, tx, issue.Tree)
+	members, err := p.engine.treeMembers(ctx, tx, *issue)
 	if err != nil {
 		return err
 	}
-	above := record.Above(*issue, members)
-	for _, ancestor := range slices.Backward(above) {
+	for _, ancestor := range slices.Backward(leaveJudges(*issue, members)) {
 		p.actions = append(p.actions, closeAction{key: ancestor.Key})
 	}
 	return nil

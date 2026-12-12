@@ -142,39 +142,9 @@ func (e *Engine) defectReport(ctx context.Context, tx pgx.Tx, fact intake.Defect
 // in verifying also asks for a read of the checks now: without it the withdrawal of the last
 // defect left the issue waiting for whatever event read its checks next.
 func (e *Engine) defectWithdrawal(ctx context.Context, tx pgx.Tx, fact intake.DefectWithdrawal) (intake.Result, error) {
-	issue, refusal, err := e.defectIssue(ctx, tx, fact.Issue, "this withdrawal changed nothing")
-	if err != nil || refusal != nil {
-		return intake.Result{Refusal: refusal}, err
-	}
-	owns, err := e.ownsBySignOff(ctx, tx, fact.By, issue)
-	if err != nil {
-		return intake.Result{}, err
-	}
-	if !owns {
-		return intake.Result{Refusal: &intake.Refusal{Status: http.StatusForbidden, Code: "DEFECT_WITHDRAW_NOT_OWNER", Message: fmt.Sprintf(
-			"only the architect that owns %s by the rule of sign_off withdraws a defect of it. This withdrawal changed nothing.", issue.Key)}}, nil
-	}
-	defect, err := e.store.Defect(ctx, tx, issue.Key, fact.Defect)
-	if err != nil {
-		return intake.Result{}, err
-	}
-	if defect == nil {
-		return intake.Result{Refusal: intake.DefectNotFound(issue.Key, fmt.Sprint(fact.Defect))}, nil
-	}
-	switch {
-	case defect.Kind == record.DefectKindCheck || defect.Kind == record.DefectKindProduction:
-		return refused("DEFECT_IS_A_CHECK", fmt.Sprintf(
-			"defect %d of %s is a %s check's fail, which only a new approved version of the Verification document changes. This withdrawal changed nothing.",
-			defect.ID, issue.Key, defect.Kind)), nil
-	case defect.MergedAt != nil:
-		return refused("DEFECT_IN_MERGED_CHANGE", fmt.Sprintf(
-			"defect %d of %s was carried by change %d, which merged: it is done. This withdrawal changed nothing.", defect.ID, issue.Key, defect.CarriedBy)), nil
-	case defect.WithdrawnAt != nil:
-		return intake.Result{Defect: &intake.DefectAnswer{Defect: defect.ID, State: intake.DefectWithdrawn}}, nil
-	case defect.Kind == record.DefectKindRequest && defect.Role == record.RequesterPerson:
-		return refused("DEFECT_REQUEST_OF_A_PERSON", fmt.Sprintf(
-			"defect %d of %s is a person's request for new work. Only that person ends it with no pull request, so ask them to set %s to done. This withdrawal changed nothing.",
-			defect.ID, issue.Key, issue.Key)), nil
+	issue, defect, answer, err := e.withdrawnDefect(ctx, tx, fact)
+	if err != nil || defect == nil {
+		return answer, err
 	}
 	now := e.now()
 	reason := strings.TrimSpace(fact.Reason)
@@ -197,6 +167,47 @@ func (e *Engine) defectWithdrawal(ctx context.Context, tx pgx.Tx, fact intake.De
 	}
 	e.logOnCommit(ctx, "workflow: a reported defect was withdrawn", "issue", issue.Key, "defect", defect.ID, "phase", issue.Phase)
 	return intake.Result{Defect: &intake.DefectAnswer{Defect: defect.ID, State: intake.DefectWithdrawn}}, nil
+}
+
+// withdrawnDefect is the defect fact withdraws, with the record of its issue, or the answer the
+// withdrawal takes without ending one (defectWithdrawal): a refusal, or a defect a withdrawal
+// already ended, answered withdrawn again. It writes nothing.
+func (e *Engine) withdrawnDefect(ctx context.Context, tx pgx.Tx, fact intake.DefectWithdrawal) (record.Issue, *record.Defect, intake.Result, error) {
+	issue, refusal, err := e.defectIssue(ctx, tx, fact.Issue, "this withdrawal changed nothing")
+	if err != nil || refusal != nil {
+		return record.Issue{}, nil, intake.Result{Refusal: refusal}, err
+	}
+	owns, err := e.ownsBySignOff(ctx, tx, fact.By, issue)
+	if err != nil {
+		return record.Issue{}, nil, intake.Result{}, err
+	}
+	if !owns {
+		return record.Issue{}, nil, intake.Result{Refusal: &intake.Refusal{Status: http.StatusForbidden, Code: "DEFECT_WITHDRAW_NOT_OWNER", Message: fmt.Sprintf(
+			"only the architect that owns %s by the rule of sign_off withdraws a defect of it. This withdrawal changed nothing.", issue.Key)}}, nil
+	}
+	defect, err := e.store.Defect(ctx, tx, issue.Key, fact.Defect)
+	if err != nil {
+		return record.Issue{}, nil, intake.Result{}, err
+	}
+	if defect == nil {
+		return record.Issue{}, nil, intake.Result{Refusal: intake.DefectNotFound(issue.Key, fmt.Sprint(fact.Defect))}, nil
+	}
+	switch {
+	case defect.Kind == record.DefectKindCheck || defect.Kind == record.DefectKindProduction:
+		return record.Issue{}, nil, refused("DEFECT_IS_A_CHECK", fmt.Sprintf(
+			"defect %d of %s is a %s check's fail, which only a new approved version of the Verification document changes. This withdrawal changed nothing.",
+			defect.ID, issue.Key, defect.Kind)), nil
+	case defect.MergedAt != nil:
+		return record.Issue{}, nil, refused("DEFECT_IN_MERGED_CHANGE", fmt.Sprintf(
+			"defect %d of %s was carried by change %d, which merged: it is done. This withdrawal changed nothing.", defect.ID, issue.Key, defect.CarriedBy)), nil
+	case defect.WithdrawnAt != nil:
+		return record.Issue{}, nil, intake.Result{Defect: &intake.DefectAnswer{Defect: defect.ID, State: intake.DefectWithdrawn}}, nil
+	case defect.Kind == record.DefectKindRequest && defect.Role == record.RequesterPerson:
+		return record.Issue{}, nil, refused("DEFECT_REQUEST_OF_A_PERSON", fmt.Sprintf(
+			"defect %d of %s is a person's request for new work. Only that person ends it with no pull request, so ask them to set %s to done. This withdrawal changed nothing.",
+			defect.ID, issue.Key, issue.Key)), nil
+	}
+	return issue, defect, intake.Result{}, nil
 }
 
 // defectIssue is the record of key, or the 404 ISSUE_NOT_FOUND refusal of a call on an issue the

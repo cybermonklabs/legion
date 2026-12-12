@@ -1273,6 +1273,15 @@ func (s *Postgres) putMergeSnapshot(ctx context.Context, tx pgx.Tx, issue string
 	return false, nil
 }
 
+// MergeSnapshotReplaces says whether PutMergeSnapshot writes merge over stored, the issue's merge
+// snapshot as the caller holds it: its statement's fence, for a caller that projects the put
+// without writing it. merged says the issue's pull request rows hold the pull request merge names
+// merged, which a merge of another pull request than the stored snapshot's needs whatever its time.
+func MergeSnapshotReplaces(stored, merge Merge, merged bool) bool {
+	return !stored.Merged() || !merge.MergedAt.IsZero() && (stored.MergedAt.IsZero() || stored.MergedAt.Before(merge.MergedAt)) ||
+		merged && (stored.Number != merge.Number || !strings.EqualFold(stored.Repo, merge.Repo))
+}
+
 // PutNextChangeStart sets the merge issue's next change starts its branch from
 // (next_change_start_number, _base and _head) to start on issue's row, in one statement, whole: a
 // start whose number is 0 names no merge and writes null into all three columns, and an empty base

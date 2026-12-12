@@ -803,10 +803,7 @@ func (e *Engine) putStanding(ctx context.Context, tx pgx.Tx, s *TaskScope, at ph
 		if written, err = e.consumeClose(ctx, tx, written); err != nil {
 			return record.Issue{}, err
 		}
-		s.issue.Title, s.issue.Rank, s.issue.Priority, s.issue.Resolved, s.issue.Parent =
-			written.Title, written.Rank, written.Priority, written.Resolved, written.Parent
-		s.issue.LastDispatchSeq, s.issue.HandedOver, s.issue.DispatchStatus, s.issue.Ancestry =
-			written.LastDispatchSeq, written.HandedOver, written.DispatchStatus, written.Ancestry
+		takeObservation(&s.issue, &written)
 	}
 	s.issue.Status, s.issue.TakenBack, s.plan = written.Status, written.TakenBack, stored
 	return written, nil

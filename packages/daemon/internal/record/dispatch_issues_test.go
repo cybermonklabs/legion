@@ -235,6 +235,48 @@ func TestEachValueKeepsItsOwnSequence(t *testing.T) {
 	})
 }
 
+// A status reading the copy has not taken stands over its row as PutDispatchIssue would take it,
+// by the sequence of the reading that wrote the status and not by the row's: a newer reading that
+// carried no status raised the row's sequence alone, so a status between the two stands. One at
+// the status's own sequence, an older one and one at sequence 0 change nothing, and a key with no
+// row gains one. DispatchIssuesTaking writes none of them.
+func TestAStatusReadingStandsOverTheCopyByTheStatusOwnSequence(t *testing.T) {
+	st := migratedStore(t)
+	records := NewStore()
+	inTx(t, st, func(tx pgx.Tx) {
+		must(t, records.PutDispatchIssue(t.Context(), tx, DispatchReading{Key: "LEGION-900", Project: "LEGION", Seq: 100,
+			Status: Carry("todo"), Parent: Carry("LEGION-801")}))
+		must(t, records.PutDispatchIssue(t.Context(), tx, DispatchReading{Key: "LEGION-900", Project: "LEGION", Seq: 200,
+			Parent: Carry("LEGION-802")}))
+		for _, tc := range []struct {
+			name    string
+			reading StatusReading
+			status  string
+			seq     int64
+		}{
+			{"a status between the status's sequence and the row's", StatusReading{Key: "LEGION-900", Status: "done", Seq: 150}, "done", 200},
+			{"a status at the status's own sequence", StatusReading{Key: "LEGION-900", Status: "done", Seq: 100}, "todo", 200},
+			{"an older status", StatusReading{Key: "LEGION-900", Status: "done", Seq: 50}, "todo", 200},
+			{"a reading at sequence 0", StatusReading{Key: "LEGION-900", Status: "done"}, "todo", 200},
+			{"a status past the row's sequence", StatusReading{Key: "LEGION-900", Status: "done", Seq: 250}, "done", 250},
+			{"a status of a key with no row", StatusReading{Key: "LEGION-910", Status: "todo", Seq: 30}, "todo", 30},
+		} {
+			rows, err := records.DispatchIssuesTaking(t.Context(), tx, []string{tc.reading.Key}, []StatusReading{tc.reading})
+			must(t, err)
+			at := slices.IndexFunc(rows, func(row DispatchIssueRow) bool { return row.Key == tc.reading.Key })
+			if at < 0 || rows[at].Status != tc.status || rows[at].Seq != tc.seq {
+				t.Errorf("taking %s: the rows = %#v, want %s at %s and %d", tc.name, rows, tc.reading.Key, tc.status, tc.seq)
+			}
+		}
+		holdsValues(t, tx, "LEGION-900", "taking each status reading", map[string]copied{"status": {"todo", 100}, "parent": {"LEGION-802", 200}})
+		rows, err := records.DispatchIssuesOf(t.Context(), tx, []string{"LEGION-910"})
+		must(t, err)
+		if len(rows) != 0 {
+			t.Fatalf("the copy's rows of LEGION-910 after taking its reading = %#v, want none", rows)
+		}
+	})
+}
+
 // A reading that carries no value is a fault of the caller, which would otherwise write a row of
 // defaults no reading showed: it is refused, naming the key, and writes nothing, its claim
 // included.

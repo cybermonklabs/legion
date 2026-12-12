@@ -52,16 +52,6 @@ func (e *Engine) closeWait(ctx context.Context, tx pgx.Tx, issue record.Issue) (
 // (dispatch://INFRA-5910 D4); a move into verifying reads none, since closeMerged makes it only
 // where none holds.
 func (e *Engine) closeWaitFrom(ctx context.Context, tx pgx.Tx, issue record.Issue, entered time.Time) (closeView, error) {
-	view, err := e.closeInputsOf(ctx, tx, issue, entered)
-	if err != nil {
-		return closeView{}, err
-	}
-	return view.judgeInputs(), nil
-}
-
-// closeInputsOf acquires the inputs without deciding the close. Preparation projects a fact's
-// changes onto these same inputs before judgeInputs calls the ordinary close predicate.
-func (e *Engine) closeInputsOf(ctx context.Context, tx pgx.Tx, issue record.Issue, entered time.Time) (closeView, error) {
 	members, err := e.treeMembers(ctx, tx, issue)
 	if err != nil {
 		return closeView{}, err
@@ -106,13 +96,8 @@ func (e *Engine) closeInputsOf(ctx context.Context, tx pgx.Tx, issue record.Issu
 			}
 		}
 	}
-	return view, nil
-}
-
-// judgeInputs is the pure half of closeWaitFrom.
-func (view closeView) judgeInputs() closeView {
 	view.wait = record.CloseWaitOf(view.facts)
-	return view
+	return view, nil
 }
 
 // openChildren is each child of the read's Dispatch issue that the children-first rule reads as
@@ -591,20 +576,9 @@ func (e *Engine) closeChecksRead(ctx context.Context, tx pgx.Tx, fact intake.Clo
 	if err != nil || issue == nil {
 		return intake.Result{}, err
 	}
-	// The read's moment is kept at the precision close_reads keeps (timestamptz, to the
-	// microsecond), so it equals the stored read's when the judge reads that back.
-	read := record.CheckRead{Issue: fact.Issue, Generation: fact.Generation, ReadAt: fact.ReadAt.UTC().Truncate(time.Microsecond),
-		Failure: fact.Failure, RecordedAt: e.now()}
-	var answer *record.CheckReadAnswer
-	if fact.Answer != nil && fact.Failure == "" {
-		encoded, err := json.Marshal(fact.Answer)
-		if err != nil {
-			return intake.Result{}, fmt.Errorf("store the read of %s's checks: %w", fact.Issue, err)
-		}
-		read.Answer = encoded
-		answer = fact.Answer
-	} else if read.Failure == "" {
-		read.Failure = "the read carried no answer"
+	read, answer, err := e.checkReadOf(fact)
+	if err != nil {
+		return intake.Result{}, err
 	}
 	keepsFailure := read.Failure != "" && (issue.Phase == phase.Verifying || record.OnNextChange(*issue))
 	var replaced *record.CheckRead
@@ -638,6 +612,28 @@ func (e *Engine) closeChecksRead(ctx context.Context, tx pgx.Tx, fact intake.Clo
 		return intake.Result{}, err
 	}
 	return intake.Result{}, e.judgeClose(ctx, tx, *issue)
+}
+
+// checkReadOf is the read of the checks fact carries as closeChecksRead stores it
+// (record.Store.PutCheckRead), and its answer where the read is usable, with an answer and no
+// failure, nil otherwise. A read with neither says so as its failure. The read's moment is kept at
+// the precision close_reads keeps (timestamptz, to the microsecond), so it equals the stored
+// read's when the judge reads that back.
+func (e *Engine) checkReadOf(fact intake.CloseChecksRead) (record.CheckRead, *record.CheckReadAnswer, error) {
+	read := record.CheckRead{Issue: fact.Issue, Generation: fact.Generation, ReadAt: fact.ReadAt.UTC().Truncate(time.Microsecond),
+		Failure: fact.Failure, RecordedAt: e.now()}
+	if fact.Answer == nil || fact.Failure != "" {
+		if read.Failure == "" {
+			read.Failure = "the read carried no answer"
+		}
+		return read, nil, nil
+	}
+	encoded, err := json.Marshal(fact.Answer)
+	if err != nil {
+		return record.CheckRead{}, nil, fmt.Errorf("store the read of %s's checks: %w", fact.Issue, err)
+	}
+	read.Answer = encoded
+	return read, fact.Answer, nil
 }
 
 // keepFailedRead keeps in issue's stored wait (StoredWait.Failed), at the first failed read in a
@@ -698,21 +694,33 @@ func readCounted(read *record.CheckRead, entered time.Time) bool {
 // at the read the end of that hold queues (judgeVerifyingSet). A project that runs no production
 // check opens nothing.
 func (e *Engine) openCheckAtRead(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
-	if e.checkRole() == "" {
-		return nil
-	}
-	view, err := e.closeWait(ctx, tx, issue)
+	merges, err := e.checksOpenAtRead(ctx, tx, issue)
 	if err != nil {
 		return err
 	}
-	if view.wait.Unread {
-		return nil
+	return e.openVerifyingMerges(ctx, tx, issue, merges)
+}
+
+// checksOpenAtRead is each merge of issue's run whose production check a fresh read in verifying
+// opens (openCheckAtRead): none where the project runs no production check, the read does not
+// count, something beneath the issue or of its set holds the close (checkHeldBack), a reason of a
+// next change waits, a check computes as failed or a change remains open, and otherwise each merge
+// no check stands for (unopenedVerifyingMerges). The close's preparation reads it as the checks the
+// read it projects opens, which no close can pass before they run. It writes nothing; the one line
+// it registers is mergesOfRun's of a held snapshot merge.
+func (e *Engine) checksOpenAtRead(ctx context.Context, tx pgx.Tx, issue record.Issue) ([]record.Merge, error) {
+	if e.checkRole() == "" {
+		return nil, nil
+	}
+	view, err := e.closeWait(ctx, tx, issue)
+	if err != nil || view.wait.Unread {
+		return nil, err
 	}
 	failed := slices.ContainsFunc(view.wait.Checks, func(check record.CheckWait) bool { return check.State == record.CheckStateFail })
 	if checkHeldBack(view.wait) || len(changeReasons(issue, view)) > 0 || failed || view.facts.OpenChange {
-		return nil
+		return nil, nil
 	}
-	return e.openChecksInVerifying(ctx, tx, issue, view.facts.Production)
+	return e.unopenedVerifyingMerges(ctx, tx, issue, view.facts.Production)
 }
 
 // openChecksInVerifying opens, for issue, which waits in verifying, the production check of each
@@ -737,6 +745,13 @@ func (e *Engine) openChecksInVerifying(ctx context.Context, tx pgx.Tx, issue rec
 	if err != nil {
 		return err
 	}
+	return e.openVerifyingMerges(ctx, tx, issue, merges)
+}
+
+// openVerifyingMerges opens the production check of each of merges, the merges of issue's run in
+// verifying that no check stands for (unopenedVerifyingMerges), unless this process's boot has
+// still to take the links of the running issues (awaitsBoot).
+func (e *Engine) openVerifyingMerges(ctx context.Context, tx pgx.Tx, issue record.Issue, merges []record.Merge) error {
 	if len(merges) == 0 {
 		return nil
 	}
@@ -761,8 +776,11 @@ func (e *Engine) openChecksInVerifying(ctx context.Context, tx pgx.Tx, issue rec
 	return nil
 }
 
-// unopenedVerifyingMerges selects exactly the production checks openChecksInVerifying would
-// open. Preparation uses it without executing the opening or its outbox effects.
+// unopenedVerifyingMerges is each merge of issue's run in verifying that no check of checks stands
+// for: the merges whose production checks openChecksInVerifying opens. It writes nothing. Its one
+// side effect is the line mergesOfRun registers on the commit of the caller's transaction where a
+// held snapshot merge counts (heldSnapshotMerge), which the close's preparation, whose engine logs
+// nothing (newCloseProjection), does not write.
 func (e *Engine) unopenedVerifyingMerges(ctx context.Context, tx pgx.Tx, issue record.Issue, checks []record.ProductionCheck) ([]record.Merge, error) {
 	runs, _, err := e.mergesOfRun(ctx, tx, issue, "the opening in verifying")
 	if err != nil {
@@ -1083,11 +1101,8 @@ func (e *Engine) judgeClose(ctx context.Context, tx pgx.Tx, issue record.Issue) 
 // An older publication row therefore reads that wait, not an empty non-closed one. The boot's own
 // sweep judges the close again over the links the boot took (judgeEachVerifying).
 func (e *Engine) judgeCloseNoting(ctx context.Context, tx pgx.Tx, issue record.Issue, withdrawn []record.WaitWithdrawal) error {
-	if issue.Phase != phase.Verifying {
-		return nil
-	}
-	view, err := e.closeWait(ctx, tx, issue)
-	if err != nil {
+	view, judged, err := e.verifyingClose(ctx, tx, issue)
+	if err != nil || !judged {
 		return err
 	}
 	if view.wait.Done() {
@@ -1121,6 +1136,18 @@ func (e *Engine) judgeCloseNoting(ctx context.Context, tx pgx.Tx, issue record.I
 	}
 	_, err = e.startChangeIfDue(ctx, tx, issue.Key)
 	return err
+}
+
+// verifyingClose is the reading of issue's close (closeWait) where issue waits in verifying, and
+// judged false for an issue in any other phase: the one reading judgeCloseNoting acts on, which
+// closes the issue where it waits for nothing (closeOnChecks), and which the close's preparation
+// reads of each member it judges. It writes nothing.
+func (e *Engine) verifyingClose(ctx context.Context, tx pgx.Tx, issue record.Issue) (view closeView, judged bool, err error) {
+	if issue.Phase != phase.Verifying {
+		return closeView{}, false, nil
+	}
+	view, err = e.closeWait(ctx, tx, issue)
+	return view, err == nil, err
 }
 
 // storeWait writes the stored wait of view where it differs from the one the row holds, with the
@@ -1315,11 +1342,11 @@ func (e *Engine) closeOnChecks(ctx context.Context, tx pgx.Tx, issue record.Issu
 		return fmt.Errorf("close %s on its checks: its table holds no row out of %s", issue.Key, s.issue.Phase)
 	}
 	e.logOnCommit(ctx, "workflow: a merged issue closes on the checks of its goal", "issue", issue.Key, "tree", issue.Tree, "generation", issue.Generation)
-	lingers, err := record.TreeLingers(ctx, e.store, tx, issue.Tree)
+	leaves, err := e.closeLeaves(ctx, tx, issue)
 	if err != nil {
 		return err
 	}
-	if lingers {
+	if !leaves {
 		return e.closeLingeringMember(ctx, tx, s, row)
 	}
 	_, written, err := e.arrive(ctx, tx, &s, TriggerChecksPassed, row.To, s.walk.Place, nil, record.PhaseRow{}, nil, "")
@@ -1327,6 +1354,16 @@ func (e *Engine) closeOnChecks(ctx context.Context, tx pgx.Tx, issue record.Issu
 		return err
 	}
 	return e.leave(ctx, tx, written, "done", "Legion (the checks of its goal passed)")
+}
+
+// closeLeaves says whether a close of issue on its checks (closeOnChecks) or on its merge
+// (closeMerged) leaves the workflow through the table's row (leave), which judges the issues above
+// it: in a lingering tree no transition runs, so such a close writes the member's done where it
+// stands (closeLingeringMember, closeMerged) and judges nothing above it. A departure Dispatch shows
+// leaves whatever the tree does (dispatchIssue). It writes nothing.
+func (e *Engine) closeLeaves(ctx context.Context, tx pgx.Tx, issue record.Issue) (bool, error) {
+	lingers, err := record.TreeLingers(ctx, e.store, tx, issue.Tree)
+	return !lingers, err
 }
 
 // closeLingeringMember writes the close of the issue of s, its task that merges, a member of a

@@ -3617,6 +3617,13 @@ type DispatchReading struct {
 	Applied      bool
 }
 
+// StatusReading is the status a reading of Dispatch showed of Key at Seq, a reading the copy has not
+// taken yet (Store.DispatchIssuesTaking).
+type StatusReading struct {
+	Key, Status string
+	Seq         int64
+}
+
 // Store contains only transactional operations. The caller owns each transaction so intake can
 // atomically deduplicate an event, update the record, and enqueue all of its effects.
 type Store interface {
@@ -3812,6 +3819,13 @@ type Store interface {
 	// wait on an issue of another project and a blocker whose row the judgement cannot read
 	// counts as unfinished for ever.
 	DispatchIssuesOf(ctx context.Context, tx pgx.Tx, keys []string) ([]DispatchIssueRow, error)
+	// DispatchIssuesTaking is DispatchIssuesOf's rows of keys as the copy would hold them had
+	// PutDispatchIssue taken each of readings, whose keys are among keys, and it writes nothing. A
+	// reading's status replaces its row's only past the sequence of the reading that wrote the
+	// status, or where no reading wrote it (status sequence 0), so a newer reading of another value
+	// never holds a fresher status back; the row's Seq rises to the reading's. A reading at sequence
+	// 0 is none, and a key the copy holds no row of gains one with the reading's status and sequence.
+	DispatchIssuesTaking(ctx context.Context, tx pgx.Tx, keys []string, readings []StatusReading) ([]DispatchIssueRow, error)
 	// DispatchChildren is every mirrored issue, of any Dispatch project, whose parent is one of
 	// parents, grouped by parent and in key order within each group; a parent with no children has
 	// no entry, and no parents reads nothing. A later step reads it to decide whether a parent's

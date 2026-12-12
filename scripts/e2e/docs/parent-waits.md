@@ -345,10 +345,10 @@ Ten run the whole script, and the run named is the first to fail:
 - `ChildOpen` holds on no closed member's todo: `return ClosedMemberReading(*recorded, child.Status, child.Seq)` becomes `return child.Status != "todo" && ClosedMemberReading(*recorded, child.Status, child.Seq)`.
   The `close-before-echo` run fails at step 6, before the issue event reaches C's record, at the assertion starting `the newer mirrored reopen did not hold the parent's persisted work before its issue event`.
 
-- Every newer phase-status source is a reopen: in `keepClosedReading` (`internal/workflow/stale_todo.go`), the non-todo branch loses its `if echoUnderClose(issue, intake.DispatchIssue{Status: reading.Status, DaemonActor: change.DaemonActor}) { … }` arm, so it logs the reopen line for every non-todo source and records nothing.
+- Every newer phase-status source is a reopen: in `judgeSource` (`internal/workflow/stale_todo.go`), the non-todo branch loses its `if echoUnderClose(&issue, intake.DispatchIssue{Status: reading.Status, DaemonActor: change.DaemonActor}) { … }` arm, so `keepClosedReading` logs the reopen line for every non-todo source and records nothing.
   The `testing-echo-before-close` run fails at the assertion starting `the child's pending testing echo interrupted its parent after the close`: the close's own source read finds the daemon's `testing`, the close keeps nothing, and the delayed echo holds R.
 
-- The issue event of a phase echo is no echo under a close: in `dispatchIssue` (`internal/workflow/engine.go`), the `if echoUnderClose(issue, fact) { return intake.Result{}, e.keepStatus(ctx, tx, *issue, fact) }` arm is removed, and the close and controller paths keep theirs.
+- The issue event of a phase echo is no echo under a close: in `statusReactionOf` (`internal/workflow/engine.go`), `echoUnderClose(recorded, fact)` is removed from the case that answers `statusKept`, so `dispatchIssue` keeps no status for it, and the close and controller paths keep theirs.
   The `late-testing-echo` run fails at the assertion starting `the late testing echo interrupted the parent after the child's close`: the late echo's own event replaces C's committed done.
   Making `echoUnderClose` answer false everywhere fails the `testing-echo-before-close` run first, through the close's own consumption, so it is not this control.
 
@@ -488,19 +488,19 @@ Releasing the reply applies the native route fact and the parent stays held.
 
 The four todo controls run on separate fresh brokers, with no test changes:
 
-- Remove from `keepClosedReading` (`internal/workflow/stale_todo.go`) everything from its `markedTodoWitness` call through the witnessed recording and its log line, leaving the consumed-source branch and `return nil`.
+- In `judgeSource` (`internal/workflow/stale_todo.go`), the todo arm loses its `markedTodoWitness` call and its witnessed verdict, so every todo source the record has not consumed is unwitnessed and `keepClosedReading` records nothing for it.
   Run `TestARealMirrorReadingOfAnEndedChangesMarkedTodoKeepsTheParentLive`.
   It must fail at the parent-work assertion beginning `the stale marked todo reading interrupted its parent's work`, after the actual next-change request, resolving read, close and mirror-read milestones.
 
-- Insert `if change.DaemonActor { return e.recordOwnWrite(ctx, tx, *issue, reading) }` immediately before the `markedTodoWitness` call in `keepClosedReading`.
+- In `keepClosedReading`, immediately before its first `switch judged.keep`, insert `if (judged.keep == sourceWitnessed || judged.keep == sourceUnwitnessed) && change.DaemonActor { return e.recordOwnWrite(ctx, tx, *issue, reading) }`.
   Run `TestARerunChildsUnmarkedTodoReadingHoldsBeforeTheRouteAppliesLive`.
   It must fail at `the real rerun_child todo did not hold its parent before route apply`, after the actual PATCH was retained and its HTTP reply is held (`rerun_child's actual unmarked todo landed at`).
 
-- At that same point, instead preserve through `recordOwnWrite` whenever `e.store.OpenStatusWrites(ctx, tx, issue.Key, 0)` reports an identity, irrespective of the newest change's WriteID.
+- At that same point, for those same two verdicts, instead preserve through `recordOwnWrite` whenever `e.store.OpenStatusWrites(ctx, tx, issue.Key, 0)` reports an identity, irrespective of the newest change's WriteID.
   Run the same rerun-before-apply test.
   It must fail at the same parent-work assertion; the test requires the actual earlier unmatched identity before it sends the rerun.
 
-- Remove only the `if consumedReading(*issue, source) { … }` arm in `keepClosedReading`.
+- Remove only the `case consumedReading(issue, source):` arm of `judgeSource`'s keep stage (`internal/workflow/stale_todo.go`).
   Run `TestARealMirrorReadingOfAnEndedChangesMarkedTodoKeepsTheParentLive`.
   It must pass the initial exact-source and native-delivery assertions, retire the identity through the native sweep, append the non-status comment and commit the new actual reading (`native identity sweep complete, then a non-status comment advanced V`), then fail at the parent-work assertion beginning `a comment after the native identity sweep interrupted its parent's work`.
 

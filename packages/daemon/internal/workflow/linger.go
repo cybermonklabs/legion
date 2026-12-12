@@ -171,7 +171,7 @@ func (e *Engine) leave(ctx context.Context, tx pgx.Tx, issue record.Issue, statu
 		if err := e.leaveBases(ctx, tx, issue, status); err != nil {
 			return err
 		}
-		if held, err := record.OperatorHoldsTree(ctx, e.store, tx, issue); err != nil || held {
+		if begins, err := e.leaveBeginsLinger(ctx, tx, issue); err != nil || !begins {
 			if err != nil {
 				return err
 			}
@@ -293,7 +293,7 @@ func (e *Engine) leave(ctx context.Context, tx pgx.Tx, issue record.Issue, statu
 	if err != nil {
 		return err
 	}
-	above := record.Above(issue, members)
+	above := leaveJudges(issue, members)
 	var root *record.Issue
 	for i := range members {
 		if members[i].Key == issue.Tree {
@@ -364,6 +364,28 @@ func (e *Engine) leave(ctx context.Context, tx pgx.Tx, issue record.Issue, statu
 		return err
 	}
 	return e.openChecksIfMerged(ctx, tx, issue, merges, paths, lingers)
+}
+
+// leaveJudges is each issue above issue among members, the issues of its tree, whose close issue's
+// leave judges again where it waits in verifying (leave), in the order of record.Above, nearest
+// first: none above a tree root, whose leave begins or ends its tree's linger and judges nothing
+// above it.
+func leaveJudges(issue record.Issue, members []record.Issue) []record.Issue {
+	if claim.IsTreeRoot(issue.Key, issue.Tree) {
+		return nil
+	}
+	return record.Above(issue, members)
+}
+
+// leaveBeginsLinger says whether root's leave begins its tree's linger (beginLinger): a root that
+// lingers already begins none, and a root whose tree an operator holds leaves under the operator
+// (leaveUnderOperator). It writes nothing.
+func (e *Engine) leaveBeginsLinger(ctx context.Context, tx pgx.Tx, root record.Issue) (bool, error) {
+	if root.Lingers() {
+		return false, nil
+	}
+	held, err := record.OperatorHoldsTree(ctx, e.store, tx, root)
+	return !held, err
 }
 
 // leaveState is the state the task of w is in once its issue leaves the workflow at status: done
@@ -661,7 +683,13 @@ func (e *Engine) keepMergeOfRun(ctx context.Context, tx pgx.Tx, issue *record.Is
 		return false, err
 	}
 	issue.Merge = fresh.Merge
-	return issue.Merge.Number != before.Number || issue.Merge.SHA != before.SHA || !e.sameRepository(issue.Merge.Repo, before.Repo), nil
+	return e.mergeChanged(before, issue.Merge), nil
+}
+
+// mergeChanged says whether after, an issue's merge snapshot as a write left it (keepMergeOfRun),
+// names another merge than before: another pull request, repository or merge commit.
+func (e *Engine) mergeChanged(before, after record.Merge) bool {
+	return after.Number != before.Number || after.SHA != before.SHA || !e.sameRepository(after.Repo, before.Repo)
 }
 
 // madeInRun says whether GitHub made the merge of pr in issue's run.
@@ -799,18 +827,43 @@ func (e *Engine) judgeMergeWait(ctx context.Context, tx pgx.Tx, key string, appl
 	if err != nil || issue == nil {
 		return judgedMerge{}, err
 	}
-	if issue.Phase == phase.Verifying {
+	switch mergeWaitOf(*issue) {
+	case mergeWaitVerifying:
 		return e.judgeVerifyingSet(ctx, tx, *issue, applied, why)
+	case mergeWaitMerging:
+		return e.closeAwaitingMerge(ctx, tx, *issue, applied, why)
 	}
-	if !awaitsMerge(*issue) {
-		return judgedMerge{}, nil
+	return judgedMerge{}, nil
+}
+
+// mergeWait is how an issue waits on the pull requests of its set (mergeWaitOf).
+type mergeWait uint8
+
+const (
+	// mergeWaitNone is an issue that waits on no merge of its set.
+	mergeWaitNone mergeWait = iota
+	// mergeWaitVerifying is an issue in verifying, whose set is judged again (judgeVerifyingSet).
+	mergeWaitVerifying
+	// mergeWaitMerging is an issue that awaits its merge (awaitsMerge), whose merge in hand is
+	// taken (closeAwaitingMerge).
+	mergeWaitMerging
+)
+
+// mergeWaitOf is how issue waits on the pull requests of its set, which a judge of that wait
+// (judgeMergeWait) acts on.
+func mergeWaitOf(issue record.Issue) mergeWait {
+	switch {
+	case issue.Phase == phase.Verifying:
+		return mergeWaitVerifying
+	case awaitsMerge(issue):
+		return mergeWaitMerging
 	}
-	return e.closeAwaitingMerge(ctx, tx, *issue, applied, why)
+	return mergeWaitNone
 }
 
 // judgeVerifyingSet judges again the set of issue, which waits in verifying, at a fact of that set.
 func (e *Engine) judgeVerifyingSet(ctx context.Context, tx pgx.Tx, issue record.Issue, applied *record.PullRequest, why string) (judgedMerge, error) {
-	holds, err := setHolds(ctx, e.store, e.cfg.RepositoryRenames, tx, issue.Key)
+	holds, merge, err := e.verifyingSetOf(ctx, tx, issue, applied)
 	if err != nil {
 		return judgedMerge{}, err
 	}
@@ -818,21 +871,15 @@ func (e *Engine) judgeVerifyingSet(ctx context.Context, tx pgx.Tx, issue record.
 	if err != nil {
 		return judgedMerge{}, err
 	}
-	if len(holds) == 0 {
-		merge, err := e.newestMergeOfRun(ctx, tx, issue, applied)
+	if merge != nil {
+		changed, err := e.keepMergeOfRun(ctx, tx, &issue, *merge)
 		if err != nil {
 			return judgedMerge{}, err
 		}
-		if merge != nil {
-			changed, err := e.keepMergeOfRun(ctx, tx, &issue, *merge)
-			if err != nil {
-				return judgedMerge{}, err
-			}
-			if changed {
-				e.logOnCommit(ctx, "workflow: a merge of the set that GitHub made later is the merge an issue in verifying waits on", "issue", issue.Key,
-					"pullRequest", prName(merge.Repo, merge.Number), "mergeCommit", issue.Merge.SHA, "why", why)
-				return judgedMerge{}, e.reenterVerifying(ctx, tx, issue)
-			}
+		if changed {
+			e.logOnCommit(ctx, "workflow: a merge of the set that GitHub made later is the merge an issue in verifying waits on", "issue", issue.Key,
+				"pullRequest", prName(merge.Repo, merge.Number), "mergeCommit", issue.Merge.SHA, "why", why)
+			return judgedMerge{}, e.reenterVerifying(ctx, tx, issue)
 		}
 	}
 	if err := e.judgeClose(ctx, tx, issue); err != nil {
@@ -887,10 +934,25 @@ func (e *Engine) reenterVerifying(ctx context.Context, tx pgx.Tx, issue record.I
 	return e.waitEntered(ctx, tx, issue, view, nil)
 }
 
+// verifyingSetOf is what a judge of the set of issue, which waits in verifying, reads before it
+// writes anything (judgeVerifyingSet): the links of its set that hold its close (setHolds), and,
+// where none does, the newest merge of its run (newestMergeOfRun), nil for none, which that judge
+// writes as the merge snapshot (keepMergeOfRun) and enters the issue into verifying again at where
+// the snapshot changes (reenterVerifying). It writes nothing; its one side effect is the line
+// newestMergeOfRun registers where a held snapshot merge counts.
+func (e *Engine) verifyingSetOf(ctx context.Context, tx pgx.Tx, issue record.Issue, applied *record.PullRequest) ([]heldLink, *record.PullRequest, error) {
+	holds, err := setHolds(ctx, e.store, e.cfg.RepositoryRenames, tx, issue.Key)
+	if err != nil || len(holds) > 0 {
+		return holds, nil, err
+	}
+	merge, err := e.newestMergeOfRun(ctx, tx, issue, applied)
+	return holds, merge, err
+}
+
 // closeAwaitingMerge takes the merge of merged, which waited on a pull request of its set.
 func (e *Engine) closeAwaitingMerge(ctx context.Context, tx pgx.Tx, merged record.Issue, applied *record.PullRequest, why string) (judgedMerge, error) {
-	pr, err := e.store.MergePullRequestRow(ctx, tx, merged.Key)
-	if err != nil || pr == nil || pr.State != record.PullRequestMerged || pr.MergedIntoIssueBase {
+	pr, err := e.mergeInHand(ctx, tx, merged)
+	if err != nil || pr == nil {
 		return judgedMerge{}, err
 	}
 	s, err := pullRequestScope(ctx, e.store, tx, merged, *pr)
@@ -912,6 +974,18 @@ func (e *Engine) closeAwaitingMerge(ctx context.Context, tx pgx.Tx, merged recor
 	}
 	waits, err := e.awaitsBoot(ctx, tx)
 	return judgedMerge{waits: waits}, err
+}
+
+// mergeInHand is the merged row of the pull request of issue's task that merges
+// (record.Store.MergePullRequestRow, record.IssueMerged) whose merge a judge of the wait of issue's
+// merge takes (closeAwaitingMerge), nil where it is not merged or merged into another issue's
+// branch. It writes nothing.
+func (e *Engine) mergeInHand(ctx context.Context, tx pgx.Tx, issue record.Issue) (*record.PullRequest, error) {
+	pr, err := e.store.MergePullRequestRow(ctx, tx, issue.Key)
+	if err != nil || !record.IssueMerged(pr) {
+		return nil, err
+	}
+	return pr, nil
 }
 
 // awaitsMerge says whether issue awaits its merge: it stands in merging (record.StandsIn), held

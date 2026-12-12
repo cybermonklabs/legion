@@ -51,10 +51,11 @@ func closeScopeOf(issue record.Issue) closeScope {
 type preparedClose struct {
 	before record.Issue
 	links  []record.PullRequestLink
-	// A verifying member can close through checks or an explicit Dispatch departure.
-	checks bool
-	source *intake.ReadingSource
-	err    error
+	// inPlace marks a close on the member's checks or its merge, which a lingering tree writes
+	// where the member stands, with no leave (closeLeaves), unlike a departure Dispatch shows.
+	inPlace bool
+	source  *intake.ReadingSource
+	err     error
 }
 
 type closePreparation struct {
@@ -123,7 +124,9 @@ func closePreparedFor(ctx context.Context, key string) (preparedClose, bool) {
 
 func (e *Engine) prepareCloses(ctx context.Context, pool store.TxPool, facts []intake.Fact,
 	readings map[string]intake.DispatchIssue, summaries bool) *closePreparation {
-	if !slices.ContainsFunc(facts, closePreparingFact) {
+	// A batch prepares only where a fact of it can reach a member's close (closeProjectorOf), so a
+	// fact that cannot, a check's wake or bound or a defect's report among them, reads nothing.
+	if !slices.ContainsFunc(facts, func(fact intake.Fact) bool { return closeProjectorOf(fact) != nil }) {
 		return nil
 	}
 	preparation := &closePreparation{issues: map[string]preparedClose{}, scopes: map[string]closeScope{}}
@@ -191,7 +194,8 @@ func (e *Engine) prepareCloses(ctx context.Context, pool store.TxPool, facts []i
 				prepared.err = err
 				preparation.issues[key] = prepared
 				if prepared.source != nil && !selectMore(func(ctx context.Context, tx pgx.Tx) error {
-					return projection.sourceLinks(ctx, tx, prepared)
+					_, err := projection.sourceLinks(ctx, tx, prepared)
+					return err
 				}) {
 					return preparation
 				}
@@ -204,19 +208,6 @@ func (e *Engine) prepareCloses(ctx context.Context, pool store.TxPool, facts []i
 		}
 	}
 	return preparation
-}
-
-// closePreparingFact excludes facts which cannot reach a member's close. Check wake/bound and
-// insertion-only defect reports are deliberately absent: they cannot clear the last hold.
-func closePreparingFact(fact intake.Fact) bool {
-	switch fact.(type) {
-	case intake.CloseChecksRead, intake.DefectWithdrawal, intake.CheckReport, intake.CheckLookEnded,
-		intake.ClaimFailed, intake.HandoffComplete, intake.DispatchIssue, intake.PullRequestOpened,
-		intake.PullRequestMerged, intake.PullRequestClosed, intake.PullRequestLinkReadDone,
-		intake.PullRequestBranchReadDone, intake.ControllerTick, intake.DaemonBooted:
-		return true
-	}
-	return false
 }
 
 const unpreparedCloseLine = "workflow: a closed member's newer reading has no valid prepared source; the reading holds its parent"
@@ -233,29 +224,18 @@ func (e *Engine) consumeClose(ctx context.Context, tx pgx.Tx, issue record.Issue
 	if mirror := ownMirror(mirrors, issue.Key); !record.ClosedMemberReading(issue, mirror.Status, mirror.Seq) {
 		return issue, nil
 	}
-	prepared, ok := closePreparedFor(ctx, issue.Key)
-	if !ok || prepared.source == nil || closeScopeOf(issue) != closeScopeOf(prepared.before) ||
-		issue.LastDispatchSeq < prepared.before.LastDispatchSeq {
+	prepared, refusal, err := e.standingPreparation(ctx, tx, issue, e.store.PullRequestLinksOf)
+	if err != nil {
+		return issue, err
+	}
+	switch refusal {
+	case preparationMissing:
 		e.warnOnCommit(ctx, unpreparedCloseLine, "issue", issue.Key)
 		return issue, nil
-	}
-	links, err := e.store.PullRequestLinksOf(ctx, tx, issue.Key)
-	if err != nil {
-		return issue, err
-	}
-	matches, err := e.closeLinksMatch(ctx, tx, links, prepared.links)
-	if err != nil {
-		return issue, err
-	}
-	if !matches {
+	case preparationLinksChanged:
 		e.warnOnCommit(ctx, unpreparedCloseLine, "issue", issue.Key, "reason", "the closing member's links changed")
 		return issue, nil
-	}
-	valid, err := e.validCloseSource(ctx, tx, issue, *prepared.source)
-	if err != nil {
-		return issue, err
-	}
-	if !valid {
+	case preparationSourceChanged:
 		e.warnOnCommit(ctx, unpreparedCloseLine, "issue", issue.Key, "reason", "the observation or its link coverage changed")
 		return issue, nil
 	}
@@ -269,16 +249,68 @@ func (e *Engine) consumeClose(ctx context.Context, tx pgx.Tx, issue record.Issue
 	return *current, nil
 }
 
+// preparationRefusal is why a member's prepared close does not stand in the deciding transaction
+// (standingPreparation), each the reason consumeClose's line gives.
+type preparationRefusal uint8
+
+const (
+	// preparationStands is a preparation that stands.
+	preparationStands preparationRefusal = iota
+	// preparationMissing is no preparation of the member that holds a source, or one prepared for
+	// another identity or ancestry of the member (closeScope), or from a newer sequence than the
+	// member's record holds now.
+	preparationMissing
+	// preparationLinksChanged is a set of links of the member that changed since the preparation
+	// read it (closeLinksMatch).
+	preparationLinksChanged
+	// preparationSourceChanged is a prepared source that no longer proves the member's reading
+	// (validCloseSource).
+	preparationSourceChanged
+)
+
+// linksRead reads the links of an issue: the store's (record.Store.PullRequestLinksOf), or a
+// projection's (closeProjection.PullRequestLinksOf).
+type linksRead func(ctx context.Context, tx pgx.Tx, issue string) ([]record.PullRequestLink, error)
+
+// standingPreparation is the prepared close of issue, the member's record as the deciding
+// transaction holds it, where it still stands there, and otherwise why not, judged in this order:
+// a preparation holding a source for the member's identity and ancestry at no newer sequence, the
+// member's links as linksOf reads them matching the prepared ones, and the prepared source still
+// proving the member's reading (validCloseSource). consumeClose reads it for the closing member
+// and closeSourceScope for each member a source induces to close. It writes and logs nothing.
+func (e *Engine) standingPreparation(ctx context.Context, tx pgx.Tx, issue record.Issue, linksOf linksRead) (preparedClose, preparationRefusal, error) {
+	prepared, ok := closePreparedFor(ctx, issue.Key)
+	if !ok || prepared.source == nil || closeScopeOf(issue) != closeScopeOf(prepared.before) ||
+		issue.LastDispatchSeq < prepared.before.LastDispatchSeq {
+		return prepared, preparationMissing, nil
+	}
+	links, err := linksOf(ctx, tx, issue.Key)
+	if err != nil {
+		return prepared, preparationMissing, err
+	}
+	matches, err := e.closeLinksMatch(ctx, tx, links, prepared.links)
+	if err != nil || !matches {
+		return prepared, preparationLinksChanged, err
+	}
+	valid, err := e.validCloseSource(ctx, tx, issue, *prepared.source)
+	if err != nil || !valid {
+		return prepared, preparationSourceChanged, err
+	}
+	return prepared, preparationStands, nil
+}
+
 // closeSourceScope re-derives the source's outgoing ownership effects in the deciding transaction.
 // Any newly affected identity or newly closable pending member without eligible prepared coverage
-// is inconclusive. Ownership which the fact already transferred is intentionally not compared.
+// is inconclusive, and so is a source whose own projection collects nothing (sourceLinks), since
+// its coverage is then unknown. Ownership which the fact already transferred is intentionally not
+// compared.
 func (e *Engine) closeSourceScope(ctx context.Context, tx pgx.Tx, issue record.Issue, source intake.ReadingSource) (bool, error) {
 	p := newCloseProjection(e)
 	projected := preparedClose{before: issue, source: &source}
 	if prepared, ok := closePreparedFor(ctx, issue.Key); ok {
-		projected.before, projected.checks = prepared.before, prepared.checks
+		projected.before, projected.inPlace = prepared.before, prepared.inPlace
 	}
-	if err := p.sourceLinks(ctx, tx, projected); err != nil {
+	if collected, err := p.sourceLinks(ctx, tx, projected); err != nil || !collected {
 		return false, err
 	}
 	required := &closePreparation{issues: map[string]preparedClose{}, scopes: map[string]closeScope{}}
@@ -311,31 +343,16 @@ func (e *Engine) closeSourceScope(ctx context.Context, tx pgx.Tx, issue record.I
 				continue
 			}
 			visited[key], more = true, true
-			prepared, ok := closePreparedFor(ctx, key)
-			if !ok || prepared.source == nil {
-				return false, nil
-			}
 			current, err := e.store.Issue(ctx, tx, key)
-			if err != nil {
+			if err != nil || current == nil {
 				return false, err
 			}
-			if current == nil || closeScopeOf(*current) != closeScopeOf(prepared.before) ||
-				current.LastDispatchSeq < prepared.before.LastDispatchSeq {
-				return false, nil
-			}
-			valid, err := e.validCloseSource(ctx, tx, *current, *prepared.source)
-			if err != nil || !valid {
+			prepared, refusal, err := e.standingPreparation(ctx, tx, *current, p.PullRequestLinksOf)
+			if err != nil || refusal != preparationStands {
 				return false, err
 			}
-			links, err := p.PullRequestLinksOf(ctx, tx, key)
-			if err != nil {
-				return false, err
-			}
-			matches, err := e.closeLinksMatch(ctx, tx, links, prepared.links)
-			if err != nil || !matches {
-				return false, err
-			}
-			if err := p.sourceLinks(ctx, tx, prepared); err != nil {
+			// An induced member whose source keeps no close of its own collects nothing more.
+			if _, err := p.sourceLinks(ctx, tx, prepared); err != nil {
 				return false, err
 			}
 		}
@@ -351,17 +368,14 @@ func (e *Engine) closeSourceScope(ctx context.Context, tx pgx.Tx, issue record.I
 	}
 }
 
+// validCloseSource says whether source still proves a reading of issue in this transaction, over
+// the store's mirror (proveSource). It asks no keep verdict: a still-verifying member that another
+// member's source induces to close, before its own close, and a source its reading will judge a
+// reopen, still prove their reading, and the reading is judged at the member's close
+// (keepClosedReading).
 func (e *Engine) validCloseSource(ctx context.Context, tx pgx.Tx, issue record.Issue, source intake.ReadingSource) (bool, error) {
-	reading := source.Reading
-	if reading.Key != issue.Key || source.LinksAfter > issue.LastDispatchSeq || !issue.Behind(reading.Seq) || !provenSource(source) ||
-		reading.ResolvedRepo != "" && !e.sameRepository(issue.Repo, reading.ResolvedRepo) {
-		return false, nil
-	}
-	mirrors, err := e.store.DispatchIssuesOf(ctx, tx, []string{issue.Key})
-	if err != nil {
-		return false, err
-	}
-	return ownMirror(mirrors, issue.Key).Seq <= reading.Seq, nil
+	proof, _, err := e.proveSource(ctx, tx, issue, source, e.store.DispatchIssuesOf, proofFirst)
+	return proof == sourceProven, err
 }
 
 // ownMirror is key's own row of rows, a read of the mirror for key (record.Store.DispatchIssuesOf,

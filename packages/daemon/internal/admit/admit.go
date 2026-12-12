@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"log/slog"
 	"maps"
-	"reflect"
 	"slices"
 	"sync"
 	"sync/atomic"
@@ -4270,9 +4269,7 @@ func (a *Admission) release(ctx context.Context, tx pgx.Tx, position intake.Disp
 	releasing, target := a.releasable(position)
 	prepared, ok := ctx.Value(heldClosePreparationKey{}).(heldClosePreparation)
 	if !ok || prepared.admission != a || prepared.target != target ||
-		!maps.EqualFunc(prepared.held, releasing, func(x, y heldSummary) bool {
-			return x.stamp == y.stamp && x.complete == y.complete && reflect.DeepEqual(x.summary, y.summary)
-		}) {
+		!maps.EqualFunc(prepared.held, releasing, func(x, y heldSummary) bool { return x.stamp == y.stamp }) {
 		// A refreshed set still releases normally, but none of the old batch's source proofs
 		// can authorize its closes. Ordinary fact preparation and launch reads remain intact.
 		ctx = workflow.WithoutSummaryClosePreparation(ctx)
