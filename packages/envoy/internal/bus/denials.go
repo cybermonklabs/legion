@@ -386,10 +386,11 @@ func refusedByRecord[T any](owner *Client, denied func(sentAt time.Time) error, 
 		err   error
 	}
 	answered := make(chan answer, 1)
-	go func() {
+	run := observeCallAside(func() {
 		value, err := send()
 		answered <- answer{value: value, err: err}
-	}()
+	})
+	go run()
 	for {
 		select {
 		case got := <-answered:

@@ -1465,6 +1465,14 @@ func (r *trafficRig) deniedSets(t *testing.T) {
 			return n, n == 2
 		})
 	}
+	// The forced order of the first window's outcomes, as J1's: the durable probe counts its answer
+	// before this lifetime's first opening cut and its outcome in the first window.
+	probe := rig.holdProbeAnswer(t)
+	t.Cleanup(func() {
+		if probe != nil {
+			listener.Control.Release(t, probe.hold.ID)
+		}
+	})
 	denials := len(r.server.PermissionViolations())
 	row("W2 accepted and denied API sets", liveAPICounts(
 		liveSDK("STREAM.INFO", "none", 2),
@@ -1472,6 +1480,9 @@ func (r *trafficRig) deniedSets(t *testing.T) {
 		liveOperation("stream_subjects", "success", "none", 2),
 		liveOperation("durable", "returned_error", "none", 2),
 	), func() {
+		released := probe
+		probe = nil
+		rig.releaseProbeAnswer(t, released)
 		seq := listener.Control.Seq(t)
 		for range 2 {
 			if got := rig.call(t, "restricted", "legacy_stream_info", bus.Stream, "", false); got.Error != "" {
@@ -1488,6 +1499,9 @@ func (r *trafficRig) deniedSets(t *testing.T) {
 			return e.Barrier == listenertest.BarrierAPIOperationSettled && e.API != nil && e.API.Caller == "durable" && e.API.Outcome == "returned_error"
 		})
 	})
+	if carried := rig.background.carriedIn["O durable api success none"]; carried < 1 {
+		t.Fatalf("W2 carried in %d outcomes of the durable probe whose answer the hold kept before its opening, want at least 1", carried)
+	}
 	denials = len(r.server.PermissionViolations())
 	row("W2 denied stream publishes are no API request", map[string]uint64{"O stored_publish publish returned_error none": 2}, func() {
 		for range 2 {
@@ -1506,6 +1520,7 @@ func (r *trafficRig) deniedSets(t *testing.T) {
 		}
 		violations("two native NEXT permission violations", denials)
 	})
+	rig.endLifetime(t, "W2 the denied listener's lifetime end")
 	listener.Stopped(t)
 }
 

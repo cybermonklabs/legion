@@ -615,6 +615,7 @@ func (b *JetStreamAPIBank) countOperation(caller JetStreamCaller, kind JetStream
 		return
 	}
 	key := operationKey{caller: uint8(caller.raw()), kind: kind.kind(), outcome: outcome, code: code}
+	observeAPIOperationBeforeAccounting(b)
 	if !apiCountsOff(b) {
 		b.mu.Lock()
 		wrapped := b.operations.add(key)
@@ -640,6 +641,7 @@ type jetStreamCut struct {
 
 // cut is a cut of the bank, the one event-consistent copy a scrape serves.
 func (b *JetStreamAPIBank) cut() jetStreamCut {
+	observeAPICutBeforeCopy(b)
 	b.mu.Lock()
 	c := jetStreamCut{
 		lifetime:   b.lifetime,
