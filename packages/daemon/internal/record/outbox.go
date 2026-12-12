@@ -254,7 +254,7 @@ func OutboxLanes() []OutboxLane {
 // roleWaitKinds is the one list of the kinds whose row publishes a message to one role's Envoy
 // topic (WaitsForRole).
 var roleWaitKinds = []OutboxKind{
-	OutboxKindNotice, OutboxKindControllerNotice, OutboxKindMergeQueueRemoval, OutboxKindMergeForward,
+	OutboxKindNotice, OutboxKindControllerNotice, OutboxKindMergeQueueRemoval,
 	OutboxKindHookPrompt, OutboxKindPhaseEnded, OutboxKindCapPrompt, OutboxKindRoleMessage, OutboxKindUpdateAsk,
 }
 
