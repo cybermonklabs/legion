@@ -1155,7 +1155,8 @@ for (const { control, opens, where } of [
 /** A More panel on the page, with a control of its own, a Labels list opened from inside it, and
  *  a Search that opens the palette drawn inside the panel's element, as a dialog is drawn among a
  *  phone reading view's More controls (`usePanelDismiss`). The palette names no text field: the
- *  frame of a dialog that names one, as Request changes does, takes no such focus. */
+ *  frame of a dialog whose named text field took the focus as it opened, as Request changes' does,
+ *  takes no such focus. */
 function PaletteInsideAPanel() {
   const [more, setMore] = useState(false);
   const [labels, setLabels] = useState(false);

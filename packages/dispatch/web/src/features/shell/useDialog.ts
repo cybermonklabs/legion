@@ -250,7 +250,7 @@ function ownField(container: HTMLElement): HTMLElement | undefined {
 
 /** Frame phase, by a dialog whose frame found the focus its own (`dialogOwnsFocus`) and not on
  *  its element - inside it, where a dialog opened inside it holds the focus, or in a panel of its
- *  own - or found it on the page or the body after the dialog's named text field took the focus
+ *  own - or found it anywhere but its element after the dialog's named text field took the focus
  *  as it opened: every record that gives the focus back to `container` gives it back to `field`
  *  instead. */
 function giveBackToField(container: HTMLElement, field: HTMLElement): void {
