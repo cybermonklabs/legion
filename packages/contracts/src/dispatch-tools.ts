@@ -1425,20 +1425,27 @@ function configProblem(value: unknown): string | undefined {
       return `Expected ${allowed.join(" or ")}.`;
   }
   if (action === "set" && entry.shape === "object") {
+    let parsed: unknown;
     try {
-      const parsed: unknown = JSON.parse(input.value as string);
-      if (!parsed || typeof parsed !== "object" || Array.isArray(parsed))
-        return "Expected a JSON object.";
-      if (
-        "requiredStringFields" in entry &&
-        entry.requiredStringFields.some(
-          (field) => typeof (parsed as Record<string, unknown>)[field] !== "string"
-        )
-      )
-        return `Expected a JSON object with string ${entry.requiredStringFields.join(" and ")}.`;
+      parsed = JSON.parse(input.value as string);
     } catch {
       return "Expected valid JSON.";
     }
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed))
+      return "Expected a JSON object.";
+    // Dispatch's JSON decoder matches a member to a field whatever its case, so a key no field
+    // names, such as Actor, could set the writer: each key must be one of the setting's fields.
+    const fields: readonly string[] = entry.fields;
+    const strays = Object.keys(parsed).filter((key) => !fields.includes(key));
+    if (strays.length > 0)
+      return `${strays.map((key) => JSON.stringify(key)).join(", ")} ${strays.length === 1 ? "is no field" : "are no fields"} of ${name}, which takes ${fields.join(", ")}.`;
+    if (
+      "requiredStringFields" in entry &&
+      entry.requiredStringFields.some(
+        (field) => typeof (parsed as Record<string, unknown>)[field] !== "string"
+      )
+    )
+      return `Expected a JSON object with string ${entry.requiredStringFields.join(" and ")}.`;
   }
   return undefined;
 }
@@ -3400,7 +3407,8 @@ export const dispatchToolSpecs = [
       "Every set and unset needs the settings scope. The project's registered Legion controller, on a broker credential that proves its session, " +
       "sets and unsets its own project's default-assignee, proven-sessions, architecture-sources, spec-sources and delivery-rank-order without it. " +
       "Adding an architecture source imports nothing until the scheduled import or dispatch architecture-sync; " +
-      "removing it also removes the components it projected. Structured values are JSON. " +
+      "removing it also removes the components it projected. " +
+      "Structured values are JSON objects that hold only the setting's own fields; any other key, an actor key among them, is refused, since this session is always the writer. " +
       "Delivery JSON replaces the whole record, so read the current value first; omitted optional fields are cleared. " +
       "gated-steps is read-only: the daemon publishes its configured steps at every boot. " +
       "delivery-rank-order takes priority_first or board_rank_alone; unset restores the database default. " +

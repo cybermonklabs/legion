@@ -377,6 +377,9 @@ describe("dispatchToolSpecs", () => {
       "[]",
       "null",
       "bad",
+      '{"label":"new","session":"sess-1","actor":0}',
+      '{"label":"new","session":"sess-1","Actor":{"kind":"session","id":"S2"}}',
+      '{"label":"new","session":"sess-1","Label":"other"}',
     ]) {
       expect(schema.safeParse({ action: "set", setting: "new-issue", value }).success).toBe(false);
     }

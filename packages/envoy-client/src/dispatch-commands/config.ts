@@ -107,14 +107,24 @@ export async function configCommand(context: CommandContext): Promise<DispatchTo
       repo = sourceParts.join("/");
       if (action === "unset") method = "DELETE";
       else body[setting.field] = value;
+    } else if (setting.shape === "object") {
+      if (action === "unset") method = "DELETE";
+      else {
+        // Only the setting's own fields go out (configProblem refuses any other key), so no key
+        // of the value can stand beside actor and name another writer.
+        const parsed = JSON.parse(value as string) as Record<string, unknown>;
+        body = Object.fromEntries(
+          setting.fields
+            .filter((field) => Object.hasOwn(parsed, field))
+            .map((field) => [field, parsed[field]])
+        );
+        body.actor = context.actor;
+      }
     } else if (action === "unset") {
       if (setting.unset === "delete") method = "DELETE";
       else body[setting.field] = null;
     } else if (setting.shape === "boolean") {
       if (value === "false") method = "DELETE";
-    } else if (setting.shape === "object") {
-      const parsed: unknown = JSON.parse(value as string);
-      body = { ...(parsed as Record<string, unknown>), actor: context.actor };
     } else body[setting.field] = value;
     let path = route(setting.write, project, repo);
     if ("sessionQuery" in setting && (setting.sessionQuery === "always" || method === "DELETE")) {

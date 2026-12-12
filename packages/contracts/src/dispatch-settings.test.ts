@@ -231,6 +231,39 @@ test("new-issue write schema requires non-null label and session strings", () =>
   }
 });
 
+// `dispatch config set` sends an object setting's declared fields and nothing else, so the
+// declaration must name every member its write route's body takes beside the writer.
+test("an object setting declares the members its write body takes beside actor, in v1 and v2", () => {
+  type Doc = {
+    paths: Record<
+      string,
+      Record<string, { requestBody?: { content: Record<string, { schema: { $ref?: string } }> } }>
+    >;
+    components: { schemas: Record<string, { properties?: Record<string, unknown> }> };
+  };
+  for (const [file, prefix] of [
+    ["dispatch-openapi.json", "/api/v1"],
+    ["dispatch-openapi-v2.json", "/api/v2"],
+  ] as const) {
+    const doc = JSON.parse(openAPISource(resolve(import.meta.dir, "../schemas", file))) as Doc;
+    const members = (path: string) => {
+      const ref = doc.paths[path]?.put?.requestBody?.content["application/json"]?.schema.$ref;
+      const schema = doc.components.schemas[(ref ?? "").replace("#/components/schemas/", "")];
+      return Object.keys(schema?.properties ?? {})
+        .filter((member) => member !== "actor")
+        .sort();
+    };
+    for (const [name, entry] of Object.entries(DISPATCH_SETTINGS)) {
+      if (!("shape" in entry) || entry.shape !== "object") continue;
+      expect(members(`${prefix}${entry.write}`), `${name} in ${file}`).toEqual(
+        [...entry.fields].sort()
+      );
+    }
+    // A route the reader cannot find answers no members, so a declaration can never match it.
+    expect(members(`${prefix}/settings/nonexistent`)).toEqual([]);
+  }
+});
+
 test("each declared setting has its v2 route or an explicit v1-only reason", () => {
   const doc = JSON.parse(
     openAPISource(resolve(import.meta.dir, "../schemas/dispatch-openapi-v2.json"))

@@ -370,4 +370,25 @@ describe("config setting shapes through the CLI", () => {
     expect((await run("unset", "delivery")).code).toBe(2);
     expect(requests.filter((request) => request.method !== "GET")).toHaveLength(1);
   });
+
+  // encoding/json matches a field name whatever its case and keeps the last duplicate, so a key
+  // spelled Actor after actor would name the writer the server records.
+  test.each(["actor", "Actor", "ACTOR", "deploy_repo_typo"])(
+    "refuses a %s key that no delivery field declares, and sends nothing",
+    async (key) => {
+      const value = {
+        actor: 0,
+        [key]: { kind: "session", id: "another-session" },
+        deploy_repo: "acme/widgets",
+        deploy_workflow_path: ".github/workflows/deploy.yml",
+        production_job_names: ["deploy"],
+        pr_checks_workflow_path: ".github/workflows/ci.yml",
+        population_authors: ["bot"],
+      };
+      const refused = await run("set", "delivery", JSON.stringify(value));
+      expect(refused.code, refused.stdout + refused.stderr).toBe(2);
+      expect(refused.stdout + refused.stderr).toContain(`"${key}"`);
+      expect(requests.filter((request) => request.method !== "GET")).toEqual([]);
+    }
+  );
 });
