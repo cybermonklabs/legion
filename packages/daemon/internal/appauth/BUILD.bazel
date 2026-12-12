@@ -20,6 +20,7 @@ go_library(
         "//packages/daemon/internal/ghconfig",
         "//packages/daemon/internal/ghrepo",
         "//packages/daemon/internal/githubrest",
+        "//packages/daemon/internal/plan",
         "//packages/daemon/internal/procgroup",
         "//packages/daemon/internal/runtime",
         "//packages/envoy/githubrate",
@@ -38,6 +39,7 @@ go_test(
         "installation_test.go",
         "lease_settles_test.go",
         "list_installations_test.go",
+        "plan_role_app_test.go",
         "tokencommand_test.go",
     ],
     data = [
@@ -52,6 +54,7 @@ go_test(
         "//packages/daemon/internal/ghrepo",
         "//packages/daemon/internal/githubrest",
         "//packages/daemon/internal/githubtest",
+        "//packages/daemon/internal/plan",
         "//packages/daemon/internal/runtime",
         "//packages/daemon/internal/testwait",
         "//packages/envoy/githubrate",

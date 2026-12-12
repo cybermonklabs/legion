@@ -7,7 +7,22 @@ import (
 	"strings"
 	"sync"
 	"testing"
+
+	"github.com/sjawhar/legion/daemon/internal/claim"
 )
+
+// No file a claim owns in the secrets directory bears the name of another claim's token: each name
+// that follows a claim's token and a "-" (claimFiles) holds a character no agent's name holds, so
+// no agent is named `<agent>-<name>`, whose token would be that file's name (ClaimOwns). An agent's
+// name can end in `-gh`, the tail of a claim's gh directory, so ClaimOwns owns that name as a
+// directory alone.
+func TestNoFileAClaimOwnsBearsTheNameOfAnotherClaimsToken(t *testing.T) {
+	for _, name := range claimFiles {
+		if claim.IsRoleName("a-" + name) {
+			t.Errorf("a claim owns the file of its token, \"-\" and %q, and an agent may be named a-%s, whose token is that file's name", name, name)
+		}
+	}
+}
 
 // A secret file's write failure names the variable its reader is handed the file through, not the
 // file's own name: the Dispatch bearer's is DISPATCH_TOKEN, though its file is dispatch-token.
