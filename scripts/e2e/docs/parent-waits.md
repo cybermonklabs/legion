@@ -207,8 +207,7 @@ The listing sets `StatusMoveSeq` to the selected change's sequence only when tha
 The engine takes that proof as a move only while `0 < StatusMoveSeq <= Seq` (workflow's `statusMoved`).
 The deciding transaction also reads the current record, and `statusMoved` refuses the proof once that record has applied the event at `StatusMoveSeq` (`Outdates(EventSeq, StatusMoveSeq)`).
 So a retry prepared from an older record replays no move that the consumer applied while the retry read the log, however new the listing.
-A comment, message, ordinary edit, same-status write or future move supplies no authority; another session's round trip keeps its existing behavior.
-Decoded ordinary events, route-confirmed own writes and requester/person attribution are unchanged.
+A comment, message, ordinary edit, same-status write or future move supplies no authority, and another session's round trip is no person's move.
 
 The `equal-sequence-todo` run seeds C closed as a tree of its own under R.
 During the restart, the fixture keeps C at phase `done`, status `done`, generation 1 and applied issue sequence 1.

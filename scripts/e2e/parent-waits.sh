@@ -92,8 +92,8 @@
 # held-listing-person/, retry-after-close-person/, retry-after-close-echo/, stale-marked-todo/,
 # unmarked-mirror-todo/ and rerun-before-apply/. It needs no kube context, no tmux, no agent and no
 # GitHub, so it runs in a Legion pod, in CI and on a devbox alike. Ten negative controls each change
-# the daemon and run the whole script; the separate retry, held-person, retry keep-rule and todo
-# source controls are in docs/parent-waits.md.
+# the daemon and run the whole script; the separate retry, held-person, retry keep-rule,
+# applied-reopen and todo source controls are in docs/parent-waits.md.
 # With record.ChildOpen (packages/daemon/internal/record/children_first.go)
 # made to answer false for every child, the run fails at the driver's second step, since no
 # message reaches the implementer's role topic after the release. With the ChildOpen branch whose

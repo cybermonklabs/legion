@@ -130,7 +130,8 @@ type liveDispatch struct {
 	// oldest first, which serveEvents pages for an issue the board does not feed.
 	retained map[string][]liveDispatchEvent
 	// retainedWrites opts an issue into retaining the actual status requests as issue events.
-	// Every other issue's status write retains no event and is answered {}.
+	// Every other issue's unmarked status write retains no event and is answered {}; a marked
+	// write is retained for every issue (takeStatusWrite).
 	retainedWrites map[string]bool
 	// results is the answer a test shows for an issue's checks; absent means no Verification.
 	results map[string]dispatch.IssueResults
@@ -205,13 +206,13 @@ func (s *shownApprovals) serve(w http.ResponseWriter, req *http.Request) bool {
 
 // liveDispatchIssue is one issue as the board holds it: its status, its parent ("" for none),
 // whether it is handed to Legion, which its labels say, its priorities, nil for an issue the
-// test gave none, the sequence the listing reports for its event log, 0 for the 1 every
-// read reports: retainIssueUpdate sets it to the event it retains, trackStatusWrites sets it,
-// retainCue and a retained status write (takeStatusWrite) advance it, place clears it, and every
-// other status write leaves it; its board rank and event sequence, "" and 0 for an issue the test
-// gave none (sequence), which the board answers as rank U at sequence 1; and the keys its
-// blocked_by links name, nil for an issue the test linked to none (block), whose answer then
-// carries no such key.
+// test gave none, the sequence the listing reports for its event log, 0 where the listing reports
+// the sequence every other read of the issue reports (issueBody): retainIssueUpdate sets it to the
+// event it retains, trackStatusWrites sets it, retainCue and a retained status write
+// (takeStatusWrite) advance it, and place and every other status write leave it; its board rank
+// and event sequence, "" and 0 for an issue the test gave none (sequence), which the board
+// answers as rank U at sequence 1; and the keys its blocked_by links name, nil for an issue the
+// test linked to none (block), whose answer then carries no such key.
 type liveDispatchIssue struct {
 	status, parent string
 	handed         bool
@@ -337,8 +338,9 @@ func (b *liveDispatch) listing() {
 // its stream still carries the event, so a test that publishes no envelope of a move shows the
 // daemon that move in the log alone (serveEvents). Each event of key's log comes after the one
 // before it. The listing then reports key's log run to seq, as Dispatch's listing reports each
-// issue's last_seq; the board's other reads of key still report 1, except where the board retains
-// key's status writes, where every read reports the listed sequence (issueBody).
+// issue's last_seq; the board's other reads of key report its board sequence or the sequence its
+// log is fed at, 1 for neither, except where the board retains key's status writes, where every
+// read reports the listed sequence (issueBody).
 func (b *liveDispatch) retainStatusChange(key string, seq int64, status, parent string, daemon bool) {
 	b.retainIssueUpdate(key, seq, status, parent, daemon, "status")
 }
