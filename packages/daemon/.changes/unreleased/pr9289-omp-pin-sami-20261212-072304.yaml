@@ -28,4 +28,4 @@ body: |-
   `18.18.6-sami.20261212-024039` needs no owner run before this one.
 time: 2026-12-12T18:06:36Z
 custom:
-  Issue: omp-pin-sami-20261212-072304
+  Issue: pr9289
