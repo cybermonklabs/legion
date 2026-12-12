@@ -11,6 +11,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
@@ -356,7 +357,7 @@ func mergeBotShadow(ctx context.Context, reads mergeBotShadowReads, github *gith
 			run.Cause = runCause(causesByAttempt, fetched)
 			verdict = run.Cause.Verdict
 		}
-		if fetched.Conclusion != nil && *fetched.Conclusion == "success" {
+		if fetched.Conclusion != nil && cievidence.Conclusion(*fetched.Conclusion).Class() == cievidence.ClassPass {
 			verdict = "lands"
 		}
 		if hasGroup && shadowGroupWasTested(run.Members, group.Members, bases[fetched.HeadSHA], group.BaseSHA) {
@@ -508,10 +509,10 @@ func (m mergeGroupReads) holds(sha string) bool {
 	return ok
 }
 
-// mergeBotRunFailed reports whether a run's conclusion is a failure: failure, timed_out or
-// startup_failure. A run still going, cancelled, skipped or passed did not fail.
+// mergeBotRunFailed reports whether a run's conclusion is a failure as the bot reads one
+// (mergebot.FailedConclusion). A run still going, cancelled, skipped or passed did not fail.
 func mergeBotRunFailed(conclusion *string) bool {
-	return conclusion != nil && slices.Contains([]string{"failure", "timed_out", "startup_failure"}, *conclusion)
+	return conclusion != nil && mergebot.FailedConclusion(*conclusion)
 }
 
 type mergeBotAttempt struct {

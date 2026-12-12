@@ -5,6 +5,8 @@ import (
 	"errors"
 	"slices"
 	"time"
+
+	"github.com/sjawhar/envoy/cievidence"
 )
 
 // The bounds of the outcome step (recordOutcomes).
@@ -18,13 +20,6 @@ const (
 	// endsPerStep bounds decisions as well as GitHub reads. Waiting heads rotate
 	// behind unvisited heads so one slow cause cannot starve another.
 	endsPerStep = 20
-)
-
-// The conclusions of a merge group's run the bot reads.
-const (
-	runFailure        = "failure"
-	runTimedOut       = "timed_out"
-	runStartupFailure = "startup_failure"
 )
 
 // outcomeState is what one repository's outcome step has walked: the last queue read (read, its
@@ -336,7 +331,7 @@ func (b *Bot) groupRuns(ctx context.Context, repo, group string, members []Queue
 	// Retry cause work with the successful per-run/member reads still cached.
 	read.err = nil
 	for _, run := range read.runs {
-		if !run.Completed || !failedConclusion(run.Conclusion) {
+		if !run.Completed || !FailedConclusion(run.Conclusion) {
 			continue
 		}
 		if err := b.recordCause(ctx, repo, group, run, members, state); err != nil {
@@ -407,10 +402,12 @@ func (b *Bot) cause(ctx context.Context, repo string, run GroupRun, members []Qu
 	return cause, nil
 }
 
-// failedConclusion is whether a run's conclusion is a failure that removes its merge group's pull
-// requests from the queue.
-func failedConclusion(conclusion string) bool {
-	return conclusion == runFailure || conclusion == runTimedOut || conclusion == runStartupFailure
+// FailedConclusion is whether a run's conclusion is a failure that removes its merge group's pull
+// requests from the queue: a conclusion of the fail class of the one table of conclusion classes
+// (cievidence.Conclusion.Class). A run still going, cancelled, skipped, neutral or passed did not
+// fail. The bot's outcomes and the shadow route's comparison read a run's failure by it alone.
+func FailedConclusion(conclusion string) bool {
+	return cievidence.Conclusion(conclusion).Class() == cievidence.ClassFail
 }
 
 // namingTest is the label of the first failed target of cause that number's change alone reaches.
