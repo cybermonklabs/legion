@@ -347,7 +347,7 @@ if ! jq -e '(.title | type == "string") and has("body") and (.body | type == "st
   echo "::error::GitHub's GraphQL API answered no title, body, head branch and update time for #$number" >&2
   exit 1
 fi
-digest=$(jq -cj '[.title, (.body // "")]' "$live" | sha256sum)
+digest=$(jq -cj '[.title]' "$live" | sha256sum)
 receipt=$(jq -c --argjson pr "$number" --arg head "$head" --arg mode "$mode" --arg sha256 "${digest%% *}" \
   '{v: 1, pr: $pr, head: $head, mode: $mode, updated_at: .updatedAt,
     sha256: $sha256, encoding: "json-array-utf8-v1"}' "$live")
