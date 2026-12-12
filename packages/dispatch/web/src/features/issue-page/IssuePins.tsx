@@ -1,5 +1,12 @@
-import { type InfiniteData, useQuery, useQueryClient } from "@tanstack/react-query";
-import { type ReactNode, useLayoutEffect, useRef } from "react";
+import {
+  type FetchQueryOptions,
+  hashKey,
+  type InfiniteData,
+  type QueryKey,
+  useQuery,
+  useQueryClient,
+} from "@tanstack/react-query";
+import { type ReactNode, useLayoutEffect, useMemo, useRef } from "react";
 import { Link } from "react-router-dom";
 
 import { api } from "../../api/client";
@@ -26,8 +33,9 @@ import { EVENT_FRESH } from "../refs/reference-target";
 import { textSourceKind, textSourceOf } from "../refs/text-references";
 import { DETAILS_PART_ATTRIBUTE, useListPages } from "./details-leaves";
 import { historyLogKey } from "./history-log";
-import { useDetailsDrawn, useMarginDrawerControls } from "./margin-slot";
+import { useDetailsDrawn, useDetailsReadEffect, useMarginDrawerControls } from "./margin-slot";
 import { DeletedLine, lineOrKindWord, useNodeLine } from "./node-line";
+import { AdoptedRead, prepareQuery } from "./opening-reads";
 import { authorText, pageChrome } from "./page-structure";
 import { CONTROL_LABELS, NODE_TYPE_NAMES } from "./page-words";
 import { ROW_LINK } from "./row-references";
@@ -50,8 +58,9 @@ import { issueCommentsQuery, issueMessagesQuery } from "./useIssueTree";
  * by its age, and by a window focus only while its last read failed), so it shares the outline's
  * answer and is read again only when the outline's is. A pinned line of the history that the
  * history's own pages do not hold - an event that writes a post, which the history's read leaves
- * out, or one older than the pages read so far - is read by its id once those pages have
- * answered (`fetchPinnedEvents`), as the margin's Pinned tab reads it. A record's line is its
+ * out, or one older than the pages read so far - is read by its id (`fetchPinnedEvents`), as the
+ * margin's Pinned tab reads it. A cold opening starts that read beside the log rather than
+ * waiting for its answer. A record's line is its
  * one line, as the outline draws a node's (`PinLine`), drawn whole, wrapping rather than cut.
  * Where a read has not answered, has failed, or holds no words for a pin - a handoff - the pin is
  * drawn by the page's word for its kind and never by its id. Until the reader's own state has
@@ -72,23 +81,33 @@ import { issueCommentsQuery, issueMessagesQuery } from "./useIssueTree";
 export function IssuePins({
   dismissed,
   issueKey,
+  openingReads,
 }: {
   /** The reader's pins and dismissals of this issue (`UserIssueState.dismissed`), or
    *  `undefined` while the reader's state has not answered. */
   dismissed: readonly string[] | undefined;
   issueKey: string;
+  /** The opening requests shared with History's conversation subscribers. */
+  openingReads: Set<string>;
 }): ReactNode {
   const queryClient = useQueryClient();
-  // The history commit reads the log's optimistic result before TanStack's notification task.
-  // While shut or acknowledging a press, no pin starts a history or outline read.
   const history = useDetailsDrawn("history");
   const active = useMarginDrawerControls() === undefined || history;
-  const pins = pinnedConversations([...(dismissed ?? [])]);
-  const eventPins = pinnedEventIds([...(dismissed ?? [])]);
-  const reading = active && pins.length > 0;
-  const asks = useQuery({ ...issueAsksQuery(issueKey), ...EVENT_FRESH, enabled: reading });
-  const comments = useQuery({ ...issueCommentsQuery(issueKey), ...EVENT_FRESH, enabled: reading });
-  const messages = useQuery({ ...issueMessagesQuery(issueKey), ...EVENT_FRESH, enabled: reading });
+  const pins = useMemo(() => pinnedConversations([...(dismissed ?? [])]), [dismissed]);
+  const eventPins = useMemo(() => pinnedEventIds([...(dismissed ?? [])]), [dismissed]);
+  const queries = useMemo(
+    () => ({
+      asks: { ...issueAsksQuery(issueKey), ...EVENT_FRESH },
+      comments: { ...issueCommentsQuery(issueKey), ...EVENT_FRESH },
+      messages: { ...issueMessagesQuery(issueKey), ...EVENT_FRESH },
+    }),
+    [issueKey]
+  );
+  // Read-only observers draw the opening's answers. Keyed active readers below adopt those
+  // requests or failures when History commits, without a second mount read.
+  const asks = useQuery({ ...queries.asks, enabled: false });
+  const comments = useQuery({ ...queries.comments, enabled: false });
+  const messages = useQuery({ ...queries.messages, enabled: false });
   // The history's own filtered log, under its key (`IssueHistory.tsx`), which the history under
   // this list reads: watched here and never asked for, so a pinned line it holds is drawn from
   // its pages with no extra read.
@@ -96,20 +115,48 @@ export function IssuePins({
     enabled: false,
     queryKey: historyLogKey(issueKey),
   });
-  const logEvents = eventPins.length === 0 ? [] : (log.data?.pages.flat() ?? []);
-  // Any pinned event not in the history's pages - a post-write event pinned on the Activity tab,
-  // which the history's filtered read leaves out, or an event older than the pages read so far -
-  // is read by id once the history's pages are in, under the same shape the margin's Pinned tab
-  // uses (`fetchPinnedEvents`), so every pinned line keeps its text and its post's marks.
-  const missingEventPins =
-    log.data === undefined
-      ? []
-      : eventPins.filter((eventId) => !logEvents.some((one) => String(one.id) === eventId));
-  const fetchedEventPins = useQuery({
-    ...EVENT_FRESH,
-    enabled: active && missingEventPins.length > 0,
-    queryFn: () => fetchPinnedEvents(api.getIssueEvents.bind(api), issueKey, eventPins),
-    queryKey: ["events", issueKey, "margin-pinned", eventPins],
+  const logEvents = useMemo(
+    () => (eventPins.length === 0 ? [] : (log.data?.pages.flat() ?? [])),
+    [eventPins.length, log.data]
+  );
+  const missingEventPins = eventPins.some(
+    (eventId) => !logEvents.some((one) => String(one.id) === eventId)
+  );
+  const eventsQuery = useMemo(
+    () => ({
+      ...EVENT_FRESH,
+      queryFn: () => fetchPinnedEvents(api.getIssueEvents.bind(api), issueKey, eventPins),
+      queryKey: ["events", issueKey, "margin-pinned", eventPins],
+    }),
+    [eventPins, issueKey]
+  );
+  const fetchedEventPins = useQuery({ ...eventsQuery, enabled: false });
+  useLayoutEffect(() => {
+    // Preparing only builds queries. A press starts requests in its existing read-start task.
+    if (pins.length > 0) {
+      prepareQuery(queryClient, queries.asks);
+      prepareQuery(queryClient, queries.comments);
+      prepareQuery(queryClient, queries.messages);
+    }
+    if (missingEventPins) prepareQuery(queryClient, eventsQuery);
+  }, [eventsQuery, missingEventPins, pins.length, queries, queryClient]);
+  useDetailsReadEffect((drawer, drawn) => {
+    if (drawer?.open !== true) openingReads.clear();
+    if (drawer?.pressed !== true || !drawer.open || !drawer.readsReady || drawn !== 0) return;
+    const start = <TData, TQueryKey extends QueryKey>(
+      query: FetchQueryOptions<TData, Error, TData, TQueryKey>
+    ) => {
+      const hash = hashKey(query.queryKey);
+      if (openingReads.has(hash)) return;
+      openingReads.add(hash);
+      drawer.holdRead?.("history", queryClient.prefetchQuery(query));
+    };
+    if (pins.length > 0) {
+      start(queries.asks);
+      start(queries.comments);
+      start(queries.messages);
+    }
+    if (missingEventPins) start(eventsQuery);
   });
   const events =
     fetchedEventPins.data === undefined ? logEvents : [...logEvents, ...fetchedEventPins.data];
@@ -184,6 +231,28 @@ export function IssuePins({
       data-testid="issue-pins"
       {...{ [DETAILS_PART_ATTRIBUTE]: "pins" }}
     >
+      {active && pins.length > 0 ? (
+        <>
+          <AdoptedRead key={`asks:${issueKey}`} openingReads={openingReads} query={queries.asks} />
+          <AdoptedRead
+            key={`comments:${issueKey}`}
+            openingReads={openingReads}
+            query={queries.comments}
+          />
+          <AdoptedRead
+            key={`messages:${issueKey}`}
+            openingReads={openingReads}
+            query={queries.messages}
+          />
+        </>
+      ) : null}
+      {active && missingEventPins ? (
+        <AdoptedRead
+          key={hashKey(eventsQuery.queryKey)}
+          openingReads={openingReads}
+          query={eventsQuery}
+        />
+      ) : null}
       <h2
         className={`text-sm font-semibold outline-none ${pageInkText}`}
         ref={heading}

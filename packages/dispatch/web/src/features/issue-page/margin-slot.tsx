@@ -147,12 +147,13 @@ export interface MarginDrawerPage {
  * - `history`: Pinned and the whole first page, without waiting for Development.
  * - `parts`: the other sections and Legion, after both preceding sections have painted.
  *
- * Each group allows 80 ms after its first answer, or 120 ms without one. A required read, the
- * history's log, holds its group past both bounds: the group commits as that read settles where
- * a bound has ended or nothing else is out, and otherwise allows the rest 40 ms where no earlier
- * answer started the 80. Rows and history commit in separate tasks even when both groups are
- * already ready; parts wait for the second section's frame. An address, key or landing draws
- * every stage immediately, including when it takes over a press's unfinished opening.
+ * Each group allows 80 ms after its first answer, or 120 ms without one. The actively fetching
+ * history log is required and holds its group past both bounds; a paused log is not registered.
+ * The group commits as that read settles where a bound has ended or nothing else is out, and
+ * otherwise allows the rest 40 ms where no earlier answer started the 80. Rows and history
+ * commit in separate tasks even when both groups are already ready; parts wait for the second
+ * section's frame. An address, key or landing draws every stage immediately, including when it
+ * takes over a press's unfinished opening.
  */
 export const DETAILS_STAGES = ["rows", "history", "parts"] as const;
 
@@ -160,9 +161,11 @@ export const DETAILS_STAGES = ["rows", "history", "parts"] as const;
 export type DetailsStage = (typeof DETAILS_STAGES)[number];
 
 /** The independently answered sections of a press's opening. */
-export type DetailsReadSection = Exclude<DetailsStage, "parts">;
+type DetailsReadSection = Exclude<DetailsStage, "parts">;
 
-/** Details open for an issue, with independent section readiness and a final whole-panel stage. */
+/** Details open for an issue. `press` stages the sections independently after acknowledgment;
+ *  other openings draw every stage immediately. `drawn` counts committed stages, from zero
+ *  through `DETAILS_STAGES.length`; `rows` and `history` identify which sections committed. */
 interface DetailsOpening {
   readonly drawn: number;
   readonly history: boolean;
@@ -515,10 +518,11 @@ interface DrawerSource {
   readonly controls: MarginDrawerControls;
   /** The drawer as it stands: the same object for as long as nothing it holds changes. */
   readonly drawer: () => MarginDrawer;
-  /** The number drawn (-1 while shut), or whether the named independent stage is drawn (0/1). */
-  readonly drawn: (stage?: DetailsStage) => number;
+  /** The number of committed stages, or -1 while shut. */
+  readonly drawn: () => number;
+  readonly stageDrawn: (stage: DetailsStage) => boolean;
   readonly subscribe: (listener: () => void) => () => void;
-  readonly subscribeReads?: (listener: () => void) => () => void;
+  readonly subscribeReads: (listener: () => void) => () => void;
 }
 
 /** What a reader of a drawer that never changes, or of none, subscribes to: nothing. */
@@ -577,11 +581,14 @@ function heldSource(hold: DetailsHold, issue: string | undefined, following: str
       }
       return last;
     },
-    drawn: (stage) => {
+    drawn: () => {
       const opening = hold.held().opening;
-      if (opening === undefined || opening.issue !== issue) return -1;
-      if (stage === undefined) return opening.drawn;
-      return Number(stage === "parts" ? opening.drawn === DETAILS_STAGES.length : opening[stage]);
+      return opening !== undefined && opening.issue === issue ? opening.drawn : -1;
+    },
+    stageDrawn: (stage) => {
+      const opening = hold.held().opening;
+      if (opening === undefined || opening.issue !== issue) return false;
+      return stage === "parts" ? opening.drawn === DETAILS_STAGES.length : opening[stage];
     },
     subscribe: hold.subscribe,
     subscribeReads: hold.subscribeReads,
@@ -697,9 +704,9 @@ export function useMarginDrawerPage(): MarginDrawerPage | undefined {
 }
 
 /**
- * Runs with committed inputs on the drawer's synchronous notifications, before React lays out
- * an opening. Subscribing before checking also covers an opening during callback registration.
- * The callback decides which reads belong to that opening; stage advances keep the same owners.
+ * Runs with committed inputs on the drawer's read notifications: a press queues its read-start
+ * task before notifying React; other openings notify synchronously. Subscribing before checking
+ * also covers an opening during registration. Stage advances keep the same read owners.
  */
 export function useDetailsReadEffect(
   changed: (drawer: MarginDrawer | undefined, drawn: number) => void
@@ -707,7 +714,7 @@ export function useDetailsReadEffect(
   const source = useContext(DrawerSourceContext);
   useLayoutEffect(() => {
     const update = () => changed(source?.drawer(), source?.drawn() ?? -1);
-    const stop = (source?.subscribeReads ?? source?.subscribe)?.(update);
+    const stop = source?.subscribeReads(update);
     update();
     return stop;
   }, [changed, source]);
@@ -724,7 +731,7 @@ export function useDetailsDrawn(stage: DetailsStage): boolean {
   const source = useContext(DrawerSourceContext);
   return useSyncExternalStore(
     source?.subscribe ?? noChanges,
-    () => (source?.drawn(stage) ?? -1) > 0
+    () => source?.stageDrawn(stage) ?? false
   );
 }
 

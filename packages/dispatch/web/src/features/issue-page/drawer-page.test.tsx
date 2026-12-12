@@ -67,6 +67,21 @@ function Shell({ children }: { children: ReactNode }): ReactNode {
   );
 }
 
+/** Watches before the press, then waits for its read task under either timer clock. */
+function watchReadStart(hold: DetailsHold) {
+  let started = false;
+  const stop = hold.subscribeReads(() => {
+    started ||= hold.held().opening?.readsReady === true;
+  });
+  return {
+    stop,
+    wait: () =>
+      onRealTurns(() => started, "the press's read task", {
+        each: () => jest.advanceTimersByTime(0),
+      }),
+  };
+}
+
 // The page's root draws every slot of the page (`IssueOutlinePage.tsx`), and reads the shell's
 // drawer only to hand it the page (`useDrawerPage`). So an open or a close of Details draws the
 // root no further time: drawn again by each, it drew every slot again inside the press, before
@@ -159,22 +174,17 @@ test("a cached press commits rows, history and parts in separate post-paint task
     const frames = framesByHand();
     const setTimer = spyOn(window, "setTimeout");
     const drawn: (number | undefined)[] = [];
-    let readsStarted = false;
+    const reads = watchReadStart(hold);
     const stop = hold.subscribe(() => {
       const next = hold.held().opening?.drawn;
       if (drawn.at(-1) !== next) drawn.push(next);
-    });
-    const stopReads = hold.subscribeReads(() => {
-      readsStarted ||= hold.held().opening?.readsReady === true;
     });
     try {
       hold.setOpen(issue.key, true, "reader", true);
       expect(drawn).toEqual([0]);
       // The read task is a zero-delay task queued in the press, so it runs before the
       // acknowledgment's frame; whichever clock holds it, it has run before that frame is run.
-      await onRealTurns(() => readsStarted, "the press's read task", {
-        each: () => jest.advanceTimersByTime(0),
-      });
+      await reads.wait();
       expect(drawn, "the read task committed a stage before the acknowledgment's frame").toEqual([
         0,
       ]);
@@ -195,7 +205,7 @@ test("a cached press commits rows, history and parts in separate post-paint task
           ...before,
           stage,
         ]);
-        // Rows leave history one task; history leaves parts the wait for its frame, with one
+        // Rows queue history's task. History queues the parts' frame wait, with one fallback
         // timer in case no frame comes.
         expect(
           setTimer.mock.calls.length - beforeTask,
@@ -205,7 +215,7 @@ test("a cached press commits rows, history and parts in separate post-paint task
       expect(frames.asked(), "the completed opening asked for another frame").toEqual([]);
     } finally {
       hold.setOpen(issue.key, false);
-      stopReads();
+      reads.stop();
       stop();
       setTimer.mockRestore();
       frames.restore();
@@ -221,15 +231,10 @@ test.each(["close", "navigation", "takeover"] as const)(
       const frames = framesByHand();
       const setTimer = spyOn(window, "setTimeout");
       const clearTimer = spyOn(window, "clearTimeout");
-      let readsStarted = false;
-      const stopReads = hold.subscribeReads(() => {
-        readsStarted ||= hold.held().opening?.readsReady === true;
-      });
+      const reads = watchReadStart(hold);
       try {
         hold.setOpen(issue.key, true, "reader", true);
-        await onRealTurns(() => readsStarted, "the press's read task", {
-          each: () => jest.advanceTimersByTime(0),
-        });
+        await reads.wait();
         await frames.run();
         const beforeHistory = setTimer.mock.results.length;
         await tick(0);
@@ -256,7 +261,7 @@ test.each(["close", "navigation", "takeover"] as const)(
         expect(hold.held(), "a cancelled stage replaced the newer opening").toBe(held);
       } finally {
         hold.setOpen(issue.key, false);
-        stopReads();
+        reads.stop();
         clearTimer.mockRestore();
         setTimer.mockRestore();
         frames.restore();

@@ -303,34 +303,39 @@ test("the history's answers publish in TanStack's notification task, once for an
 test("registered opening reads join existing promises without observer refetches", async () => {
   const log = Promise.withResolvers<DispatchEvent[]>();
   const handoffs = Promise.withResolvers<HandoffSummary[]>();
-  const getIssueEvents = spyOn(api, "getIssueEvents").mockReturnValue(log.promise);
+  const boundary = Promise.withResolvers<DispatchEvent[]>();
+  const getIssueEvents = spyOn(api, "getIssueEvents").mockImplementation((_key, options) =>
+    options?.after === 1 ? boundary.promise : log.promise
+  );
   const listHandoffs = spyOn(api, "listHandoffs").mockReturnValue(handoffs.promise);
   const refetch = spyOn(QueryObserver.prototype, "refetch");
   const client = appClient();
-  const issue = { key: OWNER.key, last_seq: 0 } as IssueDetails;
-  const view = renderHook(() => useHistoryReads(issue, 0), {
+  const issue = { key: OWNER.key, last_seq: 2 } as IssueDetails;
+  const view = renderHook(() => useHistoryReads(issue, 1), {
     wrapper: ({ children }: { children: ReactNode }) => (
       <QueryClientProvider client={client}>{children}</QueryClientProvider>
     ),
   });
   const owner = view.result.current;
-  const opening: Promise<unknown>[] = [];
+  const opening: { read: Promise<unknown>; required: boolean | undefined }[] = [];
   const notifications = holdNotifications();
   try {
     expect(getIssueEvents).not.toHaveBeenCalled();
     expect(listHandoffs).not.toHaveBeenCalled();
-    act(() => owner.setActive(true, false, (read) => opening.push(read)));
-    expect(opening).toHaveLength(2);
+    act(() => owner.setActive(true, false, (read, required) => opening.push({ read, required })));
+    expect(opening.map(({ required }) => required)).toEqual([true, false, false]);
     expect(refetch, "registering readiness repeated observer fetch setup").not.toHaveBeenCalled();
     await act(async () => {
       log.resolve([]);
+      boundary.resolve([]);
       handoffs.resolve([]);
-      await Promise.all(opening);
+      await Promise.all(opening.map(({ read }) => read));
     });
     expect(notifications.held()).toBeGreaterThan(0);
     expect(owner.getSnapshot().log.status).toBe("success");
     expect(owner.getSnapshot().handoffs.status).toBe("success");
-    expect(getIssueEvents).toHaveBeenCalledTimes(1);
+    expect(getIssueEvents).toHaveBeenCalledTimes(2);
+    expect(getIssueEvents.mock.calls.filter(([, options]) => options?.after === 1)).toHaveLength(1);
     expect(listHandoffs).toHaveBeenCalledTimes(1);
     act(() => owner.setActive(false, false));
     expect(

@@ -154,7 +154,7 @@ export function IssueAddMenu({
     );
   }, []);
   // Keep the last list through the staged opening: answer commits can otherwise force layout
-  // before the content frame paints. Reads still run while Details is shut. Opening Add reads
+  // before both sections paint. Control scans still run while Details is shut. Opening Add scans
   // immediately, using usableControl's layout-free staging rule, so its entries are current.
   const watcher = useRef<MutationObserver | null>(null);
   const committedIssue = useRef(issue);

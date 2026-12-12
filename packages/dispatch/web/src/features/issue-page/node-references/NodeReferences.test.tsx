@@ -2,6 +2,7 @@ import { afterEach, beforeEach, expect, type Mock, setSystemTime, spyOn, test } 
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { Profiler } from "react";
 import { MemoryRouter } from "react-router-dom";
 
 import { commentDeliveryFields } from "../../../__tests__/comment-fixture";
@@ -18,6 +19,7 @@ import type {
 import { markdownClassName } from "../../refs/markdown-engine";
 import { emulateChromiumFocusFixup } from "../chromium-focus-fixup";
 import { TestMarginSlotProvider as MarginSlotProvider } from "../details-drawer-fixture";
+import { DetailsHold, MarginSlotProvider as HeldMarginSlotProvider } from "../margin-slot";
 import { ANSWER_LINES, CONTROL_LABELS, NODE_REFERENCES_WORDS } from "../page-words";
 import { failRefreshOverHeld } from "../refresh-over-held-fixture";
 import { SHOW_MORE, showMoreName } from "../show-more-fixture";
@@ -224,6 +226,44 @@ test("the first drawing of a focused row reads nothing", async () => {
   ).toBeDefined();
   expect(getReferences.mock.calls).toHaveLength(0);
   expect(getReferenceTargets.mock.calls).toHaveLength(0);
+});
+
+test("opening and closing Details leaves a closed node-reference list undrawn and its control focused", () => {
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const hold = new DetailsHold();
+  const commits: string[] = [];
+  const references = spyOn(api, "getReferences");
+  const names = spyOn(api, "getReferenceTargets");
+  const view = render(
+    <MemoryRouter>
+      <QueryClientProvider client={client}>
+        <HeldMarginSlotProvider held={{ hold, issue: "LAY-2" }}>
+          <Profiler id="closed-references" onRender={(_id, phase) => commits.push(phase)}>
+            <NodeReferences node={STATEMENT_ROW.node} reference={STATEMENT} />
+          </Profiler>
+        </HeldMarginSlotProvider>
+      </QueryClientProvider>
+    </MemoryRouter>
+  );
+  try {
+    const control = screen.getByRole("button", { name: NODE_REFERENCES_WORDS.what_references });
+    act(() => control.focus());
+    const before = commits.length;
+    act(() => hold.setOpen("LAY-2", true, "reader", true));
+    act(() => hold.setOpen("LAY-2", false, "reader"));
+    expect(commits.slice(before), "a shut list followed the drawer's opening state").toEqual([]);
+    expect(document.activeElement).toBe(control);
+    expect(control).toHaveAttribute("aria-expanded", "false");
+    expect(screen.queryByRole("list")).toBeNull();
+    expect(references).not.toHaveBeenCalled();
+    expect(names).not.toHaveBeenCalled();
+  } finally {
+    hold.setOpen("LAY-2", false);
+    view.unmount();
+    client.clear();
+    references.mockRestore();
+    names.mockRestore();
+  }
 });
 
 test("the reader opening the list reads it once, and every node that references the row is a link to it", async () => {

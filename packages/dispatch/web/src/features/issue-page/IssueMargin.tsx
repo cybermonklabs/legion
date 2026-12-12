@@ -3,7 +3,6 @@ import {
   type QueryClient,
   type QueryKey,
   queryOptions,
-  type UseQueryOptions,
   useQuery,
   useQueryClient,
 } from "@tanstack/react-query";
@@ -107,6 +106,7 @@ import {
   useMarginDrawsSlot,
 } from "./margin-slot";
 import { NoTooltips } from "./NoTooltips";
+import { AdoptedRead, prepareQuery } from "./opening-reads";
 import { authorText, PROPERTY_LABELS, pageChrome } from "./page-structure";
 import {
   CONTROL_LABELS,
@@ -121,6 +121,10 @@ import { useIssueBlockedBy } from "./useIssueBlockedBy";
 import type { IssueHeaderWrites } from "./useIssueHeaderWrites";
 import { useMarginSections } from "./useMarginSections";
 import { usePriorityHandOffs } from "./usePriorityHandOffs";
+
+/** Stable empty inputs for the panel's prepared opening reads. */
+const NO_BLOCKERS: readonly string[] = [];
+const NO_LINKS: readonly ExternalLink[] = [];
 
 /** The id of the Parent row's line that says why Dispatch refused a parent. */
 export const PARENT_ERROR_ID = "issue-parent-error";
@@ -207,28 +211,15 @@ function waitingKeys(answer: GraphReferences | undefined): string[] {
   );
 }
 
-/** Builds an opening query without fetching, retaining its observer options' original key type. */
-function prepareQuery<TQueryFnData, TError, TData, TQueryKey extends QueryKey>(
-  client: QueryClient,
-  options: UseQueryOptions<TQueryFnData, TError, TData, TQueryKey>
-): void {
-  client
-    .getQueryCache()
-    .build<TQueryFnData, TError, TQueryFnData, TQueryKey>(
-      client,
-      client.defaultQueryOptions(options)
-    );
-}
-
 /**
  * Sends the prepared Development and References reads in the press's own queued task, beside
  * History's reads (`DetailsHistory`). Only Development's promises hold the rows commit, so
  * neither History nor a folded References section delays Development and Blocks.
- * Each read uses its row's key and options and is
- * sent only where the row would read it: in an open Development, the blocker titles, what waits
- * on the issue and GitHub for each drawn link; in an open References, Referenced by's list if it
- * was open. Fresh cached answers are reused. Dependent reads, including waiting issue titles and
- * pull request checks, start in the task that receives the answer they need.
+ * Each read uses its row's key and options and is sent only where the row would read it:
+ * in an open Development, the blocker titles, what waits on the issue and GitHub for each drawn
+ * link; in an open References, Referenced by's list if it was open. Fresh cached answers are
+ * reused. Dependent reads, including waiting issue titles and pull request checks, start in the
+ * task that receives the answer they need.
  *
  * Each selected key is claimed once until its row subscribes, including when an early failure
  * redraws this component. The row adopts that answer or failure without a second mount read,
@@ -335,37 +326,10 @@ function PanelOpeningReads({
 }
 
 /**
- * Mounts one active read observer once its row is drawn, adopting an opening request's answer or
- * failure without sending a second mount fetch (`openingReads`), then releases that claim after
- * the observer's subscription effect. Mounting a fresh observer avoids `shouldFetchOptionally`,
- * which ignores `retryOnMount` when a disabled observer turns enabled; keeping it in its own
- * child also leaves `IssueMarginPanel` unsubscribed from a separate `QueriesObserver`.
- */
-function AdoptedRead<TQueryFnData, TError, TData, TQueryKey extends QueryKey>({
-  openingReads,
-  query,
-}: {
-  openingReads: Set<string>;
-  query: UseQueryOptions<TQueryFnData, TError, TData, TQueryKey>;
-}): null {
-  // Capture for this keyed mount: a sibling can release the same hash before we subscribe.
-  const [readOnMount] = useState(() => !openingReads.has(hashKey(query.queryKey)));
-  useQuery({
-    ...query,
-    notifyOnChangeProps: [],
-    ...(readOnMount ? {} : { refetchOnMount: false, retryOnMount: false }),
-  });
-  useEffect(() => {
-    openingReads.delete(hashKey(query.queryKey));
-  }, [openingReads, query.queryKey]);
-  return null;
-}
-
-/**
  * The panel's existing box, marked while Details is shut or a press's opening still has a stage
  * to draw. Development's rows and Pinned reveal independently (`styles.css`). The mark goes in
- * the mutation commit that draws Details
- * whole, before layout effects measure a part. The children keep their identities.
+ * the mutation commit that draws Details whole, before layout effects measure a part.
+ * The children keep their identities.
  */
 function PanelStaging({
   children,
@@ -695,11 +659,11 @@ export function IssueMarginPanel({
   // waits on it and the titles of those, its links on GitHub, and what references it - are made
   // only while the drawer and their section are open. A closed section keeps its rows hidden
   // (`PropertySection`), but unmounts those readers. `PanelRows` keeps deferred-stage updates
-  // local; answers redraw their data observers. `PanelOpeningReads` sends the opening's reads
-  // from the synchronous store notification, before layout and that stage.
+  // local; answers redraw their data observers. `PanelOpeningReads` sends a press's opening
+  // reads in its queued read-start task, without waiting for those rows to draw.
   const developmentOpen = sections.isOpen("development");
   const referencesSectionOpen = sections.isOpen("references");
-  const blockers = issue.blocked_by ?? [];
+  const blockers = issue.blocked_by ?? NO_BLOCKERS;
   // The titles of the issues this one waits on are a names read of the issues' addresses
   // (`issueTitlesQuery`). The row draws the answer of the set before while the read of a changed
   // set is out (`keptUntilFailed`).
@@ -844,8 +808,16 @@ export function IssueMarginPanel({
   )
     ? gated
     : [{ document: documentArtifact, label: STEP_LABELS.spec, step: "spec" as const }, ...gated];
-  const pullRequests = (issue.external_links ?? []).filter((link) => link.kind === "github_pr");
-  const otherLinks = (issue.external_links ?? []).filter((link) => link.kind !== "github_pr");
+  const links = issue.external_links ?? NO_LINKS;
+  const pullRequests = useMemo(() => links.filter((link) => link.kind === "github_pr"), [links]);
+  const otherLinks = useMemo(() => links.filter((link) => link.kind !== "github_pr"), [links]);
+  const openingLinks = useMemo(
+    () => [
+      ...pullRequests.slice(0, pullRequestPages.drawn),
+      ...otherLinks.slice(0, linkPages.drawn),
+    ],
+    [linkPages.drawn, otherLinks, pullRequestPages.drawn, pullRequests]
+  );
   const labels = issue.labels ?? [];
   const advances = issue.advances ?? [];
   const artifacts = issue.artifacts ?? [];
@@ -1309,15 +1281,13 @@ export function IssueMarginPanel({
           state === undefined ? undefined : (stateForIssue(state, issue.key).dismissed ?? [])
         }
         issueKey={issue.key}
+        openingReads={openingReads}
       />
       <PanelOpeningReads
         blockers={blockers}
         development={developmentOpen}
         issueReference={issueReference}
-        links={[
-          ...pullRequests.slice(0, pullRequestPages.drawn),
-          ...otherLinks.slice(0, linkPages.drawn),
-        ]}
+        links={openingLinks}
         openingReads={openingReads}
         referencedBy={referencesOpen && referencesSectionOpen}
       />
@@ -1335,7 +1305,7 @@ export function IssueMarginPanel({
           </>
         )}
       </PanelRows>
-      <DetailsHistory issue={issue} state={state} />
+      <DetailsHistory issue={issue} openingReads={openingReads} state={state} />
     </PanelStaging>
   );
 }

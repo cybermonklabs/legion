@@ -1,4 +1,4 @@
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { hashKey, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   memo,
   type ReactNode,
@@ -12,8 +12,7 @@ import {
   useSyncExternalStore,
 } from "react";
 
-import { api } from "../../api/client";
-import { issueResultsQuery } from "../../api/queries";
+import { issueAsksQuery, issueResultsQuery } from "../../api/queries";
 import type { IssueDetails, UserState } from "../../api/types";
 import { abortOnReaderAct } from "../../components/reader-acts";
 import { useLeavingWatch } from "../../hooks/useFocusHandOff";
@@ -56,10 +55,12 @@ import { comparePlaces, type HistoryPlace } from "./history-place";
 import type { HistoryReadOwner } from "./history-reads";
 import { HistoryTasks } from "./history-tasks";
 import { DetailsScrollBoxContext } from "./margin-slot";
+import { AdoptedRead } from "./opening-reads";
 import { useOutlineWriter } from "./outline-writer";
 import { authorText, pageChrome } from "./page-structure";
 import { ANSWER_LINES, CONTROL_LABELS } from "./page-words";
 import { scrollingAncestor } from "./scroll-box";
+import { issueCommentsQuery, issueMessagesQuery } from "./useIssueTree";
 
 /** A day's line, the prototype's `.hdl`: 12 px on 18 px at weight 600 in the muted grey, 5 px
  *  above and below, its words as written. */
@@ -158,6 +159,8 @@ interface IssueHistoryProps {
    *  drawer, wherever it is drawn. The runs are read and the handoffs' bodies are read only while
    *  it is. */
   open: boolean;
+  /** Opening requests adopted by the active conversation readers, when the panel prepares them. */
+  openingReads?: Set<string>;
   /** Whether an explicitly sliced list draws its first entries across tasks (`useHistoryPaint`).
    *  Details' press opening draws its whole first page in its independent history commit. */
   sliced?: boolean;
@@ -177,6 +180,7 @@ function HistoryEntries({
   issue,
   item,
   open,
+  openingReads,
   reads: owner,
   sliced = false,
   state,
@@ -195,23 +199,45 @@ function HistoryEntries({
   // invalidation keep them current, so an open of Details reads the cache however long ago the
   // outline read it. The asks tell a reply under a question, the outline's, from one under an
   // approval request.
+  const conversationQueries = useMemo(
+    () => ({
+      asks: { ...issueAsksQuery(issueKey), staleTime: Number.POSITIVE_INFINITY },
+      comments: { ...issueCommentsQuery(issueKey), staleTime: Number.POSITIVE_INFINITY },
+      messages: { ...issueMessagesQuery(issueKey), staleTime: Number.POSITIVE_INFINITY },
+    }),
+    [issueKey]
+  );
+  // Capture claims for this opening before any adopter releases them in its passive effect.
+  // Only claimed queries need a keyed reader; every other observer keeps its original policy.
+  const adopted = useRef<
+    | {
+        asks: boolean;
+        comments: boolean;
+        issueKey: string;
+        messages: boolean;
+      }
+    | undefined
+  >(undefined);
+  if (!ready) adopted.current = undefined;
+  else if (adopted.current?.issueKey !== issueKey) {
+    adopted.current = {
+      asks: openingReads?.has(hashKey(conversationQueries.asks.queryKey)) === true,
+      comments: openingReads?.has(hashKey(conversationQueries.comments.queryKey)) === true,
+      issueKey,
+      messages: openingReads?.has(hashKey(conversationQueries.messages.queryKey)) === true,
+    };
+  }
   const comments = useQuery({
-    enabled: ready,
-    queryFn: () => api.listComments(issueKey),
-    queryKey: ["comments", issueKey],
-    staleTime: Number.POSITIVE_INFINITY,
+    ...conversationQueries.comments,
+    enabled: ready && adopted.current?.comments !== true,
   });
   const messages = useQuery({
-    enabled: ready,
-    queryFn: () => api.listIssueMessages(issueKey),
-    queryKey: ["issue-messages", issueKey],
-    staleTime: Number.POSITIVE_INFINITY,
+    ...conversationQueries.messages,
+    enabled: ready && adopted.current?.messages !== true,
   });
   const asks = useQuery({
-    enabled: ready,
-    queryFn: () => api.listIssueAsks(issueKey, "all"),
-    queryKey: ["asks", issueKey],
-    staleTime: Number.POSITIVE_INFINITY,
+    ...conversationQueries.asks,
+    enabled: ready && adopted.current?.asks !== true,
   });
   // The bodies of the handoffs it draws, read only while Details is open, for the entries within
   // one screen of its view, once the history has landed (`useHandoffBodies`).
@@ -420,7 +446,7 @@ function HistoryEntries({
   // Whether a press waits for the pages its next entries are read from.
   const pressWaits = asked && !stopped;
   // Explicitly sliced callers draw across tasks. Details' opening leaves slicing off so every
-  // first-page entry shares the history commit and the same answer-to-rows deadline.
+  // first-page entry shares the history commit and the same answer-to-paint deadline.
   const paint = useHistoryPaint(
     drawn.days,
     listDrawn,
@@ -834,6 +860,27 @@ function HistoryEntries({
       ref={historyContainer}
       tabIndex={-1}
     >
+      {ready && openingReads !== undefined && adopted.current?.asks ? (
+        <AdoptedRead
+          key={`history-asks:${issueKey}`}
+          openingReads={openingReads}
+          query={conversationQueries.asks}
+        />
+      ) : null}
+      {ready && openingReads !== undefined && adopted.current?.comments ? (
+        <AdoptedRead
+          key={`history-comments:${issueKey}`}
+          openingReads={openingReads}
+          query={conversationQueries.comments}
+        />
+      ) : null}
+      {ready && openingReads !== undefined && adopted.current?.messages ? (
+        <AdoptedRead
+          key={`history-messages:${issueKey}`}
+          openingReads={openingReads}
+          query={conversationQueries.messages}
+        />
+      ) : null}
       <h2 className={HISTORY_HEADING} ref={heading} tabIndex={-1} {...pageChrome}>
         {CONTROL_LABELS.history}
       </h2>

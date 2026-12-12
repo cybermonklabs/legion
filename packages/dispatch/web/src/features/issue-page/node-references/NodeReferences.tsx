@@ -14,7 +14,7 @@ import { parseNodeReference, referenceHref } from "../../refs/routes";
 import { DetailsErrorLine, retryRead, useRetryHandOff } from "../details-error";
 import { useListPages } from "../details-leaves";
 import type { FocusedNode } from "../focused-node";
-import { useMarginDrawer } from "../margin-slot";
+import { useMarginDrawerOpen } from "../margin-slot";
 import { shortDay } from "../node-time";
 import { useIssueNames } from "../one-line";
 import { authorText, pageChrome } from "../page-structure";
@@ -129,7 +129,6 @@ export function NodeReferences({
    *  node the model gives no address, which nothing can reference. */
   reference: string | undefined;
 }): ReactNode {
-  const drawer = useMarginDrawer();
   const panelId = useId();
   // Which row the reader opened the list on. The focus moving to another row closes it, and a
   // reader coming back to the row finds it closed: the row the list was opened on is let
@@ -140,7 +139,8 @@ export function NodeReferences({
   const open = addressed !== undefined && openedOn === node.id;
   // Outside the shell no drawer holds the panel and it is always open; on the issue page it is
   // the Details drawer, which opens shut.
-  const reading = open && (drawer === undefined || drawer.open);
+  const drawerOpen = useMarginDrawerOpen(open);
+  const reading = open && drawerOpen !== false;
   const query = useQuery({ ...referencesQuery(addressed), enabled: reading });
   // The issue the focused row is of: a citing node of another issue, or of a project, says
   // which, as the old panel's "Comment · LAY-9" did; a citing item of this issue is named

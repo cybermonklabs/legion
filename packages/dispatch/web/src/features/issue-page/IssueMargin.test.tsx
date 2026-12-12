@@ -2,6 +2,7 @@ import { expect, jest, type Mock, spyOn, test } from "bun:test";
 import { MAX_ISSUE_ADVANCES, MAX_ISSUE_BLOCKERS } from "@legion/contracts";
 import {
   type InfiniteData,
+  onlineManager,
   QueryClient,
   QueryClientProvider,
   useQuery,
@@ -107,6 +108,7 @@ import {
   type MarginDrawer,
   useDetailsDrawn,
   useDetailsHold,
+  useDetailsReadEffect,
   useMarginDrawerState,
   useMarginSlotFill,
 } from "./margin-slot";
@@ -133,6 +135,27 @@ import { type IssueHeaderWrites, useIssueHeaderWrites } from "./useIssueHeaderWr
 import { appClient, focusPastStaleness, restoreWindowFocus } from "./window-focus-fixture";
 
 const issue: IssueDetails = { ...marginIssue, last_seq: 250, status: "todo" };
+
+/** A claim's complete event payload, drawn as one History entry. */
+function claimEvent(seq: number, createdAt = "2026-11-05T01:00:00Z"): DispatchEvent {
+  return {
+    actor: { id: "alice", kind: "user" },
+    created_at: createdAt,
+    id: seq,
+    issue_key: issue.key,
+    notify: false,
+    payload: {
+      claim: null,
+      key: issue.key,
+      reason: "claimed",
+      repo: null,
+      resolved_repo: null,
+      status: issue.status,
+    },
+    seq,
+    type: "issue.claimed",
+  };
+}
 
 /** The fixture's issue, closed. */
 const closedIssue: IssueDetails = { ...issue, closed_at: "2026-09-10T00:00:00Z", status: "done" };
@@ -1431,28 +1454,7 @@ test("History draws its whole first page while Development and Blocks are unansw
     external_links: [{ kind: "github_pr", url: "https://github.com/acme/web/pull/7" }],
   });
   const events = api.getIssueEvents as unknown as Mock<typeof api.getIssueEvents>;
-  events.mockResolvedValue(
-    Array.from(
-      { length: 11 },
-      (_, index): DispatchEvent => ({
-        actor: { id: "alice", kind: "user" },
-        created_at: "2026-11-05T01:00:00Z",
-        id: index + 1,
-        issue_key: issue.key,
-        notify: false,
-        payload: {
-          claim: null,
-          key: issue.key,
-          reason: "claimed",
-          repo: null,
-          resolved_repo: null,
-          status: issue.status,
-        },
-        seq: index + 1,
-        type: "issue.claimed",
-      })
-    )
-  );
+  events.mockResolvedValue(Array.from({ length: 11 }, (_, index) => claimEvent(index + 1)));
   const github = Promise.withResolvers<Response>();
   const blocks = Promise.withResolvers<GraphReferences>();
   const reference = buildDispatchReference({ key: issue.key, kind: "issue" });
@@ -1484,6 +1486,235 @@ test("History draws its whole first page while Development and Blocks are unansw
     restore();
   }
 });
+
+test("a returning reader's first History commit waits for the unread boundary after the log answers", async () => {
+  const { getIssue, getMyState, pinReads, restore } = stubIssueApi();
+  getIssue.mockResolvedValue({ ...issue, blocked_by: [], external_links: [] });
+  getMyState.mockResolvedValue({
+    [issue.key]: { dismissed: [], last_read_seq: 5, pinned: false, seq: 0 },
+  });
+  const now = Date.now();
+  const at = (ago: number) => new Date(now - ago * 1000).toISOString();
+  const newer = "6e12e428-06b0-4c23-8a8a-d0327db08287";
+  const older = "df2c01a9-9d6a-47f0-b39c-c604890d6ab2";
+  const messages = (
+    [
+      [newer, 50],
+      [older, 300],
+    ] as const
+  ).map(([id, ago]) => ({
+    message: messageOf(id, "An agent's history message.", {
+      author: { id: "legion-daemon:CORE", kind: "session" },
+      created_at: at(ago),
+    }),
+    replies: [],
+  }));
+  pinReads.messages.mockResolvedValue(messages);
+  const log = Promise.withResolvers<DispatchEvent[]>();
+  const boundary = Promise.withResolvers<DispatchEvent[]>();
+  const events = api.getIssueEvents as unknown as Mock<typeof api.getIssueEvents>;
+  events.mockImplementation((_key, options) =>
+    options?.after === 5 ? boundary.promise : log.promise
+  );
+  const references = spyOn(api, "getReferences").mockResolvedValue(NOTHING_REFERENCES);
+  const queryClient = detailsQueryClient();
+  queryClient.setQueryData(["issue-messages", issue.key], messages);
+  let firstPage: (string | null)[] | undefined;
+  const view = renderBesideControl(
+    (_rows, history) => {
+      if (history && firstPage === undefined) {
+        firstPage = [...document.querySelectorAll("[data-history-day] > ol > li")].map(
+          (entry) => entry.getAttribute("data-history-entry") ?? entry.getAttribute("aria-label")
+        );
+      }
+    },
+    { queryClient }
+  );
+  try {
+    await screen.findByRole("button", { name: MARGIN_SECTION_NAMES.development });
+    await waitFor(() => expect(queryClient.getQueryData(userStateQuery().queryKey)).toBeDefined());
+    await onFakeClock(async () => {
+      const frames = framesByHand();
+      try {
+        act(() => screen.getByTestId("issue-details-control").click());
+        await tick(0);
+        await frames.run();
+        await tick(0);
+        await act(async () => log.resolve([claimEvent(3, at(600))]));
+        expect(firstPage, "History committed before its held unread boundary").toBeUndefined();
+        expect(screen.getByTestId("issue-history")).toHaveAttribute("aria-busy", "true");
+        await act(async () => boundary.resolve([claimEvent(6, at(120))]));
+        await tick(0);
+        expect(firstPage).toEqual([
+          `thread:${newer}`,
+          CONTROL_LABELS.history_unread,
+          `thread:${older}`,
+          "event:3",
+        ]);
+        expect(events.mock.calls.filter(([, options]) => options?.after === 5)).toHaveLength(1);
+        expect(
+          events.mock.calls.filter(([, options]) => options?.after === undefined)
+        ).toHaveLength(1);
+        act(() => screen.getByTestId("issue-details-control").click());
+      } finally {
+        frames.restore();
+      }
+    });
+  } finally {
+    view.unmount();
+    queryClient.clear();
+    references.mockRestore();
+    restore();
+  }
+});
+
+test("a paused offline History log lets the remaining sections draw and resumes on reconnect", async () => {
+  const { getIssue, restore } = stubIssueApi();
+  getIssue.mockResolvedValue({ ...issue, blocked_by: [], external_links: [] });
+  const events = api.getIssueEvents as unknown as Mock<typeof api.getIssueEvents>;
+  events.mockResolvedValue([claimEvent(3)]);
+  const references = spyOn(api, "getReferences").mockResolvedValue(NOTHING_REFERENCES);
+  const queryClient = detailsQueryClient();
+  const online = onlineManager.isOnline();
+  let whole = false;
+  const view = renderBesideControl(
+    (_rows, _history, parts) => {
+      whole ||= parts;
+    },
+    { queryClient }
+  );
+  try {
+    await screen.findByRole("button", { name: MARGIN_SECTION_NAMES.development });
+    expect(events, "the shut drawer sent a log read").not.toHaveBeenCalled();
+    await onFakeClock(async () => {
+      const frames = framesByHand();
+      try {
+        act(() => onlineManager.setOnline(false));
+        act(() => screen.getByTestId("issue-details-control").click());
+        await tick(0);
+        expect(queryClient.getQueryState(historyLogKey(issue.key))?.fetchStatus).toBe("paused");
+        await frames.run();
+        await tick(121, 1);
+        await frames.run();
+        await tick(0);
+        expect(whole, "a paused log held the drawer's remaining sections indefinitely").toBe(true);
+        expect(
+          screen.getByTestId("issue-history").closest(`[${DETAILS_STAGING_ATTRIBUTE}]`)
+        ).toBeNull();
+        expect(
+          within(screen.getByTestId("issue-history")).getByText(ANSWER_LINES.loading_history)
+        ).toBeVisible();
+        expect(events, "an offline query reached the transport").not.toHaveBeenCalled();
+      } finally {
+        frames.restore();
+      }
+    });
+    act(() => onlineManager.setOnline(true));
+    await waitFor(() =>
+      expect(
+        screen.getByTestId("issue-history").querySelector('[data-event-seq="3"]')
+      ).not.toBeNull()
+    );
+    expect(screen.getByTestId("issue-history")).not.toHaveAttribute("aria-busy");
+    expect(
+      within(screen.getByTestId("issue-history")).queryByText(ANSWER_LINES.loading_history)
+    ).toBeNull();
+    expect(events, "reconnect sent a second opening log read").toHaveBeenCalledTimes(1);
+  } finally {
+    view.unmount();
+    queryClient.clear();
+    onlineManager.setOnline(online);
+    references.mockRestore();
+    restore();
+  }
+});
+
+test.each(["answers", "fails"] as const)(
+  "Pinned starts its independent opening reads while the log is unresolved and adopts what %s",
+  async (how) => {
+    const { getIssue, getMyState, pinReads, restore } = stubIssueApi();
+    getIssue.mockResolvedValue({ ...issue, blocked_by: [], external_links: [] });
+    const id = "42ce4b06-4905-4a50-8f27-36ed49c5312f";
+    getMyState.mockResolvedValue(pinnedState(conversationItemId("comment", id), "event:900"));
+    if (how === "answers") {
+      pinReads.comments.mockResolvedValue([commentOf(id, "Pinned opening words.")]);
+    } else {
+      pinReads.comments.mockRejectedValue(readFailure());
+    }
+    const log = Promise.withResolvers<DispatchEvent[]>();
+    const events = api.getIssueEvents as unknown as Mock<typeof api.getIssueEvents>;
+    events.mockImplementation((_key, options) =>
+      options?.ids === "900" ? Promise.resolve([claimEvent(900)]) : log.promise
+    );
+    const references = spyOn(api, "getReferences").mockResolvedValue(NOTHING_REFERENCES);
+    const queryClient = detailsQueryClient();
+    const sent = () => ({
+      asks: pinReads.asks.mock.calls.filter(([, state]) => state === "all").length,
+      comments: pinReads.comments.mock.calls.length,
+      messages: pinReads.messages.mock.calls.length,
+      pins: events.mock.calls.filter(([, options]) => options?.ids === "900").length,
+    });
+    let readTurn: { asks: number; comments: number; messages: number; pins: number } | undefined;
+    function ReadTurn(): null {
+      useDetailsReadEffect((drawer) => {
+        if (drawer?.pressed && drawer.readsReady && readTurn === undefined) {
+          queueMicrotask(() => {
+            readTurn = sent();
+          });
+        }
+      });
+      return null;
+    }
+    const view = renderBesideControl(() => {}, { beside: <ReadTurn />, queryClient });
+    try {
+      await screen.findByRole("button", { name: MARGIN_SECTION_NAMES.development });
+      await waitFor(() =>
+        expect(queryClient.getQueryData(userStateQuery().queryKey)).toBeDefined()
+      );
+      expect(sent(), "the shut drawer sent Pinned's reads").toEqual({
+        asks: 0,
+        comments: 0,
+        messages: 0,
+        pins: 0,
+      });
+      act(() => screen.getByTestId("issue-details-control").click());
+      await waitFor(() => expect(readTurn).toBeDefined());
+      if (readTurn === undefined) {
+        throw new Error("The press's read-start turn was not observed.");
+      }
+      expect(readTurn, "Pinned deferred a request beyond the press's read-start turn").toEqual({
+        asks: 1,
+        comments: 1,
+        messages: 1,
+        pins: 1,
+      });
+      expect(screen.getByTestId("issue-history")).toHaveAttribute("aria-busy", "true");
+      await act(async () => log.resolve([claimEvent(3)]));
+      await waitFor(() =>
+        expect(screen.getByTestId("issue-history")).not.toHaveAttribute("aria-busy")
+      );
+      const pins = screen.getByTestId("issue-pins");
+      expect(
+        within(pins).getByRole("link", {
+          name: how === "answers" ? "Pinned opening words." : NODE_TYPE_NAMES.comment,
+        })
+      ).toHaveAttribute("href", buildIssuePath({ id, key: issue.key, kind: "comment" }));
+      expect(pins.querySelectorAll("[data-pin]")).toHaveLength(2);
+      expect(screen.getByTestId("issue-history").querySelectorAll("[data-event-seq]")).toHaveLength(
+        1
+      );
+      await afterFrameAndTasks();
+      expect(sent(), "History's commit duplicated or retried a Pinned opening read").toEqual(
+        readTurn
+      );
+    } finally {
+      view.unmount();
+      queryClient.clear();
+      references.mockRestore();
+      restore();
+    }
+  }
+);
 
 // The layout fixture gives skipped lower sections a smaller intrinsic height than their drawn
 // height. A landing made during a press must use the latter, before the history records it as

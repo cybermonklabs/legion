@@ -62,6 +62,7 @@ test("a pinned comment that quotes two paragraphs is drawn by the first paragrap
         <IssuePins
           dismissed={[pinnedItemMarker(conversationItemId("comment", id))]}
           issueKey={KEY}
+          openingReads={new Set()}
         />
       </MemoryRouter>
     </QueryClientProvider>
@@ -94,7 +95,8 @@ test("the history commit draws a pinned answer while Development is still pendin
     const frames = framesByHand();
     const log = Promise.withResolvers<DispatchEvent[]>();
     const rows = Promise.withResolvers<void>();
-    const getIssueEvents = spyOn(api, "getIssueEvents");
+    const pinned = Promise.withResolvers<DispatchEvent[]>();
+    const getIssueEvents = spyOn(api, "getIssueEvents").mockReturnValue(pinned.promise);
     const stop = hold.subscribeReads(() => {
       const opening = hold.held().opening;
       if (opening?.drawn !== 0 || !opening.readsReady) return;
@@ -111,7 +113,11 @@ test("the history commit draws a pinned answer while Development is still pendin
       <QueryClientProvider client={client}>
         <MemoryRouter>
           <MarginSlotProvider held={{ hold, issue: KEY }}>
-            <IssuePins dismissed={[pinnedItemMarker(eventItemId(event))]} issueKey={KEY} />
+            <IssuePins
+              dismissed={[pinnedItemMarker(eventItemId(event))]}
+              issueKey={KEY}
+              openingReads={new Set()}
+            />
           </MarginSlotProvider>
         </MemoryRouter>
       </QueryClientProvider>
@@ -124,13 +130,18 @@ test("the history commit draws a pinned answer while Development is still pendin
       await tick(0);
       expect(hold.held().opening?.drawn).toBe(0);
       expect(view.queryByText("Issue created")).toBeNull();
-      await act(async () => log.resolve([event]));
+      expect(getIssueEvents).toHaveBeenCalledTimes(1);
+      expect(getIssueEvents).toHaveBeenCalledWith(KEY, { ids: String(event.id) });
+      await act(async () => {
+        pinned.resolve([]);
+        log.resolve([event]);
+      });
       expect(hold.held().opening?.drawn).toBe(1);
       expect(notifications.held()).toBeGreaterThan(0);
       expect(hold.held().opening?.rows).toBe(false);
       expect(hold.held().opening?.history).toBe(true);
       expect(view.getByText(/Issue created/)).toBeVisible();
-      expect(getIssueEvents, "Pinned sent its own history read").not.toHaveBeenCalled();
+      expect(getIssueEvents, "Pinned repeated its opening event read").toHaveBeenCalledTimes(1);
     } finally {
       act(() => hold.setOpen(KEY, false));
       stop();

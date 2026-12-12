@@ -104,7 +104,9 @@ function TestDrawerSource({
             controls,
             drawer: () => drawer,
             drawn: () => (drawer.open ? DETAILS_STAGES.length : -1),
+            stageDrawn: () => drawer.open,
             subscribe: () => () => undefined,
+            subscribeReads: () => () => undefined,
           },
     [controls, drawer]
   );

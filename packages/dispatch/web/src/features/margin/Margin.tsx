@@ -15,7 +15,12 @@ import {
   railHoverBg,
   railText,
 } from "../../theme/shell-classes";
-import { DETAILS_ATTRIBUTE, useMarginDrawer } from "../issue-page/margin-slot";
+import {
+  DETAILS_ATTRIBUTE,
+  useMarginDrawerControls,
+  useMarginDrawerOpen,
+  useMarginDrawerPage,
+} from "../issue-page/margin-slot";
 import { NO_HOVER_PREVIEW_ATTRIBUTE } from "../refs/ref-preview-card";
 import { DIALOG_SCOPE, useKeymap } from "../shell/keymap";
 import { dialogOpen, PHONE_VIEWPORT_QUERY, useDialog, useMediaQuery } from "../shell/useDialog";
@@ -271,16 +276,19 @@ function DetailsDrawer({
   onWidthChange: (width: number) => void;
   width: number;
 }): ReactNode {
-  const drawer = useMarginDrawer();
-  if (drawer === undefined) throw new Error("DetailsDrawer requires a drawer.");
+  const open = useMarginDrawerOpen();
+  const page = useMarginDrawerPage();
+  const controls = useMarginDrawerControls();
+  if (open === undefined || controls === undefined) {
+    throw new Error("DetailsDrawer requires a drawer.");
+  }
   const isPhoneViewport = useMediaQuery(PHONE_VIEWPORT_QUERY);
   const closeButton = useRef<HTMLButtonElement>(null);
   const box = useRef<HTMLElement | null>(null);
-  const { open, page, setOpen } = drawer;
+  const { setOpen, closedByReader } = controls;
   useDetailsFocusKeeper(box, open);
-  // The shell hands a new `setOpen` whenever its drawer changes - a new `page` among them - so
-  // the effects below read the latest through these refs and run on `open` alone: a drawer that
-  // stays open neither moves the focus nor records a new opener.
+  // Keep the latest controls and page in refs so the focus effects run on `open` alone:
+  // a drawer that stays open neither moves the focus nor records a new opener.
   const setOpenNow = useRef(setOpen);
   setOpenNow.current = setOpen;
   const pageNow = useRef(page);
@@ -291,7 +299,7 @@ function DetailsDrawer({
   const restorePhone = useMarginDialogReturn(
     phoneOpen,
     PHONE_VIEWPORT_QUERY,
-    () => drawer.closedByReader() || model.readerNavigated()
+    () => closedByReader() || model.readerNavigated()
   );
   const sheet = useDialog<HTMLElement>({
     initialFocusRef: closeButton,

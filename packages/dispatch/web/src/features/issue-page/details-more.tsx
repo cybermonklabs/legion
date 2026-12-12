@@ -333,7 +333,11 @@ export function DetailsFocusedNode({ issue, state }: DetailsMoreProps): ReactNod
  * Development. After both sections paint, the remaining parts and Legion block draw. An address
  * that takes over a staged press completes every stage before its history landing may settle.
  */
-export function DetailsHistory({ issue, state }: DetailsMoreProps): ReactNode {
+export function DetailsHistory({
+  issue,
+  openingReads,
+  state,
+}: DetailsMoreProps & { openingReads?: Set<string> }): ReactNode {
   const location = useLocation();
   const { hash, pathname, search } = location;
   const following = useFollowing();
@@ -480,12 +484,11 @@ export function DetailsHistory({ issue, state }: DetailsMoreProps): ReactNode {
     const open = current === undefined || current.open;
     const ready = current?.pressed !== true || current.readsReady === true;
     const active = current?.open === true || (current === undefined && opensHistory);
+    const holdRead = current?.holdRead;
     reads.setActive(
       active && ready,
       open,
-      current?.holdRead === undefined
-        ? undefined
-        : (read, required) => current.holdRead?.("history", read, required)
+      holdRead === undefined ? undefined : (read, required) => holdRead("history", read, required)
     );
   });
   // The handoffs folded during this issue's visit, shared with the handoff address's opener.
@@ -542,6 +545,7 @@ export function DetailsHistory({ issue, state }: DetailsMoreProps): ReactNode {
         item={item}
         lastReadSeq={lastReadSeq}
         opensHistory={opensHistory}
+        openingReads={openingReads}
         reads={reads}
         state={state}
         visitMark={visitMark}

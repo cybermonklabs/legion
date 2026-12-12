@@ -1,17 +1,19 @@
 kind: Fixed
 body: |-
-  Pressing Details on the new issue page, or its `Shift+M` key, shows Details open at once, with its
-  history marked busy under its loading line. Every eligible opening read starts before the
-  drawer is laid out, and the history keeps the same reads through its loading line and entries.
-  After the opening frame paints, the next task draws the first entries a few at a time.
-  Development, References and the Legion block appear after a later frame without waiting
-  for unanswered history reads.
-  Each history answer gets a frame to paint before those rows appear; no pending read holds
-  that frame. While Details is opening, sections below Development are laid out only as they
-  come on screen. An address or key that takes over an opening draws the whole drawer before
-  placing the reader at its destination. Opening or closing Details redraws only Details and
-  its control, not the rest of the page. As Development and References appear, the rest of the
-  panel is not redrawn.
+  Pressing Details on the new issue page shows Details open at once, with its history marked
+  busy under its loading line. Eligible opening reads start in the press's queued
+  task, after the synchronous drawer commit and focus. The history keeps the same observers
+  through its loading line and entries. Pinned's independent reads start in that same task.
+  After the acknowledgment frame paints, Development and Blocks, and History with Pinned,
+  commit independently, each in a separate task as its read group becomes ready.
+  The first History page commits whole, without slicing. An actively fetching log holds History
+  until it settles; an offline, paused log does not hold the remaining sections indefinitely.
+  References and the other remaining parts draw after a painted frame following the second
+  section's commit. Sections below Development are laid out as they come on screen.
+  An address or key draws the whole drawer immediately, including when it takes over a staged
+  opening, before placing the reader at its destination. Opening or closing Details redraws
+  only Details and its control, not the rest of the page. Drawing a deferred section does not
+  redraw the rest of the panel.
   A reply from the phone's history keeps its landing while the history's expired log is read again.
   An opening read that fails stays failed when its secondary rows first draw, including two rows
   sharing one names read. No row silently sends a second attempt; the reader can use Retry, and

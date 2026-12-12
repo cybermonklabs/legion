@@ -4,7 +4,7 @@ import { flushSync } from "react-dom";
 import type { HistoryDay, HistoryEntry } from "./history-model";
 
 /** Entries in the first two slices of an explicitly sliced list. Details' press opening is
- *  unsliced so its whole first page meets the shared content deadline. */
+ *  unsliced so its whole first page shares one history commit. */
 export const FIRST_SLICE = 6;
 
 /** How long each later slice of a draw across tasks works for (`useHistoryPaint`): it draws as

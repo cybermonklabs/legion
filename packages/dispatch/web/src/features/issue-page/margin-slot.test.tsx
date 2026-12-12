@@ -4,6 +4,7 @@ import { act, render } from "@testing-library/react";
 import { onFakeClock, tick } from "../../__tests__/fake-clock";
 import {
   DetailsHold,
+  type MarginDrawer,
   type MarginDrawerControls,
   type MarginDrawerPage,
   MarginSlotProvider,
@@ -21,6 +22,20 @@ const PAGE: MarginDrawerPage = {
   takesLeaveFocus: () => false,
   words: { close: "Close", details: "Details" },
 };
+
+/** Registers one opening's reads in the read-start notification, never in a stage notification. */
+function onReadsReady(
+  hold: DetailsHold,
+  once: (holdRead: NonNullable<MarginDrawer["holdRead"]>) => void
+): () => void {
+  let started = false;
+  return hold.subscribeReads(() => {
+    const opening = hold.held().opening;
+    if (started || opening?.readsReady !== true || opening.drawn !== 0) return;
+    started = true;
+    once((section, read, required) => hold.holdRead(opening, section, read, required));
+  });
+}
 
 test("drawer readers render only when their selected open state or page changes", () => {
   const hold = new DetailsHold();
@@ -136,13 +151,11 @@ test.each(["all settle", "first answer bound", "no answer bound"] as const)(
       const first = Promise.withResolvers<void>();
       const last = Promise.withResolvers<void>();
       let starts = 0;
-      const stop = hold.subscribeReads(() => {
-        const opening = hold.held().opening;
-        if (opening?.readsReady !== true || opening.drawn !== 0 || starts > 0) return;
+      const stop = onReadsReady(hold, (holdRead) => {
         starts += 1;
         for (const section of ["rows", "history"] as const) {
-          hold.holdRead(opening, section, first.promise);
-          hold.holdRead(opening, section, last.promise);
+          holdRead(section, first.promise);
+          holdRead(section, last.promise);
         }
       });
       try {
@@ -200,11 +213,9 @@ test.each(["close", "navigation", "takeover"] as const)(
       const frames = framesByHand();
       const first = Promise.withResolvers<void>();
       const last = Promise.withResolvers<void>();
-      const stop = hold.subscribeReads(() => {
-        const opening = hold.held().opening;
-        if (opening?.readsReady !== true || opening.drawn !== 0) return;
-        hold.holdRead(opening, "rows", first.promise);
-        hold.holdRead(opening, "history", last.promise);
+      const stop = onReadsReady(hold, (holdRead) => {
+        holdRead("rows", first.promise);
+        holdRead("history", last.promise);
       });
       try {
         hold.setOpen("CORE-1", true, "reader", true);
@@ -238,12 +249,10 @@ test.each(["rows", "history"] as const)(
       const last = Promise.withResolvers<void>();
       const lastSection = firstSection === "rows" ? "history" : "rows";
       let starts = 0;
-      const stop = hold.subscribeReads(() => {
-        const opening = hold.held().opening;
-        if (!opening?.readsReady || starts > 0) return;
+      const stop = onReadsReady(hold, (holdRead) => {
         starts += 1;
-        hold.holdRead(opening, firstSection, first.promise);
-        hold.holdRead(opening, lastSection, last.promise);
+        holdRead(firstSection, first.promise);
+        holdRead(lastSection, last.promise);
       });
       try {
         hold.setOpen("CORE-1", true, "reader", true);
@@ -286,12 +295,10 @@ test.each(["resolves", "rejects"] as const)(
       const required = Promise.withResolvers<void>();
       const other = Promise.withResolvers<void>();
       let starts = 0;
-      const stop = hold.subscribeReads(() => {
-        const opening = hold.held().opening;
-        if (opening?.readsReady !== true || opening.drawn !== 0 || starts > 0) return;
+      const stop = onReadsReady(hold, (holdRead) => {
         starts += 1;
-        hold.holdRead(opening, "history", other.promise);
-        hold.holdRead(opening, "history", required.promise, true);
+        holdRead("history", other.promise);
+        holdRead("history", required.promise, true);
       });
       try {
         hold.setOpen("CORE-1", true, "reader", true);
@@ -331,12 +338,10 @@ test("a required read that answers first leaves the rest of its section 40 ms", 
     const required = Promise.withResolvers<void>();
     const other = Promise.withResolvers<void>();
     let starts = 0;
-    const stop = hold.subscribeReads(() => {
-      const opening = hold.held().opening;
-      if (opening?.readsReady !== true || opening.drawn !== 0 || starts > 0) return;
+    const stop = onReadsReady(hold, (holdRead) => {
       starts += 1;
-      hold.holdRead(opening, "history", required.promise, true);
-      hold.holdRead(opening, "history", other.promise);
+      holdRead("history", required.promise, true);
+      holdRead("history", other.promise);
     });
     try {
       hold.setOpen("CORE-1", true, "reader", true);

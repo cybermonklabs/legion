@@ -231,16 +231,16 @@ function prepareHistoryReads(queryClient: QueryClient, issueKey: string): Histor
     if (starting && holdRead !== undefined) {
       // Join the query's existing promise directly. Observer.refetch also rebuilds options,
       // updates results and chains a second observer fetch, none of which starts another read.
-      // The log is required: the history never commits its first page empty while it is out.
-      const cache = queryClient.getQueryCache();
-      for (const queryKey of [
-        options.log.queryKey,
-        options.runs.queryKey,
-        options.handoffs.queryKey,
-      ]) {
-        const query = cache.find({ exact: true, queryKey });
-        if (query?.state.fetchStatus !== "idle" && query?.promise !== undefined) {
-          holdRead(query.promise.then(publish, publish), queryKey === options.log.queryKey);
+      // Only an actively fetching log is required; a paused query keeps its reconnect policy.
+      for (const [observer, required] of [
+        [log, true],
+        [unreadBoundary, false],
+        [runs, false],
+        [handoffs, false],
+      ] as const) {
+        const query = observer.getCurrentQuery();
+        if (query.state.fetchStatus === "fetching" && query.promise !== undefined) {
+          holdRead(query.promise.then(publish, publish), required);
         }
       }
     }
