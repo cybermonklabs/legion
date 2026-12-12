@@ -11,6 +11,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -63,6 +64,21 @@ type apartProfileWork struct {
 	failedSends []apartFailedSessionSend
 }
 
+// apartMigration is one move of the profile's live sessions to a new listener process within
+// apartMoveBound, and the sessions a failed churn left stopped that it started again there.
+type apartMigration struct {
+	Instance     string    `json:"instance"`
+	StartedAt    time.Time `json:"started_at"`
+	Took         string    `json:"took"`
+	Bound        string    `json:"bound"`
+	BoundReached bool      `json:"bound_reached"`
+	Sessions     int       `json:"sessions"`
+	Moved        int       `json:"moved"`
+	MoveFailed   int       `json:"move_failed"`
+	Restores     int       `json:"restores"`
+	Restored     int       `json:"restored"`
+}
+
 type apartOperationFailure struct {
 	At        time.Time `json:"at"`
 	Operation string    `json:"operation"`
@@ -113,6 +129,19 @@ func apartStartProfile(t *testing.T, ctx context.Context, r *apartRun, listener 
 	modern, err := jetstream.New(conn)
 	if err != nil {
 		t.Fatal(err)
+	}
+	// The profile publishes its other family on notifications.load.other.<id> and its sessions
+	// follow notifications.load.topic.<n>. The stream carries neither until notifications.load.>
+	// is added, as the shared workload adds it, so the first such publish has no stream to answer.
+	stream, err := modern.Stream(ctx, bus.Stream)
+	if err != nil {
+		t.Fatalf("read %s: %v", bus.Stream, err)
+	}
+	if config := stream.CachedInfo().Config; !slices.Contains(config.Subjects, apartLoadSubjects) {
+		config.Subjects = append(config.Subjects, apartLoadSubjects)
+		if _, err := modern.UpdateStream(ctx, config); err != nil {
+			t.Fatalf("add %s to %s: %v", apartLoadSubjects, bus.Stream, err)
+		}
 	}
 	if err := w.tracker.ObserveStream(ctx, modern, bus.Stream); err != nil {
 		t.Fatal(err)
@@ -539,7 +568,17 @@ func (w *apartProfileWork) client() *listenerclient.Client {
 	return w.clients[w.instance]
 }
 
-func (w *apartProfileWork) move(t *testing.T, next *listenertest.Listener) {
+// apartMoveWorkers and apartMoveBound are the pool and the bound a move of the live sessions to a
+// new listener process runs with.
+const (
+	apartMoveWorkers = 4
+	apartMoveBound   = 2 * time.Minute
+)
+
+// move moves every live session to next and starts again there each session a failed churn left
+// stopped, all within apartMoveBound. Each failed move or start is recorded as an operation
+// failure, and the migration it returns counts them, so a caller's check reads the move whole.
+func (w *apartProfileWork) move(t *testing.T, next *listenertest.Listener) apartMigration {
 	t.Helper()
 	w.mu.Lock()
 	previous := w.instance
@@ -567,7 +606,8 @@ func (w *apartProfileWork) move(t *testing.T, next *listenertest.Listener) {
 	w.sessions.mu.Unlock()
 	sort.Strings(ids)
 
-	moveCtx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	migration := apartMigration{Instance: instance, StartedAt: time.Now().UTC(), Bound: apartMoveBound.String(), Sessions: len(ids), Restores: len(restore)}
+	moveCtx, cancel := context.WithTimeout(context.Background(), apartMoveBound)
 	defer cancel()
 	ch := make(chan string, len(ids))
 	for _, id := range ids {
@@ -575,12 +615,21 @@ func (w *apartProfileWork) move(t *testing.T, next *listenertest.Listener) {
 	}
 	close(ch)
 	var wg sync.WaitGroup
-	for range 4 {
+	var counted sync.Mutex
+	for range apartMoveWorkers {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
 			for id := range ch {
-				if err := w.sessions.MoveSession(moveCtx, id, instance); err != nil {
+				err := w.sessions.MoveSession(moveCtx, id, instance)
+				counted.Lock()
+				if err != nil {
+					migration.MoveFailed++
+				} else {
+					migration.Moved++
+				}
+				counted.Unlock()
+				if err != nil {
 					w.failed("session-move", err)
 					continue
 				}
@@ -595,8 +644,21 @@ func (w *apartProfileWork) move(t *testing.T, next *listenertest.Listener) {
 	}
 	wg.Wait()
 	for _, spec := range restore {
-		_ = w.sessions.StartSession(moveCtx, spec)
+		// The wrapper records a failed start, and in a baseline run keeps the session among the
+		// failed churn rather than among the live ones.
+		if err := w.sessions.StartSession(moveCtx, spec); err != nil {
+			continue
+		}
+		w.sessions.mu.Lock()
+		_, live := w.sessions.specs[spec.ID]
+		w.sessions.mu.Unlock()
+		if live {
+			migration.Restored++
+		}
 	}
+	migration.Took = time.Since(migration.StartedAt).String()
+	migration.BoundReached = moveCtx.Err() != nil
+	return migration
 }
 
 func (w *apartProfileWork) snapshot(t *testing.T, start, end time.Time) envoyload.StorageToReceiptSummary {

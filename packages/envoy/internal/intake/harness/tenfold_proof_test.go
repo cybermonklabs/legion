@@ -3,9 +3,13 @@
 package harness
 
 import (
+	"archive/tar"
 	"bufio"
+	"compress/gzip"
 	"context"
 	"encoding/json"
+	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"slices"
@@ -553,5 +557,192 @@ func TestIntakeCIEventsMeasurementCompletenessAndNoOutputReasons(t *testing.T) {
 	extra := collect()
 	if extra.Complete() || len(extra.NonProjectablePublished) != 1 || !strings.Contains(extra.NonProjectablePublished[0], "id-push") {
 		t.Fatalf("non-projectable publication must fail completeness: %+v", extra)
+	}
+}
+
+// A window's offered load is accepted only when the receiver answered each of its sends 2xx: one
+// 503 refuses the window it was sent in and no other, a replay segment of a minute in the window
+// that met a 503 refuses it, a send begun in it with no answer yet leaves it unaccepted, and a
+// window with no send proves nothing.
+func TestTenfoldOfferedLoadRefusesAWindowWithA503(t *testing.T) {
+	dir := t.TempDir()
+	stack := &Stack{receiver: &Program{Address: "127.0.0.1:1", Env: map[string]string{}}}
+	traffic := tenfoldNewTraffic(stack, &tenfoldCorpus{}, tenfoldOpenLog(t, dir, "sends.jsonl"), tenfoldOpenLog(t, dir, "replay-minutes.jsonl"), tenfoldOpenLog(t, dir, "failing-lane-check-runs.jsonl"), "unit")
+	t0 := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+	traffic.t0 = t0
+	at := func(offset time.Duration) time.Time { return t0.Add(offset) }
+	for _, send := range []tenfoldSend{
+		{Kind: tenfoldReplay, Route: "/webhook/github", SentAt: at(10 * time.Second), Status: 202},
+		{Kind: tenfoldSlackKey, Route: "/webhook/slack", SentAt: at(20*time.Second + 500*time.Millisecond), Status: 200},
+		{Kind: tenfoldReplay, Route: "/webhook/github", SentAt: at(70 * time.Second), Status: 202},
+		{Kind: tenfoldPair, Route: "/webhook/github", SentAt: at(75 * time.Second), Status: 503},
+	} {
+		traffic.account(send, send.Kind != tenfoldReplay)
+	}
+	if first := traffic.Offered(at(0), at(time.Minute)); !first.Accepted() {
+		t.Fatalf("a window answered 2xx throughout was refused: %+v", first)
+	}
+	refused := traffic.Offered(at(time.Minute), at(2*time.Minute))
+	if refused.Accepted() || refused.Sends[tenfoldPair+" /webhook/github"].Refused != 1 || refused.Sends[tenfoldReplay+" /webhook/github"].Accepted != 1 {
+		t.Fatalf("a window with a 503 was accepted, or its answers were miscounted: %+v", refused)
+	}
+	if both := traffic.Offered(at(0), at(2*time.Minute)); both.Accepted() {
+		t.Fatalf("a window holding a 503 was accepted: %+v", both)
+	}
+	if empty := traffic.Offered(at(5*time.Minute), at(6*time.Minute)); empty.Accepted() {
+		t.Fatalf("a window with no send was accepted: %+v", empty)
+	}
+
+	traffic.segments = append(traffic.segments, map[string]any{"minute": 0, "rate_per_s": float64(2), "sent": 120, "by_status": map[int]int{202: 119, 503: 1}})
+	if segment := traffic.Offered(at(0), at(time.Minute)); segment.Accepted() || len(segment.ShortSegments) != 1 {
+		t.Fatalf("a window whose replay segment met a 503 was accepted: %+v", segment)
+	}
+	if tenfoldSegmentWhole(map[string]any{"minute": 1, "rate_per_s": float64(2), "sent": 119, "by_status": map[int]int{202: 119}}) {
+		t.Fatal("a replay segment that sent short of its minute counted as whole")
+	}
+
+	now := time.Now()
+	traffic.account(tenfoldSend{Kind: tenfoldSlackKey, Route: "/webhook/slack", SentAt: now, Status: 200}, true)
+	begun := traffic.begin()
+	if open := traffic.Offered(now.Add(-time.Minute), now.Add(time.Minute)); open.Accepted() || open.Unanswered != 1 {
+		t.Fatalf("a window with a send still unanswered was accepted: %+v", open)
+	}
+	traffic.done(begun)
+	if answered := traffic.Offered(now.Add(-time.Minute), now.Add(time.Minute)); !answered.Accepted() {
+		t.Fatalf("a window whose sends all answered 2xx was refused: %+v", answered)
+	}
+}
+
+// A failed store read is no reading: a store whose every read in a window failed is unread and
+// fails the 70% check with its failed reads counted, and never stands in the evidence at a use of
+// zero; a store read once and then unanswered for over a minute to the window's close fails it too.
+func TestTenfoldFailedStoreReadsFailClosed(t *testing.T) {
+	sampler := &tenfoldStoreSampler{log: tenfoldOpenLog(t, t.TempDir(), "store-samples.jsonl"), stores: tenfoldStores(),
+		windows: map[string]map[string]*tenfoldMax{}, open: map[string]bool{}}
+	sampler.Open("window")
+	failing := bus.IntakeDeliveriesStream
+	for _, store := range tenfoldStores() {
+		now := time.Now()
+		if store.Name != failing {
+			sampler.record(tenfoldReading{Store: store.Name, AskedAt: now, ReadAt: now, Bytes: 10, MaxBytes: 100, Use: 0.1})
+			continue
+		}
+		for range 3 {
+			sampler.record(tenfoldReading{Store: store.Name, AskedAt: now, ReadAt: now, Error: "nats: timeout"})
+		}
+	}
+	window := sampler.Close("window")
+	if m := window[failing]; m.Readings != 0 || m.Failed != 3 {
+		t.Fatalf("failed reads were counted as readings: %+v", m)
+	}
+	within, observed := tenfoldWithinLimit(window)
+	if within {
+		t.Fatalf("a store no read answered passed the 70%% check: %+v", observed)
+	}
+	if reason := observed["unread"].(map[string]string)[failing]; !strings.Contains(reason, "3 failed") {
+		t.Fatalf("the unread store's reason %q does not count its failed reads", reason)
+	}
+	if reading, ok := observed["largest"].(map[string]tenfoldReading)[failing]; ok {
+		t.Fatalf("the unread store stands in the evidence at use %v", reading.Use)
+	}
+	if over := observed["over"].(map[string]tenfoldReading); len(over) != 0 {
+		t.Fatalf("stores read at 10%% of their limit were over it: %+v", over)
+	}
+
+	stale := window[failing]
+	stale.Readings, stale.LongestGap, stale.Reading = 1, 2*time.Minute, tenfoldReading{Store: failing, Use: 0.1}
+	window[failing] = stale
+	if within, observed := tenfoldWithinLimit(window); within || tenfoldUnread(stale) == "" {
+		t.Fatalf("a store unanswered for 2m to the window's close passed: %+v", observed)
+	}
+	window[failing] = tenfoldMax{Readings: 120, Failed: 2, LongestGap: 2 * time.Second, Reading: tenfoldReading{Store: failing, Use: 0.5}}
+	if within, observed := tenfoldWithinLimit(window); !within {
+		t.Fatalf("stores read throughout at most at the limit failed: %+v", observed)
+	}
+}
+
+// The stack-log archive holds the log of each NATS server, the receiver, the processor and
+// Dispatch, scrubbed of the stack's secrets, and no other log of the stack; a log over
+// tenfoldStackLogLimit keeps its first and last lines around one naming the bytes left out; and
+// with no stack the archive is written empty.
+func TestTenfoldStackLogArchiveHoldsScrubbedProgramLogs(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "stack-logs.tar.gz")
+	if logs, err := tenfoldArchiveStackLogs(path, nil); err != nil || len(logs) != 0 {
+		t.Fatalf("the archive with no stack = (%+v, %v), want empty", logs, err)
+	}
+	if archived := tenfoldReadArchive(t, path); len(archived) != 0 {
+		t.Fatalf("the archive with no stack holds %d logs", len(archived))
+	}
+
+	stack := &Stack{Dir: filepath.Join(dir, "stack"), secrets: []string{"s3cret-token"}}
+	logsDir := filepath.Join(stack.Dir, "logs")
+	if err := os.MkdirAll(logsDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	large := "first line s3cret-token\n" + strings.Repeat(strings.Repeat("x", 1023)+"\n", tenfoldStackLogLimit/1024) + "last line s3cret-token\n"
+	for name, body := range map[string]string{
+		"nats-0-1.log": "nats s3cret-token\n", "receiver-1.log": "receiver\n", "processor-2.log": large, "dispatch-1.log": "dispatch\n",
+		"broker-stack-1.log": "broker s3cret-token\n", "provision-1.log": "provision\n",
+	} {
+		if err := os.WriteFile(filepath.Join(logsDir, name), []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	logs, err := tenfoldArchiveStackLogs(path, stack)
+	if err != nil {
+		t.Fatal(err)
+	}
+	archived := tenfoldReadArchive(t, path)
+	var names []string
+	for name, body := range archived {
+		names = append(names, name)
+		if strings.Contains(body, "s3cret-token") {
+			t.Fatalf("%s holds the stack's secret", name)
+		}
+	}
+	slices.Sort(names)
+	if want := []string{"dispatch-1.log", "nats-0-1.log", "processor-2.log", "receiver-1.log"}; !slices.Equal(names, want) || len(logs) != len(want) {
+		t.Fatalf("archived %v (recorded %+v), want %v", names, logs, want)
+	}
+	processor := archived["processor-2.log"]
+	if !strings.HasPrefix(processor, "first line [credential withheld]\n") || !strings.HasSuffix(processor, "last line [credential withheld]\n") ||
+		!strings.Contains(processor, "bytes of this log left out") || len(processor) > tenfoldStackLogLimit+1024 {
+		t.Fatalf("the long log was not kept as its first and last lines around a cut (%d bytes)", len(processor))
+	}
+	for _, log := range logs {
+		if log.Name == "processor-2.log" && (!log.Cut || log.Bytes != int64(len(large)) || log.Archived != len(processor)) {
+			t.Fatalf("the long log's record %+v does not name its cut", log)
+		}
+	}
+}
+
+// tenfoldReadArchive is each file of a stack-log archive, by name.
+func tenfoldReadArchive(t *testing.T, path string) map[string]string {
+	t.Helper()
+	file, err := os.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer file.Close()
+	zipped, err := gzip.NewReader(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	archive := tar.NewReader(zipped)
+	out := map[string]string{}
+	for {
+		header, err := archive.Next()
+		if errors.Is(err, io.EOF) {
+			return out
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		data, err := io.ReadAll(archive)
+		if err != nil {
+			t.Fatal(err)
+		}
+		out[header.Name] = string(data)
 	}
 }

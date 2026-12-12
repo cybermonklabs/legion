@@ -180,9 +180,13 @@ func (r *Reads) readRequested(ctx context.Context, writer Writer, head contracts
 // verify answers one verify request: it reads the head whole and writes what it read, then writes
 // the request's revision as the record's verified revision and deletes the request where the key
 // still holds it at that revision. A head GitHub still runs a check suite of with runs in it is
-// written but not answered, and only there may a fresh read of its own pull request prove the
-// episode obsolete and stop it without answering (retireObsolete). A failed answer is read again
-// after retryAfter; a failure no later read mends gives the request up at once, with one ERROR.
+// written but not answered, but for the verify-only exception: where each such suite is GitHub
+// Actions' and the quiet comparison (compareActions) finds the same check runs and jobs, each
+// concluded, in a second whole read, with GitHub's newest change at least ActionsQuiet old, the
+// request is answered and deleted. Only for a head still held may a fresh read of its own pull
+// request prove the episode obsolete and stop it without answering (retireObsolete). A failed
+// answer is read again after retryAfter; a failure no later read mends gives the request up at
+// once, with one ERROR.
 func (r *Reads) verify(ctx context.Context, writer Writer, request contracts.CIVerifyRequest) {
 	r.mu.Lock()
 	retired := r.currentness[keyOf(request)].retired

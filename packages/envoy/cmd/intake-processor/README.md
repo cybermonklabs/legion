@@ -453,61 +453,6 @@ That record is the reconcile's last listing of each repository and each `pull_re
 A verify request held because GitHub still runs a check suite of its head is retired only where that record holds a readable row of its pull request, and a read of the pull request by its number, made at most once each 30 minutes for one request in this process, answers 200 with the same number, a state and a head SHA, closed or open at another commit.
 Its episode then ends with one stop of the record, and the request is deleted only once that stop is recorded or the episode had ended.
 
-### Verify-only Actions quiet comparison
-
-The existing suite hold starts only for a nonempty status other than `completed`, with `latest_check_runs_count` greater than zero.
-Zero-count suites start no Actions GET, and only positive App id 15368 identifies GitHub Actions.
-A known hold from another or unidentified App, or an unconcluded check run of the candidate suite, needs no Actions probe.
-Ordinary legacy and contract reads, reconcile and restoration acquire no Actions dependency.
-
-For each candidate the verify path reads the filtered workflow lookup, exactly one identified run and every jobs page of its positive current attempt.
-Queued, waiting, requested, pending and unknown workflows hold without jobs GETs.
-An in-progress run with a complete empty jobs list stays held.
-Every required check and job must be completed with a conclusion and readable provider completion time.
-A skipped completion before creation or start remains valid evidence.
-Missing, partial, ambiguous or mismatched repository/head/suite/run/attempt evidence holds the request.
-Wrappers and stable `total_count` must agree with all returned items; a lookup at the provider's 1,000-result search cap proves no complete search.
-The new listings refuse a next page beyond 100 before sending request 101.
-
-Quiet means two minutes since the newest provider suite `updated_at`, check-run `completed_at` or job `completed_at`.
-This is a policy margin spanning two existing one-minute held retries, not a measured upper bound on GitHub's dependent-job delay.
-Future or unreadable provider times hold.
-No local-first-read time, sleep in an answer worker or extra pool is used; days-old provider times need no new local wait.
-At quiet, the same answer attempt rereads the head whole, all pinned-attempt jobs, and finally the identified run.
-It repeats no lookup.
-Changed check/job membership, unconcluded added work or a changed current attempt holds.
-A restart discards unfinished comparisons and requires a fresh pair.
-The fold records only real observations, never a forged completed suite.
-The comparison mutation checks the captured claim id and generation inside every record CAS, retains the stream guard and writes only the captured request revision.
-Refusal cannot delete the request or emit success evidence; an authorized replay is a separate durable outcome.
-Deletion is exact at that captured revision, never the latest request.
-
-One-page request totals are three GETs for a whole head, six for a held pass reaching a queued job, and eleven for a quiet release while the suite remains non-completed.
-The release sequence is `base × 3 → lookup → run → attempt jobs → base × 3 → same-attempt jobs → final run`.
-Each extra page adds exactly one GET.
-A due Repair-C named-pull read adds one; its thirty-minute memo counts failed reads too.
-Repair-C tests declare each path's probe count independently: `3*whole + 3*probes + pulls`.
-Restoration and ordinary whole reads contribute no probe.
-Every Actions call uses the existing `read` caller, scoped installation transport, logs, pace, budget and shared backoff.
-
-Every new workflow/job failure, including 403, 404, 410, decode, cancellation, page exhaustion or incomplete identity, is a running-suite hold rather than a permanent verify failure.
-It does not delete the request or suppress Repair-C currentness when due.
-Only Repair C's existing captured claim/generation/stream/revision fences can authorize an obsolete episode's retirement.
-Failed deletes retry through `RetireVerify`, never a remembered stop.
-Restoration keeps its independent whole/fresh-currentness reads and exact-stop guards.
-
-**Actions memory account.**
-There are still at most eight answer workers, with no retained comparison state between attempts.
-Each candidate retains selected run identity, two SHA-256 fingerprints of sorted unique check/job IDs and the newest provider time, not entire workflow/job trees.
-Each listing has at most 100 pages of at most 100 entries; job IDs are compacted to one fingerprint before the next suite.
-Charge both candidate-summary slices, the candidate-ID set, one reusable check-ID slice, one job-ID slice reserved from the validated total, and one typed entry of selected fields.
-Summary capacity is the whole-head suite count; each ID slice has exactly its validated list count as capacity, at most 10,000, with no append growth or retained old ID arrays.
-The wrapper borrows validated response spans rather than copying `RawMessage` arrays; charge the overlapping 8-MiB HTTP response, the standard decoder's buffer and growth, selected string allocations, decoder temporaries, transport/header buffers and worker stacks.
-The first and second generic whole-head answers and their fold projections can overlap until collection; the Actions terms do not replace that existing account.
-All eight workers' overlapping terms belong in the complete process derivation beside CI/evidence populations, incoming/held/pending work, refresh, runtime and non-heap reserves.
-This describes memory shape only: it proves neither fit within the existing limit nor the combined 70%-of-2-GiB resident bound.
-
-
 The reads send at most 10 GitHub requests a second, the reconcile at most 2 and the sweep at most 1.
 Reads and reconcile calls take their final pace slot after reading the installation's shared backoff, so delayed NATS replies cannot collect calls into a burst.
 A call that waits for a pace slot reads the shared backoff again before admission and is counted in the minute it starts, not the minute it began waiting.
@@ -564,6 +509,60 @@ Each line below names its head by `repository`, `pr` and `sha`; a request's line
 |`intake reads kept a verify stop: its pull request's read was inconclusive`|WARN|the restore's, the pull request's read, `error`|
 |`intake reads did not restore a stopped head`|WARN|the restore's, `error`|
 |`intake processor: the coverage asks are not answered`|ERROR|`error`|
+
+### Verify-only Actions quiet comparison
+
+The existing suite hold starts only for a nonempty status other than `completed`, with `latest_check_runs_count` greater than zero.
+Zero-count suites start no Actions GET, and only positive App id 15368 identifies GitHub Actions.
+A known hold from another or unidentified App, or an unconcluded check run of the candidate suite, needs no Actions probe.
+Ordinary legacy and contract reads, reconcile and restoration acquire no Actions dependency.
+
+For each candidate the verify path reads the filtered workflow lookup, exactly one identified run and every jobs page of its positive current attempt.
+Queued, waiting, requested, pending and unknown workflows hold without jobs GETs.
+An in-progress run with a complete empty jobs list stays held.
+Every required check and job must be completed with a conclusion and readable provider completion time.
+A skipped completion before creation or start remains valid evidence.
+Missing, partial, ambiguous or mismatched repository/head/suite/run/attempt evidence holds the request.
+Wrappers and stable `total_count` must agree with all returned items; a lookup at the provider's 1,000-result search cap proves no complete search.
+The new listings refuse a next page beyond 100 before sending request 101.
+
+Quiet means two minutes since the newest provider suite `updated_at`, check-run `completed_at` or job `completed_at`.
+This is a policy margin spanning two existing one-minute held retries, not a measured upper bound on GitHub's dependent-job delay.
+Future or unreadable provider times hold.
+No local-first-read time, sleep in an answer worker or extra pool is used; days-old provider times need no new local wait.
+At quiet, the same answer attempt rereads the head whole, all pinned-attempt jobs, and finally the identified run.
+It repeats no lookup.
+Changed check/job membership, unconcluded added work or a changed current attempt holds.
+A restart discards unfinished comparisons and requires a fresh pair.
+The fold records only real observations, never a forged completed suite.
+The comparison mutation checks the captured claim id and generation inside every record CAS, retains the stream guard and writes only the captured request revision.
+Refusal cannot delete the request or emit success evidence; an authorized replay is a separate durable outcome.
+Deletion is exact at that captured revision, never the latest request.
+
+One-page request totals are three GETs for a whole head, six for a held pass reaching a queued job, and eleven for a quiet release while the suite remains non-completed.
+The release sequence is `base × 3 → lookup → run → attempt jobs → base × 3 → same-attempt jobs → final run`.
+Each extra page adds exactly one GET.
+A due Repair-C named-pull read adds one; its thirty-minute memo counts failed reads too.
+Repair-C tests declare each path's probe count independently: `3*whole + 3*probes + pulls`.
+Restoration and ordinary whole reads contribute no probe.
+Every Actions call uses the existing `read` caller, scoped installation transport, logs, pace, budget and shared backoff.
+
+Every new workflow/job failure, including 403, 404, 410, decode, cancellation, page exhaustion or incomplete identity, is a running-suite hold rather than a permanent verify failure.
+It does not delete the request or suppress Repair-C currentness when due.
+Only Repair C's existing captured claim/generation/stream/revision fences can authorize an obsolete episode's retirement.
+Failed deletes retry through `RetireVerify`, never a remembered stop.
+Restoration keeps its independent whole/fresh-currentness reads and exact-stop guards.
+
+**Actions memory account.**
+There are still at most eight answer workers, with no retained comparison state between attempts.
+Each candidate retains selected run identity, two SHA-256 fingerprints of sorted unique check/job IDs and the newest provider time, not entire workflow/job trees.
+Each listing has at most 100 pages of at most 100 entries; job IDs are compacted to one fingerprint before the next suite.
+Charge both candidate-summary slices, the candidate-ID set, one reusable check-ID slice, one job-ID slice reserved from the validated total, and one typed entry of selected fields.
+Summary capacity is the whole-head suite count; each ID slice has exactly its validated list count as capacity, at most 10,000, with no append growth or retained old ID arrays.
+The wrapper borrows validated response spans rather than copying `RawMessage` arrays; charge the overlapping 8-MiB HTTP response, the standard decoder's buffer and growth, selected string allocations, decoder temporaries, transport/header buffers and worker stacks.
+The first and second generic whole-head answers and their fold projections can overlap until collection; the Actions terms do not replace that existing account.
+All eight workers' overlapping terms belong in the complete process derivation beside CI/evidence populations, incoming/held/pending work, refresh, runtime and non-heap reserves.
+This describes memory shape only: it proves neither fit within the existing limit nor the combined 70%-of-2-GiB resident bound.
 
 ## Observations
 

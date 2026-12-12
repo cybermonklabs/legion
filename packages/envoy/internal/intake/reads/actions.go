@@ -30,6 +30,10 @@ const (
 	workflowSearchCap   = 1000
 )
 
+// githubActionsAppID is the id of the GitHub App that GitHub Actions runs as, typed as a suite's
+// decoded JSON holds it: only a suite of this App takes part in the quiet comparison.
+const githubActionsAppID = float64(15368)
+
 var errActionsHeld = errors.New("Actions evidence is incomplete or changed")
 
 // Only the selected identity survives a response. No workflow/job tree is retained.
@@ -118,7 +122,7 @@ func actionsCandidates(head contracts.CIHead, answer Answer) ([]actionsSnapshot,
 			continue
 		}
 		app, _ := suite["app"].(map[string]any)
-		if app["id"] != float64(15368) {
+		if app["id"] != githubActionsAppID {
 			return nil, errActionsHeld
 		}
 		id, ok := positiveID(suite["id"])
@@ -388,7 +392,7 @@ func (r *Reads) compareActions(ctx context.Context, writer Writer, client *githu
 		}
 		suite := second.Suites[at]
 		app, _ := suite["app"].(map[string]any)
-		if suite["head_sha"] != head.SHA || app["id"] != float64(15368) ||
+		if suite["head_sha"] != head.SHA || app["id"] != githubActionsAppID ||
 			!suiteStillRunning(suite) && suite["status"] != "completed" {
 			return nil, errActionsHeld
 		}

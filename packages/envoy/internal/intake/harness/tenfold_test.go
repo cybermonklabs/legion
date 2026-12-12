@@ -3,10 +3,14 @@
 package harness
 
 import (
+	"archive/tar"
+	"bytes"
+	"compress/gzip"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -64,13 +68,27 @@ func TestIntakeTenfoldNative(t *testing.T) {
 	windowLog := tenfoldOpenLog(t, evidenceDir, "failing-lane-check-runs.jsonl")
 	publicationLog := tenfoldOpenLog(t, evidenceDir, "ci-publications.jsonl")
 	faultLog := tenfoldOpenLog(t, evidenceDir, "failing-lane-minutes.jsonl")
+	stackLogs := filepath.Join(evidenceDir, "stack-logs.tar.gz")
+	if _, err := tenfoldArchiveStackLogs(stackLogs, nil); err != nil {
+		t.Fatal(err)
+	}
 
 	corpus := tenfoldLoadCorpus(t, t.TempDir())
 	evidence.set("corpus", corpus.Evidence)
 	verdict.Assert(t, "tenfold-corpus-verified", true, map[string]any{"manifest_sha256": corpus.ManifestSHA256, "corpus_name": corpus.Name,
 		"templates": len(corpus.Templates), "volume_bodies": len(corpus.Volume), "slack_bodies": len(corpus.Slack), "minutes": corpus.Minutes})
 
-	stack := Start(t, Options{Dir: filepath.Join(run, "tenfold-stack"), Dispatch: true})
+	// Registered before Start, so it runs after Start's own cleanup has stopped every program of
+	// the stack, an early end included: the archive then holds each program's whole log.
+	var stack *Stack
+	t.Cleanup(func() {
+		logs, err := tenfoldArchiveStackLogs(stackLogs, stack)
+		evidence.set("stack_logs", logs)
+		if err != nil {
+			t.Errorf("archive the stack's logs: %v", err)
+		}
+	})
+	stack = Start(t, Options{Dir: filepath.Join(run, "tenfold-stack"), Dispatch: true})
 	stack.RecordBinaries(t, verdict)
 	stopped := stack.AwaitKey(t, bus.WebhookRedeliveryBucket, "stopped")
 	taken := stack.AwaitKey(t, bus.IntakeStateBucket, "handover.taken")
@@ -117,6 +135,7 @@ func TestIntakeTenfoldNative(t *testing.T) {
 	evidence.set("phase1_totals_at_end", traffic.Totals())
 
 	// The stopped hour: each store's use read while the load goes on.
+	hourStart := t0.Add(tenfoldPhase1)
 	storesSampler.Open("stopped-and-after")
 	storesSampler.Open("stopped-hour")
 	first := tenfoldQuiescedStop(t, stack, jsx, js, scrapes, generation)
@@ -125,15 +144,17 @@ func TestIntakeTenfoldNative(t *testing.T) {
 	stoppedAt := time.Now()
 	tenfoldSleepUntil(stoppedAt.Add(tenfoldStopped))
 	hour := storesSampler.Close("stopped-hour")
+	hourEnd := time.Now()
 	evidence.set("stopped_hour_stores", hour)
 	everyMinute := true
 	for _, store := range tenfoldStores() {
-		if m := hour[store.Name]; m.Readings == 0 || m.LongestGap > time.Minute {
+		if tenfoldUnread(hour[store.Name]) != "" {
 			everyMinute = false
 		}
 	}
 	verdict.Assert(t, "stopped-hour-stores-read-each-minute", everyMinute, tenfoldGapSummary(hour))
-	// Each segment of phase 1 has answered by now: each sent its whole minute at its rate.
+	// Each segment of phase 1 has answered by now: each sent its whole minute at its rate, and the
+	// receiver answered every send of phase 1 2xx.
 	phase1 := map[int]any{}
 	short := 0
 	for _, segment := range traffic.Segments() {
@@ -142,12 +163,14 @@ func TestIntakeTenfoldNative(t *testing.T) {
 			continue
 		}
 		phase1[m] = segment
-		if sent, _ := segment["sent"].(int); float64(sent) != rate(m)*60 || segment["error"] != nil {
+		if sent, _ := segment["sent"].(int); float64(sent) != rate(m)*60 || !tenfoldSegmentWhole(segment) {
 			short++
 		}
 	}
-	verdict.Assert(t, "phase1-offered-load", short == 0 && len(phase1) == int(tenfoldPhase1/time.Minute),
-		map[string]any{"segments": phase1, "segments_short": short})
+	phase1Offered := traffic.Offered(t0, hourStart)
+	evidence.set("phase1_offered", phase1Offered)
+	verdict.Assert(t, "phase1-offered-load", short == 0 && len(phase1) == int(tenfoldPhase1/time.Minute) && phase1Offered.Accepted(),
+		map[string]any{"segments": phase1, "segments_short": short, "offered": phase1Offered})
 
 	// The processor starts again while the load goes on; its backlog is read each second.
 	stack.Processor().Start(t)
@@ -155,29 +178,37 @@ func TestIntakeTenfoldNative(t *testing.T) {
 	generation++
 	scrapes.Follow(stack.Processor().MetricsAddress, generation)
 	durables.ArmBacklog(startedAt)
+	// The stopped hour's load is judged once each of its sends has its answer. The answers of its
+	// newest replay segment come after the processor starts again, so the wait keeps it stopped
+	// no longer than the hour.
+	traffic.AwaitAnswered(hourEnd)
+	stoppedOffered := traffic.Offered(hourStart, hourEnd)
+	evidence.set("stopped_hour_offered", stoppedOffered)
+	verdict.Assert(t, "stopped-hour-offered-load-accepted", stoppedOffered.Accepted(), stoppedOffered)
 	tenfoldAwait(startedAt.Add(tenfoldDrainBound), func() bool { _, _, _, _, zero := durables.BacklogZero(); return zero })
 	zeroAt, githubAtZero, slackAtZero, backlogGap, zero := durables.BacklogZero()
-	backlog := map[string]any{"processor_started_at": startedAt, "backlog_zero_at": zeroAt, "github_durable": githubAtZero, "slack_durable": slackAtZero,
-		"within": zeroAt.Sub(startedAt).String(), "bound": tenfoldDrainBound.String(), "longest_read_gap": backlogGap.String()}
-	evidence.set("backlog", backlog)
-	verdict.Assert(t, "backlog-zero-within-2h", zero && zeroAt.Sub(startedAt) <= tenfoldDrainBound, backlog)
-	verdict.Assert(t, "backlog-read-each-minute", backlogGap <= time.Minute, map[string]any{"longest_read_gap": backlogGap.String()})
+	drainEnd := zeroAt
+	if !zero {
+		drainEnd = time.Now()
+	}
 	// The stopped hour and the drain after it: each intake store at most 70% of its limit. The
 	// failing-lane phase's pending stores are read against its own window below.
 	after := storesSampler.Close("stopped-and-after")
 	evidence.set("stopped_and_after_stores", after)
-	within, over := true, map[string]tenfoldReading{}
-	for _, store := range tenfoldStores() {
-		m := after[store.Name]
-		if !store.Intake || m.Reading.Use < 0 && m.Readings > 0 {
-			continue
-		}
-		if m.Readings == 0 || m.Reading.Use > tenfoldLimit {
-			within = false
-			over[store.Name] = m.Reading
-		}
-	}
-	verdict.Assert(t, "stores-at-most-70pct-in-and-after-the-stopped-hour", within, map[string]any{"over": over, "largest": tenfoldLargest(after)})
+	traffic.AwaitAnswered(drainEnd)
+	drainOffered := traffic.Offered(hourEnd, drainEnd)
+	evidence.set("drain_offered", drainOffered)
+	verdict.Assert(t, "drain-offered-load-accepted", drainOffered.Accepted(), drainOffered)
+	backlog := map[string]any{"processor_started_at": startedAt, "backlog_zero_at": zeroAt, "github_durable": githubAtZero, "slack_durable": slackAtZero,
+		"within": zeroAt.Sub(startedAt).String(), "bound": tenfoldDrainBound.String(), "longest_read_gap": backlogGap.String(),
+		"offered_load_accepted": drainOffered.Accepted()}
+	evidence.set("backlog", backlog)
+	// A backlog read empty while the receiver refused the load is no catch-up: a stream that takes
+	// nothing has nothing to drain, so the drain counts only with its load accepted.
+	verdict.Assert(t, "backlog-zero-within-2h", zero && zeroAt.Sub(startedAt) <= tenfoldDrainBound && drainOffered.Accepted(), backlog)
+	verdict.Assert(t, "backlog-read-each-minute", backlogGap <= time.Minute, map[string]any{"longest_read_gap": backlogGap.String()})
+	within, observed := tenfoldWithinLimit(after)
+	verdict.Assert(t, "stores-at-most-70pct-in-and-after-the-stopped-hour", within, observed)
 	if !zero {
 		t.Fatalf("the processor's backlog did not reach 0 within %s of its start; the failing-lane phase needs a drained processor", tenfoldDrainBound)
 	}
@@ -428,6 +459,121 @@ func tenfoldWriteJSON(t testing.TB, path string, value any) {
 	if err := os.WriteFile(path, append(data, '\n'), 0o600); err != nil {
 		t.Errorf("write %s: %v", path, err)
 	}
+}
+
+// tenfoldStackLogLimit is the most of one stack log the archive keeps. A longer log keeps its
+// first and last halves of it, so the archive holds both the program's start and its end.
+const tenfoldStackLogLimit = 16 << 20
+
+// tenfoldStackLog is one stack log the archive holds: its bytes on disk and those the archive
+// keeps, scrubbed, or why it holds none of them.
+type tenfoldStackLog struct {
+	Name     string `json:"name"`
+	Bytes    int64  `json:"bytes"`
+	Archived int    `json:"archived_bytes"`
+	Cut      bool   `json:"cut,omitempty"`
+	Error    string `json:"error,omitempty"`
+}
+
+// tenfoldArchiveStackLogs writes the archive at path: the log of each NATS server, the receiver,
+// the processor and Dispatch in the stack's logs directory, each scrubbed by Stack.clean, and no
+// other file of the stack's directory, which holds its seeds and keys. With no stack it writes an
+// empty archive. It writes a new file and renames it over path, so path always holds a whole
+// archive, and a log it cannot read is named with its error and left out.
+func tenfoldArchiveStackLogs(path string, stack *Stack) ([]tenfoldStackLog, error) {
+	logs := []tenfoldStackLog{}
+	var dir string
+	var names []string
+	if stack != nil {
+		dir = filepath.Join(stack.Dir, "logs")
+		entries, err := os.ReadDir(dir)
+		if err != nil {
+			return logs, err
+		}
+		for _, entry := range entries {
+			if name := entry.Name(); entry.Type().IsRegular() && strings.HasSuffix(name, ".log") && tenfoldStackLogName(name) {
+				names = append(names, name)
+			}
+		}
+	}
+	file, err := os.CreateTemp(filepath.Dir(path), ".stack-logs-*.tmp")
+	if err != nil {
+		return logs, err
+	}
+	defer os.Remove(file.Name())
+	zipped := gzip.NewWriter(file)
+	archive := tar.NewWriter(zipped)
+	for _, name := range names {
+		entry := tenfoldStackLog{Name: name}
+		kept, info, cut, err := tenfoldReadStackLog(filepath.Join(dir, name))
+		if err != nil {
+			entry.Error = err.Error()
+			logs = append(logs, entry)
+			continue
+		}
+		data := []byte(stack.clean(string(kept)))
+		entry.Bytes, entry.Archived, entry.Cut = info.Size(), len(data), cut
+		if err := archive.WriteHeader(&tar.Header{Typeflag: tar.TypeReg, Name: name, Mode: 0o600, Size: int64(len(data)), ModTime: info.ModTime()}); err != nil {
+			_ = file.Close()
+			return logs, err
+		}
+		if _, err := archive.Write(data); err != nil {
+			_ = file.Close()
+			return logs, err
+		}
+		logs = append(logs, entry)
+	}
+	if err := errors.Join(archive.Close(), zipped.Close(), file.Sync(), file.Close()); err != nil {
+		return logs, err
+	}
+	return logs, os.Rename(file.Name(), path)
+}
+
+// tenfoldStackLogName answers whether a log of the stack's directory is a NATS server's, the
+// receiver's, the processor's or Dispatch's, each generation's its own file.
+func tenfoldStackLogName(name string) bool {
+	for _, prefix := range []string{"nats-", "receiver", "processor", "dispatch"} {
+		if strings.HasPrefix(name, prefix) {
+			return true
+		}
+	}
+	return false
+}
+
+// tenfoldReadStackLog reads a stack log whole, or one over tenfoldStackLogLimit as its first and
+// last halves of the limit, each cut back to whole lines so that no line, and no secret in one,
+// is split before Stack.clean reads it, with a line between them that names the bytes left out.
+func tenfoldReadStackLog(path string) ([]byte, os.FileInfo, bool, error) {
+	file, err := os.Open(path)
+	if err != nil {
+		return nil, nil, false, err
+	}
+	defer file.Close()
+	info, err := file.Stat()
+	if err != nil {
+		return nil, nil, false, err
+	}
+	if info.Size() <= tenfoldStackLogLimit {
+		data, err := io.ReadAll(file)
+		return data, info, false, err
+	}
+	const half = tenfoldStackLogLimit / 2
+	head := make([]byte, half)
+	if _, err := io.ReadFull(io.NewSectionReader(file, 0, half), head); err != nil {
+		return nil, nil, false, err
+	}
+	tail := make([]byte, half)
+	if _, err := io.ReadFull(io.NewSectionReader(file, info.Size()-half, half), tail); err != nil {
+		return nil, nil, false, err
+	}
+	head = head[:bytes.LastIndexByte(head, '\n')+1]
+	if at := bytes.IndexByte(tail, '\n'); at >= 0 {
+		tail = tail[at+1:]
+	} else {
+		tail = nil
+	}
+	marker := fmt.Sprintf("[%d bytes of this log left out: the archive keeps its first and last %d MiB]\n", info.Size()-int64(len(head)+len(tail)), half>>20)
+	return append(append(head, marker...), tail...), info, true, nil
 }
 
 // tenfoldGeneration is one processor generation's end: its counters read whole once nothing was
@@ -793,22 +939,62 @@ func tenfoldPerMessage(info *nats.StreamInfo) float64 {
 	return float64(info.State.Bytes) / float64(info.State.Msgs)
 }
 
-// tenfoldGapSummary is each store's read count and longest gap in a window.
+// tenfoldGapSummary is each store's read count, failed reads, longest gap and last answered read
+// in a window.
 func tenfoldGapSummary(window map[string]tenfoldMax) map[string]any {
 	out := map[string]any{}
 	for name, m := range window {
-		out[name] = map[string]any{"readings": m.Readings, "failed_reads": m.Failed, "longest_gap": m.LongestGap.String()}
+		out[name] = map[string]any{"readings": m.Readings, "failed_reads": m.Failed, "longest_gap": m.LongestGap.String(), "last_read_at": m.Last}
 	}
 	return out
 }
 
-// tenfoldLargest is each store's largest reading in a window.
+// tenfoldLargest is the largest reading in a window of each store read in it. A store with no
+// answered read has none: its failed reads tell no use, so it never stands here at a use of zero.
 func tenfoldLargest(window map[string]tenfoldMax) map[string]tenfoldReading {
 	out := map[string]tenfoldReading{}
 	for name, m := range window {
-		out[name] = m.Reading
+		if m.Readings > 0 {
+			out[name] = m.Reading
+		}
 	}
 	return out
+}
+
+// tenfoldUnread answers why a window did not read a store throughout, or "" when it did: a store
+// with no answered read, or more than a minute without one, the span from its last answered read
+// to the window's close included, so reads that failed to the window's end leave it unread.
+func tenfoldUnread(m tenfoldMax) string {
+	switch {
+	case m.Readings == 0:
+		return fmt.Sprintf("no read answered; %d failed", m.Failed)
+	case m.LongestGap > time.Minute:
+		return fmt.Sprintf("%s without an answered read; %d failed", m.LongestGap, m.Failed)
+	}
+	return ""
+}
+
+// tenfoldWithinLimit judges a window's intake stores against tenfoldLimit: each must have been
+// read throughout the window (tenfoldUnread) and its largest use must be at most the limit. A
+// store read with no limit (use -1) has no use to bound. A store whose reads failed is unread,
+// with its failed reads, never within the limit at a use of zero.
+func tenfoldWithinLimit(window map[string]tenfoldMax) (bool, map[string]any) {
+	within := true
+	over, unread := map[string]tenfoldReading{}, map[string]string{}
+	for _, store := range tenfoldStores() {
+		m := window[store.Name]
+		if !store.Intake || m.Readings > 0 && m.Reading.Use < 0 {
+			continue
+		}
+		if reason := tenfoldUnread(m); reason != "" {
+			within = false
+			unread[store.Name] = reason
+		} else if m.Reading.Use > tenfoldLimit {
+			within = false
+			over[store.Name] = m.Reading
+		}
+	}
+	return within, map[string]any{"over": over, "unread": unread, "reads": tenfoldGapSummary(window), "largest": tenfoldLargest(window)}
 }
 
 // tenfoldSleepUntil sleeps until at on the wall clock.

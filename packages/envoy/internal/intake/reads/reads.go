@@ -1,22 +1,29 @@
-// Package reads is webhook intake's processor's answers to the CI store's reads (R10 of
-// dispatch://INFRA-8421): once the hand-over lets it and its read grant is served, it answers the
-// verify requests and the read requests of envoy_ci_state (cistore's verify.<key> and read.<key>),
-// as Dispatch's verify loop answers them, for any head of a repository the processor covers, open,
-// closed or merged, at any age. It reads the head whole from GitHub, its check runs, its check
-// suites and its commit statuses, each list to its last page, and writes what it read through the
-// fold (HeadReader). A verify answer writes the request's revision as the record's verified
-// revision (cistore.Writer.MarkVerified) and deletes the request (DoneVerifying); a read answer
-// deletes it (DoneReading).
+// Package reads is webhook intake's processor's answers to the CI store's reads: once the
+// hand-over lets it and its read grant is served, it answers the verify requests and the read
+// requests of envoy_ci_state (cistore's verify.<key> and read.<key>), as Dispatch's verify loop
+// answers them, for any head of a repository the processor covers, open, closed or merged, at any
+// age. It reads the head whole from GitHub, its check runs, its check suites and its commit
+// statuses, each list to its last page, and writes what it read through the fold (HeadReader). A
+// verify answer writes the request's revision as the record's verified revision
+// (cistore.Writer.MarkVerified) and deletes the request (DoneVerifying); a read answer deletes it
+// (DoneReading).
 //
-// Its verify answer keeps repair C of Dispatch's verify loop at cybermonklabs/legion#8240's head:
-// a request held because GitHub still runs a check suite of its head is a candidate for retirement
-// only where the processor's own record holds a readable row of its pull request (PullRecord); its
-// pull request is read by number at most once each 30 minutes for one request in this process;
-// only a 200 that names the same number, a state and a head SHA, closed or open at another commit,
-// makes it obsolete; its episode then ends with one cistore.Writer.RetireVerify, and the request is
-// deleted only after that answered stopped or ended. The restore of a stopped head whose pull
-// request is current again is Restore, which the reconcile calls after its whole read. It imports
-// no internal/dispatch package: the read of the pull request, the memo and the schedule are its own.
+// A verify request whose head GitHub still runs a check suite of is held, with one exception that
+// only the verify answer makes: where each such suite is GitHub Actions', the quiet comparison
+// (compareActions) reads the suite's workflow run and every job of its current attempt, reads the
+// head whole again, and answers the request where the check runs and jobs are the same, each
+// concluded, and GitHub's newest change is at least ActionsQuiet old. The read answers, the
+// reconcile and Restore call no Actions route.
+//
+// Its verify answer keeps repair C of Dispatch's verify loop: a request held because GitHub still
+// runs a check suite of its head is a candidate for retirement only where the processor's own
+// record holds a readable row of its pull request (PullRecord); its pull request is read by number
+// at most once each 30 minutes for one request in this process; only a 200 that names the same
+// number, a state and a head SHA, closed or open at another commit, makes it obsolete; its episode
+// then ends with one cistore.Writer.RetireVerify, and the request is deleted only after that
+// answered stopped or ended. The restore of a stopped head whose pull request is current again is
+// Restore, which the reconcile calls after its whole read. It imports no internal/dispatch
+// package: the read of the pull request, the memo and the schedule are its own.
 //
 // The requests of open heads are answered before those of closed and merged heads (Pulls), and no
 // single serial line answers them: at most MaxReads heads are read at once, one of them kept for a

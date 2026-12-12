@@ -1,9 +1,10 @@
 // Package github is webhook intake's processor's GitHub REST client and the Cipher grants it calls
-// GitHub under (R13 of dispatch://INFRA-8421). The processor holds no App key and no token: each
-// call goes through Cipher's airlock proxy under a grant of one of two profile entries, the read
-// entry ENVOY_INTAKE_GITHUB_READ_PROFILE names, for the check runs, check suites, commit statuses
-// and pull requests it reads, and the configured App's entry of the hook list, for its webhook's
-// deliveries; the proxy puts the credential in place of the grant's placeholder.
+// GitHub under. The processor holds no App key and no token: each call goes through Cipher's
+// airlock proxy under a grant of one of two profile entries, the read entry
+// ENVOY_INTAKE_GITHUB_READ_PROFILE names, for the check runs, check suites, commit statuses, pull
+// requests and GitHub Actions workflow runs and jobs it reads, and the configured App's entry of
+// the hook list, for its webhook's deliveries; the proxy puts the credential in place of the
+// grant's placeholder.
 //
 // A Keeper is the grant one loop waits on: it asks for the grant through the public cipherclient
 // package, starts the loop's calls only once the grant is served, and until then, and after a

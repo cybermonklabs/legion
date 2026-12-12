@@ -97,6 +97,12 @@ type tenfoldTraffic struct {
 	// answers again. pairsHeld counts each held template send.
 	pairsHeldFrom time.Time
 	pairsHeld     int
+	// answers counts each answer by the second its send was sent in, then by kind and route, so
+	// the offered load of any window of whole seconds can be judged (Offered).
+	answers map[int64]map[string]tenfoldTally
+	// inFlight holds when each send or replay segment not yet accounted began, by its number.
+	inFlight map[uint64]time.Time
+	begun    uint64
 }
 
 func tenfoldNewTraffic(stack *Stack, corpus *tenfoldCorpus, sends, minutes, window *tenfoldLog, run string) *tenfoldTraffic {
@@ -118,6 +124,8 @@ func tenfoldNewTraffic(stack *Stack, corpus *tenfoldCorpus, sends, minutes, wind
 		accepted: map[string]int64{},
 		refused:  map[string]int64{},
 		sent:     map[string]int64{},
+		answers:  map[int64]map[string]tenfoldTally{},
+		inFlight: map[uint64]time.Time{},
 	}
 }
 
@@ -183,9 +191,11 @@ func (tr *tenfoldTraffic) replayLoop() {
 			return
 		}
 		rate := tr.rate(m)
+		id := tr.begin()
 		segments.Add(1)
 		go func(m int) {
 			defer segments.Done()
+			defer tr.done(id)
 			tr.replaySegment(m, rate)
 		}(m)
 	}
@@ -239,9 +249,11 @@ func (tr *tenfoldTraffic) pairLoop() {
 				continue
 			}
 			body := tr.corpus.Templates[i]
+			id := tr.begin()
 			tr.senders.Add(1)
 			go func() {
 				defer tr.senders.Done()
+				defer tr.done(id)
 				tr.account(tr.sendGitHub(tenfoldPair, body), true)
 			}()
 		}
@@ -277,9 +289,11 @@ func (tr *tenfoldTraffic) slackLoop() {
 		tr.mu.Unlock()
 		body := tr.corpus.Slack[n%int64(len(tr.corpus.Slack))]
 		id := fmt.Sprintf("tenfold-%s-%d", tr.run, n)
+		begun := tr.begin()
 		tr.senders.Add(1)
 		go func() {
 			defer tr.senders.Done()
+			defer tr.done(begun)
 			payload := tenfoldSlackSend(body, id)
 			at := time.Now()
 			stamp, signature := envoyload.SignSlackDelivery(tr.slackSecret, at, payload)
@@ -308,9 +322,11 @@ func (tr *tenfoldTraffic) StartVolume(start time.Time) {
 			if !tr.sleepUntil(start.Add(time.Duration(j) * span / time.Duration(len(tr.corpus.Volume)))) {
 				return
 			}
+			id := tr.begin()
 			inFlight.Add(1)
 			go func() {
 				defer inFlight.Done()
+				defer tr.done(id)
 				tr.account(tr.sendGitHub(tenfoldVolume, body), true)
 			}()
 		}
@@ -366,11 +382,20 @@ func (tr *tenfoldTraffic) account(send tenfoldSend, own bool) {
 	key := send.Kind + " " + send.Route
 	tr.mu.Lock()
 	tr.sent[key]++
+	second := tr.answers[send.SentAt.Unix()]
+	if second == nil {
+		second = map[string]tenfoldTally{}
+		tr.answers[send.SentAt.Unix()] = second
+	}
+	tally := second[key]
 	if send.accepted() {
 		tr.accepted[key]++
+		tally.Accepted++
 	} else {
 		tr.refused[key]++
+		tally.Refused++
 	}
+	second[key] = tally
 	inWindow := !tr.windowStart.IsZero() && !send.SentAt.Before(tr.windowStart) && (tr.windowEnd.IsZero() || send.SentAt.Before(tr.windowEnd))
 	if inWindow && send.accepted() {
 		switch {
@@ -493,4 +518,117 @@ func (tr *tenfoldTraffic) Segments() []map[string]any {
 	tr.mu.Lock()
 	defer tr.mu.Unlock()
 	return append([]map[string]any(nil), tr.segments...)
+}
+
+// begin records a send or a replay segment beginning now, until done records its answers
+// accounted.
+func (tr *tenfoldTraffic) begin() uint64 {
+	tr.mu.Lock()
+	defer tr.mu.Unlock()
+	tr.begun++
+	tr.inFlight[tr.begun] = time.Now()
+	return tr.begun
+}
+
+func (tr *tenfoldTraffic) done(id uint64) {
+	tr.mu.Lock()
+	defer tr.mu.Unlock()
+	delete(tr.inFlight, id)
+}
+
+// unansweredBefore counts the sends and replay segments begun in a second before to's whose
+// answers are not yet accounted: each may still answer for a send of a window that ends at to.
+// Under mu.
+func (tr *tenfoldTraffic) unansweredBefore(to time.Time) int {
+	n := 0
+	for _, began := range tr.inFlight {
+		if began.Unix() < to.Unix() {
+			n++
+		}
+	}
+	return n
+}
+
+// AwaitAnswered waits until every send and replay segment begun before at has its answers
+// accounted, for at most the longest one can take from at: a replay segment's verification, its
+// minute of sends and its last send's timeout, with half a minute to spare. It answers whether
+// each did; Offered counts any that did not as unanswered.
+func (tr *tenfoldTraffic) AwaitAnswered(at time.Time) bool {
+	return tenfoldAwait(time.Now().Add(tr.verifyLead+time.Minute+tenfoldSendTimeout+30*time.Second), func() bool {
+		tr.mu.Lock()
+		defer tr.mu.Unlock()
+		return tr.unansweredBefore(at) == 0
+	})
+}
+
+// tenfoldTally counts the answers of one kind of send: those 2xx, and every other answer or none.
+type tenfoldTally struct {
+	Accepted int64 `json:"accepted"`
+	Refused  int64 `json:"not_accepted"`
+}
+
+// tenfoldOffered is the offered load of one window of whole seconds: the answers of the sends
+// sent in it by kind and route, each replay segment whose minute starts in it that did not send
+// its whole minute with every answer 2xx, and the sends and segments begun in it not yet answered.
+type tenfoldOffered struct {
+	From          time.Time               `json:"from"`
+	To            time.Time               `json:"to"`
+	Sends         map[string]tenfoldTally `json:"sends"`
+	ShortSegments []map[string]any        `json:"short_segments,omitempty"`
+	Unanswered    int                     `json:"unanswered"`
+}
+
+// Accepted answers whether the receiver took the window's whole offered load: at least one answer,
+// every answer 2xx, every replay segment whole and nothing unanswered. A window whose load was
+// refused, with a 503 of a stream that takes nothing among others, is not accepted.
+func (o tenfoldOffered) Accepted() bool {
+	var accepted int64
+	for _, tally := range o.Sends {
+		if tally.Refused > 0 {
+			return false
+		}
+		accepted += tally.Accepted
+	}
+	return accepted > 0 && len(o.ShortSegments) == 0 && o.Unanswered == 0
+}
+
+// Offered answers the offered load of [from, to), each bound taken to its whole second: a send
+// counts in the window that holds the second it was sent in, so windows that meet share no send.
+func (tr *tenfoldTraffic) Offered(from, to time.Time) tenfoldOffered {
+	tr.mu.Lock()
+	defer tr.mu.Unlock()
+	o := tenfoldOffered{From: from, To: to, Sends: map[string]tenfoldTally{}, Unanswered: tr.unansweredBefore(to)}
+	for second := from.Unix(); second < to.Unix(); second++ {
+		for key, tally := range tr.answers[second] {
+			sum := o.Sends[key]
+			sum.Accepted += tally.Accepted
+			sum.Refused += tally.Refused
+			o.Sends[key] = sum
+		}
+	}
+	for _, segment := range tr.segments {
+		minute, _ := segment["minute"].(int)
+		start := tr.minuteStart(minute).Unix()
+		if start >= from.Unix() && start < to.Unix() && !tenfoldSegmentWhole(segment) {
+			o.ShortSegments = append(o.ShortSegments, segment)
+		}
+	}
+	return o
+}
+
+// tenfoldSegmentWhole answers whether a replay segment sent its whole minute at its rate, ended
+// with no error, and had every answer 2xx.
+func tenfoldSegmentWhole(segment map[string]any) bool {
+	sent, _ := segment["sent"].(int)
+	rate, _ := segment["rate_per_s"].(float64)
+	if float64(sent) != rate*60 || segment["error"] != nil {
+		return false
+	}
+	statuses, _ := segment["by_status"].(map[int]int)
+	for status := range statuses {
+		if status < 200 || status >= 300 {
+			return false
+		}
+	}
+	return true
 }

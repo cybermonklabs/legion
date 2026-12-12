@@ -580,6 +580,8 @@ type apartListenerTransitionRecord struct {
 	PreviousPID           int                      `json:"previous_pid"`
 	CurrentPID            int                      `json:"current_pid"`
 	ExitCode              int                      `json:"exit_code"`
+	ShutdownComplete      bool                     `json:"shutdown_complete"`
+	Migration             apartMigration           `json:"migration"`
 	Before                apartIntakeStateSnapshot `json:"before"`
 	AtReady               apartIntakeStateSnapshot `json:"at_ready"`
 	Settled               apartIntakeStateSnapshot `json:"settled"`
@@ -638,28 +640,35 @@ func apartListenerTransitions(t *testing.T, ctx context.Context, r *apartRun, wo
 			old.WaitExit(t, "session listener restart")
 			rec.ExitCode, _ = old.ExitCode()
 			next := r.startListener(t)
-			work.move(t, next)
+			rec.Migration = work.move(t, next)
 			rec.CurrentPID = next.Cmd.Process.Pid
 		} else {
 			next := r.startListener(t)
-			work.move(t, next)
+			rec.Migration = work.move(t, next)
 			old.Terminate(t)
 			old.WaitExit(t, "session listener rollout")
 			rec.ExitCode, _ = old.ExitCode()
 			rec.CurrentPID = next.Cmd.Process.Pid
 		}
+		rec.ShutdownComplete = strings.Contains(old.Output.String(), apartListenerShutdownLine)
 		rec.ReadyAt = time.Now().UTC()
 		rec.AtReady = apartIntakeSnapshot(t, r, obs, apartScrapeProcessed(t, r.stack.Processor().MetricsAddress))
 		rec.WindowStart = rec.StartedAt.Add(-30 * time.Second)
 		rec.WindowEnd = rec.ReadyAt.Add(30 * time.Second)
 		transitions = append(transitions, rec)
-		r.verdict.Assert(t, step.name+"-changed-process", rec.PreviousPID != rec.CurrentPID && rec.ExitCode == 0, map[string]any{
-			"previous_pid": rec.PreviousPID,
-			"current_pid":  rec.CurrentPID,
-			"exit_code":    rec.ExitCode,
-			"started_at":   rec.StartedAt,
-			"ready_at":     rec.ReadyAt,
+		// envoy-listener exits 1 once its ordered shutdown completes (cmd/listener
+		// shutdownListener), so its stop is that exit with the completion line.
+		r.verdict.Assert(t, step.name+"-changed-process", rec.PreviousPID != rec.CurrentPID && rec.ExitCode == 1 && rec.ShutdownComplete, map[string]any{
+			"previous_pid":      rec.PreviousPID,
+			"current_pid":       rec.CurrentPID,
+			"exit_code":         rec.ExitCode,
+			"shutdown_complete": rec.ShutdownComplete,
+			"started_at":        rec.StartedAt,
+			"ready_at":          rec.ReadyAt,
 		})
+		// The profile's own check of its operations ran before these moves, so each move is
+		// checked here: every live session moved and every stopped churn started again in time.
+		r.verdict.Assert(t, step.name+"-sessions-moved", rec.Migration.MoveFailed == 0 && rec.Migration.Restored == rec.Migration.Restores && !rec.Migration.BoundReached, rec.Migration)
 	}
 
 	<-replayDone

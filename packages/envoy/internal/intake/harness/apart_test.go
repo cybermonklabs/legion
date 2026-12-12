@@ -78,6 +78,12 @@ const (
 	apartListenerReplay       = 6 * time.Minute
 	apartDrainBound           = 3 * time.Minute
 	apartBaselineSHA          = "24c187a8f3eab582f6855fa58e1ee995647621e4"
+	// apartLoadSubjects holds the subjects the profile publishes its other family on and the
+	// topics its sessions follow.
+	apartLoadSubjects = "notifications.load.>"
+	// apartListenerShutdownLine is the line envoy-listener logs once its ordered shutdown is
+	// complete, right before it exits 1 (cmd/listener shutdownListener).
+	apartListenerShutdownLine = "envoy-listener shutdown complete"
 )
 
 type apartRun struct {
@@ -264,12 +270,15 @@ func apartNative(t *testing.T, baseline bool) {
 				transition.ExitCode, _ = old.ExitCode()
 			}
 			next := r.startListener(t)
-			work.move(t, next)
+			migration := work.move(t, next)
+			transition.Migration = &migration
 			if i != 0 {
 				old.Terminate(t)
 				old.WaitExit(t, "fold rollout")
 				transition.ExitCode, _ = old.ExitCode()
 			}
+			shutdownComplete := strings.Contains(old.Output.String(), apartListenerShutdownLine)
+			transition.ShutdownComplete = &shutdownComplete
 			transition.CurrentPID = next.Cmd.Process.Pid
 		} else {
 			p := r.stack.Processor()
@@ -294,13 +303,21 @@ func apartNative(t *testing.T, baseline bool) {
 		transition.WindowStart = transition.StartedAt.Add(-30 * time.Second)
 		transition.WindowEnd = transition.ReadyAt.Add(apartSettle)
 		windows = append(windows, transition)
-		r.verdict.Assert(t, name+"-changed-process", transition.PreviousPID != transition.CurrentPID && transition.ExitCode == 0, map[string]any{
+		observed := map[string]any{
 			"previous_pid": transition.PreviousPID,
 			"current_pid":  transition.CurrentPID,
 			"exit_code":    transition.ExitCode,
 			"started_at":   transition.StartedAt,
 			"ready_at":     transition.ReadyAt,
-		})
+		}
+		// envoy-intake-processor exits 0 at SIGTERM. envoy-listener, the baseline's fold, exits 1
+		// once its ordered shutdown completes, so its stop is that exit with the completion line.
+		changed := transition.PreviousPID != transition.CurrentPID && transition.ExitCode == 0
+		if baseline {
+			changed = transition.PreviousPID != transition.CurrentPID && transition.ExitCode == 1 && *transition.ShutdownComplete
+			observed["shutdown_complete"] = *transition.ShutdownComplete
+		}
+		r.verdict.Assert(t, name+"-changed-process", changed, observed)
 	}
 	<-work.finished
 	r.verdict.Assert(t, "one-times-schedule-complete", work.err == nil, map[string]any{"error": fmt.Sprint(work.err), "started_at": started, "ended_at": work.ended})
@@ -369,6 +386,8 @@ type apartTransition struct {
 	PreviousPID        int                               `json:"previous_pid"`
 	CurrentPID         int                               `json:"current_pid"`
 	ExitCode           int                               `json:"exit_code"`
+	ShutdownComplete   *bool                             `json:"shutdown_complete,omitempty"`
+	Migration          *apartMigration                   `json:"migration,omitempty"`
 	Before             envoyload.StorageToReceiptSummary `json:"before"`
 	AtReady            envoyload.StorageToReceiptSummary `json:"at_ready"`
 	Settled            envoyload.StorageToReceiptSummary `json:"settled"`

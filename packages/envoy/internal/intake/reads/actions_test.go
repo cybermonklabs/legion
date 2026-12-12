@@ -908,6 +908,16 @@ func twoPageActions(t *testing.T, unconcluded bool) *actionsCase {
 		}
 		return actionsReply{body: second}
 	}
+	// The reply follows the call count, so each call's page is checked here: every jobs pass asks
+	// page 1 and then page 2, and a pass that asks one page twice or skips one fails.
+	c.wire.before = func(request *http.Request, n int) {
+		if request.URL.Path != c.jobsPath {
+			return
+		}
+		if want, got := strconv.Itoa(2-n%2), request.URL.Query().Get("page"); got != want {
+			t.Errorf("jobs request %d asked page %q, want page %s", n, got, want)
+		}
+	}
 	return c
 }
 

@@ -226,7 +226,7 @@ func Start(t testing.TB, o Options) *Stack {
 		s.secrets = append(s.secrets, dispatchDatabase)
 	}
 	t.Cleanup(func() { s.cleanup(t) })
-	buildEnv := append(os.Environ(), "GOWORK="+workspace)
+	buildEnv := append(os.Environ(), "GOWORK="+workspace, "GOMAXPROCS=2")
 	for _, target := range []struct{ name, target string }{{"envoy-intake-processor", "./cmd/intake-processor"}, {"envoy-intake-receiver", "./cmd/intake-receiver"}, {"envoy-dispatch", "./cmd/dispatch"}, {"nats-server", "github.com/nats-io/nats-server/v2"}} {
 		s.Binaries[target.name] = cmdtest.BuildCommand(t, cmdtest.Command{Name: target.name, Dir: module, Target: target.target, Flags: []string{"-p=1"}, Env: buildEnv})
 	}

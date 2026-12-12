@@ -646,7 +646,7 @@ An installation supplies these settings of the processor, each an input of `gcp:
 | Var | `gcp:Intake` input | Notes |
 | --- | --- | --- |
 | `ENVOY_INTAKE_HOOK_LIST` | `hookList` | Required: the hook list, the key `hooks.json` of the ConfigMap `envoy-intake-processor-hooks` in namespace `envoy`, which the component mounts read-only at `/etc/envoy-intake/hooks.json` (the processor's README, "The hook list"). |
-| `ENVOY_INTAKE_GITHUB_READ_PROFILE` | `githubReadProfile` | Required, with no default since each installation names its own: the Cipher profile entry the processor asks its GitHub read grants of, whose token reads checks, commit statuses, pull requests and metadata alone. |
+| `ENVOY_INTAKE_GITHUB_READ_PROFILE` | `githubReadProfile` | Required, with no default since each installation names its own: the Cipher profile entry the processor asks its GitHub read grants of, whose token reads checks, commit statuses, pull requests, GitHub Actions workflow runs and jobs, and metadata alone. |
 | `DISPATCH_URL` | `dispatchUrl` | Required, with no default: Dispatch's base URL, whose covered-repositories route the processor reads. |
 | `ENVOY_MERGE_WINDOW_APP_ID` | `mergeWindowAppId` | Optional: Dispatch's `DISPATCH_APP_ID`, the App that posts the merge window's `merge-window` runs, read as the listener reads it. |
 | `ENVOY_INTAKE_FAULT_REPOSITORIES` | `faultRepositories` | Optional: the repositories the admin port's fault point may be armed for, comma-joined. |
