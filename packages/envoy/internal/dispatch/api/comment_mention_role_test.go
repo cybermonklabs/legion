@@ -72,7 +72,7 @@ func TestTheAPIsMentionWaitsForARoleRouteItsSessionHoldsNow(t *testing.T) {
 			}
 			// The read a held send makes again before it tries once more, on the mention sender's
 			// own context: the server's work, under the system-work mark (store.WithSystemWork).
-			by, err := served.mentionCopyHolderFor(store.WithSystemWork(ctx), model.Event{ID: laterID}, "s1")
+			by, err := served.mentionCopyHolderFor(store.WithSystemWork(ctx), model.Event{ID: laterID}, mentionCopyRecipient{session: "s1"})
 			if err != nil {
 				t.Fatalf("read the rule: %v", err)
 			}

@@ -472,8 +472,10 @@ func TestASendWhoseSightReadFailsIsTriedAgain(t *testing.T) {
 		if err := takeover.retry(ctx, func() string {
 			try := sendOutcome{failure: w.served.withheldFromDelivery(ctx, target, &issue, nil)}
 			if try.failure == "" {
-				try = w.served.sendResolvedDelivery(ctx, target, target.Target, "body", "m1:btw", nil,
-					contracts.ExpectsReplyOptional, outboundFrame{}, false, "", deliverymask.Limits{})
+				try = w.served.sendResolvedDelivery(ctx, resolvedDelivery{
+					target: target, route: target.Target, body: "body", idempotencyKey: "m1:btw",
+					wanted: contracts.ExpectsReplyOptional, frame: outboundFrame{},
+				})
 			}
 			tries = append(tries, try)
 			return try.failure
@@ -537,7 +539,10 @@ func TestASendWhoseSightReadFailsIsTriedAgain(t *testing.T) {
 		failer.armed.Store(true)
 		takeover := w.served.newTakeoverRetry()
 		if err := takeover.retry(ctx, func() string {
-			try := w.served.sendResolvedDelivery(ctx, target, target.Target, "body", "m2:btw", nil, contracts.ExpectsReplyOptional, frame, false, "", deliverymask.Limits{Private: true, Hides: true})
+			try := w.served.sendResolvedDelivery(ctx, resolvedDelivery{
+				target: target, route: target.Target, body: "body", idempotencyKey: "m2:btw",
+				wanted: contracts.ExpectsReplyOptional, frame: frame, limits: deliverymask.Limits{Private: true, Hides: true},
+			})
 			tries = append(tries, try)
 			return try.failure
 		}, nil); err != nil {

@@ -110,6 +110,11 @@ There, under a viewer whose transaction `AsOwner` would switch, the settings sta
 `QueueAsOwner` puts statements of a write phase's batch between a switch to the owner and a switch back to `dispatch_app`, in the same pipelined batch; `Send` decides as `AsOwner` does whether the transaction needs them, sends neither where it does not, and rolls the transaction back on a failure between a switch it sent and the switch back it read.
 `../../../cmd/dispatch/README.md` ("Database migrations") has the classes, the role, the rules a policy keeps for the read login, the forms an index read takes under row security, and the accepted residuals.
 
+**Copied approvals retain the review's carried version.**
+Migration `20261210180602_asks_fill_approved_carries_version` fills a missing `approval.approved.carries_version` from the one matching approved review.
+It backfills existing requests and fills older builds' later writes, without overwriting an explicit member or rewriting events.
+The Database migrations section of `../../../cmd/dispatch/README.md` describes the match, refusals, locks and rollback.
+
 **A read at a past time binds each statement to the cut.**
 Package `internal/dispatch/asof` reads Dispatch as it stood at a past time, the cut.
 A route that answers `as_of` runs its present statements under a context that carries the cut (`asof.WithCut`).

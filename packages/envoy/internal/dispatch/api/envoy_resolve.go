@@ -11,11 +11,12 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/clock"
-	"github.com/sjawhar/envoy/internal/dispatch/deliverymask"
+	"github.com/sjawhar/envoy/internal/contracts"
 	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/retry"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/listenerwire"
 )
 
 // Dispatch's Envoy listener client is a cross-service HTTP call bounded only by its five
@@ -134,34 +135,127 @@ func resolveThenLock[R, T any](
 // stopped session holds no role.
 //
 // Only ErrNotFound - no entry and no record under that id - and a record the registry calls
-// gone are "no live session <id>", the text comment_delivery.go tests the prefix of and the
-// dashboard prints verbatim. Every other failure takes the error path, so an unreachable
+// gone are "no live session <id>" (contracts.NoLiveSession, then the id), the text
+// comment_delivery.go tests the prefix of, Dispatch's own queueing reads
+// (mayQueueForUnknownSession) and the dashboard prints verbatim, unless the 404 says a Legion
+// daemon takes the send (below). Every other failure takes the error path, so an unreachable
 // listener never reads as an ended session.
-func (s *server) resolveDeliveryTarget(ctx context.Context, route model.Route, delivery string) (string, string, string) {
+//
+// A session the listener holds no record of, and a role it holds no live holder for, may still be
+// answered by a Legion daemon: the listener hands a send to a stopped agent's session to that
+// agent's daemon, and a publish for a role no live session holds to the daemon of the role's
+// newest stopped agent, and answers either as delivered (cmd/listener/legion_handoff.go). The
+// listener says so on the very 404 this read gets, by the test its send applies, so the read alone
+// decides, and Dispatch chooses no stopped session itself:
+//
+//   - a session read whose 404 says a send to the session would now be handed off
+//     (dispatchenvoy.HandsOff, listenerwire.NoLiveSessionRefusal.Handoff) makes that session the
+//     target (unknownSessionTarget). It skips the capability check, because its daemon answers
+//     every mode by reply, and the attempt records that session, so the reply its daemon posts as
+//     it is the attempt's own;
+//   - a role read whose no-holder 404 says the role token's project answers
+//     (dispatchenvoy.RoleAnswers, listenerwire.RoleRefusal.Answering) makes the role itself the
+//     target, kept for its holder (handoffRedirect.keepForRole, unheldRoleTarget): the delivery
+//     publishes on the role's topic, and the listener hands it to the daemon of the role's newest
+//     stopped agent, keeps it on the role's kept lane for the role's first holder and raises the
+//     role's wake, or delivers it to a live holder that took the role meanwhile, and its answer
+//     names the session the publish reached, which the attempt records (publishForRole).
+//
+// A 404 that says neither - a project whose daemon runs without `answers` or that never stated
+// anything, an edge listener, which hands nothing off, a listener that predates the two fields -
+// keeps the listener's own answer, and nothing is sent or published: a role's no-holder failure,
+// a session's "no live session", which a targeted message then takes to Dispatch's own queueing
+// (mayQueueForUnknownSession).
+//
+// The listener answers the read before the send and decides again at the send, so it may still
+// hand the send to no daemon: it refuses it, or, for a project that said it stopped answering in
+// between, only stores it for the stopped session. The target therefore keeps the listener's own
+// answer beside it (handoffRedirect.listenerAnswer), and an attempt whose send the listener
+// refuses or only stores records that answer (sendResolvedDelivery).
+func (s *server) resolveDeliveryTarget(ctx context.Context, route model.Route, delivery string) deliveryTarget {
 	if s.deps.Envoy == nil {
-		return "", "", listenerNotConfiguredText
+		return deliveryTarget{resolveError: listenerNotConfiguredText}
 	}
 	var target dispatchenvoy.Session
 	var err error
 	if route.Kind == "role" {
 		target, err = s.deps.Envoy.Role(ctx, route.ID)
+		if errors.Is(err, dispatchenvoy.ErrNoRoleHolder) {
+			return unheldRoleTarget(route.ID, err)
+		}
 	} else {
 		target, err = s.deps.Envoy.SessionIncludingStopped(ctx, route.ID)
 		if errors.Is(err, dispatchenvoy.ErrNotFound) {
-			return route.ID, "", deliverymask.NoLiveSessionPrefix + " " + route.ID
+			return unknownSessionTarget(route.ID, err)
 		}
 	}
 	if err != nil {
-		return "", "", deliveryErrorText(err)
+		return deliveryTarget{resolveError: deliveryErrorText(err)}
 	}
 	if target.State == dispatchenvoy.StateGone {
-		return target.SessionID, target.Title, deliverymask.NoLiveSessionPrefix + " " + target.SessionID
+		return deliveryTarget{
+			sessionID: target.SessionID, title: target.Title, resolveError: contracts.NoLiveSession + " " + target.SessionID,
+		}
 	}
 	if !advertisesDelivery(target, delivery) {
-		return target.SessionID, target.Title,
-			fmt.Sprintf("session %s (%s) does not advertise %s", target.SessionID, target.Title, delivery)
+		return deliveryTarget{sessionID: target.SessionID, title: target.Title,
+			resolveError: fmt.Sprintf("session %s (%s) does not advertise %s", target.SessionID, target.Title, delivery)}
 	}
-	return target.SessionID, target.Title, ""
+	return deliveryTarget{sessionID: target.SessionID, title: target.Title}
+}
+
+// deliveryTarget is what resolveDeliveryTarget found for a route: the session a delivery goes to,
+// what the listener calls it, and why it cannot receive this mode. redirect is set only on a
+// target the listener refused while saying a Legion daemon takes a send to it (handoffRedirect) -
+// a stopped agent's session, or a role kept for its holder, which then names no session.
+type deliveryTarget struct {
+	sessionID, title, resolveError string
+	redirect                       *handoffRedirect[deliveryTarget]
+}
+
+// handoffRedirect is a route's target where the listener's read refused the route and said a
+// Legion daemon takes a send to it (unknownSessionTarget, unheldRoleTarget), in place of that
+// refusal. listenerAnswer is the refusal, which an attempt records when the listener refuses the
+// send or only stores it. keepForRole names the role token of a role no live session holds whose
+// project answers (unheldRoleTarget): the delivery is published on that role's topic, which the
+// listener hands to the role's stopped agent or keeps for the role's first holder. It is empty for
+// a stopped agent's session, which the target carrying the redirect names. The two are one value
+// so that no target names a role to keep for without the answer a refusal records: redirect != nil
+// is the one check a reader of either makes. A is the answer's own shape: deliveryTarget where the
+// listener is read, ResolvedMention once a mention carries it (resolvedMention).
+type handoffRedirect[A any] struct {
+	keepForRole    string
+	listenerAnswer A
+}
+
+// unknownSessionTarget is the target of a session route whose read the listener answered with no
+// record of sessionID (err, dispatchenvoy.ErrNotFound): that session, carrying the listener's
+// "no live session <id>" beside it, where the refusal said a send to it would now be handed to
+// its Legion daemon (dispatchenvoy.HandsOff), and that answer alone otherwise.
+func unknownSessionTarget(sessionID string, err error) deliveryTarget {
+	answer := deliveryTarget{sessionID: sessionID, resolveError: contracts.NoLiveSession + " " + sessionID}
+	if !dispatchenvoy.HandsOff(err) {
+		return answer
+	}
+	return deliveryTarget{sessionID: sessionID, redirect: &handoffRedirect[deliveryTarget]{listenerAnswer: answer}}
+}
+
+// unheldRoleTarget is the target of a role route whose read the listener answered with no live
+// holder (err, dispatchenvoy.ErrNoRoleHolder): the role itself, kept for its holder and carrying
+// the listener's no-holder answer beside it, where the refusal said the role token's project
+// answers (dispatchenvoy.RoleAnswers), and that answer alone otherwise.
+//
+// A role kept for its holder pins no session, since none holds the role now: the delivery
+// publishes on the role's topic (publishForRole), and the listener's answer names the session the
+// publish reached, if any - the role's stopped agent whose daemon it handed the message to, or a
+// live holder that took the role meanwhile - which the attempt then records. The listener's
+// no-holder answer stays beside the target, for a delivery no keep may take (publishForRole).
+func unheldRoleTarget(roleToken string, err error) deliveryTarget {
+	answer := deliveryTarget{resolveError: deliveryErrorText(err)}
+	if !dispatchenvoy.RoleAnswers(err) {
+		return answer
+	}
+	return deliveryTarget{redirect: &handoffRedirect[deliveryTarget]{keepForRole: roleToken, listenerAnswer: answer}}
 }
 
 // advertisesDelivery reports whether target takes this delivery mode, by the rule the listener
@@ -256,8 +350,8 @@ var takeoverBackoff = retry.Backoff{Base: takeoverFirstBackoff, Cap: takeoverMax
 // (listenerUnreachablePrefix: a connection refused, reset or timed out, or an outage status, a
 // 408, a 429 or a 5xx but 500, but never listenerNotConfiguredText), a receipt timeout, a send
 // whose store the listener could not confirm (storeUnconfirmedText), or the listener holding no
-// record of the session yet - "no live session", as the registry read is recorded and as the
-// send's own 404 words it - an account token Dispatch could not present
+// record of the session yet - "no live session" (contracts.NoLiveSession), as the registry read is
+// recorded and as the send's own 404 words it - an account token Dispatch could not present
 // (listenerAccountTokenPrefix), which the next try reads again, and a read of the session's sight
 // that failed (sightUnreadPrefix), which the next try makes again. A receipt timeout and an
 // unconfirmed store are safe to repeat because the retry carries the same idempotency key, which
@@ -280,7 +374,7 @@ func retryableDeliveryFailure(failure string) bool {
 		strings.HasPrefix(failure, listenerUnreachablePrefix),
 		strings.HasPrefix(failure, listenerAccountTokenPrefix),
 		strings.HasPrefix(failure, sightUnreadPrefix),
-		strings.HasPrefix(failure, deliverymask.NoLiveSessionPrefix):
+		strings.HasPrefix(failure, contracts.NoLiveSession):
 		return true
 	}
 	return false
@@ -430,11 +524,13 @@ type attemptClaim struct {
 }
 
 // deliveryOutcome maps what a send reported to the state and error an attempt row records.
-// queued is the listener's own word for the target it stored the message for: a session it knows
-// and that is not running (dispatchenvoy.SendStateStopped on the send's answer). The send's
+// queued is the listener's own word that it stored the message for a recipient that will take it
+// later rather than handing it to one now: a session it knows and that is not running
+// (dispatchenvoy.SendStateStopped on the send's answer), or a role no live session holds, whose
+// message it keeps for the role's next holder (dispatchenvoy.RolePublishResult.Kept). The send's
 // answer decides it, not the registry read before it, so a session whose read showed it live and
 // whose process had gone by the send - one that crashed with its registry entry still in place -
-// is recorded queued too.
+// is recorded queued too, and a role a live session claimed by the publish is recorded sent.
 func deliveryOutcome(deliveryError string, queued bool) (string, *string) {
 	switch {
 	case deliveryError != "":
@@ -470,13 +566,23 @@ func receiptError(failure *string) string {
 //
 // settle updates the pending row this sender claimed and returns it. When settle is nil or
 // returns pgx.ErrNoRows, answered reads the row, whether its claim is still this sender's, and
-// the reply that settled it. In that case receipt supplies only the owner to lock.
+// the reply that settled it. In that case reported supplies only the owner to lock.
 // Whether the attempt's receipt is still owed is a property of the row: both reply handlers append
 // the attempt's own delivery receipt on their error branch and only *.answered on their body
 // branch, and only the body branch records a reply. So this transaction owes the receipt when
-// the row whose claim it still holds carries a reply_id, and answeredReceipt builds that
-// receipt from the row, stating what the reply recorded rather than what this send reported -
-// so every attempt carries exactly one receipt and that receipt agrees with its row.
+// settle wrote the row, or when the row whose claim it still holds carries a reply_id.
+//
+// The receipt appended is receiptOf of the row the transaction leaves: the row settle wrote, or,
+// on the answered branch, the row whose claim this sender still holds, with its reply. It states
+// what that row records rather than what this send reported, so every attempt carries exactly one
+// receipt and that receipt agrees with its row. reported is the attempt row the caller means to
+// write, built before the transaction - what the send reported, or a supersede's failure - and the
+// owner of its receipt (receiptOf(reported)), the comment's or the message's, is the one locked
+// first. Every row the transaction can leave is of the same attempt, so its receipt has that owner
+// too. A delivery's settle (completeCommentDelivery, completeMessageDelivery) first reads, under
+// the owner lock, whether the outbox already read the listener's notice that the copy it kept for
+// a role ended (keptDeliveryExpired), and finding it writes the attempt failed in place of queued,
+// in its one guarded update, so the receipt states that failure.
 //
 // reached is what the attempt states in the node and tuple store, appended with the receipt by
 // appendSettleReceipt: the callback that queues the node of the session a sent attempt reached
@@ -488,10 +594,10 @@ func receiptError(failure *string) string {
 func settleDeliveryAttempt[T any](
 	ctx context.Context,
 	s *server,
-	receipt model.Event,
+	reported T,
 	settle func(context.Context, pgx.Tx) (T, error),
 	answered func(context.Context, pgx.Tx) (row T, mine bool, replyID *string, err error),
-	answeredReceipt func(T) model.Event,
+	receiptOf func(T) model.Event,
 	reached func(attempt T) func(b *store.WriteBatch, cause int64) error,
 ) (T, error) {
 	var zero T
@@ -500,7 +606,7 @@ func settleDeliveryAttempt[T any](
 		return zero, err
 	}
 	defer tx.Rollback(ctx)
-	if err := s.deps.Events.LockOwners(ctx, tx, receipt); err != nil {
+	if err := s.deps.Events.LockOwners(ctx, tx, receiptOf(reported)); err != nil {
 		return zero, err
 	}
 	var attempt T
@@ -525,13 +631,13 @@ func settleDeliveryAttempt[T any](
 		}
 		// The owed receipt reports the same attempt of the same message or comment, so its
 		// owner is the one locked above.
-		attempt, receipt = settled, answeredReceipt(settled)
+		attempt = settled
 	}
 	var stated func(b *store.WriteBatch, cause int64) error
 	if reached != nil && wrote {
 		stated = reached(attempt)
 	}
-	event, err := s.appendSettleReceipt(ctx, tx, receipt, stated)
+	event, err := s.appendSettleReceipt(ctx, tx, receiptOf(attempt), stated)
 	if err != nil {
 		return zero, err
 	}
@@ -558,4 +664,34 @@ func (s *server) appendSettleReceipt(ctx context.Context, tx pgx.Tx, receipt mod
 	}
 	viewer, ok := store.ViewerFrom(ctx)
 	return s.appendEventStating(ctx, tx, receipt, ok && !viewer.SeesEveryProject(), reached)
+}
+
+// keptDeliveryExpired is the state, error and envelope an attempt of post records, given the ones
+// its send reported: state, failure and envelopeID as they are, or, when the send reported the
+// copy the listener kept for a role (target, "role:" and the role, routeRole) as queued under
+// envelopeID and the outbox has already read the listener's notice that that copy ended with no
+// session taking it (store.ReadKeptDeliveryExpiry, kept_delivery_expiries), failed, the failure
+// that says whether the copy's forward may have reached the role's holder
+// (model.KeptDeliveryExpiredError), and no envelope - what the outbox's own settle would have left
+// had it found the attempt queued. It reads, in tx, under the post's owner lock, which is what
+// orders it against the outbox's record of the notice, and answers any other attempt as reported
+// without a read: one that is not queued, names no envelope, or is not to a role. The record names
+// the role the attempt targets, so a notice stored for another role's copy is never found for it.
+func keptDeliveryExpired(
+	ctx context.Context, tx pgx.Tx, post listenerwire.DispatchPost, target, state string, failure, envelopeID *string,
+) (string, *string, *string, error) {
+	role := routeRole(target)
+	if role == "" || state != model.DeliveryStateQueued || envelopeID == nil {
+		return state, failure, envelopeID, nil
+	}
+	forwardUnconfirmed, found, err := store.ReadKeptDeliveryExpiry(ctx, tx,
+		store.KeptDeliveryExpiry{EnvelopeID: *envelopeID, Role: role, PostKind: post.Kind, PostID: post.ID})
+	if err != nil {
+		return "", nil, nil, err
+	}
+	if !found {
+		return state, failure, envelopeID, nil
+	}
+	expired := model.KeptDeliveryExpiredError(forwardUnconfirmed)
+	return model.DeliveryStateFailed, &expired, nil, nil
 }

@@ -290,6 +290,13 @@ var RowSecurityClasses = map[string]RowSecurityTable{
 
 	// PB: a comment or a message.
 	"post_body_history": {RowSecurityCommentOrMessage, "the comment or the message it names, whichever is set, under its own row security"},
+	"kept_delivery_expiries": {RowSecurityCommentOrMessage, "the comment or the message it names (post_kind, post_id), under its own row security, " +
+		"as comment_deliveries and message_deliveries go through theirs: the outbox records the end of a copy the listener kept of a post's " +
+		"delivery to a role, and deletes a row past its bound, on its own pool as the owner (outbox's settleKeptDelivery, pruneKeptDeliveryExpiries); " +
+		"the API reads it in the transaction that writes the post's attempt queued, under the post's owner lock, which the outbox's record takes too " +
+		"(api's keptDeliveryExpired): on the request pool under the sender's viewer for a send a request makes (a message's create, its keyed repeat " +
+		"and Retry, a broadcast's workers, a mention's Retry), and as the owner for the mention sender's lanes and the delivery sweep, " +
+		"which run as the server's own work"},
 
 	// E: events.
 	"events": {RowSecurityEvents, "its owner: project_key through the project rule, issue_key through issues, artifact_id through artifacts; an event of no owner by its key (agent:<session> through SessionContentClause, priority: and access_group: to an open viewer, references:<artifact> through dispatch_artifact_visible of the payload's artifact_id), and a message's event of no owner by the source project of the message it names as well (dispatch_message_source_visible)"},
