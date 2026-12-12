@@ -276,9 +276,8 @@ func planLoops(t *testing.T, q store.Queryer, relation, sql string, args ...any)
 // deployment that holds a private project and has filled session_projects, the clause calls it
 // once a session, and each call reads route_roster_session_projects through its primary key,
 // keyed on id, in no node more than once. With no private project an open viewer's read calls it
-// not at all (R9). Each count and each call's checks hold under custom plans and under generic
-// plans (planModes), and every failure names the mode. The function sets nothing for its calls
-// (no SET clause, so no call saves and restores a search_path): it names each table by its schema.
+// not at all (R9). The function sets nothing for its calls (no SET clause, so no call saves and
+// restores a search_path): it names each table by its schema.
 //
 // Controls: drop route_roster_session_projects_pkey on the connection the read runs on, and each
 // call reads the projection by a sequential scan, which the test names as a search of no

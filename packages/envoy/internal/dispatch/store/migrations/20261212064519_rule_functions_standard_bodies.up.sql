@@ -25,9 +25,10 @@
 -- table is named by its schema besides, so a caller's search_path no longer reaches either body.
 --
 -- A function with a stored body depends on every table and column it reads (pg_depend), and
--- PostgreSQL refuses to drop such a column, or to change its type, while the function depends on
--- it; creating the function again with a body that still reads the column records the dependency
--- again. So a later migration that drops a column either function reads first replaces the
+-- PostgreSQL refuses to drop such a table or column, or to change such a column's type, while the
+-- function depends on it; creating the function again with a body that still reads it records the
+-- dependency again, and a DROP … CASCADE of such a table or column drops each function that reads
+-- it. So a later migration that drops a table or column either function reads first replaces the
 -- functions with bodies that do not read it, and one that changes the type of such a column drops
 -- the functions, or replaces them with bodies that do not read it, before the type change and
 -- creates them again after it, in the same migration.

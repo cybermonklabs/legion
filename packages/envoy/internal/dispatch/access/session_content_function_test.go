@@ -53,10 +53,7 @@ func TestTheContentFunctionIsTheBodyGoRenders(t *testing.T) {
 		select pg_get_function_sqlbody('pg_temp.session_content_visible(text, jsonb)'::regprocedure)`).Scan(&rendered); err != nil {
 		t.Fatalf("render pg_temp.session_content_visible: %v", err)
 	}
-	switch {
-	case held == "":
-		t.Errorf("session_content_visible keeps its body as text, want a stored body: a migration must create it with `begin atomic … end`")
-	case held != rendered:
+	if held != rendered {
 		at := 0
 		for at < len(held) && at < len(rendered) && held[at] == rendered[at] {
 			at++
@@ -294,8 +291,7 @@ func TestAnExpiredListenerRecordStillRecordsTheProjectsItReached(t *testing.T) {
 // project, it calls the function once a session (functionCalls, auto_explain's plans of nested
 // statements). With no private project an open viewer's read calls it not at all and passes every
 // session: SessionContentClause's own `open and not private` arm answers it (R9), as it answers
-// every party of every conversation PartyClause reads. Each count holds under custom plans and
-// under generic plans (planModes), and every failure names the mode.
+// every party of every conversation PartyClause reads.
 //
 // Control: that arm taken out of SessionContentClause's own SQL, and the read with no private
 // project makes fifty calls under each mode, which the test names.
