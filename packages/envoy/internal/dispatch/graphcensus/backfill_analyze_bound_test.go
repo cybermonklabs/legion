@@ -79,8 +79,8 @@ func TestTheBackfillsAnalyzeRunsPastTheRolesDefault(t *testing.T) {
 	})
 	var pgError *pgconn.PgError
 	if !errors.As(control, &pgError) || pgError.Code != "57014" {
-		t.Fatalf("control: the analyze with no bound of its own answered %v behind a hold of %s, want SQLSTATE 57014 at the role's default of %s: the hold does not outlast that default, so this test reads nothing",
-			control, storetest.LockWaitPastTheDefault, storetest.LockWaitRoleDefault)
+		t.Fatalf("control: the analyze with no bound of its own answered %v, want SQLSTATE 57014 from the role's default of %s: the role's default does not end an analyze with no bound of its own here, so this test reads nothing",
+			control, storetest.LockWaitRoleDefault)
 	}
 	if err := behindAHold("analyzeWalkedColumns", false, func() error { return analyzeWalkedColumns(ctx, session) }); err != nil {
 		t.Fatalf("analyzeWalkedColumns answered %v after waiting %s past the role's default of %s, want no error: it runs under walkedColumnsAnalysisTimeout (%s)",

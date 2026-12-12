@@ -433,7 +433,7 @@ func copyLegionObservations(ctx context.Context, tx pgx.Tx, rows [][]any) error 
 	batch := &pgx.Batch{}
 	legion.QueueLockObservations(batch)
 	if err := tx.SendBatch(ctx, batch).Close(); err != nil {
-		return fmt.Errorf("take the Legion observations' lock: %w", err)
+		return err
 	}
 	_, err := tx.CopyFrom(ctx, pgx.Identifier{"legion_observations"}, legionObservationColumns, pgx.CopyFromRows(rows))
 	return err
