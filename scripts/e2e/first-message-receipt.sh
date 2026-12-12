@@ -11,4 +11,4 @@ if [ "$#" -ne 0 ]; then
   echo "usage: first-message-receipt.sh" >&2
   exit 2
 fi
-live_rig_proof 'first message receipt' first-message-receipt '^TestFirstMessageStartsFutureRolesLive$' "${FIRST_MESSAGE_RECEIPT_EVIDENCE_DIR:-}" pass standin
+live_rig_proof 'first message receipt' first-message-receipt '^(TestFirstMessageStartsFutureRolesLive|TestAReviewerFirstMessageWaitsForItsPullRequest)$' "${FIRST_MESSAGE_RECEIPT_EVIDENCE_DIR:-}" pass standin
