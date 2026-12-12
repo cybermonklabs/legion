@@ -287,12 +287,20 @@ func TestTheRoleHolderReadsUseTheTableBySession(t *testing.T) {
 				if response.Code != http.StatusOK {
 					t.Fatalf("republish the complete set: status=%d body=%s, want 200 and no write", response.Code, response.Body.String())
 				}
+				// A write's answer carries the write's recipients beside its own fields
+				// (write_recipients); decodeStrict refuses any other member.
 				if tc.name == "role-holder-set" {
-					if answer := decodeStrict[issueRoleHolders](t, response); !sameRoleHolderAnswer(answer, want) {
-						t.Errorf("the republication answered %+v, want the authoritative fold %+v", answer, want)
+					if answer := decodeStrict[struct {
+						issueRoleHolders
+						writeRecipientFields
+					}](t, response); !sameRoleHolderAnswer(answer.issueRoleHolders, want) {
+						t.Errorf("the republication answered %+v, want the authoritative fold %+v", answer.issueRoleHolders, want)
 					}
-				} else if answer := decodeStrict[issueRoleHolderSet](t, response); !sameRoleHolderSetAnswer(answer, set) {
-					t.Errorf("the republication answered %+v, want the complete authoritative set %+v", answer, set)
+				} else if answer := decodeStrict[struct {
+					issueRoleHolderSet
+					writeRecipientFields
+				}](t, response); !sameRoleHolderSetAnswer(answer.issueRoleHolderSet, set) {
+					t.Errorf("the republication answered %+v, want the complete authoritative set %+v", answer.issueRoleHolderSet, set)
 				}
 				requireNoLegacyRoleHolderState(t, database, "ACME")
 				if read := readRoleHolderSessionSet(t, handler, issue); !sameRoleHolderSetAnswer(read, set) {
@@ -324,8 +332,11 @@ func TestTheRoleHolderReadsUseTheTableBySession(t *testing.T) {
 			if response.Code != http.StatusOK {
 				t.Fatalf("a complete-set republication must not write: status=%d body=%s", response.Code, response.Body.String())
 			}
-			if answer := decodeStrict[issueRoleHolderSet](t, response); !sameRoleHolderSetAnswer(answer, stored) {
-				t.Errorf("the no-op answered %+v, want the complete authoritative set %+v", answer, stored)
+			if answer := decodeStrict[struct {
+				issueRoleHolderSet
+				writeRecipientFields
+			}](t, response); !sameRoleHolderSetAnswer(answer.issueRoleHolderSet, stored) {
+				t.Errorf("the no-op answered %+v, want the complete authoritative set %+v", answer.issueRoleHolderSet, stored)
 			}
 			// A different set must reach the refusal, proving the successful republication
 			// avoided the write path rather than attempting a rewrite.
@@ -362,7 +373,10 @@ func TestV1RoleHoldersReadAndWriteTheTableBySessionAlone(t *testing.T) {
 	if response.Code != http.StatusOK {
 		t.Fatalf("v1 publication with no legacy table: %d %s", response.Code, response.Body.String())
 	}
-	published := decodeStrict[issueRoleHolders](t, response)
+	published := decodeStrict[struct {
+		issueRoleHolders
+		writeRecipientFields
+	}](t, response).issueRoleHolders
 	if published.Issue != issue.Key || len(published.Holders) != len(tourHolders) {
 		t.Fatalf("v1 publication answered %+v, want %s with %v", published, issue.Key, tourHolders)
 	}
@@ -398,8 +412,11 @@ func TestV1RoleHoldersReadAndWriteTheTableBySessionAlone(t *testing.T) {
 	if again.Code != http.StatusOK {
 		t.Fatalf("the v2 fold no-op with no legacy table: %d %s", again.Code, again.Body.String())
 	}
-	if answer := decodeStrict[issueRoleHolders](t, again); !sameRoleHolderAnswer(answer, published) {
-		t.Fatalf("the v2 fold no-op answered %+v, want %+v", answer, published)
+	if answer := decodeStrict[struct {
+		issueRoleHolders
+		writeRecipientFields
+	}](t, again); !sameRoleHolderAnswer(answer.issueRoleHolders, published) {
+		t.Fatalf("the v2 fold no-op answered %+v, want %+v", answer.issueRoleHolders, published)
 	}
 
 	holders := []issueRoleHolderSetEntry{
@@ -441,8 +458,11 @@ func TestV1RoleHoldersReadAndWriteTheTableBySessionAlone(t *testing.T) {
 	if again.Code != http.StatusOK {
 		t.Fatalf("the by-session no-op with no legacy table: %d %s", again.Code, again.Body.String())
 	}
-	if answer := decodeStrict[issueRoleHolderSet](t, again); !sameRoleHolderSetAnswer(answer, two) {
-		t.Fatalf("the by-session no-op answered %+v, want %+v", answer, two)
+	if answer := decodeStrict[struct {
+		issueRoleHolderSet
+		writeRecipientFields
+	}](t, again); !sameRoleHolderSetAnswer(answer.issueRoleHolderSet, two) {
+		t.Fatalf("the by-session no-op answered %+v, want %+v", answer.issueRoleHolderSet, two)
 	}
 	if changes := roleHolderEvents(t, tour.handler, issue.Key); len(changes) != 2 {
 		t.Fatalf("the two changes and their republications made %d events, want two: %+v", len(changes), changes)
@@ -468,7 +488,10 @@ func TestV1RoleHoldersReadAndWriteTheTableBySessionAlone(t *testing.T) {
 	if response.Code != http.StatusOK {
 		t.Fatalf("the changing v1 publication with no legacy table: %d %s", response.Code, response.Body.String())
 	}
-	after := decodeStrict[issueRoleHolders](t, response)
+	after := decodeStrict[struct {
+		issueRoleHolders
+		writeRecipientFields
+	}](t, response).issueRoleHolders
 	if after.Issue != issue.Key || len(after.Holders) != 1 || after.Holders[0].Role != "architect" ||
 		after.Holders[0].Session != "ses-next" || after.Holders[0].RecordedAt.IsZero() {
 		t.Fatalf("the changing v1 publication answered %+v, want architect=ses-next with its time", after)
