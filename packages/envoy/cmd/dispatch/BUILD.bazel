@@ -71,6 +71,7 @@ go_library(
         "startup_message_bus.go",
         "startup_outbox.go",
         "startup_preflight.go",
+        "startup_search_indexes.go",
         "startup_service_tokens.go",
         "startup_services.go",
         "startup_state.go",
@@ -283,6 +284,7 @@ go_test(
         "reviewer_test.go",
         "schema_healthz_test.go",
         "schema_versions_multiprocess_test.go",
+        "search_indexes_boot_test.go",
         "served_addresses_e2e_test.go",
         "served_origins_test.go",
         "service_desc_test.go",
@@ -350,8 +352,8 @@ go_test(
         "write_cost_test.go",
         "writing_settings_test.go",
     ],
-    # The tag units (memory, multiprocess, twobuild) pass their tests as --test_filter; the skip
-    # takes only the alone rows, which are untagged.
+    # Every unit that runs this target under a tag's configuration (.bazelrc) passes its tests as
+    # --test_filter; the skip takes only the alone rows, which are untagged.
     args = [
         "-test.skip",
         anchored(ALONE),

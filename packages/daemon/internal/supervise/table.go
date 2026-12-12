@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/wakepace"
 )
 
@@ -119,6 +120,7 @@ type StreamPromptResult struct {
 	Claim        claim.Token
 	DeliveryID   string
 	AgentInvoked bool
+	Status       string
 	Error        string
 	Retryable    bool
 	HTTPStatus   int
@@ -425,14 +427,14 @@ type PodUpdateOpen struct {
 // named service is in no activity report, so it holds nothing and goes with the pod.
 //
 // So the text gives five steps, in this order (dispatch://INFRA-4203 R2): push, let each subagent
-// and each background job the role started finish or stop it and push what it made, put a scratch
-// file needed as evidence on Dispatch, answer, and end the turn. The push comes first, so a job
+// and each background job the role started finish or stop it and push what it made, put code and
+// scripts on the issue's branch and logs and evidence files in the storage the deployment names,
+// linked from Dispatch, answer, and end the turn. The push comes first, so a job
 // that outlives endsAt never keeps a role from pushing its own commits. The answer comes after the
 // work, so a role that follows the steps answers with nothing of its own running. A role whose
 // work finishes after its answer pushes what that work made and answers again with the same
-// round, which podUpdateSignalled records in place of the first answer. The text goes to role, and
-// the reviewer creates no commit and pushes nothing (its role part), so its text says so in step 1
-// and asks no commit or push of what its work made (createsNoCommit).
+// round, which podUpdateSignalled records in place of the first answer. One round sends the same
+// preservation instructions to every role.
 //
 // The step to answer is the one step a role can be unable to do: the op list its `legion` tool
 // holds is a closed enum compiled into its plugin, and a plugin below PodUpdateContract has no
@@ -463,16 +465,8 @@ type PodUpdateOpen struct {
 //
 // Another agent reads it, so it follows ASD-STE100: one instruction per sentence, active voice,
 // and no word that has a second reading.
-func UpdateTask(role claim.Role, round, reasons string, endsAt time.Time) string {
+func UpdateTask(round, reasons string, endsAt time.Time) string {
 	ends := endsAt.UTC().Format(time.RFC3339)
-	push := "1. Push every commit that you want to keep to this issue's branch."
-	made := " Then commit and push what it made."
-	after := "If a subagent or a background job finishes after you answer, commit and push what it made. Then call `ready_for_update` again"
-	if createsNoCommit(role) {
-		push = "1. You create no commit, so you push nothing."
-		made = ""
-		after = "If a subagent or a background job finishes after you answer, call `ready_for_update` again"
-	}
 	read := "When the round ends, the daemon reads the workspace on the pod's disk before it replaces the pod. " +
 		"If the read finds work that no branch or tag on origin holds, or the read fails, the daemon does not replace the pod: " +
 		"the round ends with no replacement, the pod and its disk stay, and every role keeps working in the pod on its old image and settings. " +
@@ -495,13 +489,13 @@ If every role answers, the round can end before that moment. It then ends once e
 
 This message can arrive while you are in a turn. Do these five steps, in this order:
 
-%[5]s
-2. Let each subagent and each background job that you started finish. Stop one that cannot finish before %[2]s.%[6]s
-3. If you need a scratch file as evidence, put it on Dispatch.
+1. Push every commit that you want to keep to this issue's branch.
+2. Let each subagent and each background job that you started finish. Stop one that cannot finish before %[2]s. Then commit and push what it made.
+3. Put code and scripts on this issue's branch. Put logs and evidence files in the storage that the deployment names, and link them from Dispatch.
 4. Call the `+"`legion`"+` tool with op: "ready_for_update" and round: "%[1]s".
 5. End your turn.
 
-%[7]s with round: "%[1]s" before you end that turn.
+If a subagent or a background job finishes after you answer, commit and push what it made. Then call `+"`ready_for_update`"+` again with round: "%[1]s" before you end that turn.
 
 A service that you started with a name is not in the report. It does not delay the round, and it goes with the pod.
 
@@ -515,16 +509,7 @@ These things go with the pod when the daemon replaces it:
 - The pod's test database.
 - The pod's caches.
 
-The daemon starts your process again on the new pod, in this same session. %[4]s Do not start new work now.`, round, ends, read, held, push, made, after)
-}
-
-// createsNoCommit says whether role creates no commit and pushes nothing: the reviewer, whose
-// handoff is a record on the Dispatch issue (roles/reviewer.md). The update task asks no commit or
-// push of it. The merger is not one: it makes and pushes the merge of the base forward in merging
-// (roles/merger.md, workflow's mergeForward), and a merge commit it has not pushed when the pod is
-// replaced is lost with the pod.
-func createsNoCommit(role claim.Role) bool {
-	return role == claim.RoleReviewer
+The daemon starts your process again on the new pod, in this same session. %[4]s Do not start new work now.`, round, ends, read, held)
 }
 
 // PodUpdateEnded is the update round over for this claim: every update_* field goes, the task the
@@ -939,6 +924,10 @@ type RequestDeliver struct {
 	// claim is serving alone. It is also what decides a repeat: a request whose entry the claim
 	// has already been queued a task of (Claim.GivenEntry) queues nothing (queue).
 	Entry int64
+	// PhaseAssignment identifies a workflow phase task independently of Entry, which is zero
+	// for a level-entry resume. PhaseAssignmentEntry is the entry that task belongs to.
+	PhaseAssignment      bool
+	PhaseAssignmentEntry int64
 	// ResendEntry marks a request that hands the role the work of the entry its phases row
 	// already names (record.SuperviseRequest.ResendEntry, set by the held phase's retry): the
 	// entry test above would decline it, so queue decides such a request by its outbox row
@@ -2920,7 +2909,7 @@ func turnEnded(m *Machine, ctx context.Context, _ Event) error {
 	m.claim.Budgets.Deaths = 0
 	// A finished turn is the session working: its run of ended launches starts again, and it is
 	// a session that has finished a turn (SessionRun, dispatch://INFRA-2045 R1).
-	m.claim.SessionRun = SessionRun{TurnFinished: true}
+	m.claim.SessionRun = SessionRun{Profile: m.claim.SessionRun.Profile, TurnFinished: true}
 	if m.compacting != nil {
 		m.log.Info("supervise: a turn ended while this claim's session is being compacted; the claim stays working until the compaction ends")
 		m.compacting.inTurn, m.compacting.back = false, StateIdle
@@ -2991,14 +2980,31 @@ func turnEnded(m *Machine, ctx context.Context, _ Event) error {
 // The mark is not re-armed for that: it waits for a turn, and this turn has ended. The pending
 // send does not wait on the answer either: it runs whichever way the gate answered.
 //
+// A stale address held for the turn (holdRepoint) runs here too, before the send, as repoint over
+// the process it was observed of while the claim still records that process and no turn of it
+// runs: the profile it holds is still not the one a process launched now is handed, and the
+// relaunch resumes its session with the task the turn left pending, which the relaunch's ready
+// sends. A claim that let that process go meanwhile dropped the hold with it (letGo).
+//
 // A reviewer whose process reads another head than its record holds by the end of the turn is
 // started again at the record's head before anything is sent (reviewTurnEnded): the turn may have
-// been a request for that head, which reached the session through Envoy.
+// been a request for that head, which reached the session through Envoy. It is asked after the
+// held repoint, whose launch builds its spec again and so reads the record's head itself: a claim
+// that repoint relaunched is no longer ready or idle and raises nothing, and a relaunch raised over
+// one whose repoint the pacing parked decides nothing (relaunchAtReviewHead, launchWaits).
 func (m *Machine) afterTurn(ctx context.Context) error {
 	if held := m.staleRelaunch; held != nil {
 		m.staleRelaunch = nil
 		if err := m.refreshPlugin(ctx, *held, nil); err != nil {
 			return err
+		}
+	}
+	if held := m.turnRepoint; held != nil {
+		m.turnRepoint = nil
+		if loc := m.claim.Locator; loc != nil && loc.Incarnation == held.Locator.Incarnation && m.claim.State != StateWorking && HoldsCapability(m.claim.State) {
+			if err := m.repoint(ctx, *held); err != nil {
+				return err
+			}
 		}
 	}
 	m.reviewTurnEnded(ctx)
@@ -3137,6 +3143,9 @@ func promptResulted(m *Machine, ctx context.Context, ev Event) error {
 		send.resulted = true
 	}
 	if !r.AgentInvoked {
+		if r.DeliveryID == m.claim.Pending.ID {
+			m.completedTask = ""
+		}
 		outcome := m.agentRefusalOutcome(ctx, r.Outcome)
 		if r.DeliveryID != m.claim.Pending.ID {
 			why := "acknowledged, and Oh My Pi ran no turn for it"
@@ -3169,6 +3178,10 @@ func promptResulted(m *Machine, ctx context.Context, ev Event) error {
 	// fenceOutcome then drops).
 	if _, err := m.recordSessionAgent(ctx, m.claim.Pending); err != nil {
 		return err
+	}
+	m.completedTask = ""
+	if r.Status == shimwire.PromptStatusCompleted && r.Error == "" {
+		m.completedTask = m.claim.Pending.ID
 	}
 	if r.Error != "" {
 		if err := m.providerErrored(ctx, r); err != nil {
@@ -3645,6 +3658,7 @@ func register(m *Machine, ctx context.Context, ev Event) error {
 		return err
 	}
 	m.claim.Session, m.claim.SessionFile = r.Session, r.SessionFile
+	m.claim.SessionRun.Profile = cmp.Or(m.claim.LaunchProfile, m.claim.SessionRun.Profile, runtime.LegacyRoleProfile)
 	m.registeredPods.add(locatorPod(m.claim.Locator))
 	m.claim.AgentResumeGeneration = 0
 	m.claim.CapabilityHash = bytes.Clone(r.CapabilityHash)
@@ -4627,6 +4641,11 @@ func podUpdateSignalled(m *Machine, ctx context.Context, ev Event) error {
 	m.claim.UpdateHead = signal.Head
 	m.log.Info("supervise: the worker answered the update round; its work is pushed and its process may be replaced",
 		"round", m.claim.UpdateRound, "head", signal.Head)
+	// The worker answered while this assignment's prompt could be in its turn. The later result
+	// cannot certify the interrupted work, even if the turn-start frame or round end arrives later.
+	if p := m.claim.Pending; p != nil && p.PhaseAssignment && (p.Prompted || !p.ConfirmedAt.IsZero()) {
+		m.invalidateWork(fmt.Sprintf("update:%d:%d:%s%s", p.Generation, len(signal.Round), signal.Round, p.ID))
+	}
 	return m.persist(ctx)
 }
 

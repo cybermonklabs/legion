@@ -678,6 +678,22 @@ func (s *server) answerIssueListV2(w http.ResponseWriter, r *http.Request, proje
 	}
 	// SQL cuts the page only when no route_status filter runs after the read, as on /api/v1.
 	inSQL := routeStatus == ""
+	// The project route carries its project in the path, and ref= supplies keys outside the
+	// query's membership filter. Neither can use the single-priority statement.
+	if inSQL && len(projects) == 0 && keys == nil && len(advances) == 1 && !noAdvances && !anyAdvances {
+		// The decoder records only the keys the request gave, including false and empty values.
+		decoded, _ := decodedV2(r)
+		if priority, onePriority := priorityPageRequest(decoded.values, advances, noAdvances, anyAdvances); onePriority {
+			if source, served := s.priorityPageSource(r.Context()); served {
+				issues, total, _, ok := s.readPriorityPage(w, r, source, priority, open, &issuePage{limit: filters.Limit, offset: filters.Offset})
+				if !ok {
+					return
+				}
+				WriteJSON(w, http.StatusOK, newPage(issues, total, filters.pageQuery))
+				return
+			}
+		}
+	}
 	source := s.listingSource(r.Context(), len(advances) > 0 || noAdvances || anyAdvances)
 	listQuery := listingTextsV2.selectText(filters.Pinned, inSQL, source)
 	if inSQL {
@@ -1312,6 +1328,7 @@ func stepHeld(sent stepRecordInput, stored workflowstore.StepRead) stepRecordInp
 	held.Session = heldText(sent.Session, stored.Session)
 	held.Model = heldText(sent.Model, stored.Model)
 	held.SetModel = heldText(sent.SetModel, stored.SetModel)
+	held.Profile = heldText(sent.Profile, stored.Profile)
 	held.Result = heldText(sent.Result, stored.Result)
 	held.Report = heldText(sent.Report, stored.Report)
 	if sent.StartedAt != nil {

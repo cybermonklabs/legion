@@ -1136,10 +1136,12 @@ type SearchIssue struct {
 // SearchQueryReading is how GET /api/v1/search and GET /api/v2/search-results read the words they
 // were given: Operators names the operator forms the query was read as using
 // (contracts.SearchOperatorPhrase, SearchOperatorOr, SearchOperatorExclude), empty for a query that
-// wrote none, and Broadened is whether the answer came from the fallback search over the query's
-// rarest words, which runs for a query the words as typed match nothing at all for (api.runSearch,
-// api.searchRarestWords). A caller showing a person what was done with their words reads it rather
-// than parsing them again. Mirrors contracts' SearchQueryReading.
+// wrote none. A caller showing a person what was done with their words reads it rather than
+// parsing them again. Mirrors contracts' SearchQueryReading.
+//
+// Broadened is false in every answer: search runs no second, broadened statement. The answer
+// still carries it because a client that requires it can still be running when the server deploys
+// (api's TestAClientBuiltBeforeTheRecordReadsTheAnswer holds it).
 type SearchQueryReading struct {
 	Operators []string `json:"operators"`
 	Broadened bool     `json:"broadened"`
@@ -1749,12 +1751,14 @@ type DocumentRetiredEventPayload struct {
 	VersionsThrough    int64               `json:"versions_through"`
 }
 
-// SupersededApproval is an approval a write ended rather than carried: the review that gave it,
-// the version it approved, who gave it and of which kind (docs' ReviewKindPerson,
+// SupersededApproval is an approval a write ended rather than carried: its review, the
+// version holding it, the version it carries (null for any approval that is no carry,
+// including a plan review), who gave it and its kind (docs' ReviewKindPerson or
 // ReviewKindPlanReview).
 type SupersededApproval struct {
 	ReviewID        string `json:"review_id"`
 	ApprovedVersion int    `json:"approved_version"`
+	CarriesVersion  *int   `json:"carries_version"`
 	ApprovedBy      Actor  `json:"approved_by"`
 	Kind            string `json:"kind"`
 }
@@ -2543,12 +2547,14 @@ func (approval *AskApproval) Document(artifactID string) *AskApprovalDocument {
 	return nil
 }
 
-// AskApprovalApproved is the approval a request follows: the version a human approved, when
-// (RFC 3339 UTC, the review's created_at) and who.
+// AskApprovalApproved is the approval a request follows: the version holding it, the
+// version it carries (null for any approval that is no carry, including a plan review),
+// when (RFC 3339 UTC, the review's created_at) and who.
 type AskApprovalApproved struct {
-	Version int    `json:"version"`
-	At      string `json:"at"`
-	By      Actor  `json:"by"`
+	Version        int    `json:"version"`
+	CarriesVersion *int   `json:"carries_version"`
+	At             string `json:"at"`
+	By             Actor  `json:"by"`
 }
 
 // AskEditPrevious is the mutable content of an ask before an edit.
@@ -3629,10 +3635,14 @@ type CommentDelivery struct {
 	// (DELIVERY_DUPLICATE_WINDOW_MS in packages/contracts). EnvelopeID is then nil.
 	Duplicate bool `json:"duplicate"`
 	// State is "pending" before the send, then "sent" for a mention the listener handed to a
-	// running session, "queued" for one it stored for a session it knows that is not running
-	// and hands over when that session runs again, or "failed". A reader that asks whether the
-	// listener took the message counts "sent" and "queued" alike (api/envoy_resolve.go,
-	// deliveryOutcome).
+	// running session or to a stopped Legion agent's daemon, "queued" for one it stored for a
+	// session it knows that is not running and hands over when that session runs again, or kept
+	// for a role's first holder - a role no live session holds whose project answers, with no
+	// stopped agent the listener hands it to (api/comment_delivery.go publishForRole) - or
+	// "failed". A queued attempt kept for a role names no session; its reply is taken from the
+	// session the listener names as the role's holder when the reply comes, which the reply pins
+	// as SessionID (keptRoleReplier). A reader that asks whether the listener took the message
+	// counts "sent" and "queued" alike (api/envoy_resolve.go, deliveryOutcome).
 	State        string    `json:"state"`
 	Error        *string   `json:"error"`
 	ResolveError *string   `json:"resolve_error"`
@@ -4047,10 +4057,14 @@ type MessageDelivery struct {
 	// record.
 	Duplicate bool `json:"duplicate"`
 	// State is "pending" before the send, then "sent" for a message the listener handed to a
-	// running session, "queued" for one it stored for a session it knows that is not running
-	// and hands over when that session runs again, or "failed". A reader that asks whether the
-	// listener took the message counts "sent" and "queued" alike (api/envoy_resolve.go,
-	// deliveryOutcome).
+	// running session or to a stopped Legion agent's daemon, "queued" for one it stored for a
+	// session it knows that is not running and hands over when that session runs again, or kept
+	// for a role's first holder - a role no live session holds whose project answers, with no
+	// stopped agent the listener hands it to (api/comment_delivery.go publishForRole) - or
+	// "failed". A queued attempt kept for a role names no session; its reply is taken from the
+	// session the listener names as the role's holder when the reply comes, which the reply pins
+	// as SessionID (keptRoleReplier). A reader that asks whether the listener took the message
+	// counts "sent" and "queued" alike (api/envoy_resolve.go, deliveryOutcome).
 	State     string    `json:"state"`
 	Error     *string   `json:"error"`
 	ReplyID   *string   `json:"reply_id"`
@@ -4247,7 +4261,10 @@ type HandoffRecordedEventPayload struct {
 // where the daemon knew none. Model is the model that answered the agent last. SetModel is the
 // model the role set its agent to, "" where the record names none. Answers is each model that
 // answered the agent's calls during the run, with its count of calls. It is null where the record
-// does not know them, and [] for a run whose agent made no call. Generation is the issue's run,
+// does not know them, and [] for a run whose agent made no call. Profile is the role profile the
+// launch of the run's agent ran (Legion's `legacy` or `rebuilt`), which the run's end names, null
+// where the record names none: a run of a Legion daemon before the profile, or one still running,
+// reads as none and never as a guess. Generation is the issue's run,
 // and Attempt, which no write stores, the place of this run among the issue's runs of the same
 // task, step and kind, from 1. Result is passed, failed or stopped, "" while the run still runs;
 // ReturnedTo is the place a failed or stopped run returned its task to, 0 being the retro's and
@@ -4275,6 +4292,7 @@ type StepRecord struct {
 	Model        string       `json:"model"`
 	SetModel     string       `json:"set_model"`
 	Answers      []StepAnswer `json:"answers"`
+	Profile      *string      `json:"profile"`
 	Generation   int64        `json:"generation"`
 	Attempt      int          `json:"attempt"`
 	StartedAt    *time.Time   `json:"started_at"`
