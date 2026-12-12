@@ -9,7 +9,25 @@ diff --git a/runner/runner.go b/runner/runner.go
 index 93bf92c..3cf8f59 100644
 --- a/runner/runner.go
 +++ b/runner/runner.go
-@@ -293,7 +293,7 @@ func initializeServiceCmd(ctx context.Context, instance *ServiceInstance) error
+@@ -106,6 +106,17 @@ func (r *Runner) StartAll(serviceErrCh chan error) ([]topological.Task, error) {
+ func (r *Runner) StopAll() (map[string]*os.ProcessState, error) {
++	for _, service := range r.serviceInstances {
++		if service.Label == "@@//bazel/postgres:server" {
++			if err := service.cmd.Process.Signal(syscall.Signal(0)); err != nil {
++				return nil, fmt.Errorf("observe %s pid %d before leaving it running: %w", service.Label, service.Pid(), err)
++			}
++			log.Printf("Leaving %s pid %d running after Signal(0); stop and wait skipped\n", service.Label, service.Pid())
++			service.cmd.Cancel = nil
++			service.cmd.WaitDelay = 0
++			service.Deferred = true
++		}
++	}
+ 	tasks := allTasks(r.serviceInstances, func(ctx context.Context, service *ServiceInstance) error {
+ 		if service.Type == "group" || service.Deferred {
+ 			return nil
+ 		}
+ 		log.Printf("Stopping %s\n", colorize(service.VersionedServiceSpec))
+@@ -293,7 +304,7 @@ func initializeServiceCmd(ctx context.Context, instance *ServiceInstance) error
  	instance.startErrFn = sync.OnceValue(cmd.Start)
  	instance.waitErrFn = sync.OnceValue(func() error {
  		res := cmd.Wait()
@@ -18,7 +36,7 @@ index 93bf92c..3cf8f59 100644
  		return res
  	})
  
-@@ -307,6 +307,7 @@ func initializeServiceCmd(ctx context.Context, instance *ServiceInstance) error
+@@ -307,6 +318,7 @@ func initializeServiceCmd(ctx context.Context, instance *ServiceInstance) error
  
  	instance.mu.Lock()
  	instance.runErr = nil
