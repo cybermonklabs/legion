@@ -91,6 +91,7 @@ go_test(
         "//packages/daemon/internal/store/migrations",
         "//packages/daemon/internal/supervise",
         "//packages/daemon/internal/testlog",
+        "//packages/daemon/internal/testoutbox",
         "//packages/daemon/internal/testpg/pgplan",
         "//packages/daemon/internal/testpg/testdb",
         "//packages/daemon/internal/testrollback",

@@ -30,9 +30,9 @@ func TestABranchRowOfASnapshotThatNamesOnlyItsPullRequestKeepsItsStartUnknown(t 
 		if err != nil {
 			t.Fatalf("%s: the branch row %+v is refused: %v", tc.name, tc.row, err)
 		}
-		decoded, err := DecodeOutboxPayload(encoded)
-		if err != nil {
-			t.Fatalf("%s: the stored branch row %s is refused: %v", tc.name, encoded.Payload, err)
+		decoded, unreadable := DecodeOutboxPayload(encoded)
+		if unreadable != nil {
+			t.Fatalf("%s: the stored branch row %s is refused: %v", tc.name, encoded.Payload, unreadable)
 		}
 		if !reflect.DeepEqual(decoded, tc.row) {
 			t.Fatalf("%s: the branch row reads back as %+v, want %+v", tc.name, decoded, tc.row)

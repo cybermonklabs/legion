@@ -2715,9 +2715,9 @@ func pacedCatchUps(ctx context.Context, tx pgx.Tx, records record.Store, project
 	}
 	var wakes []api.WakeWaiting
 	for _, row := range waiting {
-		payload, err := record.DecodeOutboxPayload(row)
-		if err != nil {
-			return nil, fmt.Errorf("decode waiting notice row %d: %w", row.ID, err)
+		payload, unreadable := record.DecodeOutboxPayload(row)
+		if unreadable != nil {
+			continue
 		}
 		notice, ok := payload.(record.Notice)
 		if !ok || !notice.PacedAt.After(now) {

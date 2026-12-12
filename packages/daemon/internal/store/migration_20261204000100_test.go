@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"maps"
 	"reflect"
 	"slices"
@@ -28,9 +30,9 @@ const taskHeldRelease = "the release that holds a task where it stands"
 // (record.SuperviseRequest.PlanTask).
 var taskHeldAddedFields = []string{"PlanTask"}
 
-// decodeWithout decodes payload strictly (record.DecodeOutboxPayload's DisallowUnknownFields) into
-// shape's type without the fields added: the type as a release before the one that added them
-// decodes it.
+// decodeWithout decodes payload strictly (DisallowUnknownFields, as every release before the
+// outbox decoder tolerated unknown keys did) into shape's type without the fields added: the type
+// as a release before the one that added them decodes it.
 func decodeWithout(payload []byte, shape any, added []string) error {
 	of := reflect.TypeOf(shape)
 	var fields []reflect.StructField
@@ -42,6 +44,22 @@ func decodeWithout(payload []byte, shape any, added []string) error {
 	decoder := json.NewDecoder(bytes.NewReader(payload))
 	decoder.DisallowUnknownFields()
 	return decoder.Decode(reflect.New(reflect.StructOf(fields)).Interface())
+}
+
+// decodeStrictly reads row as a release before the outbox decoder tolerated unknown keys read it:
+// a key its payload type does not declare refuses the row (DisallowUnknownFields), and so does
+// every check this build's decoder makes (record.DecodeOutboxPayload).
+func decodeStrictly(row record.OutboxRow) (any, error) {
+	payload, unreadable := record.DecodeOutboxPayload(row)
+	if unreadable != nil {
+		return nil, errors.New(unreadable.String())
+	}
+	decoder := json.NewDecoder(bytes.NewReader(row.Payload))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(reflect.New(reflect.TypeOf(payload)).Interface()); err != nil {
+		return nil, fmt.Errorf("outbox row %d: %w", row.ID, err)
+	}
+	return payload, nil
 }
 
 // keptAllBut fails the test unless payload, what the way back left of a row queued with queued,

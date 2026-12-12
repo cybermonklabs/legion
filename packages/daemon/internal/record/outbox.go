@@ -9,6 +9,7 @@ import (
 	"io"
 	"maps"
 	"math"
+	"reflect"
 	"regexp"
 	"slices"
 	"strconv"
@@ -382,11 +383,11 @@ func (ClaimRelease) OutboxKind() OutboxKind { return OutboxKindClaimRelease }
 // marker. Artifact, when set, is a document the body links (dispatch://<issue>/artifact/<name>):
 // the runner puts it on the issue before it posts the body, so the link never comes before its
 // document. No message of this release sets Artifact: its one producer was the pod rescue's
-// message, removed with the rescue (INFRA-2848). The field stays because the outbox decodes a
-// payload strictly and refuses an unknown field, so a row an older daemon queued with an artifact
-// must still decode and still put its document up. It, MessageArtifact and the outbox's upload
-// can go once no daemon of a release before this one shares the database and no unsent
-// dispatch_message row holds an artifact.
+// message, removed with the rescue (INFRA-2848). The field stays because a release before this
+// one decoded a payload strictly and refused an unknown field, and a row an older daemon queued
+// with an artifact must still decode and still put its document up. It, MessageArtifact and the
+// outbox's upload can go once no daemon of a release before this one shares the database and no
+// unsent dispatch_message row holds an artifact.
 //
 // HookPrompts, when set, makes the message the one that names the undelivered hook prompts to one
 // role of the issue (UndeliveredHookPrompts), and Body is the text the daemon rendered from it at
@@ -1648,29 +1649,11 @@ type SuperviseRequest struct {
 	// the issue's pod for the start (idleWaitingRow). What such a start means for a backstop is
 	// the store's PodRecords.WaitsForItsSlot's to say.
 	NeedsSlot bool `json:"needsSlot,omitempty"`
-	// Relaunch is written by nothing. It marked the task-less half of the two rows a phase
-	// worker's start used to be, before a start became one row that carries its task
-	// (workflow.StartOrOwe); the outbox decodes it now and acts on it nowhere.
-	//
-	// It is kept for one release because the outbox decodes strictly
-	// (DecodeOutboxPayload, DisallowUnknownFields) and a row the previous release wrote may
-	// still be in the table when this one deploys: a payload the decoder refuses is a row that
-	// retries for ever. The validation rule below is kept with it, so such a row still passes
-	// the check the decode makes. The release after this one may delete both.
+	// Relaunch is written by nothing. It marked the task-less half of a phase worker's
+	// former two-row start. The decoder still validates it, but the outbox does not act on it.
 	Relaunch bool `json:"relaunch,omitempty"`
-	// Assignment is written by nothing. It carried the token the release before the phase entry
-	// minted for a start and wrote on the role's phases row, which Entry above replaced
-	// (INFRA-2800); the outbox decodes it now and acts on it nowhere.
-	//
-	// It is kept for one release for the reason Relaunch above is, and for the one the
-	// migration's own header gives (migrations/20261111225552_phase_entry.up.sql): a rollback is
-	// followed by a roll-forward, and the release before this one mints that token again at each
-	// role's next start, so rows carrying assignment are written after any strip of the key has
-	// run and are read again by this release. A decoder that refuses the field leaves such a row
-	// retrying for ever and fails every admission pass of its issue besides, since
-	// record.Postgres.RoleRuns strictly decodes every supervise row of the issues it reads. No
-	// validation rule names it: the start it rides on passes the checks above as it stands. The
-	// release after this one may delete it, and the strip of the key belongs there beside it.
+	// Assignment is written by nothing. It carried the token a start recorded before
+	// phase entries replaced it; the outbox decodes it but does not act on it.
 	Assignment string `json:"assignment,omitempty"`
 	// FreshSession marks a start that must not resume the session its claim recorded: the
 	// operator's `legion claims retry --fresh-session` (api's retryClaim). The runner passes it
@@ -3689,320 +3672,378 @@ func NewOutboxRow(issue string, payload OutboxPayload, nextAt time.Time) (Outbox
 	return OutboxRow{Kind: payload.OutboxKind(), Issue: issue, Payload: encoded, NextAt: nextAt}, nil
 }
 
-// DecodeOutboxPayload strictly decodes a row's typed payload.
-func DecodeOutboxPayload(row OutboxRow) (OutboxPayload, error) {
-	payload, err := decodeOutboxJSON(row)
-	if err != nil {
-		return nil, err
-	}
-	if err := validateOutboxPayload(row.Issue, payload); err != nil {
-		return nil, fmt.Errorf("decode outbox row %d: %w", row.ID, err)
+// DecodeOutboxPayload reads a row or reports why this build cannot read it.
+func DecodeOutboxPayload(row OutboxRow) (OutboxPayload, *Unreadable) {
+	payload, crit, unreadable := decodeOutboxJSON(row)
+	if unreadable != nil {
+		unreadable.Detail = fmt.Sprintf("row %d: %s", row.ID, unreadable.Detail)
+		return nil, unreadable
 	}
 	if payload.OutboxKind() != row.Kind {
-		return nil, fmt.Errorf("decode outbox row %d: kind %q does not match payload kind %q", row.ID, row.Kind, payload.OutboxKind())
+		return nil, &Unreadable{Why: UnreadableShape, Detail: fmt.Sprintf("row %d: kind %q does not match payload kind %q", row.ID, row.Kind, payload.OutboxKind())}
+	}
+	if unreadable := unreadableCrit(row.Kind, crit); unreadable != nil {
+		unreadable.Detail = fmt.Sprintf("row %d: %s", row.ID, unreadable.Detail)
+		return nil, unreadable
+	}
+	if err := validateOutboxPayload(row.Issue, payload); err != nil {
+		return nil, &Unreadable{Why: UnreadableValue, Detail: fmt.Sprintf("row %d: %s", row.ID, err)}
 	}
 	return payload, nil
 }
 
-func decodeOutboxJSON(row OutboxRow) (OutboxPayload, error) {
+func decodeOutboxJSON(row OutboxRow) (OutboxPayload, json.RawMessage, *Unreadable) {
 	decoder := json.NewDecoder(bytes.NewReader(row.Payload))
-	decoder.DisallowUnknownFields()
 	var payload OutboxPayload
+	var crit json.RawMessage
+	var err error
+	noBody := false
 	switch row.Kind {
 	case OutboxKindDispatchStatus:
-		value := StatusWrite{}
-		if err := decoder.Decode(&value); err != nil {
-			return nil, fmt.Errorf("decode outbox row %d: %w", row.ID, err)
+		var value struct {
+			StatusWrite
+			Crit json.RawMessage `json:"crit"`
 		}
-		payload = value
+		err = decoder.Decode(&value)
+		payload, crit = value.StatusWrite, value.Crit
 	case OutboxKindDispatchMessage:
-		value := MessagePost{}
-		if err := decoder.Decode(&value); err != nil {
-			return nil, fmt.Errorf("decode outbox row %d: %w", row.ID, err)
+		var value struct {
+			MessagePost
+			Body outboxBody      `json:"body"`
+			Crit json.RawMessage `json:"crit"`
 		}
-		payload = value
+		err = decoder.Decode(&value)
+		noBody = err == nil && !value.Body.seen
+		value.MessagePost.Body = value.Body.value
+		payload, crit = value.MessagePost, value.Crit
 	case OutboxKindNotice:
-		value := Notice{}
-		if err := decoder.Decode(&value); err != nil {
-			return nil, fmt.Errorf("decode outbox row %d: %w", row.ID, err)
+		var value struct {
+			Notice
+			Crit json.RawMessage `json:"crit"`
 		}
-		payload = value
+		err = decoder.Decode(&value)
+		payload, crit = value.Notice, value.Crit
 	case OutboxKindControllerNotice:
-		value := ControllerNotice{}
-		if err := decoder.Decode(&value); err != nil {
-			return nil, fmt.Errorf("decode outbox row %d: %w", row.ID, err)
+		var value struct {
+			ControllerNotice
+			Crit json.RawMessage `json:"crit"`
 		}
-		payload = value
+		err = decoder.Decode(&value)
+		payload, crit = value.ControllerNotice, value.Crit
 	case OutboxKindSupervise:
-		value := SuperviseRequest{}
-		if err := decoder.Decode(&value); err != nil {
-			return nil, fmt.Errorf("decode outbox row %d: %w", row.ID, err)
+		var value struct {
+			SuperviseRequest
+			Crit json.RawMessage `json:"crit"`
 		}
-		payload = value
+		err = decoder.Decode(&value)
+		payload, crit = value.SuperviseRequest, value.Crit
 	case OutboxKindGateSeed:
-		value := GateSeed{}
-		if err := decoder.Decode(&value); err != nil {
-			return nil, fmt.Errorf("decode outbox row %d: %w", row.ID, err)
+		var value struct {
+			GateSeed
+			Crit json.RawMessage `json:"crit"`
 		}
-		payload = value
+		err = decoder.Decode(&value)
+		payload, crit = value.GateSeed, value.Crit
 	case OutboxKindPendingBasisSeed:
-		value := PendingBasisSeed{}
-		if err := decoder.Decode(&value); err != nil {
-			return nil, fmt.Errorf("decode outbox row %d: %w", row.ID, err)
+		var value struct {
+			PendingBasisSeed
+			Crit json.RawMessage `json:"crit"`
 		}
-		payload = value
+		err = decoder.Decode(&value)
+		payload, crit = value.PendingBasisSeed, value.Crit
 	case OutboxKindReparentSeed:
-		value := ReparentSeed{}
-		if err := decoder.Decode(&value); err != nil {
-			return nil, fmt.Errorf("decode outbox row %d: %w", row.ID, err)
+		var value struct {
+			ReparentSeed
+			Crit json.RawMessage `json:"crit"`
 		}
-		payload = value
+		err = decoder.Decode(&value)
+		payload, crit = value.ReparentSeed, value.Crit
 	case OutboxKindLingerClose:
-		value := LingerClose{}
-		if err := decoder.Decode(&value); err != nil {
-			return nil, fmt.Errorf("decode outbox row %d: %w", row.ID, err)
+		var value struct {
+			LingerClose
+			Crit json.RawMessage `json:"crit"`
 		}
-		payload = value
+		err = decoder.Decode(&value)
+		payload, crit = value.LingerClose, value.Crit
 	case OutboxKindIssueSuspend:
-		value := IssueSuspend{}
-		if err := decoder.Decode(&value); err != nil {
-			return nil, fmt.Errorf("decode outbox row %d: %w", row.ID, err)
+		var value struct {
+			IssueSuspend
+			Crit json.RawMessage `json:"crit"`
 		}
-		payload = value
+		err = decoder.Decode(&value)
+		payload, crit = value.IssueSuspend, value.Crit
 	case OutboxKindIssueBundle:
-		value := IssueWorkspaceCheck{}
-		if err := decoder.Decode(&value); err != nil {
-			return nil, fmt.Errorf("decode outbox row %d: %w", row.ID, err)
+		var value struct {
+			IssueWorkspaceCheck
+			Crit json.RawMessage `json:"crit"`
 		}
-		payload = value
+		err = decoder.Decode(&value)
+		payload, crit = value.IssueWorkspaceCheck, value.Crit
 	case OutboxKindIssueRelease:
-		value := IssueRelease{}
-		if err := decoder.Decode(&value); err != nil {
-			return nil, fmt.Errorf("decode outbox row %d: %w", row.ID, err)
+		var value struct {
+			IssueRelease
+			Crit json.RawMessage `json:"crit"`
 		}
-		payload = value
+		err = decoder.Decode(&value)
+		payload, crit = value.IssueRelease, value.Crit
 	case OutboxKindWorkspaceRemove:
-		value := WorkspaceRemove{}
-		if err := decoder.Decode(&value); err != nil {
-			return nil, fmt.Errorf("decode outbox row %d: %w", row.ID, err)
+		var value struct {
+			WorkspaceRemove
+			Crit json.RawMessage `json:"crit"`
 		}
-		payload = value
+		err = decoder.Decode(&value)
+		payload, crit = value.WorkspaceRemove, value.Crit
 	case OutboxKindRoleMessage:
-		value := RoleMessage{}
-		if err := decoder.Decode(&value); err != nil {
-			return nil, fmt.Errorf("decode outbox row %d: %w", row.ID, err)
+		var value struct {
+			RoleMessage
+			Crit json.RawMessage `json:"crit"`
 		}
-		payload = value
+		err = decoder.Decode(&value)
+		payload, crit = value.RoleMessage, value.Crit
 	case OutboxKindGatedStepsPublish:
-		value := GatedStepsPublish{}
-		if err := decoder.Decode(&value); err != nil {
-			return nil, fmt.Errorf("decode outbox row %d: %w", row.ID, err)
+		var value struct {
+			GatedStepsPublish
+			Crit json.RawMessage `json:"crit"`
 		}
-		payload = value
+		err = decoder.Decode(&value)
+		payload, crit = value.GatedStepsPublish, value.Crit
 	case OutboxKindProjectControllerPublish:
-		value := ProjectControllerPublish{}
-		if err := decoder.Decode(&value); err != nil {
-			return nil, fmt.Errorf("decode outbox row %d: %w", row.ID, err)
+		var value struct {
+			ProjectControllerPublish
+			Crit json.RawMessage `json:"crit"`
 		}
-		payload = value
+		err = decoder.Decode(&value)
+		payload, crit = value.ProjectControllerPublish, value.Crit
 	case OutboxKindDesignGatesPublish:
-		value := DesignGatesPublish{}
-		if err := decoder.Decode(&value); err != nil {
-			return nil, fmt.Errorf("decode outbox row %d: %w", row.ID, err)
+		var value struct {
+			DesignGatesPublish
+			Crit json.RawMessage `json:"crit"`
 		}
-		// A row the release before queued may name its `decisions` step, which the enqueue of this
-		// release refuses; the rest of the set is what Dispatch takes, so the row sends that.
-		value.Gates = slices.DeleteFunc(value.Gates, func(gate DesignGateDocument) bool {
-			return !gate.Step.Valid() // kept for one release: design-gate-rows
-		})
-		payload = value
+		err = decoder.Decode(&value)
+		// The preceding release wrote the removed decisions step.
+		value.Gates = slices.DeleteFunc(value.Gates, func(gate DesignGateDocument) bool { return gate.Step == "decisions" })
+		payload, crit = value.DesignGatesPublish, value.Crit
 	case OutboxKindRoleHoldersPublish:
-		value := RoleHoldersPublish{}
-		if err := decoder.Decode(&value); err != nil {
-			return nil, fmt.Errorf("decode outbox row %d: %w", row.ID, err)
+		var value struct {
+			RoleHoldersPublish
+			Crit json.RawMessage `json:"crit"`
 		}
-		payload = value
+		err = decoder.Decode(&value)
+		payload, crit = value.RoleHoldersPublish, value.Crit
 	case OutboxKindStateChange:
-		value := StateChange{}
-		if err := decoder.Decode(&value); err != nil {
-			return nil, fmt.Errorf("decode outbox row %d: %w", row.ID, err)
+		var value struct {
+			StateChange
+			Crit json.RawMessage `json:"crit"`
 		}
-		payload = value
+		err = decoder.Decode(&value)
+		payload, crit = value.StateChange, value.Crit
 	case OutboxKindStateAdmission:
-		value := StateAdmission{}
-		if err := decoder.Decode(&value); err != nil {
-			return nil, fmt.Errorf("decode outbox row %d: %w", row.ID, err)
+		var value struct {
+			StateAdmission
+			Crit json.RawMessage `json:"crit"`
 		}
-		payload = value
+		err = decoder.Decode(&value)
+		payload, crit = value.StateAdmission, value.Crit
 	case OutboxKindStateBoot:
-		value := StateBoot{}
-		if err := decoder.Decode(&value); err != nil {
-			return nil, fmt.Errorf("decode outbox row %d: %w", row.ID, err)
+		var value struct {
+			StateBoot
+			Crit json.RawMessage `json:"crit"`
 		}
-		payload = value
+		err = decoder.Decode(&value)
+		payload, crit = value.StateBoot, value.Crit
 	case OutboxKindIssueBranch:
-		value := IssueBranch{}
-		if err := decoder.Decode(&value); err != nil {
-			return nil, fmt.Errorf("decode outbox row %d: %w", row.ID, err)
+		var value struct {
+			IssueBranch
+			Crit json.RawMessage `json:"crit"`
 		}
-		payload = value
+		err = decoder.Decode(&value)
+		payload, crit = value.IssueBranch, value.Crit
 	case OutboxKindTaskBranch:
-		value := TaskBranch{}
-		if err := decoder.Decode(&value); err != nil {
-			return nil, fmt.Errorf("decode outbox row %d: %w", row.ID, err)
+		var value struct {
+			TaskBranch
+			Crit json.RawMessage `json:"crit"`
 		}
-		payload = value
+		err = decoder.Decode(&value)
+		payload, crit = value.TaskBranch, value.Crit
 	case OutboxKindCheckWake:
-		value := CheckWakeDue{}
-		if err := decoder.Decode(&value); err != nil {
-			return nil, fmt.Errorf("decode outbox row %d: %w", row.ID, err)
+		var value struct {
+			CheckWakeDue
+			Crit json.RawMessage `json:"crit"`
 		}
-		payload = value
+		err = decoder.Decode(&value)
+		payload, crit = value.CheckWakeDue, value.Crit
 	case OutboxKindCheckLook:
-		value := CheckLook{}
-		if err := decoder.Decode(&value); err != nil {
-			return nil, fmt.Errorf("decode outbox row %d: %w", row.ID, err)
+		var value struct {
+			CheckLook
+			Crit json.RawMessage `json:"crit"`
 		}
-		payload = value
+		err = decoder.Decode(&value)
+		payload, crit = value.CheckLook, value.Crit
 	case OutboxKindCheckBound:
-		value := CheckBound{}
-		if err := decoder.Decode(&value); err != nil {
-			return nil, fmt.Errorf("decode outbox row %d: %w", row.ID, err)
+		var value struct {
+			CheckBound
+			Crit json.RawMessage `json:"crit"`
 		}
-		payload = value
+		err = decoder.Decode(&value)
+		payload, crit = value.CheckBound, value.Crit
 	case OutboxKindRetroBound:
-		value := RetroBound{}
-		if err := decoder.Decode(&value); err != nil {
-			return nil, fmt.Errorf("decode outbox row %d: %w", row.ID, err)
+		var value struct {
+			RetroBound
+			Crit json.RawMessage `json:"crit"`
 		}
-		payload = value
+		err = decoder.Decode(&value)
+		payload, crit = value.RetroBound, value.Crit
 	case OutboxKindPhaseEnded:
-		value := PhaseEnded{}
-		if err := decoder.Decode(&value); err != nil {
-			return nil, fmt.Errorf("decode outbox row %d: %w", row.ID, err)
+		var value struct {
+			PhaseEnded
+			Crit json.RawMessage `json:"crit"`
 		}
-		payload = value
+		err = decoder.Decode(&value)
+		payload, crit = value.PhaseEnded, value.Crit
 	case OutboxKindHookPrompt:
-		value := HookPrompt{}
-		if err := decoder.Decode(&value); err != nil {
-			return nil, fmt.Errorf("decode outbox row %d: %w", row.ID, err)
+		var value struct {
+			HookPrompt
+			Crit json.RawMessage `json:"crit"`
 		}
-		payload = value
+		err = decoder.Decode(&value)
+		payload, crit = value.HookPrompt, value.Crit
 	case OutboxKindCapPrompt:
-		value := CapPrompt{}
-		if err := decoder.Decode(&value); err != nil {
-			return nil, fmt.Errorf("decode outbox row %d: %w", row.ID, err)
+		var value struct {
+			CapPrompt
+			Crit json.RawMessage `json:"crit"`
 		}
-		payload = value
+		err = decoder.Decode(&value)
+		payload, crit = value.CapPrompt, value.Crit
 	case OutboxKindUpdateAsk:
-		value := UpdateAsk{}
-		if err := decoder.Decode(&value); err != nil {
-			return nil, fmt.Errorf("decode outbox row %d: %w", row.ID, err)
+		var value struct {
+			UpdateAsk
+			Crit json.RawMessage `json:"crit"`
 		}
-		payload = value
+		err = decoder.Decode(&value)
+		payload, crit = value.UpdateAsk, value.Crit
 	case OutboxKindMergeQueueRead:
-		value := MergeQueueRead{}
-		if err := decoder.Decode(&value); err != nil {
-			return nil, fmt.Errorf("decode outbox row %d: %w", row.ID, err)
+		var value struct {
+			MergeQueueRead
+			Crit json.RawMessage `json:"crit"`
 		}
-		payload = value
+		err = decoder.Decode(&value)
+		payload, crit = value.MergeQueueRead, value.Crit
 	case OutboxKindMergeQueueRemoval:
-		value := MergeQueueRemoval{}
-		if err := decoder.Decode(&value); err != nil {
-			return nil, fmt.Errorf("decode outbox row %d: %w", row.ID, err)
+		var value struct {
+			MergeQueueRemoval
+			Crit json.RawMessage `json:"crit"`
 		}
-		payload = value
+		err = decoder.Decode(&value)
+		payload, crit = value.MergeQueueRemoval, value.Crit
 	case OutboxKindConflictConfirm:
-		value := ConflictConfirm{}
-		if err := decoder.Decode(&value); err != nil {
-			return nil, fmt.Errorf("decode outbox row %d: %w", row.ID, err)
+		var value struct {
+			ConflictConfirm
+			Crit json.RawMessage `json:"crit"`
 		}
-		payload = value
+		err = decoder.Decode(&value)
+		payload, crit = value.ConflictConfirm, value.Crit
 	case OutboxKindMergeForward:
-		value := MergeForwardMessage{}
-		if err := decoder.Decode(&value); err != nil {
-			return nil, fmt.Errorf("decode outbox row %d: %w", row.ID, err)
+		var value struct {
+			MergeForwardMessage
+			Crit json.RawMessage `json:"crit"`
 		}
-		payload = value
+		err = decoder.Decode(&value)
+		payload, crit = value.MergeForwardMessage, value.Crit
 	case OutboxKindStepRecord:
-		value := StepRecord{}
-		if err := decoder.Decode(&value); err != nil {
-			return nil, fmt.Errorf("decode outbox row %d: %w", row.ID, err)
+		var value struct {
+			StepRecord
+			Crit json.RawMessage `json:"crit"`
 		}
-		payload = value
+		err = decoder.Decode(&value)
+		payload, crit = value.StepRecord, value.Crit
 	case OutboxKindPlanRecord:
-		value := PlanRecord{}
-		if err := decoder.Decode(&value); err != nil {
-			return nil, fmt.Errorf("decode outbox row %d: %w", row.ID, err)
+		var value struct {
+			PlanRecord
+			Crit json.RawMessage `json:"crit"`
 		}
-		payload = value
+		err = decoder.Decode(&value)
+		payload, crit = value.PlanRecord, value.Crit
 	case OutboxKindClaimRelease:
-		value := ClaimRelease{}
-		if err := decoder.Decode(&value); err != nil {
-			return nil, fmt.Errorf("decode outbox row %d: %w", row.ID, err)
+		var value struct {
+			ClaimRelease
+			Crit json.RawMessage `json:"crit"`
 		}
-		payload = value
+		err = decoder.Decode(&value)
+		payload, crit = value.ClaimRelease, value.Crit
 	case OutboxKindCloseRead:
-		value := CloseRead{}
-		if err := decoder.Decode(&value); err != nil {
-			return nil, fmt.Errorf("decode outbox row %d: %w", row.ID, err)
+		var value struct {
+			CloseRead
+			Crit json.RawMessage `json:"crit"`
 		}
-		payload = value
+		err = decoder.Decode(&value)
+		payload, crit = value.CloseRead, value.Crit
 	case OutboxKindCloseWaitPublish:
-		value := CloseWaitPublish{}
-		if err := decoder.Decode(&value); err != nil {
-			return nil, fmt.Errorf("decode outbox row %d: %w", row.ID, err)
+		var value struct {
+			CloseWaitPublish
+			Crit json.RawMessage `json:"crit"`
 		}
-		payload = value
+		err = decoder.Decode(&value)
+		payload, crit = value.CloseWaitPublish, value.Crit
 	case OutboxKindMergeRead:
-		value := MergeRead{}
-		if err := decoder.Decode(&value); err != nil {
-			return nil, fmt.Errorf("decode outbox row %d: %w", row.ID, err)
+		var value struct {
+			MergeRead
+			Crit json.RawMessage `json:"crit"`
 		}
-		payload = value
+		err = decoder.Decode(&value)
+		payload, crit = value.MergeRead, value.Crit
 	case OutboxKindForwardMergeRead:
-		value := ForwardMergeRead{}
-		if err := decoder.Decode(&value); err != nil {
-			return nil, fmt.Errorf("decode outbox row %d: %w", row.ID, err)
+		var value struct {
+			ForwardMergeRead
+			Crit json.RawMessage `json:"crit"`
 		}
-		payload = value
+		err = decoder.Decode(&value)
+		payload, crit = value.ForwardMergeRead, value.Crit
 	case OutboxKindDesignChanges:
-		value := DesignNewsReconcile{}
-		if err := decoder.Decode(&value); err != nil {
-			return nil, fmt.Errorf("decode outbox row %d: %w", row.ID, err)
+		var value struct {
+			DesignNewsReconcile
+			Crit json.RawMessage `json:"crit"`
 		}
-		payload = value
+		err = decoder.Decode(&value)
+		payload, crit = value.DesignNewsReconcile, value.Crit
 	case OutboxKindPullRequestLinkRead:
-		value := PullRequestLinkRead{}
-		if err := decoder.Decode(&value); err != nil {
-			return nil, fmt.Errorf("decode outbox row %d: %w", row.ID, err)
+		var value struct {
+			PullRequestLinkRead
+			Crit json.RawMessage `json:"crit"`
 		}
-		payload = value
+		err = decoder.Decode(&value)
+		payload, crit = value.PullRequestLinkRead, value.Crit
 	case OutboxKindPullRequestBranchRead:
-		value := PullRequestBranchRead{}
-		if err := decoder.Decode(&value); err != nil {
-			return nil, fmt.Errorf("decode outbox row %d: %w", row.ID, err)
+		var value struct {
+			PullRequestBranchRead
+			Crit json.RawMessage `json:"crit"`
 		}
-		payload = value
+		err = decoder.Decode(&value)
+		payload, crit = value.PullRequestBranchRead, value.Crit
 	default:
-		return nil, fmt.Errorf("decode outbox row %d: unknown kind %q", row.ID, row.Kind)
+		return nil, nil, &Unreadable{Why: UnreadableKind, Detail: fmt.Sprintf("unknown kind %q", row.Kind)}
 	}
-	if row.Kind == OutboxKindDispatchMessage {
-		var fields map[string]json.RawMessage
-		if err := json.Unmarshal(row.Payload, &fields); err != nil {
-			return nil, fmt.Errorf("decode outbox row %d: %w", row.ID, err)
-		}
-		if _, ok := fields["body"]; !ok {
-			return nil, fmt.Errorf("decode outbox row %d: payload has no body", row.ID)
+	if err == nil {
+		if trailing := decoder.Decode(&struct{}{}); trailing != io.EOF {
+			if trailing == nil {
+				return nil, nil, &Unreadable{Why: UnreadableShape, Detail: "payload has trailing JSON"}
+			}
+			return nil, nil, &Unreadable{Why: UnreadableShape, Detail: trailing.Error()}
 		}
 	}
-	if err := decoder.Decode(&struct{}{}); err != io.EOF {
-		if err == nil {
-			return nil, fmt.Errorf("decode outbox row %d: payload has trailing JSON", row.ID)
+	// A key encoding/json reads as a field only by case folding refuses the row before any other
+	// shape the payload has; a payload that is not JSON has no keys to compare.
+	if err == nil || json.Valid(row.Payload) {
+		if path := outboxAlias(row.Payload, reflect.TypeOf(payload)); path != "" {
+			return nil, nil, &Unreadable{Why: UnreadableAlias, Detail: fmt.Sprintf("key %s is not the exact name of the field it would set", path)}
 		}
-		return nil, fmt.Errorf("decode outbox row %d: %w", row.ID, err)
 	}
-	return payload, nil
+	if err != nil {
+		return nil, nil, &Unreadable{Why: UnreadableShape, Detail: err.Error()}
+	}
+	if noBody {
+		return nil, nil, &Unreadable{Why: UnreadableShape, Detail: "payload has no body"}
+	}
+	return payload, crit, nil
 }
 
 // validateOutboxPayload refuses a payload no row may carry. issue is the row's key

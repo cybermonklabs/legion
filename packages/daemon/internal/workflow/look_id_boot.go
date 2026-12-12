@@ -143,9 +143,12 @@ func (e *Engine) RepairOpenChecks(ctx context.Context, tx pgx.Tx) (looks, genera
 // look. A claim the store does not hold holds no task, and a key or a role that makes no claim
 // token has no claim, as admission's resumeSlottedWorkers passes one over.
 func (e *Engine) lookTaskGivesAnotherID(ctx context.Context, tx pgx.Tx, issue *record.Issue, check *record.ProductionCheck) (bool, error) {
-	starts, err := e.store.QueuedLookStarts(ctx, tx, issue.Key, check.Role)
+	starts, unreadable, err := e.store.QueuedLookStarts(ctx, tx, issue.Key, check.Role)
 	if err != nil {
 		return false, err
+	}
+	if unreadable {
+		return false, nil
 	}
 	other := false
 	for _, start := range starts {

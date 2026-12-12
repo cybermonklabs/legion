@@ -30,10 +30,10 @@ var statusRowKindsBeforeTheIdentities = []record.StatusRowKind{"ordinary", "pers
 
 // decodedBeforeTheIdentities is the status write the release before this one reads from row, or
 // the error with which it refuses the row: the strict decode of a status row's payload
-// (record.DecodeOutboxPayload, DisallowUnknownFields), and a kind among the ones that release
-// knows (statusRowKindsBeforeTheIdentities).
+// (decodeStrictly), and a kind among the ones that release knows
+// (statusRowKindsBeforeTheIdentities).
 func decodedBeforeTheIdentities(row record.OutboxRow) (record.StatusWrite, error) {
-	payload, err := record.DecodeOutboxPayload(row)
+	payload, err := decodeStrictly(row)
 	if err != nil {
 		return record.StatusWrite{}, err
 	}

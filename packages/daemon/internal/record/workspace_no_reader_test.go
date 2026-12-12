@@ -30,9 +30,9 @@ func TestTheWorkspaceNoReaderNoticeIsTheArchitectsAndTheControllers(t *testing.T
 		if err != nil {
 			t.Fatalf("the %T the daemon writes is refused: %v", payload, err)
 		}
-		decoded, err := DecodeOutboxPayload(row)
-		if err != nil || !reflect.DeepEqual(decoded, payload) {
-			t.Fatalf("the %s row decodes as %+v, %v; want the payload it was written from, %+v", row.Kind, decoded, err, payload)
+		decoded, unreadable := DecodeOutboxPayload(row)
+		if unreadable != nil || !reflect.DeepEqual(decoded, payload) {
+			t.Fatalf("the %s row decodes as %+v, %v; want the payload it was written from, %+v", row.Kind, decoded, unreadable, payload)
 		}
 	}
 }

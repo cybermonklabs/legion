@@ -82,7 +82,7 @@ func TestTheForwardMergeReadMigrationAddsItsIndependentColumnAndItsWayBackRemove
 			if err != nil {
 				return err
 			}
-			if err := records.Enqueue(ctx, tx, row); err != nil {
+			if err := enqueueBeforeLanes(ctx, tx, row); err != nil {
 				return err
 			}
 		}

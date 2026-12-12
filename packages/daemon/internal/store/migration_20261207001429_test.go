@@ -20,6 +20,16 @@ const checkEachMergeRow = `insert into production_checks (issue, project, tree, 
 	values ('LEGION-208', 'LEGION', 'LEGION-208', 'acme/widgets', 42, 'old', '2026-11-28 08:00:00Z', '2026-12-12 08:00:00Z')`
 const checkEachMergeKey = `select pg_get_constraintdef(oid) from pg_constraint where conrelid = 'production_checks'::regclass and contype = 'p'`
 
+// enqueueBeforeLanes queues row as a release before the outbox's lane column wrote it: the
+// columns every schema since the numbered series holds, and none a later migration adds. A test
+// that migrates only to an older version seeds its rows with it, since record's own Enqueue
+// writes the lane that schema does not have.
+func enqueueBeforeLanes(ctx context.Context, tx pgx.Tx, row record.OutboxRow) error {
+	_, err := tx.Exec(ctx, `insert into outbox (kind, issue, payload, attempts, next_at, last_error)
+		values ($1, $2, $3, 0, $4, '')`, string(row.Kind), row.Issue, string(row.Payload), row.NextAt)
+	return err
+}
+
 func TestTheCheckOfTheReleaseBeforeReadsWithGenerationZeroAndNoTask(t *testing.T) {
 	t.Parallel()
 	st := emptyStore(t)
@@ -30,7 +40,7 @@ func TestTheCheckOfTheReleaseBeforeReadsWithGenerationZeroAndNoTask(t *testing.T
 		t.Fatal(err)
 	}
 	if err := Transact(t.Context(), st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-		return record.NewStore().Enqueue(ctx, tx, bound)
+		return enqueueBeforeLanes(ctx, tx, bound)
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -84,7 +94,7 @@ func TestTheWayBackOfTheCheckOfEachMergeRestoresTheKeyByIssue(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := Transact(t.Context(), st.Pool(), func(ctx context.Context, tx pgx.Tx) error { return record.NewStore().Enqueue(ctx, tx, row) }); err != nil {
+		if err := Transact(t.Context(), st.Pool(), func(ctx context.Context, tx pgx.Tx) error { return enqueueBeforeLanes(ctx, tx, row) }); err != nil {
 			t.Fatal(err)
 		}
 	}

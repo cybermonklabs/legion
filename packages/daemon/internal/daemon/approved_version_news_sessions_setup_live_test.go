@@ -456,9 +456,9 @@ func takeStart(ctx context.Context, tx pgx.Tx, issue string, role claim.Role) (r
 	if len(taken) != 1 {
 		return record.SuperviseRequest{}, fmt.Errorf("the daemon's start path queued %d starts of the %s of %s, where it queues one", len(taken), role, issue)
 	}
-	payload, err := record.DecodeOutboxPayload(taken[0])
-	if err != nil {
-		return record.SuperviseRequest{}, err
+	payload, unreadable := record.DecodeOutboxPayload(taken[0])
+	if unreadable != nil {
+		return record.SuperviseRequest{}, fmt.Errorf("decode the start of the %s of %s: %s", role, issue, unreadable)
 	}
 	start, ok := payload.(record.SuperviseRequest)
 	if !ok {

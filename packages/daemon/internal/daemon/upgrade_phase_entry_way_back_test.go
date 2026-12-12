@@ -84,12 +84,12 @@ func headerWayBack(t *testing.T, version int) string {
 //
 // The fourth statement is the strip of this release's own payload keys, and what it leaves is
 // read the same way: every supervise payload still in the outbox is decoded strictly, with
-// DisallowUnknownFields, which is the decoder record.DecodeOutboxPayload builds, against
+// DisallowUnknownFields, the decoder the release an operator comes back to builds, against
 // preEntrySuperviseRequest, the request shape fbe970ee declares. That shape is the stricter of
 // the two, knowing one field fewer than 0b297211's, so a payload it accepts the release an
-// operator comes back to accepts as well. A key the decoder does not know refuses the row, and
-// record.Postgres.RoleRuns decodes every supervise row of the issues an admission pass reads,
-// so one such row would retry for ever and fail every pass of its issue besides.
+// operator comes back to accepts as well. A key that release's decoder does not know refuses the
+// row, and its record.Postgres.RoleRuns decodes every supervise row of the issues an admission
+// pass reads, so one such row would retry for ever and fail every pass of its issue besides.
 //
 // The last seven statements are the re-arm: the six entry columns dropped and this migration's
 // version row deleted. Neither is owed to the older daemon — it reads none of those columns, and

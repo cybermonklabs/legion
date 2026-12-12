@@ -66,7 +66,7 @@ func TestTheFollowedTopicWayBackLeavesStartsTheReleaseBeforeDecodes(t *testing.T
 	// The earlier strict decoder differs for these starts only in which wake kinds it accepts.
 	unknownWake := errors.New("the earlier release does not recognize followed_topic")
 	decodeBefore := func(row record.OutboxRow) (record.SuperviseRequest, error) {
-		payload, err := record.DecodeOutboxPayload(row)
+		payload, err := decodeStrictly(row)
 		if err != nil {
 			return record.SuperviseRequest{}, err
 		}

@@ -437,9 +437,9 @@ func eachSetBack(ctx context.Context, store Store, tx pgx.Tx, key string, each f
 		if row.Issue != key {
 			continue
 		}
-		payload, err := DecodeOutboxPayload(row)
-		if err != nil {
-			return err
+		payload, unreadable := DecodeOutboxPayload(row)
+		if unreadable != nil {
+			continue
 		}
 		if write, ok := payload.(StatusWrite); ok && write.Kind == ReassertStatusRow {
 			each(row.ID, write)

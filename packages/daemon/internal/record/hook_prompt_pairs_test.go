@@ -27,9 +27,9 @@ func TestAHookPromptOfAMoveOfAnyOrderIsWritten(t *testing.T) {
 		if err != nil {
 			t.Fatalf("NewOutboxRow(%s to %s): %v", prompt.From, prompt.To, err)
 		}
-		decoded, err := DecodeOutboxPayload(row)
-		if err != nil {
-			t.Fatalf("DecodeOutboxPayload(%s to %s): %v", prompt.From, prompt.To, err)
+		decoded, unreadable := DecodeOutboxPayload(row)
+		if unreadable != nil {
+			t.Fatalf("DecodeOutboxPayload(%s to %s): %v", prompt.From, prompt.To, unreadable)
 		}
 		if !reflect.DeepEqual(decoded, prompt) {
 			t.Fatalf("the row of a hook prompt of %s to %s decodes to %#v, want %#v", prompt.From, prompt.To, decoded, prompt)
