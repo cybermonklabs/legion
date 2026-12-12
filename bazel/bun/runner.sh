@@ -11,10 +11,11 @@
 # The first two are runfiles paths; `-` runs with no install (no node_modules). The directory is
 # the one, from the root, the command runs in. A command whose first word is `bun` runs the
 # pinned Bun. Options:
-#   --junit               append Bun's JUnit reporter, writing Bazel's $XML_OUTPUT_FILE, to the
-#                         command (one `bun test`, or a `bun run` of a script that is one `bun
-#                         test`: Bun gives the flags to the script's last command), as
-#                         .github/scripts/bun_test_run.py appends it in CI's steps today
+#   --junit               run the native command under bun_test_run.py --bazel-report, which adds
+#                         Bun's JUnit reporter and keeps the report and start/exit sidecars under
+#                         $TEST_UNDECLARED_OUTPUTS_DIR/bun. Copy any report to $XML_OUTPUT_FILE.
+#                         Use the recorded native exit status when present, otherwise the
+#                         recorder's status; independent readers refuse incomplete receipts.
 #   --tmpdir-left-empty   fail when the command leaves anything in its own $TMPDIR
 #   --output-file PATH    keep this file, relative to the command's directory, in Bazel's
 #                         $TEST_UNDECLARED_OUTPUTS_DIR after the command, pass or fail; repeatable
@@ -155,13 +156,25 @@ fi
 
 command=("$@")
 [ "${command[0]}" = bun ] && command[0]=$bun
-if [ "$junit" = true ]; then
-  command+=(--reporter=junit "--reporter-outfile=$XML_OUTPUT_FILE")
-fi
 
 cd "$ws/$directory"
 status=0
-"${command[@]}" || status=$?
+if [ "$junit" = true ]; then
+  if [ "$directory" = "." ]; then
+    receipt="$TEST_UNDECLARED_OUTPUTS_DIR/bun/test.xml"
+  else
+    receipt="$TEST_UNDECLARED_OUTPUTS_DIR/bun/$directory/test.xml"
+  fi
+  PYTHONDONTWRITEBYTECODE=1 python3 "$TEST_SRCDIR/_main/.github/scripts/bun_test_run.py" \
+    --bazel-report "$receipt" native "${command[@]}" || status=$?
+  # Keep the native status; independent readers judge missing or broken receipts.
+  if [ -f "$receipt.exit" ]; then
+    status=$(PYTHONDONTWRITEBYTECODE=1 python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["status"])' "$receipt.exit")
+  fi
+  [ ! -f "$receipt" ] || cp -- "$receipt" "$XML_OUTPUT_FILE"
+else
+  "${command[@]}" || status=$?
+fi
 
 for output_file in "${output_files[@]}"; do
   if [ -z "${TEST_UNDECLARED_OUTPUTS_DIR:-}" ]; then

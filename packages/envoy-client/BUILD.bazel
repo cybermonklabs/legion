@@ -302,6 +302,20 @@ filegroup(
     visibility = ["//visibility:public"],
 )
 
+# Native files the ownership action hashes as source evidence, not another test population.
+filegroup(
+    name = "own_servers_proof_sources",
+    srcs = [
+        "BUILD.bazel",
+        "package.json",
+        "src/__tests__/nats-auth.test.ts",
+        "src/__tests__/session-reply-grant.test.ts",
+        "test/envoy-stack.ts",
+        "test/nats-server.ts",
+    ],
+    visibility = ["//.github/ci/jobs:__pkg__"],
+)
+
 # The Dispatch CLI's entry and its build script, which the plugins' packs bundle.
 filegroup(
     name = "dispatch_cli",

@@ -1,7 +1,7 @@
 # tools/bazelci/testdata
 
-The fixtures of `tools/bazelci/execlog`, `tools/bazelci/bep`, `tools/bazelci/bucket`, `tools/bazelci/cmd/bazel-cache` and `tools/bazelci/cmd/bazel-sweep`, each captured from the real program by `tools/bazelci/cmd/bazel-capture`, or, for GitHub's API (`github/`), read with `gh api`: each answer saved whole, but the compare (`github/compare-main-behind.json`), which `jq` saves without the commits it lists (below).
-No fixture is written by hand: each capture makes its fixture directory anew, so a file written by hand beside a capture's output would go with its next run.
+The real-program capture fixtures of `tools/bazelci/execlog`, `tools/bazelci/bep`, `tools/bazelci/bucket`, `tools/bazelci/cmd/bazel-cache` and `tools/bazelci/cmd/bazel-sweep` are captured by `tools/bazelci/cmd/bazel-capture`, or, for GitHub's API (`github/`), read with `gh api`: each answer saved whole, but the compare (`github/compare-main-behind.json`), which `jq` saves without the commits it lists (below).
+No capture output is written by hand: each capture makes its fixture directory anew, so a file written by hand beside a capture's output would go with its next run.
 Each captured fixture directory holds `command.txt`, the exact commands that made it, setup commands included; the sections below list every command.
 
 ## The workspaces the captures run
@@ -14,6 +14,13 @@ Each captured fixture directory holds `command.txt`, the exact commands that mad
 | `capture-playwright-projects/` | One Playwright spec that needs no browser, in the shape `packages/dispatch/e2e/playwright.config.ts` gives a report: two named projects, `chromium` and `firefox` (of the devices that configuration names), and a `describe` suite inside the spec file's own suite. Its first row fails on its first try in `chromium`, writing its marker, and passes on its retry (`retries: 1`); the others pass, or are skipped. |
 
 These are test data, not packages of the repository's own build.
+
+## The original ownership inventory
+
+`own-servers/own-servers-targets.json` preserves the original 27-target ownership inventory byte for byte (SHA-256 `fe90c1d237f6a5aed6a8e037160b982fdf59de6bba175d6a68e4369773e7ef04`).
+It is a frozen source input, separate from the real-program capture fixtures above.
+Its evidence and cause fields describe that inventory's source, not today's server implementations.
+The frozen `.github/scripts/own-servers-capture.py` reads it through its existing `metadata --expected <path>` option; the capture's SHA-256 remains `f06285a8275b46f0f7b79cb1d50f8cd65fe1f36a54cefc089ee05403abd0b222`.
 
 ## The commands
 

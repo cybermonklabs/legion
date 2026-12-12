@@ -2,6 +2,8 @@ package main
 
 import (
 	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"io"
 	"os"
@@ -818,6 +820,181 @@ fi
 			}
 			if got := selectedPopulation(p); !reflect.DeepEqual(got, want) {
 				t.Fatalf("selected population = %v, want %v", got, want)
+			}
+		})
+	}
+}
+
+func ownershipPilotFixture(t *testing.T) (*shardPlan, *configurations.File) {
+	t.Helper()
+	file := &configurations.File{}
+	for _, caller := range []string{"envoy-client", "text-checks", "tool-fallback", "tool-fallback-arm", "go-notices", "dispatch-two-builds-go"} {
+		architecture, runner, deadline := "x86-64", "ubuntu-24.04", 15
+		flags, runUnder := []string{}, "//bazel/tools:with_tools"
+		if caller == "envoy-client" {
+			architecture, runner, deadline, runUnder = "arm64", "ubuntu-24.04-arm", 10, ""
+		} else if caller == "text-checks" {
+			architecture, runner, flags = "arm64", "ubuntu-24.04-arm", []string{"--test_timeout=900"}
+		}
+		file.Configurations = append(file.Configurations, configurations.Configuration{
+			Name: caller, Architecture: architecture, Execution: "bazel", Command: "test", Flags: flags,
+			StartupFlags: []string{"--host_jvm_args=-Dpilot=a b"}, RunUnder: runUnder,
+			Executor: configurations.Executor{Workflow: ".github/workflows/ci-job-" + caller + ".yaml", Job: caller,
+				Matrix: []map[string]any{{}}, DeadlineMinutes: deadline, Runner: runner},
+			PatternSets: []configurations.PatternSet{{From: caller + "/" + caller, Patterns: []string{"//" + caller + "/..."}}},
+		})
+	}
+	p, err := plan(file, planOptions{head: testHead, base: testBase, event: "workflow_dispatch", mode: "head"},
+		dependencies{query: func(expression string) ([]target, error) {
+			labels := []target{{Label: "//other:unselected_test"}}
+			for caller, wanted := range pilotLabels {
+				if strings.Contains(expression, "//"+caller+"/") {
+					for _, label := range wanted {
+						labels = append(labels, target{Label: label})
+					}
+				}
+			}
+			return labels, nil
+		}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	p.RunID, p.Attempt = "4242", "1"
+	return p, file
+}
+
+func TestPlanOwnershipPilotPrewriteAdmission(t *testing.T) {
+	p, file := ownershipPilotFixture(t)
+	t.Setenv("GITHUB_SHA", testHead)
+	t.Setenv("GITHUB_RUN_ID", "4242")
+	t.Setenv("GITHUB_RUN_ATTEMPT", "1")
+	directory := t.TempDir()
+	event := filepath.Join(directory, "event.json")
+	if err := os.WriteFile(event, []byte(`{"inputs":{}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(directory, "configured-plan", "configured-plan.json")
+	originalOutputs := p.Outputs["raw_bazel_units"]
+	originalEntryCount := len(p.Entries)
+	if err := prepareOwnershipPilot(p, file, path, event); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(path); !os.IsNotExist(err) {
+		t.Fatal("admission published before the normal writer")
+	}
+	if err := writePlan(path, p); err != nil {
+		t.Fatal(err)
+	}
+	got, err := readPlan(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]map[string][]int{"envoy-client": {"envoy-client": {1}}}
+	if !reflect.DeepEqual(got.Requested, want) || got.Outputs["bazel_units"] != `{"envoy-client":{"envoy-client":[1]}}` ||
+		got.Outputs["raw_bazel_units"] != originalOutputs || got.Head != testHead || got.CIBaseSHA != testBase ||
+		got.Event != "workflow_dispatch" || got.RunID != "4242" || got.Attempt != "1" {
+		t.Fatalf("native provenance/projections changed: %+v", got)
+	}
+	for _, key := range []string{"text_checks", "tool_fallback", "go_notices", "dispatch_two_builds_go"} {
+		if got.Outputs[key] != "false" {
+			t.Fatalf("stale caller output %s=%s", key, got.Outputs[key])
+		}
+	}
+	for _, key := range []string{"envoy_client"} {
+		if got.Outputs[key] != "true" {
+			t.Fatalf("admitted caller output %s=%s", key, got.Outputs[key])
+		}
+	}
+	for i, e := range got.Entries {
+		g := e.Groups[0]
+		before := file.Configurations[i]
+		wantFlags := slices.Clone(before.Flags)
+		if e.Selected {
+			wantFlags = append(wantFlags, pilotProofFlags...)
+		}
+		if !slices.Equal(g.Flags, wantFlags) || !slices.Equal(g.StartupFlags, before.StartupFlags) || g.RunUnder != before.RunUnder {
+			t.Fatal("ordered native invocation changed")
+		}
+		body, err := os.ReadFile(filepath.Join(filepath.Dir(path), g.LabelsFile))
+		if err != nil {
+			t.Fatal(err)
+		}
+		sum := sha256.Sum256(body)
+		if hex.EncodeToString(sum[:]) != g.LabelsSHA256 || g.Count != len(g.Labels) ||
+			string(body) != strings.Join(g.Labels, "\n")+strings.Repeat("\n", min(1, len(g.Labels))) {
+			t.Fatal("normal writer digest/count/bytes disagree")
+		}
+		if e.Selected != (len(g.Labels) != 0) || (e.Selected && !slices.Equal(g.Labels, pilotLabels[e.Caller])) {
+			t.Fatal("admission inserted, moved or omitted a label")
+		}
+	}
+	raw, err := readPlan(filepath.Join(directory, "configured-plan-unmasked", "configured-plan.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(raw.Entries) != originalEntryCount || raw.Outputs["bazel_units"] != originalOutputs {
+		t.Fatal("unmasked native provenance was lost")
+	}
+	for i, e := range raw.Entries {
+		if !e.Selected || !slices.Contains(e.Groups[0].Labels, "//other:unselected_test") ||
+			!slices.Equal(e.Groups[0].Flags, file.Configurations[i].Flags) {
+			t.Fatal("raw provenance was masked or instrumented")
+		}
+		admitted := got.Entries[i]
+		e.Selected, e.Groups = admitted.Selected, admitted.Groups
+		if !reflect.DeepEqual(e, admitted) {
+			t.Fatal("admission changed a physical entry's executor identity")
+		}
+	}
+}
+
+func TestPlanOwnershipPilotRefusesChangedSources(t *testing.T) {
+	for _, fault := range []string{"missing-source", "missing-label", "duplicate-label", "moved-label", "copied-label", "duplicate-source", "executor", "runner", "flags", "startup-flags", "run-under", "held-source", "architecture", "workflow", "job", "matrix", "configuration", "command", "unsorted-labels"} {
+		t.Run(fault, func(t *testing.T) {
+			p, file := ownershipPilotFixture(t)
+			switch fault {
+			case "missing-source":
+				p.Entries = p.Entries[1:]
+			case "missing-label":
+				p.Entries[0].Groups[0].Labels = []string{"//other:unselected_test"}
+			case "duplicate-label":
+				p.Entries[0].Groups[0].Labels = append(p.Entries[0].Groups[0].Labels, pilotLabels["envoy-client"][0])
+			case "moved-label":
+				p.Entries[1].Groups[0].Labels = append(p.Entries[1].Groups[0].Labels, pilotLabels["envoy-client"][0])
+				p.Entries[0].Groups[0].Labels = nil
+			case "copied-label":
+				p.Entries[1].Groups[0].Labels = append(p.Entries[1].Groups[0].Labels, pilotLabels["envoy-client"][0])
+			case "duplicate-source":
+				p.Entries = append(p.Entries, p.Entries[0])
+			case "executor":
+				p.Entries[0].DeadlineMinutes++
+			case "runner":
+				file.Configurations[0].Executor.Runner = "ubuntu-24.04"
+			case "flags":
+				p.Entries[0].Groups[0].Flags = []string{"--test_filter=one"}
+			case "startup-flags":
+				p.Entries[0].Groups[0].StartupFlags = []string{"--batch"}
+			case "run-under":
+				p.Entries[0].Groups[0].RunUnder = "//bazel/tools:with_tools"
+			case "held-source":
+				p.Entries[0].Selected = false
+			case "architecture":
+				p.Entries[0].Architecture = "x86-64"
+			case "workflow":
+				p.Entries[0].Workflow = ".github/workflows/ci-job-pi-envoy.yaml"
+			case "job":
+				p.Entries[0].Job = "pi-envoy"
+			case "matrix":
+				p.Entries[0].Matrix = map[string]any{"leg": 1}
+			case "configuration":
+				p.Entries[0].Groups[0].Configuration = "text-checks"
+			case "command":
+				p.Entries[0].Groups[0].Command = "build"
+			case "unsorted-labels":
+				p.Entries[0].Groups[0].Labels = []string{"//z:later", pilotLabels["envoy-client"][0]}
+			}
+			if err := p.admitOwnershipPilot(file); err == nil {
+				t.Fatal("changed original source was admitted")
 			}
 		})
 	}

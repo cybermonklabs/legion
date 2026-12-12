@@ -57,6 +57,25 @@ filegroup(
     visibility = ["//tools/bazelci:__subpackages__"],
 )
 
+# The immutable ownership inventory is raw capture data, not current server documentation.
+# Only the proof action's source holder reads it.
+# keep
+filegroup(
+    name = "own_servers_manifest",
+    srcs = ["bazelci/testdata/own-servers/own-servers-targets.json"],
+    visibility = ["//.github/ci/jobs:__pkg__"],
+)
+
+# The Client ownership context hashes every changed source, including these inventory declarations.
+# keep
+exports_files(
+    [
+        "BUILD.bazel",
+        "bazelci/testdata/README.md",
+    ],
+    visibility = ["//.github/ci/jobs:__pkg__"],
+)
+
 # The all_files of every package under this directory, for the tests that read the whole tree:
 # bazel/tree-aggregates.sh writes the list, and the tree-aggregates-complete case of
 # .github/scripts/ci-bazel-jobs.test.sh holds it to the packages under this directory.

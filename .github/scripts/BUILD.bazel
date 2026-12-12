@@ -1384,3 +1384,38 @@ filegroup(
     srcs = glob(["**"]),
     visibility = ["//visibility:public"],
 )
+
+# The common action literally names this invocation hook, even outside the Client scratch leg.
+exports_files(
+    ["pi-ownership-invocation.py"],
+    visibility = ["//.github/ci/jobs:__pkg__"],
+)
+
+# The Client scratch leg's scripts and dynamic source reads. context() hashes the complete
+# source diff, including this BUILD file and the protocol test, without running that test.
+filegroup(
+    name = "own_servers_proof_sources",
+    srcs = [
+        ":own_servers_bun_receipts",
+        "BUILD.bazel",
+        "own-servers-capture.py",
+        "pi-ownership-bazel.sh",
+        "pi-ownership-canary.py",
+        "pi-ownership-invocation.py",
+        "pi-ownership-pilot.py",
+        "pi-ownership-pilot.sh",
+        "pi-ownership-protocol.test.py",
+        "pi-ownership-receipts.py",
+    ],
+    visibility = ["//.github/ci/jobs:__pkg__"],
+)
+
+# Scratch capture data only; native Bun cases and their command remain unchanged.
+filegroup(
+    name = "own_servers_bun_receipts",
+    srcs = [
+        "bun_test_record.py",
+        "bun_test_run.py",
+    ],
+    visibility = ["//visibility:public"],
+)

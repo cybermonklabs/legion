@@ -53,6 +53,7 @@ filegroup(
         "//.github/actions/bazel-test:all_files",
         "//.github/scripts:ci-ok-classes.jq",
         "//.github/scripts:ci_ok_classes.py",
+        "//.github/scripts:pi-ownership-invocation.py",
         "//.github/scripts:workflow_conditions.py",
         "//.github/scripts:workflow_expressions.py",
         "//bazel:bazel_patterns.py",
@@ -740,13 +741,36 @@ job_steps_test(
 )
 
 # envoy-client: .github/workflows/ci-job-envoy-client.yaml.
+# The scratch proof's reads and complete source-diff hashes belong to this Client caller alone.
+# context() hashes changed BUILD files and the protocol test too; the literal-path walk misses them.
 job_steps_test(
     name = "envoy-client_steps",
     data = [
+        "BUILD.bazel",
         ":action_bazel_test",
         ":action_ci_ok_report",
         ":action_setup_bazel",
+        "//:.github/workflows/ci.yaml",
         "//:.github/workflows/ci-job-envoy-client.yaml",
+        "//.github/scripts:own_servers_proof_sources",
+        "//.github/scripts:pi-legion-runtime-inputs.sh",
+        "//bazel:BUILD.bazel",
+        "//bazel:coverage-list.py",
+        "//bazel/bun:BUILD.bazel",
+        "//bazel/bun:defs.bzl",
+        "//bazel/bun:runner.sh",
+        "//packages/daemon:go.mod",
+        "//packages/dispatch:BUILD.bazel",
+        "//packages/dispatch:e2e/playwright.config.ts",
+        "//packages/envoy-client:own_servers_proof_sources",
+        "//packages/envoy/internal/testnats/cmd/natsd:BUILD.bazel",
+        "//packages/pi-legion:scripts/skill-scenarios/rig.sh",
+        "//packages/pi-legion:scripts/skill-scenarios/rig-world.json",
+        "//scripts:e2e/stage1-skeleton.sh",
+        "//scripts/e2e/lib:process-tree.sh",
+        "//tools:BUILD.bazel",
+        "//tools:bazelci/testdata/README.md",
+        "//tools:own_servers_manifest",
     ],
 )
 

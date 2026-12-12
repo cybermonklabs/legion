@@ -39,3 +39,10 @@ go_test(
         "@com_github_stretchr_testify//require",
     ],
 )
+
+# The ownership action records this declaration with the native executable's cquery/digest.
+# keep
+exports_files(
+    ["BUILD.bazel"],
+    visibility = ["//.github/ci/jobs:__pkg__"],
+)

@@ -91,7 +91,8 @@ def _runner_test(name, command, data, install, directory, junit, before, tmpdir_
         srcs = ["//bazel/bun:runner.sh"],
         # A file a target names twice (a package glob and a shared list both holding it) is
         # named once: Bazel refuses a label given twice in one attribute.
-        data = {label: None for label in data + _PINS + (_INSTALL if install else [])}.keys(),
+        # Only JUnit targets need the scratch receipt recorder.
+        data = {label: None for label in data + _PINS + (["//.github/scripts:own_servers_bun_receipts"] if junit else []) + (_INSTALL if install else [])}.keys(),
         args = [
             "$(rlocationpath @bun//:bun)",
             "$(rlocationpath @bun_deps//:package.json)" if install else "-",
