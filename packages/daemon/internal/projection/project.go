@@ -408,10 +408,11 @@ func Project(ctx context.Context, in Inputs) (api.State, error) {
 		// which is present only while it is in awaiting_person.
 		entry.putListed(&view, claimViews)
 		tasks := tasksOf[issue.Key]
-		// The implementer's view shows the counts of the task its phase row names. A row
-		// from before task identity still shows the plan's counts when there is one task.
+		// The implementer's view shows the counts of the task its row now stands for (countedTask):
+		// the task its row names, or the task of the run that chose its row of no step. A row no
+		// task is proven for keeps its own counts, which putListed put on the view.
 		if shown, live := entry.workers[claim.RoleImplementer]; live && shown.row != nil {
-			if planned := countedTask(tasks, shown.row.StepTask); planned != nil {
+			if planned := countedTask(issue, tasks, shown); planned != nil {
 				worker := view.Workers[claim.RoleImplementer]
 				worker.Pass, worker.Rounds, worker.BackwardMoves = planned.Counts.Pass, planned.Counts.Rounds, planned.Counts.BackwardMoves
 				view.Workers[claim.RoleImplementer] = worker
@@ -527,11 +528,10 @@ func Project(ctx context.Context, in Inputs) (api.State, error) {
 		// newest open pull request of its set (issuePullRequest), served with the decision of its
 		// own review round (reviewerOn): the plugin reads it as the task's own, and its exception
 		// for a branch GitHub deleted once that pull request merged holds only where it is merged
-		// (packages/pi-shared/src/handoff-record.ts). What the review round waits on from GitHub is
-		// that of the newest open pull request of the set, else of the merge (issuePullRequest).
-		// Each pull request of the set is served under `pullRequests`, each with the decision of
-		// its own review round (reviewerOn). Each task of a plan serves its own pull request with
-		// the decision of its own latest review round (taskView, reviewerOfTask).
+		// (packages/pi-shared/src/handoff-record.ts). Each pull request of the set is served under
+		// `pullRequests`, each with the decision of its own review round (reviewerOn). Each task of
+		// a plan serves its own pull request with the decision of its own latest review round
+		// (taskView, reviewerOfTask).
 		prs := pullRequests[issue.Key]
 		merge, set := prs.Merge, prs.Set
 		pr := issuePullRequest(set, merge)
@@ -548,19 +548,23 @@ func Project(ctx context.Context, in Inputs) (api.State, error) {
 		}
 		view.PullRequest = pullRequestView(own, reviewerOn(reviewer, own, merge))
 		view.PullRequests = setPullRequestViews(set, reviewer, merge)
-		// The issue of a plan of several tasks stands in no phase of one of them, so the wait its
-		// review round serves is the merging task's, read where that task stands (taskView); an
-		// issue of one task or of none serves the wait of the phase it stands in.
-		if len(tasks) <= 1 {
+		// The wait the issue's review round serves (api.Issue.MergeWait). An issue with plan rows,
+		// whatever their count, serves its merging task's (record.StoredPlan.MergingTask, the one
+		// task no task needs), read where that task stands and on that task's own pull request
+		// (taskView), and nil where that task's view holds none or the plan names no task that
+		// merges. The task is found by its id, never by a pull request's number: the merge the
+		// record ranks for the task need not be the pull request the task's run works on. An issue
+		// with no plan rows serves the wait of the phase it stands in, on the newest open pull
+		// request of its set, else on its merge (issuePullRequest).
+		if len(tasks) == 0 {
 			view.MergeWait = mergeWaitView(issue, reviewerOn(reviewer, pr, merge), pr)
-		}
-		if len(tasks) > 0 {
+		} else {
+			merging, merges := (&record.StoredPlan{Tasks: tasks}).MergingTask()
 			view.Tasks = make([]api.TaskView, len(tasks))
 			for i := range tasks {
 				task := &tasks[i]
-				taskPR := prs.Tasks[task.Task]
-				view.Tasks[i] = taskView(&issue, task, acts[issue.Key][task.Task], taskPR, rows, entriesByIssue[issue.Key])
-				if len(tasks) > 1 && taskPR != nil && merge != nil && taskPR.Number == merge.Number && strings.EqualFold(taskPR.Repo, merge.Repo) {
+				view.Tasks[i] = taskView(&issue, task, acts[issue.Key][task.Task], prs.Tasks[task.Task], rows, entriesByIssue[issue.Key])
+				if merges && task.Task == merging {
 					view.MergeWait = view.Tasks[i].MergeWait
 				}
 			}
@@ -892,10 +896,14 @@ type listedIssue struct {
 
 // shownWorker is the claim one role of an issue's `workers` shows, and the phases row the claim was
 // found through, which the full view reads the role's counts from; row is nil for a claim shown
-// without one.
+// without one. task is the task of the run whose entry chose that row (record.RoleRowNowRun), and
+// ran says a run chose it: a row the rows' own entries chose, the architect's own row and a claim
+// shown with no row have no such run.
 type shownWorker struct {
 	claim *supervise.Claim
 	row   *record.PhaseRow
+	task  record.TaskID
+	ran   bool
 }
 
 // byIssue is runs grouped by their issue, each issue's runs in the order runs holds them, so a
@@ -948,11 +956,15 @@ func listIssues(issues []record.Issue, phases map[string][]record.PhaseRow, entr
 		rows := phases[issue.Key]
 		runs := entryRuns[issue.Key]
 		for _, role := range record.IssueRoles(rows) {
+			// The row now and the run that chose it, from the one selection (record.RoleRowNowRun):
+			// the run's task is the task a row of no step it chose stands for (countedTask).
 			var now record.PhaseRow
+			var chose record.Run
+			var ran bool
 			if role == claim.RoleArchitect {
 				now = record.ArchitectRow(rows)
 			} else {
-				now = record.RoleRowNow(rows, runs, issue.Key, role)
+				now, chose, ran = record.RoleRowNowRun(rows, runs, issue.Key, role)
 			}
 			at := slices.IndexFunc(rows, func(row record.PhaseRow) bool {
 				return row.Role == role && row.StepTask == now.StepTask && row.StepPlace == now.StepPlace
@@ -988,7 +1000,7 @@ func listIssues(issues []record.Issue, phases map[string][]record.PhaseRow, entr
 				entry.architect = shown
 				continue
 			}
-			entry.showWorker(role, shownWorker{claim: shown, row: row})
+			entry.showWorker(role, shownWorker{claim: shown, row: row, task: chose.Ref.Task(), ran: ran})
 		}
 		listed[issue.Key] = entry
 	}
@@ -1313,12 +1325,13 @@ func checkView(check record.ProductionCheck) api.CheckView {
 	return view
 }
 
-// mergeWaitView is what the review round of pr, the newest open pull request of the issue's set
-// else its merge (issuePullRequest), waits on from GitHub (api.MergeWaitView), nil for a round that
-// waits on nothing there; reviewer is the reviewer's row as it bears on pr (reviewerOn). The rule is
-// classify.RoundWaitsOnMergeState, the one the engine reads to decide whether this round waits on
-// a read of GitHub (workflow's reviewRound and mergeStateOwed), so the view carries the object for
-// exactly the rounds the daemon is reading for.
+// mergeWaitView is what the review round of pr waits on from GitHub (api.MergeWaitView), issue
+// standing in the round's phase, nil for a round that waits on nothing there: pr is a task's own
+// pull request (taskView), and for an issue with no plan rows the newest open pull request of its
+// set else its merge (issuePullRequest); reviewer is the reviewer's row as it bears on pr
+// (reviewerOfTask, reviewerOn). The rule is classify.RoundWaitsOnMergeState, the one the engine
+// reads to decide whether this round waits on a read of GitHub (workflow's reviewRound and
+// mergeStateOwed), so the view carries the object for exactly the rounds the daemon is reading for.
 // The daemon also reads on a head move or a base push for an active pull request, to find a
 // conflict. Those reads put no wait on the view. The rule holds only for an open pull request, so
 // a record of a closed or merged one carries no wait here, and not for a head the record holds in
@@ -1355,17 +1368,25 @@ func mergeWaitView(issue record.Issue, reviewer record.PhaseRow, pr *record.Pull
 	return view
 }
 
-// countedTask is the task of tasks whose step id names, the task a phases row runs a step of
-// (record.PhaseRow.StepTask); a row that names no task stands for the one task of a plan of one.
-// nil where no task is such.
-func countedTask(tasks []record.PlanTask, id string) *record.PlanTask {
-	for i := range tasks {
-		if tasks[i].Task == id {
-			return &tasks[i]
-		}
+// countedTask is the task of tasks, issue's plan rows at its generation, whose counts the
+// implementer's view shows, worker being the implementer's claim as listIssues found it through its
+// row now: the task that row runs a step of (record.PhaseRow.StepTask), where it names one; and for
+// its row of no step, a row a new generation folded or a release before wrote, the task of the run
+// whose entry chose that row (record.RoleRowNowRun), matched by issue, generation and id. nil where
+// neither proves a task of tasks: a row the rows' own entries chose has no such run, and a run of
+// an earlier generation is of another task whatever its id, and the count of tasks proves nothing,
+// so the view keeps the row's own counts.
+func countedTask(issue record.Issue, tasks []record.PlanTask, worker shownWorker) *record.PlanTask {
+	named, chose := worker.row.StepTask, worker.task
+	if named == "" && (!worker.ran || chose.Issue() != issue.Key || chose.Generation() != issue.Generation) {
+		return nil
 	}
-	if len(tasks) == 1 && id == "" {
-		return &tasks[0]
+	for i := range tasks {
+		task := &tasks[i]
+		if named != "" && task.Task == named ||
+			named == "" && task.Issue == chose.Issue() && task.Generation == chose.Generation() && task.Task == chose.String() {
+			return task
+		}
 	}
 	return nil
 }
@@ -1453,12 +1474,12 @@ func pullRequestView(pr *record.PullRequest, reviewer record.PhaseRow) *api.Pull
 	return view
 }
 
-// issuePullRequest is the pull request whose review round's wait on GitHub an issue serves
-// (api.Issue.MergeWait), and the one it serves as its own (api.Issue.PullRequest) where it has no
-// merge: of set, its set of pull requests, the newest open one, the one GitHub changed last
-// (record.PullRequest.ChangedAfter: the later HeadUpdatedAt, a pull request with none the oldest,
-// then the higher number); where none of set is open, merge, the issue's merge; nil for neither.
-// An issue with a merge serves that merge as its own, open or merged.
+// issuePullRequest is the pull request whose review round's wait on GitHub an issue with no plan
+// rows serves (api.Issue.MergeWait), and the one an issue serves as its own (api.Issue.PullRequest)
+// where it has no merge: of set, its set of pull requests, the newest open one, the one GitHub
+// changed last (record.PullRequest.ChangedAfter: the later HeadUpdatedAt, a pull request with none
+// the oldest, then the higher number); where none of set is open, merge, the issue's merge; nil
+// for neither. An issue with a merge serves that merge as its own, open or merged.
 func issuePullRequest(set []record.PullRequest, merge *record.PullRequest) *record.PullRequest {
 	var newest *record.PullRequest
 	for at := range set {

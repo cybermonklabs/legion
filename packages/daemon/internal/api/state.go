@@ -993,9 +993,11 @@ type Issue struct {
 	Check *CheckView `json:"check,omitempty"`
 	// ProductionChecks lists all open checks, oldest first.
 	ProductionChecks []CheckView `json:"productionChecks,omitempty"`
-	// MergeWait is what the review round of the newest open pull request of the issue's set, else
-	// of its merge, waits on from GitHub, present only while it waits on GitHub's merge state for
-	// that pull request's head and absent for every other round (MergeWaitView).
+	// MergeWait is what the issue's review round waits on from GitHub, present only while it waits
+	// on GitHub's merge state for that pull request's head and absent for every other round
+	// (MergeWaitView): for an issue with plan rows, the wait of its merging task on that task's own
+	// pull request (TaskView.MergeWait); for an issue with none, that of the newest open pull
+	// request of its set, else of its merge.
 	MergeWait *MergeWaitView `json:"mergeWait,omitempty"`
 	// MemoryGroup is the memory group of the issue's tree, read off the assignment of the
 	// experiment named `memory`, whichever spelling declared it (config.Project.ExperimentsDeclared),

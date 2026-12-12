@@ -3,6 +3,7 @@ package projection
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"reflect"
 	"testing"
 	"time"
@@ -16,6 +17,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
@@ -156,5 +158,451 @@ func mustTaskWrite(t *testing.T, err error) {
 	t.Helper()
 	if err != nil {
 		t.Fatal(err)
+	}
+}
+
+// stepAt is the place of a task's step at position, from 1 (record.PlaceStep).
+func stepAt(position int) record.TaskPlace {
+	return record.TaskPlace{Kind: record.PlaceStep, Position: position}
+}
+
+// taskIssue is the record of the issue key of the project LEGION at generation, in tree, on
+// acme/widgets.
+func taskIssue(key, tree string, generation uint64) record.Issue {
+	return record.Issue{Key: key, Tree: tree, Project: "LEGION", Title: "Serve the task's own facts", Generation: generation,
+		Status: "in_progress", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets"}
+}
+
+// putTaskPlan writes version 1 of the plan of issue at its generation, given by its architect at
+// at: tasks, each with the steps of line, the role of each step in order.
+func putTaskPlan(t *testing.T, tx pgx.Tx, records record.Store, issue record.Issue, at time.Time, line []claim.Role, tasks ...record.PlanTask) {
+	t.Helper()
+	version := record.PlanVersion{Issue: issue.Key, Generation: issue.Generation, Version: 1, ArtifactID: "artifact-plan-" + issue.Key,
+		Source: record.PlanSourceOwner, GivenBy: realToken(issue.Key, claim.RoleArchitect), GivenAt: at}
+	var steps []record.PlanStep
+	for i := range tasks {
+		task := &tasks[i]
+		task.Issue, task.Generation, task.PlanVersion, task.BlockText = issue.Key, issue.Generation, 1, "Do "+task.Task+"."
+		for place, role := range line {
+			steps = append(steps, record.PlanStep{Issue: issue.Key, Generation: issue.Generation, Task: task.Task, Position: place + 1,
+				Role: string(role), Type: stepType(role)})
+		}
+	}
+	mustTaskWrite(t, records.PutPlan(t.Context(), tx, version, tasks, steps))
+}
+
+// startStepRun starts the run of step position of task of the plan of key at generation under
+// token, raising entry on it as a phase worker's start raises its entry (record.RunEntry,
+// workflow's enter), and answers the run as the store wrote it (record.Store.StartRun).
+func startStepRun(t *testing.T, tx pgx.Tx, records record.Store, key string, generation uint64, task string, position int,
+	token claim.Token, entry int64, at time.Time,
+) record.Run {
+	t.Helper()
+	place := stepAt(position)
+	run, err := records.StartRun(t.Context(), tx, storedTaskID(t, tx, records, key, generation, task), place, record.RunStart{
+		Claim: token, StartedAt: at, Entry: record.RunEntry{Entry: entry},
+		Record: func(record.StepRef) record.StepRecord {
+			return record.StepRecord{Task: task, Step: position, Kind: place.Kind, Agent: string(token), Generation: generation, StartedAt: &at}
+		},
+	})
+	mustTaskWrite(t, err)
+	return run
+}
+
+// noForget is the forget a clear of a generation is handed (record.KeptForget) for issues that keep
+// no decision and queue no changes request: it has nothing to delete.
+func noForget(context.Context, pgx.Tx, string, record.KeptDecisions, []record.QueuedChanges) error {
+	return nil
+}
+
+// openTaskPullRequest is the open pull request number of key from branch onto base at head, whose
+// merge state GitHub answered state.
+func openTaskPullRequest(key, branch, base string, number int, head string, state record.MergeState) record.PullRequest {
+	return record.PullRequest{Issue: key, Repo: "acme/widgets", Number: number, Branch: branch, Base: base, HeadSHA: head,
+		State: record.PullRequestOpen, MergeState: state, Generation: 1}
+}
+
+// seedRunOwnedAndRanked writes, for task of key at generation 1, which stands at its reviewer's
+// step 2, the premise of record's TestTheProjectionReadsTheTaskPullRequestItsEndedRunNames: #41,
+// onto a base of its own, is the one pull request of the task's branch when the reviewer's run of
+// that step starts, so that run names it (record.Run.PullRequest); the run ends; then #42 opens
+// from the branch onto the default branch, which the ranking of the task's own pull request
+// prefers (record.Store.PullRequestOfTask), so the record ranks it as the merge where the task
+// merges. Both stand at head, which the reviewer's row of that step approved. runOwned and ranked
+// are the merge states GitHub answered for #41 and #42.
+func seedRunOwnedAndRanked(t *testing.T, tx pgx.Tx, records record.Store, key, task, head string, runOwned, ranked record.MergeState, at time.Time) {
+	t.Helper()
+	ctx := t.Context()
+	branch, err := records.AssignTaskBranch(ctx, tx, storedTaskID(t, tx, records, key, 1, task))
+	mustTaskWrite(t, err)
+	reviewer := realToken(key, claim.RoleReviewer)
+	mustTaskWrite(t, records.PutPullRequest(ctx, tx, openTaskPullRequest(key, branch, "feature/widget", 41, head, runOwned)))
+	run := startStepRun(t, tx, records, key, 1, task, 2, reviewer, 1, at)
+	_, _, err = records.EndRun(ctx, tx, run.Ref, "")
+	mustTaskWrite(t, err)
+	mustTaskWrite(t, records.PutPullRequest(ctx, tx, openTaskPullRequest(key, branch, "main", 42, head, ranked)))
+	mustTaskWrite(t, records.PutPhase(ctx, tx, record.PhaseRow{Issue: key, Role: claim.RoleReviewer, Claim: reviewer,
+		Decision: &record.ReviewDecision{State: "approved", Body: "ship it", Head: head}, StepTask: task, StepPlace: 2}))
+}
+
+// requireRankedAndRunOwned fails t unless the store's read for the state ranks #42 as key's merge,
+// task's own, and serves #41 as task's own pull request (record.Store.ProjectionPullRequests): the
+// premise that the two part.
+func requireRankedAndRunOwned(t *testing.T, tx pgx.Tx, records record.Store, key, task string) {
+	t.Helper()
+	projected, err := records.ProjectionPullRequests(t.Context(), tx, []string{key})
+	mustTaskWrite(t, err)
+	merge, own := projected[key].Merge, projected[key].Tasks[task]
+	if merge == nil || merge.Number != 42 || merge.Task != task || own == nil || own.Number != 41 {
+		t.Fatalf("%s's merge = %+v and task %s's own pull request = %+v, want #42 ranked for task %s and #41, which its run names: the premise of the case",
+			key, merge, task, own, task)
+	}
+}
+
+// An issue whose plan holds one task serves that task's merge wait (api.Issue.MergeWait): the wait
+// its task's view reads where the task stands, on the pull request the task's run names (taskView),
+// and none where that view holds none. The task's own pull request and the issue's merge part here
+// as record's TestTheProjectionReadsTheTaskPullRequestItsEndedRunNames parts them
+// (seedRunOwnedAndRanked): task a's own is #41, and the issue's merge, and the newest open pull
+// request of its set, is #42. One approval stands on the head both carry. LEGION-401's #41 is
+// clean, which ends its task's round, and its #42 is blocked: it serves no wait. LEGION-402's are
+// the other way round: it serves the wait on #41.
+//
+// The fault it catches is an issue of one task served the wait of the phase it stands in, on the
+// newest open pull request of its set, as the plan's count of tasks chose before: LEGION-401 would
+// serve #42's blocked wait, and LEGION-402 none.
+func TestAnIssueOfOneTaskServesItsTasksMergeWait(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	st := testpg.CloneStore(t, "legion_projection_test")
+	records := record.NewStore()
+	now := time.Date(2026, 12, 12, 9, 0, 0, 0, time.UTC)
+	cases := []struct {
+		key              string
+		runOwned, ranked record.MergeState
+		want             *api.MergeWaitView
+	}{
+		{"LEGION-401", record.MergeStateClean, record.MergeStateBlocked, nil},
+		{"LEGION-402", record.MergeStateBlocked, record.MergeStateClean, &api.MergeWaitView{WaitsOn: "h1", MergeState: "blocked"}},
+	}
+	if err := store.Transact(ctx, st.Pool(), func(_ context.Context, tx pgx.Tx) error {
+		for _, tc := range cases {
+			issue := taskIssue(tc.key, tc.key, 1)
+			mustTaskWrite(t, records.PutIssue(ctx, tx, issue))
+			putTaskPlan(t, tx, records, issue, now, []claim.Role{claim.RoleImplementer, claim.RoleReviewer},
+				record.PlanTask{Task: "a", Merges: true, State: record.TaskRunning, Place: stepAt(2)})
+			seedRunOwnedAndRanked(t, tx, records, tc.key, "a", "h1", tc.runOwned, tc.ranked, now)
+			if _, err := recordtest.SeedAt(ctx, tx, records, issue, phase.Reviewing); err != nil {
+				return err
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	var state api.State
+	if err := store.Transact(ctx, st.Pool(), func(_ context.Context, tx pgx.Tx) error {
+		for _, tc := range cases {
+			requireRankedAndRunOwned(t, tx, records, tc.key, "a")
+		}
+		var err error
+		state, err = Project(ctx, Inputs{Tx: tx, Store: records, Project: "LEGION", Now: now.Add(time.Hour)})
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range cases {
+		view := state.Issues[tc.key]
+		if len(view.Tasks) != 1 || !reflect.DeepEqual(view.Tasks[0].MergeWait, tc.want) {
+			t.Fatalf("%s serves tasks %+v, want task a alone, waiting on %+v", tc.key, view.Tasks, tc.want)
+		}
+		if !reflect.DeepEqual(view.MergeWait, tc.want) {
+			t.Errorf("%s serves the merge wait %+v, want its one task's, %+v", tc.key, view.MergeWait, tc.want)
+		}
+	}
+}
+
+// An issue whose plan holds several tasks serves the merge wait of its merging task, the one task
+// no task needs (record.StoredPlan.MergingTask), found by its id. LEGION-403's task m merges and
+// stands at its reviewer's step once task a's work is done. Its own pull request and the issue's
+// merge part (seedRunOwnedAndRanked): m's reviewer's run named #41, which is blocked under the
+// approval of its head, and the record ranks #42, which is clean, as the merge. The issue serves
+// m's wait on #41.
+//
+// The fault it catches is the merging task found by the number of its own pull request, compared
+// with the issue's ranked merge: #41 is not #42, so the issue would serve no wait.
+func TestAnIssueOfSeveralTasksServesItsMergingTasksMergeWait(t *testing.T) {
+	t.Parallel()
+	const key = "LEGION-403"
+	ctx := t.Context()
+	st := testpg.CloneStore(t, "legion_projection_test")
+	records := record.NewStore()
+	now := time.Date(2026, 12, 12, 9, 0, 0, 0, time.UTC)
+	if err := store.Transact(ctx, st.Pool(), func(_ context.Context, tx pgx.Tx) error {
+		issue := taskIssue(key, key, 1)
+		mustTaskWrite(t, records.PutIssue(ctx, tx, issue))
+		putTaskPlan(t, tx, records, issue, now, []claim.Role{claim.RoleImplementer, claim.RoleReviewer},
+			record.PlanTask{Task: "a", State: record.TaskDone, Place: stepAt(2)},
+			record.PlanTask{Task: "m", Needs: []string{"a"}, Merges: true, State: record.TaskRunning, Place: stepAt(2)})
+		seedRunOwnedAndRanked(t, tx, records, key, "m", "hm", record.MergeStateBlocked, record.MergeStateClean, now)
+		_, err := recordtest.SeedAt(ctx, tx, records, issue, phase.Reviewing)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	var state api.State
+	if err := store.Transact(ctx, st.Pool(), func(_ context.Context, tx pgx.Tx) error {
+		requireRankedAndRunOwned(t, tx, records, key, "m")
+		var err error
+		state, err = Project(ctx, Inputs{Tx: tx, Store: records, Project: "LEGION", Now: now.Add(time.Hour)})
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	want := &api.MergeWaitView{WaitsOn: "hm", MergeState: "blocked"}
+	view := state.Issues[key]
+	if len(view.Tasks) != 2 || view.Tasks[1].ID != "m" || !reflect.DeepEqual(view.Tasks[1].MergeWait, want) {
+		t.Fatalf("%s serves tasks %+v, want a and then m, m waiting on %+v", key, view.Tasks, want)
+	}
+	if !reflect.DeepEqual(view.MergeWait, want) {
+		t.Errorf("%s serves the merge wait %+v, want its merging task m's, %+v", key, view.MergeWait, want)
+	}
+}
+
+// shownCounts is what the implementer's view of an issue counts (api.PhaseView's Pass, Rounds and
+// BackwardMoves), as a row or a task holds those counts.
+type shownCounts struct {
+	pass, rounds int
+	moves        map[string]int
+}
+
+func rowCounts(row record.PhaseRow) shownCounts {
+	return shownCounts{pass: row.Pass, rounds: row.Rounds, moves: row.BackwardMoves}
+}
+
+func taskCounts(counts record.ReturnCounts) shownCounts {
+	return shownCounts{pass: counts.Pass, rounds: counts.Rounds, moves: counts.BackwardMoves}
+}
+
+// implementerRead is what one read of the store holds of the implementer of an issue: what the
+// state's view of it counts (Project, with the implementer's claim live), the implementer's
+// phases rows, its runs whose starts raised an entry (record.Store.EntryRuns), and the counts the
+// plan in force keeps on one task (record.Store.ReturnCounts).
+type implementerRead struct {
+	shown shownCounts
+	rows  []record.PhaseRow
+	runs  []record.Run
+	task  record.ReturnCounts
+}
+
+// readImplementer reads, in one transaction of st, what implementerRead holds of key's
+// implementer, the counts being those of task of key's plan at generation, and the state projected
+// at now.
+func readImplementer(t *testing.T, st *store.Store, records record.Store, key string, generation uint64, task string, now time.Time) implementerRead {
+	t.Helper()
+	ctx := t.Context()
+	implementer := realToken(key, claim.RoleImplementer)
+	var read implementerRead
+	if err := store.Transact(ctx, st.Pool(), func(_ context.Context, tx pgx.Tx) error {
+		rows, err := records.Phases(ctx, tx, key)
+		if err != nil {
+			return err
+		}
+		for _, row := range rows {
+			if row.Role == claim.RoleImplementer {
+				read.rows = append(read.rows, row)
+			}
+		}
+		runs, err := records.EntryRuns(ctx, tx, []string{key})
+		if err != nil {
+			return err
+		}
+		for _, run := range runs {
+			if run.Role == claim.RoleImplementer {
+				read.runs = append(read.runs, run)
+			}
+		}
+		if read.task, err = records.ReturnCounts(ctx, tx, key, generation, task); err != nil {
+			return err
+		}
+		state, err := Project(ctx, Inputs{Tx: tx, Store: records, Project: "LEGION", Now: now, Claims: []supervise.Claim{
+			{Token: implementer, Issue: key, Role: claim.RoleImplementer, State: supervise.StateIdle, Session: "ses_" + key},
+		}})
+		if err != nil {
+			return err
+		}
+		worker, shown := state.Issues[key].Workers[claim.RoleImplementer]
+		if !shown {
+			return fmt.Errorf("%s's view shows no implementer, want the claim of its row now", key)
+		}
+		read.shown = shownCounts{pass: worker.Pass, rounds: worker.Rounds, moves: worker.BackwardMoves}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	return read
+}
+
+// A tree's new generation folds the rows of each role of each member into one row of no step and
+// resets their counts (record.Store.ClearTreeGeneration), and a member keeps its generation, its
+// plan with each task's counts, and the runs that raised its entries. Until the implementer's next
+// entry moves that row to its step, the run of task a, which raised the implementer's highest
+// entry, chooses the folded row as the role's row now (record.RoleRowNowRun, record.StepRowOf), so
+// the implementer's view of LEGION-311 counts task a, one task of a plan of two.
+//
+// The fault it catches is a row of no step counted with no task the row-now selection proves: the
+// view would serve the counts the fold left on the row.
+func TestAFoldedRowCountsTheTaskOfTheRunThatChoseIt(t *testing.T) {
+	t.Parallel()
+	const root, child = "LEGION-310", "LEGION-311"
+	ctx := t.Context()
+	st := testpg.CloneStore(t, "legion_projection_test")
+	records := record.NewStore()
+	now := time.Date(2026, 12, 12, 9, 0, 0, 0, time.UTC)
+	implementer := realToken(child, claim.RoleImplementer)
+	if err := store.Transact(ctx, st.Pool(), func(_ context.Context, tx pgx.Tx) error {
+		mustTaskWrite(t, records.PutIssue(ctx, tx, taskIssue(root, root, 1)))
+		member := taskIssue(child, root, 1)
+		mustTaskWrite(t, records.PutIssue(ctx, tx, member))
+		putTaskPlan(t, tx, records, member, now, []claim.Role{claim.RoleImplementer, claim.RoleTester},
+			record.PlanTask{Task: "a", State: record.TaskRunning, Place: stepAt(1),
+				Counts: record.ReturnCounts{Pass: 4, Rounds: 3, BackwardMoves: map[string]int{"testing-implementing": 2}}},
+			record.PlanTask{Task: "b", Needs: []string{"a"}, Merges: true, State: record.TaskWaiting,
+				Counts: record.ReturnCounts{Pass: 9, Rounds: 8}})
+		startStepRun(t, tx, records, child, 1, "a", 1, implementer, 2, now)
+		mustTaskWrite(t, records.PutPhase(ctx, tx, record.PhaseRow{Issue: child, Role: claim.RoleImplementer, Claim: implementer,
+			StepTask: "a", StepPlace: 1, HandoffRecord: "implement-a", HandoffVersion: 1}))
+		if _, err := recordtest.SeedAt(ctx, tx, records, member, phase.Implementing); err != nil {
+			return err
+		}
+		_, err := records.ClearTreeGeneration(ctx, tx, root, 1, noForget)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	read := readImplementer(t, st, records, child, 1, "a", now.Add(time.Hour))
+	if len(read.rows) != 1 || read.rows[0].StepTask != "" || read.rows[0].StepPlace != 0 || len(read.runs) != 1 ||
+		read.runs[0].Ref.Task().String() != "a" || read.runs[0].Ref.Generation() != 1 || read.runs[0].Entry.Entry < read.rows[0].Entry {
+		t.Fatalf("%s's implementer rows %+v and entry runs %+v, want the one row of no step the fold left and the run of task a at generation 1 at an entry no lower than its: the premise of the case",
+			child, read.rows, read.runs)
+	}
+	want, folded := taskCounts(read.task), rowCounts(read.rows[0])
+	if reflect.DeepEqual(want, folded) {
+		t.Fatalf("task a counts %+v, as the folded row does: the case tells the two apart by nothing", want)
+	}
+	if !reflect.DeepEqual(read.shown, want) {
+		t.Errorf("the implementer's view of %s counts %+v, want task a's %+v, the task of the run that chose its folded row, not the row's own %+v",
+			child, read.shown, want, folded)
+	}
+}
+
+// A row of no step that holds an entry a release before this one raised on it (record.PhaseRowsEntry)
+// above every entry its role's runs raised is the role's row now by that entry, and no run chose it
+// (record.RoleRowNowRun). LEGION-320's implementer row of no step holds entry 3 and the counts that
+// release kept there, and the implementer's run of task a, the one task of its plan, raised entry
+// 2: the view keeps the row's own counts.
+//
+// The fault it catches is the task read off the role's highest run whatever chose the row
+// (record.RoleEntryRun taken alone), or off the plan's one task: either would serve task a's counts.
+func TestARowAHigherEntryChoseKeepsItsOwnCounts(t *testing.T) {
+	t.Parallel()
+	const key = "LEGION-320"
+	ctx := t.Context()
+	st := testpg.CloneStore(t, "legion_projection_test")
+	records := record.NewStore()
+	now := time.Date(2026, 12, 12, 9, 0, 0, 0, time.UTC)
+	implementer := realToken(key, claim.RoleImplementer)
+	if err := store.Transact(ctx, st.Pool(), func(_ context.Context, tx pgx.Tx) error {
+		issue := taskIssue(key, key, 1)
+		mustTaskWrite(t, records.PutIssue(ctx, tx, issue))
+		putTaskPlan(t, tx, records, issue, now, []claim.Role{claim.RoleImplementer, claim.RoleTester},
+			record.PlanTask{Task: "a", Merges: true, State: record.TaskRunning, Place: stepAt(1),
+				Counts: record.ReturnCounts{Pass: 6, Rounds: 5, BackwardMoves: map[string]int{"testing-implementing": 3}}})
+		startStepRun(t, tx, records, key, 1, "a", 1, implementer, 2, now)
+		mustTaskWrite(t, records.PutPhase(ctx, tx, record.PhaseRow{Issue: key, Role: claim.RoleImplementer, Claim: implementer,
+			Pass: 2, Rounds: 1, BackwardMoves: map[string]int{"reviewing-implementing": 1}}))
+		// The entry a release before this one raised on a worker's row, which no write of this
+		// release makes (record.Store.PutPhase).
+		if _, err := tx.Exec(ctx, `update phases set entry = 3 where issue = $1 and role = $2`, key, string(claim.RoleImplementer)); err != nil {
+			return err
+		}
+		_, err := recordtest.SeedAt(ctx, tx, records, issue, phase.Implementing)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	read := readImplementer(t, st, records, key, 1, "a", now.Add(time.Hour))
+	if len(read.rows) != 1 || read.rows[0].StepTask != "" || read.rows[0].StepPlace != 0 || len(read.runs) != 1 ||
+		read.runs[0].Ref.Task().String() != "a" || read.runs[0].Ref.Generation() != 1 || read.runs[0].Entry.Entry >= read.rows[0].Entry {
+		t.Fatalf("%s's implementer rows %+v and entry runs %+v, want one row of no step and the run of task a at generation 1 at an entry below the row's: the premise of the case",
+			key, read.rows, read.runs)
+	}
+	want, task := rowCounts(read.rows[0]), taskCounts(read.task)
+	if reflect.DeepEqual(want, task) {
+		t.Fatalf("the row counts %+v, as task a does: the case tells the two apart by nothing", want)
+	}
+	if !reflect.DeepEqual(read.shown, want) {
+		t.Errorf("the implementer's view of %s counts %+v, want its row's own %+v, which a higher entry than any run's chose, not task a's %+v",
+			key, read.shown, want, task)
+	}
+}
+
+// A run of an earlier generation is a run of that generation's task, whatever id it shares with a
+// task of the plan in force. LEGION-330's implementer ran task a at generation 1, raising entry 2;
+// the issue's next generation folded the implementer's rows into one of no step
+// (record.Store.ClearGeneration) and was given a plan whose one task is named a again, which has
+// not started. The run of generation 1 still chooses the folded row (record.RoleRowNowRun), and the
+// view keeps the row's own counts.
+//
+// The fault it catches is a run matched to the plan in force by its task's id alone, or the plan's
+// one task read into a row of no step: either would serve generation 2's task a's counts.
+func TestARunOfAnEarlierGenerationCountsNoTaskOfThePlanInForce(t *testing.T) {
+	t.Parallel()
+	const key = "LEGION-330"
+	ctx := t.Context()
+	st := testpg.CloneStore(t, "legion_projection_test")
+	records := record.NewStore()
+	now := time.Date(2026, 12, 12, 9, 0, 0, 0, time.UTC)
+	implementer := realToken(key, claim.RoleImplementer)
+	line := []claim.Role{claim.RoleImplementer, claim.RoleTester}
+	if err := store.Transact(ctx, st.Pool(), func(_ context.Context, tx pgx.Tx) error {
+		first := taskIssue(key, key, 1)
+		mustTaskWrite(t, records.PutIssue(ctx, tx, first))
+		putTaskPlan(t, tx, records, first, now, line, record.PlanTask{Task: "a", Merges: true, State: record.TaskRunning, Place: stepAt(1)})
+		run := startStepRun(t, tx, records, key, 1, "a", 1, implementer, 2, now)
+		mustTaskWrite(t, records.PutPhase(ctx, tx, record.PhaseRow{Issue: key, Role: claim.RoleImplementer, Claim: implementer,
+			StepTask: "a", StepPlace: 1, HandoffRecord: "implement-a", HandoffVersion: 1}))
+		_, _, err := records.EndRun(ctx, tx, run.Ref, "")
+		mustTaskWrite(t, err)
+		if _, err := records.ClearGeneration(ctx, tx, first, noForget); err != nil {
+			return err
+		}
+		second := taskIssue(key, key, 2)
+		mustTaskWrite(t, records.PutIssue(ctx, tx, second))
+		putTaskPlan(t, tx, records, second, now.Add(time.Minute), line, record.PlanTask{Task: "a", Merges: true, State: record.TaskWaiting,
+			Counts: record.ReturnCounts{Pass: 7, Rounds: 6, BackwardMoves: map[string]int{"testing-implementing": 4}}})
+		_, err = recordtest.SeedAt(ctx, tx, records, second, phase.Admitted)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	read := readImplementer(t, st, records, key, 2, "a", now.Add(time.Hour))
+	if len(read.rows) != 1 || read.rows[0].StepTask != "" || read.rows[0].StepPlace != 0 || len(read.runs) != 1 ||
+		read.runs[0].Ref.Task().String() != "a" || read.runs[0].Ref.Generation() != 1 || read.runs[0].Entry.Entry < read.rows[0].Entry {
+		t.Fatalf("%s's implementer rows %+v and entry runs %+v, want the one row of no step the fold left and the run of task a at generation 1 at an entry no lower than its: the premise of the case",
+			key, read.rows, read.runs)
+	}
+	want, current := rowCounts(read.rows[0]), taskCounts(read.task)
+	if reflect.DeepEqual(want, current) {
+		t.Fatalf("the row counts %+v, as generation 2's task a does: the case tells the two apart by nothing", want)
+	}
+	if !reflect.DeepEqual(read.shown, want) {
+		t.Errorf("the implementer's view of %s counts %+v, want its row's own %+v, which a run of generation 1 chose, not generation 2's task a's %+v",
+			key, read.shown, want, current)
 	}
 }

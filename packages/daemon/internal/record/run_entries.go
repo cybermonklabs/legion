@@ -142,13 +142,28 @@ func PhaseRowsEntry(rows []PhaseRow, role claim.Role) int64 {
 // of that entry, which a release before this one raised there, of rows level on it the later step,
 // by task and then place; and the zero row stamped with role where rows hold none of role. The
 // store's statements that read a role's row now among many issues' rows, and the fold of a new
-// generation, order a role's rows by the same rule (rowNowOrder).
+// generation, order a role's rows by the same rule (rowNowOrder). RoleRowNowRun answers the same
+// row with the run that chose it.
 func RoleRowNow(rows []PhaseRow, runs []Run, issue string, role claim.Role) PhaseRow {
+	row, _, _ := RoleRowNowRun(rows, runs, issue, role)
+	return row
+}
+
+// RoleRowNowRun is RoleRowNow's row with the run that chose it, and true: the run of role's highest
+// entry (RoleEntryRun) where its entry is no lower than the highest role's rows hold, the row being
+// StepRowOf's at that run's task and place, which is role's row of no step where that step's own row
+// does not stand, a row a new generation folded or a release before wrote. It answers the zero Run
+// and false where the rows chose the row: where role's runs raised no entry, or none as high as an
+// entry a release before this one raised on a row of role, and where rows hold none of role. It is
+// the one place the choice is made, so a reader that needs the task the row now stands for reads it
+// off the run that chose the row (Run.Ref), and never off role's highest run alone, which a higher
+// row of a release before may outrank.
+func RoleRowNowRun(rows []PhaseRow, runs []Run, issue string, role claim.Role) (PhaseRow, Run, bool) {
 	run, ran := RoleEntryRun(runs, issue, role)
 	legacy := PhaseRowsEntry(rows, role)
 	if ran && run.Entry.Entry >= legacy {
 		row, _ := StepRowOf(rows, role, run.Ref.Task().String(), run.Ref.Position())
-		return row
+		return row, run, true
 	}
 	now := -1
 	for i, row := range rows {
@@ -160,9 +175,9 @@ func RoleRowNow(rows []PhaseRow, runs []Run, issue string, role claim.Role) Phas
 		}
 	}
 	if now < 0 {
-		return PhaseRow{Role: role}
+		return PhaseRow{Role: role}, Run{}, false
 	}
-	return rows[now]
+	return rows[now], Run{}, false
 }
 
 // RoleRowOfNoStep is role's row with no task or place, or the zero row stamped with role.
