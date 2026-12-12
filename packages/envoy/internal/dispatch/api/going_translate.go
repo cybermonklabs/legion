@@ -213,6 +213,9 @@ func goingUnsendable(action string, arguments map[string]any) string {
 			return "the bar cannot send an upload with no text, since it uploads only the text the answer writes. Ask again with the text to upload written in your question."
 		}
 	case "dispatch_issue_update":
+		if _, removing := arguments["remove_external_link"]; removing {
+			return goingLinkRemovalCLIOnly
+		}
 		for _, option := range goingStatusOptions {
 			if arguments[option] == true {
 				return "the bar cannot change the issues under or above an issue together with it in one change, since it takes back a change one issue at a time. Ask again for each issue's change on its own."

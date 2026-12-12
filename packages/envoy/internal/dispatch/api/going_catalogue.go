@@ -723,8 +723,8 @@ type GoingDoer interface {
 // no request made. What the chosen row's route takes is that row's translation's to say
 // (goingToolRoute.Translate), and every read the translation makes to say it - a document's id
 // from its slug, a session's id from its title - goes through the same Doer as the write. A call
-// that names an argument only the dispatch command performs (goingCLIOnly) is answered 400
-// GOING_INPUT, also with no request made (Do).
+// that names an argument only the dispatch command performs is answered 400 GOING_INPUT, also
+// with no request made (Do).
 type GoingCaller struct {
 	Catalogue GoingCatalogue
 	// BaseURL is the Dispatch server the action is performed against, without a trailing slash;
@@ -814,11 +814,13 @@ type goingPrepared struct {
 // take is sent beside the row's fixed body part.
 //
 // remove_external_link is CLI-only: that command reads, filters and fences the remaining set.
-// The catalogue refuses it with 400 before any request instead of forwarding an ignored field.
+// The catalogue refuses it with 400 before any request instead of forwarding an ignored field;
+// prepare, which a plan's rows and the agent's calls go through, refuses it as a call the bar can
+// never send (goingUnsendable).
 func (c GoingCaller) Do(ctx context.Context, action string, arguments map[string]any) (*http.Response, error) {
-	if reason := goingCLIOnly(action, arguments); reason != "" {
+	if _, named := arguments["remove_external_link"]; action == "dispatch_issue_update" && named {
 		response := httptest.NewRecorder()
-		writeVersionedError(response, c.Catalogue.version, apicode.GoingInput, 0, reason)
+		writeVersionedError(response, c.Catalogue.version, apicode.GoingInput, 0, goingLinkRemovalCLIOnly)
 		return response.Result(), nil
 	}
 	prepared, err := c.prepare(ctx, action, arguments)
@@ -829,15 +831,10 @@ func (c GoingCaller) Do(ctx context.Context, action string, arguments map[string
 	return response, err
 }
 
-// goingCLIOnly is why a call names an argument only the dispatch command performs, empty where it
-// names none: remove_external_link of dispatch_issue_update, whose command reads, filters and
-// fences the remaining links itself. Sent to the route it would be an ignored field.
-func goingCLIOnly(action string, arguments map[string]any) string {
-	if _, named := arguments["remove_external_link"]; action == "dispatch_issue_update" && named {
-		return "remove_external_link is CLI-only. Use dispatch issue-update --remove-external-link."
-	}
-	return ""
-}
+// goingLinkRemovalCLIOnly is why a dispatch_issue_update naming remove_external_link is never
+// sent (Do, goingUnsendable): only the dispatch command reads the issue's links, filters the one
+// out and writes the rest fenced on what it read, and the route takes no such field.
+const goingLinkRemovalCLIOnly = "the bar cannot remove one link of an issue, since only the dispatch command reads, filters and fences the links that stay. Remove it with dispatch issue-update --remove-external-link."
 
 // prepare holds a call to the catalogue and the action's schema, reads a write's `ref` as the
 // place it names (goingRefPlace), refuses a call the bar can never send (goingUnsendable), in the
@@ -849,9 +846,6 @@ func (c GoingCaller) prepare(ctx context.Context, action string, arguments map[s
 	entry, held := c.Catalogue.Lookup(action)
 	if !held {
 		return goingPrepared{}, GoingUnknownActionError{Action: action, List: c.Catalogue.list()}
-	}
-	if reason := goingCLIOnly(action, arguments); reason != "" {
-		return goingPrepared{}, GoingArgumentError{Action: action, Reason: reason}
 	}
 	if reason := checkGoingArguments(entry.Request, arguments); reason != "" {
 		return goingPrepared{}, GoingArgumentError{Action: action, Reason: reason}

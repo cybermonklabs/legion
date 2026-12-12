@@ -14,6 +14,8 @@ var tool_dispatch_followers = dispatchToolEntry{
 			{Name: "comment", Kind: ToolFieldString, Description: "Any comment of the thread, its first or a reply. Comment id (uuid), or a dispatch://KEY/comment/<id> or dispatch://PROJECT/artifact/<slug>/comment/<id> reference; a reference accepts an 8+ character id prefix that is unique on its owner. A bare 8+ hex prefix of its id works too, and the result names the comment's full id."},
 			{Name: "issue", Kind: ToolFieldString, Description: "An issue is a native KEY or external owner/repo#n reference. An external reference addresses an existing Dispatch issue, including one linked to that GitHub pull request; only dispatch issue with --external creates a native issue."},
 		},
-		Example: json.RawMessage("{\"comment\":\"01234567-0000-4000-8000-000000000001\"}"),
+		Example:    json.RawMessage("{\"comment\":\"01234567-0000-4000-8000-000000000001\"}"),
+		Validation: "Name exactly one of comment and issue: comment for the sessions that follow a comment thread, issue for the sessions subscribed to an issue.",
+		Label:      ToolLabel{Kind: "read", Verb: "list", Present: "Listing who follows {comment|{issue|this session's issue}}", Past: "Listed who follows {comment|{issue|this session's issue}}"},
 	},
 }
