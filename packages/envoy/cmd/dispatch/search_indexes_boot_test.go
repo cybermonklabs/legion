@@ -168,7 +168,7 @@ func TestAStepOnProcessBuildsTheSearchIndexesInTheBackgroundOnceReady(t *testing
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { holder.Close(context.Background()) })
+	t.Cleanup(func() { _ = holder.Close(context.Background()) })
 	if _, err := holder.Exec(ctx, "select pg_advisory_lock($1)", store.SearchIndexLockKey); err != nil {
 		t.Fatalf("hold the search index build's key: %v", err)
 	}
