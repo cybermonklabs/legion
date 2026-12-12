@@ -348,14 +348,14 @@ const TEST_HANDOFF_KEYS = {
  * holds a `__proto__` key. A loose object assigns that key, which sets the output's prototype (so a
  * `failures` in it would reach testerProof unchecked), and a plain object drops it. Each own key
  * outside TEST_HANDOFF_KEYS, `__proto__` and inherited names such as `constructor` included, is one
- * issue at that key, `a test handoff holds no <key>`, which `z.prettifyError` prints by name and
- * which the tests read. The pipe runs the object schema only when the check refuses no key. So a
+ * issue at that key, `a test handoff holds no <key>`, which `z.prettifyError` prints by name.
+ * The pipe runs the object schema only when the check refuses no key. So a
  * base checkout's body, whose prompt still gives `schemaVersion`, `phase` and `issue` (and, in
  * older prompts, `previousHandoff`, a `completed` time, `proof` or `classSearch`), is refused, and
  * that refusal is what the negative control of the `d-scenario` check reads.
  * Nothing stamps a handoff for the tester: it writes the whole body and records it with
  * `dispatch handoff-write`. */
-export const TestHandoff = z
+const TestHandoff = z
   .unknown()
   .superRefine((input, context) => {
     if (typeof input !== "object" || input === null || Array.isArray(input)) return;
@@ -2951,7 +2951,7 @@ const DESIGN_HEADINGS = ["requirements", "design"];
  *
  *  Fenced code is blanked first, so a heading or a marked paragraph inside an example counts for
  *  neither. */
-export function statesDesign(spec: string): boolean {
+function statesDesign(spec: string): boolean {
   const text = withoutFences(spec);
   if (marked(text).some((paragraph) => /^R\d/.test(paragraph.mark))) return true;
   const headings = [...text.matchAll(/^(#{1,6})[ \t]+(.+?)[ \t#]*$/gm)];
