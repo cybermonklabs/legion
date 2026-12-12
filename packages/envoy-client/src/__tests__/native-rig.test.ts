@@ -38,10 +38,10 @@ import { type Msg, type NatsConnection, PermissionViolationError } from "@nats-i
 import { type CatchupStandIn, catchupStandIn } from "../../test/native/catchup-stand-in";
 import {
   kvSubject,
-  msgHeaders,
   nativeCluster,
   nativeClusterEnabled,
   nativeHeaders,
+  publishFanout,
   useNativeClusterDirectory,
 } from "../../test/native/cluster";
 import { hostStandIn } from "../../test/native/host-stand-in";
@@ -165,9 +165,7 @@ describe.skipIf(!nativeClusterEnabled)("the native cluster and its stand-ins", (
       fencePartition: 0n,
       fenceSeq: 0n,
     });
-    const ack = await jetstream(harness, { timeout: timeLeft() }).publish(MAILBOX, envelope, {
-      headers: msgHeaders(headers),
-    });
+    const ack = await publishFanout(harness, MAILBOX, envelope, headers);
     return { seq: ack.seq, previous: last?.seq ?? 0, envelope };
   }
 

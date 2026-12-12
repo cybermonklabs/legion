@@ -36,8 +36,6 @@ import { holdRefusedPort, type RefusedPort } from "@legion/test-fixtures/refused
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
 import { timeLeft } from "@legion/test-fixtures/wait";
 import {
-  JetStreamApiCodes,
-  JetStreamApiError,
   type JetStreamManager,
   jetstream,
   jetstreamManager,
@@ -389,32 +387,29 @@ export async function storeFanoutMarker(
   return ack.seq;
 }
 
+/** The rig's fence writes in the order they were asked for: each starts once the one before it
+ *  is acknowledged or refused. */
+let fenceWrites: Promise<unknown> = Promise.resolve();
+
 /**
  * Publishes a fan-out write, a copy or a marker whose `headers` make it conditional on the
- * mailbox fence's last sequence, through `connection`, a store-account connection. A clustered
- * stream's leader refuses such a write with `wrong last sequence` while another write conditional
- * on the same fence is proposed and not yet applied, though the fence itself is unchanged: two
- * writers of the rig (a test's copy and the catch-up stand-in's registration marker) can meet
- * there. On that refusal the write is sent again, under the same `Nats-Msg-Id`, until the row's
- * deadline; any other failure throws.
+ * mailbox fence's last sequence, through `connection`, a store-account connection, once every
+ * fence write the process asked for before it is acknowledged or refused. Fan-out is one writer
+ * per partition, and so is the rig: a test's copies and the catch-up stand-in's markers all go
+ * through here, so no two writes conditional on the fence are in flight at once (a clustered
+ * stream's leader refuses the second with `wrong last sequence` while the first is proposed).
  */
-export async function publishFanout(
+export function publishFanout(
   connection: NatsConnection,
   subject: string,
   payload: Uint8Array,
   headers: NativeHeaders
 ): Promise<PubAck> {
-  const js = jetstream(connection);
-  for (;;) {
-    try {
-      return await js.publish(subject, payload, { headers: msgHeaders(headers) });
-    } catch (error) {
-      const inFlight =
-        error instanceof JetStreamApiError &&
-        error.code === JetStreamApiCodes.StreamWrongLastSequence;
-      if (!inFlight || timeLeft() <= 0) throw error;
-    }
-  }
+  const write = fenceWrites.then(() =>
+    jetstream(connection).publish(subject, payload, { headers: msgHeaders(headers) })
+  );
+  fenceWrites = write.catch(() => undefined);
+  return write;
 }
 
 /** ENVOY_MAILBOXES under `identity`: R3, every mailbox family, `Nats-TTL` allowed and no age

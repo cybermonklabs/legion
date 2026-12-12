@@ -229,6 +229,10 @@ describe.skipIf(!nativeClusterEnabled)("the native session on the injected clock
     });
     const before = await storeCopy(cluster, harness, RECONNECT, { label: "before" });
     await until("the first copy handled", () => shown(host, RECONNECT.sid).length === 1);
+    // The cut comes once no request is out: an answer the cut loses (the first copy's position
+    // write, say) is waited for on the injected clock, which this row never moves, and the host
+    // gets its next copy only after that write.
+    await requestsAnswered(clock, periods);
     const tails = requests("tail", RECONNECT).length;
     await proxy.close();
     await until(
