@@ -231,15 +231,17 @@ const subjectsReadJoined = 2 * time.Second
 // waits, within the publish's own bound, for a read of the deployed stream's subjects already in
 // flight. Here a newer build's subject that captures the lane is added after the client read the
 // stream's subjects, and the client's read of them again is in flight past 2 s: another publish of
-// the lane started it while the client's own lock was held, and the read waits for that lock
-// before its request goes out, so its own 2 s bound has not begun. The client's ResendRefusedCore,
-// the send the self-health probe makes on a role lane it finds inactive (checkRoleLane), holds
-// that lock: it reads the connection's status under it and so waits there for nats.go's
-// connection lock, which testnats.HandshakeHold.HoldWriteLock holds. The exception's judgement
-// joins that read. The locks are let go 3 s after the exception began, inside the publish's 5 s
-// bound, and the read lands and is kept: the client's subjects capture the lane, the judgement
-// answers JetStream, and the stream stores the exception under its report's one id
-// (exceptionReportMsgID).
+// the lane started it while nats.go's connection lock was held, as
+// testnats.HandshakeHold.HoldWriteLock holds it, and the read first reads the connection's status,
+// which waits for that lock, so its own 2 s bound has not begun (bus.Client's startRereadLocked).
+// The client's ResendRefusedCore, the send the self-health probe makes on a role lane it finds
+// inactive (checkRoleLane), holds the client's own lock meanwhile: it reads the connection's
+// status under it and so waits there for nats.go's. The read takes no client's own lock before
+// its request goes out (clientOwning takes none), so it waits for nats.go's alone. The
+// exception's judgement joins that read. The locks are let go 3 s after the exception began,
+// inside the publish's 5 s bound, and the read lands and is kept: the client's subjects capture
+// the lane, the judgement answers JetStream, and the stream stores the exception under its
+// report's one id (exceptionReportMsgID).
 //
 // Control: a judgement made on the subjects the client held - a publish that read nothing, or
 // whose bound ended before the read landed - answers core NATS, and the stream stores the
@@ -290,8 +292,8 @@ func TestADeliveryExceptionIsPublishedOnTheOneJudgementOfItsLane(t *testing.T) {
 		client.PublishTakesJetStream(ctx, lane)
 		return ctx.Err() != nil
 	}
-	// Another publish of the lane reads the subjects again, and that read waits for the client's
-	// lock; the transports after it answer at once until the read has outlasted 2 s.
+	// Another publish of the lane reads the subjects again, and that read waits for nats.go's
+	// connection lock; the transports after it answer at once until the read has outlasted 2 s.
 	read := time.Now()
 	if !waits() {
 		t.Fatal("the first publish's transport answered within its 50 ms deadline: it started no read of the subjects, or the read it started was answered under the held locks")
