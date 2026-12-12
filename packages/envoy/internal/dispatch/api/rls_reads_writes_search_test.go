@@ -680,7 +680,7 @@ func TestDispatchRLSReadsWritesAndSearch(t *testing.T) {
 		// query words than every visible issue and ranks ahead in both lists.
 		// Two visible names require the few-title path despite the hidden names; one past
 		// the depth requires the ranked path and leaves the visible total above reachability.
-		const word = "occludedorrery"
+		const word = "qzx"
 		for _, visible := range []int{2, contracts.SearchKindDepth + 1} {
 			t.Run(fmt.Sprintf("%d_visible_names", visible), func(t *testing.T) {
 				var keys []string
@@ -1055,7 +1055,7 @@ func TestDispatchRLSReadsWritesAndSearch(t *testing.T) {
 		// would fill that limit with hidden names, and the winner would leave the title list. The
 		// visible names number one past the depth, so the read takes its ranked title branch.
 		t.Run("a_visible_name_outside_the_body_depth_leads_the_title_list", func(t *testing.T) {
-			const word = "gimbaledastrolabe"
+			const word = "zqx"
 			now := databaseNow(t, w.database.Pool)
 			hiddenKeys := synthetic(t, rlsHush, word, 91000, contracts.SearchKindDepth+1, now)
 			fillers := synthetic(t, rlsOpen, word, 91000, contracts.SearchKindDepth, now)
