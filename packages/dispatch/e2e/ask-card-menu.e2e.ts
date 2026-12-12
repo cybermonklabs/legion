@@ -12,6 +12,7 @@ import {
   type Hand,
   ISSUE_PAGE_SURFACES,
   keptRewrite,
+  openAskRecipients,
   openSurface,
   rewriteRule,
   type Seeded,
@@ -23,7 +24,7 @@ import {
   TESTER,
 } from "./ask-card";
 import { setModelRules } from "./fake-model-helpers";
-import { drawer, peekTrigger } from "./inbox-drawer";
+import { drawer, openDrawerRow, peekTrigger } from "./inbox-drawer";
 import { inboxRow } from "./inbox-pane";
 import { expect, type Locator, type Page, test } from "./test";
 import { asUser } from "./users";
@@ -37,13 +38,12 @@ import { asUser } from "./users";
  * A question's menu holds Rewrite, Ask back where the question offers no options, Hand this
  * question to…, Decline to answer and Define selected words, in that order, in three groups, each
  * with its key, and Define is greyed until words of the question are selected; an approval
- * request's holds Hand this question to… and Define selected words. The card shows no
- * urgency label but on a decision block and on the two views of an issue's page whose ask body
- * keeps main's urgency word (the Dashboard tab's waiting list and the new page's thread record,
- * which draw the same split button), no Asked of label and no separate Decline button, names
- * whose turn it is only when it is not the reader's, and names who last handed the question on
- * and when. The chevron beside the asking agent's name opens the Reaches list, whose Unfollow and
- * Unsubscribe take a session off it. With the card, row or block in hand, `1`-`9`, Enter, `r`,
+ * request's holds Ask back, Hand this question to… and Define selected words. The reviewed frame
+ * shows the urgency word once and no Asked of label. Questions retain an explicit Decline control;
+ * approvals retain dedicated Approve and Request changes controls and no Decline. Whose turn it
+ * is appears only when it is not the reader's, with the last hand-on's author and time. Reaches
+ * opens its inline disclosure, whose Unfollow and Unsubscribe take a session off it. With the card,
+ * row or block in hand, `1`-`9`, Enter, `r`,
  * `b`, `n` and `a` act; inside the answer box they type.
  *
  * The check that reads the keymap registry is the web app's unit test
@@ -74,14 +74,21 @@ function menu(page: Page): Locator {
 /** Every surface of the card: the six card surfaces and the issue page's two views. */
 const ALL_SURFACES: readonly Surface[] = [...SURFACES, ...ISSUE_PAGE_SURFACES];
 
-/** The card's one split button: its action and its chevron, and no other control that opens a
- *  menu. */
-async function expectOneSplitButton(card: Locator): Promise<void> {
+/** The body's one action menu, apart from the frame's copy menu. Approval sends remain dedicated. */
+async function expectOneSplitButton(card: Locator, approval = false): Promise<void> {
   await expect(card.locator('[data-control="split-button"]')).toHaveCount(1);
-  await expect(card.locator("[data-ask-action]")).toHaveCount(1);
+  await expect(card.locator("[data-ask-action]")).toHaveCount(approval ? 0 : 1);
   await expect(card.locator("[data-ask-menu-button]")).toHaveCount(1);
-  await expect(card.locator('[aria-haspopup="menu"]')).toHaveCount(1);
-  await expect(card.getByRole("button", { name: /Decline/ })).toHaveCount(0);
+  await expect(card.locator('[data-ask-menu-button][aria-haspopup="menu"]')).toHaveCount(1);
+  await expect(card.getByRole("button", { exact: true, name: "Decline to answer" })).toHaveCount(
+    approval ? 0 : 1
+  );
+  if (approval) {
+    await expect(card.getByRole("button", { exact: true, name: "Approve" })).toHaveCount(1);
+    await expect(card.getByRole("button", { exact: true, name: "Request changes" })).toHaveCount(1);
+    await expect(card.getByRole("radio")).toHaveCount(0);
+    await expect(card.getByRole("button", { exact: true, name: "Answer" })).toHaveCount(0);
+  }
   await expect(card).not.toContainText("Asked of");
 }
 
@@ -148,16 +155,10 @@ async function menuOn(page: Page, surface: Surface): Promise<void> {
   await expectMenu(page, card, GROUPS, false);
   await clearSelection(page);
 
-  // The urgency is the card's edge alone, but a decision block keeps the header the design
-  // draws, and the issue page's two views keep the word beside the kind.
-  if (surface === "decision block") {
-    await expect(hand.frame).toContainText("High");
-  } else if (ISSUE_PAGE_SURFACES.includes(surface)) {
-    await expect(card.getByText("High", { exact: true })).toHaveCount(1);
-  } else {
-    await expect(card.getByText("High", { exact: true })).toHaveCount(0);
-    await expect(card).toHaveAttribute("aria-label", "Urgency: High");
-  }
+  // Urgency moved from an edge-only accessible name to one visible, accessible frame-head word.
+  const urgency = hand.frame.getByRole("img", { exact: true, name: "Urgency: High" });
+  await expect(urgency).toHaveCount(1);
+  await expect(urgency).toHaveText("High");
   // Whose turn it is, only where it is not the reader's: the reply thread's question waits on bob.
   if (surface === "reply thread") {
     await expect(card.getByTestId(`turn-${seeded.askId}`)).toContainText("Waiting on bob");
@@ -501,7 +502,7 @@ test("the shortcut help lists the card's keys under one heading, and the command
 
 // SLOW(>=2s): an approval request, its menu, a key that must do nothing, New message and a
 // definition.
-test("an approval request's chevron opens Hand this question to and Define, and no Ask back; r does nothing, n opens New message, and d defines", async ({
+test("an approval request's chevron opens Ask back, Hand this question to and Define; r does nothing, n opens New message, and d defines", async ({
   browser,
 }) => {
   await seedProject();
@@ -515,8 +516,9 @@ test("an approval request's chevron opens Hand this question to and Define, and 
   expect(id).not.toBe("");
   await setModelRules([defineRule("Approve", "Say whether the plan may go ahead.", [])]);
   // The Inbox's reading column, and the reading view below its width, draw an approval request's
-  // document and the head above it rather than a card; the drawer draws every row as its own
-  // card, which is where the request's split button is.
+  // document and the head above it rather than a card; the drawer draws its open row as its own
+  // card, which is where the request's split button is, and every other row short with its mark
+  // checkbox (the design's Part 2, 9.1), so the request's row is pressed open.
   const alice = await asUser(browser, "alice", { viewport: { height: 900, width: 1440 } });
   try {
     const page = await alice.newPage();
@@ -526,17 +528,23 @@ test("an approval request's chevron opens Hand this question to and Define, and 
     });
     await page.goto("/agents");
     await peekTrigger(page).click();
+    await openDrawerRow(page, id);
     const card = drawer(page).locator(`[data-inbox-row="${id}"] [data-ask-card="${id}"]`);
     await expect(card).toBeVisible();
-    await expectOneSplitButton(card);
+    await expectOneSplitButton(card, true);
     const grab = async () => {
-      const option = card.locator("[data-ask-option]").first();
+      const option = card.getByRole("button", { exact: true, name: "Approve" });
       await option.focus();
       await expect(option).toBeFocused();
     };
     await grab();
+    // The card's Approve and Request changes stand in place of the action, so no action asks
+    // back, and the menu keeps Ask back.
     await expectMenu(page, card, [
-      [["hand-on", "Hand this question to…", "a"]],
+      [
+        ["ask-back", "Ask back", "b"],
+        ["hand-on", "Hand this question to…", "a"],
+      ],
       [["define", "Define selected words", "d"]],
     ]);
 
@@ -555,7 +563,7 @@ test("an approval request's chevron opens Hand this question to and Define, and 
     await expect(compose, "the n key").toBeVisible();
     await page.keyboard.press("Escape");
     await expect(compose).toHaveCount(0);
-    await expect(card.locator("[data-ask-option]").first()).toBeFocused();
+    await expect(card.getByRole("button", { exact: true, name: "Approve" })).toBeFocused();
 
     await selectWords(card.locator("[data-ask-question]"), "Approve");
     await page.keyboard.press("d");
@@ -621,15 +629,14 @@ test("the chevron beside the asking agent's name opens the Reaches list, whose U
   try {
     const page = await alice.newPage();
     const hand: Hand = await openSurface(page, "reading pane", seeded);
-    // No line of the card carries the list: it is behind the chevron.
-    await expect(hand.card.getByRole("region", { name: "Recipients" })).toHaveCount(0);
-    // The asker's name is the trigger of the asker's popover (`PanelTrigger`), its chevron
-    // beside the name.
-    const asker = hand.card.locator('[data-control="panel-trigger"]');
+    // The routing lists stay hidden until the framed card's Reaches disclosure is opened.
+    await expect(hand.card.getByRole("list", { name: "Followers" })).toHaveCount(0);
+    await expect(hand.card.getByRole("list", { name: "Via issue subscription" })).toHaveCount(0);
+    const asker = hand.card.getByRole("button", { name: /^Reaches/ });
     await expect(asker).toHaveCount(1);
-    await expect(asker).toHaveAttribute("aria-haspopup", "dialog");
-    await asker.click();
-    const recipients = page.getByRole("dialog").getByRole("region", { name: "Recipients" });
+    await expect(asker).toHaveAttribute("aria-expanded", "false");
+    const recipients = await openAskRecipients(hand.card);
+    await expect(asker).toHaveAttribute("aria-expanded", "true");
     await expect(recipients).toContainText("Reaches 3");
     const followers = recipients.getByRole("list", { name: "Followers" });
     await expect(followers.locator(`[title='${TESTER.session_id}']`)).toHaveCount(1);

@@ -2946,10 +2946,13 @@ type OpenAskOwner struct {
 	Document *OpenAskDocument `json:"document,omitempty"`
 }
 
-// OpenAskIssue is the issue shape an ask-owned list row needs.
+// OpenAskIssue is the issue shape an ask-owned list row needs. Status is the replies read's
+// alone: its Reply row draws the issue's status as an icon beside the key, as the Inbox's own
+// rows do, and the other reads that carry this shape leave it out.
 type OpenAskIssue struct {
-	Key   string `json:"key"`
-	Title string `json:"title"`
+	Key    string `json:"key"`
+	Title  string `json:"title"`
+	Status string `json:"status,omitempty"`
 }
 
 // OpenAskDocument is the project document shape an ask-owned list row needs.
@@ -2982,20 +2985,6 @@ type MyReviewsResponse struct {
 	Total  int           `json:"total"`
 	Limit  int           `json:"limit"`
 	Offset int           `json:"offset"`
-}
-
-// MyReplyReply is the newest write someone else made in a thread on the Replies page: a reply (a
-// comment or a message), or the ask's answer, whose ID is the ask's, whose author is the answerer
-// and whose first line is the answer's options and text. DeletedAt and DeletedBy mark a reply
-// its author deleted, whose FirstLine is then empty.
-type MyReplyReply struct {
-	ID        string     `json:"id"`
-	Kind      string     `json:"kind"`
-	Author    Actor      `json:"author"`
-	FirstLine string     `json:"first_line"`
-	CreatedAt time.Time  `json:"created_at"`
-	DeletedAt *time.Time `json:"deleted_at,omitempty"`
-	DeletedBy *Actor     `json:"deleted_by,omitempty"`
 }
 
 // MyReplySession is the agent session an Agent row's thread was sent to: the session's id and the

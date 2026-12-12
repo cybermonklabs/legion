@@ -2,6 +2,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 
 import { readAfterOwnEdit } from "../../api/corrected-post";
+import { issueCommentsQuery, issueMessagesQuery } from "../../api/queries";
 import type { Actor } from "../../api/types";
 import { useLeavingWatch } from "../../hooks/useFocusHandOff";
 import { pageComposer } from "../../theme/classes";
@@ -19,6 +20,7 @@ import {
   type OutlineNames,
 } from "../conversation/MentionComposer";
 import { type StatementAnchor, sameStatement } from "../conversation/send-request";
+import { authorText, pageChrome } from "../issue/text-marks";
 import { AgentName } from "../refs/AgentName";
 import type { RefPickerWords } from "../refs/ref-picker";
 import { EVENT_FRESH } from "../refs/reference-target";
@@ -32,15 +34,8 @@ import {
 } from "./identity-block";
 import type { TreeNode } from "./issue-tree";
 import { DETAILS_ATTRIBUTE } from "./margin-slot";
-import {
-  conversationItem,
-  type Landing,
-  type OutlineWriter,
-  replyItemOf,
-  statementTargetOf,
-  useOutlineWriter,
-} from "./outline-writer";
-import { authorText, pageChrome } from "./page-structure";
+import { conversationItem, replyItemOf, statementTargetOf } from "./outline-writer";
+import { type Landing, type OutlineWriter, useOutlineWriter } from "./outline-writer-context";
 import {
   ANSWER_LINES,
   BOX_PICKER_LINES,
@@ -52,7 +47,6 @@ import {
 } from "./page-words";
 import { TAB_STOP_ROW } from "./tree-focus";
 import { nodesInOrder } from "./tree-keys";
-import { issueCommentsQuery, issueMessagesQuery } from "./useIssueTree";
 
 /** The kinds the line writes, as its chips before Send, in this order: a comment, which is on at
  *  first, and a question, which is an ask of the issue with no options (R2). A later part adds a
@@ -186,9 +180,10 @@ export interface BoxPlace {
  * otherwise only while the reader has asked to write - the writer holds a reply, a statement or
  * an edit, which a row's Reply or Edit sets there or in Details - or holds a send of the line's
  * own that is out or was refused. So a press is never answered by nothing, and a refusal is never
- * out of sight. An answer the writer holds draws nothing here, and the box sends none
- * (`OutlineWriter.answer`). The box reads it for itself, and the slot for the reach its wrapper
- * publishes (`useFootInset`).
+ * out of sight. An answer the writer holds draws nothing here, and the box sends none: the
+ * question's own card, which Answer opens on its row, sends it (`OutlineWriter.answer`,
+ * `AskRowCard.tsx`). The box reads the writer for itself, and the slot for the reach its
+ * wrapper publishes (`useFootInset`).
  */
 export function useComposerShown({ documentOpen, viewOn }: BoxPlace): boolean {
   const writer = useOutlineWriter();
@@ -208,14 +203,15 @@ export function useComposerShown({ documentOpen, viewOn }: BoxPlace): boolean {
  * `#composer`): one line, which Enter sends, while the outline runs on under it. It is the
  * composer every box of the dashboard is (`MentionComposer`), in the look only this page asks for
  * (`OutlineLook`), so no file of the page holds a field of its own. It sends no answer to an ask
- * (`OutlineWriter.answer`).
+ * (`OutlineWriter.answer`): the question's own card does.
  *
  * With no target it writes a comment on the issue, or a question with the Question chip pressed.
  * A row's Reply sets it to reply to that row - a comment, a message, an ask in any state - or to
  * comment on a statement, its target named above the line by its author and its kind; the
  * reader's own comment's Edit sets it to that comment's words, which Save writes back
  * (`outline-writer.tsx`). An open question's Answer, one of its options and a Change answer set
- * nothing here: while the writer holds an answer the box is as it is with no target.
+ * nothing here: while the writer holds an answer the box is as it is with no target, and the
+ * answer is written in the card the row draws (`AskRowCard.tsx`).
  *
  * A send asks the outline or the panel's history to land on what was written, or gives the
  * focus back under a view, through the send's watch (`useLeavingWatch`); the module doc of

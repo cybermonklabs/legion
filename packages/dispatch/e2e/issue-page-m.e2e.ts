@@ -10,9 +10,11 @@ import { join } from "node:path";
 import { HANDOFF_BODIES_MAX_IDS, type LegionRole } from "@legion/contracts";
 
 import type { DispatchEvent, IssueAskThreadRow } from "../web/src/api/types";
+import { LAYOUT_GROUP_MAX } from "../web/src/components/CappedGroup";
 import { conversationItemId, pinnedItemMarker } from "../web/src/features/issue/pins";
 import { ENTRY_CONTROLS } from "../web/src/features/issue-page/details-leaves";
 import { referencedByControlName } from "../web/src/features/issue-page/details-names";
+import { CONDENSED_AFTER } from "../web/src/features/issue-page/identity-block";
 import { KEY_REPORTS, PROPERTY_LABELS } from "../web/src/features/issue-page/page-structure";
 import {
   ANSWER_LINES,
@@ -88,6 +90,7 @@ import {
 } from "./frames";
 import { handTo as handCardTo } from "./hand-on";
 import {
+  historyScrollPadding,
   historyScrollRange,
   historyScrollTop,
   historyViewport,
@@ -96,7 +99,8 @@ import {
 } from "./history-scroll";
 import { backToList, inboxList, inboxPane, inboxRow, selectRow } from "./inbox-pane";
 import { focusAfterStaleness } from "./inbox-pane-scroll";
-import { replyRowId } from "./inbox-threads";
+import { COMPACT_VIEWPORT_WIDTH, replyRowId } from "./inbox-threads";
+import { issueReferencedBy } from "./issue-details";
 import { seedConversationState } from "./issue-layout-seed";
 import { asPlanner, PROJECT } from "./issue-layout-seed-support";
 import { requirementText } from "./issue-layout-seed-text";
@@ -106,10 +110,13 @@ import {
   iconRail,
   issuePage,
   issueRead,
+  issueSidebar,
   marginShell,
   openDetails,
   phase,
   presetToggle,
+  showWholeHistory,
+  sidebarFold,
 } from "./issue-page";
 import {
   blockNode,
@@ -129,11 +136,10 @@ import {
   detailsRow,
   filesList,
   liveUpdateTakesTheParentLink,
-  marginSection,
-  marginSectionDisclosure,
+  parentIssueLink,
   pinsList,
 } from "./issue-page-h";
-import { focusedNodeId, focusInside, openEveryDeeperBranch } from "./issue-page-i";
+import { focusedNodeId, focusInside, openEveryDeeperBranch, pickPreset } from "./issue-page-i";
 import {
   clearOfBox,
   composer,
@@ -193,7 +199,7 @@ import { commentWithBody } from "./margin-helpers";
 import { withoutScrollAnchoring } from "./mermaid-helpers";
 import { ONE_PIXEL_PNG } from "./one-pixel-png";
 import { sql } from "./psql";
-import { READING_PANE_WIDTH } from "./reading-pane";
+import { hasReadingPane, SPLIT_WIDTH } from "./reading-pane";
 import { expectIssueReference } from "./reference-surfaces";
 import { safariPress } from "./safari-press";
 import { setCreatedAt, setEventCreatedAt, sqlLiteral } from "./seed";
@@ -426,7 +432,7 @@ test("the conversation is the outline and the history is in the panel", async ({
       await expect(page.getByRole("tab", { exact: true, name })).toHaveCount(0);
       await expect(page.getByRole("radio", { exact: true, name })).toHaveCount(0);
     }
-    await openDetails(page);
+    await showWholeHistory(page);
     // The newest entry, the daemon's thread, says the history has drawn the log it reads.
     await expect(await newestHistoryEntry(page)).toHaveAttribute(
       "data-history-entry",
@@ -796,9 +802,14 @@ test("the history draws every day open and marks where the reader stopped", asyn
     await nextFrames(page);
     expect(await order(), "a later move of the read mark moved the line").toEqual(marked);
 
-    // Details closed and opened again draws the history as the reader left it.
-    await closeDetails(page);
+    // Details closed and opened again draws the history as the reader left it. The page folds
+    // the sidebar only from 761 to 1279 px (the design's 11.2), so the reader opens, closes and
+    // opens it again at 1024 px.
+    await page.setViewportSize(viewportAt(1024));
+    await expect(sidebarFold(page), "the page draws no fold at 1024 px").toBeVisible();
     await openDetails(page);
+    await closeDetails(page);
+    await showWholeHistory(page);
     await nextFrames(page);
     expect(await order(), "closing and opening Details moved the line").toEqual(marked);
   } finally {
@@ -884,8 +895,10 @@ test("a mention that could not be delivered reads as not delivered in the focuse
     await expect(deliveries).toHaveCount(1);
     await expect(deliveries).toContainText(DELIVERY_STATE_WORDS.failed);
     await expect(deliveries).not.toContainText(DELIVERY_STATE_WORDS.sent);
-    // Details' history, open beside the facts, draws no line of the comment or its delivery:
-    // read once its log is drawn, which the issue's own creation says.
+    // The sidebar's History group holds the three newest events until "Show the history" draws
+    // the whole list (the design's 11.2), and this row reads that list: it draws no line of the
+    // comment or its delivery. Read once its log is drawn, which the issue's own creation says.
+    await showWholeHistory(page);
     await expect(historyPanel(page)).toBeVisible();
     await seededHistoryEntry(
       page,
@@ -1697,13 +1710,18 @@ test("loading older keeps the reader's place on an upload run the older page ext
             '[data-testid="issue-history"] [data-history-uploads] a'
           ),
         ].find((one) => one.textContent === name);
-        let box = link?.parentElement ?? null;
+        if (link === undefined) throw new Error(`${name} is drawn nowhere`);
+        let box = link.parentElement;
         while (box !== null && !/(auto|scroll)/.test(getComputedStyle(box).overflowY)) {
           box = box.parentElement;
         }
-        if (link === undefined || box === null) throw new Error(`${name} is drawn nowhere`);
-        const view = box.getBoundingClientRect();
-        box.scrollTop += link.getBoundingClientRect().top - (view.top + view.height / 2);
+        // Where no box of its own scrolls the history, the page is the box: the sidebar holds
+        // it in the page's flow (the design's 11.2).
+        const view =
+          box === null ? { height: window.innerHeight, top: 0 } : box.getBoundingClientRect();
+        const by = link.getBoundingClientRect().top - (view.top + view.height / 2);
+        if (box === null) window.scrollBy(0, by);
+        else box.scrollTop += by;
       }, newest);
       await nextFrames(page);
     };
@@ -1853,21 +1871,17 @@ test("Show more by keyboard keeps the focus in view when the older page it reads
   }
 });
 
-// Details keeps the focus rule of every page of Dispatch. A control of Details that the reader's
-// own press or key takes away hands the focus on inside Details: each Retry, Show more and
-// Unsubscribe hands it on itself, and the Details focus keeper (`details-focus-keeper.ts`) under
-// them hands on what no site did. A control that goes with no press of the reader's - a live
-// update, another session's change that takes a row away - leaves the focus on the page's body,
-// where the page's keys work, and nothing scrolls: the reader asked for no move, so the page puts
-// them nowhere, and Details stays on what they were reading. Only an open modal dialog takes the
-// focus then. Here another session's write takes the focused control away: when a person writes
-// in a thread only agents wrote, the thread leaves the history for the outline, and the control
-// of it that held the reader's focus goes with it. The keeper once handed that focus on to the
-// nearest control of Details, a move the reader had not asked for. The thread stands near the
-// foot of Details, which the focus scrolled to its end, so the thread's going shortens what
-// Details can scroll: the browser brings Details back by as much as it lost there, and the page
-// moves it no further.
-test("a control of Details that another session takes away under the focus leaves the focus on the page's body, and Details does not scroll", async ({
+// The history stands in the sidebar (the design's 11.2), whose focus keeper hands the focus on
+// to the nearest control the sidebar still draws only after a loss the reader's own press or key
+// caused (`focus-keeper.ts`). A loss no act of the reader's caused - another session's write, a
+// live update, a late read - leaves the focus on the page's body, and nothing scrolls, because
+// the reader asked for no move. Here another session's write takes the focused control away:
+// when a person writes in a thread only agents wrote, the thread leaves the history for the
+// outline, and the control of it that held the reader's focus goes with it. The thread stands
+// near the foot of the sidebar, which the focus scrolled to its end, so the thread's going
+// shortens what the page can scroll: the browser brings the page back by as much as it lost
+// there, and the page moves it no further.
+test("a control of the sidebar that another session's write takes away under the focus leaves the focus on the page's body, and nothing scrolls", async ({
   browser,
 }) => {
   test.setTimeout(120_000);
@@ -1888,7 +1902,7 @@ test("a control of Details that another session takes away under the focus leave
   try {
     const page = await context.newPage();
     await gotoIssue(page, `/issues/${issue.key}`);
-    await openDetails(page);
+    await showWholeHistory(page);
     const thread = await seededHistoryEntry(page, historyItem(page, root.id), root.created_at);
     // The turn's time link holds the focus as a keyboard reader leaves it there, with no press.
     await thread.locator("[data-history-time]").focus();
@@ -1918,7 +1932,7 @@ test("a control of Details that another session takes away under the focus leave
     const after = await historyScrollRange(page);
     expect(
       after.top,
-      `Details scrolled from ${before.top} px to ${after.top} px as another session's write took the focused control away, though the write took its end only to ${after.end} px`
+      `the page scrolled from ${before.top} px to ${after.top} px as another session's write took the focused control away, though the write took its end only to ${after.end} px`
     ).toBe(Math.min(before.top, after.end));
   } finally {
     await context.close();
@@ -2088,7 +2102,10 @@ test("a keyboard press of the history's last Show more leaves the focus in view"
       const page = await context.newPage();
       await page.setViewportSize(size);
       await gotoIssue(page, `/issues/${key}/activity`);
-      await expect(marginShell(page), "/activity did not open Details").toBeVisible();
+      await expect(
+        historyPanel(page),
+        "/activity drew no whole history in the sidebar"
+      ).toBeVisible();
       await newestHistoryEntry(page);
       // The reader's focus starts on the history's heading, above its first entry: a load of
       // `/activity` opens Details at the history, and puts no focus in it.
@@ -2178,9 +2195,12 @@ test("a keyboard press of the history's last Show more leaves the focus in view"
           `${pressed} left the focus at ${Math.round(landed.focus.top)} to ${Math.round(landed.focus.bottom)} px, ${landed.focus.bottom > shown.bottom + 1 ? "below" : "above"} Details' view (${Math.round(shown.top)} to ${Math.round(shown.bottom)})`
         );
       }
-      if (landed.page.x !== pageBefore.x || landed.page.y !== pageBefore.y) {
+      // The history stands in the page's own flow now (the design's 11.2), so the page is the
+      // box the press scrolls to bring the focus into Details' view - by as much as that asks
+      // and no more, which the reading above holds. Sideways it moves not at all.
+      if (landed.page.x !== pageBefore.x) {
         failures.push(
-          `${pressed} scrolled the page from ${pageBefore.x}, ${pageBefore.y} px to ${landed.page.x}, ${landed.page.y}`
+          `${pressed} scrolled the page sideways from ${pageBefore.x} px to ${landed.page.x}`
         );
       }
     } finally {
@@ -2296,7 +2316,10 @@ test("a keyboard press of the history's Show more keeps the reference link it fo
         });
       }
       await gotoIssue(page, `/issues/${seeded.key}/activity`);
-      await expect(marginShell(page), "/activity did not open Details").toBeVisible();
+      await expect(
+        historyPanel(page),
+        "/activity drew no whole history in the sidebar"
+      ).toBeVisible();
       await newestHistoryEntry(page);
       const more = historyShowMore(page);
       await more.focus();
@@ -2444,7 +2467,12 @@ test("Show more whose page lands after a live update took away the control the r
   try {
     const page = await context.newPage();
     await gotoIssue(page, `/issues/${issue.key}/activity`);
-    await expect(marginShell(page), "/activity did not open Details").toBeVisible();
+    // The address draws the whole history in the sidebar's History group at once, with no press
+    // of "Show the history" (`details-more.tsx`).
+    await expect(
+      issueSidebar(page).locator(historyPanel(page)),
+      "/activity did not draw the whole history in the sidebar"
+    ).toBeVisible();
     await newestHistoryEntry(page);
     await readHistoryDown(
       page,
@@ -2533,7 +2561,12 @@ test("a pointer press of Show more, as Safari makes it, while its page is read k
   try {
     const page = await context.newPage();
     await gotoIssue(page, `/issues/${issue.key}/activity`);
-    await expect(marginShell(page), "/activity did not open Details").toBeVisible();
+    // The address draws the whole history in the sidebar's History group at once, with no press
+    // of "Show the history" (`details-more.tsx`).
+    await expect(
+      issueSidebar(page).locator(historyPanel(page)),
+      "/activity did not draw the whole history in the sidebar"
+    ).toBeVisible();
     await newestHistoryEntry(page);
     await readHistoryDown(
       page,
@@ -2657,7 +2690,12 @@ test("a link Show more focused that leaves the page as a live update draws its w
       (response) => new URL(response.url()).pathname === `/api/v1/issues/${FILED_LATER}/summary`
     );
     await gotoIssue(page, `/issues/${issue.key}/activity`);
-    await expect(marginShell(page), "/activity did not open Details").toBeVisible();
+    // The address draws the whole history in the sidebar's History group at once, with no press
+    // of "Show the history" (`details-more.tsx`).
+    await expect(
+      issueSidebar(page).locator(historyPanel(page)),
+      "/activity did not draw the whole history in the sidebar"
+    ).toBeVisible();
     await newestHistoryEntry(page);
     await historyShowMore(page).press("Enter");
 
@@ -3053,14 +3091,14 @@ test("a history turn carries the marks of a post its author corrected", async ({
 // c-people-facts (1) and (2): `collaborators.e2e.ts`.
 // ---------------------------------------------------------------------------------------------
 
-// An issue's agents stay reachable from its page once they stop: Details
-// lists everyone who worked the issue, running or not, each agent one click from its live
-// conversation.
+// An issue's agents stay reachable from its page once they stop: the Collaborators row of the
+// sidebar's People group lists everyone who worked the issue, running or not, each agent one click
+// from its live conversation.
 
 // No `@phone` tag: this row starts at the project's own desktop width and narrows the window
 // itself, so under `iphone` it would start from the wrong layout (packages/dispatch/AGENTS.md,
 // "Phone acceptance").
-test("the panel lists an issue's people and its Legion agents, running or not", async ({
+test("the sidebar's People group lists an issue's people and its Legion agents, running or not", async ({
   browser,
 }) => {
   const { issueKey } = await seedCollaboratorsFixture();
@@ -3069,15 +3107,17 @@ test("the panel lists an issue's people and its Legion agents, running or not", 
   try {
     const page = await alice.newPage();
     await gotoIssue(page, `/issues/${issueKey}/collaborators`);
-    // `/collaborators` opens the list inside Details, and its
-    // control says it is open.
-    const collaborators = marginShell(page).getByRole("region", {
+    // `/collaborators` reads the count and opens the list in the sidebar's Collaborators row,
+    // and the count says it is open (the design's Part 2, 11.2: "Collaborators: a count, and the
+    // list one press away"; 11.3). The list stood in a Details panel before.
+    const collaborators = issueSidebar(page).getByRole("region", {
       exact: true,
       name: PROPERTY_LABELS.collaborators,
     });
-    await expect(
-      marginShell(page).getByRole("button", { exact: true, name: PROPERTY_LABELS.collaborators })
-    ).toHaveAttribute("aria-expanded", "true");
+    await expect(issueSidebar(page).locator("[data-sidebar-collaborators]")).toHaveAttribute(
+      "aria-expanded",
+      "true"
+    );
 
     // People, with how each of them worked the issue, in the page's words for the server's
     // `reasons` tokens.
@@ -3150,13 +3190,14 @@ test("the panel lists an issue's people and its Legion agents, running or not", 
   }
 });
 
-// Details asks no listener for the issue's Legion agents: they are Dispatch's own record of its
-// role holders. So a listener that answers none of its list reads takes none of them away: the
-// read answers `legion_registry: "ok"` and every pair the daemon published, by role in workflow
-// order and each role's newest first, the old reviewer replaced by the new one at the new one's
-// start; and the panel lists them under their roles, with no notice that Legion's record could
-// not be read. Whether a session runs is the listener's to say, so this row reads no running state.
-test("the panel lists the issue's Legion agents while the Envoy listener is unreachable", async ({
+// The sidebar asks no listener for the issue's Legion agents: they are Dispatch's own record of
+// its role holders. So a listener that answers none of its list reads takes none of them away:
+// the read answers `legion_registry: "ok"` and every pair the daemon published, by role in
+// workflow order and each role's newest first, the old reviewer replaced by the new one at the new
+// one's start; and the sidebar lists them under their roles, with no notice that Legion's record
+// could not be read. Whether a session runs is the listener's to say, so this row reads no running
+// state.
+test("the sidebar lists the issue's Legion agents while the Envoy listener is unreachable", async ({
   browser,
 }) => {
   const { issueKey } = await seedCollaboratorsFixture();
@@ -3167,7 +3208,7 @@ test("the panel lists the issue's Legion agents while the Envoy listener is unre
     const page = await alice.newPage();
     const collaborators = answerTo(page, "GET", `/api/v1/issues/${issueKey}/collaborators`);
     await gotoIssue(page, `/issues/${issueKey}/collaborators`);
-    const panel = marginShell(page).getByRole("region", {
+    const panel = issueSidebar(page).getByRole("region", {
       exact: true,
       name: PROPERTY_LABELS.collaborators,
     });
@@ -3240,6 +3281,14 @@ function bandHeadings(page: Page): Locator {
   return inboxList(page).locator("h2 button");
 }
 
+/** The band headings the Inbox list draws at `width`, of the bands `bands` names in order: from
+ *  1024 to 1279 px the first open band draws none, so the list's first row stands within the
+ *  128 px the head is held to (spec R2 v12; `Inbox.tsx`'s `tightPage`). The bands under it keep
+ *  their headings at every width. */
+function headingsAt(width: number, bands: readonly string[]): string[] {
+  return width >= SPLIT_WIDTH && width < COMPACT_VIEWPORT_WIDTH ? [...bands.slice(1)] : [...bands];
+}
+
 /** Takes the reader's hand - the focus and the pointer - off the list they read, the Inbox list
  *  or the history, so the place the list keeps is the row at its centre rather than one under
  *  the hand, and a row the server moved is drawn where it is (`interacted` in
@@ -3308,12 +3357,13 @@ test("a person hands an ask to another person and it moves between the two Inbox
     bob = await asUser(browser, "bob");
     aliceNew = await reader(browser, "alice");
     bobNew = await reader(browser, "bob");
-    // Alice reads below the reading column's width, where the row she opens is read in place of
-    // the list. Bob reads above it, where the card is the reading column's.
+    // Alice reads at 1100 px, where the compact shell draws no sidebar and the reading column
+    // stands beside the list. Bob reads from the sidebar's width, where the sidebar stands
+    // beside both.
     const alicePage = await alice.newPage();
     await alicePage.setViewportSize({ height: 900, width: 1100 });
     const bobPage = await bob.newPage();
-    await bobPage.setViewportSize({ height: 900, width: READING_PANE_WIDTH });
+    await bobPage.setViewportSize({ height: 900, width: COMPACT_VIEWPORT_WIDTH });
     const aliceIssue = await aliceNew.newPage();
     await aliceIssue.setViewportSize(DESKTOP);
     const aliceAgents = await alice.newPage();
@@ -3328,7 +3378,7 @@ test("a person hands an ask to another person and it moves between the two Inbox
     // 1. The question is in alice's group of questions that need her, and in no group of bob's.
     await expect(inboxRow(alicePage, moved.id)).toBeVisible();
     await expect(alicePage.locator("[data-inbox-row]")).toHaveCount(2);
-    await expect(bandHeadings(alicePage)).toHaveText(["Waiting on you (2)"]);
+    await expect(bandHeadings(alicePage)).toHaveText(headingsAt(1100, ["Waiting on you (2)"]));
     await expect(alicePage.getByRole("button", { name: /^Blocked on you: 2 items/ })).toBeVisible();
     await expect(
       agentRow(aliceAgents, asker.actor.id).getByRole("link", { name: "Needs you 2" })
@@ -3336,29 +3386,33 @@ test("a person hands an ask to another person and it moves between the two Inbox
 
     await expect(inboxRow(bobPage, moved.id)).toHaveCount(0);
     await expect(bobPage.locator("[data-inbox-row]")).toHaveCount(1);
-    await expect(bandHeadings(bobPage)).toHaveText(["Waiting on you (1)"]);
+    await expect(bandHeadings(bobPage)).toHaveText(
+      headingsAt(COMPACT_VIEWPORT_WIDTH, ["Waiting on you (1)"])
+    );
     await expect(bobPage.getByRole("button", { name: /^Blocked on you: 1 item/ })).toBeVisible();
     await expect(
       agentRow(bobAgents, asker.actor.id).getByRole("link", { name: "Needs you 1" })
     ).toBeVisible();
 
-    // 2. Alice hands it to bob with the control on the question's card, in the view her row
-    // opens, which names nobody's turn while it waits on her. The hand-on is
-    // her own write, so the view then reads her next question, as the column does, and she goes
-    // back to the list from there.
+    // Handing on is the reader's write; it selects the next question without a reload.
     await selectRow(alicePage, moved.id);
     const rowCard = inboxPane(alicePage).getByTestId(`ask-${moved.id}`);
     await expect(cardHandOn(rowCard)).toHaveCount(1);
     await expect(rowCard.getByTestId(`turn-${moved.id}`)).toHaveCount(0);
     await handCardTo(rowCard, "bob");
-    await expect(alicePage.locator(`[data-inbox-reading-row="${stays.id}"]`)).toBeVisible();
-    await backToList(alicePage);
+    if (!hasReadingPane(alicePage)) {
+      await expect(alicePage.locator(`[data-inbox-reading-row="${stays.id}"]`)).toBeVisible();
+      await backToList(alicePage);
+    }
     await handsOff(alicePage);
+    if (hasReadingPane(alicePage)) {
+      await expect(inboxPane(alicePage).getByTestId(`ask-${stays.id}`)).toBeVisible();
+    }
 
     // 3. Without a reload, the row leaves her list and enters his, and every count follows.
     await expect(inboxRow(alicePage, moved.id)).toHaveCount(0);
     await expect(alicePage.locator("[data-inbox-row]")).toHaveCount(1);
-    await expect(bandHeadings(alicePage)).toHaveText(["Waiting on you (1)"]);
+    await expect(bandHeadings(alicePage)).toHaveText(headingsAt(1100, ["Waiting on you (1)"]));
     await expect(alicePage.getByRole("button", { name: /^Blocked on you: 1 item/ })).toBeVisible();
     await expect(
       agentRow(aliceAgents, asker.actor.id).getByRole("link", { name: "Needs you 1" })
@@ -3366,7 +3420,9 @@ test("a person hands an ask to another person and it moves between the two Inbox
 
     await expect(inboxRow(bobPage, moved.id)).toBeVisible();
     await expect(bobPage.locator("[data-inbox-row]")).toHaveCount(2);
-    await expect(bandHeadings(bobPage)).toHaveText(["Waiting on you (2)"]);
+    await expect(bandHeadings(bobPage)).toHaveText(
+      headingsAt(COMPACT_VIEWPORT_WIDTH, ["Waiting on you (2)"])
+    );
     await expect(bobPage.getByRole("button", { name: /^Blocked on you: 2 items/ })).toBeVisible();
     await expect(
       agentRow(bobAgents, asker.actor.id).getByRole("link", { name: "Needs you 2" })
@@ -3403,9 +3459,9 @@ test("a person hands an ask to another person and it moves between the two Inbox
     await expect(handOnControl(bobIssueCard, moved.id)).toHaveCount(1);
     await bobIssue.close();
 
-    // 5. The control is on the card wherever the card renders an open ask: in the Inbox's view
-    // below the column's width (pressed above), on the reading column's card, in the facts of the
-    // focused ask, on a document's margin and in a document's ask block.
+    // 5. The control is on the card wherever the card renders an open ask: on the reading
+    // column's card (pressed above, and here), in the facts of the focused ask, on a document's
+    // margin and in a document's ask block.
     await selectRow(bobPage, moved.id);
     const paneCard = inboxPane(bobPage).getByTestId(`ask-${moved.id}`);
     await expect(cardHandOn(paneCard)).toHaveCount(1);
@@ -3646,7 +3702,7 @@ const SUBSCRIBER = "e2e-details-subscriber";
 // "Subscribers" counts the sessions subscribed to the issue, opens
 // the list of them, and an agent's Unsubscribe asks for Confirm before it removes the agent; only
 // the dialog's Confirm tells the session.
-test("the People section counts the subscribed agents and unsubscribes one after Confirm", async ({
+test("the header's menu counts the agents following the issue and unsubscribes one after Confirm", async ({
   browser,
 }) => {
   await phase(
@@ -3668,13 +3724,23 @@ test("the People section counts the subscribed agents and unsubscribes one after
     },
     async (page, key) => {
       await gotoIssue(page, `/issues/${key}`);
-      await openDetails(page);
-      const details = marginShell(page);
+      // The subscribers moved from Details to the header's "⋯" menu, which reads them only when
+      // it is opened (the design's 11.4: "The '⋯' menu keeps it, with the only Unsubscribe for
+      // an issue that has no ask, and reads it only when opened"; 11.3).
+      const details = page.locator("[data-issue-page] header[data-issue-header]");
+      await details
+        .getByRole("button", { exact: true, name: CONTROL_LABELS.issue_actions })
+        .click();
+      // The "⋯" holds its acts as plain buttons in a group, not as an ARIA menu
+      // (`IssueActionsMenu`): each is the control the old header drew, under the same role.
       const subscribers = details.getByRole("button", {
         exact: true,
-        name: `${PROPERTY_LABELS.subscribers}: 1`,
+        name: `${CONTROL_LABELS.agents_following} (1)`,
       });
-      await expect(subscribers, "Details does not count the one subscribed agent").toBeVisible();
+      await expect(
+        subscribers,
+        "the header's menu does not count the one agent following the issue"
+      ).toBeVisible();
       await subscribers.click();
       const listed = details.getByRole("region", { name: "Subscribed agents" });
       await expect(listed.getByText("Worker (e2e)", { exact: true })).toBeVisible();
@@ -3701,22 +3767,22 @@ test("the People section counts the subscribed agents and unsubscribes one after
   );
 });
 
-/** The two sessions the row below lists under Subscribers: the one the reader unsubscribes, and
- *  the one whose Unsubscribe is drawn next to it. */
+/** The two sessions the row below lists under Agents following: the one the reader unsubscribes,
+ *  and the one whose Unsubscribe is drawn next to it. */
 const UNSUBSCRIBED = { session_id: "e2e-details-unsubscribed", title: "Leaving (e2e)" };
 const STAYING = { session_id: "e2e-details-staying", title: "Staying (e2e)" };
 
 // An Unsubscribe the reader pressed and confirmed goes with its agent's row once its write lands
-// and the agents are read again, and the Subscribers row hands the focus it held on to the
-// Unsubscribe drawn next to it; the Confirm dialog gives the focus back to that Unsubscribe
-// first. A focus on the page's body as the Unsubscribe goes says only that a control went, not
-// which. Here the reader moves to the issue's parent's link in Details while the write is out, and
-// the parent is then cleared in Dispatch: the page reads the issue again through its live feed,
-// the link goes, and the focus falls to the body, where the write landing leaves it, scrolling
-// nothing. A row that kept naming the Unsubscribe as the control the focus was last on in it,
-// never forgetting it as the focus left the row, would move the focus to the staying agent's
-// Unsubscribe once the agents were read again. The body is read again two frames later, so a
-// late move fails the row too.
+// and the agents are read again, and the header's list of the agents following the issue hands
+// the focus it held on to the Unsubscribe drawn next to it (`HeaderFollowing`); the Confirm dialog
+// gives the focus back to that Unsubscribe first. A focus on the page's body as the Unsubscribe
+// goes says only that a control went, not which. Here the reader moves to the issue's parent's
+// link in Details while the write is out, and the parent is then cleared in Dispatch: the page
+// reads the issue again through its live feed, the link goes, and the focus falls to the body,
+// where the write landing leaves it, scrolling nothing. A list that kept naming the Unsubscribe
+// as the control the focus was last on in it, never forgetting it as the focus left the list,
+// would move the focus to the staying agent's Unsubscribe once the agents were read again. The
+// body is read again two frames later, so a late move fails the row too.
 // SLOW(>=2s): two issues and two subscribed sessions written, one load of the issue, and an
 // Unsubscribe's write held open across a write made in Dispatch, which the page reads through its
 // live feed.
@@ -3752,14 +3818,19 @@ test("an Unsubscribe whose write lands after a live update took away the control
     async (page, { key, parent }) => {
       await gotoIssue(page, `/issues/${key}`);
       await openDetails(page);
-      const details = marginShell(page);
-      const subscribers = details.getByRole("button", {
+      // The agents following the issue are listed under the header's "⋯", as in the row above.
+      const header = page.locator("[data-issue-page] header[data-issue-header]");
+      await header.getByRole("button", { exact: true, name: CONTROL_LABELS.issue_actions }).click();
+      const following = header.getByRole("button", {
         exact: true,
-        name: `${PROPERTY_LABELS.subscribers}: 2`,
+        name: `${CONTROL_LABELS.agents_following} (2)`,
       });
-      await expect(subscribers, "Details does not count the two subscribed agents").toBeVisible();
-      await subscribers.click();
-      const listed = details.getByRole("region", { name: "Subscribed agents" });
+      await expect(
+        following,
+        "the header's menu does not count the two agents following the issue"
+      ).toBeVisible();
+      await following.click();
+      const listed = header.getByRole("region", { name: "Subscribed agents" });
       const unsubscribeOf = (title: string) =>
         listed
           .getByRole("listitem")
@@ -3841,11 +3912,18 @@ test("the focused node's facts follow the focus, and Details reads nothing more 
     },
     async (page, seeded) => {
       // Every request's path but the read mark's read of the newest event (`isReadMarkRead`),
-      // which the new page sends to mark the issue read and which is no read of Details.
+      // which the new page sends to mark the issue read and which is no read of the sidebar; and
+      // the `limit` each read of the log asked for, which tells the History group's own read of
+      // its three newest events from the whole list's read of the log.
       const read: string[] = [];
+      const eventLimits: string[] = [];
       page.on("request", (request) => {
         const url = new URL(request.url());
-        if (!isReadMarkRead(url, seeded.key)) read.push(url.pathname);
+        if (isReadMarkRead(url, seeded.key)) return;
+        read.push(url.pathname);
+        if (url.pathname === `/api/v1/issues/${seeded.key}/events`) {
+          eventLimits.push(url.searchParams.get("limit") ?? "");
+        }
       });
       const settling = watchApiRequests(page);
       await gotoIssue(page, `/issues/${seeded.key}/conversation`);
@@ -3855,54 +3933,61 @@ test("the focused node's facts follow the focus, and Details reads nothing more 
       await expectLoadSettled(settling);
       await unfoldEveryBranch(page);
       await focusRow(page, seeded.first);
-      await expect(marginShell(page)).toBeHidden();
+      // The sidebar holds every property now and is always drawn, so nothing stands behind a
+      // Details panel (the design's Part 2, 11.2). What the panel read when it opened is what a
+      // press reads here: the collaborators' list, what references the row, and the whole log,
+      // which "Show the history" draws in the place of the group's three newest events. The
+      // group's own read of those three is the one read it costs (`HistoryNewest`).
+      await expect(issueSidebar(page), "the page draws no sidebar").toBeVisible();
       await expectLoadSettled(settling);
-      for (const path of [
-        `/api/v1/issues/${seeded.key}/events`,
-        `/api/v1/issues/${seeded.key}/collaborators`,
-        "/api/v1/references",
-      ]) {
-        expect(read, `the page read ${path} with Details shut`).not.toContain(path);
+      for (const path of [`/api/v1/issues/${seeded.key}/collaborators`, "/api/v1/references"]) {
+        expect(read, `the page read ${path} before the reader opened it`).not.toContain(path);
       }
+      expect(
+        eventLimits,
+        "the sidebar read the log otherwise than as its three newest events"
+      ).toEqual(["3"]);
 
-      await openDetails(page);
       const facts = focusedNodeFacts(page);
       await expect(
         page.getByRole("heading", { exact: true, name: PROPERTY_LABELS.focused_node })
       ).toHaveCount(1);
       await expect(
-        marginShell(page).getByRole("heading", { exact: true, name: PROPERTY_LABELS.focused_node })
+        issueSidebar(page).getByRole("heading", {
+          exact: true,
+          name: PROPERTY_LABELS.focused_node,
+        })
       ).toHaveCount(1);
-      await expect(historyPanel(page)).toHaveCount(1);
-      await expect(marginShell(page).getByTestId("issue-history")).toHaveCount(1);
       await expect(
-        marginShell(page).getByRole("heading", { exact: true, name: CONTROL_LABELS.history })
+        issueSidebar(page).getByRole("heading", { exact: true, name: CONTROL_LABELS.history })
       ).toHaveCount(1);
       await expect(facts, "the facts are not the row the reader is on").toHaveAttribute(
         "data-focused-node",
         seeded.first
       );
-      const kind = [`${CONTROL_LABELS.node_kind}:`, sentenceCase(NODE_TYPE_NAMES.comment)];
-      const author = [`${CONTROL_LABELS.written_by}:`, "bob"];
+      // A field's label is its words alone: "a 12 px label, then the value as plain 14 px
+      // text" (the design's Part 3, 15.2, Field; the triage's item 36 took the colons off).
+      const kind = [CONTROL_LABELS.node_kind, sentenceCase(NODE_TYPE_NAMES.comment)];
+      const author = [CONTROL_LABELS.written_by, "bob"];
       await expect
         .poll(() => drawnFacts(facts), "the facts do not name the row's kind and who wrote it")
         .toEqual(expect.arrayContaining([kind, author]));
       await expect(facts, "the facts drew the row's first line").not.toContainText(
         "The first row's words."
       );
-      // The collaborators are read only once their list opens, and Details opens with it
-      // shut. The history's log, read as Details opens, says Details' reads have gone out.
+      // "Show the history" draws the whole list in the group's place and reads the log; the
+      // collaborators are read only once their list opens, which it is not.
       const collaboratorsRead = `/api/v1/issues/${seeded.key}/collaborators`;
+      await showWholeHistory(page);
+      await expect(historyPanel(page)).toHaveCount(1);
       await expect(
-        marginShell(page).getByRole("button", { exact: true, name: PROPERTY_LABELS.collaborators })
-      ).toHaveAttribute("aria-expanded", "false");
+        issueSidebar(page).locator("[data-sidebar-collaborators]"),
+        "the People group draws no control that counts the collaborators"
+      ).toHaveCount(1);
       await expect
-        .poll(
-          () => read.includes(`/api/v1/issues/${seeded.key}/events`),
-          "Details drew the history and read no log"
-        )
+        .poll(() => eventLimits.length > 1, "Show the history drew the whole list and read no log")
         .toBe(true);
-      expect(read, "opening Details read the collaborators with their list shut").not.toContain(
+      expect(read, "the sidebar read the collaborators with their list shut").not.toContain(
         collaboratorsRead
       );
 
@@ -3921,11 +4006,12 @@ test("the focused node's facts follow the focus, and Details reads nothing more 
         "The second row's words."
       );
 
-      // Closed and opened again, Details keeps the facts of the row the reader was on.
+      // Folded away and drawn again, the sidebar keeps the facts of the row the reader was on;
+      // where the width draws no fold, the groups stay and the facts stand there throughout.
       await closeDetails(page);
-      await openDetails(page);
+      await showWholeHistory(page);
       await expect(facts).toHaveAttribute("data-focused-node", seeded.second);
-      expect(read, "Details read the collaborators with their list shut").not.toContain(
+      expect(read, "the sidebar read the collaborators with their list shut").not.toContain(
         collaboratorsRead
       );
     }
@@ -3989,7 +4075,10 @@ test("t v and t o open Details at the history and at the collaborators, and an a
   await phase(browser, seedAgentsThread, async (page, seeded) => {
     await gotoIssue(page, `/issues/${seeded.key}/conversation`);
     await expect(tree(page)).toBeVisible();
-    await expect(marginShell(page)).toBeHidden();
+    // No drawer stands over the page: the sidebar holds every field and the history (the
+    // design's 11.4, "Nothing is in a Details panel"), so what the keys and the addresses below
+    // open is the whole history in the sidebar's History group, not a panel.
+    await expect(marginShell(page), "the page opened with a drawer over it").toBeHidden();
     await expectOpeningLanded(page);
 
     await focusThePage(page);
@@ -3998,7 +4087,7 @@ test("t v and t o open Details at the history and at the collaborators, and an a
     await expect(page, "t v did not open the history").toHaveURL(
       new RegExp(`/issues/${seeded.key}/activity$`)
     );
-    await expect(marginShell(page)).toBeVisible();
+    await expect(marginShell(page), "t v opened a drawer over the page").toBeHidden();
     await expect
       .poll(() => focusInside(historyPanel(page)), "t v did not put the focus in the history")
       .toBe(true);
@@ -4006,48 +4095,22 @@ test("t v and t o open Details at the history and at the collaborators, and an a
       historyHeading(page),
       "t v left the history's heading out of view"
     ).toBeInViewport();
-    // At `/activity` the reader's Close is the later word.
-    await closeDetails(page);
-    await nextFrames(page);
-    await expect(
-      marginShell(page),
-      "Details opened again at /activity after its Close"
-    ).toBeHidden();
 
-    // The reader closes People with its own control, and a reload keeps it closed.
-    const people = marginSectionDisclosure(page, "people");
-    const collaborators = marginShell(page)
-      .locator('[data-details-row="collaborators"]')
-      .getByRole("button", { exact: true, name: PROPERTY_LABELS.collaborators });
-    await openDetails(page);
-    await expect(people).toHaveAttribute("aria-expanded", "true");
-    await people.click();
-    await expect(people).toHaveAttribute("aria-expanded", "false");
-    await page.reload();
-    await issueRead(page);
-    await openDetails(page);
-    await expect(people, "a reload opened People the reader closed").toHaveAttribute(
-      "aria-expanded",
-      "false"
-    );
+    // Every group of the sidebar shows, with no fold of its own (the design's 11.2), so the
+    // collaborators' control is read in the sidebar's People group.
+    const collaborators = collaboratorsControl(page);
 
     // `/collaborators` opens it, with the list open and the focus on its control.
     await gotoIssue(page, `/issues/${seeded.key}/collaborators`);
-    await expect(people, "/collaborators left People closed").toHaveAttribute(
-      "aria-expanded",
-      "true"
-    );
     await expect(collaborators).toHaveAttribute("aria-expanded", "true");
     await expect(
       collaborators,
       "/collaborators did not focus the Collaborators control"
     ).toBeFocused();
 
-    // And so does `t o`, from the issue with People closed again.
-    await people.click();
-    await expect(people).toHaveAttribute("aria-expanded", "false");
+    // And so does `t o`, from the issue's own address.
     await gotoIssue(page, `/issues/${seeded.key}/conversation`);
-    await expect(marginShell(page)).toBeHidden();
+    await expect(marginShell(page), "the page opened with a drawer over it").toBeHidden();
     await expectOpeningLanded(page);
     await focusThePage(page);
     await page.keyboard.press("t");
@@ -4055,7 +4118,6 @@ test("t v and t o open Details at the history and at the collaborators, and an a
     await expect(page, "t o did not open the collaborators").toHaveURL(
       new RegExp(`/issues/${seeded.key}/collaborators$`)
     );
-    await expect(people, "t o left People closed").toHaveAttribute("aria-expanded", "true");
     await expect(collaborators).toHaveAttribute("aria-expanded", "true");
     await expect(collaborators, "t o did not focus the Collaborators control").toBeFocused();
 
@@ -4078,7 +4140,10 @@ test("t v and t o open Details at the history and at the collaborators, and an a
     // The turn's own address, on a fresh load, opens Details there: the history drawn down to the
     // turn, past its first 20 entries, the turn marked and on screen in its day before today.
     await gotoIssue(page, `/issues/${seeded.key}/messages/${seeded.message}`);
-    await expect(marginShell(page), "the turn's address did not open Details").toBeVisible();
+    await expect(
+      historyPanel(page),
+      "the turn's address drew no whole history in the sidebar"
+    ).toBeVisible();
     const turn = historyItem(page, seeded.message);
     await expect(turn, "the turn's address did not mark it").toHaveAttribute(
       "aria-current",
@@ -4117,14 +4182,14 @@ test("t v and t o open Details at the history and at the collaborators, and an a
       "Pinned's link to the turn did not bring it on screen again"
     ).toBeInViewport();
     await expect(turn).toHaveAttribute("aria-current", "true");
-    await expect(marginShell(page)).toBeVisible();
-    // Once per following of the address: the reader's Close is the later word.
-    await closeDetails(page);
-    await nextFrames(page);
-    await expect(marginShell(page), "Details opened again after the reader closed it").toBeHidden();
+    await expect(marginShell(page), "the pin's link opened a drawer over the page").toBeHidden();
+    // `main` closed Details here and read that it stayed closed: the history stands in the
+    // sidebar's own group now, always drawn, and the group offers no control that folds the
+    // whole list away again (the design's 11.2; 11.4, where the panel's own Close was "the
+    // later word for as long as they stay there"), so there is nothing to close (rule 3).
 
-    // A person's reply in the daemon's thread is a turn of it, and its address opens Details at
-    // it the same way, once.
+    // A person's reply in the daemon's thread is a turn of it, and its address draws the whole
+    // history in the sidebar's group and marks it there, as the daemon's own turn's does.
     const personReply = await createMessage(
       seeded.key,
       { body: "A person answers in the daemon's thread.", in_reply_to: seeded.message },
@@ -4133,7 +4198,11 @@ test("t v and t o open Details at the history and at the collaborators, and an a
     await gotoIssue(page, `/issues/${seeded.key}/messages/${personReply.id}`);
     await expect(
       marginShell(page),
-      "the address of a person's reply in the daemon's thread did not open Details"
+      "the address of a person's reply in the daemon's thread opened a drawer over the page"
+    ).toBeHidden();
+    await expect(
+      historyPanel(page),
+      "the address of a person's reply in the daemon's thread drew no history"
     ).toBeVisible();
     const reply = historyItem(page, personReply.id);
     await expect(reply, "the person's reply's address did not mark it").toHaveAttribute(
@@ -4141,12 +4210,6 @@ test("t v and t o open Details at the history and at the collaborators, and an a
       "true"
     );
     await expect(reply).toBeInViewport();
-    await closeDetails(page);
-    await nextFrames(page);
-    await expect(
-      marginShell(page),
-      "Details opened again at the person's reply after the reader closed it"
-    ).toBeHidden();
 
     // An agent's note to the issue's people, and a message between agents, are no turn of a
     // thread the history holds: the address of each opens Threads with the message's record open
@@ -4189,7 +4252,7 @@ test("t v and t o open Details at the history and at the collaborators, and an a
     await gotoIssue(page, `/issues/${seeded.key}/activity`);
     await seededHistoryEntry(page, historyItem(page, seeded.newest.id), seeded.newest.created_at);
     await expect(historyPanel(page).getByText("An agent's later note 11.")).toBeVisible();
-    await closeDetails(page);
+    // Nothing closes the history: the sidebar's group is always drawn (11.2).
     await page.evaluate(() => document.documentElement.setAttribute("data-loaded-once", "yes"));
     const arrived = await createMessage(
       seeded.key,
@@ -4217,10 +4280,9 @@ test("t v and t o open Details at the history and at the collaborators, and an a
       "yes"
     );
 
-    await closeDetails(page);
     await link.click();
     await expect(page).toHaveURL(new RegExp(`/issues/${seeded.key}/messages/${arrived.id}$`));
-    await expect(marginShell(page), "the comment's link did not open Details").toBeVisible();
+    await expect(historyPanel(page), "the comment's link drew no history").toBeVisible();
     await expect(arrival).toHaveAttribute("aria-current", "true");
     await expect(arrival).toBeInViewport();
   });
@@ -4304,8 +4366,10 @@ test("a pin's link to an agents' turn lands the outline on its nearest drawn anc
     // Read once the outline has landed for this address, so it has drawn its rows for it.
     await expect(nodeRow(page, seeded.message), "the outline drew the agents' turn").toHaveCount(0);
 
-    // Details, left open by the link, is at the history with the turn marked and on screen.
-    await expect(marginShell(page), "the pin's link closed Details").toBeVisible();
+    // The history, where the link lands, is the sidebar's History group now (the design's 11.2):
+    // no drawer opens over the page, and the turn is marked and on screen in that group.
+    await expect(marginShell(page), "the pin's link opened a drawer over the page").toBeHidden();
+    await expect(historyPanel(page), "the pin's link drew no history").toBeVisible();
     const turn = historyItem(page, seeded.message);
     await expect(turn, "the pin's link did not mark the agents' turn").toHaveAttribute(
       "aria-current",
@@ -4346,16 +4410,19 @@ test("t o and a load of /collaborators keep the focused Collaborators control in
       await titles.promise;
       await route.continue();
     });
-    const collaborators = marginShell(page)
-      .locator('[data-details-row="collaborators"]')
-      .getByRole("button", { exact: true, name: PROPERTY_LABELS.collaborators });
+    // The sidebar's Blocked by draws each issue by its own read (`IssueKeyList`, the design's
+    // 11.2), so the read held back is each blocker's, as the titles' read was in Details.
+    await holdIssueReads(page, new Set(blockers), () => titles.promise);
+    const collaborators = collaboratorsControl(page);
     const blockedBy = detailsRow(page, PROPERTY_LABELS.blocked_by);
     // Where the focused control stands against the box Details scrolls in, once the titles are in.
     const focusedPlace = async (how: string) => {
       await expect(collaborators, `${how} did not focus the Collaborators control`).toBeFocused();
       const before = (await blockedBy.boundingBox())?.height ?? 0;
       titles.resolve();
-      await expect(blockedBy, "the blockers' titles never landed").toContainText("Blocker 4:");
+      await expect(blockedBy, "the blockers' titles never landed").toContainText(
+        LAST_DRAWN_BLOCKER
+      );
       // Half a second for whatever the page does about the taller row to finish: a landing that
       // scrolls again, or a keeper that puts the control back, has done so well within it.
       await page.waitForTimeout(500);
@@ -4418,16 +4485,28 @@ test("t o and a load of /collaborators keep the focused Collaborators control in
 
 const TABLET = { height: 1024, width: 768 } as const;
 
+/** The last of the five blockers the sidebar's Blocked by draws at every width: the row shows
+ *  10 issues, and 3 on a phone, then "+N" (the design's 11.2), so the third of the five is the
+ *  one a row can wait for wherever it reads. */
+const LAST_DRAWN_BLOCKER = "Blocker 2:";
+
 /** An issue whose Blocked by names five issues with titles long enough to wrap over several
- *  lines of Details, as the `t o` row above seeds it; with `waiting`, five more such issues wait
- *  on it, which Blocks lists once Details has read them. */
+ *  lines of Details; with `waiting`, five more such issues wait on it, which Blocks lists once
+ *  Details has read them.
+ *
+ *  Nothing seeded here moves Blocked by's foot against Details' view. Probes of 2026-12-05 read
+ *  that foot at 70 px of a view from 42 with three blockers and with five alike, and at 94 px
+ *  with one, two, three and four children under the issue alike: the blockers stand above the
+ *  foot, so taking one away moves the foot and the wheel the row turns by the same pixels, and
+ *  the children moved the row's foot not at all. What the rows that need the foot above the view
+ *  are short of is the view's own height, not the issue's rows. */
 async function seedHeldRows({ waiting }: { waiting: boolean }): Promise<string> {
   await createProject({ key: "CORE", name: "Core" });
   const issue = await createIssue({ project: "CORE", title: "An issue that waits on five others" });
   const wrapped = "a title long enough to wrap over several lines of Details ".repeat(3);
   const blockers: string[] = [];
   for (let index = 0; index < 5; index += 1) {
-    // `force`: the five titles are alike on purpose, and the duplicate check would refuse them.
+    // `force`: the titles are alike on purpose, and the duplicate check would refuse them.
     const blocker = await createIssue({
       force: true,
       project: "CORE",
@@ -4459,19 +4538,45 @@ interface HeldReads {
   readonly waiting?: Promise<void>;
 }
 
-/** A reader's page at `size` on `key`, loaded with Details shut, then `t o`: Details open at
- *  the collaborators' row and the focus on its control, with `held`'s reads held back. */
-async function afterTo(
+/** Routes the page's reads of one issue each (`GET /api/v1/issues/{key}`): a read of an issue
+ *  `keys` names waits until `until()` settles, and a read of any other issue waits for what
+ *  `others` gives for its key, if it gives anything. */
+async function holdIssueReads(
+  page: Page,
+  keys: ReadonlySet<string>,
+  until: () => Promise<void>,
+  others: (read: string) => Promise<void> | undefined = () => undefined
+): Promise<void> {
+  await page.route(/\/api\/v1\/issues\/[^/?]+$/, async (route) => {
+    const read = new URL(route.request().url()).pathname.split("/").pop() ?? "";
+    if (keys.has(read)) await until();
+    else {
+      const held = others(read);
+      if (held !== undefined) await held;
+    }
+    await route.continue();
+  });
+}
+
+/** A reader's page at `size` on `key`, loaded with the sidebar's History group folded to its
+ *  three newest events, then `opener`: `t o` leaves the focus on the Collaborators control of
+ *  the People group, `t v` on the history, which stands after every group that can grow above
+ *  it (the design's 11.2). `held`'s reads are held back. */
+async function afterKey(
   browser: Browser,
   key: string,
   size: { readonly height: number; readonly width: number },
-  held: HeldReads
+  held: HeldReads,
+  opener: "t o" | "t v" = "t o"
 ): Promise<{ context: BrowserContext; page: Page }> {
   const context = await reader(browser, "alice");
   const page = await context.newPage();
   await page.setViewportSize(size);
   await page.route(new RegExp(`/api/v1/issues/${key}/events`), async (route) => {
-    await held.log;
+    // The History group's own read of its three newest events (`HISTORY_NEWEST`) is what draws
+    // "Show the history", which opens the whole list (the design's 11.2); `log` holds the whole
+    // list's own read of the log, which is what these rows land late.
+    if (new URL(route.request().url()).searchParams.get("limit") !== "3") await held.log;
     await route.continue();
   });
   await page.route("**/api/v1/references?**", async (route) => {
@@ -4482,40 +4587,59 @@ async function afterTo(
   });
   // A read of titles that names a blocker is the blockers' read, held by `titles`; any other is
   // the read of the titles of what waits on the issue, held with that read by `waiting`.
-  const blockers = new Set(
-    ((await getIssue(key)).blocked_by ?? []).map((blocker) => `dispatch://${blocker}`)
-  );
+  const blockerKeys = new Set((await getIssue(key)).blocked_by ?? []);
+  const blockers = new Set([...blockerKeys].map((blocker) => `dispatch://${blocker}`));
   await page.route("**/api/v1/reference-targets?**", async (route) => {
     const refs = new URL(route.request().url()).searchParams.getAll("ref");
     await (refs.some((ref) => blockers.has(ref)) ? held.titles : (held.waiting ?? held.titles));
     await route.continue();
   });
+  // The sidebar's Blocked by draws each issue by its own read now - "each issue by its status,
+  // key, status word and title" (the design's 11.2), which `IssueKeyList` reads one issue at a
+  // time - so what makes that row grow is those reads, and they are held with the titles.
+  // Blocks draws the issues waiting on this one the same way, and their reads are what make it
+  // grow: an issue read that is neither this issue's nor a blocker's is one of theirs, and is
+  // held with the read of what waits, so the issues and their titles land together.
+  await holdIssueReads(
+    page,
+    blockerKeys,
+    () => held.titles,
+    (read) => (read !== key ? held.waiting : undefined)
+  );
   await gotoIssue(page, `/issues/${key}/conversation`);
   // The issue holds no node, so its tree is drawn empty: the page is drawn once it is there.
   await expectIssuePageDrawn(page);
-  await expect(marginShell(page)).toBeHidden();
+  // The History group draws its three newest events until "Show the history" draws the whole
+  // list in their place (the design's 11.2), and these rows read that list: the press is made
+  // before the key, so the key's own focus is the one the row reads.
+  await showWholeHistory(page);
   await focusThePage(page);
   await page.keyboard.press("t");
-  await page.keyboard.press("o");
-  await expect(page).toHaveURL(new RegExp(`/issues/${key}/collaborators$`));
-  await expect(
-    collaboratorsControl(page),
-    "t o did not focus the Collaborators control"
-  ).toBeFocused();
+  await page.keyboard.press(opener === "t o" ? "o" : "v");
+  if (opener === "t o") {
+    await expect(page).toHaveURL(new RegExp(`/issues/${key}/collaborators$`));
+    await expect(
+      collaboratorsControl(page),
+      "t o did not focus the Collaborators control"
+    ).toBeFocused();
+  } else {
+    await expect(page).toHaveURL(new RegExp(`/issues/${key}/activity$`));
+    await expect(historyPanel(page), "t v did not focus the history").toBeFocused();
+  }
   return { context, page };
 }
 
-/** The collaborators' row of Details' People section, which `t o` opens Details at. */
+/** The Collaborators row of the sidebar's People group, which `t o` opens the sidebar at (the
+ *  design's Part 2, 11.2 and 11.3; it stood in Details' People section before). */
 function collaboratorsRow(page: Page): Locator {
-  return marginShell(page).locator('[data-details-row="collaborators"]');
+  return issueSidebar(page).locator(`[data-sidebar-row="${PROPERTY_LABELS.collaborators}"]`);
 }
 
-/** The Collaborators control of Details' People section, which `t o` focuses. */
+/** The Collaborators control of the sidebar's People group, which `t o` focuses: the control
+ *  that counts them, which the group draws until it is pressed (the design's 11.2, People:
+ *  "Collaborators: a count, and the list one press away"). */
 function collaboratorsControl(page: Page): Locator {
-  return collaboratorsRow(page).getByRole("button", {
-    exact: true,
-    name: PROPERTY_LABELS.collaborators,
-  });
+  return collaboratorsRow(page).locator("[data-sidebar-collaborators]");
 }
 
 /** Where `locator` is drawn; `what` names it where it is drawn nowhere. */
@@ -4534,16 +4658,50 @@ function wholly(
   return box.y >= view.top && box.y + box.height <= view.bottom;
 }
 
-/** The reader turning the wheel over the middle of Details' view by `by` px, until the box has
- *  moved and then stood still for two frames. */
+/**
+ * Details' view (`historyViewport`) after the header's condensed state and the page's scroll
+ * padding agree with the page's scroll. From 761 px up the band is slim past `CONDENSED_AFTER`
+ * (`data-condensed`); a key that scrolls the page can land focus before that update settles.
+ * Where the page scrolls Details, its padding sets the view's top. From 1280 px the sidebar
+ * scrolls in its own bounded box, whose window-clipped bounds `historyViewport` returns.
+ */
+async function settledView(page: Page): Promise<{ bottom: number; top: number }> {
+  await expect
+    .poll(
+      () =>
+        page.evaluate((condensedAfter) => {
+          if (window.innerWidth <= 760) return "a window of 760 px or less";
+          const header = document.querySelector("[data-issue-page] header[data-issue-header]");
+          const band = header?.querySelector("[data-identity-block]");
+          if (header == null || band == null) return "no band at the top of the screen";
+          const slim = window.scrollY > condensedAfter;
+          if ((header.getAttribute("data-condensed") === "true") !== slim) {
+            return `the band ${slim ? "whole" : "slim"} with the page at ${window.scrollY} px`;
+          }
+          const padding =
+            Number.parseFloat(getComputedStyle(document.documentElement).scrollPaddingTop) || 0;
+          const height = Math.round(band.getBoundingClientRect().height);
+          return padding === height
+            ? "settled"
+            : `the page's scroll padding at ${padding} px under a band ${height} px tall`;
+        }, CONDENSED_AFTER),
+      { message: "the band that stays never took the shape the page's scroll gives it" }
+    )
+    .toBe("settled");
+  return historyViewport(page);
+}
+
+/** The reader turning the wheel over the middle of the history by `by` px, until the box it
+ *  scrolls in has moved and then stood still for two frames. This is the sidebar's own
+ *  scrollport where it overflows, or the page otherwise (`e2e/history-scroll.ts`). */
 async function wheelOverDetails(page: Page, by: number): Promise<void> {
   const view = await historyViewport(page);
-  const shell = await boxOf(marginShell(page), "Details");
+  const over = await boxOf(historyPanel(page), "the history");
   const from = await historyScrollTop(page);
-  await page.mouse.move(shell.x + shell.width / 2, (view.top + view.bottom) / 2);
+  await page.mouse.move(over.x + over.width / 2, (view.top + view.bottom) / 2);
   await page.mouse.wheel(0, by);
   await expect
-    .poll(() => historyScrollTop(page), { message: "the wheel did not scroll Details" })
+    .poll(() => historyScrollTop(page), { message: "the wheel did not scroll the history" })
     .not.toBe(from);
   await detailsStandStill(page, "the wheel");
 }
@@ -4572,48 +4730,73 @@ async function grows(
   return grew;
 }
 
-// After `t o` the reader turns the wheel over Details until Blocked by's top is above the view,
-// its last 80 px still in it, the focused Collaborators control below them in the view. Blocked
-// by then grows as the titles of the issues it names land. The browser's own scroll anchoring
-// keeps a node in the part of Blocked by left in view, which a growth below that node does not
-// move, so it puts nothing back.
-// The hold lasts while the focus stays on the control, and takes the place where the
-// reader's scroll left it.
-test("t o, then a wheel that leaves Blocked by partly in view above the focused control: the control stays where the wheel left it as Blocked by grows", async ({
+// After `t v` the reader turns the wheel over the sidebar until Blocked by's top is above the
+// view, its last 80 px still in it, the focused history below them in the view. Blocked by then
+// grows as the titles of the issues it names land. The browser's own scroll anchoring keeps a
+// node in the part of Blocked by left in view, which a growth below that node does not move, so
+// it puts nothing back; the hold of the place the key landed the focus at had ended at the
+// wheel, and every row under Blocked by went down by the growth, the focused place with them.
+// Found on a running build with a copy of a large real issue: the control went from 635 to
+// 935 px in a view of 53 to 900 at 1440 px, and the same at 768. The hold now lasts while the
+// focus stays where the key left it, and takes the place where the reader's scroll left it.
+// `main` read this of the Collaborators control, which `t o` focuses; the design puts the
+// People group above Where it sits (11.2), so the history, the one place a key lands below
+// Blocked by, is what a growth of Blocked by can move (rule 2).
+test("t v, then a wheel that leaves Blocked by partly in view above the focused history: the history stays where the wheel left it as Blocked by grows", async ({
   browser,
 }) => {
   test.setTimeout(180_000);
   const key = await seedHeldRows({ waiting: false });
-  // Each width's move of the control, so one run says every width the growth moved it at.
+  // Each width's move of the history, so one run says every width the growth moved it at.
   const moved: string[] = [];
   for (const size of [DESKTOP, TABLET]) {
     const titles = Promise.withResolvers<void>();
-    const { context, page } = await afterTo(browser, key, size, { titles: titles.promise });
+    const { context, page } = await afterKey(browser, key, size, { titles: titles.promise }, "t v");
     try {
       const blockedBy = detailsRow(page, PROPERTY_LABELS.blocked_by);
-      const view = await historyViewport(page);
+      // Read once the band that stays has settled after the key (`settledView`).
+      const view = await settledView(page);
       const blocked = await boxOf(blockedBy, "Blocked by");
-      await wheelOverDetails(page, Math.round(blocked.y + blocked.height - 80 - view.top));
+      // What the wheel has to turn to leave Blocked by across the view's top with its last 80 px
+      // in it. Under the sidebar's group order (the design's 11.2) `t v` can land the page there
+      // already, and a wheel of no pixels is no act of the reader's: it would wait for a scroll
+      // that cannot come.
+      //
+      // Nor is a wheel the page has no room for. `t v` lands the history's heading - the
+      // sidebar's last group (the design's 11.2) - at the top of the view, which leaves the page
+      // at its own end: a probe of 2026-12-05 read the page at 695 px of the 695 it scrolls with
+      // 8 px asked of it, and the wheel waited out a scroll that could never come. Where the
+      // room the wheel asks for is not there, the reader turns it the other way instead, by half
+      // the room Blocked by has above the view's top, which is a real scroll of theirs and keeps
+      // the row's premise: Blocked by across that top, the focused history below it.
+      const room = await historyScrollRange(page);
+      const asked = Math.round(blocked.y + blocked.height - 80 - view.top);
+      const by =
+        asked > room.end - room.top
+          ? -Math.min(room.top, Math.round((view.top - blocked.y) / 2))
+          : asked;
+      if (by !== 0) await wheelOverDetails(page, by);
       const left = await boxOf(blockedBy, "Blocked by");
+      const viewNow = await historyViewport(page);
       expect(
-        left.y < view.top && left.y + left.height > view.top,
-        `at ${size.width} px the wheel left Blocked by at ${Math.round(left.y)} to ${Math.round(left.y + left.height)} px, not across the view's top at ${Math.round(view.top)}`
+        left.y < viewNow.top && left.y + left.height > viewNow.top,
+        `at ${size.width} px the wheel left Blocked by at ${Math.round(left.y)} to ${Math.round(left.y + left.height)} px, not across the view's top at ${Math.round(viewNow.top)}`
       ).toBe(true);
       // One read of the place the wheel left: the box has stood still for two frames, and the
       // titles, which alone move it next, are still held.
-      const before = await boxOf(collaboratorsControl(page), "the Collaborators control");
+      const before = await boxOf(historyHeading(page), "the history's heading");
       expect(
         wholly(before, view),
-        `at ${size.width} px the wheel took the Collaborators control out of Details' view`
+        `at ${size.width} px the wheel took the history's heading out of Details' view, to ${Math.round(before.y)} px`
       ).toBe(true);
 
-      const grew = await grows(page, blockedBy, "Blocked by", titles.resolve, "Blocker 4:");
+      const grew = await grows(page, blockedBy, "Blocked by", titles.resolve, LAST_DRAWN_BLOCKER);
       // One read once the titles have landed and the half second in `grows` has passed.
-      const after = await boxOf(collaboratorsControl(page), "the Collaborators control");
-      await expect(collaboratorsControl(page)).toBeFocused();
+      const after = await boxOf(historyHeading(page), "the history's heading");
+      await expect(historyPanel(page)).toBeFocused();
       if (Math.abs(after.y - before.y) > 1) {
         moved.push(
-          `at ${size.width} px, after the wheel, Blocked by grew ${Math.round(grew)} px and moved the focused Collaborators control from ${Math.round(before.y)} px to ${Math.round(after.y)} px`
+          `at ${size.width} px, after the wheel, Blocked by grew ${Math.round(grew)} px and moved the focused history from ${Math.round(before.y)} px to ${Math.round(after.y)} px`
         );
       }
     } finally {
@@ -4636,7 +4819,7 @@ test("t o, then Shift: the focused Collaborators control stays where it landed a
   const moved: string[] = [];
   for (const size of [DESKTOP, TABLET, PHONE]) {
     const titles = Promise.withResolvers<void>();
-    const { context, page } = await afterTo(browser, key, size, { titles: titles.promise });
+    const { context, page } = await afterKey(browser, key, size, { titles: titles.promise });
     try {
       await page.keyboard.press("Shift");
       await nextFrames(page);
@@ -4644,7 +4827,7 @@ test("t o, then Shift: the focused Collaborators control stays where it landed a
       // move it next, are still held.
       const before = await boxOf(collaboratorsControl(page), "the Collaborators control");
       const blockedBy = detailsRow(page, PROPERTY_LABELS.blocked_by);
-      const grew = await grows(page, blockedBy, "Blocked by", titles.resolve, "Blocker 4:");
+      const grew = await grows(page, blockedBy, "Blocked by", titles.resolve, LAST_DRAWN_BLOCKER);
       // One read once the titles have landed and the half second in `grows` has passed.
       const after = await boxOf(collaboratorsControl(page), "the Collaborators control");
       await expect(collaboratorsControl(page)).toBeFocused();
@@ -4671,8 +4854,13 @@ test("t o, then a wheel at 390 px that takes Blocked by wholly above Details' vi
   test.setTimeout(120_000);
   const key = await seedHeldRows({ waiting: false });
   const titles = Promise.withResolvers<void>();
-  const { context, page } = await afterTo(browser, key, PHONE, { titles: titles.promise });
+  const { context, page } = await afterKey(browser, key, PHONE, { titles: titles.promise });
   try {
+    // The key focuses the Collaborators control before its read opens the list. That list
+    // stands above Blocked by now (design 11.2), so wait for it before measuring the wheel:
+    // its arrival otherwise changes the distance after the row has already read it.
+    await expect(collaboratorsControl(page)).toHaveAttribute("aria-expanded", "true");
+    await detailsStandStill(page, "the collaborators' list");
     const blockedBy = detailsRow(page, PROPERTY_LABELS.blocked_by);
     const view = await historyViewport(page);
     const blocked = await boxOf(blockedBy, "Blocked by");
@@ -4685,16 +4873,16 @@ test("t o, then a wheel at 390 px that takes Blocked by wholly above Details' vi
     // One read of the place the wheel left: the box has stood still for two frames, and the
     // titles, which alone move it next, are still held. The row at the middle of the view
     // stands for every row in it.
-    const shell = await boxOf(marginShell(page), "Details");
+    const over = await boxOf(historyPanel(page), "the history");
     const middle = await page.evaluateHandle(({ x, y }) => document.elementFromPoint(x, y), {
-      x: shell.x + shell.width / 2,
+      x: over.x + over.width / 2,
       y: (view.top + view.bottom) / 2,
     });
     const middleTop = () => middle.evaluate((element) => element?.getBoundingClientRect().top);
     const before = await middleTop();
     expect(before, "nothing is drawn at the middle of Details' view").toBeDefined();
 
-    const grew = await grows(page, blockedBy, "Blocked by", titles.resolve, "Blocker 4:");
+    const grew = await grows(page, blockedBy, "Blocked by", titles.resolve, LAST_DRAWN_BLOCKER);
     // One read once the titles have landed and the half second in `grows` has passed.
     const after = await middleTop();
     expect(
@@ -4707,75 +4895,101 @@ test("t o, then a wheel at 390 px that takes Blocked by wholly above Details' vi
   }
 });
 
-// The hold keeps the control's place only while the control lies at least partly in Details'
-// view. After `t o` the reader turns the wheel up until the control is wholly below the view, and
-// Blocked by, in view above, grows as the titles land. Keeping the control's place then would
+// The hold keeps the landed place only while it lies at least partly in Details' view. After
+// `t v` the reader turns the wheel up until the history's heading is wholly below the view, and
+// Blocked by, above the view, grows as the titles land. Keeping the heading's place then would
 // scroll the box by the growth and take the rows the reader turned to up out of the view: the
-// hold yields, and Blocked by's top stays where the reader sees it. The reader turns the wheel
-// down until the control is in view again, which makes it the place to keep once more, and Blocks,
-// in view above it, grows as the issues waiting on this one land: the control stays where the
-// wheel left it. The window is short, so the control lies out of view below the rows above it.
-test("t o, then a wheel that takes the focused control out of Details' view: the hold yields as Blocked by grows, and keeps the control again once a wheel brings it back", async ({
+// hold yields, and the rows in view stay where the reader sees them. The reader turns the wheel
+// down until the heading is in view again, which makes it the place to keep once more, and
+// Blocks, which reaches into the view above it, grows as the issues waiting on this one land:
+// the heading stays where the wheel left it. The window must show Blocks' foot and the whole
+// heading together on the return, yet remain short enough for Blocked by to stand wholly above
+// the view while the heading is below it (rule 2). The design puts the People group, whose
+// Collaborators control `t o` focuses, above Where it sits (11.2), so the history, the one place
+// a key lands below both rows, is what their growth can move (rule 2).
+test("t v, then a wheel that takes the focused history out of Details' view: the hold yields as Blocked by grows, and keeps the history again once a wheel brings it back", async ({
   browser,
 }) => {
   test.setTimeout(120_000);
   const key = await seedHeldRows({ waiting: true });
   const titles = Promise.withResolvers<void>();
   const waiting = Promise.withResolvers<void>();
-  const { context, page } = await afterTo(
+  const { context, page } = await afterKey(
     browser,
     key,
-    { height: 700, width: 1440 },
-    { titles: titles.promise, waiting: waiting.promise }
+    // The window must fit Blocks' foot 40 px below the sidebar view's top and the whole heading
+    // below it, but stay short enough for Blocked by to be wholly above the view when the first
+    // wheel puts the heading 24 px past the view's bottom. The assertions check both placements.
+    { height: 808, width: 1440 },
+    { titles: titles.promise, waiting: waiting.promise },
+    "t v"
   );
   try {
     const blockedBy = detailsRow(page, PROPERTY_LABELS.blocked_by);
-    const view = await historyViewport(page);
-    const landed = await boxOf(collaboratorsControl(page), "the Collaborators control");
+    // Let the header and page padding settle before reading the sidebar's actual scrollport.
+    const view = await settledView(page);
+    const landed = await boxOf(historyHeading(page), "the history's heading");
     await wheelOverDetails(page, -Math.ceil(view.bottom - landed.y + 24));
-    const below = await boxOf(collaboratorsControl(page), "the Collaborators control");
+    const below = await boxOf(historyHeading(page), "the history's heading");
+    // Read the sidebar's window-clipped viewport again after the wheel.
+    const viewNow = await historyViewport(page);
     expect(
-      below.y >= view.bottom,
-      `the wheel left the Collaborators control at ${Math.round(below.y)} px, not below Details' view, which ends at ${Math.round(view.bottom)}`
+      below.y >= viewNow.bottom,
+      `the wheel left the history's heading at ${Math.round(below.y)} px, not below Details' view, which ends at ${Math.round(viewNow.bottom)}`
     ).toBe(true);
-    // One read of the place the wheel left: the box has stood still for two frames, and the
-    // titles, which alone move it next, are still held.
-    const blockedTop = (await boxOf(blockedBy, "Blocked by")).y;
+    const above = await boxOf(blockedBy, "Blocked by");
     expect(
-      blockedTop >= view.top && blockedTop < view.bottom,
-      `Blocked by's top stood at ${Math.round(blockedTop)} px, out of Details' view`
+      above.y + above.height <= viewNow.top,
+      `the wheel left Blocked by's foot at ${Math.round(above.y + above.height)} px, in Details' view, which starts at ${Math.round(viewNow.top)}, so its growth is not above the view`
     ).toBe(true);
+    // Read the row at the middle of the view, not Blocked by's top, which is wholly above it.
+    // That row stands for every row the reader sees (rule 2).
+    // One read: the box has stood still for two frames, and the titles, which alone move it
+    // next, are still held.
+    const over = await boxOf(historyPanel(page), "the history");
+    const middle = await page.evaluateHandle(({ x, y }) => document.elementFromPoint(x, y), {
+      x: over.x + over.width / 2,
+      y: (view.top + view.bottom) / 2,
+    });
+    const middleTop = () => middle.evaluate((element) => element?.getBoundingClientRect().top);
+    const inView = await middleTop();
+    expect(inView, "nothing is drawn at the middle of Details' view").toBeDefined();
 
-    const grew = await grows(page, blockedBy, "Blocked by", titles.resolve, "Blocker 4:");
+    const grew = await grows(page, blockedBy, "Blocked by", titles.resolve, LAST_DRAWN_BLOCKER);
     // One read once the titles have landed and the half second in `grows` has passed.
-    const blockedAfter = (await boxOf(blockedBy, "Blocked by")).y;
+    const movedTo = await middleTop();
     expect(
-      Math.abs(blockedAfter - blockedTop) <= 1,
-      `with the focused control out of view, Blocked by grew ${Math.round(grew)} px and its top went from ${Math.round(blockedTop)} px to ${Math.round(blockedAfter)} px`
+      Math.abs((movedTo ?? Number.POSITIVE_INFINITY) - (inView ?? 0)) <= 1,
+      `with the focused history out of view, Blocked by grew ${Math.round(grew)} px above the view and moved the row at its middle from ${Math.round(inView ?? 0)} px to ${Math.round(movedTo ?? 0)} px`
     ).toBe(true);
 
-    const away = await boxOf(collaboratorsControl(page), "the Collaborators control");
-    await wheelOverDetails(page, Math.ceil(away.y + away.height + 16 - view.bottom));
+    const blocks = detailsRow(page, PROPERTY_LABELS.blocks);
+    const standing = await boxOf(blocks, "Blocks");
+    // The wheel back brings the foot of Blocks into the view with the heading below it. `main`
+    // turned it by the heading alone and read Blocks' own top in the view: the design draws each
+    // issue Blocks names by its own read (11.2), so the group is taller than Details' row was,
+    // and a wheel that brings the heading to the foot of the view leaves Blocks wholly above it,
+    // where the browser's own anchoring keeps the place and the row would prove nothing (rule 2).
+    await wheelOverDetails(page, Math.floor(standing.y + standing.height - view.top) - 40);
     // One read of the place the wheel left: the box has stood still for two frames, and the
     // issues waiting on this one, which alone move it next, are still held.
-    const before = await boxOf(collaboratorsControl(page), "the Collaborators control");
+    const before = await boxOf(historyHeading(page), "the history's heading");
     expect(
       wholly(before, view),
-      `the wheel back left the Collaborators control at ${Math.round(before.y)} px, out of Details' view`
+      `the wheel back left the history's heading at ${Math.round(before.y)} px, out of Details' view`
     ).toBe(true);
-    const blocks = detailsRow(page, PROPERTY_LABELS.blocks);
     const blocksAt = await boxOf(blocks, "Blocks");
     expect(
-      blocksAt.y >= view.top,
-      `Blocks stood at ${Math.round(blocksAt.y)} px, above Details' view, where the browser's own anchoring keeps the control`
+      blocksAt.y + blocksAt.height > view.top && blocksAt.y < before.y,
+      `Blocks stood from ${Math.round(blocksAt.y)} to ${Math.round(blocksAt.y + blocksAt.height)} px, not in Details' view above the history's heading at ${Math.round(before.y)}, where the browser's own anchoring keeps the place`
     ).toBe(true);
     const blocksGrew = await grows(page, blocks, "Blocks", waiting.resolve, "Waiter 4:");
     // One read once the waiting issues have landed and the half second in `grows` has passed.
-    const after = await boxOf(collaboratorsControl(page), "the Collaborators control");
-    await expect(collaboratorsControl(page)).toBeFocused();
+    const after = await boxOf(historyHeading(page), "the history's heading");
+    await expect(historyPanel(page)).toBeFocused();
     expect(
       Math.abs(after.y - before.y) <= 1,
-      `back in view, Blocks grew ${Math.round(blocksGrew)} px above the focused Collaborators control and moved it from ${Math.round(before.y)} px to ${Math.round(after.y)} px`
+      `back in view, Blocks grew ${Math.round(blocksGrew)} px above the focused history and moved it from ${Math.round(before.y)} px to ${Math.round(after.y)} px`
     ).toBe(true);
   } finally {
     titles.resolve();
@@ -4785,33 +4999,33 @@ test("t o, then a wheel that takes the focused control out of Details' view: the
 });
 
 // The history's anchor keeps the place of the entry the reader's pointer rests on in Details' box
-// (`ViewportAnchor.tsx`), with the browser's own scroll anchoring off there while it does, and the
+// (`ViewportAnchor.tsx`), with the browser's own scroll anchoring off there while it does. The
 // hold of the place `t o` landed the focus at keeps the Collaborators control's place in the same
-// box by scrolling it in its own resize observer (`details-more.tsx`). Blocks grows above the
-// control when the issues waiting on this one are read, and the hold scrolls the box by as much
-// before the anchor's observer runs. That scroll of the hold's left the anchor's kept place stale:
-// the anchor found the box off the offset it kept the place at, put nothing back, and then took
-// the scroll's event for no move of the view. Once the reader moved the focus off the control
-// with Shift+Tab, which ends the hold, Blocked by, wholly above the view, grew when the titles of
-// the issues it names landed, and every row in Details' view went down by as much, with nothing
-// to put them back. The three reads are held until the row lets each go: the log until the hold
-// has the focus, so the anchor's observer starts after the hold's, as it does when the log
-// answers slowly; the waiting issues until the pointer is on an entry; the titles until the focus
-// has left the control.
-test("a growth above Details' view once the t o hold has ended leaves the rows in view where they stood, though the hold scrolled while the history kept the pointer's entry", async ({
+// box (`details-more.tsx`), and the reader's first act ends it. `main` had the issues waiting on
+// this one land first, so that Blocks grew above the control and the hold scrolled the box before
+// the anchor's observer ran; the design puts the People group above Where it sits (11.2), so
+// neither Blocks nor Blocked by stands above the control any more and the hold has nothing to put
+// back (rule 3). What the row reads is what is left of it: the wheel, the reader's act, ends the
+// hold and takes Blocked by wholly above the view, with the history's entries in it; the pointer
+// comes to rest on the first entry, which the anchor keeps the place of; and the titles of the
+// issues Blocked by names land above the view. The rows in view stay where they stood. The two
+// reads are held until the row lets each go: the log until the hold has the focus, so the
+// anchor's observer starts after the hold's, as it does when the log answers slowly; the titles
+// until the pointer rests on an entry.
+test("a growth above Details' view once the t o hold has ended leaves the rows in view where they stood, with the history keeping the pointer's entry", async ({
   browser,
 }) => {
   test.setTimeout(120_000);
-  const key = await seedHeldRows({ waiting: true });
+  const key = await seedHeldRows({ waiting: false });
   const log = Promise.withResolvers<void>();
-  const waiting = Promise.withResolvers<void>();
   const titles = Promise.withResolvers<void>();
-  // Tall enough that Details shows the history's entries beside the Collaborators control.
-  const { context, page } = await afterTo(
+  // A window short enough to put Blocked by wholly above the sidebar's bounded view while
+  // still fitting the first history entry. The wheel below accounts for both boxes.
+  const { context, page } = await afterKey(
     browser,
     key,
-    { height: 1600, width: 1440 },
-    { log: log.promise, titles: titles.promise, waiting: waiting.promise }
+    { height: 790, width: 1440 },
+    { log: log.promise, titles: titles.promise }
   );
   try {
     // The hold looks for the focus two frames after the key and holds from the frame it finds
@@ -4823,58 +5037,52 @@ test("a growth above Details' view once the t o hold has ended leaves the rows i
     await expect(entry, "the history drew no entry").toBeAttached();
     await nextFrames(page);
 
+    // One wheel ends the key's hold, clears Blocked by above the view, and brings the whole
+    // first entry inside its bottom edge.
+    const blockedBy = detailsRow(page, PROPERTY_LABELS.blocked_by);
+    const view = await historyViewport(page);
+    const blocked = await boxOf(blockedBy, "Blocked by");
+    const entryBeforeWheel = await boxOf(entry, "the history's first entry");
+    await wheelOverDetails(
+      page,
+      Math.max(
+        Math.ceil(blocked.y + blocked.height - view.top) + 8,
+        Math.ceil(entryBeforeWheel.y + entryBeforeWheel.height - view.bottom)
+      )
+    );
+    const left = await boxOf(blockedBy, "Blocked by");
+    expect(
+      left.y + left.height <= view.top,
+      `the wheel left Blocked by's foot at ${Math.round(left.y + left.height)} px, in Details' view, which starts at ${Math.round(view.top)}`
+    ).toBe(true);
+
     // The reader's pointer comes to rest on the history's first entry.
     const entryAt = await boxOf(entry, "the history's first entry");
-    const shown = await historyViewport(page);
     expect(
-      wholly(entryAt, shown),
-      `the history's first entry stood out of Details' view (${Math.round(entryAt.y)} px)`
+      wholly(entryAt, view),
+      `the history's first entry stood out of Details' view (${Math.round(entryAt.y)} px, the view ${Math.round(view.top)} to ${Math.round(view.bottom)})`
     ).toBe(true);
     const pointer = { x: entryAt.x + entryAt.width / 2, y: entryAt.y + entryAt.height / 2 };
     await page.mouse.move(pointer.x, pointer.y);
     await nextFrames(page);
-
-    // The issues waiting on this one land, Blocks grows above the control, and the hold keeps
-    // the control where it landed.
-    const blocks = detailsRow(page, PROPERTY_LABELS.blocks);
-    await grows(page, blocks, "Blocks", waiting.resolve, "Waiter 4:");
-
-    // The reader moves the focus off the control, to the Subscribers control above it in view,
-    // which ends the hold and scrolls nothing.
-    await page.keyboard.press("Shift+Tab");
-    await expect(collaboratorsControl(page)).not.toBeFocused();
-    await nextFrames(page);
-    // One read of the place the focus move left: the box has not moved since the hold's scroll,
-    // and the titles, which alone move it next, are still held. Details' box scrolls now that
-    // Blocks has grown, so its view is read again.
-    const view = await historyViewport(page);
-    const blockedBy = detailsRow(page, PROPERTY_LABELS.blocked_by);
-    const blockedAt = await boxOf(blockedBy, "Blocked by");
-    expect(
-      blockedAt.y + blockedAt.height <= view.top,
-      `Blocked by still reached into Details' view (its foot at ${Math.round(blockedAt.y + blockedAt.height)} px, the view from ${Math.round(view.top)}), so its growth is not above the view`
-    ).toBe(true);
     const onEntry = await page.evaluate(
       ({ x, y }) => document.elementFromPoint(x, y)?.closest("[data-history-entry]") !== null,
       pointer
     );
-    expect(onEntry, "the pointer no longer rests on an entry of the history").toBe(true);
-    const before = await boxOf(collaboratorsControl(page), "the Collaborators control");
-    expect(
-      wholly(before, view),
-      `the Collaborators control stood out of Details' view (${Math.round(before.y)} px, the view ${Math.round(view.top)} to ${Math.round(view.bottom)})`
-    ).toBe(true);
+    expect(onEntry, "the pointer does not rest on an entry of the history").toBe(true);
 
-    const grew = await grows(page, blockedBy, "Blocked by", titles.resolve, "Blocker 4:");
+    // One read of the place the wheel and the pointer left: the box has stood still since the
+    // wheel, and the titles, which alone move it next, are still held.
+    const before = await boxOf(entry, "the history's first entry");
+    const grew = await grows(page, blockedBy, "Blocked by", titles.resolve, LAST_DRAWN_BLOCKER);
     // One read once the titles have landed and the half second in `grows` has passed.
-    const after = await boxOf(collaboratorsControl(page), "the Collaborators control");
+    const after = await boxOf(entry, "the history's first entry");
     expect(
       Math.abs(after.y - before.y) <= 1,
-      `after the hold ended, Blocked by grew ${Math.round(grew)} px above Details' view and moved the Collaborators control in it from ${Math.round(before.y)} px to ${Math.round(after.y)} px`
+      `after the hold ended, Blocked by grew ${Math.round(grew)} px above Details' view and moved the entry the pointer rests on from ${Math.round(before.y)} px to ${Math.round(after.y)} px`
     ).toBe(true);
   } finally {
     log.resolve();
-    waiting.resolve();
     titles.resolve();
     await context.close();
   }
@@ -4900,6 +5108,9 @@ async function detailsStandStill(page: Page, after: string): Promise<void> {
  *  Details' view, at the foot of what the history draws. Answers how far Details' box is then
  *  scrolled. */
 async function readDownByShowMore(page: Page, key: string, events: number): Promise<number> {
+  // The sidebar's History group holds the three newest events until "Show the history" draws
+  // the whole list (the design's 11.2), and Show more reads that list down.
+  await showWholeHistory(page);
   await expect(
     historyShowMore(page),
     "the history offers no Show more to read down by"
@@ -5080,7 +5291,53 @@ test("/activity read cold opens Details with the history's heading at the top of
       await route.continue();
     });
     await gotoIssue(page, `/issues/${seeded.key}/activity`);
-    await expect(marginShell(page), "/activity did not open Details").toBeVisible();
+    await expect(historyPanel(page), "/activity drew no whole history").toBeVisible();
+    await newestHistoryEntry(page);
+    await expect(historyEntries(page).first(), "the history drew no entry").toBeAttached();
+    await nextFrames(page);
+    const heading = historyHeading(page);
+    // Details scrolls the history's own group to the top of its view, and its scrollport keeps
+    // its own scroll padding there: a landing made with `block: "start"` leaves the heading
+    // that far below the box `historyViewport` reads (the browser's own rule for
+    // `scroll-padding-top`; a probe of 2026-12-05 read the heading at the group's own top, so
+    // the group has no lead-in above it). The bound names that term, read from the page rather
+    // than written as a second literal: the group lands within the 24 px the landing is
+    // allowed, over the padding the port keeps.
+    const padding = await historyScrollPadding(page);
+    await expect
+      .poll(
+        async () => {
+          const view = await historyViewport(page);
+          const box = await heading.boundingBox();
+          return box === null ? Number.POSITIVE_INFINITY : Math.round(box.y - view.top - padding);
+        },
+        { message: "/activity left the history's group below the top of Details' view" }
+      )
+      .toBeLessThanOrEqual(24);
+  });
+});
+
+// At 390 px the sidebar stands after the body in the page's flow, so the page itself is the box
+// `/activity` lands the history's heading in (`bringToThePort`), where the row above lands it in
+// the sidebar's own box. The reader does nothing while the log is read, so the landing still runs
+// once the list is drawn: a key, a press, the wheel, a touch or a focus moved elsewhere would
+// cancel it (`useHistoryLandings`). The heading comes to the top of the band the page places
+// content in, or as near it as the page's end lets it come. The load opens the page at its top,
+// with the history below the view, so a page that has not moved has landed nothing. The log's
+// answer is held for 1.5 s, as in the row above.
+test("/activity read cold at 390 px, with no act of the reader's, lands the history's heading at the top of the page's view", async ({
+  browser,
+}) => {
+  await phase(browser, seedAgentsThread, async (page, seeded) => {
+    await page.setViewportSize(PHONE);
+    await page.route(new RegExp(`/api/v1/issues/${seeded.key}/events`), async (route) => {
+      const held = Promise.withResolvers<void>();
+      setTimeout(held.resolve, 1_500);
+      await held.promise;
+      await route.continue();
+    });
+    await gotoIssue(page, `/issues/${seeded.key}/activity`);
+    await expect(historyPanel(page), "/activity drew no whole history").toBeVisible();
     await newestHistoryEntry(page);
     await expect(historyEntries(page).first(), "the history drew no entry").toBeAttached();
     await nextFrames(page);
@@ -5088,11 +5345,18 @@ test("/activity read cold opens Details with the history's heading at the top of
     await expect
       .poll(
         async () => {
-          const view = await historyViewport(page);
           const box = await heading.boundingBox();
-          return box === null ? Number.POSITIVE_INFINITY : Math.round(box.y - view.top);
+          const { end, top } = await historyScrollRange(page);
+          if (box === null || top === 0) return Number.POSITIVE_INFINITY;
+          // At its end the page can bring the heading no higher.
+          if (top >= end - 1) return 0;
+          const view = await historyViewport(page);
+          return Math.round(box.y - view.top);
         },
-        { message: "/activity left the history's heading below the top of Details' view" }
+        {
+          message:
+            "/activity at 390 px left the history's heading below the top of the page's view",
+        }
       )
       .toBeLessThanOrEqual(24);
   });
@@ -5124,7 +5388,7 @@ test("t v from a load with Details shut opens Details with the history's heading
     await expect(page, "t v did not open the history").toHaveURL(
       new RegExp(`/issues/${seeded.key}/activity$`)
     );
-    await expect(marginShell(page), "t v did not open Details").toBeVisible();
+    await expect(marginShell(page), "t v opened a drawer over the page").toBeHidden();
     await newestHistoryEntry(page);
     await expect(historyEntries(page).first(), "the history drew no entry").toBeAttached();
     await nextFrames(page);
@@ -5177,7 +5441,7 @@ test("t v after the history is read down by Show more brings the history's headi
       const page = await context.newPage();
       await page.setViewportSize(size);
       await gotoIssue(page, `/issues/${issue.key}/activity`);
-      await expect(marginShell(page), "/activity did not open Details").toBeVisible();
+      await expect(historyPanel(page), "/activity drew no whole history").toBeVisible();
       await newestHistoryEntry(page);
       const { landed, scrolled, shown } = await keyAfterReadingDown(
         page,
@@ -5225,9 +5489,13 @@ test("t v at 390 px with the history's log read leaves its heading at the top of
       document.addEventListener(
         "history-heading-landed",
         () => {
-          const row = document.querySelector(
-            '[data-testid="issue-history"]'
-          )?.previousElementSibling;
+          // The element right above the history: the group's content draws the one heading now
+          // (`SidebarGroup`'s `ownHeading`), so where the history is the first thing its group
+          // draws, the row above it is the group before it in the sidebar.
+          const panel = document.querySelector('[data-testid="issue-history"]');
+          const row =
+            panel?.previousElementSibling ??
+            panel?.closest("[data-sidebar-group]")?.previousElementSibling;
           if (!(row instanceof HTMLElement)) return;
           row.style.marginBottom = "-18px";
           document.documentElement.dataset.rowAboveShrank = "";
@@ -5275,7 +5543,7 @@ test("the address of a long agents' turn lands on its head", async ({ browser })
     },
     async (page, seeded) => {
       await gotoIssue(page, `/issues/${seeded.key}/messages/${seeded.message}`);
-      await expect(marginShell(page), "the turn's address did not open Details").toBeVisible();
+      await expect(historyPanel(page), "the turn's address drew no whole history").toBeVisible();
       const turn = historyItem(page, seeded.message);
       await expect(turn).toHaveAttribute("aria-current", "true");
       await nextFrames(page);
@@ -5330,7 +5598,7 @@ test("the address of a short reply under a long agents' turn keeps the reply in 
       const page = await context.newPage();
       await page.setViewportSize(size);
       await gotoIssue(page, `/issues/${issue.key}/comments/${reply.id}`);
-      await expect(marginShell(page), "the reply's address did not open Details").toBeVisible();
+      await expect(historyPanel(page), "the reply's address drew no whole history").toBeVisible();
       const marked = historyItem(page, reply.id);
       await expect(marked, "the reply's address did not mark it").toHaveAttribute(
         "aria-current",
@@ -5405,33 +5673,40 @@ test("a wide table or a long line of code in a history turn scrolls inside itsel
       const page = await context.newPage();
       await page.setViewportSize(size);
       await gotoIssue(page, `/issues/${issue.key}/activity`);
-      await expect(marginShell(page), "the history's address did not open Details").toBeVisible();
+      await expect(historyPanel(page), "the history's address drew none of it").toBeVisible();
       const drawn = historyItem(page, turn.id);
       await expect(drawn.locator("table"), "the turn's table is not drawn").toHaveCount(1);
       await expect(drawn.locator("pre"), "the turn's code is not drawn").toHaveCount(1);
       // Read once the table and the code are drawn and two frames have laid them out, so one
       // instant's widths are the widths the reader sees.
       await nextFrames(page);
+      // The box the history scrolls in, or the page where no box of its own does: the sidebar
+      // holds the history in the page's flow (the design's 11.2), and the page is then what
+      // must never scroll sideways.
       const widths = await drawn.evaluate((item) => {
         let box = item.parentElement;
         while (box !== null && !/(auto|scroll)/.test(getComputedStyle(box).overflowY)) {
           box = box.parentElement;
         }
+        const scrolls = box ?? document.documentElement;
         const table = item.querySelector("table");
         return {
-          client: box?.clientWidth ?? 0,
-          scroll: box?.scrollWidth ?? 0,
+          client: box === null ? window.innerWidth : scrolls.clientWidth,
+          // The column the history stands in: the sidebar's, which is narrower than the page
+          // that scrolls it, and what a wide table would widen if it did not scroll in itself.
+          column: item.closest('[data-testid="issue-history"]')?.clientWidth ?? 0,
+          scroll: scrolls.scrollWidth,
           table: table?.scrollWidth ?? 0,
         };
       });
       expect(
         widths.client,
-        `at ${size.width} px the history has no box it scrolls in`
+        `at ${size.width} px neither a box nor the page scrolls the history`
       ).toBeGreaterThan(0);
       expect(
         widths.table,
-        `at ${size.width} px the table is no wider than Details, so the row proves nothing`
-      ).toBeGreaterThan(widths.client);
+        `at ${size.width} px the table is ${widths.table} px, no wider than the history's column of ${widths.column} px, so the row proves nothing`
+      ).toBeGreaterThan(widths.column);
       readings.push({ client: widths.client, scroll: widths.scroll, width: size.width });
     } finally {
       await context.close();
@@ -5446,10 +5721,11 @@ test("a wide table or a long line of code in a history turn scrolls inside itsel
   expect(sideways, sideways.join("; ")).toEqual([]);
 });
 
-// At 767 px and below Details covers the page, so a link of the
-// history that leaves it, and Reply, close Details; a turn's own time is the turn's address,
-// which opens Details at it, so it leaves Details open, and never hides it for a moment.
-test("on a phone a link of the history and Reply close Details", async ({ browser }) => {
+// History moved to the in-flow sidebar. Its time keeps that same live host mounted; file
+// navigation and Reply leave no overlay covering the destination.
+test("on a phone history navigation keeps its host and leaves file and Reply destinations uncovered", async ({
+  browser,
+}) => {
   await phase(
     browser,
     async () => {
@@ -5470,62 +5746,68 @@ test("on a phone a link of the history and Reply close Details", async ({ browse
     async (page, seeded) => {
       await page.setViewportSize(PHONE);
       await gotoIssue(page, `/issues/${seeded.key}/activity`);
-      await expect(marginShell(page)).toBeVisible();
+      await expect(historyPanel(page)).toBeVisible();
       await seededHistoryEntry(page, historyItem(page, seeded.message), seeded.messageAt);
-
-      // A turn's time keeps Details open: the page records each value the aside of Details takes
-      // for its `hidden` attribute and its class during the press, and keeps the hidden ones.
       await page.evaluate(() => {
-        const aside = document.querySelector<HTMLElement>('[data-testid="desktop-margin-shell"]');
-        if (aside === null) throw new Error("the page draws no Details");
+        const host = document.querySelector<HTMLElement>('[data-testid="issue-history"]');
+        if (host === null) throw new Error("the sidebar draws no history");
         const record: string[] = [];
-        const held = window as unknown as { detailsAside?: HTMLElement; detailsHidden?: string[] };
-        held.detailsAside = aside;
-        held.detailsHidden = record;
+        const held = window as unknown as { historyHost?: HTMLElement; historyHidden?: string[] };
+        held.historyHost = host;
+        held.historyHidden = record;
         new MutationObserver((changes) => {
           changes.forEach((change, index) => {
             const name = change.attributeName ?? "";
-            // The value after this change is the next change's old value, or the one it has now.
             const next = changes.slice(index + 1).find((later) => later.attributeName === name);
-            const value = next === undefined ? aside.getAttribute(name) : next.oldValue;
+            const value = next === undefined ? host.getAttribute(name) : next.oldValue;
             const hidden =
               name === "hidden" ? value !== null : (value ?? "").split(/\s+/u).includes("hidden");
             if (hidden) record.push(`${name}="${value ?? ""}"`);
           });
-        }).observe(aside, { attributeFilter: ["hidden", "class"], attributeOldValue: true });
+        }).observe(host, { attributeFilter: ["hidden", "class"], attributeOldValue: true });
       });
       await historyItem(page, seeded.message).locator("[data-history-time]").click();
       await page.mouse.move(0, 0);
       await expect(page).toHaveURL(new RegExp(`/messages/${seeded.message}$`));
-      await expect(marginShell(page), "a turn's time closed Details").toBeVisible();
+      await expect(historyPanel(page)).toBeVisible();
       await nextFrames(page);
       const pressed = await page.evaluate(() => {
-        const held = window as unknown as { detailsAside?: HTMLElement; detailsHidden?: string[] };
+        const held = window as unknown as { historyHost?: HTMLElement; historyHidden?: string[] };
         return {
-          hidden: held.detailsHidden ?? null,
+          hidden: held.historyHidden ?? null,
           same:
-            held.detailsAside !== undefined &&
-            held.detailsAside === document.querySelector('[data-testid="desktop-margin-shell"]'),
+            held.historyHost !== undefined &&
+            held.historyHost === document.querySelector('[data-testid="issue-history"]'),
         };
       });
-      expect(pressed.same, "the press on a turn's time drew Details anew").toBe(true);
-      expect(
-        pressed.hidden,
-        "Details was hidden for a moment of the press on a turn's time"
-      ).toEqual([]);
-
-      // A file's link closes it.
+      expect(pressed.same, "a turn's time mounted a new history host").toBe(true);
+      expect(pressed.hidden, "the live history was transiently hidden").toEqual([]);
       const file = historyPanel(page).getByRole("link", { exact: true, name: "phone-shot.png" });
+      // A file's link in the history is drawn only with the address built from the record the
+      // server wrote for it (`history-entries.tsx`), so its href is fixed once `getAttribute`
+      // finds the link.
+      const destination = await file.getAttribute("href");
+      if (destination === null) throw new Error("the history's file has no destination");
       await file.click();
       await page.mouse.move(0, 0);
-      await expect(marginShell(page), "the history's link left Details over the page").toBeHidden();
-
-      // Reply closes it too.
+      await expect(page).toHaveURL(destination);
+      await expect(page.getByRole("dialog")).toHaveCount(0);
       await gotoIssue(page, `/issues/${seeded.key}/activity`);
-      await expect(marginShell(page)).toBeVisible();
       await seededHistoryEntry(page, historyItem(page, seeded.message), seeded.messageAt);
       await historyPanel(page).locator(`[data-history-reply="${seeded.message}"]`).click();
-      await expect(marginShell(page), "Reply left Details over the page").toBeHidden();
+      const field = composer(page).locator("textarea:visible");
+      await expect(field).toBeFocused();
+      await expect(composerTarget(page)).toBeVisible();
+      await expect(page.getByRole("dialog")).toHaveCount(0);
+      await expect(field).toBeInViewport();
+      expect(
+        await field.evaluate((node) => {
+          const box = node.getBoundingClientRect();
+          const hit = document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2);
+          return hit === node || (hit !== null && node.contains(hit));
+        }),
+        "an overlay covers the Reply destination"
+      ).toBe(true);
     }
   );
 });
@@ -5549,7 +5831,7 @@ test("on a phone, a reply sent from a turn of the daemon's thread in the history
     await page.setViewportSize(PHONE);
     await gotoIssue(page, `/issues/${seeded.key}/conversation`);
     await expectIssuePageDrawn(page);
-    await openDetails(page);
+    await showWholeHistory(page);
     const turn = historyItem(page, seeded.daemon.id);
     await expect(turn, "the panel's history draws no turn of the daemon's thread").toHaveCount(1);
     await turn.locator(`[data-history-reply="${seeded.daemon.id}"]`).click();
@@ -5868,7 +6150,7 @@ test("a reply sent by keyboard from the box to an agent's comment in the history
       nodeRow(page, seeded.agent.id),
       "the outline draws the agent's comment before a person wrote in its thread"
     ).toHaveCount(0);
-    await openDetails(page);
+    await showWholeHistory(page);
     const turn = historyItem(page, seeded.agent.id);
     await expect(turn, "the panel's history draws no agent's comment").toHaveCount(1);
     await turn.locator(`[data-history-reply="${seeded.agent.id}"]`).focus();
@@ -6293,9 +6575,11 @@ test("the facts of a focused ask hold its edit history, its recipients and its c
       };
       page.on("response", threadRead);
 
-      // With Details shut, the question focused, the page reads nothing of the question's own.
-      // The row is focused and read by the focus alone, as a page that draws a row's facts on
-      // its face draws the focused row no body.
+      // The sidebar is always drawn and nothing stands behind a Details panel (the design's
+      // 11.2), so the facts read the focused question's thread as they draw it: once, and not
+      // at all where the page's own read of the questions with their threads holds it. The row
+      // is focused and read by the focus alone, as a page that draws a row's facts on its face
+      // draws the focused row no body.
       const shut = watchApiRequests(page);
       await gotoIssue(page, `/issues/${seeded.key}/conversation`);
       await expect(tree(page)).toBeVisible();
@@ -6307,13 +6591,18 @@ test("the facts of a focused ask hold its edit history, its recipients and its c
       await expect.poll(() => focusedNodeId(page)).toBe(seeded.ask);
       await expect(marginShell(page)).toBeHidden();
       await expectLoadSettled(shut);
-      expect(askReads, "the facts read the question with Details shut").toEqual([]);
       // The load has settled, so every read of the questions' threads sent so far has answered.
       page.off("response", threadRead);
       const threadsBeforeOpen = threadReads.length;
       const threadHeld = (await Promise.all(threadReads)).some((holds) => holds);
+      const most = threadHeld ? 0 : 1;
+      expect(
+        askReads.length,
+        `the facts read the question ${askReads.length} times, where ${threadsBeforeOpen} reads of the questions' threads before them ${threadHeld ? "held" : "did not hold"} its thread`
+      ).toBeLessThanOrEqual(most);
 
-      // Opened, Details draws the facts of the row the reader is on under their own heading.
+      // The facts of the row the reader is on stand in the sidebar's own group (the design's
+      // 11.2), under their own heading.
       const opened = watchApiRequests(page);
       await openDetails(page);
       const facts = focusedNodeFacts(page);
@@ -6338,7 +6627,7 @@ test("the facts of a focused ask hold its edit history, its recipients and its c
       await expect(followers).toContainText("Facts follower (e2e)");
 
       // The asker's name, written by it, opens its copy handles.
-      await expect(facts.getByText(`${CONTROL_LABELS.written_by}:`, { exact: true })).toBeVisible();
+      await expect(facts.getByText(CONTROL_LABELS.written_by, { exact: true })).toBeVisible();
       const { session_title: askerTitle, tmux: askerTmux } = factsAsker.actor.origin;
       const handles = [
         `Copy session ID ${factsAsker.actor.id}`,
@@ -6360,10 +6649,9 @@ test("the facts of a focused ask hold its edit history, its recipients and its c
       }
 
       await expectLoadSettled(opened);
-      const most = threadHeld ? 0 : 1;
       expect(
         askReads.length,
-        `Details read the question ${askReads.length} times, where ${threadsBeforeOpen} reads of the questions' threads before it opened ${threadHeld ? "held" : "did not hold"} its thread`
+        `the facts read the question ${askReads.length} times in all, where ${threadsBeforeOpen} reads of the questions' threads ${threadHeld ? "held" : "did not hold"} its thread`
       ).toBeLessThanOrEqual(most);
     }
   );
@@ -6507,53 +6795,73 @@ async function showEveryEntry(
   await expect(more, `${what}'s Show more stayed with every entry drawn`).toHaveCount(0);
 }
 
-// Each list of unbounded length that Details draws shows its first 20 entries and, under them,
-// Show more, which says how many are left; a press draws the next 20, the control goes once
-// every entry is drawn, and the focus goes to the first entry the press drew: the issues the
-// issue blocks, its components, its files and documents, what references its statement, and its
-// own Referenced by, which lists the issues it blocks and then the comments of another issue
-// that cite it, each comment whole with no clamp and no Show more of its own. The server holds
-// no more than 20 labels, priorities or blockers on an issue, so those lists never page.
+/**
+ * Shows every entry of a capped group of the sidebar: it draws up to `LAYOUT_GROUP_MAX` of them
+ * and then one control reading "+N, show all N <label>", which draws the rest in place (the
+ * design's Part 2, 11.2, "Up to 10, then '+N'"; `components/CappedGroup.tsx`). The control keeps
+ * its place in the list, so it keeps the focus across the press.
+ */
+async function showWholeGroup(
+  entries: Locator,
+  group: Locator,
+  total: number,
+  what: string
+): Promise<void> {
+  await expect(entries, `${what} drew another count than ${LAYOUT_GROUP_MAX}`).toHaveCount(
+    LAYOUT_GROUP_MAX
+  );
+  const more = group.getByRole("button", {
+    name: new RegExp(`^\\+${total - LAYOUT_GROUP_MAX}, show all ${total}\\b`, "u"),
+  });
+  await expect(more, `${what} offers no control that shows the rest`).toHaveCount(1);
+  await more.click();
+  await expect(entries, `${what} did not draw every entry`).toHaveCount(total);
+}
+
+// Each list of unbounded length that the page draws shows what its place allows and a control
+// for the rest: a group of the sidebar draws 10 and then "+N, show all N" (the design's 11.2),
+// and a list at the foot of the page or in the focused row's facts draws 20 and then Show more,
+// which says how many are left - a press draws the next 20, the control goes once every entry
+// is drawn, and the focus goes to the first entry the press drew. Read here: the issues the
+// issue blocks, its components, its files and documents (the sidebar's groups), what references
+// its statement, and its own Referenced by at the foot of the page, which lists the issues it
+// blocks and then the comments of another issue that cite it, each comment whole with no clamp
+// and no Show more of its own. The server holds no more than 20 labels, priorities or blockers
+// on an issue, so those lists never page.
 // SLOW(>=2s): an architecture model, 25 issues, 24 documents and 50 comments written, and one
 // load of the issue whose lists are read down.
-test("each list of Details shows 20 entries and a control for the next 20", async ({ browser }) => {
+test("each list of the page shows what its place allows and a control for the rest", async ({
+  browser,
+}) => {
   test.setTimeout(180_000);
   await phase(browser, seedLongLists, async (page, seeded) => {
     await gotoIssue(page, `/issues/${seeded.key}/conversation`);
-    await openDetails(page);
+    await showWholeHistory(page);
 
+    // The sidebar's groups are capped: 10 entries, then "+N, show all N" (the design's 11.2).
     const blocks = detailsRow(page, PROPERTY_LABELS.blocks);
-    const blocking = blocks.getByRole("link");
-    await expect(blocking, "Blocks drew 10 entries, not 20").toHaveCount(PAGE_SIZE);
-    await showEveryEntry(
-      blocking,
-      blocks.getByRole("button", { name: CONTROL_LABELS.show_more }),
-      LONG_LIST,
-      "Blocks"
-    );
+    await showWholeGroup(blocks.getByRole("link"), blocks, LONG_LIST, "Blocks");
 
-    // Components past the first 20 stand in the page hidden, so the chips counted are the ones
-    // drawn, each named by its title once the model is read.
+    // The components stand inside the group that caps them, which the sidebar's row draws with
+    // no limit of its own (`components/CappedGroup.tsx`'s `data-layout-group`): the chips
+    // counted are that group's own children, each named by its title once the model is read,
+    // and the ones past the cap are not drawn at all until its "+N" is pressed.
     const components = detailsRow(page, PROPERTY_LABELS.components);
     await expect(components).toContainText(`Component ${MANY_COMPONENTS[0]}`);
     const chips = components
-      .locator('[data-testid="issue-components"] > *')
+      .locator('[data-testid="issue-components"] [data-layout-group="components"] > *')
       .filter({ hasText: /^Component part-\d+$/ })
       .filter({ visible: true });
-    await showEveryEntry(
-      chips,
-      components.getByRole("button", { name: CONTROL_LABELS.show_more }),
-      LONG_LIST,
-      "Components"
-    );
+    await showWholeGroup(chips, components, LONG_LIST, "Components");
 
-    const documents = filesList(page).getByRole("link");
-    await showEveryEntry(
-      documents,
-      filesList(page).locator("xpath=..").getByRole("button", { name: CONTROL_LABELS.show_more }),
-      LONG_LIST,
-      "Files and documents"
+    // Files and documents keeps no capped list: its count is the control that opens them (the
+    // design's 11.2, Code; step 9's review, fix 29), and one press draws every one.
+    const files = filesList(page).getByRole("link");
+    await expect(files, "Files and documents drew a list before its count was pressed").toHaveCount(
+      0
     );
+    await filesList(page).locator("[data-sidebar-files-count]").click();
+    await expect(files, "Files and documents did not draw every entry").toHaveCount(LONG_LIST);
 
     // Referenced by, once read, counts every row of its list: the issues the issue blocks, then
     // the other issue's comments.
@@ -6636,9 +6944,13 @@ test("each list of Details shows 20 entries and a control for the next 20", asyn
 // observes the growth only after them. The rows below hold that.
 
 /** An issue whose Blocked by names five issues with titles long enough to wrap
- *  (`seedHeldRows`), and whose history holds thirty of the Legion daemon's notes, each a thread
- *  the history holds, so Details scrolls past every one of its sections to the history's
- *  entries. */
+ *  (`seedHeldRows`) and a history of thirty of the Legion daemon's notes, each a thread the
+ *  history holds, so Details scrolls past every one of its sections to the history's entries.
+ *
+ *  In the sidebar's group order (the design's 11.2) Blocked by stands two groups above the
+ *  history, so what lies between its foot and the history's heading is fixed by the sidebar,
+ *  and nothing the seed can add moves it (`seedHeldRows`'s probes). The sweep reads it in
+ *  `SWEEP_WINDOW`, the window where both of its bounds can be met. */
 async function seedHeldHistory(): Promise<string> {
   const key = await seedHeldRows({ waiting: false });
   for (let index = 0; index < 30; index += 1) {
@@ -6713,8 +7025,18 @@ async function restThePointer(page: Page, point: { x: number; y: number }): Prom
   await nextFrames(page);
 }
 
+/** The window the sweep reads Details in: 1440 px wide as every other row, and shorter than the
+ *  desktop's 900 px. In the sidebar's group order (the design's 11.2) what lies between Blocked
+ *  by's foot and the history's heading is fixed by the sidebar, not by the window - 626 px at
+ *  1440 px, which no count of blockers, waiters or children moves (`seedHeldRows`'s probes of
+ *  2026-12-05) - and the wheel the sweep turns brings the history's top to 75 % of the view, so
+ *  the growth stands wholly above the view only where three quarters of the view are within
+ *  that distance. At 900 px the view asks for 643 px of it and the row's two bounds could not
+ *  both be met; a 840 px window asks for 598 and leaves the scenario the row reads. */
+const SWEEP_WINDOW = { height: 840, width: DESKTOP.width } as const;
+
 /** A reader's page on `key` at 1440 px, loaded with Details shut, then `opener`: `t o`, as
- *  `afterTo` has it, or `t v`, which opens Details at the history with the focus on it. The
+ *  `afterKey` has it, or `t v`, which opens Details at the history with the focus on it. The
  *  titles of the issues Blocked by names are held until `titles` settles. */
 async function afterOpener(
   browser: Browser,
@@ -6722,14 +7044,17 @@ async function afterOpener(
   opener: "t o" | "t v",
   titles: Promise<void>
 ): Promise<{ context: BrowserContext; page: Page }> {
-  if (opener === "t o") return afterTo(browser, key, DESKTOP, { titles });
+  if (opener === "t o") return afterKey(browser, key, SWEEP_WINDOW, { titles });
   const context = await reader(browser, "alice");
   const page = await context.newPage();
-  await page.setViewportSize(DESKTOP);
+  await page.setViewportSize(SWEEP_WINDOW);
   await page.route("**/api/v1/reference-targets?**", async (route) => {
     await titles;
     await route.continue();
   });
+  // The sidebar's Blocked by draws each issue by its own read (`IssueKeyList`, the design's
+  // 11.2), so those reads are held with the titles, as `afterKey` holds them.
+  await holdIssueReads(page, new Set((await getIssue(key)).blocked_by ?? []), () => titles);
   await gotoIssue(page, `/issues/${key}/conversation`);
   await expectIssuePageDrawn(page);
   await expect(marginShell(page)).toBeHidden();
@@ -6751,7 +7076,7 @@ test("t o, a wheel to the history and the pointer coming to rest on its newest e
   test.setTimeout(120_000);
   const key = await seedHeldHistory();
   const titles = Promise.withResolvers<void>();
-  const { context, page } = await afterTo(browser, key, DESKTOP, { titles: titles.promise });
+  const { context, page } = await afterKey(browser, key, DESKTOP, { titles: titles.promise });
   try {
     const entry = await newestHistoryEntry(page);
     await expect(entry, "the history drew no entry").toBeAttached();
@@ -6780,7 +7105,7 @@ test("t o, a wheel to the history and the pointer coming to rest on its newest e
     // One read of every row in view with the pointer at rest: nothing has moved since the wheel.
     const before = await rowsInDetailsView(page);
 
-    const grew = await grows(page, blockedBy, "Blocked by", titles.resolve, "Blocker 4:");
+    const grew = await grows(page, blockedBy, "Blocked by", titles.resolve, LAST_DRAWN_BLOCKER);
     const moved = movedRows(before, await settledRows(page));
     expect(
       moved,
@@ -6857,9 +7182,13 @@ async function sweepPlace(browser: Browser, key: string, place: ReaderPlace): Pr
     // One read of the place the reader's acts left: the box has stood still for two frames,
     // and the titles, which alone move it next, are still held.
     const blocked = await boxOf(blockedBy, "Blocked by");
+    // The view as the wheel left it: the band that stays is slim once the page has scrolled (the
+    // design's 11.1), and the page's own scroll padding, which is this view's top, is that
+    // band's height, so the view read before the wheel names a top 26 px lower.
+    const after = await historyViewport(page);
     expect(
-      blocked.y + blocked.height <= view.top,
-      `${named}: Blocked by's foot stood at ${Math.round(blocked.y + blocked.height)} px, in the view from ${Math.round(view.top)}`
+      blocked.y + blocked.height <= after.top,
+      `${named}: Blocked by's foot stood at ${Math.round(blocked.y + blocked.height)} px, in the view from ${Math.round(after.top)}`
     ).toBe(true);
     // The same settled place, read for the entries the view holds wholly: the rests below walk
     // them, and a rest moves nothing unless a growth does.
@@ -6890,7 +7219,7 @@ async function sweepPlace(browser: Browser, key: string, place: ReaderPlace): Pr
         const before = await rowsInDetailsView(page);
         let grew = 300;
         if (growths === 0) {
-          grew = await grows(page, blockedBy, "Blocked by", titles.resolve, "Blocker 4:");
+          grew = await grows(page, blockedBy, "Blocked by", titles.resolve, LAST_DRAWN_BLOCKER);
         } else {
           await blockedBy.evaluate((row, padding) => {
             (row as HTMLElement).style.paddingBottom = `${padding}px`;
@@ -7130,7 +7459,7 @@ test("the history draws each run of each task as its record holds it, whole at e
     for (const width of desktopProject ? [1440, 390] : [390]) {
       await page.setViewportSize(viewportAt(width));
       await gotoIssue(page, `/issues/${seeded.key}`);
-      await openDetails(page);
+      await showWholeHistory(page);
       for (const run of seeded.runs) await expectRunDrawn(page, run, `at ${width} px`);
       for (const run of seeded.runs) {
         const times = stepRun(page, run.id).locator("time");
@@ -7254,7 +7583,7 @@ test("the history says when the runs fail to read, with a Retry", async ({ brows
     await expectLoadSettled(settling);
     expect(reads, "the runs were read on a load that left Details shut").toEqual([]);
 
-    await openDetails(page);
+    await showWholeHistory(page);
     const history = historyPanel(page);
     await expect(history.getByRole("alert")).toHaveText(ANSWER_LINES.steps_unreadable);
     await expect(historyHeading(page)).toBeVisible();
@@ -7339,7 +7668,7 @@ test("an issue with no run draws no run entry", async ({ browser }) => {
   await phase(browser, seedSteps, async (page, seeded) => {
     const reads = watchStepsReads(page, seeded.never);
     await gotoIssue(page, `/issues/${seeded.never}`);
-    await openDetails(page);
+    await showWholeHistory(page);
     await expect(historyEntries(page).filter({ hasText: "created the issue" })).toHaveCount(1);
     await expect.poll(() => reads.answered(0), { message: "the runs were never read" }).toBe(true);
     await expect(historyPanel(page).locator("[data-step-run]")).toHaveCount(0);
@@ -7366,7 +7695,7 @@ test("the history draws a run whose record reaches the server after its event's 
   await phase(browser, seedSteps, async (page, seeded) => {
     const reads = watchStepsReads(page, seeded.key);
     await gotoIssue(page, `/issues/${seeded.key}`);
-    await openDetails(page);
+    await showWholeHistory(page);
     for (const run of seeded.runs) await expect(stepRun(page, run.id)).toHaveCount(1);
     // The opening's catch-up reads at once and 2 and 5 s on, then at 15 s: the quiet comes after
     // its 5 s read, and so no read of that catch-up's falls between the act below and its event's.
@@ -7466,7 +7795,7 @@ test("the history names the experiment and the variant of the newest run once un
     for (const width of [1440, 390]) {
       await page.setViewportSize(viewportAt(width));
       await gotoIssue(page, `/issues/${seeded.named}`);
-      await openDetails(page);
+      await showWholeHistory(page);
       const history = historyPanel(page);
       await expect(
         history.locator("[data-step-run]"),
@@ -7495,7 +7824,7 @@ test("the history names the experiment and the variant of the newest run once un
       );
 
       await gotoIssue(page, `/issues/${seeded.unnamed}`);
-      await openDetails(page);
+      await showWholeHistory(page);
       await expect(history.locator("[data-step-run]")).toHaveCount(2);
       await expect(
         history.getByText(/^Experiment /u),
@@ -7574,7 +7903,7 @@ test("the history names the tasks of the plan each task needs, and says where it
 }) => {
   await phase(browser, seedPlannedSteps, async (page, seeded) => {
     await gotoIssue(page, `/issues/${seeded.planned}`);
-    await openDetails(page);
+    await showWholeHistory(page);
     await expect(
       historyPanel(page).locator("[data-step-run]"),
       `the history of ${seeded.planned} does not draw its four runs`
@@ -7614,7 +7943,7 @@ test("the history lists the steps the plan gives each task, each with its place,
 }) => {
   await phase(browser, seedPlannedSteps, async (page, seeded) => {
     await gotoIssue(page, `/issues/${seeded.planned}`);
-    await openDetails(page);
+    await showWholeHistory(page);
     const { step_not_started: notStarted, step_results: results } = CONTROL_LABELS;
     for (const [task, steps] of [
       ["docs", [`1 implementer ${results.passed}`]],
@@ -7658,7 +7987,7 @@ test("the history says a task of the plan has no run yet in place of its runs, a
 }) => {
   await phase(browser, seedPlannedAndUnrunSteps, async (page, seeded) => {
     await gotoIssue(page, `/issues/${seeded.planned}`);
-    await openDetails(page);
+    await showWholeHistory(page);
     for (const task of ["release", "cleanup"]) {
       await expect(
         stepTask(page, task).locator("[data-step-no-run]"),
@@ -7682,7 +8011,7 @@ test("the history says a task of the plan has no run yet in place of its runs, a
     }
 
     await gotoIssue(page, `/issues/${seeded.unrun}`);
-    await openDetails(page);
+    await showWholeHistory(page);
     const history = historyPanel(page);
     await expect(
       history.locator("[data-step-no-run]"),
@@ -8065,12 +8394,13 @@ test("the history is the one timeline: each run holds the handoff it reported @p
       "false"
     );
 
-    // Details shut and opened again, at the issue's own address, where shutting Details takes
-    // the history away with it.
+    // The reader moves to the issue's own address. No control shuts the whole list again - the
+    // History group offers none once "Show the history" has drawn it (the design's 11.2), and
+    // the panel that took it away with it is gone (11.4) - so it stays drawn across the move,
+    // and the handoff the reader folded stays folded.
     await navigateInApp(page, `/issues/${seeded.key}`);
-    await closeDetails(page);
-    await expect(history).toHaveCount(0);
-    await openDetails(page);
+    await showWholeHistory(page);
+    await expect(history, "the move took the whole history away").toHaveCount(1);
     await expect(stepRun(page, live)).toHaveCount(1);
     await expect(fold, "Details opened again drew the folded handoff open").toHaveAttribute(
       "aria-expanded",
@@ -8642,7 +8972,7 @@ test("a handoff page address opens its entry in the history @phone", async ({ br
 
     // An id that is no handoff of the issue.
     await gotoIssue(page, `/issues/${seeded.key}/handoffs/${crypto.randomUUID()}`);
-    await expect(marginShell(page), "an address of no handoff did not open Details").toBeVisible();
+    await expect(historyPanel(page), "an address of no handoff drew no history").toBeVisible();
     await expect(
       historyPanel(page).locator("[data-handoff-missing]"),
       "an address of no handoff of the issue does not say that no such handoff exists"
@@ -8651,7 +8981,7 @@ test("a handoff page address opens its entry in the history @phone", async ({ br
 
     // `/steps`: Details at the history's newest run, which stands under the first 20 entries.
     await gotoIssue(page, `/issues/${seeded.key}/steps`);
-    await expect(marginShell(page), "/steps did not open Details").toBeVisible();
+    await expect(historyPanel(page), "/steps drew no whole history").toBeVisible();
     const newestHead = stepRun(page, seeded.newestRun).locator('[data-step-field="task"]');
     await expect(newestHead, "/steps did not draw the newest run").toHaveCount(1);
     await expect
@@ -8659,7 +8989,7 @@ test("a handoff page address opens its entry in the history @phone", async ({ br
         message: "/steps did not open Details at the newest run",
       })
       .toBe(true);
-    await expect(marginShell(page), "Details shut after /steps landed").toBeVisible();
+    await expect(historyPanel(page), "the history went after /steps landed").toBeVisible();
   } finally {
     await alice.close();
   }
@@ -8721,7 +9051,7 @@ test("a handoff page address whose id is not a UUID opens Details and says no su
     const page = await alice.newPage();
     for (const id of ["not-a-handoff", "0195f3a4"]) {
       await gotoIssue(page, `/issues/${issue.key}/handoffs/${id}`);
-      await expect(marginShell(page), `the address of ${id} did not open Details`).toBeVisible();
+      await expect(historyPanel(page), `the address of ${id} drew no whole history`).toBeVisible();
       await expect(
         historyPanel(page).locator("[data-handoff-missing]"),
         `the address of ${id} does not say that no such handoff exists`
@@ -8828,7 +9158,9 @@ test("the Legion block and the history follow a change with no reload", async ({
     const page = await alice.newPage();
     const reads = watchStepsReads(page, issue.key);
     await gotoIssue(page, `/issues/${issue.key}/activity`);
-    const phaseLine = marginShell(page)
+    // The Legion block stands with the whole history, in the sidebar's History group (the
+    // design's 11.2), which `/activity` opens.
+    const phaseLine = issueSidebar(page)
       .getByRole("region", { name: CONTROL_LABELS.legion.heading })
       .locator('[data-legion-line="phase"]');
     await expect(phaseLine).toContainText(PHASE_WORDS.steps.planning);
@@ -8963,9 +9295,11 @@ async function expectLinkInWordsInk(link: Locator, where: string): Promise<void>
   expect(color, `a link of ${where} is not drawn in the words' own ink`).toBe(words);
 }
 
-/** Opens Details' Referenced by section and returns its toggle and panel. */
+/** Opens "Referenced by (N)" at the foot of the page, where the design puts it (11.3), and
+ *  returns its control and the panel it opens. Details' own section is gone with the panel
+ *  (11.4). */
 async function openReferencedBy(page: Page): Promise<{ control: Locator; panel: Locator }> {
-  const control = marginSection(page, "references").getByRole("button", {
+  const control = issueReferencedBy(page).getByRole("button", {
     name: new RegExp(`^${PROPERTY_LABELS.referenced_by}`, "u"),
   });
   await control.click();
@@ -9091,7 +9425,7 @@ test("a reference in an excerpt of Details' Referenced by is drawn in the words'
 // same issue's read answered with a count of 0. It carries `@phone`: at 390 px Details covers the
 // page and draws the row in its own layout, from the same answer.
 // SLOW(>=2s): two issues and a citing comment written, a sign-in, and two loads at each width.
-test("the new page's margin draws Referenced by as a button for a nonzero count and as text for zero @phone", async ({
+test('the new page draws "Referenced by" at its foot as a button for a nonzero count and as text for zero @phone', async ({
   browser,
 }) => {
   await phase(
@@ -9102,7 +9436,9 @@ test("the new page's margin draws Referenced by as a button for a nonzero count 
       const desktopProject = test.info().project.name !== "iphone";
       for (const width of desktopProject ? [1440, 390] : [390]) {
         await page.setViewportSize(viewportAt(width));
-        const references = marginSection(page, "references");
+        // "Referenced by (N)" stands at the foot of the page now (the design's 11.3), not in a
+        // section of Details (11.4).
+        const references = issueReferencedBy(page);
         const control = references.getByRole("button", {
           name: new RegExp(`^${PROPERTY_LABELS.referenced_by}`, "u"),
         });
@@ -9250,8 +9586,10 @@ test("a reference in a reviewer's reason for changes requested in Details is dra
     async (page, seeded) => {
       await gotoIssue(page, `/issues/${seeded.key}`);
       await openDetails(page);
+      // The approval's steps stand in the sidebar's Review group (the design's 11.2), where
+      // Details drew them in an Approval row of its own.
       await expectLinkInWordsInk(
-        detailsRow(page, PROPERTY_LABELS.approval).locator(
+        detailsRow(page, "Review").locator(
           `[data-approval-step-reason="spec"] .dispatch-markdown a[href="/issues/${seeded.cited}"]`
         ),
         "a reviewer's reason"
@@ -9398,6 +9736,399 @@ test("a link in the Reviews dialog, pressed at ?issue_page=new with the setting 
   }
 });
 
+interface BodySentencePlace {
+  readonly top: number;
+  readonly foldBottom: number;
+  readonly chrome: string;
+  readonly height: number;
+}
+
+/**
+ * Keeps the first drawn sentence's text node and Range, including across an API answer. Install
+ * before releasing the issue read: the observer catches a draw made after this frame's callback,
+ * and the native frame loop records every rendering opportunity after it, without a fake clock.
+ */
+function recordBodySentence(page: Page, id: string, sentence: string) {
+  return page.evaluateHandle(
+    ({ id, sentence }) => {
+      const selector = `[data-issue-body] [data-node-id="${CSS.escape(id)}"] [data-node-words]`;
+      const range = document.createRange();
+      let text: Text | null = null;
+      let first: BodySentencePlace | null = null;
+      const frames: BodySentencePlace[] = [];
+      let still = 0;
+      let lost = false;
+      const retained = () =>
+        text !== null &&
+        text.isConnected &&
+        range.startContainer === text &&
+        range.endContainer === text &&
+        range.toString() === sentence;
+      const measure = (): BodySentencePlace | undefined => {
+        if (text === null) {
+          const words = document.querySelector(selector);
+          if (words === null) return;
+          const walker = document.createTreeWalker(words, NodeFilter.SHOW_TEXT);
+          for (let node = walker.nextNode(); node !== null; node = walker.nextNode()) {
+            if (node.textContent !== sentence) continue;
+            text = node as Text;
+            range.selectNodeContents(text);
+            break;
+          }
+          if (text === null) return;
+        }
+        if (!retained()) {
+          lost = true;
+          return;
+        }
+        const box = [...range.getClientRects()].find((rect) => rect.width > 0 && rect.height > 0);
+        const fold = document.querySelector("[data-sidebar-fold] > button[aria-controls]");
+        const root = document.querySelector("[data-issue-page]");
+        const foldBox = fold?.closest("[data-sidebar-fold]")?.parentElement;
+        if (box === undefined || fold === null || root === null || foldBox == null) {
+          if (first !== null) lost = true;
+          return;
+        }
+        const above = [...root.children];
+        const foldAt = above.indexOf(foldBox);
+        if (foldAt < 0) throw new Error("the sidebar fold is outside the issue page's header");
+        return {
+          chrome: JSON.stringify(
+            above.slice(0, foldAt).map((element) => {
+              const bounds = element.getBoundingClientRect();
+              return {
+                bottom: bounds.bottom,
+                text: element.textContent,
+                top: bounds.top,
+              };
+            })
+          ),
+          foldBottom: fold.getBoundingClientRect().bottom,
+          height: document.documentElement.scrollHeight,
+          top: box.top,
+        };
+      };
+      const capture = () => {
+        const place = measure();
+        if (first === null && place !== undefined) {
+          first = place;
+          observer.disconnect();
+        }
+        return place;
+      };
+      const observer = new MutationObserver(capture);
+      observer.observe(document.body, { characterData: true, childList: true, subtree: true });
+      capture();
+      let frame: number;
+      const tick = () => {
+        const place = capture();
+        if (place !== undefined) {
+          const previous = frames.at(-1);
+          still =
+            previous !== undefined &&
+            previous.top === place.top &&
+            previous.foldBottom === place.foldBottom &&
+            previous.chrome === place.chrome &&
+            previous.height === place.height
+              ? still + 1
+              : 0;
+          frames.push(place);
+        }
+        frame = requestAnimationFrame(tick);
+      };
+      frame = requestAnimationFrame(tick);
+      return {
+        read: () => ({ first, frames, lost, retained: retained() }),
+        ready: () => first !== null && still >= 10 && document.fonts.status === "loaded" && !lost,
+        stop: () => {
+          cancelAnimationFrame(frame);
+          observer.disconnect();
+        },
+      };
+    },
+    { id, sentence }
+  );
+}
+
+/** Compares like header states, or the sentence's distance below the fold control on both loads. */
+function expectBodySentenceStill(
+  places: readonly BodySentencePlace[],
+  baseline: BodySentencePlace,
+  after: string
+): void {
+  expect(places.length, `${after} recorded no native body frames`).toBeGreaterThan(0);
+  const belowFold = places.some((place) => place.chrome !== baseline.chrome);
+  const baselineTop = baseline.top - (belowFold ? baseline.foldBottom : 0);
+  const measurement = belowFold
+    ? "sentence top minus fold-control bottom"
+    : "absolute sentence top";
+  test.info().annotations.push({ description: `${after}: ${measurement}`, type: "body baseline" });
+  expect(
+    Math.max(
+      ...places.map((place) =>
+        Math.abs(place.top - (belowFold ? place.foldBottom : 0) - baselineTop)
+      )
+    ),
+    `${after} displaced the body by more than 1 px (${measurement})`
+  ).toBeLessThanOrEqual(1);
+}
+
+const FOLDED_BODY_SENTENCE = "The first body sentence stays where the reader left it.";
+
+async function seedFoldedBody() {
+  await createProject({ key: "FOLD", name: "Folded issue properties" });
+  const issue = await createIssue({ project: "FOLD", title: "A body below folded properties" });
+  const comment = await createComment(issue.key, { body: FOLDED_BODY_SENTENCE });
+  return { id: comment.id, key: issue.key };
+}
+
+// SLOW(>=2s): two real loads, both held reads, native frame capture and the final load's quiet window.
+test("at 1024 px a delayed /collaborators address after native focus loss keeps its first-draw sentence and retained Range within 1 px", async ({
+  browser,
+}) => {
+  await phase(browser, seedFoldedBody, async (page, seeded) => {
+    await page.setViewportSize(viewportAt(1024));
+    const traffic = watchApiRequests(page);
+    const words = rowWords(nodeRow(page, seeded.id));
+    const fold = sidebarFold(page);
+    const collaborators = collaboratorsControl(page);
+    const list = issueSidebar(page).getByRole("region", {
+      exact: true,
+      includeHidden: true,
+      name: PROPERTY_LABELS.collaborators,
+    });
+    // Conversation is the same body that /collaborators draws; the bare issue opens Dashboard.
+    await gotoIssue(page, `/issues/${seeded.key}/conversation`);
+    await expect(words).toHaveText(FOLDED_BODY_SENTENCE);
+    await expect(tree(page).locator("[data-node-words]").first()).toHaveText(FOLDED_BODY_SENTENCE);
+    await expect(fold).toHaveAttribute("aria-expanded", "false");
+    await expect(issueSidebar(page)).toBeHidden();
+    await expectLoadSettled(traffic);
+    const control = await recordBodySentence(page, seeded.id, FOLDED_BODY_SENTENCE);
+    let baseline: BodySentencePlace;
+    try {
+      await expect.poll(() => control.evaluate((watch) => watch.ready())).toBe(true);
+      const recorded = await control.evaluate((watch) => watch.read());
+      const last = recorded.frames.at(-1);
+      if (last === undefined) throw new Error("the closed-fold control drew no body sentence");
+      baseline = last;
+    } finally {
+      await control.evaluate((watch) => watch.stop());
+      await control.dispose();
+    }
+
+    const readPath = `/api/v1/issues/${seeded.key}`;
+    const peoplePath = `${readPath}/collaborators`;
+    const issueReadHeld = await holdFirstRequest(page, new RegExp(`${readPath}(?:\\?.*)?$`), {
+      method: "GET",
+    });
+    const peopleReadHeld = await holdFirstRequest(page, new RegExp(`${peoplePath}(?:\\?.*)?$`), {
+      method: "GET",
+    });
+    await page.goto(`/issues/${seeded.key}/collaborators`);
+    await expect(issuePage(page)).toHaveCount(1);
+    const issueRoute = await issueReadHeld.held;
+    expect(new URL(issueRoute.request().url()).pathname).toBe(readPath);
+    expect(issueRoute.request().method()).toBe("GET");
+    await expect(page.getByTestId("issue-column")).toHaveCount(0);
+    const shell = page
+      .getByTestId("app-shell")
+      .getByRole("link", { exact: true, name: "Skip to content" });
+    await expect(shell).toHaveCount(1);
+    await expect(shell).toHaveAttribute("href", "#main-content");
+    await shell.focus();
+    await expect(shell).toBeFocused();
+    // Native blur loses the shell focus without a reader key, press or a change to React's DOM.
+    await shell.blur();
+    const shellOffsets = await scrollOffsets(page);
+    const beforeMount = await shellOffsets();
+    await expectStillOnBody(page, shellOffsets, beforeMount, "the shell control lost focus");
+    const recorder = await recordBodySentence(page, seeded.id, FOLDED_BODY_SENTENCE);
+    try {
+      expect(await recorder.evaluate((watch) => watch.read().first)).toBeNull();
+      const issueAnswered = answerTo(page, "GET", readPath);
+      await issueRoute.continue();
+      const issueResponse = await issueAnswered;
+      expect(issueResponse.ok(), `the issue read answered ${issueResponse.status()}`).toBe(true);
+      await issueRead(page);
+      const peopleRoute = await peopleReadHeld.held;
+      expect(new URL(peopleRoute.request().url()).pathname).toBe(peoplePath);
+      expect(peopleRoute.request().method()).toBe("GET");
+      await expect(words).toHaveText(FOLDED_BODY_SENTENCE);
+      await expect(tree(page).locator("[data-node-words]").first()).toHaveText(
+        FOLDED_BODY_SENTENCE
+      );
+      await expect.poll(() => recorder.evaluate((watch) => watch.ready())).toBe(true);
+      // The poll above saw `ready()`, which holds only once `first` is recorded, and nothing
+      // clears `first` again, so this read's `first` is never null.
+      const mounted = await recorder.evaluate((watch) => watch.read());
+      if (mounted.first === null) throw new Error("the issue read drew no first body frame");
+      expectBodySentenceStill(
+        [mounted.first, ...mounted.frames],
+        baseline,
+        "the first draw after the issue answer"
+      );
+      expect(mounted.retained, "the first draw lost its text node or Range").toBe(true);
+      expect(mounted.lost).toBe(false);
+      await expect(fold).toHaveAttribute("aria-expanded", "false");
+      await expect(issueSidebar(page)).toBeHidden();
+      await expect(collaborators).toHaveAttribute("aria-busy", "true");
+      await expect(collaborators).toHaveAttribute("aria-expanded", "false");
+      await expectStillOnBody(page, shellOffsets, beforeMount, "the held issue read answered");
+      const offsets = await scrollOffsets(page);
+      const beforeAnswer = await offsets();
+      expect(beforeAnswer.window).toEqual(beforeMount.window);
+      expect(beforeAnswer.boxes, "a newly mounted scroll box already moved").toEqual(
+        beforeAnswer.boxes.map(() => [0, 0])
+      );
+      const standing = mounted.frames.at(-1);
+      if (standing === undefined) throw new Error("the mounted sentence recorded no native frames");
+
+      const peopleAnswered = answerTo(page, "GET", peoplePath);
+      await peopleRoute.continue();
+      const peopleResponse = await peopleAnswered;
+      expect(peopleResponse.ok(), `Collaborators answered ${peopleResponse.status()}`).toBe(true);
+      await peopleResponse.finished();
+      await expectLoadSettled(traffic);
+      await expect.poll(() => recorder.evaluate((watch) => watch.ready())).toBe(true);
+      await nextFrames(page);
+      const answered = await recorder.evaluate((watch) => watch.read());
+      // Geometry comes before disclosure state, so an answer that opens the fold fails here.
+      expectBodySentenceStill(
+        answered.frames.slice(mounted.frames.length),
+        standing,
+        "the Collaborators answer on the retained text Range"
+      );
+      expectBodySentenceStill(
+        [mounted.first, ...answered.frames],
+        baseline,
+        "every body frame from first draw through the settled Collaborators answer"
+      );
+      expect(answered.retained, "the answer replaced the retained text node or Range").toBe(true);
+      expect(answered.lost, "the retained text disappeared between native frames").toBe(false);
+      await expect(fold).toHaveAttribute("aria-expanded", "false");
+      await expect(issueSidebar(page)).toBeHidden();
+      await expect(collaborators).toHaveAttribute("aria-busy", "false");
+      await expect(collaborators).toHaveAttribute("aria-expanded", "true");
+      await expect(list).toHaveCount(1);
+      await expectStillOnBody(page, shellOffsets, beforeMount, "the Collaborators answer settled");
+      await expectStillOnBody(page, offsets, beforeAnswer, "the Collaborators answer settled");
+    } finally {
+      await recorder.evaluate((watch) => watch.stop());
+      await recorder.dispose();
+    }
+    // A later reader press still opens the real fold with the addressed list kept inside it.
+    await fold.click();
+    await expect(fold).toHaveAttribute("aria-expanded", "true");
+    await expect(fold).toBeFocused();
+    await expect(issueSidebar(page)).toBeVisible();
+    await expect(collaborators).toHaveAttribute("aria-expanded", "true");
+    await expect(list).toBeVisible();
+  });
+});
+
+for (const closer of ["reader", "host"] as const) {
+  // SLOW(>=2s): hold Collaborators through a fold close, then use the real view choice and Back.
+  test(`at 1024 px a ${closer} fold close survives the Collaborators answer and Back follows the address afresh`, async ({
+    browser,
+  }) => {
+    await phase(browser, seedFoldedBody, async (page, seeded) => {
+      await page.setViewportSize(viewportAt(1024));
+      const traffic = watchApiRequests(page);
+      const path = `/api/v1/issues/${seeded.key}/collaborators`;
+      const first = await holdFirstRequest(page, new RegExp(`${path}(?:\\?.*)?$`), {
+        method: "GET",
+      });
+      await gotoIssue(page, `/issues/${seeded.key}/collaborators`);
+      const held = await first.held;
+      expect(new URL(held.request().url()).pathname).toBe(path);
+      expect(held.request().method()).toBe("GET");
+      const fold = sidebarFold(page);
+      const collaborators = collaboratorsControl(page);
+      const list = issueSidebar(page).getByRole("region", {
+        exact: true,
+        includeHidden: true,
+        name: PROPERTY_LABELS.collaborators,
+      });
+      await expect(fold).toHaveAttribute("aria-expanded", "true");
+      await expect(collaborators).toHaveAttribute("aria-busy", "true");
+      await expect(collaborators).toHaveAttribute("aria-expanded", "false");
+      await expect(list).toHaveCount(0);
+      await expect(collaborators).toBeFocused();
+      if (closer === "reader") await fold.click();
+      else await fold.evaluate((button) => (button as HTMLButtonElement).click());
+      await expect(fold).toHaveAttribute("aria-expanded", "false");
+      await expect(issueSidebar(page)).toBeHidden();
+      const offsets = await scrollOffsets(page);
+      const before = await offsets();
+      if (closer === "reader") await expect(fold).toBeFocused();
+      else await expectStillOnBody(page, offsets, before, "the host closed the focused group");
+      const recorder = await recordBodySentence(page, seeded.id, FOLDED_BODY_SENTENCE);
+      try {
+        await expect.poll(() => recorder.evaluate((watch) => watch.ready())).toBe(true);
+        const closed = await recorder.evaluate((watch) => watch.read());
+        const baseline = closed.frames.at(-1);
+        if (baseline === undefined) throw new Error("the closed fold drew no body sentence");
+        const answered = answerTo(page, "GET", path);
+        await held.continue();
+        const response = await answered;
+        expect(response.ok(), `Collaborators answered ${response.status()}`).toBe(true);
+        await response.finished();
+        await expectLoadSettled(traffic);
+        await nextFrames(page);
+        const settled = await recorder.evaluate((watch) => watch.read());
+        expectBodySentenceStill(
+          settled.frames.slice(closed.frames.length),
+          baseline,
+          `the Collaborators answer after the ${closer} close on the retained text Range`
+        );
+        expect(settled.retained).toBe(true);
+        expect(settled.lost).toBe(false);
+        await expect(fold).toHaveAttribute("aria-expanded", "false");
+        await expect(issueSidebar(page)).toBeHidden();
+        await expect(collaborators).toHaveAttribute("aria-expanded", "false");
+        await expect(list, "the answer expanded a list the fold close had cancelled").toHaveCount(
+          0
+        );
+        if (closer === "reader") {
+          await expect(fold).toBeFocused();
+          await nextFrames(page);
+          await expect(fold).toBeFocused();
+          expect(await offsets(), "the answer scrolled after the reader close").toEqual(before);
+        } else {
+          await expectStillOnBody(page, offsets, before, "the answer followed the host close");
+        }
+      } finally {
+        await recorder.evaluate((watch) => watch.stop());
+        await recorder.dispose();
+      }
+      // Opening the fold does not undo the close; a new press on the list's control may open it.
+      await fold.click();
+      await expect(fold).toHaveAttribute("aria-expanded", "true");
+      await expect(collaborators).toHaveAttribute("aria-expanded", "false");
+      await collaborators.click();
+      await expect(collaborators).toHaveAttribute("aria-expanded", "true");
+      await expect(list).toBeVisible();
+      await collaborators.click();
+      await expect(collaborators).toHaveAttribute("aria-expanded", "false");
+      await closeDetails(page);
+      await nextFrames(page);
+      await expect(fold).toHaveAttribute("aria-expanded", "false");
+      await expect(collaborators).toHaveAttribute("aria-expanded", "false");
+      await pickPreset(page, "Conversation");
+      await expect(page).toHaveURL(`/issues/${seeded.key}/conversation`);
+      await page.goBack();
+      await expect(page).toHaveURL(`/issues/${seeded.key}/collaborators`);
+      await issueRead(page);
+      await expect(fold).toHaveAttribute("aria-expanded", "true");
+      await expect(collaborators).toHaveAttribute("aria-expanded", "true");
+      await expect(collaborators).toBeFocused();
+      await nextFrames(page);
+      await expect(collaborators).toBeFocused();
+    });
+  });
+}
+
 for (const address of ["collaborators", "activity"] as const) {
   // WebKit: a late margin disclosure must not run the phone modal's focus and scroll frames.
   // SLOW(>=2s): sign in at phone width and hold the issue read across a real reader key act.
@@ -9528,19 +10259,13 @@ test("a cached Collaborators address followed back through real in-app links kee
     async (page, seeded) => {
       await page.setViewportSize(DESKTOP);
       await gotoIssue(page, `/issues/${seeded.key}/collaborators`);
-      const collaborators = marginShell(page).getByRole("button", {
-        exact: true,
-        name: PROPERTY_LABELS.collaborators,
-      });
+      const collaborators = collaboratorsControl(page);
       await expect(collaborators, "the first visit did not reach Collaborators").toBeFocused();
       await nextFrames(page);
       await page.evaluate(() => {
         window.__stayed = true;
       });
-      const parent = detailsRow(page, PROPERTY_LABELS.parent).getByRole("link", {
-        exact: true,
-        name: seeded.other,
-      });
+      const parent = parentIssueLink(page, seeded.other);
       await expect(parent).toHaveCount(1);
       await parent.click();
       await expect(page).toHaveURL(`/issues/${seeded.other}`);

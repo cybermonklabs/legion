@@ -16,13 +16,17 @@ import { type ListMarks, MultiSelect } from "./MultiSelect";
  *  lists the picked values first, in the order they were picked, and then the other options in
  *  their own order, as the Delivery page's facets do (`DeliveryPage`'s `Facet`). */
 function Host({
+  inline = false,
   onCreate,
   options,
   pickedFirst = false,
+  searchable = true,
 }: {
+  inline?: boolean;
   onCreate?: (value: string) => void;
   options: string[];
   pickedFirst?: boolean;
+  searchable?: boolean;
 }) {
   const [open, setOpen] = useState(false);
   const [selected, setSelected] = useState<string[]>([]);
@@ -31,12 +35,15 @@ function Host({
       <MultiSelect
         emptyMessage="Nothing here."
         label="Labels"
+        look={inline ? "field" : "trigger"}
         onChange={setSelected}
         onCreate={onCreate}
         onOpenChange={setOpen}
         open={open}
         options={pickedFirst ? [...new Set([...selected, ...options])] : options}
+        placement={inline ? "inline" : "popover"}
         searchLabel="Search labels"
+        searchable={searchable}
         selected={selected}
       />
       <output data-testid="selected">{selected.join(",")}</output>
@@ -143,6 +150,32 @@ test("clicking rows toggles a multi-selection, the trigger counts it and Clear e
     await user.click(screen.getByRole("button", { name: "Clear labels" }));
     expect(screen.getByTestId("selected").textContent).toBe("");
     expect(screen.queryByRole("button", { name: "Clear labels" })).not.toBeInTheDocument();
+  } finally {
+    view.unmount();
+  }
+});
+
+test("Enter and Space on a focused inline option press that option rather than the listbox's active one", async () => {
+  const user = userEvent.setup();
+  const view = render(<Host inline options={["api", "docs", "frontend"]} searchable={false} />);
+  try {
+    await user.click(screen.getByRole("button", { name: "Labels Any" }));
+    const listbox = screen.getByRole("listbox", { name: "Labels options" });
+    const api = screen.getByRole("option", { name: "api" });
+    const frontend = screen.getByRole("option", { name: "frontend" });
+    expect(listbox).toHaveAttribute("aria-activedescendant", api.id);
+    act(() => frontend.focus());
+    await user.keyboard("{Enter}");
+    expect(screen.getByTestId("selected").textContent).toBe("frontend");
+    expect(api).toHaveAttribute("aria-selected", "false");
+    expect(frontend).toHaveFocus();
+    await user.keyboard(" ");
+    expect(screen.getByTestId("selected").textContent).toBe("");
+    expect(frontend).toHaveFocus();
+    // Keys on the listbox itself still choose its active option.
+    act(() => listbox.focus());
+    await user.keyboard("{ArrowUp}{Enter}");
+    expect(screen.getByTestId("selected").textContent).toBe("docs");
   } finally {
     view.unmount();
   }

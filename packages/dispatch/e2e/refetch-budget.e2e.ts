@@ -423,10 +423,12 @@ function summaryReads(gets: readonly string[], issues: readonly { key: string }[
 }
 
 /** GETs under `/api/` the first load of the citing page sends, a poll's own tick left out
- *  (`tagTimedPolls`): the 50 summaries and the 20 reads the page and its shell send whatever the
- *  message cites, among them the Conversation's first page of comment threads
- *  (`?order=activity`) beside the review margin's list of the comments. */
-const FIRST_LOAD_GETS = 70;
+ *  (`tagTimedPolls`): `main`'s own 70, with the first page of the Conversation's comment threads
+ *  (`comments?limit=100&order=activity`) that #7761 added, and the three reads of the header's
+ *  waiting count, which reads `/issues/<KEY>/decisions`, `/issues/<KEY>/coverage` and
+ *  `/me/replies?issue=<KEY>&state=unread` on every tab. Its fourth read, the issue's asks, shares
+ *  the page's `asks?state=all` read and adds nothing. No other request bound changes. */
+const FIRST_LOAD_GETS = 73;
 
 // The status mark adds no read to a page's first load, since each cited issue's mark comes with the
 // summary its name is read from. A tick of the credential list's or the agent registry's 15 s poll

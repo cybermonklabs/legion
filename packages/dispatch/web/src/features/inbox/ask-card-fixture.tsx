@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, jest, type Mock, spyOn } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { type RenderResult, render } from "@testing-library/react";
+import { type RenderResult, render, screen } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 
@@ -118,4 +118,16 @@ export function renderCard(
     rerender: (next: ReactNode) => view.rerender(drawn(next)),
     view,
   };
+}
+
+/** The words of each `status` region of `scope` that says any. The card's copy live region
+ *  stands empty before it speaks; the kept note is silent while every status region is empty,
+ *  and a late write's sentence is the only announcement while no copy has anything to say. */
+export function statusWords(
+  scope: { readonly queryAllByRole: (role: "status") => HTMLElement[] } = screen
+): string[] {
+  return scope
+    .queryAllByRole("status")
+    .map((region) => region.textContent ?? "")
+    .filter((words) => words !== "");
 }

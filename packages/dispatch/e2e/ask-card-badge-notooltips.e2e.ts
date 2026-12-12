@@ -44,8 +44,7 @@ const SLACK = 0.5;
 const LONG_ASKER_TITLE = "Audit coordinator for the shared verification run";
 
 /** Who asked, as `ask-card-badge.e2e.ts` reads it: the asker's own name. */
-const NAME =
-  "[data-ask-card-asked] [data-ask-asker-name], [data-ask-card-asked] > span:last-child > :first-child:not(:has([data-ask-asker-name]))";
+const NAME = "[data-ask-byline] [data-ask-asker-name]";
 
 interface Box {
   readonly height: number;
@@ -67,8 +66,8 @@ function readHeader(hand: Hand): Promise<Reading> {
     const cut: string[] = [];
     const parts: Record<string, string> = {
       question: "[data-ask-question]",
-      time: "[data-ask-card-end] time",
-      "top row": "[data-ask-card-end]",
+      time: "[data-ask-byline] time",
+      "top row": "[data-ask-byline]",
       "who asked": name,
     };
     for (const [part, selector] of Object.entries(parts)) {
@@ -172,7 +171,7 @@ async function headerKept(page: Page, surface: Surface, bodyWidthRem?: number): 
   const hand = await openSurface(page, surface, seeded, phone ? "phone" : "desktop");
   if (bodyWidthRem !== undefined) await sizeBody(hand, bodyWidthRem);
   await expect(hand.frame.locator(NAME)).toContainText(LONG_ASKER_TITLE);
-  await expect(hand.frame.locator("[data-ask-card-asked]")).toContainText("(for alice)");
+  await expect(hand.frame.locator(NAME)).toContainText("(for alice)");
   await hand.grab();
   const before = await settled(hand);
   expect(before.cut, "before Rewrite: the name and the time are drawn whole").toEqual([]);

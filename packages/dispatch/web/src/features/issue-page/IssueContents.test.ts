@@ -417,10 +417,9 @@ function drawMeasured(
     font: "",
     measureText: (text: string) => ({ width: text.length * CHARACTER }),
   })) as unknown as HTMLCanvasElement["getContext"]);
-  // On `HTMLElement.prototype`, where `IssueTree.test.tsx` spies the same method: a spy there
-  // left behind as the prototype's own property would hide one made on `Element.prototype`.
-  const box = spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (
-    this: HTMLElement
+  // Spy on the owning prototype so restoration leaves no inherited-method shadow.
+  const box = spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
+    this: Element
   ) {
     return new DOMRect(0, 0, this.getAttribute("role") === "tree" ? width : 0, 0);
   });

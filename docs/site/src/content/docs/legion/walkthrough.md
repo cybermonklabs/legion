@@ -26,20 +26,20 @@ The issue has a title that states the outcome and a spec with acceptance criteri
 ## 2. Admission and the architect's claim
 
 With a slot free, the daemon admits the issue: the status becomes `in_progress`, and moments later
-the architect claims it, so the issue shows it as claimed by Legion's session.
+the architect claims it, so the issue's sidebar shows Legion's session under **Claimed by**.
 
-![The issue after admission: status In progress, claimed by the issue's architect, with the claim in its Conversation.](/legion/media/legion/admitted.png)
+![The issue after admission, on its Activity tab: status In progress in the header, the issue's architect under Claimed by in the sidebar, and the architect's claim in the activity.](/legion/media/legion/admitted.png)
 
 ## 3. Decisions and the spec approval
 
 The architect grows the spec into a design and writes each open question as an ask block, which
 reaches the assignee's Inbox. Once every block is answered, it asks for approval with a summary.
-The Inbox opens the request in its reading column: the spec as the version to approve, with
-**Approve** and **Request changes** above it.
+The Inbox opens the request in its reading column, as a card that holds the spec as the version
+to approve, with **Approve** and **Request changes** below it.
 
 ![The spec's design with an open ask block: the architect's question, its recommendation, and two options to answer.](/legion/media/legion/decision-block.png)
 
-![The architect's request to approve the spec, selected in the Inbox's reading column: Approve and Request changes at the head of the column, and the version it asks about below them.](/legion/media/legion/spec-approval.png)
+![The architect's request to approve the spec, selected in the Inbox's reading column: its card holds the summary and the version it asks about, with Approve and Request changes below the document.](/legion/media/legion/spec-approval.png)
 
 ## 4. The phases run
 
@@ -54,10 +54,10 @@ approved and the architect has accepted.
 
 The pull request's body follows Legion's template: the outcome, why, the change, how it was
 proven, what is not proven, and after the merge the production check your project asks for. Legion's reviewer approves it
-as the review App. In Dispatch, the issue's Details, which the Details button on its header opens,
-links the pull request.
+as the review App. In Dispatch, the issue's header links the pull request by its repository and
+number.
 
-![The issue header with its Details open, and the pull request Legion opened linked there as #42.](/legion/media/legion/pull-request.png)
+![The issue header, with the pull request Legion opened linked in it as acme/storefront#42.](/legion/media/legion/pull-request.png)
 
 ## 6. The acceptance
 

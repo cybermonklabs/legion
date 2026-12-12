@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, expect, spyOn, test } from "bun:test";
+import { afterEach, beforeEach, expect, type Mock, spyOn, test } from "bun:test";
 // fireEvent also sends a box's own scroll event, which user-event has no form for, and a pointer
 // press that gives no focus, where user-event's press focuses what it goes down on.
 // biome-ignore lint/style/noRestrictedImports: this file sends the pointer's own clientX/clientY and a pointerout's relatedTarget, neither of which user-event's hover and unhover can set.
@@ -1823,6 +1823,40 @@ test("the row a host keeps leaving the list lets its place go", () => {
     );
     expect(chosen()).toEqual({ id: "r7", via: "center" });
     expect(scroller.style.getPropertyValue("overflow-anchor")).toBe("auto");
+  } finally {
+    view.unmount();
+  }
+});
+
+// A box the host takes over that holds more than this list - the issue page's sidebar holds the
+// history among its groups, and from 1280 px it is a sticky box that scrolls them in itself -
+// keeps the element the reader sees at its top once the host lets its row go and no row names
+// the reader's place: the box's own sticky place does not count, since what it holds scrolls
+// inside it. An element inside the box that is sticky itself still counts, and keeps no place,
+// so the box gets its own scroll anchoring back.
+test("a sticky box the host takes over that holds more than the list keeps the element at its top, unless that element is sticky", () => {
+  const view = render(<List banner ownsScrollAnchoring rows={ids(12)} scroller={scrollerRef} />);
+  try {
+    const scroller = scrollerRef.current;
+    const banner = document.querySelector<HTMLElement>("[data-banner]");
+    if (scroller === null || banner === null) throw new Error("box missing");
+    scroller.style.setProperty("position", "sticky");
+    scroller.style.setProperty("overflow-anchor", "auto");
+    scroller.scrollTop = 100;
+    // What the reader sees at the box's top is the content drawn beside the list.
+    (document.elementFromPoint as Mock<typeof document.elementFromPoint>).mockImplementation(
+      () => banner
+    );
+    for (const position of ["static", "sticky"]) {
+      banner.style.setProperty("position", position);
+      anchor.current?.keepRow(rowOf("r5"));
+      expect(scroller.style.getPropertyValue("overflow-anchor")).toBe("none");
+      anchor.current?.keepRow(null);
+      expect(
+        scroller.style.getPropertyValue("overflow-anchor"),
+        `the box kept its place wrongly with a ${position} element at its top`
+      ).toBe(position === "static" ? "none" : "auto");
+    }
   } finally {
     view.unmount();
   }
@@ -3785,8 +3819,9 @@ test("a small scroll up from the true end of a page with a horizontal scrollbar 
 });
 
 // Without the document mode, a host keeps no place outside its commits where the window carries
-// the rows, whether it takes nothing over or only a box it names: Details' history passes `true`
-// and leaves the document to the browser where no box of its own scrolls it.
+// the rows of a list alone in the page, whether it takes nothing over or only a box it names:
+// Details' history passes `true`, and keeps the page only where it shares the page with more
+// (`pageHoldsMore`), as the issue page's sidebar does below 1280 px.
 for (const owns of [false, true] as const) {
   test(`document-scrolled rows keep native anchoring for asynchronous growth where the host takes ${owns ? "only a named box" : "nothing"} over`, async () => {
     const list = drawGrowingDocument({ ownsScrollAnchoring: owns });

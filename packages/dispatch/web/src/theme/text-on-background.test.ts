@@ -518,10 +518,12 @@ describe("every text-on-background composition with a statically resolvable back
 test("a template-literal export of the theme's modules of classes is classified and its pairs are checked", () => {
   // `kbdHint` interpolates two theme roles, which `THEME_COLORS` reads; `pageHeaderControl` writes
   // page tokens, which `PAGE_COLORS` reads, and interpolates a focus ring, which is no resting
-  // colour.
+  // colour. The header's control draws no rule at rest (the design's Part 5, 21.2 rule 3; step
+  // 9's review, fix 17), so its resting pair is the paper and the muted words, and its words'
+  // size follows the ring (`pageHeaderBox`), so the ring is read as one of its classes.
   expect(shellClasses.kbdHint).toBe("bg-surface-muted text-ink-muted-strong");
-  expect(classes.pageHeaderControl).toContain("border-page-line bg-page-paper text-page-muted");
-  expect(classes.pageHeaderControl).toEndWith(shellClasses.focusVisibleRing);
+  expect(classes.pageHeaderControl).toContain("bg-page-paper text-page-muted");
+  expect(classes.pageHeaderControl.split(" ")).toContain(shellClasses.focusVisibleRing);
   expect(bgComposites.get("kbdHint")).toEqual({ dark: "slate-800", light: "slate-100" });
   expect(textComposites.get("kbdHint")).toEqual({ dark: "slate-400", light: "slate-600" });
   expect(bgComposites.get("pageHeaderControl")).toEqual({ dark: "slate-950", light: "page-paper" });

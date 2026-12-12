@@ -5,12 +5,14 @@ import {
   primaryButtonDisabled,
   surfaceMutedHoverBg,
   tableFilterActive,
+  textSecondaryOnSurfaceMuted,
 } from "../theme/classes";
 import {
   focusVisibleRing,
   primaryButtonBg,
   primaryButtonEnabledHoverBg,
   secondaryButtonDisabledText,
+  surfaceMutedBg,
   textSecondaryOnCanvas,
 } from "../theme/shell-classes";
 import { type ControlSize, controlPadding, toolbarHeight } from "./control-names";
@@ -34,8 +36,10 @@ export interface BarLook {
 }
 
 /** What a button of the bar is painted as: quiet (no border, no fill, at rest), on the tint of a
- *  trigger whose narrowings are on, or filled, the page's one main action. */
-export type BarTone = "filled" | "quiet" | "tint";
+ *  trigger whose narrowings are on, filled, the page's one main action, or pressed: the muted fill
+ *  of a trigger whose field list stands open (`PanelTrigger`'s `fields`) and of a toggle that is
+ *  on, the Inbox's **Done** (the panels design, 4.1 and 6.2). */
+export type BarTone = "filled" | "pressed" | "quiet" | "tint";
 
 /** What every button the bar draws shares: one line of words at the bar's type, the ring the
  *  keyboard's focus draws, and the cursor of a press refused (`refused:`, `styles.css`). */
@@ -46,6 +50,7 @@ const BUTTON = `inline-flex shrink-0 items-center justify-center gap-1.5 text-sm
  *  (Apple: "only specify one primary action"). */
 const TONES: Record<BarTone, string> = {
   filled: `font-semibold ${primaryButtonBg} ${primaryButtonEnabledHoverBg} ${primaryButtonDisabled}`,
+  pressed: `font-medium ${surfaceMutedBg} ${textSecondaryOnSurfaceMuted}`,
   quiet: `font-medium ${bgTransparent} ${textSecondaryOnCanvas} ${surfaceMutedHoverBg} ${secondaryButtonDisabledText}`,
   tint: `font-medium ${tableFilterActive}`,
 };

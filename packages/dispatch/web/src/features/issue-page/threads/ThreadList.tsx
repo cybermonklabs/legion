@@ -18,14 +18,15 @@ import {
 import { isNotOfferedYet } from "../../../api/client";
 import { userStateQuery, whoAmIQuery } from "../../../api/queries";
 import type { IssueDetails, MyRepliesResponse, MyReplyRow } from "../../../api/types";
-import { focusVisibleRing, pageLineBorder, pageMutedText } from "../../../theme/shell-classes";
+import { dsGhostControlStart } from "../../../components/design-controls";
+import { pageMutedText } from "../../../theme/shell-classes";
 import { threadQuery } from "../../dashboard/ThreadItem";
 import { dashboardRepliesQuery, isDaemon } from "../../dashboard/useWaitingItems";
+import { pageChrome } from "../../issue/text-marks";
 import { useAgentText } from "../../refs/AgentName";
 import { buildIssuePath } from "../../refs/page-routes";
 import { EVENT_FRESH } from "../../refs/reference-target";
 import { agentRoleWord } from "../agent-role";
-import { pageChrome } from "../page-structure";
 import { ANSWER_LINES, EMPTY_STATE_LINES, THREADS_WORDS } from "../page-words";
 import { FailedReadLine } from "../slots/failed-read-line";
 import { ShowNext } from "./ShowNext";
@@ -568,7 +569,9 @@ export function ThreadList({
       )}
       <ShowNext busy={view.busy} left={view.left} onShow={showNext} />
       <button
-        className={`self-start rounded-lg border px-3 py-1 text-sm font-medium ${focusVisibleRing} ${pageLineBorder} ${pageMutedText}`}
+        // A ghost control that starts its line, as every other control of this view is (the
+        // design's Part 5, 21.2 rules 1 and 3; the triage's items 28 and 30).
+        className={`${dsGhostControlStart} self-start ${pageMutedText}`}
         onClick={onNewThread}
         type="button"
         {...pageChrome}

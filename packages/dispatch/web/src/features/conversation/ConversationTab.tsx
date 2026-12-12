@@ -16,10 +16,10 @@ import {
 } from "react";
 
 import { api, issueStateRequest } from "../../api/client";
-import { whoAmIQuery } from "../../api/queries";
+import { issueQuery, whoAmIQuery } from "../../api/queries";
 import { replaceQueryData } from "../../api/query-client";
 import type { Artifact, UserState } from "../../api/types";
-import { FOOT_COMPOSER_FRAME_BOUND, useFootInset } from "../../hooks/useFootInset";
+import { FOOT_COMPOSER_FRAME_BOUND, footPassNow, useFootInset } from "../../hooks/useFootInset";
 import { useSending } from "../../hooks/useSending";
 import { compareTimestamps } from "../../lib/timestamps";
 import {
@@ -33,7 +33,6 @@ import {
   dangerText,
   primaryButtonBg,
   primaryButtonHoverBg,
-  secondaryButtonBorder,
   surfaceMutedBg,
   textMutedOnSurfaceMuted,
   textSecondaryOnCanvas,
@@ -42,6 +41,7 @@ import { placeInView, whatScrolls } from "../doc/readers-place";
 import { writePin } from "../issue/pin-write";
 import { isPinnedConversation, stateForIssue } from "../issue/pins";
 import { useCommentActionQueue } from "../margin/useCommentActionQueue";
+import { EVENT_FRESH } from "../refs/reference-target";
 import { PHONE_VIEWPORT_QUERY, useDialog, useMediaQuery } from "../shell/useDialog";
 import { useDwell } from "../shell/useDwell";
 import { ViewportAnchor } from "../shell/ViewportAnchor";
@@ -103,6 +103,17 @@ const FILTERS: readonly { readonly label: string; readonly value: ConversationFi
   { label: "Closed", value: "closed" },
 ];
 
+/** The room under the Conversation's turns at 760 px and below, where today's issue page draws
+ *  its sidebar and its own foot after the Conversation (`IssuePage.tsx`'s `phoneLayout`): the
+ *  page keeps it under that foot, its last box, while the Conversation shows. Below `sm` it is
+ *  what lets that last box scroll clear of the docked composer, which is fixed 4rem above the
+ *  screen's bottom edge, out of the flow (`composerFormClass`), and as a page element of the
+ *  foot takes no end room (`hooks/useFootInset.ts`); from `sm`, where the composer sticks to the
+ *  top, it is the 4rem the section keeps for itself from 761 to 1279 px. Kept in the section, it
+ *  would stand above the sidebar and the page's foot, and the foot would end under the
+ *  composer. */
+export const CONVERSATION_END_ROOM = "pb-56 sm:pb-16";
+
 /**
  * The issue's Conversation. Its groups, in this order (the layout rule of
  * `packages/dispatch/web/src/AGENTS.md`):
@@ -148,6 +159,8 @@ export function ConversationTab({
   // Comments whose card's own reply the store holds, out or refused.
   const heldCardReplies = useHeldSendsUnder(threadRepliesSendKey(sendKey));
   const viewer = useQuery(whoAmIQuery());
+  // The page already holds this issue; its events keep the priority in each ask's head fresh.
+  const issue = useQuery({ ...issueQuery(issueKey), ...EVENT_FRESH });
   // The four reads the list is built from, each the issue's whole set once it has answered: a
   // conversation is listed however old it is, which no window of the event log could promise.
   // The asks are a read of this tab's own: this tab draws each ask's thread and asks the list
@@ -466,6 +479,35 @@ export function ConversationTab({
     !follow.newestCardOnScreen &&
     shown.length > 0;
   const jumpRef = useRef<HTMLButtonElement>(null);
+  const jumpColumn = useRef({ right: 0, width: 0 });
+  // Cache horizontal placement while the list is visible, not when a scroll shows the pill.
+  // A content-height-only resize cannot move this unpadded, borderless list's horizontal edges.
+  useLayoutEffect(() => {
+    if (!visible || turnList === null) return;
+    const measure = () => {
+      const { right, width } = turnList.getBoundingClientRect();
+      const held = jumpColumn.current;
+      if (held.right === right && held.width === width) return;
+      held.right = right;
+      held.width = width;
+      const jump = jumpRef.current;
+      if (jump === null) return;
+      jump.style.left = `${right}px`;
+      jump.style.maxWidth = `${width}px`;
+      // Moving a fixed-width pill resizes nothing the foot manager observes.
+      footPassNow();
+    };
+    measure();
+    const sizes = new ResizeObserver((entries) => {
+      if (entries.some((entry) => entry.contentRect.width !== jumpColumn.current.width)) measure();
+    });
+    sizes.observe(turnList);
+    window.addEventListener("resize", measure);
+    return () => {
+      sizes.disconnect();
+      window.removeEventListener("resize", measure);
+    };
+  }, [turnList, visible]);
   useFootInset(jumpRef, jumpShown, "top");
 
   useEffect(() => {
@@ -635,6 +677,7 @@ export function ConversationTab({
         comment !== undefined && commentActions.actionFailure?.id === comment.root.id
           ? commentActions.actionFailure
           : undefined,
+      askPriority: item.kind === "ask" ? issue.data : undefined,
       asksUpdatedAt: item.kind === "ask" ? asks.dataUpdatedAt : 0,
       current,
       currentReplyId: current ? focus?.replyId : undefined,
@@ -669,7 +712,11 @@ export function ConversationTab({
       ) : (
         <ViewportAnchor
           as="section"
-          className="flex min-h-[60dvh] flex-col gap-3 pb-56 sm:pb-16 xl:pb-0"
+          // The room under the turns: from 761 to 1279 px the section's own 4rem; at 760 px and
+          // below today's issue page keeps it under its own foot (`CONVERSATION_END_ROOM`); from
+          // `xl`, none. `min-[761px]:` is the page's `(max-width: 760px)` (`HEADER_SCROLLS_QUERY`)
+          // turned over: Tailwind writes an arbitrary `min-[N]:` as `(width >= N)`.
+          className="flex min-h-[60dvh] flex-col gap-3 min-[761px]:max-xl:pb-16"
           enabled={() => visible && phoneThread === undefined && !follow.pinnedToTop()}
           item="data-turn"
           label="Conversation"
@@ -705,14 +752,11 @@ export function ConversationTab({
           {/* All / Open / Closed, the one control over the list. It starts on All every visit: a
             reader who filtered yesterday still meets the whole conversation today. */}
           <div className="flex items-center justify-end">
-            <fieldset
-              aria-label="Conversations"
-              className={`flex rounded-md border ${secondaryButtonBorder}`}
-            >
+            <fieldset aria-label="Conversations" className="flex gap-1">
               {FILTERS.map(({ label, value }) => (
                 <button
                   aria-pressed={filter === value}
-                  className={`min-h-11 px-3 text-sm font-medium first:rounded-l-md last:rounded-r-md ${
+                  className={`min-h-11 rounded-md px-3 text-sm font-medium md:min-h-8 ${
                     filter === value
                       ? `${surfaceMutedBg} ${textPrimaryOnSurfaceMuted}`
                       : textSecondaryOnCanvas
@@ -745,15 +789,19 @@ export function ConversationTab({
             A thread opened full-screen covers the Conversation the pill acts on, and its own
             composer sits at the foot, so the pill waits for Back. */}
           {jumpShown ? (
-            <button
-              className={`fixed right-6 bottom-[max(var(--foot-floor),calc(var(--foot-status-inset,0px)_+_1rem))] z-20 min-h-11 rounded-full px-4 text-sm font-semibold whitespace-nowrap shadow-lg [--foot-floor:5rem] sm:[--foot-floor:9rem] xl:[--foot-floor:6rem] ${primaryButtonBg} ${primaryButtonHoverBg}`}
-              data-testid="jump-to-latest"
-              onClick={follow.jumpToLatest}
-              ref={jumpRef}
-              type="button"
-            >
-              Jump to latest{unreadCount === 0 ? "" : ` · ${unreadCount} new`}
-            </button>
+            <div className="contents" data-testid="jump-to-latest-float">
+              {/* Neither the host nor its fixed button is a flex item: toggling adds no gap. */}
+              <button
+                className={`fixed bottom-[max(var(--foot-floor),calc(var(--foot-status-inset,0px)_+_1rem))] z-20 min-h-11 -translate-x-full rounded-full px-4 text-sm font-semibold whitespace-nowrap shadow-lg [--foot-floor:5rem] sm:[--foot-floor:9rem] xl:[--foot-floor:6rem] ${primaryButtonBg} ${primaryButtonHoverBg}`}
+                data-testid="jump-to-latest"
+                onClick={follow.jumpToLatest}
+                ref={jumpRef}
+                style={{ left: jumpColumn.current.right, maxWidth: jumpColumn.current.width }}
+                type="button"
+              >
+                Jump to latest{unreadCount === 0 ? "" : ` · ${unreadCount} new`}
+              </button>
+            </div>
           ) : null}
           {/* Each read that failed, said above the cards the other reads returned. */}
           {failures.map((failure) => (

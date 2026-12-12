@@ -17,7 +17,7 @@ import { DocumentRuntime, type DocumentRuntimeValue } from "../doc/runtime";
 import { MarginProvider } from "../margin/margin-context";
 import { KeymapProvider } from "../shell/KeymapProvider";
 import { DIALOG_SCOPE } from "../shell/keymap";
-import { READING_PANE_QUERY } from "../shell/useDialog";
+import { INBOX_PHONE_VIEWPORT_QUERY } from "../shell/useDialog";
 import { Inbox } from "./Inbox";
 import { issueAsk } from "./inbox-fixture";
 import { type InboxRoute, parseInboxSearch } from "./inbox-route";
@@ -189,6 +189,22 @@ export function soon(hours = 3): string {
   return new Date(Date.now() + hours * 60 * 60 * 1000).toISOString();
 }
 
+/** A window 2 px below the split width of 1024 px, inside the phone layout: where the Inbox page
+ *  reads a row the reader opens in place of the list. */
+export const PHONE_LAYOUT_WIDTH = 1022;
+
+/** Sets the test window's width, which happy-dom answers `matchMedia` from, for a page drawn
+ *  after it; the returned call puts the width back. */
+export function setWindowWidth(width: number): () => void {
+  const window_ = window as unknown as {
+    happyDOM: { setViewport(size: { width: number }): void };
+    innerWidth: number;
+  };
+  const was = window_.innerWidth;
+  window_.happyDOM.setViewport({ width });
+  return () => window_.happyDOM.setViewport({ width: was });
+}
+
 /** happy-dom answers `matchMedia` from the dimensions of its window. */
 export function setInboxViewport(size: { width: number; height?: number }): () => void {
   const window_ = window as unknown as {
@@ -200,19 +216,19 @@ export function setInboxViewport(size: { width: number; height?: number }): () =
   return () => window_.happyDOM.setViewport(was);
 }
 
-/** The reading column is drawn from 1280 px. */
+/** The reading column is drawn from the split width, 1024 px. */
 export function widenToReadingPane(): () => void {
   return setInboxViewport({ width: 1440 });
 }
 
-/** A width the test can move while the Inbox is mounted, which `widenToReadingPane` cannot:
+/** A width the test can move while the Inbox is mounted, which `setWindowWidth` cannot:
  *  happy-dom answers `matchMedia` from its own window, but it delivers no `change` to a list
  *  made before `setViewport`, so a column already standing never hears the viewport narrow.
  *  This is the stub `__tests__/responsive-shell.test.tsx` installs - one object per query,
  *  answering `matches` for the query it was asked - with the one addition a move needs: it keeps
  *  the listeners `useMediaQuery` registers, so `setWidth` delivers the `change` a browser sends.
- */
-export function movableReadingPaneWidth(width: number): {
+ *  Only the Inbox's phone layout query ever matches, below 1024 px. */
+export function movableWindowWidth(width: number): {
   restore: () => void;
   setWidth: (next: number) => void;
 } {
@@ -227,7 +243,7 @@ export function movableReadingPaneWidth(width: number): {
       addListener: () => {},
       dispatchEvent: () => true,
       get matches() {
-        return query === READING_PANE_QUERY && now >= 1280;
+        return query === INBOX_PHONE_VIEWPORT_QUERY && now < 1024;
       },
       media: query,
       onchange: null,

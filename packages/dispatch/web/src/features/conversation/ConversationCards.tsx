@@ -106,8 +106,10 @@ function recipientOf(deliveries: readonly MessageDelivery[], target: string | nu
  * the card's own top padding, so it covers no text, and `z-[1]` paints it over a card that is
  * positioned itself (`AskCard` again) while staying under the docked composer's `z-[8]`, which
  * the list scrolls behind on a phone.
+ *
+ * The mark takes no press: the card's corner menu keeps its whole touch target.
  */
-const CORNER_MARK = "absolute -top-2 right-2 z-[1]";
+const CORNER_MARK = "pointer-events-none absolute -top-2 right-2 z-[1]";
 
 /** The mark an unread conversation carries: its newest activity, `at`, is at or after the
  *  reader's watermark (`user_issue_state.last_read_seq`, as the tab's unread boundary: `useUnread`,
@@ -317,7 +319,9 @@ function Thread({
 }
 
 export function TurnPin({ onPin, pinned }: { onPin: () => void; pinned: boolean }): ReactNode {
-  return <PinButton label={pinned ? "Unpin" : "Pin"} onClick={onPin} pinned={pinned} quiet />;
+  return (
+    <PinButton design label={pinned ? "Unpin" : "Pin"} onClick={onPin} pinned={pinned} quiet />
+  );
 }
 
 /** A card drawn beside its author's avatar, a message's or a handoff's: the avatar, the card's
@@ -348,7 +352,7 @@ export function AvatarTurn({
       data-turn={id}
       ref={register}
     >
-      <div className="flex gap-3">
+      <div className="flex gap-2">
         <Avatar actor={author} />
         <div className="min-w-0 flex-1">{children}</div>
         <TurnActions>{actions}</TurnActions>

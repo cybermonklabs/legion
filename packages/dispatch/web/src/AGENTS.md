@@ -19,6 +19,7 @@
 5. A header or a row holds an element only when a reader acts on it there, when it says something is wrong now, or when it says where the item sits in a tree or an order, such as its parent or its priority.
    Every other property goes into the component's Details, as a label and a value
    — except one the page already shows at every width outside a closed disclosure, which is removed rather than drawn twice.
+   On the issue page, Details is a sidebar of groups that is always shown (dispatch://INFRA-1196/artifact/design-discovery-md, 11.2 and 11.7).
    A property that seems to serve no reader is removed only on its page's owner's decision, recorded in Dispatch.
    A narrow row drops no property: its group moves to the next line, as point 2 says.
 

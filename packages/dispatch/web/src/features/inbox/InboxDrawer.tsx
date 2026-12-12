@@ -1,7 +1,7 @@
 import { type ReactNode, useRef, useState } from "react";
 
 import { backdrop50, borderDefault, card } from "../../theme/shell-classes";
-import { DIALOG_SCOPE } from "../shell/keymap";
+import { DIALOG_SCOPE, useKeymap } from "../shell/keymap";
 import { useCloseOnNavigation, useDialog } from "../shell/useDialog";
 import { Inbox } from "./Inbox";
 import type { InboxRoute } from "./inbox-route";
@@ -18,9 +18,11 @@ import type { InboxRoute } from "./inbox-route";
  * `keymapScope={DIALOG_SCOPE}` puts its j/k/Enter/Escape bindings on the scope a dialog anywhere
  * on the stack exclusively consults, instead of the standalone page's `inbox` scope, which a
  * dialog's keydown handling never reaches. `pane={false}` is the third: a peek is a strip beside
- * the page it covers, not a reader of one row at a time, so it keeps the card in the row at every
- * width, where the Inbox page lists short rows and opens one row's view. The rows scroll in this
- * `aside` rather than in the window, so it is also the box the Inbox's viewport anchor is given
+ * the page it covers, not a reader of one row at a time, so the row a press opens draws its card
+ * in place at every width - one row at a time, every other row the short row with its mark
+ * checkbox (the design's Part 2, 9.1) - where the Inbox page lists short rows and opens one
+ * row's view. The rows scroll in this `aside` rather than in the window, so it is also the box
+ * the Inbox's viewport anchor is given
  * (`scroller`): without it the anchor compensates a removed row with `window.scrollBy`, which
  * moves nothing here, and the row the reader's hand is on jumps by a card's height. What the
  * reader's browser keeps - the thread order, and which bands they folded - is theirs rather than
@@ -32,6 +34,24 @@ export function InboxDrawer({ onClose, open }: { onClose: () => void; open: bool
   // priority, every thread they have not dismissed, and nothing typed in the search box.
   const [filter, setFilter] = useState<InboxRoute>({});
   const dialog = useDialog<HTMLElement>({ initialFocusRef: closeButtonRef, onClose, open });
+  // `i` opens the drawer from the page under it (`app.tsx`) and closes it from inside: a
+  // dialog's keys are the dialog scope's alone, so the shell's own binding never reaches here
+  // and the one key would open the drawer and then do nothing.
+  useKeymap(
+    DIALOG_SCOPE,
+    open
+      ? [
+          {
+            // Closing the drawer gives the focus back to what opened it (`useDialog`).
+            effect: "moves the reader" as const,
+            id: "inbox-drawer.close",
+            keys: "i",
+            label: "Close the inbox",
+            run: onClose,
+          },
+        ]
+      : []
+  );
   useCloseOnNavigation(open, onClose);
 
   if (!open) {

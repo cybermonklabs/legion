@@ -48,6 +48,7 @@ import {
 } from "../decision-card/useChangeSend";
 import { issueDecisionsQuery } from "../doc/spec-marks";
 import { useDecisionHeadingWords } from "../issue/decision-heading";
+import { authorText, pageChrome } from "../issue/text-marks";
 import { usePlainHeadline } from "../refs/plain-text";
 import { EVENT_FRESH } from "../refs/reference-target";
 import { type TextSource, textSourceOf } from "../refs/text-references";
@@ -55,7 +56,6 @@ import { SendInterruptedError, SendStoppedError } from "../writes/keyed-write";
 import { refusedRetryNote, useKeyedWrite } from "../writes/useKeyedWrite";
 import { DISCARD_LABEL } from "../writes/write-words";
 import { useNoteOwnAct } from "./own-act";
-import { authorText, pageChrome } from "./page-structure";
 import { ANSWER_LINES, CONTROL_LABELS } from "./page-words";
 
 /** One control a row of the tree draws of its own: Keep and Change on a decision. */
@@ -273,7 +273,7 @@ function DecisionControls({
     label: () => `${CONTROL_LABELS.change_decision} ${name}`,
     ...changeWrite(issueKey, documentId, decision.ref),
     // The change is a comment of the issue's, and the comments read is what tells the page a
-    // decision was changed (`decision-review.ts`): read again, so the decision says so, leaves
+    // decision was changed (`review-rules.ts`): read again, so the decision says so, leaves
     // the review list and draws the change under it as soon as the comment lands.
     onSuccess: () => {
       void queryClient.invalidateQueries({ exact: true, queryKey: ["comments", issueKey] });

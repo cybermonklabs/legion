@@ -3,7 +3,7 @@ import { type ReactNode, useLayoutEffect, useRef } from "react";
 import { Link } from "react-router-dom";
 
 import { api } from "../../api/client";
-import { issueAsksQuery } from "../../api/queries";
+import { issueAsksQuery, issueCommentsQuery, issueMessagesQuery } from "../../api/queries";
 import type { DispatchEvent, DisplayTree } from "../../api/types";
 import { PinButton } from "../../components/PinButton";
 import { pageInkText, pageMutedText, pageQuietText } from "../../theme/shell-classes";
@@ -18,6 +18,7 @@ import {
   pinnedConversations,
   pinnedEventIds,
 } from "../issue/pins";
+import { authorText, pageChrome } from "../issue/text-marks";
 import { fetchPinnedEvents } from "../margin/useMarginItems";
 import { EditedMark } from "../refs/PostMarks";
 import { buildIssuePath } from "../refs/page-routes";
@@ -27,10 +28,8 @@ import { textSourceKind, textSourceOf } from "../refs/text-references";
 import { useListPages } from "./details-leaves";
 import { historyLogKey } from "./history-log";
 import { DeletedLine, lineOrKindWord, useNodeLine } from "./node-line";
-import { authorText, pageChrome } from "./page-structure";
 import { CONTROL_LABELS, NODE_TYPE_NAMES } from "./page-words";
 import { ROW_LINK } from "./row-references";
-import { issueCommentsQuery, issueMessagesQuery } from "./useIssueTree";
 
 /**
  * The reader's pins, as links to what they pinned: each pinned ask, comment and message by its
@@ -44,14 +43,17 @@ import { issueCommentsQuery, issueMessagesQuery } from "./useIssueTree";
  *
  * The words come from the reads the outline and the history are drawn from, so the list costs
  * no request of its own for a pin they hold: each read here is the outline's, by its definition
- * (the asks' in `api/queries.ts`, the comments' and the messages' in `useIssueTree.ts`) and
+ * (the asks', the comments' and the messages' in `api/queries.ts`) and
  * with its options (`EVENT_FRESH`: kept fresh by events, never read again
  * by its age, and by a window focus only while its last read failed), so it shares the outline's
- * answer and is read again only when the outline's is. A pinned line of the history that the
- * history's own pages do not hold - an event that writes a post, which the history's read leaves
- * out, or one older than the pages read so far - is read by its id once those pages have
- * answered (`fetchPinnedEvents`), as the margin's Pinned tab reads it. A record's line is its
- * one line, as the outline draws a node's (`PinLine`), drawn whole, wrapping rather than cut.
+ * answer and is read again only when the outline's is. A pinned line of the history is drawn from
+ * the history's own pages where they hold it. One they do not hold - an event that writes a post,
+ * which the history's read leaves out, or one older than the pages read so far - is read by its id
+ * once those pages have answered; while the history's log is neither held nor being read, as while
+ * the sidebar draws the three newest events alone (`HistoryNewest`), every pinned line of the
+ * history is read so. That read is the margin's Pinned tab's (`fetchPinnedEvents`). A record's
+ * line is its one line, as the outline draws a node's (`PinLine`), drawn whole, wrapping rather
+ * than cut.
  * Where a read has not answered, has failed, or holds no words for a pin - a handoff - the pin is
  * drawn by the page's word for its kind and never by its id. Until the reader's own state has
  * answered, which pins there are is not known: the section draws its heading alone, and says
@@ -85,21 +87,28 @@ export function IssuePins({
   const comments = useQuery({ ...issueCommentsQuery(issueKey), ...EVENT_FRESH, enabled: reading });
   const messages = useQuery({ ...issueMessagesQuery(issueKey), ...EVENT_FRESH, enabled: reading });
   // The history's own filtered log, under its key (`IssueHistory.tsx`), which the history under
-  // this list reads: watched here and never asked for, so a pinned line it holds is drawn from
-  // its pages with no extra read.
+  // this list reads once it is drawn: watched here and never asked for, so a pinned line it holds
+  // is drawn from its pages with no extra read.
   const log = useQuery<InfiniteData<DispatchEvent[]>>({
     enabled: false,
     queryKey: historyLogKey(issueKey),
   });
   const logEvents = eventPins.length === 0 ? [] : (log.data?.pages.flat() ?? []);
-  // Any pinned event not in the history's pages - a post-write event pinned on the Activity tab,
-  // which the history's filtered read leaves out, or an event older than the pages read so far -
-  // is read by id once the history's pages are in, under the same shape the margin's Pinned tab
-  // uses (`fetchPinnedEvents`), so every pinned line keeps its text and its post's marks.
+  // A pinned event the history's pages do not hold is read by id, under the same shape the
+  // margin's Pinned tab uses (`fetchPinnedEvents`), so every pinned line keeps its text and its
+  // post's marks. The history may not be drawn: the sidebar shows the three newest events
+  // (`HistoryNewest`) until "Show the history" or an address draws the whole list, and only that
+  // list reads the log. So while the log is neither held nor being read - the history not drawn,
+  // or its read failed - every pinned event is missing; while its read is out, none is yet, since
+  // its pages may hold them; once its pages are in, the missing ones are those they do not hold:
+  // a post-write event pinned on the Activity tab, which the history's filtered read leaves out,
+  // or an event older than the pages read so far.
   const missingEventPins =
-    log.data === undefined
-      ? []
-      : eventPins.filter((eventId) => !logEvents.some((one) => String(one.id) === eventId));
+    log.data !== undefined
+      ? eventPins.filter((eventId) => !logEvents.some((one) => String(one.id) === eventId))
+      : log.isFetching
+        ? []
+        : eventPins;
   const fetchedEventPins = useQuery({
     ...EVENT_FRESH,
     enabled: missingEventPins.length > 0,
@@ -176,7 +185,9 @@ export function IssuePins({
   return (
     <section aria-label={CONTROL_LABELS.pinned} data-testid="issue-pins">
       <h2
-        className={`text-sm font-semibold outline-none ${pageInkText}`}
+        // A group heading: 12 px weight 600, as every other heading of the sidebar is (the
+        // design's Part 3, 15.2, Group heading; the triage's item 36).
+        className={`text-xs font-semibold outline-none ${pageInkText}`}
         ref={heading}
         tabIndex={-1}
         {...pageChrome}
@@ -217,7 +228,13 @@ export function IssuePins({
                       </>
                     )}
                   </Link>
-                  <PinButton label={CONTROL_LABELS.unpin} onClick={() => unpin(id)} pinned quiet />
+                  <PinButton
+                    design
+                    label={CONTROL_LABELS.unpin}
+                    onClick={() => unpin(id)}
+                    pinned
+                    quiet
+                  />
                 </li>
               );
             })}
@@ -246,7 +263,13 @@ export function IssuePins({
                   >
                     {CONTROL_LABELS.history}
                   </Link>
-                  <PinButton label={CONTROL_LABELS.unpin} onClick={() => unpin(id)} pinned quiet />
+                  <PinButton
+                    design
+                    label={CONTROL_LABELS.unpin}
+                    onClick={() => unpin(id)}
+                    pinned
+                    quiet
+                  />
                 </li>
               );
             })}

@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 
-import { judge, markersIn, type Row } from "../tools/check-slow-rows";
+import { judge, markersIn, type Row, reportRows } from "../tools/check-slow-rows";
 
 /** A row of a report, slow unless the case says otherwise. */
 function row(file: string, line: number, record: Partial<Row> = {}): Row {
@@ -138,7 +138,8 @@ test("a finger drives the board", async ({ page }) => {
   // A row of another title at that line is another row, and carries no marker of this one's.
   const other = judge([row("board.e2e.ts", 3, { title: "a mouse drags a card" })], markers, 2_000);
   expect(other.unmarked.map((slow) => slow.title)).toEqual(["a mouse drags a card"]);
-  expect(other.stale).toEqual([...markers]);
+  expect(other.stale).toEqual([]);
+  expect(other.notRun).toEqual([...markers]);
 });
 
 // TypeScript says what a comment is, not the start of a line. A spec that quotes a spec in a
@@ -228,6 +229,73 @@ test("a marker no slow row used is stale, unless its file never ran", () => {
   expect(elsewhere.stale).toEqual([]);
   expect(elsewhere.notRun).toEqual([...markers]);
   expect(elsewhere.unmarked.map((slow) => slow.file)).toEqual(["nav.e2e.ts"]);
+});
+
+test("unselected and skipped markers in the same file are not stale", () => {
+  const source = `import { test } from "@playwright/test";
+
+// SLOW(>=2s): two browser contexts load a document.
+test("an unselected row", async () => {});
+
+// SLOW(>=2s): a live document loads before the first press.
+test("a selected row", async () => {});
+
+test("an unmarked row", async () => {});
+`;
+  const markers = markersIn("margin.e2e.ts", source);
+  expect(markers).toMatchObject([
+    { target: 4, title: "an unselected row" },
+    { target: 7, title: "a selected row" },
+  ]);
+
+  const selected = row("margin.e2e.ts", 7, { title: "a selected row" });
+  const slow = judge([selected], markers, 2_000);
+  expect(slow.notRun).toEqual([markers[0]]);
+  expect(slow.stale).toEqual([]);
+  expect(slow.unmarked).toEqual([]);
+  expect(slow.markersUsed).toBe(1);
+
+  const executed = reportRows({
+    suites: [
+      {
+        specs: [
+          {
+            file: "margin.e2e.ts",
+            line: 4,
+            title: "an unselected row",
+            tests: [{ projectName: "chromium", results: [{ duration: 0, status: "skipped" }] }],
+          },
+          {
+            file: "margin.e2e.ts",
+            line: 7,
+            title: "a selected row",
+            tests: [
+              {
+                projectName: "chromium",
+                results: [
+                  { duration: 2_500, status: "failed" },
+                  { duration: 900, status: "passed" },
+                ],
+              },
+            ],
+          },
+          {
+            file: "margin.e2e.ts",
+            line: 9,
+            title: "an unmarked row",
+            tests: [{ projectName: "chromium", results: [{ duration: 2_000, status: "passed" }] }],
+          },
+        ],
+      },
+    ],
+  });
+  const unmarked = row("margin.e2e.ts", 9, { ms: 2_000, title: "an unmarked row" });
+  expect(executed).toEqual([{ ...selected, ms: 900 }, unmarked]);
+  const fast = judge(executed, markers, 2_000);
+  expect(fast.notRun).toEqual([markers[0]]);
+  expect(fast.stale).toEqual([markers[1]]);
+  expect(fast.unmarked).toEqual([unmarked]);
+  expect(fast.markersUsed).toBe(0);
 });
 
 // The band under the bar: a row this pod runs at 1.9 s one time and 2.1 s the next is one row,

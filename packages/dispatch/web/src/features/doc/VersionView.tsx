@@ -1,6 +1,15 @@
 import type { DocumentJSON, YDoc } from "@legion/proof-editor";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { type ReactNode, useContext, useEffect, useMemo, useRef, useState } from "react";
+import {
+  type ReactNode,
+  useCallback,
+  useContext,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 
 import { isText } from "../../api/artifact-version";
 import { api } from "../../api/client";
@@ -50,6 +59,11 @@ export interface VersionViewProps {
   /** The scope of the page the version is drawn on, which its Define key `d` is registered in:
    *  a document page's own, or the Inbox's for its reading column. */
   keyScope: "document" | "inbox";
+  /** Opts an approval opening into revealing only after the version's full editor build,
+   *  initial references and change decorations settle. Also reports an existing rendering
+   *  failure, so the request can still be answered. Other version consumers keep their reveal
+   *  lifecycle. */
+  onReady?: () => void;
   /** The project document shown, for block asks with no issue to be referenced under. */
   owner: DocumentOwner | undefined;
   /** The server's read of the ask the block `blockId` shows (`ServedAsk`), which a block of a
@@ -70,6 +84,7 @@ export function VersionView({
   highlight,
   issueKey,
   keyScope,
+  onReady,
   owner,
   servedAsk,
   version,
@@ -81,6 +96,12 @@ export function VersionView({
   const [editorHandle, setEditorHandle] = useState<EditorHandle | undefined>(undefined);
   const [highlightMissing, setHighlightMissing] = useState(false);
   const [renderError, setRenderError] = useState<string | undefined>(undefined);
+  const [referencesReady, setReferencesReady] = useState<EditorHandle>();
+  const [decorationsReady, setDecorationsReady] = useState<EditorHandle>();
+  const [revealed, setRevealed] = useState<EditorHandle>();
+  const onReferencesReady = useCallback((editor: EditorHandle) => {
+    setReferencesReady(editor);
+  }, []);
   const { createEditor } = useContext(DocumentRuntime);
   const versionQuery = useQuery({
     queryKey: ["artifact", artifactId, "version", version],
@@ -161,6 +182,8 @@ export function VersionView({
     if (parent === null || markdown === undefined || login === undefined) {
       return;
     }
+    const article = parent.closest("article");
+    article?.setAttribute("data-document-pending", "true");
 
     let ydoc: YDoc | undefined;
     let handle: EditorHandle | undefined;
@@ -174,6 +197,9 @@ export function VersionView({
         return;
       }
       ydoc = doc;
+      // The returned handle is the build-completion signal: createEditor awaits bind's last
+      // batch and adoption, unlike onConstructed/onBatch. This version starts with an empty
+      // Y.Doc, so that build reveals no partial version; the full import below is synchronous.
       const editor = await createEditor(parent, {
         access: "read",
         awareness: null,
@@ -212,7 +238,11 @@ export function VersionView({
       // The editor's root is hidden from the moment it is created until this
       // (`@legion/proof-editor`'s `reveal`), so a version is drawn once, with its text in it,
       // rather than as an empty editor that fills a task later.
-      editor.reveal();
+      if (onReady === undefined) {
+        editor.reveal();
+        setRevealed(editor);
+        article?.removeAttribute("data-document-pending");
+      }
       setHighlightMissing(highlighted !== undefined && embedded === undefined);
       // Once the version's text is in: its references are drawn over what it reads now.
       setEditorHandle(editor);
@@ -226,7 +256,10 @@ export function VersionView({
           if (editor.focusMark(highlighted.id, { reveal: !found })) found = true;
         }, editor.view.dom);
       }
-      if (baseline === undefined) return;
+      if (baseline === undefined) {
+        if (onReady !== undefined) setDecorationsReady(editor);
+        return;
+      }
       // The baseline is drawn - or parsed, where its answer carried no reading - by the shared
       // headless engine, which the shell warms after the first paint: awaiting that load marks a
       // version opened straight by its own URL too, rather than racing the warm-up and marking
@@ -234,15 +267,18 @@ export function VersionView({
       await warmMarkdownRenderer().catch(() => undefined);
       if (!mounted) return;
       editor.setChangeDecorations(changeMarksAgainst(baseline, editor.view.state.doc));
+      if (onReady !== undefined) setDecorationsReady(editor);
     };
     mount().catch((error: unknown) => {
       // A version the editor cannot build the server's tree into must say so; an empty
       // read-only editor looks like an empty document.
       handle?.destroy();
       handle = undefined;
-      setEditorHandle(undefined);
       if (mounted) {
+        article?.removeAttribute("data-document-pending");
+        setEditorHandle(undefined);
         setRenderError(error instanceof Error ? error.message : String(error));
+        onReady?.();
       }
     });
 
@@ -251,9 +287,37 @@ export function VersionView({
       disposeRefocus();
       handle?.destroy();
       ydoc?.destroy();
+      article?.setAttribute("data-document-pending", "true");
       setEditorHandle(undefined);
     };
-  }, [baseline, createEditor, define, definable, highlighted, login, markdown, queryClient, tree]);
+  }, [
+    baseline,
+    createEditor,
+    define,
+    definable,
+    highlighted,
+    login,
+    markdown,
+    onReady,
+    queryClient,
+    tree,
+  ]);
+
+  useLayoutEffect(() => {
+    if (
+      onReady === undefined ||
+      editorHandle === undefined ||
+      referencesReady !== editorHandle ||
+      decorationsReady !== editorHandle ||
+      revealed === editorHandle
+    ) {
+      return;
+    }
+    editorHandle.reveal();
+    setRevealed(editorHandle);
+    root.current?.closest("article")?.removeAttribute("data-document-pending");
+    onReady();
+  }, [decorationsReady, editorHandle, onReady, referencesReady, revealed]);
 
   if (versionQuery.isPending) {
     return <p>Loading version…</p>;
@@ -286,6 +350,11 @@ export function VersionView({
       <article
         aria-label="Document"
         className="dispatch-doc"
+        data-document-pending={
+          (renderError === undefined &&
+            (editorHandle === undefined || revealed !== editorHandle)) ||
+          undefined
+        }
         data-read-only="true"
         onClick={followReference}
       >
@@ -293,7 +362,11 @@ export function VersionView({
         {/* The read-only editor paints the version itself and draws its references as
             decorations: why the renderer has no mount here is the reading list's
             `document-version-body` (`DISPATCH_READING_SURFACES`). */}
-        <DocumentReferences editor={editorHandle} source={textSource} />
+        <DocumentReferences
+          editor={editorHandle}
+          onReady={onReady === undefined ? undefined : onReferencesReady}
+          source={textSource}
+        />
         {askBlockHosts.map((host) => {
           const blockId = String(host.node.attrs.blockId);
           return (

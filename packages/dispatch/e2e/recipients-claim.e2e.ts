@@ -372,7 +372,7 @@ test("a route change in a status write moves the open card's route row without a
     await page.clock.fastForward(MIN_REFETCH_INTERVAL_MS);
     await expect(card).toContainText("Withdrawn when alice closed the issue");
     await expect(recipients).toHaveCount(0);
-    await expect(card.locator('[data-control="panel-trigger"]')).toHaveCount(0);
+    await expect(card.getByRole("button", { name: /^Reaches/ })).toHaveCount(0);
     await expect(card).toBeVisible();
     await expect(page.getByTestId("ask-unsent-answer")).toContainText(typed);
     await expect(inboxRow(page, ask.id)).toHaveCount(0);

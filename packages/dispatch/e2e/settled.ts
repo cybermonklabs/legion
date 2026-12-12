@@ -130,7 +130,7 @@ async function rendererProbe(
  *  has not settled in, the page must answer a probe, so a page that stops answering fails here
  *  rather than at the end of `action`'s own timeout. `settlesWithin` handles `action`'s rejection,
  *  so an action still pending when this throws leaves no unhandled rejection. */
-async function waitBeforeClick<Value>(
+export async function waitBeforeClick<Value>(
   what: string,
   page: Page,
   action: Promise<Value>

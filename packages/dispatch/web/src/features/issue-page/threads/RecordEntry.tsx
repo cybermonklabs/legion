@@ -1,19 +1,20 @@
 import type { CSSProperties, ReactNode, Ref } from "react";
 
 import type { CommentWithTrees, MessageWithTrees } from "../../../api/types";
+import { dsTextAction } from "../../../components/design-controls";
 import {
   focusVisibleRing,
   pageInkText,
   pageMutedText,
   pageQuietText,
 } from "../../../theme/shell-classes";
+import { authorText, pageChrome } from "../../issue/text-marks";
 import { postDeletion } from "../../refs/post-marks";
 import { Timestamp } from "../../refs/Timestamp";
 import { textSourceOf } from "../../refs/text-references";
 import type { DwellRef } from "../../shell/useDwell";
 import { QuotableText } from "../../threads/SelectedWordsBar";
 import { DeletedLine } from "../node-line";
-import { authorText, pageChrome } from "../page-structure";
 import { CONTROL_LABELS } from "../page-words";
 import { RowText } from "../RowText";
 
@@ -28,8 +29,45 @@ export function depthStyle(depth: number): CSSProperties {
   return { "--row-depth": depth } as CSSProperties;
 }
 
-/** A control of an entry: Reply, Edit, and the ask's own Reply in its record. */
-export const ENTRY_CONTROL = `rounded-md px-1 font-medium underline ${pageMutedText} ${focusVisibleRing}`;
+/** A control of an entry: its Reply and its Edit. */
+const ENTRY_CONTROL = `rounded-md px-1 font-medium underline ${pageMutedText} ${focusVisibleRing}`;
+
+/** The same control under a reply of a question's card on Threads, drawn as the card draws its
+ *  own text actions (`dsTextAction`): link colour, at the card's control height, 28 px on a
+ *  desktop and 36 px on a phone. It keeps the entry's 4 px either side, so its words stand where
+ *  they stood, and on a phone the 44 px press squares of Reply and Edit (styles.css) stay apart
+ *  across the 8 px between them. */
+const CARD_ENTRY_CONTROL = `${dsTextAction} rounded-md px-1 ${focusVisibleRing}`;
+
+/** An entry's controls, on one line in the page's own words, one group in this order: Reply,
+ *  then Edit where the reader may edit the entry (`onEdit`). They stand under the words of an
+ *  entry of a record (`RecordEntry`) and of a reply of a question's card in its record
+ *  (`ThreadRecord.tsx`), which draws them in its own look (`look="card"`). */
+export function EntryControls({
+  look,
+  onEdit,
+  onReply,
+}: {
+  /** Draws them as a question's card draws its text actions (`CARD_ENTRY_CONTROL`). */
+  readonly look?: "card";
+  /** Opens the reader's own comment to edit; none where the entry takes no edit. */
+  readonly onEdit?: () => void;
+  readonly onReply: () => void;
+}): ReactNode {
+  const control = look === "card" ? CARD_ENTRY_CONTROL : ENTRY_CONTROL;
+  return (
+    <p className="flex gap-2 text-xs">
+      <button className={control} onClick={onReply} type="button" {...pageChrome}>
+        {CONTROL_LABELS.reply}
+      </button>
+      {onEdit === undefined ? null : (
+        <button className={control} onClick={onEdit} type="button" {...pageChrome}>
+          {CONTROL_LABELS.edit}
+        </button>
+      )}
+    </p>
+  );
+}
 
 /** The one pixel at the foot of the record's newest entry that the read mark watches
  *  (`useMarkThreadRead`), as the outline's `ThreadReadMark` does: an entry taller than the screen
@@ -121,16 +159,7 @@ export function RecordEntry({
         ))
       )}
       {deleted !== null || edit !== undefined ? null : (
-        <p className="flex gap-2 text-xs">
-          <button className={ENTRY_CONTROL} onClick={onReply} type="button" {...pageChrome}>
-            {CONTROL_LABELS.reply}
-          </button>
-          {onEdit === undefined ? null : (
-            <button className={ENTRY_CONTROL} onClick={onEdit} type="button" {...pageChrome}>
-              {CONTROL_LABELS.edit}
-            </button>
-          )}
-        </p>
+        <EntryControls onEdit={onEdit} onReply={onReply} />
       )}
       {markRef === undefined ? null : <ReadMarkFoot markRef={markRef} />}
     </li>

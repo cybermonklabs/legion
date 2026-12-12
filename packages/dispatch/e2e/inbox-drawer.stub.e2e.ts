@@ -9,7 +9,7 @@
  */
 import { expect } from "@playwright/test";
 
-import { attachShot, drawer, peekTrigger, seedAsk } from "./inbox-drawer";
+import { attachShot, drawer, openDrawerRow, peekTrigger, seedAsk } from "./inbox-drawer";
 import { stubbed } from "./stub/stub-test";
 
 /** One question, in the drawer over the issue it was asked on. */
@@ -33,6 +33,10 @@ test("over an issue page the drawer opens from the header, keeps its page, and E
   // (`peekTrigger`): this row runs above the compact width, where the rail carries it.
   const trigger = peekTrigger(page);
   await trigger.click();
+  // The drawer's rows are closed short rows with their mark checkboxes, and the one row a press
+  // opens is the card (the design's Part 2, 9.1; `header-ask-card.e2e.ts` row 58), as
+  // `inbox-drawer.e2e.ts` opens it.
+  await openDrawerRow(page, scene.askId);
   await expect(drawer(page).getByTestId(`ask-${scene.askId}`)).toBeVisible();
   await expect(page).toHaveURL(new RegExp(`/issues/${scene.issueKey}$`));
   await attachShot(page, testInfo, "inbox-drawer-over-issue");
@@ -61,6 +65,8 @@ test("on a phone the inbox drawer opens from the compact top bar and covers the 
 }, testInfo) => {
   await page.goto(`/issues/${scene.issueKey}`);
   await peekTrigger(page).click();
+  // The question's row is opened as its card, as the row above opens it (the design's 9.1).
+  await openDrawerRow(page, scene.askId);
   await expect(drawer(page).getByTestId(`ask-${scene.askId}`)).toBeVisible();
   const box = await drawer(page).boundingBox();
   const viewport = page.viewportSize();

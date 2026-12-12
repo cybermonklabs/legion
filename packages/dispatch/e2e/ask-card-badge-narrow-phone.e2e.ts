@@ -65,10 +65,10 @@ interface Reading {
 function readRow(hand: Hand): Promise<Reading> {
   return hand.frame.evaluate((frame) => {
     const origin = frame.getBoundingClientRect();
-    const row = frame.querySelector("[data-ask-card-end]");
+    const row = frame.querySelector("[data-ask-byline]");
     if (row === null) throw new Error("the card draws no top row");
     const box = row.getBoundingClientRect();
-    const card = row.closest("[data-ask-card]") ?? row.closest("[data-ask-body]");
+    const card = row.closest("[data-ask-card], [data-ask-body], [data-dispatch-ask-block]");
     if (card === null) throw new Error("the top row stands in no card");
     const { left, right } = card.getBoundingClientRect();
     const outside: string[] = [];
@@ -154,7 +154,9 @@ for (const { font, width } of SCREENS) {
         const { created_at } = await askNow(seeded.askId);
         await page.clock.install({ time: new Date(Date.parse(created_at) + 42 * 60_000) });
         const hand = await openSurface(page, surface, seeded, "phone");
-        await expect(hand.frame.locator("[data-ask-card-asked]")).toContainText("(for alice)");
+        await expect(hand.frame.locator("[data-ask-byline] [data-ask-asker-name]")).toContainText(
+          "(for alice)"
+        );
         await hand.grab();
         const before = await settled(hand);
         expect(

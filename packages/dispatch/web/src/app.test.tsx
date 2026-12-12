@@ -20,12 +20,12 @@ import { CREDENTIALS_PATH, INBOX_PATH } from "./app-route-paths";
 // These route and shell modules load lazily in the app. The desktop shell row checks only the
 // layout, so it can unmount both renders before the issue route loads. React can then report the
 // completed import outside `act` in another row. Load these modules before any row mounts the app.
-import "./features/answers/AnswersPage";
 import "./features/document/DocumentPage";
 import "./features/issue-page/IssuePage";
 import "./features/issue-page/IssueOutlinePage";
 import "./features/margin/Margin";
 import "./features/project/ProjectPage";
+import { DONE_WORDS } from "./features/inbox/done-words";
 import { issueDetails } from "./features/issue-page/decisions-filter/decisions-fixtures";
 import { readComment } from "./features/issue-page/outline-fixtures";
 import { stubReads } from "./features/issue-page/slots/stage-fixtures";
@@ -818,6 +818,13 @@ test("the credentials alias renders and times the Inbox, but not machine login",
   const getMyState = spyOn(api, "getMyState").mockResolvedValue({});
   const listIssues = spyOn(api, "listIssues").mockResolvedValue([]);
   const listProjects = spyOn(api, "listProjects").mockResolvedValue([]);
+  const listMyReplies = spyOn(api, "listMyReplies").mockResolvedValue({
+    as_of: "2026-10-12T02:00:00Z",
+    limit: 0,
+    offset: 0,
+    rows: [],
+    total: 0,
+  });
   const listMyAnswers = spyOn(api, "listMyAnswers").mockResolvedValue({
     limit: 50,
     offset: 0,
@@ -847,6 +854,13 @@ test("the credentials alias renders and times the Inbox, but not machine login",
     const inbox = renderRoute(alias);
     await screen.findByRole("heading", { name: "Inbox" });
     expect(startView).toHaveBeenLastCalledWith(CREDENTIALS_PATH);
+    const done = screen.getByRole("button", { name: DONE_WORDS.name });
+    expect(done).toHaveAttribute("aria-pressed", "false");
+    await user.click(done);
+    expect(
+      await screen.findByRole("button", { name: DONE_WORDS.name, pressed: true })
+    ).toBeTruthy();
+    expect(await screen.findByText(DONE_WORDS.empty)).toBeTruthy();
     const answers = screen.getByRole("link", { name: "Answered by you" });
     expect(answers).toHaveAttribute("href", "/answers");
     await user.click(answers);
@@ -873,6 +887,7 @@ test("the credentials alias renders and times the Inbox, but not machine login",
     getMyState.mockRestore();
     listIssues.mockRestore();
     listMyAnswers.mockRestore();
+    listMyReplies.mockRestore();
     listProjects.mockRestore();
     whoAmI.mockRestore();
     window.matchMedia = originalMatchMedia;

@@ -10,7 +10,9 @@ import { api } from "../../api/client";
 import {
   artifactBlocksQuery,
   issueAsksQuery,
+  issueCommentsQuery,
   issueCoverageQuery,
+  issueMessagesQuery,
   issueResultsQuery,
 } from "../../api/queries";
 import type { ArtifactBlock, IssueDetails, MessageRead, ReferenceTarget } from "../../api/types";
@@ -36,7 +38,6 @@ import { blockNodeId } from "./statement-rules";
 import { nodeRowSelectorOf } from "./tree-focus";
 import { nodesInOrder } from "./tree-keys";
 import type { SOURCE_LINES } from "./tree-read-state";
-import { issueCommentsQuery, issueMessagesQuery } from "./useIssueTree";
 import { check, VERIFICATION_SLUG } from "./verification-filter/verification-fixtures";
 
 /**

@@ -17,7 +17,8 @@ import {
   syncArchitectureSource,
 } from "./api";
 import { seedFakeGithub } from "./fake-github-helpers";
-import { inboxRow } from "./inbox-pane";
+import { headControls, inboxRow, selectRow } from "./inbox-pane";
+import { holdReadMarks, replyRowId } from "./inbox-threads";
 import { issueReferenceName } from "./reference-surfaces";
 import { type APIResponse, expect, type Page, type Route, test } from "./test";
 import { asUser } from "./users";
@@ -240,7 +241,9 @@ test("inbox: a snooze from alice's other tab moves the row to Later in this tab 
   }
 });
 
-test("replies: an issue's new title shows on the open Inbox's Reply row within 2 s", async ({
+// A compact Reply row names its thread subject. Its open head reads the owning issue's title
+// from the same Replies-list row, so this observes that read rather than a separate hover read.
+test("replies: an issue's new title shows in the open Reply's head within 2 s, its Inbox row keeping the thread's subject", async ({
   browser,
 }) => {
   await createProject({ key: "CORE", name: "Core" });
@@ -251,14 +254,22 @@ test("replies: an issue's new title shows on the open Inbox's Reply row within 2
   const alice = await asUser(browser, "alice");
   try {
     const page = await alice.newPage();
+    // A successful dwell mark would refetch the rows independently of the title-change event.
+    await holdReadMarks(page);
     // A saved address naming `type=reply` opens the Inbox narrowed to Comment and Message, where
     // this comment thread's row is.
     await openLive(page, "/?type=reply");
-    const row = page.locator(`[data-inbox-row="reply:${root.id}"]`);
-    await expect(row).toContainText("Release train");
+    const rowId = replyRowId(root.id);
+    const row = inboxRow(page, rowId);
+    await expect(row).toContainText("Please fix the flaky test.");
+    await selectRow(page, rowId);
+    const head = await headControls(page);
+    await expect(head).toContainText("Release train");
 
     await patchIssue(issue.key, { title: "Release train, renamed" }, bob);
-    await expect(row).toContainText("Release train, renamed", live);
+    await expect(head).toContainText("Release train, renamed", live);
+    await expect(row).toContainText("Please fix the flaky test.");
+    await expect(row).not.toContainText("Release train");
   } finally {
     await alice.close();
   }

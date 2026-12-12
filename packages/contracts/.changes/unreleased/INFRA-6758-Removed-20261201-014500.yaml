@@ -1,0 +1,8 @@
+kind: Removed
+body: |-
+  The list of reading surfaces no longer holds `my-reply-subject`: the Inbox's thread pane draws
+  no subject line over a thread, because that line repeated the thread's first message, which
+  `inbox-thread-turn` already reads where the pane draws it.
+time: 2026-12-01T01:45:00Z
+custom:
+    Issue: INFRA-6758

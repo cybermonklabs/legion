@@ -4,7 +4,8 @@ import { type ReactNode, useMemo, useState } from "react";
 import { comparedTexts } from "../../api/artifact-version";
 import { api } from "../../api/client";
 import type { AskApproval } from "../../api/types";
-import { ChevronIcon, DisclosureToggle } from "../../components/DisclosureToggle";
+import { ChevronIcon } from "../../components/DisclosureToggle";
+import { dsGhostControlStart } from "../../components/design-controls";
 import { useTooltips } from "../../components/tooltips";
 import { pageFailedText } from "../../theme/classes";
 import { dangerText, pageQuietText, textMutedOnSurface } from "../../theme/shell-classes";
@@ -13,7 +14,7 @@ import { ChangeView } from "../doc/ChangeView";
 import { cutDecisionBlocks } from "../doc/decision-blocks";
 import { AskAgent } from "./ask-agent";
 import { ASK_APPROVAL_WORDS } from "./ask-body-words";
-import { type AskPalette, authored, ownPart, type TextMarks } from "./ask-text";
+import { type AskPalette, authored, type TextMarks } from "./ask-text";
 
 /** The colours of the earlier approval by the palette the ask body's host hands (`AskPalette`),
  *  as `issue-page/DecisionActions.tsx` keeps its own: `main`'s are the classes every surface of
@@ -105,9 +106,9 @@ function ApprovedChangeView({
  * does. A host that hands `marks` (`AskBodyProps.marks`) gets the line and Show diff each in the
  * mark of the body's own words, and the version, the date and the approver inside the line in
  * the mark of a value, and one that hands the page's palette its colours (`TONES`).
- * `DisclosureToggle` takes no class for its chevron, which it draws in `main`'s disclosure grey,
- * so in the page's palette Show diff is drawn as that toggle draws it - the same button, words
- * and chevron - in the page's quiet grey.
+ * Show diff is a ghost control of the design language's one height (its Part 5, 21.2 rule 3) on
+ * today's pages, and in the page's palette the same button, words and chevron in the page's
+ * quiet grey.
  */
 export function EarlierApproval({
   agentNames = "live",
@@ -145,28 +146,19 @@ export function EarlierApproval({
         {`${ASK_APPROVAL_WORDS.approved.by} `}
         <AskAgent actor={approved.by} agentNames={agentNames} inline marks={marks} />
       </p>
-      {palette === "page" ? (
-        <button
-          aria-expanded={diffOpen}
-          className={`flex min-h-11 items-center gap-1 text-sm font-medium ${tones.quiet}`}
-          onClick={() => setDiffOpen((open) => !open)}
-          type="button"
-          {...marks?.pageChrome}
-        >
-          {label}
-          <ChevronIcon expanded={diffOpen} />
-        </button>
-      ) : (
-        ownPart(
-          marks,
-          <DisclosureToggle
-            expanded={diffOpen}
-            label={label}
-            onToggle={() => setDiffOpen((open) => !open)}
-            textClassName={tones.quiet}
-          />
-        )
-      )}
+      <button
+        aria-expanded={diffOpen}
+        // Outside the page, a ghost control of the design language's one height (its Part 5,
+        // 21.2 rule 3), which starts its line: its words stand at the card's content edge (fix
+        // 18).
+        className={`${palette === "page" ? "flex min-h-11 items-center gap-1 text-sm font-medium" : dsGhostControlStart} ${tones.quiet}`}
+        onClick={() => setDiffOpen((open) => !open)}
+        type="button"
+        {...marks?.pageChrome}
+      >
+        {label}
+        <ChevronIcon expanded={diffOpen} />
+      </button>
       {diffOpen ? (
         <ApprovedChangeView
           approvedVersion={approved.version}

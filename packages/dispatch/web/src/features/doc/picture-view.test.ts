@@ -1,7 +1,7 @@
 import { afterEach, beforeAll, beforeEach, expect, test } from "bun:test";
 import { Schema } from "@legion/proof-editor/display";
 import type { Window as HappyDOMWindow } from "happy-dom";
-import { pictureClassName } from "../refs/DispatchPicture";
+import { documentPictureClassName } from "../refs/DispatchPicture";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import type { DispatchReferenceRoute } from "../refs/routes";
 import { pictureView } from "./picture-view";
@@ -131,7 +131,9 @@ test("an issue's picture at a version draws from the version's bytes route, capt
   expect(img.getAttribute("src")).toBe("/api/v1/issues/CORE-1/artifacts/shot-png/versions/1");
   expect(img.getAttribute("alt")).toBe("shot.png");
   expect(img.getAttribute("loading")).toBe("lazy");
-  expect(img.className).toBe(pictureClassName);
+  // The height is the page's, taken before the bytes land (c-fixes row 26), so a document's
+  // picture is drawn with its own class and not with every picture's.
+  expect(img.className).toBe(documentPictureClassName);
   expect(img.hasAttribute("title")).toBe(false);
   expect(dom.textContent).toBe("");
 });

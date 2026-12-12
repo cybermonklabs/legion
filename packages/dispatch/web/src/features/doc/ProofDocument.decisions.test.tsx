@@ -157,10 +157,11 @@ test("ProofDocument hands its decision blocks the indexed ask; the hosted card a
     const section = editor.root.querySelector("section[data-dispatch-ask-block]");
     if (section === null) throw new Error("the ask block shell was not mounted");
     const block = within(section as HTMLElement);
-    // The block hosts the shared ask card for its indexed row: it names the asker, in the
-    // block's own header, and reads the thread the Inbox card would.
     await block.findByRole("article", { name: "Urgency: High" });
-    expect(await block.findByText("Architect for CORE-1")).toBeDefined();
+    const byline = section.querySelector<HTMLElement>("[data-ask-block-byline]");
+    if (byline === null) throw new Error("the block's header draws no byline");
+    const asker = within(byline).getByRole("link", { name: "Architect for CORE-1" });
+    expect(asker.getAttribute("href")).toBe("/agents/01a086ad/live");
     await waitFor(() => expect(getAsk).toHaveBeenCalledWith("ask-1"));
     await user.click(await block.findByRole("radio", { name: "Ship Release it" }));
     await user.click(block.getByLabelText("Your answer"));
@@ -251,7 +252,7 @@ test("after Ask back on a decision block, the hosted card's turn label follows t
     const section = editor.root.querySelector("section[data-dispatch-ask-block]");
     if (section === null) throw new Error("the ask block shell was not mounted");
     const block = within(section as HTMLElement);
-    // The reader's own question names no turn: it is waiting on them wherever it is drawn.
+    // A question waiting on the reader has no separate own-turn label.
     await block.findByRole("radio", { name: "Ship Release it" });
     expect(block.queryByTestId("turn-ask-1")).toBeNull();
     // The decision offers options and none is picked, so the card's action asks back: one press
@@ -324,8 +325,9 @@ test("a closed issue's current document shows a withdrawn block's record from it
     await waitFor(() => expect(editors).toHaveLength(1));
     rerender({ isClosed: true });
     const current = within(mountBlock(0));
-    expect((await current.findByTestId("ask-resolution-badge")).textContent).toBe("Withdrawn");
-    expect(current.getByText(/Withdrawn when alice closed the issue$/)).toBeDefined();
+    // The record draws no badge: it says how the question closed in words (CR-3).
+    expect(await current.findByText(/Withdrawn when alice closed the issue$/)).toBeDefined();
+    expect(current.queryByTestId("ask-resolution-badge")).not.toBeInTheDocument();
     expect(current.queryByText(/Withdrawn by the close of CORE-1/)).not.toBeInTheDocument();
     expect(current.queryByRole("radio")).not.toBeInTheDocument();
     expect(current.queryByRole("button", { name: "Answer" })).not.toBeInTheDocument();

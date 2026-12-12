@@ -166,6 +166,24 @@ test("a block removed from the end of the baseline becomes a widget at the end o
   });
 });
 
+test("a block the version gained is marked, with every word in it gained", () => {
+  const baseline = "# Plan\n\nThe queue drains first.\n";
+  const gained = "The replica waits an hour.";
+  const doc = render(`# Plan\n\nThe queue drains first.\n\n${gained}\n`);
+
+  expect(changeMarksAgainst(baselineOf(baseline), doc)).toEqual({
+    text: [
+      { blockIndex: 2, className: CHANGED_BLOCK_CLASS },
+      {
+        blockIndex: 2,
+        className: ADDED_WORDS_CLASS,
+        range: { from: 0, to: gained.length },
+      },
+    ],
+    widgets: [],
+  });
+});
+
 test("a baseline equal to the rendered document marks nothing", () => {
   const markdown = "# Plan\n\nThe plan ships behind a canary today.\n";
 

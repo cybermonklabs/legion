@@ -81,7 +81,8 @@ const READING_COMMENT = "The cache warms at start-up.";
  *  (`e2e/prefix-links.e2e.ts`). */
 const SHORT_ID = 8;
 
-const readingSession: FakeSession = {
+/** The reading world's own session, live and named in its text as a party. */
+export const readingSession: FakeSession = {
   capabilities: ["aside", "btw", "steer"],
   dir: "/srv/reading",
   machine_id: "box-reading",
@@ -137,22 +138,32 @@ async function settledQuestion(artifactId: string): Promise<string> {
   return read();
 }
 
-/** The forms the driven row's surface carries: every form but the ones its row of the list
- *  says it cannot (`cannotCarry`), or, for a driver of one of the row's arms, the ones that arm
- *  says it cannot. The row and the arm are the ones the running driver's title names before its
- *  colon (`<surface>:` or `<surface>/<arm>:`), which is the tie the gate holds every driver to. */
-function carriedForms(): DispatchReadingForm[] {
-  const { title } = test.info();
-  const [, surface, armId] = /^([a-z0-9-]+)(?:\/([a-z0-9-]+))?:/u.exec(title) ?? [];
+/** The forms the surface `surface` carries: every form but the ones its row of the list says it
+ *  cannot (`cannotCarry`), or, for an arm, the ones that arm says it cannot. */
+function formsOfSurface(surface: string, armId?: string): DispatchReadingForm[] {
   const row = DISPATCH_READING_SURFACES.find((one) => one.surface === surface);
   const arm = armId === undefined ? undefined : row?.arms?.find((one) => one.arm === armId);
   if (row === undefined || (armId !== undefined && arm === undefined)) {
     throw new Error(
-      `setup: "${title}" names no row of DISPATCH_READING_SURFACES, or no arm of one, before its colon`
+      `setup: "${armId === undefined ? surface : `${surface}/${armId}`}" names no row of DISPATCH_READING_SURFACES, or no arm of one`
     );
   }
   const uncarried = (arm ?? row).cannotCarry?.forms ?? [];
   return DISPATCH_READING_FORMS.filter((form) => !uncarried.includes(form));
+}
+
+/** The forms the driven row's surface carries. The row and the arm are the ones the running
+ *  driver's title names before its colon (`<surface>:` or `<surface>/<arm>:`), which is the tie
+ *  the gate holds every driver to. */
+function carriedForms(): DispatchReadingForm[] {
+  const { title } = test.info();
+  const [, surface, armId] = /^([a-z0-9-]+)(?:\/([a-z0-9-]+))?:/u.exec(title) ?? [];
+  if (surface === undefined) {
+    throw new Error(
+      `setup: "${title}" names no row of DISPATCH_READING_SURFACES, or no arm of one, before its colon`
+    );
+  }
+  return formsOfSurface(surface, armId);
 }
 
 /**

@@ -4,9 +4,10 @@ import { Link } from "react-router-dom";
 import type { LegionIssueResponse } from "../../api/types";
 import { pageHairBorder, pageInkBorder, pageRowHoverBg, pageStateText } from "../../theme/classes";
 import { pageInkText, pageMutedText, pageQuietText } from "../../theme/shell-classes";
-import { authorText, pageChrome } from "../issue-page/page-structure";
+import { authorText, pageChrome } from "../issue/text-marks";
 import { DASHBOARD_WORDS, PHASE_WORDS } from "../issue-page/page-words";
 import { buildIssuePath } from "../refs/page-routes";
+import { DashboardPartHeading } from "./DashboardPartHeading";
 import { phaseTrack, TRACK_STEPS, type TrackStep } from "./phase-track";
 import { type RoundHandoff, roundCounts, type StepRounds } from "./round-counts";
 
@@ -41,12 +42,7 @@ export function PhaseTrack({
   const rounds: Readonly<Partial<Record<TrackStep, StepRounds>>> = roundCounts(handoffs);
   return (
     <section aria-label={DASHBOARD_WORDS.parts.phase} className="space-y-2">
-      <h2
-        className={`text-xs font-semibold tracking-wide uppercase ${pageQuietText}`}
-        {...pageChrome}
-      >
-        {DASHBOARD_WORDS.parts.phase}
-      </h2>
+      <DashboardPartHeading>{DASHBOARD_WORDS.parts.phase}</DashboardPartHeading>
       <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
         <ol className="flex flex-wrap gap-1.5">
           {TRACK_STEPS.map((step) => {

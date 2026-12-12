@@ -312,8 +312,19 @@ test("a resolved candidate is drawn as its title and an unresolved one as its st
     // An issue is drawn as the host's mark of its status, then its key, and named by the host's
     // label; a target that names no status draws no mark and keeps its words as its name.
     const [issue, question] = Array.from(view.dom.querySelectorAll("a.dispatch-reference"));
-    expect(issue?.firstElementChild?.getAttribute("data-status-mark")).toBe("in_progress");
-    expect(issue?.firstChild).toBe(issue?.firstElementChild ?? null);
+    const mark = issue?.querySelector("[data-status-mark]");
+    expect(mark?.getAttribute("data-status-mark")).toBe("in_progress");
+    const text = view.dom.ownerDocument.createTreeWalker(
+      issue as Element,
+      window.NodeFilter.SHOW_TEXT
+    );
+    let keyText = text.nextNode();
+    while (keyText && !keyText.textContent?.includes("CORE-1")) {
+      keyText = text.nextNode();
+    }
+    expect(keyText && mark?.compareDocumentPosition(keyText)).toBe(
+      window.Node.DOCUMENT_POSITION_FOLLOWING
+    );
     expect(issue?.getAttribute("aria-label")).toBe("CORE-1, In progress, Fix the thing");
     expect(issue?.querySelector("strong")).toBeNull();
     expect(question?.querySelector("[data-status-mark]")).toBeNull();
@@ -703,6 +714,32 @@ test("an edit re-reads the text it touched and nothing else", async () => {
   });
 });
 
+test("the mark and the key a title begins with stand in one span the line never breaks inside", async () => {
+  const host = hostReferences();
+  await withMarksEditor("Decided in CORE-1 last night.", async ({ handle, view }) => {
+    handle.setReferences(host.references);
+    resolve(handle, host, { "CORE-1": { ...CORE_1, title: "CORE-1 Fix the thing, read again" } });
+    const title = view.dom.querySelector<HTMLElement>("a.dispatch-reference");
+    if (title === null) throw new Error("the reference was drawn with no title");
+    const key = title.querySelector(".dispatch-reference-key");
+    expect(key?.textContent).toBe(" CORE-1");
+    // The whole title is still the element's own text, which a screen reader reads.
+    expect(title.textContent).toBe(" CORE-1 Fix the thing, read again");
+  });
+});
+
+test("a title whose first word is no key keeps its mark with the word after it", async () => {
+  const host = hostReferences();
+  await withMarksEditor("Decided in CORE-1 last night.", async ({ handle, view }) => {
+    handle.setReferences(host.references);
+    resolve(handle, host, { "CORE-1": { ...CORE_1, title: "mirror-design.md of the drain" } });
+    const title = view.dom.querySelector<HTMLElement>("a.dispatch-reference");
+    if (title === null) throw new Error("the reference was drawn with no title");
+    expect(title.querySelector(".dispatch-reference-key")?.textContent).toBe(" mirror-design.md ");
+    expect(title.textContent).toBe(" mirror-design.md of the drain");
+  });
+});
+
 // y-prosemirror applies a peer's change as one step that replaces the whole document, so only the
 // comparison of the documents before and after says which block the peer typed in: the reader
 // reads that block again, and carries every other block's candidates where they were.
@@ -809,14 +846,28 @@ for (const seed of SEEDS) {
   });
 }
 
-test("the editor's stylesheet draws a title on one line, cut with an ellipsis", async () => {
+test("the editor's stylesheet draws a title in the flow, where the stored text is taken out of it", async () => {
   const stylesheet = await Bun.file(new URL("../src/lib.css", import.meta.url)).text();
   const rule = /\.dispatch-reference \{([^}]*)\}/.exec(stylesheet)?.[1];
   const hiddenRule = /\.dispatch-reference-text \{([^}]*)\}/.exec(stylesheet)?.[1];
+  const keyRule = /\.dispatch-reference-key \{([^}]*)\}/.exec(stylesheet)?.[1];
 
   expect(rule).toBeDefined();
-  for (const declaration of ["white-space: nowrap", "overflow: hidden", "text-overflow: ellipsis"])
-    expect(rule).toContain(declaration);
-  // The stored text is hidden rather than removed: it stays in the document under its title.
+  // The title stands where the stored address stood and wraps between its words: it is cut by
+  // nothing, laid over nothing, and never taken out of the flow.
+  for (const declaration of [
+    "white-space: nowrap",
+    "overflow: hidden",
+    "text-overflow: ellipsis",
+    "position: absolute",
+    "max-width",
+  ]) {
+    expect(rule).not.toContain(declaration);
+  }
+  // The stored text is taken out of the flow rather than hidden in it, so the title leaves no
+  // blank where it is shorter than the address it stands for.
   expect(hiddenRule).toContain("display: none");
+  expect(hiddenRule).not.toContain("visibility: hidden");
+  // The mark and the key keep one line of their own.
+  expect(keyRule).toContain("white-space: nowrap");
 });

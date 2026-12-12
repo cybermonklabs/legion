@@ -90,7 +90,10 @@ export function useQuoteRecovery({
     const unsubscribe = onQuote(quoteName, () => {
       stopTouch?.();
       const opening = retry.current ?? toggle.current;
+      // Focus permission stays inside the nearest turn or card. A card drawn inside a
+      // Conversation turn still holds that turn's list through a quiet intake.
       const turn = opening?.closest("[data-turn], [data-ask-card]") ?? opening?.parentElement;
+      const turnList = (opening?.closest("[data-turn]") ?? turn)?.parentElement ?? null;
       let source = document.activeElement;
       let retriedSource: Element | undefined;
       let touch: { readonly watch: AbortController; ended: boolean } | undefined;
@@ -160,7 +163,7 @@ export function useQuoteRecovery({
         (!focusLost() && turn?.contains(document.activeElement) !== true);
       pendingQuote.current = {
         quiet,
-        region: turn?.parentElement ?? null,
+        region: turnList,
         retried: () => {
           if (lost() || (touch !== undefined && !touch.ended)) quoteFocus.take();
           endTouch();

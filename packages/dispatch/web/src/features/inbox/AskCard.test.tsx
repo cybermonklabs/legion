@@ -32,7 +32,12 @@ import type {
   AskRead,
   Comment,
   CreateCommentInput,
+  IssueDetails,
 } from "../../api/types";
+import { AskBlockCard } from "../doc/AskBlockCard";
+import type { AskBlockHost } from "../doc/typed-block-drawing";
+import { MarkdownBody } from "../refs/MarkdownBody";
+import { TextAskCard } from "../refs/markdown-cards";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { KeymapProvider } from "../shell/KeymapProvider";
 import { userPreferenceStorageKey } from "../shell/userPreference";
@@ -50,7 +55,6 @@ import {
   thread,
 } from "./ask-card-fixture";
 import { selectWordsOf } from "./inbox-fixture";
-import { ApprovalExchange } from "./ReadingPane";
 import { ThreadBody } from "./ThreadBody";
 
 // The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
@@ -751,8 +755,14 @@ test("a first approval request shows no earlier approval and no diff control", a
   const { view } = renderCard(<AskCard ask={ask} initialThread={thread(ask)} />);
   const card = within(view.container);
   try {
-    await card.findByRole("radio", { name: "Approve" });
-    // The question begins "Approve" and names its document, so no label says it is a request.
+    // The card answers an approval with its own two controls, not with option rows
+    // (the design's Part 2, 9.2 row 10d).
+    await card.findByRole("button", { name: "Approve" });
+    // The card's head names the kind (the design's Part 2, 9.2 row 1), where the body's first
+    // line said "Approval requested".
+    expect(view.container.querySelector('[data-ask-kind="approval"]')?.textContent).toContain(
+      "Approval request"
+    );
     expect(card.queryByText("Approval requested")).not.toBeInTheDocument();
     expect(card.queryByText(/Approved at version/)).not.toBeInTheDocument();
     expect(card.queryByRole("button", { name: "Show diff" })).not.toBeInTheDocument();
@@ -896,8 +906,9 @@ test("a question closed under the reader keeps their unsent answer, out of the f
 
     // The form is gone - an answer sent now is one the server refuses - and the text it held is
     // where the reader can still read and copy it.
+    // The card's head names the state once, in place of the urgency (CR-1, CR-3 and CR-5).
     await waitFor(() =>
-      expect(card.getByTestId("ask-resolution-badge").textContent).toBe("Retracted")
+      expect(view.container.querySelector("[data-ask-state]")?.textContent).toBe("Retracted")
     );
     expect(card.queryByRole("button", { name: "Answer" })).not.toBeInTheDocument();
     expect(view.container.querySelector("[data-ask-answer]")).toBeNull();
@@ -983,8 +994,9 @@ test("a reply draft outlives its ask resolving and its card remounting, and goes
     act(() => {
       first.queryClient.setQueryData<AskRead>(["ask-thread", answered.id], thread(retracted));
     });
+    // The card's head names the state once (CR-1, CR-3).
     await waitFor(() =>
-      expect(card.getByTestId("ask-resolution-badge").textContent).toBe("Retracted")
+      expect(first.view.container.querySelector("[data-ask-state]")?.textContent).toBe("Retracted")
     );
     expect(card.getByRole("textbox", { name: "Reply" })).toHaveValue(typed);
   } finally {
@@ -1067,30 +1079,13 @@ for (const surface of ["inline", "collapsed"] as const) {
   });
 }
 
-// The Inbox reading pane's approval request keeps its reply box under
-// the open ask (`ApprovalExchange`'s `repliesWhileOpen`), the card the same request is drawn as
-// below the pane's width draws none while the ask is open, and every thread of one ask shares one
-// draft (`reply-drafts.ts`). Neither may read a draft the other is still writing as a reply whose
-// send failed: only a reply typed under the settled ask, which then opened again, is one.
-
-/** The reading pane's approval request for `ask`: its exchange alone (`ApprovalExchange`), seeded
- *  from the Inbox row as the pane seeds it. */
-function paneExchange(ask: Ask): ReactNode {
-  const { ask: _seeded, ...seed } = thread(ask);
-  return (
-    <ApprovalExchange
-      ask={{
-        ...ask,
-        last_reply: null,
-        priority: null,
-        priority_from: null,
-        resolved_priority: null,
-        snoozed_until: null,
-        thread: seed,
-      }}
-    />
-  );
-}
+// Every thread of one ask shares one reply draft (`reply-drafts.ts`), and one ask is drawn as
+// more than one card at a time: the Inbox reading pane's and the drawer's, a decision block's
+// and the margin sheet's. No card may read a draft another is still writing as a reply whose
+// send failed: only a reply typed under the settled ask, which then opened again, is one. This
+// part's design draws the reading pane's approval request as that same card (`ReadingPane.tsx`),
+// so the pane has no reply box of its own while the ask is open and the rule is read between
+// cards.
 
 /** The card `ask` is drawn as below the pane's width and in the Inbox drawer, its thread drawn
  *  inline, or `collapsed` behind Write a reply as the Conversation draws it. */
@@ -1125,87 +1120,28 @@ function expectNoUnsentReply(container: HTMLElement): void {
   expect(scope.queryByText(/opened again before you sent your reply/)).not.toBeInTheDocument();
 }
 
-test("a reply typed in the approval pane's box on the open ask is no unsent reply in the ask's card, inline or collapsed", async () => {
-  const user = userEvent.setup();
+test("an open approval draws its note box alone, with no reply box beside it", async () => {
   const open = approvalAsk();
-  const typed = "A reply I have not sent yet.";
-  const pane = renderCard(paneExchange(open));
-  try {
-    await user.click(within(pane.view.container).getByRole("textbox", { name: "Reply" }));
-    await user.paste(typed);
-  } finally {
-    // The window narrows below the pane's width: the pane goes, and the card takes its place.
-    pane.view.unmount();
-  }
-
-  for (const surface of ["inline", "collapsed"] as const) {
-    const { view } = renderCard(plainCard(open, surface));
-    try {
-      expect(
-        await within(view.container).findByRole("radio", { name: "Approve" })
-      ).toBeInTheDocument();
-      expectNoUnsentReply(view.container);
-    } finally {
-      view.unmount();
-    }
-  }
-
-  // The draft is still the ask's: the pane drawn again holds it in its box.
-  const again = renderCard(paneExchange(open));
-  try {
-    expect(within(again.view.container).getByRole("textbox", { name: "Reply" })).toHaveValue(typed);
-  } finally {
-    again.view.unmount();
-  }
-});
-
-test("a reply typed under a settled ask is in the approval pane's box with no note, and once written there no card reads it as unsent", async () => {
-  const user = userEvent.setup();
-  const open = approvalAsk();
-  const withdrawn: Ask = {
-    ...open,
-    resolution: resolvedAsk("withdrawn").resolution,
-    state: "resolved",
-  };
-  const typed = "Before this goes back for review: name the lease reading.";
-  const card = renderCard(plainCard(withdrawn));
+  const card = renderCard(plainCard(open));
   const cardScope = within(card.view.container);
-  let pane: DrawnCard | undefined;
   try {
-    await user.click(await cardScope.findByRole("textbox", { name: "Reply" }));
-    await user.paste(typed);
-
-    pane = renderCard(paneExchange(withdrawn));
-    const paneScope = within(pane.view.container);
-    expect(paneScope.getByRole("textbox", { name: "Reply" })).toHaveValue(typed);
-    expectNoUnsentReply(pane.view.container);
-
-    // The issue reopens, and the request with it. The card has no box left for a reply typed
-    // under the settled ask, so it shows it as not sent; the pane's box still holds it.
-    moveAsk(card, plainCard, open);
-    moveAsk(pane, paneExchange, open);
-    expect(await cardScope.findByTestId("ask-unsent-reply")).toHaveTextContent(typed);
-    const paneBox = paneScope.getByRole("textbox", { name: "Reply" });
-    expect(paneBox).toHaveValue(typed);
-    expectNoUnsentReply(pane.view.container);
-
-    // The reader rewrites it in the pane's box while the ask is open: a reply they are still
-    // writing there, which the card no longer reads as one that was not sent.
-    const rewritten = "Name the lease reading in the rollout note.";
-    await user.clear(paneBox);
-    await user.paste(rewritten);
-    expect(paneBox).toHaveValue(rewritten);
-    await waitFor(() => expectNoUnsentReply(card.view.container));
-    expect(cardScope.getByRole("radio", { name: "Approve" })).toBeInTheDocument();
+    // Approve and Request changes answer the request, and the note they carry is the card's one
+    // box: a second, empty reply box stood beside it (the accepted root R37, "one box"; step
+    // 9's review, fix 6).
+    expect(await cardScope.findByRole("button", { name: "Approve" })).toBeInTheDocument();
+    expect(card.view.container.querySelectorAll("textarea")).toHaveLength(1);
+    expect(cardScope.queryByRole("textbox", { name: "Reply" })).not.toBeInTheDocument();
+    expectNoUnsentReply(card.view.container);
   } finally {
     card.view.unmount();
-    pane?.view.unmount();
   }
 });
 
 test("a reply typed under a settled ask that opens again is not sent, inline and collapsed, and is back in the box once the ask settles again", async () => {
   const user = userEvent.setup();
-  const open = approvalAsk();
+  // A question, not an approval request: an approval is answered by Approve and Request
+  // changes, and the row below reads that card's one box.
+  const open = answeredAsk({ answer: null, state: "open" });
   const withdrawn: Ask = {
     ...open,
     resolution: resolvedAsk("withdrawn").resolution,
@@ -1245,7 +1181,7 @@ test("a reply typed under a settled ask that opens again is not sent, inline and
   }
 });
 
-test("a reply typed in the approval pane's box is no unsent reply in the card while the ask is open, and is in its box once the ask settles", async () => {
+test("an open approval's thread takes a reply once the request settles", async () => {
   const user = userEvent.setup();
   const open = approvalAsk();
   const approved: Ask = {
@@ -1254,22 +1190,21 @@ test("a reply typed in the approval pane's box is no unsent reply in the card wh
     state: "answered",
   };
   const typed = "A reply I have not sent yet.";
-  const pane = renderCard(paneExchange(open));
   const card = renderCard(plainCard(open));
   const cardScope = within(card.view.container);
   try {
-    await user.click(within(pane.view.container).getByRole("textbox", { name: "Reply" }));
-    await user.paste(typed);
-    expect(await cardScope.findByRole("radio", { name: "Approve" })).toBeInTheDocument();
-    expectNoUnsentReply(card.view.container);
+    expect(await cardScope.findByRole("button", { name: "Approve" })).toBeInTheDocument();
+    expect(cardScope.queryByRole("textbox", { name: "Reply" })).not.toBeInTheDocument();
 
-    // Somebody else approves the request: the card's thread takes a reply, and its box holds the
-    // reply the reader was writing in the pane.
+    // Somebody else approves the request: the record stands where the note box was, and the
+    // thread takes a reply there, which no card reads as one that was not sent.
     moveAsk(card, plainCard, approved);
-    expect(await cardScope.findByRole("textbox", { name: "Reply" })).toHaveValue(typed);
+    const box = await cardScope.findByRole("textbox", { name: "Reply" });
+    await user.click(box);
+    await user.paste(typed);
+    expect(cardScope.getByRole("textbox", { name: "Reply" })).toHaveValue(typed);
     expectNoUnsentReply(card.view.container);
   } finally {
-    pane.view.unmount();
     card.view.unmount();
   }
 });
@@ -1277,7 +1212,7 @@ test("a reply typed in the approval pane's box is no unsent reply in the card wh
 // Handing a question to somebody else is a move on a question still waiting for an answer, so
 // the action is part of an open card's menu and of no record: an answered, a resolved or a
 // withdrawn question waits on nobody.
-test("the hand-on action is on an open question and on no closed one", async () => {
+test("the hand-on action is on an open question and on no closed one, whose card keeps its frame", async () => {
   const user = userEvent.setup();
   const open = answeredAsk({ answer: null, state: "open" });
   const listUsers = spyOn(api, "listUsers").mockResolvedValue([{ login: "alice" }]);
@@ -1308,10 +1243,10 @@ test("the hand-on action is on an open question and on no closed one", async () 
   for (const closed of [answeredAsk(), closedBy("resolved"), closedBy("withdrawn")]) {
     const card = renderCard(<AskCard ask={closed} initialThread={thread(closed)} />);
     try {
-      // The record the card draws instead of the open question, which is what carries the
-      // control: the open card's own article (`data-ask-card`) is not on screen at all.
+      // The record the card draws instead of the open question's controls, inside the card's
+      // own frame (`data-ask-card`), which a settled ask keeps (the design's Part 2, 9.2 row 12).
       await waitFor(() => expect(card.view.getByTestId(`ask-${closed.id}`)).toBeInTheDocument());
-      expect(card.view.container.querySelector("[data-ask-card]")).toBeNull();
+      expect(card.view.container.querySelector("[data-ask-card]")).not.toBeNull();
       expect(
         within(card.view.container).queryByRole("button", { name: "More actions" })
       ).not.toBeInTheDocument();
@@ -1352,6 +1287,11 @@ test("a hand-on reads the ask's thread again, so a card reading that thread foll
     { login: "alice" },
     { login: "bob" },
   ]);
+  // The card's head reads the issue it stands on, for its state and its priority
+  // (`AskFrameHead`).
+  const getIssue = spyOn(api, "getIssue").mockResolvedValue({
+    closed_at: null,
+  } as unknown as IssueDetails);
   // The card marks the thread read off its owner's unread set, which holds nothing here.
   const listMyReplies = spyOn(api, "listMyReplies").mockResolvedValue({
     as_of: "2026-10-08T00:00:00Z",
@@ -1372,13 +1312,13 @@ test("a hand-on reads the ask's thread again, so a card reading that thread foll
     await user.click(bob);
     await waitFor(() => expect(handAskTo).toHaveBeenCalled());
     await waitFor(() => expect(threadReads).toBeGreaterThan(before));
-    // What that read is for: the person the write moved the ask to is on the screen.
     await waitFor(() => expect(card.getByText(/Waiting on bob/)).toBeTruthy());
   } finally {
     view.unmount();
     getAsk.mockRestore();
     handAskTo.mockRestore();
     listMyReplies.mockRestore();
+    getIssue.mockRestore();
     listUsers.mockRestore();
   }
 });
@@ -1490,11 +1430,10 @@ function threadReplyBodies(thread: HTMLElement): (string | null | undefined)[] {
 
 const THREAD_ORDER_KEY = userPreferenceStorageKey("alice", "inbox.thread-order");
 
-// One choice, made in the Inbox's View menu, places every thread: its replies, the fold over the
-// earlier ones, and the box the reader writes in - here the ask's own options and answer box,
-// which sit where a reply box would.
+// The thread order places the fold furthest from the newest reply, and the answer box beside it.
+// The ask offers options and none is picked, so the box is named for the question back it holds.
 for (const order of ["oldest", "newest"] as const) {
-  test(`with ${order} first, the thread and the answer box read in that order`, async () => {
+  test(`with ${order} first, the thread reads in that order and the answer box stays beside its newest reply`, async () => {
     window.localStorage.setItem(THREAD_ORDER_KEY, order);
     const open = answeredAsk({ answer: null, state: "open" });
     const replies = [
@@ -1506,8 +1445,6 @@ for (const order of ["oldest", "newest"] as const) {
       <AskCard ask={open} initialThread={{ ...thread(open, []), replies }} />
     );
     try {
-      // The card draws the thread in the browser's own order, which it reads once the signed-in
-      // identity has landed, so the section it draws first is replaced by the ordered one.
       await waitFor(() =>
         expect(threadReplyBodies(view.getByTestId("thread-ask-1"))).toEqual(
           order === "oldest"
@@ -1515,13 +1452,12 @@ for (const order of ["oldest", "newest"] as const) {
             : ["Reply reply-3", "Reply reply-2"]
         )
       );
-      // The fold over the earlier reply sits furthest from the newest message, and the ask's
-      // options and answer box beside it.
       const fold = view.getByRole("button", { name: "Show 1 earlier reply" });
       const newest = view.getByText("Reply reply-3");
       const answerBox = view.getByLabelText("Ask a question back");
       expect(precedes(fold, newest)).toBe(order === "oldest");
-      expect(precedes(answerBox, view.getByTestId("thread-ask-1"))).toBe(order === "newest");
+      expect(view.getByTestId("thread-ask-1").contains(answerBox)).toBe(true);
+      expect(precedes(answerBox, newest)).toBe(order === "newest");
     } finally {
       view.unmount();
       window.localStorage.removeItem(THREAD_ORDER_KEY);
@@ -1529,9 +1465,7 @@ for (const order of ["oldest", "newest"] as const) {
   });
 }
 
-// An order picked while an open ask's card is on screen moves the ask's thread to the other side
-// of its answer box, under the question in both orders. The thread is moved, not drawn again, so
-// the fold the reader opened stays open.
+// The thread keeps its identity and opened fold as the answer box moves between its ends.
 test("an open ask's thread keeps its fold and its element when the thread order changes", async () => {
   const user = userEvent.setup();
   const open = answeredAsk({ answer: null, state: "open" });
@@ -1563,7 +1497,12 @@ test("an open ask's thread keeps its fold and its element when the thread order 
       "Reply reply-2",
       "Reply reply-3",
     ]);
-    expect(precedes(threadElement, view.getByLabelText("Ask a question back"))).toBe(true);
+    // The card hands the box to the thread, which keeps it beside the newest reply: under the
+    // replies in Oldest first.
+    expect(threadElement.contains(view.getByLabelText("Ask a question back"))).toBe(true);
+    expect(
+      precedes(view.getByText("Reply reply-3"), view.getByLabelText("Ask a question back"))
+    ).toBe(true);
     // The question stands above its thread, as every thread's root does.
     const question = () => {
       const element = view.container.querySelector("[data-ask-question]");
@@ -1577,12 +1516,15 @@ test("an open ask's thread keeps its fold and its element when the thread order 
       ["Oldest first", ["Reply reply-1", "Reply reply-2", "Reply reply-3"]],
     ] as const) {
       await user.click(view.getByRole("button", { name: pick }));
-      // The same section, not one drawn again, on the side of the answer box the order names.
+      // The same section, not one drawn again, with the box in the slot the order gives the
+      // newest reply.
       expect(view.getByTestId("thread-ask-1"), pick).toBe(threadElement);
+      expect(
+        precedes(view.getByLabelText("Ask a question back"), view.getByText("Reply reply-3")),
+        pick
+      ).toBe(pick === "Newest first");
       expect(precedes(question(), threadElement), pick).toBe(true);
-      expect(precedes(view.getByLabelText("Ask a question back"), threadElement), pick).toBe(
-        pick === "Newest first"
-      );
+      expect(threadElement.contains(view.getByLabelText("Ask a question back")), pick).toBe(true);
       // The fold the reader opened is still open, and every reply reads in the order picked.
       expect(
         within(threadElement)
@@ -1665,18 +1607,35 @@ const FOUR_REPLIES = [1, 2, 3, 4].map((place) =>
 
 const openQuestion = answeredAsk({ answer: null, state: "open" });
 
+/** An open question written as a decision block. */
+const decisionQuestion: Ask = { ...openQuestion, block_id: "release-path" };
+
+/** The block's card as a document hosts it: `AskBlockCard`, live and answerable, which portals
+ *  into the slots of the decision shell the block's text drew around its question. */
+function DecisionBlockCard({ host }: { host: AskBlockHost }): ReactNode {
+  return (
+    <AskBlockCard
+      ask={decisionQuestion}
+      host={host}
+      inBody={false}
+      owner={undefined}
+      readOnly={false}
+      rowResolution={false}
+    />
+  );
+}
+
 /**
  * Each host that draws, through `AskCard`, an ask the reader answers or an answer they change:
  * the ask, the card as the host draws it (its callbacks and its snapshot's time aside), and the
- * element that stands for the ask's question there: the question's own words, or, in a decision
- * block, whose block draws the question, the card's first line, which names who asked
- * (`AskHeader`).
+ * question's own words. A decision's question belongs to its document shell, outside the card.
  */
 const ANSWERING_HOSTS: readonly {
   readonly ask: Ask;
   readonly draw: (ask: Ask, read: AskRead) => ReactNode;
   readonly name: string;
   readonly question: string;
+  readonly root?: string;
 }[] = [
   {
     // `Inbox.tsx`, `InboxCardRow`; `ReadingPane.tsx`, `QuestionCard`, whose `variant="full"` is
@@ -1720,13 +1679,23 @@ const ANSWERING_HOSTS: readonly {
     question: "[data-ask-question]",
   },
   {
-    // `AskBlockCard.tsx`, `AskBlockCard`, which hands the card no thread.
-    ask: openQuestion,
+    // `AskBlockCard`, which hands the card no thread, in the decision shell: the block's own text
+    // holds its question (the shell's content), and the card draws under it in the footer.
+    ask: decisionQuestion,
     draw: (ask) => (
-      <AskCard ask={ask} frame="block" markRead thread="collapsed" variant="compact" />
+      <TextAskCard.Provider value={DecisionBlockCard}>
+        <div data-answering-block-host="">
+          <MarkdownBody
+            markdown={`:::ask{#${ask.block_id}}\n${ask.question}\n\n${(ask.options ?? [])
+              .map((option) => `- ${option.label}`)
+              .join("\n")}\n:::\n`}
+          />
+        </div>
+      </TextAskCard.Provider>
     ),
     name: "a decision block's card",
-    question: "[data-ask-header]",
+    question: "[data-proof-block-content] > p",
+    root: "[data-answering-block-host]",
   },
   {
     // `AnswersPage.tsx`, `ChangeAnswerCard`: the reader's own answer, which they change.
@@ -1744,9 +1713,9 @@ const ANSWERING_HOSTS: readonly {
   },
 ];
 
-/** The parts of `card` that the thread order places, by name, in the order the card draws them:
- *  the element that stands for the ask's question (`question`, its selector), the fold control by
- *  its words, each reply of the thread on the page by its words, and the answer box. */
+/** The parts of the host that the thread order places, by name, in their drawn order:
+ *  the question's own words (`question`, its selector), the fold control by its words,
+ *  each reply of the thread on the page by its words, and the answer box. */
 function drawnOrder(card: HTMLElement, question: string): string[] {
   const named = (name: string, element: Element | null): [string, Element] => {
     if (element === null) throw new Error(`the card drew no ${name}`);
@@ -1768,12 +1737,9 @@ function drawnOrder(card: HTMLElement, question: string): string[] {
     .map(([name]) => name);
 }
 
-// Every host of an ask the reader answers, or whose answer they change, draws the ask's question
-// first, as every thread draws its root, then its thread and its answer box in the reader's
-// order: Oldest first the fold over the earlier replies, the replies oldest first, then the
-// options and the answer box, which sit where a reply box would; Newest first the answer box
-// under the question, the replies newest first, then the fold. An opened fold's replies follow
-// its control.
+// Every host keeps the root question and its options ahead of the thread's writing group.
+// Oldest first puts the fold and replies before the answer box; Newest first puts the box
+// before the replies and fold. An opened fold's replies follow its control.
 for (const host of ANSWERING_HOSTS) {
   for (const order of ["oldest", "newest"] as const) {
     test(`${host.name}, with ${order} first, draws the question, then the thread and the answer box in that order`, async () => {
@@ -1802,16 +1768,18 @@ for (const host of ANSWERING_HOSTS) {
           : ["Reply reply-2", "Reply reply-1"];
       try {
         const card = await view.findByTestId("ask-ask-1");
+        const root = host.root === undefined ? card : card.closest<HTMLElement>(host.root);
+        if (root === null) throw new Error("the card has no document host");
         await waitFor(() =>
           expect(threadReplyBodies(within(card).getByTestId("thread-ask-1"))).toEqual(shown)
         );
-        expect(drawnOrder(card, host.question)).toEqual(
+        expect(drawnOrder(root, host.question)).toEqual(
           order === "oldest"
             ? ["question", "Show 2 earlier replies", ...shown, "answer box"]
             : ["question", "answer box", ...shown, "Show 2 earlier replies"]
         );
         await user.click(within(card).getByRole("button", { name: "Show 2 earlier replies" }));
-        expect(drawnOrder(card, host.question)).toEqual(
+        expect(drawnOrder(root, host.question)).toEqual(
           order === "oldest"
             ? ["question", "Show fewer replies", ...folded, ...shown, "answer box"]
             : ["question", "answer box", ...shown, "Show fewer replies", ...folded]
@@ -1882,7 +1850,8 @@ async function expectDefineOffered(
   view: RenderResult,
   from: Node,
   to: Node,
-  offset: number
+  offset: number,
+  offered = true
 ): Promise<void> {
   const user = userEvent.setup();
   const defineWords = spyOn(api, "defineWords").mockImplementation(() => new Promise(() => {}));
@@ -1897,20 +1866,19 @@ async function expectDefineOffered(
     await user.click(chevron);
     expect(
       within(document.body).getByRole("menuitem", { name: "Define selected words" })
-    ).toHaveAttribute("aria-disabled", "false");
+    ).toHaveAttribute("aria-disabled", String(!offered));
     await user.keyboard("{Escape}");
     await user.keyboard("d");
-    expect(defineWords).toHaveBeenCalledTimes(1);
+    expect(defineWords).toHaveBeenCalledTimes(offered ? 1 : 0);
   } finally {
     window.getSelection()?.removeAllRanges();
     defineWords.mockRestore();
   }
 }
 
-// Under Oldest first an open ask's thread stands between its question and its options. A
-// selection that crosses the thread without taking a reply's words is the ask's own, so Define
-// is offered over it, as over one from the question into the first option over a thread with no
-// replies, and over Chromium's triple-click on the question (the row after this one).
+// The approved shared card keeps options with the question, before the thread. A selection
+// into the first option is still the ask's own text, including when the thread has no replies.
+// The following row covers the zero-reply-content boundary with replies present too.
 test("Define is offered over a selection from an open ask's question into its first option when its thread has no replies", async () => {
   const { view } = renderCard(
     <KeymapProvider>
@@ -1921,19 +1889,20 @@ test("Define is offered over a selection from an open ask's question into its fi
     const question = await view.findByText(openQuestion.question);
     const threadElement = view.getByTestId("thread-ask-1");
     const option = view.getByText("Ship");
-    expect(precedes(question, threadElement)).toBe(true);
-    expect(precedes(threadElement, option)).toBe(true);
+    expect(precedes(question, option)).toBe(true);
+    expect(precedes(option, threadElement)).toBe(true);
+    expect(threadReplyBodies(threadElement)).toEqual([]);
     await expectDefineOffered(view, question, option, option.childNodes.length);
   } finally {
     view.unmount();
   }
 });
 
-// Chromium's triple-click on the question ends no range at (li, 0): measured in a browser, the
-// range ends at offset 0 of the first reply's body paragraph, inside its `[data-reply]`, in the
-// Inbox reading pane, the Conversation tab and the margin alike. That end takes none of the
-// reply's words, so Define stays offered.
-test("Define is offered over a triple-click on an open ask's question whose range ends at offset 0 of its first reply's paragraph", async () => {
+// A range ending at the start of the first reply takes none of that reply's drawn content: its
+// avatar, its byline or its body. Ending in its byline, or at its body paragraph, takes the byline
+// drawn above that body, so Define refuses both. These are explicit DOM boundaries, not a
+// measurement of a browser's triple-click selection.
+test("Define is offered up to the first reply, but not over its byline or into its body", async () => {
   const replies = [
     askReply("reply-1", "2026-10-08T01:00:00Z"),
     askReply("reply-2", "2026-10-08T02:00:00Z"),
@@ -1947,10 +1916,16 @@ test("Define is offered over a triple-click on an open ask's question whose rang
     const question = await view.findByText(openQuestion.question);
     const paragraph = await view.findByText("Reply reply-1");
     expect(paragraph.tagName).toBe("P");
-    expect(paragraph.closest("[data-reply]")).not.toBeNull();
+    const reply = paragraph.closest<HTMLElement>("[data-reply]");
+    if (reply === null) throw new Error("the reply drew no [data-reply]");
+    const byline = reply.querySelector("[data-reply-byline]");
+    if (byline === null) throw new Error("the reply drew no byline");
+    expect(precedes(byline, paragraph)).toBe(true);
     expect(view.queryByRole("button", { name: /earlier repl/ })).toBeNull();
     expect(precedes(question, paragraph)).toBe(true);
-    await expectDefineOffered(view, question, paragraph, 0);
+    await expectDefineOffered(view, question, byline, byline.childNodes.length, false);
+    await expectDefineOffered(view, question, paragraph, 0, false);
+    await expectDefineOffered(view, question, reply, 0);
   } finally {
     view.unmount();
   }

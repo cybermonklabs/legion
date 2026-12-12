@@ -2,7 +2,8 @@ import type { MutationKey } from "@tanstack/react-query";
 import { memo, type ReactNode, useEffect, useMemo } from "react";
 
 import type { Artifact } from "../../api/types";
-import { AskCard } from "../inbox/AskCard";
+import { AskCard, type AskCardHead } from "../inbox/AskCard";
+import { AskSnoozeWritesProvider } from "../inbox/useAskSnooze";
 import type { CommentAction, CommentActionFailure } from "../margin/useCommentActionQueue";
 import type { DwellRef } from "../shell/useDwell";
 import {
@@ -76,6 +77,8 @@ export interface ConversationTurnProps {
   readonly pendingAction: boolean;
   /** An ask's own: when the asks read last answered, which seeds its card's thread. */
   readonly asksUpdatedAt: number;
+  /** The issue priority drawn in an ask's head; no other turn depends on this read. */
+  readonly askPriority: AskCardHead["priority"];
 }
 
 /** Whether a card drawn from `next` draws what one drawn from `previous` did: every prop the same
@@ -98,6 +101,7 @@ function sameTurn(previous: ConversationTurnProps, next: ConversationTurnProps):
 const ConversationTurn = memo(function ConversationTurn({
   actionFailure,
   asksUpdatedAt,
+  askPriority,
   current,
   currentReplyId,
   editingCommentId,
@@ -187,33 +191,38 @@ const ConversationTurn = memo(function ConversationTurn({
   return (
     <li
       aria-current={current ? "true" : undefined}
-      className="my-2 flex gap-3"
+      className="my-2"
       data-turn={item.id}
       ref={register}
     >
-      <div className="min-w-0 flex-1">
-        {/* The wrapper takes the card's own top margin, which an urgent ask carries for its
-            notch, so the corner mark sits on the card's edge either way. */}
-        <div className="relative">
-          <UnreadMark at={item.at} corner />
-          {/* The margin shows this same open ask beside the document, so a full two-row
-              composer here is the question, its options and its answer controls twice on one
-              screen. The list is the record: it carries the compact density, whose options
-              answer in one click and whose note field stays behind its own disclosure. The
-              row's own thread seeds the card, so a page of asks makes no per-ask thread
-              request. */}
+      {/* The card fills the column; Pin stands with its own head controls. */}
+      <div className="relative min-w-0">
+        <UnreadMark at={item.at} corner />
+        {/* The margin shows this same open ask beside the document, so a full two-row
+            composer here is the question, its options and its answer controls twice on one
+            screen. The list is the record: it carries the compact density, whose options
+            answer in one click and whose note field stays behind its own disclosure. The
+            row's own thread seeds the card, so a page of asks makes no per-ask thread
+            request. */}
+        <AskSnoozeWritesProvider>
           <AskCard
             ask={item.ask}
             currentReplyId={currentReplyId}
+            head={{
+              acts: <TurnPin onPin={() => actions.pin(item.id)} pinned={pinned} />,
+              issueLine: false,
+              priority: askPriority,
+              snoozes: true,
+              viewer: shared.viewerLogin || undefined,
+            }}
             initialThread={{ ask: item.ask, ...item.ask.thread }}
             initialThreadUpdatedAt={asksUpdatedAt}
             markRead
             thread="collapsed"
             variant="compact"
           />
-        </div>
+        </AskSnoozeWritesProvider>
       </div>
-      <TurnPin onPin={() => actions.pin(item.id)} pinned={pinned} />
     </li>
   );
 }, sameTurn);

@@ -25,6 +25,10 @@ import { AskCard } from "../features/inbox/AskCard";
 import { AskReplyComposer } from "../features/inbox/AskThread";
 import type { OwnedAsk } from "../features/inbox/ask-name";
 import { Inbox } from "../features/inbox/Inbox";
+import {
+  AskAnswerWritesContext,
+  useOutstandingAnswerWrites,
+} from "../features/inbox/outstanding-answers";
 import { emulateChromiumFocusFixup } from "../features/issue-page/chromium-focus-fixup";
 import { NoTooltips } from "../features/issue-page/NoTooltips";
 import { warmMarkdownRenderer } from "../features/refs/markdown-engine";
@@ -42,6 +46,7 @@ import {
   answerIssueComments,
 } from "./send-answers";
 import { specFormRefusal, specFormRefusalBody } from "./spec-form-fixture";
+import { splitControl } from "./split-action";
 import { userOnFakeClock } from "./user";
 
 // The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
@@ -151,6 +156,14 @@ function renderCard(node: ReactNode) {
     </MemoryRouter>
   );
   return { queryClient, view };
+}
+
+/** The Inbox's answer writes (`useOutstandingAnswerWrites`), which a card drawn under an Inbox
+ *  answers through: its form reads whether its answer is out from them, not from a write of its
+ *  own. */
+function AnswerWrites({ children }: { children: ReactNode }): ReactNode {
+  const writes = useOutstandingAnswerWrites();
+  return <AskAnswerWritesContext value={writes}>{children}</AskAnswerWritesContext>;
 }
 
 /** One document of CORE-1 as a header reads it, with the approval the row gives it: its slug and
@@ -416,21 +429,24 @@ test("AskCard exposes medium urgency to screen readers without an inline label",
 
   try {
     expect(view.getByRole("article", { name: "Urgency: Medium" })).toBeTruthy();
-    expect(view.queryByText("Medium", { exact: true })).not.toBeInTheDocument();
+    // The head names the urgency in one word (`UrgencyWord`'s `card` place; the design's
+    // Part 2, 9.2 row 1), and the body says it nowhere.
+    expect(view.getByTestId("ask-ask-1").querySelector("[data-ask-urgency]")?.textContent).toBe(
+      "Medium"
+    );
+    expect(view.queryByText("Medium", { exact: true })?.closest("[data-ask-body]")).toBeFalsy();
   } finally {
     view.unmount();
   }
 });
 
-// The card's coloured edge keeps the urgency, and its name tells a screen reader; no label on the
-// card repeats it, since the row that opens the card already names it.
-test("AskCard keeps a blocking urgency in its edge and its name, with no urgency label", () => {
+test("AskCard names a blocking urgency in its head", () => {
   const input = ask({ urgency: "blocking" });
   const { view } = renderCard(<AskCard ask={input} getAskThread={emptyThread(input)} />);
 
   try {
     const card = view.getByRole("article", { name: "Urgency: Blocking" });
-    expect(within(card).queryByText(/^blocking$/i)).not.toBeInTheDocument();
+    expect(within(card).getByText("Blocking", { exact: true })).toBeTruthy();
   } finally {
     view.unmount();
   }
@@ -443,7 +459,10 @@ test("an untitled session asker's tooltip carries its full id", () => {
   const { view } = renderCard(<AskCard ask={input} getAskThread={emptyThread(input)} />);
 
   try {
-    expect(view.getByTitle("session:01234567… · 0123456789abcdef-untitled")).toBeTruthy();
+    // The card names a session with no title "An agent", with its whole id as that name's
+    // tooltip (`AskBody`'s `unnamedAs`; the design's Part 2, 9.2 row 4). The "⋯" menu's copy
+    // handles name the id too, so the name is read by the word the card draws.
+    expect(view.getByTitle("0123456789abcdef-untitled")).toBeTruthy();
   } finally {
     view.unmount();
   }
@@ -460,8 +479,8 @@ test("AskCard copies its tmux target and confirms success", async () => {
   const { view } = renderCard(<AskCard ask={input} getAskThread={emptyThread(input)} />);
 
   try {
-    // The session's own handles fold behind the author chip; open it first.
-    await user.click(view.getByRole("button", { expanded: false, name: /session/ }));
+    // The session's own handles stand in the card's "⋯" menu now (`AskFrameHead`); open it first.
+    await user.click(view.getByRole("button", { name: /^More for / }));
     await user.click(view.getByRole("button", { name: "Copy tmux target dev:4.7" }));
     await waitFor(() => expect(writeText).toHaveBeenCalledWith("dev:4.7"));
     expect(await view.findByText("Copied", { exact: true })).toBeTruthy();
@@ -485,8 +504,8 @@ test("AskCard confirms tmux target copy through the legacy clipboard fallback", 
   const { view } = renderCard(<AskCard ask={input} getAskThread={emptyThread(input)} />);
 
   try {
-    // The session's own handles fold behind the author chip; open it first.
-    await user.click(view.getByRole("button", { expanded: false, name: /session/ }));
+    // The session's own handles stand in the card's "⋯" menu now (`AskFrameHead`); open it first.
+    await user.click(view.getByRole("button", { name: /^More for / }));
     await user.click(view.getByRole("button", { name: "Copy tmux target dev:4.7" }));
     expect(await view.findByText("Copied", { exact: true })).toBeTruthy();
   } finally {
@@ -513,8 +532,8 @@ test("AskCard shows an inline failure when neither clipboard path can copy", asy
   const { view } = renderCard(<AskCard ask={input} getAskThread={emptyThread(input)} />);
 
   try {
-    // The session's own handles fold behind the author chip; open it first.
-    await user.click(view.getByRole("button", { expanded: false, name: /session/ }));
+    // The session's own handles stand in the card's "⋯" menu now (`AskFrameHead`); open it first.
+    await user.click(view.getByRole("button", { name: /^More for / }));
     await user.click(view.getByRole("button", { name: "Copy tmux target dev:4.7" }));
     expect(await view.findByText("Copy failed - select the text", { exact: true })).toBeTruthy();
     expect(view.getByText("dev:4.7", { exact: true })).toBeTruthy();
@@ -548,10 +567,15 @@ test("AskCard copies its dispatch:// reference under its issue, else under the o
   );
 
   try {
+    // The copy handles stand in each card's "⋯" menu now, which is drawn closed (`AskFrameHead`;
+    // the design's Part 2, 9.2 row 2): open the card's own menu before reading them.
+    const menus = view.getAllByRole("button", { name: /^More for / });
+    await user.click(menus[0] as HTMLElement);
     await user.click(
       view.getByRole("button", { name: "Copy reference dispatch://CORE-1/ask/ask-1" })
     );
     await waitFor(() => expect(writeText).toHaveBeenCalledWith("dispatch://CORE-1/ask/ask-1"));
+    await user.click(menus[1] as HTMLElement);
     await user.click(
       view.getByRole("button", {
         name: "Copy reference dispatch://CORE/artifact/design-notes/ask/ask-1",
@@ -1038,11 +1062,14 @@ test("AskCard's modified Enter sends a question back with no option picked, and 
   }
 });
 
-// An approval request is answered with Approve or Request changes: until one is picked, its
-// action asks back too.
-test("AskCard asks back on an approval request until Approve or Request changes is picked", async () => {
+// An approval request is answered by the card's own Approve and Request changes, buttons beside
+// one note box, so its split button draws no action and none asks back: the reader's question
+// about the request goes from the menu's Ask back, as one question back on the request, and
+// approves nothing.
+test("AskCard's approval request asks back from its menu, beside its Approve and Request changes buttons", async () => {
   const user = userEvent.setup();
   const replyCalls: CreateCommentInput[] = [];
+  const answerCalls: AnswerAskInput[] = [];
   const input = ask({
     kind: "approval",
     options: [{ label: "Approve" }, { label: "Request changes" }],
@@ -1052,20 +1079,25 @@ test("AskCard asks back on an approval request until Approve or Request changes 
     replyCalls.push(replyInput);
     return reply({ ask_id: replyInput.ask_id, body: replyInput.body });
   });
+  answerAskAnswers().mockImplementation(async (_id, submission) => {
+    answerCalls.push(submission);
+    return answered(input, submission.selected, submission.text ?? null);
+  });
   const { view } = renderCard(<AskCard ask={input} getAskThread={emptyThread(input)} />);
 
   try {
-    await view.findByRole("radio", { name: "Approve" });
-    await user.click(view.getByLabelText("Ask a question back"));
+    await view.findByRole("button", { name: "Approve" });
+    expect(view.getByRole("button", { name: "Request changes" })).toBeTruthy();
+    expect(view.queryByRole("radio", { name: "Approve" })).not.toBeInTheDocument();
+    expect(splitControl(view.container).querySelector("[data-ask-action]")).toBeNull();
+    await user.click(view.getByLabelText("Note (optional)"));
     await user.paste("Which version should I read?");
-    await user.click(view.getByRole("button", { name: "Ask back" }));
+    await user.click(view.getByRole("button", { name: "More actions" }));
+    await user.click(await view.findByRole("menuitem", { name: "Ask back" }));
     await waitFor(() =>
       expect(replyCalls).toEqual([{ ask_id: "ask-1", body: "Which version should I read?" }])
     );
-
-    await user.click(view.getByRole("radio", { name: "Approve" }));
-    expect(view.getByRole("button", { name: "Answer" })).toBeTruthy();
-    expect(view.queryByRole("button", { name: "Ask back" })).not.toBeInTheDocument();
+    expect(answerCalls).toEqual([]);
   } finally {
     view.unmount();
   }
@@ -1089,8 +1121,12 @@ test("AskCard gives Ask back instead the focus once, and a later render leaves t
     await user.click(view.getByRole("button", { name: "Answer" }));
     const instead = await view.findByRole("button", { name: "Ask back instead" });
     expect(instead).toHaveFocus();
-    await user.tab();
+    // The reader moves on to Answer with it anyway. The card's own controls stand between the
+    // two since the merge of #3729 - the hand-on among them, which reads the people as the
+    // focus reaches it - so the focus is put there rather than walked there by Tab: what this
+    // row reads is what a later render does to the focus the reader moved, not the key's path.
     const anyway = view.getByRole("button", { name: "Answer with it anyway" });
+    act(() => anyway.focus());
     expect(anyway).toHaveFocus();
 
     view.rerender(
@@ -1227,7 +1263,7 @@ test("the question-shaped pair waits for a picture still uploading", async () =>
   }
 });
 
-test("an approval-kind ask carries no label saying it is one, and has one reason field", async () => {
+test("an approval-kind ask names its kind in the card's head and has one reason field", async () => {
   const input = ask({
     kind: "approval",
     options: [{ label: "Approve" }, { label: "Request changes" }],
@@ -1237,16 +1273,19 @@ test("an approval-kind ask carries no label saying it is one, and has one reason
 
   try {
     const card = view.getByTestId("ask-ask-1");
+    // The card's head names the kind once, where the body's first line said "Approval
+    // requested" (the design's Part 2, 9.2 row 1, and c-fixes row 13).
+    expect(within(card).getByText("Approval request")).toBeTruthy();
     expect(within(card).queryByText("Approval requested")).not.toBeInTheDocument();
-    await view.findByRole("radio", { name: "Approve" });
-    expect(within(card).getByRole("radio", { name: "Request changes" })).toBeTruthy();
+    // The card answers an approval with its own two controls and no option rows (the design's
+    // Part 2, 9.2 row 10d).
+    await view.findByRole("button", { name: "Approve" });
+    expect(within(card).getByRole("button", { name: "Request changes" })).toBeTruthy();
     expect(within(card).queryByRole("radio", { name: "Other" })).not.toBeInTheDocument();
-    // With neither Approve nor Request changes picked, the box holds a question back, and its
-    // name says so as its placeholder does: it is a reason only once Request changes asks for one.
-    expect(view.getByLabelText("Ask a question back")).toHaveAttribute(
-      "placeholder",
-      "Ask a question back"
-    );
+    expect(within(card).queryByRole("radio", { name: "Approve" })).not.toBeInTheDocument();
+    // The card's one box takes the note Approve sends: it is a reason only once Request changes
+    // asks for one.
+    expect(within(card).getAllByRole("textbox")).toHaveLength(1);
     expect(view.queryByLabelText(/^Reason/)).not.toBeInTheDocument();
   } finally {
     view.unmount();
@@ -1267,16 +1306,15 @@ test("an approval-kind ask submits Approve with an optional note", async () => {
   const { view } = renderCard(<AskCard ask={input} getAskThread={emptyThread(input)} />);
 
   try {
-    await user.click(await view.findByRole("radio", { name: "Approve" }));
-    // With Approve picked the box holds an optional note, and its name says so as its
-    // placeholder does.
+    // The card answers an approval with its own Approve, so the box holds the optional note
+    // Approve sends, and its name says so as its placeholder does.
     const note = view.getByLabelText("Note (optional)");
     expect(note).toHaveAttribute("placeholder", "Note (optional)");
     expect(view.queryByLabelText(/^Reason/)).not.toBeInTheDocument();
     expect(view.queryByLabelText("Your answer")).not.toBeInTheDocument();
     await user.click(note);
     await user.paste("Ready to ship.");
-    await user.click(view.getByRole("button", { name: "Answer" }));
+    await user.click(await view.findByRole("button", { name: "Approve" }));
 
     await waitFor(() =>
       expect(submitted).toEqual([
@@ -1397,20 +1435,23 @@ test("an approval-kind ask names the reason Request changes needs, focuses its f
   const { view } = renderCard(<AskCard ask={input} getAskThread={emptyThread(input)} />);
 
   try {
-    expect(view.queryByText("Add a reason to send Request changes")).not.toBeInTheDocument();
-    await user.click(await view.findByRole("radio", { name: "Request changes" }));
+    const hint = "Add a reason to send the request for changes";
+    expect(view.queryByText(hint)).not.toBeInTheDocument();
+    // Request changes turns the box into the reason the request carries, with the press that
+    // sends it in its place (the design's Part 2, 9.2 row 10d).
+    await user.click(await view.findByRole("button", { name: "Request changes" }));
     const reasonField = view.getByLabelText("Reason (required)");
     expect(reasonField).toHaveFocus();
-    const submit = view.getByRole("button", { name: "Answer" });
+    const submit = view.getByRole("button", { name: "Send request for changes" });
     expect(submit).toHaveAttribute("aria-disabled", "true");
-    expect(submit).toHaveAttribute("title", "Add a reason to send Request changes");
-    expect(view.getByText("Add a reason to send Request changes")).toBeTruthy();
+    expect(submit).toHaveAttribute("title", hint);
+    expect(view.getByText(hint)).toBeTruthy();
 
     await user.click(reasonField);
     await user.paste("Needs another pass");
     expect(submit).not.toHaveAttribute("aria-disabled");
     expect(submit).not.toHaveAttribute("title");
-    expect(view.queryByText("Add a reason to send Request changes")).not.toBeInTheDocument();
+    expect(view.queryByText(hint)).not.toBeInTheDocument();
     await user.click(submit);
 
     await waitFor(() =>
@@ -1426,11 +1467,11 @@ test("an approval-kind ask names the reason Request changes needs, focuses its f
 // Dispatch refuses the approval of a document that breaks the form of The Spec, and the refusal
 // names the person's next step: the card says it, offers no Retry, picks Request changes and fills
 // its reason with what Dispatch wrote for the author, so one more press sends the findings. The
-// card has picked Request changes itself, so its last line names the press that is left, Answer,
-// where the header's names Request changes.
+// card has picked Request changes itself, so its last line names the press that is left, Send
+// request for changes, where the header's names Request changes.
 const cardRefusal = specFormRefusalBody.error.replace(
   "To send these findings to the author, choose Request changes.",
-  "To send these findings to the author, choose Answer."
+  "To send these findings to the author, choose Send request for changes."
 );
 for (const variant of ["full", "compact"] as const) {
   test(`a ${variant} approval card refused for the form picks Request changes with Dispatch's reason`, async () => {
@@ -1451,21 +1492,20 @@ for (const variant of ["full", "compact"] as const) {
 
     try {
       const card = view.getByTestId("ask-ask-1");
-      await user.click(await within(card).findByRole("radio", { name: "Approve" }));
-      await user.click(within(card).getByRole("button", { name: "Answer" }));
+      await user.click(await within(card).findByRole("button", { name: "Approve" }));
 
       const alert = await within(card).findByRole("alert");
       expect(alert.textContent).toBe(cardRefusal);
       expect(alert.textContent).not.toContain("choose Request changes");
       expect(within(alert).queryByRole("button", { name: "Retry" })).not.toBeInTheDocument();
       expect(
-        (within(card).getByRole("radio", { name: "Request changes" }) as HTMLInputElement).checked
-      ).toBe(true);
+        within(card).getByRole("button", { name: "Send request for changes" })
+      ).toBeInTheDocument();
       expect((within(card).getByLabelText("Reason (required)") as HTMLTextAreaElement).value).toBe(
         specFormRefusalBody.changes_reason
       );
 
-      await user.click(within(card).getByRole("button", { name: "Answer" }));
+      await user.click(within(card).getByRole("button", { name: "Send request for changes" }));
       await waitFor(() => expect(submitted).toHaveLength(2));
       expect(submitted[1]).toEqual({
         expected_edited_at: null,
@@ -1502,8 +1542,7 @@ for (const row of [
 
     try {
       const card = view.getByTestId("ask-ask-1");
-      await user.click(await within(card).findByRole("radio", { name: "Approve" }));
-      await user.click(within(card).getByRole("button", { name: "Answer" }));
+      await user.click(await within(card).findByRole("button", { name: "Approve" }));
       expect((await within(card).findByRole("alert")).textContent).toBe(row.shown);
     } finally {
       view.unmount();
@@ -1511,12 +1550,14 @@ for (const row of [
   });
 }
 
-// The press that Dispatch refused for the form is answered, not lost: Answer is held while the
-// answer is out (`aria-disabled`, never `disabled`) and keeps the focus, and the refusal leaves it
-// on Answer, the press the refusal's last line names. The control: an answer that lands leaves the
-// focus on the row, as every answered card does.
+// The press that Dispatch refused for the form is answered, not lost: Approve is held while the
+// answer is out (`aria-disabled`, never `disabled`) and keeps the focus, and the refusal gives it
+// to the reason box, which the refusal filled with Dispatch's findings - the reader's next step
+// is to read that reason and add to it, so the box takes the focus rather than the press that
+// sends it (the design's Part 2, 9.2 row 10d; `useAnswerFormFocus`'s `reasonRequired`). The
+// control: an answer that lands leaves the focus on the row, as every answered card does.
 for (const variant of ["full", "compact"] as const) {
-  test(`a ${variant} approval card refused for the form gives the focus back to Answer, and an answered one leaves it on the row`, async () => {
+  test(`a ${variant} approval card refused for the form gives the focus to the reason, and an answered one leaves it on the row`, async () => {
     const user = userEvent.setup();
     const submitted: AnswerAskInput[] = [];
     const input = ask({
@@ -1536,14 +1577,12 @@ for (const variant of ["full", "compact"] as const) {
 
     try {
       const card = view.getByTestId("ask-ask-1");
-      await user.click(await within(card).findByRole("radio", { name: "Approve" }));
-      await user.click(within(card).getByRole("button", { name: "Answer" }));
+      await user.click(await within(card).findByRole("button", { name: "Approve" }));
       await within(card).findByRole("alert");
-      await waitFor(() =>
-        expect(within(card).getByRole("button", { name: "Answer" })).toHaveFocus()
-      );
+      const send = within(card).getByRole("button", { name: "Send request for changes" });
+      await waitFor(() => expect(within(card).getByLabelText("Reason (required)")).toHaveFocus());
 
-      await user.click(within(card).getByRole("button", { name: "Answer" }));
+      await user.click(send);
       await waitFor(() => expect(submitted).toHaveLength(2));
       await view.findByRole("img", { name: "Selected" });
       expect(view.getByTestId("row")).toHaveFocus();
@@ -1553,11 +1592,50 @@ for (const variant of ["full", "compact"] as const) {
   });
 }
 
+// The same refusal of a card drawn under an Inbox, whose form reads whether its answer is out from
+// the Inbox's writes (`useOutstandingAnswerWrites`). Those writes keep the refusal and mark the
+// answer refused in the same turn (`useAskWrites`), so the first commit that draws the refusal
+// draws the form no longer held, with Approve still standing and holding the focus. The refusal's
+// pick of Request changes lands in that commit's layout effect, and only the next commit stands
+// Send request for changes in Approve's place. The focus the press owes waits for that commit
+// (`useAnswerFormFocus`): given on the first, it stays on Approve and falls to the body as Approve
+// leaves the page. Outside an Inbox the card's own write is still out in that first commit, and
+// the focus waits for the next one anyway.
+test("an approval card under an Inbox refused for the form gives the focus to the reason once Approve has left", async () => {
+  const user = userEvent.setup();
+  const input = ask({
+    kind: "approval",
+    options: [{ label: "Approve" }, { label: "Request changes" }],
+  });
+  answerAskAnswers().mockRejectedValue(specFormRefusal());
+  const { view } = renderCard(
+    <AnswerWrites>
+      <AskCard ask={input} getAskThread={emptyThread(input)} variant="compact" />
+    </AnswerWrites>
+  );
+
+  try {
+    const card = view.getByTestId("ask-ask-1");
+    const approve = await within(card).findByRole("button", { name: "Approve" });
+    await user.click(approve);
+    expect((await within(card).findByRole("alert")).textContent).toBe(cardRefusal);
+    expect(
+      within(card).getByRole("button", { name: "Send request for changes" })
+    ).toBeInTheDocument();
+    expect(approve).not.toBeInTheDocument();
+    await waitFor(() => expect(within(card).getByLabelText("Reason (required)")).toHaveFocus());
+  } finally {
+    view.unmount();
+  }
+});
+
 // A press whose refusal comes after the reader moved the focus out of the card, to a control a
 // live update then takes away: the focus fell to the body for no act of the press's, and the
-// refusal leaves it there rather than move it to Answer. On both surfaces Answer is held while the
-// answer is out (`RefusableButton`'s `busy`: `aria-disabled`, never `disabled`), so it keeps the
-// focus, and the reader moves on from Answer.
+// refusal leaves it there rather than move it into the card. On both surfaces Approve is held
+// while the answer is out (`AskBody`'s `approvalActions`: `aria-disabled`, never `disabled`), so
+// it keeps the focus, and the reader moves on from Approve. The refusal makes the reason
+// required, so the card stands Send request for changes in Approve's place, and the focus stays
+// on the body.
 for (const surface of ["inside", "outside"] as const) {
   test(`a form refusal of a card ${surface} NoTooltips that comes after a live update took away the control the reader moved to leaves the focus on the body`, async () => {
     const user = userEvent.setup();
@@ -1582,8 +1660,7 @@ for (const surface of ["inside", "outside"] as const) {
 
     try {
       const shown = view.getByTestId("ask-ask-1");
-      await user.click(await within(shown).findByRole("radio", { name: /^Approve/ }));
-      const answer = within(shown).getByRole("button", { name: "Answer" });
+      const answer = await within(shown).findByRole("button", { name: "Approve" });
       await user.click(answer);
       await waitFor(() => expect(answer.getAttribute("aria-disabled")).toBeTruthy());
       expect(document.activeElement).toBe(answer);
@@ -1598,7 +1675,12 @@ for (const surface of ["inside", "outside"] as const) {
 
       await act(async () => refused.reject(specFormRefusal()));
       expect((await within(shown).findByRole("alert")).textContent).toBe(cardRefusal);
-      await waitFor(() => expect(answer.getAttribute("aria-disabled")).toBeNull());
+      await waitFor(() =>
+        expect(
+          within(shown).getByRole("button", { name: "Send request for changes" })
+        ).not.toHaveAttribute("aria-disabled")
+      );
+      expect(answer).not.toBeInTheDocument();
       await act(async () => {});
       expect(document.activeElement).toBe(document.body);
     } finally {
@@ -1619,13 +1701,15 @@ test("a form refusal keeps focus on the answer box when the reader moves there w
 
   try {
     const card = within(view.getByTestId("ask-ask-1"));
-    await user.click(await card.findByRole("radio", { name: "Approve" }));
-    const submit = card.getByRole("button", { name: "Answer" });
+    // The card answers an approval with its own two controls and no option rows, so Approve is
+    // the press that sends it (the design's Part 2, 9.2 row 10d) and the box beside it takes a
+    // note until a refusal makes it the reason.
+    const approve = await card.findByRole("button", { name: "Approve" });
     const reason = card.getByRole("textbox", { name: "Note (optional)" });
-    await user.click(submit);
+    await user.click(approve);
     await waitFor(() => expect(answerAsk).toHaveBeenCalledTimes(1));
-    expect(submit).toHaveAttribute("aria-disabled", "true");
-    expect(submit).toHaveFocus();
+    expect(approve).toHaveAttribute("aria-disabled", "true");
+    expect(approve).toHaveFocus();
     await user.click(reason);
     expect(reason).toHaveFocus();
 
@@ -1634,7 +1718,7 @@ test("a form refusal keeps focus on the answer box when the reader moves there w
     });
 
     expect((await card.findByRole("alert")).textContent).toBe(cardRefusal);
-    await card.findByRole("button", { name: "Answer" });
+    await card.findByRole("button", { name: "Send request for changes" });
     expect(reason).toHaveFocus();
   } finally {
     view.unmount();
@@ -1644,10 +1728,11 @@ test("a form refusal keeps focus on the answer box when the reader moves there w
 // One page can show one approval request in two cards, as the issue page's Conversation tab and
 // its Needs you card do. Dispatch's refusal of Approve belongs to the request, so both cards show
 // it and pick Request changes with the reason. The focus stays in the card that the person
-// pressed, on Answer: the other card takes no focus. One row presses the first card of the page,
-// and the other row presses the second.
+// pressed, in the reason the refusal filled there (the design's Part 2, 9.2 row 10d): the other
+// card takes no focus. One row presses the first card of the page, and the other row presses the
+// second.
 for (const pressed of ["first", "second"] as const) {
-  test(`a form refusal of Approve shows in both cards of one request, and the focus stays on Answer in the ${pressed} card, which the person pressed`, async () => {
+  test(`a form refusal of Approve shows in both cards of one request, and the focus stays on the reason in the ${pressed} card, which the person pressed`, async () => {
     const user = userEvent.setup();
     const input = ask({
       kind: "approval",
@@ -1666,18 +1751,15 @@ for (const pressed of ["first", "second"] as const) {
       const card = within(view.getByTestId(pressed)).getByTestId("ask-ask-1");
       const otherPlace = pressed === "first" ? "second" : "first";
       const other = within(view.getByTestId(otherPlace)).getByTestId("ask-ask-1");
-      await user.click(await within(card).findByRole("radio", { name: "Approve" }));
-      await user.click(within(card).getByRole("button", { name: "Answer" }));
+      await user.click(await within(card).findByRole("button", { name: "Approve" }));
 
       for (const each of [card, other]) {
         expect((await within(each).findByRole("alert")).textContent).toBe(cardRefusal);
         expect(
-          (within(each).getByRole("radio", { name: "Request changes" }) as HTMLInputElement).checked
-        ).toBe(true);
+          within(each).getByRole("button", { name: "Send request for changes" })
+        ).toBeInTheDocument();
       }
-      await waitFor(() =>
-        expect(within(card).getByRole("button", { name: "Answer" })).toHaveFocus()
-      );
+      await waitFor(() => expect(within(card).getByLabelText("Reason (required)")).toHaveFocus());
       expect(other.contains(document.activeElement)).toBe(false);
     } finally {
       view.unmount();
@@ -1708,17 +1790,21 @@ test("a card of the request that the person did not press shows Dispatch's form 
     act(() =>
       setFormRefusal("ask:ask-1", {
         error: specFormRefusal(),
-        press: { at: Number.MAX_SAFE_INTEGER, byReader: true, surface: 0, versions: undefined },
+        press: {
+          at: Number.MAX_SAFE_INTEGER,
+          byReader: true,
+          surface: { id: 0, kind: "card" },
+          versions: undefined,
+        },
       })
     );
 
     expect((await within(card).findByRole("alert")).textContent).toBe(cardRefusal);
-    // The options are drawn through the Markdown engine, a module loaded on first use, so the
+    // The controls are drawn through the Markdown engine, a module loaded on first use, so the
     // refusal can show before them in a run that reaches this row first.
     expect(
-      ((await within(card).findByRole("radio", { name: "Request changes" })) as HTMLInputElement)
-        .checked
-    ).toBe(true);
+      await within(card).findByRole("button", { name: "Send request for changes" })
+    ).toBeInTheDocument();
     expect(elsewhere).toHaveFocus();
   } finally {
     view.unmount();
@@ -1727,8 +1813,9 @@ test("a card of the request that the person did not press shows Dispatch's form 
 
 // One request has one refusal. The document's header (`ApprovalChip`) and a card of the request
 // share it, so a refused Approve in one shows in the other, which picks Request changes with the
-// reason. The focus stays where the person pressed. One row presses the header, and the other
-// presses the card.
+// reason. The focus stays where the person pressed: on the header's own Approve, or in the card's
+// reason, which the refusal filled and the reader adds to (the design's Part 2, 9.2 row 10d). One
+// row presses the header, and the other presses the card.
 for (const pressed of ["header", "card"] as const) {
   test(`a form refusal of Approve in the ${pressed} shows in the other place of the same request, and the focus stays in the ${pressed}`, async () => {
     const user = userEvent.setup();
@@ -1771,8 +1858,7 @@ for (const pressed of ["header", "card"] as const) {
       if (pressed === "header") {
         await user.click(approve);
       } else {
-        await user.click(await within(card).findByRole("radio", { name: "Approve" }));
-        await user.click(within(card).getByRole("button", { name: "Answer" }));
+        await user.click(await within(card).findByRole("button", { name: "Approve" }));
       }
 
       expect((await within(header).findByRole("alert")).textContent).toBe(
@@ -1780,18 +1866,97 @@ for (const pressed of ["header", "card"] as const) {
       );
       expect((await within(card).findByRole("alert")).textContent).toBe(cardRefusal);
       expect(
-        (within(card).getByRole("radio", { name: "Request changes" }) as HTMLInputElement).checked
-      ).toBe(true);
+        within(card).getByRole("button", { name: "Send request for changes" })
+      ).toBeInTheDocument();
       await waitFor(() =>
         expect(
           (within(card).getByLabelText("Reason (required)") as HTMLTextAreaElement).value
         ).toBe(specFormRefusalBody.changes_reason)
       );
       const focused =
-        pressed === "header" ? approve : within(card).getByRole("button", { name: "Answer" });
+        pressed === "header" ? approve : within(card).getByLabelText("Reason (required)");
       await waitFor(() => expect(focused).toHaveFocus());
     } finally {
       createArtifactReview.mockRestore();
+      view.unmount();
+    }
+  });
+}
+
+// When a host removes the pressed place while Approve is out, a later place of the other kind
+// must not take the focus its press owes. Draw that other place alone before the refusal, then
+// bring the pressed kind back: both show the findings, but only the replacement of the pressed
+// kind focuses.
+for (const pressed of ["card", "header"] as const) {
+  const other = pressed === "card" ? "header" : "card";
+  test(`a form refusal of a removed ${pressed} keeps the focus its press owes past a later ${other} for its replacement ${pressed}`, async () => {
+    const user = userEvent.setup();
+    const refused = Promise.withResolvers<never>();
+    const createArtifactReview = answerArtifactReviews().mockReturnValue(refused.promise);
+    const answerAsk = answerAskAnswers().mockReturnValue(refused.promise);
+    const { input, document: target } = twoDocumentRequest(4);
+    const places = (header: boolean, card: boolean) => (
+      <>
+        {header ? (
+          <div data-testid="header">
+            <ApprovalChip artifact={target} variant="header" />
+          </div>
+        ) : null}
+        {card ? <AskCard ask={input} getAskThread={emptyThread(input)} variant="compact" /> : null}
+      </>
+    );
+    const { queryClient, view } = renderCard(places(pressed === "header", pressed === "card"));
+
+    try {
+      const original = view.getByTestId(pressed === "header" ? "header" : "ask-ask-1");
+      await user.click(await within(original).findByRole("button", { name: "Approve" }));
+      await waitFor(() =>
+        expect(pressed === "header" ? createArtifactReview : answerAsk).toHaveBeenCalledTimes(1)
+      );
+
+      view.rerender(
+        <MemoryRouter>
+          <QueryClientProvider client={queryClient}>
+            {places(other === "header", other === "card")}
+          </QueryClientProvider>
+        </MemoryRouter>
+      );
+      expect(original.isConnected).toBe(false);
+      expect(document.activeElement).toBe(document.body);
+      const competing = view.getByTestId(other === "header" ? "header" : "ask-ask-1");
+      expect(within(competing).queryByRole("alert")).toBeNull();
+
+      await act(async () => {
+        refused.reject(specFormRefusal());
+      });
+      expect((await within(competing).findByRole("alert")).textContent).toBe(
+        other === "header" ? specFormRefusalBody.error : cardRefusal
+      );
+      if (other === "card") {
+        await within(competing).findByRole("button", { name: "Send request for changes" });
+      }
+      expect(document.activeElement).toBe(document.body);
+
+      view.rerender(
+        <MemoryRouter>
+          <QueryClientProvider client={queryClient}>{places(true, true)}</QueryClientProvider>
+        </MemoryRouter>
+      );
+      const replacement = view.getByTestId(pressed === "header" ? "header" : "ask-ask-1");
+      expect((await within(replacement).findByRole("alert")).textContent).toBe(
+        pressed === "header" ? specFormRefusalBody.error : cardRefusal
+      );
+      const focused =
+        pressed === "header"
+          ? within(replacement).getByRole("button", { name: "Approve" })
+          : await within(replacement).findByLabelText("Reason (required)");
+      await waitFor(() => expect(focused).toHaveFocus());
+      expect(competing.contains(document.activeElement)).toBe(false);
+      expect(createArtifactReview).toHaveBeenCalledTimes(pressed === "header" ? 1 : 0);
+      expect(answerAsk).toHaveBeenCalledTimes(pressed === "card" ? 1 : 0);
+    } finally {
+      createArtifactReview.mockRestore();
+      answerAsk.mockRestore();
       view.unmount();
     }
   });
@@ -1854,8 +2019,7 @@ test("a form refusal of a request of two documents shows in the header of its se
 
   try {
     const card = view.getByTestId("ask-ask-1");
-    await user.click(await within(card).findByRole("radio", { name: "Approve" }));
-    await user.click(within(card).getByRole("button", { name: "Answer" }));
+    await user.click(await within(card).findByRole("button", { name: "Approve" }));
 
     expect((await within(card).findByRole("alert")).textContent).toBe(cardRefusal);
     expect((await within(view.getByTestId("header")).findByRole("alert")).textContent).toBe(
@@ -1878,8 +2042,7 @@ test("a new version of the second document of a request hides the request's form
 
   try {
     const card = view.getByTestId("ask-ask-1");
-    await user.click(await within(card).findByRole("radio", { name: "Approve" }));
-    await user.click(within(card).getByRole("button", { name: "Answer" }));
+    await user.click(await within(card).findByRole("button", { name: "Approve" }));
     expect((await within(card).findByRole("alert")).textContent).toBe(cardRefusal);
 
     const after = twoDocumentRequest(5);
@@ -1929,8 +2092,7 @@ test("a card of another request of the same document and version shows no form r
 
   try {
     const card = view.getByTestId("ask-ask-1");
-    await user.click(await within(card).findByRole("radio", { name: "Approve" }));
-    await user.click(within(card).getByRole("button", { name: "Answer" }));
+    await user.click(await within(card).findByRole("button", { name: "Approve" }));
     expect((await within(card).findByRole("alert")).textContent).toBe(cardRefusal);
     expect(within(view.getByTestId("ask-ask-0")).queryByRole("alert")).toBeNull();
   } finally {
@@ -2025,11 +2187,12 @@ test("a form refusal of Approve puts Dispatch's reason before the note that the 
   try {
     const first = within(view.getByTestId("first")).getByTestId("ask-ask-1");
     const second = within(view.getByTestId("second")).getByTestId("ask-ask-1");
-    await user.click(await within(first).findByRole("radio", { name: "Approve" }));
+    // The note goes in the box first: the card's Approve picks the option and sends it in one
+    // press (the design's Part 2, 9.2 row 10d), so there is no second press to type between.
+    await within(first).findByRole("button", { name: "Approve" });
     await user.click(within(first).getByLabelText("Note (optional)"));
     await user.paste(note);
-    await user.click(within(second).getByRole("radio", { name: "Approve" }));
-    await user.click(within(second).getByRole("button", { name: "Answer" }));
+    await user.click(within(second).getByRole("button", { name: "Approve" }));
 
     for (const card of [first, second]) {
       await within(card).findByRole("alert");
@@ -2094,10 +2257,11 @@ test("a form refusal of Approve that lands after the card moves to another reque
   const view = render(draw(first));
 
   try {
+    // The card answers an approval with its own Approve, which picks the option and sends it in
+    // one press (the design's Part 2, 9.2 row 10d).
     await user.click(
-      await within(view.getByTestId("ask-ask-1")).findByRole("radio", { name: "Approve" })
+      await within(view.getByTestId("ask-ask-1")).findByRole("button", { name: "Approve" })
     );
-    await user.click(within(view.getByTestId("ask-ask-1")).getByRole("button", { name: "Answer" }));
     await waitFor(() => expect(answered).toEqual(["ask-1"]));
 
     view.rerender(draw(next));
@@ -2107,9 +2271,7 @@ test("a form refusal of Approve that lands after the card moves to another reque
     });
 
     expect(within(shown).queryByRole("alert")).not.toBeInTheDocument();
-    expect(
-      (within(shown).getByRole("radio", { name: "Request changes" }) as HTMLInputElement).checked
-    ).toBe(false);
+    expect(within(shown).queryByLabelText("Reason (required)")).not.toBeInTheDocument();
     expect((shown.querySelector("textarea[data-ask-answer]") as HTMLTextAreaElement).value).toBe(
       ""
     );
@@ -2117,9 +2279,7 @@ test("a form refusal of Approve that lands after the card moves to another reque
     view.rerender(draw(first));
     const again = await view.findByTestId("ask-ask-1");
     expect((await within(again).findByRole("alert")).textContent).toBe(cardRefusal);
-    expect(
-      (within(again).getByRole("radio", { name: "Request changes" }) as HTMLInputElement).checked
-    ).toBe(true);
+    expect(within(again).getByLabelText("Reason (required)")).toBeTruthy();
     expect((within(again).getByLabelText("Reason (required)") as HTMLTextAreaElement).value).toBe(
       specFormRefusalBody.changes_reason
     );
@@ -2171,30 +2331,31 @@ test("the compact card focuses the reason field when Request changes is picked, 
 
   try {
     const card = view.getByTestId("ask-ask-1");
-    await user.click(await within(card).findByRole("radio", { name: "Approve" }));
-    // The answer box stands in place, and picking Approve leaves the reader on the option.
+    // The card answers an approval with its own two controls and no option rows, so the box
+    // takes a note until the request for changes is picked (the design's Part 2, 9.2 row 10d).
+    // Approve is the press that sends it, and stands ready.
+    await view.findByRole("button", { name: "Approve" });
     expect(within(card).getByLabelText("Note (optional)")).not.toHaveFocus();
-    const sendable = within(card).getByRole("button", { name: "Answer" });
+    const sendable = within(card).getByRole("button", { name: "Approve" });
     expect(sendable).not.toHaveAttribute("aria-disabled");
     expect(sendable).not.toHaveAttribute("disabled");
 
-    await user.click(within(card).getByRole("radio", { name: "Request changes" }));
+    await user.click(within(card).getByRole("button", { name: "Request changes" }));
     const reason = within(card).getByLabelText("Reason (required)");
     expect(reason).toHaveFocus();
-    const answer = within(card).getByRole("button", { name: "Answer" });
-    expect(answer.getAttribute("aria-disabled")).toBe("true");
-    expect(within(card).getByText("Add a reason to send Request changes")).toBeTruthy();
+    const send = within(card).getByRole("button", { name: "Send request for changes" });
+    expect(send.getAttribute("aria-disabled")).toBe("true");
+    expect(within(card).getByText("Add a reason to send the request for changes")).toBeTruthy();
     await user.click(reason);
     await user.paste("Needs another pass.");
-    expect(answer).not.toHaveAttribute("aria-disabled");
+    expect(send).not.toHaveAttribute("aria-disabled");
 
-    // The field stands in place under the options: picking Approve makes it a note again, and
-    // picking Request changes again makes it the reason, which must take the focus again.
-    await user.click(within(card).getByRole("radio", { name: "Approve" }));
+    // Cancel puts the choice away: the field is a note again, and a second press of the request
+    // for changes makes it the reason, which must take the focus again.
+    await user.click(within(card).getByRole("button", { name: "Cancel" }));
     expect(within(card).queryByLabelText("Reason (required)")).not.toBeInTheDocument();
-    await user.click(within(card).getByRole("radio", { name: "Request changes" }));
-    const reopened = within(card).getByLabelText("Reason (required)");
-    expect(reopened).toHaveFocus();
+    await user.click(within(card).getByRole("button", { name: "Request changes" }));
+    expect(within(card).getByLabelText("Reason (required)")).toHaveFocus();
   } finally {
     view.unmount();
   }
@@ -2408,8 +2569,10 @@ test("an answered ask lists every option, marks the selection, and shows when it
 
     const card = view.getByTestId("ask-ask-1");
     expect(card.textContent).toMatch(/Asked .*\s·\sAnswered by alice/);
-    expect(card.querySelectorAll("time")).toHaveLength(2);
-    expect(card).toHaveTextContent("session:session-…");
+    // Three times in the card: the source line's "asked ‹age›", which the card draws over the
+    // record (the design's Part 2, 9.2 row 4), and the record's own two.
+    expect(card.querySelectorAll("time")).toHaveLength(3);
+    expect(card).toHaveTextContent("An agent");
   } finally {
     view.unmount();
   }
@@ -2435,7 +2598,7 @@ test("AskCard shows submitted free text in its answered card", async () => {
     await waitFor(() => expect(view.getByText(/Answered by/)).toBeTruthy());
     const card = view.getByTestId("ask-ask-1");
     expect(card.textContent).toMatch(/Asked .*\s·\sAnswered by alice/);
-    expect(card.querySelectorAll("time")).toHaveLength(2);
+    expect(card.querySelectorAll("time")).toHaveLength(3);
     expect(within(card).getAllByRole("listitem")[0]?.dataset.selected).toBe("true");
     expect(view.getByText("Proceed.")).toBeTruthy();
     expect(view.queryByRole("button", { name: "Answer" })).not.toBeInTheDocument();
@@ -2683,7 +2846,7 @@ test("AskCard surfaces a retryable error when asking back fails", async () => {
   }
 });
 
-test("a resolved ask keeps its question and options, carries a resolution badge, and still takes a reply", async () => {
+test("a resolved ask keeps its question and options, names how it closed once in its head with no badge, and still takes a reply", async () => {
   const input = {
     ...ask({
       options: [{ label: "Ship" }, { label: "Hold" }],
@@ -2703,7 +2866,9 @@ test("a resolved ask keeps its question and options, carries a resolution badge,
   try {
     expect(await view.findByText(input.question)).toBeTruthy();
     expect(view.getByRole("list", { name: "Options" }).children).toHaveLength(2);
-    expect(view.getByTestId("ask-resolution-badge").textContent).toBe("Retracted");
+    // The state stands once, in the card's head; the record under it draws no badge.
+    expect(view.container.querySelector("[data-ask-state]")?.textContent).toBe("Retracted");
+    expect(view.queryByTestId("ask-resolution-badge")).toBeNull();
     const resolution = input.resolution;
     if (resolution === undefined) {
       throw new Error("resolved Ask fixture is missing its resolution");
@@ -3307,8 +3472,14 @@ test("a document ask links its project and document page", async () => {
   );
 
   try {
-    await screen.findByText("CORE · Design notes");
-    expect(screen.getByRole("link", { name: "CORE · Design notes" })).toHaveAttribute(
+    // The row's own owner link, the document's name in the key's place (spec R9, R15), which the
+    // open question's head in the column beside it names with its project.
+    const row = await waitFor(() => {
+      const found = document.querySelector<HTMLElement>('[data-inbox-row="ask-1"]');
+      if (found === null) throw new Error("the document ask's row is not drawn");
+      return found;
+    });
+    expect(within(row).getByRole("link", { name: "Design notes" })).toHaveAttribute(
       "href",
       "/projects/CORE/documents/design-notes?ask=ask-1"
     );
@@ -3338,12 +3509,18 @@ test("an answered project-document ask keeps its copy-link control", async () =>
 
   try {
     const reference = "dispatch://CORE/artifact/design-notes/ask/ask-1";
-    expect(view.container.querySelector(`[data-ask-copy="${reference}"]`)).not.toBeNull();
+    // The card keeps the ask's reference in its head's "⋯" menu, open and settled alike
+    // (`inbox/AskFrameHead.tsx`'s `MoreMenu`), where the line of copy handles under the body
+    // stood.
+    const more = () => view.getByRole("button", { name: /^More for / });
+    await user.click(more());
+    expect(view.getByRole("button", { name: `Copy reference ${reference}` })).toBeTruthy();
+    await user.click(more());
     await user.click(await view.findByRole("radio", { name: "Ship" }));
     await user.click(view.getByRole("button", { name: "Answer" }));
     await waitFor(() => expect(view.getByText(/Answered by/)).toBeTruthy());
 
-    expect(view.container.querySelector(`[data-ask-copy="${reference}"]`)).not.toBeNull();
+    await user.click(more());
     expect(view.getByRole("button", { name: `Copy reference ${reference}` })).toBeTruthy();
   } finally {
     view.unmount();
@@ -3549,9 +3726,6 @@ test("AskCard compact variant renders long options as the same wrapping choice r
     // Markdown in a label renders to its text, and the text is the radio's accessible name.
     expect(await within(options).findByRole("radio", { name: /^no UI/ })).toBeTruthy();
     expect(within(options).queryAllByRole("button")).toHaveLength(0);
-    expect(
-      options.querySelectorAll('[class*="whitespace-nowrap"], [class*="rounded-full"]')
-    ).toHaveLength(0);
     // The answer box and the action stand in place. With no option picked the action asks back,
     // and refuses the empty box with its reason: it stays focusable and says why.
     const refused = within(card).getByRole("button", { name: "Ask back" });

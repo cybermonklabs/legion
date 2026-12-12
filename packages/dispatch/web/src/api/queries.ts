@@ -164,6 +164,36 @@ export const issueAsksQuery = (key: string) =>
     queryFn: () => api.listIssueAsks(key, "all"),
   });
 
+/** The issue's asks (`issueAsksQuery`), each carrying its thread (`listIssueAskThreads`), which is
+ *  what a card drawn on a row needs to draw whole without a read of its own
+ *  (`features/issue-page/AskRowCard.tsx`). Its key sits beneath the asks read's, as today's
+ *  Conversation tab reads it (`features/conversation/ConversationTab.tsx`), so every
+ *  `invalidateQueries({ queryKey: ["asks", key] })` already written reaches it too and an answer
+ *  written anywhere refreshes it. Only a page that draws those cards asks for it. */
+export const issueAskThreadsQuery = (key: string) =>
+  queryOptions({
+    queryKey: ["asks", key, "thread"],
+    queryFn: () => api.listIssueAskThreads(key, "all"),
+  });
+
+/** The issue's comments as the issue page's tree reads them (`listComments`,
+ *  `features/issue-page/useIssueTree.ts`), under the key the feed's rules refresh
+ *  (`["comments", key]`); a view of the same read takes its key from here. */
+export const issueCommentsQuery = (key: string) =>
+  queryOptions({
+    queryKey: ["comments", key],
+    queryFn: () => api.listComments(key),
+  });
+
+/** The issue's messages as the issue page's tree reads them (`listIssueMessages`,
+ *  `features/issue-page/useIssueTree.ts`), under the key the feed's rules refresh
+ *  (`["issue-messages", key]`); a view of the same read takes its key from here. */
+export const issueMessagesQuery = (key: string) =>
+  queryOptions({
+    queryKey: ["issue-messages", key],
+    queryFn: () => api.listIssueMessages(key),
+  });
+
 /** Each version of each phase handoff of one issue, without its body
  *  (`GET /api/v1/issues/{key}/handoffs`): the Conversation's handoff cards and Dashboard's phase
  *  track read the one key, which a handoff's event refreshes (`api/event-refresh.ts`). A card
@@ -181,6 +211,15 @@ export const artifactBlocksQuery = (id: string) =>
   queryOptions({
     queryKey: ["artifact", id, "blocks"],
     queryFn: () => api.getArtifactBlocks(id),
+  });
+
+/** One document's own read (`GET /api/v1/artifacts/{id}`), under the document page's own key:
+ *  the Inbox's reading column, an approval request's documents and the ask body's links to them
+ *  read the same entry. */
+export const artifactQueryOptions = (artifactId: string) =>
+  queryOptions({
+    queryFn: () => api.getArtifact(artifactId),
+    queryKey: ["artifact", artifactId],
   });
 
 /** The batches `referenceTargetsQuery` reads `named` in, in its order: each at most
@@ -683,6 +722,18 @@ export const nextOffsetPage = (last: {
   const read = last.offset + (last.rows ?? []).length;
   return read < last.total ? read : undefined;
 };
+
+/** The pages of the answers read (`GET /api/v1/me/answers`), newest first, 50 a page: Done's
+ *  second set, every ask the reader answered or replied to, and its record of them. The answers
+ *  read's key, which the answer and reply events refresh (`api/event-refresh.ts`). */
+export const MY_ANSWERS_PAGE = 50;
+export const myAnswersQuery = () =>
+  infiniteQueryOptions({
+    getNextPageParam: nextOffsetPage,
+    initialPageParam: 0,
+    queryFn: ({ pageParam }) => api.listMyAnswers({ limit: MY_ANSWERS_PAGE, offset: pageParam }),
+    queryKey: ["me", "answers"],
+  });
 
 /** One project's Legion daemon, or `null` for a project that names none — not a failure. Each
  *  project is its own entry: the Settings page's Legion section reads one entry per project

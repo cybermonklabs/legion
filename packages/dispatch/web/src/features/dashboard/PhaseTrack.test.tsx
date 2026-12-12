@@ -5,8 +5,8 @@ import { MemoryRouter } from "react-router-dom";
 
 import type { HandoffSummary, LegionIssueResponse } from "../../api/types";
 import * as theme from "../../theme/classes";
+import { AUTHOR_TEXT_ATTRIBUTE, PAGE_CHROME_ATTRIBUTE } from "../issue/text-marks";
 import { NoTooltips } from "../issue-page/NoTooltips";
-import { AUTHOR_TEXT_ATTRIBUTE, PAGE_CHROME_ATTRIBUTE } from "../issue-page/page-structure";
 import { DASHBOARD_WORDS, PHASE_WORDS } from "../issue-page/page-words";
 import { offPageColours, splitToken, tokens } from "../issue-page/shared-controls-fixture";
 import { AppProviders } from "../issue-page/slots/stage-fixtures";

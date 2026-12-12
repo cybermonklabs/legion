@@ -19,7 +19,11 @@ import {
 import type { ComposerKind } from "../conversation/composer-model";
 import type { SaveCommentEdit } from "../conversation/send-request";
 import type { AwayDraft } from "../conversation/unsent-drafts";
-import { useMarginDrawer, useMarginSlotFill } from "../issue-page/margin-slot";
+import {
+  useMarginDrawer,
+  useMarginSidebarBoxRef,
+  useMarginSlotFill,
+} from "../issue-page/margin-slot";
 import {
   COMPACT_VIEWPORT_QUERY,
   PHONE_VIEWPORT_QUERY,
@@ -118,6 +122,11 @@ export interface MarginSheetModel {
     expandedThreadKey: string | undefined;
     editingCommentId: string | undefined;
     savingCommentEditId: string | undefined;
+    /** The reader's newest press on a mark of the document, once that mark has a card here: the
+     *  card and the press's number (`MarginProvider`'s `focusRequest`). A press on the mark of the
+     *  card already selected changes no selection, so `Margin.tsx` reads this to open Details for
+     *  it. Undefined before any press, and while the pressed mark has no card. */
+    focus?: { readonly itemId: string; readonly seq: number };
     hoveredItemId: string | undefined;
     hoveredMarkId: string | undefined;
     /** The address's landing on a card beside its document, keyed per navigation, once the
@@ -157,6 +166,23 @@ export interface MarginSheetModel {
 /** The document element's attribute that says a margin sheet stands expanded, which
  *  `styles.css` docks the editor's selection bar by. */
 const SHEET_EXPANDED_ATTRIBUTE = "data-margin-sheet-expanded";
+
+/**
+ * The places the compact sheet gives its cards: none, so its cards stack from the top of their
+ * column in the margin's own order rather than each wanting its mark's height (`useCardStack`).
+ *
+ * Below `xl` the sheet is a modal at the foot of the screen, over the document rather than
+ * beside it, so no card of it stands beside its mark. And it is as tall as what it holds, up to
+ * 85dvh, with its foot fixed to the screen's: a card placed against its mark from the sheet is
+ * placed from a top that the card's own place moves, since that place sets the column's height,
+ * the column's height the sheet's, and the sheet's height its top. Each placement asks for the
+ * next, one render after another. Where a card's height leaves the sheet's growth and its
+ * shrinking near even - one line fewer as its window widens - each pass moves it a few pixels,
+ * the passes run past the renders React allows in a row (its error #185), and the margin stops
+ * drawing. The column from `xl` up, and Details, have boxes their content does not size, and
+ * keep their placements.
+ */
+const STACKED: ReadonlyMap<string, MarkPlacement> = new Map();
 
 interface MarginSheetProps {
   /** The desktop margin is collapsed to its rail: the sheet stays mounted, hidden, holding only
@@ -246,6 +272,7 @@ export function MarginSheet({
   // focus once the drawer opens for it (`Margin.tsx`), not while it is hidden.
   const marginDrawer = useMarginDrawer();
   const drawerOpen = marginDrawer?.open === true;
+  const sidebarBoxRef = useMarginSidebarBoxRef();
   const sheetDragOrigin = useRef<number | undefined>(undefined);
   const sheetDragMoved = useRef(false);
   const reviewOpen = sheet.expanded && compactSheet;
@@ -371,7 +398,10 @@ export function MarginSheet({
             <button
               aria-expanded={sheet.expanded}
               aria-label={reviewToggleLabel}
-              className={`flex h-16 w-full items-center justify-between px-4 text-left text-sm font-semibold ${textPrimaryOnSurface}`}
+              // The label starts on the page's own content edge, 24 px, which the body it
+              // stands under keeps (`app.tsx`'s `p-6`): it stood 8 px inside it (the design's
+              // Part 5, 21.2 rule 1; the triage's item 32).
+              className={`flex h-16 w-full items-center justify-between px-6 text-left text-sm font-semibold ${textPrimaryOnSurface}`}
               onClick={() => {
                 if (sheetDragMoved.current) {
                   sheetDragMoved.current = false;
@@ -408,6 +438,21 @@ export function MarginSheet({
         >
           {covered ? null : (
             <>
+              {/* Today's issue page draws its sidebar's groups here, above the tabs, while the
+                  margin is a column (`useMarginSidebarBox`; the design's 11.2, and
+                  `issue/IssuePage.tsx`: "the sidebar stands in it, above Comments and Pinned";
+                  INFRA-6758's architect, 2026-11-30). Every other page leaves the box empty,
+                  and an empty box takes no room. The groups take nothing from where a card
+                  stands against its mark: the cards are placed from the start of their own
+                  region, and a landing scrolls the margin so the linked card stands at its
+                  mark, with the groups scrolled out of the way (`useCardHold.ts`). */}
+              {compactSheet || drawer ? null : (
+                <div
+                  className={`mb-4 border-b pb-4 empty:hidden ${borderDefault}`}
+                  data-margin-sidebar=""
+                  ref={sidebarBoxRef}
+                />
+              )}
               <div className={`flex items-center justify-between border-b ${borderDefault}`}>
                 <div className="flex" role="tablist">
                   {(owner?.kind === "document"
@@ -529,8 +574,8 @@ export function MarginSheet({
               hoveredMarkId={selection.hoveredMarkId}
               isClosed={isClosed}
               owner={owner}
-              markPlacements={placement.markPlacements}
-              blockPlacements={placement.blockPlacements}
+              markPlacements={compactSheet ? STACKED : placement.markPlacements}
+              blockPlacements={compactSheet ? STACKED : placement.blockPlacements}
               needsYou={needsYou}
               onAction={actions.onAction}
               onEdit={actions.onEdit}

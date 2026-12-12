@@ -57,8 +57,8 @@ function pickedBy(): string | null {
   return screen.getByTestId("default-pick").textContent;
 }
 
-/** The width the Inbox shows its reading column from (`READING_PANE_QUERY`, 1280 px). happy-dom
- *  answers `matchMedia` from the window it is given, so the window is the whole fixture. */
+/** A window wide enough for the Inbox's reading column (`INBOX_PHONE_VIEWPORT_QUERY` does not
+ *  match). happy-dom answers `matchMedia` from the window it is given, so it is the whole fixture. */
 function widenToReadingPane(): () => void {
   const window_ = window as unknown as {
     happyDOM: { setViewport(size: { width: number }): void };
@@ -442,7 +442,7 @@ for (const [order, title] of [
     "a Dismiss click cancels a refetch still out and adopts the read after its write",
   ],
 ] as const) {
-  test.each(["list row", "column head"] as const)(`${title} (%s)`, async (surface) => {
+  test.each(["selection bar", "column head"] as const)(`${title} (%s)`, async (surface) => {
     const narrow = widenToReadingPane();
     const user = userEvent.setup();
     const getInbox = spyOn(api, "getInbox").mockResolvedValue([]);
@@ -455,14 +455,25 @@ for (const [order, title] of [
     try {
       await threads.land([replyRow("c1"), replyRow("c2")]);
       await waitFor(() => expect(selectedIds()).toEqual(["reply:c1"]));
+      if (surface === "selection bar") {
+        await user.click(within(shortRow("reply:c1")).getByRole("checkbox", { name: /^Select / }));
+        const bar = await screen.findByRole("toolbar", { name: "Selected rows" });
+        expect(bar).toHaveTextContent("1 selected");
+      }
       const next = threads.nextRead();
       let refetched = Promise.resolve();
       await act(async () => {
         refetched = queryClient.invalidateQueries({ queryKey: inboxThreadsQuery().queryKey });
         await next.requested;
       });
-      const host = surface === "list row" ? shortRow("reply:c1") : screen.getByTestId("inbox-pane");
-      const control = within(host).getByRole("button", { name: /^Dismiss: / });
+      const toolbar =
+        surface === "selection bar"
+          ? screen.getByRole("toolbar", { name: "Selected rows" })
+          : undefined;
+      const control =
+        toolbar !== undefined
+          ? within(toolbar).getByRole("button", { name: "Dismiss selected threads" })
+          : within(screen.getByTestId("inbox-pane")).getByRole("button", { name: /^Dismiss: / });
       await user.pointer({ keys: "[MouseLeft>]", target: control });
       expect(control).toHaveFocus();
       expect(dismiss).not.toHaveBeenCalled();
@@ -497,9 +508,13 @@ for (const [order, title] of [
       await waitFor(() => expect(rowIds()).toEqual(["reply:c2"]));
       await within(shortRow("reply:c2")).findByText("The post-write read was adopted.");
       expect(selectedIds()).toEqual(["reply:c2"]);
-      // The head has a focus hand-off; the list-row control has no such policy.
+      // The column head hands focus to the pane scroller; the selection bar clears the toolbar and
+      // hands focus to the next row.
       if (surface === "column head") {
         await waitFor(() => expect(screen.getByTestId("inbox-pane-scroller")).toHaveFocus());
+      } else {
+        expect(screen.queryByRole("toolbar", { name: "Selected rows" })).toBeNull();
+        await waitFor(() => expect(shortRow("reply:c2")).toHaveFocus());
       }
       expect(dismiss).toHaveBeenCalledTimes(1);
     } finally {

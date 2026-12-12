@@ -69,6 +69,7 @@ export function MarkdownPreview({
   lead,
   lines,
   markdown,
+  pictures = "inline",
   source,
   surface,
   tree,
@@ -90,6 +91,10 @@ export function MarkdownPreview({
   lead?: string;
   lines: 1 | 2 | 3;
   markdown: string;
+  /** How a picture in the text draws: `inline`, the default, as the 40 px thumbnail beside its
+   *  caption; `line`, as a thumbnail the height of the line, for a row of a list whose lines
+   *  keep one height (`DispatchPicture`). */
+  pictures?: "inline" | "line";
   /** The record this text is - the ask, comment, message or document version whose text it is
    *  (`TextSource`); none for text of no record, which links no `#id`. */
   source?: TextSource;
@@ -125,7 +130,7 @@ export function MarkdownPreview({
     tree,
     paintInlineMarkdown,
     {
-      pictures: "inline",
+      pictures,
       decorate,
       // A preview shows a body, so raw HTML in one reads as the text it shows: an HTML comment
       // draws as nothing and any other raw HTML as its own characters (`MarkdownBody`).

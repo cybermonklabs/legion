@@ -1,108 +1,33 @@
-import { expect, mock, test } from "bun:test";
-import { act, render, waitFor } from "@testing-library/react";
+import { expect, test } from "bun:test";
+import { act, render } from "@testing-library/react";
 
-import { DETAILS_ROW_ATTRIBUTE, DETAILS_ROW_REQUEST_EVENT, type DetailsRow } from "./details-rows";
-import { Opener } from "./details-rows-fixture";
-import { DETAILS_ATTRIBUTE, type MarginDrawer, MarginSlotProvider } from "./margin-slot";
+import { ISSUE_SIDEBAR_ATTRIBUTE, SidebarRow } from "../issue/IssueSidebar";
 import { framesByHand } from "./outline-fixtures";
-
-// A row inside a closed section of Details is hidden, and takes no focus, until its section
-// opens, so the opener asks Details for the row - an event on the drawer's aside, with the row as
-// its detail - before it looks for the row two frames on.
-test("the opener asks Details for its row before it looks for the row", () => {
-  const requested: { row: unknown; rowDrawn: boolean }[] = [];
-  const setOpen = mock((_open: boolean) => {});
-  const drawer: MarginDrawer = {
-    closedByReader: () => false,
-    open: false,
-    setOpen,
-    setPage: () => {},
-  };
-  const view = render(
-    <MarginSlotProvider drawer={drawer}>
-      <aside {...{ [DETAILS_ATTRIBUTE]: "" }} />
-      <Opener row="labels" />
-    </MarginSlotProvider>
-  );
-  try {
-    const aside = view.container.querySelector(`aside[${DETAILS_ATTRIBUTE}]`);
-    if (aside === null) throw new Error("the case drew no Details aside");
-    aside.addEventListener(DETAILS_ROW_REQUEST_EVENT, (event) => {
-      requested.push({
-        row: (event as CustomEvent<DetailsRow>).detail,
-        rowDrawn: aside.querySelector(`[${DETAILS_ROW_ATTRIBUTE}]`) !== null,
-      });
-    });
-    view.getByRole("button", { name: "Open at labels" }).click();
-    expect(setOpen).toHaveBeenCalledWith(true, "reader");
-    // Sent at the press itself, before the two frames in which the opener looks for the row.
-    expect(requested, "the opener sent Details no request for its row").toEqual([
-      { row: "labels", rowDrawn: false },
-    ]);
-  } finally {
-    view.unmount();
-  }
-});
-
-// The page's controls refuse a press with `aria-disabled` while their write is out, rather than
-// turn disabled, so such a control still takes the focus and a click. The opener passes over it
-// as it does a disabled one, and focuses or presses the row's first control that takes a press.
-test("the opener passes over a control of its row that refuses a press with aria-disabled", async () => {
-  const pressed: string[] = [];
-  const drawer: MarginDrawer = {
-    closedByReader: () => false,
-    open: false,
-    setOpen: () => {},
-    setPage: () => {},
-  };
-  const view = render(
-    <MarginSlotProvider drawer={drawer}>
-      <aside {...{ [DETAILS_ATTRIBUTE]: "" }}>
-        <div {...{ [DETAILS_ROW_ATTRIBUTE]: "labels" }}>
-          <button aria-disabled="true" onClick={() => pressed.push("refused")} type="button">
-            Saving labels
-          </button>
-          <button onClick={() => pressed.push("usable")} type="button">
-            Retry
-          </button>
-        </div>
-      </aside>
-      <Opener row="labels" />
-      <Opener press row="labels" />
-    </MarginSlotProvider>
-  );
-  try {
-    const usable = view.getByRole("button", { name: "Retry" });
-    view.getByRole("button", { name: "Open at labels" }).click();
-    await waitFor(() =>
-      expect(document.activeElement, "the opener focused a control that refuses a press").toBe(
-        usable
-      )
-    );
-    view.getByRole("button", { name: "Press at labels" }).click();
-    await waitFor(() =>
-      expect(pressed, "the opener pressed a control that refuses a press").toEqual(["usable"])
-    );
-  } finally {
-    view.unmount();
-  }
-});
+import { openSidebarRow } from "./sidebar-reach";
 
 test.each(["reader act", "unrelated focus loss"] as const)(
-  "the two-frame Details opener yields after a %s",
+  "the two-frame sidebar opener yields after a %s",
   async (after) => {
     const frames = framesByHand();
-    const view = render(
-      <div>
-        <Opener row="collaborators" />
-        <button type="button">Elsewhere</button>
-        <div {...{ [DETAILS_ROW_ATTRIBUTE]: "collaborators" }}>
-          <button type="button">Collaborators</button>
-        </div>
-      </div>
+    const pressed: string[] = [];
+    const tree = (elsewhere = true) => (
+      <>
+        <button onClick={() => openSidebarRow("Parent")} type="button">
+          Open at parent
+        </button>
+        {elsewhere ? <button type="button">Elsewhere</button> : null}
+        <aside {...{ [ISSUE_SIDEBAR_ATTRIBUTE]: "" }}>
+          <SidebarRow label="Parent">
+            <button onClick={() => pressed.push("parent")} type="button">
+              Edit parent
+            </button>
+          </SidebarRow>
+        </aside>
+      </>
     );
+    const view = render(tree());
     try {
-      const source = view.getByRole("button", { name: "Open at collaborators" });
+      const source = view.getByRole("button", { name: "Open at parent" });
       act(() => {
         source.focus();
         source.click();
@@ -116,11 +41,12 @@ test.each(["reader act", "unrelated focus loss"] as const)(
         const elsewhere = view.getByRole("button", { name: "Elsewhere" });
         act(() => elsewhere.focus());
         expect(elsewhere).toHaveFocus();
-        elsewhere.remove();
+        view.rerender(tree(false));
         expect(document.body).toHaveFocus();
       }
       await frames.run();
-      expect(document.activeElement, "the expired Details opener took the focus").toBe(
+      expect(pressed).toEqual([]);
+      expect(document.activeElement, "the expired sidebar opener took the focus").toBe(
         after === "reader act" ? source : document.body
       );
     } finally {
@@ -130,25 +56,43 @@ test.each(["reader act", "unrelated focus loss"] as const)(
   }
 );
 
-test("the two-frame Details opener keeps its own-act landing while the reader stays", async () => {
+test("the two-frame sidebar opener keeps its own-act landing and passes over links and refused controls", async () => {
   const frames = framesByHand();
+  const pressed: string[] = [];
   const view = render(
     <>
-      <Opener row="collaborators" />
-      <div {...{ [DETAILS_ROW_ATTRIBUTE]: "collaborators" }}>
-        <button type="button">Collaborators</button>
-      </div>
+      <button onClick={() => openSidebarRow("Parent")} type="button">
+        Open at parent
+      </button>
+      <aside {...{ [ISSUE_SIDEBAR_ATTRIBUTE]: "" }}>
+        <SidebarRow label="Parent">
+          <a href="/issues/CORE-2">Parent</a>
+          <button aria-disabled="true" onClick={() => pressed.push("refused")} type="button">
+            Saving parent
+          </button>
+          <button
+            onClick={(event) => {
+              pressed.push("parent");
+              event.currentTarget.focus();
+            }}
+            type="button"
+          >
+            Edit parent
+          </button>
+        </SidebarRow>
+      </aside>
     </>
   );
   try {
-    const source = view.getByRole("button", { name: "Open at collaborators" });
+    const source = view.getByRole("button", { name: "Open at parent" });
     act(() => {
       source.focus();
       source.click();
     });
     await frames.run();
     await frames.run();
-    expect(view.getByRole("button", { name: "Collaborators" })).toHaveFocus();
+    expect(pressed).toEqual(["parent"]);
+    expect(view.getByRole("button", { name: "Edit parent" })).toHaveFocus();
   } finally {
     view.unmount();
     frames.restore();

@@ -8,11 +8,11 @@ import { issueStepsQuery } from "../../api/queries";
 import { refreshQueries } from "../../api/query-refresh";
 import { pageFailedText } from "../../theme/classes";
 import { pageInkText, pageMutedText, pageQuietText } from "../../theme/shell-classes";
+import { authorText, pageChrome } from "../issue/text-marks";
 import { standsFailed } from "../refs/reference-target";
 import { DetailsErrorLine, retryRead, useRetryHandOff } from "./details-error";
 import { TimeValue } from "./history-entries";
 import { type LegionPlacePart, legionBlockOf, waitReadsDocuments } from "./legion-block";
-import { authorText, pageChrome } from "./page-structure";
 import { ANSWER_LINES, CONTROL_LABELS } from "./page-words";
 import { ROW_LINK } from "./row-references";
 

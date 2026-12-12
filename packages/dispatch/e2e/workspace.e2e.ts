@@ -3,6 +3,7 @@ import { shownAgentRows } from "./agents";
 import { expectTimeout } from "./expect-timeout";
 import { askCard, inboxRow } from "./inbox-pane";
 import { navigateInApp } from "./sends";
+import { sessionIds } from "./session-ids";
 import { expect, test } from "./test";
 import { asUser } from "./users";
 import { seedWorkspace } from "./workspace";
@@ -34,12 +35,12 @@ test("the seeded workspace fills every surface the person scope opens @pr", asyn
     );
     await expect(page.getByRole("button", { name: /^Later \(1\)/ })).toBeVisible();
     await expect(inboxRow(page, seeded.asks.snoozed)).toBeHidden();
-    await expect(
-      (await askCard(page, seeded.asks.rotate)).getByRole("button", {
-        expanded: false,
-        name: /Reviewer/,
-      })
-    ).toBeVisible();
+    const reviewerLink = (await askCard(page, seeded.asks.rotate)).getByRole("link", {
+      exact: true,
+      name: "Reviewer",
+    });
+    await expect(reviewerLink).toBeVisible();
+    await expect(reviewerLink).toHaveAttribute("href", `/agents/${sessionIds.reviewer}/live`);
     // The runbook's question is on a document, which holds nobody, so it reaches the default
     // assignee of its project - alice, who made CORE - and her own list holds it with the rest.
     await expect(inboxRow(page, seeded.asks.document)).toContainText("Runbook");

@@ -1,16 +1,7 @@
 import { type MutationKey, useQuery } from "@tanstack/react-query";
-import {
-  createContext,
-  type ReactNode,
-  useCallback,
-  useContext,
-  useEffect,
-  useMemo,
-  useRef,
-  useState,
-} from "react";
+import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
 
-import { issueAsksQuery } from "../../api/queries";
+import { issueAsksQuery, issueCommentsQuery, issueMessagesQuery } from "../../api/queries";
 import type { Actor, Comment, IssueDetails, MessageDelivery, MessageRead } from "../../api/types";
 import { abortOnReaderAct, useDelayedFocus } from "../../components/reader-acts";
 import { compareTimestamps } from "../../lib/timestamps";
@@ -35,150 +26,17 @@ import { FOOT_BOX } from "./identity-block";
 import type { TreeNode } from "./issue-tree";
 import { isStatement } from "./issue-tree";
 import { useMarginDrawer } from "./margin-slot";
-import { issueCommentsQuery, issueMessagesQuery } from "./useIssueTree";
-
-/**
- * Where the reader writes on the issue page (R16): the one line at the foot
- * of the outline, and what it is written to. With nothing set it writes a new comment on the
- * issue, or a question with the Question chip pressed. A row's Reply - its control, or `r` - sets
- * it to reply to that row, and an open question's Answer - its control, one of its options, or
- * `a` - sets the writer's answer to that question (`answer`), which the line does not send.
- * Escape and the line's own control end a reply, not an answer, which another aim or a send clears.
- *
- * The state lives above the outline and the line both, because each sets it and both draw it:
- * a row draws the options the reader picked as picked, and the line names what it replies to.
- */
-export interface OutlineWriter {
-  /** The open question an Answer, an option or a change of answer set, or undefined for none.
-   *  No control of the page sends it: the line at the foot answers no ask and draws nothing of
-   *  it, and the page draws no ask's own body yet. Its one reader draws the options picked on
-   *  the question's row (`NodeRow.tsx`'s `NodeOptions`), until the outline's ask rows move onto
-   *  the ask's body. */
-  readonly answer: AnswerTarget | undefined;
-  /** Sets the answer the writer holds to `node`, an open question (`answer`), and puts no caret
-   *  in the box. */
-  readonly answerNode: (node: TreeNode) => void;
-  /** Sets the answer the writer holds to a change of the reader's own answer to `node`, an
-   *  answered question, over the answer it records (`AnswerTarget.replacing`, and `answer`). */
-  readonly changeAnswer: (node: TreeNode) => void;
-  /** Sets the line back to a new comment on the issue. */
-  readonly clear: () => void;
-  /** Asks the page to take the reader to what a write from the line just landed (`Landing`),
-   *  once its read has drawn it: the outline, or the panel's history where the write answered a
-   *  turn of a thread the history holds (`HeldLanding.in`), with Details opened for it on a
-   *  phone where it is shut (`HeldLanding.opensDetails`). */
-  readonly land: (landing: Landing) => void;
-  /** Says the part of the page that takes the landing has taken the reader there, or given the
-   *  landing up, which ends the ask. */
-  readonly landed: () => void;
-  /** Where the page is asked to take the reader after a write, and which part of it takes them
-   *  there; undefined once it has. */
-  readonly landing: HeldLanding | undefined;
-  /** Puts the caret in the line, once it is drawn. */
-  readonly focus: () => void;
-  /** What the line writes with no reply set: a comment, or a question. */
-  readonly kind: WriterKind;
-  /** Picks `label` of `node`'s options, or lets it go, in the writer's answer to `node`. */
-  readonly pick: (node: TreeNode, label: string) => void;
-  // A reply the line sent that Dispatch refused holds the line on it until the reader ends the
-  // reply in the line (`clear`), the reader's own move, which takes the refusal off it: the rule
-  // `statement` states for a refused send's target, its reply or its statement.
-  /** The entry the line replies to; null while it replies to none. */
-  readonly reply: ReplyTarget | null;
-  /** That reply is the one a held send kept, drawn again as the line mounted, with no aim of the
-   *  reader's since (`useHeldReplyTo`): the line's composer takes no focus for it. */
-  readonly replyKept: boolean;
-  /** Sets the line to reply to `node` and puts the caret in it. An open question's Reply is a
-   *  question back, which hands the turn to whoever asked it; an answered or resolved one's is a
-   *  word under it that carries no turn, so a reader can answer the thread they are reading. */
-  readonly replyTo: (item: ReplyItem | StatementItem) => void;
-  /** The name the line's writes are held under (`held-sends.ts`), so a send that is out, or was
-   *  refused, comes back with its draft and its reply whatever unmounts the line. */
-  readonly sendKey: MutationKey;
-  readonly setKind: (kind: WriterKind) => void;
-  readonly setReply: (reply: ReplyTarget | null) => void;
-  /** The statement the line comments on (`StatementTarget`), where a Reply on a statement's row,
-   *  its control or `r`, aimed it at one (`replyTo`); or, where the line mounted over a send held
-   *  under its name that was aimed at one (`SentRequest.statement`) - after the reader left the
-   *  issue and came back, or a reload - that send's document, words and row, which are all a held
-   *  send keeps of it, so a send from the line lands on that row either way; undefined otherwise.
-   *  It never stands beside a reply, an answer or an edit: setting it ends them, and setting any
-   *  of them, or `clear`, ends it. One rule holds the line on what a refused send was aimed at: a
-   *  send of the line's own that Dispatch refused, held under its name, holds the line on its
-   *  target - its reply or its statement - and every other aim puts the line back there instead
-   *  (`keptOnReply`, `keptOnStatement`), until the reader ends that target in the line - the
-   *  target line's control or Escape, which reach `clear`. That is the reader's own move of the
-   *  line's address, which the line's composer carries the refusal with to the issue
-   *  (`HeldSends.carry`), its words kept, unless the issue keeps a draft of the reader's own,
-   *  which no move writes over: the refusal then stays with its target, which still holds the
-   *  line. Once it is carried every aim takes effect again, and a line that mounts again over
-   *  that send writes on the issue. */
-  readonly statement: StatementTarget | undefined;
-  // A send of the line's own that Dispatch refused holds the line on its target through the
-  // issue's own Reply too, as through every other aim (`statement`): only `clear`, which the
-  // target line's control and Escape reach, lets it go.
-  /** Sets the line back to a new comment on the issue and puts the caret in it: the issue's own
-   *  Reply, whose reply is a comment on the issue. */
-  readonly writeOnIssue: () => void;
-  /** Sets the line to edit the reader's own comment `id`, its words `body`, which Save writes
-   *  back: the old thread card's Edit, which the comment's facts in the panel now carry. */
-  readonly edit: (id: string, body: string) => void;
-  /** The comment the line is editing, if it is. */
-  readonly editing: { readonly body: string; readonly id: string } | undefined;
-}
-
-/** The kinds the line writes in today's model: a comment, and a question, which is an ask. A
- *  statement and a decision written from the line need writes that today's model does not
- *  have, and the line draws no chip that writes nothing. */
-export type WriterKind = "ask" | "comment";
-
-/** A line's target for the outline or history, with a send's focus watch where given;
- *  the module doc of `components/focus-place.ts` states the rule. */
-export interface Landing {
-  readonly mayFocus?: () => boolean;
-  /** `newest`: the reader's newest node under `under` - the reply, the comment or the question
-   *  they just wrote; `self`: `under`'s own row - the statement a comment on its text was
-   *  written on, which draws no row for it, and the comment they edited. */
-  readonly to: "newest" | "self";
-  /** What the write was made under: the item the line replied to, the statement it commented
-   *  on, or the comment it edited; undefined for a write on the issue itself. */
-  readonly under:
-    | { readonly id: string; readonly kind: "ask" | "comment" | "message" | "statement" }
-    | undefined;
-}
-
-/**
- * A landing as the writer holds it (`OutlineWriter.landing`): what the line asked for, and which
- * part of the page takes the reader there. `history` where the panel's history draws what the
- * landing goes to (`agents-only.ts`), of which the outline draws no row: the reader's new turn
- * under `under`, in a thread the history holds whoever writes in it (`historyHoldsReply`), or,
- * for a `self` landing, `under` itself, a turn of a thread the history holds. The history takes
- * the reader to that new turn, or back to that turn (`history-landing.ts`), in Details, which the
- * writer opens for it on a phone where it is shut (`opensDetails`). `outline` for every
- * other landing, which the outline takes (`IssueTree.tsx`): among them a reply that takes its
- * thread out of the history, which the outline draws whole, the reply under the turn it answers,
- * once the read that brings the reply answers. It is told once, as the line asks (`land`), by the
- * one rule of which turns the history draws, from the reads the outline and the history draw the
- * conversation from with the reader's new turn among them, so no landing is taken by both of
- * them and none is left by both.
- */
-export interface HeldLanding extends Landing {
-  readonly in: "history" | "outline";
-  /** Whether the reader's new turn takes `under` out of the history: a `newest` landing whose
-   *  reads put `under` in the history, which the reply takes out of it (`historyHoldsReply`), as a
-   *  person's reply to an agents' comment thread tied to no text does. The outline draws no row
-   *  of `under` until the read that brings the reply answers, so it waits for that row; it ends
-   *  at once every other landing under a node it draws no row of, such as one a filter's view
-   *  holds no row of (`IssueTree.tsx`). */
-  readonly leavesHistory: boolean;
-  /** Whether the writer opened Details for it (decision 581): a landing in the history asked for
-   *  on a phone while Details, a sheet over the page there, was shut, as a turn's Reply shuts it
-   *  so that the line at the foot can take the focus (`history-entries.tsx`). The history is then
-   *  drawn from the commit that holds the landing, down to the thread the landing answers however
-   *  far under its first entries that stands, and takes it as one asked for while it is drawn, not
-   *  as one it finds held as it mounts (`history-landing.ts`'s `useHistoryLanding`). */
-  readonly opensDetails: boolean;
-}
+import {
+  type AnswerTarget,
+  type HeldLanding,
+  type Landing,
+  type OutlineWriter,
+  OutlineWriterContext,
+  type ReplyItem,
+  type StatementItem,
+  type StatementTarget,
+  type WriterKind,
+} from "./outline-writer-context";
 
 /** How long a write's landing waits for the read that draws it, in milliseconds: the line's send
  *  has landed and its read is a request away, so a read that has not drawn the write by then is
@@ -231,19 +89,14 @@ export function readerWrote(
   return node.author !== undefined && isViewer(node.author, reader);
 }
 
-/** The answer the writer holds (`OutlineWriter.answer`, which says what reads it). */
-export interface AnswerTarget {
-  /** The ask's own id, which the answer is written to. */
-  readonly askId: string;
-  /** Whether the ask takes more than one of its options. */
-  readonly multiple: boolean;
-  /** The question's row in the outline. */
-  readonly nodeId: string;
-  /** The reader's own answer this one replaces, where it changes an answer rather than giving
-   *  the first: its moment (`expected_answer_at`) and its words. */
-  readonly replacing?: { readonly at: string; readonly text: string };
-  /** The options picked, by their labels, in the order they were picked. */
-  readonly selected: readonly string[];
+/** The answer the writer holds for the row `nodeId`, which that row draws, or undefined where
+ *  it holds none or holds one for another row. */
+export function answerOf(
+  writer: OutlineWriter | undefined,
+  nodeId: string
+): AnswerTarget | undefined {
+  const held = writer?.answer;
+  return held !== undefined && held.nodeId === nodeId ? held : undefined;
 }
 
 /** One item of the conversation a row of the outline is, by its own id: an ask, a comment or a
@@ -262,13 +115,6 @@ export function conversationItem(
 /** Whether `node` carries an Answer, which sets the writer's answer to it: an open question. */
 export function takesAnswer(node: Pick<TreeNode, "reference" | "state" | "type">): boolean {
   return node.type === "ask" && node.state === "open" && conversationItem(node) !== undefined;
-}
-
-const OutlineWriterContext = createContext<OutlineWriter | undefined>(undefined);
-
-/** The writer the page's outline and its line share; undefined outside an issue page's body. */
-export function useOutlineWriter(): OutlineWriter | undefined {
-  return useContext(OutlineWriterContext);
 }
 
 /** How many frames the caret waits for the line to be drawn: under a filter the line is drawn
@@ -434,24 +280,44 @@ export function OutlineWriterProvider({
   const answering = useCallback((node: TreeNode): AnswerTarget | undefined => {
     const item = conversationItem(node);
     if (item?.kind !== "ask") return undefined;
-    return { askId: item.id, multiple: node.multiple === true, nodeId: node.id, selected: [] };
+    return {
+      askId: item.id,
+      multiple: node.multiple === true,
+      nodeId: node.id,
+      opened: false,
+      selected: [],
+    };
   }, []);
-  const answerNode = useCallback(
-    (node: TreeNode) => {
-      // As a Reply is, every press that sets the line to something else is refused while a send
-      // of the line's own is out: the reply it was sent with stays the one the line shows.
-      if (store.sendingNow(sendKey)) return;
+  // Aims the line at `node`'s answer, an open question's, and gives the question's own target, or
+  // undefined where the aim is refused. As a Reply is, every press that sets the line to
+  // something else is refused while a send of the line's own is out: the reply it was sent with
+  // stays the one the line shows. A send Dispatch refused keeps the line on its target, and the
+  // caret stays where it is. Every other target of the line ends; the caller sets the answer.
+  const aimAnswer = useCallback(
+    (node: TreeNode): AnswerTarget | undefined => {
+      if (store.sendingNow(sendKey)) return undefined;
       const target = takesAnswer(node) ? answering(node) : undefined;
-      if (target === undefined) return;
-      // A send Dispatch refused keeps the line on its target, and the caret stays where it is.
+      if (target === undefined) return undefined;
       const line = { setAnswer, setEditing, setReply, setStatement };
-      if (keptOnTarget(store.get(sendKey)?.request, line)) return;
+      if (keptOnTarget(store.get(sendKey)?.request, line)) return undefined;
       setReply(null);
       setEditing(undefined);
       setStatement(undefined);
-      setAnswer((held) => (held?.askId === target.askId ? held : target));
+      return target;
     },
     [answering, sendKey, setReply, store]
+  );
+  const answerNode = useCallback(
+    (node: TreeNode) => {
+      const target = aimAnswer(node);
+      if (target === undefined) return;
+      // The row opens its card over its options, keeping the picks made on them, so that a
+      // press on an option and then Answer answers with that option.
+      setAnswer((held) =>
+        held?.askId === target.askId ? { ...held, opened: true } : { ...target, opened: true }
+      );
+    },
+    [aimAnswer]
   );
   const changeAnswer = useCallback(
     (node: TreeNode) => {
@@ -467,6 +333,7 @@ export function OutlineWriterProvider({
       setStatement(undefined);
       setAnswer({
         ...target,
+        opened: true,
         replacing: { at: recorded.at, text: recorded.text ?? "" },
         selected: (recorded.selected ?? []).filter((label) => offered.has(label)),
       });
@@ -475,17 +342,11 @@ export function OutlineWriterProvider({
   );
   const pick = useCallback(
     (node: TreeNode, label: string) => {
-      if (store.sendingNow(sendKey)) return;
-      const target = takesAnswer(node) ? answering(node) : undefined;
+      const target = aimAnswer(node);
       if (target === undefined) return;
-      const line = { setAnswer, setEditing, setReply, setStatement };
-      if (keptOnTarget(store.get(sendKey)?.request, line)) return;
-      setReply(null);
-      setEditing(undefined);
-      setStatement(undefined);
       setAnswer((held) => picked(held?.askId === target.askId ? held : target, label));
     },
-    [answering, sendKey, setReply, store]
+    [aimAnswer]
   );
   const clear = useCallback(() => {
     if (store.sendingNow(sendKey)) return;
@@ -536,6 +397,7 @@ export function OutlineWriterProvider({
       edit,
       editing,
       focus,
+      issueKey,
       kind,
       land,
       landed,
@@ -558,6 +420,7 @@ export function OutlineWriterProvider({
       edit,
       editing,
       focus,
+      issueKey,
       kind,
       land,
       landed,
@@ -664,52 +527,6 @@ function keptOnTarget(
   aimed?: StatementTarget
 ): boolean {
   return keptOnStatement(held?.statement, line, aimed) || keptOnReply(held?.replyTo, line);
-}
-
-/** One item of the conversation the line can reply to: a row of the outline that takes a reply,
- *  or a turn of a thread the panel's history draws. */
-export interface ReplyItem {
-  readonly author: Actor;
-  readonly id: string;
-  readonly kind: "ask" | "comment" | "message";
-  /** Its words, which the line quotes. */
-  readonly text: string;
-}
-
-/** A statement of the issue's spec the line can comment on: a `requirement` block of the spec
- *  (`isStatement`), and never one of another document. It is no entry of the conversation, so
- *  what the line writes to it is a comment on the issue anchored to the statement, never a
- *  reply, and its row takes no thread read mark, since `conversationItem` answers none for it. */
-export interface StatementItem extends Pick<TreeNode, "author" | "text" | "tree"> {
-  /** The document the statement is a block of, by the slug its node id names it by, which the
-   *  server's `AnchorInput.artifact` takes as it takes an artifact's id. */
-  readonly artifact: string;
-  /** The statement's node id, `<slug>#b-<block id>` (`tree-drafts.ts`'s `blockNodeId`): its row,
-   *  which a landing names (`Landing.under`, of kind `statement`) and `IssueTree.tsx`'s
-   *  `landingParent` finds by node id. A comment anchored to the statement is not drawn under its
-   *  row but as a row under the issue, at the outline's end; no margin beside it draws it yet. */
-  readonly id: string;
-  readonly kind: "statement";
-}
-
-/**
- * The statement the line comments on (`OutlineWriter.statement`): the anchor its comment carries,
- * a `StatementAnchor` - the document and the statement's whole words, with no occurrence, so
- * words the document holds twice are refused by the server (`ErrTargetAmbiguous`) rather than
- * anchored to the wrong block, and the statement's row, which a send from the line lands on -
- * and the author of the row a Reply aimed the line from, where that row carries one. The box
- * hands its composer (`MentionComposer`'s `outline.anchor`) the anchor alone, so a held send
- * stores those three fields and never the statement's author, and a line that mounts again over
- * the send takes the statement up with no author and still lands on its row.
- */
-export interface StatementTarget extends StatementAnchor {
-  /** The author the statement's row names (`TreeNode.author`), which the target line names.
-   *  Absent where the row carries none, and where the line took the statement up from a held
-   *  send, whose target line names no author. */
-  readonly author?: Actor;
-  /** The statement's whole words as the server matches a quote against them: `wordsOf` its
-   *  reading (`refs/tree-fragment.ts`), else its stored text where its read sent no reading. */
-  readonly quote: string;
 }
 
 /** The statement the line comments on once a Reply on `item`'s row aims it there: the row's

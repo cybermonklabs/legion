@@ -51,6 +51,20 @@ export function resumesOnItsOwn(pressedAt: number, now = Date.now()): boolean {
   return now - pressedAt <= KEPT_SEND_RESUME_MS;
 }
 
+/** What an Approve of an approval request the Inbox's reading column kept was named under
+ *  (`approval:<ask id>`), before the ask card took the request's answer over. */
+const COLUMN_APPROVAL_SUBJECT = "approval:";
+
+/** The subject a kept write is taken up by in this release. An approval request's Approve the
+ *  reading column kept is the ask card's answer of that ask now (`answer:<ask id>`,
+ *  `inbox/useAskAnswerForm.ts`), which every surface drawn for the ask takes up; every other
+ *  subject is read as it was kept. */
+function currentSubject(subject: string): string {
+  return subject.startsWith(COLUMN_APPROVAL_SUBJECT)
+    ? `answer:${subject.slice(COLUMN_APPROVAL_SUBJECT.length)}`
+    : subject;
+}
+
 /** Where a write shows: a composer's own held state (`composer`), the shell's pending-writes
  *  indicator (`indicator`), or nowhere at all (`quiet`: a read mark, tried and kept like any write,
  *  and let go unconfirmed five minutes after its press). */
@@ -362,7 +376,8 @@ export class WriteStorage {
    *  request is kept from the press, before its turn comes: so a kept request says what went out
    *  only where `sent` says one did, and a key nothing went out under has never been seen by
    *  Dispatch. An entry this release wrote holds every field, `null` included, and is read as it
-   *  was written. */
+   *  was written; a subject of an older release's surface is read as the one this release takes
+   *  it up by (`currentSubject`), with its key, its request and what its key carried unchanged. */
   load(login: string): KeptWrite[] {
     const storage = this.#storage;
     if (storage === undefined || this.#retired) return [];
@@ -393,7 +408,7 @@ export class WriteStorage {
         carried,
         keyed: keyed ?? (method === null || goesUnderKey(method)),
         made: made ?? DEFAULT_MADE,
-        ...(subject === undefined ? {} : { subject }),
+        ...(subject === undefined ? {} : { subject: currentSubject(subject) }),
       });
     }
     return loaded.sort((a, b) => a.pressedAt - b.pressedAt);

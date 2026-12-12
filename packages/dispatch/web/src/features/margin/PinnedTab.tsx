@@ -56,6 +56,7 @@ export function PinnedTab({
               </p>
             </div>
             <PinButton
+              design
               label="Unpin"
               onClick={() => onUnpinConversation(conversation.id)}
               pinned
@@ -76,7 +77,7 @@ export function PinnedTab({
                 </p>
               )}
             </div>
-            <PinButton label="Unpin" onClick={() => onUnpin(event.id)} pinned quiet />
+            <PinButton design label="Unpin" onClick={() => onUnpin(event.id)} pinned quiet />
           </div>
         </article>
       ))}

@@ -24,7 +24,7 @@ import {
 import { type CliRun, runDispatch } from "./dispatch-cli";
 import { countDocumentSockets, documentEditor, documentTransport, typeAtEnd } from "./editor";
 import { barAction } from "./filters";
-import { drawer } from "./inbox-drawer";
+import { drawer, openDrawerRow } from "./inbox-drawer";
 import { answerTo } from "./keyed-writes";
 import { ONE_PIXEL_PNG } from "./one-pixel-png";
 import { openInboxDrawer } from "./pick-writes";
@@ -700,7 +700,8 @@ test("stored file versions are not document text, and empty Markdown remains tex
 // seeded by SQL too, since no route writes it: a review records only a document's latest version
 // (`recordReview`, the server's `api/reviews.go`), and the file was no document while it was the
 // latest. The request's card is read in the Inbox drawer, the Inbox that draws a request as a card
-// at every width.
+// at every width, once its row is opened: the drawer draws one open row at a time as its card, and
+// every other row short with its mark checkbox (the design's Part 2, 9.1).
 // SLOW(>=2s): a Verification document seeded and converted, its approval request, the Agents page
 // loaded with the Inbox drawer over it, and the two version reads behind Show diff.
 test("an approval diff stops loading when a completed version contains no text", async ({
@@ -742,6 +743,7 @@ test("an approval diff stops loading when a completed version contains no text",
 
   await page.goto("/agents");
   await openInboxDrawer(page);
+  await openDrawerRow(page, requested.ask.id);
   const card = drawer(page).getByTestId(`ask-${requested.ask.id}`);
   await expect(card.getByText(/^Approved at version 1 on /)).toBeVisible();
   const approvedRead = answerTo(page, "GET", versionPath(verification, 1));

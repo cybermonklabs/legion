@@ -27,6 +27,7 @@ import type {
   DispatchEvent,
   Handoff,
   IssueAskThreadRow,
+  IssueDetails,
   MessageRead,
   MyReplyRow,
   UserState,
@@ -241,17 +242,22 @@ export interface Lists {
   handoffs?: Handoff[];
   /** The issue's newest event, which a dwell on the newest card marks read through. */
   head?: DispatchEvent[];
+  /** The issue the Conversation is of, which the tab reads for the priority its ask cards' heads
+   *  draw (`ConversationTab.tsx`'s `issueQuery`); the margin fixture's issue where a test poses
+   *  no other. */
+  issue?: IssueDetails;
   messages?: MessageRead[];
   /** The first event the reader has not read: its moment is the unread boundary. */
   unread?: DispatchEvent[];
 }
 
-/** The four reads the Conversation builds its list from, plus the two one-row event reads that
- *  carry the unread boundary and the issue's head, the read of one handoff's body, and the read
- *  of a comment's body an opened comment editor makes, answered with no blocks under ETag `"0"`
- *  unless `bodyRead` says otherwise. The comments are answered both as the issue's flat list and
- *  as the paged route's one page of them (`commentThreadPage`), which the Conversation reads. The
- *  returned `lists` is live: a test that changes it changes what the next refetch answers. */
+/** The four reads the Conversation builds its list from, the issue its ask cards' heads draw the
+ *  priority of, plus the two one-row event reads that carry the unread boundary and the issue's
+ *  head, the read of one handoff's body, and the read of a comment's body an opened comment
+ *  editor makes, answered with no blocks under ETag `"0"` unless `bodyRead` says otherwise.
+ *  The comments are answered both as the issue's flat list and as the paged route's one page of
+ *  them (`commentThreadPage`), which the Conversation reads. The returned `lists` is live: a test
+ *  that changes it changes what the next refetch answers. */
 export function stubLists(initial: Lists = {}): { lists: Lists; restore: () => void } {
   const lists: Lists = { ...initial };
   const spies = [
@@ -294,6 +300,7 @@ export function stubLists(initial: Lists = {}): { lists: Lists; restore: () => v
     spyOn(api, "getIssueEvents").mockImplementation(async (_key, options = {}) =>
       options.order === "desc" ? (lists.head ?? []) : (lists.unread ?? [])
     ),
+    spyOn(api, "getIssue").mockImplementation(async () => lists.issue ?? issue),
   ];
   return {
     lists,

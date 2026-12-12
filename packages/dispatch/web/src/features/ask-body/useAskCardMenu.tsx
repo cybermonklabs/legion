@@ -35,14 +35,25 @@ export interface AskCardMenu {
    *  does not take the selection (none selected, or words of `AskAnchorHeader`'s
    *  `data-ask-anchor`, of a reply of the ask's thread or of its unsent reply: `NOT_THE_ASKS`). */
   readonly define: () => (() => void) | undefined;
+  /** The visible Decline control and its dialog, opened by the same menu and key actions. */
+  readonly declineControl: ReactNode;
   /** The hand-on write that Hand this question to… makes. */
   readonly handOn: AskHandOnWrite;
   /** What the menu opens over the card: Decline to answer's dialog, Hand this question to…'s
    *  picker, and Define. */
   readonly overlays: ReactNode;
+  /** The line's own Ask back, beside Answer: sends the box as a question back and leaves the
+   *  action as it was, so the pressed button stays drawn while its write is out. */
+  readonly sendAskBack: () => void;
   /** The open ask's action, Answer, or Ask back while it sends a question back (`asksBack`), and
    *  the menu of the card's other actions, wired to `AskAnswerArea`'s refusal state. */
-  readonly splitButton: (state: { onRefusedPress?: () => void; reasonId?: string }) => ReactNode;
+  readonly splitButton: (state: {
+    form?: string;
+    look?: "card";
+    menuOnly?: boolean;
+    onRefusedPress?: () => void;
+    reasonId?: string;
+  }) => ReactNode;
 }
 
 /**
@@ -62,10 +73,14 @@ export interface AskCardMenu {
  *
  * `b` and the menu's Ask back send what the box holds as a question back at once, through that
  * same send, and refuse an empty box as the action does ("Write something first."): neither puts
- * the box into a mode of its own. The menu offers Ask back wherever the action reads Answer, and
- * never where the action already asks back.
+ * the box into a mode of its own. The menu offers Ask back wherever the action the card draws
+ * reads Answer, and never where that action already asks back. A host that answers an approval
+ * request with the request's own controls in place of the action (`approvalControls`, the ask
+ * card's Approve, Request changes and Reply) draws no action that asks back, so its menu keeps
+ * Ask back, which sends in one press as `b` does.
  */
 export function useAskCardMenu({
+  approvalControls = false,
   askBackRefused,
   assignee,
   form,
@@ -77,6 +92,10 @@ export function useAskCardMenu({
   root,
   uploading,
 }: {
+  /** Whether the host answers an approval request with the request's own controls and draws no
+   *  action of the split button (`AskBody`'s `approvalActions`): the action then never asks back.
+   *  An ask of another kind ignores it. */
+  approvalControls?: boolean;
   /** Says under the box why Ask back refuses what it holds, for `b`, which has no button of its
    *  own to describe it (`AskAnswerArea`'s `refusedPress`). */
   askBackRefused?: () => void;
@@ -145,6 +164,7 @@ export function useAskCardMenu({
   // makes the action Ask back, where nothing is picked (`questionBackOut`, below); `b` and the
   // menu's Ask back leave the action as it was, over a pick or on an ask with no options.
   const asksBack =
+    !(approvalControls && isApproval) &&
     isOpen &&
     !changing &&
     offersOptions &&
@@ -166,6 +186,13 @@ export function useAskCardMenu({
       return;
     }
     // An offered choice stays until the question lands, so its focused button hands focus on then.
+    sendClarification();
+  };
+  // A press of the line's own Ask back (`AskBody`'s `questionSends`) sends the box as it stands,
+  // through the same send: the action stays as it was, and the pressed Ask back, which holds the
+  // focus, stays on the line and says "Sending…" while the write is out. Its own refusal and hold
+  // (`RefusableButton`) answer an empty box, a picture still uploading and a held form.
+  const sendAskBack = () => {
     sendClarification();
   };
   // Whether the action sends a question back, read as the form's held values are (`held` in
@@ -329,21 +356,29 @@ export function useAskCardMenu({
     ? undefined
     : { "data-dd-action-name": TIMING_ACTION.askAnswer, "data-timing-submit": "" };
   const splitButton = ({
+    form,
+    look,
+    menuOnly = false,
     onRefusedPress,
     reasonId,
   }: {
+    form?: string;
+    look?: "card";
+    menuOnly?: boolean;
     onRefusedPress?: () => void;
     reasonId?: string;
   }) => (
     <div className="inline-flex" ref={actionsRef}>
       <SplitButton
-        action={actionLabel}
+        action={menuOnly ? undefined : actionLabel}
         actionBusy={actionBusy}
         actionHeld={refusing}
         actionMark={actionMark}
         actionRefusal={actionRefusal}
         actionRefusalShownBy={reasonId}
+        form={form}
         groups={menuGroups}
+        look={look}
         menuOpen={menuOpen}
         onActionRefusedPress={onRefusedPress}
         onMenuOpenChange={changeMenuOpen}
@@ -351,20 +386,18 @@ export function useAskCardMenu({
       />
     </div>
   );
+  const declineControl = declinable ? (
+    <DeclineControl
+      ask={displayedAsk}
+      marks={marks}
+      onDeclined={onDeclined}
+      onOpenChange={setDeclineOpen}
+      open={declineOpen}
+      palette={palette}
+    />
+  ) : null;
   const overlays = (
     <>
-      {/* The person's way out of a question they will not answer, which the menu and `n` open.
-          An approval request has none: it is answered with Approve or Request changes. */}
-      {declinable ? (
-        <DeclineControl
-          ask={displayedAsk}
-          marks={marks}
-          onDeclined={onDeclined}
-          onOpenChange={setDeclineOpen}
-          open={declineOpen}
-          palette={palette}
-        />
-      ) : null}
       {handOnOpen ? (
         <PeoplePicker
           anchorRef={actionsRef}
@@ -395,8 +428,10 @@ export function useAskCardMenu({
     actionsRef,
     asksBack,
     define: () => (canDefine() ? define : undefined),
+    declineControl,
     handOn,
     overlays,
+    sendAskBack,
     splitButton,
   };
 }

@@ -54,9 +54,12 @@ test("the ask card lists every session that wrote to the ask and a human can unf
     await page.clock.install();
     await page.goto("/");
     const card = page.getByTestId(`ask-${ask.id}`);
-    // The routing list is in the popover the chevron beside the asker's name opens, under its
-    // `Reaches N` heading; the card itself carries no line of it.
-    await expect(card.getByRole("region", { name: "Recipients" })).toHaveCount(0);
+    // Reaches is a disclosure on the framed card, closed before the reader opens it.
+    await expect(card.getByRole("button", { name: /^Reaches/ })).toHaveAttribute(
+      "aria-expanded",
+      "false"
+    );
+    await expect(card.getByRole("list", { name: "Followers" })).toHaveCount(0);
     const followers = await openAskRecipients(card);
     await expect(followers).toContainText("Reaches 2");
     await expect(followers.getByText("Asker (e2e)", { exact: true })).toBeVisible();

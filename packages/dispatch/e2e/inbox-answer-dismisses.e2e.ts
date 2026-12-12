@@ -21,10 +21,10 @@ import { row } from "./dismissed-view";
 import { describeFocus, frameAndTask, holdsFocus, tabWalk } from "./focus";
 import {
   backToList,
-  headControls,
   inboxList,
   inboxPane,
   listScrollTop,
+  paneCardOf,
   paneScroller,
   readingViewOf,
   selectedRow,
@@ -40,7 +40,7 @@ import {
   THREAD_SESSION,
 } from "./inbox-threads";
 import { sql } from "./psql";
-import { READING_PANE_WIDTH } from "./reading-pane";
+import { SPLIT_WIDTH } from "./reading-pane";
 import { type BrowserContext, expect, type Locator, type Page, type Request, test } from "./test";
 import { asUser } from "./users";
 
@@ -62,7 +62,7 @@ function watchDismisses(page: Page): Request[] {
 async function inboxPage(
   context: BrowserContext,
   address = "/",
-  width = READING_PANE_WIDTH
+  width = SPLIT_WIDTH
 ): Promise<Page> {
   const page = await context.newPage();
   await page.setViewportSize({ height: 900, width });
@@ -85,7 +85,7 @@ async function expectNotDismissed(context: BrowserContext, ids: readonly string[
   const dismissed = await context.newPage();
   try {
     const read = dismissed.waitForResponse((response) => isDismissedPage(response));
-    await dismissed.setViewportSize({ height: 900, width: READING_PANE_WIDTH });
+    await dismissed.setViewportSize({ height: 900, width: SPLIT_WIDTH });
     await dismissed.goto("/?show=dismissed");
     const response = await read;
     expect(response.ok()).toBe(true);
@@ -158,7 +158,7 @@ async function expectKeptRead(context: BrowserContext, page: Page, id: string, r
     unread: false,
     unread_count: 0,
   });
-  if (page.viewportSize()?.width === READING_PANE_WIDTH) {
+  if (page.viewportSize()?.width === SPLIT_WIDTH) {
     await expect(row(page, rowId)).toHaveAttribute("data-inbox-selected", "true");
     await expect(row(page, rowId).getByRole("img", { exact: true, name: "Unread" })).toHaveCount(0);
   } else {
@@ -172,7 +172,7 @@ async function expectKeptRead(context: BrowserContext, page: Page, id: string, r
  *  Approve took the selected row away: selected beside the column, or open in the reading view
  *  below 1280 px. */
 async function expectHandedTo(page: Page, id: string) {
-  if (page.viewportSize()?.width === READING_PANE_WIDTH) {
+  if (page.viewportSize()?.width === SPLIT_WIDTH) {
     await expect(selectedRow(page)).toHaveAttribute("data-inbox-row", id);
   } else {
     await expect(readingViewOf(page, id)).toBeVisible();
@@ -209,7 +209,7 @@ async function seedApprovalWithReaderThread(title: string): Promise<string> {
 // SLOW(>=2s): an answer, an Approve and two replies sent from the pane or the reading view, then
 // three replies by others waited back live; the Dismissed view is read five times, each on a page
 // of its own.
-for (const width of [READING_PANE_WIDTH, 390] as const) {
+for (const width of [SPLIT_WIDTH, 390] as const) {
   test(`an answer or an Approve takes its thread out and selects the next row, and a reply keeps its thread, until somebody else writes, at ${width} px`, async ({
     browser,
   }) => {
@@ -266,16 +266,20 @@ for (const width of [READING_PANE_WIDTH, 390] as const) {
       await expectHandedTo(page, approval);
       await expectDismissed(alice, replyRowId(ask));
 
-      // The Approve, at the head of the approval request's pane, or under the reading view's More,
-      // on the row the Inbox selected: no row of the request stays, the Inbox selects the comment
-      // thread with no select in between, and the request's thread stands in the Dismissed view.
+      // The Approve of the approval request's own card, on the row the Inbox selected, in the
+      // pane beside the list or in the phone's reading view: the frame head draws none, so it is
+      // the one in the card's answer line (`AskBody`'s `approvalActions`), and the press is
+      // scoped to that request's card, where no other card's Approve can stand in for it. No row
+      // of the request stays, the Inbox selects the comment thread with no select in between,
+      // and the request's thread stands in the Dismissed view.
       const approved = page.waitForResponse(
         (response) =>
           response.request().method() === "POST" &&
           new URL(response.url()).pathname === `/api/v1/asks/${approval}/answer`
       );
       const afterApprove = inboxReadAfter(page, approved);
-      await (await headControls(page))
+      await paneCardOf(page, approval)
+        .locator("[data-ask-box-controls]")
         .getByRole("button", { exact: true, name: "Approve" })
         .click();
       expect((await approved).ok()).toBe(true);
@@ -327,8 +331,8 @@ for (const width of [READING_PANE_WIDTH, 390] as const) {
       // Nothing open may mark a returning thread read. The Agent row the reply kept is still the
       // selection: beside the column the page narrows first, so that row opens in the reading
       // view, and at either width the reader goes back to the list, which clears the item.
-      if (width === READING_PANE_WIDTH) {
-        await page.setViewportSize({ height: 900, width: READING_PANE_WIDTH - 1 });
+      if (width === SPLIT_WIDTH) {
+        await page.setViewportSize({ height: 900, width: SPLIT_WIDTH - 1 });
         await frameAndTask(page);
       }
       await backToList(page);
@@ -337,8 +341,8 @@ for (const width of [READING_PANE_WIDTH, 390] as const) {
       await expect(pane).toHaveCount(0);
 
       // The return: a session replies in the comment thread, bob in the ask's thread, and the
-      // session to the direct message. With no reload each row is in the Inbox, carrying its own
-      // unread mark, and out of the Dismissed view.
+      // session to the direct message. With no reload each row is in the Inbox, with its reply
+      // text bold while unread, and out of the Dismissed view.
       await createComment(issue.key, { body: "Six it is.", reply_to: comment }, asSession());
       await createComment(issue.key, { ask_id: ask, body: "Shipping east now." }, { login: "bob" });
       await replyToMessageDelivery(agent, { attempt: 1, body: "Warm now." }, sessionActor(), {
@@ -346,7 +350,11 @@ for (const width of [READING_PANE_WIDTH, 390] as const) {
       });
       for (const id of [replyRowId(ask), replyRowId(comment), agentRowId(agent)]) {
         await expect(row(page, id)).toBeVisible();
-        await expect(row(page, id).getByRole("img", { exact: true, name: "Unread" })).toBeVisible();
+        // The phone row's author is always bold; only its reply text proves unread.
+        await expect(row(page, id).locator("[data-inbox-row-text] > span")).toHaveCSS(
+          "font-weight",
+          "600"
+        );
       }
       await expect(pane).toHaveCount(0);
       await expectNotDismissed(alice, [replyRowId(ask), replyRowId(comment), agentRowId(agent)]);
@@ -420,13 +428,6 @@ async function expectTheColumnStop(
     "data-testid",
     "inbox-pane-scroller"
   );
-  const followsHead = await scroller.evaluate((stop) => {
-    const head = stop.closest('[data-testid="inbox-pane"]')?.querySelector(":scope > header");
-    return (
-      head != null && (head.compareDocumentPosition(stop) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0
-    );
-  });
-  expect(followsHead, "the focused pane scroller follows the pane head").toBe(true);
   await expect(selectedRow(page)).toHaveCount(1);
   const next = (await selectedRow(page).getAttribute("data-inbox-row")) ?? "";
   expect(next, "the row the Inbox selected next").not.toBe(left);

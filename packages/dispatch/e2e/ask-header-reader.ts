@@ -5,13 +5,15 @@
 // its host draws it, where a row holds that host's widths alone - `STEP` px at a time, the way a
 // host of that width would draw it; a switch-width row is that reading at the widths a layout
 // switches at alone; and a host-width row is one reading at its host's width. Each reading fails
-// on the shared geometry and card-only ordered-group checks `ask-header-sweep.e2e.ts`'s head
-// names, and on the kind/question/bullet guard where `Drawn.kindAboveQuestion` is set. A place
-// naming a part on a line of its own (`Drawn.alone`) also holds that line. What each place draws
-// (`Drawn`) and what each row holds it to stay beside the rows, in those two files and in
+// on shared geometry, ordered byline groups, and the question/mark guard where requested.
+// `readBylineName` reads a byline's asker name word by word: each line break inside a word or
+// its issue key, the part of the word each line draws, and what in the asker's box cuts it.
+// Every named field must be drawn; `ask-header-rows.ts` names the shared frame and byline parts.
 // `ask-header-rows.ts`, which holds what both share: this module is what they read with, and
 // holds no row.
 import { expect, type Locator } from "@playwright/test";
+
+import { CARD_BYLINE } from "./ask-header-rows";
 
 /** The width the sweep starts from: just under the narrowest header a host draws, which is the
  *  Inbox's reading pane at 1280 px dragged to its 30% - about 218 px of a card's header there,
@@ -35,11 +37,6 @@ export type Lines = readonly (readonly [from: number, least: number, most: numbe
 
 /** What one header draws in its place, for the reader to hold at every width. */
 export interface Drawn {
-  /** A part the header draws on a line of its own, under the copy control's line, as a selector
-   *  inside the header: a failed copy's words (`useCopyControl` in `AskHeader.tsx`). A reading
-   *  fails where no such part is drawn, where it starts above the copy control's foot, and where
-   *  any other part stands beside it. */
-  readonly alone?: string;
   /** Each field the header draws there, by name, as a selector inside the header. */
   readonly fields: Readonly<Record<string, string>>;
   /** A card's kind text where the question must fill the row below the header and the bullet
@@ -84,7 +81,9 @@ export interface FieldReading {
 /** What a header draws at one width: the reading every assertion of `ask-header-sweep.e2e.ts`
  *  and `ask-header-at-width.e2e.ts` is made on. */
 export interface Reading {
-  /** Each failure of the checks `ask-header-sweep.e2e.ts`'s head names, and of `Drawn.alone`. */
+  /** The natural whole byline run, including the widest inert badge, or null for another header. */
+  readonly byline: { readonly available: number; readonly natural: number } | null;
+  /** Each failure of the shared geometry and ordered-group checks. */
   readonly failures: readonly string[];
   /** Each field of `Drawn.fields` the header draws, by name. */
   readonly fields: Readonly<Record<string, FieldReading>>;
@@ -109,98 +108,45 @@ export function drawnField(reading: Reading, name: string): FieldReading & { rea
   return { ...field, span: field.span };
 }
 
-/** A card's ordered groups, using drawn spans and line bands rather than its layout flags.
- *  Kind/state/copy stay on the top line. The one-line asker/session group follows the kind on a
- *  shared wide line, or starts at the left edge below state/copy. Time stays on the asker's line
- *  or its single next line, with no extra group before the asker or after the time. */
-function cardGroupFailures(reading: Reading, narrow: boolean): string[] {
+/** Require ordered, uncut byline groups without inventing a maximum line count. */
+function cardGroupFailures(reading: Reading): string[] {
   const failures: string[] = [];
   const check = (holds: boolean, message: string) => {
     if (!holds) failures.push(message);
   };
-  const asked = drawnField(reading, "asked");
-  const asker = drawnField(reading, "asker");
   const named = drawnField(reading, "asker group");
+  const asked = drawnField(reading, "asked word");
   const time = drawnField(reading, "time");
-  const label = drawnField(reading, "label");
-  const copy = drawnField(reading, "copy");
-  const nameLine = firstLine(asker);
-  const timeLine = firstLine(time);
+  const tail = drawnField(reading, "time and badge");
+  if (reading.byline === null) throw new Error("the byline has no natural whole-run measurement");
+  check(firstLine(named) === 0, "the asker does not start the byline");
   for (const [name, field] of [
-    ["label", label],
-    ["copy", copy],
+    ["asker", named],
+    ["time", time],
   ] as const) {
-    check(
-      field.lines.length === 1 && firstLine(field) === 0,
-      `the ${name} is not on the first line`
-    );
-  }
-  check(copy.span.left >= label.span.right - 1, "the copy control does not follow the label");
-  check(
-    nameLine === 1 || (!narrow && nameLine === 0),
-    "the asker does not start the provenance line after kind/state/copy, or share their wide line"
-  );
-  check(
-    lastLine(asker) === nameLine && asker.textLines === 1,
-    "the asker's name wraps instead of staying on one line"
-  );
-  check(
-    firstLine(named) === nameLine && lastLine(named) === nameLine,
-    "the asker/session group does not stay on the asker's line"
-  );
-  const live = reading.fields["live link"];
-  if (live !== undefined) {
-    check(
-      firstLine(live) === nameLine && lastLine(live) === nameLine,
-      "the live link does not stay on the asker's line"
-    );
+    check(field.drawn >= field.whole - 0.5, `the ${name} is not drawn whole`);
   }
   check(
-    time.textLines === 1 &&
-      lastLine(time) === timeLine &&
-      (timeLine === nameLine || timeLine === nameLine + 1),
-    "the time is not on the asker's line or its single next line"
+    firstLine(asked) >= lastLine(named) &&
+      (firstLine(asked) > lastLine(named) || asked.span.left >= named.span.right - 1),
+    "asked precedes or overlaps the asker/session group"
   );
   check(
-    firstLine(asked) === nameLine && lastLine(asked) === timeLine,
-    "provenance draws a group before the asker or after the time"
+    firstLine(time) >= lastLine(asked) &&
+      (firstLine(time) > lastLine(asked) || time.span.left >= asked.span.right - 1),
+    "the time precedes or overlaps asked"
   );
-  check(reading.lines === timeLine + 1, "the header draws an extra group after provenance");
-  if (nameLine === 1) {
-    check(
-      named.span.top >= Math.max(label.span.bottom, copy.span.bottom) - 1,
-      "the asker stands beside the first line instead of under it"
-    );
-    check(
-      reading.row !== null && Math.abs(asked.span.left - reading.row.left) <= 1,
-      "provenance does not start at the header's left edge"
-    );
-  }
-  if (nameLine === 0) {
-    check(
-      Math.max(named.span.right, timeLine === 0 ? time.span.right : named.span.right) <=
-        label.span.left + 1,
-      "wide provenance does not precede the state/copy group"
-    );
-  }
-  if (timeLine === nameLine) {
-    check(
-      time.span.left >= named.span.right - 1,
-      "the time does not follow the asker and session controls"
-    );
-  } else {
-    check(time.span.top >= named.span.bottom - 1, "the time overlaps the asker/session group");
-    check(
-      Math.abs(time.span.left - asked.span.left) <= 1,
-      "the time's next line does not start at provenance's left edge"
-    );
-  }
+  check(time.textLines === 1, "the age splits inside itself");
+  check(
+    time.span.top >= tail.span.top - 1 && time.span.bottom <= tail.span.bottom + 1,
+    "the age leaves its time/badge group"
+  );
   return failures;
 }
 
-/** A narrow card keeps kind/state/copy first, then the asker, then at most one time line. */
+/** A narrow card retains every byline group, in the same order as a wide card. */
 export function expectNarrowCard(reading: Reading, what: string): void {
-  expect.soft(cardGroupFailures(reading, true), `${what}: the narrow header's groups`).toEqual([]);
+  expect.soft(cardGroupFailures(reading), `${what}: the narrow byline's groups`).toEqual([]);
 }
 
 /** The first and the last line of its row a field stands on. */
@@ -238,8 +184,20 @@ async function readHeader(
     (drawn.sized === undefined ? null : root.closest<HTMLElement>(drawn.sized)) ?? root;
   /** The sub-pixel slack two boxes laid side by side meet within. */
   const SLACK = 1;
+  /** The natural whole-run fit alone uses the product's rounding (`card-line-fit.ts`). */
+  const FIT_ROUNDING = 1 / 128;
   /** How much of a truncated name keeps it visible: a letter or two and the ellipsis. */
   const LEAST_TEXT = 12;
+  /** The one control a header draws at the end of its first line: the "⋯" menu wherever a place
+   *  draws one - the card's frame head, and a decision block's own header, where the design's
+   *  Part 2, 9.4 gives it the copy icon's place - else the copy control itself, which a header
+   *  with no menu still draws (`ask-body/AskHeader.tsx`). The first match in document order is
+   *  the menu's own button where there is one, since the copy control it holds stands inside
+   *  its panel. */
+  const HEADER_CONTROL = "[data-ask-more], [data-copy-ref] button";
+  /** The "⋯" menu's open panel: a layer the header draws over the page rather than a part of
+   *  its own layout (`parts`). */
+  const MENU_PANEL = "[data-ask-more-menu]";
   interface Box {
     bottom: number;
     left: number;
@@ -264,11 +222,10 @@ async function readHeader(
       : element.checkVisibility({ opacityProperty: true, visibilityProperty: true });
   const drawnAtAll = (rect: Box) => rect.right - rect.left > 0.5 && rect.bottom - rect.top > 0.5;
   // The inset a `clip-path` cuts what a box draws to, as `[top, right, bottom, left]` in px of
-  // its border box (`box`), or null where it has none. The header's clips are written as
-  // `inset()` in px (`CLIPPED_START` in `AskHeader.tsx`) or in percent of the box (the
-  // `sr-only` of a status only a screen reader reads, `inset(50%)`, which draws nothing); any
-  // other clip is refused, so a clip the reader cannot read fails the row rather than passing
-  // for no clip.
+  // its border box (`box`), or null where it has none. A clip the reader reads is written as
+  // `inset()`, in px or in percent of the box (the `sr-only` of a status only a screen reader
+  // reads, `inset(50%)`, which draws nothing); any other clip is refused, so a clip the reader
+  // cannot read fails the row rather than passing for no clip.
   const insetOf = (clip: string, box: Box): readonly [number, number, number, number] | null => {
     if (clip === "none") return null;
     const lengths = /^inset\(([^)]*)\)(?: border-box)?$/.exec(clip)?.[1]?.trim().split(/\s+/);
@@ -385,6 +342,7 @@ async function readHeader(
       if (child instanceof Text) {
         if (child.data.trim() !== "") rects.push(...textRects(child));
       } else if (child instanceof Element && shown(child)) {
+        if (child.matches(MENU_PANEL)) continue;
         if (child.matches("svg, [role='img']")) rects.push(...boxRects(child));
         else inside(child, rects);
       }
@@ -404,6 +362,13 @@ async function readHeader(
           rects: textRects(child),
         });
       } else if (child instanceof Element && shown(child)) {
+        // The "⋯" menu's open panel is none of the header's parts: it is a layer drawn over
+        // the page, standing over whatever is under it, as it stands over the card below the
+        // card's head (`inbox/AskFrameHead.tsx`'s `AskMoreMenu`; the design's Part 2, 9.4,
+        // which gives the menu the copy icon's place in a decision block's header). The
+        // header's layout is read as it is read with the menu shut, and the menu's own button
+        // is read as the header's one control (`HEADER_CONTROL`).
+        if (child.matches(MENU_PANEL)) continue;
         if (boxed(child)) {
           const rects = boxRects(child);
           inside(child, rects);
@@ -497,59 +462,27 @@ async function readHeader(
     if (row === null) {
       fail(`no row matches ${drawn.row}`);
     } else {
-      const copy = row.querySelector("[data-copy-ref] button");
-      // A part on a line of its own (`Drawn.alone`) is none of the row's: its own check below
-      // holds it, and the row's lines are the ones the place draws without it.
+      const control = row.querySelector(HEADER_CONTROL);
+      // A part placed against a frame outside the header (`placed`) is none of the row's. The
+      // "⋯" menu's open panel is no part at all (`parts`), so no line of the row is its.
       const inRow = all.filter(
         (part) =>
           row.contains(part.element) &&
+          !part.placed &&
           part.element.closest("[data-copy-ref]") === null &&
-          (drawn.alone === undefined || part.element.closest(drawn.alone) === null) &&
           part.rects.length > 0
       );
-      // The copy control holds the row's geometric first line. Grid placement can put the
-      // label above provenance even though provenance comes first in DOM order.
-      let first: Part | undefined;
-      let firstTop = Number.POSITIVE_INFINITY;
-      for (const part of inRow) {
-        const top = spanOf(part.rects).top;
-        if (top < firstTop) {
-          first = part;
-          firstTop = top;
-        }
-      }
-      const copyPart = all.find((part) => part.element === copy);
-      if (copy !== null && first !== undefined && copyPart !== undefined) {
-        if (!sameLine(spanOf(copyPart.rects), spanOf(first.rects))) {
-          fail(`the copy control is not on the line of ${first.name}`);
-        }
-      }
-      if (row.matches("[data-ask-card-end]")) {
-        const kind = row.querySelector(
-          ":scope > span:first-child > span:not([aria-hidden]):not([data-ask-card-asked])"
-        );
-        const kindRects = kind === null ? [] : drawnIn(kind);
-        if (kindRects.length > 0 && copyPart !== undefined) {
-          const kindSpan = spanOf(kindRects);
-          const copySpan = spanOf(copyPart.rects);
-          const label = row.querySelector("[data-ask-state-label]");
-          if (
-            !sameLine(kindSpan, copySpan) ||
-            kindSpan.top < copySpan.top - SLACK ||
-            kindSpan.bottom > copySpan.bottom + SLACK ||
-            kindSpan.right > (label?.getBoundingClientRect().left ?? copySpan.left) + SLACK
-          ) {
-            fail("the kind is not before state/copy on the first line");
-          }
-          const selector = drawn.fields.asker;
-          const asker = selector === undefined ? null : root.querySelector(selector);
-          const nameRects = asker === null ? [] : drawnIn(asker);
-          if (nameRects.length > 0) {
-            const nameSpan = spanOf(nameRects);
-            if (sameLine(kindSpan, nameSpan) && kindSpan.right > nameSpan.left + SLACK) {
-              fail("the wide provenance does not follow the kind");
-            }
-          }
+      // Use the geometric first line, not DOM order, for a header whose groups wrap.
+      const first = [...inRow].sort((a, b) => spanOf(a.rects).top - spanOf(b.rects).top)[0];
+      const controlPart = all.find((part) => part.element === control);
+      if (
+        drawn.lines !== undefined &&
+        control !== null &&
+        first !== undefined &&
+        controlPart !== undefined
+      ) {
+        if (!sameLine(spanOf(controlPart.rects), spanOf(first.rects))) {
+          fail(`the header's control is not on the line of ${first.name}`);
         }
       }
       for (const span of inRow.map((part) => spanOf(part.rects)).sort((a, b) => a.top - b.top)) {
@@ -569,12 +502,12 @@ async function readHeader(
           `the row draws ${lines.length} line${lines.length === 1 ? "" : "s"}, where its place draws ${band[1] === band[2] ? band[1] : `${band[1]} to ${band[2]}`}`
         );
       }
-      // A place that draws one line holds every part of the row to it, the copy control's
+      // A place that draws one line holds every part of the row to it, its one control's
       // included: each part starts above the foot of every other. The lines counted above take
       // a part centred beside two lines into both - the kind beside an asker's name whose time
       // moved under it - and count them as one.
       if (band?.[2] === 1 && lines.length === 1) {
-        const spans = [...inRow, ...(copyPart === undefined ? [] : [copyPart])]
+        const spans = [...inRow, ...(controlPart === undefined ? [] : [controlPart])]
           .filter((part) => part.rects.length > 0)
           .map((part) => spanOf(part.rects));
         const top = Math.max(...spans.map((span) => span.top));
@@ -585,26 +518,47 @@ async function readHeader(
       // The row's text runs sharing a line with its first measured run stand on that run's
       // baseline, within the slack, whatever the height of the boxes beside them. A run's
       // baseline is the foot of its text's box less its font's descent (`descentOf`), read from
-      // the font the page draws it in, so runs of two sizes are read on one measure.
-      const runs: { name: string; rect: Box; baseline: number }[] = [];
+      // the font the page draws it in. The letters of a mark are no words of the line: the
+      // card's avatar is a 20 px tile with the author's initials centred in it, and the kind's
+      // mark a 20 px square with its glyph centred in it, both of which a screen reader skips
+      // (`data-ask-avatar`, `ask-body/ask-agent.tsx`; `data-ask-glyph`,
+      // `inbox/AskFrameHead.tsx`'s `KindMark`; the design's Part 2, 9.2 rows 4 and 8).
+      //
+      // Words of one type size are held to one baseline. The design's scale puts two sizes on
+      // the head's line - the kind at 14 px, the urgency and the state at 12 px (Part 3, 15.1)
+      // - and every box of that line is centred in it (`frameHead`), so a smaller word's own
+      // baseline sits a little above a larger one's: 2 px at a 20 px default font. What a
+      // reader sees as one line of words is each size standing level with its own, and a word
+      // of a size that strays from its fellows is what this holds.
+      const runs: { name: string; rect: Box; baseline: number; size: string }[] = [];
       for (const { parent, text } of shownTexts(row)) {
-        if (parent.closest("[data-copy-ref]") !== null || placed(parent)) continue;
+        if (
+          parent.closest(`[data-copy-ref], [data-ask-avatar], [data-ask-glyph], ${MENU_PANEL}`) !==
+          null
+        ) {
+          continue;
+        }
+        if (placed(parent)) continue;
         const descent = descentOf(parent);
         const name = quoted(text.data.trim());
+        const size = getComputedStyle(parent).fontSize;
         for (const rect of textRects(text)) {
-          runs.push({ baseline: rect.bottom - descent, name, rect });
+          runs.push({ baseline: rect.bottom - descent, name, rect, size });
         }
       }
-      const anchor = runs[0];
-      if (anchor !== undefined) {
-        for (const run of runs.slice(1)) {
-          if (!sameLine(run.rect, anchor.rect)) continue;
-          const off = run.baseline - anchor.baseline;
-          if (Math.abs(off) > SLACK) {
-            fail(
-              `${run.name} stands ${Math.round(Math.abs(off))} px ${off > 0 ? "below" : "above"} the baseline of ${anchor.name}`
-            );
-          }
+      const anchors = new Map<string, (typeof runs)[number]>();
+      for (const run of runs) {
+        const anchor = anchors.get(run.size);
+        if (anchor === undefined) {
+          anchors.set(run.size, run);
+          continue;
+        }
+        if (!sameLine(run.rect, anchor.rect)) continue;
+        const off = run.baseline - anchor.baseline;
+        if (Math.abs(off) > SLACK) {
+          fail(
+            `${run.name} stands ${Math.round(Math.abs(off))} px ${off > 0 ? "below" : "above"} the baseline of ${anchor.name}`
+          );
         }
       }
       // No line of the row starts or ends on a dot, and no two dots stand side by side with
@@ -651,6 +605,85 @@ async function readHeader(
       }
     }
 
+    let byline: Reading["byline"] = null;
+    if (card) {
+      const words = root.querySelector<HTMLElement>("[data-byline-words]");
+      const run = root.querySelector<HTMLElement>("[data-byline-line]");
+      if (words === null || run === null) {
+        fail("the byline draws no words column or whole run");
+      } else {
+        const natural = run.cloneNode(true) as HTMLElement;
+        natural.setAttribute("aria-hidden", "true");
+        natural.inert = true;
+        Object.assign(natural.style, {
+          position: "absolute",
+          left: "0",
+          top: "0",
+          visibility: "hidden",
+          width: "max-content",
+          minWidth: "0",
+          maxWidth: "none",
+          flexWrap: "nowrap",
+        });
+        for (const element of natural.querySelectorAll("[id]")) element.removeAttribute("id");
+        for (const element of natural.children) {
+          if (!(element instanceof HTMLElement)) continue;
+          Object.assign(element.style, {
+            flex: "none",
+            width: "max-content",
+            minWidth: "max-content",
+            maxWidth: "none",
+            whiteSpace: "nowrap",
+          });
+        }
+        try {
+          words.append(natural);
+          byline = {
+            available: words.getBoundingClientRect().width,
+            natural: natural.getBoundingClientRect().width,
+          };
+        } finally {
+          natural.remove();
+        }
+        const bands: Box[] = [];
+        const rects = all
+          .flatMap((part) => (part.element.closest("[data-ask-avatar]") === null ? part.rects : []))
+          .sort((a, b) => a.top - b.top);
+        for (const rect of rects) {
+          const band = bands.find((band) => sameLine(rect, band));
+          if (band === undefined) bands.push({ ...rect });
+          else {
+            band.left = Math.min(band.left, rect.left);
+            band.right = Math.max(band.right, rect.right);
+            band.bottom = Math.max(band.bottom, rect.bottom);
+          }
+        }
+        lines.splice(0, lines.length, ...bands);
+        if (byline.natural <= byline.available + FIT_ROUNDING && lines.length !== 1) {
+          fail(
+            `a naturally fitting byline wraps: whole run ${byline.natural.toFixed(1)} px, room ${byline.available.toFixed(1)} px`
+          );
+        }
+        const start = words.getBoundingClientRect().left;
+        const avatar = root.querySelector("[data-ask-avatar]");
+        if (avatar !== null && Math.abs(start - head.left - 28) > SLACK) {
+          fail("the byline words do not use the avatar's 28 px indent");
+        }
+        for (const band of bands.slice(1)) {
+          if (Math.abs(band.left - start) > SLACK)
+            fail("a wrapped byline line leaves the text indent");
+        }
+        const time = root.querySelector("time");
+        const badge = root.querySelector("[data-ask-rewrite]");
+        if (
+          time !== null &&
+          badge !== null &&
+          !sameLine(time.getBoundingClientRect(), badge.getBoundingClientRect())
+        ) {
+          fail("the rewrite badge leaves the time's line");
+        }
+      }
+    }
     const fields: Record<string, FieldReading> = {};
     for (const [name, selector] of Object.entries(drawn.fields)) {
       const field = root.querySelector(selector);
@@ -680,65 +713,37 @@ async function readHeader(
       };
     }
 
-    // A part that stands on a line of its own (`Drawn.alone`): it starts under the foot of the
-    // copy control, and nothing else the header draws stands beside it.
-    if (drawn.alone !== undefined) {
-      const alone = root.querySelector(drawn.alone);
-      const own = alone === null ? [] : drawnIn(alone);
-      if (alone === null || own.length === 0) {
-        fail(`no ${drawn.alone} is drawn`);
-      } else {
-        const span = spanOf(own);
-        for (const part of all) {
-          if (alone.contains(part.element) || part.element.contains(alone)) continue;
-          if (part.rects.some((rect) => sameLine(rect, span))) {
-            fail(`${part.name} stands beside ${drawn.alone}`);
-          }
-        }
-        const copy = root.querySelector("[data-copy-ref] button");
-        if (copy !== null && span.top < copy.getBoundingClientRect().bottom - SLACK) {
-          fail(`${drawn.alone} starts above the copy control's foot`);
-        }
-      }
-    }
-
     if (drawn.kindAboveQuestion !== undefined) {
       const body = root.closest("[data-ask-body]");
-      const words = root.querySelector(":scope > [data-ask-card-words]");
-      const end = root.querySelector(":scope > [data-ask-card-end]");
-      const dot = body?.querySelector("[data-ask-bullet] > i");
-      const kind = [...(end?.querySelectorAll("span") ?? [])].find(
-        (span) => span.childElementCount === 0 && span.textContent === drawn.kindAboveQuestion
-      );
-      if (
-        !root.matches("[data-ask-card-row]") ||
-        body === null ||
-        words === null ||
-        end === null ||
-        dot == null ||
-        kind === undefined
-      ) {
-        fail("the card's first line draws no row, body, words, end, bullet or kind");
+      const words = body?.querySelector("[data-ask-question]");
+      const mark = root.querySelector("[data-ask-avatar]");
+      const named = root.querySelector("[data-ask-asker-name]");
+      if (body == null || words == null || mark === null || named === null) {
+        fail("the card draws no body, question, avatar or asker");
       } else {
-        const line = root.getBoundingClientRect().width;
-        const taken = words.getBoundingClientRect();
-        const over = end.getBoundingClientRect().bottom - taken.top;
-        if (Math.abs(taken.width - line) > 1) {
-          fail(`the words take ${Math.round(taken.width)} px of the ${Math.round(line)} px row`);
+        const column = body.getBoundingClientRect();
+        const question = words.getBoundingClientRect();
+        const byline = root.getBoundingClientRect();
+        if (Math.abs(question.width - column.width) > 1) {
+          fail(
+            `the words take ${Math.round(question.width)} px of the ${Math.round(column.width)} px body`
+          );
         }
-        if (over > 0.5) {
-          fail(`the end's foot stands ${over.toFixed(1)} px under the words' top`);
+        if (byline.bottom - question.top > 0.5) {
+          fail(
+            `the byline's foot stands ${(byline.bottom - question.top).toFixed(1)} px under the words' top`
+          );
         }
-        const bullet = dot.getBoundingClientRect();
-        const named = kind.getBoundingClientRect();
-        const off = (bullet.top + bullet.bottom - named.top - named.bottom) / 2;
-        if (Math.abs(off) > 1) {
-          fail(`the dot's centre stands ${off.toFixed(1)} px from the kind's`);
-        }
+        const avatar = mark.getBoundingClientRect();
+        const first = drawnIn(named).sort((a, b) => a.top - b.top)[0];
+        const name = first ?? named.getBoundingClientRect();
+        const off = (avatar.top + avatar.bottom - name.top - name.bottom) / 2;
+        if (Math.abs(off) > 1)
+          fail(`the avatar's centre stands ${off.toFixed(1)} px from the asker's`);
       }
     }
-
     return {
+      byline,
       failures,
       fields,
       head,
@@ -817,7 +822,7 @@ async function readHeaders(
     }
     swept.push(Math.max(widths.widest, Math.round(own)));
   }
-  const card = drawn.row === "[data-ask-card-end]";
+  const card = drawn.row === "[data-ask-byline]";
   // With no widths the header is read once, at its host's width, and its style is left alone.
   const readings = await header.evaluate(readHeader, {
     card,
@@ -825,13 +830,10 @@ async function readHeaders(
     widths: widths === null ? null : swept,
   });
   if (!card) return readings;
-  return readings.map((reading) => {
-    const band = drawn.lines?.find(([from]) => reading.width >= from);
-    return {
-      ...reading,
-      failures: [...reading.failures, ...cardGroupFailures(reading, band?.[1] === 2)],
-    };
-  });
+  return readings.map((reading) => ({
+    ...reading,
+    failures: [...reading.failures, ...cardGroupFailures(reading)],
+  }));
 }
 
 /** Reads `header` at the width its host draws it: the one reading of a host-width row. */
@@ -843,14 +845,158 @@ export async function readAtHostWidth(header: Locator, drawn: Drawn): Promise<Re
   return reading;
 }
 
+/** A word of a byline's asker name that the name's lines break inside: the word, the part of it
+ *  each line draws, in order, and whether it is an issue key. A break directly after one of the
+ *  word's own hyphens leaves a part that ends in "-", as "Overnight-dashboard-build-and-" |
+ *  "verification-runner" does. */
+export interface SplitWord {
+  readonly key: boolean;
+  readonly parts: readonly string[];
+  readonly word: string;
+}
+
+/** What `readBylineName` reads of a byline's asker name, besides what `readAtHostWidth` reads of
+ *  it: the name drawn whole, and every wrapped line of the byline at the avatar's 28 px indent,
+ *  as `ask-header-sweep.e2e.ts` holds it. */
+export interface BylineName {
+  /** Each place a line of the name breaks inside a word or inside the issue key. A word breaks
+   *  where its own text rectangles stand on more than one line, as `ask-body-today.e2e.ts`'s
+   *  `wordFaults` reads a word; the key a title ends in (`data-name-key`) breaks where its
+   *  rectangles do, as row 43 of `header-ask-card.e2e.ts` reads the Claimed by row's key. A word
+   *  that holds an issue key is named as the key, since a title can hold its key among its
+   *  words. */
+  readonly breaks: readonly string[];
+  /** Each element of the asker's box, the box included, that draws an ellipsis or clamps its
+   *  lines, as `ask-card-badge-notooltips.e2e.ts` reads who asked. */
+  readonly cut: readonly string[];
+  /** The run of the issue key the name's title ends in (`data-name-key`, which
+   *  `refs/SessionName.tsx` draws apart from the role's words): its text, trimmed, and how many
+   *  lines it stands on; null where the name draws no key run. */
+  readonly key: { readonly lines: number; readonly text: string } | null;
+  /** Each word that `breaks` names a break inside, with the part of it each line draws. */
+  readonly split: readonly SplitWord[];
+}
+
+/** Reads what the byline's asker name draws, word by word (`BylineName`). Rows 25 and 63 of
+ *  `header-ask-card.e2e.ts` hold the name to no break inside a word; `ask-card-d4.e2e.ts`'s
+ *  CR-17 lets a word wider than the line break directly after one of its own hyphens, and
+ *  records where. */
+export async function readBylineName(byline: Locator): Promise<BylineName> {
+  return byline.evaluate((root) => {
+    const asker = root.querySelector("[data-ask-asker-name]");
+    const name = asker?.querySelector("[data-agent-name]");
+    if (asker == null || name == null) {
+      return { breaks: ["the byline draws no asker's name"], cut: [], key: null, split: [] };
+    }
+    const lines = (range: Range) =>
+      new Set(
+        [...range.getClientRects()]
+          .filter((rect) => rect.width > 0)
+          .map((rect) => Math.round(rect.top))
+      ).size;
+    // The part of a word each line draws, in order: its characters grouped by the line each one
+    // stands on, so a break reads as the text before it and the text after it. A character that
+    // draws no box stays with the part before it.
+    const partsOf = (text: Node, start: number, word: string): string[] => {
+      const parts: { line: number | null; text: string }[] = [];
+      let at = start;
+      for (const character of word) {
+        const range = document.createRange();
+        range.setStart(text, at);
+        range.setEnd(text, at + character.length);
+        at += character.length;
+        const rect = [...range.getClientRects()].find((each) => each.width > 0);
+        const line = rect === undefined ? null : Math.round(rect.top);
+        const last = parts.at(-1);
+        if (last === undefined || (line !== null && last.line !== null && line !== last.line)) {
+          parts.push({ line, text: character });
+        } else {
+          last.text += character;
+          last.line ??= line;
+        }
+      }
+      return parts.map((part) => part.text);
+    };
+    const breaks: string[] = [];
+    const split: SplitWord[] = [];
+    const texts = document.createTreeWalker(name, NodeFilter.SHOW_TEXT);
+    for (let text = texts.nextNode(); text !== null; text = texts.nextNode()) {
+      for (const word of (text.textContent ?? "").matchAll(/\S+/gu)) {
+        const range = document.createRange();
+        range.setStart(text, word.index);
+        range.setEnd(text, word.index + word[0].length);
+        if (lines(range) > 1) {
+          const keyWord = /[A-Z][A-Z0-9]*-\d+/u.test(word[0]);
+          const inside = keyWord ? "the issue key" : "the word";
+          breaks.push(`inside ${inside} "${word[0]}"`);
+          split.push({ key: keyWord, parts: partsOf(text, word.index, word[0]), word: word[0] });
+        }
+      }
+    }
+    const keyRun = name.querySelector("[data-name-key]");
+    let key: { lines: number; text: string } | null = null;
+    if (keyRun !== null) {
+      const range = document.createRange();
+      range.selectNodeContents(keyRun);
+      key = { lines: lines(range), text: (keyRun.textContent ?? "").trim() };
+      if (key.lines > 1) breaks.push(`inside the key "${key.text}"`);
+    }
+    const cut: string[] = [];
+    for (const each of [asker, ...asker.querySelectorAll("*")]) {
+      const style = getComputedStyle(each);
+      const part = each === asker ? "the asker's box" : `its ${each.tagName.toLowerCase()}`;
+      const clamp = style.getPropertyValue("-webkit-line-clamp");
+      if (clamp !== "" && clamp !== "none") cut.push(`${part} clamps the name to ${clamp} lines`);
+      if (style.textOverflow === "ellipsis") cut.push(`${part} draws an ellipsis`);
+    }
+    return { breaks, cut: [...new Set(cut)], key, split };
+  });
+}
+
+/** Holds the byline's asker name in `card` to Verification v104's rule, as rows 25 and 63 read
+ *  it: the name is drawn whole and never cut, with no ellipsis and none of its text clipped by
+ *  its box; where it takes more than one line, each break falls between whole words, never
+ *  inside a word or the issue key, and each wrapped line starts at the byline's 28 px text
+ *  indent; and its link is named by the whole name, `title`. */
+export async function expectBylineNameWhole(
+  card: Locator,
+  named: string,
+  title: string
+): Promise<void> {
+  const says = (read: string) => `${named}: ${read}`;
+  const byline = card.locator("[data-ask-byline]").first();
+  const name = byline.locator("[data-agent-name]").first();
+  await expect(name, says("the name")).toBeVisible();
+  const read = await readBylineName(byline);
+  expect(
+    read.breaks,
+    says("each line of the name breaks between whole words, never inside a word or the issue key")
+  ).toEqual([]);
+  expect(read.cut, says("nothing in the asker's box draws an ellipsis or clamps it")).toEqual([]);
+  const reading = await readAtHostWidth(byline, CARD_BYLINE);
+  const asker = drawnField(reading, "asker");
+  expect(
+    asker.drawn,
+    says("the name's whole text is drawn, none of it clipped by its box")
+  ).toBeGreaterThanOrEqual(asker.whole - 0.5);
+  expect(
+    reading.failures,
+    says("the shared reader: the asker whole, each wrapped line at the 28 px indent")
+  ).toEqual([]);
+  await expect(
+    name.getByRole("link").first(),
+    says("the name's accessible name is the whole name")
+  ).toHaveAccessibleName(title);
+}
+
 /** One failure, at the width it was read at. */
 interface Failure {
   readonly message: string;
   readonly width: number;
 }
 
-/** Every failure of the checks `ask-header-sweep.e2e.ts`'s head names, and of `Drawn.alone`, in
- *  `readings`, with the width it was read at. */
+/** Every failure of the seven `ask-header-sweep.e2e.ts`'s head names in `readings`, with the
+ *  width it was read at. */
 function failuresOf(readings: readonly Reading[]): Failure[] {
   return readings.flatMap(({ failures, width }) => failures.map((message) => ({ message, width })));
 }

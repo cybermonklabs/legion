@@ -1,6 +1,6 @@
 import type { AskTurn } from "../../api/types";
 import { askTurn } from "./ask-turn";
-import { askWaitingOnPerson, type InboxListRow } from "./list-row";
+import { type InboxListRow, rowAssignee, rowAssignees } from "./list-row";
 import { isSnoozed } from "./snooze";
 
 /** Where a row sits: whose turn it is, or the Later band the reader deferred it into. */
@@ -24,20 +24,21 @@ const SECTION_TITLES: Record<InboxSection, string> = {
 };
 
 /** The viewer's own rows: asks the server says wait on their lowercase login
- *  (`askWaitingOnPerson`), and every thread row, which the route answers for the reader
- *  alone. */
+ *  (`askWaitingOnPerson`), and every thread row and answered ask, which count as the reader's own
+ *  (`rowAssignee`). */
 export function isMine(row: InboxListRow, viewer: string): boolean {
-  return row.kind === "thread" || askWaitingOnPerson(row.ask) === viewer;
+  return rowAssignee(row, viewer) === viewer;
 }
 
-/** Rows nobody waits on: asks the server resolved no person for. Who a question reaches is three
- *  steps (`coalesce(a.asked_of, i.assignee, p.default_assignee)`) and every project names a
- *  default assignee, so a list this release's server answers holds no such row; a server
- *  mid-deploy can still send one, and that is what this rule is here for. It is also what
- *  decides whether a row offers "Assign to me". A thread row is the reader's own, so nobody is
- *  never its holder. */
+/** Rows whose issue nobody holds: an ask on an issue with no assignee, whoever the question itself
+ *  waits on. Who a question reaches is three steps (`coalesce(a.asked_of, i.assignee,
+ *  p.default_assignee)`), so a project's default assignee is who an unheld issue's question
+ *  reaches, not who holds the issue. It decides whether a row offers "Assign to me" (the design's
+ *  Part 2, 9.2 row 1: "while nobody holds the issue"). A document's ask has no issue to hold, a
+ *  row read without its issue says nothing of who holds it, and a thread row is the reader's
+ *  own. */
 export function isUnassigned(row: InboxListRow): boolean {
-  return row.kind === "ask" && askWaitingOnPerson(row.ask) === null;
+  return row.kind === "ask" && row.ask.issue_key !== null && row.ask.issue?.assignee === null;
 }
 
 /** The two words the `?assignee=` vocabulary reserves beside a person's login: `unassigned`,
@@ -59,12 +60,14 @@ export function selectionKeepsThreads(selection: readonly string[], viewer: stri
 /**
  * Whether a row survives the assignee filter, the one place that decides what a filtered list
  * holds. An empty selection is the cleared filter and keeps everything; otherwise an ask is
- * kept when the person it waits on is one of the selected people, or when nobody waits on it
- * (`isUnassigned`) and `unassigned` is selected. While every project names a default assignee
+ * kept when the person it waits on is one of the selected people, or when the server resolved
+ * nobody for it and `unassigned` is selected. While every project names a default assignee
  * nothing is unheld, so `unassigned` is a selection that keeps nothing.
  *
  * A thread row is the reader's own and nobody else's, so it survives a selection naming them
- * and no other (`selectionKeepsThreads`): `unassigned` names nobody, so it drops the threads too.
+ * and no other: `unassigned` names nobody, so it drops the threads too. An answered ask is the
+ * reader's own as well, and is also kept for the person it waits on (`rowAssignees`; the panels
+ * design v5, 6.8).
  */
 export function inAssigneeFilter(
   row: InboxListRow,
@@ -73,9 +76,9 @@ export function inAssigneeFilter(
 ): boolean {
   if (row.kind === "thread") return selectionKeepsThreads(selection, viewer);
   if (selection.length === 0) return true;
-  const person = askWaitingOnPerson(row.ask);
-  if (person === null) return selection.includes(UNASSIGNED_FILTER_VALUE);
-  return selection.includes(person);
+  return rowAssignees(row, viewer).some((person) =>
+    selection.includes(person ?? UNASSIGNED_FILTER_VALUE)
+  );
 }
 
 /** Whether the list is the reader's own: the one selection whose bands, empty state and
@@ -107,10 +110,11 @@ export function sectionTitles(
  * listed it for; an ask the inbox lists without a turn belongs to no band.
  *
  * A thread row is a write nobody but the reader can deal with, so it waits on them: `human`.
- * Nothing snoozes a thread, so none of them is ever in Later.
+ * Nothing snoozes a thread, so none of them is ever in Later. An answered ask is the reader's own
+ * record, and is theirs too.
  */
 export function sectionOf(row: InboxListRow, now: number): InboxSection | undefined {
-  if (row.kind === "thread") return "human";
+  if (row.kind !== "ask") return "human";
   if (isSnoozed(row.ask, now)) return "later";
   return askTurn(row.ask.waiting_on);
 }

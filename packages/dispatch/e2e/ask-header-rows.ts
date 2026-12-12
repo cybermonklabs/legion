@@ -5,6 +5,8 @@
 // seed. A helper one of those files needs stays in that file.
 import { readFileSync } from "node:fs";
 
+import type { Locator } from "@playwright/test";
+
 import { type FakeSession, setLiveSessions } from "./agents";
 import { answerAsk, createIssue, createProject } from "./api";
 import type { Drawn, Lines } from "./ask-header-reader";
@@ -56,25 +58,37 @@ export function containerWidth(name: string, rem = DEFAULT_FONT): number {
 /** From this width a read-only decision block's header is one line, below it rows
  *  (`--container-ask-block-line`, 36rem). */
 const ASK_BLOCK_LINE = containerWidth("ask-block-line");
-/** From this width of the ask body, the time says its long form ("59 minutes ago",
- *  `Timestamp`'s `shortUnder`); below it, its short form ("59m ago"). The body is the container
- *  (`@container/ask-body` on `web/src/features/ask-body/AskBody.tsx`'s root). Below this width,
- *  provenance always starts below kind/state/copy, including before Rewrite; a decision block's
- *  card omits the kind. From this width, a card keeps the wide layout where the line holds the
- *  kind, who asked and when at its least width, the widest badge state and the label/copy group
- *  at their real sizes. Otherwise provenance starts below kind/state/copy at this width too.
- *  Wherever provenance cannot hold its parts with the widest badge, time and badge take its
- *  next line, chosen before any badge shows. A card handed no badge, an approval request's,
- *  keeps the wide layout, wrapping where it does not fit. */
+/** At 32rem of ask body the shared byline's age changes from short to long outside NoTooltips. */
 export const ASK_BODY_WIDE = 32 * DEFAULT_FONT;
+/** 20rem of ask body, a width the 20 px default font rows read just under and at
+ *  (`switchWidths` in `ask-header-sweep.e2e.ts`). No header the rows read switches at it: the
+ *  card's byline switches at `ASK_BODY_WIDE` alone, and a decision block's header at its own
+ *  container size (`ASK_BLOCK_LINE`). */
+export const ASK_BODY_STACKED = 20 * DEFAULT_FONT;
 
-/** Kind/state/copy first, then provenance on a narrow body or where the wide group cannot fit.
- *  Only time and badge may add a line after the one-line asker and its session controls.
- *  The reader checks these groups geometrically as well as counting the lines. */
-const CARD_LINES: Lines = [
-  [ASK_BODY_WIDE, 1, 3],
-  [0, 2, 3],
-];
+/** The content edge of a card on each side (the design's Part 5, 21.2 rule 1): 16 px inside its
+ *  frame on a desktop, 12 px on a phone, the same in its head and its body. */
+export const CARD_INSET = { desktop: 16, phone: 12 } as const;
+
+/** A card's ask body as the page draws it, and the width the design gives it: the card frame's
+ *  own width inside its border less the content edge on each side (`CARD_INSET`), both read
+ *  from the page. `card` is the card's frame (`[data-ask-card]`) or a host's box around it. A
+ *  body that draws narrower than its frame allows - a deeper inset, a box around it - reads
+ *  less than its designed width, and the rows that hold a host's body to a width of its own
+ *  hold it to this one. */
+export async function cardBodyWidths(
+  card: Locator,
+  inset: number
+): Promise<{ body: number; designed: number }> {
+  return card.evaluate((root, edge) => {
+    const frame = root.matches("[data-ask-card]") ? root : root.querySelector("[data-ask-card]");
+    const body = frame?.querySelector("[data-ask-body]");
+    if (frame === null || body === null || body === undefined) {
+      throw new Error("the card draws no frame with an ask body in it");
+    }
+    return { body: body.getBoundingClientRect().width, designed: frame.clientWidth - 2 * edge };
+  }, inset);
+}
 
 /** A read-only decision block's header (`BlockAskHeader`): from `ASK_BLOCK_LINE` one line, with
  *  "Answered by" on it or on the next; below, the urgency, `Decision` and the label - in two
@@ -85,35 +99,56 @@ const ANSWERED_BLOCK_LINES: Lines = [
   [0, 3, 4],
 ];
 
-/** The header's own parts on an open ask's top row, at each place a card is drawn: the
- *  header holds its line groups and the question's words under them (`[data-ask-card-row]`),
- *  its row (`Drawn.row`) the line's end, and its layout follows the ask body's width, which the
- *  sweeps size. The urgency notch, the anchor and whose turn it is stand outside it, on the card
- *  and under the words. */
-export const CARD_HEADER: Drawn = {
+/** The card's frame head, at each place a card is drawn with one: the kind with its mark, the
+ *  urgency of an open ask or the state of a settled one - the one place the card names either
+ *  (CR-1, CR-5) - and the "⋯" menu, which holds Open page and the copy control. The head reads
+ *  its own width (`@container/askhead`), so a sweep sizes the head itself. A decision block's
+ *  card draws no head: the block's own frame stands over it (`AskCard`'s `inBlock`).
+ *
+ *  The head gives no count of lines: it is a wrapping line of controls, and how many lines its
+ *  parts take is what its host draws there - the issue and Assign to me below 44rem of head
+ *  (`@max-[44rem]/askhead`), the snooze in words below 28rem - and how wide the host draws it.
+ *  The seven checks hold it at every width all the same: nothing of it overlaps, nothing
+ *  crosses its edges, its words share one baseline and no line of it starts or ends on a dot. */
+export const CARD_HEAD: Drawn = {
   fields: {
-    asked: "[data-ask-card-asked]",
-    asker: "[data-ask-card-asked] [data-ask-asker-name]",
-    "asker group": "[data-ask-card-asked] > span:last-child > :first-child",
-    copy: "[data-copy-ref] button",
-    label: "[data-ask-state-label]",
-    "live link": '[data-ask-card-asked] a[aria-label^="Open live conversation"]',
-    time: "[data-ask-card-asked] time",
+    kind: "[data-ask-kind]",
+    more: "[data-ask-more]",
+    state: "[data-ask-urgency], [data-ask-state]",
   },
-  lines: CARD_LINES,
-  row: "[data-ask-card-end]",
+  row: "[data-ask-card-head]",
+};
+
+/** The card's byline, the line above the question at every place a card is drawn, settled as
+ *  well as open (`ask-body/AskBody.tsx`'s `sourceLine`, handed to a record as well): the
+ *  asker's avatar, their name, "· asked", and the time with its rewrite badge. Its natural
+ *  whole run stays on one line when it fits; otherwise words wrap at the avatar's 28 px indent. */
+export const CARD_BYLINE: Drawn = {
+  fields: {
+    avatar: "[data-ask-avatar]",
+    asked: "[data-byline-words]",
+    asker: "[data-ask-asker-name]",
+    "asker group": "[data-ask-asker-name]",
+    time: "time",
+    "asked word": "[data-byline-asked]",
+    "time and badge": "[data-byline-time-badge]",
+  },
+  row: "[data-ask-byline]",
   sized: "[data-ask-body]",
 };
 
-/** A closed issue's answered block, whose own header draws everything. */
+/** A closed issue's answered block, whose own header draws everything. Its one control is the
+ *  "⋯" menu, which holds Copy reference and the asking session's copy handles: the design's
+ *  Part 2, 9.4 gives the menu the copy icon's own place, so the header draws no copy icon of
+ *  its own (`ask-body/AskHeader.tsx`'s `BlockAskHeader`). */
 export const ANSWERED_BLOCK: Drawn = {
   fields: {
     answered: "[data-dispatch-ask-answered]",
     asked: "[data-dispatch-ask-asked]",
     asker: "[data-dispatch-ask-asked] > [title]",
-    copy: "[data-copy-ref] button",
     decision: "strong",
     label: "[data-ask-state-label]",
+    more: "[data-ask-more]",
     time: "[data-dispatch-ask-asked] time",
     urgency: "[data-dispatch-ask-pill]",
   },

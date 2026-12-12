@@ -10,16 +10,11 @@ import {
 import { flushSync } from "react-dom";
 
 import { api, type WriteBounds } from "../../api/client";
-import { askThreadQuery, whoAmIQuery } from "../../api/queries";
+import { askThreadQuery, issueAskThreadsQuery, whoAmIQuery } from "../../api/queries";
 import type { Actor, UserState } from "../../api/types";
 import { CopyButton } from "../../components/CopyButton";
 import { pageHeaderControl, pageRowAct } from "../../theme/classes";
-import {
-  pageInkText,
-  pageLineBorder,
-  pageMutedText,
-  pageQuietText,
-} from "../../theme/shell-classes";
+import { pageInkText, pageMutedText, pageQuietText } from "../../theme/shell-classes";
 import { storedMessages } from "../agent-view/stored-messages";
 import { AskEditHistory } from "../ask-body/AskCompletionCard";
 import { AskHandOn } from "../ask-body/AskHandOn";
@@ -39,6 +34,7 @@ import {
 import { AskRecipients } from "../inbox/AskRecipients";
 import { writePin } from "../issue/pin-write";
 import { conversationItemId, isPinnedConversation, stateForIssue } from "../issue/pins";
+import { authorText, pageChrome } from "../issue/text-marks";
 import { type PressWatch, watchPresses } from "../margin/details-focus-keeper";
 import { useCommentActionQueue } from "../margin/useCommentActionQueue";
 import { type AgentPart, AgentParts, useAgentText } from "../refs/AgentName";
@@ -48,10 +44,9 @@ import { useKeyedWrite } from "../writes/useKeyedWrite";
 import { DetailsErrorLine, retryRead, useRetryHandOff } from "./details-error";
 import type { FocusedNode } from "./focused-node";
 import { recipient } from "./history-model";
-import { useMarginDrawer } from "./margin-slot";
 import { NodeReferences } from "./node-references/NodeReferences";
-import { useOutlineWriter } from "./outline-writer";
-import { authorText, PROPERTY_LABELS, pageChrome } from "./page-structure";
+import { useOutlineWriter } from "./outline-writer-context";
+import { PROPERTY_LABELS } from "./page-structure";
 import {
   ANSWER_LINES,
   CONTROL_LABELS,
@@ -114,13 +109,10 @@ export function FocusedNodeFacts({
   if (handlesOn !== undefined && handlesOn !== node.id) setHandlesOn(undefined);
   const handlesOpen = handlesOn === node.id;
   return (
-    <section
-      className={`border-b pb-2 ${pageLineBorder}`}
-      data-focused-node={node.id}
-      data-testid="focused-node-facts"
-      ref={section}
-    >
-      <h2 className={`text-sm font-semibold ${pageInkText}`} {...pageChrome}>
+    // No rule of its own under the facts: the group they stand in draws one, 16 px below this
+    // one, which read as a doubled divider (step 9's review, fix 22).
+    <section data-focused-node={node.id} data-testid="focused-node-facts" ref={section}>
+      <h2 className={`text-xs font-semibold ${pageInkText}`} {...pageChrome}>
         {PROPERTY_LABELS.focused_node}
       </h2>
       <dl className="mt-1 flex min-w-0 flex-col gap-1 text-sm">
@@ -217,10 +209,12 @@ function AskerHandles({ asker }: { asker: Actor }): ReactNode {
  * with each one's thread (`GET /api/v1/issues/{key}/asks?thread=1`, under `["asks", key,
  * "thread"]`), the thread is that read's, watched and never asked for, so it costs no request.
  * Where it does not, the thread is the question's own read (`askThreadQuery`,
- * `GET /api/v1/asks/{id}`), sent only while Details is open, and once for each question: it
+ * `GET /api/v1/asks/{id}`), sent as these facts draw the question and once for each question:
+ * the facts stand in the sidebar, which is always drawn and stands behind no panel (the
+ * design's Part 2, 11.2), so the read is the group's own cost for the row the reader is on. It
  * never goes stale on its own, and an event that changes the question reads it again
  * (`api/event-refresh.ts`). It is asked again as every read of the app is (`queryRetry`), and a
- * read that still failed is said with Retry, as Details says each of its failed reads.
+ * read that still failed is said with Retry, as the sidebar says each of its failed reads.
  */
 function AskThreadFacts({
   askId,
@@ -232,23 +226,12 @@ function AskThreadFacts({
   firstControl: () => HTMLElement | null | undefined;
   issueKey: string;
 }): ReactNode {
-  // Outside the shell no drawer holds the panel and it is always open; on the issue page it is
-  // the Details drawer, which opens shut.
-  const drawer = useMarginDrawer();
-  const open = drawer === undefined || drawer.open;
-  // The key and the read are those of `ConversationTab.tsx`'s read of the issue's questions with
-  // their threads (`["asks", key, "thread"]`): an observer that sends no read (`enabled: false`)
-  // shares that read only while the two keys are equal, and with any other key it holds nothing
-  // and every focused question reads its own thread. The factory `issueAskThreadsQuery` that the
-  // threaded asks read brings, in its `useIssueTree.ts`, takes the place of this key and this
-  // read when the second of the two changes, that read and this page, merges.
-  const threads = useQuery({
-    enabled: false,
-    queryFn: () => api.listIssueAskThreads(issueKey, "all"),
-    queryKey: ["asks", issueKey, "thread"],
-  });
+  // The read of the issue's questions with their threads (`issueAskThreadsQuery`), which today's
+  // Conversation tab and the page's cards make: an observer that sends no read (`enabled:
+  // false`) shares it, so a focused question drawn there reads no thread of its own.
+  const threads = useQuery({ ...issueAskThreadsQuery(issueKey), enabled: false });
   const held = threads.data?.find((row) => row.id === askId);
-  const own = useQuery({ ...askThreadQuery(askId), enabled: open && held === undefined });
+  const own = useQuery({ ...askThreadQuery(askId), enabled: held === undefined });
   const ask = held ?? own.data?.ask;
   const thread = held?.thread ?? own.data;
   // Retry is never disabled while it reads again, since Chromium drops the focus of a focused
@@ -275,15 +258,21 @@ function AskThreadFacts({
               earlier wording of the question takes the words' own ink, never the old application's
               link blue. `AskRecipients` draws no renderer or row chip. */}
           <AskEditHistory ask={ask} edits={thread.edits ?? []} renderText={markdownText} />
-          <AskRecipients
-            askId={ask.id}
-            claimant={thread.claimant}
-            followers={thread.followers ?? []}
-            owner={ask}
-            route={thread.route}
-            routeHolder={thread.route_holder}
-            routeStatus={thread.route_status}
-          />
+          {/* Its own room here: the heading spaces itself nowhere, since the card's box line
+              spaces its control there (`inbox/AskRecipients.tsx`). The facts draw the list open
+              under its `Reaches N` heading; only the card folds it behind that control. */}
+          <div className="mt-4">
+            <AskRecipients
+              alwaysOpen
+              askId={ask.id}
+              claimant={thread.claimant}
+              followers={thread.followers ?? []}
+              owner={ask}
+              route={thread.route}
+              routeHolder={thread.route_holder}
+              routeStatus={thread.route_status}
+            />
+          </div>
         </div>
       )}
     </>
@@ -653,17 +642,20 @@ function Fact({
 }
 
 /** The line of one fact, each fact's row of the list: a space, its name in the page's words, a
- *  space, and its value, the `dd` it is given. The line lays out with flex, which draws no
- *  whitespace text, so the spaces change nothing on screen; they keep `textContent` reading word
- *  by word (`Kind: Question Status: Open`, not `Kind:QuestionStatus:Open`), the heading's words
- *  apart from the first fact's among them. */
+ *  space, and its value, the `dd` it is given. A field is "a 12 px label, then the value as
+ *  plain 14 px text" (the design's Part 3, 15.2), so the label is 12 px and carries no colon,
+ *  as every other field of the sidebar draws one; it read as a 14 px "Issue:" and "Status:"
+ *  (the triage's item 36). The line lays out with flex, which draws no whitespace text, so the
+ *  spaces change nothing on screen; they keep `textContent` reading word by word ("Kind
+ *  Question Status Open", not "KindQuestionStatusOpen"), the heading's words apart from the
+ *  first fact's among them. */
 function FactRow({ children, label }: { children: ReactNode; label: string }): ReactNode {
   return (
     <>
       {" "}
       <div className="flex min-w-0 flex-wrap items-baseline gap-2">
-        <dt className={`font-medium ${pageQuietText}`} {...pageChrome}>
-          {label}:
+        <dt className={`text-xs font-medium ${pageQuietText}`} {...pageChrome}>
+          {label}
         </dt>{" "}
         {children}
       </div>

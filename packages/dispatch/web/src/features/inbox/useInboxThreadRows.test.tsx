@@ -76,6 +76,7 @@ function Harness({ asksOnly = false, show }: { asksOnly?: boolean; show: InboxSh
     <ul
       data-adopting={String(threads.adopting)}
       data-answered={String(threads.answered)}
+      data-failed={String(threads.failed)}
       data-ready={String(threads.ready)}
       data-refused={String(threads.refused)}
       ref={listRef}
@@ -270,7 +271,7 @@ test("a thread row whose refetch fails after its post's edit and delete reads as
     return (
       <>
         <ThreadTitles show="inbox" />
-        <ThreadTitles show="dismissed" />
+        <ThreadTitles show="done" />
       </>
     );
   }
@@ -366,6 +367,7 @@ test("a first refusal and the first rows after it adopt their readiness and refu
     await waitFor(() => expect(list).toHaveAttribute("data-adopting", "true"));
     expect(list).toHaveAttribute("data-ready", "false");
     expect(list).toHaveAttribute("data-answered", "false");
+    expect(list).toHaveAttribute("data-failed", "false");
     expect(drawn()).toEqual({ refused: "false", rows: [] });
 
     // Release outside without a click; user-event's release also clicks the common ancestor.
@@ -373,6 +375,7 @@ test("a first refusal and the first rows after it adopt their readiness and refu
     await waitFor(() => expect(list).toHaveAttribute("data-adopting", "false"));
     expect(list).toHaveAttribute("data-ready", "true");
     expect(list).toHaveAttribute("data-answered", "false");
+    expect(list).toHaveAttribute("data-failed", "true");
     expect(drawn()).toEqual({ refused: "true", rows: [] });
 
     const fresh = threads.nextRead();
@@ -387,6 +390,7 @@ test("a first refusal and the first rows after it adopt their readiness and refu
     expect(list).toHaveAttribute("data-adopting", "true");
     expect(list).toHaveAttribute("data-ready", "true");
     expect(list).toHaveAttribute("data-answered", "false");
+    expect(list).toHaveAttribute("data-failed", "true");
     expect(drawn()).toEqual({ refused: "true", rows: [] });
 
     // Release outside without a click; user-event's release also clicks the common ancestor.
@@ -395,6 +399,7 @@ test("a first refusal and the first rows after it adopt their readiness and refu
     expect(list).toHaveAttribute("data-adopting", "false");
     expect(list).toHaveAttribute("data-ready", "true");
     expect(list).toHaveAttribute("data-answered", "true");
+    expect(list).toHaveAttribute("data-failed", "false");
   } finally {
     view.unmount();
     threads.restore();

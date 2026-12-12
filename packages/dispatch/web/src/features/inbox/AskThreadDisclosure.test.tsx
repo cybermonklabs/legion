@@ -382,3 +382,44 @@ test("a quiet recovered quote holds only its turn list through intake", async ()
     frames.restore();
   }
 });
+
+test("a quiet recovered quote keeps focus outside its card inside the same turn", async () => {
+  const pending = await deferredQuote();
+  const frames = framesByHand();
+  try {
+    await pending.start();
+    const sibling = pending.view.getByRole("button", { name: "Turn action" });
+    const card = pending.retry.closest("[data-ask-card]");
+    const turn = pending.retry.closest("[data-turn]");
+    const region = turn?.parentElement;
+    if (card == null || turn == null || region == null) {
+      throw new Error("the recovering card has no enclosing turn list");
+    }
+    expect(turn, "SETUP: the sibling control stays inside the same turn").toContainElement(sibling);
+    expect(
+      card,
+      "SETUP: the sibling control stays outside the recovering card"
+    ).not.toContainElement(sibling);
+    act(() => sibling.focus());
+    expect(document.activeElement, "SETUP: code moves focus without a reader act").toBe(sibling);
+    const before = region.style.getPropertyValue("overflow-anchor");
+    await pending.recover();
+    expect(document.activeElement, "quiet intake must not take focus from the sibling").toBe(
+      sibling
+    );
+    expect(
+      region.style.getPropertyValue("overflow-anchor"),
+      "quiet intake still holds the enclosing turn list"
+    ).toBe("none");
+    await frames.run();
+    expect(region.style.getPropertyValue("overflow-anchor")).toBe("none");
+    await frames.run();
+    expect(region.style.getPropertyValue("overflow-anchor")).toBe(before);
+    expect(document.activeElement, "releasing the list's anchoring keeps sibling focus").toBe(
+      sibling
+    );
+  } finally {
+    act(cleanup);
+    frames.restore();
+  }
+});

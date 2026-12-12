@@ -41,11 +41,7 @@ export function ShellNavigationButton({ className }: { className: string }): Rea
       type="button"
     >
       <span>
-        <svg
-          aria-hidden="true"
-          className="inline-block size-[1em] align-middle"
-          viewBox="0 0 16 16"
-        >
+        <svg aria-hidden="true" className="inline-block size-4 align-middle" viewBox="0 0 16 16">
           <path
             d="M2.5 4h11M2.5 8h11M2.5 12h11"
             fill="none"

@@ -29,6 +29,7 @@ import { describeFocus, frameAndTask, holdsFocus } from "./focus";
 import { inboxList, inboxPane } from "./inbox-pane";
 import { agentRowId, seedAgentThread } from "./inbox-threads";
 import { answerTo, keyedWrite, pendingWrites } from "./keyed-writes";
+import { PHONE_LAYOUT_WIDTH } from "./reading-pane";
 import { holdPosts } from "./sends";
 import { sessionIds } from "./session-ids";
 import { INBOX_TOP, readBar, resetScroll, topOf } from "./table-controls";
@@ -829,8 +830,10 @@ test("Send is held until the answer and Done returns the focus", async ({ browse
   const alice = await asUser(browser, "alice");
   try {
     const page = await alice.newPage();
-    // Below the reading column's width, where `j` puts the focus on the row it moves to.
-    await page.setViewportSize({ height: 800, width: 1024 });
+    // Below the reading column's width, where `j` puts the focus on the row it moves to. This
+    // part draws that column from 1024 px (`SPLIT_WIDTH`, `e2e/reading-pane.ts`), so the row
+    // runs at the phone layout's widest window.
+    await page.setViewportSize({ height: 800, width: PHONE_LAYOUT_WIDTH });
     await page.goto("/");
     const rows = inboxList(page).locator("[data-inbox-row]");
     await expect(rows).toHaveCount(2);

@@ -1,11 +1,11 @@
-import { useEffect, useMemo, useRef } from "react";
+import { useEffect, useMemo } from "react";
 
 import { primarySpec } from "../../api/issue-cache";
 import type { IssueDetails } from "../../api/types";
+import { pageChrome } from "../issue/text-marks";
 import { parseIssuePath } from "../refs/page-routes";
 import { issueAddress } from "./issue-address";
 import { type MarginDrawerPage, useMarginDrawer } from "./margin-slot";
-import { pageChrome } from "./page-structure";
 import { CONTROL_LABELS } from "./page-words";
 
 /**
@@ -22,15 +22,9 @@ import { CONTROL_LABELS } from "./page-words";
 export function useDrawerPage(issue: IssueDetails | undefined): void {
   const setPage = useMarginDrawer()?.setPage;
   const specSlug = primarySpec(issue)?.slug;
-  // One-open request set by the Details control (`IssueIdentityRow.tsx`) right before it opens
-  // the drawer, read and cleared once by `DetailsDrawer` (`Margin.tsx`).
-  const leaveFocus = useRef(false);
   const page = useMemo<MarginDrawerPage>(
     () => ({
       chrome: pageChrome,
-      leaveFocusOnNextOpen: () => {
-        leaveFocus.current = true;
-      },
       routeItem: ({ hash, pathname, search }) => {
         const route = parseIssuePath(pathname, search);
         if (route === undefined) return undefined;
@@ -38,11 +32,6 @@ export function useDrawerPage(issue: IssueDetails | undefined): void {
         return address.target?.kind === "item"
           ? { besideDocument: address.documentItem !== undefined, id: address.target.id }
           : undefined;
-      },
-      takesLeaveFocus: () => {
-        const asked = leaveFocus.current;
-        leaveFocus.current = false;
-        return asked;
       },
       words: { close: CONTROL_LABELS.close, details: CONTROL_LABELS.details },
     }),

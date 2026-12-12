@@ -6,7 +6,7 @@ import { rumTracking } from "./rum";
 const SUBMIT_BUTTON = "button[data-timing-submit]";
 
 /** Take the native event only if its form or marked button acts in the same task. */
-export function usePressCapture(enabled = true) {
+export function usePressCapture(enabled = true, formId?: string) {
   const press = useRef<Event | undefined>(undefined);
   const remember = (event: Event) => {
     if (!enabled || !event.isTrusted || !rumTracking()) return;
@@ -15,16 +15,19 @@ export function usePressCapture(enabled = true) {
       if (press.current === event) press.current = undefined;
     }, 0);
   };
+  const owns = (form: HTMLFormElement | null, host: HTMLElement): boolean =>
+    form !== null &&
+    (form === host || (formId !== undefined && form.id === formId && host.contains(form)));
   return {
-    onClickCapture(event: MouseEvent<HTMLFormElement>) {
+    onClickCapture(event: MouseEvent<HTMLElement>) {
       if (event.defaultPrevented || !(event.target instanceof Element)) return;
       const button = event.target.closest<HTMLButtonElement>(SUBMIT_BUTTON);
-      if (button?.form !== event.currentTarget) return;
+      if (button === null || !owns(button.form, event.currentTarget)) return;
       // Enter can produce a click on the submit button. Keep the initiating key's timestamp.
       if (event.detail === 0 && (event.shiftKey || press.current?.type === "keydown")) return;
       remember(event.nativeEvent);
     },
-    onKeyDownCapture(event: KeyboardEvent<HTMLFormElement>) {
+    onKeyDownCapture(event: KeyboardEvent<HTMLElement>) {
       if (
         event.defaultPrevented ||
         event.key !== "Enter" ||
@@ -37,7 +40,7 @@ export function usePressCapture(enabled = true) {
         (target instanceof HTMLTextAreaElement ||
           target instanceof HTMLInputElement ||
           (target instanceof HTMLButtonElement && target.matches(SUBMIT_BUTTON))) &&
-        target.form === event.currentTarget
+        owns(target.form, event.currentTarget)
       ) {
         remember(event.nativeEvent);
       }

@@ -12,7 +12,8 @@ import {
   useCurrentPoint,
 } from "./current-point";
 import type { TreeNode } from "./issue-tree";
-import { type OutlineWriter, OutlineWriterProvider, useOutlineWriter } from "./outline-writer";
+import { OutlineWriterProvider } from "./outline-writer";
+import { type OutlineWriter, useOutlineWriter } from "./outline-writer-context";
 import type { NodeType } from "./page-words";
 import { NARROW_LEVELS, NOTHING_OPENED, type OpenedBranches, treeRows } from "./tree-fold";
 

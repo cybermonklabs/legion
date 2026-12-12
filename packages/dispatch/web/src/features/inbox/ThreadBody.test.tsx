@@ -1,4 +1,4 @@
-import { afterEach, beforeAll, test as bunTest, expect, spyOn } from "bun:test";
+import { afterEach, beforeAll, beforeEach, test as bunTest, expect, spyOn } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -40,11 +40,23 @@ beforeAll(async () => {
 /** Every API mock a test installed, restored after it. */
 const restores: { mockRestore: () => void }[] = [];
 
+/** Where the page stood as each row began, which `afterEach` puts back. A thread opened at its
+ *  first unread message is placed in each box that scrolls it, the page last (`placeInView`), and
+ *  happy-dom keeps whatever offset the page is asked for, where a browser holds a page no taller
+ *  than its window at 0: left there, the page stands scrolled for every later file in the
+ *  process, and a row there that reads the page's offset reads this file's. */
+let pageTop = 0;
+
+beforeEach(() => {
+  pageTop = window.scrollY;
+});
+
 afterEach(() => {
   for (const mock of restores.splice(0)) {
     mock.mockRestore();
   }
   window.localStorage.clear();
+  window.scrollTo({ top: pageTop });
 });
 
 /**
@@ -294,7 +306,9 @@ test("an Agent row's card draws the message, the session's reply and the compose
   ]);
   expect(turns[0]?.hasAttribute("data-inbox-thread-unread")).toBe(false);
   expect(turns[1]?.hasAttribute("data-inbox-thread-unread")).toBe(true);
-  expect(within(turns[1] as HTMLElement).getByText("New")).toBeTruthy();
+  // Unread is the blue dot the design gives every thread, not a filled "NEW" chip (the
+  // design's Part 2, 9.2 row 8; step 9's review, fix 5).
+  expect(within(turns[1] as HTMLElement).getByLabelText("Unread")).toBeTruthy();
   await waitFor(() => expect(body.querySelector("[data-inbox-agent-composer]")).not.toBeNull());
 });
 
@@ -447,7 +461,7 @@ test("a comment thread's card draws the quote it is anchored to and the thread w
  *  the time, on one line. */
 function turnHeads(body: HTMLElement): string[] {
   return [...body.querySelectorAll("[data-inbox-thread-turn]")].map(
-    (turn) => turn.querySelector("p > span")?.textContent ?? ""
+    (turn) => turn.querySelector("[data-reply-byline]")?.textContent ?? ""
   );
 }
 
@@ -525,27 +539,33 @@ test("a comment thread on a project document heads each turn with the document's
 });
 
 test("an Agent thread heads each turn with the author and the time, and names nothing it is on", async () => {
+  const first = message("message-1", "Have a look at the build");
+  const reply = message("reply-1", "Looked at it.", {
+    author: { id: "planner", kind: "session" },
+    created_at: "2026-10-12T01:00:00Z",
+    in_reply_to: "message-1",
+  });
   spy("listAgents", [session]);
-  spy("listAgentMessages", [
-    {
-      message: message("message-1", "Have a look at the build"),
-      replies: [
-        message("reply-1", "Looked at it.", {
-          author: { id: "planner", kind: "session" },
-          created_at: "2026-10-12T01:00:00Z",
-          in_reply_to: "message-1",
-        }),
-      ],
-    } satisfies MessageRead,
-  ]);
+  spy("listAgentMessages", [{ message: first, replies: [reply] } satisfies MessageRead]);
   renderCard(plannerAgentRow());
 
   const body = await screen.findByTestId("inbox-thread-agent");
-  await waitFor(() => expect(turnHeads(body)).toHaveLength(2));
-  expect(turnHeads(body)).toEqual([
-    expect.stringMatching(/^alice · \S/),
-    expect.stringMatching(/^Planner · \S/),
-  ]);
+  await waitFor(() => {
+    const turns = [...body.querySelectorAll<HTMLElement>("[data-inbox-thread-turn]")];
+    expect(turns.map((turn) => turn.getAttribute("data-inbox-thread-turn"))).toEqual([
+      first.id,
+      reply.id,
+    ]);
+    for (const [index, expected] of [
+      { author: /^alice(?:\s|$)/, at: first.created_at },
+      { author: /^Planner(?:\s|$)/, at: reply.created_at },
+    ].entries()) {
+      const head = turns[index]?.querySelector<HTMLElement>("[data-reply-byline]");
+      expect(head).toHaveTextContent(expected.author);
+      expect(head?.querySelector("time")).toHaveAttribute("datetime", expected.at);
+      expect(head?.querySelector('a[href^="/issues/"], a[href^="/projects/"]')).toBeNull();
+    }
+  });
 });
 
 /** The answered ask on CORE-1 an Inbox thread is on, with bob's reply in its thread. */
@@ -559,10 +579,12 @@ function askWithReply() {
   return { ask, read: { ...askRead(ask), replies: [reply] } };
 }
 
-/** The head of the one reply `container`'s ask thread draws: its last line, under the body. */
+/** The head of the one reply `container`'s ask thread draws: its first line, over the body (the
+ *  design's Part 2, 9.2 row 8), whose words - the author, what the thread is on and the time -
+ *  stand in one span after the author's avatar and the unread mark. */
 async function replyHead(container: HTMLElement): Promise<HTMLElement> {
   return await waitFor(() => {
-    const head = container.querySelector<HTMLElement>("[data-reply] > p:last-child");
+    const head = container.querySelector<HTMLElement>("[data-reply] [data-reply-byline]");
     if (head === null) throw new Error("the thread drew no reply");
     return head;
   });
@@ -571,6 +593,8 @@ async function replyHead(container: HTMLElement): Promise<HTMLElement> {
 test("an ask's reply in an Inbox thread heads its line with the author, on, the issue's key and the time", async () => {
   const { ask, read } = askWithReply();
   spy("getAsk", read);
+  // This part's card draws the issue as one unit in its head (`AskFrameHead`), which reads it.
+  spy("getIssue", { closed_at: null } as unknown as IssueDetails);
   spy("getIssueSubscribers", []);
   renderCard(commentRow({ kind: "ask", ref: `/issues/CORE-1?ask=${ask.id}`, thread_id: ask.id }));
 

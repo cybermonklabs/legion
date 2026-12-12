@@ -121,8 +121,9 @@ async function expectNewPageAlone(page: Page, issue: Seeded): Promise<void> {
   // nothing waits on the reader, and each other slot drawn so far adds no text or control. The box
   // at the foot (`[data-testid="issue-composer"]`) and the read mark at the outline's end
   // (`[data-outline-end]`) are left out of both counts, as a filled slot is.
-  const footSlot = '[data-testid="issue-composer"], [data-outline-end]';
-  const filled = `[data-issue-header], [data-filter-row], [data-dashboard], [data-testid="issue-contents"], [data-spec-body], ${footSlot}`;
+  const footSlot = '[data-testid="issue-composer"], [data-outline-end], [data-issue-references]';
+  const sidebarSlot = "[data-issue-sidebar-slot]";
+  const filled = `[data-issue-header], [data-filter-row], [data-dashboard], [data-testid="issue-contents"], [data-spec-body], ${sidebarSlot}, ${footSlot}`;
   const header = newPage.locator("[data-issue-header]");
   const row = newPage.locator("[data-filter-row]");
   const dashboard = newPage.locator("[data-dashboard]");
@@ -145,7 +146,7 @@ async function expectNewPageAlone(page: Page, issue: Seeded): Promise<void> {
         }, filled),
       {
         message:
-          "the new page draws text outside its header, its view row, Dashboard, the Contents pane, the Spec view and its foot",
+          "the new page draws text outside its header, its view row, Dashboard, the Contents pane, the Spec view, the sidebar and its foot",
       }
     )
     .toBe("");
@@ -157,7 +158,7 @@ async function expectNewPageAlone(page: Page, issue: Seeded): Promise<void> {
         (found, parts) => found.filter((control) => control.closest(parts) === null).length,
         filled
       ),
-    "the new page draws a control outside its header, its view row, Dashboard, the Contents pane, the Spec view and its foot"
+    "the new page draws a control outside its header, its view row, Dashboard, the Contents pane, the Spec view, the sidebar and its foot"
   ).toBe(0);
 }
 

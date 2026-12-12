@@ -6,6 +6,28 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
+// MyReplyReply is the newest write someone else made in a thread on the Replies page: a reply (a
+// comment or a message), or the ask's answer, whose ID is the ask's, whose author is the answerer
+// and whose first line is the answer's options and text. DeletedAt and DeletedBy mark a reply
+// its author deleted, whose FirstLine is then empty.
+type MyReplyReply struct {
+	ID        string      `json:"id"`
+	Kind      string      `json:"kind"`
+	Author    model.Actor `json:"author"`
+	FirstLine string      `json:"first_line"`
+	// FirstLineTree is FirstLine read as the document a reader is shown, present only for a
+	// caller that sent `Dispatch-Trees: 1` and only where FirstLine holds a line: a reply's in the
+	// body mode its comment or message is read in, an answer's in the latest mode its ask is read
+	// in. The Inbox draws the line through the one renderer every body is drawn with, so without
+	// the tree beside it the browser would parse the line itself
+	// (web/src/features/inbox/RowParts.tsx). It stands here for the reason SubjectTree stands on
+	// MyReplyRow: no event payload carries a reply row.
+	FirstLineTree DisplayTree  `json:"first_line_tree,omitempty"`
+	CreatedAt     time.Time    `json:"created_at"`
+	DeletedAt     *time.Time   `json:"deleted_at,omitempty"`
+	DeletedBy     *model.Actor `json:"deleted_by,omitempty"`
+}
+
 // MyReplyRow is one thread the caller is reading in the Inbox: a Reply row - an ask's thread, a
 // comment thread by its root, or an issue message thread by its root, which somebody else has
 // written in - or an Agent row, one of the caller's one-off messages to an agent session with a
@@ -48,9 +70,9 @@ type MyReplyRow struct {
 	// DeletedAt and DeletedBy mark a thread whose root post its author deleted: Subject is then
 	// empty, and the row says that the post is deleted rather than showing an empty line. An
 	// ask's thread has no such root and never carries them.
-	DeletedAt *time.Time         `json:"deleted_at,omitempty"`
-	DeletedBy *model.Actor       `json:"deleted_by,omitempty"`
-	Reply     model.MyReplyReply `json:"reply"`
+	DeletedAt *time.Time   `json:"deleted_at,omitempty"`
+	DeletedBy *model.Actor `json:"deleted_by,omitempty"`
+	Reply     MyReplyReply `json:"reply"`
 	// RootAuthor is the actor who wrote the thread's root, in the shape of Reply.Author and as it
 	// is stored: an ask's asker, a comment thread's root comment's author or a message thread's
 	// root message's author, so a root the Legion daemon wrote reads as its session,

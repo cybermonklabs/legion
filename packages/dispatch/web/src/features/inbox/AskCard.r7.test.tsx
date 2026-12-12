@@ -5,6 +5,7 @@ import userEvent, { type UserEvent } from "@testing-library/user-event";
 
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { answerAskAnswers, answerIssueComments } from "../../__tests__/send-answers";
+import { splitControl } from "../../__tests__/split-action";
 import { api } from "../../api/client";
 import type {
   AnswerAskInput,
@@ -13,19 +14,23 @@ import type {
   CreateCommentInput,
   TextRewrite,
 } from "../../api/types";
-import { DashboardAskBody } from "../dashboard/DashboardAskBody";
+import { AskBody } from "../ask-body/AskBody";
+import { markdownText } from "../ask-body/ask-text";
+import { getAskThread, rewriteAsk } from "../ask-body/ask-writes";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { KeymapProvider } from "../shell/KeymapProvider";
 import { appKeymap } from "../shell/keymap";
-import { quotableSelection } from "../threads/quote-reply";
+import { quotableSelection, quoteSelection } from "../threads/quote-reply";
 import { AskCard } from "./AskCard";
 import { answeredAsk, installAskCardApiMocks, renderCard, thread } from "./ask-card-fixture";
 import { selectWordsOf } from "./inbox-fixture";
+import { ApprovalLines } from "./ReadingPaneHead";
+import { useAskAnswerForm } from "./useAskAnswerForm";
 
 // The ask card's controls and layout: one split button whose menu holds the card's other
 // actions in three groups with their keys, the rewrite's one badge, whose turn it is only where
-// it is not the reader's, the line that names who handed the question on, and no urgency or
-// Asked-of label.
+// it is not the reader's, the handed-on attribution, the reviewed frame urgency and the explicit
+// Decline control, with no obsolete Asked-of label.
 
 installAskCardApiMocks();
 // The card draws a question's text and its options through the Markdown engine, a module loaded
@@ -93,6 +98,15 @@ function keyedCard(ask: Ask) {
 /** The card drawn for the ask `id`, `openAsk`'s by default. */
 function card(id = "ask-1") {
   return within(screen.getByTestId(`ask-${id}`));
+}
+
+/** The words of the card's status regions but the head's copy status ("Reference copy status",
+ *  `AskFrameHead`), which the card draws at all times to say what `y` copied. */
+function rewriteStatuses(id = "ask-1"): string[] {
+  return card(id)
+    .queryAllByRole("status")
+    .filter((node) => node.getAttribute("aria-label") !== "Reference copy status")
+    .map((node) => node.textContent ?? "");
 }
 
 /** Opens the card's menu and answers its groups: each the labels and keys of its items. */
@@ -331,33 +345,104 @@ test("selecting words in an anchored ask's quote keeps ask-card Define inactive 
   }
 });
 
-test("an approval request's menu is shorter: it is not rewritten and cannot be declined, and its action asks back", async () => {
+// A settled ask's record quotes into its thread's reply box, and the approval state its host draws
+// in the record (the Inbox's `ApprovalLines`) is the host's chrome, not the ask's words: a drag
+// across the question and the options quotes their words alone. The ask's own words say "Not
+// requested" as the host's state does, and the quote keeps every one of them.
+test("a drag across a settled ask's question and options quotes their words into the reply box, and not the host's approval state", async () => {
+  const ask = answeredAsk({
+    answer: { at: "2026-10-08T01:00:00Z", selected: ["Not requested"], text: null, user: "alice" },
+    options: [{ label: "Not requested" }, { label: "Request approval now" }],
+    question: "Should the spec stay Not requested until the audit lands?",
+  });
+  const { view } = renderCard(
+    <AskCard
+      approvalState={<ApprovalLines gate={[{ approval: null, artifact_id: null }]} />}
+      ask={ask}
+      initialThread={thread(ask)}
+    />
+  );
+  try {
+    const reply = await screen.findByRole<HTMLTextAreaElement>("textbox", { name: "Reply" });
+    const hostState = card().getByRole("list", { name: "Approvals" });
+    expect(hostState.textContent).toBe("Not requested");
+    // The reader's drag: from the question's first word to the last option's last, across the
+    // host's state between them.
+    const lastWords = "Request approval now";
+    const first = (await card().findByText(ask.question)).firstChild;
+    const last = (await card().findByText(lastWords)).firstChild;
+    if (first === null || last === null) throw new Error("the record drew no words");
+    const range = document.createRange();
+    range.setStart(first, 0);
+    range.setEnd(last, lastWords.length);
+    expect(range.intersectsNode(hostState)).toBe(true);
+    window.getSelection()?.removeAllRanges();
+    window.getSelection()?.addRange(range);
+    let quoted = false;
+    act(() => {
+      quoted = quoteSelection();
+    });
+    expect(quoted).toBe(true);
+    const quote =
+      "> Should the spec stay Not requested until the audit lands?\n>\n" +
+      "> Not requested\n>\n" +
+      "> Request approval now\n\n";
+    await waitFor(() => expect(reply.value).toBe(quote));
+  } finally {
+    view.unmount();
+    window.getSelection()?.removeAllRanges();
+  }
+});
+
+// An approval request is answered by the card's own Approve and Request changes, so its split
+// button draws no action, and so no action that asks back: its menu keeps Ask back, which sends
+// the box as a question back on the request, never an answer that approves it.
+test("an approval request's menu is shorter: it is not rewritten and cannot be declined, and it holds Ask back, which sends a question back", async () => {
   const user = userEvent.setup();
+  const posted = answerIssueComments().mockImplementation(
+    () => Promise.withResolvers<Comment>().promise
+  );
+  const answered = answerAskAnswers();
   const { view } = renderCard(keyedCard(approvalAsk()));
   try {
-    await screen.findByRole("radio", { name: "Approve" });
-    expect(card().getByRole("button", { name: "Ask back" })).toBeTruthy();
+    await screen.findByRole("button", { name: "Approve" });
+    expect(card().queryByRole("radio", { name: "Approve" })).toBe(null);
+    expect(splitControl(view.container).querySelector("[data-ask-action]")).toBe(null);
     expect(await menuGroups(user)).toEqual([
-      [{ key: "a", label: "Hand this question to…" }],
+      [
+        { key: "b", label: "Ask back" },
+        { key: "a", label: "Hand this question to…" },
+      ],
       [{ key: "d", label: "Define selected words" }],
     ]);
+    await user.keyboard("{Escape}");
+
+    await user.click(card().getByLabelText("Note (optional)"));
+    await user.paste("Which version should I read?");
+    await user.click(screen.getByRole("button", { name: "More actions" }));
+    await user.click(await screen.findByRole("menuitem", { name: "Ask back" }));
+    await waitFor(() => expect(posted).toHaveBeenCalledTimes(1));
+    expect(posted.mock.calls[0]?.[1]).toEqual({
+      ask_id: "ask-1",
+      body: "Which version should I read?",
+    });
+    expect(answered).not.toHaveBeenCalled();
   } finally {
     view.unmount();
   }
 });
 
-test("the card draws no urgency label, no Asked-of label and no Decline button of its own", async () => {
+test("the card names urgency in its frame, keeps explicit Decline and draws no Asked-of or own-turn label", async () => {
   const { view } = renderCard(
     keyedCard(openAsk({ asked_of: "alice", waiting_on_person: "alice" }))
   );
   try {
     await card().findByRole("radio", { name: /^Ship/ });
-    // The card's edge and its name keep the urgency (a decision block's header names it in
-    // words, `AskBlockCard.test.tsx`).
+    // The frame names urgency visibly and accessibly, without restoring the removed notch.
     expect(screen.getByRole("article", { name: "Urgency: Blocking" })).toBeTruthy();
-    expect(card().queryByText(/^blocking$/i)).not.toBeInTheDocument();
+    expect(card().getByText("Blocking", { exact: true })).toBeInTheDocument();
     expect(card().queryByText(/Asked of/)).not.toBeInTheDocument();
-    expect(card().queryByRole("button", { name: "Decline to answer" })).not.toBeInTheDocument();
+    expect(card().getByRole("button", { name: "Decline to answer" })).toBeInTheDocument();
     // The reader's own question is waiting on them wherever it is drawn, so the card says
     // nothing of whose turn it is.
     expect(card().queryByText(/Waiting on/)).not.toBeInTheDocument();
@@ -409,7 +494,7 @@ test("Rewrite reads Rewriting… at once, then Rewritten, and the badge or w sho
     await user.click(screen.getByRole("button", { name: "More actions" }));
     await user.click(await screen.findByRole("menuitem", { name: "Rewrite" }));
     expect(rewriteAsk).toHaveBeenCalledWith(ask.id, keyedAttempt);
-    expect((await card().findByRole("status")).textContent).toBe("Rewriting…");
+    await waitFor(() => expect(rewriteStatuses()).toEqual(["Rewriting…"]));
 
     // The rewrite's `ask.edited` refreshes the ask's read, which carries the rewrite in place.
     rerender(
@@ -457,7 +542,7 @@ test("a read that carries a running rewrite shows Rewriting…", async () => {
   const rewriteAsk = spyOn(api, "rewriteAsk");
   const { rerender, view } = renderCard(keyedCard(ask));
   try {
-    expect((await card().findByRole("status")).textContent).toBe("Rewriting…");
+    await waitFor(() => expect(rewriteStatuses()).toEqual(["Rewriting…"]));
     await user.click(screen.getByRole("button", { name: "More actions" }));
     const rewrite = await screen.findByRole("menuitem", { name: "Rewrite" });
     expect(rewrite).toHaveAttribute("aria-disabled", "true");
@@ -477,7 +562,7 @@ test("a read that carries a running rewrite shows Rewriting…", async () => {
       })
     );
     expect(await card().findByRole("button", { name: "Rewritten" })).toBeTruthy();
-    expect(card().queryByRole("status")).not.toBeInTheDocument();
+    expect(rewriteStatuses()).toEqual([]);
   } finally {
     view.unmount();
     rewriteAsk.mockRestore();
@@ -510,7 +595,7 @@ test("a failed rewrite reads Rewrite failed, its reason only in the tooltip, and
     act(() => card().getByRole("radio", { name: /^Ship/ }).focus());
     await user.keyboard("r");
     await waitFor(() => expect(rewriteAsk).toHaveBeenCalledWith(ask.id, keyedAttempt));
-    expect((await card().findByRole("status")).textContent).toBe("Rewriting…");
+    await waitFor(() => expect(rewriteStatuses()).toEqual(["Rewriting…"]));
   } finally {
     view.unmount();
     rewriteAsk.mockRestore();
@@ -543,16 +628,16 @@ test("the card drawn for the next ask shows nothing of a Rewrite of the one befo
     await card().findByRole("radio", { name: /^Ship/ });
     await user.click(screen.getByRole("button", { name: "More actions" }));
     await user.click(await screen.findByRole("menuitem", { name: "Rewrite" }));
-    expect((await card().findByRole("status")).textContent).toBe("Rewriting…");
+    await waitFor(() => expect(rewriteStatuses()).toEqual(["Rewriting…"]));
 
     rerender(keyedCard(next));
-    expect(card(next.id).queryByRole("status")).not.toBeInTheDocument();
+    expect(rewriteStatuses(next.id)).toEqual([]);
     await user.click(screen.getByRole("button", { name: "More actions" }));
     const rewrite = await screen.findByRole("menuitem", { name: "Rewrite" });
     expect(rewrite).not.toHaveAttribute("aria-disabled", "true");
     await user.click(rewrite);
     await waitFor(() => expect(rewriteAsk).toHaveBeenLastCalledWith(next.id, keyedAttempt));
-    expect((await card(next.id).findByRole("status")).textContent).toBe("Rewriting…");
+    await waitFor(() => expect(rewriteStatuses(next.id)).toEqual(["Rewriting…"]));
   } finally {
     view.unmount();
     rewriteAsk.mockRestore();
@@ -616,12 +701,33 @@ test("a press on the card's own text puts the card in hand, and Enter then puts 
   }
 });
 
+/** The still-supported direct-body contract, without resurrecting a deleted Dashboard wrapper. */
+function DirectBody({ ask }: { ask: Ask }) {
+  const form = useAskAnswerForm({
+    ask,
+    getAskThread,
+    readThread: false,
+  });
+  return (
+    <AskBody
+      agentNames="live"
+      ask={ask}
+      documentLink
+      form={form}
+      frame="card"
+      kindWords
+      renderText={markdownText}
+      rewrite={rewriteAsk}
+    />
+  );
+}
+
 test("an ask body with no card around it is in hand the same way, and Enter puts the cursor in its answer box", async () => {
   const user = userEvent.setup();
   const ask = openAsk();
   const { view } = renderCard(
     <KeymapProvider>
-      <DashboardAskBody ask={ask} />
+      <DirectBody ask={ask} />
     </KeymapProvider>
   );
   try {

@@ -9,12 +9,11 @@ import { focusIsLoose, watchFocusLeaving } from "../shell/roving";
 /**
  * Dispatch's refusal of a person's Approve for the form of The Spec (`SPEC_FORM`), kept by the
  * approval request it refused, under the request's own key (`requestRefusalKey`, its ask). The
- * header (`ApprovalChip`) of each document awaiting an answer to that request, the reading
- * column's approval controls (`inbox/ApprovalRequestReview.tsx`), and each ask body's answer form
- * (`inbox/useAskAnswerForm.ts`) keep and read refusals there. The reading column shows the
- * refusal only if its header chip reads a different key. An ask body has two hosts: an ask's
- * card (`inbox/AskCard.tsx`) and Dashboard's tab (`dashboard/DashboardAskBody.tsx`). So a refusal
- * of a press in one place shows in each place that shows the request, and in no place that shows
+ * header (`ApprovalChip`) of each document awaiting an answer to that request and each ask body
+ * of the request (`ask-body/AskBody.tsx`, whose answer form, `inbox/useAskAnswerForm.ts`, reads
+ * it) keep and read refusals there. An ask body has one host, an ask's card
+ * (`inbox/AskCard.tsx`), which every surface that answers an ask in place draws. So a refusal of
+ * a press in one place shows in each place that shows the request, and in no place that shows
  * another request. A header's Approve with no request open is kept for its document alone
  * (`approvalRefusalKey`).
  *
@@ -117,10 +116,16 @@ export function approvalDocuments(
   ];
 }
 
+/** A mounted refusal surface: its draw order and the kind of place it can replace. */
+interface RefusalSurface {
+  readonly id: number;
+  readonly kind: "card" | "header";
+}
+
 /** The surface and versions a refusal answers. A kept Retry carries its reader's press across
  *  remounts; a refusal with no captured press grants no focus (`pressOfKeptRetry`). */
 export interface FormRefusalPress {
-  readonly surface: number;
+  readonly surface: RefusalSurface;
   readonly at: number;
   /** Whether the press grants the focus, read once: when the press is made (`pressOn`), true, or
    *  when it is read back (`pressOfKeptRetry`), true only while the watch of the reader's captured
@@ -157,13 +162,14 @@ function endPressWatch(): void {
   watched = null;
 }
 
-/** This surface's number, in the order of draws and presses, for as long as it is in the page. */
-export function useRefusalSurface(): number {
-  const [surface] = useState(() => ++moments);
+/** This surface, kept for as long as it is in the page: its kind, and as its id the next of
+ *  `moments`, which names it and orders its draw against each press (`takeFormRefusalFocus`). */
+export function useRefusalSurface(kind: RefusalSurface["kind"]): RefusalSurface {
+  const [surface] = useState<RefusalSurface>(() => ({ id: ++moments, kind }));
   useEffect(() => {
-    drawn.add(surface);
+    drawn.add(surface.id);
     return () => {
-      drawn.delete(surface);
+      drawn.delete(surface.id);
     };
   }, [surface]);
   return surface;
@@ -182,7 +188,7 @@ export function useRefusalSurface(): number {
  * refusal can read this press after its surface remounts (`pressOfKeptRetry`).
  */
 export function pressOn(
-  surface: number,
+  surface: RefusalSurface,
   versions: string | undefined,
   inSurface: (node: Node) => boolean,
   retryOf?: PressWatch["retryOf"]
@@ -210,13 +216,16 @@ export function pressOn(
 export function pressOfKeptRetry(
   queryClient: QueryClient,
   id: number,
-  surface: number,
+  surface: RefusalSurface,
   versions: string | undefined
 ): FormRefusalPress {
   const retry = watched?.retryOf;
   if (retry?.queryClient === queryClient && retry.id === id && watched !== null) {
     const { press } = watched;
-    if (surface === press.surface || (!drawn.has(press.surface) && surface > press.at)) {
+    if (
+      surface.id === press.surface.id ||
+      (!drawn.has(press.surface.id) && surface.kind === press.surface.kind && surface.id > press.at)
+    ) {
       return { ...press, byReader: !watched.moved, versions };
     }
   }
@@ -257,19 +266,28 @@ export function useFormRefusal(key: string, versions: string | undefined): ApiEr
 /**
  * Whether `surface` gives the focus that the press of `key`'s refusal owes, which one surface
  * answers, once. The surface where the person pressed answers it. When its host took that surface
- * out of the page, a surface drawn after the press stands in for it, while the focus is free for
- * `root`. Another surface that shows the refusal, such as a second ask body of the same request on
+ * out of the page, a surface of the same kind drawn after the press stands in for it, while the
+ * focus is free for `root`. A header cannot replace a card, nor a card a header. Another surface
+ * that shows the refusal, such as a second ask body of the same request on
  * the page, answers nothing: the focus stays where the person pressed. The surface that answers
  * gives the focus only while it is free for `root` (`focusIsFreeFor`), so a refusal never takes the
  * focus from where the reader moved it, the body a live update left it on included.
  */
-export function takeFormRefusalFocus(key: string, surface: number, root: Element | null): boolean {
+export function takeFormRefusalFocus(
+  key: string,
+  surface: RefusalSurface,
+  root: Element | null
+): boolean {
   const refusal = refusals.get(key);
   if (refusal === undefined || !refusal.focusOwed) return false;
   const { press } = refusal;
   const free = focusIsFreeFor(root, press);
-  const standsIn = !drawn.has(press.surface) && surface > press.at && free;
-  if (surface !== press.surface && !standsIn) return false;
+  const standsIn =
+    !drawn.has(press.surface.id) &&
+    surface.kind === press.surface.kind &&
+    surface.id > press.at &&
+    free;
+  if (surface.id !== press.surface.id && !standsIn) return false;
   refusal.focusOwed = false;
   if (watched?.press.at === press.at) endPressWatch();
   return free;

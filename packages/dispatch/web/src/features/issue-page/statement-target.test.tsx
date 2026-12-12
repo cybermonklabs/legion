@@ -17,14 +17,13 @@ import { useKeymapScope } from "../shell/keymap";
 import { BOB, KEY, node, SPEC_SOURCE, STATEMENT_WORDS } from "./composer-fixture";
 import { IssueTree } from "./IssueTree";
 import type { TreeNode } from "./issue-tree";
+import { OutlineWriterProvider, replyItemOf } from "./outline-writer";
 import {
   type OutlineWriter,
-  OutlineWriterProvider,
-  replyItemOf,
   type StatementItem,
   type StatementTarget,
   useOutlineWriter,
-} from "./outline-writer";
+} from "./outline-writer-context";
 import { publishedTree } from "./projection-fixture";
 
 /**
@@ -102,6 +101,9 @@ function renderPage(
 ) {
   client.setQueryData(["whoami"], { kind: "user", login: "alice" });
   client.setQueryData(["asks", KEY], asks);
+  // The threaded asks a question's card is drawn from (`AskRowCard.tsx`), answered with none,
+  // so a question's row keeps its own words, as it does until that read answers.
+  client.setQueryData(["asks", KEY, "thread"], []);
   for (const read of ["comments", "issue-messages"]) client.setQueryData([read, KEY], []);
   client.setQueryData(["agents"], []);
   const held: { writer?: OutlineWriter } = {};

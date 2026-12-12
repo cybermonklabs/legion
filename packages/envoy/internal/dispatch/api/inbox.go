@@ -16,10 +16,14 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
 
+// inboxIssue is the issue an ask-owned row names. Status is the Inbox's alone: its row and its
+// ask card draw the issue's status as an icon beside the key, and the other reads
+// that carry this shape leave it out.
 type inboxIssue struct {
 	Key      string  `json:"key"`
 	Title    string  `json:"title"`
 	Assignee *string `json:"assignee"`
+	Status   string  `json:"status,omitempty"`
 }
 
 type inboxDocument struct {
@@ -171,7 +175,7 @@ func (s *server) listInbox(w http.ResponseWriter, r *http.Request) {
 			where `+inboxListedAsks+`
 		), `+refs.IssuePriorityTerms+`
 		select `+askReadColumns+`,
-		       i.key, i.title, i.assignee, i.priority, `+refs.IssuePriorityColumns+`,
+		       i.key, i.title, i.assignee, i.status, i.priority, `+refs.IssuePriorityColumns+`,
 		       ar.project_key, ar.slug, ar.name, `+snoozeColumn+`
 		`+askReadFrom+`
 		`+refs.IssuePriorityJoin+snoozeJoin+`
@@ -190,9 +194,9 @@ func (s *server) listInbox(w http.ResponseWriter, r *http.Request) {
 	asks := []inboxAsk{}
 	for rows.Next() {
 		var ask inboxAsk
-		var issueKey, issueTitle, issueAssignee, documentProject, documentSlug, documentName *string
+		var issueKey, issueTitle, issueAssignee, issueStatus, documentProject, documentSlug, documentName *string
 		var snoozedUntil *time.Time
-		row, reply, err := scanAskRead(rows, &issueKey, &issueTitle, &issueAssignee, &ask.Priority, &ask.ResolvedPriority, &ask.PriorityFrom, &documentProject, &documentSlug, &documentName, &snoozedUntil)
+		row, reply, err := scanAskRead(rows, &issueKey, &issueTitle, &issueAssignee, &issueStatus, &ask.Priority, &ask.ResolvedPriority, &ask.PriorityFrom, &documentProject, &documentSlug, &documentName, &snoozedUntil)
 		if err != nil {
 			s.writeHandlerError(w, r, err)
 			return
@@ -207,7 +211,7 @@ func (s *server) listInbox(w http.ResponseWriter, r *http.Request) {
 			ask.SnoozedUntil = &stamp
 		}
 		if issueKey != nil {
-			ask.Issue = &inboxIssue{Key: *issueKey, Title: *issueTitle, Assignee: issueAssignee}
+			ask.Issue = &inboxIssue{Key: *issueKey, Title: *issueTitle, Assignee: issueAssignee, Status: deref(issueStatus)}
 		}
 		if documentProject != nil {
 			ask.Document = &inboxDocument{Project: *documentProject, Slug: *documentSlug, Name: *documentName}

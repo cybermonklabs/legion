@@ -22,7 +22,9 @@ import { api } from "../../../api/client";
 import {
   artifactBlocksQuery,
   issueAsksQuery,
+  issueCommentsQuery,
   issueCoverageQuery,
+  issueMessagesQuery,
   issueResultsQuery,
   whoAmIQuery,
 } from "../../../api/queries";
@@ -40,6 +42,7 @@ import { SCROLLER_LABELS } from "../../../components/scroller-labels";
 import { pageFocusedRow } from "../../../theme/classes";
 import { KEY } from "../../decision-card/decision-fixture";
 import { issueDecisionsQuery } from "../../doc/spec-marks";
+import { AUTHOR_TEXT_ATTRIBUTE } from "../../issue/text-marks";
 import { MarginProvider } from "../../margin/margin-context";
 import { warmMarkdownRenderer } from "../../refs/markdown-engine";
 import {
@@ -61,7 +64,7 @@ import { buildIssueTree, type TreeNode } from "../issue-tree";
 import { shortDay } from "../node-time";
 import { TWO_THREADS } from "../outline-fixtures";
 import { OutlineRequestProvider } from "../outline-request";
-import { AUTHOR_TEXT_ATTRIBUTE, KEY_REPORTS } from "../page-structure";
+import { KEY_REPORTS } from "../page-structure";
 import {
   CONTROL_LABELS,
   EMPTY_STATE_LINES,
@@ -78,7 +81,7 @@ import { drawStage } from "../slots/stage-fixtures";
 import { nodeRowSelectorOf } from "../tree-focus";
 import { decisionBehind } from "../tree-keys";
 import { NO_FAILED_READS } from "../tree-read-state";
-import { issueCommentsQuery, issueMessagesQuery, treeDocumentIds } from "../useIssueTree";
+import { treeDocumentIds } from "../useIssueTree";
 import type { OnEditing } from "../useNodeEditing";
 import { check, checkNode, result } from "../verification-filter/verification-fixtures";
 import { overflowing, wordsScrollSheet } from "../words-scroll-fixtures";
@@ -2062,20 +2065,30 @@ test("Retry over a failed read of the Verification document's blocks reads them 
 /** Lays every element out `height` px tall until the answer is called, as
  *  `NodeRow.drawn.test.tsx` does: no DOM of a unit test lays anything out, and a row's cut reads
  *  its words' own boxes (`measureClamp`), so a case that shows a statement or a cell drawn whole
- *  lays its words out taller than a cut at six lines would leave them. */
+ *  lays its words out taller than a cut at six lines would leave them. The answer also puts the
+ *  page back where the layout found it: a row focused under this layout is placed below the
+ *  view's sticky column heads by a scroll of the page (`SpecFilterBody.tsx`), and the heads stand
+ *  `height` px tall here too, so each focus scrolls the page up by more than that. happy-dom keeps
+ *  whatever offset the page is asked for, where a browser holds a page no taller than its window
+ *  at 0, so the page would stand scrolled for every later file in the process. */
 function layOut(height: number): () => void {
   const own = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "scrollHeight");
   Object.defineProperty(HTMLElement.prototype, "scrollHeight", {
     configurable: true,
     get: () => height,
   });
-  const box = spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue(
-    new DOMRect(0, 0, 600, height)
-  );
+  const laid = new DOMRect(0, 0, 600, height);
+  const box = spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
+    this: Element
+  ) {
+    return this instanceof HTMLElement ? laid : new DOMRect();
+  });
+  const pageTop = window.scrollY;
   return () => {
     if (own === undefined) Reflect.deleteProperty(HTMLElement.prototype, "scrollHeight");
     else Object.defineProperty(HTMLElement.prototype, "scrollHeight", own);
     box.mockRestore();
+    window.scrollTo({ top: pageTop });
   };
 }
 
@@ -2412,9 +2425,10 @@ test("a press on a decision's cell or away from it changes what the body draws o
 // a key moves the focus to is scrolled down below the heads, by the rule's 8 px.
 test("a statement or a cell a key moves the focus to is scrolled down from under the column heads", async () => {
   const user = userEvent.setup();
-  const boxes = spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (
-    this: HTMLElement
+  const boxes = spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
+    this: Element
   ) {
+    if (!(this instanceof HTMLElement)) return new DOMRect();
     if (this.hasAttribute("data-spec-head")) return new DOMRect(0, 0, 1000, 31);
     if (this.dataset.nodeId === "spec#b-r2") return new DOMRect(0, 27, 600, 48);
     if (this.parentElement?.hasAttribute("data-spec-cell") === true && this.tagName === "DIV") {
@@ -2457,9 +2471,10 @@ function layOutPage(
   scroll?: (delta: number) => void
 ) {
   const sizes = installResizeObserver();
-  const boxes = spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (
-    this: HTMLElement
+  const boxes = spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
+    this: Element
   ) {
+    if (!(this instanceof HTMLElement)) return new DOMRect();
     if (this.hasAttribute("data-spec-head")) return new DOMRect(0, 0, 1000, 31);
     return boxOf(this) ?? new DOMRect(0, 200, 600, 48);
   });

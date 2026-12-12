@@ -150,6 +150,41 @@ checkout deletes the first one's: give each of two runs that share a checkout it
 For a spec you add or change, the applicable [browser CI checks](../../../.github/ci-notes/ci.md#the-browser-suites-two-outputs-one-per-lane)
 must pass at the head to prove the change.
 
+`markdown-table-width.e2e.ts` reads the same four table shapes in a spec, the Conversation tab,
+and the Inbox reading pane, keeping a one-line table, two frame-filling tables and a scrolling
+table in each place.
+The Inbox row uses a 1652 px window so the 520 px default list (`PaneDivider.tsx`) leaves enough
+reading room for both frame-filling shapes; the spec and Conversation rows use 1440 px.
+The spec also holds a reference whose full title is wider than 24em.
+Its probe measures that whole title separately from the drawn reference's 24em cap, which applies
+only inside table cells, not to ordinary prose references.
+The rows use `pinFontFaces` from `layout-check.ts`, which loads each required declared font face
+and fails if one is missing or its source refuses the load.
+The font and document-replacement row in `layout-measure.stub.e2e.ts` checks that eager refusal.
+It also checks that `expectDrawnInPinnedFaces` rejects failed drawn faces without loading unused faces.
+It checks that the layout sheet reaches the next document without another `pinFontFaces` call.
+
+`header-ask-card.e2e.ts`'s `title editing and its pull request keep separate press targets`
+checks the new issue header at 760, 761, 767, 768, 1279, 1280 and 1440 px, with a mouse and
+with touch.
+It checks the Edit title box and its whole touch square against the PR anchor, then presses
+the anchor's top strip with real pointer input and observes native navigation.
+At 761 px the state controls precede the PR; that boundary case does not assume the link
+shares Edit title's horizontal position.
+The geometry and strip-result assertions are soft, so both can report a regression even
+when the strip press opens the title editor; a fresh page then checks pointer presses on
+Edit title and the title's words, and Enter on Edit title and on the native PR anchor.
+The GitHub destination's HTTP response is supplied locally; the anchor and its address stay
+unchanged.
+
+`header-ask-card.e2e.ts`'s `today's header draws no project crumb under a finger at 390 px, and
+its priority keeps its chevron at every width while the card's head drops it` opens today's issue
+page in two contexts of its own, with touch at 390 px and with a mouse at 1440 px.
+With touch the header's tree draws the parent's key and the issue's key, and neither the
+project's link nor a "›" before the parent; with a mouse it draws both.
+The header's priority draws its chevron at both widths, and an open card's head in the Inbox at
+390 px draws none.
+
 A SIGTERM stops the stacks this suite starts and no more. A run that holds a stubbed row also
 starts Playwright's own `webServer` (`e2e/stub/static-server.ts`), which Playwright stops on a
 SIGINT and leaves running on a SIGTERM: measured on playwright 1.64.1, a signalled mixed run
@@ -497,6 +532,9 @@ After each window that misses the state, it probes the renderer again while a fu
 
 `setExpanded` clicks only when the control does not already show the requested state.
 Its first read of that state uses the same windows and silence bound as the trial click.
+`openIssueDetails` (`e2e/issue-details.ts`) uses `waitBeforeClick` until the page draws either the sidebar's groups or their fold.
+That wait uses the same windows and silence bound.
+`setExpanded` then opens the fold if needed.
 Both click helpers retry once, and only when Playwright's call log confirms that no input was dispatched.
 The normal actionability trial runs only before the first attempt.
 The retry uses the real click's 15 s bound, capped by the remaining shared time, instead of starting another 45 s trial wait.
@@ -1037,7 +1075,7 @@ not. One of those nine, the ask answer whose answer is lost, carries `@webkit` a
 its measured failures were in WebKit.
 `spec-form`'s four rows of a review or an answer a reload left unconfirmed, whose Retry the
 reader presses from the keyboard after the reload, read the tab's storage too: the kept Approve
-refused after the reader moved, in the issue header and in the Dashboard's answer form, and the
+refused after the reader moved, in the Review group and in the Dashboard's answer form, and the
 kept answer accepted after the reader left its form and came back and as the reader stays in it.
 The reload line a read-only admission names: `doc-reload-line`'s one row, which reads the
 socket the engine reconnects and the paint after it.
@@ -1190,9 +1228,9 @@ of Send pressed while the composer's send is out, which the held fieldset refuse
 to the row the send's watch keeps for the press's own; `issue-page-m`'s row of Show more pressed
 while the page an earlier press of it reads is out, whose walk to the history's box that press's
 hold keeps; `spec-form`'s rows of the Retry of an Approve a reload left unconfirmed, refused as
-the reader stays, in the issue header, whose walk focuses an element outside the chip and whose
+the reader stays, in the Review group, whose walk focuses an element outside the chip and whose
 refusal gives the focus to Approve, and in the Dashboard's answer form, whose walk focuses an
-element that holds the form and whose refusal gives the focus to Answer;
+element that holds the form and whose refusal gives the focus to Reason;
 and `answers`' row of Change answer, whose walk focuses the page's main element,
 which holds the change card, and whose form takes that focus as the ask's thread lands. A
 hand-on that takes the walk's focus for the press's own must still leave where it is a focus
@@ -1201,7 +1239,7 @@ took away the control the reader moved to runs here too: `document-way-back`'s c
 `issue-page-h`'s blocked-by save, `issue-page-p`'s copy of the issue key that lands and its copy
 whose clipboard refuses, `keyboard-agents`' send, with the reader's move made after the page drew
 the send out and before it, `issue-page-m`'s Show more, whose page lands after the update,
-`spec-form`'s refused Retry of an Approve a reload left unconfirmed, in the issue header and in
+`spec-form`'s refused Retry of an Approve a reload left unconfirmed, in the Review group and in
 the Dashboard's answer form, whose refusal lands after the update, and
 `answers`' change form, whose thread lands after the update.
 The events the engine fires for a socket the server closes right after the handshake, where
@@ -1237,9 +1275,9 @@ reason box and answer box.
 The complete delivery-mode prefix stays visible while the footer and its picker are hidden.
 So do the nine phone Inbox rows (bar and chips, reading strip, keyboard and navigation),
 the two Snooze refusals that must wrap without widening the page, the phone reading view
-row that answers, reviews and hands on a question, and the three rows in which a dialog meets
-More (the search bar opened over it, Request changes and Reviews opened in it), as on an
-iPhone.
+row that answers, reviews and hands on a question, and the three native phone flows:
+search over an open Snooze list, Request changes in the card with its reason, Cancel and send,
+and the approval chip and Request changes pressed as Safari presses them.
 The saved-file chooser row also runs in WebKit at phone width, in addition to both
 Chromium projects.
 This project keeps its file `testMatch` and its title `grep` rather than an engine tag. The
@@ -1373,8 +1411,8 @@ name"), `delivery.e2e.ts` ("the Delivery page at 1280 px makes no unnamed Tab st
 makes no unnamed Tab stop"), `margin-composer-hold.e2e.ts` ("the phone margin Thread dialog
 box makes no unnamed Tab stop"), `phone-conversation.e2e.ts` ("the phone Conversation Thread
 list makes no unnamed Tab stop" and "a phone reply composer taller than its frame makes no
-unnamed Tab stop"), `inbox-phone.e2e.ts` ("the phone Inbox More menu taller than its box
-makes no unnamed Tab stop"), and `broadcast.e2e.ts` ("the Broadcast notice on a short screen
+unnamed Tab stop"), `inbox-phone.e2e.ts` ("an opened phone Inbox item taller than a short
+screen makes no unnamed Tab stop"), and `broadcast.e2e.ts` ("the Broadcast notice on a short screen
 makes no unnamed Tab stop"). Each per-site row carries the same tag and names this clause.
 The CSP report the engine sends for a script from an origin the report-only policy does not
 allow: `csp`'s delivery row, which adds such a script element to the page and reads the

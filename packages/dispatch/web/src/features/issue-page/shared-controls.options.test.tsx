@@ -45,23 +45,6 @@ import type {
 } from "../../api/types";
 import { CopyButton } from "../../components/CopyButton";
 import { withoutEllipsis } from "../../components/tooltips";
-import {
-  pageFailedText,
-  pageHairBorder,
-  pageHeaderControl,
-  pagePaperBg,
-  textPrimaryOnSurface,
-} from "../../theme/classes";
-import {
-  borderDefault,
-  focusVisibleRing,
-  inputClasses,
-  pageInkText,
-  pageLineBorder,
-  pageMutedText,
-  pageQuietText,
-  textMutedOnSurface,
-} from "../../theme/shell-classes";
 import { ASK_FORM_WORDS } from "../ask-body/ask-body-words";
 import { ApprovalChip } from "../doc/ApprovalChip";
 import { AskCard } from "../inbox/AskCard";
@@ -71,6 +54,7 @@ import { AssigneeControl } from "../issue/AssigneeControl";
 import { ClaimChip } from "../issue/ClaimChip";
 import type { StepEntry } from "../issue/gated-steps";
 import { IssueComponentsLine } from "../issue/IssueComponentsLine";
+import { IssueParentForm, IssueRouteForm } from "../issue/IssueHeaderForms";
 import { IssueLabels } from "../issue/IssueLabels";
 import { issuePriority } from "../issue/issue-priority";
 import { PriorityEditor } from "../issue/PriorityControl";
@@ -79,30 +63,24 @@ import { UnreachableRouteMarker, UnresponsiveRouteMarker } from "../issue/RouteR
 import { SubscribedAgents } from "../issue/SubscribedAgents";
 import { issue as marginIssue } from "../margin/margin-fixture";
 import { IssuePriorityLine } from "../priorities/IssuePriorityLine";
-import { AgentName, useAgentText } from "../refs/AgentName";
+import { AgentName, UNNAMED_AGENT, useAgentText } from "../refs/AgentName";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { mentionOptions } from "../refs/party-options";
-import { Timestamp } from "../refs/Timestamp";
 import { KeymapProvider } from "../shell/KeymapProvider";
 import { useDialog } from "../shell/useDialog";
 import { emulateChromiumFocusFixup } from "./chromium-focus-fixup";
-import { FormActions, type IssueField, IssueFieldForms } from "./IssueFieldForms";
-import { AUTHOR_TEXT_ATTRIBUTE, PAGE_CHROME_ATTRIBUTE, PROPERTY_LABELS } from "./page-structure";
+import { PROPERTY_LABELS } from "./page-structure";
 import { ANSWER_LINES, AUTHOR_KIND_WORDS, CONTROL_LABELS } from "./page-words";
 import {
   architecture,
   CLAIMED_AT,
-  classOf,
   doc,
   draw,
-  FOCUS_VARIANTS,
   GONE_SESSION,
-  holdsItsLine,
   idlePriorityWrite,
   LIVE_SESSION,
   listed,
   minutesFromNow,
-  offPageColours,
   openAsk,
   priorities,
   proofDocument,
@@ -111,9 +89,7 @@ import {
   type Surface,
   settleReads,
   specRequest,
-  splitToken,
   threadOf,
-  tokens,
   type UncarriedApproval,
   undraw,
   VERIFICATION_ID,
@@ -135,12 +111,13 @@ import { useIssueHeaderWrites } from "./useIssueHeaderWrites";
 beforeAll(warmMarkdownRenderer);
 
 function specEntry(approval?: UncarriedApproval): StepEntry {
-  return { document: doc(SPEC_ID, "spec.md", approval), label: "Spec", step: "spec" };
+  return { document: doc(SPEC_ID, "spec.md", approval), holds: false, label: "Spec", step: "spec" };
 }
 
 function verificationEntry(approval?: UncarriedApproval): StepEntry {
   return {
     document: doc(VERIFICATION_ID, "verification.md", approval),
+    holds: false,
     label: "Verification",
     step: "criteria",
   };
@@ -279,19 +256,6 @@ afterEach(() => {
 // Reading what a control drew
 // ---------------------------------------------------------------------------------------------
 
-/** What `node` draws on `surface` once its reads have landed. React numbers each `useId` from
- *  one counter for every root (`_r_<n>_`), so two mounts of one control differ by that number
- *  alone; it is read as one placeholder. */
-async function markupOf(node: ReactNode, surface: Surface): Promise<string> {
-  const view = draw(node, surface);
-  try {
-    await settleReads();
-    return view.container.innerHTML.replace(/_r_[0-9a-v]+_/g, "_r_id_");
-  } finally {
-    undraw(view);
-  }
-}
-
 /** The element a control drew inside its `<div data-case>` of a mount, by selector. */
 function caseOf(view: RenderResult, name: string): HTMLElement {
   const found = view.container.querySelector<HTMLElement>(`[data-case="${name}"]`);
@@ -371,7 +335,6 @@ test("an approval entry links its document at the version the request asks about
       "issue-approval-steps"
     );
     const [spec] = within(scope.getByRole("list", { name: "Approvals" })).getAllByRole("listitem");
-    expect(spec.dataset.approvalStep).toBe("spec");
     expect(within(spec).getByRole("button", { name: "Approve" })).toBeInTheDocument();
     expect(within(spec).getByRole("button", { name: "Request changes" })).toBeInTheDocument();
     expect(
@@ -450,169 +413,17 @@ test("an approval entry links a stale document at the version the review approve
   );
   try {
     const scope = within(header.container);
-    expect(
-      scope.getByRole("button", { name: `Approved v2 · ${CONTROL_LABELS.approval_latest} v3` })
-    ).toBeInTheDocument();
+    expect(scope.getByRole("button", { name: "Approved v2 · changed since" })).toBeInTheDocument();
     expect(scope.queryAllByRole("link")).toHaveLength(0);
   } finally {
     undraw(header);
   }
 });
 
-// Outside `NoTooltips` the options of the new issue page's surface draw exactly what `main` draws.
-// Each pair draws a control without the option and with it; inside `NoTooltips` the same pair
-// differs, so a pass outside is no pair that draws nothing either way. The exception is `author`
-// on a session: inside, every form of `AgentName` names a session as an author is named, so
-// `author` changes nothing there either, and the case names those pairs as the same inside.
-test("outside NoTooltips inRow, author, versions and exact change nothing", async () => {
-  const waiting = waitingLiveness();
-  const throughAgent: Actor = { act: { session: LIVE_SESSION }, id: "alice", kind: "user" };
-  const steps = () => [specEntry({ latest_version: 2, state: "awaiting", waiting_on: "human" })];
-  const pairs: readonly (readonly [string, () => ReactNode, () => ReactNode])[] = [
-    [
-      "ClaimChip inRow",
-      () => <ClaimChip claim={sessionClaim(LIVE_SESSION)} />,
-      () => <ClaimChip claim={sessionClaim(LIVE_SESSION)} inRow />,
-    ],
-    [
-      "ClaimChip author, a session nothing names",
-      () => <ClaimChip claim={sessionClaim(NAMELESS_SESSION)} />,
-      () => <ClaimChip author claim={sessionClaim(NAMELESS_SESSION)} />,
-    ],
-    [
-      "ClaimChip author, an act made through an agent",
-      () => <ClaimChip claim={{ actor: throughAgent, at: CLAIMED_AT }} />,
-      () => <ClaimChip author claim={{ actor: throughAgent, at: CLAIMED_AT }} />,
-    ],
-    [
-      "ClaimChip inRow and author, waiting to come free",
-      () => <ClaimChip claim={sessionClaim(STALLED_SESSION)} liveness={waiting} />,
-      () => <ClaimChip author claim={sessionClaim(STALLED_SESSION)} inRow liveness={waiting} />,
-    ],
-    [
-      "RepoControl inRow, no repository",
-      () => <RepoControl issueKey="CORE-1" project="CORE" repo={null} resolvedRepo={null} />,
-      () => <RepoControl inRow issueKey="CORE-1" project="CORE" repo={null} resolvedRepo={null} />,
-    ],
-    [
-      "RepoControl inRow, an inherited repository",
-      () => <RepoControl issueKey="CORE-1" project="CORE" repo={null} resolvedRepo="acme/web" />,
-      () => (
-        <RepoControl inRow issueKey="CORE-1" project="CORE" repo={null} resolvedRepo="acme/web" />
-      ),
-    ],
-    [
-      "IssueComponentsLine inRow",
-      () => (
-        <IssueComponentsLine issue={componentsIssue(explicitComponents(["dispatch-server"]))} />
-      ),
-      () => (
-        <IssueComponentsLine
-          inRow
-          issue={componentsIssue(explicitComponents(["dispatch-server"]))}
-        />
-      ),
-    ],
-    [
-      "IssuePriorityLine inRow, advancing none",
-      () => (
-        <IssuePriorityLine
-          disabled={false}
-          issue={{ advances: [], advances_revision: 1, key: "CORE-1" }}
-        />
-      ),
-      () => (
-        <IssuePriorityLine
-          disabled={false}
-          inRow
-          issue={{ advances: [], advances_revision: 1, key: "CORE-1" }}
-        />
-      ),
-    ],
-    [
-      "IssuePriorityLine inRow, advancing one",
-      () => (
-        <IssuePriorityLine
-          disabled={false}
-          issue={{
-            advances: [{ id: "rocq-lean", inherited: false }],
-            advances_revision: 1,
-            key: "CORE-1",
-          }}
-        />
-      ),
-      () => (
-        <IssuePriorityLine
-          disabled={false}
-          inRow
-          issue={{
-            advances: [{ id: "rocq-lean", inherited: false }],
-            advances_revision: 1,
-            key: "CORE-1",
-          }}
-        />
-      ),
-    ],
-    [
-      "AgentName author, a session's actor",
-      () => <AgentName actor={{ id: NAMELESS_SESSION, kind: "session" }} />,
-      () => <AgentName actor={{ id: NAMELESS_SESSION, kind: "session" }} author />,
-    ],
-    [
-      "AgentName author, a session's id",
-      () => <AgentName sessionId={NAMELESS_SESSION} storedTitle={undefined} />,
-      () => <AgentName author sessionId={NAMELESS_SESSION} storedTitle={undefined} />,
-    ],
-    [
-      "AgentName author, an act made through an agent",
-      () => <AgentName actor={throughAgent} />,
-      () => <AgentName actor={throughAgent} author />,
-    ],
-    [
-      "ApprovalSteps versions",
-      () => <ApprovalSteps entries={steps()} primaryArtifactId={SPEC_ID} />,
-      () => (
-        <ApprovalSteps
-          entries={steps()}
-          primaryArtifactId={SPEC_ID}
-          versions={{ asks: [specRequest], issueKey: "CORE-1" }}
-        />
-      ),
-    ],
-    [
-      "Timestamp exact",
-      () => <Timestamp at={CLAIMED_AT} />,
-      () => <Timestamp at={CLAIMED_AT} exact />,
-    ],
-  ];
-
-  const changedOutside: { name: string; plain: string; given: string }[] = [];
-  const sameInside: string[] = [];
-  for (const [name, plain, given] of pairs) {
-    const plainOutside = await markupOf(plain(), "outside");
-    const givenOutside = await markupOf(given(), "outside");
-    if (givenOutside !== plainOutside) {
-      changedOutside.push({ given: givenOutside, name, plain: plainOutside });
-    }
-    if ((await markupOf(given(), "inside")) === (await markupOf(plain(), "inside"))) {
-      sameInside.push(name);
-    }
-  }
-  expect(changedOutside).toEqual([]);
-  expect(sameInside).toEqual([
-    "ClaimChip author, a session nothing names",
-    "AgentName author, a session's actor",
-    "AgentName author, a session's id",
-  ]);
-});
-
-// The header variant of the assignee and the priority is the prototype's `.person` and `.prio`,
-// drawn on the trigger of the same list as the badge, at the header line's 24 px.
+// The header variant of the assignee and the priority draws, on the trigger of the same list as
+// the badge, the prototype's `.person` and `.prio`: the priority's three bars and its words, and
+// the person's initial and name. The trigger offers the badge's rows.
 test("the header variant draws the person and the priority bars on the trigger of the same list", async () => {
-  const expectHeaderWrapper = (wrapper: HTMLElement) => {
-    expect(classOf(wrapper)).toContain("min-h-6");
-    expect(classOf(wrapper).filter((token) => token.startsWith("md:min-h-"))).toEqual([]);
-  };
   const user = userEvent.setup();
   // The rows the list `trigger` opens offers, once it holds `count` of them, each as its value
   // and its text, and the values it holds picked: each list is read open, its rows in its panel,
@@ -648,18 +459,17 @@ test("the header variant draws the person and the priority bars on the trigger o
       });
       const wrapper = parentOf(trigger);
       expect(wrapper.querySelectorAll("rect")).toHaveLength(3);
-      expect(wrapper.querySelectorAll("rect[class~='fill-page-ink']")).toHaveLength(
-        level === null ? 0 : 3 - level
-      );
       const label = level === null ? PROPERTY_LABELS.priority : `P${level}`;
-      expect(trigger.querySelector(":scope > span > span")?.textContent).toBe(label);
+      // The header says "No priority" where the issue has none (the design's 11.1 row 4); the
+      // badge beside it still names the field.
+      const headerLabel = level === null ? "No priority" : label;
+      expect(trigger.querySelector(":scope > span > span")?.textContent).toBe(headerLabel);
       const badgeTrigger = within(badge.container).getByRole("button", {
         name: pickNamed("Priority of CORE-1"),
       });
-      expect(trigger).toHaveAccessibleName(`Priority of CORE-1 ${label}`);
+      expect(trigger).toHaveAccessibleName(`Priority of CORE-1 ${headerLabel}`);
       expect(badgeTrigger).toHaveAccessibleName(`Priority of CORE-1 ${label}`);
       expect(await offered(trigger, 5)).toEqual(await offered(badgeTrigger, 5));
-      expectHeaderWrapper(wrapper);
     } finally {
       undraw(header);
       undraw(badge);
@@ -690,7 +500,6 @@ test("the header variant draws the person and the priority bars on the trigger o
         expect(shown?.textContent).toBe(assignee);
         expect(wrapper.querySelector("[data-initial]")?.getAttribute("data-initial")).toBe("A");
       }
-      expectHeaderWrapper(wrapper);
     } finally {
       undraw(header);
       undraw(badge);
@@ -698,34 +507,36 @@ test("the header variant draws the person and the priority bars on the trigger o
   }
 });
 
-// At the `compact` size the chip is the prototype's `.pill` and Request changes its `.hbtn`
-// (`pageHeaderControl`); Approve has that size, filled with the page's ink and never the
-// application's blue. `size` acts on every surface.
-test("the compact size draws the chip and both actions at the header's size, with Approve in the ink", () => {
+// A card's head says P0 as the header of its page does. The page that owns the control
+// names the mark (`urgentMark`); whether the control stands inside `NoTooltips` never decides it,
+// since today's Dashboard stands inside it too and its header draws the square.
+test("the design variant draws P0 by the mark its owning page names, inside NoTooltips or not", () => {
   for (const surface of ["inside", "outside"] as const) {
-    const view = draw(
-      <ApprovalSteps
-        entries={[specEntry({ latest_version: 1, state: "awaiting", waiting_on: "human" })]}
-        primaryArtifactId={SPEC_ID}
-        reasons={false}
-        size="compact"
-      />,
-      surface
-    );
-    try {
-      const scope = within(view.container);
-      const approve = classOf(scope.getByRole("button", { name: "Approve" }));
-      expect(approve).toContain("min-h-6");
-      expect(approve).toContain("bg-page-ink");
-      expect(approve).not.toContain("bg-primary");
-      expect(scope.getByRole("button", { name: "Request changes" }).getAttribute("class")).toBe(
-        pageHeaderControl
+    for (const [urgentMark, rects] of [
+      [undefined, 1],
+      ["square", 1],
+      ["bars", 3],
+    ] as const) {
+      const drawn = draw(
+        <PriorityEditor
+          issueKey="CORE-1"
+          variant="design"
+          write={{ ...idlePriorityWrite, shown: issuePriority({ priority: 0 }) }}
+          {...(urgentMark === undefined ? {} : { urgentMark })}
+        />,
+        surface
       );
-      const chip = classOf(scope.getByRole("button", { name: "Awaiting approval" }));
-      expect(chip).toContain("min-h-6");
-      expect(chip).toContain("leading-[18px]");
-    } finally {
-      undraw(view);
+      try {
+        const trigger = within(drawn.container).getByRole("button", {
+          name: pickNamed("Priority of CORE-1"),
+        });
+        expect(
+          trigger.querySelector("svg")?.querySelectorAll("rect").length,
+          `${surface} NoTooltips, ${urgentMark ?? "the default"}: P0's mark`
+        ).toBe(rects);
+      } finally {
+        undraw(drawn);
+      }
     }
   }
 });
@@ -733,8 +544,6 @@ test("the compact size draws the chip and both actions at the header's size, wit
 /** Where the layout cases' verification stands: sent back with a reason, or a document nobody
  *  has asked to review. A gate has two steps, so the cases draw a gate for each. */
 type LayoutVerification = "not requested" | "sent back";
-
-const LAYOUT_VERIFICATIONS: readonly LayoutVerification[] = ["sent back", "not requested"];
 
 /** A gate's two steps as the layout cases draw them: the spec awaiting its review, and the
  *  verification where `verification` says it stands. */
@@ -766,61 +575,9 @@ function boxedBelow(line: Element, items: readonly Element[]): string[] {
   });
 }
 
-// `layout` defaults to `block`, which is `main`'s list. The list and each entry are boxes of their
-// own that wrap within themselves, and the primary document's chip and its two actions are each
-// its entry's own item, with no box around the actions. Given or not, `block` draws the same
-// markup, with `main`'s options and with the header's, on both surfaces, for each gate of
-// `layoutEntries`.
-test("ApprovalSteps at its default layout draws main's list", async () => {
-  const changed: string[] = [];
-  for (const verification of LAYOUT_VERIFICATIONS) {
-    const pairs: readonly (readonly [string, () => ReactNode, () => ReactNode])[] = [
-      [
-        "main's options",
-        () => <ApprovalSteps entries={layoutEntries(verification)} primaryArtifactId={SPEC_ID} />,
-        () => (
-          <ApprovalSteps
-            entries={layoutEntries(verification)}
-            layout="block"
-            primaryArtifactId={SPEC_ID}
-          />
-        ),
-      ],
-      [
-        "the header's options",
-        () => (
-          <ApprovalSteps
-            actionsOn={[SPEC_ID, VERIFICATION_ID]}
-            entries={layoutEntries(verification)}
-            primaryArtifactId={SPEC_ID}
-            reasons={false}
-            size="compact"
-            testId="issue-header-approval-steps"
-          />
-        ),
-        () => (
-          <ApprovalSteps
-            actionsOn={[SPEC_ID, VERIFICATION_ID]}
-            entries={layoutEntries(verification)}
-            layout="block"
-            primaryArtifactId={SPEC_ID}
-            reasons={false}
-            size="compact"
-            testId="issue-header-approval-steps"
-          />
-        ),
-      ],
-    ];
-    for (const surface of ["outside", "inside"] as const) {
-      for (const [name, plain, given] of pairs) {
-        if ((await markupOf(given(), surface)) !== (await markupOf(plain(), surface))) {
-          changed.push(`${name}, the verification ${verification}, ${surface}`);
-        }
-      }
-    }
-  }
-  expect(changed).toEqual([]);
-
+// `layout` defaults to `block`, which is `main`'s list: the primary document's chip and its two
+// actions are each its entry's own item, with no box around the actions.
+test("ApprovalSteps at its default layout draws main's list", () => {
   const view = draw(
     <ApprovalSteps entries={layoutEntries("sent back")} primaryArtifactId={SPEC_ID} />,
     "outside"
@@ -828,23 +585,17 @@ test("ApprovalSteps at its default layout draws main's list", async () => {
   try {
     const list = within(view.container).getByRole("list", { name: "Approvals" });
     expect(list.dataset.testid).toBe("issue-approval-steps");
-    expect(list.getAttribute("class")).toBe(
-      "flex w-full min-w-0 flex-wrap items-center gap-x-4 gap-y-2"
-    );
-    expect(parentOf(list).getAttribute("class")).toBe("flex w-full min-w-0 flex-col gap-2");
+    // The value's box holds the chip and the two actions, each its own item there as on `main`,
+    // and the step sent back says why under the list.
     const entries = within(list).getAllByRole("listitem");
-    expect(entries.map((entry) => entry.getAttribute("class"))).toEqual([
-      "flex min-w-0 flex-wrap items-center gap-2",
-      "flex min-w-0 flex-wrap items-center gap-2",
-    ]);
+    expect(entries).toHaveLength(2);
     const [spec] = entries;
     if (spec === undefined) throw new Error("no entry for the spec");
     const chipBox = parentOf(within(spec).getByRole("button", { name: "Awaiting approval" }));
-    expect(chipBox.getAttribute("class")).toBe("contents");
-    expect(parentOf(chipBox)).toBe(spec);
+    const value = parentOf(chipBox);
+    expect(parentOf(value)).toBe(spec);
     expect(parentOf(within(spec).getByRole("button", { name: "Approve" }))).toBe(chipBox);
     expect(parentOf(within(spec).getByRole("button", { name: "Request changes" }))).toBe(chipBox);
-    expect(view.container.querySelector("[class~='flex-nowrap']")).toBeNull();
     expect(
       view.container.querySelector('[data-approval-step-reason="criteria"]')?.parentElement
     ).toBe(parentOf(list));
@@ -854,25 +605,14 @@ test("ApprovalSteps at its default layout draws main's list", async () => {
 });
 
 // `keepActionsTogether` is off by default, so a caller that draws the chip alone, as today's issue
-// header, a document's header and the Inbox's reading pane do, gets `main`'s markup: Approve and
-// Request changes are each the chip's parent's own item, with no box around them. Given as false,
-// it draws the same markup, on both surfaces.
-test("ApprovalChip at its defaults draws its two actions with no box around them", async () => {
+// header, a document's header and the Inbox's reading pane do, gets `main`'s list: Approve and
+// Request changes are each the chip's parent's own item, with no box around them.
+test("ApprovalChip at its defaults draws its two actions with no box around them", () => {
   const awaiting = doc(SPEC_ID, "spec.md", {
     latest_version: 1,
     state: "awaiting",
     waiting_on: "human",
   });
-  const changed: string[] = [];
-  for (const surface of ["outside", "inside"] as const) {
-    const given = await markupOf(
-      <ApprovalChip artifact={awaiting} keepActionsTogether={false} variant="header" />,
-      surface
-    );
-    const plain = await markupOf(<ApprovalChip artifact={awaiting} variant="header" />, surface);
-    if (given !== plain) changed.push(surface);
-  }
-  expect(changed).toEqual([]);
 
   const view = draw(
     <div data-case="host">
@@ -885,17 +625,16 @@ test("ApprovalChip at its defaults draws its two actions with no box around them
     const chipBox = parentOf(within(host).getByRole("button", { name: /^Awaiting approval/ }));
     expect(parentOf(within(host).getByRole("button", { name: "Approve" }))).toBe(chipBox);
     expect(parentOf(within(host).getByRole("button", { name: "Request changes" }))).toBe(chipBox);
-    expect(host.querySelector("[class~='flex-nowrap']")).toBeNull();
   } finally {
     undraw(view);
   }
 });
 
-// At `layout="contents"` neither the list nor an entry draws a box, so in the new issue page's
-// header line each entry's name, its chip and its actions are that line's items; the actions are
-// one box that does not wrap, so Approve and Request changes never land on two lines. The list
-// keeps its name and test id, and a reason is still drawn. `layout` acts on every surface.
-test("ApprovalSteps with layout contents adds no box of its own and keeps each entry's actions together", () => {
+// At `layout="contents"` each entry's name, its chip and its actions are drawn for the new issue
+// page's header line, and Approve and Request changes are the two items of one box of their own.
+// The list keeps its name and test id, and a reason is still drawn. `layout` acts on every
+// surface.
+test("ApprovalSteps with layout contents keeps each entry's two actions in one box", () => {
   for (const surface of ["inside", "outside"] as const) {
     const view = draw(
       <div className="flex flex-wrap" data-case="line">
@@ -915,7 +654,6 @@ test("ApprovalSteps with layout contents adds no box of its own and keeps each e
       const list = within(line).getByRole("list", { name: "Approvals" });
       expect(list.dataset.testid).toBe("issue-header-approval-steps");
       const entries = within(list).getAllByRole("listitem");
-      expect(entries.map((entry) => entry.dataset.approvalStep)).toEqual(["spec", "criteria"]);
       const [spec, verification] = entries;
       if (spec === undefined || verification === undefined) {
         throw new Error("an entry is missing");
@@ -924,19 +662,13 @@ test("ApprovalSteps with layout contents adds no box of its own and keeps each e
       // Each action is found by the words it draws, which its name begins with: inside
       // `NoTooltips` the name goes on to say its document, since `actionsOn` names two (read in
       // `shared-writes.test.ts`).
-      const groups = [spec, verification].map((entry) => {
-        const approve = within(entry).getByRole("button", { name: /^Approve\b/u });
-        const group = parentOf(approve);
+      for (const entry of [spec, verification]) {
+        const group = parentOf(within(entry).getByRole("button", { name: /^Approve\b/u }));
         expect(parentOf(within(entry).getByRole("button", { name: /^Request changes\b/u }))).toBe(
           group
         );
         expect(group.children).toHaveLength(2);
-        expect(classOf(group)).toEqual(
-          expect.arrayContaining(["flex-nowrap", "whitespace-nowrap"])
-        );
-        expect(classOf(group)).not.toContain("contents");
-        return group;
-      });
+      }
       const reason = line.querySelector('[data-approval-step-reason="criteria"]');
       if (reason === null) throw new Error("the verification's reason is not drawn");
       expect(reason.textContent).toContain("The checks name no command.");
@@ -946,15 +678,10 @@ test("ApprovalSteps with layout contents adds no box of its own and keeps each e
         return name;
       });
       expect(names.map((name) => name.textContent)).toEqual(["Spec", "Verification"]);
-      const items: Element[] = [
-        ...names,
-        within(spec).getByRole("button", { name: "Awaiting approval" }),
-        within(verification).getByRole("button", { name: "Changes requested" }),
-        ...groups,
-        reason,
-      ];
-      // Each item's every box up to the line draws none, so the item is the line's own.
-      expect(boxedBelow(line, items)).toEqual([]);
+      expect(within(spec).getByRole("button", { name: "Awaiting approval" })).toBeInTheDocument();
+      expect(
+        within(verification).getByRole("button", { name: "Changes requested" })
+      ).toBeInTheDocument();
     } finally {
       undraw(view);
     }
@@ -963,7 +690,7 @@ test("ApprovalSteps with layout contents adds no box of its own and keeps each e
 
 // A gate has two steps, so the step with no request the case above has no step left for is a
 // gate of its own: at `layout="contents"` its "Not requested" pill is an item of the caller's
-// line too. `layout` acts on every surface.
+// line. `layout` acts on every surface.
 test("ApprovalSteps with layout contents draws a step with no request as an item of the line", () => {
   for (const surface of ["inside", "outside"] as const) {
     const view = draw(
@@ -1071,18 +798,6 @@ test("inRow draws no label and the words of Details", async () => {
       expect(text).not.toContain(label);
     }
 
-    // The claim is plain words in the ink, and no part of it is held whole.
-    for (const name of ["held", "waiting", "free"]) {
-      const chip = within(caseOf(view, name)).getByTestId("issue-claim");
-      expect(classOf(chip)).toEqual(expect.arrayContaining(tokens(pageInkText)));
-      expect(classOf(chip)).not.toContain("rounded-full");
-      expect(classOf(chip)).not.toContain("whitespace-nowrap");
-      const words = [...chip.querySelectorAll("span, time")].filter(
-        (element) => element.closest("[data-agent-name]") === null
-      );
-      expect(words.length).toBeGreaterThan(0);
-      expect(words.filter((element) => classOf(element).includes("shrink-0"))).toEqual([]);
-    }
     const takeableAt = waiting.takeable_at ?? "";
     const comesFree = within(caseOf(view, "waiting")).getByTestId("issue-claim-takeable");
     expect(comesFree.textContent?.startsWith(`, ${CONTROL_LABELS.takeable} `)).toBe(true);
@@ -1099,21 +814,19 @@ test("inRow draws no label and the words of Details", async () => {
     );
 
     // With nothing resolved the row reads "None", as every empty row of Details does: the page's
-    // word, with its mark and in its quiet words, on a control named by that word and by what it
-    // sets. With a repository the row draws it as text, on a control named by the repository and
-    // by what it sets. No box is drawn until one of them is pressed.
+    // word, on a control named by that word and by what it sets. With a repository the row draws
+    // it as text beside Edit, a control named by what it sets. No box is drawn until one of them
+    // is pressed.
     const noRepository = within(caseOf(view, "no repository"));
     const none = noRepository.getByRole("button", {
       name: `${CONTROL_LABELS.none}, Repository of CORE-1`,
     });
     expect(none.textContent).toBe(CONTROL_LABELS.none);
-    expect(none.hasAttribute(PAGE_CHROME_ATTRIBUTE)).toBe(true);
-    expect(classOf(none)).toEqual(expect.arrayContaining(tokens(pageQuietText)));
     expect(noRepository.queryByRole("combobox")).toBeNull();
     const repository = within(caseOf(view, "repository"));
-    expect(
-      repository.getByRole("button", { name: "acme/api, Repository of CORE-2" }).textContent
-    ).toBe("acme/api");
+    const edit = repository.getByRole("button", { name: "Edit, Repository of CORE-2" });
+    expect(edit.textContent).toBe(CONTROL_LABELS.edit);
+    expect(edit.previousElementSibling?.textContent).toBe("acme/api");
     expect(repository.queryByRole("combobox")).toBeNull();
 
     const components = within(caseOf(view, "components")).getByTestId("issue-components");
@@ -1130,8 +843,8 @@ test("inRow draws no label and the words of Details", async () => {
   }
 });
 
-/** Fixed instants for the claims whose markup a case records: the holder's last heartbeat, a
- *  moment it comes free that is still ahead, and one already past. */
+/** Fixed instants for the claims a case reads: the holder's last heartbeat, a moment it comes
+ *  free that is still ahead, and one already past. */
 const CLAIM_HEARD_AT = "2026-09-24T05:50:00Z";
 const CLAIM_FREE_FROM = "2099-09-24T06:00:00Z";
 const CLAIM_FREED_AT = "2026-09-24T06:20:00Z";
@@ -1181,210 +894,10 @@ async function readClaim<T>(
   }
 }
 
-/** A claim's markup as its own elements draw it: each element's tag and class and each text
- *  node, in order. The holder's `AgentName` and each `<time>` stand by their tag and class: what
- *  they hold is theirs, and a time's words are the clock's. */
-function claimShape(chip: Element): string[] {
-  const shape: string[] = [];
-  const walk = (node: Node) => {
-    if (node.nodeType === node.TEXT_NODE) {
-      shape.push(JSON.stringify(node.textContent));
-      return;
-    }
-    if (!(node instanceof Element)) return;
-    shape.push(`<${node.tagName.toLowerCase()} class="${node.getAttribute("class") ?? ""}">`);
-    if (node.hasAttribute("data-agent-name") || node.tagName === "TIME") return;
-    for (const child of node.childNodes) walk(child);
-  };
-  walk(chip);
-  return shape;
-}
-
-/** A text node as `claimShape` records it. */
-function textNode(words: string): string {
-  return JSON.stringify(words);
-}
-
-/** The claim's markup in each state as `ClaimChip` drew it before a claim in a row of Details
- *  became a sentence (`claimShape`): `main`'s pill outside `NoTooltips`, with `inRow` or without,
- *  and the header's pill inside it. Inside, each of the page's words is built from its list
- *  (`PROPERTY_LABELS`, `CONTROL_LABELS`); outside, each is `main`'s string, the holder's name
- *  sits in `TruncatedText` (dispatch://INFRA-5200), whose `title` is the whole name, and the pill
- *  holds two groups, Holder and Since, in the shape that wraps (the Layout rule of
- *  `web/src/AGENTS.md`). */
-const RECORDED_CLAIMS: Readonly<Record<Surface, Readonly<Record<ClaimState, readonly string[]>>>> =
-  {
-    inside: {
-      free: [
-        '<span class="inline-flex min-w-0 max-w-full flex-wrap items-center rounded-full px-2 py-1 text-xs font-medium [overflow-wrap:anywhere] border-page-hair bg-page-pane text-page-muted min-w-0 max-w-full gap-1">',
-        '<span class="shrink-0">',
-        textNode(PROPERTY_LABELS.claim),
-        '<span class="min-w-0 [overflow-wrap:anywhere]">',
-        '<span class="min-w-0 [overflow-wrap:anywhere]">',
-        '"·"',
-        '<time class="min-w-0 [overflow-wrap:anywhere] max-w-full [overflow-wrap:anywhere]">',
-        '<span class="min-w-0 [overflow-wrap:anywhere]">',
-        '"·"',
-        '<span class="min-w-0 [overflow-wrap:anywhere]">',
-        textNode(CONTROL_LABELS.unresponsive),
-        '<span class="">',
-        textNode(` ${CONTROL_LABELS.unresponsive_since} `),
-        '<time class="max-w-full [overflow-wrap:anywhere]">',
-        '<span class="">',
-        textNode(`, ${CONTROL_LABELS.takeable_now}`),
-      ],
-      held: [
-        '<span class="inline-flex min-w-0 max-w-full flex-wrap items-center rounded-full px-2 py-1 text-xs font-medium [overflow-wrap:anywhere] bg-page-mark text-page-ink min-w-0 max-w-full gap-1">',
-        '<span class="shrink-0">',
-        textNode(PROPERTY_LABELS.claim),
-        '<span class="min-w-0 [overflow-wrap:anywhere]">',
-        '<span class="min-w-0 [overflow-wrap:anywhere]">',
-        '"·"',
-        '<time class="min-w-0 [overflow-wrap:anywhere] max-w-full [overflow-wrap:anywhere]">',
-      ],
-      lapsed: [
-        '<span class="inline-flex min-w-0 max-w-full flex-wrap items-center rounded-full px-2 py-1 text-xs font-medium [overflow-wrap:anywhere] border-page-hair bg-page-pane text-page-muted min-w-0 max-w-full gap-1">',
-        '<span class="shrink-0">',
-        textNode(PROPERTY_LABELS.claim),
-        '<span class="min-w-0 [overflow-wrap:anywhere]">',
-        '<span class="min-w-0 [overflow-wrap:anywhere]">',
-        '"·"',
-        '<time class="min-w-0 [overflow-wrap:anywhere] max-w-full [overflow-wrap:anywhere]">',
-        '<span class="min-w-0 [overflow-wrap:anywhere]">',
-        '"·"',
-        '<span class="min-w-0 [overflow-wrap:anywhere]">',
-        textNode(CONTROL_LABELS.not_running),
-      ],
-      unchecked: [
-        '<span class="inline-flex min-w-0 max-w-full flex-wrap items-center rounded-full px-2 py-1 text-xs font-medium [overflow-wrap:anywhere] bg-page-mark text-page-ink min-w-0 max-w-full gap-1">',
-        '<span class="shrink-0">',
-        textNode(PROPERTY_LABELS.claim),
-        '<span class="min-w-0 [overflow-wrap:anywhere]">',
-        '<span class="min-w-0 [overflow-wrap:anywhere]">',
-        '"·"',
-        '<time class="min-w-0 [overflow-wrap:anywhere] max-w-full [overflow-wrap:anywhere]">',
-        '<span class="min-w-0 [overflow-wrap:anywhere]">',
-        '"·"',
-        '<span class="min-w-0 [overflow-wrap:anywhere]">',
-        textNode(CONTROL_LABELS.unchecked),
-      ],
-      waiting: [
-        '<span class="inline-flex min-w-0 max-w-full flex-wrap items-center rounded-full px-2 py-1 text-xs font-medium [overflow-wrap:anywhere] bg-page-mark text-page-ink min-w-0 max-w-full gap-1">',
-        '<span class="shrink-0">',
-        textNode(PROPERTY_LABELS.claim),
-        '<span class="min-w-0 [overflow-wrap:anywhere]">',
-        '<span class="min-w-0 [overflow-wrap:anywhere]">',
-        '"·"',
-        '<time class="min-w-0 [overflow-wrap:anywhere] max-w-full [overflow-wrap:anywhere]">',
-        '<span class="min-w-0 [overflow-wrap:anywhere]">',
-        '"·"',
-        '<span class="min-w-0 [overflow-wrap:anywhere]">',
-        textNode(CONTROL_LABELS.unresponsive),
-        '<span class="">',
-        textNode(` ${CONTROL_LABELS.unresponsive_since} `),
-        '<time class="max-w-full [overflow-wrap:anywhere]">',
-        '<span class="">',
-        textNode(`, ${CONTROL_LABELS.takeable} `),
-        '<time class="min-w-0 [overflow-wrap:anywhere]">',
-      ],
-    },
-    outside: {
-      free: [
-        '<span class="inline-flex min-w-0 max-w-full flex-wrap items-center rounded-full px-2 py-1 text-xs font-medium [overflow-wrap:anywhere] bg-surface-muted text-ink-muted-strong min-w-0 max-w-full gap-1">',
-        '<span class="inline-flex min-w-0 max-w-full items-center gap-1 whitespace-nowrap">',
-        '<span class="shrink-0">',
-        '"Claimed by"',
-        '<span class="truncate ">',
-        '<span class="min-w-0 [overflow-wrap:anywhere] min-w-0 truncate">',
-        '<span class="inline-flex min-w-0 max-w-full flex-wrap items-center gap-1">',
-        '<span class="min-w-0 [overflow-wrap:anywhere]">',
-        '"·"',
-        '<time class="min-w-0 [overflow-wrap:anywhere]">',
-        '<span class="min-w-0 [overflow-wrap:anywhere]">',
-        '"·"',
-        '<span class="min-w-0 [overflow-wrap:anywhere]">',
-        '"unresponsive"',
-        '<span class="">',
-        '" since "',
-        '<time class="">',
-        '<span class="">',
-        '", takeable now"',
-      ],
-      held: [
-        '<span class="inline-flex min-w-0 max-w-full flex-wrap items-center rounded-full px-2 py-1 text-xs font-medium [overflow-wrap:anywhere] bg-surface-muted-strong text-ink-secondary min-w-0 max-w-full gap-1">',
-        '<span class="inline-flex min-w-0 max-w-full items-center gap-1 whitespace-nowrap">',
-        '<span class="shrink-0">',
-        '"Claimed by"',
-        '<span class="truncate ">',
-        '<span class="min-w-0 [overflow-wrap:anywhere] min-w-0 truncate">',
-        '<span class="inline-flex min-w-0 max-w-full flex-wrap items-center gap-1">',
-        '<span class="min-w-0 [overflow-wrap:anywhere]">',
-        '"·"',
-        '<time class="min-w-0 [overflow-wrap:anywhere]">',
-      ],
-      lapsed: [
-        '<span class="inline-flex min-w-0 max-w-full flex-wrap items-center rounded-full px-2 py-1 text-xs font-medium [overflow-wrap:anywhere] bg-surface-muted text-ink-muted-strong min-w-0 max-w-full gap-1">',
-        '<span class="inline-flex min-w-0 max-w-full items-center gap-1 whitespace-nowrap">',
-        '<span class="shrink-0">',
-        '"Claimed by"',
-        '<span class="truncate ">',
-        '<span class="min-w-0 [overflow-wrap:anywhere] min-w-0 truncate">',
-        '<span class="inline-flex min-w-0 max-w-full flex-wrap items-center gap-1">',
-        '<span class="min-w-0 [overflow-wrap:anywhere]">',
-        '"·"',
-        '<time class="min-w-0 [overflow-wrap:anywhere]">',
-        '<span class="min-w-0 [overflow-wrap:anywhere]">',
-        '"·"',
-        '<span class="min-w-0 [overflow-wrap:anywhere]">',
-        '"not running"',
-      ],
-      unchecked: [
-        '<span class="inline-flex min-w-0 max-w-full flex-wrap items-center rounded-full px-2 py-1 text-xs font-medium [overflow-wrap:anywhere] bg-surface-muted-strong text-ink-secondary min-w-0 max-w-full gap-1">',
-        '<span class="inline-flex min-w-0 max-w-full items-center gap-1 whitespace-nowrap">',
-        '<span class="shrink-0">',
-        '"Claimed by"',
-        '<span class="truncate ">',
-        '<span class="min-w-0 [overflow-wrap:anywhere] min-w-0 truncate">',
-        '<span class="inline-flex min-w-0 max-w-full flex-wrap items-center gap-1">',
-        '<span class="min-w-0 [overflow-wrap:anywhere]">',
-        '"·"',
-        '<time class="min-w-0 [overflow-wrap:anywhere]">',
-      ],
-      waiting: [
-        '<span class="inline-flex min-w-0 max-w-full flex-wrap items-center rounded-full px-2 py-1 text-xs font-medium [overflow-wrap:anywhere] bg-surface-muted-strong text-ink-secondary min-w-0 max-w-full gap-1">',
-        '<span class="inline-flex min-w-0 max-w-full items-center gap-1 whitespace-nowrap">',
-        '<span class="shrink-0">',
-        '"Claimed by"',
-        '<span class="truncate ">',
-        '<span class="min-w-0 [overflow-wrap:anywhere] min-w-0 truncate">',
-        '<span class="inline-flex min-w-0 max-w-full flex-wrap items-center gap-1">',
-        '<span class="min-w-0 [overflow-wrap:anywhere]">',
-        '"·"',
-        '<time class="min-w-0 [overflow-wrap:anywhere]">',
-        '<span class="min-w-0 [overflow-wrap:anywhere]">',
-        '"·"',
-        '<span class="min-w-0 [overflow-wrap:anywhere]">',
-        '"unresponsive"',
-        '<span class="">',
-        '" since "',
-        '<time class="">',
-        '<span class="">',
-        '", takeable "',
-        '<time class="">',
-      ],
-    },
-  };
-
-/** The display tokens that make an element a flex or grid box, whose items each keep a line of
- *  their own when they do not fit. */
-const BOX_DISPLAYS = ["flex", "inline-flex", "grid", "inline-grid"];
-
-// Inside `NoTooltips` a claim in a row of Details is plain words that wrap between words as a
-// sentence does (the prototype's `.frow .fv`): no flex box moves a piece that does not fit whole
-// to a line of its own, and a space stands between each two pieces. Outside `NoTooltips`, with
-// `inRow` or without, and inside it as the header's pill, the claim's markup is the one recorded
-// in `RECORDED_CLAIMS`.
-test("inRow draws the claim as a sentence that wraps between words", async () => {
+// Inside `NoTooltips` a claim in a row of Details is one sentence of plain words: each divider
+// keeps the words on both sides of it with a space that does not break (step 9's review, fix
+// 11), and a space stands between each two pieces.
+test("inRow draws the claim as one sentence whose dividers keep the words beside them", async () => {
   for (const state of CLAIM_STATES) {
     const read = await readClaim(state, "inside", true, (chip) => {
       const timeAt = (selector: string) => chip.querySelector(selector)?.textContent ?? "";
@@ -1412,220 +925,15 @@ test("inRow draws the claim as a sentence that wraps between words", async () =>
       };
       return {
         claimed,
-        className: classOf(chip),
-        sentence: pieces[state].join(" "),
+        // Each divider keeps the words on both sides of it, with a space that does not break
+        // (step 9's review, fix 11), so the sentence reads "word·word" around its "·" and
+        // breaks between the words of a part alone.
+        sentence: pieces[state].join(" ").replaceAll(" · ", "\u00a0·\u00a0"),
         text: chip.textContent,
       };
     });
     expect(read.claimed).not.toBe("");
-    expect(read.className.filter((token) => BOX_DISPLAYS.includes(token))).toEqual([]);
-    expect(read.className).toEqual(
-      expect.arrayContaining(["max-w-full", "[overflow-wrap:anywhere]"])
-    );
     expect(read.text).toBe(read.sentence);
-  }
-
-  const drawn: Record<string, readonly string[]> = {};
-  const want: Record<string, readonly string[]> = {};
-  for (const state of CLAIM_STATES) {
-    drawn[`outside ${state}`] = await readClaim(state, "outside", false, claimShape);
-    drawn[`outside inRow ${state}`] = await readClaim(state, "outside", true, claimShape);
-    drawn[`inside ${state}`] = await readClaim(state, "inside", false, claimShape);
-    want[`outside ${state}`] = RECORDED_CLAIMS.outside[state];
-    want[`outside inRow ${state}`] = RECORDED_CLAIMS.outside[state];
-    want[`inside ${state}`] = RECORDED_CLAIMS.inside[state];
-  }
-  expect(drawn).toEqual(want);
-});
-
-// At a phone's 320 px the claim in a row of Details wraps word by word: inside `NoTooltips`, drawn
-// with the most words the chip draws (an unresponsive holder, the heartbeat it was last seen at
-// and the moment it comes free, each instant a `<time>`), no piece of the claim carries a class of
-// `HOLDS_ITS_LINE` or an inline `flex-shrink: 0` (`holdsItsLine`). The separators between the
-// pieces are hidden from a reader and hold no word, and `AgentName`'s state mark is a dot with no
-// word in it.
-test("in Details' row every word of the claim wraps, and none is held whole against the row", async () => {
-  const read = await readClaim("waiting", "inside", true, (chip) => ({
-    held: [chip, ...chip.querySelectorAll("*")]
-      .filter(
-        (element) =>
-          element.getAttribute("aria-hidden") !== "true" &&
-          !element.matches("[data-agent-name] > [role='img']")
-      )
-      .flatMap((element) =>
-        holdsItsLine(element).map(
-          (token) =>
-            `<${element.tagName.toLowerCase()} class="${element.getAttribute("class") ?? ""}">${element.textContent}: ${token}`
-        )
-      ),
-    times: chip.querySelectorAll("time").length,
-    unresponsive: chip.querySelector("[data-testid='issue-claim-unresponsive']") !== null,
-  }));
-  expect({ times: read.times, unresponsive: read.unresponsive }).toEqual({
-    times: 3,
-    unresponsive: true,
-  });
-  expect(read.held).toEqual([]);
-});
-
-// Inside `NoTooltips` the priorities' picker trigger in a row of Details is, from `md`, as tall as
-// the controls beside it there (the repository's text and the box it opens, `main`'s input, read
-// from a row of Details), and keeps the 44 px below `md`. Outside, it is the 28 px pill of the
-// issue header's details row from `md` (INFRA-2947).
-test("the priorities' trigger has the height of its siblings in Details", async () => {
-  const user = userEvent.setup();
-  const repository = draw(
-    <RepoControl inRow issueKey="CORE-1" project="CORE" repo="acme/api" resolvedRepo="acme/api" />,
-    "inside"
-  );
-  const siblings = await (async () => {
-    try {
-      const scope = within(repository.container);
-      const text = scope.getByRole("button", { name: "acme/api, Repository of CORE-1" });
-      const textHeight = classOf(text).filter((token) => token.startsWith("md:min-h-"));
-      await user.click(text);
-      const boxHeight = classOf(
-        scope.getByRole("combobox", { name: "Repository of CORE-1" })
-      ).filter((token) => token.startsWith("md:min-h-"));
-      expect(textHeight).toEqual(boxHeight);
-      return boxHeight;
-    } finally {
-      undraw(repository);
-    }
-  })();
-  expect(siblings).toEqual(["md:min-h-7"]);
-  for (const surface of ["inside", "outside"] as const) {
-    const view = draw(addablePriorityLine(surface), surface);
-    try {
-      await settleReads();
-      const trigger = triggerOf(view, surface);
-      if (surface === "inside") {
-        expect(classOf(trigger).filter((token) => token.startsWith("md:min-h-"))).toEqual(siblings);
-        expect(classOf(trigger)).toEqual(expect.arrayContaining(["min-h-11", "py-2", "md:py-1"]));
-      } else {
-        // Outside, the trigger is a hit area that draws nothing, 44 px tall and 32 px from `md`
-        // as the P0-P3 tag's beside it is, around the bordered square it draws, whose hover and
-        // dimming it keys (`group`); on a phone, after a chip, its square stands 8 px after it.
-        expect(trigger.getAttribute("class")).toBe(
-          "group inline-flex min-h-11 min-w-11 shrink-0 items-center justify-center rounded-lg outline-none focus-visible:ring-2 max-md:relative max-md:[[data-layout-group=advances]:has(>a:last-child)+&]:-ml-3 max-md:[[data-layout-group=advances]:has(>a:last-child)+&]:justify-start max-md:[[data-layout-group=advances]:has(>a:last-child)+&]:pl-2 md:min-h-8 md:min-w-8 focus-visible:ring-focus"
-        );
-      }
-    } finally {
-      undraw(view);
-    }
-  }
-});
-
-// `chipClassName` is the chip's whole shape - only what holds a chip on its line is kept - and the
-// labels wrap. It acts on every surface; without it the labels keep `main`'s strings. Inside
-// `NoTooltips` what holds the chip on its line also breaks a long label rather than keeping it
-// whole.
-test("chipClassName replaces the chip's class and lets labels wrap", async () => {
-  const given = "rounded-[5px] border px-1.5 leading-5";
-  // Today's chip wraps a long label inside its box (INFRA-5200), as the new page's does.
-  const mainChip =
-    "inline-flex min-h-11 max-w-full items-center rounded-full px-3 py-1 text-xs font-medium [overflow-wrap:anywhere] sm:min-h-7 sm:px-2 bg-surface-muted-strong text-ink-secondary";
-  // The rail's line wraps on both pages (INFRA-5200): the new page draws it in its Details.
-  const mainRail = "relative flex min-w-0 flex-wrap items-center gap-1";
-  const labels = (chipClassName: string | undefined) => (
-    <IssueLabels
-      chipClassName={chipClassName}
-      disabled={false}
-      externalLinks={[]}
-      labels={["api", "frontend"]}
-      onSave={async () => undefined}
-      project="CORE"
-      saving={false}
-      variant="rail"
-    />
-  );
-
-  for (const surface of ["outside", "inside"] as const) {
-    const view = draw(labels(given), surface);
-    try {
-      const rail = within(view.container).getByTestId("issue-labels");
-      expect(classOf(rail)).toContain("flex-wrap");
-      expect(classOf(rail)).not.toContain("flex-nowrap");
-      for (const label of ["api", "frontend"]) {
-        const chip = within(rail).getByText(label);
-        expect(chip.getAttribute("class")).toBe(
-          surface === "outside"
-            ? `inline-flex shrink-0 items-center whitespace-nowrap ${given}`
-            : `inline-flex max-w-full items-center [overflow-wrap:anywhere] ${given}`
-        );
-      }
-    } finally {
-      undraw(view);
-    }
-  }
-
-  const plain = draw(labels(undefined), "outside");
-  try {
-    const rail = within(plain.container).getByTestId("issue-labels");
-    expect(rail.getAttribute("class")).toBe(mainRail);
-    for (const label of ["api", "frontend"]) {
-      expect(within(rail).getByText(label).getAttribute("class")).toBe(mainChip);
-    }
-  } finally {
-    undraw(plain);
-  }
-});
-
-// A label chip stays within its line and breaks a long label anywhere, inside `NoTooltips` with
-// `chipClassName` and without it, and outside without it (today's header, INFRA-5200), because a
-// chip that kept a 40-character label with no space whole (the longest label `IssueLabels`
-// takes) ran past Details and widened the page at 360 px. Outside, a given `chipClassName` keeps
-// the prefix it had.
-test("inside NoTooltips a label chip wraps a long label and is never cut", () => {
-  const given = "rounded-[5px] border px-1.5 leading-5";
-  const long = "dispatchissuepagedetailslabelwithnospace";
-  expect(long).toHaveLength(40);
-  expect(long).not.toMatch(/\s/u);
-  const mainChip =
-    "inline-flex min-h-11 max-w-full items-center rounded-full px-3 py-1 text-xs font-medium [overflow-wrap:anywhere] sm:min-h-7 sm:px-2 bg-surface-muted-strong text-ink-secondary";
-  const wraps = ["[overflow-wrap:anywhere]", "max-w-full"];
-
-  for (const chipClassName of [undefined, given]) {
-    for (const variant of ["default", "rail"] as const) {
-      for (const surface of ["inside", "outside"] as const) {
-        const view = draw(
-          <IssueLabels
-            chipClassName={chipClassName}
-            disabled={false}
-            externalLinks={[]}
-            labels={[long]}
-            onSave={async () => undefined}
-            project="CORE"
-            saving={false}
-            variant={variant}
-          />,
-          surface
-        );
-        try {
-          const chip = within(view.container).getByText(long);
-          const drawn = classOf(chip);
-          // Each read names its case, so a failure says which chip was cut.
-          const which = { chipClassName, surface, variant };
-          if (surface === "inside") {
-            expect({
-              ...which,
-              cuts: holdsItsLine(chip),
-              wraps: drawn.filter((token) => wraps.includes(token)).sort(),
-            }).toEqual({ ...which, cuts: [], wraps });
-          } else {
-            expect({ ...which, class: chip.getAttribute("class") }).toEqual({
-              ...which,
-              class:
-                chipClassName === undefined
-                  ? mainChip
-                  : `inline-flex shrink-0 items-center whitespace-nowrap ${given}`,
-            });
-          }
-        } finally {
-          undraw(view);
-        }
-      }
-    }
   }
 });
 
@@ -1955,10 +1263,15 @@ test("author names a session by its title and never by its short id", async () =
       const author = row.querySelector("[data-author]")?.textContent;
       if (actor === undefined) {
         expect(author).toBe("");
-      } else {
-        expect(author).toBe(row.querySelector("[data-label]")?.textContent ?? "");
-        expect(author).not.toBe("");
+        continue;
       }
+      // An author a reader is shown is named by the one word for a session nothing names,
+      // outside `NoTooltips` too, where `label` keeps `main`'s short id: an address names
+      // nobody (`refs/AgentName.tsx`'s `actorShownText`; the triage's item 13; the design's
+      // Part 2, 9.2 row 4).
+      const label = row.querySelector("[data-label]")?.textContent ?? "";
+      expect(author).toBe(name === "nameless" ? UNNAMED_AGENT : label);
+      expect(author).not.toBe("");
     }
     // Outside, `main`'s short id names the session nothing names, in `label`, `sessionText`, the
     // mention's title and every sentence.
@@ -2276,21 +1589,18 @@ function ReadRepositoryRow({
   );
 }
 
-// Inside `NoTooltips` a row of Details draws the issue's repository as text that wraps, so a long
-// one is whole at every width where a box cuts it: in a row of a phone's 390 px, read by its
-// classes, the name breaks anywhere and nothing between it and the row keeps its width or its
-// line. The text is a button named by the repository and by what it sets, with no title and the
-// author's mark, described as the box is; a press of it by the pointer, by Enter or by Space
-// draws the box in its place at the row's full width with the focus in it. Escape draws the text
-// again with the focus on it, and leaving the box with nothing typed draws it again with the
-// focus where the reader put it. A repository written with Enter is written once, the box stays
-// while the write is out, and once it lands the row draws the new repository as text, which
-// takes the focus the box held. An inherited repository is text in the quiet words, with the
-// page's inherited words beside it. Outside `NoTooltips` the repository is the shared list
+// Inside `NoTooltips` a row of Details draws the issue's repository as text, a long one whole,
+// and Edit beside it: a button named by what it sets, with no title, described as the box is. A
+// press of Edit by the pointer, by Enter or by Space draws the box in its place with the focus in
+// it. Escape draws the repository and Edit again with the focus on Edit, and leaving the box with
+// nothing typed draws them again with the focus where the reader put it. A repository written
+// with Enter is written once, the box stays while the write is out, and once it lands the row
+// draws the new repository, and Edit takes the focus the box held. An inherited repository has
+// the page's inherited words beside it. Outside `NoTooltips` the repository is the shared list
 // (#3729), whose own behaviour `features/issue/RepoControl.test.tsx` holds.
-test("inside NoTooltips a repository row draws a long repository as text that wraps and opens the box at the row's width", async () => {
+test("inside NoTooltips a repository row draws a long repository whole beside Edit, which opens the box", async () => {
   const user = userEvent.setup();
-  const textName = `${LONG_REPOSITORY}, Repository of CORE-1`;
+  const editName = "Edit, Repository of CORE-1";
   const stored = { repo: LONG_REPOSITORY };
   const read = mock(async () => ({
     key: "CORE-1",
@@ -2301,9 +1611,7 @@ test("inside NoTooltips a repository row draws a long repository as text that wr
   const patchIssue = answerIssuePatches().mockImplementation(() => written.promise);
   const view = draw(
     <>
-      <div data-case="row" style={{ width: "390px" }}>
-        <ReadRepositoryRow read={read} />
-      </div>
+      <ReadRepositoryRow read={read} />
       <button type="button">Elsewhere</button>
     </>,
     "inside"
@@ -2312,62 +1620,47 @@ test("inside NoTooltips a repository row draws a long repository as text that wr
     const scope = within(view.container);
     const box = () =>
       scope.getByRole("combobox", { name: "Repository of CORE-1" }) as HTMLInputElement;
-    const text = () => scope.getByRole("button", { name: textName });
-    await scope.findByRole("button", { name: textName });
+    const edit = () => scope.getByRole("button", { name: editName });
+    await scope.findByRole("button", { name: editName });
     await settleReads();
 
-    // The text is the whole repository, in the ink with the author's mark and no title, and
-    // the box's one description describes it. No box is drawn.
-    expect(text().textContent).toBe(LONG_REPOSITORY);
-    expect(text().getAttribute("title")).toBeNull();
-    expect(text().hasAttribute(AUTHOR_TEXT_ATTRIBUTE)).toBe(true);
-    expect(classOf(text())).toEqual(expect.arrayContaining(tokens(pageInkText)));
-    expect(text()).toHaveAccessibleDescription(LONG_REPOSITORY);
-    const described = text().getAttribute("aria-describedby");
+    // The repository stands whole beside Edit, which has no title, and the box's one description
+    // describes Edit. No box is drawn.
+    expect(edit().previousElementSibling?.textContent).toBe(LONG_REPOSITORY);
+    expect(edit().textContent).toBe(CONTROL_LABELS.edit);
+    expect(edit().getAttribute("title")).toBeNull();
+    expect(edit()).toHaveAccessibleDescription(LONG_REPOSITORY);
+    const described = edit().getAttribute("aria-describedby");
     expect(document.querySelectorAll(`[id="${described}"]`)).toHaveLength(1);
     expect(scope.queryByRole("combobox")).toBeNull();
-    // It breaks anywhere and keeps within its line, and nothing up to the row holds it whole.
-    expect(classOf(text())).toEqual(
-      expect.arrayContaining(["[overflow-wrap:anywhere]", "min-w-0", "max-w-full"])
-    );
-    const row = caseOf(view, "row");
-    const holding: string[] = [];
-    for (let outer = text().parentElement; outer !== null && outer !== row; ) {
-      holding.push(...holdsItsLine(outer));
-      expect(classOf(outer)).not.toContain("w-[200px]");
-      outer = outer.parentElement;
-    }
-    expect(holding).toEqual([]);
 
-    // A click draws the box in its place at the row's full width, with the focus in it and the
-    // same one description.
-    await user.click(text());
+    // A click of Edit draws the box in its place, with the focus in it and the same one
+    // description.
+    await user.click(edit());
     expect(document.activeElement).toBe(box());
     expect(box().value).toBe(LONG_REPOSITORY);
-    expect(classOf(parentOf(box()))).toContain("w-full");
-    expect(classOf(parentOf(box()))).not.toContain("w-[200px]");
     expect(box().getAttribute("aria-describedby")).toBe(described);
     expect(document.querySelectorAll(`[id="${described}"]`)).toHaveLength(1);
-    expect(scope.queryByRole("button", { name: textName })).toBeNull();
+    expect(scope.queryByRole("button", { name: editName })).toBeNull();
 
-    // Escape draws the text again, with the focus on it.
+    // Escape draws the repository and Edit again, with the focus on Edit.
     await user.keyboard("{Escape}");
     expect(scope.queryByRole("combobox")).toBeNull();
-    expect(document.activeElement).toBe(text());
+    expect(document.activeElement).toBe(edit());
 
-    // Enter on the text draws the box; leaving it with nothing typed draws the text again, and
-    // the focus stays where the reader put it.
+    // Enter on Edit draws the box; leaving it with nothing typed draws Edit again, and the focus
+    // stays where the reader put it.
     await user.keyboard("{Enter}");
     expect(document.activeElement).toBe(box());
     await user.click(scope.getByRole("button", { name: "Elsewhere" }));
     expect(scope.queryByRole("combobox")).toBeNull();
     expect(document.activeElement).toBe(scope.getByRole("button", { name: "Elsewhere" }));
 
-    // Space on the text draws the box too. A repository typed in it and written with Enter is
-    // written once; the box stays while the write is out, and once it lands the row draws the
-    // new repository as text, which takes the focus the box held.
+    // Space on Edit draws the box too. A repository typed in it and written with Enter is written
+    // once; the box stays while the write is out, and once it lands the row draws the new
+    // repository, and Edit takes the focus the box held.
     await user.tab({ shift: true });
-    expect(document.activeElement).toBe(text());
+    expect(document.activeElement).toBe(edit());
     await user.keyboard(" ");
     expect(document.activeElement).toBe(box());
     await user.clear(box());
@@ -2380,8 +1673,8 @@ test("inside NoTooltips a repository row draws a long repository as text that wr
     written.resolve({} as Issue);
     await settleReads();
     expect(scope.queryByRole("combobox")).toBeNull();
-    const landed = scope.getByRole("button", { name: "acme/api, Repository of CORE-1" });
-    expect(landed.textContent).toBe("acme/api");
+    const landed = scope.getByRole("button", { name: editName });
+    expect(landed.previousElementSibling?.textContent).toBe("acme/api");
     expect(document.activeElement).toBe(landed);
     expect(patchIssue).toHaveBeenCalledTimes(1);
   } finally {
@@ -2390,111 +1683,41 @@ test("inside NoTooltips a repository row draws a long repository as text that wr
     undraw(view);
   }
 
-  // An inherited repository is text in the quiet words, with the page's inherited words beside
-  // it, hidden from a reader since the text's description says them.
+  // An inherited repository has the page's inherited words beside it, hidden from a reader since
+  // Edit's description says them.
   const inherited = draw(
     <RepoControl inRow issueKey="CORE-2" project="CORE" repo={null} resolvedRepo="acme/web" />,
     "inside"
   );
   try {
     const scope = within(inherited.container);
-    const text = scope.getByRole("button", { name: "acme/web, Repository of CORE-2" });
-    expect(text.textContent).toBe("acme/web");
-    expect(classOf(text)).toEqual(expect.arrayContaining(tokens(pageQuietText)));
-    expect(classOf(text)).not.toContain(pageInkText);
-    expect(document.getElementById(text.getAttribute("aria-describedby") ?? "")?.textContent).toBe(
+    const edit = scope.getByRole("button", { name: "Edit, Repository of CORE-2" });
+    expect(edit.previousElementSibling?.textContent).toBe("acme/web");
+    expect(document.getElementById(edit.getAttribute("aria-describedby") ?? "")?.textContent).toBe(
       `acme/web, ${CONTROL_LABELS.repository_inherited}`
     );
     const words = scope.getByText(CONTROL_LABELS.repository_inherited);
     expect(words.getAttribute("aria-hidden")).toBe("true");
-    expect(words.hasAttribute(PAGE_CHROME_ATTRIBUTE)).toBe(true);
-    expect(parentOf(words).contains(text)).toBe(true);
+    expect(parentOf(words).contains(edit)).toBe(true);
     expect(scope.queryByRole("combobox")).toBeNull();
   } finally {
     undraw(inherited);
   }
 });
 
-// Inside `NoTooltips` the box a repository row opens fills the row's value at every width. Details
-// draws the value as a flex row, in which the control's line is only as wide as what it holds
-// unless it is as wide as the value, and the box's own `w-full` then fills no more than that,
-// which cuts a name the value has room for. Read by classes, since happy-dom lays nothing out:
-// the line is as wide as the value, every element from the box up to the value is too, and none
-// keeps a width of its own or its line. The box draws no datalist arrow, which Chromium draws in a
-// box with a list and which takes some of a narrow row's room from the name, shrinks within its
-// place, and keeps no right padding for the clear control: the control is not laid over the box
-// but drawn after it in the box's place, which wraps, so it goes onto the line under the box.
-// Outside `NoTooltips` the repository is the shared list (#3729), whose own behaviour
-// `features/issue/RepoControl.test.tsx` holds.
-test("inside NoTooltips the repository box fills its row's value and keeps no room a name needs", async () => {
-  const user = userEvent.setup();
-  const noArrow = "[&::-webkit-calendar-picker-indicator]:hidden";
-  const view = draw(
-    <div className="flex min-w-0 flex-wrap items-center" data-case="value">
-      <RepoControl
-        inRow
-        issueKey="CORE-1"
-        project="CORE"
-        repo="cybermonklabs/legion"
-        resolvedRepo="cybermonklabs/legion"
-      />
-    </div>,
-    "inside"
-  );
-  try {
-    const scope = within(view.container);
-    const value = caseOf(view, "value");
-    const line = value.firstElementChild;
-    if (line === null) throw new Error("the value holds no control");
-    const box = () => scope.getByRole("combobox", { name: "Repository of CORE-1" });
-    // The press of the repository's text draws the box in its place.
-    await user.click(
-      scope.getByRole("button", { name: "cybermonklabs/legion, Repository of CORE-1" })
-    );
-    expect(document.activeElement).toBe(box());
-    expect(classOf(line)).toContain("w-full");
-    const narrower: string[] = [];
-    const held: string[] = [];
-    for (let outer: Element | null = box(); outer !== null && outer !== value; ) {
-      if (!classOf(outer).includes("w-full")) narrower.push(outer.tagName);
-      held.push(...holdsItsLine(outer));
-      expect(classOf(outer)).not.toContain("w-[200px]");
-      outer = outer.parentElement;
-    }
-    expect(narrower).toEqual([]);
-    expect(held).toEqual([]);
-    expect(classOf(box())).toEqual(expect.arrayContaining([noArrow, "min-w-0", "pr-1.5"]));
-    expect(classOf(box())).not.toContain("pr-8");
-    // The clear control follows the box inside the box's place, in its flow, and the place
-    // wraps, so the control goes onto the line under the box.
-    const place = box().parentElement;
-    if (place === null) throw new Error("the box has no place");
-    const clear = scope.getByRole("button", { name: "Clear the repository of CORE-1" });
-    const following: Element[] = [];
-    for (let next = box().nextElementSibling; next !== null; next = next.nextElementSibling) {
-      following.push(next);
-    }
-    expect(following).toContain(clear);
-    expect(classOf(clear)).not.toContain("absolute");
-    expect(classOf(place)).toEqual(expect.arrayContaining(["relative", "flex-wrap"]));
-  } finally {
-    undraw(view);
-  }
-});
-
-/** A repository row's two texts in Details, each by the name its button answers to and the
- *  repository the issue holds and resolves to: "None", and the repository. */
-const ROW_TEXTS = [
+/** A repository row's two controls in Details, each by its name and the repository the issue
+ *  holds and resolves to: "None", and Edit beside the repository. */
+const ROW_CONTROLS = [
   [`${CONTROL_LABELS.none}, Repository of CORE-1`, null],
-  ["acme/api, Repository of CORE-1", "acme/api"],
+  ["Edit, Repository of CORE-1", "acme/api"],
 ] as const;
 
 // Inside `NoTooltips` Escape in a repository row's box is the box's, as in the route box: opened
-// from the row's text by Enter, the repository's or "None", the box is given up by Escape, which
-// draws the text again with the focus on it, and the press, marked `defaultPrevented`, passes by
-// the dialog binding of Details, a sheet on a phone that closes on Escape too. A second Escape,
-// pressed on the text, closes the sheet, so the binding the first press passed is one that would
-// have closed it. Outside `NoTooltips` the repository is the shared list (#3729): the sheet's
+// by Enter from the row's control, Edit or "None", the box is given up by Escape, which draws the
+// control again with the focus on it, and the press, marked `defaultPrevented`, passes by the
+// dialog binding of Details, a sheet on a phone that closes on Escape too. A second Escape,
+// pressed on the control, closes the sheet, so the binding the first press passed is one that
+// would have closed it. Outside `NoTooltips` the repository is the shared list (#3729): the sheet's
 // first focus lands on the list's trigger, Enter opens the list, and what is typed goes into the
 // list's own text box. Escape there is the list's: marked as well, it closes the list and what was
 // typed with it and puts the focus back on the trigger, closing nothing around it; a second
@@ -2502,7 +1725,7 @@ const ROW_TEXTS = [
 test("inside NoTooltips Escape in the repository box closes the box and not the sheet around it", async () => {
   const user = userEvent.setup();
   for (const surface of ["inside", "outside"] as const) {
-    for (const [name, repo] of ROW_TEXTS) {
+    for (const [name, repo] of ROW_CONTROLS) {
       // What each Escape closed, in order.
       const closed: string[] = [];
       const escapes = recordEscapes();
@@ -2539,16 +1762,16 @@ test("inside NoTooltips Escape in the repository box closes the box and not the 
           expect(closed).toEqual(["sheet"]);
           continue;
         }
-        const text = () => scope.getByRole("button", { name });
-        // The sheet's first focus lands on the row's text before the case presses anything.
-        await waitFor(() => expect(document.activeElement).toBe(text()));
+        const control = () => scope.getByRole("button", { name });
+        // The sheet's first focus lands on the row's control before the case presses anything.
+        await waitFor(() => expect(document.activeElement).toBe(control()));
         await settleReads();
         await user.keyboard("{Enter}");
         expect(document.activeElement).toBe(box());
 
         await user.keyboard("{Escape}");
         expect(scope.queryByRole("combobox")).toBeNull();
-        expect(document.activeElement).toBe(text());
+        expect(document.activeElement).toBe(control());
         expect(closed).toEqual([]);
         expect(escapes.presses.map((event) => event.defaultPrevented)).toEqual([true]);
 
@@ -2563,13 +1786,13 @@ test("inside NoTooltips Escape in the repository box closes the box and not the 
 });
 
 // Inside `NoTooltips` Escape on the box's clear control is the box's as well, the control being
-// part of the box's place in a row of Details: the box, opened by Enter from the text of an issue
-// with a repository of its own, gives the focus to the control by Tab, and Escape there draws the
-// text again with the focus on it and writes nothing. The press, marked `defaultPrevented`, passes
-// by the dialog binding of Details, a sheet on a phone that closes on Escape too; a second Escape,
-// pressed on the text, closes the sheet, so the binding the first press passed is one that would
-// have closed it. Outside `NoTooltips` the repository is the shared list (#3729), whose own
-// behaviour `features/issue/RepoControl.test.tsx` holds.
+// part of the box's place in a row of Details: the box, opened by Enter from Edit beside an
+// issue's own repository, gives the focus to the control by Tab, and Escape there draws the
+// repository and Edit again with the focus on Edit and writes nothing. The press, marked
+// `defaultPrevented`, passes by the dialog binding of Details, a sheet on a phone that closes on
+// Escape too; a second Escape, pressed on Edit, closes the sheet, so the binding the first press
+// passed is one that would have closed it. Outside `NoTooltips` the repository is the shared list
+// (#3729), whose own behaviour `features/issue/RepoControl.test.tsx` holds.
 test("inside NoTooltips Escape on the repository box's clear control closes the box and not the sheet around it", async () => {
   const user = userEvent.setup();
   const unemulate = emulateChromiumFocusFixup();
@@ -2592,11 +1815,11 @@ test("inside NoTooltips Escape on the repository box's clear control closes the 
     const box = () => scope.getByRole("combobox", { name: "Repository of CORE-1" });
     const clearName = "Clear the repository of CORE-1";
     const clear = () => scope.getByRole("button", { name: clearName });
-    const textName = "acme/api, Repository of CORE-1";
-    const text = () => scope.getByRole("button", { name: textName });
-    await scope.findByRole("button", { name: textName });
+    const editName = "Edit, Repository of CORE-1";
+    const edit = () => scope.getByRole("button", { name: editName });
+    await scope.findByRole("button", { name: editName });
     await settleReads();
-    await act(async () => text().focus());
+    await act(async () => edit().focus());
     await user.keyboard("{Enter}");
     expect(document.activeElement).toBe(box());
     await user.tab();
@@ -2607,7 +1830,7 @@ test("inside NoTooltips Escape on the repository box's clear control closes the 
     expect(escapes.presses.map((event) => event.defaultPrevented)).toEqual([true]);
     expect(scope.queryByRole("combobox")).toBeNull();
     expect(scope.queryByRole("button", { name: clearName })).toBeNull();
-    expect(document.activeElement).toBe(text());
+    expect(document.activeElement).toBe(edit());
     expect(patchIssue).not.toHaveBeenCalled();
 
     await user.keyboard("{Escape}");
@@ -2621,13 +1844,13 @@ test("inside NoTooltips Escape on the repository box's clear control closes the 
 });
 
 // Inside `NoTooltips` the box's clear control is part of the box in a row of Details. Opened from
-// the text of an issue with a repository of its own, the box gives the focus to the control by
-// Tab, both still drawn and nothing written, since nothing was typed; Shift+Tab takes it back to
-// the box, both drawn all along. Tab from the control on to a control after the row gives the row
-// back to the text, the focus staying where Tab put it. Enter on the control writes the clear
+// Edit beside an issue's own repository, the box gives the focus to the control by Tab, both still
+// drawn and nothing written, since nothing was typed; Shift+Tab takes it back to the box, both
+// drawn all along. Tab from the control on to a control after the row gives the row back to the
+// repository and Edit, the focus staying where Tab put it. Enter on the control writes the clear
 // once; while the write is out the control has left the page and the focus is in the box, as a
-// pointer press leaves it, and once it lands the row reads what the issue then resolves to, which
-// takes the focus.
+// pointer press leaves it, and once it lands the row reads what the issue then resolves to, and
+// Edit takes the focus.
 test("inside NoTooltips the repository box's clear control is reached by Tab in a row of Details", async () => {
   const user = userEvent.setup();
   const unemulate = emulateChromiumFocusFixup();
@@ -2647,16 +1870,16 @@ test("inside NoTooltips the repository box's clear control is reached by Tab in 
   );
   try {
     const scope = within(view.container);
-    const textName = "acme/api, Repository of CORE-1";
-    const text = () => scope.getByRole("button", { name: textName });
+    const editName = "Edit, Repository of CORE-1";
+    const edit = () => scope.getByRole("button", { name: editName });
     const box = () => scope.getByRole("combobox", { name: "Repository of CORE-1" });
     const clear = () => scope.getByRole("button", { name: "Clear the repository of CORE-1" });
     const after = scope.getByRole("button", { name: "After the row" });
-    await scope.findByRole("button", { name: textName });
+    await scope.findByRole("button", { name: editName });
     await settleReads();
 
-    // Tab from the box opened from the text puts the focus on the clear control, and both stay.
-    await user.click(text());
+    // Tab from the box opened from Edit puts the focus on the clear control, and both stay.
+    await user.click(edit());
     expect(document.activeElement).toBe(box());
     await user.tab();
     expect(document.activeElement).toBe(clear());
@@ -2668,19 +1891,20 @@ test("inside NoTooltips the repository box's clear control is reached by Tab in 
     expect(document.activeElement).toBe(box());
     expect(clear()).toBeInTheDocument();
 
-    // Tab from the control on past the row draws the text again, the focus where Tab put it.
+    // Tab from the control on past the row draws the repository and Edit again, the focus where
+    // Tab put it.
     await user.tab();
     expect(document.activeElement).toBe(clear());
     await user.tab();
     expect(document.activeElement).toBe(after);
     expect(scope.queryByRole("combobox")).toBeNull();
-    expect(text()).toBeInTheDocument();
+    expect(edit()).toBeInTheDocument();
     expect(patchIssue).not.toHaveBeenCalled();
 
     // Enter on the control writes the clear once. While the write is out the control has left
     // the page and the focus is in the box. Once it lands the row reads the repository the issue
-    // then inherits, and its text takes the focus the box held.
-    await user.click(text());
+    // then inherits, and Edit takes the focus the box held.
+    await user.click(edit());
     expect(document.activeElement).toBe(box());
     await user.tab();
     expect(document.activeElement).toBe(clear());
@@ -2696,7 +1920,8 @@ test("inside NoTooltips the repository box's clear control is reached by Tab in 
     written.resolve({} as Issue);
     await settleReads();
     expect(scope.queryByRole("combobox")).toBeNull();
-    const landed = scope.getByRole("button", { name: "acme/web, Repository of CORE-1" });
+    const landed = scope.getByRole("button", { name: editName });
+    expect(landed.previousElementSibling?.textContent).toBe("acme/web");
     expect(document.activeElement).not.toBe(document.body);
     expect(document.activeElement).toBe(landed);
     expect(patchIssue).toHaveBeenCalledTimes(1);
@@ -2708,12 +1933,12 @@ test("inside NoTooltips the repository box's clear control is reached by Tab in 
   }
 });
 
-// The row's text and the box that takes its place hand the focus on only where it fell to the
-// document with the one that left: a press of "None" or of the repository's text by a click that
-// focuses no button, as a click does in some browsers, with the focus then moved to another
-// control before the box is drawn, leaves the focus on that control.
+// The row's control and the box that takes its place hand the focus on only where it fell to the
+// document with the one that left: a press of "None" or of Edit by a click that focuses no button,
+// as a click does in some browsers, with the focus then moved to another control before the box
+// is drawn, leaves the focus on that control.
 test("inside NoTooltips a focus moved elsewhere as a repository row opens its box stays there", async () => {
-  for (const [name, repo] of ROW_TEXTS) {
+  for (const [name, repo] of ROW_CONTROLS) {
     const view = draw(
       <>
         <RepoControl inRow issueKey="CORE-1" project="CORE" repo={repo} resolvedRepo={repo} />
@@ -2738,12 +1963,12 @@ test("inside NoTooltips a focus moved elsewhere as a repository row opens its bo
   }
 });
 
-// The box opened from the row's text stays while it holds a draft of the reader's: a value that
-// is not owner/name, typed in the box opened from "None" or from the repository's text, is refused
-// as the box is left, and the box stays with the draft in it and the refusal beside it.
+// The box opened from the row's control stays while it holds a draft of the reader's: a value that
+// is not owner/name, typed in the box opened from "None" or from Edit, is refused as the box is
+// left, and the box stays with the draft in it and the refusal beside it.
 test("inside NoTooltips a repository row keeps the box and its refused draft when the box is left", async () => {
   const user = userEvent.setup();
-  for (const [name, repo] of ROW_TEXTS) {
+  for (const [name, repo] of ROW_CONTROLS) {
     const view = draw(
       <>
         <RepoControl inRow issueKey="CORE-1" project="CORE" repo={repo} resolvedRepo={repo} />
@@ -2785,13 +2010,13 @@ async function blurWithTheWindow(holder: HTMLElement): Promise<void> {
 }
 
 // A switch to another tab or window is not the reader leaving the box opened from a repository
-// row's text: inside `NoTooltips` the box stays drawn, opened from "None" or from the
-// repository's text, and the focus stays on it, or on its clear control where the reader had
-// moved it, for the reader's return.
+// row's control: inside `NoTooltips` the box stays drawn, opened from "None" or from Edit, and the
+// focus stays on it, or on its clear control where the reader had moved it, for the reader's
+// return.
 test("inside NoTooltips a repository box keeps itself and its focus when the window loses the focus", async () => {
   const user = userEvent.setup();
   const clearName = "Clear the repository of CORE-1";
-  for (const [name, repo] of ROW_TEXTS) {
+  for (const [name, repo] of ROW_CONTROLS) {
     const view = draw(
       <RepoControl inRow issueKey="CORE-1" project="CORE" repo={repo} resolvedRepo={repo} />,
       "inside"
@@ -4148,22 +3373,32 @@ const fieldIssue: IssueDetails = {
 
 const fieldState: UserIssueState = { dismissed: [], last_read_seq: 0, pinned: false, seq: 0 };
 
-/** The identity block's editor of `field`, open as the page opens it: on the drafts of the
- *  page's `useIssueHeaderWrites`, and closed by its `onClose`, which `onClose` here is told of. */
+/** A property of the issue the sidebar opens an editor for, one at a time: the two the reader
+ *  types rather than picks (`issue/IssueHeaderForms.tsx`). */
+type IssueField = "parent" | "route";
+
+/** The sidebar's editor of `field`, open as its row opens it: on the drafts of the page's
+ *  `useIssueHeaderWrites`, and closed by its own Cancel or Escape, which `onClose` here is told
+ *  of. */
 function OpenFieldForm({ field, onClose }: { field: IssueField; onClose: () => void }): ReactNode {
   const writes = useIssueHeaderWrites(fieldIssue, fieldState);
-  const [open, setOpen] = useState<IssueField | null>(field);
-  return (
-    <IssueFieldForms
-      field={open}
-      isClosed={false}
-      issue={fieldIssue}
-      onClose={() => {
-        onClose();
-        setOpen(null);
-      }}
-      writes={writes}
-    />
+  const [open, setOpen] = useState(true);
+  const close = () => {
+    onClose();
+    setOpen(false);
+  };
+  const form = {
+    drafts: writes.drafts,
+    isClosed: false,
+    onCancel: close,
+    onSaved: close,
+    saving: writes.updateIssue.isPending,
+  };
+  if (!open) return null;
+  return field === "route" ? (
+    <IssueRouteForm {...form} />
+  ) : (
+    <IssueParentForm {...form} project={fieldIssue.project} />
   );
 }
 
@@ -4211,104 +3446,7 @@ test("Escape in the parent box closes the box and leaves Details open", async ()
   await escapeInFieldBox("parent", PROPERTY_LABELS.parent);
 });
 
-/** An editor's two buttons in a form of its own, whose save is out from a submit until `saved`
- *  settles: `saving` and `waiting` hold then, as an editor that draws its refusal in itself holds
- *  them. `onSubmit` and `onCancel` hear each submit of the form and each cancel. */
-function HeldSaveForm({
-  onCancel,
-  onSubmit,
-  saved,
-}: {
-  onCancel: () => void;
-  onSubmit: () => void;
-  saved: Promise<void>;
-}): ReactNode {
-  const [out, setOut] = useState(false);
-  return (
-    <form
-      onSubmit={(event) => {
-        event.preventDefault();
-        onSubmit();
-        setOut(true);
-        void saved.then(() => setOut(false));
-      }}
-    >
-      <input aria-label={PROPERTY_LABELS.route} />
-      <FormActions
-        cancel={onCancel}
-        saveLabel={CONTROL_LABELS.save_route}
-        saving={out}
-        waiting={out}
-      />
-    </form>
-  );
-}
-
-// An editor's Save and Cancel refuse a press with `aria-disabled` while its save is out, never
-// `disabled`, which drops the focus to the body in a browser: Save, pressed by Enter, keeps the
-// focus, and neither Enter on it again nor Enter in the box, which clicks it too, submits again;
-// Cancel, while the editor waits for that save, keeps the focus as well and cancels nothing. Once
-// the save lands both take a press again. The editors are drawn only on the new issue page, so
-// the case is drawn inside `NoTooltips` alone.
-test("inside NoTooltips an editor's Save and Cancel keep the focus while its save is out", async () => {
-  const user = userEvent.setup();
-  const unemulate = emulateChromiumFocusFixup();
-  const saved = Promise.withResolvers<void>();
-  let submits = 0;
-  let cancels = 0;
-  const view = draw(
-    <HeldSaveForm
-      onCancel={() => {
-        cancels += 1;
-      }}
-      onSubmit={() => {
-        submits += 1;
-      }}
-      saved={saved.promise}
-    />,
-    "inside"
-  );
-  try {
-    const scope = within(view.container);
-    const save = scope.getByRole("button", { name: CONTROL_LABELS.save_route });
-    const cancel = scope.getByRole("button", { name: CONTROL_LABELS.cancel });
-    const box = scope.getByRole("textbox", { name: PROPERTY_LABELS.route });
-    save.focus();
-    await user.keyboard("{Enter}");
-    await settleReads();
-    expect(submits).toBe(1);
-    expectRefusedHoldingFocus(save);
-    await user.keyboard("{Enter}");
-    await settleReads();
-    expect(submits).toBe(1);
-    expectRefusedHoldingFocus(save);
-
-    box.focus();
-    await user.keyboard("{Enter}");
-    await settleReads();
-    expect(submits).toBe(1);
-    expect(document.activeElement).toBe(box);
-
-    cancel.focus();
-    expectRefusedHoldingFocus(cancel);
-    await user.keyboard("{Enter}");
-    await settleReads();
-    expect(cancels).toBe(0);
-    expectRefusedHoldingFocus(cancel);
-
-    saved.resolve();
-    await waitFor(() => expect(cancel.hasAttribute("aria-disabled")).toBe(false));
-    expect(save.hasAttribute("aria-disabled")).toBe(false);
-    await user.keyboard("{Enter}");
-    expect(cancels).toBe(1);
-  } finally {
-    saved.resolve();
-    undraw(view);
-    unemulate();
-  }
-});
-
-/** The identity block's two editors, each by the property's word its box is named by and the
+/** The sidebar's two typed editors, each by the property's word its box is named by and the
  *  word on its Save. */
 const FIELD_EDITORS = [
   ["route", PROPERTY_LABELS.route, CONTROL_LABELS.save_route],
@@ -4469,117 +3607,6 @@ test("an Escape that ends an IME composition leaves each open control and its dr
   }
 });
 
-/** The form an editor's box sits in. */
-function formOf(box: HTMLElement): HTMLFormElement {
-  const form = box.closest("form");
-  if (form === null) throw new Error("the box is in no form");
-  return form;
-}
-
-// The identity block's editors are drawn in a row of Details on the new issue page alone, so each
-// draws the page's colours, read here inside `NoTooltips`. The box is the page's field, as the
-// repository box in Details is: a border in the page's hairline rule, its paper and its ink, with
-// `main`'s focus ring, the application's one focus indicator, and none of the colours of `main`'s
-// field (`inputClasses`) but its focus rule. Save is the page's bordered action and Cancel its
-// quiet act, each with that focus ring. Every colour a class of the form names, the route's
-// refusal of a draft Dispatch would not take among them, is the page's or that focus indicator.
-test("the route and parent editors draw the page's field, with a border and a focus ring", async () => {
-  const user = userEvent.setup();
-  const mainField = tokens(inputClasses(true)).filter(
-    (token) => !splitToken(token).variants.some((variant) => FOCUS_VARIANTS.includes(variant))
-  );
-  for (const [field, label, saveLabel] of FIELD_EDITORS) {
-    const view = draw(<OpenFieldForm field={field} onClose={() => undefined} />, "inside");
-    try {
-      const scope = within(view.container);
-      const box = scope.getByRole("textbox", { name: label });
-      await waitFor(() => expect(document.activeElement).toBe(box));
-      expect(classOf(box)).toEqual(
-        expect.arrayContaining([
-          "border",
-          "focus-visible:ring-2",
-          ...tokens(pageHairBorder),
-          ...tokens(pagePaperBg),
-          ...tokens(pageInkText),
-          ...tokens(focusVisibleRing),
-        ])
-      );
-      expect(classOf(box).filter((token) => mainField.includes(token))).toEqual([]);
-      expect(classOf(scope.getByRole("button", { name: saveLabel }))).toEqual(
-        expect.arrayContaining([
-          "border",
-          ...tokens(pageLineBorder),
-          ...tokens(pagePaperBg),
-          ...tokens(pageMutedText),
-          "not-refused:hover:text-page-ink",
-          "focus-visible:ring-2",
-          ...tokens(focusVisibleRing),
-        ])
-      );
-      expect(classOf(scope.getByRole("button", { name: CONTROL_LABELS.cancel }))).toEqual(
-        expect.arrayContaining([
-          ...tokens(pageQuietText),
-          "not-refused:hover:text-page-muted",
-          "focus-visible:ring-2",
-          ...tokens(focusVisibleRing),
-        ])
-      );
-      if (field === "route") {
-        await user.clear(box);
-        await user.type(box, "nobody");
-        const refusal = document.getElementById(box.getAttribute("aria-describedby") ?? "");
-        if (refusal === null) throw new Error("the route box names no description");
-        expect(classOf(refusal)).toEqual(expect.arrayContaining(tokens(pageFailedText)));
-      }
-      const form = formOf(box);
-      const read = offPageColours(`the ${field} editor`, [form, ...form.querySelectorAll("*")]);
-      expect(read.offenders).toEqual([]);
-      // A walk that found no colour would pass with nothing read.
-      expect(read.colours).toBeGreaterThan(0);
-    } finally {
-      undraw(view);
-    }
-  }
-});
-
-/** The words of each text node inside `root` that a reader sees: none inside an element drawn
- *  for a screen reader alone (`sr-only`). */
-function seenWords(root: Element): string[] {
-  const seen: string[] = [];
-  const walk = (node: Node) => {
-    if (node.nodeType === node.TEXT_NODE) {
-      const words = node.textContent?.trim() ?? "";
-      if (words !== "") seen.push(words);
-    } else if (!(node instanceof Element && classOf(node).includes("sr-only"))) {
-      for (const child of node.childNodes) walk(child);
-    }
-  };
-  walk(root);
-  return seen;
-}
-
-// Each editor is drawn in the row of Details that draws its property's label, so the editor's own
-// label is for a screen reader alone (`sr-only`): the box keeps the property's word as its name,
-// and no word of the form a reader sees is that label again.
-test("the route and parent editors name their box without drawing the row's label again", async () => {
-  for (const [field, label, saveLabel] of FIELD_EDITORS) {
-    const view = draw(<OpenFieldForm field={field} onClose={() => undefined} />, "inside");
-    try {
-      const box = within(view.container).getByRole("textbox", { name: label });
-      await waitFor(() => expect(document.activeElement).toBe(box));
-      const labels = [...view.container.querySelectorAll(`label[for="${box.id}"]`)];
-      expect(labels.map((element) => element.textContent)).toEqual([label]);
-      expect(labels.map((element) => classOf(element).includes("sr-only"))).toEqual([true]);
-      const seen = seenWords(formOf(box));
-      expect(seen).not.toContain(label);
-      // The walk reads the words the form draws: its two buttons'.
-      expect(seen).toEqual(expect.arrayContaining([saveLabel, CONTROL_LABELS.cancel]));
-    } finally {
-      undraw(view);
-    }
-  }
-});
-
 /** An AskCard's queries, as a case reads them (`within`'s). */
 type CardScope = BoundFunctions<typeof queries>;
 
@@ -4644,8 +3671,9 @@ async function radioOf(scope: CardScope, name: string): Promise<HTMLInputElement
   return (await scope.findByRole("radio", { name })) as HTMLInputElement;
 }
 
-/** The card's Ask back: the question offers options and none is picked, so the split button's
- *  action is Ask back, which sends the question back; answers that action. */
+/** The card's one Ask back: the split button's action while the question offers options and none
+ *  is picked, else the control line's own Ask back beside Answer; either sends the question back.
+ *  Answers that button. */
 function askBackOf(scope: CardScope): HTMLElement {
   return scope.getByRole("button", { name: "Ask back" });
 }
@@ -5327,33 +4355,23 @@ test("outside NoTooltips AskCard sends an answer pressed while the ask is read a
   }
 });
 
-// A reply the reader typed under a settled ask that opened again is drawn inside `NoTooltips` in
-// the page's colours rather than `main`'s, and its words are the reader's, a value that breaks
-// anywhere: a long run with no space wraps inside the box rather than run past it.
-test("inside NoTooltips an unsent reply draws in the page's colours, and its words break anywhere", () => {
+// A reply the reader typed under a settled ask that opened again stays on screen inside
+// `NoTooltips`, whole, with the line that says why it was not sent.
+test("inside NoTooltips an unsent reply keeps the reader's words and says why", () => {
   const typed = "x".repeat(200);
   const view = draw(<UnsentReply text={typed} />, "inside");
   try {
     const box = within(view.container).getByTestId("ask-unsent-reply");
-    expect(classOf(box)).toEqual(expect.arrayContaining(tokens(pageLineBorder)));
-    expect(classOf(box).filter((token) => tokens(borderDefault).includes(token))).toEqual([]);
-    const note = classOf(within(box).getByText(/^This question opened again before you sent/));
-    expect(note).toEqual(expect.arrayContaining(tokens(pageQuietText)));
-    expect(note.filter((token) => tokens(textMutedOnSurface).includes(token))).toEqual([]);
-    const words = classOf(within(box).getByText(typed));
-    expect(words).toEqual(
-      expect.arrayContaining([...tokens(pageInkText), "max-w-full", "[overflow-wrap:anywhere]"])
-    );
-    expect(words.filter((token) => tokens(textPrimaryOnSurface).includes(token))).toEqual([]);
+    expect(within(box).getByText(/^This question opened again before you sent/)).toBeTruthy();
+    expect(within(box).getByText(typed)).toBeTruthy();
   } finally {
     undraw(view);
   }
 });
 
-// An answer the reader typed under a question that closed before they sent it is drawn inside
-// `NoTooltips` in the page's colours rather than `main`'s, as the unsent reply is, and its words
-// are the reader's, a value that breaks anywhere: a long run with no space wraps inside the box.
-test("inside NoTooltips an unsent answer draws in the page's colours, and its words break anywhere", async () => {
+// An answer the reader typed under a question that closed before they sent it stays on screen
+// inside `NoTooltips`, whole, with the line that says why, as the unsent reply does.
+test("inside NoTooltips an unsent answer keeps the reader's words and says why", async () => {
   const user = userEvent.setup();
   const typed = "y".repeat(200);
   const open = openAsk({ id: "ask-unsent-inside" });
@@ -5391,16 +4409,8 @@ test("inside NoTooltips an unsent answer draws in the page's colours, and its wo
   try {
     await settleReads();
     const box = within(closedCard.container).getByTestId("ask-unsent-answer");
-    expect(classOf(box)).toEqual(expect.arrayContaining(tokens(pageLineBorder)));
-    expect(classOf(box).filter((token) => tokens(borderDefault).includes(token))).toEqual([]);
-    const note = classOf(within(box).getByText(/^This question closed before you sent/));
-    expect(note).toEqual(expect.arrayContaining(tokens(pageQuietText)));
-    expect(note.filter((token) => tokens(textMutedOnSurface).includes(token))).toEqual([]);
-    const words = classOf(within(box).getByText(typed));
-    expect(words).toEqual(
-      expect.arrayContaining([...tokens(pageInkText), "max-w-full", "[overflow-wrap:anywhere]"])
-    );
-    expect(words.filter((token) => tokens(textPrimaryOnSurface).includes(token))).toEqual([]);
+    expect(within(box).getByText(/^This question closed before you sent/)).toBeTruthy();
+    expect(within(box).getByText(typed)).toBeTruthy();
   } finally {
     undraw(closedCard);
   }

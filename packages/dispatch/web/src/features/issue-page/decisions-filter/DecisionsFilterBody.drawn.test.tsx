@@ -22,6 +22,7 @@ import { SCROLLER_LABELS } from "../../../components/scroller-labels";
 import { pageFocusedRow, pageOwnWordsRule, pageStateText } from "../../../theme/classes";
 import { pageInkText } from "../../../theme/shell-classes";
 import { decision, KEY } from "../../decision-card/decision-fixture";
+import { PAGE_CHROME_ATTRIBUTE } from "../../issue/text-marks";
 import { actorLabelText } from "../../refs/AgentName";
 import { warmMarkdownRenderer } from "../../refs/markdown-engine";
 import type { PublishedReferences } from "../../refs/reference-names";
@@ -33,7 +34,7 @@ import type { TreeNode } from "../issue-tree";
 import { NoTooltips } from "../NoTooltips";
 import { framesByHand } from "../outline-fixtures";
 import { OutlineRequestProvider } from "../outline-request";
-import { KEY_REPORTS, PAGE_CHROME_ATTRIBUTE } from "../page-structure";
+import { KEY_REPORTS } from "../page-structure";
 import {
   ANSWER_LINES,
   CONTROL_LABELS,
@@ -255,7 +256,8 @@ function changeOf(block: string, at: string, body: string): Comment {
 
 /** The spec the decisions read of `made` stands for: its title, then its `## Decisions` part
  *  holding each agent's decision as its `decision` block, in the order `made` holds them, as
- *  the decisions read answers each one's text (`decision-review.ts`'s `decisionContent`). A
+ *  the decisions read answers each one's text
+ *  (`decision-card/change-anchor.ts`'s `decisionContent`). A
  *  Change's send reads it to say which place of its quote is the decision's own
  *  (`DecisionActions.tsx`, decision 92). */
 function decisionsText(made: readonly Decision[]): string {
@@ -1482,7 +1484,7 @@ test("an answered ask draws the person's answer as stored, and no reading", asyn
     ])
   ).toEqual([
     ["", "○Works"],
-    ["chosen", "●Changes needed"],
+    ["chosen", "✓Changes needed"],
   ]);
   // Each paragraph of what they wrote, its doubled spaces included: the answer is drawn by the
   // row's reader (`RowText`), as a row's words are, so a paragraph is an element of the page and
@@ -1511,7 +1513,7 @@ test("an answered ask draws the person's answer as stored, and no reading", asyn
       "·",
       NODE_STATE_WORDS.ask.answered,
       "○",
-      "●",
+      "✓",
       CONTROL_LABELS.answer,
       IN_CONVERSATION,
       CONTROL_LABELS.keep_open,

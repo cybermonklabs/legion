@@ -19,12 +19,9 @@ import { useDrawnInboxCount } from "./useInboxCount";
  *
  * The bar is the Inbox's control row's head on a phone (`ControlRow`'s `phone`): the row hands it
  * its search box (`searchBox`) and the props of Inbox options (`options`), which opens the row's
- * panel over the list - Answered by you, the Inbox section switch, Filter, Mark all read and
- * View. Its badge counts the narrowings even when the panel is closed.
- *
- * The name's count is the shell's one Inbox number, with no number while a read it adds up has
- * not answered, as the navigation's badge draws none then. The bar reads the number itself, so a
- * fetch of it draws the bar again and not the Inbox page.
+ * panel over the list: the existing handled views, the Inbox section switch, Filter, Mark all
+ * read and View. Its badge counts narrowings while the panel is closed.
+ * The name reads the shell's one Inbox number, with no number while a read it counts is pending.
  */
 export function PhoneInboxBar({
   main,
@@ -34,6 +31,7 @@ export function PhoneInboxBar({
   options,
   searchBox,
   searching,
+  title = "Inbox",
 }: {
   /** The control row's main action, drawn last. */
   main: PhoneRowParts["main"];
@@ -47,6 +45,9 @@ export function PhoneInboxBar({
   options: PhoneRowParts["options"];
   searchBox: ReactNode;
   searching: boolean;
+  /** The bar's title: the page's name, and "Done" while Done shows, since its control is out
+   *  of sight in the options sheet (the panels design, 6.2). */
+  title?: string;
 }): ReactNode {
   const searchButton = useRef<HTMLButtonElement>(null);
   const inbox = useDrawnInboxCount();
@@ -75,7 +76,7 @@ export function PhoneInboxBar({
             className="min-w-0 flex-1 truncate text-base font-semibold"
             data-inbox-count-pending={inbox.pending || undefined}
           >
-            Inbox
+            {title}
             {count === 0 ? null : " "}
             <InboxCountBadge count={count} />
           </h1>

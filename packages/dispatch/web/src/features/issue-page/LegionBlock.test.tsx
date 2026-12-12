@@ -14,8 +14,8 @@ import {
 import { api } from "../../api/client";
 import { liveSocketFor } from "../../api/live-socket";
 import type { LegionIssueResponse, LegionIssueState } from "../../api/types";
+import { AUTHOR_TEXT_ATTRIBUTE } from "../issue/text-marks";
 import { LegionBlock } from "./LegionBlock";
-import { AUTHOR_TEXT_ATTRIBUTE } from "./page-structure";
 import { ANSWER_LINES, CONTROL_LABELS } from "./page-words";
 
 const KEY = "ACME-1";

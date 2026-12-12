@@ -14,6 +14,7 @@ import {
   searchResponse,
 } from "../../__tests__/search-fixture";
 import { api } from "../../api/client";
+import { issueCommentsQuery } from "../../api/queries";
 import type { Actor, CommentWithTrees, IssueAskRow } from "../../api/types";
 import { MarginProvider } from "../margin/margin-context";
 import { KeymapProvider } from "../shell/KeymapProvider";
@@ -25,12 +26,8 @@ import { IssueTree } from "./IssueTree";
 import { FOOT_BOX_TEST_ID } from "./identity-block";
 import type { TreeNode } from "./issue-tree";
 import { NoTooltips } from "./NoTooltips";
-import {
-  type OutlineWriter,
-  OutlineWriterProvider,
-  type ReplyItem,
-  useOutlineWriter,
-} from "./outline-writer";
+import { OutlineWriterProvider } from "./outline-writer";
+import { type OutlineWriter, type ReplyItem, useOutlineWriter } from "./outline-writer-context";
 import {
   ANSWER_LINES,
   COMPOSER_ANSWER_WORDS,
@@ -39,7 +36,6 @@ import {
   type NodeType,
 } from "./page-words";
 import { publishedTree } from "./projection-fixture";
-import { issueCommentsQuery } from "./useIssueTree";
 
 /**
  * The new issue page's box at the foot of its outline, drawn as the page draws it, for a test of
@@ -356,6 +352,9 @@ export function drawBoxPage(
   root: BoxTree = outline()
 ): BoxPage {
   client.setQueryData(["asks", KEY], reads.asks);
+  // The threaded asks a question's card is drawn from (`AskRowCard.tsx`), answered with none,
+  // so a question's row keeps its own words and options, as it does until that read answers.
+  client.setQueryData(["asks", KEY, "thread"], []);
   client.setQueryData(["comments", KEY], reads.comments);
   client.setQueryData(["issue-messages", KEY], []);
   client.setQueryData(["agents"], [plannerAgent()]);

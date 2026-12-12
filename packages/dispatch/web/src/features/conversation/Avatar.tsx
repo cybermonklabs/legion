@@ -13,7 +13,11 @@ export function Avatar({ actor }: { actor: Actor }): ReactNode {
   return (
     <span
       aria-hidden="true"
-      className={`grid h-8 w-8 shrink-0 place-items-center text-xs font-semibold ${
+      // The design's one mark: a 20 px tile, as the card's own avatar is
+      // (`ask-body/ask-agent.tsx`), with 8 px after it, so a turn's words start on the 28 px
+      // named indent the cards beside them stand on, where a 32 px tile set them 44 px into
+      // the turn (the design's Part 5, 21.2 rules 1 and 5; the triage's item 53).
+      className={`grid size-5 shrink-0 place-items-center text-xs font-semibold ${
         actor.kind === "session" ? "rounded-md" : "rounded-full"
       } ${surfaceMutedStrongBg} ${textSecondaryOnSurface}`}
     >

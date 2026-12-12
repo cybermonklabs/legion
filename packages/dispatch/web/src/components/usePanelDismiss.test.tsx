@@ -53,10 +53,10 @@ test("an Escape that ends an IME composition, marked or sent with keyCode 229, l
   }
 });
 
-// A panel opened from a control inside the popover - a Snooze's shared list among a phone reading
-// view's More controls - is portalled to the body, outside the popover's element. While the hook
-// counts it, a press in it is no press outside the popover, which stays open; once it has gone, a
-// press where it stood closes the popover as any press outside does.
+// A panel opened from a control inside the popover is portalled to the body, outside the
+// popover's element. While the hook counts it, a press in it is no press outside the popover,
+// which stays open; once it has gone, a press where it stood closes the popover as any press
+// outside does.
 test("a press in a panel opened from inside the popover leaves it open, and once that panel has gone a press there closes it", () => {
   const trigger = document.createElement("button");
   const panel = document.createElement("div");
@@ -99,11 +99,12 @@ function Dialog({ label, onClose }: { label: string; onClose: () => void }) {
   );
 }
 
-/** A popover on the hook, as a phone reading view's More is: its element stays drawn and hides
- *  while it is closed; it holds a Snooze, whose list is a shared panel portalled to the body, and
- *  a Request changes, whose dialog is drawn inside the popover's element. The page's search bar
- *  opens on `$mod+k`, a key that fires in a text field and in a panel, as the app's does
- *  (`app.tsx`). Each open and close of the popover is noted in `changes`. */
+/** A popover on the hook, as the issue header's "⋯" menu is (`IssueHeaderMenu`): its element
+ *  stays drawn and hides while it is closed. It holds a Snooze, whose list is a shared panel
+ *  portalled to the body, and a Request changes, whose dialog is drawn inside the popover's
+ *  element. The page's search bar opens on `$mod+k`, a key that fires in a text field and in a
+ *  panel, as the app's does (`app.tsx`). Each open and close of the popover is noted in
+ *  `changes`. */
 function MoreOnAPage({ changes }: { changes: boolean[] }) {
   const [open, setOpen] = useState(false);
   const [listing, setListing] = useState(false);

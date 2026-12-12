@@ -21,7 +21,9 @@ type MyAnswerReply struct {
 	DeletedBy *model.Actor `json:"deleted_by,omitempty"`
 }
 
-// MyAnswerItem is the frozen v2 answer row, shared with the v1 row.
+// MyAnswerItem is the frozen v2 answer row, shared with the v1 row. GET /api/v2/me/answers
+// answers it under a closed schema (additionalProperties: false), so a reader that refuses an
+// unknown property refuses any field added here; a field only v1 carries goes on MyAnswerRow.
 type MyAnswerItem struct {
 	Kind     string    `json:"kind"`
 	At       time.Time `json:"at"`
@@ -40,10 +42,26 @@ type MyAnswerItem struct {
 	Reply        *MyAnswerReply     `json:"reply,omitempty"`
 }
 
-// MyAnswerRow adds the v1 history's optional issue context without widening the
-// closed v2 wire shape. A standalone project document has no issue tree.
+// MyAnswerRow adds the v1 history's optional fields without widening the closed v2 wire shape:
+// what the Inbox narrows an ask by, and the ask's issue context. A standalone project document
+// has no issue tree.
 type MyAnswerRow struct {
 	MyAnswerItem
+	// Priority, ResolvedPriority and PriorityFrom are the ask's issue's, as the Inbox's ask row
+	// carries them: the issue's own coarse priority, the one it resolves to through its parents,
+	// and the key of the issue that one comes from where it is not the issue's own. Each is left
+	// out where it holds nothing: on a project document's ask, which has no issue, and on an issue
+	// that resolves none. Urgency is the ask's own, WaitingOnPerson the person it waits on (the
+	// rule every read of an ask shares) and BlockID the decision block it was asked in, left out
+	// for an ask in none. The Inbox's Done narrows an answered ask by them as it narrows an ask
+	// row. A reader written before them reads the row as it did.
+	Priority         *int    `json:"priority,omitempty"`
+	ResolvedPriority *int    `json:"resolved_priority,omitempty"`
+	PriorityFrom     *string `json:"priority_from,omitempty"`
+	Urgency          string  `json:"urgency,omitempty"`
+	WaitingOnPerson  string  `json:"waiting_on_person,omitempty"`
+	BlockID          *string `json:"block_id,omitempty"`
+
 	Project string `json:"project,omitempty"`
 	Root    string `json:"root,omitempty"`
 }

@@ -11,18 +11,27 @@ import {
 import { invalidateWaitingForPaused } from "../../api/query-client";
 import { useReadBound } from "../../api/read-bound";
 import type { Ask, AskFollower, IssueDetails, Subscriber } from "../../api/types";
+import { ChevronIcon } from "../../components/DisclosureToggle";
+import { dsGhostControlStart } from "../../components/design-controls";
 import { pressOfWrite, type WritePress } from "../../components/focus-place";
 import { heldPress, useHeldThroughAnswer } from "../../components/held-press";
 import { QueryError } from "../../components/QueryError";
-import { useTooltips } from "../../components/tooltips";
+import { usePageWords, useTooltips } from "../../components/tooltips";
 import { useIsHuman } from "../../hooks/useIsHuman";
-import { textMutedOnSurface } from "../../theme/shell-classes";
+import { pageQuietText, textMutedOnSurface } from "../../theme/shell-classes";
+import { ASK_CARD_WORDS } from "../ask-body/ask-body-words";
 import { RouteReachUnknownMarker, UnreachableRouteMarker } from "../issue/RouteReach";
 import { UnsubscribeDialog } from "../issue/UnsubscribeDialog";
 import { AgentName, useAgentText } from "../refs/AgentName";
 import { ReferenceReadsHeld } from "../refs/reference-reads-held";
 import { sessionChipClassName, sessionRemoveButtonClassName } from "../refs/SessionChip";
 import { stoppedNote, useKeyedWrite } from "../writes/useKeyedWrite";
+
+/** Each colour this control draws inside `NoTooltips`, the new issue page's: its line in the
+ *  page's quiet grey. It stands in a table, as the card's other parts' do, because
+ *  `theme/text-on-background.test.ts` pairs each text class with the nearest ground of the same
+ *  file across both branches of a ternary. */
+const ON_PAGE = { quiet: pageQuietText } as const;
 
 const removeAskFollower = (askId: string, sessionId: string, bounds: WriteBounds): Promise<void> =>
   api.removeAskFollower(askId, sessionId, bounds);
@@ -76,6 +85,10 @@ function ownerSubscription(owner: AskOwner): OwnerSubscription | undefined {
 }
 
 export interface AskRecipientsProps {
+  /** Whether the list stands open under a `Reaches N` heading, as the focused node's facts draw
+   *  it (`issue-page/FocusedNodeFacts.tsx`), rather than behind the card's `Reaches N`
+   *  disclosure, which starts closed. */
+  alwaysOpen?: boolean;
   askId: string;
   /** The session holding the claim on the ask's issue, from the same thread read. */
   claimant: string | null;
@@ -133,8 +146,8 @@ export interface Reach {
   unknownRoute: boolean;
 }
 
-/** The routing list's heading, `Reaches N`, or `Reaches N + route (unknown)` while a role route's
- *  reach is unknown, so the count never reads as the route reaching nobody. */
+/** The routing list's disclosure label, `Reaches N`, or `Reaches N + route (unknown)` while a role
+ *  route's reach is unknown, so the count never reads as the route reaching nobody. */
 export function reachLabel({ count, unknownRoute }: Pick<Reach, "count" | "unknownRoute">): string {
   return unknownRoute ? `Reaches ${count} + route (unknown)` : `Reaches ${count}`;
 }
@@ -211,9 +224,10 @@ type Confirming =
   | { kind: "subscriber"; sessionId: string };
 
 /**
- * Every session the server routes this ask's answer and replies to, under a `Reaches N` heading,
- * in the popover the asker's chevron opens on the card (`ask-body/AskAsker.tsx`), so the list is
- * one click away and takes no line of the card itself: the
+ * Every session the server routes this ask's answer and replies to, behind a `Reaches N`
+ * disclosure, in the popover the asker's chevron opens on the card (`ask-body/AskAsker.tsx`), so
+ * the list is one click away and takes no line of the card itself; the focused node's facts draw
+ * the same list open under a `Reaches N` heading instead (`alwaysOpen`). It lists the
  * ask's followers (every session that wrote to the ask, minus any that unfollowed); then the
  * session holding the issue's claim, under `via claim`, and the session the issue's route reaches,
  * under `via route` (`via route (role:<name>)` for a role's holder; the bare `role:<name>`,
@@ -241,12 +255,13 @@ type Confirming =
  * as offline, lets the controls go then, and the card says
  * why its recipients are not read. A subscriber whose only matching topic is wider than this
  * owner (e.g. `notifications.dispatch.>`) names that topic and has no control, as the header's
- * Subscribed agents panel does. While the subscribers fetch is out, the heading reads
- * `Recipients` and counts nobody, since the subscribers it would add are not read yet. When the
- * fetch fails, the card says so with a retry - the shared refilling notice while Envoy's agent
+ * Subscribed agents panel does. While the subscribers fetch is out, the control, or the heading,
+ * reads `Recipients` and counts nobody, since the subscribers it would add are not read yet. When
+ * the fetch fails, the card says so with a retry - the shared refilling notice while Envoy's agent
  * list refills - and counts nobody, instead of passing the follower count off as the whole set.
  */
 export function AskRecipients({
+  alwaysOpen = false,
   askId,
   claimant,
   followers,
@@ -285,9 +300,10 @@ export function AskRecipients({
   });
   const subscriberRows = subscribersQuery.data ?? EMPTY_SUBSCRIBERS;
   const text = useAgentText();
-  // Inside `NoTooltips` no row sets a `title`: a session's id and a wide subscription's reason
-  // are tooltips, which that surface draws none of.
+  // Inside `NoTooltips` the control draws in the page's quiet grey, as the rest of the card's
+  // line does (`AskBody`'s `ON_PAGE`).
   const tooltips = useTooltips();
+  const page = usePageWords();
   const { count, issueRows, routeSession, subscribers, unknownRoute } = reachRows({
     claimant,
     followers,
@@ -304,6 +320,8 @@ export function AskRecipients({
   // (`human`) holds back no read in the app, since `AuthGate` (`app.tsx`) draws the dashboard
   // only for a signed-in person.
   const counted = !readsSubscribers || (!subscribersQuery.isPending && !subscribersQuery.isError);
+  const [opened, setOpened] = useState(false);
+  const open = alwaysOpen || opened;
   const [confirming, setConfirming] = useState<Confirming | undefined>(undefined);
   // Each is a `DELETE`: made again after one that landed, it finds the session off the ask
   // already (`404 FOLLOWER_NOT_FOUND`, `404 SUBSCRIBER_NOT_FOUND`), which is the change done
@@ -399,96 +417,144 @@ export function AskRecipients({
     return issueReach(sessionId) ?? "Its answer and replies will no longer reach them.";
   };
 
+  const label = counted ? reachLabel({ count, unknownRoute }) : "Recipients";
+
   return (
-    <section aria-label="Recipients">
-      <h3 className={`text-xs font-semibold tracking-wide uppercase ${textMutedOnSurface}`}>
-        {counted ? reachLabel({ count, unknownRoute }) : "Recipients"}
-      </h3>
-      {followers.length === 0 ? null : (
-        <ul aria-label="Followers" className="mt-2 flex flex-wrap gap-2">
-          {followers.map((follower) => (
-            <li className={sessionChipClassName} key={follower.session_id}>
-              <span title={tooltips ? follower.session_id : undefined}>
-                <AgentName sessionId={follower.session_id} storedTitle={undefined} />
-              </span>
-              <button
-                className={sessionRemoveButtonClassName}
-                {...heldPress(unfollowHeld, () =>
-                  setConfirming({ kind: "follower", sessionId: follower.session_id })
-                )}
-                type="button"
-              >
-                Unfollow
-              </button>
-            </li>
-          ))}
-        </ul>
+    <section aria-label="Recipients" className="min-w-0">
+      {alwaysOpen ? (
+        <h3
+          className={`text-xs font-semibold tracking-wide uppercase ${tooltips ? textMutedOnSurface : ON_PAGE.quiet}`}
+          {...page?.pageChrome}
+        >
+          {label}
+        </h3>
+      ) : (
+        <button
+          aria-expanded={open}
+          className={`${dsGhostControlStart} ${tooltips ? textMutedOnSurface : ON_PAGE.quiet}`}
+          onClick={() => setOpened((shown) => !shown)}
+          type="button"
+        >
+          <span {...page?.pageChrome}>{label}</span>
+          <ChevronIcon expanded={open} />
+        </button>
       )}
-      {issueRows.length === 0 ? null : (
-        <ul aria-label="Via claim or route" className="mt-2 flex flex-wrap gap-2">
-          {issueRows.map((row) => (
-            <li className={sessionChipClassName} key={`${row.via}:${row.id}`}>
-              {row.reaches ? (
-                <span title={tooltips ? row.id : undefined}>
-                  <AgentName sessionId={row.id} storedTitle={undefined} />
-                </span>
-              ) : (
-                <span title={tooltips ? row.id : undefined}>{row.id}</span>
-              )}
-              <span className="text-xs italic">{row.via}</span>
-              {row.reachUnknown ? (
-                <RouteReachUnknownMarker />
-              ) : row.reaches ? null : (
-                <UnreachableRouteMarker
-                  issue={{
-                    route: row.id,
-                    route_holder: null,
-                    route_status: routeStatus,
-                    route_status_reason: null,
-                  }}
-                />
-              )}
-            </li>
-          ))}
-        </ul>
-      )}
-      {subscribers.length === 0 ? null : (
+      {!open ? null : (
         <>
-          <p className={`mt-1.5 text-xs italic ${textMutedOnSurface}`}>{viaLabel}</p>
-          <ul
-            aria-label={`Via ${subscription?.noun} subscription`}
-            className="mt-1 flex flex-wrap gap-2"
-          >
-            {subscribers.map((subscriber) => (
-              <li className={sessionChipClassName} key={subscriber.session_id}>
-                <span title={tooltips ? subscriber.session_id : undefined}>
-                  <AgentName sessionId={subscriber.session_id} storedTitle={subscriber.title} />
-                </span>
-                {subscriber.removable ? (
+          {followers.length === 0 ? null : (
+            <ul aria-label="Followers" className="mt-1 flex flex-wrap gap-2">
+              {followers.map((follower) => (
+                <li className={sessionChipClassName} key={follower.session_id}>
+                  <span title={tooltips ? follower.session_id : undefined}>
+                    <AgentName
+                      sessionId={follower.session_id}
+                      storedTitle={undefined}
+                      unnamedAs={ASK_CARD_WORDS.unnamed_agent}
+                    />
+                  </span>
                   <button
                     className={sessionRemoveButtonClassName}
-                    {...heldPress(unsubscribeHeld, () =>
-                      setConfirming({ kind: "subscriber", sessionId: subscriber.session_id })
+                    {...heldPress(unfollowHeld, () =>
+                      setConfirming({ kind: "follower", sessionId: follower.session_id })
                     )}
                     type="button"
                   >
-                    Unsubscribe
+                    Unfollow
                   </button>
-                ) : (
-                  <span
-                    className="text-xs italic"
-                    title={
-                      tooltips
-                        ? `Subscribed only via ${subscriber.via}, which also covers other issues and documents — cannot unsubscribe just this one`
-                        : undefined
-                    }
-                  >
-                    via {subscriber.via}
-                  </span>
-                )}
-              </li>
-            ))}
-          </ul>
+                </li>
+              ))}
+            </ul>
+          )}
+          {issueRows.length === 0 ? null : (
+            <ul aria-label="Via claim or route" className="mt-1 flex flex-wrap gap-2">
+              {issueRows.map((row) => (
+                // The chip's groups, in this order: the session or the route, its via label, and
+                // the route's marker. In a list narrower than all three, a whole group moves to the
+                // chip's next line rather than past its edge, since the marker of a route nobody
+                // holds does not shrink beside the others (`UnreachableRouteMarker`).
+                <li
+                  className={`${sessionChipClassName} min-w-0 max-w-full flex-wrap`}
+                  key={`${row.via}:${row.id}`}
+                >
+                  {row.reaches ? (
+                    <span
+                      className="min-w-0 max-w-full [overflow-wrap:anywhere]"
+                      title={tooltips ? row.id : undefined}
+                    >
+                      <AgentName
+                        sessionId={row.id}
+                        storedTitle={undefined}
+                        unnamedAs={ASK_CARD_WORDS.unnamed_agent}
+                      />
+                    </span>
+                  ) : (
+                    <span
+                      className="min-w-0 max-w-full [overflow-wrap:anywhere]"
+                      title={tooltips ? row.id : undefined}
+                    >
+                      {row.id}
+                    </span>
+                  )}
+                  <span className="min-w-0 text-xs italic [overflow-wrap:anywhere]">{row.via}</span>
+                  {row.reachUnknown ? (
+                    <RouteReachUnknownMarker />
+                  ) : row.reaches ? null : (
+                    <UnreachableRouteMarker
+                      issue={{
+                        route: row.id,
+                        route_holder: null,
+                        route_status: routeStatus,
+                        route_status_reason: null,
+                      }}
+                    />
+                  )}
+                </li>
+              ))}
+            </ul>
+          )}
+          {subscribers.length === 0 ? null : (
+            <>
+              <p className={`mt-2 text-xs italic ${textMutedOnSurface}`}>{viaLabel}</p>
+              <ul
+                aria-label={`Via ${subscription?.noun} subscription`}
+                className="mt-1 flex flex-wrap gap-2"
+              >
+                {subscribers.map((subscriber) => (
+                  <li className={sessionChipClassName} key={subscriber.session_id}>
+                    <span title={tooltips ? subscriber.session_id : undefined}>
+                      <AgentName
+                        sessionId={subscriber.session_id}
+                        storedTitle={subscriber.title}
+                        unnamedAs={ASK_CARD_WORDS.unnamed_agent}
+                      />
+                    </span>
+                    {subscriber.removable ? (
+                      <button
+                        className={sessionRemoveButtonClassName}
+                        {...heldPress(unsubscribeHeld, () =>
+                          setConfirming({ kind: "subscriber", sessionId: subscriber.session_id })
+                        )}
+                        type="button"
+                      >
+                        Unsubscribe
+                      </button>
+                    ) : (
+                      <span
+                        className="text-xs italic"
+                        title={
+                          tooltips
+                            ? `Subscribed only via ${subscriber.via}, which also covers other issues and documents — cannot unsubscribe just this one`
+                            : undefined
+                        }
+                      >
+                        via {subscriber.via}
+                      </span>
+                    )}
+                  </li>
+                ))}
+              </ul>
+            </>
+          )}
         </>
       )}
       {subscribersQuery.isError ? (

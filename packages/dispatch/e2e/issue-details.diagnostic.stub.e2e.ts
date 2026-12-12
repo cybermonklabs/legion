@@ -1,47 +1,50 @@
 /** @stack stub
- *  Exercises the Details helper's click diagnosis in a browser. Each row writes its own control
- *  with `page.setContent`, so it needs no recording, server response or seed; it tests normal
- *  opening, an unresponsive renderer, and delayed or completed clicks that leave Details shut. */
+ *  Exercises the sidebar helper's click diagnosis (`openIssueDetails`) in a browser. Each row
+ *  writes its own control with `page.setContent`, so it needs no recording, server response or
+ *  seed; it tests normal opening, an unresponsive renderer, and delayed or completed clicks that
+ *  leave the sidebar's groups shut. */
 import { setTimeout as sleep } from "node:timers/promises";
 
 import { errors, expect, type Page } from "@playwright/test";
 
 import { expectTimeout } from "./expect-timeout";
 import { openIssueDetails } from "./issue-details";
+import { issueSidebar, sidebarFold } from "./issue-page";
 import { clickExpandedControl, clickWithRendererDiagnosis } from "./settled";
 import { stubbed } from "./stub/stub-test";
 
 // No row takes a `scene`, so no seed ever runs and no recording is read or written.
 const test = stubbed(async () => ({}));
 
-/** Draws a Details button and its panel as the issue header lays them out, with a click handler
- *  that holds the renderer for `blockForMs` and then opens the panel unless `opens` is false. */
+/** Draws the issue page's sidebar folded, as `SidebarFold` (`features/issue/IssueSidebar.tsx`)
+ *  draws it from 761 to 1279 px: the line of group names that a press opens, and the hidden box
+ *  of the groups (`data-issue-sidebar`) under it. Its click handler holds the renderer for
+ *  `blockForMs` and then opens the groups unless `opens` is false. */
 async function drawDetails(
   page: Page,
   drawing: { blockForMs?: number; opens?: boolean } = {}
 ): Promise<void> {
   await page.setContent(`
-    <section data-testid="issue-header">
-      <button aria-expanded="false" data-clicks="0" type="button">Details</button>
-      <section data-testid="issue-details" hidden>Issue details</section>
-    </section>
+    <aside aria-label="Issue properties" data-sidebar-fold="folded">
+      <button aria-controls="issue-sidebar-groups" aria-expanded="false" data-clicks="0"
+        type="button">People · Labels · Where it sits · Review · Code · About</button>
+      <div hidden id="issue-sidebar-groups"><div data-issue-sidebar>People</div></div>
+    </aside>
   `);
-  await page
-    .getByRole("button", { exact: true, name: "Details" })
-    .evaluate((button, { blockForMs = 0, opens = true }) => {
-      const panel = document.querySelector<HTMLElement>('[data-testid="issue-details"]');
-      if (panel === null) throw new Error("the Details panel is missing");
-      button.addEventListener("click", () => {
-        button.setAttribute("data-clicks", String(Number(button.getAttribute("data-clicks")) + 1));
-        const until = performance.now() + blockForMs;
-        while (performance.now() < until) {
-          // Deliberately block the renderer after Playwright dispatches the click.
-        }
-        if (!opens) return;
-        button.setAttribute("aria-expanded", "true");
-        panel.hidden = false;
-      });
-    }, drawing);
+  await sidebarFold(page).evaluate((button, { blockForMs = 0, opens = true }) => {
+    const groups = document.getElementById("issue-sidebar-groups");
+    if (groups === null) throw new Error("the sidebar's groups are missing");
+    button.addEventListener("click", () => {
+      button.setAttribute("data-clicks", String(Number(button.getAttribute("data-clicks")) + 1));
+      const until = performance.now() + blockForMs;
+      while (performance.now() < until) {
+        // Deliberately block the renderer after Playwright dispatches the click.
+      }
+      if (!opens) return;
+      button.setAttribute("aria-expanded", "true");
+      groups.hidden = false;
+    });
+  }, drawing);
 }
 
 // SLOW(>=2s): A busy click handler recovers after 3 s, inside the 15 s click bound.
@@ -63,7 +66,7 @@ test("Details reports the renderer stopped answering when its click wedges the p
 // SLOW(>=2s): The click runs past its bound, then its unchanged state is read for the 15 s expect timeout.
 test("Details reports a responsive renderer when its click does not land @pr", async ({ page }) => {
   await drawDetails(page, { opens: false });
-  const button = page.getByRole("button", { exact: true, name: "Details" });
+  const button = sidebarFold(page);
   const click = button.click.bind(button);
   button.click = async (options) => {
     await click(options);
@@ -87,7 +90,7 @@ test("Details keeps the normal actionability wait before bounding its click @pr"
   page,
 }) => {
   await drawDetails(page);
-  const button = page.getByRole("button", { exact: true, name: "Details" });
+  const button = sidebarFold(page);
   await button.evaluate(
     (element, delay) => {
       element.setAttribute("disabled", "");
@@ -97,7 +100,7 @@ test("Details keeps the normal actionability wait before bounding its click @pr"
   );
 
   await clickWithRendererDiagnosis("Details", button);
-  await expect(page.getByTestId("issue-details")).toBeVisible();
+  await expect(issueSidebar(page)).toBeVisible();
   await expect(button).toHaveAttribute("data-clicks", "1");
 });
 
@@ -106,7 +109,7 @@ test("Details probes a renderer that stops while verifying a completed click @pr
   page,
 }) => {
   await drawDetails(page, { opens: false });
-  const button = page.getByRole("button", { exact: true, name: "Details" });
+  const button = sidebarFold(page);
   const click = button.click.bind(button);
   button.click = async (options) => {
     await click(options);
@@ -133,7 +136,7 @@ test("Details never retries a dispatched click with earlier visibility failures 
   page,
 }) => {
   await drawDetails(page, { opens: false });
-  const button = page.getByRole("button", { exact: true, name: "Details" });
+  const button = sidebarFold(page);
   const click = button.click.bind(button);
   button.click = async (options) => {
     await click(options);
@@ -163,7 +166,7 @@ for (const scenario of [
     page,
   }) => {
     await drawDetails(page);
-    const button = page.getByRole("button", { exact: true, name: "Details" });
+    const button = sidebarFold(page);
     const click = button.click.bind(button);
     let attempts = 0;
     button.click = async (options) => {
@@ -193,7 +196,7 @@ for (const scenario of [
 // SLOW(>=2s): The click promise stays pending for the helper's 15 s completion bound.
 test("Details bounds a click promise that ignores Playwright's deadline @pr", async ({ page }) => {
   await drawDetails(page);
-  const button = page.getByRole("button", { exact: true, name: "Details" });
+  const button = sidebarFold(page);
   const click = button.click.bind(button);
   const pending = Promise.withResolvers<void>().promise;
   button.click = async (options) => {
@@ -203,7 +206,7 @@ test("Details bounds a click promise that ignores Playwright's deadline @pr", as
 
   await clickExpandedControl("Details", button, "open");
   await expect(button).toHaveAttribute("data-clicks", "1");
-  await expect(page.getByTestId("issue-details")).toBeVisible();
+  await expect(issueSidebar(page)).toBeVisible();
 });
 
 // SLOW(>=2s): The real click stays pending past its 15 s bound before its JavaScript probe fails.
@@ -211,7 +214,7 @@ test("Details reports a failed JavaScript probe without claiming the renderer an
   page,
 }) => {
   await drawDetails(page, { opens: false });
-  const button = page.getByRole("button", { exact: true, name: "Details" });
+  const button = sidebarFold(page);
   const click = button.click.bind(button);
   button.click = async (options) => {
     await click(options);
@@ -228,22 +231,19 @@ test("Details reports a failed JavaScript probe without claiming the renderer an
   } finally {
     page.evaluate = evaluate;
   }
-  await expect(page.getByRole("button", { exact: true, name: "Details" })).toHaveAttribute(
-    "data-clicks",
-    "1"
-  );
+  await expect(sidebarFold(page)).toHaveAttribute("data-clicks", "1");
 });
 
 // SLOW(>=2s): A 3 s handler must pass; a renderer held for 50 s must fail before the action timeout.
 test("the generic click helper reports a renderer that stops answering @pr", async ({ page }) => {
   await drawDetails(page, { blockForMs: 3_000 });
-  const recovering = page.getByRole("button", { exact: true, name: "Details" });
+  const recovering = sidebarFold(page);
   await clickWithRendererDiagnosis("Details", recovering);
   await expect(recovering).toHaveAttribute("data-clicks", "1");
-  await expect(page.getByTestId("issue-details")).toBeVisible();
+  await expect(issueSidebar(page)).toBeVisible();
 
   await drawDetails(page, { blockForMs: 50_000 });
-  const button = page.getByRole("button", { exact: true, name: "Details" });
+  const button = sidebarFold(page);
 
   await expect(clickWithRendererDiagnosis("Details", button)).rejects.toThrow(
     "the renderer stopped answering"
@@ -255,13 +255,13 @@ test("Details opens when its state arrives seconds after a completed click @pr",
   page,
 }) => {
   await drawDetails(page, { opens: false });
-  const button = page.getByRole("button", { exact: true, name: "Details" });
+  const button = sidebarFold(page);
   await button.evaluate((element) => {
     element.addEventListener("click", () => {
       setTimeout(() => {
         element.setAttribute("aria-expanded", "true");
-        const panel = document.querySelector<HTMLElement>('[data-testid="issue-details"]');
-        if (panel !== null) panel.hidden = false;
+        const groups = document.getElementById("issue-sidebar-groups");
+        if (groups !== null) groups.hidden = false;
       }, 3_000);
     });
   });
@@ -275,7 +275,7 @@ test("Details reports a renderer that stopped answering before its click, before
   page,
 }) => {
   await drawDetails(page);
-  const button = page.getByRole("button", { exact: true, name: "Details" });
+  const button = sidebarFold(page);
   await page.evaluate(() => {
     setTimeout(() => {
       const until = performance.now() + 50_000;
@@ -296,7 +296,7 @@ test("the generic click helper retries once when a pre-dispatch delay ends its c
   page,
 }) => {
   await drawDetails(page);
-  const button = page.getByRole("button", { exact: true, name: "Details" });
+  const button = sidebarFold(page);
   const click = button.click.bind(button);
   let attempts = 0;
   button.click = async (options) => {
@@ -315,13 +315,13 @@ test("the generic click helper retries once when a pre-dispatch delay ends its c
   await clickWithRendererDiagnosis("Details", button);
   expect(attempts).toBe(2);
   await expect(button).toHaveAttribute("data-clicks", "1");
-  await expect(page.getByTestId("issue-details")).toBeVisible();
+  await expect(issueSidebar(page)).toBeVisible();
 });
 
 // A second click could open what the first one's late input closes.
 test("the generic click helper never retries a dispatched click @pr", async ({ page }) => {
   await drawDetails(page);
-  const button = page.getByRole("button", { exact: true, name: "Details" });
+  const button = sidebarFold(page);
   const click = button.click.bind(button);
   let attempts = 0;
   button.click = async (options) => {
@@ -374,7 +374,7 @@ for (const helper of ["clickWithRendererDiagnosis", "clickExpandedControl"] as c
     page,
   }) => {
     await drawDetails(page);
-    const button = page.getByRole("button", { exact: true, name: "Details" });
+    const button = sidebarFold(page);
     const click = button.click.bind(button);
     button.click = async (options) => {
       await click(options);
@@ -398,7 +398,7 @@ for (const helper of ["clickWithRendererDiagnosis", "clickExpandedControl"] as c
     page,
   }) => {
     await drawDetails(page, { blockForMs: 50_000 });
-    const button = page.getByRole("button", { exact: true, name: "Details" });
+    const button = sidebarFold(page);
     const click = button.click.bind(button);
     let trialPassedAt: number | undefined;
     let attempts = 0;
@@ -429,7 +429,7 @@ test("a held control with slow answering probes keeps the generic helper's post-
   page,
 }) => {
   await drawDetails(page);
-  const button = page.getByRole("button", { exact: true, name: "Details" });
+  const button = sidebarFold(page);
   const click = button.click.bind(button);
   let trialPassedAt: number | undefined;
   button.click = async (options) => {
@@ -478,7 +478,7 @@ test("clickExpandedControl passes a held control that its retry opens in the las
   page,
 }) => {
   await drawDetails(page);
-  const button = page.getByRole("button", { exact: true, name: "Details" });
+  const button = sidebarFold(page);
   const click = button.click.bind(button);
   let trialPassedAt: number | undefined;
   let realClicks = 0;

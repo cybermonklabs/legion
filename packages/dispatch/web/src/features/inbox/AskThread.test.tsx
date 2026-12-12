@@ -6,6 +6,7 @@ import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 
 import { commentDeliveryFields } from "../../__tests__/comment-fixture";
+import { recordCommits } from "../../__tests__/commits";
 import { correction, correctionFeed, DELETION, EDITED_AT } from "../../__tests__/correction-feed";
 import { keptWriteOf, reloadWith, signedInClient } from "../../__tests__/reloaded-write";
 import { answerIssueComments } from "../../__tests__/send-answers";
@@ -17,6 +18,7 @@ import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { PendingWritesIndicator } from "../writes/PendingWritesIndicator";
 import { writesOf } from "../writes/write-store";
 import { AskThread, type AskThreadQuery } from "./AskThread";
+import { setReplyDraft } from "./reply-drafts";
 
 beforeAll(async () => {
   await warmMarkdownRenderer();
@@ -211,11 +213,14 @@ test("an edited reply in an ask thread marks its byline edited, and one nobody e
     const rows = [...view.container.querySelectorAll("[data-reply]")];
     expect(rows).toHaveLength(2);
     const [corrected, kept] = rows as [Element, Element];
-    // The byline is the reply's last line, under its body.
+    // The byline is the reply's first line, above its body (the design's Part 2, 9.2 row 8),
+    // its "·" held to the words beside it by no-break spaces. It opens with the author's
+    // avatar, whose initials a screen reader skips, so the name is read
+    // from the end of the line.
     await waitFor(() => expect(corrected.textContent).toContain("Holding until Friday."));
-    expect(corrected.lastElementChild?.textContent).toMatch(/^alice · .+ · edited$/);
+    expect(corrected.firstElementChild?.textContent).toMatch(/alice\s·\s.+ · edited$/);
     await waitFor(() => expect(kept.textContent).toContain("Agreed."));
-    expect(kept.lastElementChild?.textContent).toMatch(/^alice · /);
+    expect(kept.firstElementChild?.textContent).toMatch(/alice\s·\s/);
     expect(kept.textContent).not.toContain("edited");
   } finally {
     view.unmount();
@@ -272,7 +277,8 @@ test("a thread whose refetch fails after a reply's edit and delete reads the rep
     failing = true;
 
     await feed.deliver(correction("comment", id, true, ask), [["ask-thread"]]);
-    expect(row()?.lastElementChild?.textContent).toMatch(/^alice · .+ · edited$/);
+    // The byline opens with the author's avatar (CR-4), so the name is read from its end.
+    expect(row()?.firstElementChild?.textContent).toMatch(/alice\s·\s.+ · edited$/);
     expect(quoted()).toEqual({ ...block, edited_at: EDITED_AT });
 
     await feed.deliver(correction("comment", id, false, ask), [["ask-thread"]]);
@@ -338,6 +344,70 @@ test("a resolved ask's thread takes a reply on that ask, whichever way it was re
     } finally {
       view.unmount();
     }
+  }
+});
+
+/** The thread's Reply as the commit drew it: held (`aria-disabled`) or free, and its label. */
+function drawnReply(): string {
+  const button = [...document.querySelectorAll("button")].find(
+    (candidate) => candidate.textContent === "Reply" || candidate.textContent === "Replying…"
+  );
+  if (button === undefined) return "(no Reply)";
+  return `${button.getAttribute("aria-disabled") === "true" ? "held" : "free"} ${button.textContent}`;
+}
+
+// Reply is held while its send is out and through the commit after its answer
+// (`useHeldThroughAnswer`), so the button the reader pressed takes no second press in the commit
+// that draws the landing. The draft gains words while the send is out, as a picture's upload
+// landing then adds its reference, so the landing leaves the box with words in it and Reply has
+// no empty draft to refuse: the hold alone keeps it held in that commit.
+test("Reply stays held in the commit after its send lands", async () => {
+  const user = userEvent.setup();
+  const answer = Promise.withResolvers<Comment>();
+  answerIssueComments().mockImplementation(() => answer.promise);
+  const queryClient = new QueryClient({
+    defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
+  });
+  const thread = { data: { ...read, replies: [] } } as unknown as AskThreadQuery;
+  const commits = recordCommits<null>(drawnReply);
+  const view = render(
+    <MemoryRouter>
+      <QueryClientProvider client={queryClient}>
+        <commits.Recorded host={null}>
+          <AskThread ask={answeredAsk} order="oldest" thread={thread} />
+        </commits.Recorded>
+      </QueryClientProvider>
+    </MemoryRouter>
+  );
+  try {
+    await user.click(view.getByRole("textbox", { name: "Reply" }));
+    await user.paste("Worth a second look.");
+    const button = view.getByRole("button", { name: "Reply" });
+    const fromPress = commits.markAt(button, "click");
+    await user.click(button);
+    await waitFor(() => expect(drawnReply()).toBe("held Replying…"));
+    act(() =>
+      setReplyDraft(answeredAsk.id, (current) => ({
+        ...current,
+        text: `${current.text} See the attached log.`,
+      }))
+    );
+    await act(async () => {
+      answer.resolve({ ...reply, body: "Worth a second look.", id: "reply-held" });
+      await answer.promise;
+    });
+    await waitFor(() => expect(drawnReply()).toBe("free Reply"));
+
+    const changes = fromPress()
+      .map(({ drawn }) => drawn)
+      .filter((drawn, at, all) => at === 0 || all[at - 1] !== drawn);
+    expect(changes.slice(changes.lastIndexOf("held Replying…"))).toEqual([
+      "held Replying…",
+      "held Reply",
+      "free Reply",
+    ]);
+  } finally {
+    view.unmount();
   }
 });
 
@@ -556,10 +626,17 @@ test("a kept reply's refused own Retry is the composer's one alert, in Dispatch'
   const { client, writes } = reloadWith(key, kept);
   const second = render(replyPage(client));
   try {
-    const note = await screen.findByText(S3_REPLY);
-    const composer = screen.getByRole("textbox", { name: "Reply" }).closest("form");
+    const thread = second.getByTestId(`thread-${answeredAsk.id}`);
+    const composer = within(thread).getByRole("textbox", { name: "Reply" }).closest("form");
     if (composer === null) throw new Error("the reply composer draws no form");
-    expect(composer).toContainElement(note);
+    // Reply and its notice stand in this thread's footer, outside the form they belong to.
+    const controls = thread.nextElementSibling;
+    if (!(controls instanceof HTMLElement)) throw new Error("the reply thread draws no controls");
+    const send = within(controls).getByRole("button", { name: "Reply" });
+    expect(composer.id).not.toBe("");
+    expect(send).toHaveAttribute("form", composer.id);
+    const note = await screen.findByText(S3_REPLY);
+    expect(controls).toContainElement(note);
     expect(screen.queryByRole("alert")).toBeNull();
     const refused = Promise.withResolvers<never>();
     posted.mockImplementation(() => refused.promise);
@@ -567,6 +644,7 @@ test("a kept reply's refused own Retry is the composer's one alert, in Dispatch'
       .setup()
       .click(within(note.parentElement as HTMLElement).getByRole("button", { name: "Retry" }));
     await waitFor(() => expect(posted).toHaveBeenCalledTimes(2));
+    expect(posted.mock.calls[1]?.[2].key).toBe(key);
     const words = "the reply cannot be posted";
     await act(async () => {
       refused.reject(new ApiError(422, { code: "COMMENT_INVALID", error: words }));
@@ -574,7 +652,7 @@ test("a kept reply's refused own Retry is the composer's one alert, in Dispatch'
     await waitFor(() => expect(screen.getAllByRole("alert")).toHaveLength(1));
     const alert = screen.getByRole("alert");
     expect(alert.textContent).toContain(words);
-    expect(composer).toContainElement(alert);
+    expect(controls).toContainElement(alert);
     const corner = screen.getByTestId("pending-writes");
     expect(corner).not.toContainElement(alert);
     expect(within(corner).getAllByRole("listitem")).toHaveLength(1);

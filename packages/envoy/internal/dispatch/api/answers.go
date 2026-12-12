@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
 
 const (
@@ -72,11 +73,19 @@ func (s *server) listMyAnswers(w http.ResponseWriter, r *http.Request) {
 // the display trees of their texts where the request asks for them (Dispatch-Trees): the page GET
 // /api/v1/me/answers answers and GET /api/v2/me/answers answers in the envelope. Total is the count
 // of the whole list as the page's rows carry it, so a page past the end carries none.
+//
+// Each row carries what the Inbox narrows an ask by, read as the Inbox's own read reads it
+// (listInbox), so the Inbox's Done narrows an answered ask by its own priority, urgency, kind,
+// project and person as it narrows an ask row (the panels design's 6.8): the priority
+// the ask's issue resolves to, through its parents (refs.IssuePriorityTerms over the issues of
+// the caller's asks, `subjects`), the ask's urgency, the person it waits on
+// (askedOfPersonExpression, over the ask's issue, its document and their project) and the block a
+// decision was asked in.
 func (s *server) readMyAnswers(r *http.Request, caller model.Actor, limit, offset int, filters historyFilters) (displaymodel.MyAnswersResponse, error) {
 	args := []any{model.CanonicalLogin(caller.ID), limit, offset}
 	where := filters.where(&args, "coalesce(i.project_key, ar.project_key)", "coalesce(a.issue_key, ar.issue_key)", "m.act", "m.at")
 	rows, err := s.deps.Store.Pool.Query(r.Context(), `
-		with answered as (
+		with recursive answered as (
 		`+answerEventsQuery(`e.created_at as at, 'answer' as kind, e.payload->>'id' as ask_id,
 		       e.payload->'answer' as answer, null::uuid as reply_id, null::text as body, e.id as event_id,
 		       null::timestamptz as reply_edited_at, null::timestamptz as deleted_at, null::jsonb as deleted_by,
@@ -90,15 +99,21 @@ func (s *server) readMyAnswers(r *http.Request, caller model.Actor, limit, offse
 			select c.created_at, 'reply', c.ask_id::text, null, c.id, c.body, null, c.edited_at, c.deleted_at, c.deleted_by, c.author->'act'
 			from comments c
 			where c.ask_id is not null and c.author->>'kind' = 'user' and user_threads_login(c.author->>'id') = $1
-		)
+		), subjects as (
+			select distinct sa.issue_key as key
+			from mine sm
+			join asks sa on sa.id = sm.ask_id::uuid
+			where sa.issue_key is not null
+		), `+refs.IssuePriorityTerms+`
 		select m.at, m.kind, m.ask_id, m.answer, m.reply_id, m.body, m.event_id, m.reply_edited_at, m.deleted_at, m.deleted_by, `+askItemRefExpression+` as ref,
 		       a.question, a.kind, a.state, a.answer, `+asks.NodeAnswerColumn("a")+`, a.edited_at,
-		       i.key, i.title, ar.project_key, ar.slug, ar.name, count(*) over () as total,
+		       i.key, i.title, ar.project_key, ar.slug, ar.name,
+		       i.priority, `+refs.IssuePriorityColumns+`, a.urgency, `+askedOfPersonExpression+`, a.block_id,
+		       count(*) over () as total,
 		       i.project_key, `+historyRoot("coalesce(a.issue_key, ar.issue_key)")+`
 		from mine m
-		join asks a on a.id = m.ask_id::uuid
-		left join issues i on i.key = a.issue_key
-		left join artifacts ar on ar.id = a.artifact_id
+		join asks a on a.id = m.ask_id::uuid`+askedOfPersonJoins+`
+		`+refs.IssuePriorityJoin+`
 		where true `+where+`
 		order by m.at desc, m.event_id desc nulls last, m.reply_id desc nulls last
 		limit $2 offset $3
@@ -107,7 +122,6 @@ func (s *server) readMyAnswers(r *http.Request, caller model.Actor, limit, offse
 		return displaymodel.MyAnswersResponse{}, err
 	}
 	defer rows.Close()
-
 	reader := s.readDisplayTrees(r.Context(), wantsDisplayTrees(r))
 	response := displaymodel.MyAnswersResponse{Rows: []displaymodel.MyAnswerRow{}, Limit: limit, Offset: offset}
 	for rows.Next() {
@@ -121,6 +135,7 @@ func (s *server) readMyAnswers(r *http.Request, caller model.Actor, limit, offse
 		var replyEditedAt, replyDeletedAt *time.Time
 		var replyDeletedBy []byte
 		var issueKey, issueTitle, project, slug, name *string
+		var waitingOn *string
 		var total int64
 		var issueProject, root *string
 		if err := rows.Scan(
@@ -146,6 +161,12 @@ func (s *server) readMyAnswers(r *http.Request, caller model.Actor, limit, offse
 			&project,
 			&slug,
 			&name,
+			&row.Priority,
+			&row.ResolvedPriority,
+			&row.PriorityFrom,
+			&row.Urgency,
+			&waitingOn,
+			&row.BlockID,
 			&total,
 			&issueProject,
 			&root,
@@ -153,6 +174,7 @@ func (s *server) readMyAnswers(r *http.Request, caller model.Actor, limit, offse
 			return displaymodel.MyAnswersResponse{}, fmt.Errorf("scan my answer: %w", err)
 		}
 		row.EditedAt = timestampPtr(editedAt)
+		row.WaitingOnPerson = deref(waitingOn)
 		if issueKey != nil {
 			row.Owner.Issue = &model.OpenAskIssue{Key: *issueKey, Title: *issueTitle}
 			if issueProject != nil {

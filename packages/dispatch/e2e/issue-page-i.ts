@@ -30,8 +30,9 @@ import { type DrawnRow, nodeRows, parentOfRow, tree } from "./issue-page-g";
  * - **The stage** the outline is drawn in: the column `[data-testid="issue-column"]` that holds
  *   the stage and the foot (`IssueOutlinePage.tsx`).
  * - **A row's bullet** `[data-node-bullet]`: its column, or its fold control where its node holds
- *   others; its tag `[data-node-tag]` in its margin; and a link its words draw for a reference,
- *   `a[data-row-reference]` naming the reference it links.
+ *   others; its tag `[data-node-tag]` in its margin; a child's key `[data-child-key]` in the unit
+ *   `[data-child-lead]` that opens its words, before its title; and a link its words draw for a
+ *   reference, `a[data-row-reference]` naming the reference it links.
  * - **A node's body** `[data-node-body]`, drawn for the focused row and each row pinned open
  *   (`[data-node-body][data-pinned]`), and for no other row.
  * - **A branch deeper than the drawn levels**, one row `[data-branch-more]` whose text says how
@@ -54,6 +55,9 @@ import { type DrawnRow, nodeRows, parentOfRow, tree } from "./issue-page-g";
 /** The selectors the readers pass into the browser. */
 const SELECTORS = {
   branchMore: "[data-branch-more]",
+  childKey: "[data-child-key]",
+  childLead: "[data-node-words] [data-child-lead]",
+  childRow: '[data-node-row][data-node-type="child_issue"]',
   /** The part of the header that stays at the top of the screen from 761 px up. */
   identityBand: "[data-identity-block]",
   gap: "[data-gap]",
@@ -161,8 +165,9 @@ export function idsOf(rows: readonly DrawnRow[]): string[] {
   return rows.map((row) => row.id ?? "<no id>");
 }
 
-/** The text of each row's tag, by its node's id: a typed kind's word, or a child's key. A row
- *  that draws no tag is not in it. */
+/** The text of each row's tag, by its node's id: a typed kind's word. A row that draws no tag -
+ *  a turn of the conversation, and a child issue, which its key before its title names
+ *  (`childKeys`) - is not in it. */
 export async function rowTags(page: Page): Promise<ReadonlyMap<string, string>> {
   const tags = await page.evaluate(
     (selectors) =>
@@ -176,6 +181,47 @@ export async function rowTags(page: Page): Promise<ReadonlyMap<string, string>> 
     SELECTORS
   );
   return new Map(tags);
+}
+
+/** What a child issue's row names the child by: the text of each key the row draws
+ *  (`[data-child-key]`), and whether the first stands in the unit that opens the row's words,
+ *  before its title, with the child's status mark and its status word (`IssueChildren.tsx`'s
+ *  `ChildIssueLead`). */
+export interface ChildKeys {
+  readonly keys: readonly string[];
+  readonly lead: boolean;
+}
+
+/** What each child issue's row names the child by (`ChildKeys`), by its node's id. A row of any
+ *  other kind is not in it. */
+export async function childKeys(page: Page): Promise<ReadonlyMap<string, ChildKeys>> {
+  const children = await page.evaluate(
+    (selectors) =>
+      [...document.querySelectorAll(`${selectors.issuePage} ${selectors.childRow}`)].flatMap(
+        (row): [string, ChildKeys][] => {
+          const id = row.getAttribute("data-node-id");
+          if (id === null) return [];
+          const keys = [...row.querySelectorAll(selectors.childKey)];
+          const lead = row.querySelector(selectors.childLead);
+          const first = keys[0];
+          return [
+            [
+              id,
+              {
+                keys: keys.map((key) => (key.textContent ?? "").trim()),
+                lead:
+                  lead !== null &&
+                  lead.parentElement?.firstElementChild === lead &&
+                  first !== undefined &&
+                  lead.contains(first),
+              },
+            ],
+          ];
+        }
+      ),
+    SELECTORS
+  );
+  return new Map(children);
 }
 
 /** Where `scope` stands in the stage, the column that holds the stage and the foot, inside the
@@ -718,18 +764,22 @@ export async function openEveryDeeperBranch(page: Page): Promise<void> {
 /**
  * Moves to the view `name` by pressing the view row itself, however that row draws at the width
  * a row runs at: five toggles from 1280 px, and one control opening a menu of five below it. A
- * toggle already pressed is left as it is, since pressing it again turns it off. `openPreset`
- * goes to the control's own address instead, which is a load.
+ * toggle already pressed is left as it is, since pressing it again turns it off. In the menu a
+ * press of the view that is on is the page's own press of it: Conversation's goes to its own
+ * address, and any other view's changes nothing. `openPreset` goes to the control's own address
+ * instead, which is a load.
  */
 export async function pickPreset(page: Page, name: string): Promise<void> {
   const row = presetRow(page);
   // The row has to be on the page before its shape can be read: a count taken while the page
   // is still loading answers zero for both shapes.
   await row.waitFor();
-  const toggle = row.getByRole("button", { exact: true, name });
   // The wait above drew the row, which draws one shape or the other with it by one media query
-  // and its negation, so one count says which shape this width draws.
-  if ((await toggle.count()) > 0) {
+  // and its negation, so one count says which shape this width draws. The one control is read
+  // by its own shape, as `expectActivePreset` reads it: a view with no signal names that control
+  // by the view's name alone, as a toggle is named.
+  if ((await presetChooser(page).count()) === 0) {
+    const toggle = row.getByRole("button", { exact: true, name });
     // Its `aria-pressed` is drawn with it, from the address the page is on, so it says whether
     // its view is on now: a press on one already on would turn it off.
     if ((await toggle.getAttribute("aria-pressed")) !== "true") await toggle.click();

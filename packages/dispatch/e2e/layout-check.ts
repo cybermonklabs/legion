@@ -162,20 +162,22 @@ function addLayoutSheet({ id, sheet }: { id: string; sheet: string }): void {
 /** Fails unless every pinned face loaded in the page's current document. A route that stopped
  *  answering, or a sheet that never reached the page, would leave the text in the host's own
  *  faces, which only a host with other fonts than CI's would show; `document.fonts.ready`
- *  resolves either way, so each face is asked for by its family and weight. That downloads every
- *  face, drawn or not, so it is `pinFontFaces`' check, made by a row before its text draws, and
- *  not a layout reading's (`expectDrawnInPinnedFaces`). */
+ *  resolves either way. Load and check the declared `FontFace` objects themselves, including
+ *  both families that share each DejaVu Sans Mono source, rather than relying on a family query's
+ *  matched faces. This is `pinFontFaces`' check before measured text draws: every face must load,
+ *  drawn or not. A layout reading instead uses `expectDrawnInPinnedFaces`, which checks the
+ *  current document without loading undrawn faces. */
 async function expectPinnedFacesLoaded(page: Page): Promise<void> {
   // One read is enough: the page awaits each face's own load before it answers, and the
   // verdict below is the original assertion.
   const { unloaded, diagnostics } = await page.evaluate(
     async ({ faces, sheetId }) => {
-      type ReturnedFaceDiagnostic = { family?: string; weight?: string; status?: string };
+      type MatchedFaceDiagnostic = { family?: string; weight?: string; status?: string };
       type LoadDiagnostic = {
         family: string;
         weight: number;
-        returnedLength: number | null;
-        returnedFaces: ReturnedFaceDiagnostic[];
+        matchedLength: number | null;
+        matchedFaces: MatchedFaceDiagnostic[];
         rejection?: string;
         install?: LayoutSheetInstall | null;
         timeOrigin?: number;
@@ -188,49 +190,61 @@ async function expectPinnedFacesLoaded(page: Page): Promise<void> {
       };
       const missing: string[] = [];
       const diagnostics: LoadDiagnostic[] = [];
+      const declared = Array.from(document.fonts);
       for (const { family, weight } of faces) {
-        let returned: FontFace[] | undefined;
+        // The declared faces of this family and weight, which the check loads and reads; none
+        // declared is a face missing.
+        const matching = declared.filter(
+          (face) =>
+            face.family.replace(/^["']|["']$/g, "") === family && face.weight === String(weight)
+        );
+        let matched: FontFace[] | undefined;
         let rejection: unknown;
-        try {
-          const loaded = await document.fonts.load(`${weight} 16px ${JSON.stringify(family)}`);
-          if (loaded.length === 0 || loaded.some((face) => face.status !== "loaded")) {
-            missing.push(`${family} ${weight}`);
+        if (matching.length === 0) {
+          missing.push(`${family} ${weight}`);
+          matched = matching;
+        } else {
+          try {
+            await Promise.all(matching.map((face) => face.load()));
+            if (matching.some((face) => face.status !== "loaded")) {
+              missing.push(`${family} ${weight}`);
+            }
+            matched = matching;
+          } catch (error) {
+            missing.push(`${family} ${weight} (load rejected)`);
+            rejection = error;
           }
-          returned = loaded;
-        } catch (error) {
-          missing.push(`${family} ${weight} (load rejected)`);
-          rejection = error;
         }
 
         // Each diagnostic read follows the verdict and cannot prevent another field's read.
         const diagnostic: LoadDiagnostic = {
           family,
           weight,
-          returnedLength: null,
-          returnedFaces: [],
+          matchedLength: null,
+          matchedFaces: [],
         };
-        if (returned === undefined) {
+        if (matched === undefined) {
           try {
             diagnostic.rejection =
               rejection instanceof Error ? rejection.message : String(rejection);
           } catch {}
         } else {
           try {
-            diagnostic.returnedLength = returned.length;
+            diagnostic.matchedLength = matched.length;
           } catch {}
           try {
-            for (const face of returned) {
-              const returnedFace: ReturnedFaceDiagnostic = {};
+            for (const face of matched) {
+              const matchedFace: MatchedFaceDiagnostic = {};
               try {
-                returnedFace.family = face.family;
+                matchedFace.family = face.family;
               } catch {}
               try {
-                returnedFace.weight = face.weight;
+                matchedFace.weight = face.weight;
               } catch {}
               try {
-                returnedFace.status = face.status;
+                matchedFace.status = face.status;
               } catch {}
-              diagnostic.returnedFaces.push(returnedFace);
+              diagnostic.matchedFaces.push(matchedFace);
             }
           } catch {}
         }

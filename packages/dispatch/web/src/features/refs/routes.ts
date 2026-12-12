@@ -103,10 +103,9 @@ export type InboxSort = (typeof INBOX_SORTS)[number];
 export const INBOX_GROUP_BYS = [...INBOX_DIMENSIONS, "waiting-on", "none"] as const;
 export type InboxGroupBy = (typeof INBOX_GROUP_BYS)[number];
 
-/** Which of the reader's two lists is shown, the View menu's **Show**: their Inbox - every
- *  undismissed row, read or not - or what they have dismissed out of it. `inbox` is the default
- *  and is left out of the address, where the other is `?show=dismissed`. */
-export const INBOX_SHOWS = ["inbox", "dismissed"] as const;
+/** The Inbox, main's windowed Dismissed list, and the existing local Done prototype.
+ *  Dismissed and Done keep distinct addresses until the replacement handled view is merged. */
+export const INBOX_SHOWS = ["inbox", "dismissed", "done"] as const;
 export type InboxShow = (typeof INBOX_SHOWS)[number];
 
 /** The value every filter uses for a row the field says nothing about: an issue with no

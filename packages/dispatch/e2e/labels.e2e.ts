@@ -1,13 +1,9 @@
 /** @stack real label writes and a server-filtered list; writes labels, then reloads and measures */
 import { createIssue, createProject, getIssue, patchIssue } from "./api";
 import { filterPicker, pickFilterOption } from "./filters";
-import { expect, type Locator, test } from "./test";
+import { expectPressSquare } from "./press-square";
+import { expect, test } from "./test";
 import { asUser } from "./users";
-
-async function expectTouchTarget(locator: Locator): Promise<void> {
-  const box = await locator.boundingBox();
-  expect(box?.height ?? 0).toBeGreaterThanOrEqual(44);
-}
 
 // @pr: A keyed write a person makes: labels edited from the multi-select, and the project list filtered by every one picked.
 test("edits issue labels from a searchable multi-select and filters project issues by every selected label @pr", async ({
@@ -108,11 +104,11 @@ test("the label controls keep touch-sized targets and the filtered list fits the
     const page = await context.newPage();
     await page.goto(`/issues/${edited.key}`);
     const editLabels = page.getByRole("button", { name: "Edit labels" });
+    await expectPressSquare(editLabels);
     await editLabels.click();
     const labelSearch = page.getByRole("combobox", { name: "Search or create label" });
     await expect(labelSearch).toBeVisible();
-    await expectTouchTarget(editLabels);
-    await expectTouchTarget(labelSearch);
+    await expectPressSquare(labelSearch);
     const shots = process.env.DISPATCH_LABEL_SCREENSHOT_DIR;
     if (shots !== undefined) {
       await page.screenshot({
@@ -124,10 +120,11 @@ test("the label controls keep touch-sized targets and the filtered list fits the
 
     await page.goto("/projects/CORE?label=docs");
     await expect(page.getByText("Frontend documentation", { exact: true })).toBeVisible();
-    await filterPicker(page, "Labels").click();
-    await expectTouchTarget(filterPicker(page, "Labels"));
-    await expectTouchTarget(page.getByRole("option", { exact: true, name: "docs, 1 issue" }));
-    await expectTouchTarget(page.getByRole("button", { name: "Clear labels" }));
+    const labelsFilter = filterPicker(page, "Labels");
+    await expectPressSquare(labelsFilter);
+    await labelsFilter.click();
+    await expectPressSquare(page.getByRole("option", { exact: true, name: "docs, 1 issue" }));
+    await expectPressSquare(page.getByRole("button", { name: "Clear labels" }));
     await expect(
       page.evaluate(
         () => document.documentElement.scrollWidth <= document.documentElement.clientWidth
@@ -165,15 +162,19 @@ test("twelve thirty-character labels wrap in the header, ten then +2, without wi
 
       await patchIssue(issue.key, { labels });
       await page.reload();
-      await expect(page.getByText(labels[9] ?? "", { exact: true })).toBeVisible();
-      // Ten labels, then the control that shows the other two.
-      await expect(page.getByText(labels[10] ?? "", { exact: true })).toHaveCount(0);
-      const more = page.getByRole("button", { name: "+2, show all 12 labels" });
-      await expect(more).toHaveText("+2");
+      // Sidebar groups cap at 10 on desktop and 3 on a phone (`IssueSidebarGroups.tsx`).
+      const cap = width < 768 ? 3 : 10;
+      const hidden = labels.length - cap;
+      await expect(page.getByText(labels[cap - 1] ?? "", { exact: true })).toBeVisible();
+      await expect(page.getByText(labels[cap] ?? "", { exact: true })).toHaveCount(0);
+      const more = page.getByRole("button", {
+        name: `+${hidden}, show all ${labels.length} labels`,
+      });
+      await expect(more).toHaveText(`+${hidden}`);
       expect((await more.boundingBox())?.height ?? 0).toBeGreaterThanOrEqual(44);
 
       // The title box is untouched, the labels take more than one line, and nothing scrolls
-      // sideways: no box of the header, and not the document.
+      // sideways: neither the header, nor the Labels group, nor the document.
       expect(await title.boundingBox()).toEqual(titleBefore);
       const tops = await page
         .getByTestId("issue-labels")
@@ -181,16 +182,21 @@ test("twelve thirty-character labels wrap in the header, ten then +2, without wi
         .filter({ hasText: /^label-/ })
         .evaluateAll((chips) => chips.map((chip) => Math.round(chip.getBoundingClientRect().top)));
       expect(new Set(tops).size).toBeGreaterThan(1);
-      const scrolls = await page.getByTestId("issue-header").evaluate((header) =>
-        [header, ...header.querySelectorAll("*")].some((element) => {
-          const overflowX = getComputedStyle(element).overflowX;
-          return (
-            (overflowX === "auto" || overflowX === "scroll") &&
-            element.scrollWidth > element.clientWidth + 1
-          );
-        })
-      );
-      expect(scrolls).toBe(false);
+      for (const box of [
+        page.getByTestId("issue-header"),
+        page.locator('[data-sidebar-group="Labels"]'),
+      ]) {
+        const scrolls = await box.evaluate((root) =>
+          [root, ...root.querySelectorAll("*")].some((element) => {
+            const overflowX = getComputedStyle(element).overflowX;
+            return (
+              (overflowX === "auto" || overflowX === "scroll") &&
+              element.scrollWidth > element.clientWidth + 1
+            );
+          })
+        );
+        expect(scrolls).toBe(false);
+      }
       const pageWidths = await page.evaluate(() => ({
         clientWidth: document.documentElement.clientWidth,
         scrollWidth: document.documentElement.scrollWidth,
@@ -198,10 +204,13 @@ test("twelve thirty-character labels wrap in the header, ten then +2, without wi
       expect(pageWidths.scrollWidth).toBe(pageWidths.clientWidth);
       expect(pageWidths.clientWidth).toBeLessThanOrEqual(width);
 
-      // The control shows the other two in place, and folds them back.
+      // The control shows all twelve labels in place, and folds them back to the viewport cap.
       await more.click();
-      await expect(page.getByText(labels[11] ?? "", { exact: true })).toBeVisible();
+      for (const label of labels) {
+        await expect(page.getByText(label, { exact: true })).toBeVisible();
+      }
       await page.getByRole("button", { name: "Show fewer labels" }).click();
+      await expect(page.getByText(labels[cap] ?? "", { exact: true })).toHaveCount(0);
       await expect(page.getByText(labels[11] ?? "", { exact: true })).toHaveCount(0);
       const shot = testInfo.outputPath(`labels-wrapped-${width}.png`);
       await page.screenshot({ path: shot });

@@ -8,6 +8,7 @@
 
 import { Plugin, PluginKey } from "@milkdown/kit/prose/state";
 import { $prose } from "@milkdown/kit/utils";
+import { markPressProps } from "./mark-press";
 import { markIdAt } from "./record-mark-target";
 
 const markEventsKey = new PluginKey("dispatch-mark-events");
@@ -23,11 +24,7 @@ export const dispatchMarkEventsPlugin = (options: MarkEventsOptions) =>
       new Plugin({
         key: markEventsKey,
         props: {
-          handleClick(view, _pos, event) {
-            const id = markIdAt(view, event.target);
-            if (id && options.onMarkClick) options.onMarkClick(id);
-            return false;
-          },
+          ...markPressProps(options),
           handleDOMEvents: {
             mouseover(view, event) {
               const id = markIdAt(view, event.target);

@@ -10,29 +10,72 @@ import type { MarkPlacement } from "./useMarginItems";
 const CARD_GAP = 8;
 
 /**
- * Where the anchored region's own content starts, in viewport terms, with the margin's scroll
- * taken back out. A card's `top` is an offset inside that content, so measuring a mark against
- * the region's *current* box folds the margin's scroll into the placement: the margin scrolls a
- * linked card into view, the next relayout places the card that much lower, the column grows,
- * and the correction scrolls further still. Subtracting the scroll of every scrollport above the
- * region leaves the mark's offset in the document's own layout, which is all a placement may
- * depend on. One read per layout pass: the answer is the same for every card in it.
+ * The margin's own scrollport over the region the cards stand in: the first ancestor that
+ * scrolls, and none where the region stands in the page's own scroll.
+ *
+ * Its top is where a card's height beside the document is measured from, with the margin's
+ * scroll taken back out: the top of the margin's own scrollport, not the top of the cards'
+ * region inside it.
+ *
+ * A card's `top` is an offset inside the region's content, and the region may start well down
+ * the margin's scroll: today's issue page draws the sidebar's groups above Comments and Pinned
+ * (the design's 11.2), 1,122 px of them at 1280 px. Measured from the region's own box, every
+ * mark above that room wanted a place above the region's start, which the stack clamps away, so
+ * each such card stacked at the region's start instead of standing against its mark (the margin
+ * rows of `e2e/deep-links.e2e.ts`). Measured from the scrollport, the mark's offset is the one
+ * it has in the document's own layout, whatever stands over the cards; the margin's landing
+ * scrolls that room out of the way, so the card stands at its mark (`useCardHold.ts`).
+ *
+ * The scrollport's own box is where the measurement starts because it does not move when the
+ * margin scrolls: measuring against the region's *current* box folded that scroll into the
+ * placement - the margin scrolled a linked card into view, the next relayout placed the card
+ * that much lower, the column grew, and the correction scrolled further still - which adding
+ * the scroll of every port above it undid. A page scroll moves the mark and this box together,
+ * so it cancels on its own. One read per layout pass: the answer is the same for every card in
+ * it.
  */
-function regionOrigin(region: HTMLElement): number {
-  let scrolled = 0;
+function marginScrollport(region: HTMLElement): HTMLElement | null {
   const root = region.ownerDocument.documentElement;
   for (let node = region.parentElement; node !== null && node !== root; node = node.parentElement) {
-    scrolled += node.scrollTop;
+    const { overflowY } = getComputedStyle(node);
+    if (overflowY === "auto" || overflowY === "scroll") {
+      return node;
+    }
   }
-  return region.getBoundingClientRect().top + scrolled;
+  return null;
+}
+
+/**
+ * The room the column keeps below its last card, so that its own start can be scrolled to the
+ * top of the margin's scrollport: that top is where each card is placed from, and the landing
+ * scrolls what stands over the column out of the way to put it there (`useCardHold.ts`). A
+ * margin whose content from the column's start down does not fill its port cannot scroll that
+ * far, and the landing clamps short of it: on today's issue page at 1280 px, whose sidebar
+ * groups stand 1,122 px above the column, it clamped 130 px short and the linked card stood
+ * 130 px below its mark (`e2e/deep-links.e2e.ts`).
+ *
+ * The room is the lesser of what stands over the column - all the margin ever has to scroll
+ * past - and the port's own height, which is all that scrolling it away can take; past either
+ * it would be room the reader scrolls through for nothing. What stands over the column is also
+ * what keeps a port as tall as its own content, the compact sheet below 1280 px, from growing:
+ * room read from such a port's height would make it taller and ask for more again, while the
+ * room over its cards - its handle and its tabs - stays what it is. `portTop` is the port's top
+ * as the pass that calls this read it (`useCardStack`'s `origin`).
+ */
+function endRoom(region: HTMLElement, port: HTMLElement | null, portTop: number): number {
+  if (port === null) {
+    return 0;
+  }
+  const above = region.getBoundingClientRect().top - portTop + port.scrollTop;
+  return Math.min(above, port.clientHeight);
 }
 
 /** One region's stack of cards (`useCardStack`). */
 export interface CardStack {
   /** The ref of each card's box, by its key, which the stack reads the card's height from. */
   readonly cardRef: (key: string) => (element: HTMLDivElement | null) => void;
-  /** How tall the region stands: the bottom of its lowest card plus the gap below it
-   *  (`CARD_GAP`). */
+  /** How tall the region stands: the greater of its lowest card's bottom plus `CARD_GAP` and
+   *  the reserved end-room minimum (`endRoom`). */
   readonly height: number;
   /** The ref of the region the cards are stacked in, whose origin each card is placed from. */
   readonly region: RefObject<HTMLElement | null>;
@@ -59,16 +102,18 @@ interface MeasuredAnchor {
  *
  * A card is placed by the element `elementOf` gives it, or, where folds hide that element, by
  * the element's outermost ancestor-or-self that a fold hides (`foldAnchor`), so that no box read
- * lays out what a fold hides. A placement pass runs after every commit and at each editor
- * placement report, including a report that keeps the margin's placements unchanged. While the
- * region is drawn, the pass reads its current origin. An anchor drawn inside a document editor,
- * the element that places its card, is read again only when that element, its editor or its
- * reported `pos`/`top` changes; a fold that closes or opens over a strict ancestor of the card's
- * element changes the element that places it, and one that closes or opens over the element
- * itself moves its reported `top`, so its box is read again in either case. Otherwise the pass
- * keeps its offset inside the editor and adds the editor's current top, so moving the editor or
- * the region still moves the card. The offset is kept so that a remote character reads at most
- * one block box for each card (R3).
+ * lays out what a fold hides.
+ *
+ * A placement pass runs after every commit and at each editor placement report, including a
+ * report that keeps the margin's placements unchanged. While the region is drawn, it reads the
+ * margin's scrollport origin, or the region's own top when there is no scrollport. Inside a
+ * document editor, the effective anchor is read again only when that element, its editor or its
+ * reported `pos`/`top` changes. Opening or closing a fold can change the effective anchor,
+ * invalidating its cached offset even when the report stays equal. A changed reported `top` also
+ * invalidates the offset when a fold hides or reveals the element itself. Otherwise the pass
+ * keeps the anchor's offset inside the editor and adds the editor's current top. Moving the
+ * editor or the box that supplies the origin still moves the card. The cached offset keeps a
+ * remote character to at most one block box read per card (R3).
  *
  * Existing cards keep their last drawn heights during a placement pass: Markdown layout effects
  * can replace portal text before a nested commit restores it, so that pass can see intermediate
@@ -93,6 +138,7 @@ export function useCardStack<Card>(
   const anchors = useRef(new Map<string, MeasuredAnchor>());
   const observer = useRef<ResizeObserver | null>(null);
   const refs = useRef(new Map<string, (element: HTMLDivElement | null) => void>());
+  const room = useRef(0);
   const [tops, setTops] = useState<ReadonlyMap<string, number>>(() => new Map());
   const [height, setHeight] = useState(0);
   const stack = useCallback(() => {
@@ -110,7 +156,7 @@ export function useCardStack<Card>(
       }
       return current;
     });
-    setHeight(bottom);
+    setHeight(Math.max(bottom, room.current));
   }, []);
   const place = useRef(() => {});
   const placeCards = () => {
@@ -118,10 +164,13 @@ export function useCardStack<Card>(
     const nextAnchors = new Map<string, MeasuredAnchor>();
     let changed = false;
     if (region.current !== null) {
-      const origin = regionOrigin(region.current);
+      const port = marginScrollport(region.current);
+      const origin = (port ?? region.current).getBoundingClientRect().top;
+      const nextRoom = endRoom(region.current, port, origin);
       const editorTops = new Map<HTMLElement, number>();
       const keys = wanted.current.keys();
-      changed = wanted.current.size !== cards.length;
+      changed = wanted.current.size !== cards.length || room.current !== nextRoom;
+      room.current = nextRoom;
       for (const card of cards) {
         const key = keyOf(card);
         const placement = placementOf(card);

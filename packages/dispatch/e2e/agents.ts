@@ -251,8 +251,8 @@ export function issueRoleToken(issue: string, role: LegionRole): string {
 }
 
 // The four Legion sessions of a closed issue's role-holder history (`publishRoleHolderHistory`),
-// which the Collaborators tab and Details' people rows both list: a stopped implementer, one live
-// tester, and two reviewer sessions of one role token, the new one replacing the old.
+// which every list of the issue's collaborators shows: a stopped implementer, one live tester,
+// and two reviewer sessions of one role token, the new one replacing the old.
 export const liveTester = "e2e-live-tester";
 export const oldReviewer = "e2e-old-reviewer";
 export const newReviewer = "e2e-new-reviewer";
@@ -368,11 +368,11 @@ export function collaboratorRowNameSelector(sessionId: string): string {
 }
 
 /** Asserts that `response` (the page's `GET /api/v1/issues/<key>/collaborators` read while the
- *  Envoy listener is unreachable) and `region` (the Collaborators tab panel or Details'
- *  collaborators panel) carry the shared fixture's four Legion agents in workflow order and each
- *  role's newest first, with `legion_registry: "ok"`, `replaced_at` equal to the newest reviewer's
- *  `started_at`, one `data-replaced-by` the new reviewer, and no notice that Legion's record could
- *  not be read. */
+ *  Envoy listener is unreachable) and `region` (the region that draws the issue's collaborators
+ *  list, on whichever surface of the page holds it) carry the shared fixture's four Legion agents
+ *  in workflow order and each role's newest first, with `legion_registry: "ok"`, `replaced_at`
+ *  equal to the newest reviewer's `started_at`, one `data-replaced-by` the new reviewer, and no
+ *  notice that Legion's record could not be read. */
 export async function expectCollaboratorsWhileListenerDown(
   response: Promise<PlaywrightResponse>,
   issueKey: string,

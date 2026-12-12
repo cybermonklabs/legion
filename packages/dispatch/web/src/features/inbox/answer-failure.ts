@@ -1,5 +1,5 @@
 import { ApiError, apiErrorMessage, type WriteMethod } from "../../api/client";
-import { ASK_FORM_WORDS } from "../ask-body/ask-body-words";
+import { ASK_APPROVAL_WORDS, ASK_FORM_WORDS } from "../ask-body/ask-body-words";
 import { stoppedNote } from "../writes/useKeyedWrite";
 
 /** What the card says of an answer or a question back that failed, and how it changes the box
@@ -14,8 +14,11 @@ export interface AskAnswerFailure {
 }
 
 /** The next step of a form refusal on the card, once it has picked Request changes and filled the
- *  reason with what Dispatch wrote for the author. */
-const CARD_FORM_NEXT_STEP = "To send these findings to the author, choose Answer.";
+ *  reason with what Dispatch wrote for the author: the card answers an approval with Approve and
+ *  Send request for changes, so its next step names the press that is left
+ *  (`ask-body/AskBody.tsx`; the design's Part 2, 9.2 row 10d). */
+const CARD_FORM_NEXT_STEP =
+  "To send these findings to the author, choose Send request for changes.";
 
 /**
  * The answer field after a refusal of the form: Dispatch's reason for the author, then one empty
@@ -36,14 +39,21 @@ export function withRefusalReason(reason: string, note: string): string {
  * text (`ApiError.refusal`), with its own next step: Dispatch's names Request changes, which the
  * card has already picked, so the card's names the press that is left (`CARD_FORM_NEXT_STEP`).
  * An answer the reader stopped may have been saved, and the card's Retry makes that very press
- * again (`retryLast`). Any other failure may pass on a retry. The Inbox's short row says the same
- * words of a refused answer (`AskShortRow`).
+ * again under its key (`retryLast`). An approval the reader stopped is said in the request's
+ * words instead, as the request's own Approve said it before the card answered approvals: it may
+ * have been recorded, and Retry makes that very press again under its key
+ * (`ASK_APPROVAL_WORDS.stopped`). Any other failure may pass on a retry. The Inbox's short row
+ * says the same words of a refused answer (`AskShortRow`).
  */
 export function answerFailure(answer: {
+  /** Whether the ask is an approval request, whose refusals name its documents. */
+  readonly approval: boolean;
   readonly error: Error;
   readonly method: WriteMethod | undefined;
 }): AskAnswerFailure {
-  const stopped = stoppedNote(answer, "your answer", "saved");
+  const stopped = answer.approval
+    ? stoppedNote(answer, ASK_APPROVAL_WORDS.stopped.what, ASK_APPROVAL_WORDS.stopped.done)
+    : stoppedNote(answer, ASK_FORM_WORDS.stopped.answer, ASK_FORM_WORDS.stopped.answer_done);
   if (stopped !== undefined) {
     return { message: stopped, retryable: true };
   }
@@ -74,7 +84,12 @@ export function answerFailure(answer: {
         return { message: "This ask was closed, so your answer was not saved.", retryable: false };
       case "ASK_EDITED":
         return {
-          message: "Your answer was not saved, because the question changed.",
+          // An approval says which versions the reader must read now; every other ask says the
+          // question changed (`ASK_APPROVAL_WORDS.edited`, the words the request's own state
+          // said before the card answered approvals).
+          message: answer.approval
+            ? ASK_APPROVAL_WORDS.edited
+            : "Your answer was not saved, because the question changed.",
           retryable: false,
         };
       case "CAP_EXCEEDED":
@@ -88,6 +103,16 @@ export function answerFailure(answer: {
       case "SPEC_FORM":
         // Dispatch sends `refusal` in every SPEC_FORM body (the OpenAPI document requires it).
         return { message: `${error.refusal}\n${CARD_FORM_NEXT_STEP}`, retryable: false };
+      case "FORBIDDEN":
+        // A refusal of permission names who may answer - "Only the issue's assignee may approve
+        // this request." - so the card says Dispatch's own words, where the column's head said
+        // them before the card answered approvals (c-fixes row 12).
+        return { message: apiErrorMessage(error, "Could not save your answer."), retryable: false };
+    }
+    // Every other refusal of an approval request's answer is said in Dispatch's own words, as
+    // the request's own Approve said each before the card answered approvals.
+    if (answer.approval) {
+      return { message: apiErrorMessage(error, "Could not send your approval."), retryable: true };
     }
   }
   return { message: "Could not save your answer.", retryable: true };

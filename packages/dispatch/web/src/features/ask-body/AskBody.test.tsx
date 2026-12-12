@@ -7,13 +7,19 @@ import { type ReactNode, useState } from "react";
 import { precedes } from "../../__tests__/document-order";
 import { pickNamed } from "../../__tests__/list-picks";
 import { answerAskHandOns, answerIssueComments } from "../../__tests__/send-answers";
+import {
+  actionAsksBack,
+  answerBesideAskBack,
+  lineAskBacks,
+  splitAction,
+  splitControl,
+} from "../../__tests__/split-action";
 import { api } from "../../api/client";
 import { whoAmIQuery } from "../../api/queries";
-import type { Ask, AskWithTrees } from "../../api/types";
+import type { Ask } from "../../api/types";
 import { type PageWords, PageWordsProvider } from "../../components/tooltips";
-import { DashboardAskBody } from "../dashboard/DashboardAskBody";
 import { AskCard } from "../inbox/AskCard";
-import { answeredAsk, renderCard, thread } from "../inbox/ask-card-fixture";
+import { answeredAsk, installAskCardApiMocks, renderCard, thread } from "../inbox/ask-card-fixture";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { AskHandOn } from "./AskHandOn";
 import { ASKER, Body, bodyOf, openAsk, refuse } from "./ask-body-fixture";
@@ -31,6 +37,8 @@ import type { AskTextRenderer } from "./ask-text";
 // "the ask body sends no request" did in its last tick. So the engine is loaded before the rows
 // begin, and each row draws the label in the commit that mounts it.
 beforeAll(warmMarkdownRenderer);
+
+installAskCardApiMocks();
 
 /** An open approval request for version 12 of `spec.md`, after an approval of version 11. */
 function approvalAsk(): Ask {
@@ -178,64 +186,87 @@ test("the answer box stands in place under the options with the split button's a
     const save = within(bodyOf(mine.container)).getByRole("button", { name: "Save answer" });
     const cancel = within(bodyOf(mine.container)).getByRole("button", { name: "Cancel" });
     expect(save.parentElement).toBe(cancel.parentElement);
-    expect(precedes(save, cancel)).toBe(true);
+    // Cancel, then Save answer: what sends the box keeps the line's right end.
+    expect(precedes(cancel, save)).toBe(true);
   } finally {
     mine.unmount();
   }
 });
 
-// On an ask that offers options - a question with options, and an approval request - an answer
-// is an option, or Other with the reader's own words, so what the box holds while none is picked
-// is a question back: the action reads Ask back, and the menu holds no Ask back.
-test("on an ask that offers options the action reads Ask back until an option is picked, and the menu holds no Ask back", async () => {
+// On a question that offers options an answer is an option, or Other with the reader's own words,
+// so what the box holds while none is picked is a question back: the split button's action reads
+// Ask back, the line draws no second one, and the menu holds no Ask back. A pick makes the action
+// Answer, with the line's own Ask back beside it. An approval request is answered by its own
+// Approve and Request changes: its split button draws no action, so nothing on its line asks
+// back, and its menu keeps Ask back.
+test("on a question that offers options the action reads Ask back until an option is picked, and the menu holds no Ask back; an approval request draws no action and keeps Ask back in its menu", async () => {
   const user = userEvent.setup();
   // Each ask its own id, so no draft one leaves in its box is the next one's (`useAnswerDraft`).
-  for (const [ask, option] of [
-    [openAsk({ id: "ask-options" }), "Hold"],
-    [{ ...approvalAsk(), id: "ask-approval" }, "Approve"],
-  ] as const) {
-    const view = draw(<Body ask={ask} />);
-    try {
-      const root = bodyOf(view.container);
-      const body = within(root);
-      await body.findByRole("radio", { name: option });
-      // With nothing to send, Ask back refuses with its reason and is not disabled: a press
-      // keeps the focus and sends nothing.
-      const askBack = body.getByRole("button", { name: "Ask back" });
-      expect(body.queryByRole("button", { name: "Answer" }), ask.kind).toBe(null);
-      expect(askBack).toBeEnabled();
-      expect(askBack).toHaveAttribute("aria-disabled", "true");
-      expect(askBack).toHaveAccessibleDescription("Write something first.");
-      await user.click(askBack);
-      expect(askBack).toHaveFocus();
-      expect(body.queryByText(/^(Sending…|Answering…|Could not send)/)).toBe(null);
-      // The box holds a question back, which the action sends.
-      const box = root.querySelector<HTMLTextAreaElement>("[data-ask-answer]");
-      if (box === null) throw new Error("the body draws no answer box");
-      expect(box).toHaveAttribute("placeholder", "Ask a question back");
-      await user.click(box);
-      await user.paste("Can we wait for the freeze?");
-      expect(body.getByRole("button", { name: "Ask back" })).not.toHaveAttribute("aria-disabled");
-      const items = (await menuOf(user, root)).flat();
-      expect(items, ask.kind).not.toContain("Ask back");
-      expect(items, ask.kind).toContain("Hand this question to…");
-      // Picking an option makes the action Answer.
-      await user.click(body.getByRole("radio", { name: option }));
-      expect(body.getByRole("button", { name: "Answer" })).not.toHaveAttribute("aria-disabled");
-      expect(body.queryByRole("button", { name: "Ask back" })).toBe(null);
-    } finally {
-      view.unmount();
-    }
+  const view = draw(<Body ask={openAsk({ id: "ask-options" })} />);
+  try {
+    const root = bodyOf(view.container);
+    const body = within(root);
+    await body.findByRole("radio", { name: "Hold" });
+    // With nothing to send, Ask back refuses with its reason and is not disabled: a press keeps
+    // the focus and sends nothing.
+    const askBack = actionAsksBack(root);
+    expect(body.queryByRole("button", { name: "Answer" })).toBe(null);
+    expect(askBack).toBeEnabled();
+    expect(askBack).toHaveAttribute("aria-disabled", "true");
+    expect(askBack).toHaveAccessibleDescription("Write something first.");
+    await user.click(askBack);
+    expect(askBack).toHaveFocus();
+    expect(body.queryByText(/^(Sending…|Answering…|Could not send)/)).toBe(null);
+    // The box holds a question back, which the action sends.
+    const box = root.querySelector<HTMLTextAreaElement>("[data-ask-answer]");
+    if (box === null) throw new Error("the body draws no answer box");
+    expect(box).toHaveAttribute("placeholder", "Ask a question back");
+    await user.click(box);
+    await user.paste("Can we wait for the freeze?");
+    expect(body.getByRole("button", { name: "Ask back" })).not.toHaveAttribute("aria-disabled");
+    const items = (await menuOf(user, root)).flat();
+    expect(items).not.toContain("Ask back");
+    expect(items).toContain("Hand this question to…");
+    // Picking an option makes the action Answer, with the line's own Ask back beside it.
+    await user.click(body.getByRole("radio", { name: "Hold" }));
+    const action = answerBesideAskBack(root);
+    expect(action).not.toHaveAttribute("aria-disabled");
+  } finally {
+    view.unmount();
   }
-  // Other is an answer in the reader's own words, so picking it makes the action Answer too.
+  // An approval request, as the card draws it: Approve and Request changes are its own buttons
+  // and no option radios, its split button draws its menu alone, and the menu's Ask back refuses
+  // the empty box as every Ask back does, and sends nothing.
+  const posted = answerIssueComments();
+  const approval = draw(<Body ask={{ ...approvalAsk(), id: "ask-approval" }} framed />);
+  try {
+    const root = bodyOf(approval.container);
+    const body = within(root);
+    await body.findByRole("button", { name: "Approve" });
+    expect(body.getByRole("button", { name: "Request changes" })).toBeTruthy();
+    expect(body.queryByRole("radio", { name: "Approve" })).toBe(null);
+    expect(splitControl(root).querySelector("[data-ask-action]")).toBe(null);
+    const items = (await menuOf(user, root)).flat();
+    expect(items).toContain("Ask back");
+    expect(items).toContain("Hand this question to…");
+    await user.click(body.getByRole("button", { name: "More actions" }));
+    const item = await within(document.body).findByRole("menuitem", { name: "Ask back" });
+    expect(item).toHaveAttribute("aria-disabled", "true");
+    expect(item).toHaveAccessibleDescription("Write something first.");
+    await user.click(item);
+    expect(posted).not.toHaveBeenCalled();
+  } finally {
+    approval.unmount();
+  }
+  // Other is an answer in the reader's own words, so picking it makes the action Answer too,
+  // refused until words are written, with the line's own Ask back beside it.
   const other = draw(<Body ask={openAsk({ id: "ask-other" })} />);
   try {
-    const body = within(bodyOf(other.container));
-    await user.click(await body.findByRole("radio", { name: "Other" }));
-    expect(body.getByRole("button", { name: "Answer" })).toHaveAccessibleDescription(
-      "Pick an option or write an answer."
-    );
-    expect(body.queryByRole("button", { name: "Ask back" })).toBe(null);
+    const root = bodyOf(other.container);
+    await user.click(await within(root).findByRole("radio", { name: "Other" }));
+    const action = answerBesideAskBack(root);
+    expect(action).toHaveAttribute("aria-disabled", "true");
+    expect(action).toHaveAccessibleDescription("Pick an option or write an answer.");
   } finally {
     other.unmount();
   }
@@ -281,10 +312,10 @@ test("on an ask with no options Ask back is the split button's menu item, and a 
 });
 
 // The menu's Ask back sends what the box holds as a question back at once, through the send the
-// main half's Ask back uses, and never changes the main half's label: it stays Answer, since an
+// line's own Ask back uses, and never changes the split button's action: it stays Answer, since an
 // ask with no options takes the box as its answer, and an ask with options takes it as an answer
-// once an option is picked. (`b` is the card's own key, which the card's keys test presses:
-// `inbox/AskCard.r7.test.tsx`.)
+// once an option is picked, and the line's own Ask back stands beside it throughout. (`b` is the
+// card's own key, which the card's keys test presses: `inbox/AskCard.r7.test.tsx`.)
 for (const [name, ask, pick] of [
   ["an ask with no options", openAsk({ id: "ask-b-none", options: [] }), undefined],
   ["an ask with options and a pick", openAsk({ id: "ask-b-options" }), "Hold"],
@@ -297,7 +328,9 @@ for (const [name, ask, pick] of [
       const root = bodyOf(view.container);
       const body = within(root);
       if (pick !== undefined) await user.click(await body.findByRole("radio", { name: pick }));
-      const action = await body.findByRole("button", { name: "Answer" });
+      const action = await waitFor(() => answerBesideAskBack(root));
+      // Over the empty box it refuses on the ask with no options, and takes the pick on the other.
+      expect(action.getAttribute("aria-disabled")).toBe(pick === undefined ? "true" : null);
       const box = body.getByRole("textbox", { name: "Your answer" });
       await user.click(box);
       await user.paste("Can we wait for the freeze?");
@@ -308,9 +341,10 @@ for (const [name, ask, pick] of [
         ask_id: ask.id,
         body: "Can we wait for the freeze?",
       });
-      // The main half never turned into Ask back: it is the answer's, as it was.
-      expect(action).toHaveTextContent(/^(Answer|Answering…)/);
-      expect(body.queryByRole("button", { name: "Ask back" })).toBe(null);
+      // The action never turned into Ask back: it is the answer's, as it was, and the line's own
+      // Ask back is still the one beside it.
+      expect(splitAction(root).textContent).toMatch(/^(Answer|Answering…)$/);
+      await waitFor(() => expect(lineAskBacks(root)).toHaveLength(1));
     } finally {
       view.unmount();
     }
@@ -515,7 +549,7 @@ test("an open question names whose turn it is only where it is not the reader's,
     expect(body.queryByTestId("turn-ask-1")).toBe(null);
     expect(body.queryByText(/Asked of/)).toBe(null);
     expect(body.queryByRole("combobox", { name: "Hand this question to" })).toBe(null);
-    expect(body.queryByRole("button", { name: "Decline to answer" })).toBe(null);
+    expect(body.getByRole("button", { name: "Decline to answer" })).toBeTruthy();
     await user.click(body.getByRole("button", { name: "More actions" }));
     const page = within(document.body);
     expect(await page.findByRole("menuitem", { name: "Hand this question to…" })).toBeTruthy();
@@ -586,7 +620,7 @@ test("the hand-on list heads its people with Nobody, picked where the ask names 
   }
 });
 
-test("a settled ask draws its record, with its badge, inside the element its test id names", async () => {
+test("a settled ask draws its record, with no badge, inside the element its test id names", async () => {
   const declined = draw(
     <Body
       ask={openAsk({
@@ -603,7 +637,10 @@ test("a settled ask draws its record, with its badge, inside the element its tes
   try {
     const record = within(declined.container).getByTestId("ask-ask-1");
     expect(record.querySelector("[data-ask-body]")).not.toBe(null);
-    expect(within(record).getByTestId("ask-resolution-badge").textContent).toBe("Declined");
+    // The body draws no state badge: the card's head names the state, and the record says how
+    // the question closed in words (CR-1 and CR-3).
+    expect(within(record).queryByTestId("ask-resolution-badge")).toBe(null);
+    expect(record.textContent).toContain("declined to answer");
     expect(within(record).queryByRole("textbox")).toBe(null);
   } finally {
     declined.unmount();
@@ -624,22 +661,20 @@ test("the first line draws the kind, the author and the time on a line of its ow
   try {
     const body = bodyOf(card.container);
     const words = await within(body).findByText("Approve spec.md (version 12)?");
-    const kind = within(body).getByText("question", { exact: true });
-    // The line's end holds what leads it and who asked in a part of their own, beside the label
-    // and the copy control (`CardAskHeader`), so it is found by its own mark.
-    const end = kind.closest<HTMLElement>("[data-ask-card-end]");
-    if (end === null) throw new Error("the kind stands in no line");
-    // The line's end and the words share one row, the end first, and the end holds none of the
-    // words: they have a line of their own under it.
-    expect(end.parentElement?.contains(words)).toBe(true);
-    expect(end.contains(words)).toBe(false);
-    expect(precedes(end, words)).toBe(true);
-    // On the line: the approval's mark beside the kind, then who asked, then when.
-    const mark = within(end).getByText("Approval requested");
-    const author = within(end).getByText("carol");
-    const time = end.querySelector("time");
+    // An approval request's kind word is its own, "Approval requested": "question" never stands
+    // beside it (c-fixes row 13, which read "Approval requested · High · question" on Dashboard).
+    const kind = within(body).getByText("Approval requested");
+    expect(within(body).queryByText("question", { exact: true })).toBe(null);
+    const line = kind.parentElement;
+    if (line === null) throw new Error("the kind stands in no line");
+    // The line comes before the words and holds none of them: the words have a line of their
+    // own under it, as wide as the body.
+    expect(line.contains(words)).toBe(false);
+    expect(precedes(line, words)).toBe(true);
+    // On the line: the kind, then who asked, then when.
+    const author = within(line).getByText("carol");
+    const time = line.querySelector("time");
     if (time === null) throw new Error("the first line draws no time");
-    expect(precedes(mark, kind)).toBe(true);
     expect(precedes(kind, author)).toBe(true);
     expect(precedes(author, time)).toBe(true);
     // The first time the body draws is the first line's.
@@ -647,6 +682,19 @@ test("the first line draws the kind, the author and the time on a line of its ow
     expect(body.querySelector("[data-ask-bullet]")).not.toBe(null);
   } finally {
     card.unmount();
+  }
+
+  // A question's kind word is "question", on the same line and before who asked.
+  const question = draw(<Body ask={openAsk()} />);
+  try {
+    const body = bodyOf(question.container);
+    await within(body).findByRole("radio", { name: "Ship" });
+    const kind = within(body).getByText("question", { exact: true });
+    const line = kind.parentElement;
+    if (line === null) throw new Error("the kind stands in no line");
+    expect(precedes(kind, within(line).getByText("carol"))).toBe(true);
+  } finally {
+    question.unmount();
   }
 
   // In a document's ask block the block draws the question and the kind; the line keeps who
@@ -665,7 +713,7 @@ test("the first line draws the kind, the author and the time on a line of its ow
   }
 });
 
-test("a rewrite's badge stands in the first line's end, in who asked and when, after the time", async () => {
+test("a rewrite's badge stands in the shared byline after the time", async () => {
   const rewritten = openAsk({
     rewrite: {
       at: "2026-10-08T00:05:00Z",
@@ -674,22 +722,18 @@ test("a rewrite's badge stands in the first line's end, in who asked and when, a
       state: "rewritten",
     },
   });
-  const card = draw(<Body ask={rewritten} />);
+  const card = draw(<Body ask={rewritten} framed />);
   try {
     const body = bodyOf(card.container);
     const badge = await within(body).findByRole("button", { name: "Rewritten" });
-    const end = within(body)
-      .getByText("question", { exact: true })
-      .closest<HTMLElement>("[data-ask-card-end]");
-    if (end === null) throw new Error("the kind stands in no line");
-    const asked = end.querySelector("[data-ask-card-asked]");
-    if (asked === null) throw new Error("the line draws no who asked and when");
-    const time = asked.querySelector("time");
-    if (time === null) throw new Error("who asked and when draw no time");
-    // On the line itself, in the part that holds who asked and when, after the time: not on a
-    // row of its own under the line, which would move the question's words down.
-    expect(end.contains(badge)).toBe(true);
-    expect(asked.contains(badge)).toBe(true);
+    const byline = body.querySelector("[data-ask-byline]");
+    if (byline === null) throw new Error("the body draws no byline");
+    const group = byline.querySelector("[data-byline-time-badge]");
+    if (group === null) throw new Error("the byline draws no time and badge group");
+    const time = group.querySelector("time");
+    if (time === null) throw new Error("the group draws no time");
+    expect(byline.contains(badge)).toBe(true);
+    expect(group.contains(badge)).toBe(true);
     expect(precedes(time, badge)).toBe(true);
   } finally {
     card.unmount();
@@ -749,15 +793,14 @@ test("the ask body sends no request", async () => {
   }
 });
 
-test("the urgency word stands beside the kind where the caller sets it, and nowhere else", async () => {
+test("the urgency word stands beside the kind where the unframed caller sets it, and nowhere else", async () => {
   const set = draw(<Body ask={openAsk({ urgency: "high" })} kindWords />);
   try {
     const body = bodyOf(set.container);
     const kind = await within(body).findByText("question", { exact: true });
     const high = within(body).getByText("High", { exact: true });
-    // The urgency word, then the mark between them, then the kind: side by side on one line.
     expect(high.parentElement).toBe(kind.parentElement);
-    expect(high.nextElementSibling?.nextElementSibling).toBe(kind);
+    expect(kind.nextElementSibling).toBe(high);
   } finally {
     set.unmount();
   }
@@ -769,7 +812,6 @@ test("the urgency word stands beside the kind where the caller sets it, and nowh
   } finally {
     unset.unmount();
   }
-  // An ask of urgency med or low carries no word, wherever it is set.
   const med = draw(<Body ask={openAsk({ urgency: "med" })} kindWords />);
   try {
     const body = bodyOf(med.container);
@@ -795,11 +837,7 @@ async function menuOf(user: UserEvent, body: HTMLElement): Promise<string[][]> {
   return groups;
 }
 
-/** Each host of the ask body, drawing an ask as that host draws it: the six that draw it inside
- *  `AskCard` (`Inbox.tsx`, `ReadingPane.tsx`, `ThreadBody.tsx`, `ConversationTab.tsx`,
- *  `CommentsTab.tsx`, `AskBlockCard.tsx`) and the three that draw `DashboardAskBody`
- *  (`WaitingList.tsx`, `ThreadItem.tsx`, `ThreadRecord.tsx`, the last two inside the new page's
- *  `NoTooltips`). */
+/** The shared card as drawn by each live host, with that host's palette and thread placement. */
 const HOSTS: readonly { readonly name: string; readonly draw: (ask: Ask) => ReactNode }[] = [
   {
     draw: (ask) => <AskCard ask={ask} initialThread={thread(ask)} />,
@@ -836,13 +874,13 @@ const HOSTS: readonly { readonly name: string; readonly draw: (ask: Ask) => Reac
     name: "a decision block",
   },
   {
-    draw: (ask) => <DashboardAskBody ask={ask as AskWithTrees} palette="main" />,
+    draw: (ask) => <AskCard ask={ask} initialThread={thread(ask)} />,
     name: "Dashboard's waiting list",
   },
   {
     draw: (ask) => (
       <PageWordsProvider words={NO_TOOLTIPS}>
-        <DashboardAskBody ask={ask as AskWithTrees} palette="page" />
+        <AskCard ask={ask} initialThread={thread(ask)} />
       </PageWordsProvider>
     ),
     name: "a Dashboard thread item",
@@ -850,7 +888,7 @@ const HOSTS: readonly { readonly name: string; readonly draw: (ask: Ask) => Reac
   {
     draw: (ask) => (
       <PageWordsProvider words={NO_TOOLTIPS}>
-        <DashboardAskBody ask={ask as AskWithTrees} palette="page" />
+        <AskCard ask={ask} initialThread={thread(ask)} />
       </PageWordsProvider>
     ),
     name: "the outline page's thread record",
@@ -860,8 +898,9 @@ const HOSTS: readonly { readonly name: string; readonly draw: (ask: Ask) => Reac
 // On every surface that draws an open ask: one split button, whose action is Ask back on an ask
 // that offers options while none is picked and Answer on one that offers none, and whose menu
 // holds the card's other actions in three groups, Ask back among them where the action reads
-// Answer, a shorter menu on an approval request, and no split button on the Answers page's
-// change card, which keeps Save answer.
+// Answer; an approval request answered by its own Approve and Request changes, whose split button
+// draws no action and whose shorter menu holds Ask back; and no split button on the Answers
+// page's change card, which keeps Save answer.
 test("AskBody draws the split button on every host", async () => {
   const user = userEvent.setup();
   const asks = [
@@ -875,9 +914,10 @@ test("AskBody draws the split button on every host", async () => {
       ],
     },
     {
-      action: "Ask back",
+      // No action: the card's Approve and Request changes stand in its place.
+      action: null,
       ask: approvalAsk(),
-      menu: [["Hand this question to…"], ["Define selected words"]],
+      menu: [["Ask back", "Hand this question to…"], ["Define selected words"]],
     },
     {
       action: "Answer",
@@ -890,22 +930,35 @@ test("AskBody draws the split button on every host", async () => {
     },
   ];
   // A host that hands the card no thread reads it (the margin, a decision block).
-  const getAsk = spyOn(api, "getAsk").mockImplementation(async (id) => {
-    const drawn = asks.find((one) => one.ask.id === id)?.ask ?? openAsk();
-    return thread(drawn);
-  });
+  const getAsk = spyOn(api, "getAsk");
   try {
     for (const host of HOSTS) {
       for (const { action, ask, menu } of asks) {
+        getAsk.mockResolvedValue(thread(ask));
         const view = draw(host.draw(ask));
         try {
           const body = bodyOf(view.container);
+          if (ask.kind === "approval") {
+            await within(body).findByRole("button", { name: "Approve" });
+            expect(within(body).getByRole("button", { name: "Request changes" })).toBeTruthy();
+          } else if ((ask.options ?? []).length > 0) {
+            await within(body).findByRole("radio", { name: /^Hold/ });
+            expect(within(body).getByRole("button", { name: "Ask back" })).toBeTruthy();
+            expect(within(body).getByRole("button", { name: "Decline to answer" })).toBeTruthy();
+          } else {
+            expect(await within(body).findByRole("button", { name: "Ask back" })).toBeTruthy();
+            expect(within(body).getByRole("button", { name: "Decline to answer" })).toBeTruthy();
+          }
           const named = `${host.name}, ${ask.kind} with ${ask.options?.length ?? 0} options`;
           expect(
             await within(body).findAllByRole("button", { name: "More actions" }),
             host.name
           ).toHaveLength(1);
-          expect(within(body).getByRole("button", { name: action }), named).toBeTruthy();
+          if (action === null) {
+            expect(splitControl(body).querySelector("[data-ask-action]"), named).toBe(null);
+          } else {
+            expect(splitAction(body).textContent, named).toBe(action);
+          }
           expect(await menuOf(user, body), named).toEqual(menu);
         } finally {
           view.unmount();

@@ -1,7 +1,8 @@
 import type { ReactNode } from "react";
 
 import { type PageWords, PageWordsProvider } from "../../components/tooltips";
-import { authorText, PROPERTY_LABELS, pageChrome } from "./page-structure";
+import { authorText, pageChrome } from "../issue/text-marks";
+import { PROPERTY_LABELS } from "./page-structure";
 import { ANSWER_LINES, AUTHOR_KIND_WORDS, CONTROL_LABELS, STATE_LINES } from "./page-words";
 
 /** The words and marks the shared controls draw inside `NoTooltips`, from the page's one list.

@@ -13,6 +13,26 @@ the Inbox at `/`, an issue workspace at `/issues/:key/*`, and the
 settings page at `/settings`; TanStack Query and the live socket's events
 feed keep the issue, Inbox, documents, and sidebar current.
 
+An Inbox `?item=` link to a row beyond its group's first 50 rows shows that group's rows down to the named row.
+
+Compact Inbox rows keep the start of a writer's name and omit its complete issue-key suffix when it cannot fit.
+The full name remains available to assistive technology and as a pointer tooltip.
+The desktop list starts at 520 px and narrows when needed to leave the reading pane at least 480 px.
+Avatar initials and their kind badge stay separate inside the row's lead.
+A row shows its issue's priority unless the band heading drawn over it names that priority: a row under an omitted first-band heading or under Later shows its own.
+An issue in an ungated project shows its primary document's approval state without a step name; project-document asks and Agent rows show no approval mark.
+Compact-row keys and Medium/Low urgency words use the stronger muted shade on both resting and selected rows.
+Gated documents keep the order the project publishes.
+The focused row's facts show Recipients open; an ask card keeps that list behind its control.
+Recipient entries wrap their route and reachability mark within the available width.
+A decision block names who asked and when above its question, including after the issue closes.
+At 760 px and below, "Referenced by" follows the issue's properties.
+Phone rows use the same pending-write and refusal notes as desktop rows, below the 56 px block.
+Snooze and hand-on keep their Retry controls there, as they do beside the reading pane.
+
+Reply previews use `reply.first_line_tree` when the replies read supplies it.
+An older server's response uses the existing client-rendering path.
+
 The issue outline keeps held content when a source refresh fails.
 A source read that fails before its first answer shows its own Retry.
 
@@ -28,6 +48,67 @@ opening a thread uses a full-height view with a bottom-pinned composer. Below th
 (1280 px at a 16 px default font), controls have a default minimum target of 44 px if any pointer
 is coarse. A touch screen is a coarse pointer. With only a mouse, each control keeps the size set
 by its own classes.
+
+Conversation's Jump to latest stays fixed inside its column without changing turn spacing when it appears or disappears.
+
+The new issue page keeps its sidebar's groups mounted when the window moves them between the right
+column, the fold under the header, and the phone's foot. Folding and reopening keeps the
+history's "New since you last read" line at the visit's original read mark, even if another tab
+has since marked newer entries read. Markdown tables scroll inside their own frames, including
+the whole final column.
+
+The new issue page (`?issue_page=new`) keeps its properties beside the body from 1280 px.
+That column stays below the sticky header and scrolls independently when its groups exceed the available height.
+Scrolling the body still scrolls the page.
+From 761 to 1279 px the properties remain in the expandable group line under the header, and at 760 px and below they remain after the body.
+The Repository row keeps its complete wrapping value above a separate Edit control, so a long repository name does not increase the control's height.
+In the sidebar's issue lists, a short status word moves below a crowded issue key instead of splitting, and a long custom status wraps inside its entry.
+
+Both issue pages show the primary pull request in the header: the attributed pull request, or the highest-numbered linked pull request when none is attributed.
+The Code group keeps the complete pull-request list, reached by the header's "+N more" when there are other pull requests.
+The legacy page's Collaborators tab owns the list opened by `/collaborators`; its sidebar retains the on-demand count and list.
+On the new page, that address opens the sidebar's list.
+If the reader acts before the sidebar arrives, the address expands its list without opening the fold, taking focus or scrolling.
+Closing the fold cancels that request's pending opening and expansion.
+Following the address again, including with Back, starts a fresh request.
+At phone widths the Review group waits for the body above it, including the lazy Dashboard, the shared Markdown engine and its pending paints.
+The wait keeps the existing first-screen and after-body limits.
+
+Ask cards use the same structure on each page.
+When Dispatch refuses Approve for a document's form, the card selects Request changes and fills the required reason.
+If the pressed card was removed while the write was out, its replacement gives focus to that reason field after it appears.
+Another card or document header showing the same refusal does not take that focus.
+
+An answered approval request uses its own recorded answer.
+Its head shows "Approved vN" for the reviewed version, or "Changes requested".
+A later document review does not change that result.
+Only an approved choice has a green tick.
+Other recorded choices use the ink.
+
+An untitled agent reads as "An agent" in the card's author and waiting-on lines.
+An approval mark keeps its state when this build does not know the gate step's name.
+Only the unknown step name is omitted.
+
+The priority control uses its page header's P0 mark.
+Today's issue page and the Inbox use the square.
+The new issue page uses the bars.
+A settled card shows no priority chevron.
+
+Priority and urgency use shades of grey for every reader: P0, P1 and card High use the page's ink; Blocking stays red.
+Issue status controls and Inbox status icons use the rings set.
+Settings keeps the separate New issue page checkbox and its browser preference; it no longer offers prototype colour or icon switches.
+
+One rule separates the question from its thread.
+"Referenced by (N)" follows the controls.
+The thread order control appears when there are at least two replies.
+
+Quoting an open or settled card keeps authored questions and options, but omits the host's approval-state line.
+
+Where a byline shortens an agent's name, it cuts only between whole words.
+A trailing issue key remains whole.
+Ages and reference separators stay with their neighbouring words.
+An ask's byline stays on one line whenever its whole run fits.
+With an avatar, wrapped lines retain its 28 px text indent, including a state mark after the name.
 
 Anchored comment and decision cards keep their wanted positions beside the document, moving down only to leave an 8 px gap below the preceding card.
 Each region stacks its cards in the order its caller passes them; the stack does not sort them into document order.
@@ -590,12 +671,12 @@ The reader widens each cohort's reading by whole UTC days, up to seven. A row wi
 than 20 events gives its count only.
 
 `dispatch.first-screen` measures the Inbox, issue page and agent live view.
-On the Inbox it times the first visible paint of the list or the open row's owner line.
+On the Inbox it times the first visible paint of a row's age in either list layout or the open row's owner line.
 The credential requests heading supplies the target only when requests are the sole settled content, including beside a refused-thread line.
 It supplies no target beside rows, held rows, a loading skeleton, an empty state or an open pane.
 A load that settles on failure lines alone ends its watch without a measured mark or an over-bound mark.
 The 15-second bound still applies while a load is pending.
-Below 1280 px, the reading view replaces the list, so its owner line supplies the target.
+Below 1024 px, the reading view replaces the list, so its owner line supplies the target.
 The four named press marks are `dispatch.inbox.open`, `dispatch.issue.answer`,
 `dispatch.issue.comment` and `dispatch.agent-live.send`.
 The live-view Send mark also times Send again from its original click.

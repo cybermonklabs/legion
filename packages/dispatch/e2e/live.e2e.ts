@@ -594,11 +594,15 @@ test("live: a fresh page load opens the socket without reading the event backlog
   const alice = await asUser(browser, "alice");
   const page = await alice.newPage();
   const eventBacklogReads: string[] = [];
+  const apiRequestPaths: string[] = [];
   page.on("request", (request) => {
-    // Called for every request of the cold load, so the cheap string test comes before the parse.
+    // Record the whole load as well as the event-backlog reads the socket must never send.
     const raw = request.url();
-    if (!raw.includes("/api/v1/events")) return;
+    if (!(raw.includes("/api/") || raw.includes("/auth/"))) return;
     const url = new URL(raw);
+    if (url.pathname.startsWith("/api/") || url.pathname.startsWith("/auth/")) {
+      apiRequestPaths.push(url.pathname + url.search);
+    }
     if (url.pathname === "/api/v1/events") eventBacklogReads.push(url.pathname + url.search);
   });
 
@@ -612,6 +616,37 @@ test("live: a fresh page load opens the socket without reading the event backlog
 
   // The sign-in check carries the event head, so the socket needs no event-backlog read.
   expect(eventBacklogReads).toEqual([]);
+
+  // Match the complete multiset, not a looser count: an eager read from a closed panel or a
+  // duplicate request must still fail. The Conversation's paged comments read is separate from
+  // the margin's flat list, and the header shares the issue's own detail read.
+  const firstLoad = [
+    "/auth/whoami",
+    "/api/v1/inbox",
+    "/api/v1/issues?pinned=true",
+    "/api/v1/projects",
+    "/api/v1/me/state",
+    `/api/v1/issues/${issue.key}`,
+    "/api/v1/agents",
+    `/api/v1/issues/${issue.key}/comments`,
+    `/api/v1/issues/${issue.key}/comments?limit=100&order=activity`,
+    `/api/v1/issues/${issue.key}/asks?state=all`,
+    `/api/v1/issues/${issue.key}/asks?state=all&thread=1`,
+    `/api/v1/issues/${issue.key}/messages`,
+    `/api/v1/issues/${issue.key}/events?after=0&limit=1`,
+    `/api/v1/issues/${issue.key}/events?limit=1&order=desc`,
+    `/api/v1/issues/${issue.key}/subscribers`,
+    "/api/v1/projects/CORE/architecture-sources",
+    "/api/v1/me/agents/state",
+    "/api/v1/credential-requests?approver=me",
+    "/api/v1/me/replies?kind=reply%2Cagent&limit=1",
+    "/api/v1/priorities?summary=true",
+    `/api/v1/issues/${issue.key}/handoffs`,
+    `/api/v1/issues/${issue.key}/coverage`,
+    `/api/v1/issues/${issue.key}/decisions`,
+    `/api/v1/me/replies?issue=${issue.key}&state=unread`,
+  ].sort();
+  await expect.poll(() => [...apiRequestPaths].sort()).toEqual(firstLoad);
 
   await alice.close();
 });

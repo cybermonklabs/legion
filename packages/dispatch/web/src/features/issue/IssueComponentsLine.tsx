@@ -5,7 +5,7 @@ import { Link } from "react-router-dom";
 import { api } from "../../api/client";
 import { projectArchitectureSourcesQuery } from "../../api/queries";
 import type { IssueComponents, IssueDetails } from "../../api/types";
-import { CappedGroup } from "../../components/CappedGroup";
+import { CappedGroup, LAYOUT_GROUP_MAX } from "../../components/CappedGroup";
 import { QueryError } from "../../components/QueryError";
 import {
   type PageWords,
@@ -34,7 +34,7 @@ import { ComponentPicker } from "../architecture/ComponentPicker";
 import { MarkdownBody } from "../refs/MarkdownBody";
 import { buildIssuePath } from "../refs/page-routes";
 import { ARCHITECTURE_SOURCES_HEADING_ID } from "../settings/ArchitectureSourcesSection";
-import { useDetailsRefusal } from "./HeaderDetails";
+import { useSidebarRefusal } from "./IssueSidebar";
 import { useIssueComponents } from "./useIssueComponents";
 
 /** What the line says while the project's architecture sources are read, in place of a control
@@ -90,19 +90,6 @@ export function componentsControlName(
   return `${drawn} ${words.CONTROL_LABELS.control_name_of} ${issueKey}`;
 }
 
-/** The ids of the chips the components line draws, in its order: an explicit set's components
- *  and then its retired ones, as one list, and none for any other attachment. */
-export function componentChipIds(
-  components: Pick<IssueComponents, "ids" | "mode" | "unknown">
-): readonly string[] {
-  return components.mode === "explicit"
-    ? [...(components.ids ?? []), ...(components.unknown ?? [])]
-    : [];
-}
-
-/** Each chip the line draws with a `limit`, by the mark it then carries, in the line's order. */
-export const COMPONENT_CHIP = "[data-component-chip]";
-
 /**
  * The issue's components: its effective attachment as chips. An explicit set lists its live
  * component ids and marks each id a re-import retired; `none` shows the reason; an issue no
@@ -116,7 +103,7 @@ export const COMPONENT_CHIP = "[data-component-chip]";
  * the picker is open. Each state of the sources read is drawn: loading, unavailable with Retry,
  * no source with a link to where one is added, and only then the picker.
  *
- * Outside `NoTooltips` it is the value of the Components row of today's issue header's Details,
+ * Outside `NoTooltips` it is the value of the sidebar's Components row on today's issue page,
  * which names it: no `Components:` of its own, a line that wraps inside its row, and at most 10
  * components before a "+N" that shows the rest (`CappedGroup`). Its groups, in this order: the
  * components with their "+N" (or the inherited set, or the reason there is none); the ancestor
@@ -125,36 +112,32 @@ export const COMPONENT_CHIP = "[data-component-chip]";
  *
  * Inside `NoTooltips` (`components/tooltips.tsx`, the new issue page) it says that page's
  * words with their marks and carries no `title`. There `inRow` draws it as the value of a row
- * of Details, which draws the label: no `Components:` of its own, a line that wraps, and each
+ * of the sidebar, which draws the label: no `Components:` of its own, a line that wraps, each
  * component named by its title from the architecture read, which it then makes as soon as the
- * issue names a component.
+ * issue names a component, and `max` of them before a "+N" that shows the rest, as every
+ * group of the sidebar is capped (the design's Part 2, 11.2: "Up to 10, then '+N'", and 3 on
+ * a phone).
  */
 export function IssueComponentsLine({
   inRow = false,
   issue,
-  limit,
+  max = LAYOUT_GROUP_MAX,
 }: {
-  /** Whether the line is the value of a row of the new issue page's Details. It acts inside
+  /** Whether the line is the value of a row of the new issue page's sidebar. It acts inside
    *  `NoTooltips` alone. */
   inRow?: boolean;
   issue: Pick<
     IssueDetails,
     "components" | "components_reason_tree" | "key" | "project" | "status" | "title"
   >;
-  /** How many chips the line draws, the first of its components and then of its retired ones
-   *  as one list, for a host that draws the control that shows the next ones (the new issue
-   *  page's Details): each chip past them is hidden, and each chip carries
-   *  `data-component-chip`, by which that host finds it in the list's order. With none, every
-   *  chip is drawn, and none carries that mark. */
-  limit?: number;
+  /** The cap the line draws its own "+N" at: the layout rule's 10, and the 3 a phone's sidebar
+   *  asks for. */
+  max?: number;
 }): ReactNode {
   const tooltips = useTooltips();
   const page = usePageWords();
   const inDetails = page !== null && inRow;
   const { components } = issue;
-  // With `limit`, the ids whose chips are drawn: the first `limit` of `componentChipIds`.
-  const drawnChips =
-    limit === undefined ? undefined : new Set(componentChipIds(components).slice(0, limit));
   const sources = useQuery(projectArchitectureSourcesQuery(issue.project));
   const [pickerOpen, setPickerOpen] = useState(false);
   const namesComponents = components.mode === "explicit" && (components.ids ?? []).length > 0;
@@ -177,7 +160,7 @@ export function IssueComponentsLine({
   const quiet = page === null ? textMutedOnSurface : pageQuietText;
   const write = useIssueComponents(issue);
   const refusal = write.stopped ? null : write.error;
-  useDetailsRefusal(refusal);
+  useSidebarRefusal(refusal);
   const inheritedFrom =
     components.inherited_from === null ? null : (
       <span className={`${part} text-xs ${quiet}`} {...page?.pageChrome}>
@@ -206,8 +189,6 @@ export function IssueComponentsLine({
     ...(components.ids ?? []).map((id) => (
       <span
         className={`inline-flex ${part} items-center rounded-full px-2 py-0.5 text-xs font-medium ${page === null ? `${badgePrimary.bg} ${badgePrimary.text}` : pageLabelChip}`}
-        data-component-chip={limit === undefined ? undefined : ""}
-        hidden={drawnChips?.has(id) === false}
         key={id}
         {...page?.authorText}
       >
@@ -217,8 +198,6 @@ export function IssueComponentsLine({
     ...(components.unknown ?? []).map((id) => (
       <span
         className={`inline-flex ${part} items-center rounded-full px-2 py-0.5 text-xs font-medium ${page === null ? `${badgeHigh.bg} ${badgeHigh.text}` : pageWaitingChip}`}
-        data-component-chip={limit === undefined ? undefined : ""}
-        hidden={drawnChips?.has(id) === false}
         key={`retired-${id}`}
         title={tooltips ? `${id} is no longer in the project's architecture model` : undefined}
         {...page?.pageChrome}
@@ -257,21 +236,22 @@ export function IssueComponentsLine({
         <span className={page === null ? quiet : `min-w-0 ${quiet}`} {...page?.pageChrome}>
           {page === null ? "None" : page.CONTROL_LABELS.components_none} —{" "}
           {/* Inside `NoTooltips` the reason is a value, with the author's mark, on a wrapper,
-              since the renderer takes no class. */}
+              since the renderer takes no class. The wrapper is the node's words, so a link the
+              renderer draws for a reference in the reason takes the words' own ink rather than
+              the app's link blue (`styles.css`, `[data-node-words] .dispatch-markdown`; part
+              G's R4, ruling 5). */}
           {page === null ? (
             reasonBody
           ) : (
-            <span className={value} {...page.authorText}>
+            <span className={value} data-node-words="" {...page.authorText}>
               {reasonBody}
             </span>
           )}
         </span>
-      ) : page === null ? (
-        <CappedGroup className="contents" label="components" name="components">
+      ) : (
+        <CappedGroup className="contents" label="components" max={max} name="components">
           {chips}
         </CappedGroup>
-      ) : (
-        chips
       )}
       {inheritedFrom}
       {/* Whether the line is editable is the answer of the project's architecture sources. On

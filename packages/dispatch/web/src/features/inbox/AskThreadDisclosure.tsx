@@ -1,7 +1,7 @@
 import { hashKey } from "@tanstack/react-query";
 import { type ReactNode, useCallback, useId, useRef, useState } from "react";
 
-import { linkHoverText, linkText } from "../../theme/shell-classes";
+import { dsTextAction } from "../../components/design-controls";
 import { quoteWaiting } from "../threads/quote-reply";
 import { composerFirst } from "../threads/thread-layout";
 import {
@@ -20,7 +20,9 @@ type AskThreadDisclosureProps = Pick<
   AskThreadProps,
   | "ask"
   | "thread"
-  | "embedded"
+  | "answerBox"
+  | "answerControls"
+  | "onOrderChange"
   | "uploadOwner"
   | "markNewest"
   | "currentReplyId"
@@ -33,12 +35,14 @@ type AskThreadDisclosureProps = Pick<
 export function AskThreadDisclosure({
   ask,
   thread,
-  embedded = false,
+  answerBox,
+  answerControls,
   uploadOwner,
   markNewest,
   currentReplyId,
   owner,
   order,
+  onOrderChange,
   quote,
   unread,
 }: AskThreadDisclosureProps): ReactNode {
@@ -68,7 +72,7 @@ export function AskThreadDisclosure({
       <QuoteRecoveryPlace pending={false} quiet={quietQuote} ref={recoveryPlace} region={region}>
         <button
           aria-expanded="false"
-          className={`mt-3 min-h-11 text-sm font-medium ${linkText} ${linkHoverText}`}
+          className={`${dsTextAction} mt-3`}
           onClick={() => {
             retried();
             void thread.refetch();
@@ -84,7 +88,15 @@ export function AskThreadDisclosure({
   }
 
   const replyCount = (thread.data?.replies ?? []).length;
-  if (replyCount === 0 && !takesReply(ask) && unsentReply === "") return null;
+  // With replies the thread places the box and its controls together in the chosen order;
+  // with none both stand here, where the thread would.
+  const boxAlone = (
+    <>
+      {answerBox}
+      {answerControls === undefined ? null : <div className="mt-3">{answerControls}</div>}
+    </>
+  );
+  if (replyCount === 0 && !takesReply(ask) && unsentReply === "") return boxAlone;
 
   // The composer follows the control that reveals it, so the next Tab from the control lands in
   // the field and a screen reader meets the expanded panel right after its button. The control is
@@ -94,11 +106,15 @@ export function AskThreadDisclosure({
   // same `AskThread` rather than drawing a new one in its slot, and the replies the reader
   // unfolded (`showAllReplies`) stay unfolded.
   const threadNode =
-    replyCount === 0 ? null : (
+    replyCount === 0 ? (
+      boxAlone
+    ) : (
       <AskThread
+        answerBox={answerBox}
+        answerControls={answerControls}
+        onOrderChange={onOrderChange}
         ask={ask}
         currentReplyId={currentReplyId}
-        embedded={embedded}
         key="thread"
         markNewest={markNewest}
         order={order}
@@ -118,10 +134,14 @@ export function AskThreadDisclosure({
     )
   ) : (
     <>
+      {/* 12 px under the thread it follows, and none where it stands first: the card's own
+          16 px above the thread is the room there, and the two together stood "Write a reply"
+          36 to 44 px under Referenced by (the design's Part 5, 21.2 rule 2; the triage's item
+          64). */}
       <button
         aria-controls={composerId}
         aria-expanded={composerOpen}
-        className={`mt-3 min-h-11 text-sm font-medium ${linkText} ${linkHoverText}`}
+        className={`${dsTextAction} mt-3 first:mt-0`}
         onClick={() => setComposerOpen((open) => !open)}
         ref={toggle}
         type="button"

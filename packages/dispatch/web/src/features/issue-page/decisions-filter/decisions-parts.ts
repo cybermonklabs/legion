@@ -11,10 +11,10 @@ import { blockFragment } from "../../refs/block-reference";
 import { buildIssuePath } from "../../refs/page-routes";
 import { parseNodeReference } from "../../refs/routes";
 import type { TextSource } from "../../refs/text-references";
-import { type ChangeComment, inReviewList } from "../decision-review";
 import { presetPath } from "../issue-address";
 import { type ParentLine, parentLineOf, type TreeAsk, type TreeNode } from "../issue-tree";
 import { type DecisionState, isReader } from "../page-words";
+import { type ChangeComment, inReviewList } from "../review-rules";
 import { deciderOf } from "../tree-drafts";
 
 /**
@@ -28,7 +28,7 @@ import { deciderOf } from "../tree-drafts";
  *    next-question key walks.
  * 2. **The decisions that wait for the reader's review** (R35): each agent decision that waits
  *    and that a `shaped` tie names a statement of this issue for, newest first. The list is
- *    read from the ties alone (`decision-review.ts`'s `inReviewList`): a decision that waits and
+ *    read from the ties alone (`review-rules.ts`'s `inReviewList`): a decision that waits and
  *    is tied to nothing, or to a node that is no statement, is no entry of it, and neither is
  *    one the reader sent a Change on, which waits on its agent.
  * 3. **The reader's own decisions**, newest first: each ask the reader answered or declined,
@@ -78,7 +78,7 @@ import { deciderOf } from "../tree-drafts";
  * - **When a decision was made** is the time its words last changed (an entry's `changed_at`);
  *   the decisions read holds no other time for one.
  * - **A Change** is a comment a person anchored to the decision's words since it last changed
- *   (`decision-review.ts`'s `decisionChanges`); the decisions read holds no state for it.
+ *   (`review-rules.ts`'s `decisionChanges`); the decisions read holds no state for it.
  * - **An agent decision's author, its level of uncertainty, its reason and its readings** are
  *   the read's entries too; the tree draws them on the decision's node, and this model reads of
  *   an entry only its ties, its time and how it stands, as the tree reads them.

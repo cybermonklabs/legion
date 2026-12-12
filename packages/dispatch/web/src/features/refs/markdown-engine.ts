@@ -1011,29 +1011,35 @@ export interface MarkdownHeadline {
  * it is loaded on the page, and for a parsed body until the worker's answer lands), and for a
  * tree the schema refuses or an engine that cannot load: the surfaces that show a headline
  * show their own words in its place.
+ *
+ * `onSettled` distinguishes a pending projection from the existing no-headline outcome, including
+ * an engine load or drawing failure. It observes this projection and starts no extra work.
  */
 export function useMarkdownHeadline(
   tree: DisplayTree | undefined,
   max: number,
   markdown?: string,
   naming: ReferenceNaming = NO_REFERENCE_NAMING,
-  firstLine = false
+  firstLine = false,
+  onSettled?: (settled: boolean) => void
 ): MarkdownHeadline | undefined {
   const [headline, setHeadline] = useState<MarkdownHeadline>();
   useLayoutEffect(() => {
-    const fit = (document: ProseMirrorNode | undefined): void => {
+    const fit = (document: ProseMirrorNode | undefined, settled = true): void => {
       const next =
         document === undefined ? undefined : headlineOf(document, max, naming, firstLine);
       // A projection again over facts that change nothing of the line - a name read for a
       // reference it does not hold, a lookup made anew - keeps the headline in hand, so its
       // caller draws nothing again.
       setHeadline((current) => (sameHeadline(current, next) ? current : next));
+      onSettled?.(settled);
     };
     if (tree !== undefined) {
       return drawWithEngine(tree, fit);
     }
     if (markdown === undefined) {
       setHeadline(undefined);
+      onSettled?.(true);
       return;
     }
     return renderWithEngine(
@@ -1044,10 +1050,10 @@ export function useMarkdownHeadline(
       ({ parsed, pending }) => {
         // A long body's headline waits for the worker rather than reading as its own source,
         // and the headline left in place would be the one a frame before it produced.
-        fit(pending ? undefined : parsed);
+        fit(pending ? undefined : parsed, !pending);
       }
     );
-  }, [firstLine, markdown, max, naming, tree]);
+  }, [firstLine, markdown, max, naming, onSettled, tree]);
   return headline;
 }
 
@@ -1072,6 +1078,21 @@ function sameHeadline(
   );
 }
 
+/** `characters` cut to at most `max`, after the last whole word that ends inside that room: a
+ *  title cut inside a word reads as another word - a block's title in a sentence read "…the
+ *  honest work it holds, and eac…." on Threads (`threads-linux1622-1440x900-whole-2.png`; the
+ *  triage's item 26; the design's Part 5, 21.2 rule 4, "it ends in '…' after whole words where
+ *  it can"). Where the room holds no space at all - one long token, a URL, an identifier - the
+ *  cut is `max` itself, which is all the room there is. */
+function headlineCut(characters: readonly string[], max: number): string {
+  // The character after the room says whether a word ends exactly at its edge, which is a cut
+  // at a word as much as a space inside the room is.
+  const window = characters.slice(0, max + 1).join("");
+  const space = window.lastIndexOf(" ");
+  const kept = space <= 0 ? characters.slice(0, max).join("") : window.slice(0, space);
+  return kept.trimEnd();
+}
+
 /** The headline of a parsed document (`useMarkdownHeadline`). The line is read from the parsed
  *  document, never from the markdown, by the projection that reads a whole text, so the two
  *  cannot disagree on what a line holds. */
@@ -1089,6 +1110,6 @@ function headlineOf(
     named: projected.named,
     questions: projected.questions,
     cut,
-    text: cut ? `${characters.slice(0, max).join("")}…` : characters.join(""),
+    text: cut ? `${headlineCut(characters, max)}…` : characters.join(""),
   };
 }

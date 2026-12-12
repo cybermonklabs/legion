@@ -40,6 +40,7 @@ import type { UploadResult } from "../artifacts/ArtifactUpload";
 import { composerNameOf } from "../conversation/composer-names";
 import { heldSends } from "../conversation/held-sends";
 import { unsentDraftsOf } from "../conversation/unsent-drafts";
+import { AUTHOR_TEXT_ATTRIBUTE } from "../issue/text-marks";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { settleRefPickerSearch } from "../refs/ref-picker-fixture";
 import { relativeTimeLabel } from "../refs/relative-time";
@@ -88,8 +89,7 @@ import {
 import { issueDetails } from "./decisions-filter/decisions-fixtures";
 import { FOOT_HEIGHT_PROPERTY } from "./identity-block";
 import { buildIssueTree, type TreeNode } from "./issue-tree";
-import type { OutlineWriter } from "./outline-writer";
-import { AUTHOR_TEXT_ATTRIBUTE } from "./page-structure";
+import type { OutlineWriter } from "./outline-writer-context";
 import {
   ANSWER_LINES,
   ANSWER_PHRASES,
@@ -1855,10 +1855,10 @@ test("a comment on a statement sent again from a box mounted over its refused se
   // The statement's row is drawn below the screen, so landing on it has to scroll to it.
   const scrolled = stub(spyOn(window, "scrollBy").mockImplementation(() => {}));
   stub(
-    spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (
-      this: HTMLElement
-    ) {
-      return this.dataset.nodeId === "spec#b-r1" ? new DOMRect(0, 2000, 800, 24) : new DOMRect();
+    spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (this: Element) {
+      return this instanceof HTMLElement && this.dataset.nodeId === "spec#b-r1"
+        ? new DOMRect(0, 2000, 800, 24)
+        : new DOMRect();
     })
   );
   await user.click(within(composerBox()).getByRole("button", { name: CONTROL_LABELS.send }));

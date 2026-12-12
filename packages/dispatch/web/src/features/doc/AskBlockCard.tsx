@@ -1,17 +1,26 @@
-import { type ReactNode, useLayoutEffect } from "react";
+import { type ReactNode, useLayoutEffect, useState } from "react";
 import { createPortal } from "react-dom";
 import { Link } from "react-router-dom";
 
 import type { Ask } from "../../api/types";
 import { textPrimaryOnSurface } from "../../theme/classes";
-import { dangerText, surfaceBg, textMutedOnSurfaceMuted } from "../../theme/shell-classes";
+import { dangerText, textMutedOnSurfaceMuted } from "../../theme/shell-classes";
 import { AskCompletionCard } from "../ask-body/AskCompletionCard";
 import { AskHeader, RECORD_DOT } from "../ask-body/AskHeader";
 import { AskOptionList } from "../ask-body/AskOptionList";
+import { ASK_KIND_WORDS } from "../ask-body/ask-body-words";
 import type { AskAnswered } from "../ask-body/ask-writes";
 import { AskCard } from "../inbox/AskCard";
+import { AskMoreMenu, KindMark, sessionHandles } from "../inbox/AskFrameHead";
+import { useControlName } from "../inbox/useControlName";
 import { blockFragment } from "../refs/block-reference";
-import { type DocumentOwner, parseNodeReference, referenceHref, shortForm } from "../refs/routes";
+import {
+  type DocumentOwner,
+  itemRoute,
+  parseNodeReference,
+  referenceHref,
+  shortForm,
+} from "../refs/routes";
 import { Timestamp } from "../refs/Timestamp";
 import { textSourceOf } from "../refs/text-references";
 import {
@@ -55,17 +64,21 @@ export interface AskBlockCardProps {
 
 /** The decision block's host for the one ask card every surface shares. It portals into the
  * node view's two slots (see `AskBlockView`): the header names the block type and urgency; the
- * footer is the Inbox's `AskCard` — who asked and when, the exchange, and the composer or the
- * recorded outcome — once the server has indexed the block into an ask row and the surface is
- * live. Until then, and on a read-only surface (closed issue, version view), the block reads its
- * own attributes: the options with the chosen ones ticked and the note, and the header names who
- * answered. The one exception is `rowResolution`: there a block whose attribute and ask row are
- * both resolved shows the row's resolution record (its badge and who resolved it), with no
- * composer. A block copied from another document's ask has no ask of its own: it shows its
- * source's state, and the header links to the document where that ask is answered. Under all of
- * that, a block standing in a body a reader reads (`inBody`) draws one line: the question is
- * text, and it must be opened as an ask before anyone can answer it. The question itself is the
- * editor's content, so no part of this card repeats it. */
+ * footer is the Inbox's `AskCard` — the exchange, and the composer or the recorded outcome —
+ * once the server has indexed the block into an ask row and the surface is live, and that card's
+ * byline, who asked and when, stands in the header under its line, above the question, as the
+ * first line stands above the question on every other surface (root R42). Until then, and on a
+ * read-only surface (closed issue, version view), the block reads its own attributes: the
+ * options with the chosen ones ticked and the note, and the header names who asked and when and
+ * who answered. The one exception is `rowResolution`: there a block whose attribute and ask row
+ * are both resolved shows the row's resolution record, with no composer, under the header that
+ * names who asked and when above the question, as a read-only block's does; the record under the
+ * question says how it ended and names no asker of its own. A block copied from another
+ * document's ask has no ask of its own: it shows its source's state, and the header links to the
+ * document where that ask is answered. Under all of that, a block standing in a body a reader
+ * reads (`inBody`) draws one line: the question is text, and it must be opened as an ask before
+ * anyone can answer it. The question itself is the editor's content, so no part of this card
+ * repeats it. */
 export function AskBlockCard({
   ask,
   detached = false,
@@ -94,9 +107,11 @@ export function AskBlockCard({
     !malformed && rowResolution && facts.state === "resolved" && ask?.state === "resolved"
       ? ask
       : undefined;
-  // Whether the footer shows a card naming who asked and how it ended, so the header does not:
-  // that card draws its own header, which carries the provenance and the reference.
-  const carded = hosted || resolvedRow !== undefined;
+  // Only a hosted card names who asked, in its byline, which stands in the header's own slot
+  // under its line (`bylineIn`), above the question; so the header then draws neither who asked
+  // nor when (`carded`). A resolved row's record is no such card: the header names who asked and
+  // when above the question, and the record draws no asker of its own under it (`sourceLine`).
+  const [bylineIn, setBylineIn] = useState<HTMLElement | null>(null);
   return (
     <>
       {createPortal(
@@ -104,13 +119,28 @@ export function AskBlockCard({
           <AskHeader
             ask={ask}
             block={{ malformed, state: facts.state, urgency: facts.urgency }}
-            carded={carded}
-            leading={<strong className={textPrimaryOnSurface}>Decision</strong>}
+            carded={hosted}
+            leading={
+              /* The kind with its mark, as every other head draws it: "◆ Decision" (the
+                 design's Part 2, 9.2 row 1; Part 5, 21.2 rules 1 and 7). Drawn as a bare word
+                 it stood off the head's 28 px indent and said its kind by nothing but the
+                 word (`doc-block-ask-linux1622-1440x900.png`). The word gives the pair its
+                 baseline (`self-baseline`), so on the header's one line it stands level with
+                 who asked and when: from the mark's 12 px glyph, at a 20 px default font the
+                 words beside it stood 2 px above "Decision" (`e2e/ask-header-sweep.e2e.ts`, a
+                 closed issue's answered block at 36rem). */
+              <span className="inline-flex items-center gap-2">
+                <KindMark kind="decision" />
+                <strong className={`self-baseline ${textPrimaryOnSurface}`}>
+                  {ASK_KIND_WORDS.decision}
+                </strong>
+              </span>
+            }
+            more={ask === undefined ? undefined : <BlockAskMore ask={ask} owner={owner} />}
             owner={owner}
-            place="block"
             trailing={
               <>
-                {!carded && answered ? (
+                {!hosted && answered ? (
                   // From 36rem of header it follows the header's first line where it fits and
                   // takes the next row where it does not; below 36rem it is a row of its own,
                   // under who asked and when (`BlockAskHeader`). Its words wrap as text does, the
@@ -139,6 +169,7 @@ export function AskBlockCard({
               </>
             }
           />
+          {hosted ? <div data-ask-block-byline="" ref={setBylineIn} /> : null}
           {malformed ? (
             <p className={`mb-2 text-sm font-medium ${dangerText}`}>{facts.malformedReason}</p>
           ) : null}
@@ -156,6 +187,7 @@ export function AskBlockCard({
           ) : hosted ? (
             <AskCard
               ask={ask}
+              bylineIn={bylineIn}
               frame="block"
               markRead
               onAnswered={onAnswered}
@@ -170,7 +202,7 @@ export function AskBlockCard({
               documentLink={false}
               edits={[]}
               frame="block"
-              owner={owner}
+              sourceLine={null}
             />
           ) : (
             <AttributeRecord ask={ask} facts={facts} />
@@ -183,6 +215,40 @@ export function AskBlockCard({
         </>,
         host.footer
       )}
+    </>
+  );
+}
+
+/** The block ask's "⋯" menu: Copy reference and the asking session's copy handles - its id, the
+ * title the session gave itself and its tmux target - as every other drawing of the card keeps
+ * them in its frame head (`inbox/AskFrameHead.tsx`'s `AskMoreMenu`; the design's Part 2, 9.3
+ * row 12 and 9.4). A card inside a block draws no frame head, so the block's own header mounts
+ * the menu: without it no press on the block reached those handles, since the chevron that held
+ * them on the asker's name went with the rest of the old header (step 9's review, fix 26).
+ *
+ * The menu takes the copy icon's place rather than standing beside it: 9.4 reads "The copy icon
+ * on a line of its own, and the chevron on the asker's name | The '⋯' menu holds the copy
+ * handles", so the block's header keeps one control and the one row it had
+ * (`e2e/ask-header-at-width.e2e.ts`, `e2e/ask-header-sweep.e2e.ts`). The
+ * reference is the ask's own, read exactly as the header read it (`itemRoute`), so the words
+ * copied do not change with the place the control stands in.
+ *
+ * It is named after the question, as the card's own menu is, because one document can hold
+ * several decision blocks and two controls called "More" would name the same thing twice.
+ */
+function BlockAskMore({ ask, owner }: { ask: Ask; owner: DocumentOwner | undefined }): ReactNode {
+  const { name, reads } = useControlName(ask, undefined);
+  return (
+    <>
+      {reads}
+      <AskMoreMenu
+        assign={null}
+        label={name}
+        namesQuestion
+        openPage={undefined}
+        reference={itemRoute("ask", ask, owner)}
+        sessionAuthor={sessionHandles(ask.author)}
+      />
     </>
   );
 }
@@ -268,7 +334,6 @@ function AttributeRecord({
           on its own card; a block with no ask row behind it has none, and its `#id`s stay text. */}
       <AskOptionList
         options={facts.options}
-        rowClassName={surfaceBg}
         selected={facts.selected}
         source={textSourceOf("ask", ask?.id, ask?.issue_key)}
       />

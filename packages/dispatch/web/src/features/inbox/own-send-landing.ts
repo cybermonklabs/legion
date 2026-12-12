@@ -264,9 +264,11 @@ export function useInboxOwnSend({
     const askId =
       row.kind === "ask"
         ? row.ask.id
-        : row.thread.kind === "ask"
-          ? row.thread.thread_id
-          : undefined;
+        : row.kind === "answered"
+          ? row.answered.id
+          : row.thread.kind === "ask"
+            ? row.thread.thread_id
+            : undefined;
     if (askId !== undefined && pendingAsks.current.has(askId)) return true;
     const send =
       row.kind === "thread" && row.thread.kind !== "ask" ? activeComposer(id) : undefined;
@@ -503,7 +505,7 @@ function landAfterOwnSend(
   viewStop: () => HTMLElement | null
 ): void {
   const lost = document.activeElement;
-  if (lost === null || !form.contains(lost) || !causedByReader(lost)) return;
+  if (!formOwnsControl(form, lost) || lost === null || !causedByReader(lost)) return;
   const row = form.closest(ROW_SELECTOR);
   if (row === null) {
     queueMicrotask(() => {
@@ -528,6 +530,16 @@ function landAfterOwnSend(
   });
 }
 
+/** A form owns its descendants and controls naming it from the thread's separate control line. */
+export function formOwnsControl(form: HTMLElement, control: Element | null): boolean {
+  if (control === null) return false;
+  if (form.contains(control)) return true;
+  if (form.id === "") return false;
+  if (control.closest("[form]")?.getAttribute("form") === form.id) return true;
+  const input = control.closest("label")?.control;
+  return input != null && (form.contains(input) || input.getAttribute("form") === form.id);
+}
+
 /** The ref detaches before the form disappears. Changing callbacks must not detach it. */
 export function useSendFormRef({
   onAttach,
@@ -542,7 +554,7 @@ export function useSendFormRef({
   // Ref cleanup can run after React has already removed an earlier sibling from the list.
   useLayoutEffect(() => {
     const form = formRef.current;
-    if (!form?.contains(document.activeElement)) return;
+    if (form === null || !formOwnsControl(form, document.activeElement)) return;
     const row = form.closest(ROW_SELECTOR);
     if (row === null) return;
     const list = row.closest(`[${LIST_ATTRIBUTE}]`);

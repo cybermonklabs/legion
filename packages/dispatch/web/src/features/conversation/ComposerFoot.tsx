@@ -42,9 +42,15 @@ export function ComposerFoot({
         </>
       )}
       {children}
+      {/* The card's filled send (`look="card"`), the design language's one control height -
+          28 px on a desktop, 36 px below 768 px, with the 44 px press square `styles.css`
+          gives a design control under a finger - where this send stood 36 px tall on a desktop
+          (the design's Part 5, 21.2 rule 3; the triage's item 29; INFRA-6758's architect,
+          2026-12-04, on the touch floor). */}
       <RefusableButton
         busy={sendBusy}
         held={held}
+        look="card"
         refusal={submitReason ?? null}
         refusalShownBy={footId}
         type="submit"

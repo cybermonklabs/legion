@@ -4,7 +4,6 @@
 import type { Locator, Page } from "@playwright/test";
 
 import type { ArtifactBlock } from "../web/src/api/types";
-import { PROPERTY_LABELS } from "../web/src/features/issue-page/page-structure";
 import {
   ANSWER_LINES,
   CONTROL_LABELS,
@@ -33,7 +32,7 @@ import { updateBanner } from "./foot-floats";
 import { expectStillOnBody, nextFrames, scrollOffsets } from "./frames";
 import { heldFrameCount, holdFrames, releaseFrames } from "./held-frames";
 import { seedReplyNesting } from "./issue-layout-seed";
-import { closeDetails, gotoIssue, openDetails, phase } from "./issue-page";
+import { closeDetails, gotoIssue, openDetails, phase, showWholeHistory } from "./issue-page";
 import {
   blockNode,
   DESKTOP,
@@ -52,7 +51,7 @@ import {
   tree,
   unfoldEveryBranch,
 } from "./issue-page-g";
-import { detailsRow, liveUpdateTakesTheParentLink, marginSlot } from "./issue-page-h";
+import { liveUpdateTakesTheParentLink, marginSection, parentIssueLink } from "./issue-page-h";
 import {
   branchMoreRows,
   expectActivePreset,
@@ -90,7 +89,13 @@ import {
   sendWithKeys,
   wordsInField,
 } from "./issue-page-l";
-import { daemonOf, focusedNodeFacts, historyItem, historyPanel } from "./issue-page-m";
+import {
+  daemonOf,
+  focusedNodeFacts,
+  historyItem,
+  historyPanel,
+  whollyInHistoryView,
+} from "./issue-page-m";
 import { withIssuePage } from "./issue-page-option";
 import { runClockUntil, watchWrites } from "./keyed-writes";
 import { commentWithBody } from "./margin-helpers";
@@ -774,6 +779,50 @@ async function replyToMessage(key: string, turn: string, words: string): Promise
   return id;
 }
 
+/** What leaves `reply`, a turn of the panel's history, short of wholly on screen, with the boxes
+ *  it was read in; nothing where it stands wholly on screen. From 1280 px the history scrolls in
+ *  the sidebar's own box beside the outline's column (`IssueOutlinePage.tsx`), and the page lands
+ *  a reply sent from it in that box (`history-landing.ts`), so the reply is read there as the
+ *  history's own parts are (`whollyInHistoryView`), and not by `onScreen`, whose bounds are the
+ *  outline's: the box at the foot of the outline's column stands beside the sidebar, not over
+ *  it. That reading is the vertical one; the reply also stands inside the window, and across
+ *  inside what that box shows, the box found as that reading finds it, each to a pixel. */
+async function replyOffScreen(reply: Locator): Promise<string[]> {
+  // One instant's answer is what this reading takes: its one caller reads it inside
+  // `expect.poll`, which takes it and the boxes below again until the reply is on screen.
+  const inView = await whollyInHistoryView(reply);
+  return await reply.evaluate((element, inView) => {
+    let box: HTMLElement | null = element.parentElement;
+    while (box !== null && !["auto", "scroll"].includes(getComputedStyle(box).overflowY)) {
+      box = box.parentElement;
+    }
+    const round = (value: number) => Math.round(value * 10) / 10;
+    const bounds = (rect: DOMRect) => {
+      const edges = [rect.left, rect.top, rect.right, rect.bottom];
+      return edges.map((edge) => round(edge)).join(",");
+    };
+    const at = element.getBoundingClientRect();
+    const faults: string[] = [];
+    if (!inView) faults.push("it is not wholly in the view of the box the history scrolls in");
+    if (at.top < -1 || at.bottom > innerHeight + 1 || at.left < -1 || at.right > innerWidth + 1) {
+      faults.push(`it runs past the ${innerWidth} by ${innerHeight} px window`);
+    }
+    let port = "none, the page scrolls it";
+    if (box !== null) {
+      // A box cuts what it holds at its padding edge: inside its border, short of its scrollbar.
+      const left = box.getBoundingClientRect().left + box.clientLeft;
+      const right = left + box.clientWidth;
+      if (at.left < left - 1 || at.right > right + 1) {
+        faults.push(`the box the history scrolls in shows only ${round(left)} to ${round(right)}`);
+      }
+      port = `${bounds(box.getBoundingClientRect())} scrolled ${round(box.scrollTop)} px`;
+    }
+    if (faults.length === 0) return [];
+    const where = `the reply at ${bounds(at)}, the box the history scrolls in at ${port}`;
+    return [`${faults.join("; ")}: ${where}, the page scrolled ${round(scrollY)} px`];
+  }, inView);
+}
+
 // c-replies (3), part M's reading (root R15, decision 127): a reply from the panel's history to a
 // turn of a thread the Legion daemon began lands in the history, under that turn, on screen and
 // focused, and the outline draws no row of it. The daemon writes as the session of its project
@@ -784,7 +833,7 @@ test("what the reader sends from the box as a reply to a turn of the daemon's th
   await phase(browser, seedHistoryTurns, async (page, seeded) => {
     await gotoIssue(page, `/issues/${seeded.key}/conversation`);
     await expectIssuePageDrawn(page);
-    await openDetails(page);
+    await showWholeHistory(page);
     const turn = historyItem(page, seeded.daemon.id);
     await expect(turn, "the panel's history draws no turn of the daemon's thread").toHaveCount(1);
     await turn.locator(`[data-history-reply="${seeded.daemon.id}"]`).click();
@@ -804,8 +853,8 @@ test("what the reader sends from the box as a reply to a turn of the daemon's th
       .poll(() => focusInside(reply), { message: "the focus is not on the reply in the history" })
       .toBe(true);
     await expect
-      .poll(() => onScreen(reply), { message: "the reply in the history is off screen" })
-      .toBe(true);
+      .poll(() => replyOffScreen(reply), { message: "the reply in the history is off screen" })
+      .toEqual([]);
     await expect(
       nodeRows(page).filter({ hasText: words }),
       "the outline draws a row of the reply to the daemon's turn"
@@ -827,7 +876,7 @@ test("what the reader sends from the box as a reply to an agent's comment in the
       nodeRow(page, seeded.agent.id),
       "the outline draws the agent's comment before a person wrote in its thread"
     ).toHaveCount(0);
-    await openDetails(page);
+    await showWholeHistory(page);
     const turn = historyItem(page, seeded.agent.id);
     await expect(turn, "the panel's history draws no agent's comment").toHaveCount(1);
     await turn.locator(`[data-history-reply="${seeded.agent.id}"]`).click();
@@ -939,7 +988,9 @@ test("a reply to a turn of the history that lands after a live update took away 
       await gotoIssue(page, `/issues/${seeded.key}/conversation`);
       await expectIssuePageDrawn(page);
       await expectOpeningLanded(page);
-      await openDetails(page);
+      // The sidebar's History group draws its three newest events until "Show the history"
+      // draws the whole list, which holds the daemon's thread (`showWholeHistory`).
+      await showWholeHistory(page);
       const turn = historyItem(page, seeded.daemon);
       await expect(turn, "the panel's history draws no turn of the daemon's thread").toHaveCount(1);
       await turn.locator(`[data-history-reply="${seeded.daemon}"]`).click();
@@ -964,7 +1015,7 @@ test("a reply to a turn of the history that lands after a live update took away 
       if (parentChange === undefined)
         throw new Error(`${seeded.key} recorded no issue.updated for the parent change`);
       await expect(
-        marginSlot(page).locator(`[data-history-entry="event:${parentChange.id}"]`),
+        marginSection(page, "History").locator(`[data-history-entry="event:${parentChange.id}"]`),
         "the parent change has not landed in Details' separately read history"
       ).toHaveCount(1);
       await nextFrames(page);
@@ -1063,10 +1114,7 @@ test("under a view a reply that lands after the reader moved the focus elsewhere
   test.setTimeout(120_000);
   await phase(browser, seedViewSendLanding, async (page, seeded) => {
     const send = await sendUnderView(page, seeded);
-    const parentLink = detailsRow(page, PROPERTY_LABELS.parent).getByRole("link", {
-      exact: true,
-      name: seeded.parent,
-    });
+    const parentLink = parentIssueLink(page, seeded.parent);
     await expect(parentLink, "Details draws no link to the parent").toHaveCount(1);
     await parentLink.evaluate((link) => (link as HTMLElement).focus({ preventScroll: true }));
     await expect(parentLink, "the parent's link in Details took no focus").toBeFocused();
@@ -1664,6 +1712,7 @@ test("the box at the foot is never drawn in Threads, and under Threads Details d
         focusedNodeFacts(page).getByRole("button", { exact: true, name: CONTROL_LABELS.edit }),
         `Details' facts of the reader's own comment draw Edit in Threads ${at}`
       ).toHaveCount(0);
+      await showWholeHistory(page);
       await expect(
         panelEntry(page, seeded.daemon.words),
         `Details' history draws no turn of the daemon's in Threads, so the row proves nothing ${at}`
@@ -2645,10 +2694,8 @@ test("a held Reply caret yields after the reader moves to a parent link that a l
         await page.keyboard.press("r");
         await expect(composerTarget(page)).toBeVisible();
         expect(await heldFrameCount(page), "Reply queued no held frame").toBeGreaterThan(0);
-        const parent = detailsRow(page, "Parent").getByRole("link", {
-          exact: true,
-          name: seeded.parent,
-        });
+        const parent = parentIssueLink(page, seeded.parent);
+        await expect(parent, "Details draws no link to the parent").toHaveCount(1);
         await parent.focus();
         await expect(parent).toBeFocused();
         await page.keyboard.press("Shift");
@@ -2777,10 +2824,8 @@ test("probe a held Reply caret yields after the focus moves to a parent link tha
     async (page, seeded) => {
       try {
         await holdWriterReplyCaret(page, seeded);
-        const parent = detailsRow(page, "Parent").getByRole("link", {
-          exact: true,
-          name: seeded.parent,
-        });
+        const parent = parentIssueLink(page, seeded.parent);
+        await expect(parent, "Details draws no link to the parent").toHaveCount(1);
         await parent.focus();
         await expect(parent).toBeFocused();
         await removeWriterParentElsewhere(page, seeded, parent);
@@ -2851,10 +2896,8 @@ test("probe a held Reply caret yields after the reader's key on a parent link th
     async (page, seeded) => {
       try {
         await holdWriterReplyCaret(page, seeded);
-        const parent = detailsRow(page, "Parent").getByRole("link", {
-          exact: true,
-          name: seeded.parent,
-        });
+        const parent = parentIssueLink(page, seeded.parent);
+        await expect(parent, "Details draws no link to the parent").toHaveCount(1);
         await parent.focus();
         await expect(parent).toBeFocused();
         await page.keyboard.press("Shift");

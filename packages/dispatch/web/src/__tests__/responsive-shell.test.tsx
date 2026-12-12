@@ -11,9 +11,11 @@ import { CONTROL } from "../components/control-names";
 import { controlBar } from "./chips-line";
 import { jump, onFakeClock } from "./fake-clock";
 import { nextFrame } from "./frames";
-import { installResizeObserver } from "./scroll-box";
+import { issueSidebarFold } from "./issue-details";
+import { installResizeObserver, type WatchedScroll, watchScrolls } from "./scroll-box";
 import { answerAgentStates } from "./send-answers";
 import { userOnFakeClock } from "./user";
+import { noCoverage, noDecisions } from "./waiting-reads";
 // The issue page is a lazy route of the app, and the live view's page and the margin lazy parts
 // of the shell (`MountedLiveViews.tsx`, `MarginColumn.tsx`, which mounts the margin on every
 // route). A module's first compile is not what a wait is for, and a load a row starts and ends
@@ -99,6 +101,8 @@ const originalApi = {
   getCredentialPending: api.getCredentialPending,
   getInbox: api.getInbox,
   getIssue: api.getIssue,
+  getIssueCoverage: api.getIssueCoverage,
+  getIssueDecisions: api.getIssueDecisions,
   getIssueReferences: api.getIssueReferences,
   getIssueSubscribers: api.getIssueSubscribers,
   getMyAgentState: api.getMyAgentState,
@@ -200,6 +204,10 @@ function renderShellAt(
     },
   ];
   api.listIssueAsks = async () => [];
+  // The header counts what waits on the reader from its own reads (`useWaitingItems`, the
+  // design's 11.1 row 6): nothing waits on the reader here.
+  api.getIssueDecisions = async () => noDecisions();
+  api.getIssueCoverage = async () => noCoverage("CORE-1");
   api.listComments = async () => [];
   api.listAgents = async () => listedAgents;
   // The issue page under the shell reads these of its own; no test here asserts them.
@@ -229,7 +237,19 @@ function renderShellAt(
   return queryClient;
 }
 
-afterEach(() => {
+// The issue page stands under the shell on every row that draws an issue route, and its sidebar
+// holds the Review group's place with a line that says it is loading until what stands above the
+// group has settled: a quiet window of its own on a timer (`features/issue/IssueSidebarGroups.tsx`,
+// `useSettledAboveIt`, 200 ms). A row that ends before that window closes - and the rows here end
+// on the shell's own landmarks, in about 140 ms - leaves the state it sets to land in whichever
+// row runs next, outside act, which fails that row (about one run in three, each time a different
+// row). So each row waits here for the group's settled state, the controls in place of that line,
+// before it ends. A row that draws no issue page draws no group and waits for nothing.
+afterEach(async () => {
+  await waitFor(() => {
+    const group = screen.queryByTestId("issue-review");
+    if (group !== null) expect(group.querySelector("[data-approval-loading]")).toBeNull();
+  });
   cleanup();
   Object.assign(api, originalApi);
   window.matchMedia = originalMatchMedia;
@@ -584,63 +604,87 @@ test("Shift+S that shows the sidebar and narrows the Artifacts bar under a focus
   }
 });
 
-test("Shift+M then Close before the issue read answers keeps the followed address from reopening Details", async () => {
-  const user = userEvent.setup();
-  const answer = Promise.withResolvers<IssueDetails>();
-  let reads = 0;
-  const client = renderShellAt(
-    1440,
-    [],
-    0,
-    [],
-    "/issues/CORE-1/collaborators?issue_page=new",
-    () => {
-      reads += 1;
-      return answer.promise;
+// From 761 to 1279 px Shift+M opens and closes the issue page's folded sidebar
+// (`IssueOutlinePage`), and the page takes the key while its issue read is still out. Pressed
+// twice before the read answers, the fold stays closed once the address it followed lands, the
+// reader keeps the focus, nothing scrolls, and the fold's own control still opens it. Pressed
+// once, the fold is open when the issue draws.
+for (const toggles of [2, 1]) {
+  test(
+    toggles === 2
+      ? "Shift+M twice before the issue read answers keeps the followed address from reopening the tablet sidebar"
+      : "Shift+M once before the issue read answers keeps the tablet sidebar open",
+    async () => {
+      const user = userEvent.setup();
+      const answer = Promise.withResolvers<IssueDetails>();
+      let reads = 0;
+      const client = renderShellAt(
+        1024,
+        [],
+        0,
+        [],
+        "/issues/CORE-1/collaborators?issue_page=new",
+        () => {
+          reads += 1;
+          return answer.promise;
+        }
+      );
+      const outlineReads = [
+        ...stubReads(),
+        spyOn(api, "getIssueEvents").mockResolvedValue([]),
+        spyOn(api, "listSteps").mockResolvedValue({ issue: issue.key, tasks: [] }),
+        spyOn(api, "listHandoffs").mockResolvedValue([]),
+      ];
+      const collaborators = spyOn(api, "getIssueCollaborators").mockResolvedValue({
+        agents: [],
+        issue_key: issue.key,
+        legion_registry: "ok",
+        people: [],
+      });
+      const scrolls: WatchedScroll[] = [];
+      let stopScrolls = () => {};
+      try {
+        await screen.findByText("Loading issue…");
+        await waitFor(() => expect(reads, "the issue read was not held").toBeGreaterThan(0));
+        expect(screen.queryByTestId("issue-column")).toBeNull();
+        stopScrolls = watchScrolls((scroll) => scrolls.push(scroll));
+        for (let press = 0; press < toggles; press += 1) {
+          await user.keyboard("{Shift>}M{/Shift}");
+        }
+        expect(screen.getByText("Loading issue…")).toBeInTheDocument();
+        const reader = screen.getByRole("link", { name: "Skip to content" });
+        act(() => reader.focus());
+        expect(reader).toHaveFocus();
+        await act(async () => answer.resolve(issue));
+        await screen.findByTestId("issue-column");
+        await act(nextFrame);
+        await act(nextFrame);
+        const fold = issueSidebarFold();
+        if (toggles === 1) {
+          expect(fold, "the page dropped the Shift+M pressed before its read").toHaveAttribute(
+            "aria-expanded",
+            "true"
+          );
+        } else {
+          expect(fold, "the held address reopened the reader-closed sidebar").toHaveAttribute(
+            "aria-expanded",
+            "false"
+          );
+          expect(document.activeElement, "the held address took the reader's focus").toBe(reader);
+          expect(scrolls, "the held address scrolled the page").toEqual([]);
+          await user.click(fold);
+          expect(fold, "the reader could not reopen the sidebar").toHaveAttribute(
+            "aria-expanded",
+            "true"
+          );
+        }
+      } finally {
+        stopScrolls();
+        cleanup();
+        client.clear();
+        collaborators.mockRestore();
+        for (const read of outlineReads) read.mockRestore();
+      }
     }
   );
-  const outlineReads = [
-    ...stubReads(),
-    spyOn(api, "getIssueEvents").mockResolvedValue([]),
-    spyOn(api, "listSteps").mockResolvedValue({ issue: issue.key, tasks: [] }),
-    spyOn(api, "listHandoffs").mockResolvedValue([]),
-  ];
-  const collaborators = spyOn(api, "getIssueCollaborators").mockResolvedValue({
-    agents: [],
-    issue_key: issue.key,
-    legion_registry: "ok",
-    people: [],
-  });
-  try {
-    await screen.findByText("Loading issue…");
-    expect(reads, "the issue read was not held").toBeGreaterThan(0);
-    expect(screen.queryByTestId("issue-column")).toBeNull();
-    const drawer = screen.getByTestId("desktop-margin-shell");
-    expect(drawer).toHaveAttribute("hidden");
-    await user.keyboard("{Shift>}M{/Shift}");
-    expect(drawer, "Shift+M did not open Details before the read answered").not.toHaveAttribute(
-      "hidden"
-    );
-    await user.click(screen.getByTestId("details-close"));
-    expect(drawer, "Close did not close Details before the read answered").toHaveAttribute(
-      "hidden"
-    );
-    const reader = screen.getByRole("link", { name: "Skip to content" });
-    act(() => reader.focus());
-    expect(reader).toHaveFocus();
-    await act(async () => answer.resolve(issue));
-    await screen.findByTestId("issue-column");
-    await act(nextFrame);
-    await act(nextFrame);
-    expect(
-      document.activeElement,
-      "the held address reopened reader-closed Details and focused Close"
-    ).toBe(reader);
-    expect(drawer, "the held address reopened reader-closed Details").toHaveAttribute("hidden");
-  } finally {
-    cleanup();
-    client.clear();
-    collaborators.mockRestore();
-    for (const read of outlineReads) read.mockRestore();
-  }
-});
+}

@@ -1,11 +1,13 @@
 import { beforeAll, expect, spyOn, test } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
-import userEvent from "@testing-library/user-event";
+import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { useState } from "react";
 import { MemoryRouter, useLocation } from "react-router-dom";
 
+import { afterFrameAndTasks } from "../../__tests__/frames";
 import { pickIn } from "../../__tests__/issue-picks";
+import { type WatchedScroll, watchScrolls } from "../../__tests__/scroll-box";
 import { answerAskAnswers, answerAskSnoozes } from "../../__tests__/send-answers";
 import { api } from "../../api/client";
 import type { InboxRow } from "../../api/types";
@@ -14,6 +16,7 @@ import { KeymapProvider } from "../shell/KeymapProvider";
 import { appKeymap, DIALOG_SCOPE } from "../shell/keymap";
 import { InboxDrawer } from "./InboxDrawer";
 import { installInboxApiMocks, issueAsk, mockAskReads } from "./inbox-fixture";
+import { setWindowWidth } from "./inbox-page-fixture";
 
 // The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
 // random order, so the file loads the engine before its first row, whichever row that is.
@@ -42,10 +45,33 @@ function LocationProbe() {
   return <output data-testid="location">{useLocation().search}</output>;
 }
 
-function renderDrawer() {
-  const queryClient = new QueryClient({
-    defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
+/** The drawer's row `rowId`, found in the open drawer, and opened as its card where it is
+ *  closed. The drawer's rows are closed until a press opens one (the design's 9.1; row 58 of
+ *  `e2e/header-ask-card.e2e.ts`, and `e2e/inbox-drawer.ts`'s `openDrawerRow`, which presses the
+ *  row's own time), so a test that reads the card presses the row first. */
+async function drawerRow(
+  user: UserEvent,
+  dialog: HTMLElement,
+  rowId: string,
+  open = true
+): Promise<HTMLElement> {
+  const row = await waitFor(() => {
+    const found = dialog.querySelector<HTMLElement>(`[data-inbox-row="${rowId}"]`);
+    if (found === null) throw new Error(`the drawer draws no row ${rowId}`);
+    return found;
   });
+  if (!open || row.querySelector("[data-ask-card]") !== null) return row;
+  const time = row.querySelector<HTMLElement>("time");
+  if (time === null) throw new Error(`the drawer's row ${rowId} draws no time to press`);
+  await user.click(time);
+  return row;
+}
+
+function renderDrawer(
+  queryClient = new QueryClient({
+    defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
+  })
+) {
   return render(
     <MemoryRouter>
       <QueryClientProvider client={queryClient}>
@@ -148,13 +174,11 @@ test("Snooze inside the drawer folds the row into Later, same as the Inbox page"
     const dialog = await screen.findByRole("dialog", { name: "Inbox" });
     await within(dialog).findByText("Which approach?");
 
-    const row = within(dialog).getByTestId("ask-ask-a").closest<HTMLElement>("[data-inbox-row]");
-    if (row === null) throw new Error("ask-a row missing");
-    await pickIn(
-      user,
-      () => within(row).getByLabelText("Snooze CORE-1: Which approach?"),
-      "Tomorrow"
-    );
+    // The drawer's rows are closed, and Snooze stands in the card a press opens (`drawerRow`).
+    // The control is named by its word and the question it belongs to, which the card's head
+    // words at its own width, so the row reads it by the word that opens that name.
+    await drawerRow(user, dialog, "ask-a");
+    await pickIn(user, () => within(dialog).getByLabelText(/^Snooze /), "Tomorrow");
 
     await waitFor(() =>
       expect(within(dialog).queryByText("Which approach?")).not.toBeInTheDocument()
@@ -186,6 +210,8 @@ test("Answering an ask inside the drawer submits and removes it from the list, s
   try {
     await user.click(screen.getByRole("button", { name: "Open inbox" }));
     const dialog = await screen.findByRole("dialog", { name: "Inbox" });
+    // The drawer's rows are closed; a press opens the one this row answers (`drawerRow`).
+    await drawerRow(user, dialog, "ask-a");
     const card = await within(dialog).findByTestId("ask-ask-a");
     // "Ship" is a Markdown label (`MarkdownBody`), unnamed until the lazy Markdown engine loads.
     await user.click(await within(card).findByRole("radio", { name: "Ship" }));
@@ -194,6 +220,75 @@ test("Answering an ask inside the drawer submits and removes it from the list, s
     await waitFor(() => expect(within(dialog).queryByTestId("ask-ask-a")).not.toBeInTheDocument());
     expect(answerAsk).toHaveBeenCalledTimes(1);
   } finally {
+    view.unmount();
+    answerAsk.mockRestore();
+    getAsk.mockRestore();
+    getInbox.mockRestore();
+  }
+});
+
+test("a drawer option-key landing cancelled by the reader stays cancelled after a live update removes their control", async () => {
+  const user = userEvent.setup();
+  // The second option is not drawn yet. The real drawer holds the numeric key until a later
+  // Inbox read supplies it; a newer read must not resurrect the key once the reader moved.
+  const original = issueAsk({
+    options: [{ label: "Ship" }],
+    snoozed_until: new Date(Date.now() + 60 * 60_000).toISOString(),
+  });
+  const served = [original];
+  const getInbox = spyOn(api, "getInbox").mockImplementation(async () => served);
+  const getAsk = mockAskReads(served);
+  const answerAsk = answerAskAnswers();
+  const queryClient = new QueryClient({
+    defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
+  });
+  const view = renderDrawer(queryClient);
+  let stopScrolls = () => {};
+  try {
+    await user.click(screen.getByRole("button", { name: "Open inbox" }));
+    const dialog = await screen.findByRole("dialog", { name: "Inbox" });
+    const later = await within(dialog).findByRole("button", { name: /^Later \(1\)/ });
+    await user.click(later);
+    const row = await drawerRow(user, dialog, "ask-a", false);
+    act(() => row.focus());
+    await user.keyboard("2");
+    const card = await within(dialog).findByTestId("ask-ask-a");
+    expect(await within(card).findByRole("radio", { name: "Ship" })).not.toBeChecked();
+    expect(within(card).queryByRole("radio", { name: "Hold" })).toBeNull();
+
+    // The group control is outside every row. The reader moves there before another session's
+    // Un-snooze removes the last Later group and drops the focus onto the body.
+    act(() => later.focus());
+    expect(later).toHaveFocus();
+    served[0] = { ...original, snoozed_until: null };
+    await act(async () => {
+      await queryClient.refetchQueries({ queryKey: ["inbox"] });
+    });
+    expect(within(dialog).queryByRole("button", { name: /^Later / })).toBeNull();
+    expect(document.activeElement).toBe(document.body);
+    const scrolls: WatchedScroll[] = [];
+    stopScrolls = watchScrolls((scroll) => scrolls.push(scroll));
+
+    served[0] = {
+      ...original,
+      snoozed_until: null,
+      options: [{ label: "Ship" }, { label: "Hold" }],
+    };
+    await act(async () => {
+      await queryClient.refetchQueries({ queryKey: ["inbox"] });
+    });
+    const hold = await within(dialog).findByRole("radio", { name: "Hold" });
+    expect(hold).not.toBeChecked();
+    expect(within(dialog).getByRole("radio", { name: "Ship" })).not.toBeChecked();
+    expect(answerAsk).not.toHaveBeenCalled();
+    expect(document.activeElement).toBe(document.body);
+    await afterFrameAndTasks();
+    expect(hold).not.toBeChecked();
+    expect(answerAsk).not.toHaveBeenCalled();
+    expect(document.activeElement).toBe(document.body);
+    expect(scrolls).toEqual([]);
+  } finally {
+    stopScrolls();
     view.unmount();
     answerAsk.mockRestore();
     getAsk.mockRestore();
@@ -210,10 +305,8 @@ test("Escape with a row focused backs out of the row first; only a second Escape
     await user.click(screen.getByRole("button", { name: "Open inbox" }));
     // The drawer is drawn at once, over the inbox's loading skeleton, so the row is waited for.
     const dialog = await screen.findByRole("dialog", { name: "Inbox" });
-    const row = (await within(dialog).findByTestId("ask-ask-a")).closest<HTMLElement>(
-      "[data-inbox-row]"
-    );
-    if (row === null) throw new Error("ask-a row missing");
+    // The row itself, closed as the drawer draws it: this row reads the focus, not the card.
+    const row = await drawerRow(user, dialog, "ask-a", false);
     row.focus();
     expect(row).toHaveFocus();
 
@@ -237,18 +330,15 @@ test("at 1440 px the drawer is still today's Inbox: the card in the row, no read
   const user = userEvent.setup();
   // A peek is a strip over the page it covers, so `Inbox pane={false}` holds at every width;
   // happy-dom answers `matchMedia` from the window, which is how a width is set here.
-  const window_ = window as unknown as {
-    happyDOM: { setViewport(size: { width: number }): void };
-    innerWidth: number;
-  };
-  const was = window_.innerWidth;
-  window_.happyDOM.setViewport({ width: 1440 });
+  const restoreWidth = setWindowWidth(1440);
   const getInbox = spyOn(api, "getInbox").mockResolvedValue([issueAsk()]);
   const getAsk = mockAskReads([issueAsk()]);
   const view = renderDrawer();
   try {
     await user.click(screen.getByRole("button", { name: "Open inbox" }));
     const dialog = await screen.findByRole("dialog", { name: "Inbox" });
+    // The drawer's rows are closed until one is pressed open, and the card stands in that row.
+    await drawerRow(user, dialog, "ask-a");
     const card = await within(dialog).findByTestId("ask-ask-a");
 
     expect(card.closest("[data-inbox-row]")?.getAttribute("data-inbox-row")).toBe("ask-a");
@@ -258,7 +348,7 @@ test("at 1440 px the drawer is still today's Inbox: the card in the row, no read
     expect(screen.getByTestId("location").textContent).toBe("");
   } finally {
     view.unmount();
-    window_.happyDOM.setViewport({ width: was });
+    restoreWidth();
     getAsk.mockRestore();
     getInbox.mockRestore();
   }
@@ -289,6 +379,8 @@ test("on a phone, the drawer holds no two bindings of a key that act at once, an
   try {
     await user.click(screen.getByRole("button", { name: "Open inbox" }));
     const dialog = await screen.findByRole("dialog", { name: "Inbox" });
+    // The drawer's rows are closed; a press opens the one whose card this row reads (`drawerRow`).
+    await drawerRow(user, dialog, "ask-a");
     const card = await within(dialog).findByTestId("ask-ask-a");
     const row = card.closest<HTMLElement>("[data-inbox-row]");
     if (row === null) throw new Error("the card is drawn in no row");
@@ -349,6 +441,8 @@ test("in the drawer, a card's Decline dialog takes Escape before the list's way 
   try {
     await user.click(screen.getByRole("button", { name: "Open inbox" }));
     const drawer = await screen.findByRole("dialog", { name: "Inbox" });
+    // The drawer's rows are closed; a press opens the one whose card this row reads (`drawerRow`).
+    await drawerRow(user, drawer, "ask-a");
     const card = await within(drawer).findByTestId("ask-ask-a");
     const ship = await within(card).findByRole("radio", { name: "Ship" });
 
@@ -399,6 +493,8 @@ test("in the drawer, n declines the question in hand, and with none in hand writ
   try {
     await user.click(screen.getByRole("button", { name: "Open inbox" }));
     const drawer = await screen.findByRole("dialog", { name: "Inbox" });
+    // The drawer's rows are closed; a press opens the one whose card this row reads (`drawerRow`).
+    await drawerRow(user, drawer, "ask-a");
     const card = await within(drawer).findByTestId("ask-ask-a");
     const row = card.closest<HTMLElement>("[data-inbox-row]");
     if (row === null) throw new Error("the card is drawn in no row");

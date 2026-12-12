@@ -19,8 +19,9 @@ import {
   installIntersectionObserver,
 } from "../../../__tests__/intersection-observer";
 import { keyedAttempt } from "../../../__tests__/keyed-attempt";
-import { answerThreadReads } from "../../../__tests__/send-answers";
+import { answerIssueComments, answerThreadReads } from "../../../__tests__/send-answers";
 import { api } from "../../../api/client";
+import { issueCommentsQuery } from "../../../api/queries";
 import { DispatchQueryClient } from "../../../api/query-client";
 import type { CommentWithTrees, Message } from "../../../api/types";
 import { compareTimestamps } from "../../../lib/timestamps";
@@ -32,11 +33,10 @@ import {
   pageLineBorder,
   pageMutedText,
 } from "../../../theme/shell-classes";
-import { ASK_DECLINE_WORDS } from "../../ask-body/ask-body-words";
+import { ASK_DECLINE_WORDS, ASK_FORM_WORDS } from "../../ask-body/ask-body-words";
 import { warmMarkdownRenderer } from "../../refs/markdown-engine";
 import { ANSWER_LINES, CONTROL_LABELS, THREADS_WORDS } from "../page-words";
 import { publishedNames } from "../projection-fixture";
-import { issueCommentsQuery } from "../useIssueTree";
 import asksThreadBody from "./fixtures/asks-thread.json";
 import commentsInBody from "./fixtures/comments-in.json";
 import commentsInBeforeBody from "./fixtures/comments-in-before.json";
@@ -85,6 +85,14 @@ function newestOf(thread: (typeof COMMENTS)[number]): string {
 const opened = () => document.querySelector("[data-thread-record]");
 const entry = (id: string) =>
   document.querySelector<HTMLElement>(`[data-thread-entry="${id}"]`) ?? undefined;
+/** The ask card a question's record is drawn as (`inbox/AskCard.tsx`, the design's 9.1), once
+ *  the page's read of the issue's asks with their threads has answered. */
+const askCard = (id: string) =>
+  document.querySelector<HTMLElement>(`[data-ask-card="${id}"]`) ?? undefined;
+/** A reply of a question's card as its record draws it there (`ThreadRecord.tsx`'s
+ *  `cardReplyBody`): its words, its own Reply and Edit, and the box or the editor they open. */
+const cardReply = (id: string) =>
+  document.querySelector<HTMLElement>(`[data-thread-reply="${id}"]`) ?? undefined;
 const box = (which: string) =>
   document.querySelector<HTMLElement>(`[data-thread-box="${which}"]`) ?? undefined;
 const replyField = (which: string) =>
@@ -676,11 +684,11 @@ describe("the boxes and the send (R9, R11)", () => {
     const stop = observer.subscribe(() => {});
     const drawn = drawThreads(threadsAt(SETTLED?.id), { client });
     try {
-      await waitFor(() => expect(entry(plannerReply?.id ?? "")).toBeDefined());
+      await waitFor(() => expect(cardReply(plannerReply?.id ?? "")).toBeDefined());
       await waitFor(() => expect(drawn.client.isFetching()).toBe(0));
       const asksBeforeReply = sent.asks;
       await user.click(
-        within(entry(plannerReply?.id ?? "") as HTMLElement).getByRole("button", {
+        within(cardReply(plannerReply?.id ?? "") as HTMLElement).getByRole("button", {
           name: CONTROL_LABELS.reply,
         })
       );
@@ -715,17 +723,17 @@ describe("the boxes and the send (R9, R11)", () => {
         })),
       };
       await user.click(
-        within(entry(readerReply?.id ?? "") as HTMLElement).getByRole("button", {
+        within(cardReply(readerReply?.id ?? "") as HTMLElement).getByRole("button", {
           name: CONTROL_LABELS.edit,
         })
       );
       const field = within(
-        entry(readerReply?.id ?? "") as HTMLElement
+        cardReply(readerReply?.id ?? "") as HTMLElement
       ).getByRole<HTMLTextAreaElement>("textbox", { name: "Edit comment" });
       await user.clear(field);
       await user.paste(saved.body);
       await user.click(
-        within(entry(readerReply?.id ?? "") as HTMLElement).getByRole("button", {
+        within(cardReply(readerReply?.id ?? "") as HTMLElement).getByRole("button", {
           name: "Save",
         })
       );
@@ -750,7 +758,7 @@ describe("the boxes and the send (R9, R11)", () => {
         ).toBeGreaterThan(asksBeforeEdit)
       );
       await waitFor(() => expect(client.isFetching()).toBe(0));
-      await waitFor(() => expect(entry(saved.id)).toHaveTextContent(saved.body));
+      await waitFor(() => expect(cardReply(saved.id)).toHaveTextContent(saved.body));
       expect(client.getQueryData(key)?.[0]).toMatchObject(saved);
     } finally {
       await act(async () => {
@@ -763,6 +771,48 @@ describe("the boxes and the send (R9, R11)", () => {
       edit.mockRestore();
       read.mockRestore();
       client.clear();
+      window.restore();
+    }
+  });
+
+  test("a clarification sent in a question's card reads the issue's ask pages again", async () => {
+    const window = stubWindow(1440);
+    const sent = answerThreads();
+    const user = userEvent.setup();
+    // A clarification is a comment made from its request alone (`askCommentRequest`), which the
+    // route of the issue's comments answers (`answerIssueComments`).
+    const create = answerIssueComments().mockResolvedValue({
+      ...(OPEN_ASK?.thread.replies[0] ?? {}),
+      body: "The ones its session begins.",
+      id: "ask-clarification",
+    } as never);
+    const drawn = drawThreads(threadsAt(OPEN_ASK?.id));
+    try {
+      // The record is the card, so the reader writes in the card's own box and sends with its
+      // Ask back: a clarification reads the ask's owner's lists again
+      // (`inbox/owner-reads.ts`), the Threads list's ask pages among them, so the row of the
+      // record the reader wrote in counts the write.
+      const card = await waitFor(() => {
+        const found = askCard(OPEN_ASK?.id ?? "");
+        expect(found, "the question's record draws no card").toBeTruthy();
+        return found as HTMLElement;
+      });
+      await waitFor(() => expect(drawn.client.isFetching()).toBe(0));
+      const asksBefore = sent.asks;
+      const field = card.querySelector<HTMLTextAreaElement>("[data-ask-answer]");
+      expect(field, "the card draws no answer box").toBeTruthy();
+      await user.click(field as HTMLTextAreaElement);
+      await user.paste("The ones its session begins.");
+      await user.click(within(card).getByRole("button", { name: ASK_FORM_WORDS.ask_back }));
+      await waitFor(() =>
+        expect(
+          sent.asks,
+          "a clarification sent in the card did not read the ask pages again"
+        ).toBeGreaterThan(asksBefore)
+      );
+    } finally {
+      create.mockRestore();
+      drawn.done();
       window.restore();
     }
   });
@@ -858,45 +908,47 @@ describe("the new page's palette (R9, root R42)", () => {
     const drawn = drawThreads(threadsAt(SETTLED?.id));
     try {
       const record = await waitFor(() => {
-        const found = entry(SETTLED?.id ?? "")?.querySelector<HTMLElement>(
+        const found = askCard(SETTLED?.id ?? "")?.querySelector<HTMLElement>(
           `[data-testid="ask-${SETTLED?.id}"]`
         );
         expect(found, "the settled ask draws no record").toBeTruthy();
         return found as HTMLElement;
       });
-      // The answered record is the page's pane grey inside its hairline, where `main`'s palette
-      // draws the success callout (`AskCompletionCard`'s `TONES`).
-      expect(record, "the settled ask draws no record of the new page").toHaveClass(
-        pageHairBorder,
-        pagePaneBg
-      );
+      // The record takes no panel of its own now: it stands on the card's own ground, as the
+      // open body does (CR-2), so its palette is in its words - the page's ink - and it draws
+      // neither `main`'s success callout nor a fill or rule of its own.
       expect(record, "the settled ask draws main's success callout").not.toHaveClass(
         calloutSuccessBg
       );
+      expect(record, "the settled ask draws a panel of its own").not.toHaveClass(
+        pageHairBorder,
+        pagePaneBg
+      );
+      expect(
+        record.querySelector(`[class~="${pageInkText}"]`),
+        "the settled ask draws no words in the page's ink"
+      ).not.toBeNull();
     } finally {
       drawn.done();
       window.restore();
     }
   });
 
-  // The record's ask body offers Decline to answer from its split button's menu, which has no
-  // button of its own on the record; the dialog it opens draws in the page's
-  // palette.
+  // The explicit Decline control and its dialog both use the page's palette.
   test("an open question opened in its record draws Decline to answer's dialog in the new page's palette", async () => {
     const window = stubWindow(1440);
     answerThreads();
     const user = userEvent.setup();
     const drawn = drawThreads(threadsAt(OPEN_ASK?.id));
     try {
-      const more = await waitFor(() =>
-        within(entry(OPEN_ASK?.id ?? "") as HTMLElement).getByRole("button", {
-          name: "More actions",
+      const decline = await waitFor(() =>
+        within(askCard(OPEN_ASK?.id ?? "") as HTMLElement).getByRole("button", {
+          name: ASK_DECLINE_WORDS.decline,
         })
       );
-      await user.click(more);
-      await user.click(
-        await within(document.body).findByRole("menuitem", { name: ASK_DECLINE_WORDS.decline })
-      );
+      expect(decline, "Decline to answer is not the new page's").toHaveClass(pageInkText);
+      expect(decline, "Decline to answer draws main's border").not.toHaveClass(borderDefault);
+      await user.click(decline);
       const dialog = await within(document.body).findByRole("dialog", {
         name: ASK_DECLINE_WORDS.decline,
       });

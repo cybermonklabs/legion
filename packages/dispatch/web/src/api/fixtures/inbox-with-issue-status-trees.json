@@ -1,0 +1,149 @@
+[
+  {
+    "id": "a4152cbe-2cee-4054-b864-2af1311d71ed",
+    "issue_key": null,
+    "artifact_id": "189d10d3-59e7-4e19-91ce-30779d4b8dd6",
+    "block_id": null,
+    "author": {
+      "kind": "session",
+      "id": "session-0123456789abcdef"
+    },
+    "kind": "question",
+    "question": "Which notes stay?",
+    "multiple": false,
+    "urgency": "med",
+    "anchor": null,
+    "state": "open",
+    "opened_event_id": 5,
+    "created_at": "2026-12-08T22:37:50.654444Z",
+    "referenced_by_count": 0,
+    "revision": 1,
+    "edited_at": null,
+    "asked_of": null,
+    "asked_of_by": null,
+    "asked_of_at": null,
+    "waiting_on": "human",
+    "waiting_on_person": "alice",
+    "question_tree": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "Which notes stay?"
+            }
+          ]
+        }
+      ]
+    },
+    "options": [],
+    "answer": null,
+    "document": {
+      "project": "TEST",
+      "slug": "design-notes",
+      "name": "Design notes"
+    },
+    "priority": null,
+    "resolved_priority": null,
+    "priority_from": null,
+    "last_reply": null,
+    "snoozed_until": null,
+    "thread": {
+      "replies": [],
+      "edits": [],
+      "answers": [],
+      "followers": [
+        {
+          "session_id": "session-0123456789abcdef",
+          "since": "2026-12-08T22:37:50.654444Z"
+        }
+      ],
+      "claimant": null,
+      "route": null,
+      "route_status": null,
+      "route_holder": null,
+      "route_status_reason": null
+    }
+  },
+  {
+    "id": "c34fbafa-310b-4043-a80b-9aba8416a13d",
+    "issue_key": "TEST-1",
+    "artifact_id": null,
+    "block_id": null,
+    "author": {
+      "kind": "session",
+      "id": "session-0123456789abcdef"
+    },
+    "kind": "question",
+    "question": "Which approach?",
+    "multiple": false,
+    "urgency": "med",
+    "anchor": null,
+    "state": "open",
+    "opened_event_id": 3,
+    "created_at": "2026-12-08T22:37:50.628671Z",
+    "referenced_by_count": 0,
+    "revision": 1,
+    "edited_at": null,
+    "asked_of": null,
+    "asked_of_by": null,
+    "asked_of_at": null,
+    "waiting_on": "human",
+    "waiting_on_person": "alice",
+    "question_tree": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "Which approach?"
+            }
+          ]
+        }
+      ]
+    },
+    "options": [],
+    "answer": null,
+    "issue": {
+      "key": "TEST-1",
+      "title": "A status on its Inbox row",
+      "assignee": "alice",
+      "status": "triage"
+    },
+    "priority": null,
+    "resolved_priority": null,
+    "priority_from": null,
+    "last_reply": null,
+    "approval_gate": [
+      {
+        "artifact_id": "41ff3702-5ed8-4c77-9fc6-52aed53ac04a",
+        "approval": {
+          "state": "draft",
+          "latest_version": 1,
+          "carries_version": null
+        }
+      }
+    ],
+    "snoozed_until": null,
+    "thread": {
+      "replies": [],
+      "edits": [],
+      "answers": [],
+      "followers": [
+        {
+          "session_id": "session-0123456789abcdef",
+          "since": "2026-12-08T22:37:50.628671Z"
+        }
+      ],
+      "claimant": null,
+      "route": null,
+      "route_status": null,
+      "route_holder": null,
+      "route_status_reason": null
+    }
+  }
+]

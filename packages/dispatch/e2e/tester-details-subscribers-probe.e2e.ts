@@ -1,10 +1,11 @@
 /** @stack real
  *  Another session unsubscribes an agent through the server, the fake Envoy reports the new
  *  subscriber, and the subscribers read answers live. */
+import { CONTROL_LABELS } from "../web/src/features/issue-page/page-words";
 import { setInterests, setLiveSessions } from "./agents";
 import { createIssue, createProject } from "./api";
 import { expectStillOnBody, nextFrames, scrollOffsets } from "./frames";
-import { gotoIssue, marginShell, openDetails, phase } from "./issue-page";
+import { gotoIssue, phase } from "./issue-page";
 import { expect, test } from "./test";
 import { asUser } from "./users";
 
@@ -32,12 +33,19 @@ test("tester probe replacing a subscriber in one live read leaves the lost Unsub
     },
     async (page, seeded) => {
       await gotoIssue(page, `/issues/${seeded.key}`);
-      await openDetails(page);
-      const details = marginShell(page);
-      const subscribers = details.getByRole("button", { exact: true, name: "Subscribers: 1" });
+      // The subscribers moved from Details to the header's "⋯" menu, which reads them only when
+      // it is opened (the design's 11.3 and 11.4): its press stands where Details' opening stood,
+      // and Agents following, which draws the Subscribed agents list under the header's first
+      // line (`HeaderFollowing`), where Details' Subscribers count stood.
+      const header = page.locator("[data-issue-page] header[data-issue-header]");
+      await header.getByRole("button", { exact: true, name: CONTROL_LABELS.issue_actions }).click();
+      const subscribers = header.getByRole("button", {
+        exact: true,
+        name: `${CONTROL_LABELS.agents_following} (1)`,
+      });
       await expect(subscribers).toBeVisible();
       await subscribers.click();
-      const list = details.getByRole("region", { exact: true, name: "Subscribed agents" });
+      const list = header.getByRole("region", { exact: true, name: "Subscribed agents" });
       const firstRow = list.locator("li").filter({ hasText: "Subscriber First" });
       const nextRow = list.locator("li").filter({ hasText: "Subscriber Next" });
       await expect(firstRow).toHaveCount(1);

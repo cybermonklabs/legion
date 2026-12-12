@@ -9,11 +9,11 @@ import {
   pageLineBorder,
   pageMutedText,
 } from "../../theme/shell-classes";
+import { pageChrome } from "../issue/text-marks";
 import { NO_HOVER_PREVIEW_ATTRIBUTE } from "../refs/ref-preview-card";
 import { useDialog, useMediaQuery } from "../shell/useDialog";
 import { ContentsChosen } from "./contents-chosen";
 import { issueAddress } from "./issue-address";
-import { pageChrome } from "./page-structure";
 import { CONTROL_LABELS } from "./page-words";
 import type { SlotProps } from "./slot-props";
 import { ContentsSlot } from "./slots/contents";
@@ -22,9 +22,9 @@ import { ContentsSlot } from "./slots/contents";
  *  it switches with Tailwind's `lg:` at any default font size. */
 export const CONTENTS_PANE_QUERY = "(min-width: 64rem)";
 
-/** The page's inset from the edges of its column, the prototype's: 28 px from the phone's width
- *  up, 14 px below it. The Contents pane takes none, and stands against the rail. */
-export const PAGE_INSET = "px-3.5 md:px-7";
+/** The page's inset from the edges of its column: 32 px from 768 px up, 16 px below it. The
+ *  Contents pane takes none, and stands against the rail. */
+export const PAGE_INSET = "px-4 md:px-8";
 
 /**
  * The Contents pane at the left of the issue page (R14, R8, the
@@ -35,8 +35,11 @@ export const PAGE_INSET = "px-3.5 md:px-7";
  * Outline control opens (`OutlineSheet`).
  *
  * It stands under the band that stays at the top of the screen (`identity-block.ts`'s
- * `--issue-identity-height`), as tall as the window less that band, and scrolls what it holds
- * inside itself.
+ * `--issue-identity-height`) and ends at the window's foot: as tall as the window less that band
+ * and less how far below the band the row it stands in starts (`COLUMNS_DROP_PROPERTY`) - the
+ * properties line, the view row and, below 1280 px, the folded sidebar, until the page scrolls
+ * them away under the band - so it grows to the window less the band as it sticks. It scrolls
+ * what it holds inside itself.
  */
 export function IssueContentsPane(props: SlotProps): ReactNode {
   const paned = useMediaQuery(CONTENTS_PANE_QUERY);
@@ -48,7 +51,7 @@ export function IssueContentsPane(props: SlotProps): ReactNode {
   return (
     <aside
       aria-label={CONTROL_LABELS.contents}
-      className={`sticky top-[var(--issue-identity-height,0px)] flex h-[calc(100dvh-var(--issue-identity-height,0px))] w-[240px] shrink-0 flex-col overflow-y-auto border-r min-[1241px]:w-[260px] ${pageLineBorder} ${pagePaneBg}`}
+      className={`sticky top-[var(--issue-identity-height,0px)] flex h-[calc(100dvh-var(--issue-identity-height,0px)-var(--issue-columns-drop,0px))] w-[240px] shrink-0 flex-col overflow-y-auto border-r min-[1241px]:w-[260px] ${pageLineBorder} ${pagePaneBg}`}
       data-testid="issue-contents"
     >
       <ContentsSlot {...props} />

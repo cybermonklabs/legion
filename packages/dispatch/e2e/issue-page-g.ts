@@ -523,7 +523,8 @@ export async function parentOfRow(page: Page, id: string): Promise<string | null
 }
 
 /** Where the parts of one row stand on the page, in CSS pixels (R1): its bullet, the left edge
- *  of its words and their first line, its tag, its byline and its time, and their colours. */
+ *  of its words and their first line, its tag or a child's key, its byline and its time, and
+ *  their colours. */
 export interface RowLayout {
   readonly author: { readonly color: string; readonly name: string } | null;
   readonly byline: { readonly left: number; readonly top: number } | null;
@@ -534,6 +535,15 @@ export interface RowLayout {
    *  both sides (`NODE_ROW_LAYOUT.foldControl`), and its dot stands where every bullet's does.
    *  A requirement's kind is a statement's in the spec alone, and a block's anywhere else. */
   readonly bullet: { readonly fill: string; readonly kindFill: string; readonly left: number };
+  /** A child issue's own name, which its row draws before its title (`IssueChildren.tsx`'s
+   *  `ChildIssueLead`): the text of each key the row draws (`[data-child-key]`), the box of the
+   *  first key's text, and the box of the title's first character (the words after the unit the
+   *  key stands in). Null on a row of any other kind. */
+  readonly child: {
+    readonly key: { readonly bottom: number; readonly right: number; readonly top: number } | null;
+    readonly keys: readonly string[];
+    readonly title: { readonly left: number; readonly top: number } | null;
+  } | null;
   /** The row's own box: its height, which a one-line row holds to 29 px at 1440 px. */
   readonly height: number;
   readonly context: boolean;
@@ -553,7 +563,8 @@ export interface RowLayout {
   /** Whether the row is a statement: a `requirement` block of the spec. A requirement of any
    *  other document is a block and nothing more (decision 246). */
   readonly statement: boolean;
-  /** The kind's tag: its box, its words, and the shape it draws, by its glyph token. */
+  /** The kind's tag: its box, its words, and the shape it draws, by its glyph token. A child
+   *  issue draws none: its key before its title names it (`child`). */
   readonly tag: {
     readonly glyph: string | null;
     readonly left: number;
@@ -585,6 +596,19 @@ export function rowLayouts(page: Page, spec: string): Promise<RowLayout[]> {
       return value;
     };
     const quiet = computed("color", "page-quiet");
+    // The box of the first character `element` draws: a link's own box takes the padding a touch
+    // screen gives a link inside a line (`.dispatch-inline-link`), which its line does not.
+    const textBox = (element: Element | null | undefined): DOMRect | undefined => {
+      if (element == null) return undefined;
+      const walker = document.createTreeWalker(element, NodeFilter.SHOW_TEXT);
+      for (let node = walker.nextNode(); node !== null; node = walker.nextNode()) {
+        const range = document.createRange();
+        range.selectNodeContents(node);
+        const box = [...range.getClientRects()].find((rect) => rect.width > 0);
+        if (box !== undefined) return box;
+      }
+      return undefined;
+    };
     const KIND: Record<string, string> = {
       ask: "page-question",
       callout: "page-issue",
@@ -640,6 +664,10 @@ export function rowLayouts(page: Page, spec: string): Promise<RowLayout[]> {
         const name = author?.querySelector("[data-author-text], [data-page-chrome]") ?? null;
         const fold = bullet?.matches("button") === true ? bullet : null;
         const card = row.querySelector("[data-node-card]") ?? row;
+        // A child issue's key, and its title: the words after the unit the key stands in.
+        const keys = type === "child_issue" ? [...row.querySelectorAll("[data-child-key]")] : [];
+        const keyBox = textBox(keys[0]);
+        const titleBox = textBox(row.querySelector("[data-child-lead]")?.nextElementSibling);
         return {
           author:
             name === null
@@ -652,6 +680,17 @@ export function rowLayouts(page: Page, spec: string): Promise<RowLayout[]> {
           },
           byline: bylineBox === undefined ? null : { left: bylineBox.left, top: bylineBox.top },
           bylineColor: time === null ? null : getComputedStyle(time).color,
+          child:
+            type !== "child_issue"
+              ? null
+              : {
+                  key:
+                    keyBox === undefined
+                      ? null
+                      : { bottom: keyBox.bottom, right: keyBox.right, top: keyBox.top },
+                  keys: keys.map((key) => (key.textContent ?? "").trim()),
+                  title: titleBox === undefined ? null : { left: titleBox.left, top: titleBox.top },
+                },
           context: row.hasAttribute("data-node-context"),
           fold:
             row.getAttribute("aria-expanded") === null
@@ -703,11 +742,12 @@ const UNTYPED_KINDS: readonly string[] = ["comment", "message"];
  * at one left edge from the node's own bullet, and the reader's own words at a second, inside it,
  * behind their ink rule; nothing stands between a bullet and its words; a node that holds others
  * has its bullet as its fold control; the bullet is its kind's colour; a typed kind draws one tag
- * naming it - a child issue's is its key - with its author and its time after it, in grey, and a
- * turn draws none. A requirement is a statement in the spec alone, with the statement's colour,
- * word and shape; one of any other document is a block, in a block's colour, whose tag says
- * "requirement" and draws no shape (decision 246). At 761 px and above the tag stands at the
- * right end of the words' first line.
+ * naming it, with its author and its time after it, in grey, and a turn draws none. A child
+ * issue draws no tag: it names itself by its key, once, before its title on its words' first
+ * line, at every width (`IssueChildren.tsx`'s `ChildIssueLead`). A requirement is a statement in
+ * the spec alone, with the statement's colour, word and shape; one of any other document is a
+ * block, in a block's colour, whose tag says "requirement" and draws no shape (decision 246). At
+ * 761 px and above the tag stands at the right end of the words' first line.
  */
 export function expectRowLayouts(
   layouts: readonly RowLayout[],
@@ -753,13 +793,30 @@ export function expectRowLayouts(
     }
     if (UNTYPED_KINDS.includes(row.type)) {
       expect(row.tag, `${at} draws a tag, which a turn of the conversation has none of`).toBeNull();
+    } else if (row.type === "child_issue") {
+      // A child issue names itself by its key, once: before its title, on its words' first line,
+      // with its status mark and its status word (`IssueChildren.tsx`'s `ChildIssueLead`; the
+      // design's Part 5, 21.2 rule 5; the triage's item 54). Its margin draws no tag: the key
+      // stood there as the row's tag, at the right end of that line from 761 px, before.
+      expect(row.tag, `${at} draws a tag in its margin beside the key before its title`).toBeNull();
+      expect(row.child?.keys, `${at} does not name its key once`).toEqual([row.id]);
+      const key = row.child?.key ?? null;
+      const title = row.child?.title ?? null;
+      expect(
+        key !== null && Math.abs(key.top - row.line.top) < 4,
+        `${at} draws its key at ${key?.top} px, off its words' first line at ${row.line.top} px`
+      ).toBe(true);
+      expect(
+        key !== null &&
+          title !== null &&
+          (key.right <= title.left + 1 || title.top >= key.bottom - 1),
+        `${at} draws its key, ending at ${key?.right} px, after its title, which starts at ${title?.left} px`
+      ).toBe(true);
     } else {
       expect(row.tag?.text, `${at} does not name its kind on one tag`).toBe(
-        row.type === "child_issue"
-          ? row.id
-          : row.type === "requirement" && !row.statement
-            ? BLOCK_TYPE_NAMES.requirement
-            : NODE_TYPE_NAMES[row.type as NodeType]
+        row.type === "requirement" && !row.statement
+          ? BLOCK_TYPE_NAMES.requirement
+          : NODE_TYPE_NAMES[row.type as NodeType]
       );
       if (row.type === "requirement") {
         expect(
@@ -881,10 +938,14 @@ export function rowGroups(page: Page): Promise<RowGroup[]> {
           ink,
           links: [...(words?.querySelectorAll("a[href]") ?? [])]
             // The node's own words and a child's facts, not its chips - at the end of the words
-            // or in place (`data-row-chip`) - which are links of the muted grey.
+            // or in place (`data-row-chip`) - which are links of the muted grey, and not a child's
+            // key, its own name in its kind's colour before its title (`ChildIssueLead`), which
+            // `expectRowLayouts` reads: it stood in the margin as the row's tag before.
             .filter(
               (link) =>
-                link.closest("[data-node-trail]") === null && !link.hasAttribute("data-row-chip")
+                link.closest("[data-node-trail]") === null &&
+                !link.hasAttribute("data-row-chip") &&
+                !link.hasAttribute("data-child-key")
             )
             .map((link) => ({
               color: getComputedStyle(link).color,

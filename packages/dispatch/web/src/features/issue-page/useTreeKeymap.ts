@@ -1,15 +1,18 @@
 import { type RefObject, useEffect, useRef } from "react";
 
 import { KEPT_SCROLLER } from "../../components/scroll-box-names";
+import { outsideAskCard } from "../inbox/ask-card";
 import { type KeyBinding, useKeymap } from "../shell/keymap";
 import { focusOnDocument } from "../shell/roving";
 import { quotableSelection } from "../threads/quote-reply";
 import { type RowAction, rowActionSelector } from "./DecisionActions";
 import { bringOnScreen } from "./identity-block";
 import type { TreeNode } from "./issue-tree";
-import { type OutlineWriter, replyItemOf, takesAnswer } from "./outline-writer";
+import { replyItemOf, takesAnswer } from "./outline-writer";
+import type { OutlineWriter } from "./outline-writer-context";
 import { KEY_REPORTS } from "./page-structure";
 import { CONTROL_LABELS } from "./page-words";
+import { focusedRowOptions } from "./row-options";
 import { type DrawnRow, pathTo } from "./tree-fold";
 import { decisionBehind, nextQuestion, rowKeyOf } from "./tree-keys";
 
@@ -234,10 +237,15 @@ export function useTreeKeymap(tree: TreeKeyboard): void {
     rows: tree.rows.filter((row): row is NodeRow => row.kind === "node"),
   });
   /** Which row the reader is on, or -1 when the focus is not on one. A control inside a row
-   *  answers with that row: the keys that move the reader are hers wherever she stands in it. */
+   *  answers with that row: the keys that move the reader are hers wherever she stands in it.
+   *  An ask's own card, which a question's row draws (`AskRowCard.tsx`), is the one thing in a
+   *  row that answers with no row: its options and its actions take single keys of their own,
+   *  and a page whose keys write something says for itself that they are not pressed inside a
+   *  card (`inbox/ask-card.ts`). */
   const at = (elements: readonly HTMLElement[]): number => {
     const active = document.activeElement;
-    return active === null ? -1 : elements.findIndex((row) => row.contains(active));
+    if (active === null || !outsideAskCard()) return -1;
+    return elements.findIndex((row) => row.contains(active));
   };
   /** Which row holds the focus itself, or -1 when a control inside one holds it instead: the
    *  row is the reader's place in the tree, and a control in it - a chip, Keep, Change, the
@@ -246,7 +254,7 @@ export function useTreeKeymap(tree: TreeKeyboard): void {
     elements.indexOf(document.activeElement as HTMLElement);
   const inTheTree = (): boolean => {
     const active = document.activeElement;
-    return active !== null && tree.container.current?.contains(active) === true;
+    return active !== null && outsideAskCard() && tree.container.current?.contains(active) === true;
   };
   /** Whether the reader is reading: on the page itself, or on a row of the tree. A key that
    *  moves the tree is not taken from a control somewhere else on the page. */
@@ -284,17 +292,17 @@ export function useTreeKeymap(tree: TreeKeyboard): void {
     );
     return [...chips, ...rest.filter((link) => !chips.includes(link)), ...controls];
   };
-  /** Moves to the row `index`, clamped to the tree's ends (`moveToRow`), and clears whatever a
-   *  key reported. Where that row is the one holding the focus itself, the key that asked for it
-   *  stands at the tree's end and moved nowhere: it says `atTheEnd` at the row instead, and the
-   *  row is still brought on screen. */
-  const moveTo = (index: number, atTheEnd?: string): void => {
+  /** Moves to the row `index`, clamped to the tree's ends (`moveToRow`), focused with `options`,
+   *  and clears whatever a key reported. Where that row is the one holding the focus itself, the
+   *  key that asked for it stands at the tree's end and moved nowhere: it says `atTheEnd` at the
+   *  row instead, and the row is still brought on screen. */
+  const moveTo = (index: number, atTheEnd?: string, options?: FocusOptions): void => {
     const { elements } = drawn();
     if (elements.length === 0) return;
     const target = elements[Math.min(Math.max(index, 0), elements.length - 1)];
     if (target === undefined) return;
     tree.onReport(atTheEnd !== undefined && target === document.activeElement ? atTheEnd : "");
-    moveToRow(target);
+    moveToRow(target, options);
   };
   /** Takes the reader to `id`, unfolding whatever stands between them and it. */
   const goTo = (id: string): void => {
@@ -348,7 +356,12 @@ export function useTreeKeymap(tree: TreeKeyboard): void {
       keys: "End",
       label: "Move to the last row",
       palette: false,
-      run: () => moveTo(END, KEY_REPORTS.last_row),
+      // End focuses the last row with no scroll of the browser's own, and the row places itself
+      // as it takes the focus (`useRowOnScreen`): just above the box at the foot of the screen
+      // (R1). The browser's own scroll can stop with the row in the middle of the screen where
+      // the page goes on past the column - at 760 px and below the sidebar follows it - which
+      // leaves the box resting at the column's end, above the screen's foot.
+      run: () => moveTo(END, KEY_REPORTS.last_row, { preventScroll: true }),
       when: () => inTheTree() && !scrollsABlock(),
     },
     {
@@ -631,6 +644,21 @@ export function useTreeKeymap(tree: TreeKeyboard): void {
         const node = focusedRow()?.node;
         return tree.writer !== undefined && node !== undefined && takesAnswer(node);
       },
+    },
+    {
+      // The focused question's own options, picked by the number the row draws them in, as the
+      // Inbox's list picks the options of the ask it has in hand (`inbox/Inbox.tsx`'s `option`).
+      // The key presses the control the row draws, so a pick by key is the pick a press makes
+      // (`NodeRow.tsx`'s `NodeOptions`), and the answer the writer holds carries it into the
+      // card that Answer opens and that sends it (`AskRowCard.tsx`). The issue's priority leaves
+      // `1` to `3` to the question while the reader stands on one (`row-options.ts`).
+      // It ticks the option where it stands and the focus stays on the row, as Answer does.
+      effect: "moves nothing",
+      id: "tree-option",
+      keys: ["1", "2", "3", "4", "5", "6", "7", "8", "9"],
+      label: "Pick option 1–9 of the focused question",
+      run: (event) => focusedRowOptions()[Number(event.key) - 1]?.click(),
+      when: () => focusedRowOptions().length > 0,
     },
     {
       // It moves no focus, but draws rows above the focused row and scrolls that row back on

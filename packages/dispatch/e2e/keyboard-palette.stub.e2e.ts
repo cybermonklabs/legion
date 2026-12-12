@@ -250,9 +250,12 @@ inboxTest(
     await expect(open).toHaveCount(1);
 
     // And it runs against that row, not against the palette input that has focus while it is
-    // shown: `o` on the row goes to the ask, so the palette row must go to the same place.
+    // shown: `o` on the row goes where the card's "⋯" Open page goes, so the palette row must go
+    // to the same place. For a question in no document that is its issue's page, no longer the
+    // ask's own address (the design's Part 2, 9.2: the frame's "⋯" menu holds Open page;
+    // `openPagePath`), as `header-ask-card.e2e.ts`'s `o at 1440` reads it.
     await input.press("Enter");
-    await expect(page).toHaveURL(new RegExp(`/issues/${scene.issue}/asks/`));
+    await expect(page).toHaveURL(new RegExp(`/issues/${scene.issue}(/|\\?|$)`));
   }
 );
 

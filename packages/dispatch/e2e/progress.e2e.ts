@@ -1,6 +1,7 @@
 /** @stack real it asserts the progress the server computes over an issue's children before it opens
  *  a page */
 import { createIssue, createProject, getIssue, listIssues, patchIssue } from "./api";
+import { openIssueDetails } from "./issue-details";
 import { navigateInApp } from "./sends";
 import { expect, test } from "./test";
 import { asUser } from "./users";
@@ -47,16 +48,26 @@ test("an issue shows its spec's task list and its children counted, on its page,
     };
 
     await page.goto(`/issues/${root.key}`);
-    await expect(page.getByTestId("issue-progress-tasks")).toHaveText("2/4 tasks");
-    await expect(page.getByTestId("issue-progress-children")).toHaveText("1/2 children");
+    const sidebar = await openIssueDetails(page);
+    await expect(sidebar.locator('[data-sidebar-row="Checklist"] [data-sidebar-tasks]')).toHaveText(
+      "2 of 4 items"
+    );
+    await expect(
+      sidebar.locator('[data-sidebar-row="Children"] [data-sidebar-children]')
+    ).toHaveText("1 of 2 done");
     await shot("issue");
 
     await navigateInApp(page, `/issues/${plain.key}`);
     await expect(
       page.getByTestId("issue-header").getByRole("heading", { level: 1, name: "Plain" })
     ).toBeVisible();
-    await expect(page.getByTestId("issue-progress-tasks")).toHaveCount(0);
-    await expect(page.getByTestId("issue-progress-children")).toHaveCount(0);
+    const plainSidebar = await openIssueDetails(page);
+    await expect(
+      plainSidebar.locator('[data-sidebar-row="Checklist"] [data-sidebar-tasks]')
+    ).toHaveCount(0);
+    await expect(
+      plainSidebar.locator('[data-sidebar-row="Children"] [data-sidebar-children]')
+    ).toHaveCount(0);
 
     await navigateInApp(page, "/projects/CORE/issues");
     const rootRow = page.getByRole("row", { name: `${root.key} Tracked work`, exact: true });

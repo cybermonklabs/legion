@@ -5,7 +5,6 @@ import { MemoryRouter } from "react-router-dom";
 
 import { api } from "../../api/client";
 import type {
-  AskRead,
   AskWithTrees,
   CommentRead,
   CommentWithTrees,
@@ -162,22 +161,29 @@ test("a message thread draws its root and the unread write, and links the messag
   }
 });
 
-test("an ask thread draws the ask body and the unread reply, and links the ask", async () => {
+test("an ask thread draws the one ask card, seeded from the issue's asks, with the unread reply and the way to its page", async () => {
   const ask = { ...asksOpenBody[0], issue_key: KEY } as unknown as AskWithTrees;
-  const read = {
-    ask,
-    replies: [comment("r-new", "Which thread do you mean?", AFTER, PLANNER)],
-  } as unknown as AskRead;
-  const getAsk = spyOn(api, "getAsk").mockResolvedValue(read);
-  spies.push(getAsk);
+  // The list draws an ask row as the one ask card (`issue-page/AskRowCard`), which reads no
+  // thread of its own: the issue's one asks read, with each ask's thread, seeds it.
+  const listIssueAskThreads = spyOn(api, "listIssueAskThreads").mockResolvedValue([
+    {
+      ...ask,
+      thread: { replies: [comment("r-new", "Which thread do you mean?", AFTER, PLANNER)] },
+    },
+  ] as never);
+  const getAsk = spyOn(api, "getAsk");
+  spies.push(listIssueAskThreads, getAsk);
   const view = draw(row("ask", ask.id));
   try {
     await screen.findByText("Which thread do you mean?");
+    expect(view.container.querySelector(`[data-ask-card="${ask.id}"]`)).not.toBeNull();
     expect(view.container.querySelector("[data-ask-body]")).not.toBeNull();
-    expect(
-      screen.getByRole("link", { name: DASHBOARD_WORDS.thread_link }).getAttribute("href")
-    ).toBe(`/issues/${KEY}/asks/${ask.id}`);
-    expect(getAsk).toHaveBeenCalledTimes(1);
+    // Open page, in the card's own "⋯", is the way to the ask's page the item's link was.
+    expect(view.container.querySelector("[data-inbox-owner]")?.getAttribute("href")).toBe(
+      `/issues/${KEY}/asks/${ask.id}`
+    );
+    expect(listIssueAskThreads).toHaveBeenCalledTimes(1);
+    expect(getAsk).not.toHaveBeenCalled();
   } finally {
     view.unmount();
   }

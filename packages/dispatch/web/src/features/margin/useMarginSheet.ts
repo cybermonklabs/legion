@@ -745,6 +745,7 @@ export function useMarginSheet(
 
   useMarginListeners({
     composer: shownComposer,
+    drawer: drawer !== undefined,
     focus,
     margin: marginRef,
     onSelectCard,
@@ -825,6 +826,7 @@ export function useMarginSheet(
       expandedThreadKey,
       editingCommentId,
       savingCommentEditId,
+      focus,
       hoveredItemId,
       hoveredMarkId,
       landedCard,

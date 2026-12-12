@@ -161,18 +161,31 @@ export function namedByR8(seed: DashboardSeed, method: string, sent: URL): boole
     case `${issue}/summary`:
       return query === "";
     case `${issue}/asks`:
-      return query === "state=open";
+      // Dashboard draws the ask card on every question and approval it lists (the design's
+      // Part 2, 9.2), and the card's body is the question's own thread: one read of the
+      // issue's questions with their threads for the whole list, not one per card
+      // (`issue-page/AskRowCard.tsx`).
+      return query === "state=open" || query === "state=all&thread=1";
     case "/api/v1/me/replies":
       return query === `issue=${seed.key}&state=unread`;
     case `${issue}/comments`:
       return query === `artifact=${seed.decisionsDocumentId}`;
     case "/api/v1/reference-targets":
       return true;
+    case `${issue}/subscribers`:
+      // The card's "Reaches N" says how many sessions an answer reaches, read of the issue the
+      // asks are on (`inbox/AskRecipients.tsx`): one read for the whole list, since every card
+      // on the page is on this issue (the design's Part 2, 9.2 row 10c).
+      return query === "";
     case `${issue}/tree`:
       return seed.holds.treeRead;
   }
   const own = /^\/api\/v1\/(?:comments|issues\/[^/]+\/messages)\/([^/]+)$/.exec(sent.pathname);
   if (own !== null) return threads.includes(own[1] ?? "");
+  // The first document an approval request covers, whose chip the card's approval state draws -
+  // "Awaiting approval", "Approved v1 · changed since" (the design's Part 2, 9.6 row 2;
+  // `issue-page/AskRowCard.tsx`'s `useRequestArtifact`), read under the document page's own key.
+  if (/^\/api\/v1\/artifacts\/[^/]+$/.test(sent.pathname)) return true;
   return new RegExp(`^${literal(issue)}/artifacts/[^/]+/versions/\\d+$`).test(sent.pathname);
 }
 

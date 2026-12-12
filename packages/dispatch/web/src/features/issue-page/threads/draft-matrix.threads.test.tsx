@@ -2,7 +2,9 @@
  * The draft matrix, Threads' opened record (dispatch://INFRA-5704, decision 506). A draft lives
  * at its box's own address: a reply box's under the entry it answers, the box at the foot's under
  * the record, an edit's under its comment. A box drawn for another entry or record does not
- * inherit it, and the box drawn again at its address shows it.
+ * inherit it, and the box drawn again at its address shows it. A question's record is its ask
+ * card, whose replies carry the record's own Reply (`ThreadRecord.tsx`'s `cardReplyBody`), so the
+ * first move holds for a reply box under a question's reply as for one under a comment.
  *
  * | Move                                                      | reply box | foot box | edit  |
  * | --------------------------------------------------------- | --------- | -------- | ----- |
@@ -50,14 +52,21 @@ const TEXT = COMMENTS.find((row) => row.comment.body.startsWith("Is a tie broken
 const REMARK_ID = REMARK?.comment.id ?? "";
 const TEXT_ID = TEXT?.comment.id ?? "";
 const REPLY_ID = REMARK?.replies?.[0]?.id ?? "";
-/** The settled question with replies. */
+/** The settled question with replies, whose record is the ask card, and its first two replies. */
 const SETTLED = asksThreadBody.threads.find((row) => row.question.startsWith("Does the list keep"));
-const SETTLED_ID = SETTLED?.id ?? "";
-const SETTLED_REPLY_ID = SETTLED?.thread?.replies?.[0]?.id ?? "";
+const SETTLED_FIRST = SETTLED?.thread.replies[0]?.id ?? "";
+const SETTLED_SECOND = SETTLED?.thread.replies[1]?.id ?? "";
 
 const entry = (id: string) => {
   const found = document.querySelector<HTMLElement>(`[data-thread-entry="${id}"]`);
   if (found === null) throw new Error(`The record draws no entry ${id}.`);
+  return found;
+};
+/** A reply of the question's card as the record draws it there, with its own Reply and the box
+ *  that Reply opens (`ThreadRecord.tsx`'s `cardReplyBody`). */
+const cardReply = (id: string) => {
+  const found = document.querySelector<HTMLElement>(`[data-thread-reply="${id}"]`);
+  if (found === null) throw new Error(`The question's card draws no reply ${id}.`);
   return found;
 };
 const boxOf = (which: string) =>
@@ -89,31 +98,48 @@ beforeAll(async () => {
   await warmMarkdownRenderer();
 });
 
-for (const kind of ["comment", "ask"] as const) {
-  test(`${HOST} · a reply box goes for another entry's, then opens again · ${kind} · typed`, async () => {
-    const window = stubWindow(1440);
-    answerThreads();
-    const user = userEvent.setup();
-    const [record, first, second] =
-      kind === "comment"
-        ? [REMARK_ID, REMARK_ID, REPLY_ID]
-        : [SETTLED_ID, SETTLED_ID, SETTLED_REPLY_ID];
-    const drawn = drawThreads(threadsAt(record));
-    try {
-      await opened(record);
-      await press(user, first, CONTROL_LABELS.reply);
-      await write(user, field(first));
-      await press(user, second, CONTROL_LABELS.reply);
-      expect(boxOf(first)).toBeUndefined();
-      expect(field(second).value).toBe("");
-      await press(user, first, CONTROL_LABELS.reply);
-      expect(field(first).value).toBe(BODY);
-    } finally {
-      drawn.done();
-      window.restore();
-    }
-  });
-}
+// A comment thread's entries and a question's replies each open a reply box of their own.
+test(`${HOST} · a reply box goes for another entry's, then opens again · comment · typed`, async () => {
+  const window = stubWindow(1440);
+  answerThreads();
+  const user = userEvent.setup();
+  const drawn = drawThreads(threadsAt(REMARK_ID));
+  try {
+    await opened(REMARK_ID);
+    await press(user, REMARK_ID, CONTROL_LABELS.reply);
+    await write(user, field(REMARK_ID));
+    await press(user, REPLY_ID, CONTROL_LABELS.reply);
+    expect(boxOf(REMARK_ID)).toBeUndefined();
+    expect(field(REPLY_ID).value).toBe("");
+    await press(user, REMARK_ID, CONTROL_LABELS.reply);
+    expect(field(REMARK_ID).value).toBe(BODY);
+  } finally {
+    drawn.done();
+    window.restore();
+  }
+});
+
+test(`${HOST} · a reply box goes for another entry's, then opens again · question · typed`, async () => {
+  const window = stubWindow(1440);
+  answerThreads();
+  const user = userEvent.setup();
+  const drawn = drawThreads(threadsAt(SETTLED?.id));
+  const reply = (id: string) =>
+    user.click(within(cardReply(id)).getByRole("button", { name: CONTROL_LABELS.reply }));
+  try {
+    await waitFor(() => cardReply(SETTLED_SECOND));
+    await reply(SETTLED_FIRST);
+    await write(user, field(SETTLED_FIRST));
+    await reply(SETTLED_SECOND);
+    expect(boxOf(SETTLED_FIRST)).toBeUndefined();
+    expect(field(SETTLED_SECOND).value).toBe("");
+    await reply(SETTLED_FIRST);
+    expect(field(SETTLED_FIRST).value).toBe(BODY);
+  } finally {
+    drawn.done();
+    window.restore();
+  }
+});
 
 test(`${HOST} · the reader leaves a reply box, then opens it again · typed`, async () => {
   const window = stubWindow(1440);

@@ -8,11 +8,11 @@ import { pageFocusedRow, pageRowHoverBg } from "../../../theme/classes";
 import { focusVisibleRing, pageInkText, pageMutedText } from "../../../theme/shell-classes";
 import { plainDelivery } from "../../conversation/delivery";
 import { useAgents } from "../../conversation/useAgents";
+import { authorText, pageChrome } from "../../issue/text-marks";
 import { useAgentText } from "../../refs/AgentName";
 import { type MentionOption, mentionOptions, stoppedRoleOptions } from "../../refs/party-options";
 import { DetailAndSeen } from "../../refs/RefPickerList";
 import { EVENT_FRESH } from "../../refs/reference-target";
-import { authorText, pageChrome } from "../page-structure";
 import { THREADS_WORDS } from "../page-words";
 import { MessageBox } from "./MessageBox";
 

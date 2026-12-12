@@ -154,6 +154,12 @@ function StepState({
         artifact={document}
         keepActionsTogether={actionsTogether}
         layout="contents"
+        // The chip says the state and nothing more: this list names each document itself, by
+        // the step's own label and, inside `NoTooltips`, the link to the version its approval
+        // speaks for, so the words of the request's other documents inside the pill made a
+        // sentence of it and wrapped it over two centred lines (the design's Part 5, 22.4
+        // fault 17 and 21.2 rules 4 and 8; the triage's item 39).
+        scope={false}
         showActions={
           actions &&
           (actionsOn === undefined
@@ -220,16 +226,43 @@ function StepReason({ entry }: { entry: StepEntry }): ReactNode {
         <>
           {" · "}
           {/* Inside `NoTooltips` the reason is a value: it carries the author's mark and breaks
-              anywhere, on a wrapper, since the renderer takes no class. */}
+              anywhere, on a wrapper, since the renderer takes no class. The wrapper is the
+              node's words, so a link the renderer draws for a reference in the reason takes the
+              words' own ink rather than the app's link blue (`styles.css`,
+              `[data-node-words] .dispatch-markdown`; part G's R4, ruling 5). */}
           {page === null ? (
             reasonBody
           ) : (
-            <span className={VALUE_WRAPS} {...page.authorText}>
+            <span className={VALUE_WRAPS} data-node-words="" {...page.authorText}>
               {reasonBody}
             </span>
           )}
         </>
       )}
+    </p>
+  );
+}
+
+/**
+ * The sentence under a gated step whose approval the tree's design gate waits on (the design's
+ * 11.2, Review; step 9's review, fix 13): the gate holds the tree on this step (`entry.holds`,
+ * the issue read's `design_gates`) and its document is not approved - never requested, awaiting,
+ * sent back, or approved and changed since, which the approval's `stale` state says. An approved
+ * step says who approved it and nothing more, so no two lines of the group say opposite things
+ * (the design's 22.9, round 4's fault 2).
+ */
+function StepWait({ entry }: { entry: StepEntry }): ReactNode {
+  const page = usePageWords();
+  if (entry.holds !== true || entry.document?.approval?.state === "approved") {
+    return null;
+  }
+  return (
+    <p
+      className={`w-full min-w-0 text-xs [overflow-wrap:anywhere] ${page === null ? textSecondaryOnSurface : pageMutedText}`}
+      data-approval-step-waits={entry.step}
+      {...page?.pageChrome}
+    >
+      {page?.STATE_LINES.tree_waits ?? "The tree waits on its approval."}
     </p>
   );
 }
@@ -293,6 +326,9 @@ export function ApprovalSteps({
 }): ReactNode {
   const page = usePageWords();
   const contents = layout === "contents";
+  // Whether an entry's chip and its actions stand inline beside its label, or in a box of their
+  // own on the label column's grid.
+  const inline = contents || size === "compact";
   return (
     // The list takes the header row's full width and wraps within itself: three steps, their
     // chips and the two actions never fit a phone's line, and a row that cannot wrap scrolls
@@ -306,21 +342,16 @@ export function ApprovalSteps({
             ? "contents"
             : size === "compact"
               ? "flex min-w-0 flex-wrap items-center gap-x-4 gap-y-1"
-              : "flex w-full min-w-0 flex-wrap items-center gap-x-4 gap-y-2"
+              : // One step to a line, so each step's chip and its actions begin on the one
+                // column the label column sets, where a wrapping row of entries stair-stepped
+                // every chip to a different place (the design's Part 5, 21.2 rule 6 and 22.6
+                // fault 7; the triage's item 40).
+                "flex w-full min-w-0 flex-col gap-y-2"
         }
         data-testid={testId}
       >
-        {entries.map((entry) => (
-          <li
-            className={contents ? "contents" : "flex min-w-0 flex-wrap items-center gap-2"}
-            data-approval-step={entry.step}
-            key={entry.step}
-          >
-            <span
-              className={`text-xs font-medium ${page === null ? textMutedOnSurface : pageMutedText}`}
-            >
-              {entry.label}
-            </span>
+        {entries.map((entry) => {
+          const state = (
             <StepState
               actions={actions}
               actionsOn={actionsOn}
@@ -330,10 +361,44 @@ export function ApprovalSteps({
               size={size}
               versions={versions}
             />
-          </li>
-        ))}
+          );
+          return (
+            <li
+              className={
+                contents
+                  ? "contents"
+                  : size === "compact"
+                    ? "flex min-w-0 flex-wrap items-center gap-2"
+                    : "grid min-w-0 grid-cols-[5.5rem_minmax(0,1fr)] items-start gap-x-2 gap-y-1"
+              }
+              data-approval-step={entry.step}
+              key={entry.step}
+            >
+              <span
+                // On its own line the label's line box is the chip's own height, so the two read
+                // as one line and the label's room is no padding off the spacing scale (the
+                // design's Part 5, 21.2 rules 2 and 6).
+                className={`text-xs font-medium ${inline ? "" : "leading-7 max-md:leading-9 "}${page === null ? textMutedOnSurface : pageMutedText}`}
+              >
+                {entry.label}
+              </span>
+              {inline ? (
+                state
+              ) : (
+                // The chip, the version it speaks for and the two actions stand in the value's
+                // own box, which begins on the one column the label column sets and wraps within
+                // itself, so the actions fall under the chip where the column is too narrow for
+                // both. Each action is its own item there, as on `main`.
+                <span className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">{state}</span>
+              )}
+            </li>
+          );
+        })}
       </ul>
       {reasons ? entries.map((entry) => <StepReason entry={entry} key={entry.step} />) : null}
+      {/* What the tree waits on, under the steps, where the list has room for its lines: the
+          sidebar's Review group and Details draw them, the header's one line does not. */}
+      {reasons ? entries.map((entry) => <StepWait entry={entry} key={entry.step} />) : null}
     </div>
   );
 }

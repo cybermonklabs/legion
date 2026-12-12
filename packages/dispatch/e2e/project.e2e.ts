@@ -23,7 +23,6 @@ import {
   pagePicker,
   readAnsweredSince,
   refuseIssuePatches,
-  revealPagePicker,
   savesEnded,
   stopTrying,
   storedValues,
@@ -374,9 +373,8 @@ test("picker keeps a pick on screen: the repository on the issue page, over a re
     const reads = logReads(page, detailRead(issue.key));
     const picker = pagePicker(page, `Repository of ${issue.key}`);
     await page.goto(`/issues/${issue.key}`);
-    // The repository is in `main` on the issue page with the sidebar, and in Details on that of
-    // dispatch://INFRA-1196, which the reader opens to reach it.
-    await revealPagePicker(page, `Repository of ${issue.key}`);
+    // Both issue pages draw the repository picker in the sidebar.
+    await expect(picker).toBeVisible();
     await expect(picker).toHaveAccessibleName(`Repository of ${issue.key} acme/widgets`);
 
     // The list suggests Inherit, the project's default and the issue's own repository alone, so
