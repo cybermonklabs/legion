@@ -69,7 +69,10 @@
       "if": {
         "properties": {
           "status": { "enum": ["complete", "cut_short", "incomplete"] },
-          "execution": { "properties": { "executor": { "const": "load" } }, "required": ["executor"] }
+          "execution": {
+            "properties": { "executor": { "const": "load" } },
+            "required": ["executor"]
+          }
         },
         "required": ["status", "execution"]
       },
@@ -185,14 +188,32 @@
       "type": "object",
       "required": ["parts", "count"],
       "properties": {
-        "parts": { "type": "array", "uniqueItems": true, "items": { "type": "string", "pattern": "^events-[0-9]+\\.jsonl$" } },
+        "parts": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": { "type": "string", "pattern": "^events-[0-9]+\\.jsonl$" }
+        },
         "count": { "$ref": "#/$defs/count" }
       }
     },
     "request_answer": {
       "$comment": "One individual answer: the workload's HTTP transport's, including HTTP refusals and transport failures, or one native publish's outcome. A profile message's native observation starts before workloadRaw encodes its envelope and ends when js.Publish returns; R4 publish_ack uses that same duration for successful offered publishes alone. Other JetStream observations time the publish call alone; core observations time the publish and its connection's flush. All completion timestamps are captured before recording, spill I/O or upload. Only non-secret target identifiers are retained, never a body, payload, endpoint or authorization. Completion time selects preparation, ramp, steady or settle; only this step's [ramp_end_at, ended_at) completions contribute to answers. Unscoped preparation probes use null phase/step and outside_phase. transport is absent from rows captured before it was written; such a row is an HTTP answer. A native publish (nats_jetstream, nats_core) is request_kind publish with its subject and null HTTP targets. Its status is its own transport's outcome, never an HTTP status: pub_ack is JetStream's acknowledgement that a stream stored the message, with that stream_seq; flushed is the server's answer to the core publish's connection flush after it, which acknowledges no storage; publish_error is any error of either. One native row is one outer publish call, whose SDK retries it includes.",
       "type": "object",
-      "required": ["request_id", "started_at", "answered_at", "request_kind", "status", "answer_ms", "phase", "step", "window", "session_id", "topic", "route", "delivery_id"],
+      "required": [
+        "request_id",
+        "started_at",
+        "answered_at",
+        "request_kind",
+        "status",
+        "answer_ms",
+        "phase",
+        "step",
+        "window",
+        "session_id",
+        "topic",
+        "route",
+        "delivery_id"
+      ],
       "properties": {
         "request_id": { "type": "integer", "minimum": 1 },
         "started_at": { "$ref": "#/$defs/time" },
@@ -213,7 +234,10 @@
       },
       "allOf": [
         {
-          "if": { "required": ["transport"], "properties": { "transport": { "enum": ["nats_jetstream", "nats_core"] } } },
+          "if": {
+            "required": ["transport"],
+            "properties": { "transport": { "enum": ["nats_jetstream", "nats_core"] } }
+          },
           "then": {
             "required": ["subject"],
             "properties": {
@@ -224,26 +248,57 @@
               "delivery_id": { "type": "null" }
             }
           },
-          "else": { "properties": { "status": { "pattern": "^([1-5][0-9][0-9]|transport_error)$" }, "subject": false, "stream_seq": false } }
-        },
-        {
-          "if": { "required": ["transport"], "properties": { "transport": { "const": "nats_jetstream" } } },
-          "then": {
-            "if": { "properties": { "status": { "const": "pub_ack" } } },
-            "then": { "required": ["stream_seq"] },
-            "else": { "properties": { "status": { "const": "publish_error" }, "stream_seq": false } }
+          "else": {
+            "properties": {
+              "status": { "pattern": "^([1-5][0-9][0-9]|transport_error)$" },
+              "subject": false,
+              "stream_seq": false
+            }
           }
         },
         {
-          "if": { "required": ["transport"], "properties": { "transport": { "const": "nats_core" } } },
-          "then": { "properties": { "status": { "enum": ["flushed", "publish_error"] }, "stream_seq": false } }
+          "if": {
+            "required": ["transport"],
+            "properties": { "transport": { "const": "nats_jetstream" } }
+          },
+          "then": {
+            "if": { "properties": { "status": { "const": "pub_ack" } } },
+            "then": { "required": ["stream_seq"] },
+            "else": {
+              "properties": { "status": { "const": "publish_error" }, "stream_seq": false }
+            }
+          }
+        },
+        {
+          "if": {
+            "required": ["transport"],
+            "properties": { "transport": { "const": "nats_core" } }
+          },
+          "then": {
+            "properties": {
+              "status": { "enum": ["flushed", "publish_error"] },
+              "stream_seq": false
+            }
+          }
         }
       ]
     },
     "session_timing": {
       "$comment": "One acted-on session, including a missing observation as null observed_at/ms rather than zero or omission. A known origin_at remains present; it is null if the kill itself did not occur. current_again uses the reconnect event's started_at and its first successful registration at the assigned listener within the settle bound. next_delivery uses the actual killed_at and the session's FIRST frame received at or after it, through step end, not the storage time or only the post-move stored subset. listener_instance is a harness assignment, never a process inferred from a reply inbox.",
       "type": "object",
-      "required": ["session_id", "listener_instance", "event_started_at", "phase", "step", "origin_at", "observed_at", "observed_through_at", "ms", "stream_seq", "stored_at"],
+      "required": [
+        "session_id",
+        "listener_instance",
+        "event_started_at",
+        "phase",
+        "step",
+        "origin_at",
+        "observed_at",
+        "observed_through_at",
+        "ms",
+        "stream_seq",
+        "stored_at"
+      ],
       "properties": {
         "session_id": { "type": "string", "minLength": 1 },
         "listener_instance": { "type": "string" },
@@ -261,7 +316,16 @@
     "webhook_delivery": {
       "$comment": "A corpus replay's existing delivery observation. Additional request_id, phase, step, window, started_at, answered_at and request_kind identify its phase timing sample; these are optional for old captured lines. It is not also written as request_answer. A null status is a transport failure. It is always an HTTP delivery: it names no native transport, subject or stream_seq.",
       "type": "object",
-      "required": ["index", "route", "event", "delivery_id", "status", "answer_ms", "outcome", "foreign_secret"],
+      "required": [
+        "index",
+        "route",
+        "event",
+        "delivery_id",
+        "status",
+        "answer_ms",
+        "outcome",
+        "foreign_secret"
+      ],
       "properties": {
         "index": { "$ref": "#/$defs/count" },
         "route": { "type": "string" },
@@ -293,10 +357,37 @@
         "value": {}
       },
       "allOf": [
-        { "if": { "properties": { "kind": { "const": "request_answer" } }, "required": ["kind"] }, "then": { "required": ["value"], "properties": { "value": { "$ref": "#/$defs/request_answer" } } } },
-        { "if": { "properties": { "kind": { "enum": ["current_again", "next_delivery"] } }, "required": ["kind"] }, "then": { "required": ["value"], "properties": { "value": { "$ref": "#/$defs/session_timing" } } } },
-        { "if": { "properties": { "kind": { "const": "webhook_delivery" } }, "required": ["kind"] }, "then": { "required": ["value"], "properties": { "value": { "$ref": "#/$defs/webhook_delivery" } } } },
-        { "if": { "properties": { "kind": { "const": "process_end" } }, "required": ["kind"] }, "then": { "required": ["value"], "properties": { "value": { "$ref": "#/$defs/process_end" } } } }
+        {
+          "if": { "properties": { "kind": { "const": "request_answer" } }, "required": ["kind"] },
+          "then": {
+            "required": ["value"],
+            "properties": { "value": { "$ref": "#/$defs/request_answer" } }
+          }
+        },
+        {
+          "if": {
+            "properties": { "kind": { "enum": ["current_again", "next_delivery"] } },
+            "required": ["kind"]
+          },
+          "then": {
+            "required": ["value"],
+            "properties": { "value": { "$ref": "#/$defs/session_timing" } }
+          }
+        },
+        {
+          "if": { "properties": { "kind": { "const": "webhook_delivery" } }, "required": ["kind"] },
+          "then": {
+            "required": ["value"],
+            "properties": { "value": { "$ref": "#/$defs/webhook_delivery" } }
+          }
+        },
+        {
+          "if": { "properties": { "kind": { "const": "process_end" } }, "required": ["kind"] },
+          "then": {
+            "required": ["value"],
+            "properties": { "value": { "$ref": "#/$defs/process_end" } }
+          }
+        }
       ]
     },
     "patch_ref": {
@@ -346,11 +437,20 @@
         "file": { "type": "string", "minLength": 1 },
         "file_sha256": { "$ref": "#/$defs/sha256" },
         "checks": { "type": "array", "items": { "type": "string", "minLength": 1 } },
-        "variant": { "enum": ["normal", "invalid_build", "pre_counter_baseline", "unrelayed_plant"] },
+        "variant": {
+          "enum": ["normal", "invalid_build", "pre_counter_baseline", "unrelayed_plant"]
+        },
         "effective": { "type": "object" },
-        "observers": { "type": "array", "items": { "type": "string", "minLength": 1 }, "minItems": 1 },
+        "observers": {
+          "type": "array",
+          "items": { "type": "string", "minLength": 1 },
+          "minItems": 1
+        },
         "observers_override": {
-          "oneOf": [{ "type": "null" }, { "type": "array", "items": { "type": "string", "minLength": 1 } }]
+          "oneOf": [
+            { "type": "null" },
+            { "type": "array", "items": { "type": "string", "minLength": 1 } }
+          ]
         },
         "expect_fail": { "type": "array", "items": { "type": "string", "minLength": 1 } },
         "must_pass": { "type": "boolean" },
@@ -472,7 +572,16 @@
         "properties": { "executor": { "not": { "const": "load" } } },
         "required": ["executor"]
       },
-      "then": { "required": ["external_test", "instance_id", "exit", "artifacts", "missing_artifacts", "binaries"] }
+      "then": {
+        "required": [
+          "external_test",
+          "instance_id",
+          "exit",
+          "artifacts",
+          "missing_artifacts",
+          "binaries"
+        ]
+      }
     },
     "external_test": {
       "type": "object",
@@ -482,13 +591,24 @@
         "argv": { "type": "array", "items": { "type": "string" }, "minItems": 1 },
         "env": { "type": "object", "additionalProperties": { "type": "string" } },
         "max_duration_s": { "type": "number", "exclusiveMinimum": 0 },
-        "expected_artifacts": { "type": "array", "items": { "type": "string", "minLength": 1 }, "minItems": 1 },
+        "expected_artifacts": {
+          "type": "array",
+          "items": { "type": "string", "minLength": 1 },
+          "minItems": 1
+        },
         "mode": { "enum": ["normal", "capture", "native_control", "input_copy"] }
       }
     },
     "cluster": {
       "type": "object",
-      "required": ["nats_server_version", "chart_archive", "config_sha256", "servers", "accounts", "streams"],
+      "required": [
+        "nats_server_version",
+        "chart_archive",
+        "config_sha256",
+        "servers",
+        "accounts",
+        "streams"
+      ],
       "properties": {
         "nats_server_version": { "type": "string", "minLength": 1 },
         "chart_archive": {
@@ -681,7 +801,9 @@
             "version": { "type": "string", "minLength": 1 },
             "provisional": { "type": "boolean" },
             "scale": { "type": ["string", "null"] },
-            "steps": { "oneOf": [{ "type": "null" }, { "type": "array", "items": { "type": "number" } }] },
+            "steps": {
+              "oneOf": [{ "type": "null" }, { "type": "array", "items": { "type": "number" } }]
+            },
             "axes": { "$ref": "#/$defs/rates_by_name" },
             "seed": { "type": "integer" }
           }
@@ -736,7 +858,19 @@
     "registration_transcript": {
       "$comment": "RegistrationTranscript's existing serialized Go member names; no snake-case translation. Topics may be nil.",
       "type": "object",
-      "required": ["SessionID", "ListenerInstance", "ListenerAddr", "At", "Topics", "ResumeSeq", "ResumeStreamID", "GapAnswer", "ConsumerStart", "Status", "Err"],
+      "required": [
+        "SessionID",
+        "ListenerInstance",
+        "ListenerAddr",
+        "At",
+        "Topics",
+        "ResumeSeq",
+        "ResumeStreamID",
+        "GapAnswer",
+        "ConsumerStart",
+        "Status",
+        "Err"
+      ],
       "properties": {
         "SessionID": { "type": "string" },
         "ListenerInstance": { "type": "string" },
@@ -754,7 +888,22 @@
     "frame_transcript": {
       "$comment": "FrameTranscript's existing serialized Go member names; timestamps, including an unanswered frame's zero AnsweredAt, remain date-time strings.",
       "type": "object",
-      "required": ["SessionID", "ListenerInstance", "ReplyInbox", "ReplySubject", "Subject", "StreamSeq", "StreamID", "Delivered", "StoredAt", "ReceivedAt", "GapHeader", "AnswerWord", "AnsweredAt", "AnswerErr"],
+      "required": [
+        "SessionID",
+        "ListenerInstance",
+        "ReplyInbox",
+        "ReplySubject",
+        "Subject",
+        "StreamSeq",
+        "StreamID",
+        "Delivered",
+        "StoredAt",
+        "ReceivedAt",
+        "GapHeader",
+        "AnswerWord",
+        "AnsweredAt",
+        "AnswerErr"
+      ],
       "properties": {
         "SessionID": { "type": "string" },
         "ListenerInstance": { "type": "string" },
@@ -775,7 +924,14 @@
     "session_stop": {
       "$comment": "One session's stop in the step's record period, the stops of the step's drops before its window included: each role it held handed back as an unsubscribe of the role's one topic, then its session's delete, each naming its client instance, with each answer's status (0 for a call that got no answer), time and error.",
       "type": "object",
-      "required": ["session_id", "listener_instance", "client_instance_id", "started_at", "role_hand_backs", "delete"],
+      "required": [
+        "session_id",
+        "listener_instance",
+        "client_instance_id",
+        "started_at",
+        "role_hand_backs",
+        "delete"
+      ],
       "additionalProperties": false,
       "properties": {
         "session_id": { "type": "string", "minLength": 1 },
@@ -853,7 +1009,16 @@
     "counts": {
       "$comment": "R3's counts. A delivery is one pair of a stored message and an eligible recipient.",
       "type": "object",
-      "required": ["stored", "eligible", "delivered", "delivered_twice", "lost", "absent", "gaps", "storage_to_receipt"],
+      "required": [
+        "stored",
+        "eligible",
+        "delivered",
+        "delivered_twice",
+        "lost",
+        "absent",
+        "gaps",
+        "storage_to_receipt"
+      ],
       "properties": {
         "stored": { "$ref": "#/$defs/count" },
         "eligible": { "$ref": "#/$defs/count" },
@@ -1057,8 +1222,18 @@
         "other_sys": { "$ref": "#/$defs/count" },
         "next_gc": { "$ref": "#/$defs/count" },
         "last_gc": { "$ref": "#/$defs/count" },
-        "pause_ns": { "type": "array", "items": { "$ref": "#/$defs/count" }, "minItems": 256, "maxItems": 256 },
-        "pause_end": { "type": "array", "items": { "$ref": "#/$defs/count" }, "minItems": 256, "maxItems": 256 },
+        "pause_ns": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/count" },
+          "minItems": 256,
+          "maxItems": 256
+        },
+        "pause_end": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/count" },
+          "minItems": 256,
+          "maxItems": 256
+        },
         "num_gc": { "$ref": "#/$defs/count" },
         "num_forced_gc": { "$ref": "#/$defs/count" },
         "gc_cpu_fraction": { "type": "number" },
@@ -1078,18 +1253,34 @@
       },
       "allOf": [
         {
-          "if": { "properties": { "kind": { "enum": ["registration_transcripts", "moved_registration_transcripts"] } }, "required": ["kind"] },
+          "if": {
+            "properties": {
+              "kind": { "enum": ["registration_transcripts", "moved_registration_transcripts"] }
+            },
+            "required": ["kind"]
+          },
           "then": {
             "properties": {
-              "detail": { "contentMediaType": "application/json", "contentSchema": { "$ref": "#/$defs/registration_transcripts" } }
+              "detail": {
+                "contentMediaType": "application/json",
+                "contentSchema": { "$ref": "#/$defs/registration_transcripts" }
+              }
             }
           }
         },
         {
-          "if": { "properties": { "kind": { "enum": ["recipient_transcripts", "post_move_recipient_transcripts"] } }, "required": ["kind"] },
+          "if": {
+            "properties": {
+              "kind": { "enum": ["recipient_transcripts", "post_move_recipient_transcripts"] }
+            },
+            "required": ["kind"]
+          },
           "then": {
             "properties": {
-              "detail": { "contentMediaType": "application/json", "contentSchema": { "$ref": "#/$defs/recipient_transcripts" } }
+              "detail": {
+                "contentMediaType": "application/json",
+                "contentSchema": { "$ref": "#/$defs/recipient_transcripts" }
+              }
             }
           }
         }
@@ -1097,7 +1288,17 @@
     },
     "event_common": {
       "type": "object",
-      "required": ["phase", "at_s", "started_at", "ended_at", "params", "outcome", "not_run_route", "error", "evidence"],
+      "required": [
+        "phase",
+        "at_s",
+        "started_at",
+        "ended_at",
+        "params",
+        "outcome",
+        "not_run_route",
+        "error",
+        "evidence"
+      ],
       "properties": {
         "phase": { "type": ["string", "null"] },
         "step": { "$ref": "#/$defs/count" },
@@ -1265,10 +1466,22 @@
         "reconnect_all": { "type": "array", "items": { "$ref": "#/$defs/reconnect_all_event" } },
         "slow_recipients": { "type": "array", "items": { "$ref": "#/$defs/share_event" } },
         "absent_recipients": { "type": "array", "items": { "$ref": "#/$defs/share_event" } },
-        "kill_delivering_replica": { "type": "array", "items": { "$ref": "#/$defs/kill_delivering_replica_event" } },
-        "rolling_restart": { "type": "array", "items": { "$ref": "#/$defs/rolling_restart_event" } },
-        "kill_nats_server": { "type": "array", "items": { "$ref": "#/$defs/kill_nats_server_event" } },
-        "revoke_credential": { "type": "array", "items": { "$ref": "#/$defs/revoke_credential_event" } },
+        "kill_delivering_replica": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/kill_delivering_replica_event" }
+        },
+        "rolling_restart": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/rolling_restart_event" }
+        },
+        "kill_nats_server": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/kill_nats_server_event" }
+        },
+        "revoke_credential": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/revoke_credential_event" }
+        },
         "nojs_requests": { "type": "array", "items": { "$ref": "#/$defs/nojs_requests_event" } },
         "run_end_stop": { "type": "array", "items": { "$ref": "#/$defs/run_end_stop_event" } }
       }
@@ -1286,7 +1499,14 @@
     "fault_boundaries": {
       "$comment": "A planted fault's times: armed before the schedule's clock, the measured window from the ramp's end to the schedule's end, the settle's end, the comparison cut of the transcripts, and the removal after it. A time the step did not reach is null.",
       "type": "object",
-      "required": ["armed_at", "measured_from", "workload_stopped_at", "settled_at", "comparison_cut_at", "removed_at"],
+      "required": [
+        "armed_at",
+        "measured_from",
+        "workload_stopped_at",
+        "settled_at",
+        "comparison_cut_at",
+        "removed_at"
+      ],
       "properties": {
         "armed_at": { "$ref": "#/$defs/nullable_time" },
         "measured_from": { "$ref": "#/$defs/nullable_time" },
@@ -1318,7 +1538,15 @@
       "type": "object",
       "required": ["boundaries"],
       "if": { "properties": { "outcome": { "const": "made" } }, "required": ["outcome"] },
-      "then": { "required": ["absent_share", "delivered_counter", "distinct_receipts", "excess", "snapshots"] },
+      "then": {
+        "required": [
+          "absent_share",
+          "delivered_counter",
+          "distinct_receipts",
+          "excess",
+          "snapshots"
+        ]
+      },
       "properties": {
         "absent_share": { "type": "number", "minimum": 0, "maximum": 1 },
         "delivered_counter": {
@@ -1341,7 +1569,15 @@
       "allOf": [{ "$ref": "#/$defs/event_common" }],
       "type": "object",
       "if": { "properties": { "outcome": { "const": "made" } }, "required": ["outcome"] },
-      "then": { "required": ["sender_status", "recipient_transcript", "committed_effect", "agree", "detected"] },
+      "then": {
+        "required": [
+          "sender_status",
+          "recipient_transcript",
+          "committed_effect",
+          "agree",
+          "detected"
+        ]
+      },
       "properties": {
         "sender_status": { "$ref": "#/$defs/comparison_side" },
         "recipient_transcript": { "$ref": "#/$defs/comparison_side" },
@@ -1353,7 +1589,16 @@
         "listener_status": {
           "$comment": "lost_publish_answer: the listener's answer to the send whose answer the sender lost, as the answer hop read it before it cut the sender's connection; null where the hop forwarded nothing.",
           "type": ["object", "null"],
-          "required": ["method", "path", "forwarded_at", "status", "answer_bytes", "answered_at", "error", "cut_at"],
+          "required": [
+            "method",
+            "path",
+            "forwarded_at",
+            "status",
+            "answer_bytes",
+            "answered_at",
+            "error",
+            "cut_at"
+          ],
           "properties": {
             "method": { "type": "string" },
             "path": { "type": "string" },
@@ -1365,8 +1610,14 @@
             "cut_at": { "$ref": "#/$defs/time" }
           }
         },
-        "former_holder": { "$comment": "A role fault: the role's holder in the role claim store before the act.", "type": "string" },
-        "current_holder": { "$comment": "A role fault: the role's holder in the role claim store after the act.", "type": "string" },
+        "former_holder": {
+          "$comment": "A role fault: the role's holder in the role claim store before the act.",
+          "type": "string"
+        },
+        "current_holder": {
+          "$comment": "A role fault: the role's holder in the role claim store after the act.",
+          "type": "string"
+        },
         "claim": {
           "$comment": "A role fault's recorded act: the hard claim, and whether the driver held the former holder disconnected when it landed.",
           "type": ["object", "null"],
@@ -1379,11 +1630,20 @@
           }
         },
         "former_holder_paused": { "type": "boolean" },
-        "pause": { "$comment": "paused_former_holder: what the pause is, a communication pause and not an OS process suspension.", "type": "string" },
-        "unread_before": { "$comment": "role_transfer_unread_mail: the fault's messages above the former holder's consumer's acknowledgement floor before the claim.", "$ref": "#/$defs/count" },
+        "pause": {
+          "$comment": "paused_former_holder: what the pause is, a communication pause and not an OS process suspension.",
+          "type": "string"
+        },
+        "unread_before": {
+          "$comment": "role_transfer_unread_mail: the fault's messages above the former holder's consumer's acknowledgement floor before the claim.",
+          "$ref": "#/$defs/count"
+        },
         "removal_observed": { "type": "boolean" },
         "gap_observed": { "type": "boolean" },
-        "gap_notices": { "$comment": "expired_or_restored_stream: the target's gap notices since the act, from its registration answers and frames at the comparison cut.", "$ref": "#/$defs/count" },
+        "gap_notices": {
+          "$comment": "expired_or_restored_stream: the target's gap notices since the act, from its registration answers and frames at the comparison cut.",
+          "$ref": "#/$defs/count"
+        },
         "max_age_restored": {
           "$comment": "expired_or_restored_stream: the stream's MaxAge read after the settle, until it is back at its value before the act or two keeper periods have passed.",
           "type": "object",
@@ -1402,12 +1662,21 @@
       "$comment": "One field for each planted fault of the README's catalogue.",
       "type": "object",
       "properties": {
-        "drop_after_storage": { "type": "array", "items": { "$ref": "#/$defs/drop_after_storage_fault" } },
+        "drop_after_storage": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/drop_after_storage_fault" }
+        },
         "count_at_send": { "type": "array", "items": { "$ref": "#/$defs/count_at_send_fault" } },
         "lost_publish_answer": { "type": "array", "items": { "$ref": "#/$defs/store_fault" } },
         "paused_former_holder": { "type": "array", "items": { "$ref": "#/$defs/store_fault" } },
-        "role_transfer_unread_mail": { "type": "array", "items": { "$ref": "#/$defs/store_fault" } },
-        "expired_or_restored_stream": { "type": "array", "items": { "$ref": "#/$defs/store_fault" } }
+        "role_transfer_unread_mail": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/store_fault" }
+        },
+        "expired_or_restored_stream": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/store_fault" }
+        }
       }
     },
     "drive_record": {
@@ -1437,15 +1706,33 @@
       "type": "object",
       "properties": {
         "interest_registration": { "type": "array", "items": { "$ref": "#/$defs/drive_record" } },
-        "held_first_delivery_mention": { "type": "array", "items": { "$ref": "#/$defs/drive_record" } },
+        "held_first_delivery_mention": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/drive_record" }
+        },
         "role_holder_kill": { "type": "array", "items": { "$ref": "#/$defs/drive_record" } },
-        "takeover_stalled_handback": { "type": "array", "items": { "$ref": "#/$defs/drive_record" } },
-        "role_lane_refused_revoked": { "type": "array", "items": { "$ref": "#/$defs/drive_record" } },
+        "takeover_stalled_handback": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/drive_record" }
+        },
+        "role_lane_refused_revoked": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/drive_record" }
+        },
         "two_failed_requests": { "type": "array", "items": { "$ref": "#/$defs/drive_record" } },
         "resend_in_process": { "type": "array", "items": { "$ref": "#/$defs/drive_record" } },
-        "webhook_replay_in_process": { "type": "array", "items": { "$ref": "#/$defs/drive_record" } },
-        "undecodable_role_envelope": { "type": "array", "items": { "$ref": "#/$defs/drive_record" } },
-        "unreadable_role_frame_kept": { "type": "array", "items": { "$ref": "#/$defs/drive_record" } }
+        "webhook_replay_in_process": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/drive_record" }
+        },
+        "undecodable_role_envelope": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/drive_record" }
+        },
+        "unreadable_role_frame_kept": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/drive_record" }
+        }
       }
     },
     "replay": {
@@ -1490,14 +1777,27 @@
     },
     "evaluator": {
       "type": "object",
-      "required": ["prometheus_version", "rules_source", "rules_rendered", "intervals", "rule_overrides", "rules"],
+      "required": [
+        "prometheus_version",
+        "rules_source",
+        "rules_rendered",
+        "intervals",
+        "rule_overrides",
+        "rules"
+      ],
       "properties": {
         "prometheus_version": { "type": "string", "minLength": 1 },
         "rules_source": { "type": "string", "minLength": 1 },
         "rules_rendered": { "type": "string", "minLength": 1 },
         "intervals": {
           "type": "object",
-          "required": ["probe_scrape_s", "listener_scrape_s", "dispatch_scrape_s", "evaluation_s", "alert_read_s"],
+          "required": [
+            "probe_scrape_s",
+            "listener_scrape_s",
+            "dispatch_scrape_s",
+            "evaluation_s",
+            "alert_read_s"
+          ],
           "properties": {
             "probe_scrape_s": { "type": "number" },
             "listener_scrape_s": { "type": "number" },
@@ -1532,7 +1832,10 @@
                     "at": { "$ref": "#/$defs/nullable_time" },
                     "read_at": { "$ref": "#/$defs/time" }
                   },
-                  "if": { "properties": { "state": { "enum": ["inactive", "pending", "firing"] } }, "required": ["state"] },
+                  "if": {
+                    "properties": { "state": { "enum": ["inactive", "pending", "firing"] } },
+                    "required": ["state"]
+                  },
                   "then": { "properties": { "at": { "$ref": "#/$defs/time" } } }
                 }
               }
@@ -1577,7 +1880,15 @@
     "audit": {
       "$comment": "R10: the audit run's tally. The R4 reads of this run are its steps, each marked including_audit_advisories.",
       "type": "object",
-      "required": ["connections", "readiness", "quiet_point", "steps", "drain", "whole_run", "subjects"],
+      "required": [
+        "connections",
+        "readiness",
+        "quiet_point",
+        "steps",
+        "drain",
+        "whole_run",
+        "subjects"
+      ],
       "properties": {
         "connections": {
           "type": "array",
@@ -1790,7 +2101,14 @@
     "finalization": {
       "$comment": "The common end of the run, in the order README \"Finalization\" gives, under one 120-second bound.",
       "type": "object",
-      "required": ["workload_cut_at", "stop_started_at", "bound_s", "completed_at", "timed_out", "order"],
+      "required": [
+        "workload_cut_at",
+        "stop_started_at",
+        "bound_s",
+        "completed_at",
+        "timed_out",
+        "order"
+      ],
       "properties": {
         "workload_cut_at": { "$ref": "#/$defs/nullable_time" },
         "stop_started_at": { "$ref": "#/$defs/nullable_time" },
