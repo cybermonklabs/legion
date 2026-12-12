@@ -1,4 +1,4 @@
-package main
+package admincmd
 
 import (
 	"context"
@@ -8,6 +8,8 @@ import (
 	"os"
 
 	"github.com/spf13/cobra"
+
+	"github.com/sjawhar/legion/daemon/internal/app/clicmd"
 
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/daemon"
@@ -28,10 +30,10 @@ func newProbeBootCommand(stdout, stderr io.Writer) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "probe-boot",
 		Short: "run a Kubernetes daemon's cluster check and worker image probe from legion.yaml, with no workflow, and exit",
-		Args:  configOnly,
+		Args:  clicmd.ConfigOnly,
 	}
-	configPath := cmd.Flags().String("config", defaultConfigPath, "path to legion.yaml")
-	cmd.RunE = runs(func(ctx context.Context, _ []string) int { return runProbeBoot(ctx, *configPath, stdout, stderr) })
+	configPath := cmd.Flags().String("config", clicmd.DefaultConfigPath, "path to legion.yaml")
+	cmd.RunE = clicmd.Runs(func(ctx context.Context, _ []string) int { return runProbeBoot(ctx, *configPath, stdout, stderr) })
 	return cmd
 }
 

@@ -1,4 +1,4 @@
-package main
+package admincmd
 
 import (
 	"context"
@@ -17,10 +17,11 @@ import (
 	"strings"
 
 	"github.com/spf13/cobra"
-	"golang.org/x/term"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
-	legionclaim "github.com/sjawhar/legion/daemon/internal/claim" // main_test.go's `claim` helper holds the bare name
+	"github.com/sjawhar/legion/daemon/internal/app/clicmd"
+	legionclaim "github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/clikit"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/daemon"
 	"github.com/sjawhar/legion/daemon/internal/ghconfig"
@@ -56,23 +57,23 @@ const controllerSecretVariable = "LEGION_CONTROLLER_SECRET"
 // `dispatch` command it runs under `agent-secrets NAME --` keeps the setting.
 const controllerPersonTradeVar = "PERSON_SIGNIN_TRADE"
 
-// stdinIsTerminal says whether this process's stdin is a terminal; a test replaces it.
-var stdinIsTerminal = func() bool { return term.IsTerminal(int(os.Stdin.Fd())) }
+// controllerLegionExecutable is replaced by the in-process controller tests.
+var controllerLegionExecutable = func() (string, error) { return clikit.Sibling("legion") }
 
 // newControllerStartCommand is `legion controller start` (controllerStart). stderr takes the
 // command's own lines, through the URL rule (newRoot), and attempts is the process's stderr as it
 // is, which the Oh My Pi probe hands each foreground attempt as that child's own.
-func newControllerStartCommand(stderr, attempts io.Writer) *cobra.Command {
+func NewControllerStartCommand(stderr, attempts io.Writer) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "start --config <controller.yaml>",
 		Short: "start the operator's controller from controller.yaml",
-		Args:  noArguments,
+		Args:  clicmd.NoArguments,
 	}
 	configPath := cmd.Flags().String("config", "", "path to the operator-side controller.yaml (required)")
 	daemonURL := cmd.Flags().String("daemon-url", "", "the daemon's API address, overriding the file's daemon_url")
-	cmd.RunE = runs(func(ctx context.Context, _ []string) int {
+	cmd.RunE = clicmd.Runs(func(ctx context.Context, _ []string) int {
 		if *configPath == "" {
-			return refuse(cmd, "--config is required")
+			return clicmd.Refuse(cmd, "--config is required")
 		}
 		code, err := controllerStart(ctx, *configPath, *daemonURL, stderr, attempts)
 		if err != nil {
@@ -239,7 +240,7 @@ func controllerStart(ctx context.Context, configPath, daemonURL string, stderr, 
 	// environment is GH_CONFIG_DIR, which names
 	// the default owner's directory only once the credential fetch after the mint has named that
 	// owner.
-	env := processEnvironment()
+	env := clicmd.ProcessEnvironment()
 	delete(env, natsauth.DaemonSeedVariable)
 	delete(env, natsauth.DaemonSeedFileVariable)
 	delete(env, natsauth.ServiceTokenFileVariable)
@@ -298,7 +299,7 @@ func controllerStart(ctx context.Context, configPath, daemonURL string, stderr, 
 	if err != nil {
 		return 0, err
 	}
-	executable, err := os.Executable()
+	executable, err := controllerLegionExecutable()
 	if err != nil {
 		return 0, fmt.Errorf("resolve the legion executable the controller's launcher runs: %w", err)
 	}
@@ -509,7 +510,7 @@ func probeAndMint(ctx context.Context, daemonURL string, probe daemon.Controller
 // this command, a caller the daemon places in no pod, is served in the shape this contract
 // writes. controllerStart runs it before the capability mint, so a daemon that does not answer as
 // a conforming one does is found before the mint revokes a running controller for a replacement
-// that will not start. Bounded by requestTimeout, as every other CLI read of the daemon's API is
+// that will not start. Bounded by clicmd.RequestTimeout, as every other CLI read of the daemon's API is
 // (main.go's get).
 //
 // The block decides nothing of the controller's addressing, which names the owners of the gh
@@ -525,9 +526,9 @@ func probeAndMint(ctx context.Context, daemonURL string, probe daemon.Controller
 // (absent or null, a shape no conforming daemon serves) and a `live` entry whose `repo` is not
 // `owner/name`.
 func checkControllerRepositories(ctx context.Context, daemonURL string) error {
-	timed, cancel := context.WithTimeout(ctx, programbound.Of(&requestTimeout))
+	timed, cancel := context.WithTimeout(ctx, programbound.Of(&clicmd.RequestTimeout))
 	defer cancel()
-	status, body, err := operator{base: daemonURL}.do(timed, http.MethodGet, "/legion/v1/state", nil)
+	status, body, err := clicmd.Operator{Base: daemonURL}.Do(timed, http.MethodGet, "/legion/v1/state", nil)
 	if err != nil {
 		return fmt.Errorf("could not reach the Legion daemon at %s: %v; is the port-forward running? (never falls back to another address)", redact.URL(daemonURL), err)
 	}
@@ -592,7 +593,7 @@ func removeDirs(created []string) {
 // none, since the controller would then hear nothing the project names; `[]` is that project.
 func fetchControllerSecret(ctx context.Context, daemonURL, operatorToken string, contract int) (api.ControllerSecretResponse, error) {
 	const route = "/legion/v1/controller/secret"
-	status, body, err := operator{base: daemonURL, bearer: operatorToken}.do(ctx, http.MethodPost, route, api.ControllerSecretRequest{PluginContract: contract})
+	status, body, err := clicmd.Operator{Base: daemonURL, Bearer: operatorToken}.Do(ctx, http.MethodPost, route, api.ControllerSecretRequest{PluginContract: contract})
 	if err != nil {
 		return api.ControllerSecretResponse{}, fmt.Errorf("could not reach the Legion daemon at %s: %v; is the port-forward running? (never falls back to another address)", redact.URL(daemonURL), err)
 	}
@@ -606,7 +607,7 @@ func fetchControllerSecret(ctx context.Context, daemonURL, operatorToken string,
 		if status == http.StatusForbidden {
 			hint = " — the operator token does not match the daemon's operator_token_file"
 		}
-		return api.ControllerSecretResponse{}, fmt.Errorf("%s%s: %s%s", daemonURL, route, refusal(status, body), hint)
+		return api.ControllerSecretResponse{}, fmt.Errorf("%s%s: %s%s", daemonURL, route, clicmd.Refusal(status, body), hint)
 	}
 	var answer api.ControllerSecretResponse
 	if err := json.Unmarshal(body, &answer); err != nil {

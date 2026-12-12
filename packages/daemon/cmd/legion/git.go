@@ -7,6 +7,8 @@ import (
 	"os"
 	"slices"
 	"strings"
+
+	"github.com/sjawhar/legion/daemon/internal/app/clicmd"
 )
 
 // gitUsage is the help of `legion git`, which reads its own arguments (passThrough), --help among
@@ -95,7 +97,7 @@ func runGit(ctx context.Context, args []string, _, stderr io.Writer) int {
 // reaches that git (stashRoute). For --after it is stashOnStandardInput, whether path is a script
 // or not. For --real it is stashThroughDescriptor, or stashNone when path is a script.
 func runCommit(path string, route stashRoute, reader gitReader, args, env []string, stderr io.Writer) int {
-	commit, err := commitWithTrailers(reader, route, args, processEnvironment())
+	commit, err := commitWithTrailers(reader, route, args, clicmd.ProcessEnvironment())
 	if err == nil && commit.stdin != nil {
 		if err = ontoStandardInput(commit.stdin); err != nil {
 			err = fmt.Errorf("hand git the standard input kept for it: %w", err)

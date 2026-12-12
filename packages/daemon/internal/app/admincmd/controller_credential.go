@@ -1,4 +1,4 @@
-package main
+package admincmd
 
 import (
 	"context"
@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
+	"github.com/sjawhar/legion/daemon/internal/app/clicmd"
 	"github.com/sjawhar/legion/daemon/internal/ghconfig"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/redact"
@@ -72,7 +73,7 @@ func controllerCredentialSuperseded(err error) bool {
 // when the body parses as one (api.Failure), quoting its sentence through refusal otherwise.
 func fetchControllerCredential(ctx context.Context, daemonURL, secret, defaultOwner string) (bundle ghconfig.Bundle, installed []string, err error) {
 	const route = "/legion/v1/controller/github-credential"
-	status, body, err := operator{base: daemonURL}.do(ctx, http.MethodPost, route, api.ControllerCredentialRequest{Secret: secret, Default: defaultOwner})
+	status, body, err := clicmd.Operator{Base: daemonURL}.Do(ctx, http.MethodPost, route, api.ControllerCredentialRequest{Secret: secret, Default: defaultOwner})
 	if err != nil {
 		return ghconfig.Bundle{}, nil, fmt.Errorf("could not reach the Legion daemon at %s: %v; is the port-forward running? (never falls back to another address)", redact.URL(daemonURL), err)
 	}
@@ -84,7 +85,7 @@ func fetchControllerCredential(ctx context.Context, daemonURL, secret, defaultOw
 				message: fmt.Sprintf("%s%s: %s", daemonURL, route, failure.Error),
 			}
 		}
-		return ghconfig.Bundle{}, nil, fmt.Errorf("%s%s: %s", daemonURL, route, refusal(status, body))
+		return ghconfig.Bundle{}, nil, fmt.Errorf("%s%s: %s", daemonURL, route, clicmd.Refusal(status, body))
 	}
 	var answer api.ControllerCredentialResponse
 	if err := json.Unmarshal(body, &answer); err != nil {

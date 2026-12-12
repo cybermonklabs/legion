@@ -16,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/legion/daemon/internal/app/clicmd"
 	"github.com/sjawhar/legion/daemon/internal/ghconfig"
 	"github.com/sjawhar/legion/daemon/internal/leakguard"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -479,7 +480,7 @@ func TestAGitChildsDirectCredentialHelperCannotBypassTheConfiguredSessionBudget(
 		for name, value := range env {
 			environ = append(environ, name+"="+value)
 		}
-		child := environmentOf(ghChildEnviron(environ, map[string]string{"GH_CONFIG_DIR": env["GH_CONFIG_DIR"]}))
+		child := clicmd.EnvironmentOf(ghChildEnviron(environ, map[string]string{"GH_CONFIG_DIR": env["GH_CONFIG_DIR"]}))
 		if child[ghconfig.SessionRESTBudgetVariable] != "1" {
 			t.Fatal("gh did not retain the configured budget for its git child")
 		}

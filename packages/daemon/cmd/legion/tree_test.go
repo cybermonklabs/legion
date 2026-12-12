@@ -15,6 +15,7 @@ import (
 	"github.com/spf13/cobra"
 	"github.com/spf13/pflag"
 
+	"github.com/sjawhar/legion/daemon/internal/app/legiontest"
 	"github.com/sjawhar/legion/daemon/internal/registry"
 )
 
@@ -53,7 +54,7 @@ func treeOf(root *cobra.Command) string {
 // they are, `start` without --check-config, and the commands a program runs hidden. Each case
 // after the walk is a full invocation against a test double, with its exit code and effect.
 func TestLegionTreeGolden(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (legionState).
+	// Not parallel: it sets environment variables of the whole process (legiontest.LegionState).
 	got := treeOf(newRoot(io.Discard, io.Discard, processWorkspace()))
 	if *updateTree {
 		if err := os.WriteFile(treeGolden, []byte(got), 0o644); err != nil {
@@ -69,7 +70,7 @@ func TestLegionTreeGolden(t *testing.T) {
 	}
 
 	t.Run("config check checks and starts nothing", func(t *testing.T) {
-		legions := legionState(t)
+		legions := legiontest.LegionState(t)
 		config, _ := workflowConfig(t, 13370, "")
 		code, stdout, stderr := legionRun(t, "config", "check", "--config", config)
 		if want := demoCheckConfigOK + tmuxCapabilityGaps + tmuxPauseUnavailable; code != 0 || stdout != want || stderr != "" {
@@ -80,7 +81,7 @@ func TestLegionTreeGolden(t *testing.T) {
 		}
 	})
 	t.Run("start --check-config names config check", func(t *testing.T) {
-		legions := legionState(t)
+		legions := legiontest.LegionState(t)
 		config, _ := workflowConfig(t, 13370, "")
 		code, stdout, stderr := legionRun(t, "start", "--check-config", "--config", config)
 		if code != 2 || stdout != "" || stderr != "legion start: --check-config is now \"legion config check\"\n" {
@@ -104,24 +105,24 @@ func TestLegionTreeGolden(t *testing.T) {
 		}
 	})
 	t.Run("issue status sets the status through the daemon", func(t *testing.T) {
-		daemon := newControllerDaemon(t)
-		tokenFile := writeFile(t, "operator-token", controllerOperatorToken+"\n")
-		code, stdout, stderr := legionRun(t, "issue", "status", "DEMO-1", "todo", "--operator-token-file", tokenFile, "--port", strconv.Itoa(daemon.port), "--sequence", "3")
+		daemon := legiontest.NewControllerDaemon(t)
+		tokenFile := writeFile(t, "operator-token", legiontest.ControllerOperatorToken+"\n")
+		code, stdout, stderr := legionRun(t, "issue", "status", "DEMO-1", "todo", "--operator-token-file", tokenFile, "--port", strconv.Itoa(daemon.Port), "--sequence", "3")
 		if code != 0 {
 			t.Fatalf("legion issue status DEMO-1 todo = %d, stdout %q, stderr %q; want 0", code, stdout, stderr)
 		}
-		if got := daemon.dispatch.writes; !slices.Equal(got, []string{"DEMO-1=todo"}) {
+		if got := daemon.Dispatch.Writes; !slices.Equal(got, []string{"DEMO-1=todo"}) {
 			t.Fatalf("Dispatch was asked for %v, want one write of DEMO-1=todo", got)
 		}
 	})
 	t.Run("status <issue> <status> names issue status", func(t *testing.T) {
-		daemon := newControllerDaemon(t)
-		tokenFile := writeFile(t, "operator-token", controllerOperatorToken+"\n")
-		code, stdout, stderr := legionRun(t, "status", "DEMO-1", "todo", "--operator-token-file", tokenFile, "--port", strconv.Itoa(daemon.port))
+		daemon := legiontest.NewControllerDaemon(t)
+		tokenFile := writeFile(t, "operator-token", legiontest.ControllerOperatorToken+"\n")
+		code, stdout, stderr := legionRun(t, "status", "DEMO-1", "todo", "--operator-token-file", tokenFile, "--port", strconv.Itoa(daemon.Port))
 		if code != 2 || stdout != "" || !strings.Contains(stderr, `"legion issue status DEMO-1 todo --sequence <n>"`) {
 			t.Fatalf("legion status DEMO-1 todo = %d, stdout %q, stderr %q; want 2 naming legion issue status", code, stdout, stderr)
 		}
-		if requests := daemon.requests(); len(requests) != 0 {
+		if requests := daemon.Requests(); len(requests) != 0 {
 			t.Fatalf("%d requests reached the daemon, want none", len(requests))
 		}
 	})

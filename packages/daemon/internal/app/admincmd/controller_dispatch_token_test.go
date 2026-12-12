@@ -1,4 +1,4 @@
-package main
+package admincmd
 
 import (
 	"bytes"
@@ -20,6 +20,8 @@ import (
 	"github.com/sjawhar/envoy/cipherclient"
 	"github.com/sjawhar/envoy/tlstimeout"
 	"github.com/sjawhar/envoy/tlstimeout/tlstimeouttest"
+	"github.com/sjawhar/legion/daemon/internal/app/clicmd"
+	"github.com/sjawhar/legion/daemon/internal/app/legiontest"
 )
 
 // controllerBrokerToken is the access token the stub broker mints: a value no file and no
@@ -126,7 +128,7 @@ func (c *operatorMachine) provesAnIdentity(broker *stubBroker) {
 // Dispatch writing.
 func TestAControllerOnTheBrokerRouteIsHandedNoBearerPointer(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process; it sets the package variable stdinIsTerminal (newControllerStart).
-	d := newControllerDaemon(t)
+	d := legiontest.NewControllerDaemon(t)
 	c := newControllerStart(t, d, controllerOptions{dispatchBroker: true})
 	broker := newStubBroker(t, "")
 	c.provesAnIdentity(broker)
@@ -219,7 +221,7 @@ func TestAControllerOnTheBrokerRouteIsHandedNoBearerPointer(t *testing.T) {
 // does not trade under that variable.
 func TestAnEntryThatFixesASessionRefusesTheControllerStart(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process (operatorMachine.provesAnIdentity); it sets the package variable stdinIsTerminal (newControllerStart).
-	d := newControllerDaemon(t)
+	d := legiontest.NewControllerDaemon(t)
 	c := newControllerStart(t, d, controllerOptions{dispatchBroker: true})
 	c.provesAnIdentity(newStubBrokerFixingASession(t, "", "legion-demo-controller"))
 
@@ -240,7 +242,7 @@ func TestAnEntryThatFixesASessionRefusesTheControllerStart(t *testing.T) {
 // turns Dispatch off rather than falling back (packages/envoy-client/src/dispatch-config.ts).
 func TestAnOperatorsWrittenTokenDoesNotShadowTheControllersBrokerRoute(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process (operatorMachine.provesAnIdentity); it sets the package variable stdinIsTerminal (newControllerStart).
-	d := newControllerDaemon(t)
+	d := legiontest.NewControllerDaemon(t)
 	c := newControllerStart(t, d, controllerOptions{dispatchBroker: true})
 	c.provesAnIdentity(newStubBroker(t, ""))
 	// `~/.config/legion/envoy.json`, as a person who runs `dispatch` on this box has it: the
@@ -280,7 +282,7 @@ func TestAnOperatorsWrittenTokenDoesNotShadowTheControllersBrokerRoute(t *testin
 // the daemon mints a capability, which would have revoked the running controller's.
 func TestABrokerThatRefusesThisMachineRefusesTheStartBeforeTheMint(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process (operatorMachine.provesAnIdentity); it sets the package variable stdinIsTerminal (newControllerStart).
-	d := newControllerDaemon(t)
+	d := legiontest.NewControllerDaemon(t)
 	c := newControllerStart(t, d, controllerOptions{dispatchBroker: true})
 	c.provesAnIdentity(newStubBroker(t, "the fleet is listed with no session of its own, so the request names one"))
 
@@ -332,7 +334,7 @@ func TestControllerStartPrintsNoPartOfTheBrokerURLCredential(t *testing.T) {
 		{"none, the broker mints", func(stub string) string { return stub }, "", 0, "is this machine's own: ", 1, false},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			d := newControllerDaemon(t)
+			d := legiontest.NewControllerDaemon(t)
 			c := newControllerStart(t, d, controllerOptions{dispatchBroker: true})
 			broker := newStubBroker(t, row.refusal)
 			c.provesAnIdentity(broker)
@@ -391,9 +393,9 @@ func TestControllerStartsBrokerTradeRecordsATLSHandshakeTimeout(t *testing.T) {
 	t.Setenv("AGENT_SECRETS_MACHINE_IDENTITY", "kubernetes")
 	t.Setenv("AGENT_SECRETS_MACHINE_TOKEN_FILE", projected)
 	t.Setenv("AGENT_SECRETS_SESSION", "legion-demo-controller")
-	stamps, bound := tlsTimeoutStampDir, tlsTimeoutBound
-	tlsTimeoutStampDir, tlsTimeoutBound = filepath.Join(t.TempDir(), "stamps"), time.Second
-	t.Cleanup(func() { tlsTimeoutStampDir, tlsTimeoutBound = stamps, bound })
+	stamps, bound := clicmd.TLSTimeoutStampDir, clicmd.TLSTimeoutBound
+	clicmd.TLSTimeoutStampDir, clicmd.TLSTimeoutBound = filepath.Join(t.TempDir(), "stamps"), time.Second
+	t.Cleanup(func() { clicmd.TLSTimeoutStampDir, clicmd.TLSTimeoutBound = stamps, bound })
 	t.Cleanup(func() { cipherclient.SetTransport(nil) })
 
 	var stderr bytes.Buffer
@@ -435,9 +437,9 @@ func TestControllerStartsMachineIdentityExchangeRecordsATLSHandshakeTimeout(t *t
 	t.Setenv(cipherclient.ActionsIDTokenRequestURLVar, "https://"+host+requestPath)
 	t.Setenv(cipherclient.ActionsIDTokenRequestTokenVar, requestToken)
 	t.Setenv(cipherclient.MachineAudienceVar, audience)
-	stamps, bound := tlsTimeoutStampDir, tlsTimeoutBound
-	tlsTimeoutStampDir, tlsTimeoutBound = filepath.Join(t.TempDir(), "stamps"), time.Second
-	t.Cleanup(func() { tlsTimeoutStampDir, tlsTimeoutBound = stamps, bound })
+	stamps, bound := clicmd.TLSTimeoutStampDir, clicmd.TLSTimeoutBound
+	clicmd.TLSTimeoutStampDir, clicmd.TLSTimeoutBound = filepath.Join(t.TempDir(), "stamps"), time.Second
+	t.Cleanup(func() { clicmd.TLSTimeoutStampDir, clicmd.TLSTimeoutBound = stamps, bound })
 	t.Cleanup(func() { cipherclient.SetTransport(nil) })
 
 	var stderr bytes.Buffer
@@ -461,7 +463,7 @@ func TestControllerStartsMachineIdentityExchangeRecordsATLSHandshakeTimeout(t *t
 // route and named no broker has a mistake in it, and nothing of the controller is started on it.
 func TestABrokerRouteWithNoBrokerRefusesTheStart(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process; it sets the package variable stdinIsTerminal (newControllerStart).
-	d := newControllerDaemon(t)
+	d := legiontest.NewControllerDaemon(t)
 	c := newControllerStart(t, d, controllerOptions{dispatchBroker: true})
 	c.provesAnIdentity(newStubBroker(t, ""))
 	t.Setenv("AGENT_SECRETS_URL", "")
@@ -475,7 +477,7 @@ func TestABrokerRouteWithNoBrokerRefusesTheStart(t *testing.T) {
 // is a controller that could write nothing. The refusal names the variable that would carry it.
 func TestABrokerRouteOnAMachineThatProvesNothingRefusesTheStart(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process; it sets the package variable stdinIsTerminal (newControllerStart).
-	d := newControllerDaemon(t)
+	d := legiontest.NewControllerDaemon(t)
 	c := newControllerStart(t, d, controllerOptions{dispatchBroker: true})
 	t.Setenv("AGENT_SECRETS_MACHINE_IDENTITY", "")
 
@@ -488,9 +490,9 @@ func TestABrokerRouteOnAMachineThatProvesNothingRefusesTheStart(t *testing.T) {
 // is where that file is refused, naming both of the keys that would settle it.
 func TestADispatchURLWithNoCredentialRefusesTheStart(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process (newControllerStart); it sets the package variable stdinIsTerminal (newControllerStart).
-	d := newControllerDaemon(t)
+	d := legiontest.NewControllerDaemon(t)
 	c := newControllerStart(t, d, controllerOptions{lines: []string{
-		"project: " + controllerProject, "daemon_url: " + d.url, "operator_token_file: ./operator-token",
+		"project: " + legiontest.ControllerProject, "daemon_url: " + d.URL, "operator_token_file: ./operator-token",
 		"envoy_url: http://envoy.test:9020", "nats_urls: [nats://a:4222]",
 		"dispatch_url: https://dispatch.test",
 	}})

@@ -1,4 +1,4 @@
-package main
+package admincmd
 
 import (
 	"context"
@@ -11,6 +11,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/legion/daemon/internal/app/legiontest"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/store/migrations"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
@@ -271,7 +272,7 @@ func TestMergeHistoryReportCountsEachIssueOnce(t *testing.T) {
 	if got := empty.lines["unknown"]; !reflect.DeepEqual(got, []string{"empty"}) {
 		t.Fatalf("the census of a project of no recorded issue printed unknown %v, want empty:\n%s", got, empty.stdout)
 	}
-	unreached := runCensus(t, "--config", legionConfig(t, "ACME", 13370))
+	unreached := runCensus(t, "--config", legiontest.LegionConfig(t, "ACME", 13370))
 	unreached.expect(t, "a database it cannot reach", 1, everyCount)
 	if got := unreached.lines["unknown"]; !reflect.DeepEqual(got, []string{"connect"}) {
 		t.Fatalf("the census of a database it cannot reach printed unknown %v, want connect:\n%s", got, unreached.stdout)
@@ -280,8 +281,8 @@ func TestMergeHistoryReportCountsEachIssueOnce(t *testing.T) {
 
 func TestMergeHistoryReportLooksUpConfigWithoutARolePromptFile(t *testing.T) {
 	t.Parallel()
-	path := legionConfig(t, "ACME", 13370)
-	appendTo(t, path, "role_prompt_files: {planner: missing.md}\n")
+	path := legiontest.LegionConfig(t, "ACME", 13370)
+	legiontest.AppendTo(t, path, "role_prompt_files: {planner: missing.md}\n")
 	read := runCensus(t, "--config", path)
 	if got := read.lines["unknown"]; read.code != 1 || !reflect.DeepEqual(got, []string{"connect"}) {
 		t.Fatalf("exit %d, unknown %v; want the connection failure, not a config refusal:\n%s", read.code, got, read.stdout)

@@ -6,6 +6,8 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+
+	"github.com/sjawhar/legion/daemon/internal/app/legiontest"
 )
 
 // `legion config check` reads the words of a hook that names a `prompt_file` as boot does
@@ -17,22 +19,22 @@ import (
 // the one proof that a hook's words can come from a file; without the read, a deployment would
 // start on a hook whose prompt says nothing.
 func TestConfigCheckReadsAHooksPromptFile(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (legionState).
-	legionState(t)
+	// Not parallel: it sets environment variables of the whole process (legiontest.LegionState).
+	legiontest.LegionState(t)
 	dir := t.TempDir()
 	present, missing := filepath.Join(dir, "stuck.md"), filepath.Join(dir, "missing.md")
 	if err := os.WriteFile(present, []byte("Say what is in your way.\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 
-	config, _ := workflowConfig(t, 13370, hookNaming(present))
+	config, _ := workflowConfig(t, 13370, legiontest.HookNaming(present))
 	var out, errb bytes.Buffer
 	code := runDaemon(t, context.Background(), []string{"legion", "config", "check", "--config", config}, &out, &errb)
 	if want := demoCheckConfigOK + tmuxCapabilityGaps + tmuxPauseUnavailable; code != 0 || out.String() != want || errb.Len() != 0 {
 		t.Fatalf("a prompt file that is there: exit code = %d, stdout %q, stderr %q; want 0 and %q", code, out.String(), errb.String(), want)
 	}
 
-	config, _ = workflowConfig(t, 13370, hookNaming("missing.md"))
+	config, _ = workflowConfig(t, 13370, legiontest.HookNaming("missing.md"))
 	beside := filepath.Join(filepath.Dir(config), "missing.md")
 	out.Reset()
 	errb.Reset()
@@ -42,7 +44,7 @@ func TestConfigCheckReadsAHooksPromptFile(t *testing.T) {
 		t.Fatalf("a missing prompt file named in a path's shape: exit code = %d, stdout %q, stderr %q; want 1, nothing, and %q", code, out.String(), errb.String(), want)
 	}
 
-	config, _ = workflowConfig(t, 13370, hookNaming(missing))
+	config, _ = workflowConfig(t, 13370, legiontest.HookNaming(missing))
 	out.Reset()
 	errb.Reset()
 	code = runDaemon(t, context.Background(), []string{"legion", "config", "check", "--config", config}, &out, &errb)
@@ -50,9 +52,4 @@ func TestConfigCheckReadsAHooksPromptFile(t *testing.T) {
 	if code != 1 || out.Len() != 0 || errb.String() != want {
 		t.Fatalf("a missing prompt file named in no path's shape: exit code = %d, stdout %q, stderr %q; want 1, nothing, and %q", code, out.String(), errb.String(), want)
 	}
-}
-
-// hookNaming is a `hooks:` block of one hook that reads its words from promptFile.
-func hookNaming(promptFile string) string {
-	return "hooks:\n  - name: stuck\n    on: work_back\n    every: 5\n    roles: [implementer]\n    prompt_file: " + promptFile + "\n"
 }

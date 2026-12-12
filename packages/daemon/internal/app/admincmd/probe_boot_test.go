@@ -1,4 +1,4 @@
-package main
+package admincmd
 
 import (
 	"bytes"
@@ -12,6 +12,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/sjawhar/legion/daemon/internal/app/legiontest"
 	"github.com/sjawhar/legion/daemon/internal/testport"
 )
 
@@ -29,8 +30,8 @@ func TestProbeBootRefusesAnArgument(t *testing.T) {
 // reading the configuration without running either App's private_key_command; it only reads the
 // cluster, and prints no OK line.
 func TestProbeBootRefusesAClusterWithoutAgentSandboxAndRunsNoKeyCommand(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (legionState).
-	legionState(t)
+	// Not parallel: it sets environment variables of the whole process (legiontest.LegionState).
+	legiontest.LegionState(t)
 	var mu sync.Mutex
 	var requested []string
 	apiServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -42,7 +43,7 @@ func TestProbeBootRefusesAClusterWithoutAgentSandboxAndRunsNoKeyCommand(t *testi
 		_ = json.NewEncoder(w).Encode(map[string]any{"kind": "Status", "apiVersion": "v1", "status": "Failure", "reason": "NotFound", "code": 404})
 	}))
 	defer apiServer.Close()
-	config := kubernetesCheckConfig(t, "")
+	config := legiontest.KubernetesCheckConfig(t, "")
 	dir := filepath.Dir(config)
 	marker := filepath.Join(dir, "private-key-command-ran")
 	body, err := os.ReadFile(config)
@@ -88,20 +89,20 @@ func TestProbeBootRefusesAClusterWithoutAgentSandboxAndRunsNoKeyCommand(t *testi
 // the key and the path beside the file, before anything of the cluster is read, and no OK line
 // is printed.
 func TestProbeBootRefusesARolesPromptFileAsAHooksIsRefused(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (legionState).
-	legionState(t)
+	// Not parallel: it sets environment variables of the whole process (legiontest.LegionState).
+	legiontest.LegionState(t)
 	const checker = "roles: {checker: {type: testing, prompt_file: checker.md}}\n"
 	for _, tc := range []struct {
 		name, extra, file, key string
 		empty                  bool
 	}{
-		{"a hook's missing file", hookNaming("stuck.md"), "stuck.md", "hook stuck prompt_file", false},
-		{"a hook's empty file", hookNaming("stuck.md"), "stuck.md", "hook stuck prompt_file", true},
+		{"a hook's missing file", legiontest.HookNaming("stuck.md"), "stuck.md", "hook stuck prompt_file", false},
+		{"a hook's empty file", legiontest.HookNaming("stuck.md"), "stuck.md", "hook stuck prompt_file", true},
 		{"a role's missing file", checker, "checker.md", "roles.checker.prompt_file", false},
 		{"a role's empty file", checker, "checker.md", "roles.checker.prompt_file", true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			config := kubernetesCheckConfig(t, tc.extra)
+			config := legiontest.KubernetesCheckConfig(t, tc.extra)
 			path := filepath.Join(filepath.Dir(config), tc.file)
 			want := tc.key + " " + path + " could not be read: open " + path + ": no such file or directory"
 			if tc.empty {
@@ -125,10 +126,10 @@ func TestProbeBootRefusesARolesPromptFileAsAHooksIsRefused(t *testing.T) {
 // address, and no part of the URL's userinfo. The address is one the test holds bound and never
 // listening (testport.Refused), so no other program on the machine can take it and answer the read.
 func TestProbeBootWritesARefusalWithNoUserNameOfTheURLItFailedToRead(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (legionState).
-	legionState(t)
+	// Not parallel: it sets environment variables of the whole process (legiontest.LegionState).
+	legiontest.LegionState(t)
 	address := testport.Refused(t)
-	config := kubernetesCheckConfig(t, "")
+	config := legiontest.KubernetesCheckConfig(t, "")
 	const user = "legion-reader"
 	kubeconfig := "apiVersion: v1\nkind: Config\n" +
 		"clusters: [{name: example, cluster: {server: \"http://" + user + "@" + address + "\"}}]\n" +

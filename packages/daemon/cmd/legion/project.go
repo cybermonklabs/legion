@@ -12,6 +12,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
+	"github.com/sjawhar/legion/daemon/internal/app/clicmd"
 )
 
 // newProjectCommand is the operator's hand on the daemon's project as a whole, one command per
@@ -21,7 +22,7 @@ import (
 // clear-p0-bound change how many P0 issues may hold a slot outside the admission cap while the
 // daemon runs (dispatch://INFRA-5636). The daemon acts on its own project, so none names one.
 func newProjectCommand(stdout, stderr io.Writer) *cobra.Command {
-	return group(&cobra.Command{Use: "project", Short: "pause or resume the daemon's project, or change its P0 bound"},
+	return clicmd.Group(&cobra.Command{Use: "project", Short: "pause or resume the daemon's project, or change its P0 bound"},
 		projectCommand("pause", "pause the project: stop every role but the controller and hold their work", projectPause, stdout, stderr),
 		projectCommand("resume", "end the project's pause and let the held work out through the wake pacing", projectResume, stdout, stderr),
 		projectCommand("set-p0-bound", "set how many P0 issues may hold a slot outside the cap, or none, with no restart",
@@ -32,9 +33,9 @@ func newProjectCommand(stdout, stderr io.Writer) *cobra.Command {
 
 // projectCommand is `legion project <sub>`: declare gives it the flags of its own beside the ones
 // every project command takes (newProjectCall), and answers its body.
-func projectCommand(sub, short string, declare func(c *projectCall) action, stdout, stderr io.Writer) *cobra.Command {
-	cmd := &cobra.Command{Use: sub, Short: short, Args: noArguments}
-	cmd.RunE = runs(declare(newProjectCall(cmd, stdout, stderr)))
+func projectCommand(sub, short string, declare func(c *projectCall) clicmd.Action, stdout, stderr io.Writer) *cobra.Command {
+	cmd := &cobra.Command{Use: sub, Short: short, Args: clicmd.NoArguments}
+	cmd.RunE = clicmd.Runs(declare(newProjectCall(cmd, stdout, stderr)))
 	return cmd
 }
 
@@ -73,7 +74,7 @@ func (c *projectCall) send(ctx context.Context, path string, body any, print fun
 // and tells the controller. The daemon refuses a second pause, naming the one that stands, and a
 // configuration that cannot hold a pause, naming the setting (`legion config check` names it
 // too).
-func projectPause(c *projectCall) action {
+func projectPause(c *projectCall) clicmd.Action {
 	reason := c.flags.String("reason", "", "why the project is paused: the pause records it and the controller is told it (required)")
 	return func(ctx context.Context, _ []string) int {
 		if code, ok := c.check("operator-token-file", "reason"); !ok {
@@ -86,7 +87,7 @@ func projectPause(c *projectCall) action {
 // projectResume is `legion project resume`: the daemon ends its project's pause, whoever made it,
 // records the operator as who ended it, tells the controller, and lets the held work out through
 // the wake pacing.
-func projectResume(c *projectCall) action {
+func projectResume(c *projectCall) clicmd.Action {
 	return func(ctx context.Context, _ []string) int {
 		if code, ok := c.check("operator-token-file"); !ok {
 			return code
@@ -119,7 +120,7 @@ func printResumeAnswer(w io.Writer, answer []byte) error {
 // daemon records the operator's P0 bound and why, and admits under it from that request's own pass
 // on, with no restart. --none sets no bound, whatever legion.yaml's admission_p0_bound says. A lower
 // bound stops nothing that runs.
-func projectSetP0Bound(c *projectCall) action {
+func projectSetP0Bound(c *projectCall) clicmd.Action {
 	bound := c.flags.Int("bound", 0, "how many P0 issues may hold a slot at once, a whole number from 1 to 2147483647 (this or --none is required)")
 	none := c.flags.Bool("none", false, "set no bound, whatever legion.yaml's admission_p0_bound says (this or --bound is required)")
 	reason := c.flags.String("reason", "", "why the bound changes: the daemon records it with the change and logs it (required)")
@@ -130,9 +131,9 @@ func projectSetP0Bound(c *projectCall) action {
 		req := api.OperatorP0BoundRequest{Unbounded: *none, Reason: *reason}
 		switch named := c.flags.Changed("bound"); {
 		case named && *none:
-			return refuse(c.cmd, "--bound and --none name two bounds; give one")
+			return clicmd.Refuse(c.cmd, "--bound and --none name two bounds; give one")
 		case !named && !*none:
-			return refuse(c.cmd, "--bound <n> or --none is required")
+			return clicmd.Refuse(c.cmd, "--bound <n> or --none is required")
 		case named:
 			req.Bound = bound
 		}
@@ -143,7 +144,7 @@ func projectSetP0Bound(c *projectCall) action {
 // projectClearP0Bound is `legion project clear-p0-bound --reason <text>`: the daemon records the
 // clear and why, and admits under legion.yaml's admission_p0_bound again from that request's own
 // pass on.
-func projectClearP0Bound(c *projectCall) action {
+func projectClearP0Bound(c *projectCall) clicmd.Action {
 	reason := c.flags.String("reason", "", "why the bound returns to legion.yaml's: the daemon records it with the change and logs it (required)")
 	return func(ctx context.Context, _ []string) int {
 		if code, ok := c.check("operator-token-file", "reason"); !ok {

@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  `legion controller start`, `probe-boot`, and `merge-history-report` now run in the sibling `legiond` binary.
+time: 2026-12-12T02:06:45Z
+custom:
+    Issue: INFRA-8379

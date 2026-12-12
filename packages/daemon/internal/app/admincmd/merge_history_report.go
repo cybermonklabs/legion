@@ -1,4 +1,4 @@
-package main
+package admincmd
 
 import (
 	"context"
@@ -16,6 +16,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/spf13/cobra"
+
+	"github.com/sjawhar/legion/daemon/internal/app/clicmd"
 
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/config"
@@ -39,13 +41,13 @@ const unknownCount = "UNKNOWN"
 // deployment's database, whose schema may be the release before this one. It prints the selection,
 // the snapshot's time, the keys it counted, and for each class the issues, the done ones, those a
 // request stands on and those whose known merge misses branch metadata.
-func newMergeHistoryReportCommand(stdout, stderr io.Writer) *cobra.Command {
+func NewMergeHistoryReportCommand(stdout, stderr io.Writer) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "merge-history-report",
 		Short: "count a project's recorded issues by what the record shows of each merge (ANSWERED, PARTIAL or NONE), reading the database only",
-		Args:  configOnly,
+		Args:  clicmd.ConfigOnly,
 	}
-	configPath := cmd.Flags().String("config", defaultConfigPath, "path to legion.yaml, whose postgres_dsn names the database to read")
+	configPath := cmd.Flags().String("config", clicmd.DefaultConfigPath, "path to legion.yaml, whose postgres_dsn names the database to read")
 	project := cmd.Flags().String("project", "", "the project whose recorded issues to count (default: the file's project)")
 	repos := cmd.Flags().StringArray("repo", nil, "count only the issues on this repository, compared without case (repeat it for each, or give none for every repository)")
 	candidates := mergeCandidateFlags{}
@@ -53,7 +55,7 @@ func newMergeHistoryReportCommand(stdout, stderr io.Writer) *cobra.Command {
 	cmd.Flags().StringVar(&candidates.progress, "progress", "", "the private file the candidate reads save their progress in, and resume from (required with --read-candidates)")
 	cmd.Flags().StringVar(&candidates.githubAPI, "github-api", "", "GitHub's REST root the candidate reads ask (default: https://api.github.com)")
 	cmd.Flags().IntVar(&candidates.maxGets, "max-gets", 0, "the most GET attempts this run's candidate reads make, at most one pass's eight (default: eight); a count is one attempt, and a links read against a Dispatch that does not serve the issue row read sends up to three GETs for that one attempt")
-	cmd.RunE = runs(func(ctx context.Context, _ []string) int {
+	cmd.RunE = clicmd.Runs(func(ctx context.Context, _ []string) int {
 		return runMergeHistoryReport(ctx, *configPath, *project, *repos, candidates, stdout, stderr)
 	})
 	return cmd

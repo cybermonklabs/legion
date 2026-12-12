@@ -13,6 +13,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/testcheckout"
+	"github.com/sjawhar/legion/daemon/internal/app/legiontest"
 	configpkg "github.com/sjawhar/legion/daemon/internal/config"
 )
 
@@ -529,7 +530,7 @@ func uncommentFoldedLines(t *testing.T, example, after, prefix string) string {
 // (TestShippedLegionYAMLExampleRefusesAWorkerSilenceUnderTheFloor) stage the same files.
 func stageShippedExample(t *testing.T, edit func(string) string) string {
 	t.Helper()
-	legionState(t)
+	legiontest.LegionState(t)
 	t.Setenv("LEGION_POSTGRES_DSN", "postgres://legion:legion@127.0.0.1:1/legion")
 	_, source, _, ok := runtime.Caller(0)
 	if !ok {

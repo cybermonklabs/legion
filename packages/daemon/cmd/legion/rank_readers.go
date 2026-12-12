@@ -13,6 +13,7 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/sjawhar/legion/daemon/internal/app/clicmd"
 	"github.com/sjawhar/legion/daemon/internal/config"
 )
 
@@ -23,22 +24,22 @@ func newRankReadersCommand(stdout io.Writer) *cobra.Command {
 		Long: `Read the latest admission blocks Dispatch stores for projects with a Legion setting.
 Use a Dispatch bearer token that can list all projects. This command changes nothing.
 Exit 0 for CLEAR, 1 when it lists projects that need checking, 3 for UNKNOWN, or 2 for invalid usage.`,
-		Args: noArguments,
+		Args: clicmd.NoArguments,
 	}
 	sinceText := cmd.Flags().String("since", "", "reader release deploy time in RFC3339")
-	configPath := cmd.Flags().String("config", defaultConfigPath, "path to legion.yaml for Dispatch defaults")
+	configPath := cmd.Flags().String("config", clicmd.DefaultConfigPath, "path to legion.yaml for Dispatch defaults")
 	dispatchURL := cmd.Flags().String("dispatch-url", "", "Dispatch service base URL (default from legion.yaml)")
 	tokenFile := cmd.Flags().String("dispatch-token-file", "", "file holding a Dispatch bearer token (default from legion.yaml)")
-	cmd.RunE = runs(func(ctx context.Context, _ []string) int {
+	cmd.RunE = clicmd.Runs(func(ctx context.Context, _ []string) int {
 		since, err := time.Parse(time.RFC3339, *sinceText)
 		if err != nil {
-			return refuse(cmd, "--since must give the deploy time in RFC3339")
+			return clicmd.Refuse(cmd, "--since must give the deploy time in RFC3339")
 		}
 		base, file := *dispatchURL, *tokenFile
 		if base == "" || file == "" {
 			cfg, err := config.LoadForValidation(*configPath, nil)
 			if err != nil {
-				return refuse(cmd, "cannot load Dispatch defaults from legion.yaml; check the configuration or supply both Dispatch flags")
+				return clicmd.Refuse(cmd, "cannot load Dispatch defaults from legion.yaml; check the configuration or supply both Dispatch flags")
 			}
 			if base == "" {
 				base = cfg.DispatchURL
@@ -50,14 +51,14 @@ Exit 0 for CLEAR, 1 when it lists projects that need checking, 3 for UNKNOWN, or
 		endpoint, err := url.Parse(base)
 		if err != nil || (endpoint.Scheme != "http" && endpoint.Scheme != "https") || endpoint.Host == "" ||
 			endpoint.User != nil || endpoint.RawQuery != "" || endpoint.ForceQuery || endpoint.Fragment != "" {
-			return refuse(cmd, "--dispatch-url must give an HTTP or HTTPS service base URL without credentials, a query or a fragment")
+			return clicmd.Refuse(cmd, "--dispatch-url must give an HTTP or HTTPS service base URL without credentials, a query or a fragment")
 		}
 		if file == "" {
-			return refuse(cmd, "--dispatch-token-file must name a Dispatch bearer token file")
+			return clicmd.Refuse(cmd, "--dispatch-token-file must name a Dispatch bearer token file")
 		}
 		token, err := config.ReadSecretPointer("--dispatch-token-file", file)
 		if err != nil {
-			return refuse(cmd, "cannot read a nonempty bearer token from --dispatch-token-file")
+			return clicmd.Refuse(cmd, "cannot read a nonempty bearer token from --dispatch-token-file")
 		}
 		return runRankReaders(ctx, endpoint.JoinPath("/api/v2/legion/admission-blocks").String(), token, since, *sinceText, stdout)
 	})

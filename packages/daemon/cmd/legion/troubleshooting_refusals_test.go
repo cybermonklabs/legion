@@ -11,6 +11,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/sjawhar/legion/daemon/internal/app/legiontest"
 )
 
 // troubleshootingExtract is the copy of the troubleshooting page's refusal table committed beside
@@ -413,7 +415,7 @@ func troubleshootingRows(t *testing.T) []string {
 // minus every base line drop names and plus the fixture's own keys, so a fixture's refusal is the
 // one thing it asks for. Its Postgres is unreachable and its App keys are never run, as every
 // `legion config check` fixture's are: the base is the one main_test.go's own passing fixtures are built
-// from (tmuxCheckKeys, kubernetesCheckKeys, kubernetesCheckRuntime, checkConfigKubeconfig), so a
+// from (tmuxCheckKeys, legiontest.KubernetesCheckKeys, legiontest.KubernetesCheckRuntime, legiontest.CheckConfigKubeconfig), so a
 // key a passing file needs is written once for both.
 type refusalFile struct {
 	kubernetes bool
@@ -441,7 +443,7 @@ func (f refusalFile) refuse(t *testing.T) string {
 // write writes the file and the files it names, and answers its path.
 func (f refusalFile) write(t *testing.T) string {
 	t.Helper()
-	legionState(t)
+	legiontest.LegionState(t)
 	omp, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)
@@ -452,10 +454,10 @@ func (f refusalFile) write(t *testing.T) string {
 	beside := map[string]string{"operator-token": "operator\n"}
 	base := tmuxCheckKeys
 	if f.kubernetes {
-		base = kubernetesCheckKeys
+		base = legiontest.KubernetesCheckKeys
 		beside["envoy-token"] = "envoy\n"
 		beside["dispatch-token"] = "dispatch\n"
-		beside["kubeconfig"] = checkConfigKubeconfig
+		beside["kubeconfig"] = legiontest.CheckConfigKubeconfig
 	}
 	var body strings.Builder
 	fmt.Fprintf(&body, "state_dir: %s\n", filepath.Join(dir, "state"))
@@ -476,7 +478,7 @@ func (f refusalFile) write(t *testing.T) string {
 		body.WriteString("\n" + f.project)
 	}
 	if f.kubernetes {
-		kept(kubernetesCheckRuntime)
+		kept(legiontest.KubernetesCheckRuntime)
 		body.WriteString(f.pod)
 	}
 	config := filepath.Join(dir, "legion.yaml")

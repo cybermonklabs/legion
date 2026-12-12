@@ -16,6 +16,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
+	"github.com/sjawhar/legion/daemon/internal/app/legiontest"
 	legionclaim "github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/pause"
@@ -171,7 +172,7 @@ func stateLines(out, prefix string) []string {
 // ended it while it runs; and `legion config check` names each setting under which a daemon cannot
 // hold a pause.
 func TestPauseCommands(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (legionState).
+	// Not parallel: it sets environment variables of the whole process (legiontest.LegionState).
 	t.Run("pause, state, resume, state", func(t *testing.T) {
 		d := newPauseCommandDaemon(t)
 		// A live role of the project, whose stop the pause asks and waits on.
@@ -267,16 +268,16 @@ func TestPauseCommands(t *testing.T) {
 	// `legion config check` names the gap under each setting that turns the pause off, and says
 	// nothing of the pause for a file that can hold one; the exit stays 0 either way.
 	t.Run("config check names the setting that turns the pause off", func(t *testing.T) {
-		legionState(t)
+		legiontest.LegionState(t)
 		tmux, _ := workflowConfig(t, 13370, "")
 		for _, tc := range []struct {
 			name, config, want string
 		}{
 			{"runtime: tmux", tmux, tmuxPauseUnavailable},
-			{"idle_minutes: 0", kubernetesCheckConfig(t, "    idle_release: {idle_minutes: 0}\n"),
+			{"idle_minutes: 0", legiontest.KubernetesCheckConfig(t, "    idle_release: {idle_minutes: 0}\n"),
 				"pause unavailable: runtime.kubernetes.idle_release.idle_minutes: 0\n"},
-			{"worker_wakes_per_minute: 0", kubernetesCheckConfig(t, "worker_wakes_per_minute: 0\n"), "pause unavailable: worker_wakes_per_minute: 0\n"},
-			{"a file that can hold a pause", kubernetesCheckConfig(t, ""), ""},
+			{"worker_wakes_per_minute: 0", legiontest.KubernetesCheckConfig(t, "worker_wakes_per_minute: 0\n"), "pause unavailable: worker_wakes_per_minute: 0\n"},
+			{"a file that can hold a pause", legiontest.KubernetesCheckConfig(t, ""), ""},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				var out, errb bytes.Buffer

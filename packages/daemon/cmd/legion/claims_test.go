@@ -23,6 +23,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
+	"github.com/sjawhar/legion/daemon/internal/app/legiontest"
 	legionclaim "github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -259,14 +260,6 @@ func (s *memoryClaims) CleanupReservedTree(ctx context.Context, _, tree string, 
 	return releaser.CleanupTree(ctx, tree)
 }
 
-// seenRequest is one request that reached the daemon, and what the daemon answered it.
-type seenRequest struct {
-	method, path, authorization, contentType string
-	body                                     []byte
-	status                                   int
-	answer                                   []byte
-}
-
 // recordingDaemon is a daemon's HTTP handler served on a loopback port, with every request that
 // reached it recorded beside what the handler answered (serveRecorded).
 type recordingDaemon struct {
@@ -274,7 +267,7 @@ type recordingDaemon struct {
 	port int
 
 	mu   sync.Mutex
-	seen []seenRequest
+	seen []legiontest.SeenRequest
 }
 
 // serveRecorded serves handler on a loopback port until the test ends, recording each request
@@ -291,9 +284,9 @@ func serveRecorded(t *testing.T, handler http.Handler) *recordingDaemon {
 		recorder := httptest.NewRecorder()
 		handler.ServeHTTP(recorder, r)
 		d.mu.Lock()
-		d.seen = append(d.seen, seenRequest{
-			method: r.Method, path: r.URL.Path, authorization: r.Header.Get("Authorization"),
-			contentType: r.Header.Get("Content-Type"), body: body, status: recorder.Code, answer: recorder.Body.Bytes(),
+		d.seen = append(d.seen, legiontest.SeenRequest{
+			Method: r.Method, Path: r.URL.Path, Authorization: r.Header.Get("Authorization"),
+			ContentType: r.Header.Get("Content-Type"), Body: body, Status: recorder.Code, Answer: recorder.Body.Bytes(),
 		})
 		d.mu.Unlock()
 		for name, values := range recorder.Header() {
@@ -309,7 +302,7 @@ func serveRecorded(t *testing.T, handler http.Handler) *recordingDaemon {
 }
 
 // requests is every request that reached the daemon, in order.
-func (d *recordingDaemon) requests() []seenRequest {
+func (d *recordingDaemon) requests() []legiontest.SeenRequest {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	return slices.Clone(d.seen)
@@ -398,12 +391,12 @@ func (d *operatorDaemon) succeed(args ...string) string {
 }
 
 // operatorRequests is every operator request that reached the daemon, in order.
-func (d *operatorDaemon) operatorRequests() []seenRequest {
+func (d *operatorDaemon) operatorRequests() []legiontest.SeenRequest {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	var requests []seenRequest
+	var requests []legiontest.SeenRequest
 	for _, seen := range d.seen {
-		if strings.HasPrefix(seen.path, operatorRoutes) {
+		if strings.HasPrefix(seen.Path, operatorRoutes) {
 			requests = append(requests, seen)
 		}
 	}
@@ -411,7 +404,7 @@ func (d *operatorDaemon) operatorRequests() []seenRequest {
 }
 
 // lastOperatorRequest is the one operator request the latest command made.
-func (d *operatorDaemon) lastOperatorRequest() seenRequest {
+func (d *operatorDaemon) lastOperatorRequest() legiontest.SeenRequest {
 	d.t.Helper()
 	requests := d.operatorRequests()
 	if len(requests) == 0 {
@@ -426,7 +419,7 @@ func (d *operatorDaemon) wantNothingReached() {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	if len(d.seen) != 0 {
-		d.t.Fatalf("%d requests reached the daemon, want none: first %s %s", len(d.seen), d.seen[0].method, d.seen[0].path)
+		d.t.Fatalf("%d requests reached the daemon, want none: first %s %s", len(d.seen), d.seen[0].Method, d.seen[0].Path)
 	}
 }
 
@@ -510,16 +503,16 @@ func decodeStrict(t *testing.T, body []byte, into any) {
 
 // wantOperatorRequest holds a request to the route, the operator's bearer, and — when it carries
 // one — a JSON body.
-func wantOperatorRequest(t *testing.T, seen seenRequest, method, path string) {
+func wantOperatorRequest(t *testing.T, seen legiontest.SeenRequest, method, path string) {
 	t.Helper()
-	if seen.method != method || seen.path != path {
-		t.Fatalf("request = %s %s, want %s %s", seen.method, seen.path, method, path)
+	if seen.Method != method || seen.Path != path {
+		t.Fatalf("request = %s %s, want %s %s", seen.Method, seen.Path, method, path)
 	}
-	if seen.authorization != "Bearer "+claimsOperatorToken {
-		t.Fatalf("request %s carried Authorization %q, want the operator's bearer", path, seen.authorization)
+	if seen.Authorization != "Bearer "+claimsOperatorToken {
+		t.Fatalf("request %s carried Authorization %q, want the operator's bearer", path, seen.Authorization)
 	}
-	if len(seen.body) > 0 && seen.contentType != "application/json" {
-		t.Fatalf("request %s carried a body as %q, want application/json", path, seen.contentType)
+	if len(seen.Body) > 0 && seen.ContentType != "application/json" {
+		t.Fatalf("request %s carried a body as %q, want application/json", path, seen.ContentType)
 	}
 }
 
@@ -535,15 +528,15 @@ func TestClaimsSpawnPostsTheClaimWithTheOperatorBearer(t *testing.T) {
 	seen := d.lastOperatorRequest()
 	wantOperatorRequest(t, seen, http.MethodPost, "/legion/v1/operator/claims")
 	var sent api.SpawnRequest
-	decodeStrict(t, seen.body, &sent)
+	decodeStrict(t, seen.Body, &sent)
 	want := api.SpawnRequest{
 		Tree: "LEGION-208", Issue: "LEGION-208", Role: legionclaim.RoleArchitect, Prompt: "Reply ready and wait.\n", Task: "Say hello.",
 	}
 	if sent != want {
 		t.Fatalf("spawn sent %+v, want %+v", sent, want)
 	}
-	if seen.status != http.StatusCreated {
-		t.Fatalf("the daemon answered the spawn %d %s, want 201", seen.status, seen.answer)
+	if seen.Status != http.StatusCreated {
+		t.Fatalf("the daemon answered the spawn %d %s, want 201", seen.Status, seen.Answer)
 	}
 	if spawns := d.runtime.CallsOf("Spawn"); len(spawns) != 1 || spawns[0].Spec.Claim != architectClaim {
 		t.Fatalf("spawns = %+v, want one launch of %s", spawns, architectClaim)
@@ -565,7 +558,7 @@ func TestClaimsSpawnWithoutPromptFileUsesTheDaemonRolePrompt(t *testing.T) {
 	d.succeed(args...)
 
 	var sent map[string]any
-	decodeStrict(t, d.lastOperatorRequest().body, &sent)
+	decodeStrict(t, d.lastOperatorRequest().Body, &sent)
 	if _, ok := sent["prompt"]; ok {
 		t.Fatalf("spawn sent prompt override %q, want no prompt member", sent["prompt"])
 	}
@@ -579,7 +572,7 @@ func TestClaimsSpawnWithoutATaskSendsNone(t *testing.T) {
 	d.succeed(d.spawnArgs()...)
 
 	var sent map[string]any
-	decodeStrict(t, d.lastOperatorRequest().body, &sent)
+	decodeStrict(t, d.lastOperatorRequest().Body, &sent)
 	if _, ok := sent["task"]; ok {
 		t.Fatalf("spawn sent %v, want no task member", sent)
 	}
@@ -595,12 +588,12 @@ func TestClaimsDeliverPostsTheTask(t *testing.T) {
 	seen := d.lastOperatorRequest()
 	wantOperatorRequest(t, seen, http.MethodPost, "/legion/v1/operator/claims/"+string(architectClaim)+"/deliver")
 	var sent api.DeliverRequest
-	decodeStrict(t, seen.body, &sent)
+	decodeStrict(t, seen.Body, &sent)
 	if sent != (api.DeliverRequest{Task: "Review the plan."}) {
 		t.Fatalf("deliver sent %+v, want the task", sent)
 	}
 	var answered api.OperatorClaim
-	decodeStrict(t, seen.answer, &answered)
+	decodeStrict(t, seen.Answer, &answered)
 	if answered.Pending == nil || answered.Pending.Task != "Review the plan." {
 		t.Fatalf("the daemon answered pending %+v, want the task queued", answered.Pending)
 	}
@@ -633,8 +626,8 @@ func TestClaimsSuspendResumeAndStopDriveTheClaim(t *testing.T) {
 
 		seen := d.lastOperatorRequest()
 		wantOperatorRequest(t, seen, http.MethodPost, "/legion/v1/operator/claims/"+string(step.claim)+"/"+step.action)
-		if len(seen.body) != 0 {
-			t.Fatalf("%s sent a body %q, want none", step.action, seen.body)
+		if len(seen.Body) != 0 {
+			t.Fatalf("%s sent a body %q, want none", step.action, seen.Body)
 		}
 		if out != step.want {
 			t.Fatalf("%s stdout = %q, want %q", step.action, out, step.want)
@@ -656,8 +649,8 @@ func TestClaimsClosePostsToTheClaimsCloseRoute(t *testing.T) {
 
 	seen := d.lastOperatorRequest()
 	wantOperatorRequest(t, seen, http.MethodPost, "/legion/v1/operator/claims/"+string(architectClaim)+"/close")
-	if len(seen.body) != 0 {
-		t.Fatalf("close sent a body %q, want none", seen.body)
+	if len(seen.Body) != 0 {
+		t.Fatalf("close sent a body %q, want none", seen.Body)
 	}
 }
 
@@ -678,8 +671,8 @@ func TestClaimsRetryPostsToTheClaimsRetryRoute(t *testing.T) {
 
 	seen := d.lastOperatorRequest()
 	wantOperatorRequest(t, seen, http.MethodPost, "/legion/v1/operator/claims/"+string(architectClaim)+"/retry")
-	if len(seen.body) != 0 {
-		t.Fatalf("retry sent a body %q, want none", seen.body)
+	if len(seen.Body) != 0 {
+		t.Fatalf("retry sent a body %q, want none", seen.Body)
 	}
 	if want := "legion-legion-legion-208-architect architect LEGION-208 launching - 4 0 - - - -\n"; out != want {
 		t.Fatalf("retry stdout = %q, want %q", out, want)
@@ -717,7 +710,7 @@ func TestClaimsForgetSessionPostsToTheClaimRoute(t *testing.T) {
 	seen := d.lastOperatorRequest()
 	wantOperatorRequest(t, seen, http.MethodPost, "/legion/v1/operator/claims/"+string(architectClaim)+"/forget-session")
 	var sent api.ForgetSessionRequest
-	decodeStrict(t, seen.body, &sent)
+	decodeStrict(t, seen.Body, &sent)
 	if sent.Session != session {
 		t.Fatalf("forget-session sent %+v, want %s", sent, session)
 	}
@@ -743,8 +736,8 @@ func TestClaimsReleaseNamesPostsToTheClaimRoute(t *testing.T) {
 
 	seen := d.lastOperatorRequest()
 	wantOperatorRequest(t, seen, http.MethodPost, "/legion/v1/operator/claims/"+string(architectClaim)+"/release-names")
-	if len(seen.body) != 0 {
-		t.Fatalf("release-names sent the body %q, want none", seen.body)
+	if len(seen.Body) != 0 {
+		t.Fatalf("release-names sent the body %q, want none", seen.Body)
 	}
 	if want := string(architectClaim) + ": freed 0 names of its other sessions; " + supervise.CheckedNothing + "\n"; out != want {
 		t.Fatalf("release-names stdout = %q, want %q", out, want)
@@ -772,7 +765,7 @@ func TestClaimsRetryFailedRetriesEveryFailedClaim(t *testing.T) {
 
 	var asked []string
 	for _, seen := range d.operatorRequests()[before:] {
-		asked = append(asked, seen.method+" "+seen.path)
+		asked = append(asked, seen.Method+" "+seen.Path)
 	}
 	if want := []string{"GET /legion/v1/operator/claims", "POST /legion/v1/operator/claims/" + string(architectClaim) + "/retry"}; !slices.Equal(asked, want) {
 		t.Fatalf("retry --failed asked %q, want %q", asked, want)
@@ -785,7 +778,7 @@ func TestClaimsRetryFailedRetriesEveryFailedClaim(t *testing.T) {
 	if out := d.succeed(append(append([]string{"retry"}, d.reach()...), "--failed")...); out != "" {
 		t.Fatalf("retry --failed with nothing failed printed %q, want nothing", out)
 	}
-	if asked := d.operatorRequests()[before:]; len(asked) != 1 || asked[0].method != http.MethodGet {
+	if asked := d.operatorRequests()[before:]; len(asked) != 1 || asked[0].Method != http.MethodGet {
 		t.Fatalf("retry --failed with nothing failed asked %v, want the list alone", asked)
 	}
 
@@ -825,7 +818,7 @@ func TestClaimsListPrintsOneLinePerClaim(t *testing.T) {
 	}
 
 	out = d.succeed(append([]string{"list", "--json"}, d.reach()...)...)
-	if answer := d.lastOperatorRequest().answer; out != string(answer) {
+	if answer := d.lastOperatorRequest().Answer; out != string(answer) {
 		t.Fatalf("list --json printed %q, want the daemon's answer %q verbatim", out, answer)
 	}
 }
