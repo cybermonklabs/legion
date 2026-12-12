@@ -359,8 +359,7 @@ happy_page() {
 }
 
 # outer_page: one attempt of a run in which ci.yaml is itself a called workflow, as the jobs API
-# named run 46163941895's, read 2026-11-28, when the approval job of the Large PR lanes workflow
-# (deleted by #8936) called ci.yaml, so
+# named run 46163941895's when the approval job of the Large PR lanes workflow called ci.yaml, so
 # every job of the run was named under `approval / `, ci.yaml's own as `approval / <job>` or
 # `approval / <job> / <its job>` and this workflow's as `approval / <caller> / <job>`. Beside this
 # lane's jobs it holds sibling callers' legs and the pull-request lane's ask-card job under the
