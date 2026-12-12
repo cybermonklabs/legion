@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, jest, test } from "bun:test";
+import { randomUUID } from "node:crypto";
 import {
   existsSync,
   linkSync,
@@ -639,22 +640,16 @@ function json(body: unknown, status = 200): Response {
   });
 }
 
-let dispatchCount = 0;
 /** A Dispatch of its own per test: the 404 back-off is process-wide, by URL. */
 function dispatchAt(): ActiveDispatchConfig {
-  dispatchCount += 1;
   return {
     enabled: true,
-    url: `http://answers-${dispatchCount}.test`,
+    url: `http://answers-${randomUUID()}.test`,
     credential: bearerCredential(TOKEN),
   };
 }
-let sessionCount = 0;
 /** A session of its own per test: the read state is process-wide, by session. */
-const newSession = () => {
-  sessionCount += 1;
-  return `ses-answers-${sessionCount}`;
-};
+const newSession = () => `ses-answers-${randomUUID()}`;
 
 const listed = (items: readonly SessionAnswer[], total = items.length) =>
   json({ session_id: "ses", since: hoursAgo(72), total, items });
@@ -1068,7 +1063,7 @@ describe("readSessionAnswers", () => {
     const { calls, fetchImpl } = fakeDispatchFetch({ handler: noRoute });
     const dispatch = {
       ...dispatchAt(),
-      url: `http://${user}:${secret}@answers-userinfo-${dispatchCount}.test`,
+      url: `http://${user}:${secret}@answers-userinfo-${randomUUID()}.test`,
     };
     const read = await readSessionAnswers({
       session: newSession(),

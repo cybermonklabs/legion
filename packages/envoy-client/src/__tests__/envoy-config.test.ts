@@ -1188,7 +1188,10 @@ describe("a ! command in envoy.json", () => {
     jest.useFakeTimers();
     try {
       const running = resolve();
-      await turnsUntil("the command to start", () => existsSync(runs));
+      await turnsUntil(
+        "the command to record its run",
+        () => existsSync(runs) && readFileSync(runs, "utf-8") === "run\n"
+      );
       jest.advanceTimersByTime(commandTimeoutMs(env));
       const first = await running;
       const ranOut = Date.now();
