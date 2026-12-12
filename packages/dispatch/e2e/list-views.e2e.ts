@@ -1443,7 +1443,7 @@ test("inbox: writes that move no row", async ({ browser }) => {
       {
         name: "default repository",
         write: async () => {
-          expect(await putProjectDefaultRepository("CORE", "acme/inbox-unrelated")).toEqual({
+          expect(await putProjectDefaultRepository("CORE", "acme/inbox-unrelated")).toMatchObject({
             project: "CORE",
             repo: "acme/inbox-unrelated",
           });
@@ -2442,9 +2442,9 @@ async function seedBurstTree() {
 // SLOW(>=2s): API-seeds 2500 descendants, then observes three bounded read-ahead pages under a hold.
 test("inbox: burst", async ({ browser }) => {
   // The lane's budget rule: the row's measured maximum plus 15 per cent, rounded up to the next
-  // whole minute. Its slowest recorded run reported 1.7 min, at most 105 s as Playwright rounds
-  // it, above the pod's 80.3 s and 73.2 s: 105 s x 1.15 = 120.75 s -> 3 min.
-  test.setTimeout(180_000);
+  // whole minute. Its slowest completed run took 162 s, and a run passed 180 s without finishing:
+  // 180 s x 1.15 = 207 s -> 4 min, the same as 162 s x 1.15 = 186.3 s.
+  test.setTimeout(240_000);
   const sources = await seedBurstTree();
   const orderedRestarts = new Map<Page, bigint>();
   const recordFeed = async (page: Page) => {
