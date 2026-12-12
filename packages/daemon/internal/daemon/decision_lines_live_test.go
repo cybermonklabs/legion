@@ -141,7 +141,7 @@ func (l decisionLine) instant(t *testing.T, key string) time.Time {
 
 // shown is line as a note prints it: its time, its message and its keys, as JSON.
 func (l decisionLine) shown() string {
-	return fmt.Sprintf("%s %q %s", l.time.Format(time.RFC3339Nano), l.msg, lineJSON(l.attrs))
+	return fmt.Sprintf("%s %q %s", l.time.Format(time.RFC3339Nano), l.msg, compactValue(l.attrs))
 }
 
 // issueLines is every line of the daemon's JSON log that names the proof's issue, oldest first.
@@ -450,6 +450,8 @@ func (r *conflictLive) wantReadRule(what string, eval readRule, at issueAt, want
 	t := r.t
 	t.Helper()
 	read := eval.read
+	// The stand-in GitHub names the base in every answer, so the base the read's own line names,
+	// which is the answer's where it carries one, is the answer's.
 	answer := map[string]any{"head": read.text(t, "head"), "base": read.text(t, "base"), "readAt": read.instant(t, "readAt")}
 	if sha := read.text(t, "baseSha"); sha != "" {
 		answer["baseSha"] = sha
@@ -566,7 +568,7 @@ func (r *conflictLive) wantPhaseEntry(from, to phase.Phase, entered claim.Role, 
 			t.Fatalf("%s: the %s's phases row holds entry %d raised at %s, want the entry the move's start raised, after %s and by %s",
 				what, entered, row.Entry, row.EntryRaisedAt.Format(time.RFC3339Nano), earlier.time.Format(time.RFC3339Nano), move.time.Format(time.RFC3339Nano))
 		}
-		fields["entry"], fields["entryRaisedAt"] = row.Entry, storedTime(row.EntryRaisedAt)
+		fields["entry"], fields["entryRaisedAt"] = row.Entry, row.EntryRaisedAt
 	}
 	pullRequestKeys(fields, at.pr)
 	r.replayed(r.issueLines(), move.at).stateKeys(fields, at.pr.HeadSHA, true)
@@ -597,37 +599,27 @@ func (r *conflictLive) wantOneEntryPerMove() {
 	r.note("read back: the daemon wrote one line %q for each of the %d moves of %s it logged, each at the move's time", workflow.PhaseEntryConflictLine, len(moves), r.key)
 }
 
-// storedTime is a time the store keeps to the microsecond (a timestamptz column) where a line
-// names it as the daemon held it before the write, to the nanosecond: the line's time, cut to the
-// microsecond, is it.
-type storedTime time.Time
-
 // keysDiffer names each way line differs from want, sorted, none where it carries exactly the keys
 // of want beside its time, its level and its message, each with want's value as encoding/json
 // writes it, so a key the line leaves out and one it names beyond want differ as a wrong value
-// does. A time is compared as the instant it names, and a storedTime to the microsecond. A check
+// does. A time is compared as the instant it names, exactly: a time the record holds is the
+// stored one, to the microsecond, and a line that names it to the nanosecond differs. A check
 // that reads the lines again until they settle (rankRead.hold) collects what it names.
 func keysDiffer(t *testing.T, line decisionLine, want map[string]any) []string {
 	t.Helper()
 	var wrong []string
 	for key, value := range line.attrs {
 		if _, named := want[key]; !named {
-			wrong = append(wrong, fmt.Sprintf("%s = %s, want no such key", key, lineJSON(value)))
+			wrong = append(wrong, fmt.Sprintf("%s = %s, want no such key", key, compactValue(value)))
 		}
 	}
 	for key, value := range want {
 		got, present := line.attrs[key]
-		switch stored, isStored := value.(storedTime); {
+		switch {
 		case !present:
-			wrong = append(wrong, fmt.Sprintf("%s is missing, want %s", key, lineJSON(value)))
-		case isStored:
-			text, _ := got.(string)
-			at, err := time.Parse(time.RFC3339Nano, text)
-			if err != nil || !at.Truncate(time.Microsecond).Equal(time.Time(stored)) {
-				wrong = append(wrong, fmt.Sprintf("%s = %s, want %s to the microsecond", key, lineJSON(got), time.Time(stored).Format(time.RFC3339Nano)))
-			}
+			wrong = append(wrong, fmt.Sprintf("%s is missing, want %s", key, compactValue(value)))
 		case !reflect.DeepEqual(asJSON(t, got), asJSON(t, value)):
-			wrong = append(wrong, fmt.Sprintf("%s = %s, want %s", key, lineJSON(got), lineJSON(value)))
+			wrong = append(wrong, fmt.Sprintf("%s = %s, want %s", key, compactValue(got), compactValue(value)))
 		}
 	}
 	slices.Sort(wrong)
@@ -669,10 +661,13 @@ func pullRequestKeys(keys map[string]any, pr record.PullRequest) {
 }
 
 // checkKeys adds the checks of the pull request that the conflict rule's line names at either site
-// to keys, as pr holds them: the state of its head's checks, the head they were read at, left out
-// where pr keeps none, and its check runs and statuses, each [] where pr holds none.
+// to keys, as pr holds them: the state of its head's checks and the head they were read at, each
+// left out where pr keeps none (record.HeadChecksUnread, ""), and its check runs and statuses, each
+// [] where pr holds none.
 func checkKeys(keys map[string]any, pr record.PullRequest) {
-	keys["headChecks"] = pr.HeadChecks
+	if pr.HeadChecks != record.HeadChecksUnread {
+		keys["headChecks"] = pr.HeadChecks
+	}
 	if pr.CheckedHead != "" {
 		keys["checkedHead"] = pr.CheckedHead
 	}
@@ -761,15 +756,6 @@ func inUTC(v any) any {
 		}
 	}
 	return v
-}
-
-// lineJSON is v as JSON on one line, or Go's own writing of v where it has no JSON (compactValue),
-// and a storedTime as the time it holds.
-func lineJSON(v any) string {
-	if at, stored := v.(storedTime); stored {
-		return time.Time(at).Format(time.RFC3339Nano)
-	}
-	return compactValue(v)
 }
 
 // shownAll is each of lines as a note prints it, in their order.

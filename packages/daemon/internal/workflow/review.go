@@ -376,7 +376,7 @@ func (e *Engine) mergeability(ctx context.Context, tx pgx.Tx, fact intake.PullRe
 		green := classify.GreenContexts(*pr)
 		why := classify.ConflictNeedsMerge(*issue, w.Line, pr, &reviewer, fact.Rules, green)
 		if err := e.logConflictRule(ctx, tx, conflictRuleInputs{site: conflictSiteMergeStateRead, issue: *issue, task: s.pullRequestTask(), walk: w, pr: pr,
-			read:  &mergeStateAnswer{Head: fact.HeadSHA, Base: base, BaseSHA: fact.BaseSHA, ReadAt: fact.ReadAt},
+			read:  &mergeStateAnswer{Head: fact.HeadSHA, Base: fact.Base, BaseSHA: fact.BaseSHA, ReadAt: fact.ReadAt},
 			rules: fact.Rules, green: green, reviewer: reviewed, why: why}); err != nil {
 			return intake.Result{}, err
 		}

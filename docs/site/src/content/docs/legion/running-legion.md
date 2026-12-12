@@ -2374,7 +2374,7 @@ A time is RFC 3339 in UTC, to the nanosecond.
 | `repo`, `pullRequest`, `state`, `head`, `base` | the pull request as the evaluation held it: its repository, number, state, head commit and base branch (`base` absent where the record holds none) |
 | `read` | the merge-state answer the evaluation read: `head`, `base`, `baseSha` and `readAt`, each absent where GitHub's answer carried none; absent at a phase entry, which reads no answer. It pairs with the line `workflow: GitHub's merge state of a pull request was read` of the same `readAt` |
 | `rules` | the base branch's rules as read: `required`, the contexts the rules require; `strict`, whether they require the head to be current with the base; `unread`, the reason they could not be read, absent where they were read. Absent where the evaluation had no rules: always at a phase entry, and at a read that carried none |
-| `headChecks` | what the read showed of the head's checks: `running`, `concluded`, or `""` where the read gave no rollup |
+| `headChecks` | what a read showed of the head's checks: `running` or `concluded`; absent where no read gave it |
 | `checkedHead` | the head the record's check results stand for; absent where no settlement is recorded |
 | `checkRuns`, `statuses` | the record's check runs (`name`, `id`, `head`, `conclusion`, `githubConclusion`) and commit statuses (`context`, `state`, `created_at`, `head`) as the evaluation read them |
 | `green` | the contexts green on the head that the evaluation computed; absent at a phase entry, which computes none |

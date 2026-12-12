@@ -268,7 +268,7 @@ func entryKeys(at entryAt, from phase.Phase) map[string]any {
 		}
 		mergeForwardKey(keys, pr.MergeForward)
 		if !pr.StateReadAt.IsZero() {
-			keys["stateReadAt"] = storedTime(pr.StateReadAt)
+			keys["stateReadAt"] = pr.StateReadAt
 		}
 	}
 	keys["line"] = emptyIfNone(at.line)
@@ -519,7 +519,7 @@ func (h *phaseEntryHolds) replacementStarts(held entryAt) {
 		t.Fatalf("%s: the implementer's phases row holds entry %d raised at %s, want the entry task b's start raised, at or after %s and by %s",
 			what, row.Entry, row.EntryRaisedAt.Format(time.RFC3339Nano), sent.Format(time.RFC3339Nano), entries[0].time.Format(time.RFC3339Nano))
 	}
-	fields["entry"], fields["entryRaisedAt"] = row.Entry, storedTime(row.EntryRaisedAt)
+	fields["entry"], fields["entryRaisedAt"] = row.Entry, row.EntryRaisedAt
 	h.wantKeys(what, entries[0], fields)
 	answered := "none"
 	if after.pr != nil {

@@ -48,9 +48,10 @@ const (
 // an absent value is a missing key and an empty list is [].
 
 // mergeStateAnswer is the merge-state answer an evaluation of the conflict rule read
-// (intake.PullRequestMergeability): the head GitHub answered for, the base branch mergeability
-// took, the base commit GitHub named and when the answer was read, each left out where the answer
-// carries none ("" or a zero time).
+// (intake.PullRequestMergeability): the head GitHub answered for, the base branch and the base
+// commit it named and when the answer was read, each left out where the answer carries none ("" or
+// a zero time). The pull request's stored base, which the line names beside it, never stands in for
+// a base the answer did not carry.
 type mergeStateAnswer struct {
 	Head    string    `json:"head,omitempty"`
 	Base    string    `json:"base,omitempty"`
@@ -137,7 +138,9 @@ func conflictRuleAttrs(in conflictRuleInputs) []any {
 	if in.rules != nil {
 		attrs = append(attrs, slog.Any("rules", baseRulesView{Required: orEmpty(in.rules.Required), Strict: in.rules.Strict, Unread: in.rules.Unread}))
 	}
-	attrs = append(attrs, slog.String("headChecks", string(pr.HeadChecks)))
+	if pr.HeadChecks != record.HeadChecksUnread {
+		attrs = append(attrs, slog.String("headChecks", string(pr.HeadChecks)))
+	}
 	if pr.CheckedHead != "" {
 		attrs = append(attrs, slog.String("checkedHead", pr.CheckedHead))
 	}

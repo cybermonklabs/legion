@@ -36,18 +36,18 @@ func jsonLine(line []phase.Phase) []any {
 // The conflict rule's line at a phase entry, which reads no merge-state answer, no rules, no green
 // contexts and no reviewer, leaves each of them out, and so does it every value the scope, the
 // record and the walk hold none of: the task of a scope that names none, the hold, the base, the
-// checked head, the conflict state and the place. The lists the rule reads are written [] where
-// empty, the bools false, and an empty answer is "none".
+// head's checks no read gave, the checked head, the conflict state and the place. The lists the
+// rule reads are written [] where empty, the bools false, and an empty answer is "none".
 func TestAConflictRuleLineAtAPhaseEntryLeavesOutWhatTheEntryDidNotRead(t *testing.T) {
 	t.Parallel()
 	line := testlog.RenderedLine(t, ConflictRuleLine, conflictRuleAttrs(conflictRuleInputs{site: conflictSitePhaseEntry,
 		issue: record.Issue{Key: "LEGION-208", Tree: "LEGION-1", Project: "LEGION", Phase: phase.Merging, Generation: 3},
 		pr:    &record.PullRequest{Repo: "sjawhar/legion", Number: 42, State: record.PullRequestOpen, HeadSHA: headOne}}))
 	wantKeys(t, line, "site", "project", "issue", "tree", "generation", "phase", "heldForChildren", "repo", "pullRequest", "state", "head",
-		"headChecks", "checkRuns", "statuses", "line", "treeLingers", "why")
+		"checkRuns", "statuses", "line", "treeLingers", "why")
 	line.WantValues(t, map[string]any{"msg": ConflictRuleLine, "level": "INFO", "site": "phase-entry", "project": "LEGION", "issue": "LEGION-208",
 		"tree": "LEGION-1", "generation": float64(3), "phase": "merging", "heldForChildren": false, "repo": "sjawhar/legion",
-		"pullRequest": float64(42), "state": "open", "head": headOne, "headChecks": "", "checkRuns": []any{}, "statuses": []any{},
+		"pullRequest": float64(42), "state": "open", "head": headOne, "checkRuns": []any{}, "statuses": []any{},
 		"line": []any{}, "treeLingers": false, "why": "none"})
 }
 

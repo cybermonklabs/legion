@@ -1762,9 +1762,10 @@ func (e *Engine) enter(ctx context.Context, tx pgx.Tx, s *TaskScope, role claim.
 		return row.Entry, row.EntryTask, nil
 	}
 	// The first entry of the entered phase's role raised after a write that changed the issue's
-	// phase is the one that write's line names (logPhaseEntry); a later start leaves it.
+	// phase is the one that write's line names (logPhaseEntry); a later start leaves it. The line
+	// names the time as the store holds it, which keeps a timestamptz to the microsecond.
 	if kept, ok := store.Kept(ctx, enteredKey{issue: issue.Key}).(*enteredEntry); ok && kept.role == role && kept.entry == 0 {
-		kept.entry, kept.raisedAt = row.Entry, row.EntryRaisedAt
+		kept.entry, kept.raisedAt = row.Entry, row.EntryRaisedAt.Truncate(time.Microsecond)
 	}
 	// A phase worker's entry that moves the step's worker to a different claim republishes the
 	// issue's role holders, so Dispatch's fold, which picks the holder by works_step, reaches the
