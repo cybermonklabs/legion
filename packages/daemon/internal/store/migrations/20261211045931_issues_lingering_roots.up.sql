@@ -4,11 +4,15 @@
 -- claims_issue_lifecycle indexes live and retired claims by issue; its hyphen predicate keeps it
 -- out of live-claim reads that need the project-keyed index.
 -- Each create index blocks writes to its table while it builds, in this migration's transaction
--- under the daemon's migration lock.
+-- under the daemon's migration lock, inside the boot's budget (internal/daemon's bootTimeout).
+-- Each is `if not exists`, so an operator may build both beforehand with `create index
+-- concurrently` and the same definition, and the boot then skips each one that exists. An index
+-- that a failed concurrent build left invalid (pg_index.indisvalid false) still exists by its name,
+-- so the operator drops and builds it again before the rollout.
 --
 -- It carries no way back: a release before this one reads and writes claims and issues the same
 -- with both indexes in place, so a rollback leaves them standing.
-create index issues_lingering_roots on issues (project, linger_until)
+create index if not exists issues_lingering_roots on issues (project, linger_until)
     where linger_until is not null and key = tree;
-create index claims_issue_lifecycle on claims (retired, issue collate "C", project)
+create index if not exists claims_issue_lifecycle on claims (retired, issue collate "C", project)
     where strpos(issue, '-') > 0;
