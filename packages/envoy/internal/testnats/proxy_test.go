@@ -196,6 +196,50 @@ func TestAWithheldRequestReachesTheServerOnlyOnceReleasedWhileALaterPublishCross
 	}
 }
 
+// A message WithholdServerMessage holds back does not reach the client while the server's later
+// messages to it do: of what the server delivers, the message on the held subject that contains the
+// held text stays back, and a later message on that subject that does not contain it, and one on
+// another subject that does, reach the client in the order the server sent them. Release sends the
+// held message on, after them.
+func TestAWithheldServerMessageReachesTheClientOnlyOnceReleasedWhileOthersCross(t *testing.T) {
+	t.Parallel()
+	uri := URL(t)
+	proxy := StartProxy(t, uri)
+	client := Connect(t, proxy.URL())
+	t.Cleanup(client.Close)
+	direct := Connect(t, uri)
+	t.Cleanup(direct.Close)
+	seen := make(chan *natsgo.Msg, 4)
+	if _, err := client.ChanSubscribe("proxy.server.>", seen); err != nil {
+		t.Fatalf("subscribe: %v", err)
+	}
+	if err := client.FlushWithContext(Context(t)); err != nil {
+		t.Fatalf("flush the subscription: %v", err)
+	}
+
+	withheld := proxy.WithholdServerMessage("proxy.server.held", "hold this")
+	for _, m := range []*natsgo.Msg{
+		{Subject: "proxy.server.held", Data: []byte("hold this one")},
+		{Subject: "proxy.server.held", Data: []byte("let this pass")},
+		{Subject: "proxy.server.other", Data: []byte("hold this too, on another subject")},
+	} {
+		if err := direct.PublishMsg(m); err != nil {
+			t.Fatalf("publish %s: %v", m.Subject, err)
+		}
+	}
+	testwait.Receive(t, "the proxy to hold back the server's message", withheld.Held())
+	for _, want := range []string{"let this pass", "hold this too, on another subject"} {
+		if msg := testwait.Receive(t, "a message the withhold does not match", seen); string(msg.Data) != want {
+			t.Fatalf("the client received %s %q, want %q: the proxy let the held message through or reordered the others", msg.Subject, msg.Data, want)
+		}
+	}
+
+	withheld.Release()
+	if msg := testwait.Receive(t, "the held message after the release", seen); msg.Subject != "proxy.server.held" || string(msg.Data) != "hold this one" {
+		t.Fatalf("the client received %s %q after the release, want the held message", msg.Subject, msg.Data)
+	}
+}
+
 // echoListener copies back everything it is sent, the far end of the round trip a latency proxy's
 // holding is measured over: the proxy relays bytes whatever protocol they belong to, so this needs
 // no NATS, and the test then drives the clock with no handshake of its own to carry.

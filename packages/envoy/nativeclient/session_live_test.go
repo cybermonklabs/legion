@@ -95,13 +95,7 @@ func newLiveRig(t *testing.T, service bool, settings ...string) *liveRig {
 		Source: "the presence bucket a native session writes its presence to",
 	}
 	for _, store := range append(catchuptest.Stores(), presence) {
-		if store.Stream != nil && store.Stream.Name == native.MailboxStream {
-			store.Stream.RePublish = &nats.RePublish{
-				Source:      native.SessionMailboxPrefix + "*.*",
-				Destination: native.SessionLivePrefix + "{{wildcard(1)}}.{{wildcard(2)}}",
-			}
-		}
-		catchuptest.Create(t, cluster, store)
+		catchuptest.Create(t, cluster, liveRepublish(store))
 	}
 	operator := cluster.Connect(t, 0, cluster.Operator)
 	js, err := jetstream.New(operator, testnats.RequestTimeout(t))
@@ -126,6 +120,18 @@ func newLiveRig(t *testing.T, service bool, settings ...string) *liveRig {
 		host:     &fakeHost{calls: &recorded[hostCall]{}},
 		counts:   &recorded[nativeclient.Count]{},
 	}
+}
+
+// liveRepublish is store, and for ENVOY_MAILBOXES store with the RePublish fan-out's stream has:
+// each session copy to its context's live subject.
+func liveRepublish(store topology.Store) topology.Store {
+	if store.Stream != nil && store.Stream.Name == native.MailboxStream {
+		store.Stream.RePublish = &nats.RePublish{
+			Source:      native.SessionMailboxPrefix + "*.*",
+			Destination: native.SessionLivePrefix + "{{wildcard(1)}}.{{wildcard(2)}}",
+		}
+	}
+	return store
 }
 
 // position stores what a context registered at the session's start has: its registration record

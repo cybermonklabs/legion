@@ -282,6 +282,22 @@ func (p *Proxy) WithholdPublishAck(stream string, sequence uint64) *Withheld {
 	return w
 }
 
+// WithholdServerMessage holds back, from the call on, each message the server sends a client
+// through the proxy on subject (any subject for "") whose message contains contains (an HMSG's
+// headers and payload together), so the client does not receive it, as a network that delays that
+// one message would: every other message the server sends, a later one on the same subject among
+// them, crosses unchanged and in order, and so does everything the client sends. Held says when
+// the first is held back and Release sends each on, after whatever the proxy had already queued
+// for its client. A test uses it to lose a message the server delivers, for as long as it chooses
+// or, never releasing it, for good.
+func (p *Proxy) WithholdServerMessage(subject, contains string) *Withheld {
+	w := &Withheld{proxy: p, subject: subject, contains: []byte(contains), held: make(chan struct{})}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.replies = append(slices.Clip(p.replies), w)
+	return w
+}
+
 // stopWithholding takes w out of the Withholds in force.
 func (p *Proxy) stopWithholding(w *Withheld) {
 	p.mu.Lock()

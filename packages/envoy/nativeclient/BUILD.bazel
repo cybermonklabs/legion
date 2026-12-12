@@ -49,6 +49,7 @@ go_test(
         "machine_roles_test.go",
         "machine_session_test.go",
         "parallel_rule_test.go",
+        "session_cases_live_test.go",
         "session_live_test.go",
         "session_rig_test.go",
         "session_send_live_test.go",
