@@ -1118,14 +1118,14 @@ export function RowActs({
  */
 export function AskAnswer({
   answerer,
-  focused = false,
+  focused,
   node,
   own,
   tabStops = false,
 }: {
   answerer: string;
   /** Whether the row holds the focus (`RowText`'s `focused`). */
-  focused?: boolean;
+  focused: boolean;
   node: TreeNode;
   own: boolean;
   /** Whether a link in the answer keeps its place in the tab order (`NodeRow`'s `tabStops`). */
