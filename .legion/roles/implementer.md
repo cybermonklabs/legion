@@ -38,11 +38,13 @@
 - **The pull request's title** is a conventional commit subject.
   Keep `Replaces #N` on a replacing pull request, `Superseded by #N` on a replaced one, and `Control:` on a control pull request.
 
-- **Slow suites.**
-  `.github/ci/pull-request-held-back.json` names the slow suites and legs.
-  A pull request runs none of them, and the merge queue runs each one that the change reaches.
-  Such a suite has no run at the pull request's head, so a `ci_check` that names it has no pass until a run of that one suite at the head answers it.
-  Where no check needs it before the queue, the merge group's run is its proof.
+- **Held jobs.**
+  A pull request runs every job that its change reaches, except a job that `.github/ci/pull-request-held-back.json` holds.
+  A hold stands only while an open issue makes its job fast.
+  The pull request that closes that issue removes the hold.
+  The merge queue runs each held job that the change reaches.
+  A held job has no run at the pull request's head, so a `ci_check` that names it has no pass until a run of that one job at the head answers it.
+  Run that one job at a head only for a need that the pull request body names; otherwise the merge group's run is its proof.
 
 - **No test of a prompt's words.**
   The size test of `packages/daemon/internal/prompts` reads sizes only: a change that grows a composed role text raises its ceiling there, in the same change.

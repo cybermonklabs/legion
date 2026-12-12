@@ -5,10 +5,12 @@
 | Any change | `skill://requesting-code-review` for each review subagent |
 | A change to a role prompt, a skill or a task agent | `skill://writing-skills` |
 
-- **Slow suites.**
-  `.github/ci/pull-request-held-back.json` names the slow suites and legs.
-  A pull request runs none of them, and the merge queue runs each one that the change reaches.
-  A change that puts a suite or leg that the file names on the pull request is a smaller finding.
+- **Held jobs.**
+  A pull request runs every job that its change reaches, except a job that `.github/ci/pull-request-held-back.json` holds.
+  A hold stands only while an open issue makes its job fast.
+  The pull request that closes that issue removes the hold.
+  The merge queue runs each held job that the change reaches.
+  A change that runs a held job on a pull request is a smaller finding.
   So is a job that runs the same tests twice on one tree.
 
 - **Heavy runs outside the pod and CI** use the deployment repository's `legion/remote-test/legion-remote-test.sh` at a pushed commit.

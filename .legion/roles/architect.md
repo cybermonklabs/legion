@@ -20,9 +20,11 @@
 - **A change to the daemon API** (`packages/daemon/internal/api`) needs a contract entry: the spec names it, and the plan gives it a task.
 
 - **A check that CI proves** names the CI job that runs it.
-  `.github/ci/pull-request-held-back.json` names the slow suites and legs.
-  A pull request runs none of them, and the merge queue runs each one that the change reaches.
-  Name such a suite in a check only when a test that only that suite runs is the proof, and the proof is needed before the queue.
+  A pull request runs every job that its change reaches, except a job that `.github/ci/pull-request-held-back.json` holds.
+  A hold stands only while an open issue makes its job fast.
+  The pull request that closes that issue removes the hold.
+  The merge queue runs each held job that the change reaches.
+  Name a held job in a `ci_check` only when its proof is needed before the queue.
 
 - **A live proof of a launch, a pod or the daemon's run** is a script of `scripts/e2e/`.
   Some of these scripts run only on a hosted runner.
