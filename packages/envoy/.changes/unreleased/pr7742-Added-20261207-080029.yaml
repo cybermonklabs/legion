@@ -39,8 +39,9 @@ body: |-
   from, read through git, in place of the checkout's `HEAD`, `--report` once for each go test
   -json file of the job, each read on its own and joined in the order given, and
   `--outcomes-file <file>` in place of `--report`: one line `<check id>=<step outcome>` for each
-  check, where `success` gives `pass`, `failure` gives `fail` and any other outcome
-  `could_not_run`, a check of the job the file does not list gets no result, and a listed id that
+  check, classed by the one table of conclusions (`cievidence`'s `Conclusion.Class`): `success`
+  gives `pass`, `failure` and an outcome GitHub does not document give `fail`, and `cancelled` and
+  `skipped` give `could_not_run`; a check of the job the file does not list gets no result, and a listed id that
   is no check of the job gets a line that says why. `ci-report` and `spec-check checks` take
   `--caller-workflow <file>` beside `--check-run-name` and `--workflow`: the workflow file a
   `pull_request_review` run entered through, whose job that calls `ci.yaml` starts the check

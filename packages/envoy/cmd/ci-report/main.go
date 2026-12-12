@@ -45,8 +45,9 @@
 // ReadGoTestJSON's doc says, which is the reader's stated limit. With --outcomes-file, it reads
 // one line for each check,
 // `<check id>=<step outcome>`, the outcome GitHub gives the job's step that ran the check (white
-// space around either part and empty lines are passed over), and planOutcomes decides: success
-// gives pass, failure gives fail and any other outcome could_not_run (R4). A check of the job that
+// space around either part and empty lines are passed over), and planOutcomes decides by the one
+// table of conclusions: success gives pass, failure and an outcome GitHub does not document give
+// fail, and cancelled and skipped give could_not_run (R4). A check of the job that
 // the file does not list gets no result, and a listed id that is no check of the job gets a line
 // that says why and no call. For each pass, fail and could_not_run it runs
 //
@@ -165,8 +166,8 @@ workflow file <file> that the job ran, after the name of the caller workflow fil
 calls ci.yaml where --caller-workflow names that file, and whose test ran in the go test -json reports <file>,
 one --report for each file, read each on its own and joined in the order given (a test that
 ran in two of them ran twice, and gets no result), or whose outcome the outcomes file <file>
-lists, one line <check id>=<step outcome> each: success gives pass, failure gives fail, and
-any other outcome could_not_run.
+lists, one line <check id>=<step outcome> each: success gives pass, failure and an outcome
+GitHub does not document give fail, and cancelled and skipped give could_not_run.
 It reads the spec files at the commit <sha>, or at the commit of the checkout (git rev-parse
 HEAD), through git, and never the files of the working tree. A second run writes each result
 again, and Dispatch keeps each result and decides the state from all of them.

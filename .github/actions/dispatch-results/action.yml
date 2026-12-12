@@ -7,7 +7,8 @@ description: >-
   for: the head_sha of the job's check run, which on a pull request's run is the pull request's
   head. With `report`, each check whose runner is go takes its verdict from the job's go test
   -json files, as packages/envoy's ci-report plans it; with `outcomes`, each listed check takes the
-  verdict of its step's outcome: success gives pass, failure gives fail, and any other outcome
+  verdict of its step's outcome, classed by cievidence's table of conclusions: success gives pass,
+  failure and an outcome GitHub does not document give fail, and cancelled and skipped give
   could_not_run. README.md beside this file says how a job calls it.
 
   On an event other than pull_request, merge_group, schedule and pull_request_review, on a pull

@@ -308,7 +308,7 @@ func outcomesArgs(args []string, report, outcomes string) []string {
 
 // TestAnOutcomesFileWritesTheVerdictEachOutcomeGives runs ci-report with --outcomes-file over the
 // probe's spec files: each listed check of the job gets the verdict R4 gives its step's outcome,
-// success pass, failure fail and any other could_not_run, with its line of the file as what it
+// success pass, failure fail and cancelled could_not_run, with its line of the file as what it
 // observed; a check of the job that the file does not list gets no call, and so does a listed id
 // that is no check of the job, each with a line that says why.
 func TestAnOutcomesFileWritesTheVerdictEachOutcomeGives(t *testing.T) {
@@ -324,8 +324,8 @@ func TestAnOutcomesFileWritesTheVerdictEachOutcomeGives(t *testing.T) {
 		wantLines[i].Outcome, wantLines[i].Why = "absent", notListed
 		switch l.Check {
 		case "a-read-of-many-claims-ends-in-time":
-			// A step whose outcome is neither success nor failure could not run its check, and the
-			// line says which outcome the step ended with.
+			// A cancelled step could not run its check, and the line says which outcome the step
+			// ended with.
 			wantLines[i].Outcome = "could_not_run"
 			wantLines[i].Why = `the job's step of this check ended "cancelled", which is neither success nor failure`
 		case "the-claim-stays-after-a-restart":
@@ -419,6 +419,25 @@ func TestAnOutcomesFileWritesTheVerdictEachOutcomeGives(t *testing.T) {
 			}
 			expectCalls(t, stub, nil)
 		})
+	}
+}
+
+// verdictOf classes a step's outcome by the one table of conclusions (R4): each outcome GitHub
+// gives a step keeps its verdict, and an outcome GitHub does not document, such as a typo in a
+// workflow's outcomes, is a fail, never a pass, and never could_not_run.
+func TestVerdictOfClassesAStepOutcomeByTheTableOfConclusions(t *testing.T) {
+	t.Parallel()
+	for outcome, want := range map[string]string{
+		"success":   "pass",
+		"failure":   "fail",
+		"cancelled": "could_not_run",
+		"skipped":   "could_not_run",
+		"":          "could_not_run",
+		"sucess":    "fail",
+	} {
+		if got := verdictOf(outcome); got != want {
+			t.Errorf("verdictOf(%q) = %q, want %q", outcome, got, want)
+		}
 	}
 }
 

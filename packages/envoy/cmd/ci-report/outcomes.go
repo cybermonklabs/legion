@@ -5,6 +5,7 @@ import (
 	"os"
 	"strings"
 
+	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/internal/dispatch/specgraph"
 	"github.com/sjawhar/envoy/internal/dispatch/specreport"
 )
@@ -45,17 +46,18 @@ func loadOutcomes(path string) ([]listedOutcome, error) {
 	return listed, nil
 }
 
-// verdictOf is the verdict R4 gives a check whose step ended with outcome: success gives pass,
-// failure gives fail, and any other outcome (cancelled, skipped, or one GitHub does not name)
-// could_not_run.
+// verdictOf is the verdict R4 gives a check whose step ended with outcome, classed by the one
+// table of conclusions (cievidence.Conclusion.Class): success gives pass, failure and an outcome
+// GitHub does not document give fail, and cancelled and skipped give could_not_run.
 func verdictOf(outcome string) string {
-	switch outcome {
-	case "success":
+	switch cievidence.Conclusion(outcome).Class() {
+	case cievidence.ClassPass:
 		return "pass"
-	case "failure":
+	case cievidence.ClassFail:
 		return "fail"
+	default:
+		return "could_not_run"
 	}
-	return "could_not_run"
 }
 
 // planOutcomes is what the reporter does for an outcomes file: for each program check of tree

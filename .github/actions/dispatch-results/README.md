@@ -82,7 +82,7 @@ A missing or empty field of `config` fails the step with an error that names the
   A pattern that matches no file adds no report, and the action warns only when no pattern matches any file.
 
 - `outcomes`: one line for each check, `<check id>=<step outcome>`, in place of `report`.
-  Success gives pass, failure gives fail, and any other outcome gives `could_not_run`.
+  Each outcome is classed by the one table of conclusions, `cievidence`'s `Conclusion.Class`: success gives pass, failure and an outcome GitHub does not document give fail, and cancelled and skipped give `could_not_run`.
 
 The action takes `report` or `outcomes`, exactly one.
 

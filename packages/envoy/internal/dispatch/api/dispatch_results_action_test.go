@@ -1050,8 +1050,8 @@ func TestTheResultsActionWritesTheChecksOfItsCheckRunsJob(t *testing.T) {
 		rig.holds(t, 0)
 	})
 
-	// R4: success gives pass, failure fail, and any other outcome could_not_run; a listed check of
-	// another job, envoy-go (alone)'s, gets no result.
+	// R4: success gives pass, failure fail, and cancelled could_not_run; a listed check of another
+	// job, envoy-go (alone)'s, gets no result.
 	t.Run("outcomes from the same leg write each listed check of envoy-go / envoy-go with the verdict its outcome gives", func(t *testing.T) {
 		rig, served := newRig(t)
 		outcomes := legPassCheck + "=success\n" + legFailCheck + "=failure\n" + legNoEndCheck + "=cancelled\n" + aloneCheck + "=success\n"
