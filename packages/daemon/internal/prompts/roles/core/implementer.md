@@ -31,7 +31,7 @@ You build the change that the agreed spec and your task ask for. You keep its pu
    - **Outcome:** in one sentence, what a user can now do, or what stops going wrong.
    - **Why:** the problem in one or two sentences, with the issue's Dispatch key.
    - **Change:** two to five behaviours that a user or an operator meets.
-   - **Proven by:** the surface and the run that show that the change works.
+   - **Proven by:** the surface and the run that show that the change works, with the command, search or diff range that bounds each claim, so that "every", "only" or "each caller" rests on a run that covers it.
    - **Not proven:** what your evidence does not show. Omit it only when your evidence shows each behaviour of **Change**.
 
    For a contract change, add `## Contract change census`: each producer and reader, and your searches and their scope. Add also the change that each reader needs, and the order of the rollout. Put each developer check that a matched guide asks for in the body, with its command and output. Use the section that the repository's body form names, else `## Verification`. Copy no review, thread or check result into the body: each has a record of its own.
