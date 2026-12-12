@@ -165,6 +165,19 @@ type rig struct {
 	// root is the top-level test, whose life the daemon's is: a daemon a step restarts must outlive
 	// that step, which r.t is while it runs.
 	root *testing.T
+	// afterPanes are the cleanups a proof gave cleanupAfterPanes.
+	afterPanes []func()
+}
+
+// cleanupAfterPanes registers cleanup to run once the runtime's cleanup has stopped every pane,
+// where a test's own t.Cleanup runs before it, since startRig registers the runtime's first. A
+// server the panes reach, such as a proof's proxy in front of the daemon, closes there:
+// httptest.Server.Close waits for every request it serves, and a pane's request that nothing
+// answers, held by the proxy or forwarded to the daemon's API socket, which the rig holds after
+// the daemon stopped (apiSocket), ends only when its pane stops. These cleanups run last added,
+// first called, each one even when an earlier one fails or panics.
+func (r *rig) cleanupAfterPanes(cleanup func()) {
+	r.afterPanes = append(r.afterPanes, cleanup)
 }
 
 // startRig builds and starts everything but the daemon: the proof seeds what the daemon holds at
@@ -283,6 +296,13 @@ func startRig(t *testing.T, opts rigOptions) *rig {
 	writeRoleOverlay(t, overlay, r.model)
 
 	r.relay = newRigRelay(t)
+	// Registered before the runtime, so its cleanup has stopped every pane when this runs
+	// (cleanupAfterPanes). Each deferred call runs even when one before it panics or ends the test.
+	t.Cleanup(func() {
+		for _, cleanup := range r.afterPanes {
+			defer cleanup()
+		}
+	})
 	local := newLocalRuntime(t, r.cfg.StateDir, r.legion, omp, r.home, r.profile)
 	local.daemonURL, local.envoyURL, local.natsURLs = r.cfg.DaemonURL, r.front.url, r.cfg.NatsURLs
 	if r.scratch != nil {
