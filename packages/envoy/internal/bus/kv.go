@@ -587,8 +587,9 @@ func (kv KeyValue) newestMarker(key string) (uint64, error) {
 // ErrRequestLostWithConnection rather than waiting out ctx. nats.go's KV calls wait on its
 // shared response subscription until its own MaxWait and fail no request its connection drops
 // (it fails only the pending flushes, and only ForceReconnect and a close clear the requests),
-// while the server dropped the request or its answer with that connection, so no answer will
-// come; the caller sends it again on the connection that came back. A close, and so the
+// and the server holds the old connection's subscriptions, the answer's route among them, until
+// it reads that connection's close, so the caller cannot tell whether an answer will come; the
+// caller sends it again on the connection that came back. A close, and so the
 // replacement that follows one, and a ForceReconnect are the exception: they clear the requests,
 // and nats.go fails the waiting call itself before it runs the callback the watch hears, with
 // nats.ErrConnectionClosed after a close and nats.ErrDisconnected after a ForceReconnect, which

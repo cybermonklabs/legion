@@ -666,16 +666,16 @@ func (s *SessionConsumers) RestartAtFloor(ctx context.Context, sessionID string,
 // nats-server keeps a waiting pull request while its account has interest on the request's reply
 // subject, and hands the next message to the first such request in the consumer's queue; it drops
 // one with no interest left, and one past its expiry (nats-server v2.15.1 server/consumer.go,
-// nextWaiting and processWaiting). So it drops a waiting pull request only when no subscription
-// on its reply inbox is left, which for the connection the request was sent on comes when the
-// server reads that connection's close. A reconnect in place, or a proxy or load balancer that
-// keeps the server's end of the old connection open, puts that off until the request expires
-// (sessionPullExpires, 30 s). nats.go subscribes every subscription again on the new connection at
-// a reconnect, so a detach (SessionPull.Detach) or an unsubscribe (SessionPull.Stop) on the
-// connection that came back takes away only that new subscription, never the old connection's. A
-// consumer kept with such a request waiting would hand the next message stored to that request,
-// into an inbox nobody reads, and the session would be sent the message only once its ack wait
-// (SessionConsumerAckWait) had passed.
+// nextWaiting and processWaiting). So before its expiry it drops a waiting pull request only once
+// no subscription on its reply inbox is left, which for the connection the request was sent on
+// comes when the server reads that connection's close. A proxy or load balancer that keeps the
+// server's end of the old connection open puts that close off, so the request can stand until it
+// expires (sessionPullExpires, 30 s). nats.go subscribes every subscription again on the new
+// connection at a reconnect, so a detach (SessionPull.Detach) or an unsubscribe (SessionPull.Stop)
+// on the connection that came back takes away only that new subscription, never the old
+// connection's. A consumer kept with such a request waiting would hand the next message stored to
+// that request, into an inbox nobody reads, and the session would be sent the message only once
+// its ack wait (SessionConsumerAckWait) had passed.
 //
 // The server counts a consumer's waiting requests in its info after it has dropped each one with
 // no interest left or past its expiry (nats-server v2.15.1 server/consumer.go,

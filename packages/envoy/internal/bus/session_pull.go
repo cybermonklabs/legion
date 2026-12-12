@@ -86,13 +86,12 @@ var ErrSessionPullStalled = errors.New("bus: the session consumer's pull heard n
 // to replace a closed one (connWatch.lostRequest). The pull sends nothing more for that request.
 // The server does not drop it with its connection: it keeps a waiting pull request while a
 // subscription on its reply inbox is left, and the connection the request was sent on keeps its
-// subscription until the server reads that connection's close, which a reconnect in place, or a
-// proxy or load balancer that keeps the server's end of the old connection open, puts off until
-// the request expires (sessionPullExpires). So the restart after such a pull does not keep a
-// consumer the server still holds a waiting request for
-// (SessionConsumers.RestartAtFloorDroppingRequests). A disconnect alone ends no pull: the pull
-// ends at the reconnect that follows, or with ErrSessionPullStalled once it has heard nothing for
-// twice sessionPullHeartbeat.
+// subscription until the server reads that connection's close, which a proxy or load balancer
+// that keeps the server's end of the old connection open puts off, so the request can stand until
+// it expires (sessionPullExpires). So the restart after such a pull does not keep a consumer the
+// server still holds a waiting request for (SessionConsumers.RestartAtFloorDroppingRequests). A
+// disconnect alone ends no pull: the pull ends at the reconnect that follows, or with
+// ErrSessionPullStalled once it has heard nothing for twice sessionPullHeartbeat.
 var ErrSessionPullReconnected = errors.New("bus: the session consumer's pull request was lost when its connection reconnected")
 
 // errSessionPullLateConfirmation identifies a drain whose initial-flush bound passed
