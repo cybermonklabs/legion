@@ -1,11 +1,12 @@
 kind: Changed
 body: |-
-    The reviewer lists, with one command, each heading of the repository's pull request template
+    The reviewer prints, with one command, each heading of the repository's pull request template
     that the body does not hold as an exact line, and requests changes for each heading it prints: a
-    heading that the body rewords counts as left out. Before it approves, at any round, it matches
-    the guides to the whole change from the base, reads the whole current body against the form, and
-    names in its applied line every guide that the whole change matches, whatever range its round
-    reviewed.
+    reworded heading counts as missing. A later round's range limits its technical review alone:
+    before an approval, at any round, the reviewer matches the guides to the whole diff from the
+    base, reads the whole current body against the template, and names in its applied line every
+    guide that the whole change matches. Every role reads each `AGENTS.md` or `CLAUDE.md` in or above
+    a directory that the change touches, and does what each matched guide and agent file asks of it.
 time: 2026-12-12T02:29:31Z
 custom:
     Issue: INFRA-7637

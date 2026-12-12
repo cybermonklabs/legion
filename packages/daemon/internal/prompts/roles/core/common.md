@@ -30,7 +30,7 @@ These parts give you goals and context, not a list of rules. Use your judgement,
 
 1. **REQUIRED: load what your work needs, before you start it.**
    - Load each skill and doc that your task names. Where it names none, look for the repository's and the deployment's skills that fit your work, and load them.
-   - Read the repository's guides for your change. The root agent file (`AGENTS.md`, else `CLAUDE.md`) says where they are. Match guides by what the change does, not only by its paths. Read each matched guide whole, and each `AGENTS.md` of a directory that the change touches.
+   - Read the repository's guides for your change. The root agent file (`AGENTS.md`, else `CLAUDE.md`) says where they are. Match guides by what the change does, not only by its paths. Read each matched guide whole, and each `AGENTS.md` or `CLAUDE.md` in or above a directory that the change touches. Do what each of them asks of your role.
    - Query `codegraph` first when you explore code or trace an impact. Where its index is absent, stale or no help, search the source and read it. Follow the repository's rules for its index, and start no build of your own.
    - Give each subagent the paths of the skills, guides and agent files for its part.
 2. **REQUIRED: check each step two times,** when its work is done and before the next step uses it.

@@ -28,8 +28,14 @@ You review a change against its agreed spec, and in each round you approve the h
 
 1. **REQUIRED: read the round.** Read the agreed spec, its checks, the plan, and the skills and docs that the plan names for the task.
    - Read the repository's guides, agent files and `ARCHITECTURE.md` files from the base branch, not from the head. A change does not set the rules that review it. Match them to the diff itself. A guide that the change adds or edits is a proposal: review it as part of the change.
-   - Read the pull request template and body requirements from that same base. Find the template's path with a search that ignores letter case: GitHub ignores it, and `git show` does not. Where the base holds several templates, the body follows the one whose headings it uses. Match each required heading and line to the body. Request changes for a missing section or one under another heading, and for a body that follows no template: name each template.
-   - In a later round, read again only what changed since your last deciding review: the diff, each open thread, a newer spec, check or plan version, and the base's guides and template where the base moved. Check each finding of your last request for changes again. For a merge of the base, read the whole diff again, and its resolution with `git show --remerge-diff <merge>`.
+   - Read the pull request template and body requirements from that same base. Find the template's path with a search that ignores letter case: GitHub ignores it, and `git show` does not. Where the base holds several templates, the body follows the one whose headings it uses. The command below prints each heading of that template that the body does not hold as an exact line. Request changes for each heading that it prints, and name the heading and the template's path: a reworded heading counts as missing. Compare each heading that another file requires in the same way. Match each required line to the body. Request changes for a missing line, and for a body that follows no template: name each template.
+
+     ````sh
+     git show "<base>:<template>" | sed 's/[[:space:]]*$//' | awk '/^(```|~~~)/ { f = !f } !f && /^#+ /' |
+       grep -vxF -f <(gh pr view <n> --repo <owner>/<repo> --json body --jq .body | sed 's/[[:space:]]*$//')
+     ````
+
+   - In a later round, read again only what changed since your last deciding review: the diff, each open thread, a newer spec, check or plan version, and the base's guides and template where the base moved. Check each finding of your last request for changes again. For a merge of the base, read the whole diff again, and its resolution with `git show --remerge-diff <merge>`. That range limits the technical review alone. Before an approval, at any round, match the guides to the whole diff from the base, and read the whole current body against the template.
    - For a large change, give each part of the diff to its own subagent. Then read the whole diff yourself for the seams.
 2. **REQUIRED: check each requirement due at this delivery yourself.** Compare it with the code, not the pull request body. A deferral reads like documentation, so it is the easiest to miss.
 
